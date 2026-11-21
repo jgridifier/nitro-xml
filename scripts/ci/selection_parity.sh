@@ -105,6 +105,16 @@ if [ "$zoom_rc" -ne 0 ]; then
   exit 1
 fi
 
+echo "selection: docx word count (#546, chromium)"
+set +e
+( cd tests/interaction && bun ./docx-word-count.mjs )
+wc_rc=$?
+set -e
+if [ "$wc_rc" -ne 0 ]; then
+  echo "selection: docx word count FAIL" >&2
+  exit 1
+fi
+
 echo "selection: PASS"
 echo "Please add the \`selection-parity\` job to branch-protection required checks (Jared / Chief of Staff)."
 exit 0

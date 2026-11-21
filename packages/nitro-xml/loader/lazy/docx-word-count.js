@@ -139,7 +139,7 @@ export function attach(el, container) {
     clearTimeout(timer);
     timer = setTimeout(() => {
       if (typeof requestIdleCallback === "function") {
-        requestIdleCallback(update, { timeout: 500 });
+        requestIdleCallback(update, { timeout: 200 });
       } else {
         update();
       }

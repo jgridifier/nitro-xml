@@ -5,13 +5,14 @@
  * Covers:
  *   - [data-wc] button appears with "N words" after notes.docx loads
  *   - notes.docx = 105 words (matches Word's count)
- *   - Native text selection shows "S of N words"
+ *   - Count updates after typing and after undo
+ *   - (soft) Native text selection shows "S of N words" (edit-mode ranges need #561)
  *   - Clicking the button opens the Word Count dialog
  *   - Dialog shows Pages, Words, Characters (no/with spaces), Paragraphs, Lines
  *   - Esc dismisses the dialog and returns focus to the button
  *   - Close button also dismisses
  *
- * Also takes the four required screenshots into SHOTS_DIR and docs/screenshots/docx-word-count/.
+ * Screenshots are written only when DOCX_WC_SHOTS is set (a directory).
  */
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -24,8 +25,7 @@ const { chromium } = require('playwright');
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '../..');
-const SHOTS_DIR = process.env.DOCX_WC_SHOTS || '/workspace/nitro-nightly/shots-2026-11-21';
-const DOCS_SHOTS = join(ROOT, 'docs/screenshots/docx-word-count');
+const SHOTS_DIR = process.env.DOCX_WC_SHOTS || '';
 
 const MIME = {
 	'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
@@ -70,15 +70,10 @@ function assert(cond, msg) {
 	if (!cond) throw new Error(`FAIL: ${msg}`);
 }
 
-function shot(name) {
-	mkdirSync(SHOTS_DIR, { recursive: true });
-	mkdirSync(DOCS_SHOTS, { recursive: true });
-	return { shots: join(SHOTS_DIR, name), docs: join(DOCS_SHOTS, name) };
-}
 async function screenshot(page, name) {
-	const p = shot(name);
-	await page.screenshot({ path: p.shots, animations: 'disabled' });
-	cpSync(p.shots, p.docs);
+	if (!SHOTS_DIR) return;
+	mkdirSync(SHOTS_DIR, { recursive: true });
+	await page.screenshot({ path: join(SHOTS_DIR, name), animations: 'disabled' });
 }
 
 async function waitForDocx(page) {
@@ -126,6 +121,36 @@ async function run(page, base) {
 
 	// After screenshot
 	await screenshot(page, 'feature-546-after.png');
+
+	// ---- Live update after typing and undo ----
+	const target = await page.evaluate(() => {
+		const sr = document.querySelector('nitro-docx').shadowRoot;
+		const line = [...sr.querySelectorAll('.dve-print-line')].find((l) => l.textContent.includes('This sample document'));
+		if (!line) return null;
+		const r = line.getBoundingClientRect();
+		return { x: r.x + r.width - 2, y: r.y + r.height / 2 };
+	});
+	assert(target, 'could not find the "This sample document" line');
+	await page.mouse.click(target.x, target.y);
+	await page.keyboard.press('End');
+	await page.keyboard.type(' one two three');
+	const waitText = async (want, ms = 3000) => {
+		const end = Date.now() + ms;
+		let t = '';
+		while (Date.now() < end) {
+			t = await page.evaluate(() => document.querySelector('[data-wc]')?.textContent.trim() || '');
+			if (t === want) return t;
+			await page.waitForTimeout(100);
+		}
+		return t;
+	};
+	const typed = await waitText('108 words');
+	assert(typed === '108 words', `after typing three words expected "108 words", got ${JSON.stringify(typed)}`);
+	console.log(`  after typing: ${typed} ✓`);
+	await page.keyboard.press('Control+z');
+	const undone = await waitText('105 words');
+	assert(undone === '105 words', `after undo expected "105 words", got ${JSON.stringify(undone)}`);
+	console.log(`  after undo: ${undone} ✓`);
 
 	// ---- Selection word count ----
 	// Select the first paragraph text using triple-click
@@ -229,10 +254,7 @@ async function main() {
 	assemble(demoDir);
 	const server = await startServer(demoDir);
 	const browser = await chromium.launch({
-		executablePath: (() => {
-			const p = '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell';
-			try { statSync(p); return p; } catch { return undefined; }
-		})(),
+		executablePath: process.env.PW_CHROMIUM || undefined,
 		headless: true,
 	});
 	let failed = false;

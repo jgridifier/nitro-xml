@@ -175,9 +175,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .wcd-lbl{color:var(--mut);font-size:12px}
 .wcd-val{font-variant-numeric:tabular-nums;font-size:12px;font-weight:500;min-width:60px;text-align:right;color:var(--fg)}
 .wcd-foot{display:flex;justify-content:flex-end}
-.wcd-close{all:unset;box-sizing:border-box;cursor:pointer;padding:5px 20px;background:var(--acc);color:var(--acf);border-radius:var(--r);font-size:13px;font-weight:500}
-.wcd-close:hover{background:color-mix(in srgb,var(--acc) 85%,#000)}
-.wcd-close:focus-visible{outline:2px solid var(--acf);outline-offset:-2px}
+.wcd .wcd-close{all:unset;box-sizing:border-box;cursor:pointer;padding:5px 20px;background:var(--acc);color:var(--acf);border-radius:var(--r);font-size:13px;font-weight:500}
+.wcd .wcd-close:hover{background:color-mix(in srgb,var(--acc) 85%,#000)}
+.wcd .wcd-close:focus-visible{outline:2px solid var(--acf);outline-offset:-2px}
 .rgc{display:none}
 @media(max-width:820px){.tb .srch,.tb .doc i,.tb .lnks{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}
 /* narrow frames: ribbon groups collapse to chips that open as popups (like Office's collapsed groups) */

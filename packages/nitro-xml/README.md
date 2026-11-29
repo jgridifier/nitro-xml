@@ -147,7 +147,7 @@ You can also set tokens in CSS on the element or an ancestor, or assign
 
 Chrome tokens (`--nx-*`): `--nx-ink`, `--nx-ink-muted`, `--nx-bg`,
 `--nx-bg-subtle`, `--nx-border`, `--nx-accent`, `--nx-accent-contrast`,
-`--nx-sel`, `--nx-font-sans`, `--nx-radius`, `--nx-space`, `--nx-titlebar`,
+`--nx-sel`, `--nx-highlight`, `--nx-font-sans`, `--nx-radius`, `--nx-space`, `--nx-titlebar`,
 `--nx-titlebar-ink`, `--nx-canvas`, `--nx-shadow`. `--nx-fg` still works as a
 fallback for `--nx-ink`.
 
@@ -326,6 +326,21 @@ await el.loadBuffer(buf, "doc.docx", { focus: true });
 ```
 
 User clicks on the document always focus the editor regardless of these options.
+
+### Highlights (`setHighlights`, `revealHighlight`, `nitro-highlight-click`) — #620 (xlsx phase 1)
+
+Paint non-destructive overlay highlights on `<nitro-xlsx>` (`dirty` stays `false`, no `nitro-change`, `save()` bytes unchanged). Phase 1 supports `<nitro-xlsx>` only; `<nitro-docx>` and `<nitro-pptx>` expose the methods and report all items as dropped (`"not supported yet (phase 2, #620)"`).
+
+```js
+await el.setHighlights([
+  { id: "h1", range: "B11:B20", label: "1" },
+  { id: "h2", range: "Sheet2!E14:G14", color: "#0b6e4f", label: "Check" },
+]);
+el.addEventListener("nitro-highlight-click", (e) => console.log(e.detail)); // { id, range }
+await el.revealHighlight("h2"); // switches sheet / scrolls without changing selection or focus
+```
+
+Also available: `addHighlights(list)`, `removeHighlight(id)`, `clearHighlights()`, and `getHighlights()`. Default colour uses `--nx-highlight` (fallback `#d97706`). Valid highlights survive `reload(bytes)`.
 
 ## Loader size gate
 

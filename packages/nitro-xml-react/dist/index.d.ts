@@ -1,1 +1,1 @@
-export { NitroViewer, type NitroViewerProps, type NitroViewerHandle, type NitroViewerMode, } from "./NitroViewer.js";
+export { NitroViewer, type NitroViewerProps, type NitroViewerHandle, type NitroViewerMode, type NitroHighlight, type NitroHighlightClickDetail, type NitroHighlightDrop, type NitroHighlightsResult, } from "./NitroViewer.js";

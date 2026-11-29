@@ -227,6 +227,7 @@ this._r.style.display = "none";
 }
 }
 _clr() {
+this._hl = null;
 if (!this._m) return;
 this._m.hidden = !0;
 this._m.textContent = "";
@@ -332,6 +333,13 @@ return { ...this._d?._position, scrollTop: this.localName === "nitro-xlsx" ? thi
 }
 async setPosition(pos) { return (await import("./lazy/host-position.js")).setPosition(this, pos); }
 async reload(bytes, opts) { return (await import("./lazy/host-position.js")).reload(this, bytes, opts); }
+_h(f,a){return import("./lazy/host-highlights.js").then(m=>m[f](this,a))}
+setHighlights(l){return this._h("setHighlights",l)}
+addHighlights(l){return this._h("addHighlights",l)}
+removeHighlight(i){return this._h("removeHighlight",i)}
+clearHighlights(){return this._h("clearHighlights")}
+revealHighlight(i){return this._h("revealHighlight",i)}
+getHighlights(){return(this._hl||[]).map(h=>({...h}))}
 async _ao() {
 await this._boundShell;
 if (this._d && this._ch) this._d._chromeEl = this._ch;

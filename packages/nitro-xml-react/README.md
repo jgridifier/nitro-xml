@@ -54,6 +54,7 @@ The host persists returned bytes. `onChange` reports saves, not every keystroke.
 | `onReady` | `(el) => void` | After open + first tick |
 | `onError` | `(error) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, and `part` when available |
 | `onChange` | `(bytes) => void` | `nitro-save` / save path |
+| `onHighlightClick` | `({ id, range }) => void` | Fired when a painted host highlight is clicked (`nitro-highlight-click`) |
 
 WASM and custom elements load only inside `useEffect` — safe to import from
 RSC / SSR bundles (no `window` at module top level).

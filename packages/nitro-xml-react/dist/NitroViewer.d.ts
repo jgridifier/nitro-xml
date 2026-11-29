@@ -1,3 +1,5 @@
+import type { NitroHighlight, NitroHighlightClickDetail, NitroHighlightDrop, NitroHighlightsResult } from "nitro-xml/loader";
+export type { NitroHighlight, NitroHighlightClickDetail, NitroHighlightDrop, NitroHighlightsResult, };
 export type NitroViewerMode = "embedded" | "full";
 export type NitroViewerProps = {
     /** File bytes, Blob, File, or URL string. */
@@ -11,6 +13,8 @@ export type NitroViewerProps = {
     onReady?: (el: HTMLElement) => void;
     /** Fired when `nitro-save` / programmatic save produces bytes. */
     onChange?: (bytes: Uint8Array) => void;
+    /** Fired when a painted host highlight is clicked (`{ id, range }`). */
+    onHighlightClick?: (detail: NitroHighlightClickDetail) => void;
     /** Open, paint, and save failures, including typed security limits. */
     onError?: (error: Error & {
         code?: string;
@@ -26,6 +30,12 @@ export type NitroViewerHandle = {
     element: HTMLElement | null;
     save: () => Promise<Uint8Array>;
     applyEdit: (spec: string | object) => Promise<string>;
+    setHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+    addHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+    removeHighlight: (id: string) => Promise<boolean>;
+    clearHighlights: () => Promise<void>;
+    getHighlights: () => NitroHighlight[];
+    revealHighlight: (id: string) => Promise<boolean>;
 };
 /**
  * SSR-safe React host for Nitro XML custom elements.

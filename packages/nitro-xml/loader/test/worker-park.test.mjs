@@ -125,6 +125,9 @@ describe("worker park / edit coalesce", () => {
           });
         }
         _queueLayout() {}
+        _flushPendingLayout() {
+          return Promise.resolve(0);
+        }
         tick() {
           applyCommandBuffer(paintedPage(140), {
             root: this._root,

@@ -155,15 +155,32 @@ export function patch(WorkerDocument) {
   };
 
   async function mutFrameAndPaint(doc, fields) {
-    const result = await mutFrame(doc, fields);
-    const frame = doc._xf;
-    doc._xf = null;
-    if (frame && frame.commands) {
-      const { paintFrame } = await import("./paint-frame.js");
-      await paintFrame(doc, frame);
-      notePainted(doc, frame);
+    // Non-spreadsheet frames can owe layout reads. Hold the tick lock and answer the
+    // previous batch first: a second mut-frame (key, then a thumbnail click) taken
+    // before the reply makes the worker reject it as "expected N layout values".
+    const lock = !isSpreadsheet(doc);
+    let release;
+    if (lock) {
+      const prev = doc._tickLock || Promise.resolve();
+      doc._tickLock = new Promise((r) => {
+        release = r;
+      });
+      await prev;
     }
-    return result;
+    try {
+      if (lock) await doc._flushPendingLayout();
+      const result = await mutFrame(doc, fields);
+      const frame = doc._xf;
+      doc._xf = null;
+      if (frame && frame.commands) {
+        const { paintFrame } = await import("./paint-frame.js");
+        await paintFrame(doc, frame);
+        notePainted(doc, frame);
+      }
+      return result;
+    } finally {
+      if (release) release();
+    }
   }
 
   // A mut-frame with an empty buffer, or one that still owes measure, outline, or

@@ -1,0 +1,2 @@
+host-api-e2e: 4 passed, 0 failed, 4 total
+PASS: docx_repaint fonts_focus position_reload_readonly selection_dirty

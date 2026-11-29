@@ -1,0 +1,11 @@
+  PASS docx: focus; no load/selection event; first edit exactly once; dirty=true; save resets; clean save and zoom/scroll/navigation silent
+  docx selection: {"format": "docx", "text": "", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 3}, "end": {"paragraph": 0, "run": 0, "offset": 3}, "collapsed": true}
+  PASS docx: real selection payload
+  PASS xlsx: focus; no load/selection event; first edit exactly once; dirty=true; save resets; clean save and zoom/scroll/navigation silent
+  xlsx selection: {"format": "xlsx", "sheet": "Sheet1", "sheetIndex": 0, "range": "B2:C3", "anchor": "B2", "values": [[4, 6], [6, 9]], "truncated": false}
+  PASS xlsx: real selection payload
+  PASS pptx: focus; no load/selection event; first edit exactly once; dirty=true; save resets; clean save and zoom/scroll/navigation silent
+  pptx selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-0", "shapeName": "TextBox 1", "text": "Nitro XML", "textRange": null, "collapsed": true}
+  PASS pptx: real selection payload
+
+failures: 0

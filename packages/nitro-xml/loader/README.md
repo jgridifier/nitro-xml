@@ -200,6 +200,195 @@ resolver; substitutions are recorded as `font_substitution` diagnostics.
 drops the last reference without `dispose()` (wasm-bindgen also registers the
 raw `Handle`).
 
+## Host API
+
+Methods and events on `<nitro-docx>`, `<nitro-xlsx>`, `<nitro-pptx>` for host
+applications that embed the editor inside a chat UI or agent harness.
+
+### `getSelection(): Promise<NitroSelection | null>`
+
+Returns a snapshot of the current selection, or `null` when no document is
+loaded. Works in both read-only and edit mode.
+
+```js
+const sel = await viewer.getSelection();
+// sel.format is "docx" | "xlsx" | "pptx"
+```
+
+**Return shapes** (see `NitroSelection` in `index.d.ts`):
+
+| Format | Shape |
+|---|---|
+| docx | `{ format, text, page, start:{paragraph,run,offset}, end:{paragraph,run,offset}, collapsed }` — caret only: `start` equals `end`, `text:""`, `collapsed:true` |
+| xlsx | `{ format, sheet, sheetIndex, range, anchor, values[][], truncated }` — stored values (number, string, boolean, error text, `null`); at most 10 000 cells, whole rows dropped past that with `truncated:true` |
+| pptx | `{ format, slide, shapeId, shapeName, text, textRange, collapsed }` — clicked shape only: whole shape `text`, `textRange:null`, `collapsed:true`; nothing selected: `null` shape fields |
+
+**v0.2.0 limit:** in Word and PowerPoint, `getSelection()` returns the caret or the
+clicked shape only, always with `collapsed: true` and no selected text range.
+Text-range selection is tracked in #561. DOCX offsets count code points from the
+paragraph start (`run` is `0`). Reading the selection never marks the document
+dirty. No `nitro-selectionchange` event is emitted.
+
+**Copy-paste example (docx):**
+
+```js
+const el = document.querySelector("nitro-docx");
+// After loading completes and the user makes a selection:
+const sel = await el.getSelection();
+if (sel) console.log("caret paragraph", sel.start?.paragraph, "offset", sel.start?.offset); // collapsed: true
+```
+
+### `dirty: boolean` (read-only getter)
+
+`true` when the loaded document has unsaved edits; `false` in read-only mode or
+after a successful `save()` / new document load. Only available in edit mode
+(`readonly="false"`); always `false` in view-only mode.
+
+### `nitro-change` event
+
+Fired on the element when `dirty` flips. Bubbles and is composed (crosses shadow
+DOM). Never fires during `loadBuffer` / `loadFile` / `loadUrl`, or for
+scroll / zoom / selection / navigation — only on a first user edit and after
+`save()` resets it.
+
+```js
+el.addEventListener("nitro-change", (e) => {
+  console.log("dirty:", e.detail.dirty); // boolean
+});
+```
+
+**When it fires / does not fire:**
+
+| Event | Fires? |
+|---|---|
+| First keystroke / cell edit after load | ✅ `{dirty:true}` |
+| Subsequent edits (already dirty) | ❌ no duplicate |
+| `save()` success | ✅ `{dirty:false}` |
+| `loadBuffer` / open | ❌ never |
+| Scroll / zoom / nav / selection | ❌ never |
+| `save()` with no edits (no-op) | ❌ never |
+
+**Copy-paste example:**
+
+```js
+const el = document.querySelector("nitro-xlsx");
+el.setAttribute("readonly", "false");
+el.addEventListener("nitro-change", (e) => {
+  document.getElementById("save-btn").disabled = !e.detail.dirty;
+});
+```
+
+### `save()` no-op when unedited (#571)
+
+`save()` on an unedited document returns byte-identical content (the engine
+preserves untouched parts) and fires no `nitro-change` or other host-visible
+events. Host autosave loops can call `save()` freely.
+
+### Position, reload, and live readonly
+
+The following APIs apply to `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>`.
+Indices are zero-based, zoom is a percentage, and scroll offsets use CSS pixels.
+
+- `getPosition(): NitroPosition` synchronously returns the last painted
+  `{page?, sheet?, sheetName?, slide?, scrollTop, scrollLeft, zoom?}`. Only the
+  current format's index is present. Before open it returns zero scroll offsets.
+- `setPosition(pos: NitroPositionInput): Promise<void>`
+  applies supplied fields, clamps numeric indices/scroll/zoom, and leaves omitted
+  fields unchanged. `sheet` accepts an index or exact sheet name; an unknown name
+  or non-finite number rejects. It neither focuses the editor nor emits `nitro-change`.
+- `loadBuffer(bytes: ArrayBuffer | Uint8Array, name?: string, opts?: {position?: NitroPositionInput}): Promise<void>`,
+  `loadFile(file: Blob, name?: string, opts?: {position?: NitroPositionInput}): Promise<void>`,
+  and `loadUrl(url: string, opts?: {position?: NitroPositionInput}): Promise<void>`
+  apply the optional position at the opening frame. Omit `position` for the file's
+  default location. These calls do not emit `nitro-change` or request focus.
+- `reload(bytes: ArrayBuffer | Uint8Array, opts?: {keepPosition?: boolean, name?: string}): Promise<void>`
+  replaces the file in the existing worker and retains the element and shadowRoot.
+  `keepPosition` defaults to `true`; restored indices and scroll clamp to the new
+  file. `false` opens at the default location. `name` defaults to the previous name.
+  Mode stays unchanged; dirty resets silently to false and the edit journal starts clean. No `nitro-change` or focus change.
+- `readonly: boolean` is writable. `el.readonly = false` enables editing in place;
+  `true` disables editing and makes `save()` reject. Attribute changes work too:
+  `readonly="false"` enables editing; absent, empty and other values mean readonly
+  (the existing default). Changes preserve the document, position, and host focus.
+- `nitro-mode: CustomEvent<{readonly: boolean}>` bubbles and is composed. It fires
+  after a live mode transition finishes, not on initial open or a redundant assignment.
+  Mode switches do not emit `nitro-change`.
+
+```js
+const editor = document.querySelector('nitro-docx');
+await editor.loadUrl('/report.docx', { position: { page: 1, zoom: 100 } });
+const position = editor.getPosition();
+await editor.setPosition({ page: 2, scrollTop: 40 });
+await editor.loadFile(fileInput.files[0], 'report.docx', { position });
+await editor.loadBuffer(bytes, 'report.docx', { position });
+await editor.reload(updatedBytes); // keep position and mode
+await editor.reload(updatedBytes, { keepPosition: false, name: 'updated.docx' });
+editor.addEventListener('nitro-mode', ({ detail }) => console.log(detail.readonly));
+editor.readonly = false; // async transition; nitro-mode signals completion
+editor.setAttribute('readonly', 'true');
+// Spreadsheet example: await sheetEditor.setPosition({ sheet: 'Budget' });
+```
+
+### Font supply without Google Fonts (`fonts`, `fontSource`) — #566
+
+By default Nitro may request webfont stylesheets from `fonts.googleapis.com`.
+Supply fonts explicitly to prevent this:
+
+```js
+await initCore({
+  fontSource: "off",        // no Google Fonts fallback
+  fonts: [
+    { family: "Inter", url: "/fonts/Inter.woff2", weight: "400", style: "normal" },
+    { family: "NitroMono", url: "local(monospace)" },
+    "/fonts/custom.css",    // stylesheet URL — all @font-face rules injected
+  ],
+});
+```
+
+**Per-element override** — set `el.fonts` before `loadBuffer`/`loadFile`/`loadUrl`:
+
+```js
+el.fonts = [{ family: "Inter", url: "/fonts/Inter.woff2" }];
+await el.loadBuffer(buf, "doc.docx");
+```
+
+**Reuse fonts the host page already loaded:**
+
+```js
+await initCore({ fontSource: "page" });
+// Nitro forwards families from document.fonts to the WASM worker.
+```
+
+**`fontSource` values:**
+
+| Value | Behaviour |
+|---|---|
+| omitted | CSS2 base URL (`https://fonts.googleapis.com/css2`) |
+| `"off"` / `false` | No remote fetch; unknown families get substitution diagnostics |
+| `"page"` | Reuse families already in `document.fonts`; forward to worker |
+| `string` (URL) | CSS2 mirror base URL (alternative CDN) |
+
+The `fonts` array is loaded via `FontFace` on the main thread **and** forwarded
+to the WASM worker. No request to `fonts.googleapis.com` or `fonts.gstatic.com`
+is made when `fonts` is set or `fontSource` is `"off"` / `"page"`.
+
+### Focus — load never steals focus (`autofocus`, `{focus:true}`) — #567
+
+`loadBuffer` / `loadFile` / `loadUrl` **never move focus** by default. The editor
+only receives focus on explicit user interaction (pointer click on the document).
+
+**Opt-in focus after load:**
+
+```js
+// Attribute form (declarative):
+<nitro-docx autofocus></nitro-docx>
+
+// loadBuffer option form:
+await el.loadBuffer(buf, "doc.docx", { focus: true });
+```
+
+User clicks on the document always focus the editor regardless of these options.
+
 ## Size budget
 
 Hand-written loader JS plus generated `pkg/nitro_xml_wasm.js`, brotli-compressed,

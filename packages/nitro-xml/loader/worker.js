@@ -11,7 +11,7 @@ let glue = null;
 let chain = Promise.resolve();
 let _isDirty = false;
 function unlockChrome(op) {
-if (op === "ui" || op === "zoom-set") return;
+if (/^(ui|zoom-set|sheet|nav-next|nav-prev|host-.*)$/.test(op)) return;
 _isDirty = true;
 if (!self._pendingEditorChrome) return;
 self._pendingEditorChrome = 0;
@@ -57,6 +57,7 @@ applyFontSourceToHandle(handle, msg.fontSource);
 } else {
 applyFontSourceToHandle(handle, undefined);
 }
+await(await import("./lazy/load-fonts.js")).wof(msg);
 self._openFrameApplied = false;
 if (msg.name) {
 try {
@@ -70,6 +71,13 @@ throw e;
 handle.setReadOnly(true);
 self._pendingEditorChrome = msg.readonly === false ? 1 : 0;
 self.postMessage({type:"opened",byteLength:handle.byteLength,format:handle.documentFormat(),t:handle.t!==false});
+break;
+}
+case "host-mode": {
+self._pendingEditorChrome = 0;
+handle.setReadOnly(msg.readonly);
+if (!msg.readonly) handle.loadEditorChrome();
+self.postMessage({ type: "host-mode" });
 break;
 }
 case "events": {

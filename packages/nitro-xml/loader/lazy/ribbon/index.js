@@ -133,7 +133,7 @@ ${
   if (o.format === "docx" && full) {
     import("../docx-word-count.js")
       .then((m) => m.attach(o.el, root))
-      .catch(() => {});
+      .catch((e) => console.error("nitro-xml: word count failed to load", e));
   }
 
   const host = () => o.el;

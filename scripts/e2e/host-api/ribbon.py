@@ -39,7 +39,7 @@ try:
             args=['--no-sandbox', '--disable-dev-shm-usage'],
         )
         for fmt in ['docx', 'xlsx', 'pptx']:
-            page = browser.new_page()
+            page = browser.new_page(viewport={'width': 1280, 'height': 800})
             page.set_default_timeout(25000)
             errors = []
             page.on('pageerror', lambda e: errors.append(str(e)))
@@ -49,6 +49,18 @@ try:
                 'Promise.race([ready, new Promise((_,reject) => setTimeout(() => reject(new Error("timeout")), 30000))])'
             )
             print(fmt, 'ready', flush=True)
+            if fmt == 'xlsx':
+                grid_info = page.evaluate('''() => {
+                  const sr = el.shadowRoot;
+                  const root = sr?.querySelector('.xg-root');
+                  const cells = [...(sr?.querySelectorAll('.xg-c') || [])];
+                  const positioned = cells.some(c => getComputedStyle(c).position === 'absolute');
+                  const r = root?.getBoundingClientRect();
+                  return { width: r?.width || 0, height: r?.height || 0, cells: cells.length, positioned };
+                }''')
+                assert grid_info['width'] > 100 and grid_info['height'] > 100, (fmt, 'grid missing', grid_info)
+                assert grid_info['cells'] > 0 and grid_info['positioned'], (fmt, 'grid CSS not applied', grid_info)
+                print(fmt, 'grid rendered ok:', grid_info['cells'], 'cells', flush=True)
 
             # ----------------------------------------------------------------
             # 1. el.commands is populated with built-in entries
@@ -106,26 +118,28 @@ try:
             print(fmt, 'nitro-command cancelable ok', flush=True)
 
             # ----------------------------------------------------------------
-            # 5. ribbon.hide removes buttons from chrome
+            # 5. ribbon.hide removes buttons from chrome AND embedded toolbar
             # ----------------------------------------------------------------
-            # First confirm file.open button is present (embedded toolbar only
-            # shows a minimal set, so test against full Rust chrome when available)
-            page.evaluate('el.ribbon = { hide: ["file.open", "file.new"] }')
+            page.evaluate('el.ribbon = { hide: ["file.open", "file.new", "home.bold", "home.italic"] }')
             page.wait_for_timeout(200)
             hidden_check = page.evaluate('''() => {
               const ch = el._ch;
-              if (!ch) return "no-ch";
-              const btn = ch.querySelector('[data-g="file.open"]');
-              return btn ? "still-visible" : "hidden";
+              const sr = el.shadowRoot;
+              const boldBtn = sr?.querySelector('.nx [aria-label="Bold"]');
+              const italicBtn = sr?.querySelector('.nx [aria-label="Italic"]');
+              return {
+                chFileOpen: ch ? !ch.querySelector('[data-g="file.open"]') : false,
+                embBoldHidden: boldBtn ? boldBtn.hidden : true,
+                embItalicHidden: italicBtn ? italicBtn.hidden : true,
+              };
             }''')
-            # _ch may not have file.open in embedded mode (minimal toolbar), skip btn check
-            # but confirm _ribbonCfg was set
+            assert hidden_check['embBoldHidden'] and hidden_check['embItalicHidden'], (fmt, 'embedded hide failed', hidden_check)
             cfg_set = page.evaluate('el._ribbonCfg && el._ribbonCfg.hide instanceof Set')
             assert cfg_set is True, (fmt, 'ribbon hide: _ribbonCfg not a Set')
-            print(fmt, 'ribbon hide ok (cfg stored, chrome btn:', hidden_check, ')', flush=True)
+            print(fmt, 'ribbon hide ok (emb bold/italic hidden:', hidden_check, ')', flush=True)
 
             # ----------------------------------------------------------------
-            # 6. ribbon.add injects a host button
+            # 6. ribbon.add renders visible host button in embedded toolbar (1280x800 + 1440x900)
             # ----------------------------------------------------------------
             page.evaluate(f'''el.ribbon = {{
               add: [{{
@@ -135,22 +149,58 @@ try:
                 editing: false,
               }}]
             }}''')
-            page.wait_for_timeout(200)
-            btn_present = page.evaluate(f'''() => {{
-              const ch = el._ch;
-              if (!ch) return "no-ch";
-              return ch.querySelector('[data-g="{HOST_CMD_ID}"]') ? "found" : "missing";
-            }}''')
-            # In embedded mode _ch is minimal; fall back to checking via _ribbonCfg.add
+            page.wait_for_timeout(250)
+            for vp in [{'width': 1280, 'height': 800}, {'width': 1440, 'height': 900}]:
+                page.set_viewport_size(vp)
+                page.wait_for_timeout(150)
+                emb_btn = page.evaluate(f'''() => {{
+                  const sr = el.shadowRoot;
+                  const bar = sr?.querySelector('.nx');
+                  const btn = sr?.querySelector('[data-hcmd="{HOST_CMD_ID}"]');
+                  if (!bar || !btn) return {{ found: false }};
+                  const br = bar.getBoundingClientRect();
+                  const r = btn.getBoundingClientRect();
+                  const lbl = btn.querySelector('.nx-l');
+                  return {{
+                    found: true,
+                    inPop: !!btn.closest('.nx-pop'),
+                    hidden: btn.hidden,
+                    text: btn.textContent,
+                    lblDisplay: lbl ? getComputedStyle(lbl).display : null,
+                    width: r.width,
+                    height: r.height,
+                    fitsBar: r.left >= br.left - 1 && r.right <= br.right + 1,
+                    barOverflow: bar.scrollWidth > bar.clientWidth + 1,
+                    x: r.x + r.width / 2,
+                    y: r.y + r.height / 2,
+                  }};
+                }}''')
+                assert emb_btn['found'] and not emb_btn['hidden'] and not emb_btn['inPop'], (fmt, vp, emb_btn)
+                assert emb_btn['width'] > 40 and emb_btn['height'] > 20, (fmt, vp, emb_btn)
+                assert HOST_CMD_LABEL in emb_btn['text'] and emb_btn['lblDisplay'] != 'none', (fmt, vp, emb_btn)
+                assert emb_btn['fitsBar'] and not emb_btn['barOverflow'], (fmt, vp, emb_btn)
             add_stored = page.evaluate(
                 f'el._ribbonCfg && el._ribbonCfg.add.some(a => a.id === "{HOST_CMD_ID}")'
             )
             assert add_stored is True, (fmt, 'ribbon add: host cmd not in _ribbonCfg.add')
-            print(fmt, 'ribbon add ok (chrome btn:', btn_present, ')', flush=True)
+            print(fmt, 'ribbon add rendered ok in embedded toolbar', flush=True)
 
             # ----------------------------------------------------------------
-            # 7. Host-added command fires nitro-command and returns to host
+            # 7. Clicking the rendered host button fires nitro-command (and no TypeError)
             # ----------------------------------------------------------------
+            page.evaluate('''() => {
+              window.__clickedCmds = [];
+              el.addEventListener("nitro-command", e => window.__clickedCmds.push({
+                id: e.detail.id, format: e.detail.format
+              }));
+            }''')
+            page.mouse.click(emb_btn['x'], emb_btn['y'])
+            page.wait_for_timeout(150)
+            clicked = page.evaluate('window.__clickedCmds')
+            assert any(ev['id'] == HOST_CMD_ID and ev['format'] == fmt for ev in clicked), (fmt, 'click did not fire nitro-command', clicked)
+            print(fmt, 'host button click fired nitro-command ok', flush=True)
+
+            # 7b. Host-added execCommand also fires nitro-command
             host_event = page.evaluate(f'''() => {{
               const events = [];
               el.addEventListener("nitro-command", e => events.push(e.detail.id));
@@ -203,11 +253,15 @@ try:
             print(fmt, 'host-added editing:true disabled in readonly ok', flush=True)
 
             # ----------------------------------------------------------------
-            # 10. ribbon = null clears the config
+            # 10. ribbon = null clears the config and removes host buttons
             # ----------------------------------------------------------------
             page.evaluate('el.ribbon = null')
-            cleared = page.evaluate('el._ribbonCfg === null')
-            assert cleared is True, (fmt, 'ribbon = null did not clear _ribbonCfg')
+            page.wait_for_timeout(200)
+            cleared = page.evaluate('''() => ({
+              cfg: el._ribbonCfg === null,
+              hostGrp: !!el.shadowRoot?.querySelector('[data-host-grp]'),
+            })''')
+            assert cleared['cfg'] is True and cleared['hostGrp'] is False, (fmt, 'ribbon = null did not clear', cleared)
             print(fmt, 'ribbon=null clear ok', flush=True)
 
             # Filter known browser-permission errors that are not code bugs.

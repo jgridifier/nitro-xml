@@ -16,7 +16,7 @@
     #side { flex: 1; display: flex; flex-direction: column; border-left: 1px solid #ccc; padding: 8px; gap: 6px; min-width: 220px; max-width: 340px; }
     #side h2 { font-size: 13px; margin: 0; }
     #log { font: 12px/1.4 monospace; white-space: pre-wrap; overflow-y: auto; flex: 1; border: 1px solid #ddd; padding: 6px; background: #fafafa; }
-    #cmds-out { font: 11px/1.4 monospace; white-space: pre-wrap; overflow: auto; max-height: 120px; border: 1px solid #ddd; padding: 6px; background: #f5f5ff; }
+    #cmds-out { font: 11px/1.4 monospace; white-space: pre-wrap; overflow: auto; max-height: 150px; border: 1px solid #ddd; padding: 6px; background: #f5f5ff; }
     #chat-area { resize: none; font: 13px/1.4 system-ui; border: 1px solid #ccc; padding: 6px; }
     .grp { display: flex; flex-direction: column; gap: 4px; }
     small { color: #555; }
@@ -25,7 +25,7 @@
 <body>
   <div id="top">
     <h1>Host API · ribbon / execCommand / nitro-command</h1>
-    <button id="btn-hide">Hide file.open + file.new</button>
+    <button id="btn-hide">Hide open + bold + italic</button>
     <button id="btn-add">Add host button</button>
     <button id="btn-clear">Clear ribbon</button>
     <button id="btn-exec-bold">execCommand(home.bold)</button>
@@ -38,7 +38,7 @@
     <div id="side">
       <h2>Host chat (focus guard)</h2>
       <textarea id="chat-area" placeholder="Type here — focus must NOT be stolen on load"></textarea>
-      <h2>el.commands (first 5)</h2>
+      <h2>el.commands</h2>
       <div id="cmds-out">(none)</div>
       <h2>nitro-command events</h2>
       <div id="log">(no events yet)</div>
@@ -75,13 +75,46 @@
       await loader.initCore({ fontSource: false });
       loader[info.define]();
       const bytes = await fetch(info.sample).then(r => r.arrayBuffer());
-      return el.loadBuffer(bytes, info.sample.split('/').pop());
+      await el.loadBuffer(bytes, info.sample.split('/').pop());
+      if (fmt === "xlsx" && el.shadowRoot && !el.shadowRoot.querySelector('style[data-demo="grid"]')) {
+        const { GRID_CSS } = await import("../xlsx-grid-css.js");
+        const style = document.createElement("style");
+        style.dataset.demo = "grid";
+        style.textContent = GRID_CSS;
+        el.shadowRoot.appendChild(style);
+      }
+      const d = el.document;
+      if (d) {
+        const dpr = window.devicePixelRatio || 1;
+        d.pushEvent({
+          kind: 6,
+          time_ms: performance.now(),
+          width: el.clientWidth || 800,
+          height: el.clientHeight || 600,
+          dpr,
+        });
+      }
+      for (let i = 0; i < 24; i++) {
+        if (typeof el._tick === "function") el._tick();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const sr = el.shadowRoot;
+        const painted = sr && (
+          sr.querySelector(".xg-c") ||
+          sr.querySelector(".dve-print-page") ||
+          (sr.querySelector(".dom") && sr.querySelector(".dom").childElementCount > 0)
+        );
+        if (painted && i >= 2) break;
+      }
     })();
 
     const log = document.getElementById("log");
     const cmdsOut = document.getElementById("cmds-out");
 
     function addLog(msg) {
+      if (log.dataset.empty !== "0") {
+        log.textContent = "";
+        log.dataset.empty = "0";
+      }
       const line = document.createElement("div");
       line.textContent = new Date().toLocaleTimeString() + " " + msg;
       log.prepend(line);
@@ -100,8 +133,11 @@
     el.addEventListener("error", (e) => addLog("error: " + (e.detail?.message || e.detail)));
 
     document.getElementById("btn-hide").onclick = () => {
-      el.ribbon = { hide: ["file.open", "file.new"] };
-      addLog("ribbon.hide = [file.open, file.new]");
+      el.ribbon = {
+        ...(el.ribbon || {}),
+        hide: ["file.open", "file.new", "home.bold", "home.italic"],
+      };
+      addLog("ribbon.hide = [file.open, file.new, home.bold, home.italic]");
     };
 
     document.getElementById("btn-add").onclick = () => {
@@ -138,9 +174,12 @@
     document.getElementById("btn-commands").onclick = () => {
       const cmds = el.commands;
       if (!cmds) { cmdsOut.textContent = "(not ready)"; return; }
-      cmdsOut.textContent = cmds.slice(0, 5).map(c =>
-        `${c.id} enabled=${c.enabled} shortcut=${c.shortcut || "–"}`
-      ).join("\n");
+      const hostIds = new Set((el.ribbon?.add || []).map((a) => a.id));
+      const hostCmds = cmds.filter((c) => hostIds.has(c.id));
+      const preview = [...hostCmds, ...cmds.slice(0, 5)];
+      cmdsOut.textContent =
+        `${cmds.length} commands\n` +
+        preview.map((c) => `${c.id} enabled=${c.enabled} shortcut=${c.shortcut || "–"}`).join("\n");
       addLog("commands: " + cmds.length + " entries");
     };
 

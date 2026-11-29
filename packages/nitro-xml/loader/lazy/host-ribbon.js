@@ -269,10 +269,14 @@ function removeControl(ch, id) {
 
 /** Inject host-added command buttons at the end of the ribbon panel (Rust chrome). */
 function injectChromeButtons(ch, addList, ro) {
-  if (!addList || !addList.length) return;
   const panel = ch.querySelector(".ribbon-panel");
   if (!panel) return;
-  let hostGroup = panel.querySelector("[data-host-grp]");
+  const existing = panel.querySelector("[data-host-grp]");
+  if (!addList || !addList.length) {
+    if (existing) existing.remove();
+    return;
+  }
+  let hostGroup = existing;
   if (!hostGroup) {
     hostGroup = document.createElement("div");
     hostGroup.className = "ribbon-group";
@@ -280,10 +284,10 @@ function injectChromeButtons(ch, addList, ro) {
     hostGroup.setAttribute("role", "group");
     hostGroup.setAttribute("aria-label", "Actions");
     panel.appendChild(hostGroup);
+  } else {
+    hostGroup.replaceChildren();
   }
   for (const cmd of addList) {
-    const eid = String(cmd.id).replace(/([.+*?[\]{}()|^$\\])/g, "\\$1");
-    if (hostGroup.querySelector(`[data-g="${eid}"]`)) continue;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "ribbon-small ribbon-labelled";
@@ -373,18 +377,38 @@ export function attachRibbon(el) {
   el._ribbonCfg = null;
   Object.defineProperty(el, "ribbon", {
     configurable: true,
-    get() { return this._ribbonCfg; },
+    get() {
+      if (!this._ribbonCfg) return null;
+      return {
+        hide: [...this._ribbonCfg.hide],
+        add: [...this._ribbonCfg.add],
+      };
+    },
     set(v) {
-      if (!v) { this._ribbonCfg = null; return; }
-      this._ribbonCfg = {
-        hide: new Set(Array.isArray(v.hide) ? v.hide.map(String) : []),
+      if (!v) {
+        this._ribbonCfg = null;
+        if (el._emb) {
+          import("./embedded/index.js").then((m) => m.syncEmbeddedRibbon(el)).catch(() => {});
+        }
+        if (el._ch && el._ch.firstChild && el._d) {
+          void el.shellAction("ui").catch(() => {});
+        }
+        return;
+      }
+      const hideSrc =
+        v.hide && typeof v.hide !== "string" && typeof v.hide[Symbol.iterator] === "function"
+          ? v.hide
+          : [];
+      const cfg = {
+        hide: new Set(Array.from(hideSrc, String)),
         add: Array.isArray(v.add) ? v.add : [],
       };
+      this._ribbonCfg = cfg;
       // Apply immediately if chrome is already populated.
-      if (el._ch && el._ch.firstChild) applyRibbonToChrome(el._ch, this._ribbonCfg, el);
-      // Also inject into the embedded toolbar if it's already mounted.
-      if (el._emb && this._ribbonCfg.add.length) {
-        import("./embedded/index.js").then((m) => m.addEmbeddedHostBtns(el, this._ribbonCfg.add));
+      if (el._ch && el._ch.firstChild) applyRibbonToChrome(el._ch, cfg, el);
+      // Also sync the embedded toolbar (hide + add) if it's already mounted.
+      if (el._emb) {
+        import("./embedded/index.js").then((m) => m.syncEmbeddedRibbon(el)).catch(() => {});
       }
     },
   });

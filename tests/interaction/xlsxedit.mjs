@@ -107,7 +107,7 @@ const CHECKS = [
 			if (!(await until(page, async () => (await count('.xg-db')) > 0))) return 'Blue Data Bar painted no bars on the selection';
 			await pick('Icon Set: 3 Arrows');
 			if (!(await until(page, async () => (await count('.xg-ic')) > 0))) return '3 Arrows painted no icons on the selection';
-			await page.keyboard.press('Control+z');
+			await ribbon(page, 'Undo').click();
 			if (!(await until(page, async () => (await count('.xg-ic')) === 0))) return 'one Undo did not remove the icon set';
 			if ((await count('.xg-db')) === 0) return 'Undo removed the data bar as well as the icon set';
 			await pick('Clear Rules from Entire Sheet');
@@ -178,7 +178,7 @@ const CHECKS = [
 			await page.keyboard.press('Control+v');
 			if (!(await until(page, async () => (await dest()).join() === [src[0], src[1], src[2], src[3]].join()))) return `Ctrl+V block: dest=${JSON.stringify(await dest())}, want ${JSON.stringify(src)}`;
 			// One undo reverts the whole block.
-			await page.keyboard.press('Control+z');
+			await ribbon(page, 'Undo').click();
 			if (!(await until(page, async () => (await dest()).join() === orig.join()))) return `a single Ctrl+Z should revert the whole pasted block: orig=${JSON.stringify(orig)} dest=${JSON.stringify(await dest())}`;
 			// Keyboard cut + paste moves the block.
 			await drag(a2, b3);

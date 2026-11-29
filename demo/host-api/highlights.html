@@ -1,0 +1,85 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nitro XML · Host API — highlights</title>
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; margin: 0; display: flex; flex-direction: column; height: 100vh; }
+    #top { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid #ddd; background: #fafafa; }
+    #main { display: flex; flex: 1; min-height: 0; }
+    #mount { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+    nitro-xlsx, nitro-docx, nitro-pptx { flex: 1; min-height: 0; display: flex; }
+    #side { width: 260px; border-left: 1px solid #ddd; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+    #chat { height: 70px; font: 13px/1.4 system-ui; padding: 6px; border: 1px solid #ccc; }
+    #log { flex: 1; overflow: auto; font: 12px/1.4 monospace; white-space: pre-wrap; border: 1px solid #eee; padding: 6px; background: #fafafa; }
+  </style>
+</head>
+<body>
+  <div id="top">
+    <strong>Host API · highlights</strong>
+    <span id="status">loading…</span>
+  </div>
+  <div id="main">
+    <div id="mount"></div>
+    <div id="side">
+      <textarea id="chat" placeholder="Host chat — revealHighlight must leave focus here"></textarea>
+      <div id="log"></div>
+    </div>
+  </div>
+  <script type="module">
+    import { initCore, defineNitroXlsx, defineNitroDocx, defineNitroPptx } from "../nitro-xml/loader/index.js";
+    import { GRID_CSS } from "../xlsx-grid-css.js";
+
+    const FORMATS = {
+      xlsx: { tag: "nitro-xlsx", sample: "../samples/sample.xlsx" },
+      docx: { tag: "nitro-docx", sample: "../samples/notes.docx" },
+      pptx: { tag: "nitro-pptx", sample: "../samples/deck.pptx" },
+    };
+    const params = new URLSearchParams(location.search);
+    const fmt = FORMATS[params.get("f")] ? params.get("f") : "xlsx";
+    const info = FORMATS[fmt];
+
+    window.hostChanges = [];
+    window.hlClicks = [];
+    document.addEventListener("nitro-change", (e) => {
+      if (e.target && e.target.id === "viewer") window.hostChanges.push(e.detail);
+    }, true);
+    document.addEventListener("nitro-highlight-click", (e) => {
+      window.hlClicks.push(e.detail);
+    }, true);
+
+    await initCore({ fontSource: false });
+    defineNitroXlsx();
+    defineNitroDocx();
+    defineNitroPptx();
+
+    const el = document.createElement(info.tag);
+    el.id = "viewer";
+    el.setAttribute("readonly", params.get("readonly") === "true" ? "true" : "false");
+    el.setAttribute("mode", "embedded");
+    document.getElementById("mount").appendChild(el);
+    window.el = el;
+
+    if (fmt === "xlsx" && el.shadowRoot) {
+      const style = document.createElement("style");
+      style.dataset.demo = "grid";
+      style.textContent = GRID_CSS;
+      el.shadowRoot.appendChild(style);
+    }
+
+    const bytes = new Uint8Array(await (await fetch(info.sample)).arrayBuffer());
+    await el.loadBuffer(bytes, info.sample.split("/").pop());
+    if (fmt === "xlsx" && el.shadowRoot && !el.shadowRoot.querySelector("style[data-demo='grid']")) {
+      const style = document.createElement("style");
+      style.dataset.demo = "grid";
+      style.textContent = GRID_CSS;
+      el.shadowRoot.appendChild(style);
+    }
+    await el.document?.whenEditReady?.();
+    await el.document?.tick?.();
+    document.getElementById("status").textContent = "loaded";
+  </script>
+</body>
+</html>

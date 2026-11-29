@@ -28,6 +28,17 @@ export function mountNavPane(opts) {
   const tabs = [...pane.querySelectorAll('[role=tab]')];
   const panels = TABS.map((_, i) => pane.querySelector(`#nx-np-${i}`));
 
+  /** Surface async failures on the element's error event instead of dropping them. */
+  /** Read-only worker query: bypasses the mut-frame wrapper (which strips the payload) and never marks the doc dirty. */
+  async function hostRead(op, arg = '') {
+    const d = el.document;
+    d._events.flushNow();
+    const msg = await d._request('sa', () => d._worker.postMessage({ type: 'sa', op, arg }));
+    return JSON.parse(msg.result);
+  }
+
+  const report = (p) => p.catch((e) => el._emitError(e));
+
   let activeTab = 0;
   let headings = [];
   let currentBid = '';
@@ -42,8 +53,8 @@ export function mountNavPane(opts) {
       if (on && focus) t.focus();
     });
     panels.forEach((p, j) => { p.hidden = j !== i; });
-    if (i === 0) refreshHeadings();
-    else if (i === 1) refreshPages();
+    if (i === 0) void report(refreshHeadings());
+    else if (i === 1) void report(refreshPages());
     else if (i === 2) focusResultsSearch();
   }
 
@@ -64,10 +75,8 @@ export function mountNavPane(opts) {
   // ---- Headings tab ----
   async function refreshHeadings() {
     if (activeTab !== 0) return;
-    try {
-      const res = await act('nav-headings');
-      headings = (res && res.headings) || [];
-    } catch { headings = []; }
+    const res = await hostRead('nav-headings');
+    headings = (res && res.headings) || [];
     renderHeadings();
   }
 
@@ -85,26 +94,21 @@ export function mountNavPane(opts) {
 
   panels[0].addEventListener('click', (e) => {
     const b = e.target.closest('.nav-h-item');
-    if (b) jumpToBid(b.dataset.bid, b);
+    if (b) void report(jumpToBid(b.dataset.bid));
   });
-  panels[0].addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      const b = e.target.closest('.nav-h-item');
-      if (b) jumpToBid(b.dataset.bid, b);
-    }
-  });
+  // Items are <button>s, so Enter already fires the click handler above.
 
-  function jumpToBid(bid, btn) {
+  async function jumpToBid(bid) {
     if (!bid) return;
     currentBid = bid;
     // Update aria-current without full re-render
     panels[0].querySelectorAll('.nav-h-item').forEach((b) => {
       b.setAttribute('aria-current', b.dataset.bid === bid ? 'true' : 'false');
     });
-    // Scroll the WASM document view to the paragraph
+    // Move the model caret to the start of the heading, then scroll it into view.
+    await act('docx-caret', `${bid}:0:0`);
     const dom = el._r;
-    if (!dom) return;
-    const block = dom.querySelector(`[data-bid="${CSS.escape(bid)}"]`);
+    const block = dom && dom.querySelector(`[data-bid="${CSS.escape(bid)}"]`);
     if (block) {
       const domRect = dom.getBoundingClientRect();
       const blockRect = block.getBoundingClientRect();
@@ -113,46 +117,26 @@ export function mountNavPane(opts) {
   }
 
   // ---- Pages tab ----
-  function refreshPages() {
+  async function refreshPages() {
     if (activeTab !== 1) return;
-    const p = panels[1];
-    // Page count from the WASM chrome state tabs
-    const ch = el._ch;
-    const tb = ch ? [...ch.querySelectorAll('.t button')] : [];
-    const at = tb.findIndex((b) => b.getAttribute('aria-current') === 'true');
-    if (!tb.length) {
-      // Fallback: read from DOM attribute
-      const dom = el._r;
-      const pages = dom && dom.querySelector('.dve-print-pages');
-      const n = pages ? parseInt(pages.getAttribute('data-page-count'), 10) || 1 : 1;
-      p.innerHTML = Array.from({ length: n }, (_, i) =>
-        `<button type="button" class="nav-pg-item" data-pi="${i}"${i === 0 ? ' aria-current="true"' : ''}><span class="n">${i + 1}</span>Page ${i + 1}</button>`,
-      ).join('');
-    } else {
-      p.innerHTML = tb.map((b, i) =>
-        `<button type="button" class="nav-pg-item" data-g="${esc(b.dataset.g || String(i))}"${i === at ? ' aria-current="true"' : ''}><span class="n">${i + 1}</span>${esc(b.textContent || `Page ${i + 1}`)}</button>`,
-      ).join('');
-    }
+    const r = await act('ui');
+    const tabs = (r && r.ui && r.ui.tabs) || [];
+    panels[1].innerHTML = tabs.map((t, i) =>
+      `<button type="button" class="nav-pg-item" data-g="${t.index}"${t.active ? ' aria-current="true"' : ''}><span class="n">${i + 1}</span>${esc(t.name || `Page ${i + 1}`)}</button>`,
+    ).join('');
   }
 
+  async function jumpToPage(g) {
+    await act('sheet', g);
+    await refreshPages();
+    const page = el._r && el._r.querySelector('[data-nitro-current]');
+    if (page) el._r.scrollTop += page.getBoundingClientRect().top - el._r.getBoundingClientRect().top;
+  }
+
+  // Items are <button>s, so Enter already fires the click handler.
   panels[1].addEventListener('click', (e) => {
     const b = e.target.closest('.nav-pg-item');
-    if (!b) return;
-    // Navigate using the chrome tab's data-g or fallback index
-    const g = b.dataset.g;
-    const pi = b.dataset.pi;
-    if (g != null) void act('sheet', g);
-    else if (pi != null) void act('sheet', pi);
-  });
-  panels[1].addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      const b = e.target.closest('.nav-pg-item');
-      if (!b) return;
-      const g = b.dataset.g;
-      const pi = b.dataset.pi;
-      if (g != null) void act('sheet', g);
-      else if (pi != null) void act('sheet', pi);
-    }
+    if (b) void report(jumpToPage(b.dataset.g));
   });
 
   // ---- Results tab ----
@@ -214,16 +198,14 @@ export function mountNavPane(opts) {
     }
     await act('find-query', query);
     // Read ui state for status and matches
-    try {
-      const r = await act('ui');
-      const f = r && r.ui && r.ui.find;
-      if (f) {
-        statusSpan.textContent = f.status || (f.count ? `${f.count} result${f.count === 1 ? '' : 's'}` : query ? 'No results' : '');
-        const hasResults = f.count > 0;
-        prevBtn.disabled = !hasResults;
-        nextBtn.disabled = !hasResults;
-      }
-    } catch { /* ignore */ }
+    const r = await act('ui');
+    const f = r && r.ui && r.ui.find;
+    if (f) {
+      statusSpan.textContent = f.status || (f.count ? `${f.count} result${f.count === 1 ? '' : 's'}` : query ? 'No results' : '');
+      const hasResults = f.count > 0;
+      prevBtn.disabled = !hasResults;
+      nextBtn.disabled = !hasResults;
+    }
   }
 
   async function closeFindPane() {
@@ -242,29 +224,24 @@ export function mountNavPane(opts) {
   srchInput.addEventListener('input', async () => {
     const q = srchInput.value;
     lastQuery = q;
-    if (!q) {
-      await closeFindPane();
-      return;
-    }
-    await runFind(q);
+    await report(q ? runFind(q) : closeFindPane());
   });
 
   srchInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (!e.shiftKey) void act('find-next');
-      else void act('find-prev');
+      void report(act(e.shiftKey ? 'find-prev' : 'find-next'));
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      void closeFindPane();
+      void report(closeFindPane());
     }
     e.stopPropagation();
   });
   srchInput.addEventListener('keyup', (e) => e.stopPropagation());
 
-  nextBtn.addEventListener('click', () => void act('find-next'));
-  prevBtn.addEventListener('click', () => void act('find-prev'));
-  closeBtn.addEventListener('click', () => void closeFindPane());
+  nextBtn.addEventListener('click', () => void report(act('find-next')));
+  prevBtn.addEventListener('click', () => void report(act('find-prev')));
+  closeBtn.addEventListener('click', () => void report(closeFindPane()));
 
   function focusResultsSearch() {
     if (activeTab === 2) {
@@ -273,21 +250,22 @@ export function mountNavPane(opts) {
     }
   }
 
-  // ---- live update (MutationObserver on chrome) ----
+  // ---- live update: the chrome fragment re-renders after edits, style changes and undo ----
   const ch = el._ch;
   let moTimer = 0;
   function scheduleRefresh() {
     clearTimeout(moTimer);
     moTimer = setTimeout(() => {
-      if (activeTab === 0) refreshHeadings();
-      else if (activeTab === 1) refreshPages();
-      // Update current-page indicator on pages tab
-      updateCurrentPage();
+      if (activeTab === 0) void report(refreshHeadings());
+      else if (activeTab === 1) void report(refreshPages());
     }, 120);
   }
 
   const mo = new MutationObserver(scheduleRefresh);
   if (ch) mo.observe(ch, { childList: true, subtree: false });
+  // Layout settles after load and repaints replace the page container: page count and
+  // heading text change without the chrome fragment being re-rendered.
+  if (el._r) mo.observe(el._r, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['data-page-count'] });
 
   // Also observe DOM for heading position tracking
   const domEl = el._r;
@@ -322,18 +300,8 @@ export function mountNavPane(opts) {
     }, { passive: true });
   }
 
-  function updateCurrentPage() {
-    if (activeTab !== 1) return;
-    const c = el._ch;
-    const tb = c ? [...c.querySelectorAll('.t button')] : [];
-    const at = tb.findIndex((b) => b.getAttribute('aria-current') === 'true');
-    panels[1].querySelectorAll('.nav-pg-item').forEach((b, i) => {
-      b.setAttribute('aria-current', i === at ? 'true' : 'false');
-    });
-  }
-
   // Initial load
-  refreshHeadings();
+  void report(refreshHeadings());
 
   return {
     /** Switch to a named tab ('Headings', 'Pages', 'Results') and optionally focus. */
@@ -352,7 +320,7 @@ export function mountNavPane(opts) {
       mo.disconnect();
       clearTimeout(moTimer);
       clearTimeout(ioTimer);
-      if (findOpened) void act('find-close');
+      if (findOpened) void report(act('find-close'));
     },
   };
 }

@@ -20,14 +20,18 @@ const MIME = {
 	'.svg': 'image/svg+xml', '.png': 'image/png',
 	'.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 };
-const SHOTS = process.env.DOCX_NAV_SHOTS || '/workspace/nitro-nightly/qa-1125';
-const SHOTS_DOCS = join(ROOT, 'docs/screenshots/docx-navigation');
+const SHOTS = process.env.DOCX_NAV_SHOTS || join(ROOT, 'docs/pr-shots/639');
+const VIEWPORTS = [{ width: 1280, height: 800 }, { width: 1440, height: 900 }];
 
 function assemble(dir) {
 	rmSync(dir, { recursive: true, force: true });
 	mkdirSync(dir, { recursive: true });
 	cpSync(join(ROOT, 'demo'), dir, { recursive: true });
 	rmSync(join(dir, 'nitro-xml'), { recursive: true, force: true });
+	mkdirSync(join(dir, 'fixtures'), { recursive: true });
+	for (const f of ['poi-form_footnotes.docx', 'python-docx-sct-first-page-hdrftr.docx']) {
+		cpSync(join(ROOT, 'fixtures/real/docx', f), join(dir, 'fixtures', f));
+	}
 	const loader = join(dir, 'nitro-xml/loader');
 	cpSync(join(ROOT, 'packages/nitro-xml/loader'), loader, {
 		recursive: true,
@@ -67,6 +71,20 @@ async function openDocxFull(page, base) {
 	await page.waitForTimeout(500);
 }
 
+/** Replace the open document with a repo fixture (served from the assembled demo dir). */
+async function loadFixture(page, name) {
+	await page.evaluate(async (n) => {
+		const el = document.querySelector('nitro-docx');
+		const buf = await (await fetch(`./fixtures/${n}`)).arrayBuffer();
+		await el.loadBuffer(buf, n);
+	}, name);
+	await page.waitForFunction(() => {
+		const sr = document.querySelector('nitro-docx').shadowRoot;
+		return !!sr.querySelector('.dve-print-line');
+	}, null, { timeout: 30_000 });
+	await page.waitForTimeout(500);
+}
+
 /** Click the View tab, then the Navigation button. */
 async function clickNavButton(page) {
 	await page.click('button[role=tab][data-t=View]');
@@ -89,7 +107,6 @@ async function test(label, fn) {
 
 async function run() {
 	mkdirSync(SHOTS, { recursive: true });
-	mkdirSync(SHOTS_DOCS, { recursive: true });
 
 	const tmpDir = join(ROOT, '.tmp-docx-nav-test');
 	assemble(tmpDir);
@@ -100,14 +117,6 @@ async function run() {
 
 	try {
 		console.log('▶ docx Navigation pane (#607)');
-
-		// ---- screenshot: before (no nav pane) ----
-		{
-			const page = await ctx.newPage();
-			await openDocxFull(page, base);
-			await page.screenshot({ path: join(SHOTS, 'feature-607-before.png') });
-			await page.close();
-		}
 
 		// ---- open / close via View > Navigation ----
 		await test('opens nav pane via View > Navigation button', async () => {
@@ -124,7 +133,6 @@ async function run() {
 				return pane && !pane.hidden;
 			});
 			if (!navPaneVisible) throw new Error('nav-pane should be visible after click');
-			await page.screenshot({ path: join(SHOTS, 'feature-607-after.png') });
 			await page.close();
 		});
 
@@ -187,19 +195,18 @@ async function run() {
 			const navBtn = await page.$('button.rb[aria-label="Show or hide the Navigation pane"]');
 			await navBtn.click();
 			await page.waitForSelector('.nav-h-item, .nav-empty', { timeout: 8000 });
-			// Get scroll position before click
-			const scrollBefore = await page.evaluate(() => {
-				const el = document.querySelector('nitro-docx');
-				const sr = el && el.shadowRoot;
-				const r = sr && sr.querySelector('.r');
-				return r ? r.scrollTop : 0;
-			});
-			// Click the last heading (should scroll down)
 			const items = await page.$$('.nav-h-item');
-			if (items.length > 1) {
-				await items[items.length - 1].click();
-				await page.waitForTimeout(300);
-			}
+			if (items.length < 2) throw new Error('Need >= 2 headings');
+			const bid = await items[items.length - 1].getAttribute('data-bid');
+			await items[items.length - 1].click();
+			// The target block's top lands near the top of the document view.
+			await page.waitForFunction((id) => {
+				const el = document.querySelector('nitro-docx');
+				const b = el._r.querySelector(`[data-bid="${id}"]`);
+				if (!b) return false;
+				return Math.abs(b.getBoundingClientRect().top - el._r.getBoundingClientRect().top - 24) < 40
+					|| el._r.scrollTop + el._r.clientHeight >= el._r.scrollHeight - 1;
+			}, bid, { timeout: 3000 });
 			// Heading item should get aria-current
 			const hasCurrentHeading = await page.evaluate(() =>
 				!!document.querySelector('.nav-h-item[aria-current="true"]'),
@@ -244,13 +251,13 @@ async function run() {
 			await page.waitForTimeout(300);
 			const pageCount = await page.evaluate(() => document.querySelectorAll('.nav-pg-item').length);
 			if (pageCount < 1) throw new Error(`Expected at least 1 page item, got ${pageCount}`);
-			await page.screenshot({ path: join(SHOTS, 'feature-607-pages.png') });
 			await page.close();
 		});
 
 		await test('clicking a page item navigates to that page', async () => {
 			const page = await ctx.newPage();
 			await openDocxFull(page, base);
+			await loadFixture(page, 'python-docx-sct-first-page-hdrftr.docx');
 			await page.click('button[role=tab][data-t=View]');
 			await page.waitForTimeout(100);
 			const navBtn = await page.$('button.rb[aria-label="Show or hide the Navigation pane"]');
@@ -259,12 +266,14 @@ async function run() {
 			const pagesTabs = await page.$$('[role=tab].nav-tab');
 			await pagesTabs[1].click();
 			await page.waitForTimeout(300);
+			// Layout settles after load; the list follows the page tabs as they appear.
+			await page.waitForFunction(() => document.querySelectorAll('.nav-pg-item').length >= 2, null, { timeout: 10_000 });
 			const pgItems = await page.$$('.nav-pg-item');
-			if (pgItems.length > 0) {
-				await pgItems[0].click();
-				await page.waitForTimeout(200);
-			}
-			// No crash = pass
+			await pgItems[pgItems.length - 1].click();
+			await page.waitForFunction((n) => {
+				const items = document.querySelectorAll('.nav-pg-item');
+				return items[n - 1] && items[n - 1].getAttribute('aria-current') === 'true';
+			}, pgItems.length, { timeout: 5000 });
 			await page.close();
 		});
 
@@ -285,7 +294,7 @@ async function run() {
 				return panels.length >= 3 && !panels[2].hidden;
 			});
 			if (!resultsVisible) throw new Error('Results panel should be visible after Ctrl+F');
-			await page.screenshot({ path: join(SHOTS, 'feature-607-results.png') });
+			await page.waitForFunction(() => document.activeElement === document.querySelector('.nav-srch input'), null, { timeout: 2000 });
 			await page.close();
 		});
 
@@ -296,9 +305,11 @@ async function run() {
 			await page.waitForTimeout(500);
 			const input = await page.$('.nav-srch input');
 			if (!input) throw new Error('Search input not found in Results panel');
-			await input.fill('shipped');
-			await page.waitForTimeout(400);
-			// No crash = pass
+			await input.fill('Nitro');
+			await page.waitForFunction(() => {
+				const st = document.querySelector('.nav-srch-st');
+				return st && st.textContent.trim() !== '';
+			}, null, { timeout: 5000 });
 			await page.close();
 		});
 
@@ -325,36 +336,75 @@ async function run() {
 			await page.close();
 		});
 
-		// ---- empty state ----
-		await test('empty state shows message when document has no headings', async () => {
-			// Open without a document (drop state)
+		// ---- list follows edits and undo ----
+		await test('Headings list updates after typing and undo', async () => {
 			const page = await ctx.newPage();
 			await openDocxFull(page, base);
-			// Inject a fake nav-headings response with empty headings list
-			await page.evaluate(() => {
-				const el = document.querySelector('nitro-docx');
-				if (!el) return;
-				const orig = el.shellAction.bind(el);
-				el.shellAction = (op, arg) => {
-					if (op === 'nav-headings') return Promise.resolve(JSON.stringify({ headings: [] }));
-					return orig(op, arg);
-				};
-			});
-			await page.click('button[role=tab][data-t=View]');
-			await page.waitForTimeout(100);
-			const navBtn = await page.$('button.rb[aria-label="Show or hide the Navigation pane"]');
-			await navBtn.click();
-			await page.waitForTimeout(500);
-			const emptyMsg = await page.evaluate(() => !!document.querySelector('.nav-empty'));
-			if (!emptyMsg) throw new Error('Expected .nav-empty element when no headings');
+			await clickNavButton(page);
+			await page.waitForSelector('.nav-h-item', { timeout: 8000 });
+			const first = async () => page.$eval('.nav-h-item', (b) => b.textContent);
+			const before = await first();
+			// Click into the first heading in the document, go to line start, type.
+			const bid = await page.$eval('.nav-h-item', (b) => b.dataset.bid);
+			// Locators re-resolve after the document repaints; element handles would go stale.
+			await page.locator(`[data-bid="${bid}"] .dve-print-line`).first().click();
+			await page.keyboard.press('Home');
+			await page.keyboard.type('ZZ');
+			await page.waitForFunction((t) => document.querySelector('.nav-h-item').textContent !== t, before, { timeout: 5000 });
+			if (!(await first()).includes('ZZ')) throw new Error(`Heading text should include typed ZZ, got ${await first()}`);
+			await page.keyboard.press('Control+z');
+			await page.waitForFunction((t) => document.querySelector('.nav-h-item').textContent === t, before, { timeout: 5000 });
 			await page.close();
 		});
 
-		// Copy screenshots to docs/
-		for (const name of ['feature-607-before', 'feature-607-after', 'feature-607-pages', 'feature-607-results']) {
-			const src = join(SHOTS, `${name}.png`);
-			const dst = join(SHOTS_DOCS, `${name}.png`);
-			try { cpSync(src, dst); } catch { /* ignore if screenshot wasn't taken due to earlier failure */ }
+		// ---- empty state: a real document with no heading styles ----
+		await test('empty state shows message when document has no headings', async () => {
+			const page = await ctx.newPage();
+			await openDocxFull(page, base);
+			await loadFixture(page, 'python-docx-sct-first-page-hdrftr.docx');
+			await clickNavButton(page);
+			await page.waitForSelector('.nav-h-item, .nav-empty', { timeout: 8000 });
+			if (await page.$('.nav-h-item')) throw new Error('Fixture should have no headings');
+			if (!(await page.$('.nav-empty'))) throw new Error('Expected .nav-empty element when no headings');
+			await page.close();
+		});
+
+		// ---- Font and Paragraph stay at two rows (Home tab) ----
+		await test('Font and Paragraph groups stay <= 2 rows', async () => {
+			const page = await ctx.newPage();
+			await openDocxFull(page, base);
+			const rows = await page.evaluate(() => {
+				const sr = document.querySelector('nitro-docx').shadowRoot;
+				const root = document.querySelector('.nav-pane')?.getRootNode() || document;
+				const out = {};
+				for (const name of ['Font', 'Paragraph']) {
+					const g = document.querySelector(`.rg[aria-label="${name}"]`) || sr.querySelector(`.rg[aria-label="${name}"]`);
+					if (g) out[name] = g.querySelectorAll('.col2 .r1').length;
+				}
+				return out;
+			});
+			if (!rows.Font || !rows.Paragraph) throw new Error(`Font/Paragraph groups not found: ${JSON.stringify(rows)}`);
+			for (const [g, n] of Object.entries(rows)) if (n > 2) throw new Error(`${g} group has ${n} rows`);
+			await page.close();
+		});
+
+		// ---- screenshots for the PR at both required viewports ----
+		for (const vp of VIEWPORTS) {
+			const c = await browser.newContext({ viewport: vp });
+			const page = await c.newPage();
+			await openDocxFull(page, base);
+			await page.screenshot({ path: join(SHOTS, `before-${vp.width}x${vp.height}.png`) });
+			await clickNavButton(page);
+			await page.waitForSelector('.nav-h-item', { timeout: 8000 });
+			await page.screenshot({ path: join(SHOTS, `headings-${vp.width}x${vp.height}.png`) });
+			await page.click('[role=tab].nav-tab:nth-child(2)');
+			await page.waitForSelector('.nav-pg-item');
+			await page.screenshot({ path: join(SHOTS, `pages-${vp.width}x${vp.height}.png`) });
+			await page.keyboard.press('Control+f');
+			await page.waitForFunction(() => document.activeElement === document.querySelector('.nav-srch input'));
+			await page.screenshot({ path: join(SHOTS, `results-${vp.width}x${vp.height}.png`) });
+			await c.close();
+			ok(`screenshots ${vp.width}x${vp.height}`);
 		}
 
 	} finally {

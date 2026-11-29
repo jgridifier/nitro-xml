@@ -331,15 +331,15 @@ ${
   async function navToggle(openToTab) {
     const np = $(".nav-pane");
     if (!np) return;
-    const opening = np.hidden;
+    // Ctrl+F (openToTab) always shows the pane; only the View button toggles it closed.
+    const opening = np.hidden || !!openToTab;
     np.hidden = !opening;
     if (opening) {
       if (!navController) {
         const { mountNavPane } = await import("../docx-nav.js");
         const actNav = async (op, arg) => {
           const r = await act(op, arg);
-          if (!r) return null;
-          try { return typeof r === "string" ? JSON.parse(r) : r; } catch { return null; }
+          return r && (typeof r === "string" ? JSON.parse(r) : r);
         };
         navController = mountNavPane({ pane: np, el: o.el, act: actNav });
       }

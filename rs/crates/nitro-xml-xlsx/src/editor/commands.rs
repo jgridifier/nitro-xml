@@ -98,6 +98,40 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         _ => {}
     }
 
+    if let Some(cf) = id.strip_prefix("home.cf-") {
+        match cf {
+            "clear-selection" => {
+                return op(
+                    "clearConditionalFormats",
+                    json!({ "sheet": target.sheet, "range": cf_range(target) }),
+                    false,
+                    "Clear Rules",
+                );
+            }
+            "clear-sheet" => {
+                return op(
+                    "clearConditionalFormats",
+                    json!({ "sheet": target.sheet }),
+                    false,
+                    "Clear Rules",
+                );
+            }
+            preset if crate::cf::author::preset(preset).is_some() => {
+                return op(
+                    "addConditionalFormat",
+                    json!({
+                        "sheet": target.sheet,
+                        "range": cf_range(target),
+                        "preset": preset,
+                    }),
+                    false,
+                    "Conditional Formatting",
+                );
+            }
+            _ => {}
+        }
+    }
+
     let Some(patch) = style_patch(id, target, host) else {
         return MappedCommand::Unmapped;
     };
@@ -280,6 +314,17 @@ fn step_font_size(size: f64, grow: bool) -> f64 {
 }
 
 /// Cap a style range so a whole-sheet selection cannot intern a million xfs.
+/// The whole selection: unlike cell styles, a rule covers a range without touching every cell.
+fn cf_range(target: &SelectionTarget) -> String {
+    match parse_range(&target.range) {
+        Some(range) => crate::address::format_range(&range),
+        None => format_address(&CellAddress {
+            row: target.row,
+            col: target.col,
+        }),
+    }
+}
+
 fn style_range(target: &SelectionTarget) -> String {
     let fallback = format_address(&CellAddress {
         row: target.row,

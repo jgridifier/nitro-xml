@@ -174,6 +174,10 @@ export interface NitroOpenOptions {
   position?: NitroPositionInput;
   /** Opt-in: focus the editor after load. Same as the `autofocus` attribute. */
   focus?: boolean;
+  /** Opt-in for `loadUrl` of a read-only xlsx: read the zip directory with HTTP Range and fetch only
+   * the workbook parts and the active sheet (other sheets are absent from the preview). Falls back to
+   * the full download when the server ignores Range or hides Content-Range, and for editable elements. */
+  range?: boolean;
 }
 export class ShellViewerElement extends ViewerElement {
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */

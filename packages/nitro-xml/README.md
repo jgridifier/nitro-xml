@@ -250,6 +250,8 @@ Indices are zero-based, zoom is a percentage, and scroll offsets use CSS pixels.
 ```js
 const editor = document.querySelector('nitro-docx');
 await editor.loadUrl('/report.docx', { position: { page: 1, zoom: 100 } });
+// Read-only xlsx over a Range-capable store: fetch only the active sheet's bytes (#622 M1).
+await viewer.loadUrl('/big.xlsx', { range: true });
 const position = editor.getPosition();
 await editor.setPosition({ page: 2, scrollTop: 40 });
 await editor.loadFile(fileInput.files[0], 'report.docx', { position });

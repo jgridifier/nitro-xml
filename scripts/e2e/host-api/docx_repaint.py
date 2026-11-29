@@ -63,6 +63,13 @@ def check_repaint(page):
     # the bug caused flush_pending_body to overwrite the view with pre-edit bytes.
 
     # --- 1. Assert page count >= 2 BEFORE typing (fixture must really paginate). ---
+    # Lazy layout only advances per tick; drive it to completion through the public
+    # document.tick() so pagination does not depend on user interaction (the rAF loop
+    # idles once a tick has nothing to measure).
+    page.evaluate("""async () => {
+        const doc = document.querySelector('#viewer').document;
+        for (let i = 0; i < 20; i++) await doc.tick();
+    }""")
     page.wait_for_function(
         """() => {
             const root = document.querySelector('#viewer').shadowRoot;

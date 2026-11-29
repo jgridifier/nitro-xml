@@ -43,7 +43,7 @@ async function xlsxSel(el) {
  *  collapsed carets attach to the preceding run. */
 export function charOffsetToRunPos(charOff, runLens, isRangeStart = false) {
   if (!Array.isArray(runLens) || !runLens.length) {
-    return { run: 0, offset: Math.max(0, charOff) };
+    throw new Error("getSelection: run lengths missing or empty; cannot map offset to a run index");
   }
   let lastNonEmpty = -1;
   for (let i = 0; i < runLens.length; i++) {
@@ -69,14 +69,14 @@ export function charOffsetToRunPos(charOff, runLens, isRangeStart = false) {
  *  `{ paragraph, run, offset }`. */
 export function shapeOffsetToParaRunPos(offset, paragraphs, isRangeStart = false) {
   if (!Array.isArray(paragraphs) || !paragraphs.length) {
-    return { paragraph: 0, run: 0, offset: Math.max(0, offset) };
+    throw new Error("getSelection: shape paragraph run lengths missing; cannot map offset to a run index");
   }
   let acc = 0;
   for (let pi = 0; pi < paragraphs.length; pi++) {
     const runs = paragraphs[pi] || [];
     let pLen = 0;
     for (const n of runs) pLen += n || 0;
-    if (offset <= acc + pLen || pi === paragraphs.length - 1) {
+    if (offset <= acc + pLen) {
       const { run, offset: rOff } = charOffsetToRunPos(
         Math.max(0, offset - acc),
         runs,
@@ -86,7 +86,7 @@ export function shapeOffsetToParaRunPos(offset, paragraphs, isRangeStart = false
     }
     acc += pLen + 1; // '\n' separator between paragraphs
   }
-  return { paragraph: 0, run: 0, offset: Math.max(0, offset) };
+  throw new Error(`getSelection: shape offset ${offset} is out of range for the paragraph run lengths`);
 }
 
 async function docxSel(el) {

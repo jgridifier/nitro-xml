@@ -82,4 +82,16 @@ describe("getSelection() shape mapping", () => {
     // Single-paragraph single-run shape ("Nitro XML").
     assert.deepEqual(shapeOffsetToParaRunPos(4, [[9]], false), { paragraph: 0, run: 0, offset: 4 });
   });
+
+  it("charOffsetToRunPos throws when run lengths are missing or empty", () => {
+    // Catches: silently reporting run 0 when the engine returned no run lengths (#615).
+    assert.throws(() => charOffsetToRunPos(3, undefined, true), /run lengths missing or empty/);
+    assert.throws(() => charOffsetToRunPos(3, [], false), /run lengths missing or empty/);
+  });
+
+  it("shapeOffsetToParaRunPos throws on missing run lengths or out-of-range offset", () => {
+    // Catches: silently falling back to run 0 for out-of-range pptx offsets (#615).
+    assert.throws(() => shapeOffsetToParaRunPos(1, undefined, true), /run lengths missing/);
+    assert.throws(() => shapeOffsetToParaRunPos(10, [[9]], false), /out of range/);
+  });
 });

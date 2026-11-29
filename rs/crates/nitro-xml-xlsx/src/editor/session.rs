@@ -338,8 +338,8 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{paint_grid_frame_with_hints, EditorPaintHints, GridPaintViewport};
     use crate::model::ConditionalRule;
+    use crate::render::{paint_grid_frame_with_hints, EditorPaintHints, GridPaintViewport};
     use crate::styles::style_at;
     use serde_json::json;
     use std::path::Path;
@@ -540,11 +540,20 @@ mod tests {
 
     fn cf_part(bytes: &[u8], part: &str) -> String {
         let mut package = nitro_xml_opc::opc::Package::open(bytes).expect("package");
-        package.text(part).expect("text").expect("part exists").to_owned()
+        package
+            .text(part)
+            .expect("text")
+            .expect("part exists")
+            .to_owned()
     }
 
     fn cf_target(range: &str) -> SelectionTarget {
-        SelectionTarget { sheet: 0, row: 0, col: 0, range: range.into() }
+        SelectionTarget {
+            sheet: 0,
+            row: 0,
+            col: 0,
+            range: range.into(),
+        }
     }
 
     #[test]
@@ -554,17 +563,36 @@ mod tests {
         let bytes = cells_1k();
         let carried = "<conditionalFormatting sqref=\"B1:T10\"><cfRule type=\"colorScale\" priority=\"1\"><colorScale><cfvo type=\"min\"/><cfvo type=\"max\"/><color rgb=\"FFF8696B\"/><color rgb=\"FF63BE7B\"/></colorScale></cfRule></conditionalFormatting>";
         let mut session = EditorSession::open(&bytes).expect("open");
-        assert_eq!(session.host().sheet(0).unwrap().conditional_formats.len(), 1);
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            1
+        );
 
-        session.dispatch_chrome("home.cf-bar-blue", &cf_target("U1:U20")).expect("data bar");
-        session.dispatch_chrome("home.cf-top10-items", &cf_target("V1:V20")).expect("top 10");
-        assert_eq!(session.host().sheet(0).unwrap().conditional_formats.len(), 3);
+        session
+            .dispatch_chrome("home.cf-bar-blue", &cf_target("U1:U20"))
+            .expect("data bar");
+        session
+            .dispatch_chrome("home.cf-top10-items", &cf_target("V1:V20"))
+            .expect("top 10");
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            3
+        );
 
         let saved = session.save(&bytes).expect("save");
         let sheet = cf_part(&saved, "xl/worksheets/sheet1.xml");
-        assert!(sheet.contains(carried), "carried block must stay byte-identical");
-        assert!(sheet.contains("sqref=\"U1:U20\"><cfRule type=\"dataBar\" priority=\"2\">"), "{sheet}");
-        assert!(sheet.contains("type=\"top10\" dxfId=\"0\" priority=\"3\" rank=\"10\""), "{sheet}");
+        assert!(
+            sheet.contains(carried),
+            "carried block must stay byte-identical"
+        );
+        assert!(
+            sheet.contains("sqref=\"U1:U20\"><cfRule type=\"dataBar\" priority=\"2\">"),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains("type=\"top10\" dxfId=\"0\" priority=\"3\" rank=\"10\""),
+            "{sheet}"
+        );
         assert!(cf_part(&saved, "xl/styles.xml").contains("<dxfs count=\"1\"><dxf>"));
 
         let reopened = XlsxHost::open(&saved).expect("reopen");
@@ -577,12 +605,27 @@ mod tests {
             other => panic!("expected top10, got {other:?}"),
         }
 
-        session.dispatch_chrome("edit.undo", &cf_target("V1")).expect("undo");
-        assert_eq!(session.host().sheet(0).unwrap().conditional_formats.len(), 2);
-        session.dispatch_chrome("edit.undo", &cf_target("V1")).expect("undo");
-        assert_eq!(session.host().sheet(0).unwrap().conditional_formats.len(), 1);
-        session.dispatch_chrome("edit.redo", &cf_target("V1")).expect("redo");
-        assert_eq!(session.host().sheet(0).unwrap().conditional_formats.len(), 2);
+        session
+            .dispatch_chrome("edit.undo", &cf_target("V1"))
+            .expect("undo");
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            2
+        );
+        session
+            .dispatch_chrome("edit.undo", &cf_target("V1"))
+            .expect("undo");
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            1
+        );
+        session
+            .dispatch_chrome("edit.redo", &cf_target("V1"))
+            .expect("redo");
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            2
+        );
     }
 
     #[test]
@@ -591,16 +634,33 @@ mod tests {
         // part of a rule outside the selection, or Clear Rules from Entire Sheet keeping blocks.
         let bytes = cells_1k();
         let mut session = EditorSession::open(&bytes).expect("open");
-        session.dispatch_chrome("home.cf-clear-selection", &cf_target("B1:T5")).expect("clear");
+        session
+            .dispatch_chrome("home.cf-clear-selection", &cf_target("B1:T5"))
+            .expect("clear");
         let saved = session.save(&bytes).expect("save");
         let sheet = cf_part(&saved, "xl/worksheets/sheet1.xml");
-        assert!(sheet.contains("<conditionalFormatting sqref=\"B6:T10\">"), "{sheet}");
+        assert!(
+            sheet.contains("<conditionalFormatting sqref=\"B6:T10\">"),
+            "{sheet}"
+        );
 
-        session.dispatch_chrome("home.cf-clear-sheet", &cf_target("A1")).expect("clear sheet");
-        assert!(session.host().sheet(0).unwrap().conditional_formats.is_empty());
+        session
+            .dispatch_chrome("home.cf-clear-sheet", &cf_target("A1"))
+            .expect("clear sheet");
+        assert!(session
+            .host()
+            .sheet(0)
+            .unwrap()
+            .conditional_formats
+            .is_empty());
         let saved = session.save(&bytes).expect("save");
         assert!(!cf_part(&saved, "xl/worksheets/sheet1.xml").contains("conditionalFormatting"));
-        session.dispatch_chrome("edit.undo", &cf_target("A1")).expect("undo");
-        assert_eq!(session.host().sheet(0).unwrap().conditional_formats.len(), 1);
+        session
+            .dispatch_chrome("edit.undo", &cf_target("A1"))
+            .expect("undo");
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            1
+        );
     }
 }

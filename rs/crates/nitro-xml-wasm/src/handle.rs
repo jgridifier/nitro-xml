@@ -1767,7 +1767,15 @@ impl Handle {
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Applied { structure: s }) => {
                         structure = s;
                     }
-                    Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) | Err(_) => {}
+                    Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) => {}
+                    // A rule that cannot be authored (e.g. a partial clear of a formula rule) must say so.
+                    Err(e) if id.starts_with("home.cf-") => {
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "cf_failed",
+                            e.to_string(),
+                        )));
+                    }
+                    Err(_) => {}
                 }
             } else if self.pptx.is_some() || self.docx.is_some() {
                 match self.dispatch_office_command(id)? {

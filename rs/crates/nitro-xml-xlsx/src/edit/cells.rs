@@ -425,8 +425,14 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
                         message: format!("addConditionalFormat missing {key}"),
                     })
             };
-            h.cf_apply(sheet, CfOp::Add { range: text("range")?, preset: text("preset")? })
-                .map_err(|message| EditError::Other { message })?;
+            h.cf_apply(
+                sheet,
+                CfOp::Add {
+                    range: text("range")?,
+                    preset: text("preset")?,
+                },
+            )
+            .map_err(|message| EditError::Other { message })?;
             Ok(ChangeSet::new(ChangeKind::Format, "addConditionalFormat").with_sheet(sheet))
         }),
     );
@@ -435,7 +441,10 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
             |host, args| {
                 let h = host_mut(host)?;
                 let sheet = arg_u32(args, "sheet")?;
-                let range = args.get("range").and_then(|v| v.as_str()).map(str::to_owned);
+                let range = args
+                    .get("range")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
                 h.cf_apply(sheet, CfOp::Clear { range })
                     .map_err(|message| EditError::Other { message })?;
                 Ok(ChangeSet::new(ChangeKind::Format, "clearConditionalFormats").with_sheet(sheet))

@@ -82,6 +82,40 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.conditional-format-presets',
+		// Catches: Home > Conditional Formatting being a dead stub (menu never opens, or a preset paints nothing),
+		// one rule needing several Undos, or Clear Rules from Entire Sheet leaving bars/icons behind.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const count = (sel) => inEl(page, 'xlsx', (el, sr, s) => sr.querySelectorAll(s).length, sel);
+			const pick = async (name) => {
+				await page.locator('button[aria-haspopup="menu"][aria-label^="Conditional Formatting"]').click();
+				await page.getByRole('menuitem', { name, exact: true }).click();
+			};
+			// Select a block of numbers (columns B..C, rows 3..9).
+			const a = at(g, 1, 2), b = at(g, 2, 8);
+			await page.mouse.move(a.x, a.y);
+			await page.mouse.down();
+			await page.mouse.move(b.x, b.y, { steps: 4 });
+			await page.mouse.up();
+			await sleep(page, 200);
+			await pick('Clear Rules from Entire Sheet');
+			await sleep(page, 300);
+			const [bars0, icons0] = [await count('.xg-db'), await count('.xg-ic')];
+			if (bars0 || icons0) return `Clear Rules from Entire Sheet left ${bars0} bars and ${icons0} icons`;
+			await pick('Data Bar: Blue');
+			if (!(await until(page, async () => (await count('.xg-db')) > 0))) return 'Blue Data Bar painted no bars on the selection';
+			await pick('Icon Set: 3 Arrows');
+			if (!(await until(page, async () => (await count('.xg-ic')) > 0))) return '3 Arrows painted no icons on the selection';
+			await page.keyboard.press('Control+z');
+			if (!(await until(page, async () => (await count('.xg-ic')) === 0))) return 'one Undo did not remove the icon set';
+			if ((await count('.xg-db')) === 0) return 'Undo removed the data bar as well as the icon set';
+			await pick('Clear Rules from Entire Sheet');
+			if (!(await until(page, async () => (await count('.xg-db')) === 0))) return 'Clear Rules from Entire Sheet left data bars';
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.tab-navigation',
 		// Catches: Tab not moving the active cell, WebKit focus leaving the grid on Tab (every later key dead), Enter after a Tab run not returning to the start column, Ctrl+Home doing nothing.
 		fn: async (page) => {

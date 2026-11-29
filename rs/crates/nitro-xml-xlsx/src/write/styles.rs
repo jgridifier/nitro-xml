@@ -157,10 +157,19 @@ impl<'a> StyleWriter<'a> {
         let mut items: Vec<String> = self
             .dxfs
             .as_deref()
-            .map(|raw| direct_child_xml(raw).into_iter().map(|(_, xml)| xml).collect())
+            .map(|raw| {
+                direct_child_xml(raw)
+                    .into_iter()
+                    .map(|(_, xml)| xml)
+                    .collect()
+            })
             .unwrap_or_default();
         items.extend(extra.iter().map(|x| (*x).to_owned()));
-        self.dxfs = Some(format!("<dxfs count=\"{}\">{}</dxfs>", items.len(), items.concat()));
+        self.dxfs = Some(format!(
+            "<dxfs count=\"{}\">{}</dxfs>",
+            items.len(),
+            items.concat()
+        ));
     }
 
     fn num_fmt_id(&mut self, code: &str) -> u32 {

@@ -7,11 +7,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use nitro_xml_opc::edit::{EditHost, EditScope, HostSnapshot};
 use serde_json::{json, Map, Value};
 
+use crate::cf::author::{self as cf_author, CfOp};
 use crate::model::{
     ActiveWorksheet, CellAddress, CellRange, ColumnInfo, DataValidation, DefinedName, DumpCell,
     DumpCellValue, FreezePane, HyperlinkInfo, RowInfo, SheetSelection, SheetView, WorkbookSlice,
 };
-use crate::cf::author::{self as cf_author, CfOp};
 use crate::styles::style_at;
 use crate::workbook::{load_workbook_meta, parse_all_worksheets};
 
@@ -257,7 +257,12 @@ impl XlsxHost {
         Value::Object(
             self.cf_ops
                 .iter()
-                .map(|(id, ops)| (id.to_string(), Value::Array(ops.iter().map(CfOp::to_json).collect())))
+                .map(|(id, ops)| {
+                    (
+                        id.to_string(),
+                        Value::Array(ops.iter().map(CfOp::to_json).collect()),
+                    )
+                })
                 .collect(),
         )
     }
@@ -270,7 +275,10 @@ impl XlsxHost {
         for (key, list) in snap {
             let id: u32 = key.parse().map_err(|_| format!("bad cf sheet id {key}"))?;
             let list = list.as_array().ok_or("cf ops must be an array")?;
-            ops_by_id.insert(id, list.iter().map(CfOp::from_json).collect::<Result<_, _>>()?);
+            ops_by_id.insert(
+                id,
+                list.iter().map(CfOp::from_json).collect::<Result<_, _>>()?,
+            );
         }
         let ids: Vec<u32> = self.cf_base.keys().copied().collect();
         for id in ids {

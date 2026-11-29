@@ -24,13 +24,23 @@ const DXF_LIGHT_RED: &str = "<dxf><font><color rgb=\"FF9C0006\"/></font><fill><p
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
-    Top10 { percent: bool, bottom: bool },
-    AboveAverage { below: bool },
-    Duplicates { duplicate: bool },
+    Top10 {
+        percent: bool,
+        bottom: bool,
+    },
+    AboveAverage {
+        below: bool,
+    },
+    Duplicates {
+        duplicate: bool,
+    },
     DataBar(&'static str),
     /// Colour codes (see [`scale_color`]), two or three of them.
     ColorScale(&'static str),
-    IconSet { name: &'static str, count: u8 },
+    IconSet {
+        name: &'static str,
+        count: u8,
+    },
 }
 
 /// A preset the Home > Styles > Conditional Formatting menu can apply.
@@ -42,10 +52,22 @@ pub struct Preset {
 /// Preset by menu id suffix (`home.cf-<id>`), or `None` for an unknown id.
 pub fn preset(id: &str) -> Option<Preset> {
     let kind = match id {
-        "top10-items" => Kind::Top10 { percent: false, bottom: false },
-        "top10-percent" => Kind::Top10 { percent: true, bottom: false },
-        "bottom10-items" => Kind::Top10 { percent: false, bottom: true },
-        "bottom10-percent" => Kind::Top10 { percent: true, bottom: true },
+        "top10-items" => Kind::Top10 {
+            percent: false,
+            bottom: false,
+        },
+        "top10-percent" => Kind::Top10 {
+            percent: true,
+            bottom: false,
+        },
+        "bottom10-items" => Kind::Top10 {
+            percent: false,
+            bottom: true,
+        },
+        "bottom10-percent" => Kind::Top10 {
+            percent: true,
+            bottom: true,
+        },
         "above-average" => Kind::AboveAverage { below: false },
         "below-average" => Kind::AboveAverage { below: true },
         "duplicate" => Kind::Duplicates { duplicate: true },
@@ -68,14 +90,38 @@ pub fn preset(id: &str) -> Option<Preset> {
         "scale-gw" => Kind::ColorScale("gw"),
         "scale-gy" => Kind::ColorScale("gy"),
         "scale-yg" => Kind::ColorScale("yg"),
-        "icons-3arrows" => Kind::IconSet { name: "3Arrows", count: 3 },
-        "icons-3lights" => Kind::IconSet { name: "3TrafficLights1", count: 3 },
-        "icons-3symbols" => Kind::IconSet { name: "3Symbols", count: 3 },
-        "icons-3flags" => Kind::IconSet { name: "3Flags", count: 3 },
-        "icons-4arrows" => Kind::IconSet { name: "4Arrows", count: 4 },
-        "icons-5arrows" => Kind::IconSet { name: "5Arrows", count: 5 },
-        "icons-5rating" => Kind::IconSet { name: "5Rating", count: 5 },
-        "icons-5quarters" => Kind::IconSet { name: "5Quarters", count: 5 },
+        "icons-3arrows" => Kind::IconSet {
+            name: "3Arrows",
+            count: 3,
+        },
+        "icons-3lights" => Kind::IconSet {
+            name: "3TrafficLights1",
+            count: 3,
+        },
+        "icons-3symbols" => Kind::IconSet {
+            name: "3Symbols",
+            count: 3,
+        },
+        "icons-3flags" => Kind::IconSet {
+            name: "3Flags",
+            count: 3,
+        },
+        "icons-4arrows" => Kind::IconSet {
+            name: "4Arrows",
+            count: 4,
+        },
+        "icons-5arrows" => Kind::IconSet {
+            name: "5Arrows",
+            count: 5,
+        },
+        "icons-5rating" => Kind::IconSet {
+            name: "5Rating",
+            count: 5,
+        },
+        "icons-5quarters" => Kind::IconSet {
+            name: "5Quarters",
+            count: 5,
+        },
         _ => return None,
     };
     Some(Preset { kind })
@@ -150,14 +196,17 @@ impl Preset {
 
     /// The rule as the painter reads it, parsed from the same markup that is saved.
     fn model_rule(&self, priority: i32) -> Result<ConditionalRule, String> {
-        let xml = self
-            .rule_xml(priority, 0)
-            .replacen("<cfRule", &format!("<cfRule xmlns=\"{}\"", ns::X), 1);
+        let xml = self.rule_xml(priority, 0).replacen(
+            "<cfRule",
+            &format!("<cfRule xmlns=\"{}\"", ns::X),
+            1,
+        );
         let doc = parse_xml_str(&xml).map_err(|e| format!("generated cfRule: {e:?}"))?;
         let dxfs: Vec<DifferentialStyle> = match self.dxf_xml() {
             Some(dxf) => {
-                let doc = parse_xml_str(&dxf.replacen("<dxf", &format!("<dxf xmlns=\"{}\"", ns::X), 1))
-                    .map_err(|e| format!("generated dxf: {e:?}"))?;
+                let doc =
+                    parse_xml_str(&dxf.replacen("<dxf", &format!("<dxf xmlns=\"{}\"", ns::X), 1))
+                        .map_err(|e| format!("generated dxf: {e:?}"))?;
                 vec![parse_dxf(&doc.root, &HashMap::new(), None)]
             }
             None => Vec::new(),
@@ -190,7 +239,9 @@ impl CfOp {
                 range: text("range").ok_or("cf add op missing range")?,
                 preset: text("preset").ok_or("cf add op missing preset")?,
             }),
-            Some("clear") => Ok(CfOp::Clear { range: text("range") }),
+            Some("clear") => Ok(CfOp::Clear {
+                range: text("range"),
+            }),
             other => Err(format!("unknown cf op {other:?}")),
         }
     }
@@ -257,7 +308,11 @@ fn subtract(range: &CellRange, cut: &CellRange) -> Vec<CellRange> {
 }
 
 fn top_left(ranges: &[CellRange]) -> Option<(u32, u32)> {
-    ranges.iter().map(|r| r.start.row).min().zip(ranges.iter().map(|r| r.start.col).min())
+    ranges
+        .iter()
+        .map(|r| r.start.row)
+        .min()
+        .zip(ranges.iter().map(|r| r.start.col).min())
 }
 
 /// Ranges left after clearing `cut` (the whole sheet when `None`); `None` when nothing is left.
@@ -271,7 +326,11 @@ fn clip(ranges: &[CellRange], cut: Option<&[CellRange]>) -> Option<Vec<CellRange
 }
 
 fn sqref_of(ranges: &[CellRange]) -> String {
-    ranges.iter().map(format_range).collect::<Vec<_>>().join(" ")
+    ranges
+        .iter()
+        .map(format_range)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn parse_target(range: &str) -> Result<Vec<CellRange>, String> {
@@ -288,12 +347,16 @@ fn is_anchored(rule: &ConditionalRule) -> bool {
 }
 
 /// The painter's blocks after `ops`: `base` is the model as opened.
-pub fn apply_ops(base: &[ConditionalFormat], ops: &[CfOp]) -> Result<Vec<ConditionalFormat>, String> {
+pub fn apply_ops(
+    base: &[ConditionalFormat],
+    ops: &[CfOp],
+) -> Result<Vec<ConditionalFormat>, String> {
     let mut blocks = base.to_vec();
     for op in ops {
         match op {
             CfOp::Add { range, preset: id } => {
-                let preset = preset(id).ok_or_else(|| format!("unknown conditional-format preset {id:?}"))?;
+                let preset = preset(id)
+                    .ok_or_else(|| format!("unknown conditional-format preset {id:?}"))?;
                 let ranges = parse_target(range)?;
                 let priority = blocks
                     .iter()
@@ -322,7 +385,10 @@ pub fn apply_ops(base: &[ConditionalFormat], ops: &[CfOp]) -> Result<Vec<Conditi
                                 .into(),
                         );
                     }
-                    next.push(ConditionalFormat { ranges: left, rules: block.rules });
+                    next.push(ConditionalFormat {
+                        ranges: left,
+                        rules: block.rules,
+                    });
                 }
                 blocks = next;
             }
@@ -376,7 +442,8 @@ pub fn rewrite_blocks(
     for op in ops {
         match op {
             CfOp::Add { range, preset: id } => {
-                let preset = preset(id).ok_or_else(|| format!("unknown conditional-format preset {id:?}"))?;
+                let preset = preset(id)
+                    .ok_or_else(|| format!("unknown conditional-format preset {id:?}"))?;
                 let ranges = parse_target(range)?;
                 priority += 1;
                 blocks.push(format!(
@@ -446,8 +513,18 @@ mod tests {
         // Catches: a preset whose generated cfRule the reader drops (unknown type or attribute),
         // which would save fine but never paint.
         for id in [
-            "top10-items", "bottom10-percent", "above-average", "below-average", "duplicate", "unique",
-            "bar-blue", "bar-purple", "scale-gyr", "scale-wr", "icons-3arrows", "icons-5quarters",
+            "top10-items",
+            "bottom10-percent",
+            "above-average",
+            "below-average",
+            "duplicate",
+            "unique",
+            "bar-blue",
+            "bar-purple",
+            "scale-gyr",
+            "scale-wr",
+            "icons-3arrows",
+            "icons-5quarters",
         ] {
             let rule = preset(id).expect(id).model_rule(1).expect(id);
             assert!(!matches!(rule, ConditionalRule::Other { .. }), "{id}");
@@ -457,8 +534,17 @@ mod tests {
     #[test]
     fn new_rules_rank_below_carried_rules() {
         // Catches: an authored rule reusing priority 1 and overriding a rule the file already had.
-        let ops = [CfOp::Add { range: "A1:A9".into(), preset: "bar-blue".into() }];
-        let out = rewrite_blocks(Vec::new(), &ops, 0, max_priority(" priority=\"4\" priority=\"2\"")).unwrap();
+        let ops = [CfOp::Add {
+            range: "A1:A9".into(),
+            preset: "bar-blue".into(),
+        }];
+        let out = rewrite_blocks(
+            Vec::new(),
+            &ops,
+            0,
+            max_priority(" priority=\"4\" priority=\"2\""),
+        )
+        .unwrap();
         assert!(out[0].contains("priority=\"5\""), "{}", out[0]);
     }
 
@@ -467,7 +553,9 @@ mod tests {
         // Catches: Clear Rules re-serialising blocks it did not change (round-trip must be identical).
         let keep = "<conditionalFormatting sqref=\"E1:E5\" xr:uid=\"{X}\"><cfRule type=\"dataBar\" priority=\"1\"><dataBar><cfvo type=\"min\"/></dataBar></cfRule></conditionalFormatting>".to_owned();
         let cut = "<conditionalFormatting sqref=\"A1:A5 C1:C5\"><cfRule type=\"top10\" priority=\"2\"/></conditionalFormatting>".to_owned();
-        let ops = [CfOp::Clear { range: Some("A1:A5".into()) }];
+        let ops = [CfOp::Clear {
+            range: Some("A1:A5".into()),
+        }];
         let out = rewrite_blocks(vec![keep.clone(), cut], &ops, 0, 2).unwrap();
         assert_eq!(out[0], keep);
         assert!(out[1].contains("sqref=\"C1:C5\""), "{}", out[1]);

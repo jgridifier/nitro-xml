@@ -409,6 +409,31 @@ mod tests {
     }
 
     #[test]
+    fn f2_begin_edit_seeds_integer_without_point_zero() {
+        // Catches: F2 seeding `16.0` so typing `9` stored 16.09 instead of 169 (#599).
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let target = SelectionTarget::cell(0, 0, 0);
+        session
+            .apply_raw(
+                "setCellInput",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 0, "text": "16"}),
+            )
+            .expect("set 16");
+        session.begin_edit(&target, None).expect("begin edit");
+        assert_eq!(session.cell().text(), "16");
+        session.cancel_edit();
+        session
+            .apply_raw(
+                "setCellInput",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 0, "text": "2.5"}),
+            )
+            .expect("set 2.5");
+        session.begin_edit(&target, None).expect("begin edit");
+        assert_eq!(session.cell().text(), "2.5");
+    }
+
+    #[test]
     fn home_bold_applies_style_and_undoes() {
         // Catches: ribbon home.bold must run applyStyle on the selection, not stay a chrome stub.
         let bytes = cells_1k();

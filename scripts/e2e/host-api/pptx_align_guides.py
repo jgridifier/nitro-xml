@@ -40,8 +40,9 @@ def boxes(page):
     rects = page.evaluate("""() => [...document.querySelector('nitro-pptx').shadowRoot
         .querySelectorAll('.pptxv-text')].map(e => { const b = e.getBoundingClientRect();
         return {x: b.x, y: b.y, w: b.width, h: b.height}; })""")
-    body = sorted([r for r in rects if r["y"] > 480], key=lambda r: r["x"])
-    assert len(body) == 3, f"expected three card bodies, got {rects}"
+    # Document order: title, then header and body for each card.
+    body = rects[2::2]
+    assert len(rects) == 7 and len(body) == 3, f"expected three card bodies, got {rects}"
     return body
 
 

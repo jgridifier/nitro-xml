@@ -597,12 +597,19 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
     cmd(&["Mod+5"], "1.5 line spacing", "home.line-spacing-1-5"),
 ];
 
+/// PowerPoint shortcuts; each id is the ribbon command of the same name.
+/// Ctrl+M is New Slide here, not Word's Increase Indent (#527).
+const PPTX_SHORTCUTS: &[Shortcut] = &[
+    cmd(&["Mod+M"], "New Slide", "insert.slide"),
+    cmd(&["Mod+D"], "Duplicate", "home.duplicate"),
+];
+
 /// Shortcut tables live for one format: `xlsx` gets the Excel table, `docx` the shared Office
-/// keys plus the Word paragraph keys, `pptx` the shared Office keys.
+/// keys plus the Word paragraph keys, `pptx` the shared Office keys plus the PowerPoint keys.
 pub fn shortcut_tables(format: &str) -> [&'static [Shortcut]; 2] {
     match format {
         "docx" => [OFFICE_SHORTCUTS, WORD_SHORTCUTS],
-        "pptx" => [OFFICE_SHORTCUTS, &[]],
+        "pptx" => [OFFICE_SHORTCUTS, PPTX_SHORTCUTS],
         _ => [SHORTCUTS, &[]],
     }
 }
@@ -714,6 +721,26 @@ mod tests {
             }
         }
         assert_eq!(command_for("pptx", "1", "Digit1", false), None);
+    }
+
+    #[test]
+    fn pptx_new_slide_and_duplicate_keys() {
+        // Catches: Ctrl+M / Ctrl+D doing nothing in the PowerPoint editor because the
+        // pptx chrome table only carried the shared Office keys (#527).
+        assert_eq!(
+            command_for("pptx", "m", "KeyM", false),
+            Some("insert.slide")
+        );
+        assert_eq!(
+            command_for("pptx", "d", "KeyD", false),
+            Some("home.duplicate")
+        );
+        // No cross-talk: Word keeps Ctrl+M as indent, Excel keeps Ctrl+D as fill down.
+        assert_eq!(command_for("docx", "m", "KeyM", false), Some("home.indent"));
+        assert_eq!(
+            command_for("xlsx", "d", "KeyD", false),
+            Some("home.fill-down")
+        );
     }
 
     #[test]

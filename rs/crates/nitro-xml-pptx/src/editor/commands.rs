@@ -125,7 +125,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("table.delete-column", "Delete Column", None, true),
     pptx_cmd!("table.cell-text", "Cell Text", None, true),
     pptx_cmd!("table.delete", "Delete Table", None, true),
-    pptx_cmd!("insert.slide", "New Slide", None, true),
+    pptx_cmd!("insert.slide", "New Slide", Some("Ctrl+M"), true),
     pptx_cmd!("insert.duplicate-slide", "Duplicate Slide", None, true),
     pptx_cmd!("insert.move-slide-up", "Move Slide Up", None, true),
     pptx_cmd!("insert.move-slide-down", "Move Slide Down", None, true),

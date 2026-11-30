@@ -78,6 +78,8 @@ pub struct SheetWriteExtra<'a> {
     pub shifts: &'a [AxisShift],
     pub dynamic_cm: u32,
     pub dynamic_used: &'a mut bool,
+    /// Relationship id of a drawing part the writer just created for this sheet.
+    pub new_drawing_rid: Option<&'a str>,
 }
 
 pub fn worksheet_xml(
@@ -120,6 +122,10 @@ pub fn worksheet_xml(
                 if !xml.is_empty() {
                     body.push_str(xml);
                 }
+            }
+        } else if *name == "drawing" && extra.new_drawing_rid.is_some() && !grouped.contains_key("drawing") {
+            if let Some(rid) = extra.new_drawing_rid {
+                body.push_str(&format!("<drawing r:id=\"{rid}\"/>"));
             }
         } else if let Some(chunks) = grouped.get(*name) {
             for chunk in chunks {

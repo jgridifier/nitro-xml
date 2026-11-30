@@ -53,6 +53,9 @@ pub struct XlsxHost {
     pub axis_shifts: Vec<AxisShiftRecord>,
     /// Parsed references per formula text, for the stale scan.
     ref_cache: crate::write::RefCache,
+    /// Charts made by Insert Chart this session (#606); save writes them as chart parts.
+    pub charts: Vec<super::chart::InsertedChart>,
+    pub next_chart_id: u32,
 }
 
 impl XlsxHost {
@@ -111,6 +114,8 @@ impl XlsxHost {
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
             ref_cache: Default::default(),
+            charts: Vec::new(),
+            next_chart_id: 1,
         })
     }
 
@@ -136,6 +141,8 @@ impl XlsxHost {
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
             ref_cache: Default::default(),
+            charts: Vec::new(),
+            next_chart_id: 1,
         })
     }
 
@@ -594,7 +601,31 @@ impl XlsxHost {
                 });
             }
         }
+        self.refresh_charts();
         Ok(())
+    }
+
+    fn charts_json(&self) -> Value {
+        json!({
+            "charts": self.charts.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
+            "nextChartId": self.next_chart_id,
+            "dirtySheets": self.dirty_sheets.iter().copied().collect::<Vec<_>>(),
+        })
+    }
+
+    fn apply_charts_json(&mut self, v: &Value) {
+        self.charts = v
+            .get("charts")
+            .and_then(|x| x.as_array())
+            .map(|a| a.iter().filter_map(super::chart::InsertedChart::from_json).collect())
+            .unwrap_or_default();
+        if let Some(n) = v.get("nextChartId").and_then(|x| x.as_u64()) {
+            self.next_chart_id = n as u32;
+        }
+        if let Some(d) = v.get("dirtySheets").and_then(|x| x.as_array()) {
+            self.dirty_sheets = d.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect();
+        }
+        self.refresh_charts();
     }
 
     fn state_json(&self) -> Value {
@@ -638,6 +669,8 @@ impl XlsxHost {
             "allFormulasStale": self.all_formulas_stale,
             "dirtyPrecedents": self.dirty_precedents.iter().map(|(s, r, c)| json!([s, r, c])).collect::<Vec<_>>(),
             "stale": stale_map,
+            "charts": self.charts.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
+            "nextChartId": self.next_chart_id,
             "axisShifts": self.axis_shifts.iter().map(|rec| json!({
                 "sheet": rec.sheet,
                 "row": rec.row,
@@ -903,6 +936,7 @@ impl XlsxHost {
                 });
             }
         }
+        self.apply_charts_json(v);
         Ok(())
     }
 }
@@ -912,7 +946,11 @@ impl EditHost for XlsxHost {
         // ADR 0003: xlsx history is scoped before/after. Full-workbook JSON per
         // setCellInput was ~64MiB×2 on cells_1m and trapped the WASM 4GiB ceiling
         // by edit ~22. Cell-scoped snaps keep undo correct without cloning the grid.
-        if scopes_are_cell_local(scopes) {
+        if scopes_are_chart_only(scopes) {
+            let mut v = self.charts_json();
+            v["kind"] = json!("charts");
+            HostSnapshot(serde_json::to_vec(&v).unwrap_or_default())
+        } else if scopes_are_cell_local(scopes) {
             HostSnapshot(serde_json::to_vec(&self.cells_scope_json(scopes)).unwrap_or_default())
         } else {
             HostSnapshot(serde_json::to_vec(&self.state_json()).unwrap_or_default())
@@ -924,7 +962,9 @@ impl EditHost for XlsxHost {
             return;
         }
         if let Ok(v) = serde_json::from_slice::<Value>(&snap.0) {
-            if v.get("kind").and_then(|k| k.as_str()) == Some("cells") {
+            if v.get("kind").and_then(|k| k.as_str()) == Some("charts") {
+                self.apply_charts_json(&v);
+            } else if v.get("kind").and_then(|k| k.as_str()) == Some("cells") {
                 let _ = self.apply_cells_scope_json(&v);
             } else {
                 let _ = self.apply_state_json(&v);
@@ -940,6 +980,17 @@ impl EditHost for XlsxHost {
         self
     }
 }
+
+/// True when the only scope is the chart part set (Insert Chart, move, resize).
+fn scopes_are_chart_only(scopes: &[EditScope]) -> bool {
+    !scopes.is_empty()
+        && scopes.iter().all(
+            |s| matches!(s, EditScope::Parts { parts, .. } if parts.iter().all(|p| p == CHARTS_SCOPE)),
+        )
+}
+
+/// `EditScope::Parts` entry that selects the compact chart-only snapshot.
+pub const CHARTS_SCOPE: &str = "xl/charts";
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.
 fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {

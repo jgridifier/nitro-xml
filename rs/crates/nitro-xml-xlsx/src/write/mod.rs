@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Workbook writer (#68): dirty saves rebuild modeled parts; a clean host returns the original bytes.
 
+mod charts;
 mod dynamic_array;
 mod fragments;
 mod shared_strings;
@@ -12,7 +13,7 @@ mod styles;
 mod theme;
 mod workbook_part;
 mod worksheet;
-mod xml_out;
+pub(crate) mod xml_out;
 
 use std::collections::{HashMap, HashSet};
 
@@ -130,6 +131,7 @@ pub fn save_xlsx_with_options(
             }
         }
     }
+    let chart_sources = charts::gather(&mut package, host, &sheet_sources)?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -219,6 +221,24 @@ pub fn save_xlsx_with_options(
         });
     }
 
+    let mut taken: HashSet<String> = source_parts.iter().cloned().collect();
+    taken.extend(claimed.iter().cloned());
+    let mut chart_plans: HashMap<usize, charts::SheetPlanCharts> = HashMap::new();
+    for index in host.charts.iter().map(|c| c.sheet as usize) {
+        if chart_plans.contains_key(&index) {
+            continue;
+        }
+        chart_plans.insert(
+            index,
+            charts::plan(
+                chart_sources.get(&index),
+                &plans[index].part,
+                assigned[index].is_some(),
+                &mut taken,
+            ),
+        );
+    }
+
     let render = |index: usize,
                   part: &str,
                   strings: &mut SharedStringTable,
@@ -244,6 +264,9 @@ pub fn save_xlsx_with_options(
                 shifts: &shifts,
                 dynamic_cm,
                 dynamic_used,
+                new_drawing_rid: chart_plans
+                    .get(&index)
+                    .and_then(|p| p.new_drawing_rid.as_deref()),
             },
         )
     };
@@ -281,6 +304,15 @@ pub fn save_xlsx_with_options(
             state: states[index],
             rel_id,
         });
+    }
+
+    for (index, chart_plan) in chart_plans {
+        let sheet_charts: Vec<_> = host
+            .charts
+            .iter()
+            .filter(|c| c.sheet as usize == index)
+            .collect();
+        charts::write(&mut writer, chart_plan, &sheet_charts, host, &mut taken)?;
     }
 
     let out_strings = strings_part

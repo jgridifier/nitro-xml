@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: MIT
+//! Save charts made by Insert Chart (#606): chart parts, drawing anchors and their relationships.
+
+use std::collections::{HashMap, HashSet};
+
+use nitro_xml_opc::opc::{relationship_types as rt, relationships_part_for, Package, Relationship};
+use nitro_xml_opc::write::PackageWriter;
+
+use crate::edit::chart::{chart_space_xml, InsertedChart};
+use crate::edit::XlsxHost;
+use crate::model::DrawingMarker;
+
+use super::xml_out::{escape_attr, relative_target, XML_HEADER};
+use super::{internal_target, owned_rels, part_text, RelSet};
+
+const CT_CHART: &str = "application/vnd.openxmlformats-officedocument.drawingml.chart+xml";
+const CT_DRAWING: &str = "application/vnd.openxmlformats-officedocument.drawing+xml";
+const NS_XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing";
+const NS_A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const NS_C: &str = "http://schemas.openxmlformats.org/drawingml/2006/chart";
+const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// What the source package already holds for one chart-bearing sheet.
+pub(super) struct SheetSource {
+    sheet_rels: Vec<Relationship>,
+    /// `(part, xml, rels)` of the sheet's existing drawing.
+    drawing: Option<(String, String, Vec<Relationship>)>,
+}
+
+/// Read, before the package is dropped, what each charted sheet already has.
+pub(super) fn gather(
+    package: &mut Package<'_>,
+    host: &XlsxHost,
+    sheet_sources: &HashMap<String, String>,
+) -> Result<HashMap<usize, SheetSource>, String> {
+    let mut out = HashMap::new();
+    for index in host.charts.iter().map(|c| c.sheet as usize).collect::<HashSet<_>>() {
+        let Some(part) = host.sheets.get(index).and_then(|s| s.part_name.clone()) else {
+            continue;
+        };
+        let Some(xml) = sheet_sources.get(&part) else {
+            continue;
+        };
+        let sheet_rels = owned_rels(package, &part)?;
+        let drawing = match drawing_rid(xml) {
+            Some(rid) => {
+                let rel = sheet_rels
+                    .iter()
+                    .find(|r| r.id == rid)
+                    .ok_or_else(|| format!("{part} drawing {rid} has no relationship"))?;
+                let target = internal_target(&part, rel)
+                    .ok_or_else(|| format!("{part} drawing {rid} is external"))?;
+                let dxml = part_text(package, Some(&target))?
+                    .ok_or_else(|| format!("drawing part {target} is missing"))?;
+                let drels = owned_rels(package, &target)?;
+                Some((target, dxml, drels))
+            }
+            None => None,
+        };
+        out.insert(index, SheetSource { sheet_rels, drawing });
+    }
+    Ok(out)
+}
+
+fn drawing_rid(sheet_xml: &str) -> Option<String> {
+    let chunk = super::fragments::direct_child_xml(sheet_xml)
+        .into_iter()
+        .find(|(name, _)| name == "drawing")?
+        .1;
+    let at = chunk.find("id=\"")? + 4;
+    let end = chunk[at..].find('"')?;
+    Some(chunk[at..at + end].to_owned())
+}
+
+/// Names and ids settled before the worksheet XML is rendered.
+pub(super) struct SheetPlanCharts {
+    sheet_part: String,
+    /// Drawing part and whether it is new.
+    drawing_part: String,
+    drawing_new: bool,
+    /// Relationship id the sheet uses for a new drawing.
+    pub new_drawing_rid: Option<String>,
+    sheet_rels: RelSet,
+    sheet_rels_changed: bool,
+    drawing_xml: Option<String>,
+    drawing_rels: RelSet,
+}
+
+pub(super) fn unique_part(taken: &mut HashSet<String>, dir: &str, stem: &str) -> String {
+    let mut n = 1;
+    loop {
+        let name = format!("{dir}/{stem}{n}.xml");
+        if taken.insert(name.clone()) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+/// Decide part names and relationship ids for the sheet at `index` (written to `sheet_part`).
+pub(super) fn plan(
+    source: Option<&SheetSource>,
+    sheet_part: &str,
+    reused: bool,
+    taken: &mut HashSet<String>,
+) -> SheetPlanCharts {
+    let source = source.filter(|_| reused);
+    let mut sheet_rels = match source {
+        Some(s) => RelSet::reserving(&s.sheet_rels),
+        None => RelSet::new(),
+    };
+    if let Some(s) = source {
+        for rel in &s.sheet_rels {
+            sheet_rels.keep(rel);
+        }
+    }
+    match source.and_then(|s| s.drawing.as_ref()) {
+        Some((part, xml, rels)) => {
+            let mut drawing_rels = RelSet::reserving(rels);
+            for rel in rels {
+                drawing_rels.keep(rel);
+            }
+            SheetPlanCharts {
+                sheet_part: sheet_part.to_owned(),
+                drawing_part: part.clone(),
+                drawing_new: false,
+                new_drawing_rid: None,
+                sheet_rels,
+                sheet_rels_changed: false,
+                drawing_xml: Some(xml.clone()),
+                drawing_rels,
+            }
+        }
+        None => {
+            let drawing_part = unique_part(taken, "xl/drawings", "drawing");
+            let rid = sheet_rels.add(
+                rt::DRAWING,
+                relative_target(sheet_part, &drawing_part),
+                false,
+            );
+            SheetPlanCharts {
+                sheet_part: sheet_part.to_owned(),
+                drawing_part,
+                drawing_new: true,
+                new_drawing_rid: Some(rid),
+                sheet_rels,
+                sheet_rels_changed: true,
+                drawing_xml: None,
+                drawing_rels: RelSet::new(),
+            }
+        }
+    }
+}
+
+fn marker_xml(tag: &str, m: &DrawingMarker) -> String {
+    format!(
+        "<xdr:{tag}><xdr:col>{}</xdr:col><xdr:colOff>{}</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>{}</xdr:rowOff></xdr:{tag}>",
+        m.col, m.col_offset, m.row, m.row_offset
+    )
+}
+
+fn anchor_xml(chart: &InsertedChart, shape_id: u32, rid: &str) -> String {
+    let a = &chart.anchor;
+    let to = a.to.as_ref().unwrap_or(&a.from);
+    format!(
+        "<xdr:twoCellAnchor xmlns:xdr=\"{NS_XDR}\" xmlns:a=\"{NS_A}\">{}{}<xdr:graphicFrame macro=\"\"><xdr:nvGraphicFramePr><xdr:cNvPr id=\"{shape_id}\" name=\"{}\"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/></xdr:xfrm><a:graphic><a:graphicData uri=\"{NS_C}\"><c:chart xmlns:c=\"{NS_C}\" xmlns:r=\"{NS_R}\" r:id=\"{rid}\"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>",
+        marker_xml("from", &a.from),
+        marker_xml("to", to),
+        escape_attr(&chart.display_name()),
+    )
+}
+
+/// Highest `cNvPr id` already in a drawing part.
+fn max_shape_id(xml: &str) -> u32 {
+    let mut max = 0;
+    let mut rest = xml;
+    while let Some(at) = rest.find("cNvPr ") {
+        rest = &rest[at + 6..];
+        let tag_end = rest.find('>').unwrap_or(rest.len());
+        if let Some(i) = rest[..tag_end].find(" id=\"").map(|i| i + 5).or_else(|| {
+            rest[..tag_end].starts_with("id=\"").then_some(4)
+        }) {
+            let digits: String = rest[i..tag_end].chars().take_while(char::is_ascii_digit).collect();
+            max = max.max(digits.parse().unwrap_or(0));
+        }
+    }
+    max
+}
+
+/// Write the chart parts, the drawing, and the relationships for one sheet.
+pub(super) fn write(
+    writer: &mut PackageWriter<'_>,
+    mut plan: SheetPlanCharts,
+    charts: &[&InsertedChart],
+    host: &XlsxHost,
+    taken: &mut HashSet<String>,
+) -> Result<(), String> {
+    let mut next_shape = plan.drawing_xml.as_deref().map_or(1, max_shape_id) + 1;
+    let mut anchors = String::new();
+    for chart in charts {
+        let sheet = host.sheet(chart.sheet)?;
+        let cpart = unique_part(taken, "xl/charts", "chart");
+        writer.add_text(&cpart, chart_space_xml(sheet, chart), Some(CT_CHART));
+        let rid = plan.drawing_rels.add(
+            rt::CHART,
+            relative_target(&plan.drawing_part, &cpart),
+            false,
+        );
+        anchors.push_str(&anchor_xml(chart, next_shape, &rid));
+        next_shape += 1;
+    }
+    let xml = match plan.drawing_xml.take() {
+        Some(src) => {
+            let close = src
+                .rfind("</")
+                .filter(|&i| src[i..].contains("wsDr"))
+                .ok_or_else(|| format!("{} has no closing wsDr", plan.drawing_part))?;
+            format!("{}{anchors}{}", &src[..close], &src[close..])
+        }
+        None => format!(
+            "{XML_HEADER}<xdr:wsDr xmlns:xdr=\"{NS_XDR}\" xmlns:a=\"{NS_A}\">{anchors}</xdr:wsDr>"
+        ),
+    };
+    writer.add_text(&plan.drawing_part, xml, Some(CT_DRAWING));
+    writer.add_text(
+        relationships_part_for(&plan.drawing_part),
+        plan.drawing_rels.xml(),
+        None,
+    );
+    if plan.sheet_rels_changed || plan.drawing_new {
+        writer.add_text(
+            relationships_part_for(&plan.sheet_part),
+            plan.sheet_rels.xml(),
+            None,
+        );
+    }
+    Ok(())
+}

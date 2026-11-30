@@ -73,6 +73,20 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "Clear Contents",
             );
         }
+        "insert.chart-column" | "insert.chart-bar" | "insert.chart-line" | "insert.chart-pie" => {
+            let (kind, label) = match id {
+                "insert.chart-column" => ("column", "Insert Column Chart"),
+                "insert.chart-bar" => ("bar", "Insert Bar Chart"),
+                "insert.chart-line" => ("line", "Insert Line Chart"),
+                _ => ("pie", "Insert Pie Chart"),
+            };
+            return op(
+                "insertChart",
+                json!({ "sheet": target.sheet, "range": target.range, "kind": kind }),
+                false,
+                label,
+            );
+        }
         "sheet.insert" => {
             return op(
                 "addSheet",

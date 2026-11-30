@@ -3,6 +3,7 @@
 //! Undo/redo uses the shared [`EditHistory`] (#64).
 
 pub mod cells;
+pub mod chart;
 pub mod fill;
 pub mod host;
 pub mod shift;
@@ -10,6 +11,7 @@ pub mod structure;
 pub mod style_patch;
 
 pub use cells::register_cell_commands;
+pub use chart::register_chart_commands;
 pub use fill::{fill_area, register_fill_commands};
 pub use host::XlsxHost;
 pub use shift::register_shift_commands;
@@ -125,6 +127,7 @@ fn open_xlsx_edit(
     register_cell_commands(&mut registry);
     register_structure_commands(&mut registry);
     register_shift_commands(&mut registry);
+    register_chart_commands(&mut registry);
     Ok((EditSession::new(host, EditHistory::new()), registry, calc))
 }
 

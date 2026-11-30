@@ -212,7 +212,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         node.setAttribute("mode", mode === "full" ? "full" : "embedded");
         node.setAttribute("readonly", editable ? "false" : "true");
         if (themeRef.current !== undefined) node.theme = themeRef.current;
-        node.style.display = "block";
+        // Keep the element's own :host display; forcing block collapses the .v viewport (#598).
         node.style.height = "100%";
         node.style.minHeight = "320px";
         elRef.current = node;

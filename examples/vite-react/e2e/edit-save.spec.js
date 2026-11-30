@@ -30,6 +30,11 @@ for (const format of FORMATS) {
       timeout: 90_000,
     });
 
+    // Catches: inline display:block on the host collapsing the shadow .v
+    // viewport so the document area is blank (#598).
+    const box = await page.locator("nitro-" + format + " .v").first().boundingBox();
+    expect(box?.height ?? 0, `${format} viewport height`).toBeGreaterThan(100);
+
     await page.getByTestId("edit-save").click();
     await expect(page.getByTestId("status")).toContainText(/saved:\d+/, {
       timeout: 60_000,

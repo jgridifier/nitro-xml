@@ -183,6 +183,17 @@ pub fn save_xlsx_with_options(
     }
 
     let style_count = host.workbook.styles.len();
+    // Authored conditional formats that format with a style each add a `dxf`; ids follow the
+    // source `dxfs`, in sheet then op order.
+    let base_dxfs = StyleWriter::dxf_count(styles_xml.as_deref());
+    let mut new_dxfs: Vec<&'static str> = Vec::new();
+    let mut cf_first_dxf: Vec<usize> = Vec::with_capacity(host.sheets.len());
+    for sheet in &host.sheets {
+        cf_first_dxf.push(base_dxfs + new_dxfs.len());
+        if let Some(ops) = host.cf_ops.get(&sheet.sheet_id) {
+            new_dxfs.extend(crate::cf::author::dxfs_for(ops));
+        }
+    }
     let dynamic_cm = dynamic_cm_index(metadata_xml.as_deref());
     let mut strings =
         SharedStringTable::from_source(strings_xml.as_deref(), host.workbook.palette.as_deref());
@@ -223,7 +234,7 @@ pub fn save_xlsx_with_options(
                   part: &str,
                   strings: &mut SharedStringTable,
                   dynamic_used: &mut bool|
-     -> String {
+     -> Result<String, String> {
         let shifts: Vec<_> = host
             .axis_shifts
             .iter()
@@ -244,6 +255,11 @@ pub fn save_xlsx_with_options(
                 shifts: &shifts,
                 dynamic_cm,
                 dynamic_used,
+                cf_ops: host
+                    .cf_ops
+                    .get(&host.sheets[index].sheet_id)
+                    .map_or(&[], Vec::as_slice),
+                cf_first_dxf: cf_first_dxf[index],
             },
         )
     };
@@ -253,7 +269,7 @@ pub fn save_xlsx_with_options(
     let mut sheet_xml: Vec<Option<String>> = vec![None; plans.len()];
     for (index, plan) in plans.iter().enumerate() {
         if needs_render(plan) {
-            sheet_xml[index] = Some(render(index, &plan.part, &mut strings, &mut dynamic_used));
+            sheet_xml[index] = Some(render(index, &plan.part, &mut strings, &mut dynamic_used)?);
         }
     }
     let ids_changed = plans.iter().any(|plan| plan.reused_rel.is_none());
@@ -305,12 +321,13 @@ pub fn save_xlsx_with_options(
     let out_styles = styles_part
         .clone()
         .unwrap_or_else(|| "xl/styles.xml".into());
-    if host.styles_dirty || styles_part.is_none() {
+    if host.styles_dirty || styles_part.is_none() || !new_dxfs.is_empty() {
         let mut style_writer = StyleWriter::new(
             &host.workbook.styles,
             &host.workbook.named_styles,
             styles_xml.as_deref(),
         );
+        style_writer.append_dxfs(&new_dxfs);
         writer.add_text(&out_styles, style_writer.xml(), Some(CT_STYLES));
         rels.add(rt::STYLES, relative_target(&book_part, &out_styles), false);
     } else if let Some(rel) = book_rels.iter().find(|r| r.type_ == rt::STYLES) {

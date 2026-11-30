@@ -2629,6 +2629,50 @@ mod tests {
     }
 
     #[test]
+    fn catches_docx_range_bold_saving_split_runs_in_reverse_order() {
+        // Catches: write_paragraph inserting two or more new runs at one index, so a bolded middle word saved after the text that follows it ("no .upload").
+        let mut h = open_editable(DOCX, "pages.docx");
+        let (bi, id, text) = {
+            let blocks = &h
+                .docx
+                .as_ref()
+                .unwrap()
+                .edit
+                .as_ref()
+                .unwrap()
+                .session
+                .host
+                .blocks;
+            let i = blocks
+                .iter()
+                .position(|b| {
+                    b["type"] == "paragraph"
+                        && b["runs"].as_array().is_some_and(|r| r.len() == 1)
+                        && b["runs"][0]["text"]
+                            .as_str()
+                            .is_some_and(|t| t.split(' ').count() > 2)
+                })
+                .expect("multi-word single-run paragraph");
+            let text = blocks[i]["runs"][0]["text"].as_str().unwrap().to_owned();
+            (i, blocks[i]["id"].as_str().unwrap().to_owned(), text)
+        };
+        let first = text.split(' ').next().unwrap().chars().count();
+        let d = h.docx.as_mut().unwrap();
+        // Caret inside the second word: selection lands strictly inside the run (three pieces).
+        assert!(d.select_word_from_view(&id, first + 2, text.chars().count()));
+        h.shell_action("cmd", "home.bold").expect("bold");
+        let saved = h.save_document().expect("save");
+        let again = open_editable(&saved, "pages.docx");
+        let runs = docx_runs(&again, bi);
+        let joined: String = runs.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(joined, text, "saved runs reordered: {runs:?}");
+        assert!(
+            runs.iter().any(|r| r.1) && runs.iter().any(|r| !r.1),
+            "{runs:?}"
+        );
+    }
+
+    #[test]
     fn catches_readonly_office_save_rewriting_or_edit_slipping_through() {
         // Catches: a read-only pptx/docx save rewriting the package, or a shell cmd applying an edit.
         // applyEdit's Err(JsValue) cannot be observed in native tests (wasm_bindgen panics off-wasm).

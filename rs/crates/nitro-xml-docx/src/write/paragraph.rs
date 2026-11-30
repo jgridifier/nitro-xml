@@ -88,8 +88,9 @@ pub fn write_paragraph(
             .map(|i| i + 1)
             .unwrap_or(0)
             + indices.len();
-        for run in new_runs.iter().skip(indices.len()) {
-            out.children.insert(insert_at, Node::Element(run.clone()));
+        for (n, run) in new_runs.iter().skip(indices.len()).enumerate() {
+            out.children
+                .insert(insert_at + n, Node::Element(run.clone()));
         }
     } else if new_runs.len() < indices.len() {
         for extra in indices.iter().skip(new_runs.len()) {

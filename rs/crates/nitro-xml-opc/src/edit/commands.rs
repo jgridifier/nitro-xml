@@ -101,6 +101,14 @@ impl CommandRegistry {
         self.commands.keys().map(String::as_str).collect()
     }
 
+    /// [`EditError::UnknownCommand`] for an id this registry does not hold, listing the ones it does.
+    pub fn unknown_command(&self, id: &str) -> EditError {
+        EditError::UnknownCommand {
+            op: id.to_owned(),
+            valid: self.ids().into_iter().map(str::to_owned).collect(),
+        }
+    }
+
     pub fn is_enabled(&self, id: &str) -> bool {
         match self.commands.get(id) {
             None => false,
@@ -112,11 +120,32 @@ impl CommandRegistry {
     /// Missing command or stub without runner → [`EditError::Unsupported`] (never a silent pass).
     pub fn run(&self, id: &str, host: &mut dyn Any, arg: &Value) -> Result<ChangeSet, EditError> {
         let Some(cmd) = self.commands.get(id) else {
-            return Err(EditError::unsupported(id));
+            return Err(self.unknown_command(id));
         };
         if cmd.editing && self.read_only {
             return Err(EditError::unsupported(id));
         }
         cmd.run(host, arg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catches_unknown_command_error_without_valid_ids() {
+        // Catches: `cell.set-input` rejected with a bare "unsupported edit op" and no hint of the real ids.
+        let mut reg = CommandRegistry::new();
+        reg.register(Command::stub("setCellInput", "set"));
+        let err = reg
+            .run("cell.set-input", &mut (), &Value::Null)
+            .expect_err("unknown id");
+        assert_eq!(err.kind(), "unsupported");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("`cell.set-input`") && msg.contains("setCellInput"),
+            "{msg}"
+        );
     }
 }

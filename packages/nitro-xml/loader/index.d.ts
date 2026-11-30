@@ -69,6 +69,56 @@ export function flushLayoutReadBatch(...args: unknown[]): unknown;
 export function readLayoutReqsFromMemory(...args: unknown[]): unknown;
 export function packLayoutReqs(...args: unknown[]): unknown;
 
+/**
+ * Edit commands accepted by `applyEdit`. Pass an object (or its `JSON.stringify`) with a
+ * `command` field naming the op; the remaining fields are its arguments. Indices are 0-based.
+ * Unknown commands are rejected with an error that lists the valid ones for the open format.
+ */
+export type NitroXlsxEditCommand =
+  | { command: "setCellInput"; sheet: number; row: number; col: number; text: string }
+  | { command: "setCellValue"; sheet: number; row: number; col: number; value: string | number | boolean | null }
+  | { command: "setCellBlock"; sheet: number; row: number; col: number; rows: string[][] }
+  | { command: "applyStyle" | "applyCellStyle"; sheet: number; range: string; patch: Record<string, unknown> }
+  | { command: "addSheet"; name: string }
+  | { command: "renameSheet"; index: number; name: string }
+  | { command: "deleteSheet"; index: number }
+  | { command: "insertRows" | "deleteRows" | "insertColumns" | "deleteColumns"; sheet: number; at: number; count: number };
+
+export type NitroDocxEditCommand =
+  | { command: "setParagraphText"; blockIndex: number; text: string; bold?: boolean; italic?: boolean }
+  | { command: "setRunFormatting"; blockIndex: number; runIndex: number; bold?: boolean; italic?: boolean; underline?: boolean; size?: number; color?: string }
+  | { command: "setParagraphAlign"; blockIndex: number; align: string }
+  | { command: "setTableCellText"; blockIndex: number; row: number; col: number; text: string }
+  | { command: "insertTableRow" | "deleteTableRow" | "insertTableColumn" | "deleteTableColumn"; blockIndex: number; at: number };
+
+export type NitroPptxEditCommand =
+  | { command: "setShapeText"; slideIndex: number; elementIndex: number; text: string }
+  | { command: "setShapeTextStyle"; slideIndex: number; elementIndex: number; bold?: boolean; italic?: boolean }
+  | { command: "patchShapeGeometry"; slideIndex: number; elementIndex: number; x?: number; y?: number; width?: number; height?: number }
+  | { command: "addShape"; slideIndex: number; shapeType: string; x: number; y: number; width: number; height: number; id?: string }
+  | { command: "deleteShape" | "duplicateShape"; slideIndex: number; elementIndex: number; newId?: string }
+  | { command: "bringForward" | "sendBackward" | "bringToFront" | "sendToBack"; slideIndex: number; elementId: string }
+  | { command: "addSlide"; at: number }
+  | { command: "deleteSlide" | "duplicateSlide"; index: number }
+  | { command: "reorderSlide"; from: number; to: number };
+
+/** Ribbon / chrome commands shared by all formats, e.g. `{ command: "home.bold" }`. */
+export type NitroChromeEditCommand = { command: `${"home" | "edit" | "file" | "sheet" | "cells" | "format" | "insert"}.${string}` };
+
+export type NitroEditCommand =
+  | NitroXlsxEditCommand
+  | NitroDocxEditCommand
+  | NitroPptxEditCommand
+  | NitroChromeEditCommand;
+
+/** `applyEdit` resolves to a JSON string of this shape (parse with `JSON.parse`). */
+export interface NitroEditResult {
+  /** True when the command asked the host to save. */
+  save?: boolean;
+  ribbonAction?: string | null;
+  [key: string]: unknown;
+}
+
 export function openDocument(
   bytes: ArrayBuffer | Uint8Array,
   opts?: { name?: string; fontSource?: unknown },
@@ -77,7 +127,7 @@ export class DocumentSession {
   dispose(): void;
   tick(): Promise<unknown>;
   save(): Promise<Uint8Array>;
-  applyEdit(spec: string): Promise<string>;
+  applyEdit(spec: NitroEditCommand | string): Promise<string>;
   editorKey(ev: unknown, mac?: boolean): Promise<string>;
 }
 
@@ -110,7 +160,7 @@ export class WorkerDocument {
   dispose(): void;
   tick(): Promise<unknown>;
   save(): Promise<Uint8Array>;
-  applyEdit(spec: string): Promise<string>;
+  applyEdit(spec: NitroEditCommand | string): Promise<string>;
   editorKey(ev: unknown, mac?: boolean): Promise<string>;
   /** Resolves after first editable paint + soft-share unlock (no-op when read-only). */
   whenEditReady(): Promise<void>;

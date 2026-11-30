@@ -167,6 +167,37 @@ paint fallback; they inherit into the shadow tree): `--xve-sheet-bg`,
   `tabs`, `diagnostics`
 - Excel formula bar: `formula-bar`, `name-box`, `formula-input`
 
+## Editing: `applyEdit`
+
+`applyEdit(spec)` (on `NitroViewerHandle`, `DocumentSession` and `WorkerDocument`) takes a
+`NitroEditCommand` object, or its JSON string, and resolves to a JSON string (`NitroEditResult`,
+for example `{"save":false,"ribbonAction":null,...}`). The `command` field names the op and the
+other fields are its arguments; indices are 0-based. The full union is typed in
+`nitro-xml/loader` (`NitroXlsxEditCommand`, `NitroDocxEditCommand`, `NitroPptxEditCommand`,
+plus ribbon ids such as `home.bold`).
+
+```ts
+// xlsx: cells, formatting, rows/columns, sheets
+await doc.applyEdit({ command: "setCellInput", sheet: 0, row: 0, col: 0, text: "=SUM(B1:B3)" });
+await doc.applyEdit({ command: "applyStyle", sheet: 0, range: "A1", patch: { font: { bold: true } } });
+await doc.applyEdit({ command: "insertRows", sheet: 0, at: 1, count: 2 });
+await doc.applyEdit({ command: "addSheet", name: "Totals" });
+
+// docx: paragraph, run, table
+await doc.applyEdit({ command: "setParagraphText", blockIndex: 0, text: "Hello" });
+await doc.applyEdit({ command: "setRunFormatting", blockIndex: 0, runIndex: 0, bold: true });
+await doc.applyEdit({ command: "insertTableRow", blockIndex: 3, at: 1 });
+
+// pptx: shape, slide
+await doc.applyEdit({ command: "setShapeText", slideIndex: 0, elementIndex: 0, text: "Title" });
+await doc.applyEdit({ command: "addSlide", at: 1 });
+```
+
+Errors name the problem: a payload that is not JSON, or lacks a string `command`, says so and
+shows the expected shape; an unknown command lists the valid commands for the open format.
+The `edits/` corpus uses `op` where `applyEdit` uses `command`, and some ribbon commands
+(for example `insert.move-slide-to`) have no corpus op.
+
 ## Host API
 
 For hosts embedding Nitro inside a chat UI or agent harness — full docs in

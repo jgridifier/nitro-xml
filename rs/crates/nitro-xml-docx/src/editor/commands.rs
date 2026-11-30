@@ -197,6 +197,9 @@ impl DocxCommandSurface {
         caret_block: usize,
         caret_run: usize,
     ) -> Result<(), EditError> {
+        if self.registry.get(id).is_none() {
+            return Err(self.registry.unknown_command(id));
+        }
         if !self.registry.is_enabled(id) {
             return Err(EditError::unsupported(id));
         }

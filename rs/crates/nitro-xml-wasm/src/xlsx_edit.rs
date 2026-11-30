@@ -201,12 +201,7 @@ impl XlsxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<ChromeEffect, String> {
-        let v: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
-        let command = v
-            .get("command")
-            .and_then(|c| c.as_str())
-            .ok_or_else(|| "missing command".to_string())?
-            .to_owned();
+        let (command, v) = parse_edit_spec(spec)?;
         if is_chrome_id(&command) {
             return self.dispatch_chrome(&command);
         }
@@ -562,6 +557,23 @@ fn is_chrome_id(id: &str) -> bool {
         || id.starts_with("file.")
         || id.starts_with("cells.")
         || id.starts_with("format.")
+}
+
+/// Parse an `applyEdit` payload into `(command, full object)`, with errors that say what was expected.
+pub(crate) fn parse_edit_spec(spec: &str) -> Result<(String, Value), String> {
+    let v: Value = serde_json::from_str(spec).map_err(|e| {
+        format!(
+            "applyEdit: payload is not valid JSON ({e}); expected an object like {{\"command\":\"home.bold\"}}"
+        )
+    })?;
+    let command = match v.get("command").and_then(|c| c.as_str()) {
+        Some(c) => c.to_owned(),
+        None => return Err(
+            "applyEdit: payload needs a string `command` field, e.g. {\"command\":\"home.bold\"}"
+                .to_string(),
+        ),
+    };
+    Ok((command, v))
 }
 
 pub fn editor_key_json(effect: EditorKeyEffect, selection: Option<String>) -> String {
@@ -997,5 +1009,23 @@ mod tests {
             !painted.is_empty(),
             "prepareFrame after applyEdit should emit paint commands"
         );
+    }
+}
+
+#[cfg(test)]
+mod spec_tests {
+    use super::parse_edit_spec;
+
+    #[test]
+    fn catches_raw_serde_message_for_malformed_apply_edit_json() {
+        // Catches: `{bad` surfacing as serde's bare "key must be a string at line 1 column 2".
+        let msg = parse_edit_spec("{bad").expect_err("malformed");
+        assert!(
+            msg.contains("applyEdit") && msg.contains("\"command\""),
+            "{msg}"
+        );
+        let msg = parse_edit_spec("{}").expect_err("missing command");
+        assert!(msg.contains("`command`"), "{msg}");
+        assert_eq!(parse_edit_spec("{\"command\":\"a\"}").expect("ok").0, "a");
     }
 }

@@ -246,12 +246,7 @@ impl PptxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
-        let v: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
-        let command = v
-            .get("command")
-            .and_then(|c| c.as_str())
-            .ok_or_else(|| "missing command".to_string())?
-            .to_owned();
+        let (command, v) = crate::xlsx_edit::parse_edit_spec(spec)?;
         if command == "file.save" {
             return Ok(OfficeEffect::Save);
         }

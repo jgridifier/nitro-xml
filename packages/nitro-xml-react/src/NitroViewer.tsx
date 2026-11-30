@@ -7,6 +7,8 @@ import {
   type ReactElement,
 } from "react";
 
+import type { NitroEditCommand } from "nitro-xml/loader";
+
 export type NitroViewerMode = "embedded" | "full";
 
 export type NitroViewerProps = {
@@ -31,7 +33,8 @@ export type NitroViewerHandle = {
   /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
   element: HTMLElement | null;
   save: () => Promise<Uint8Array>;
-  applyEdit: (spec: string | object) => Promise<string>;
+  /** `spec` is a `NitroEditCommand` (or its JSON); resolves to a JSON string (`NitroEditResult`). */
+  applyEdit: (spec: NitroEditCommand | string) => Promise<string>;
 };
 
 type LoaderMod = typeof import("nitro-xml/loader");

@@ -69,6 +69,20 @@ edit / save for xlsx, docx, pptx).
 
 Failed imperative saves reject as well as notifying `onError`. Element `loadBuffer`, `loadFile`, and `loadUrl` reject on open failure and emit an `error` CustomEvent (`detail` is the error). Size limits use the existing `input_too_large`, `part_too_large`, `total_too_large`, `too_many_parts`, and `compression_ratio` codes. Worker requests exceeding the existing 120-second harness ceiling terminate the worker and reject with `NITRO_TIMEOUT` (milliseconds). VBA parts are preserved as opaque package data and are never executed.
 
+## Editing
+
+`ref.current.applyEdit(command)` takes a typed `NitroEditCommand` (exported from this package) and
+resolves to a JSON string. One example per format; the full command list and notes are in the
+[`nitro-xml` README](../nitro-xml/README.md#editing-applyedit).
+
+```tsx
+await ref.current?.applyEdit({ command: "setCellInput", sheet: 0, row: 0, col: 0, text: "42" }); // xlsx
+await ref.current?.applyEdit({ command: "setParagraphText", blockIndex: 0, text: "Hello" }); // docx
+await ref.current?.applyEdit({ command: "setShapeText", slideIndex: 0, elementIndex: 0, text: "Title" }); // pptx
+```
+
+An unknown command is rejected with an error listing the valid commands for the open format.
+
 ## Host API
 
 See the [Nitro XML Host API](../nitro-xml/README.md#host-api) for element

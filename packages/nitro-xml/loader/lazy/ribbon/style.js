@@ -59,7 +59,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .tabs .col svg{width:16px;height:16px}
 .fm{position:absolute;z-index:30;min-width:260px;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .fm[hidden]{display:none}
-.dm{position:absolute;z-index:30;min-width:176px;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
+.dm{position:absolute;z-index:30;min-width:176px;max-height:min(70vh,26rem);overflow-y:auto;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .dm[hidden]{display:none}
 .dm button{all:unset;box-sizing:border-box;display:block;width:100%;padding:6px 14px;font-size:12.5px;cursor:pointer}
 .dm button:hover{background:var(--hov)}

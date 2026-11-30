@@ -161,6 +161,48 @@ mod tests {
         assert_eq!(rows[0].as_array().expect("row").len(), 2);
     }
 
+    // Catches: #609 two net-new trailing blocks (Enter split + Insert Table) written in reversed order.
+    #[test]
+    fn catches_two_added_blocks_saved_in_reverse_order() {
+        let bytes = include_bytes!("../../../../../demo/samples/notes.docx");
+        let mut host = DocxHost::open(bytes.as_slice()).expect("open");
+        let texts = |h: &DocxHost| -> Vec<String> {
+            h.blocks
+                .iter()
+                .filter(|b| b["type"] == "paragraph")
+                .map(|b| {
+                    b["runs"]
+                        .as_array()
+                        .map(|rs| {
+                            rs.iter()
+                                .filter_map(|r| r["text"].as_str())
+                                .collect::<String>()
+                        })
+                        .unwrap_or_default()
+                })
+                .collect()
+        };
+        let before = texts(&host);
+        crate::edit::text::split_paragraph_runs(&mut host, 0, 0).expect("split");
+        crate::edit::table::insert_table(&mut host, 2, 2, 2).expect("insert");
+        let saved = save_docx(&host, bytes.as_slice()).expect("save");
+        let again = DocxHost::open(&saved).expect("reopen");
+        let after: Vec<String> = texts(&again);
+        let mut expected = before.clone();
+        expected.insert(1, String::new());
+        let non_empty = |v: &[String]| {
+            v.iter()
+                .filter(|t| !t.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            non_empty(&after),
+            non_empty(&expected),
+            "paragraph order changed on save"
+        );
+    }
+
     #[test]
     fn catches_deleted_table_still_present_after_reopen() {
         // Catches: deleting a table leaving its w:tbl in word/document.xml.

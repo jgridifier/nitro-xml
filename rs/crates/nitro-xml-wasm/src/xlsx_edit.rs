@@ -106,16 +106,17 @@ impl XlsxState {
 
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
     fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
-        if self.grid_in_host {
-            return;
-        }
         let Some(edit) = self.edit.as_ref() else {
             return;
         };
         let host = edit.host();
+        // The renderer still reads viewer styles when the sheet grid lives in the edit host.
         // Styles stay small; SST / sheet grids must not be cloned per keystroke.
         self.workbook.styles = host.workbook.styles.clone();
         self.workbook.active_sheet = host.workbook.active_sheet;
+        if self.grid_in_host {
+            return;
+        }
         let Some(host_sh) = host.sheets.get(sheet as usize) else {
             self.sync_model_from_edit();
             return;

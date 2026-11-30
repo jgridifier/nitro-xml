@@ -12,6 +12,7 @@ import { QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { attachThumbDrag } from "./thumb-drag.js";
+import { armPlacement } from "./place.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -132,6 +133,12 @@ ${
 
   const host = () => o.el;
   const act = (op, arg) => host().shellAction && host().shellAction(op, arg || "");
+  // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
+  let cancelPlace = null;
+  const place = (kind) => {
+    cancelPlace && cancelPlace();
+    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()));
+  };
 
   // ---- injected rules for the viewer's shadow root ----
   let shadowStyle = null;
@@ -236,6 +243,8 @@ ${
     }
     if (t.closest(".dm")) {
       const m = byKey.get(t.dataset.k);
+      dropdown(false);
+      if (m && m.pl) return void place(m.pl);
       dropdown(false, true);
       return void (m && act("cmd", m.c));
     }
@@ -243,6 +252,7 @@ ${
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.s) return paneToggle();
+      if (it.pl) return void (group(null), place(it.pl));
       if (it.c) return void (group(null), act("cmd", it.c));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
     }

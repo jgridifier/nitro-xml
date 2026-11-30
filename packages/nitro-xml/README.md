@@ -13,8 +13,18 @@ npm install nitro-xml
 npm install @nitro-xml/react react react-dom
 ```
 
-Names are recommended in [`docs/PUBLISHING_NAMES.md`](../../docs/PUBLISHING_NAMES.md);
-nothing is published until Jared registers the scope and runs a release.
+### EMF/WMF images (lazy `emf-converter` chunk)
+
+Browsers cannot draw EMF/WMF images, so the loader converts them with the
+[`emf-converter`](https://www.npmjs.com/package/emf-converter) runtime
+dependency. It is loaded with a dynamic `import()` only when a document
+actually contains an EMF/WMF image; nothing is fetched otherwise. Bundlers emit
+it as a separate chunk (about 844 kB, 387 kB gzip, in a Vite build), which can
+trigger the "chunks are larger than 500 kB" warning. It is not part of the
+eager loader budget. If you never open documents with EMF/WMF images, you can
+silence the warning with `build.chunkSizeWarningLimit` (Vite) or keep the
+package out of the bundle with `build.rollupOptions.external: ["emf-converter"]`
+and serve it yourself (e.g. via an import map); such images then stay blank.
 
 ## ESM + lazy WASM
 
@@ -127,7 +137,7 @@ demo and test copies of the same stylesheet; they are not the package path.
 
 Set the `theme` attribute or property to `"office"`, `"quiet"`, `"dark"`, or a
 token object. That sets `data-theme` and the `--nx-*` variables on the element
-(lazy-loaded; see [`docs/theme.md`](../../docs/theme.md)). Themes restyle
+(lazy-loaded; see [`docs/theme.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md)). Themes restyle
 **chrome only** — the painted document stays document-faithful.
 
 ```html

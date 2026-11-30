@@ -6,7 +6,9 @@ use nitro_xml_pptx::editor::PptxEditor;
 use nitro_xml_pptx::save_pptx;
 use serde_json::Value;
 
-use crate::office_edit::{command_ribbon, edit_plain, is_text_key, OfficeEffect, RibbonItem};
+use crate::office_edit::{
+    command_ribbon, edit_plain, format_pt, is_text_key, OfficeEffect, RibbonItem,
+};
 use crate::pptx::PptxState;
 
 const SHAPE_COMMANDS: &[&str] = &[
@@ -123,7 +125,12 @@ impl PptxState {
         }
     }
 
-    pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
+    /// `value` is what a ribbon box carried (Home > Font name / size); other commands pass `None`.
+    pub fn dispatch_chrome(
+        &mut self,
+        id: &str,
+        value: Option<&str>,
+    ) -> Result<OfficeEffect, String> {
         self.ensure_shape_if_needed(id);
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
@@ -131,11 +138,12 @@ impl PptxState {
         if matches!(id, "home.cut" | "home.copy" | "home.paste") {
             return self.clipboard_command(id);
         }
+        let args = value.map_or(Value::Null, |v| serde_json::json!({ "value": v }));
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        edit.dispatch_command(id, &Value::Null)
+        edit.dispatch_command(id, &args)
             .map_err(|e| e.to_string())?;
         self.pull_editor_selection();
         Ok(OfficeEffect::Applied)
@@ -667,7 +675,36 @@ impl PptxState {
                     enabled: true,
                 },
             ],
+            &self.font_values(),
         )
+    }
+
+    /// Font name and size (pt) of the selected shape's text, for the ribbon's Font boxes.
+    fn font_values(&self) -> Vec<(&'static str, String)> {
+        let Some(edit) = &self.edit else {
+            return Vec::new();
+        };
+        let Some(id) = edit.selection.primary_id() else {
+            return Vec::new();
+        };
+        let Ok(slide) = edit.session.host.slide(edit.selection.slide_index) else {
+            return Vec::new();
+        };
+        let Some(el) = slide.elements.iter().find(|e| e.id == id) else {
+            return Vec::new();
+        };
+        let mut v = Vec::new();
+        // The shape model keeps px (pt * 96/72).
+        if let Some(px) = el.text_style.as_ref().and_then(|t| t.font_size) {
+            v.push(("home.font-size", format_pt(px * 72.0 / 96.0)));
+        }
+        let face = el
+            .text_style
+            .as_ref()
+            .and_then(|t| t.typeface.clone())
+            .or_else(|| el.text_segments.iter().find_map(|s| s.typeface.clone()));
+        v.extend(face.map(|f| ("home.font-name", f)));
+        v
     }
 }
 

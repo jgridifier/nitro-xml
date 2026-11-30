@@ -19,7 +19,9 @@ use crate::model::CellAddress;
 use crate::write::save_xlsx;
 
 use super::cell_editor::CellEditor;
-use super::commands::{map_chrome_command, MappedCommand, SelectionTarget};
+use super::commands::{
+    font_value_patch, map_chrome_command, selection_font, MappedCommand, SelectionTarget,
+};
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
 use super::session_calc::{SessionCalculator, StepMode};
@@ -119,16 +121,34 @@ impl EditorSession {
         save_xlsx(&self.session.host, original)
     }
 
+    /// Font name and size (pt) of the active cell.
+    pub fn selection_font(&self, target: &SelectionTarget) -> (Option<String>, Option<f64>) {
+        selection_font(target, &self.session.host)
+    }
+
     /// Ribbon, shortcut, and headless chrome ids.
     pub fn dispatch_chrome(
         &mut self,
         id: &str,
         target: &SelectionTarget,
     ) -> Result<ChromeEffect, EditError> {
+        self.dispatch_chrome_with(id, None, target)
+    }
+
+    /// [`Self::dispatch_chrome`] for a control that carries a value (Home > Font name / size).
+    pub fn dispatch_chrome_with(
+        &mut self,
+        id: &str,
+        value: Option<&str>,
+        target: &SelectionTarget,
+    ) -> Result<ChromeEffect, EditError> {
+        if let Some(v) = value {
+            font_value_patch(id, v).map_err(|message| EditError::Other { message })?;
+        }
         if self.cell.is_editing() && !matches!(id, "edit.undo" | "edit.redo" | "file.save") {
             self.commit_edit()?;
         }
-        match map_chrome_command(id, target, &self.session.host) {
+        match map_chrome_command(id, value, target, &self.session.host) {
             MappedCommand::Save => Ok(ChromeEffect::Save),
             MappedCommand::Undo => {
                 let step = self

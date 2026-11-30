@@ -725,6 +725,23 @@ pub fn step_office_font_pt(size: f64, grow: bool) -> f64 {
 
 /// Direct run size, or the style's size, or 11 pt when nothing sets `w:sz`.
 pub fn effective_run_font_pt(host: &DocxHost, block_index: usize, run_index: usize) -> f64 {
+    run_font_pt(&resolved_run(host, block_index, run_index))
+}
+
+/// Font family the run resolves to (direct, then character and paragraph style), if any.
+pub fn effective_run_font_name(
+    host: &DocxHost,
+    block_index: usize,
+    run_index: usize,
+) -> Option<String> {
+    resolved_run(host, block_index, run_index)
+        .get("fontFamily")
+        .and_then(|v| v.as_str())
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+}
+
+fn resolved_run(host: &DocxHost, block_index: usize, run_index: usize) -> Value {
     let block = host.paragraph(block_index).ok();
     let style_id = block
         .and_then(|b| b.get("style"))
@@ -736,15 +753,14 @@ pub fn effective_run_font_pt(host: &DocxHost, block_index: usize, run_index: usi
         .and_then(|runs| runs.get(run_index))
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let resolved = resolve_run_formatting(
+    resolve_run_formatting(
         &run,
         RunFormattingContext {
             paragraph_style_id: style_id,
             paragraph_catalog: host.paragraph_styles.clone(),
             run_catalog: host.character_styles.clone(),
         },
-    );
-    run_font_pt(&resolved)
+    )
 }
 
 /// Direct `w:spacing`, or the style's spacing, or 0 when nothing sets it.

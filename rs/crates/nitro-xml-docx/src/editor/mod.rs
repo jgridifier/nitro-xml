@@ -15,6 +15,7 @@ pub use ribbon::{ribbon_html, search_panel_html};
 pub use search::{SearchController, SearchMatch, SearchStatus};
 pub use shortcuts::{find_shortcut, matches_keys, KeyEvent, Shortcut, ShortcutMatch, SHORTCUTS};
 
+use crate::edit::format::{effective_run_font_name, effective_run_font_pt};
 use nitro_xml_opc::edit::{EditError, EditHistory, EditSession};
 use serde_json::Value;
 
@@ -98,6 +99,15 @@ impl DocxEditor {
         let run = self.caret_run;
         self.commands
             .dispatch(id, args, &mut self.print, &mut self.session, block, run)
+    }
+
+    /// Font family and size (pt) of the run under the caret, for the Home > Font boxes.
+    pub fn caret_font(&self) -> (Option<String>, f64) {
+        let (block, run) = (self.print.caret.block_index, self.caret_run);
+        (
+            effective_run_font_name(&self.session.host, block, run),
+            effective_run_font_pt(&self.session.host, block, run),
+        )
     }
 
     pub fn match_shortcut(&self, event: &KeyEvent, mac: bool) -> Option<ShortcutMatch> {

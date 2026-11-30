@@ -47,6 +47,8 @@ pub struct EditorChrome {
     formula_html: String,
     /// Pptx/docx command strip. Empty for xlsx, which keeps [`Self::ribbon_html`].
     office_ribbon: String,
+    /// Font name and size of the active cell; `None` shows the static defaults.
+    font_readback: Option<(String, String)>,
 }
 
 impl EditorChrome {
@@ -60,6 +62,7 @@ impl EditorChrome {
             focus: focus::FocusStack::new(),
             formula_html: String::new(),
             office_ribbon: String::new(),
+            font_readback: None,
         }
     }
 
@@ -137,6 +140,14 @@ impl EditorChrome {
         } else {
             &self.office_ribbon
         }
+    }
+
+    pub fn font_readback(&self) -> Option<&(String, String)> {
+        self.font_readback.as_ref()
+    }
+
+    pub fn set_font_readback(&mut self, v: Option<(String, String)>) {
+        self.font_readback = v;
     }
 
     pub fn set_office_ribbon(&mut self, html: String) {

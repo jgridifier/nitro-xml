@@ -714,7 +714,17 @@ impl Handle {
             process_frame(self);
         }
         if op == "cmd" {
-            return self.dispatch_chrome_command(arg);
+            return self.dispatch_chrome_command(arg, None);
+        }
+        if op == "cmd-value" {
+            // `<command id>\t<value>`: a ribbon control that carries what the user typed or picked.
+            let (id, value) = arg.split_once('\t').ok_or_else(|| {
+                JsValue::from(OoxmlError::with_code(
+                    "bad_shell_action",
+                    "cmd-value needs `<id>\\t<value>`",
+                ))
+            })?;
+            return self.dispatch_chrome_command(id, Some(value));
         }
         if op == "docx-caret" {
             return self.docx_caret(arg);
@@ -1499,6 +1509,8 @@ impl Handle {
             .map(|xlsx| xlsx.formula_bar_html(false))
             .unwrap_or_default();
         self.editor.set_formula_html(html);
+        let font = self.xlsx.as_ref().and_then(|xlsx| xlsx.font_readback());
+        self.editor.set_font_readback(font);
         self.refresh_office_ribbon();
     }
 
@@ -1547,19 +1559,20 @@ impl Handle {
     fn dispatch_office_command(
         &mut self,
         id: &str,
+        value: Option<&str>,
     ) -> Result<crate::office_edit::OfficeEffect, JsValue> {
         if let Some(pptx) = self.pptx.as_mut() {
             pptx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
             return pptx
-                .dispatch_chrome(id)
+                .dispatch_chrome(id, value)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)));
         }
         if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
             return docx
-                .dispatch_chrome(id)
+                .dispatch_chrome(id, value)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)));
         }
         Err(JsValue::from(OoxmlError::with_code(
@@ -1753,7 +1766,11 @@ impl Handle {
         Ok(serde_json::json!({ "k": docx.caret_json() }).to_string())
     }
 
-    fn dispatch_chrome_command(&mut self, id: &str) -> Result<String, JsValue> {
+    fn dispatch_chrome_command(
+        &mut self,
+        id: &str,
+        value: Option<&str>,
+    ) -> Result<String, JsValue> {
         let mut save = false;
         let mut structure = false;
         let mut office_applied = false;
@@ -1762,15 +1779,20 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-                match xlsx.dispatch_chrome(id) {
+                match xlsx.dispatch_chrome_with(id, value) {
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Save) => save = true,
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Applied { structure: s }) => {
                         structure = s;
                     }
-                    Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) | Err(_) => {}
+                    Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) => {}
+                    // A value the user typed that the engine rejects must surface, not vanish.
+                    Err(e) if value.is_some() => {
+                        return Err(JsValue::from(OoxmlError::with_code("bad_value", e)));
+                    }
+                    Err(_) => {}
                 }
             } else if self.pptx.is_some() || self.docx.is_some() {
-                match self.dispatch_office_command(id)? {
+                match self.dispatch_office_command(id, value)? {
                     crate::office_edit::OfficeEffect::Save => save = true,
                     crate::office_edit::OfficeEffect::Applied => office_applied = true,
                     crate::office_edit::OfficeEffect::Clipboard { text, changed } => {

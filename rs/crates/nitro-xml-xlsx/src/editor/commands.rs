@@ -52,7 +52,48 @@ const FONT_SIZES: &[f64] = &[
 ];
 
 /// Ribbon / shortcut ids that correspond to cell, style, or sheet ops.
-pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
+/// A typed or picked font name / size from the Home > Font boxes, as an `applyStyle` font patch.
+pub fn font_value_patch(id: &str, value: &str) -> Result<Value, String> {
+    let value = value.trim();
+    match id {
+        "home.font-size" => {
+            let pt: f64 = value
+                .parse()
+                .map_err(|_| format!("font size {value:?} is not a number"))?;
+            if !(1.0..=409.0).contains(&pt) {
+                return Err(format!("font size {pt} is outside 1 to 409 pt"));
+            }
+            Ok(json!({ "font": { "size": pt } }))
+        }
+        "home.font-name" if !value.is_empty() => Ok(json!({ "font": { "name": value } })),
+        "home.font-name" => Err("font name is empty".into()),
+        _ => Err(format!("{id} does not take a value")),
+    }
+}
+
+/// Map a chrome id to an engine op. `value` is what a control carried (the font boxes), already
+/// checked by [`font_value_patch`]; without one the font ids stay unmapped.
+pub fn map_chrome_command(
+    id: &str,
+    value: Option<&str>,
+    target: &SelectionTarget,
+    host: &XlsxHost,
+) -> MappedCommand {
+    if let (Some(value), "home.font-size" | "home.font-name") = (value, id) {
+        if let Ok(patch) = font_value_patch(id, value) {
+            return op(
+                "applyStyle",
+                json!({
+                    "sheet": target.sheet,
+                    "range": style_range(target),
+                    "patch": patch,
+                }),
+                false,
+                "Format",
+            );
+        }
+        return MappedCommand::Unmapped;
+    }
     match id {
         "file.save" => return MappedCommand::Save,
         "edit.undo" => return MappedCommand::Undo,
@@ -158,7 +199,7 @@ fn op(id: &'static str, args: Value, structure: bool, label: &'static str) -> Ma
     }
 }
 
-fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Value> {
+fn active_style<'a>(target: &SelectionTarget, host: &'a XlsxHost) -> &'a crate::model::CellStyle {
     let style_id = host.sheet(target.sheet).ok().and_then(|sheet| {
         sheet
             .cells
@@ -166,7 +207,17 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
             .find(|c| c.row == target.row && c.col == target.col)
             .and_then(|c| c.style_id)
     });
-    let style = style_at(&host.workbook.styles, style_id);
+    style_at(&host.workbook.styles, style_id)
+}
+
+/// Font name and size (pt) of the active cell, for the Home > Font boxes.
+pub fn selection_font(target: &SelectionTarget, host: &XlsxHost) -> (Option<String>, Option<f64>) {
+    let font = &active_style(target, host).font;
+    (font.name.clone(), font.size)
+}
+
+fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Value> {
+    let style = active_style(target, host);
     let font = &style.font;
     let align = style.alignment.as_ref();
     match id {

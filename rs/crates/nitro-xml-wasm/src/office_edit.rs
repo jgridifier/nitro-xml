@@ -20,12 +20,20 @@ pub struct RibbonItem {
 
 /// Compact command strip. Buttons use `data-a="cmd"` so the loader and embedded
 /// toolbar dispatch them through `shellAction("cmd", id)` with no eager-JS change.
-pub fn command_ribbon(aria: &str, items: &[RibbonItem]) -> String {
+///
+/// `values` are the live readback for the font boxes (`data-v` on the matching button): the
+/// ribbon loader shows them in its Font name / Font size boxes.
+pub fn command_ribbon(aria: &str, items: &[RibbonItem], values: &[(&str, String)]) -> String {
     let mut buttons = String::new();
     for item in items {
         let disabled = if item.enabled { "" } else { " disabled" };
+        let value = values
+            .iter()
+            .find(|(id, _)| *id == item.id)
+            .map(|(_, v)| format!(" data-v=\"{}\"", esc(v)))
+            .unwrap_or_default();
         buttons.push_str(&format!(
-            "<button type=\"button\" data-a=\"cmd\" data-g=\"{id}\" aria-label=\"{label}\"{disabled}>{label}</button>",
+            "<button type=\"button\" data-a=\"cmd\" data-g=\"{id}\" aria-label=\"{label}\"{value}{disabled}>{label}</button>",
             id = esc(item.id),
             label = esc(item.label),
             disabled = disabled,
@@ -36,6 +44,16 @@ pub fn command_ribbon(aria: &str, items: &[RibbonItem]) -> String {
         aria = esc(aria),
         buttons = buttons,
     )
+}
+
+/// Points as the ribbon box shows them: whole numbers bare, halves as `10.5`.
+pub(crate) fn format_pt(pt: f64) -> String {
+    let half = (pt * 2.0).round() / 2.0;
+    if half.fract() == 0.0 {
+        format!("{half:.0}")
+    } else {
+        format!("{half:.1}")
+    }
 }
 
 pub(crate) fn is_text_key(key: &str) -> bool {
@@ -2858,6 +2876,68 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo color");
         h.shell_action("cmd", "edit.undo").expect("undo size");
         assert_eq!(h.save_document().expect("undone"), PPTX);
+    }
+
+    #[test]
+    fn catches_font_boxes_ignoring_the_typed_value() {
+        // Catches: #544, the Home > Font size / name boxes dispatching a bare id so the engine
+        // applied its fixed 18 pt / Georgia flip instead of what was typed, and the box not
+        // reading the selection back.
+        let sizes = |bytes: &[u8]| {
+            nitro_xml_pptx::editor::PptxEditor::open(bytes)
+                .expect("open pptx")
+                .session
+                .host
+                .slides
+                .iter()
+                .flat_map(|s| s.elements.iter())
+                .filter_map(|el| el.text_style.as_ref().and_then(|style| style.font_size))
+                .collect::<Vec<_>>()
+        };
+        let mut docx = open_editable(DOCX, "pages.docx");
+        docx.shell_action("cmd-value", "home.font-size\t20")
+            .expect("docx size");
+        docx.shell_action("cmd-value", "home.font-name\tVerdana")
+            .expect("docx name");
+        let saved = docx.save_document().expect("docx save");
+        let host = nitro_xml_docx::edit::host::DocxHost::open(&saved).expect("reopen docx");
+        let run = host
+            .blocks
+            .iter()
+            .flat_map(|b| {
+                b.get("runs")
+                    .and_then(|r| r.as_array())
+                    .into_iter()
+                    .flatten()
+            })
+            .find(|r| r.get("fontSize").and_then(|v| v.as_f64()) == Some(20.0))
+            .expect("a run at 20 pt");
+        assert_eq!(
+            run.get("fontFamily").and_then(|v| v.as_str()),
+            Some("Verdana")
+        );
+        let chrome = docx
+            .shell_action("cmd-value", "home.font-size\t14")
+            .expect("14");
+        assert!(chrome.contains(r#"data-g=\"home.font-size\""#), "{chrome}");
+        assert!(
+            chrome.contains(r#"data-v=\"14\""#),
+            "box must read the selection back: {chrome}"
+        );
+        assert!(chrome.contains(r#"data-v=\"Verdana\""#), "{chrome}");
+
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        pptx.shell_action("cmd-value", "home.font-size\t20")
+            .expect("pptx size");
+        pptx.shell_action("cmd-value", "home.font-name\tVerdana")
+            .expect("pptx name");
+        let saved = pptx.save_document().expect("pptx save");
+        let px = 20.0 * 96.0 / 72.0;
+        assert!(
+            sizes(&saved).iter().any(|s| (s - px).abs() < 0.01),
+            "{:?}",
+            sizes(&saved)
+        );
     }
 
     #[test]

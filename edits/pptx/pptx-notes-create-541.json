@@ -1,0 +1,13 @@
+{
+  "id": "pptx-notes-create-541",
+  "format": "pptx",
+  "fixture": "gen-pptx-placeholder",
+  "description": "Catches #541: speaker notes disappear after save and reopen",
+  "ops": [
+    {
+      "op": "setNotesText",
+      "slideIndex": 0,
+      "text": "New speaker notes\nSecond paragraph"
+    }
+  ]
+}

@@ -2,6 +2,7 @@
 //! PPTX package writer (#87): identity shortcut for clean hosts; dirty saves
 //! rewrite only the slide parts marked by shape commands.
 
+mod notes;
 mod pictures;
 mod slide_xml;
 mod structure;
@@ -38,7 +39,7 @@ pub fn save_pptx(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, String> {
 /// `p:sldIdLst`, relationships and slide parts. Otherwise only
 /// `host.dirty_parts` slide XML is replaced. A layout override rewrites only
 /// that slide's `slideLayout` relationship, leaving other relationships in
-/// place. Notes parts are TODO(#86); rich
+/// place. Speaker notes are written separately; rich
 /// runs and autofit are TODO(#85) / TODO(#86). List markers (`a:buChar`,
 /// `a:buAutoNum`, `a:buNone`), authored tables (`a:tbl`), and inserted
 /// pictures (`p:pic` plus `ppt/media`) are written inside the dirty slide.
@@ -53,10 +54,15 @@ pub fn save_pptx_with_options(
             .finish()
             .map_err(|e| e.to_string());
     }
-    if host.structure_dirty {
-        return structure::save_with_structure(host, original);
-    }
+    let saved = if host.structure_dirty {
+        structure::save_with_structure(host, original)?
+    } else {
+        save_slides(host, original)?
+    };
+    notes::save_notes(host, &saved)
+}
 
+fn save_slides(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, String> {
     let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
     let mut used_parts: BTreeSet<String> = pkg.part_names().map(str::to_owned).collect();
     let mut max_id = 0i64;

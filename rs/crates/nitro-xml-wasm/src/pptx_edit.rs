@@ -454,6 +454,37 @@ impl PptxState {
     }
 
     pub fn ribbon_html(&self) -> String {
+        let text = self
+            .edit
+            .as_ref()
+            .and_then(|e| e.session.host.slides.get(self.active))
+            .and_then(|s| s.notes.as_deref())
+            .or_else(|| {
+                self.pres
+                    .slide_if_loaded(self.active)
+                    .and_then(|s| s.notes_text.as_deref())
+            })
+            .unwrap_or_default();
+        let escaped = text
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        let readonly = if self.edit.is_some() { "" } else { " readonly" };
+        format!(
+            r#"{}<template data-pptx-notes>
+<button type="button" data-notes-toggle data-testid="notes-toggle" aria-expanded="false">Notes</button>
+<section class="speaker-notes" aria-label="Speaker notes" data-testid="notes-pane" hidden>
+<div class="notes-resize" role="separator" tabindex="0" aria-label="Resize speaker notes" aria-orientation="horizontal" aria-valuemin="70" aria-valuemax="500" aria-valuenow="130" data-testid="notes-resize"></div>
+<textarea aria-label="Speaker notes" data-testid="notes-input" data-slide="{}" placeholder="Click to add notes" spellcheck="true"{}>{}</textarea>
+<p class="notes-error" role="alert" hidden></p></section></template>"#,
+            self.editor_ribbon_html(),
+            self.active,
+            readonly,
+            escaped
+        )
+    }
+
+    fn editor_ribbon_html(&self) -> String {
         let Some(edit) = &self.edit else {
             return String::new();
         };

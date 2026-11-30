@@ -252,6 +252,9 @@ pub struct PptxHost {
     /// OPC part names mutated since open (or since the restored snapshot).
     #[serde(default)]
     pub dirty_parts: BTreeSet<String>,
+    /// Slides whose speaker notes changed. Included in history snapshots.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub dirty_notes: BTreeSet<String>,
     /// Slide list changed (add, delete, duplicate, reorder). The package writer
     /// rebuilds `sldIdLst`, relationships and slide parts. Omitted when false so
     /// undo snapshots of an unedited host stay the same shape.
@@ -300,6 +303,7 @@ impl PptxHost {
         Ok(Self {
             slides,
             dirty_parts: BTreeSet::new(),
+            dirty_notes: BTreeSet::new(),
             structure_dirty: false,
         })
     }
@@ -309,6 +313,7 @@ impl PptxHost {
     pub fn is_dirty(&self) -> bool {
         self.structure_dirty
             || !self.dirty_parts.is_empty()
+            || !self.dirty_notes.is_empty()
             || self.slides.iter().any(|s| s.layout_target.is_some())
     }
 
@@ -1080,7 +1085,12 @@ impl PptxHost {
 
     pub fn set_notes_text(&mut self, slide_index: u32, text: &str) -> Result<(), String> {
         let slide = self.slide_mut(slide_index)?;
+        if slide.notes.as_deref().unwrap_or_default() == text {
+            return Ok(());
+        }
         slide.notes = Some(text.to_owned());
+        let path = slide.path.clone();
+        self.dirty_notes.insert(path);
         Ok(())
     }
 }

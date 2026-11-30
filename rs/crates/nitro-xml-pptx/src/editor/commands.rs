@@ -1158,6 +1158,7 @@ mod tests {
                 layout_target: None,
             }],
             dirty_parts: Default::default(),
+            dirty_notes: Default::default(),
             structure_dirty: false,
         };
         EditSession::new(host, EditHistory::new())

@@ -12,6 +12,7 @@ import { CANVAS_CSS, CSS, SHADOW_CSS } from "./style.js";
 import { QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
+import { bindSpeakerNotes } from "./notes.js";
 import { attachThumbDrag } from "./thumb-drag.js";
 
 const APPS = {
@@ -152,9 +153,11 @@ ${
   // ---- state mirrored from the Rust chrome ----
   const ch = () => o.el._ch;
   const q = (s) => ch() && ch().querySelector(s);
+  const notes = o.format === "pptx" && full ? bindSpeakerNotes(root, o.el, () => track && track.touch()) : null;
   let page = { at: 0, n: 0 };
   function sync() {
     skin();
+    notes?.sync();
     if (!full) return;
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");

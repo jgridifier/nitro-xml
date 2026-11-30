@@ -292,6 +292,7 @@ dependencies = [
  "nitro-xml-opc",
  "nitro-xml-render",
  "png",
+ "quick-xml",
  "serde",
  "serde_json",
  "tiff",

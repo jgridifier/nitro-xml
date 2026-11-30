@@ -30,6 +30,7 @@ pub struct PptxEditor {
     original: Arc<[u8]>,
     active_tab: String,
     read_only: bool,
+    notes_group: Option<(u32, String)>,
 }
 
 impl PptxEditor {
@@ -48,6 +49,7 @@ impl PptxEditor {
             original,
             active_tab: "home".to_string(),
             read_only: false,
+            notes_group: None,
         }
     }
 
@@ -61,6 +63,7 @@ impl PptxEditor {
             original: Arc::from([]),
             active_tab: "home".to_string(),
             read_only: false,
+            notes_group: None,
         }
     }
 
@@ -90,6 +93,9 @@ impl PptxEditor {
             return Err(EditError::Other {
                 message: format!("slide {index} missing"),
             });
+        }
+        if self.selection.slide_index != index {
+            self.notes_group = None;
         }
         self.selection.set_slide(index);
         Ok(())
@@ -130,6 +136,48 @@ impl PptxEditor {
     }
 
     pub fn dispatch_command(&mut self, id: &str, args: &Value) -> Result<(), EditError> {
+        if id == "setNotesText" {
+            if self.read_only {
+                return Err(EditError::unsupported(id));
+            }
+            let slide = args
+                .get("slideIndex")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| EditError::Other {
+                    message: "missing or invalid slideIndex".into(),
+                })?;
+            let text =
+                args.get("text")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| EditError::Other {
+                        message: "missing text".into(),
+                    })?;
+            let current = self
+                .session
+                .host
+                .slide(slide)
+                .map_err(|message| EditError::Other { message })?;
+            if current.notes.as_deref().unwrap_or_default() == text {
+                return Ok(());
+            }
+            let group = args
+                .get("group")
+                .and_then(Value::as_str)
+                .map(|g| (slide, g.to_owned()));
+            let merge = group.is_some() && group == self.notes_group;
+            self.session
+                .run(id, ChangeKind::Other, vec![EditScope::Workbook], |host| {
+                    host.set_notes_text(slide, text)
+                        .map_err(|message| EditError::Other { message })
+                })?;
+            if merge {
+                self.session.history.merge_last_into_previous();
+            }
+            self.notes_group = group;
+            return Ok(());
+        }
+        self.notes_group = None;
         if id == "file.save" {
             if self.read_only {
                 return Err(EditError::unsupported("file.save"));
@@ -155,6 +203,7 @@ impl PptxEditor {
         let bytes = save_pptx(&self.session.host, self.original.as_ref())?;
         self.original = Arc::from(bytes.clone());
         self.session.host.dirty_parts.clear();
+        self.session.host.dirty_notes.clear();
         self.session.host.structure_dirty = false;
         for slide in &mut self.session.host.slides {
             slide.layout_target = None;
@@ -259,6 +308,7 @@ mod tests {
                 layout_target: None,
             }],
             dirty_parts: Default::default(),
+            dirty_notes: Default::default(),
             structure_dirty: false,
         };
         PptxEditor::from_host(host)

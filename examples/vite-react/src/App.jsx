@@ -136,7 +136,7 @@ export function App() {
           Save (no edit)
         </button>
       </div>
-      <div data-testid="status">
+      <div data-testid="app-status">
         {status} · savedBytes={savedBytes} · changes={changes} · ready={ready ? "yes" : "no"}
       </div>
       <div style={{ height: 520, border: "1px solid #ccc", marginTop: 12 }}>

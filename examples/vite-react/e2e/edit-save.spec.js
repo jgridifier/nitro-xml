@@ -26,7 +26,7 @@ for (const format of FORMATS) {
   test(`opens ${format}, edits once, and saves valid OOXML bytes`, async ({ page }) => {
     await page.goto("/");
     if (format !== "xlsx") await page.getByTestId(`format-${format}`).click();
-    await expect(page.getByTestId("status")).toContainText("ready=yes", {
+    await expect(page.getByTestId("app-status")).toContainText("ready=yes", {
       timeout: 90_000,
     });
 
@@ -36,7 +36,7 @@ for (const format of FORMATS) {
     expect(box?.height ?? 0, `${format} viewport height`).toBeGreaterThan(100);
 
     await page.getByTestId("edit-save").click();
-    await expect(page.getByTestId("status")).toContainText(/saved:\d+/, {
+    await expect(page.getByTestId("app-status")).toContainText(/saved:\d+/, {
       timeout: 60_000,
     });
 
@@ -67,12 +67,12 @@ test("noop save (xlsx, no edit) returns byte-identical to input fixture", async 
   // Catches: save() repacking the ZIP unnecessarily when no edit applied,
   // producing bytes that differ from the original input (#30/E1).
   await page.goto("/");
-  await expect(page.getByTestId("status")).toContainText("ready=yes", {
+  await expect(page.getByTestId("app-status")).toContainText("ready=yes", {
     timeout: 90_000,
   });
 
   await page.getByTestId("noop-save").click();
-  await expect(page.getByTestId("status")).toContainText(/noop-saved:\d+/, {
+  await expect(page.getByTestId("app-status")).toContainText(/noop-saved:\d+/, {
     timeout: 60_000,
   });
 
@@ -114,12 +114,12 @@ for (const { format, fixtureUrl } of [
     // original ZIP when no edit has been applied (#30/E1 — xlsx was already covered).
     await page.goto("/");
     await page.getByTestId(`format-${format}`).click();
-    await expect(page.getByTestId("status")).toContainText("ready=yes", {
+    await expect(page.getByTestId("app-status")).toContainText("ready=yes", {
       timeout: 90_000,
     });
 
     await page.getByTestId("noop-save").click();
-    await expect(page.getByTestId("status")).toContainText(/noop-saved:\d+/, {
+    await expect(page.getByTestId("app-status")).toContainText(/noop-saved:\d+/, {
       timeout: 60_000,
     });
 
@@ -157,8 +157,8 @@ test("onError is called when NitroViewer fails to load (error surfacing)", async
   await page.route("**/fixtures/cells_1k.xlsx", (route) => route.abort("failed"));
   await page.goto("/");
 
-  // The error should surface via onError → setStatus → data-testid="status".
-  await expect(page.getByTestId("status")).toContainText("error:", {
+  // The error should surface via onError → setStatus → data-testid="app-status".
+  await expect(page.getByTestId("app-status")).toContainText("error:", {
     timeout: 15_000,
   });
 });
@@ -169,12 +169,12 @@ for (const format of FORMATS) {
     // to the nitro-save event, which ref.save() never dispatches (#603).
     await page.goto("/");
     if (format !== "xlsx") await page.getByTestId(`format-${format}`).click();
-    await expect(page.getByTestId("status")).toContainText("ready=yes", { timeout: 90_000 });
-    await expect(page.getByTestId("status")).toContainText("changes=0");
+    await expect(page.getByTestId("app-status")).toContainText("ready=yes", { timeout: 90_000 });
+    await expect(page.getByTestId("app-status")).toContainText("changes=0");
 
     await page.getByTestId("noop-save").click();
-    await expect(page.getByTestId("status")).toContainText(/noop-saved:\d+/, { timeout: 60_000 });
-    await expect(page.getByTestId("status")).toContainText("changes=1");
+    await expect(page.getByTestId("app-status")).toContainText(/noop-saved:\d+/, { timeout: 60_000 });
+    await expect(page.getByTestId("app-status")).toContainText("changes=1");
   });
 
   test(`mode="full" mounts the Office ribbon, not the fallback button wall (${format})`, async ({ page }) => {
@@ -183,7 +183,7 @@ for (const format of FORMATS) {
     await page.goto("/");
     if (format !== "xlsx") await page.getByTestId(`format-${format}`).click();
     await page.getByTestId("toggle-mode").click();
-    await expect(page.getByTestId("status")).toContainText("ready=yes", { timeout: 90_000 });
+    await expect(page.getByTestId("app-status")).toContainText("ready=yes", { timeout: 90_000 });
 
     // The first match is the frame's ribbon; the second is the element's own (hidden) shadow-DOM strip.
     const ribbon = page.locator('.ox [role="tablist"][aria-label="Ribbon tabs"]').first();

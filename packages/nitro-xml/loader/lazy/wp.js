@@ -19,6 +19,21 @@ function isSpreadsheet(doc) {
   return ext === "xlsx" || ext === "xlsm" || ext === "xltx" || ext === "xltm";
 }
 
+/**
+ * Worker mutations since the last mut-frame paint: coalescer batches flushed to
+ * the worker plus direct editorKey / shellAction calls (xlsx keeps those off
+ * mut-frame). Pushed-but-unflushed events are not counted: the worker has not
+ * seen them, so they cannot be in the painted frame (#679 — the old tick
+ * short-circuit only looked at the pending queue, which the coalescer's rAF
+ * had already drained before the element's tick rAF ran, so a click/typing
+ * after a paste never took a fresh frame).
+ */
+function mutGen(doc) {
+  const flushed =
+    doc._events && typeof doc._events.flushed === "number" ? doc._events.flushed : 0;
+  return (doc._nxMutGen | 0) + flushed;
+}
+
 export function patch(WorkerDocument) {
   if (WorkerDocument._nxPark) return;
   WorkerDocument._nxPark = 1;
@@ -46,6 +61,9 @@ export function patch(WorkerDocument) {
 
   async function mutFrame(doc, fields) {
     if (doc._eR) await doc._eP;
+    // Snapshot the mutation generation the worker is about to paint: anything
+    // that reaches the worker after this point is not in the frame.
+    doc._nxMutBase = mutGen(doc);
     const msg = await doc._request("mut-frame", () => {
       doc._worker.postMessage({ type: "mut-frame", ...fields });
     });
@@ -176,6 +194,7 @@ export function patch(WorkerDocument) {
   function notePainted(doc, frame) {
     const bytes = frame.commands ? frame.commands.byteLength : 0;
     doc._nxPainted = 1;
+    doc._nxPaintedGen = doc._nxMutBase ?? mutGen(doc);
     if (isSpreadsheet(doc)) return;
     if (
       bytes === 0 ||
@@ -198,6 +217,9 @@ export function patch(WorkerDocument) {
   }
 
   WorkerDocument.prototype.editorKey = async function (ev, mac) {
+    // Direct worker mutation (xlsx keeps editorKey off mut-frame): the next
+    // tick must take a fresh frame, not short-circuit on the painted grid.
+    this._nxMutGen = (this._nxMutGen | 0) + 1;
     if (isSpreadsheet(this) || !(this._worker && typeof this._request === "function")) {
       return origKey.call(this, ev, mac);
     }
@@ -220,8 +242,13 @@ export function patch(WorkerDocument) {
   };
 
   WorkerDocument.prototype.shellAction = async function (op, arg = "") {
-    // Open-path ui/zoom must stay cheap (no forced frame).
-    if (op === "ui" || op === "zoom-set") return origSa.call(this, op, arg);
+    // `ui` is a pure read: it must not defeat the _nxPainted short-circuit.
+    if (op === "ui") return origSa.call(this, op, arg);
+    // Direct worker mutation (xlsx keeps shellAction off mut-frame, and zoom
+    // changes the painted view): the next tick must take a fresh frame.
+    this._nxMutGen = (this._nxMutGen | 0) + 1;
+    // Open-path zoom must stay cheap (no forced frame) on docx/pptx.
+    if (op === "zoom-set" && !isSpreadsheet(this)) return origSa.call(this, op, arg);
     if (
       isSpreadsheet(this) ||
       !(this._worker && typeof this._request === "function")
@@ -258,20 +285,24 @@ export function patch(WorkerDocument) {
       // the first short-circuit let host rAF ticks steal it before the caller's
       // await tick(), forcing prepareFrame + CellIndex::build over the full edit
       // grid (~150–250 ms → ~90 ms session-p50 outliers on cells_1m). Keep it until
-      // scroll/resize/pointer posts pending events that need a fresh frame.
+      // the worker has seen a mutation the painted frame does not include: a
+      // flushed event batch, an editorKey, or a mutating shellAction (#679).
+      // The pending-queue check alone cannot see those — the coalescer's rAF
+      // drains the queue before the element's tick rAF runs.
       const pending =
         this._events && typeof this._events.length === "number" ? this._events.length : 0;
+      const settled = !follow && pending === 0 && mutGen(this) === (this._nxPaintedGen | 0);
       if (isSpreadsheet(this)) {
-        if (!follow && pending === 0) {
+        if (settled) {
           return { ops: [], measured: 0, outlined: 0, layoutReads: 0 };
         }
         this._nxPainted = 0;
         this._nxFollow = 0;
-        // Fall through: pending view events need take-frame.
+        // Fall through: a mutation since the paint needs a fresh take-frame.
       } else {
         this._nxPainted = 0;
         this._nxFollow = 0;
-        if (!follow) return { ops: [], measured: 0, outlined: 0, layoutReads: 0 };
+        if (settled) return { ops: [], measured: 0, outlined: 0, layoutReads: 0 };
       }
     }
     const painted = await origTick.apply(this, args);

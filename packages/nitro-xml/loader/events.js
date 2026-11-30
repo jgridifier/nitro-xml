@@ -121,6 +121,14 @@ throw new Error(`unknown event kind ${ev.kind}`);
 export function createEventCoalescer(flush) {
 let pending = [];
 let raf = 0;
+// Batches actually sent to the worker (#679). A push only queues an event; the
+// worker has not seen it until a flush runs, so the painted-frame generation in
+// lazy/wp.js counts flushes, not pushes.
+let flushed = 0;
+function send(batch) {
+flushed++;
+flush(encodeEventBatch(batch));
+}
 function schedule() {
 if (raf || typeof requestAnimationFrame !== "function") return;
 raf = requestAnimationFrame(() => {
@@ -128,7 +136,7 @@ raf = 0;
 if (!pending.length) return;
 const batch = pending;
 pending = [];
-flush(encodeEventBatch(batch));
+send(batch);
 });
 }
 return {
@@ -147,7 +155,7 @@ if (typeof requestAnimationFrame === "function") schedule();
 else {
 const batch = pending;
 pending = [];
-flush(encodeEventBatch(batch));
+send(batch);
 }
 },
 flushNow() {
@@ -157,11 +165,15 @@ if (!pending.length) return null;
 const batch = pending;
 pending = [];
 const bytes = encodeEventBatch(batch);
+flushed++;
 flush(bytes);
 return bytes;
 },
 get length() {
 return pending.length;
+},
+get flushed() {
+return flushed;
 },
 };
 }

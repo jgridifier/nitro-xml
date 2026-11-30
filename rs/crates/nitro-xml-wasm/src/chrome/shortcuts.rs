@@ -110,6 +110,22 @@ pub const SHORTCUTS: &[Shortcut] = &[
         global: false,
     },
     Shortcut {
+        keys: &["Mod+D"],
+        label: "Fill Down",
+        command: Some("home.fill-down"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+R"],
+        label: "Fill Right",
+        command: Some("home.fill-right"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
         keys: &["Mod+B", "Mod+2"],
         label: "Bold",
         command: Some("home.bold"),

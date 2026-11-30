@@ -536,4 +536,72 @@ mod tests {
         assert_eq!((at(&session, 2), at(&session, 3)), ("".into(), "".into()));
         assert_eq!(at(&session, 1), "3");
     }
+
+    #[test]
+    fn fill_down_copies_the_top_row_with_formulas_translated_and_is_one_undo_step() {
+        // Catches: Ctrl+D doing nothing, stepping a lone "Item 1" into a series, or leaving V7:V8 empty.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let text = |s: &EditorSession, r: u32, c: u32| {
+            let t = s.input_text(0, r, c);
+            t.strip_suffix(".0").map_or(t.clone(), str::to_owned)
+        };
+        let set = |s: &mut EditorSession, r: u32, c: u32, t: &str| {
+            s.apply_raw("setCellInput", json!({"sheet":0,"row":r,"col":c,"text":t}))
+                .unwrap();
+        };
+        set(&mut session, 5, 21, "42");
+        set(&mut session, 5, 22, "Item 1");
+        set(&mut session, 5, 23, "=B2+C2");
+        let mut target = SelectionTarget::cell(0, 5, 21);
+        target.range = "V6:X8".into();
+        session.dispatch_chrome("home.fill-down", &target).unwrap();
+        for r in [6, 7] {
+            assert_eq!(text(&session, r, 21), "42");
+            assert_eq!(session.input_text(0, r, 22), "Item 1");
+        }
+        assert_eq!(session.input_text(0, 6, 23), "=B3+C3");
+        assert_eq!(session.input_text(0, 7, 23), "=B4+C4");
+        session.dispatch_chrome("edit.undo", &target).unwrap();
+        assert_eq!(text(&session, 6, 21), "");
+        assert_eq!(text(&session, 5, 21), "42");
+    }
+
+    #[test]
+    fn fill_right_and_one_row_fill_down_copy_from_the_neighbour() {
+        // Catches: Ctrl+R ignored, and Ctrl+D on one cell not copying the cell above.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        session
+            .apply_raw(
+                "setCellInput",
+                json!({"sheet":0,"row":10,"col":1,"text":"=A1"}),
+            )
+            .unwrap();
+        let mut target = SelectionTarget::cell(0, 10, 1);
+        target.range = "B11:D11".into();
+        session.dispatch_chrome("home.fill-right", &target).unwrap();
+        assert_eq!(session.input_text(0, 10, 2), "=B1");
+        assert_eq!(session.input_text(0, 10, 3), "=C1");
+        let below = SelectionTarget::cell(0, 11, 1);
+        session.dispatch_chrome("home.fill-down", &below).unwrap();
+        assert_eq!(session.input_text(0, 11, 1), "=A2");
+    }
+
+    #[test]
+    fn set_cell_block_with_origin_translates_formulas_but_not_text() {
+        // Catches: pasting a copied formula cell as its old references (or as nothing).
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        session
+            .apply_raw(
+                "setCellBlock",
+                json!({"sheet":0,"row":3,"col":20,"fromRow":2,"fromCol":20,
+                       "rows":[["=B2+C2","=$B$2"],["Item 1","7"]]}),
+            )
+            .unwrap();
+        assert_eq!(session.input_text(0, 3, 20), "=B3+C3");
+        assert_eq!(session.input_text(0, 3, 21), "=$B$2");
+        assert_eq!(session.input_text(0, 4, 20), "Item 1");
+    }
 }

@@ -95,6 +95,9 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "cells.delete-columns" => {
             return shift_op(id, target);
         }
+        "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left" => {
+            return fill_op(id, target);
+        }
         _ => {}
     }
 
@@ -110,6 +113,43 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         }),
         false,
         "Format",
+    )
+}
+
+/// Fill Down / Up / Right / Left (Ctrl+D, Ctrl+R): copy the selection's first line (last for Up / Left)
+/// over the rest, formulas translated; a one-line selection copies from the neighbouring line.
+/// Unlike the fill handle this never extends a series.
+fn fill_op(id: &str, target: &SelectionTarget) -> MappedCommand {
+    let a = CellAddress {
+        row: target.row,
+        col: target.col,
+    };
+    let r = parse_range(&target.range).unwrap_or(crate::model::CellRange { start: a, end: a });
+    let (r0, r1, c0, c1) = (r.start.row, r.end.row, r.start.col, r.end.col);
+    let (direction, src, count) = match id {
+        "home.fill-down" if r1 > r0 => ("down", (r0, c0, r0, c1), r1 - r0),
+        "home.fill-down" if r0 > 0 => ("down", (r0 - 1, c0, r0 - 1, c1), 1),
+        "home.fill-up" if r1 > r0 => ("up", (r1, c0, r1, c1), r1 - r0),
+        "home.fill-up" => ("up", (r0 + 1, c0, r0 + 1, c1), 1),
+        "home.fill-right" if c1 > c0 => ("right", (r0, c0, r1, c0), c1 - c0),
+        "home.fill-right" if c0 > 0 => ("right", (r0, c0 - 1, r1, c0 - 1), 1),
+        "home.fill-left" if c1 > c0 => ("left", (r0, c1, r1, c1), c1 - c0),
+        "home.fill-left" => ("left", (r0, c0 + 1, r1, c0 + 1), 1),
+        _ => return MappedCommand::Unmapped,
+    };
+    let addr = |row, col| format_address(&CellAddress { row, col });
+    let range = format!("{}:{}", addr(src.0, src.1), addr(src.2, src.3));
+    op(
+        "fillRange",
+        json!({
+            "sheet": target.sheet,
+            "range": range,
+            "direction": direction,
+            "count": count,
+            "copy": true,
+        }),
+        false,
+        "Fill",
     )
 }
 

@@ -3,6 +3,7 @@
 
 use crate::events::{Event, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
 use crate::transport::StringTable;
+use nitro_xml_xlsx::edit::host::XlsxHost;
 use nitro_xml_xlsx::editor::EditorSession;
 use nitro_xml_xlsx::model::ActiveWorksheet;
 use nitro_xml_xlsx::model::{CellAddress, CellRange, SheetSelection};
@@ -13,13 +14,14 @@ use nitro_xml_xlsx::render::{
 };
 use nitro_xml_xlsx::render::{EditOverlay, EditorPaintHints};
 use nitro_xml_xlsx::view::metrics::{create_grid_metrics, GridMetrics, GridMetricsOptions};
+use nitro_xml_xlsx::view::sheets_ref::AllSheetsRef;
 use std::sync::Arc;
 
 use nitro_xml_xlsx::{
-    cell_text_tsv, cell_values_json, clipped_dims, hyperlink_at, hyperlinks_in_sheet,
-    load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
-    parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_sheets_json,
-    FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
+    cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims, hyperlink_at,
+    hyperlinks_in_sheet, load_workbook_meta, open_first_view_arc, paint_grid_frame,
+    paint_grid_frame_host, parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook,
+    visible_sheets_json, FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
 };
 use serde_json::Value;
 const DEFAULT_W: i32 = 800;
@@ -897,12 +899,19 @@ impl XlsxState {
         visible_sheets_json(&self.workbook)
     }
 
-    pub fn cell_text(
+    /// The edit host's grid once editing started: it holds the edits, while a lazy reload of a
+    /// window outside the painted one would bring back the file's original cells.
+    fn edit_host_grid(&self) -> Option<&XlsxHost> {
+        self.edit.as_ref().map(|e| e.host())
+    }
+
+    /// Parse (or sync, when lazy) the sheet cells `range` covers: copy must see every selected cell.
+    fn ensure_range_cells(
         &mut self,
         bytes: &[u8],
         sheet_index: usize,
         range: &str,
-    ) -> Result<String, String> {
+    ) -> Result<(), String> {
         if self.lazy.is_some() {
             if let Some(r) = parse_range(range) {
                 // Copy / TSV must see every cell in the selection, not only the paint window.
@@ -912,17 +921,62 @@ impl XlsxState {
                     r1: r.end.row,
                     c1: r.end.col,
                 };
-                self.sync_lazy_sheet(sheet_index, rect)?;
-            } else {
-                self.ensure_sheet_parsed(bytes, sheet_index)?;
+                return self.sync_lazy_sheet(sheet_index, rect);
             }
-        } else {
-            self.ensure_sheet_parsed(bytes, sheet_index)?;
         }
+        self.ensure_sheet_parsed(bytes, sheet_index)
+    }
+
+    pub fn cell_text(
+        &mut self,
+        bytes: &[u8],
+        sheet_index: usize,
+        range: &str,
+    ) -> Result<String, String> {
+        if let Some(host) = self.edit_host_grid() {
+            let sheet = host
+                .sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
+            return cell_text_tsv_in(
+                &self.workbook,
+                sheet,
+                sheet_index,
+                AllSheetsRef::Dense(&host.sheets),
+                range,
+            );
+        }
+        self.ensure_range_cells(bytes, sheet_index, range)?;
         let workbook = &self.workbook;
         let sheets = &self.sheets;
         let sheet = sheets[sheet_index].as_ref().expect("parsed");
         cell_text_tsv(workbook, sheet, sheet_index, sheets, range)
+    }
+
+    /// Input texts (formulas keep their `=`) of `range` plus its top-left cell, for the internal
+    /// clipboard: a paste translates relative references by the move from that origin. `None` past
+    /// `cap` cells, where paste falls back to the plain-text grid.
+    pub fn cell_inputs(
+        &mut self,
+        bytes: &[u8],
+        sheet_index: usize,
+        range: &str,
+        cap: u64,
+    ) -> Result<Option<Value>, String> {
+        let r = parse_range(range).ok_or_else(|| format!("invalid range {}", range))?;
+        let sheet = if let Some(host) = self.edit_host_grid() {
+            host.sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?
+        } else {
+            self.ensure_range_cells(bytes, sheet_index, range)?;
+            self.sheets[sheet_index].as_ref().expect("parsed")
+        };
+        Ok(
+            nitro_xml_xlsx::editor::cell_inputs_block(&self.workbook, sheet, &r, cap).map(
+                |rows| serde_json::json!({ "row": r.start.row, "col": r.start.col, "rows": rows }),
+            ),
+        )
     }
 
     /// Typed values of at most `cap` cells of `range` for `getSelection()` (#561); same cell

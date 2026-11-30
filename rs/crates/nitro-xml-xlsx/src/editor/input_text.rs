@@ -18,6 +18,31 @@ pub fn cell_input_text(
     formula_bar_text(workbook, cell)
 }
 
+/// Input texts of `range` as rows (the internal clipboard of a copy, so formulas survive a paste).
+/// `None` when the range holds more than `cap` cells.
+pub fn cell_inputs_block(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    range: &crate::model::CellRange,
+    cap: u64,
+) -> Option<Vec<Vec<String>>> {
+    let rows = (range.end.row - range.start.row) as u64 + 1;
+    let cols = (range.end.col - range.start.col) as u64 + 1;
+    if rows * cols > cap {
+        return None;
+    }
+    let index = crate::sheet_access::CellIndex::build(sheet);
+    Some(
+        (range.start.row..=range.end.row)
+            .map(|r| {
+                (range.start.col..=range.end.col)
+                    .map(|c| formula_bar_text(workbook, index.get(sheet, r, c)))
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
 fn formula_bar_text(workbook: &WorkbookSlice, cell: Option<&DumpCell>) -> String {
     let Some(cell) = cell else {
         return String::new();

@@ -39,7 +39,12 @@ pub struct PptxState {
     /// Plain text captured by home.copy / home.cut for a later home.paste.
     pub(crate) text_clip: String,
     /// Shape or picture captured by home.copy. Paste inserts this, not just its text.
+    /// Shape and time of the last plain press, to recognise a double-click.
+    pub(crate) last_press: Option<(String, f64)>,
     pub(crate) shape_clip: Option<nitro_xml_pptx::edit::host::EditableElement>,
+    /// Shape whose text is being edited (typed into, or clicked again while selected). While it
+    /// is the selection, Backspace/Delete edit its text; otherwise they delete the shape.
+    pub(crate) text_edit: Option<String>,
     /// The deck is editable, so selections draw handles and drags commit.
     pub(crate) interactive: bool,
     pub(crate) drag: Option<crate::pptx_drag::Drag>,
@@ -78,6 +83,8 @@ impl PptxState {
             edit: None,
             text_clip: String::new(),
             shape_clip: None,
+            text_edit: None,
+            last_press: None,
             interactive: false,
             drag: None,
             live: Vec::new(),
@@ -91,6 +98,7 @@ impl PptxState {
         }
         if self.active != index {
             self.selected_ids.clear();
+            self.text_edit = None;
         }
         self.active = index;
         Ok(())
@@ -106,6 +114,7 @@ impl PptxState {
             .unwrap_or(false);
         if ok {
             self.selected_ids = vec![id.to_owned()];
+            self.text_edit = None;
         }
         ok
     }
@@ -139,6 +148,7 @@ impl PptxState {
 
     fn select_all(&mut self) {
         let active = self.active;
+        self.text_edit = None;
         self.selected_ids = self
             .pres
             .slide(active)
@@ -236,9 +246,9 @@ impl PptxState {
                 x,
                 y,
                 mods,
-                ..
+                time_ms,
             } => match *type_ {
-                0 if *button == 0 => self.pointer_down(*x, *y, *mods),
+                0 if *button == 0 => self.pointer_down(*x, *y, *mods, *time_ms),
                 1 => self.pointer_move(*x, *y, *buttons, *mods),
                 2 => self.pointer_up(),
                 _ => false,
@@ -255,8 +265,11 @@ impl PptxState {
                 let key = strings.resolve(*key_id).unwrap_or("");
                 let ctrl = mods & (MOD_CTRL | MOD_META) != 0;
                 let shift = mods & MOD_SHIFT != 0;
-                if key == "Escape" && self.cancel_drag() {
-                    return true;
+                if key == "Escape" {
+                    self.text_edit = None;
+                    if self.cancel_drag() {
+                        return true;
+                    }
                 }
                 if ctrl && !shift && (key == "a" || key == "A") {
                     self.select_all();
@@ -273,6 +286,7 @@ impl PptxState {
                 }
                 if self.active != before {
                     self.selected_ids.clear();
+                    self.text_edit = None;
                     true
                 } else {
                     false

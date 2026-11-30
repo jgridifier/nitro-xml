@@ -143,6 +143,26 @@ impl PptxState {
 
     /// Copy, cut, or paste the selected shape's plain text. Copy does not touch the package.
     fn clipboard_command(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        if id == "home.paste" && self.shape_clip.is_some() {
+            // Pasting needs no target shape: an empty slide takes the copy too.
+            self.sync_editor_selection();
+            let snapshot = self.shape_clip.clone().expect("checked above");
+            let edit = self
+                .edit
+                .as_mut()
+                .ok_or_else(|| "no edit session".to_string())?;
+            edit.paste_clipboard_shape(&snapshot)
+                .map_err(|e| e.to_string())?;
+            self.pull_editor_selection();
+            return Ok(OfficeEffect::Applied);
+        }
+        if id == "home.cut" {
+            // Cut removes a shape, so it never falls back to the slide's first shape.
+            self.sync_editor_selection();
+            if self.selected_ids.is_empty() {
+                return Err("no shape selected".to_string());
+            }
+        }
         self.ensure_shape_target();
         let (slide, element_id, text) = self.shape_plain_target()?;
         match id {
@@ -155,29 +175,27 @@ impl PptxState {
                 })
             }
             "home.cut" => {
+                // Cut the shape itself (as PowerPoint does): remember it, then one delete step.
+                self.remember_shape();
                 self.text_clip = text.clone();
-                if text.is_empty() {
-                    return Ok(OfficeEffect::Clipboard {
-                        text,
-                        changed: false,
-                    });
+                self.text_edit = None;
+                let edit = self
+                    .edit
+                    .as_mut()
+                    .ok_or_else(|| "no edit session".to_string())?;
+                // The clipboard holds one shape, so cut removes only that one.
+                if let Some(id) = edit.selection.primary_id().map(str::to_owned) {
+                    edit.select_elements(std::iter::once(id));
                 }
-                self.set_shape_text(slide, &element_id, "")?;
+                edit.dispatch_command("home.delete", &Value::Null)
+                    .map_err(|e| e.to_string())?;
+                self.pull_editor_selection();
                 Ok(OfficeEffect::Clipboard {
                     text: self.text_clip.clone(),
                     changed: true,
                 })
             }
             "home.paste" => {
-                if let Some(snapshot) = self.shape_clip.clone() {
-                    let edit = self
-                        .edit
-                        .as_mut()
-                        .ok_or_else(|| "no edit session".to_string())?;
-                    edit.paste_clipboard_shape(&snapshot)
-                        .map_err(|e| e.to_string())?;
-                    return Ok(OfficeEffect::Applied);
-                }
                 let clip = self.text_clip.clone();
                 if clip.is_empty() {
                     return Ok(OfficeEffect::Clipboard {
@@ -192,6 +210,19 @@ impl PptxState {
             }
             _ => Err(format!("unknown clipboard command {id}")),
         }
+    }
+
+    /// Ctrl+C / shell copy: the selected shapes' text for the system clipboard, and the primary
+    /// shape remembered so a later paste inserts the shape, not just its text.
+    pub fn copy_selection(&mut self) -> String {
+        let text = self.selected_text();
+        if self.selected_ids.is_empty() {
+            return text;
+        }
+        self.sync_editor_selection();
+        self.remember_shape();
+        self.text_clip = text.clone();
+        text
     }
 
     fn shape_plain_target(&self) -> Result<(u32, String, String), String> {
@@ -245,6 +276,25 @@ impl PptxState {
         Ok(())
     }
 
+    /// Ctrl+V with the system clipboard's plain text. Text that is the last in-app copy pastes
+    /// the copied shape (same path as the ribbon); anything else becomes a new text box.
+    fn paste_text(&mut self, text: &str) -> Result<OfficeEffect, String> {
+        self.sync_editor_selection();
+        if self.shape_clip.is_some() && (text.is_empty() || text == self.text_clip) {
+            return self.clipboard_command("home.paste");
+        }
+        if text.is_empty() {
+            return Ok(OfficeEffect::Applied);
+        }
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.paste_text_box(text).map_err(|e| e.to_string())?;
+        self.pull_editor_selection();
+        Ok(OfficeEffect::Applied)
+    }
+
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         let v: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
         let command = v
@@ -254,6 +304,11 @@ impl PptxState {
             .to_owned();
         if command == "file.save" {
             return Ok(OfficeEffect::Save);
+        }
+        if command == "home.paste" {
+            if let Some(text) = v.get("text").and_then(|t| t.as_str()) {
+                return self.paste_text(text);
+            }
         }
         self.ensure_shape_if_needed(&command);
         let mut args = v;
@@ -290,6 +345,7 @@ impl PptxState {
         let interactive = self.interactive;
         let clip = self.text_clip.clone();
         let shape_clip = self.shape_clip.clone();
+        let text_edit = self.text_edit.clone();
         let opened = Self::open(std::sync::Arc::<[u8]>::from(bytes));
         let mut next = match opened {
             Ok(state) => state,
@@ -301,6 +357,7 @@ impl PptxState {
         next.edit = edit;
         next.text_clip = clip;
         next.shape_clip = shape_clip;
+        next.text_edit = text_edit;
         next.interactive = interactive;
         next.viewport_w = vw;
         next.viewport_h = vh;
@@ -344,7 +401,27 @@ impl PptxState {
         if ctrl || meta || alt || !is_text_key(key) {
             return Ok(false);
         }
+        if matches!(key, "Backspace" | "Delete") {
+            // A selected shape that is not being text-edited is deleted whole, the same
+            // command as the ribbon Delete.
+            self.sync_editor_selection();
+            // The painted selection decides; the editor keeps a stale one after a click on
+            // empty slide.
+            let selected = self.selected_ids.first().cloned();
+            match selected {
+                None => return Ok(false),
+                Some(id) if self.text_edit.as_deref() != Some(id.as_str()) => {
+                    self.dispatch_chrome("home.delete")?;
+                    return Ok(true);
+                }
+                Some(_) => {}
+            }
+        }
         self.ensure_shape_target();
+        self.text_edit = self
+            .edit
+            .as_ref()
+            .and_then(|edit| edit.selection.primary_id().map(str::to_owned));
         let (slide, id, text) = {
             let edit = self
                 .edit

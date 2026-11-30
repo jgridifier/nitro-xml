@@ -121,6 +121,34 @@ impl PptxEditor {
         Ok(())
     }
 
+    /// One history step: paste external plain text as a new text box on the active slide.
+    pub fn paste_text_box(&mut self, text: &str) -> Result<(), EditError> {
+        if self.read_only {
+            return Err(EditError::unsupported("home.paste"));
+        }
+        let slide = self.selection.slide_index;
+        let n = self
+            .session
+            .host
+            .slide(slide)
+            .map(|s| s.elements.len())
+            .unwrap_or(0);
+        let id = format!("text-box-{slide}-{n}");
+        self.session.run(
+            "home.paste",
+            ChangeKind::Structure,
+            vec![EditScope::Workbook],
+            |host| -> Result<(), EditError> {
+                host.add_text_box(slide, &id, 80.0, 80.0, 240.0, 80.0)
+                    .map_err(|message| EditError::Other { message })?;
+                host.set_shape_text(slide, Some(&id), None, text)
+                    .map_err(|message| EditError::Other { message })
+            },
+        )?;
+        self.selection.select(std::iter::once(id));
+        Ok(())
+    }
+
     pub fn ribbon_html(&self) -> String {
         format!(
             "{}{}",

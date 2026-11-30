@@ -714,6 +714,9 @@ impl Handle {
             process_frame(self);
         }
         if op == "cmd" {
+            if self.pptx.is_some() && self.events.len() > 0 {
+                process_frame(self);
+            }
             return self.dispatch_chrome_command(arg);
         }
         if op == "hyperlink-block" {
@@ -1637,6 +1640,10 @@ impl Handle {
     }
 
     pub(crate) fn apply_office_edit(&mut self, spec: &str) -> Result<String, JsValue> {
+        if self.pptx.is_some() && self.events.len() > 0 {
+            // A click right before Ctrl+V / Ctrl+X must select before the edit acts.
+            process_frame(self);
+        }
         let effect = if let Some(pptx) = self.pptx.as_mut() {
             pptx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
@@ -2106,7 +2113,12 @@ impl Handle {
             .pptx
             .as_mut()
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        Ok(pptx.selected_text())
+        if self.editor.read_only() {
+            return Ok(pptx.selected_text());
+        }
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        Ok(pptx.copy_selection())
     }
 
     fn copy_selection_tsv(&mut self) -> Result<String, JsValue> {

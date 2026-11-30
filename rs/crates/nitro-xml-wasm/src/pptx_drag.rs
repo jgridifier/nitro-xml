@@ -13,6 +13,8 @@ use crate::events::{MOD_CTRL, MOD_META, MOD_SHIFT};
 use crate::pptx::PptxState;
 
 /// Screen pixels of pointer travel before a press on a shape becomes a drag.
+/// Two presses on one shape within this many ms edit its text.
+const DOUBLE_CLICK_MS: f64 = 500.0;
 const DRAG_START_PX: f64 = 3.0;
 /// Screen pixels around a handle centre that grab it.
 const HANDLE_HIT_PX: f64 = 8.0;
@@ -69,7 +71,7 @@ impl PptxState {
         self.drag.take().is_some()
     }
 
-    pub(crate) fn pointer_down(&mut self, x: f32, y: f32, mods: u8) -> bool {
+    pub(crate) fn pointer_down(&mut self, x: f32, y: f32, mods: u8, time_ms: f64) -> bool {
         self.cancel_drag();
         let scale = self.effective_scale();
         if scale <= f64::EPSILON {
@@ -99,9 +101,19 @@ impl PptxState {
             }
         }
         let toggle = mods & (MOD_SHIFT | MOD_CTRL | MOD_META) != 0;
+        self.text_edit = None;
         match self.hit_id(x, y) {
             Some(id) => {
                 let held = self.selected_ids.contains(&id);
+                let double = self
+                    .last_press
+                    .as_ref()
+                    .is_some_and(|(prev, at)| prev == &id && time_ms - at <= DOUBLE_CLICK_MS);
+                self.last_press = (!toggle).then(|| (id.clone(), time_ms));
+                if double && !toggle && self.selected_ids == [id.clone()] {
+                    // A double-click on the selected shape edits its text.
+                    self.text_edit = Some(id.clone());
+                }
                 if toggle {
                     if held {
                         self.selected_ids.retain(|s| s != &id);
@@ -124,7 +136,10 @@ impl PptxState {
                     });
                 }
             }
-            None if !toggle => self.selected_ids.clear(),
+            None if !toggle => {
+                self.selected_ids.clear();
+                self.last_press = None;
+            }
             None => {}
         }
         true
@@ -148,6 +163,7 @@ impl PptxState {
                 return false;
             }
             d.active = true;
+            self.text_edit = None;
         }
         let shift = mods & MOD_SHIFT != 0;
         let (px, py) = (mx / scale, my / scale);

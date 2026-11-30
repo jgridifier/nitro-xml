@@ -214,6 +214,7 @@ export function attach(el) {
 
   // ---- clipboard ----
   let lastCopy = ""; // fallback for ribbon Paste when the browser denies clipboard reads
+  const isPptx = el.localName === "nitro-pptx";
   const copyOut = async () => {
     el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
     const r = await el.shellAction("copy");
@@ -266,6 +267,14 @@ export function attach(el) {
       if (!editingCell()) void cutCells();
       return;
     }
+    if (isPptx) {
+      // Same command as the ribbon Cut: copies the shape, then deletes it as one undo step.
+      void enqueue(async () => {
+        el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
+        await el.shellAction("cmd", "home.cut"); // ticks itself
+      });
+      return;
+    }
     const viaKey = performance.now() - cutKeyAt < 400; // Ctrl+X already reached the keydown path
     void copyOut().then(() => !viaKey && enqueue(() => key("Delete").then(() => el._tick())));
   });
@@ -273,8 +282,18 @@ export function attach(el) {
     if (!editable()) return;
     e.preventDefault();
     const text = (e.clipboardData && e.clipboardData.getData("text/plain")) || (isXlsx ? lastCopy : "");
-    if (text) void pasteText(text);
+    if (isPptx) void pasteSlide(text);
+    else if (text) void pasteText(text);
   });
+  /** pptx Ctrl+V: the copied shape (when the text is our own copy) or a new text box. */
+  const pasteSlide = (text) =>
+    enqueue(async () => {
+      el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
+      const d = el.document;
+      if (!d || !d.applyEdit) return;
+      await d.applyEdit(JSON.stringify({ command: "home.paste", text }));
+      el._tick();
+    });
   const pasteText = (text) =>
     enqueue(async () => {
       if (isXlsx) {

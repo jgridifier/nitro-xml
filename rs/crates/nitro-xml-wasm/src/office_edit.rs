@@ -246,6 +246,132 @@ mod tests {
         assert_eq!(h.save_document().expect("paste undone"), seeded);
     }
 
+    fn pptx_shape_count(h: &Handle) -> usize {
+        h.pptx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .slides[0]
+            .elements
+            .len()
+    }
+
+    fn select_first_shape(h: &mut Handle) {
+        let id = h
+            .pptx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .slides[0]
+            .elements[0]
+            .id
+            .clone();
+        assert!(h.pptx.as_mut().unwrap().select_element_id(&id));
+    }
+
+    #[test]
+    fn catches_pptx_delete_and_cut_keys_ignoring_the_selected_shape() {
+        // Catches: Delete/Backspace/Ctrl+X on a selected shape editing its text (or doing
+        // nothing) instead of running the ribbon Delete/Cut, and undo needing several steps.
+        let mut h = open_editable(PPTX, "slides.pptx");
+        let before = pptx_shape_count(&h);
+        select_first_shape(&mut h);
+        h.editor_key("Delete", false, false, false, false, false)
+            .expect("delete");
+        assert_eq!(pptx_shape_count(&h), before - 1, "Delete kept the shape");
+        h.shell_action("cmd", "edit.undo").expect("undo delete");
+        assert_eq!(
+            h.save_document().expect("undone"),
+            PPTX,
+            "one undo restores"
+        );
+
+        select_first_shape(&mut h);
+        h.editor_key("Backspace", false, false, false, false, false)
+            .expect("backspace");
+        assert_eq!(pptx_shape_count(&h), before - 1, "Backspace kept the shape");
+        h.shell_action("cmd", "edit.undo").expect("undo backspace");
+
+        select_first_shape(&mut h);
+        h.shell_action("cmd", "home.cut").expect("cut");
+        assert_eq!(pptx_shape_count(&h), before - 1, "Cut kept the shape");
+        h.shell_action("cmd", "edit.undo").expect("undo cut");
+        assert_eq!(h.save_document().expect("cut undone"), PPTX);
+    }
+
+    #[test]
+    fn catches_pptx_backspace_deleting_the_shape_while_typing_into_it() {
+        // Catches: Backspace after typing into a shape deleting the whole shape.
+        let mut h = open_editable(PPTX, "slides.pptx");
+        let before = pptx_shape_count(&h);
+        select_first_shape(&mut h);
+        h.editor_key("Q", false, false, false, false, false)
+            .expect("type");
+        h.editor_key("Backspace", false, false, false, false, false)
+            .expect("backspace");
+        assert_eq!(pptx_shape_count(&h), before, "Backspace deleted the shape");
+    }
+
+    #[test]
+    fn catches_pptx_ctrl_c_copying_only_text_so_ctrl_v_cannot_paste_the_shape() {
+        // Catches: Ctrl+C (the shell "copy" op) copying only the shape's text, so the Ctrl+V that
+        // follows pastes a plain text box instead of the shape (title placeholder kept).
+        let mut h = open_editable(PPTX, "slides.pptx");
+        let before = pptx_shape_count(&h);
+        select_first_shape(&mut h);
+        let copied = h.shell_action("copy", "").expect("copy");
+        let text = serde_json::from_str::<serde_json::Value>(&copied).unwrap()["c"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        h.apply_edit(&serde_json::json!({ "command": "home.paste", "text": text }).to_string())
+            .expect("paste");
+        assert_eq!(pptx_shape_count(&h), before + 1);
+        let slide = &h
+            .pptx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .slides[0];
+        let (first, pasted) = (&slide.elements[0], slide.elements.last().unwrap());
+        assert!(
+            pasted.id.starts_with("paste-"),
+            "Ctrl+V made `{}`, not a copy of the shape",
+            pasted.id
+        );
+        assert_eq!(pasted.width, first.width);
+    }
+
+    #[test]
+    fn catches_pptx_paste_of_external_text_not_making_a_text_box() {
+        // Catches: Ctrl+V of plain text from outside the deck doing nothing on a slide.
+        let mut h = open_editable(PPTX, "slides.pptx");
+        let before = pptx_shape_count(&h);
+        h.apply_edit(r#"{"command":"home.paste","text":"Pasted from outside"}"#)
+            .expect("paste text");
+        assert_eq!(pptx_shape_count(&h), before + 1);
+        let saved = h.save_document().expect("save");
+        let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
+        assert!(again.session.host.slides[0]
+            .elements
+            .iter()
+            .any(|e| e.text.as_deref() == Some("Pasted from outside")));
+        h.shell_action("cmd", "edit.undo").expect("undo");
+        assert_eq!(h.save_document().expect("undone"), PPTX);
+    }
+
     #[test]
     fn catches_pptx_paste_of_a_shape_only_appending_text() {
         // Catches: Paste of a copied shape appending its text instead of inserting the shape,

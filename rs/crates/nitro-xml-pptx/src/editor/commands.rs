@@ -583,14 +583,26 @@ impl PptxCommandSurface {
                 self.run_shape_op("duplicateShape", &args, session)
             }
             "home.delete" => {
-                let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
-                    message: "home.delete needs a selected shape".into(),
-                })?;
-                let args = json!({
-                    "slideIndex": selection.slide_index,
-                    "elementId": element_id,
-                });
-                let result = self.run_shape_op("deleteShape", &args, session);
+                if selection.element_ids.is_empty() {
+                    return Err(EditError::Other {
+                        message: "home.delete needs a selected shape".into(),
+                    });
+                }
+                if !self.registry.is_enabled("deleteShape") {
+                    return Err(EditError::unsupported("home.delete"));
+                }
+                // Every selected shape goes in one history step.
+                let slide = selection.slide_index;
+                let ids = selection.element_ids.clone();
+                let result = session
+                    .batch("home.delete", |host| {
+                        for id in &ids {
+                            host.delete_shape(slide, Some(id), None)
+                                .map_err(|message| EditError::Other { message })?;
+                        }
+                        Ok(())
+                    })
+                    .map(|_| ());
                 if result.is_ok() {
                     selection.clear();
                 }

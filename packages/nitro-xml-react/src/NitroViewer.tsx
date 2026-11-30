@@ -195,7 +195,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el = document.createElement(tag);
         el.setAttribute("mode", mode === "full" ? "full" : "embedded");
         el.setAttribute("readonly", editable ? "false" : "true");
-        el.style.display = "block";
+        // Keep the element's own :host display (flex column for the editors);
+        // forcing block collapses the .v viewport to height 0 (#598).
         el.style.height = "100%";
         el.style.minHeight = "320px";
         // Apply ribbon config before loadBuffer so the pre-load setter captures it.

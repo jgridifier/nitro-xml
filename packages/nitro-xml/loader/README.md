@@ -219,15 +219,14 @@ const sel = await viewer.getSelection();
 
 | Format | Shape |
 |---|---|
-| docx | `{ format, text, page, start:{paragraph,run,offset}, end:{paragraph,run,offset}, collapsed }` — caret only: `start` equals `end`, `text:""`, `collapsed:true` |
+| docx | `{ format, text, page, start:{paragraph,run,offset}, end:{paragraph,run,offset}, collapsed }` — caret: `start` equals `end`, `text:""`, `collapsed:true`; drag/Shift+Arrow: `text` filled, `collapsed:false` |
 | xlsx | `{ format, sheet, sheetIndex, range, anchor, values[][], truncated }` — stored values (number, string, boolean, error text, `null`); at most 10 000 cells, whole rows dropped past that with `truncated:true` |
-| pptx | `{ format, slide, shapeId, shapeName, text, textRange, collapsed }` — clicked shape only: whole shape `text`, `textRange:null`, `collapsed:true`; nothing selected: `null` shape fields |
+| pptx | `{ format, slide, shapeId, shapeName, text, textRange, collapsed }` — clicked shape: whole `text`, `textRange:null`, `collapsed:true`; drag/Shift+Arrow within a text box: `textRange:{text,start,end}`, `collapsed:false`; nothing selected: `null` shape fields |
 
-**v0.2.0 limit:** in Word and PowerPoint, `getSelection()` returns the caret or the
-clicked shape only, always with `collapsed: true` and no selected text range.
-Text-range selection is tracked in #561. DOCX offsets count code points from the
-paragraph start (`run` is `0`). Reading the selection never marks the document
-dirty. No `nitro-selectionchange` event is emitted.
+DOCX and PPTX `start`/`end` positions report `{ paragraph, run, offset }` with
+zero-based `paragraph`, `run` within that paragraph, and code-point `offset`
+within that run. Reading the selection never marks the document dirty. No
+`nitro-selectionchange` event is emitted.
 
 **Copy-paste example (docx):**
 
@@ -235,7 +234,11 @@ dirty. No `nitro-selectionchange` event is emitted.
 const el = document.querySelector("nitro-docx");
 // After loading completes and the user makes a selection:
 const sel = await el.getSelection();
-if (sel) console.log("caret paragraph", sel.start?.paragraph, "offset", sel.start?.offset); // collapsed: true
+if (sel && !sel.collapsed) {
+  console.log("selected text:", sel.text); // the selected string
+} else if (sel) {
+  console.log("caret paragraph", sel.start?.paragraph, "offset", sel.start?.offset);
+}
 ```
 
 ### `dirty: boolean` (read-only getter)
@@ -395,3 +398,83 @@ Hand-written loader JS plus generated `pkg/nitro_xml_wasm.js`, brotli-compressed
 is gated by `perf/budgets.json` → `loader_js_brotli_kb` via
 `scripts/ci/bundle_budget.sh`. Ceiling ratchets down only. Per-format wasm
 payload ceilings are TODO(#46).
+
+### CSP and host-controlled hyperlinks
+
+`initCore({ fontSource: false }): Promise<NitroCore>` disables automatic remote font
+fetches. It resolves to `{glue, exports, memory}` (the loaded module, WASM exports,
+and WASM memory or `null`); hosts normally only await readiness. Call it before creating viewers. With no explicit `fonts` list, opening
+a document requests only same-origin loader modules, module workers, WASM and the
+document bytes. Explicit font URLs still request the resources the host supplied.
+No font or hyperlink event fires merely because a document opens.
+
+Serve the loader, worker and WASM from the same origin. No inline script, blob
+worker, `eval` or `new Function` is required. The renderer currently requires
+inline styles; document images use data/blob URLs. The tested CSP is:
+
+```http
+Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:
+```
+
+Use an external module (for example `<script type="module" src="host.js"></script>`):
+
+```js
+// host.js
+import { initCore, defineNitroDocx } from 'nitro-xml/loader';
+await initCore({ fontSource: false });
+defineNitroDocx();
+const viewer = document.querySelector('nitro-docx');
+viewer.addEventListener('nitro-hyperlink', event => {
+  const { href, text } = event.detail;
+  // Display a host-owned confirmation or route internally; Nitro never opens it.
+  document.querySelector('#link-preview').textContent = `${text}: ${href}`;
+});
+await viewer.loadUrl('/documents/report.docx');
+```
+
+**Breaking change:** `nitro-hyperlink: CustomEvent<{ href: string; text: string }>`
+now bubbles and crosses shadow boundaries (`composed: true`). It fires when a
+rendered document hyperlink is clicked or a shell hyperlink action returns a
+link. Nitro does not navigate or open a window. The event does not fire on load,
+ordinary text clicks or selection. `href` is the target (or `#bookmark` for an
+internal link); `text` is the clicked rendered text. Programmatic shell actions
+without rendered text return `text: ""`. Hosts must choose whether/how to navigate.
+The former `{target, open, ...}` detail is replaced by `{href, text}`.
+
+### Stable `data-testid` contract
+
+These attributes add no visible UI. Additions are compatible; renames/removals
+are breaking changes. Query inside `viewer.shadowRoot` for the element surface
+and shell, or the Office frame container for its chrome. IDs are scoped to that
+container, not globally unique. Only mounted controls and painted cells exist;
+offscreen virtualized cells, inactive ribbon panels and unopened menus may be absent.
+Sheet/page/slide indices are zero-based; cell references are one-based A1.
+
+| Control | Stable ID |
+| --- | --- |
+| Editing surface | `nitro-surface` |
+| Find bar/input | `find-bar`, `find-input`, `find-status` |
+| Ribbon tab | `ribbon-tab-home`, `ribbon-tab-view`, and `ribbon-tab-<lowercase tab>` |
+| Ribbon command | `ribbon-command-<engine command or shell operation>`; menu-only controls use their lowercase hyphenated label |
+| File menu/items | `file-menu`, `file-items`, `file-open`, `file-sample`, `file-save`, `file-close` |
+| Status and items (Office frame) | `status`, `status-bar`, `status-position`, `status-find`, `status-<readout>` |
+| Zoom (Office frame) | `zoom-control`, `zoom-input`, `zoom-zoom-in`, `zoom-zoom-out`, `zoom-reset` |
+| Shell actions/zoom readout | `shell-<operation>`, `zoom-value` |
+| Sheet tabs | `sheet-tabs` (Office frame), `sheet-tab-<index>` |
+| Painted spreadsheet cell | `cell-A1`, `cell-B2`, etc. |
+| Slide thumbnails/page tabs | `slide-thumb-<index>`, `page-tab-<index>` |
+| Embedded toolbar/buttons | `embedded-toolbar`, `embedded-<lowercase hyphenated accessible label>` |
+
+```js
+const surface = viewer.shadowRoot.querySelector('[data-testid="nitro-surface"]');
+const firstCell = viewer.shadowRoot.querySelector('[data-testid="cell-A1"]');
+// Playwright pierces open shadow roots automatically:
+// await page.getByTestId('cell-A1').click();
+// await page.getByTestId('ribbon-tab-view').click();
+```
+
+The checked-in `scripts/e2e/host-api/testids.json` lists the required selectors
+and ribbon commands by format/tab. `testids.py` guards all three formats in full
+and embedded modes, including chrome replacement. The sample host is
+`demo/host-api/csp.html`; its external scripts also drive the generated-fixture
+round trips. `agent_fixtures.py` and `csp.py` exit non-zero on any failed check.

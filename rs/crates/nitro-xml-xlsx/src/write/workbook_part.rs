@@ -83,14 +83,8 @@ pub fn workbook_xml(
         ns::X,
         ns::R
     );
-    let before = raw_named(&children, KEPT_BEFORE_SHEETS);
-    if before.is_empty() {
-        out.push_str(
-            "<fileVersion appName=\"xl\" lastEdited=\"7\" lowestEdited=\"7\" rupBuild=\"27328\"/>",
-        );
-    } else {
-        out.push_str(&before);
-    }
+    // Never invent a fileVersion: it would claim Excel last edited a file it did not.
+    out.push_str(&raw_named(&children, KEPT_BEFORE_SHEETS));
     let date = if workbook.date1904 {
         " date1904=\"1\""
     } else {
@@ -156,12 +150,11 @@ pub fn workbook_xml(
         ""
     };
     out.push_str(&format!(
-        "<calcPr{} calcId=\"191029\"{mode}{iterate}{full}/>",
+        "<calcPr{}{mode}{iterate}{full}/>",
         copy_attrs(
             calc,
             &[
                 "fullCalcOnLoad",
-                "calcId",
                 "calcMode",
                 "iterate",
                 "iterateCount",

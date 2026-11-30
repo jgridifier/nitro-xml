@@ -13,8 +13,18 @@ npm install nitro-xml
 npm install @nitro-xml/react react react-dom
 ```
 
-Names are recommended in [`docs/PUBLISHING_NAMES.md`](../../docs/PUBLISHING_NAMES.md);
-nothing is published until Jared registers the scope and runs a release.
+### EMF/WMF images (lazy `emf-converter` chunk)
+
+Browsers cannot draw EMF/WMF images, so the loader converts them with the
+[`emf-converter`](https://www.npmjs.com/package/emf-converter) runtime
+dependency. It is loaded with a dynamic `import()` only when a document
+actually contains an EMF/WMF image; nothing is fetched otherwise. Bundlers emit
+it as a separate chunk (about 844 kB, 387 kB gzip, in a Vite build), which can
+trigger the "chunks are larger than 500 kB" warning. It is not part of the
+eager loader budget. If you never open documents with EMF/WMF images, you can
+silence the warning with `build.chunkSizeWarningLimit` (Vite) or keep the
+package out of the bundle with `build.rollupOptions.external: ["emf-converter"]`
+and serve it yourself (e.g. via an import map); such images then stay blank.
 
 ## ESM + lazy WASM
 
@@ -81,6 +91,92 @@ export default defineConfig({ worker: { format: "es" } });
 The host owns persistence; `save()` returns bytes and `onChange` reports saves.
 See the [0.2.0 changes and known limits](https://github.com/jgridifier/nitro-xml/blob/main/CHANGELOG.md#020--2026-11-20) in the CHANGELOG, and the [0.1.0 release notes](https://github.com/jgridifier/nitro-xml/blob/main/docs/releases/0.1.0.md) for earlier limits and known losses.
 
+## Styling
+
+`<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>` style themselves inside an
+open shadow root. There is no stylesheet the eager loader imports, and you do
+not need one for the element chrome to appear:
+
+- Base CSS is inlined from `_css()` in `loader/element.js` (shell elements use
+  `:host { display: flex; flex-direction: column; min-height: 12rem; }`).
+- The Rust/WASM renderer emits grid classes (`xg-*`) and inline styles.
+- The ribbon skin is compiled into the WASM chrome from
+  `rs/crates/nitro-xml-wasm/src/chrome/ribbon_skin.css`.
+
+Give the element an explicit height (or a flex parent). The `:host` rule only
+sets a `min-height` of `12rem`.
+
+### Excel grid stylesheet (optional export)
+
+The full `.xg-*` grid stylesheet is **not** in the eager loader (the 17 408 B
+brotli budget must stay). It is shipped as a separate package export, matching
+the visual-gate / demo `GRID_CSS` string:
+
+```js
+import { GRID_CSS } from "nitro-xml/xlsx-grid-css.js";
+
+const el = document.querySelector("nitro-xlsx");
+if (el?.shadowRoot && !el.shadowRoot.querySelector("style[data-nitro-grid]")) {
+  const style = document.createElement("style");
+  style.dataset.nitroGrid = "";
+  style.textContent = GRID_CSS;
+  el.shadowRoot.appendChild(style);
+}
+```
+
+```js
+import "nitro-xml/xlsx-grid.css"; // bundler / document stylesheet
+```
+
+A document-level import does **not** pierce the shadow root. For `<nitro-xlsx>`,
+inject `GRID_CSS` into `el.shadowRoot` as in the first example (the demo does
+the same). `demo/xlsx-grid-css.js` and `parity/visual/xlsx-grid-css.js` are
+demo and test copies of the same stylesheet; they are not the package path.
+
+### Theming
+
+Set the `theme` attribute or property to `"office"`, `"quiet"`, `"dark"`, or a
+token object. That sets `data-theme` and the `--nx-*` variables on the element
+(lazy-loaded; see [`docs/theme.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md)). Themes restyle
+**chrome only** — the painted document stays document-faithful.
+
+```html
+<style>
+  nitro-xlsx {
+    height: 600px;
+    --nx-accent: #0b6e4f;
+    --xve-sheet-bg: #fafafa;
+  }
+  nitro-xlsx::part(formula-bar) { font-size: 13px; }
+</style>
+<nitro-xlsx src="model.xlsx" theme="quiet"></nitro-xlsx>
+```
+
+You can also set tokens in CSS on the element or an ancestor, or assign
+`el.theme = { "--nx-accent": "#0b6e4f", fontSans: "Georgia, serif" }`.
+
+Chrome tokens (`--nx-*`): `--nx-ink`, `--nx-ink-muted`, `--nx-bg`,
+`--nx-bg-subtle`, `--nx-border`, `--nx-accent`, `--nx-accent-contrast`,
+`--nx-sel`, `--nx-font-sans`, `--nx-radius`, `--nx-space`, `--nx-titlebar`,
+`--nx-titlebar-ink`, `--nx-canvas`, `--nx-shadow`. `--nx-fg` still works as a
+fallback for `--nx-ink`.
+
+Excel grid tokens (`--xve-*`, used by the shipped grid stylesheet and a cell
+paint fallback; they inherit into the shadow tree): `--xve-sheet-bg`,
+`--xve-grid-line`, `--xve-selection`, `--xve-selection-border`, `--xve-font`,
+`--xve-header-bg`, `--xve-header-fg`, `--xve-header-line`,
+`--xve-header-active-bg`, `--xve-header-full-bg`, `--xve-freeze-line`,
+`--xve-popover`, `--xve-popover-foreground`, `--xve-border`, `--xve-accent`,
+`--xve-secondary`.
+
+`::part()` names that exist in the shipped tree:
+
+- Always: `canvas`, `dom`, `message`
+- Embedded mode: `embedded-toolbar`, `embedded-group`, `embedded-button`
+- Shell chrome (when it is rendered): `toolbar`, `zoom`, `find`, `find-status`,
+  `tabs`, `diagnostics`
+- Excel formula bar: `formula-bar`, `name-box`, `formula-input`
+
 ## Host API
 
 For hosts embedding Nitro inside a chat UI or agent harness — full docs in
@@ -92,20 +188,19 @@ Returns a snapshot of the current selection (#561). Call after loading
 completes and after the user's selection gesture. No `nitro-selectionchange`
 event is emitted, and reading the selection never marks the document dirty.
 
-- **DOCX**: the caret only. Returns `start`/`end` `{paragraph, run, offset}` at
-  the caret (`offset` counts code points from the paragraph start, `run` is `0`),
-  `text: ""` and `collapsed: true`. With no caret, `start`/`end` are `null`.
+- **DOCX**: the caret position or a text range. Returns `start`/`end`
+  `{paragraph, run, offset}` (zero-based paragraph, run within that paragraph,
+  and code-point offset within that run). `collapsed: true` = caret only,
+  `text: ""`; `collapsed: false` = drag / Shift+Arrow selection with `text`
+  filled. With no caret, `start`/`end` are `null`.
 - **XLSX**: `{format, sheet, sheetIndex, range, anchor, values, truncated}`.
   `values` holds the stored cell values row by row: numbers, strings, booleans,
   error text such as `"#DIV/0!"`, or `null` for an empty cell. At most 10,000
   cells are returned; past that, whole rows are dropped and `truncated` is `true`.
-- **PPTX**: the clicked shape only. Returns its `shapeId`, `shapeName` and whole
-  `text`, with `textRange: null` and `collapsed: true`. With nothing selected,
-  the shape fields are `null`.
-
-**v0.2.0 limit:** in Word and PowerPoint, `getSelection()` returns the caret or the
-clicked shape only. It never reports a selected text range. Text-range selection
-is tracked in #561.
+- **PPTX**: the clicked shape plus an optional text range within a text box.
+  Returns `shapeId`, `shapeName` and whole shape `text`. When text is drag- or
+  Shift+Arrow-selected inside a text box: `textRange: {text, start, end}` and
+  `collapsed: false`. With nothing selected, shape fields are `null`.
 
 ```js
 const selection = await viewer.getSelection();
@@ -248,3 +343,83 @@ bash scripts/ci/bundle_budget.sh   # must stay ≤ 17408 B brotli (eager path)
 ```
 
 `loader/lazy/**` is excluded from the eager measure (dynamic `import()` only).
+
+### CSP and host-controlled hyperlinks
+
+`initCore({ fontSource: false }): Promise<NitroCore>` disables automatic remote font
+fetches. It resolves to `{glue, exports, memory}` (the loaded module, WASM exports,
+and WASM memory or `null`); hosts normally only await readiness. Call it before creating viewers. With no explicit `fonts` list, opening
+a document requests only same-origin loader modules, module workers, WASM and the
+document bytes. Explicit font URLs still request the resources the host supplied.
+No font or hyperlink event fires merely because a document opens.
+
+Serve the loader, worker and WASM from the same origin. No inline script, blob
+worker, `eval` or `new Function` is required. The renderer currently requires
+inline styles; document images use data/blob URLs. The tested CSP is:
+
+```http
+Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:
+```
+
+Use an external module (for example `<script type="module" src="host.js"></script>`):
+
+```js
+// host.js
+import { initCore, defineNitroDocx } from 'nitro-xml/loader';
+await initCore({ fontSource: false });
+defineNitroDocx();
+const viewer = document.querySelector('nitro-docx');
+viewer.addEventListener('nitro-hyperlink', event => {
+  const { href, text } = event.detail;
+  // Display a host-owned confirmation or route internally; Nitro never opens it.
+  document.querySelector('#link-preview').textContent = `${text}: ${href}`;
+});
+await viewer.loadUrl('/documents/report.docx');
+```
+
+**Breaking change:** `nitro-hyperlink: CustomEvent<{ href: string; text: string }>`
+now bubbles and crosses shadow boundaries (`composed: true`). It fires when a
+rendered document hyperlink is clicked or a shell hyperlink action returns a
+link. Nitro does not navigate or open a window. The event does not fire on load,
+ordinary text clicks or selection. `href` is the target (or `#bookmark` for an
+internal link); `text` is the clicked rendered text. Programmatic shell actions
+without rendered text return `text: ""`. Hosts must choose whether/how to navigate.
+The former `{target, open, ...}` detail is replaced by `{href, text}`.
+
+### Stable `data-testid` contract
+
+These attributes add no visible UI. Additions are compatible; renames/removals
+are breaking changes. Query inside `viewer.shadowRoot` for the element surface
+and shell, or the Office frame container for its chrome. IDs are scoped to that
+container, not globally unique. Only mounted controls and painted cells exist;
+offscreen virtualized cells, inactive ribbon panels and unopened menus may be absent.
+Sheet/page/slide indices are zero-based; cell references are one-based A1.
+
+| Control | Stable ID |
+| --- | --- |
+| Editing surface | `nitro-surface` |
+| Find bar/input | `find-bar`, `find-input`, `find-status` |
+| Ribbon tab | `ribbon-tab-home`, `ribbon-tab-view`, and `ribbon-tab-<lowercase tab>` |
+| Ribbon command | `ribbon-command-<engine command or shell operation>`; menu-only controls use their lowercase hyphenated label |
+| File menu/items | `file-menu`, `file-items`, `file-open`, `file-sample`, `file-save`, `file-close` |
+| Status and items (Office frame) | `status`, `status-bar`, `status-position`, `status-find`, `status-<readout>` |
+| Zoom (Office frame) | `zoom-control`, `zoom-input`, `zoom-zoom-in`, `zoom-zoom-out`, `zoom-reset` |
+| Shell actions/zoom readout | `shell-<operation>`, `zoom-value` |
+| Sheet tabs | `sheet-tabs` (Office frame), `sheet-tab-<index>` |
+| Painted spreadsheet cell | `cell-A1`, `cell-B2`, etc. |
+| Slide thumbnails/page tabs | `slide-thumb-<index>`, `page-tab-<index>` |
+| Embedded toolbar/buttons | `embedded-toolbar`, `embedded-<lowercase hyphenated accessible label>` |
+
+```js
+const surface = viewer.shadowRoot.querySelector('[data-testid="nitro-surface"]');
+const firstCell = viewer.shadowRoot.querySelector('[data-testid="cell-A1"]');
+// Playwright pierces open shadow roots automatically:
+// await page.getByTestId('cell-A1').click();
+// await page.getByTestId('ribbon-tab-view').click();
+```
+
+The checked-in `scripts/e2e/host-api/testids.json` lists the required selectors
+and ribbon commands by format/tab. `testids.py` guards all three formats in full
+and embedded modes, including chrome replacement. The sample host is
+`demo/host-api/csp.html`; its external scripts also drive the generated-fixture
+round trips. `agent_fixtures.py` and `csp.py` exit non-zero on any failed check.

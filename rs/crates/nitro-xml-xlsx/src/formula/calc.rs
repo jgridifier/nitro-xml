@@ -3510,11 +3510,7 @@ fn days_from_civil(mut year: i32, month: u32, day: u32) -> i64 {
 }
 
 fn utc_year() -> i32 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0);
-    let days = secs.div_euclid(86_400);
+    let days = crate::clock::unix_secs().div_euclid(86_400);
     let (year, _, _) = civil_from_days(days);
     year
 }

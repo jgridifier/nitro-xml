@@ -255,3 +255,31 @@ pub fn merge_cells_xml(sheet: &ActiveWorksheet) -> String {
         sheet.merges.len()
     )
 }
+
+pub fn auto_filter_xml(sheet: &ActiveWorksheet) -> String {
+    let Some(af) = &sheet.auto_filter else {
+        return String::new();
+    };
+    let ref_attr = attr_str("ref", Some(&format_range(&af.range)));
+    let mut cols = String::new();
+    for fc in &af.filter_columns {
+        let mut fc_attrs = attr_u32("colId", Some(fc.col_id));
+        fc_attrs.push_str(&attr_bool("hiddenButton", fc.hidden_button));
+        fc_attrs.push_str(&attr_bool("showButton", fc.show_button));
+        let inner = if let Some(fl) = &fc.filters {
+            let blank_attr = if fl.blank { " blank=\"1\"" } else { "" };
+            let items: String = fl
+                .values
+                .iter()
+                .map(|v| format!("<filter{}/>", attr_str("val", Some(v))))
+                .collect();
+            el("filters", blank_attr, &items)
+        } else if let Some(raw) = &fc.raw_xml {
+            raw.clone()
+        } else {
+            String::new()
+        };
+        cols.push_str(&el("filterColumn", &fc_attrs, &inner));
+    }
+    el("autoFilter", &ref_attr, &cols)
+}

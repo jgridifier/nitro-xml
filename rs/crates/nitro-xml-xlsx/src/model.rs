@@ -1081,6 +1081,32 @@ pub struct SparklineGroup {
     pub sparklines: Vec<Sparkline>,
 }
 
+/// Discrete value filter list inside `<filterColumn><filters .../></filterColumn>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoFilterValues {
+    pub blank: bool,
+    pub values: Vec<String>,
+}
+
+/// One column entry inside `<autoFilter>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterColumn {
+    /// 0-based column offset relative to `autoFilter.range.start.col`.
+    pub col_id: u32,
+    pub hidden_button: Option<bool>,
+    pub show_button: Option<bool>,
+    pub filters: Option<AutoFilterValues>,
+    /// Unmodeled `<filterColumn>` child XML preserved across round-trip.
+    pub raw_xml: Option<String>,
+}
+
+/// Worksheet `<autoFilter ref="...">` range and column criteria.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoFilter {
+    pub range: CellRange,
+    pub filter_columns: Vec<FilterColumn>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActiveWorksheet {
     pub name: String,
@@ -1110,6 +1136,8 @@ pub struct ActiveWorksheet {
     pub drawings: Vec<DrawingObject>,
     /// Conditional formatting blocks (`conditionalFormatting`).
     pub conditional_formats: Vec<ConditionalFormat>,
+    /// Active AutoFilter range and column filter state (`<autoFilter>`). Omitted from [`Self::to_json`].
+    pub auto_filter: Option<AutoFilter>,
     /// Full grid extent for metrics. `None` on the full-fidelity load path (extent comes from
     /// stored cells). The lazy first view sets this from `<dimension>` or the streamed row
     /// prefix plus a stub so the grid does not collapse to the loaded window. Omitted from

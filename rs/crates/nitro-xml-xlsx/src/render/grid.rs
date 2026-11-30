@@ -67,6 +67,19 @@ pub fn paint_frame<I: StringIntern>(
     );
     buf.set_attr(ROOT_ID, keys.aria_multiselectable, intern.intern("true"));
     buf.set_attr(ROOT_ID, keys.aria_label, intern.intern("Spreadsheet grid"));
+    if let Some(af) = &sheet.auto_filter {
+        let af_key = intern.intern("data-af");
+        let one = intern.intern("1");
+        buf.set_attr(ROOT_ID, af_key, one);
+        if af
+            .filter_columns
+            .iter()
+            .any(|fc| fc.filters.is_some() || fc.raw_xml.is_some())
+        {
+            let filtered_key = intern.intern("data-af-filtered");
+            buf.set_attr(ROOT_ID, filtered_key, one);
+        }
+    }
     for (prop, val) in [
         (keys.position, "relative"),
         (keys.width, "100%"),

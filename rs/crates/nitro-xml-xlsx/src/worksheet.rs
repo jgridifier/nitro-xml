@@ -18,7 +18,9 @@ use crate::metadata::parse_dynamic_array_metadata;
 use crate::model::{ActiveWorksheet, DifferentialStyle, SharedString};
 use crate::sheet_data::{read_sheet_data_element, read_sheet_data_xml, CellContext};
 use crate::sheet_data_source::sheet_data_bounds;
-use crate::sheet_props::{read_columns, read_data_validations, read_sheet_format, read_sheet_view};
+use crate::sheet_props::{
+    read_auto_filter, read_columns, read_data_validations, read_sheet_format, read_sheet_view,
+};
 use crate::sparklines::{extract_ext_lst, read_sparkline_groups_from_ext};
 use crate::xml_util::{att, elements, x_children};
 
@@ -142,6 +144,7 @@ pub fn parse_worksheet(
         .map(|e| read_sparkline_groups_from_ext(e))
         .unwrap_or_default();
     let data_validations = read_data_validations(by_name.get("dataValidations").copied());
+    let auto_filter = read_auto_filter(by_name.get("autoFilter").copied());
     let comment_addresses = load_comment_addresses(pkg, part_name);
     let hyperlinks = read_hyperlinks(pkg, part_name, by_name.get("hyperlinks").copied());
     let mut warn = |m: String| push_warn(&mut ctx.warnings, m);
@@ -172,6 +175,7 @@ pub fn parse_worksheet(
         sparkline_groups,
         drawings,
         conditional_formats,
+        auto_filter,
         dimension: None,
     }
 }
@@ -206,6 +210,7 @@ fn empty_worksheet(
         sparkline_groups: Vec::new(),
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
+        auto_filter: None,
         dimension: None,
     }
 }

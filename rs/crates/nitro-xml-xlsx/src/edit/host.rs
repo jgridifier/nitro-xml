@@ -8,8 +8,9 @@ use nitro_xml_opc::edit::{EditHost, EditScope, HostSnapshot};
 use serde_json::{json, Map, Value};
 
 use crate::model::{
-    ActiveWorksheet, CellAddress, CellRange, ColumnInfo, DataValidation, DefinedName, DumpCell,
-    DumpCellValue, FreezePane, HyperlinkInfo, RowInfo, SheetSelection, SheetView, WorkbookSlice,
+    ActiveWorksheet, AutoFilter, AutoFilterValues, CellAddress, CellRange, ColumnInfo,
+    DataValidation, DefinedName, DumpCell, DumpCellValue, FilterColumn, FreezePane, HyperlinkInfo,
+    RowInfo, SheetSelection, SheetView, WorkbookSlice,
 };
 use crate::styles::style_at;
 use crate::workbook::{load_workbook_meta, parse_all_worksheets};
@@ -89,6 +90,7 @@ impl XlsxHost {
                         sparkline_groups: Vec::new(),
                         drawings: Vec::new(),
                         conditional_formats: Vec::new(),
+                        auto_filter: None,
                         dimension: None,
                     }
                 })
@@ -629,6 +631,7 @@ impl XlsxHost {
                     "hyperlinks": sh.hyperlinks.iter().map(hyperlink_to_snap).collect::<Vec<_>>(),
                     "commentAddresses": sh.comment_addresses.iter().map(|a| json!({ "row": a.row, "col": a.col })).collect::<Vec<_>>(),
                     "dataValidations": sh.data_validations.iter().map(validation_to_snap).collect::<Vec<_>>(),
+                    "autoFilter": sh.auto_filter.as_ref().map(auto_filter_to_snap),
                 })
             }).collect::<Vec<_>>(),
             "touched": self.touched.iter().map(|(s, r, c)| json!([s, r, c])).collect::<Vec<_>>(),
@@ -732,6 +735,7 @@ impl XlsxHost {
                     sparkline_groups: Vec::new(),
                     drawings: Vec::new(),
                     conditional_formats: Vec::new(),
+                    auto_filter: None,
                     dimension: None,
                 }
             };
@@ -789,6 +793,13 @@ impl XlsxHost {
                     .iter()
                     .map(validation_from_snap)
                     .collect::<Result<Vec<_>, _>>()?;
+            }
+            if let Some(af) = obj.get("autoFilter") {
+                ws.auto_filter = if af.is_null() {
+                    None
+                } else {
+                    Some(auto_filter_from_snap(af)?)
+                };
             }
             restored.push(ws);
         }
@@ -1311,4 +1322,77 @@ fn row_info_from_json(v: &Value) -> Result<(u32, RowInfo), String> {
             collapsed: obj.get("collapsed").and_then(|x| x.as_bool()),
         },
     ))
+}
+
+fn auto_filter_to_snap(af: &AutoFilter) -> Value {
+    json!({
+        "range": af.range.to_json(),
+        "filterColumns": af.filter_columns.iter().map(|fc| {
+            json!({
+                "colId": fc.col_id,
+                "hiddenButton": fc.hidden_button,
+                "showButton": fc.show_button,
+                "filters": fc.filters.as_ref().map(|fl| json!({
+                    "blank": fl.blank,
+                    "values": fl.values,
+                })),
+                "rawXml": fc.raw_xml,
+            })
+        }).collect::<Vec<_>>(),
+    })
+}
+
+fn auto_filter_from_snap(v: &Value) -> Result<AutoFilter, String> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "autoFilter must be an object".to_owned())?;
+    let range = cell_range_from_json(obj.get("range").ok_or("autoFilter missing range")?)?;
+    let mut filter_columns = Vec::new();
+    if let Some(cols) = obj.get("filterColumns").and_then(|x| x.as_array()) {
+        for c in cols {
+            let co = c
+                .as_object()
+                .ok_or_else(|| "filterColumn must be an object".to_owned())?;
+            let col_id = co
+                .get("colId")
+                .and_then(|x| x.as_u64())
+                .ok_or("filterColumn missing colId")? as u32;
+            let hidden_button = co.get("hiddenButton").and_then(|x| x.as_bool());
+            let show_button = co.get("showButton").and_then(|x| x.as_bool());
+            let filters = match co.get("filters") {
+                Some(fv) if !fv.is_null() => {
+                    let fo = fv
+                        .as_object()
+                        .ok_or_else(|| "filters must be an object".to_owned())?;
+                    let blank = fo.get("blank").and_then(|x| x.as_bool()).unwrap_or(false);
+                    let values = fo
+                        .get("values")
+                        .and_then(|x| x.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(AutoFilterValues { blank, values })
+                }
+                _ => None,
+            };
+            let raw_xml = co
+                .get("rawXml")
+                .and_then(|x| x.as_str())
+                .map(str::to_owned);
+            filter_columns.push(FilterColumn {
+                col_id,
+                hidden_button,
+                show_button,
+                filters,
+                raw_xml,
+            });
+        }
+    }
+    Ok(AutoFilter {
+        range,
+        filter_columns,
+    })
 }

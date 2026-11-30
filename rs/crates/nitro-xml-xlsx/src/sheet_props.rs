@@ -8,7 +8,8 @@ use nitro_xml_opc::xml::Element;
 use crate::address::parse_address;
 use crate::address::parse_range;
 use crate::model::{
-    CellAddress, CellRange, ColumnInfo, FreezePane, RowInfo, SheetFormat, SheetView,
+    AutoFilter, AutoFilterValues, CellAddress, CellRange, ColumnInfo, FilterColumn, FreezePane,
+    RowInfo, SheetFormat, SheetView,
 };
 use crate::xml_util::{att, bool_attr, bool_attr_or, num_attr, x_children, x_first};
 
@@ -234,4 +235,90 @@ pub fn read_row_info(row_el: &Element, xf_map: &[u32]) -> Option<RowInfo> {
     } else {
         Some(info)
     }
+}
+
+pub fn read_auto_filter(node: Option<&Element>) -> Option<AutoFilter> {
+    let node = node?;
+    let range = att(Some(node), "ref").and_then(parse_range)?;
+    let mut filter_columns = Vec::new();
+    for fc in x_children(node, "filterColumn") {
+        let Some(col_id) = num_attr(Some(fc), "colId").map(|v| v.max(0.0) as u32) else {
+            continue;
+        };
+        let hidden_button = bool_attr(Some(fc), "hiddenButton");
+        let show_button = bool_attr(Some(fc), "showButton");
+        let filters = x_first(Some(fc), "filters").map(|fl| {
+            let blank = bool_attr_or(Some(fl), "blank", false);
+            let values = x_children(fl, "filter")
+                .into_iter()
+                .filter_map(|f| att(Some(f), "val").map(str::to_owned))
+                .collect();
+            AutoFilterValues { blank, values }
+        });
+        let raw_xml = if filters.is_none() && !fc.children.is_empty() {
+            let mut s = String::new();
+            for child in &fc.children {
+                if let nitro_xml_opc::xml::Node::Element(el) = child {
+                    push_element_xml(el, &mut s);
+                }
+            }
+            (!s.is_empty()).then_some(s)
+        } else {
+            None
+        };
+        filter_columns.push(FilterColumn {
+            col_id,
+            hidden_button,
+            show_button,
+            filters,
+            raw_xml,
+        });
+    }
+    Some(AutoFilter {
+        range,
+        filter_columns,
+    })
+}
+
+fn push_element_xml(el: &Element, out: &mut String) {
+    out.push('<');
+    out.push_str(&el.local);
+    for a in &el.attrs {
+        out.push(' ');
+        out.push_str(&a.local);
+        out.push_str("=\"");
+        for ch in a.value.chars() {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                _ => out.push(ch),
+            }
+        }
+        out.push('"');
+    }
+    if el.children.is_empty() {
+        out.push_str("/>");
+        return;
+    }
+    out.push('>');
+    for child in &el.children {
+        match child {
+            nitro_xml_opc::xml::Node::Element(c) => push_element_xml(c, out),
+            nitro_xml_opc::xml::Node::Text(t) => {
+                for ch in t.chars() {
+                    match ch {
+                        '&' => out.push_str("&amp;"),
+                        '<' => out.push_str("&lt;"),
+                        '>' => out.push_str("&gt;"),
+                        _ => out.push(ch),
+                    }
+                }
+            }
+        }
+    }
+    out.push_str("</");
+    out.push_str(&el.local);
+    out.push('>');
 }

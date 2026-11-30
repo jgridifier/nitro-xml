@@ -18,8 +18,9 @@ use std::sync::Arc;
 use nitro_xml_xlsx::{
     cell_text_tsv, cell_values_json, clipped_dims, hyperlink_at, hyperlinks_in_sheet,
     load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
-    parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_sheets_json,
-    FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
+    parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_cell_text_tsv,
+    visible_cell_text_tsv_dense, visible_sheets_json, FirstView, GridPaintViewport, SearchOptions,
+    ViewportRect, WorkbookSlice,
 };
 use serde_json::Value;
 const DEFAULT_W: i32 = 800;
@@ -436,7 +437,7 @@ impl XlsxState {
     }
 
     pub fn viewport(&self) -> GridPaintViewport {
-        let sheet = self.sheets[self.active].as_ref();
+        let sheet = self.sheet_ref(self.active);
         let (frozen_rows, frozen_cols) = sheet
             .and_then(|s| s.view.freeze.as_ref())
             .map(|f| (f.rows, f.cols))

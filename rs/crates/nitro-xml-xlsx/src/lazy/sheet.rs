@@ -26,7 +26,8 @@ use crate::model::{
 };
 use crate::sheet_data::{read_sheet_data_xml, store_to_dump_cells_with_sst, CellContext};
 use crate::sheet_props::{
-    read_columns, read_data_validations, read_row_info, read_sheet_format, read_sheet_view,
+    read_auto_filter, read_columns, read_data_validations, read_row_info, read_sheet_format,
+    read_sheet_view,
 };
 use crate::sparklines::{extract_ext_lst, read_sparkline_groups_from_ext};
 use crate::xml_util::{att, elements, x_children};
@@ -206,6 +207,7 @@ fn empty_sheet(req: &SheetRequest<'_>) -> ActiveWorksheet {
         sparkline_groups: Vec::new(),
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
+        auto_filter: None,
         dimension: Some(grid_extent(None, 0, 0, false)),
     }
 }
@@ -353,6 +355,7 @@ fn worksheet_from_shell(
         })
         .unwrap_or_default();
     let data_validations = read_data_validations(by_name.get("dataValidations").copied());
+    let auto_filter = read_auto_filter(by_name.get("autoFilter").copied());
     let ext_lst = extract_ext_lst(shell_xml);
     let sparkline_groups = by_name
         .get("extLst")
@@ -398,6 +401,7 @@ fn worksheet_from_shell(
         sparkline_groups,
         drawings,
         conditional_formats,
+        auto_filter,
         dimension: None,
     }
 }

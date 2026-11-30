@@ -4,6 +4,7 @@
 
 pub mod cells;
 pub mod fill;
+pub mod filter;
 pub mod host;
 pub mod shift;
 pub mod structure;
@@ -11,6 +12,7 @@ pub mod style_patch;
 
 pub use cells::register_cell_commands;
 pub use fill::{fill_area, register_fill_commands};
+pub use filter::{autofilter_menu_json, register_filter_commands};
 pub use host::XlsxHost;
 pub use shift::register_shift_commands;
 pub use structure::register_structure_commands;
@@ -123,6 +125,8 @@ fn open_xlsx_edit(
         SessionCalculator::open(bytes, recalc).map_err(|e| EditError::Other { message: e })?;
     let mut registry = CommandRegistry::with_schema_stubs();
     register_cell_commands(&mut registry);
+    register_fill_commands(&mut registry);
+    register_filter_commands(&mut registry);
     register_structure_commands(&mut registry);
     register_shift_commands(&mut registry);
     Ok((EditSession::new(host, EditHistory::new()), registry, calc))

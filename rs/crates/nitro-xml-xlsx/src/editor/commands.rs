@@ -95,6 +95,63 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "cells.delete-columns" => {
             return shift_op(id, target);
         }
+        "data.filter" => {
+            return op(
+                "toggleAutoFilter",
+                json!({
+                    "sheet": target.sheet,
+                    "row": target.row,
+                    "col": target.col,
+                    "range": target.range,
+                }),
+                true,
+                "Filter",
+            );
+        }
+        "data.filter-clear" => {
+            return op(
+                "clearAutoFilter",
+                json!({ "sheet": target.sheet }),
+                true,
+                "Clear Filter",
+            );
+        }
+        "data.filter-reapply" => {
+            return op(
+                "reapplyAutoFilter",
+                json!({ "sheet": target.sheet }),
+                true,
+                "Reapply Filter",
+            );
+        }
+        "data.sort-asc" => {
+            return op(
+                "sortRange",
+                json!({
+                    "sheet": target.sheet,
+                    "row": target.row,
+                    "col": target.col,
+                    "range": target.range,
+                    "ascending": true,
+                }),
+                true,
+                "Sort A to Z",
+            );
+        }
+        "data.sort-desc" => {
+            return op(
+                "sortRange",
+                json!({
+                    "sheet": target.sheet,
+                    "row": target.row,
+                    "col": target.col,
+                    "range": target.range,
+                    "ascending": false,
+                }),
+                true,
+                "Sort Z to A",
+            );
+        }
         _ => {}
     }
 

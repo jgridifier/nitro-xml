@@ -44,6 +44,35 @@ fn displayed_text(
     cell_view(workbook, sheet, index, row, col, opts).text
 }
 
+fn format_range_tsv(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: crate::view::sheets_ref::AllSheetsRef<'_>,
+    range_ref: &str,
+    skip_hidden_rows: bool,
+) -> Result<String, String> {
+    let range = parse_range(range_ref).ok_or_else(|| format!("invalid range {}", range_ref))?;
+    let index = CellIndex::build(sheet);
+    let mut lines = Vec::new();
+    for row in range.start.row..=range.end.row {
+        if skip_hidden_rows && sheet.row_info.get(&row).and_then(|r| r.hidden) == Some(true) {
+            continue;
+        }
+        let mut cols = Vec::new();
+        for col in range.start.col..=range.end.col {
+            let opts = CellViewOptions {
+                sheet_index: Some(sheet_index),
+                all_sheets: Some(all_sheets),
+                ..CellViewOptions::default()
+            };
+            cols.push(cell_view(workbook, sheet, &index, row, col, opts).text);
+        }
+        lines.push(cols.join("\t"));
+    }
+    Ok(lines.join("\n"))
+}
+
 pub fn cell_text_tsv(
     workbook: &WorkbookSlice,
     sheet: &ActiveWorksheet,
@@ -51,25 +80,50 @@ pub fn cell_text_tsv(
     all_sheets: &[Option<ActiveWorksheet>],
     range_ref: &str,
 ) -> Result<String, String> {
-    let range = parse_range(range_ref).ok_or_else(|| format!("invalid range {}", range_ref))?;
-    let index = CellIndex::build(sheet);
-    let mut lines = Vec::new();
-    for row in range.start.row..=range.end.row {
-        let mut cols = Vec::new();
-        for col in range.start.col..=range.end.col {
-            cols.push(displayed_text(
-                workbook,
-                sheet,
-                &index,
-                row,
-                col,
-                sheet_index,
-                all_sheets,
-            ));
-        }
-        lines.push(cols.join("\t"));
-    }
-    Ok(lines.join("\n"))
+    format_range_tsv(
+        workbook,
+        sheet,
+        sheet_index,
+        crate::view::sheets_ref::AllSheetsRef::Sparse(all_sheets),
+        range_ref,
+        false,
+    )
+}
+
+/// Copy-path TSV formatter that skips hidden rows (such as rows hidden by AutoFilter).
+pub fn visible_cell_text_tsv(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: &[Option<ActiveWorksheet>],
+    range_ref: &str,
+) -> Result<String, String> {
+    format_range_tsv(
+        workbook,
+        sheet,
+        sheet_index,
+        crate::view::sheets_ref::AllSheetsRef::Sparse(all_sheets),
+        range_ref,
+        true,
+    )
+}
+
+/// Copy-path TSV formatter for dense edit-host worksheet slices (`grid_in_host`).
+pub fn visible_cell_text_tsv_dense(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: &[ActiveWorksheet],
+    range_ref: &str,
+) -> Result<String, String> {
+    format_range_tsv(
+        workbook,
+        sheet,
+        sheet_index,
+        crate::view::sheets_ref::AllSheetsRef::Dense(all_sheets),
+        range_ref,
+        true,
+    )
 }
 
 /// Stored cell values of `range` as JSON rows for a host selection snapshot (#561):

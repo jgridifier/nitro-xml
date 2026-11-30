@@ -9,6 +9,7 @@ pub mod drawing;
 pub mod format;
 pub mod header_footer;
 pub mod host;
+pub mod link;
 pub mod numbering;
 pub mod restore_format;
 pub mod revisions;
@@ -32,6 +33,7 @@ use serde_json::Value;
 pub fn register_docx_command_registry(registry: &mut CommandRegistry) {
     register_text_commands(registry);
     register_format_commands(registry);
+    link::register_link_commands(registry);
     register_table_commands(registry);
     revisions::register_revision_commands(registry);
     comments::register_comment_commands(registry);

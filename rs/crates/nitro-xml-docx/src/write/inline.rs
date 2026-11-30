@@ -9,6 +9,13 @@ pub struct InlineSlot {
     pub element: Option<Element>,
 }
 
+/// Whether the paragraph holds a `w:hyperlink` wrapper (its runs are slots in document order).
+pub fn has_hyperlink(paragraph: &Element) -> bool {
+    paragraph.children.iter().any(
+        |n| matches!(n, Node::Element(e) if e.ns.as_deref() == Some(ns::W) && e.local == "hyperlink"),
+    )
+}
+
 fn run_is_safe(run: &Element) -> bool {
     let content: Vec<&Element> = run
         .element_children()
@@ -40,6 +47,15 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                     slots.push(InlineSlot {
                         element: Some(e.clone()),
                     });
+                } else if e.local == "hyperlink" {
+                    for inner in e.element_children() {
+                        if inner.local != "r" || !run_is_safe(inner) {
+                            return None;
+                        }
+                        slots.push(InlineSlot {
+                            element: Some(inner.clone()),
+                        });
+                    }
                 } else {
                     return None;
                 }

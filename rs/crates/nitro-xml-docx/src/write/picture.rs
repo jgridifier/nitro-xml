@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: MIT
 //! Inline pictures: `w:drawing` on the run, plus `word/media` and the document relationship.
 
-use indexmap::IndexMap;
 use serde_json::Value;
 
 use nitro_xml_opc::drawingml::pixels_to_emu;
 use nitro_xml_opc::opc::rel_types::IMAGE;
-use nitro_xml_opc::opc::{relationships_part_for, Package, RelMode, Relationship};
+use nitro_xml_opc::opc::RelMode;
 use nitro_xml_opc::write::PackageWriter;
 use nitro_xml_opc::xml::{ns, Attr, Element, Node};
 
+use super::rels::DocumentRels;
 use crate::edit::host::DocxHost;
 
 const CT_PNG: &str = "image/png";
-const CT_RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
-const DOCUMENT_PART: &str = "word/document.xml";
 const PICTURE_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 
 struct PictureJob {
@@ -43,24 +41,11 @@ pub fn inline_drawing(image: &Value) -> Option<Element> {
 /// Replace embed tokens in `document_xml` and add the media parts plus the image relationship.
 pub fn write_inline_pictures(
     writer: &mut PackageWriter<'_>,
-    original: &[u8],
     host: &DocxHost,
     document_xml: &mut String,
+    rels: &mut DocumentRels,
 ) -> Result<(), String> {
-    let jobs = jobs_from_host(host);
-    if jobs.is_empty() {
-        return Ok(());
-    }
-    let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
-    let existing = pkg.rels(DOCUMENT_PART).map_err(|e| e.to_string())?.clone();
-    let mut next = 1u32;
-    for id in existing.keys() {
-        if let Some(n) = id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()) {
-            next = next.max(n + 1);
-        }
-    }
-    let mut map: IndexMap<String, Relationship> = existing;
-    for job in &jobs {
+    for job in jobs_from_host(host) {
         let needle = format!("r:embed=\"{}\"", job.token);
         if !document_xml.contains(&needle) {
             return Err(format!(
@@ -68,34 +53,17 @@ pub fn write_inline_pictures(
                 job.token
             ));
         }
-        let rel_id = format!("rId{next}");
-        next += 1;
-        let repl = format!("r:embed=\"{rel_id}\"");
-        *document_xml = document_xml.replace(&needle, &repl);
         let file = job
             .part_name
             .rsplit('/')
             .next()
             .unwrap_or(job.part_name.as_str());
-        map.insert(
-            rel_id.clone(),
-            Relationship {
-                id: rel_id,
-                type_: IMAGE.to_owned(),
-                target: format!("media/{file}"),
-                mode: RelMode::Internal,
-            },
-        );
+        let rel_id = rels.add(IMAGE, format!("media/{file}"), RelMode::Internal);
+        *document_xml = document_xml.replace(&needle, &format!("r:embed=\"{rel_id}\""));
         writer.add(
             job.part_name.as_str(),
             nitro_xml_opc::write::PartWrite::bytes(job.bytes.clone()).with_content_type(CT_PNG),
         );
-    }
-    let rels_part = relationships_part_for(DOCUMENT_PART);
-    if pkg.has(&rels_part) {
-        writer.replace(&rels_part, rels_xml(&map).into_bytes());
-    } else {
-        writer.add_text(&rels_part, rels_xml(&map), Some(CT_RELS));
     }
     Ok(())
 }
@@ -252,32 +220,4 @@ fn set_bare(element: &mut Element, local: &str, value: &str) {
         local: local.to_owned(),
         value: value.to_owned(),
     });
-}
-
-fn rels_xml(rels: &IndexMap<String, Relationship>) -> String {
-    let mut out = String::from(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
-    );
-    for rel in rels.values() {
-        out.push_str("<Relationship Id=\"");
-        out.push_str(&xml_attr(&rel.id));
-        out.push_str("\" Type=\"");
-        out.push_str(&xml_attr(&rel.type_));
-        out.push_str("\" Target=\"");
-        out.push_str(&xml_attr(&rel.target));
-        out.push('"');
-        if rel.mode == RelMode::External {
-            out.push_str(" TargetMode=\"External\"");
-        }
-        out.push_str("/>");
-    }
-    out.push_str("</Relationships>");
-    out
-}
-
-fn xml_attr(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('"', "&quot;")
-        .replace('<', "&lt;")
 }

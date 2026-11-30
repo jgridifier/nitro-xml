@@ -6,8 +6,9 @@ use serde_json::Value;
 use nitro_xml_opc::xml::{Element, Node};
 
 use super::element::{first_w_mut, make_w, remove_w_children, set_w_attr};
-use super::inline::{collect_inline_slots, replaceable_inline_indices};
-use super::run::create_run;
+use super::hyperlink::{hyperlink_shell, same_link};
+use super::inline::{collect_inline_slots, has_hyperlink, replaceable_inline_indices};
+use super::run::{create_run, sync_run_style};
 use crate::paragraph_alignment::paragraph_justification_for_write;
 pub fn write_paragraph(
     paragraph: &Value,
@@ -64,40 +65,46 @@ pub fn write_paragraph(
         .ok_or_else(|| "paragraph missing runs".to_string())?;
     let base_runs = base.and_then(|b| b.get("runs").and_then(|r| r.as_array()));
 
-    let mut new_runs: Vec<Element> = Vec::new();
-    for (i, run) in runs.iter().enumerate() {
-        let base_run = base_runs.and_then(|br| br.get(i));
-        let old = slots
-            .get(i)
-            .and_then(|s| s.element.as_ref())
-            .or_else(|| slots.first().and_then(|s| s.element.as_ref()));
-        new_runs.push(create_run(run, base_run, old));
-    }
+    let linked = has_hyperlink(&out) || runs.iter().any(|r| r.get("link").is_some());
+    if linked {
+        rebuild_linked_inline(&mut out, runs, base_runs, &slots);
+    } else {
+        let mut new_runs: Vec<Element> = Vec::new();
+        for (i, run) in runs.iter().enumerate() {
+            let base_run = base_runs.and_then(|br| br.get(i));
+            let old = slots
+                .get(i)
+                .and_then(|s| s.element.as_ref())
+                .or_else(|| slots.first().and_then(|s| s.element.as_ref()));
+            new_runs.push(create_run(run, base_run, old));
+        }
 
-    let indices = replaceable_inline_indices(&out);
-    for (child_idx, run_el) in indices.iter().zip(new_runs.iter()) {
-        if *child_idx < out.children.len() {
-            out.children[*child_idx] = Node::Element(run_el.clone());
+        let indices = replaceable_inline_indices(&out);
+        for (child_idx, run_el) in indices.iter().zip(new_runs.iter()) {
+            if *child_idx < out.children.len() {
+                out.children[*child_idx] = Node::Element(run_el.clone());
+            }
         }
-    }
-    if new_runs.len() > indices.len() {
-        let insert_at = out
-            .children
-            .iter()
-            .position(|n| matches!(n, Node::Element(e) if e.local == "pPr"))
-            .map(|i| i + 1)
-            .unwrap_or(0)
-            + indices.len();
-        for run in new_runs.iter().skip(indices.len()) {
-            out.children.insert(insert_at, Node::Element(run.clone()));
-        }
-    } else if new_runs.len() < indices.len() {
-        for extra in indices.iter().skip(new_runs.len()) {
-            if *extra < out.children.len() {
-                out.children.remove(*extra);
+        if new_runs.len() > indices.len() {
+            let insert_at = out
+                .children
+                .iter()
+                .position(|n| matches!(n, Node::Element(e) if e.local == "pPr"))
+                .map(|i| i + 1)
+                .unwrap_or(0)
+                + indices.len();
+            for run in new_runs.iter().skip(indices.len()) {
+                out.children.insert(insert_at, Node::Element(run.clone()));
+            }
+        } else if new_runs.len() < indices.len() {
+            for extra in indices.iter().skip(new_runs.len()) {
+                if *extra < out.children.len() {
+                    out.children.remove(*extra);
+                }
             }
         }
     }
+    sync_bookmarks(&mut out, paragraph);
 
     let style_changed = match base {
         None => paragraph
@@ -119,6 +126,102 @@ pub fn write_paragraph(
     }
 
     Ok(out)
+}
+
+/// Re-emit the paragraph's runs, wrapping consecutive runs that share a `link` in one
+/// `w:hyperlink`. Each run keeps the formatting of the slot it was split from (`srcRun`).
+fn rebuild_linked_inline(
+    out: &mut Element,
+    runs: &[Value],
+    base_runs: Option<&Vec<Value>>,
+    slots: &[super::inline::InlineSlot],
+) {
+    let mut content: Vec<Node> = Vec::new();
+    let mut open: Option<(Value, Element)> = None;
+    for (i, run) in runs.iter().enumerate() {
+        let src = run
+            .get("srcRun")
+            .and_then(|v| v.as_u64())
+            .map_or(i, |n| n as usize);
+        let base_run = base_runs.and_then(|br| br.get(src));
+        let old = slots
+            .get(src)
+            .and_then(|s| s.element.as_ref())
+            .or_else(|| slots.first().and_then(|s| s.element.as_ref()));
+        let mut el = create_run(run, base_run, old);
+        sync_run_style(&mut el, run);
+        let link = run.get("link").filter(|l| hyperlink_shell(l).is_some());
+        match (link, open.as_mut()) {
+            (Some(l), Some((cur, shell))) if same_link(l, cur) => {
+                shell.children.push(Node::Element(el));
+            }
+            (Some(l), _) => {
+                if let Some((_, shell)) = open.take() {
+                    content.push(Node::Element(shell));
+                }
+                let mut shell = hyperlink_shell(l).expect("checked above");
+                shell.children.push(Node::Element(el));
+                open = Some((l.clone(), shell));
+            }
+            (None, _) => {
+                if let Some((_, shell)) = open.take() {
+                    content.push(Node::Element(shell));
+                }
+                content.push(Node::Element(el));
+            }
+        }
+    }
+    if let Some((_, shell)) = open.take() {
+        content.push(Node::Element(shell));
+    }
+    let is_inline = |n: &Node| {
+        matches!(n, Node::Element(e) if e.ns.as_deref() == Some(nitro_xml_opc::xml::ns::W)
+            && (e.local == "r" || e.local == "hyperlink"))
+    };
+    let at = out
+        .children
+        .iter()
+        .position(is_inline)
+        .unwrap_or(out.children.len());
+    out.children.retain(|n| !is_inline(n));
+    let at = at.min(out.children.len());
+    for (k, node) in content.into_iter().enumerate() {
+        out.children.insert(at + k, node);
+    }
+}
+
+/// `w:bookmarkStart`/`End` for model bookmarks the XML does not carry yet (link targets).
+fn sync_bookmarks(out: &mut Element, paragraph: &Value) {
+    let Some(names) = paragraph.get("bookmarks").and_then(|b| b.as_array()) else {
+        return;
+    };
+    for name in names.iter().filter_map(|n| n.as_str()) {
+        let present = out.children.iter().any(|n| {
+            matches!(n, Node::Element(e) if e.local == "bookmarkStart"
+                && e.attrs.iter().any(|a| a.local == "name" && a.value == name))
+        });
+        if present {
+            continue;
+        }
+        let id = (1_000_000
+            + name
+                .bytes()
+                .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619))
+                % 1_000_000)
+            .to_string();
+        let mut start = make_w("bookmarkStart");
+        set_w_attr(&mut start, "id", &id);
+        set_w_attr(&mut start, "name", name);
+        let mut end = make_w("bookmarkEnd");
+        set_w_attr(&mut end, "id", &id);
+        let at = out
+            .children
+            .iter()
+            .position(|n| !matches!(n, Node::Element(e) if e.local == "pPr"))
+            .unwrap_or(out.children.len());
+        out.children.insert(at, Node::Element(start));
+        out.children.push(Node::Element(end));
+    }
 }
 
 const INDENT_ATTRS: &[(&str, &str)] = &[

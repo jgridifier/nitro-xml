@@ -1,20 +1,18 @@
 // SPDX-License-Identifier: MIT
 //! Write `word/numbering.xml` and the document relationship that points at it.
 
-use indexmap::IndexMap;
 use serde_json::Value;
 
 use nitro_xml_opc::opc::rel_types::NUMBERING;
-use nitro_xml_opc::opc::{relationships_part_for, Package, RelMode, Relationship};
+use nitro_xml_opc::opc::{Package, RelMode};
 use nitro_xml_opc::write::PackageWriter;
 
+use super::rels::DocumentRels;
 use crate::edit::host::DocxHost;
 
 const CT_NUMBERING: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
-const CT_RELS: &str = "application/vnd.openxmlformats-package.relationships+xml";
 const NUMBERING_PART: &str = "word/numbering.xml";
-const DOCUMENT_PART: &str = "word/document.xml";
 
 /// Definitions the host catalog can round-trip through `parse_numbering_catalog`.
 struct ListDef {
@@ -30,6 +28,7 @@ pub fn write_numbering(
     writer: &mut PackageWriter<'_>,
     original: &[u8],
     host: &DocxHost,
+    rels: &mut DocumentRels,
 ) -> Result<(), String> {
     if !numbering_changed(host) {
         return Ok(());
@@ -48,7 +47,9 @@ pub fn write_numbering(
         .map(str::to_owned);
     let xml = merge_numbering_xml(existing.as_deref(), &defs);
     writer.add_text(NUMBERING_PART, xml, Some(CT_NUMBERING));
-    ensure_numbering_rel(writer, &mut pkg)?;
+    if !rels.values().any(|r| r.type_ == NUMBERING) {
+        rels.add(NUMBERING, "numbering.xml".to_owned(), RelMode::Internal);
+    }
     Ok(())
 }
 
@@ -150,52 +151,4 @@ fn xml_attr(value: &str) -> String {
         .replace('&', "&amp;")
         .replace('"', "&quot;")
         .replace('<', "&lt;")
-}
-
-fn ensure_numbering_rel(writer: &mut PackageWriter<'_>, pkg: &mut Package) -> Result<(), String> {
-    let rels = pkg.rels(DOCUMENT_PART).map_err(|e| e.to_string())?;
-    if rels.values().any(|r| r.type_ == NUMBERING) {
-        return Ok(());
-    }
-    let mut next = 1u32;
-    for id in rels.keys() {
-        if let Some(n) = id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()) {
-            next = next.max(n + 1);
-        }
-    }
-    let mut map: IndexMap<String, Relationship> = rels.clone();
-    let id = format!("rId{next}");
-    map.insert(
-        id.clone(),
-        Relationship {
-            id,
-            type_: NUMBERING.to_owned(),
-            target: "numbering.xml".to_owned(),
-            mode: RelMode::Internal,
-        },
-    );
-    let part = relationships_part_for(DOCUMENT_PART);
-    writer.add_text(part, rels_xml(&map), Some(CT_RELS));
-    Ok(())
-}
-
-fn rels_xml(rels: &IndexMap<String, Relationship>) -> String {
-    let mut out = String::from(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
-    );
-    for rel in rels.values() {
-        out.push_str("<Relationship Id=\"");
-        out.push_str(&xml_attr(&rel.id));
-        out.push_str("\" Type=\"");
-        out.push_str(&xml_attr(&rel.type_));
-        out.push_str("\" Target=\"");
-        out.push_str(&xml_attr(&rel.target));
-        out.push('"');
-        if rel.mode == RelMode::External {
-            out.push_str(" TargetMode=\"External\"");
-        }
-        out.push_str("/>");
-    }
-    out.push_str("</Relationships>");
-    out
 }

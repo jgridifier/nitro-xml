@@ -132,19 +132,33 @@ impl DocxState {
         case_sensitive: bool,
         match_entire: bool,
     ) -> Vec<FindMatch> {
+        self.search_body_options(query, case_sensitive, match_entire, None)
+    }
+
+    pub(crate) fn search_body_options(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        match_entire: bool,
+        replacement: Option<bool>,
+    ) -> Vec<FindMatch> {
         let paras = body_paragraphs(&self.session.model.blocks);
         let pages = block_page_map(&self.session.result);
         let mut matches = Vec::new();
         for para in &paras {
             let sheet = pages.get(&para.block_id).copied().unwrap_or(0);
-            push_text_hits(
+            (if replacement.is_some() {
+                crate::shell::state::push_replace_hits
+            } else {
+                push_text_hits
+            })(
                 &mut matches,
                 sheet,
                 para.ordinal,
                 &para.text,
                 query,
                 case_sensitive,
-                match_entire,
+                replacement.unwrap_or(match_entire),
             );
         }
         matches

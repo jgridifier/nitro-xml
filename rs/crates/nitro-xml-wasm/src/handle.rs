@@ -743,6 +743,14 @@ impl Handle {
         if op == "pptx-sel-delete" {
             return self.pptx_sel_delete_op(arg);
         }
+        if op == "replace-opts" {
+            self.shell.find.replace_mode = true;
+            self.shell.find.case_sensitive = arg.split('&').any(|s| s == "case=1");
+            self.shell.find.whole_word = arg.split('&').any(|s| s == "word=1");
+            self.run_find()?;
+            self.shell.touch_chrome_rest();
+            return Ok(self.chrome_payload(false));
+        }
         if op == "pptx-sel-replace" {
             return self.pptx_sel_replace_op(arg);
         }
@@ -2170,7 +2178,54 @@ impl Handle {
         let query = self.shell.find.query.clone();
         let case_sensitive = self.shell.find.case_sensitive;
         let match_entire = self.shell.find.match_entire;
-        let matches = if self.xlsx.is_some() {
+        let replacement = self
+            .shell
+            .find
+            .replace_mode
+            .then_some(self.shell.find.whole_word);
+        let matches = if self.xlsx.is_some() && replacement.is_some() {
+            let xlsx = self.xlsx.as_mut().expect("xlsx");
+            xlsx.ensure_edit(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("search_failed", e)))?;
+            let mut hits = Vec::new();
+            for (si, sheet) in xlsx
+                .edit
+                .as_ref()
+                .expect("edit opened")
+                .host()
+                .sheets
+                .iter()
+                .enumerate()
+            {
+                for cell in &sheet.cells {
+                    if cell.formula.is_some() {
+                        continue;
+                    }
+                    let text = match &cell.value {
+                        nitro_xml_xlsx::model::DumpCellValue::String(s) => s.clone(),
+                        nitro_xml_xlsx::model::DumpCellValue::Number(n) => n.to_string(),
+                        nitro_xml_xlsx::model::DumpCellValue::Bool(b) => {
+                            if *b { "TRUE" } else { "FALSE" }.to_owned()
+                        }
+                        _ => continue,
+                    };
+                    for _ in nitro_xml_opc::edit::search::text_ranges(
+                        &text,
+                        &query,
+                        case_sensitive,
+                        self.shell.find.whole_word,
+                    ) {
+                        hits.push(FindMatch {
+                            sheet: si as u32,
+                            row: cell.row,
+                            col: cell.col,
+                            text: text.clone(),
+                        });
+                    }
+                }
+            }
+            hits
+        } else if self.xlsx.is_some() {
             self.find_xlsx(&query, case_sensitive, match_entire)?
         } else if self.docx.is_some() {
             let bytes = std::sync::Arc::clone(&self.bytes);
@@ -2190,10 +2245,10 @@ impl Handle {
             }
             self.docx
                 .as_ref()
-                .map(|d| d.search_body(&query, case_sensitive, match_entire))
+                .map(|d| d.search_body_options(&query, case_sensitive, match_entire, replacement))
                 .unwrap_or_default()
         } else if let Some(pptx) = self.pptx.as_mut() {
-            pptx.search(&query, case_sensitive, match_entire)
+            pptx.search_options(&query, case_sensitive, match_entire, replacement)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("search_failed", e)))?
         } else {
             Vec::new()

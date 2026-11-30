@@ -322,6 +322,16 @@ impl PptxState {
         case_sensitive: bool,
         match_entire: bool,
     ) -> Result<Vec<FindMatch>, String> {
+        self.search_options(query, case_sensitive, match_entire, None)
+    }
+
+    pub fn search_options(
+        &mut self,
+        query: &str,
+        case_sensitive: bool,
+        match_entire: bool,
+        replacement: Option<bool>,
+    ) -> Result<Vec<FindMatch>, String> {
         self.pres.ensure_all_slides().map_err(|e| e.to_string())?;
         let mut matches = Vec::new();
         let n = self.pres.slide_count();
@@ -330,14 +340,18 @@ impl PptxState {
             let ids = top_level_ids(slide);
             for (ei, id) in ids.iter().enumerate() {
                 let text = copy_text(slide, std::slice::from_ref(id));
-                push_text_hits(
+                (if replacement.is_some() {
+                    crate::shell::state::push_replace_hits
+                } else {
+                    push_text_hits
+                })(
                     &mut matches,
                     i as u32,
                     ei as u32,
                     &text,
                     query,
                     case_sensitive,
-                    match_entire,
+                    replacement.unwrap_or(match_entire),
                 );
             }
         }

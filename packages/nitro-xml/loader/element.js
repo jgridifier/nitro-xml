@@ -187,6 +187,7 @@ const d = window.devicePixelRatio || 1;
 const el = this._v === this ? this : this._v;
 const w = el.clientWidth;
 const h = el.clientHeight;
+if (!w || !h) return;
 this._c.width = Math.max(1, (w * d) | 0);
 this._c.height = Math.max(1, (h * d) | 0);
 this._d.pushEvent({
@@ -341,7 +342,7 @@ await this._boundShell;
 if (this._d && this._ch) this._d._chromeEl = this._ch;
 await this.shellAction("ui");
 const z=this.getAttribute("zoom");if(z)await this.shellAction("zoom-set",z);
-void this._em();
+await this._em();
 await (await import("./lazy/ha.js")).attach(this);
 }
 _css() {

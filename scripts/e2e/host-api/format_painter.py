@@ -15,7 +15,30 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import CHROME, ROOT, server  # noqa: E402
+import functools
+import http.server
+import threading
+from contextlib import contextmanager
+
+from common import CHROME, ROOT, SITE, assemble  # noqa: E402
+
+
+class _Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
+@contextmanager
+def server():
+    # The Office demo pages boot from an inline module, so this uses no CSP (csp.py covers that).
+    assemble()
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Quiet, directory=str(SITE))) as srv:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            yield f"http://127.0.0.1:{srv.server_port}"
+        finally:
+            srv.shutdown()
+
 
 SHOTS = ROOT / "docs" / "pr-shots"
 VIEWPORTS = [(1280, 800), (1440, 900)]
@@ -45,8 +68,13 @@ def saved(page, fmt):
 
 
 def ribbon(page, cmd):
-    page.locator(f'[data-testid="ribbon-command-{cmd}"]').click()
+    page.locator(f'.rb[data-testid="ribbon-command-{cmd}"]').click()
     page.wait_for_timeout(350)
+
+
+def undo(page):
+    page.locator('.ib[data-testid="ribbon-command-edit.undo"]').click()
+    page.wait_for_timeout(500)
 
 
 def painter_on(page, fmt):
@@ -119,13 +147,12 @@ def xlsx_flow(browser, base):
     expect(xlsx_cell_styles(saved(page, "xlsx")).get("E6", (False,))[0], False, "xlsx second click paints nothing")
 
     # one undo step reverts the paint
-    page.locator('[data-testid="ribbon-command-edit.undo"]').click()
-    page.wait_for_timeout(350)
+    undo(page)
     expect(xlsx_cell_styles(saved(page, "xlsx")).get("E5", (False,))[0], False, "xlsx undo reverts the paint")
 
     # sticky: double click, paint two cells, Esc
     click_cell(page, 1, 1)
-    page.locator('[data-testid="ribbon-command-home.format-painter"]').dblclick()
+    page.locator('.rb[data-testid="ribbon-command-home.format-painter"]').dblclick()
     page.wait_for_timeout(500)
     expect(painter_on(page, "xlsx"), True, "xlsx brush sticky after double click")
     click_cell(page, 6, 2)
@@ -144,8 +171,7 @@ def xlsx_flow(browser, base):
     click_cell(page, 6, 2)
     ribbon(page, "home.clear-formats")
     expect(xlsx_cell_styles(saved(page, "xlsx")).get("C7", (False,))[0], False, "xlsx clear formats")
-    page.locator('[data-testid="ribbon-command-edit.undo"]').click()
-    page.wait_for_timeout(350)
+    undo(page)
     expect(xlsx_cell_styles(saved(page, "xlsx")).get("C7", (False,))[0], True, "xlsx undo restores cleared format")
 
     # keyboard: Ctrl+Shift+C / Ctrl+Shift+V
@@ -194,24 +220,23 @@ def docx_flow(browser, base):
     page.wait_for_timeout(300)
     ribbon(page, "home.bold")
     ribbon(page, "home.align-center")
-    p = docx_para(saved(page, "docx"), src["text"][:12])
+    p = docx_para(saved(page, "docx"), src["text"].lstrip("•‣◦ \u2022\t").strip()[:12])
     assert "<w:b/>" in p and 'w:jc w:val="center"' in p, p
     ribbon(page, "home.format-painter")
     expect(painter_on(page, "docx"), True, "docx brush armed")
     page.mouse.click(dst["x"], dst["y"])
     page.wait_for_timeout(600)
     expect(painter_on(page, "docx"), False, "docx single paint disarms")
-    q = docx_para(saved(page, "docx"), dst["text"][:12])
+    q = docx_para(saved(page, "docx"), dst["text"].lstrip("•‣◦ \u2022\t").strip()[:12])
     assert "<w:b/>" in q and 'w:jc w:val="center"' in q, q
-    page.locator('[data-testid="ribbon-command-edit.undo"]').click()
-    page.wait_for_timeout(500)
-    q = docx_para(saved(page, "docx"), dst["text"][:12])
+    undo(page)
+    q = docx_para(saved(page, "docx"), dst["text"].lstrip("•‣◦ \u2022\t").strip()[:12])
     assert "<w:b/>" not in q, "docx undo reverts the paint"
 
     # sticky + Esc
     page.mouse.click(src["x"], src["y"])
     page.wait_for_timeout(300)
-    page.locator('[data-testid="ribbon-command-home.format-painter"]').dblclick()
+    page.locator('.rb[data-testid="ribbon-command-home.format-painter"]').dblclick()
     page.wait_for_timeout(500)
     expect(painter_on(page, "docx"), True, "docx sticky")
     page.mouse.click(dst["x"], dst["y"])
@@ -223,24 +248,23 @@ def docx_flow(browser, base):
     expect(doc_focused(page, "docx"), True, "docx focus stays in the document")
     page.mouse.click(other["x"], other["y"])
     page.wait_for_timeout(400)
-    assert "<w:b/>" not in docx_para(saved(page, "docx"), other["text"][:12]), "docx nothing painted after Esc"
+    assert "<w:b/>" not in docx_para(saved(page, "docx"), other["text"].lstrip("•‣◦ \u2022\t").strip()[:12]), "docx nothing painted after Esc"
 
     # clear
     page.mouse.click(dst["x"], dst["y"])
     page.wait_for_timeout(300)
     ribbon(page, "home.clear-formats")
-    q = docx_para(saved(page, "docx"), dst["text"][:12])
+    q = docx_para(saved(page, "docx"), dst["text"].lstrip("•‣◦ \u2022\t").strip()[:12])
     assert "<w:b/>" not in q and "w:jc" not in q, q
-    page.locator('[data-testid="ribbon-command-edit.undo"]').click()
-    page.wait_for_timeout(500)
-    assert "<w:b/>" in docx_para(saved(page, "docx"), dst["text"][:12]), "docx undo restores"
+    undo(page)
+    assert "<w:b/>" in docx_para(saved(page, "docx"), dst["text"].lstrip("•‣◦ \u2022\t").strip()[:12]), "docx undo restores"
 
     # save -> reopen
     data = page.evaluate("async () => Array.from(await document.querySelector('nitro-docx').save())")
     page.locator("input[type=file]").set_input_files(
         files=[{"name": "painted.docx", "mimeType": "application/octet-stream", "buffer": bytes(data)}])
     page.wait_for_timeout(1500)
-    assert "<w:b/>" in docx_para(saved(page, "docx"), dst["text"][:12]), "docx painted run survives reopen"
+    assert "<w:b/>" in docx_para(saved(page, "docx"), dst["text"].lstrip("•‣◦ \u2022\t").strip()[:12]), "docx painted run survives reopen"
     for size in VIEWPORTS:
         page.set_viewport_size({"width": size[0], "height": size[1]})
         page.wait_for_timeout(300)
@@ -274,24 +298,23 @@ def pptx_flow(browser, base):
     dst = text_point(page, 1)
     page.mouse.click(src["x"], src["y"])
     page.wait_for_timeout(300)
-    ribbon(page, "home.bold")
     ribbon(page, "home.italic")
+    ribbon(page, "home.underline")
     s = shape_xml(saved(page, "pptx"), src["text"][:8])
-    assert 'b="1"' in s and 'i="1"' in s, s
+    assert 'u="sng"' in s and 'i="1"' in s, s
     ribbon(page, "home.format-painter")
     expect(painter_on(page, "pptx"), True, "pptx brush armed")
     page.mouse.click(dst["x"], dst["y"])
     page.wait_for_timeout(600)
     expect(painter_on(page, "pptx"), False, "pptx single paint disarms")
     t = shape_xml(saved(page, "pptx"), dst["text"][:8])
-    assert 'b="1"' in t and 'i="1"' in t, t
-    page.locator('[data-testid="ribbon-command-edit.undo"]').click()
-    page.wait_for_timeout(500)
+    assert 'u="sng"' in t and 'i="1"' in t, t
+    undo(page)
     assert 'i="1"' not in shape_xml(saved(page, "pptx"), dst["text"][:8]), "pptx undo reverts the paint"
 
     page.mouse.click(src["x"], src["y"])
     page.wait_for_timeout(300)
-    page.locator('[data-testid="ribbon-command-home.format-painter"]').dblclick()
+    page.locator('.rb[data-testid="ribbon-command-home.format-painter"]').dblclick()
     page.wait_for_timeout(500)
     expect(painter_on(page, "pptx"), True, "pptx sticky")
     page.mouse.click(dst["x"], dst["y"])
@@ -306,16 +329,15 @@ def pptx_flow(browser, base):
     page.wait_for_timeout(300)
     ribbon(page, "home.clear-formats")
     t = shape_xml(saved(page, "pptx"), dst["text"][:8])
-    assert 'b="1"' not in t and 'i="1"' not in t, t
-    page.locator('[data-testid="ribbon-command-edit.undo"]').click()
-    page.wait_for_timeout(500)
-    assert 'b="1"' in shape_xml(saved(page, "pptx"), dst["text"][:8]), "pptx undo restores"
+    assert 'u="sng"' not in t and 'i="1"' not in t, t
+    undo(page)
+    assert 'i="1"' in shape_xml(saved(page, "pptx"), dst["text"][:8]), "pptx undo restores"
 
     data = page.evaluate("async () => Array.from(await document.querySelector('nitro-pptx').save())")
     page.locator("input[type=file]").set_input_files(
         files=[{"name": "painted.pptx", "mimeType": "application/octet-stream", "buffer": bytes(data)}])
     page.wait_for_timeout(1500)
-    assert 'b="1"' in shape_xml(saved(page, "pptx"), dst["text"][:8]), "pptx painted text survives reopen"
+    assert 'i="1"' in shape_xml(saved(page, "pptx"), dst["text"][:8]), "pptx painted text survives reopen"
     for size in VIEWPORTS:
         page.set_viewport_size({"width": size[0], "height": size[1]})
         page.wait_for_timeout(300)

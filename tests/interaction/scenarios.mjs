@@ -2,7 +2,7 @@
 // Interaction audit scenarios. Each returns pass(detail) | fail(detail) | na(reason).
 // Severity (sev) is the default if the scenario fails: S1 data loss / blank / core editing broken,
 // S2 standard Office interaction missing, S3 noticeable deviation, S4 polish.
-import { inEl, rectOf, uiState, dirtyText, domText, domKids, clipPng, diffStats, anyChange, savedContains, docxModelParas } from './lib.mjs';
+import { zipEntries, inEl, rectOf, uiState, dirtyText, domText, domKids, clipPng, diffStats, anyChange, savedContains, docxModelParas } from './lib.mjs';
 
 export const pass = (detail = '') => ({ status: 'pass', detail });
 export const fail = (detail = '') => ({ status: 'fail', detail });
@@ -102,6 +102,75 @@ S('docx.type', ['docx'], 'S1', 'Typing inserts text and the page stays rendered'
 });
 
 const paraIdx = (paras, prefix) => paras.findIndex((p) => p.startsWith(prefix));
+
+/** The saved docx's word/document.xml paragraphs as raw XML, in order. */
+const docxParaXml = async (page) => {
+	const arr = await inEl(page, 'docx', async (el) => Array.from(await el.save()));
+	return zipEntries(Buffer.from(arr))['word/document.xml']().toString('utf8').split(/<\/w:p>/).slice(0, -1);
+};
+const paraText = (x) => [...x.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('');
+const docxLineAt = async (ctx, prefix) => {
+	const lines = await docxLines(ctx.page);
+	const i = lines.findIndex((l) => l.replace(/^\W+/, '').startsWith(prefix));
+	if (i < 0) throw new Error(`no line starting ${prefix}`);
+	const r = await docxLine(ctx.page, i);
+	await ctx.page.mouse.click(r.x + 120, midY(r));
+	await sleep(ctx.page, 200);
+};
+
+S('docx.list-enter-empty-ends-list', ['docx'], 'S2', 'End, Enter, Enter on the last bullet ends the list (the next text is a normal paragraph) (#537)', async (ctx) => {
+	const { page } = ctx;
+	await docxLineAt(ctx, 'Right-to-left');
+	for (const k of ['End', 'Enter', 'Enter']) await page.keyboard.press(k);
+	await page.keyboard.type('Out');
+	await sleep(page, 800);
+	const paras = await docxParaXml(page);
+	const out = paras.find((p) => paraText(p) === 'Out');
+	if (!out) return fail('typed text not in the saved model');
+	const detail = `Out paragraph pStyle=${(out.match(/<w:pStyle w:val="(\w+)"/) || [])[1] || 'none'}`;
+	const stray = paras.some((p) => paraText(p) === '' && p.includes('ListBullet'));
+	return !out.includes('ListBullet') && !out.includes('<w:numPr>') && !stray ? pass(detail) : fail(detail + `, stray empty bullet=${stray}`);
+});
+
+S('docx.list-tab-changes-level', ['docx'], 'S2', 'Tab at the start of a list item demotes it, Shift+Tab promotes it (#537)', async (ctx) => {
+	const { page } = ctx;
+	await docxLineAt(ctx, 'Embedded toolbars');
+	await page.keyboard.press('Home');
+	await page.keyboard.press('Tab');
+	await sleep(page, 600);
+	const style = async () => {
+		const p = (await docxParaXml(page)).find((x) => paraText(x).startsWith('Embedded toolbars'));
+		return p ? (p.match(/<w:pStyle w:val="(\w+)"/) || [])[1] : undefined;
+	};
+	const after = await style();
+	await page.keyboard.press('Shift+Tab');
+	await sleep(page, 600);
+	const back = await style();
+	const detail = `after Tab=${after}, after Shift+Tab=${back}`;
+	return after === 'ListBullet2' && back === 'ListBullet' ? pass(detail) : fail(detail);
+});
+
+S('docx.list-buttons-toggle-and-convert', ['docx'], 'S2', 'Numbered list toggles off; Bulleted on a numbered item converts in one click; Bulleted on a bullet removes it (#537)', async (ctx) => {
+	const { page } = ctx;
+	const numPr = async (prefix) => {
+		const p = (await docxParaXml(page)).find((x) => paraText(x).startsWith(prefix));
+		return p ? { num: p.includes('<w:numPr>'), style: (p.match(/<w:pStyle w:val="(\w+)"/) || [])[1] } : null;
+	};
+	const click = async (name) => { await page.getByRole('button', { name }).first().click(); await sleep(page, 500); };
+	await docxLineAt(ctx, 'This sample document');
+	await click('Numbered list');
+	const on = await numPr('This sample document');
+	await click('Numbered list');
+	const off = await numPr('This sample document');
+	await click('Numbered list');
+	await click('Bulleted list');
+	const converted = await numPr('This sample document');
+	await docxLineAt(ctx, 'A faster first paint');
+	await click('Bulleted list');
+	const bullet = await numPr('A faster first paint');
+	const detail = `numbered=${JSON.stringify(on)}, again=${JSON.stringify(off)}, converted=${JSON.stringify(converted)}, bullet item after Bulleted=${JSON.stringify(bullet)}`;
+	return on?.num && !off?.num && converted?.num && bullet && !bullet.num && !bullet.style ? pass(detail) : fail(detail);
+});
 
 S('docx.rapid-typing', ['docx'], 'S1', 'Fast typing (10 ms/char) keeps every character (checked against the saved model)', async (ctx) => {
 	const { page } = ctx;

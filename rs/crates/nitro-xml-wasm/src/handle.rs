@@ -1414,7 +1414,7 @@ impl Handle {
             process_frame(self);
         }
         if self.xlsx.is_none() {
-            return self.editor_key_office(key, ctrl, meta, alt);
+            return self.editor_key_office(key, ctrl, meta, alt, shift);
         }
         let xlsx = self
             .xlsx
@@ -1585,6 +1585,7 @@ impl Handle {
         ctrl: bool,
         meta: bool,
         alt: bool,
+        shift: bool,
     ) -> Result<String, JsValue> {
         let mut moved = false;
         let handled = if let Some(pptx) = self.pptx.as_mut() {
@@ -1596,7 +1597,7 @@ impl Handle {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
             match docx
-                .type_key(key, ctrl, meta, alt)
+                .type_key(key, ctrl, meta, alt, shift)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?
             {
                 crate::docx_edit::KeyOutcome::Ignored => false,

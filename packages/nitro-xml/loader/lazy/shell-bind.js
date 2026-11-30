@@ -31,6 +31,7 @@ const inFind = (e.composedPath ? e.composedPath() : []).some(
 (n) => n.classList && n.classList.contains("q"),
 );
 const paintEdit = (edit) => {
+if (k == "Tab") this._tabFree = !(edit && edit.handled);
 if (!edit || !edit.handled) return;
 e.preventDefault();
 if (edit.h != null && this._ch) this._ch.innerHTML = edit.h;

@@ -2,6 +2,7 @@
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
 use nitro_xml_docx::edit::host::DocxHost;
+use nitro_xml_docx::edit::paragraph_list;
 use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
 
@@ -189,12 +190,13 @@ impl DocxState {
         ctrl: bool,
         meta: bool,
         alt: bool,
+        shift: bool,
     ) -> Result<KeyOutcome, String> {
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
         let known = printable
             || matches!(
                 key,
-                "Backspace" | "Delete" | "Enter" | "ArrowLeft" | "ArrowRight"
+                "Backspace" | "Delete" | "Enter" | "ArrowLeft" | "ArrowRight" | "Tab"
             );
         if ctrl || meta || alt || !known {
             return Ok(KeyOutcome::Ignored);
@@ -202,6 +204,10 @@ impl DocxState {
         let Some((bi, off, text)) = self.caret_paragraph() else {
             return Ok(KeyOutcome::Ignored);
         };
+        let in_list = self
+            .edit
+            .as_ref()
+            .is_some_and(|e| paragraph_list(&e.session.host, bi).is_some());
         let prev_para = |s: &Self| s.paragraph_before(bi);
         let next_para = |s: &Self| s.paragraph_after(bi);
         let (kind, spec, caret): (&str, Option<serde_json::Value>, (usize, usize)) = match key {
@@ -225,12 +231,35 @@ impl DocxState {
                 };
                 ("", None, to)
             }
+            // Word: Tab at the start of a list item demotes it, Shift+Tab promotes it anywhere in
+            // the item; elsewhere Tab is not an editor key.
+            "Tab" if in_list && (shift || off == 0) => (
+                "",
+                Some(serde_json::json!({
+                    "command": "changeListLevel", "blockIndex": bi,
+                    "delta": if shift { -1 } else { 1 },
+                })),
+                (bi, off),
+            ),
+            "Tab" => return Ok(KeyOutcome::Ignored),
+            // Enter on an empty list item ends the list (one level up when nested).
+            "Enter" if in_list && text.is_empty() => (
+                "",
+                Some(serde_json::json!({ "command": "exitListItem", "blockIndex": bi })),
+                (bi, 0),
+            ),
             "Enter" => (
                 "",
                 Some(serde_json::json!({
                     "command": "splitParagraph", "blockIndex": bi, "offset": off,
                 })),
                 (bi + 1, 0),
+            ),
+            // Backspace at the start of a list item removes the bullet before joining.
+            "Backspace" if in_list && off == 0 => (
+                "",
+                Some(serde_json::json!({ "command": "removeList", "blockIndex": bi })),
+                (bi, 0),
             ),
             "Backspace" if off > 0 => {
                 let start = prev_boundary(&text, off);

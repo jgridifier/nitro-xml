@@ -3987,4 +3987,210 @@ mod tests {
             );
         }
     }
+
+    const LISTS: &[u8] = include_bytes!("../../../../fixtures/agent-generated/python-docx.docx");
+
+    fn key(h: &mut Handle, k: &str, shift: bool) {
+        h.editor_key(k, false, false, false, shift, false).expect(k);
+    }
+
+    /// Block index of the paragraph with this text, in the live edit model.
+    fn block_with(h: &Handle, text: &str) -> usize {
+        let blocks = &h
+            .docx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks;
+        blocks
+            .iter()
+            .position(|b| {
+                b["runs"].as_array().is_some_and(|r| {
+                    r.iter()
+                        .map(|x| x["text"].as_str().unwrap_or(""))
+                        .collect::<String>()
+                        == text
+                })
+            })
+            .unwrap_or_else(|| panic!("no paragraph {text:?}"))
+    }
+
+    fn caret(h: &mut Handle, bi: usize, off: usize) {
+        h.docx
+            .as_mut()
+            .unwrap()
+            .edit
+            .as_mut()
+            .unwrap()
+            .set_caret_block(bi, off);
+    }
+
+    /// Save, reopen, and return the reopened paragraph blocks.
+    fn reopened(h: &mut Handle) -> Vec<serde_json::Value> {
+        let saved = h.save_document().expect("save");
+        let again = open_editable(&saved, "lists.docx");
+        again
+            .docx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks
+            .clone()
+    }
+
+    fn text_of(b: &serde_json::Value) -> String {
+        b["runs"]
+            .as_array()
+            .map(|r| r.iter().map(|x| x["text"].as_str().unwrap_or("")).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn catches_enter_on_empty_bullet_item_adding_another_bullet() {
+        // Catches: #537 End, Enter, Enter at the last bullet leaving the next text in ListBullet.
+        let mut h = open_editable(LISTS, "lists.docx");
+        let bi = block_with(&h, "Second bullet");
+        caret(&mut h, bi, "Second bullet".len());
+        key(&mut h, "Enter", false);
+        key(&mut h, "Enter", false);
+        for c in "After".chars() {
+            key(&mut h, &c.to_string(), false);
+        }
+        let blocks = reopened(&mut h);
+        let after = blocks
+            .iter()
+            .find(|b| text_of(b) == "After")
+            .expect("After");
+        assert!(
+            after.get("style").is_none(),
+            "After kept style {:?}",
+            after.get("style")
+        );
+        assert!(after.get("numbering").is_none());
+        let second = blocks
+            .iter()
+            .find(|b| text_of(b) == "Second bullet")
+            .expect("Second");
+        assert_eq!(second["style"], "ListBullet");
+        assert!(
+            !blocks
+                .iter()
+                .any(|b| text_of(b).is_empty() && b["style"] == "ListBullet"),
+            "stray empty bullet"
+        );
+    }
+
+    #[test]
+    fn catches_tab_in_list_not_changing_list_level() {
+        // Catches: #537 Tab / Shift+Tab in a list leaving w:ilvl (or the List Bullet rung) unchanged.
+        let mut h = open_editable(LISTS, "lists.docx");
+        // A list the editor created has nine defined levels: Tab sets w:ilvl.
+        let bi = block_with(&h, "Editable source text.");
+        caret(&mut h, bi, 0);
+        h.shell_action("cmd", "home.numbering").expect("numbered");
+        key(&mut h, "Tab", false);
+        let blocks = reopened(&mut h);
+        assert_eq!(
+            blocks[bi]["numbering"]["level"], 1,
+            "Tab did not demote: {}",
+            blocks[bi]
+        );
+        key(&mut h, "Tab", true);
+        let n = h
+            .docx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks[bi]["numbering"]
+            .clone();
+        assert_eq!(n["level"], 0, "Shift+Tab did not promote: {n}");
+        // A single-level List Bullet climbs Word's style ladder instead.
+        let li = block_with(&h, "Second bullet");
+        caret(&mut h, li, 0);
+        key(&mut h, "Tab", false);
+        let blocks = reopened(&mut h);
+        assert_eq!(blocks[li]["style"], "ListBullet2", "{}", blocks[li]);
+        key(&mut h, "Tab", true);
+        let style = h
+            .docx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks[li]["style"]
+            .clone();
+        assert_eq!(style, "ListBullet");
+    }
+
+    #[test]
+    fn catches_backspace_at_list_item_start_eating_text_or_keeping_bullet() {
+        // Catches: #537 Backspace at the start of a list item must remove the bullet, not join or delete.
+        let mut h = open_editable(LISTS, "lists.docx");
+        let bi = block_with(&h, "Second bullet");
+        caret(&mut h, bi, 0);
+        key(&mut h, "Backspace", false);
+        let blocks = reopened(&mut h);
+        assert_eq!(text_of(&blocks[bi]), "Second bullet");
+        assert!(blocks[bi].get("style").is_none());
+        assert_eq!(text_of(&blocks[bi - 1]), "First bullet");
+    }
+
+    #[test]
+    fn catches_list_buttons_not_toggling_or_converting() {
+        // Catches: #537 Numbered twice staying numbered; Bulleted on numbered removing; Bulleted on ListBullet no-op.
+        let mut h = open_editable(LISTS, "lists.docx");
+        let bi = block_with(&h, "Editable source text.");
+        caret(&mut h, bi, 0);
+        let numbering = |h: &Handle| {
+            h.docx
+                .as_ref()
+                .unwrap()
+                .edit
+                .as_ref()
+                .unwrap()
+                .session
+                .host
+                .blocks[bi]
+                .get("numbering")
+                .cloned()
+        };
+        h.shell_action("cmd", "home.numbering").expect("on");
+        let on = numbering(&h).expect("numbered");
+        h.shell_action("cmd", "home.numbering").expect("off");
+        assert!(
+            numbering(&h).is_none(),
+            "second Numbered click kept the list"
+        );
+        h.shell_action("cmd", "home.numbering").expect("on");
+        h.shell_action("cmd", "home.bullets").expect("convert");
+        let bullet = numbering(&h).expect("one click converts to bullets");
+        assert_ne!(bullet["numId"], on["numId"]);
+        h.shell_action("cmd", "home.bullets").expect("off");
+        assert!(numbering(&h).is_none());
+        let bi2 = block_with(&h, "First bullet");
+        caret(&mut h, bi2, 0);
+        h.shell_action("cmd", "home.bullets")
+            .expect("off style bullet");
+        let blocks = reopened(&mut h);
+        assert!(
+            blocks[bi2].get("style").is_none(),
+            "bullet remained: {:?}",
+            blocks[bi2]
+        );
+    }
 }

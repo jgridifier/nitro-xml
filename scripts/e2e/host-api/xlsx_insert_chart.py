@@ -31,9 +31,11 @@ def open_page(browser, base, size=(1400, 900)):
     page = browser.new_page(viewport={'width': size[0], 'height': size[1]})
     page.goto(f'{base}/demo/host-api/csp.html?f=xlsx&mode=full')
     ready(page)
+    # The grid ships unstyled (host adds the stylesheet); use the demo copy so pointer geometry is real.
+    page.evaluate('''async () => { const { GRID_CSS } = await import('/demo/xlsx-grid-css.js'); const s = document.createElement('style'); s.textContent = GRID_CSS; viewer.shadowRoot.appendChild(s); }''')
     rows = [[str(v) for v in row] for row in TABLE]
     import json
-    page.evaluate('spec => viewer.applyEdit(spec)', json.dumps({'command': 'setCellBlock', 'sheet': 0, 'row': 0, 'col': 0, 'rows': rows}))
+    page.evaluate('spec => viewer.document.applyEdit(spec)', json.dumps({'command': 'setCellBlock', 'sheet': 0, 'row': 0, 'col': 0, 'rows': rows}))
     page.evaluate('r => viewer.shellAction("select", r)', RANGE)
     page.wait_for_timeout(300)
     return page
@@ -47,7 +49,7 @@ def insert(page, kind):
     label = TYPES[kind][0]
     page.locator('.ox [data-testid="ribbon-tab-insert"]').click()
     page.locator('.ox .rbn [data-testid="ribbon-command-insert-chart"]').click()
-    page.locator('.ox .dm').get_by_role('button', name=re.compile(label)).first.click()
+    page.locator('.ox .dm').get_by_role('menuitem', name=label, exact=True).click()
     page.wait_for_timeout(400)
 
 
@@ -60,7 +62,7 @@ def check_each_type_and_undo(browser, base):
     # Catches: a gallery entry that is dead, wrong chart type, or an insert that is not one undo step.
     page = open_page(browser, base)
     try:
-        tabs = page.locator('.ox [role="tab"]').all_inner_texts()
+        tabs = page.locator('.ox .tabs [role="tab"]').all_inner_texts()
         expect([t for t in tabs if t in ('Home', 'Insert', 'View')], ['Home', 'Insert', 'View'], 'tab order')
         expect(charts(page).count(), 0, 'charts before insert')
         for kind, (_, marker) in TYPES.items():
@@ -113,7 +115,7 @@ def check_move_resize_edit_save(browser, base, shots):
 
         # Edit a source cell: the chart repaints with the new value after commit.
         before = charts(page).first.inner_html()
-        page.evaluate('spec => viewer.applyEdit(spec)', '{"command":"setCellInput","sheet":0,"row":1,"col":1,"text":"99"}')
+        page.evaluate('spec => viewer.document.applyEdit(spec)', '{"command":"setCellInput","sheet":0,"row":1,"col":1,"text":"99"}')
         page.wait_for_timeout(500)
         assert charts(page).first.inner_html() != before, 'chart did not repaint after a source cell edit'
 
@@ -164,7 +166,7 @@ def shots(browser, base, out):
             page.locator('.ox .rbn [data-testid="ribbon-command-insert-chart"]').click()
             page.wait_for_timeout(200)
             page.screenshot(path=str(Path(out) / f'insert-gallery-{size[0]}x{size[1]}.png'))
-            page.locator('.ox .dm').get_by_role('button', name=re.compile('Column')).first.click()
+            page.locator('.ox .dm').get_by_role('menuitem', name='Column', exact=True).click()
             page.wait_for_timeout(500)
             page.screenshot(path=str(Path(out) / f'chart-inserted-{size[0]}x{size[1]}.png'))
         finally:

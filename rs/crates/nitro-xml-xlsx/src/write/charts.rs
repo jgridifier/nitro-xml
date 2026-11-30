@@ -34,7 +34,12 @@ pub(super) fn gather(
     sheet_sources: &HashMap<String, String>,
 ) -> Result<HashMap<usize, SheetSource>, String> {
     let mut out = HashMap::new();
-    for index in host.charts.iter().map(|c| c.sheet as usize).collect::<HashSet<_>>() {
+    for index in host
+        .charts
+        .iter()
+        .map(|c| c.sheet as usize)
+        .collect::<HashSet<_>>()
+    {
         let Some(part) = host.sheets.get(index).and_then(|s| s.part_name.clone()) else {
             continue;
         };
@@ -57,7 +62,13 @@ pub(super) fn gather(
             }
             None => None,
         };
-        out.insert(index, SheetSource { sheet_rels, drawing });
+        out.insert(
+            index,
+            SheetSource {
+                sheet_rels,
+                drawing,
+            },
+        );
     }
     Ok(out)
 }
@@ -177,10 +188,15 @@ fn max_shape_id(xml: &str) -> u32 {
     while let Some(at) = rest.find("cNvPr ") {
         rest = &rest[at + 6..];
         let tag_end = rest.find('>').unwrap_or(rest.len());
-        if let Some(i) = rest[..tag_end].find(" id=\"").map(|i| i + 5).or_else(|| {
-            rest[..tag_end].starts_with("id=\"").then_some(4)
-        }) {
-            let digits: String = rest[i..tag_end].chars().take_while(char::is_ascii_digit).collect();
+        if let Some(i) = rest[..tag_end]
+            .find(" id=\"")
+            .map(|i| i + 5)
+            .or_else(|| rest[..tag_end].starts_with("id=\"").then_some(4))
+        {
+            let digits: String = rest[i..tag_end]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
             max = max.max(digits.parse().unwrap_or(0));
         }
     }

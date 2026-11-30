@@ -123,7 +123,10 @@ pub fn worksheet_xml(
                     body.push_str(xml);
                 }
             }
-        } else if *name == "drawing" && extra.new_drawing_rid.is_some() && !grouped.contains_key("drawing") {
+        } else if *name == "drawing"
+            && extra.new_drawing_rid.is_some()
+            && !grouped.contains_key("drawing")
+        {
             if let Some(rid) = extra.new_drawing_rid {
                 body.push_str(&format!("<drawing r:id=\"{rid}\"/>"));
             }

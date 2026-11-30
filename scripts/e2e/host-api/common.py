@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 import functools
+import os
 import http.server
 from pathlib import Path
 import shutil
@@ -8,7 +9,7 @@ from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parents[3]
 SITE = ROOT / '_site'
-CHROME = '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell'
+CHROME = os.environ.get('HOST_API_CHROME') or '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell'
 CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:"
 
 def assemble():

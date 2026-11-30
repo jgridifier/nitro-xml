@@ -909,6 +909,30 @@ mod tests {
     }
 
     #[test]
+    fn catches_insert_chart_ribbon_command_not_reaching_the_engine() {
+        // Catches: the Insert Chart ribbon id dispatching to nothing (no chart on the sheet, no
+        // drawing for the painter) while the direct insertChart op works.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(
+            r#"{"command":"setCellBlock","sheet":0,"row":50,"col":30,"rows":[["R","Q1","Q2"],["N","5","7"],["S","9","4"]]}"#,
+        )
+        .expect("table");
+        h.shell_action("select", "AE51:AG53").expect("select");
+        h.shell_action("cmd", "insert.chart-column")
+            .expect("insert");
+        let x = h.xlsx.as_ref().unwrap();
+        assert_eq!(x.edit.as_ref().unwrap().host().charts.len(), 1);
+        let painted = x.sheet_ref(0).unwrap().drawings.len();
+        assert!(painted >= 1, "viewer sheet has no chart drawing");
+    }
+
+    #[test]
     fn catches_undo_of_an_edited_or_pasted_cell_doing_nothing() {
         // Catches: Ctrl+Z / Undo leaving a typed or pasted cell in place (the history scope named no
         // cells, so the snapshot captured nothing and the grid kept showing the new value).

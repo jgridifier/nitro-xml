@@ -1778,6 +1778,10 @@ impl Handle {
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Applied { structure: s }) => {
                         structure = s;
                     }
+                    // An Insert command that cannot run (e.g. no numbers in the range) must say so.
+                    Err(e) if id.starts_with("insert.") => {
+                        return Err(JsValue::from(OoxmlError::with_code("edit_failed", e)));
+                    }
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) | Err(_) => {}
                 }
             } else if self.pptx.is_some() || self.docx.is_some() {

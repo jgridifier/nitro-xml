@@ -743,7 +743,8 @@ impl XlsxState {
         };
         let active = self.active;
         let sheet = self.sheet_mut(active)?;
-        let anchor = nitro_xml_xlsx::edit::chart::anchor_for_box(sheet, next.0, next.1, next.2, next.3);
+        let anchor =
+            nitro_xml_xlsx::edit::chart::anchor_for_box(sheet, next.0, next.1, next.2, next.3);
         let part = format!("{}{id}", nitro_xml_xlsx::edit::chart::SESSION_PART_PREFIX);
         for d in &mut sheet.drawings {
             if let nitro_xml_xlsx::model::DrawingObject::Chart {

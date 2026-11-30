@@ -12,8 +12,8 @@ use std::sync::Mutex;
 
 use crate::address::{format_address, format_range};
 use crate::edit::{
-    fill_area, register_cell_commands, register_chart_commands, register_fill_commands, register_shift_commands,
-    register_structure_commands, XlsxHost,
+    fill_area, register_cell_commands, register_chart_commands, register_fill_commands,
+    register_shift_commands, register_structure_commands, XlsxHost,
 };
 use crate::model::CellAddress;
 use crate::write::save_xlsx;

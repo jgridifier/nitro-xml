@@ -617,13 +617,20 @@ impl XlsxHost {
         self.charts = v
             .get("charts")
             .and_then(|x| x.as_array())
-            .map(|a| a.iter().filter_map(super::chart::InsertedChart::from_json).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(super::chart::InsertedChart::from_json)
+                    .collect()
+            })
             .unwrap_or_default();
         if let Some(n) = v.get("nextChartId").and_then(|x| x.as_u64()) {
             self.next_chart_id = n as u32;
         }
         if let Some(d) = v.get("dirtySheets").and_then(|x| x.as_array()) {
-            self.dirty_sheets = d.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect();
+            self.dirty_sheets = d
+                .iter()
+                .filter_map(|x| x.as_u64().map(|n| n as u32))
+                .collect();
         }
         self.refresh_charts();
     }

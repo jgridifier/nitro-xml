@@ -79,9 +79,7 @@ pub struct InsertedChart {
 
 impl InsertedChart {
     pub fn to_json(&self) -> Value {
-        let m = |m: &DrawingMarker| {
-            json!([m.row, m.col, m.row_offset, m.col_offset])
-        };
+        let m = |m: &DrawingMarker| json!([m.row, m.col, m.row_offset, m.col_offset]);
         json!({
             "id": self.id, "sheet": self.sheet, "kind": self.kind.as_str(),
             "range": format_range(&self.range),
@@ -155,10 +153,6 @@ fn is_text(sheet: &ActiveWorksheet, row: u32, col: u32) -> bool {
     matches!(value_at(sheet, row, col), DumpCellValue::String(_))
 }
 
-fn is_empty(sheet: &ActiveWorksheet, row: u32, col: u32) -> bool {
-    matches!(value_at(sheet, row, col), DumpCellValue::Null)
-}
-
 /// One cell selected: grow to the block of connected non-empty cells (Excel's current region).
 pub fn current_region(sheet: &ActiveWorksheet, at: &CellAddress) -> CellRange {
     let filled: HashSet<(u32, u32)> = sheet
@@ -198,7 +192,12 @@ pub fn current_region(sheet: &ActiveWorksheet, at: &CellAddress) -> CellRange {
 
 /// Decide the series/category layout of `range`, or say why it cannot be charted.
 pub fn resolve_layout(sheet: &ActiveWorksheet, range: &CellRange) -> Result<(bool, bool), String> {
-    let (r0, r1, c0, c1) = (range.start.row, range.end.row, range.start.col, range.end.col);
+    let (r0, r1, c0, c1) = (
+        range.start.row,
+        range.end.row,
+        range.start.col,
+        range.end.col,
+    );
     let any_number = |rows: std::ops::RangeInclusive<u32>, cols: std::ops::RangeInclusive<u32>| {
         rows.into_iter()
             .any(|r| cols.clone().any(|c| number_at(sheet, r, c).is_some()))
@@ -208,9 +207,8 @@ pub fn resolve_layout(sheet: &ActiveWorksheet, range: &CellRange) -> Result<(boo
         && (c0..=c1).any(|c| is_text(sheet, r0, c))
         && any_number(r0 + 1..=r1, c0..=c1);
     let body0 = r0 + u32::from(header_row);
-    let cat_col = c1 > c0
-        && !any_number(body0..=r1, c0..=c0)
-        && (body0..=r1).any(|r| is_text(sheet, r, c0));
+    let cat_col =
+        c1 > c0 && !any_number(body0..=r1, c0..=c0) && (body0..=r1).any(|r| is_text(sheet, r, c0));
     let first_series = c0 + u32::from(cat_col);
     if !any_number(body0..=r1, first_series..=c1) {
         return Err("Select a range that contains numbers to chart.".into());
@@ -250,7 +248,10 @@ fn str_cache(
     let mut pts = String::new();
     for (i, (r, c)) in cells.enumerate() {
         if let Some(t) = text_at(sheet, r, c) {
-            pts.push_str(&format!("<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>", escape_text(&t)));
+            pts.push_str(&format!(
+                "<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>",
+                escape_text(&t)
+            ));
         }
     }
     format!(
@@ -268,7 +269,10 @@ fn num_cache(
     let mut pts = String::new();
     for (i, (r, c)) in cells.enumerate() {
         if let Some(v) = number_at(sheet, r, c) {
-            pts.push_str(&format!("<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>", js_number_string(v)));
+            pts.push_str(&format!(
+                "<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>",
+                js_number_string(v)
+            ));
         }
     }
     format!(
@@ -305,7 +309,10 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
         let n = n as u32;
         let tx = if chart.header_row {
             let f = abs_ref(&sheet.name, r0, col, r0, col);
-            format!("<c:tx>{}</c:tx>", str_cache(sheet, std::iter::once((r0, col)), &f))
+            format!(
+                "<c:tx>{}</c:tx>",
+                str_cache(sheet, std::iter::once((r0, col)), &f)
+            )
         } else {
             format!("<c:tx><c:v>Series{}</c:v></c:tx>", n + 1)
         };
@@ -346,12 +353,8 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
         }
         sers.push_str("</c:ser>");
     }
-    let series_count = last_series - first_series + 1;
-    let title = if series_count == 1 && chart.header_row {
-        text_at(sheet, r0, first_series).unwrap_or_else(|| format_range(r))
-    } else {
-        format_range(r)
-    };
+    // Titled from the range, as the proposal asks.
+    let title = format_range(r);
     let axes = format!("<c:axId val=\"{AX_CAT}\"/><c:axId val=\"{AX_VAL}\"/>");
     let plot = match chart.kind {
         ChartKind::Column | ChartKind::Bar => format!(
@@ -581,7 +584,11 @@ mod tests {
             .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
         let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         let mut s = EditorSession::open(&bytes).expect("open");
-        let rows = [["Region", "Q1", "Q2"], ["North", "5", "7"], ["South", "9", "4"]];
+        let rows = [
+            ["Region", "Q1", "Q2"],
+            ["North", "5", "7"],
+            ["South", "9", "4"],
+        ];
         for (r, row) in rows.iter().enumerate() {
             for (c, text) in row.iter().enumerate() {
                 s.apply_raw(
@@ -634,10 +641,20 @@ mod tests {
             .collect();
         assert_eq!(chart_rels.len(), 4);
         let first = nitro_xml_opc::opc::resolve_part_path(&rel, &chart_rels[0].target);
-        let chart = pkg.text(&first).expect("read").expect("chart part").to_owned();
-        assert!(chart.contains("<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/>"));
-        assert!(chart.contains(&format!("<c:f>{}!$AF$52:$AF$53</c:f>", quote_sheet(&sheet_name))));
-        assert!(chart.contains("<c:pt idx=\"0\"><c:v>5</c:v></c:pt><c:pt idx=\"1\"><c:v>9</c:v></c:pt>"));
+        let chart = pkg
+            .text(&first)
+            .expect("read")
+            .expect("chart part")
+            .to_owned();
+        assert!(
+            chart.contains("<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/>")
+        );
+        assert!(chart.contains(&format!(
+            "<c:f>{}!$AF$52:$AF$53</c:f>",
+            quote_sheet(&sheet_name)
+        )));
+        assert!(chart
+            .contains("<c:pt idx=\"0\"><c:v>5</c:v></c:pt><c:pt idx=\"1\"><c:v>9</c:v></c:pt>"));
         assert!(chart.contains("<c:legend>"));
 
         // Reopen: the chart paints from the saved part.
@@ -672,6 +689,11 @@ mod tests {
             json!({ "sheet": 0, "row": 51, "col": 31, "text": "5" }),
         )
         .expect("restore");
+        // The two source edits are the newest steps; undo them, then the four inserts one at a time.
+        s.dispatch_chrome("edit.undo", &target)
+            .expect("undo restore");
+        s.dispatch_chrome("edit.undo", &target).expect("undo edit");
+        assert_eq!(s.host().charts.len(), 4);
         for expected in [3, 2, 1, 0] {
             s.dispatch_chrome("edit.undo", &target).expect("undo");
             assert_eq!(s.host().charts.len(), expected);

@@ -6,8 +6,8 @@ Catches: refresh_view calling open_first_view on edited bytes and then flush_pen
 reloading from the original (unedited) handle.bytes, which wiped the edit from the view.
 
 Fixture: paged-overflow.docx — 50+ paragraphs overflow page 1 onto page 2.
-(paged.docx's w:br was emitted outside a w:r, which is invalid OOXML and was ignored;
-see issue #627. The overflow fixture is used here instead.)
+(paged.docx uses an explicit w:br page break that the renderer does not yet honour as a
+page boundary; see issue #627. The overflow fixture is used here instead.)
 
 Checks (all three must pass):
   1. page_count >= 2 BEFORE any typing (fixture really paginates).
@@ -85,7 +85,8 @@ def check_repaint(page):
     }""")
     assert page_count >= 2, (
         f"fixture must render >= 2 pages before any typing, got {page_count}. "
-        "Use a fixture that really paginates (paged-overflow.docx; see issue #627)."
+        "If using the explicit-page-break fixture (paged.docx), that break does not "
+        "currently render; use paged-overflow.docx instead (see issue #627)."
     )
     print(f"  PASS page count before typing: {page_count} pages", flush=True)
 

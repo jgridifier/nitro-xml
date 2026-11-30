@@ -5,7 +5,7 @@
 """
 import os
 from docx import Document
-from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
@@ -62,9 +62,9 @@ pst = pd.styles["Normal"]
 pst.font.name = "Calibri"
 pd.add_paragraph("Visible paragraph one")
 pd.add_paragraph("Second paragraph on page one")
-# w:br is only valid inside a w:r; appending it directly to w:p (as this script
-# did before #627) is invalid OOXML and the layout engine ignores it.
-pd.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+br = OxmlElement("w:br")
+br.set(qn("w:type"), "page")
+pd.add_paragraph()._p.append(br)
 pd.add_paragraph("Page two content follows the break")
 pd.add_paragraph("More text on page two")
 pd.save(os.path.join(HERE, "paged.docx"))

@@ -3,6 +3,7 @@
 //! in the wasm host; this type only stores the buffer those keys update and
 //! the address a commit writes with `setCellInput`.
 
+use super::autocomplete;
 use crate::address::format_address;
 use crate::model::CellAddress;
 
@@ -20,6 +21,8 @@ pub struct CellEditor {
     /// Point mode: the reference last inserted by a grid click, so the next click or drag
     /// replaces it instead of appending another.
     point: Option<PointRef>,
+    /// Highlighted row of the function-name list.
+    suggest_sel: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -82,6 +85,7 @@ impl CellEditor {
         self.anchor = end;
         self.focus = end;
         self.point = None;
+        self.suggest_sel = 0;
     }
 
     /// Replace the buffer after a text-surface key. Offsets are UTF-8 bytes.
@@ -92,6 +96,7 @@ impl CellEditor {
         self.focus = focus.min(len);
         self.editing = true;
         self.point = None;
+        self.suggest_sel = 0;
     }
 
     pub fn cancel(&mut self) {
@@ -100,6 +105,7 @@ impl CellEditor {
         self.anchor = 0;
         self.focus = 0;
         self.point = None;
+        self.suggest_sel = 0;
     }
 
     /// Leave edit mode and return the text to commit with `setCellInput`.
@@ -110,7 +116,50 @@ impl CellEditor {
         let out = (self.sheet, self.row, self.col, self.text.clone());
         self.editing = false;
         self.point = None;
+        self.suggest_sel = 0;
         Some(out)
+    }
+
+    /// Function names offered for the identifier left of the caret (empty unless it is a
+    /// collapsed caret in a formula).
+    pub fn suggestions(&self) -> Vec<&'static str> {
+        if !self.editing || self.anchor != self.focus {
+            return Vec::new();
+        }
+        autocomplete::suggest(&self.text, self.focus)
+    }
+
+    pub fn suggestion_index(&self) -> usize {
+        self.suggest_sel
+    }
+
+    /// Move the highlight in the function list, wrapping. False when no list is showing.
+    pub fn move_suggestion(&mut self, delta: isize) -> bool {
+        let n = self.suggestions().len();
+        if n == 0 {
+            return false;
+        }
+        self.suggest_sel = (self.suggest_sel as isize + delta).rem_euclid(n as isize) as usize;
+        true
+    }
+
+    /// Tab: replace the typed prefix with the highlighted name and an opening parenthesis.
+    pub fn accept_suggestion(&mut self) -> bool {
+        let list = self.suggestions();
+        let (Some(name), Some(start)) = (
+            list.get(self.suggest_sel),
+            autocomplete::token_start(&self.text, self.focus),
+        ) else {
+            return false;
+        };
+        let insert = format!("{name}(");
+        self.text.replace_range(start..self.focus, &insert);
+        let end = start + insert.len();
+        self.anchor = end;
+        self.focus = end;
+        self.point = None;
+        self.suggest_sel = 0;
+        true
     }
 
     /// Point mode: a grid click while the buffer is a formula whose caret sits where a
@@ -199,6 +248,17 @@ mod tests {
         c.set_buffer("=C2:D4+".to_owned(), 7, 7);
         assert!(c.point_ref(1, 1, false));
         assert_eq!(c.text(), "=C2:D4+B2");
+    }
+
+    #[test]
+    fn catches_tab_accepting_the_wrong_name_or_dropping_the_paren() {
+        let mut c = editing("=1+su");
+        assert!(c.move_suggestion(2));
+        assert_eq!(c.suggestions()[2], "SUM");
+        assert!(c.accept_suggestion());
+        assert_eq!(c.text(), "=1+SUM(");
+        assert_eq!(c.focus(), 7);
+        assert!(!c.accept_suggestion(), "no list after the paren");
     }
 
     #[test]

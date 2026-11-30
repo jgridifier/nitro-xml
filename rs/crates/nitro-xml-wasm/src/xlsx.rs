@@ -529,6 +529,13 @@ impl XlsxState {
                 col: edit.cell().col(),
                 text: edit.cell().text().to_owned(),
                 caret: edit.cell().focus(),
+                suggestions: edit
+                    .cell()
+                    .suggestions()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                suggestion: edit.cell().suggestion_index(),
             })
         } else {
             None
@@ -707,7 +714,7 @@ impl XlsxState {
             self.viewport_h,
         );
         let h = hit(&input, px, py);
-        (h.area == HitArea::Cell && h.row >= 0 && h.col >= 0).then(|| CellAddress {
+        (h.area == HitArea::Cell && h.row >= 0 && h.col >= 0).then_some(CellAddress {
             row: h.row as u32,
             col: h.col as u32,
         })
@@ -841,11 +848,14 @@ impl XlsxState {
     }
 
     fn on_key(&mut self, key: &str, mods: u8) -> Option<String> {
-        if self
-            .edit
-            .as_ref()
-            .is_some_and(|edit| edit.cell().is_editing())
-        {
+        if let Some(edit) = self.edit.as_mut().filter(|edit| edit.cell().is_editing()) {
+            // Arrows reach the host as grid key events, not through `editor_key`: the function
+            // list's highlight moves here; with no list showing they do nothing mid-edit.
+            match key {
+                "ArrowDown" => edit.cell_mut().move_suggestion(1),
+                "ArrowUp" => edit.cell_mut().move_suggestion(-1),
+                _ => false,
+            };
             return None;
         }
         if mods & MOD_ALT != 0 {

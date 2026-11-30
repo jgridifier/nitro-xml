@@ -36,7 +36,8 @@ const FIXTURES = [
   ["docx", "S", "fixtures/generated/docx/pages_10.docx"],
   ["docx", "M", "fixtures/generated/docx/pages_100.docx"],
   ["docx", "L", "fixtures/generated/docx/pages_500.docx"],
-  // docx XL: TS oracle rejects word/document.xml > 25 MiB — BLOCKED (#550)
+  // docx XL: xl_a.docx keeps word/document.xml under the oracle's 25 MiB limit (#550)
+  ["docx", "XL", "fixtures/generated/docx/xl_a.docx"],
   ["pptx", "S", "fixtures/generated/pptx/slides_10.pptx"],
   ["pptx", "M", "fixtures/generated/pptx/slides_50.pptx"],
   ["pptx", "L", "fixtures/generated/pptx/slides_200.pptx"],

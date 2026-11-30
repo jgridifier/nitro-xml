@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @nitro-xml/react
 
-SSR-safe React binding for [`nitro-xml`](../nitro-xml/README.md).
+SSR-safe React binding for [`nitro-xml`](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/README.md).
 
-After publication: `npm install @nitro-xml/react@0.1.0 nitro-xml@0.1.0 react react-dom`.
+After publication: `npm install @nitro-xml/react@0.2.0 nitro-xml@0.2.0 react react-dom`.
 
 ```tsx
 import { useRef, useState } from "react";
@@ -60,17 +60,19 @@ RSC / SSR bundles (no `window` at module top level).
 
 ## Peer deps
 
-`react`, `react-dom` (≥18). Runtime dependency: `nitro-xml ^0.1.0`.
+`react`, `react-dom` (≥18). Runtime dependency: `nitro-xml ^0.2.0`.
 
 ## Example
 
-See [`examples/vite-react`](../../examples/vite-react/) (Vite + Playwright open /
+See [`examples/vite-react`](https://github.com/jgridifier/nitro-xml/blob/main/examples/vite-react) (Vite + Playwright open /
 edit / save for xlsx, docx, pptx).
 
 Failed imperative saves reject as well as notifying `onError`. Element `loadBuffer`, `loadFile`, and `loadUrl` reject on open failure and emit an `error` CustomEvent (`detail` is the error). Size limits use the existing `input_too_large`, `part_too_large`, `total_too_large`, `too_many_parts`, and `compression_ratio` codes. Worker requests exceeding the existing 120-second harness ceiling terminate the worker and reject with `NITRO_TIMEOUT` (milliseconds). VBA parts are preserved as opaque package data and are never executed.
 
 ## Host API
 
-See the [Nitro XML Host API](../nitro-xml/README.md#host-api) for element
+See the [Nitro XML Host API](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/README.md#host-api) for element
 signatures, event details, examples, and current selection limitations,
 including position, reload and live readonly APIs.
+
+See the shared [Host API contract](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/README.md#host-api) for CSP, `nitro-hyperlink` event details, font options, examples and stable `data-testid` selectors.

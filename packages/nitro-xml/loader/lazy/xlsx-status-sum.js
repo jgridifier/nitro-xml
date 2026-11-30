@@ -36,7 +36,11 @@ export function mountSelStats(el, span, getChrome) {
         span.hidden = true;
         return;
       }
-    } catch { span.hidden = true; return; }
+    } catch (err) {
+      console.error(`xlsx-status-sum: cell-text failed for ${sheet}!${ref}`, err);
+      span.hidden = true;
+      return;
+    }
 
     const cells = tsv.split(/[\t\n]/).filter(s => s);
     let sum = 0, cnt = 0;

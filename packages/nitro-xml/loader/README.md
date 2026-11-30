@@ -392,6 +392,38 @@ await el.loadBuffer(buf, "doc.docx", { focus: true });
 
 User clicks on the document always focus the editor regardless of these options.
 
+### Load progress, readiness, errors and cancel (#614)
+
+`loadUrl`, `loadFile` and `loadBuffer` fire bubbling, composed events on the element, all typed in `index.d.ts`
+(`NitroLoadEventMap`):
+
+| Event | Detail | When |
+| --- | --- | --- |
+| `nitro-loadstart` | `{name, bytes}` | the load began (`bytes` is 0 for a URL with no `content-length`) |
+| `nitro-progress` | `{phase, loaded, total}` | at most once per animation frame. `download` (loadUrl only) counts bytes; `init`, `parse`, `fonts`, `layout` count open steps of 4 |
+| `nitro-ready` | `{}` | the first page / sheet / slide is painted and usable; the rest may still be loading |
+| `nitro-load` | `{}` | everything is loaded |
+| `nitro-error` | `{code, message}` | `password_protected`, `corrupt`, `over_limit`; any other loader code (`unsupported_format`, `worker_crashed`, ...) passes through |
+
+Pass `{signal}` to cancel. The call rejects with `AbortError`, the worker is terminated, and the previous document
+and position stay on screen. An abort fires no `nitro-error`. Events never fire for `reload()`, never mark the
+document dirty and never move focus.
+
+```js
+const bar = document.querySelector("progress"), cancel = document.querySelector("#cancel");
+const el = document.querySelector("nitro-xlsx");
+const ac = new AbortController();
+cancel.onclick = () => ac.abort();
+el.addEventListener("nitro-progress", (e) => { bar.value = e.detail.total ? e.detail.loaded / e.detail.total : 0; });
+el.addEventListener("nitro-ready", () => toast("First sheet ready; the rest is still loading"));
+el.addEventListener("nitro-load", () => toast("Loaded"));
+el.addEventListener("nitro-error", (e) => toast(e.detail.code + ": " + e.detail.message));
+try { await el.loadUrl("/files/big.xlsx", { signal: ac.signal }); }
+catch (err) { if (err.name !== "AbortError") throw err; }
+```
+
+React: `<NitroViewer onProgress={(d) => ...} onReady={(el) => ...} onLoad={(el) => ...} onError={(e) => ...} />`.
+
 ## Size budget
 
 Hand-written loader JS plus generated `pkg/nitro_xml_wasm.js`, brotli-compressed,

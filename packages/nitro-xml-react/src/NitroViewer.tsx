@@ -19,6 +19,10 @@ export type NitroViewerProps = {
   mode?: NitroViewerMode;
   /** Fired after open + first paint attempt with the host element. */
   onReady?: (el: HTMLElement) => void;
+  /** Load progress (`nitro-progress`), at most once per animation frame. */
+  onProgress?: (detail: { phase: "download" | "init" | "parse" | "fonts" | "layout"; loaded: number; total: number }) => void;
+  /** Everything is loaded (`nitro-load`); `onReady` fires earlier, once the first page/sheet/slide is painted. */
+  onLoad?: (el: HTMLElement) => void;
   /** Fired when `nitro-save` / programmatic save produces bytes. */
   onChange?: (bytes: Uint8Array) => void;
   /** Open, paint, and save failures, including typed security limits. */
@@ -91,6 +95,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       editable = false,
       mode = "embedded",
       onReady,
+      onProgress,
+      onLoad,
       onChange,
       onError,
       className,
@@ -101,9 +107,13 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const wrapRef = useRef<HTMLDivElement | null>(null);
     const elRef = useRef<HTMLElement | null>(null);
     const onReadyRef = useRef(onReady);
+    const onProgressRef = useRef(onProgress);
+    const onLoadRef = useRef(onLoad);
     const onChangeRef = useRef(onChange);
     const onErrorRef = useRef(onError);
     onReadyRef.current = onReady;
+    onProgressRef.current = onProgress;
+    onLoadRef.current = onLoad;
     onChangeRef.current = onChange;
     onErrorRef.current = onError;
 
@@ -144,6 +154,12 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         onErrorRef.current?.(error);
       };
       const onFailure = (ev: Event) => report((ev as CustomEvent<Error>).detail);
+      const onProgressEv = (ev: Event) => {
+        if (!cancelled) onProgressRef.current?.((ev as CustomEvent).detail);
+      };
+      const onLoadEv = () => {
+        if (!cancelled && el) onLoadRef.current?.(el);
+      };
       let onSave: ((ev: Event) => void) | null = null;
 
       (async () => {
@@ -179,6 +195,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         };
         el.addEventListener("nitro-save", onSave);
         el.addEventListener("error", onFailure);
+        el.addEventListener("nitro-progress", onProgressEv);
+        el.addEventListener("nitro-load", onLoadEv);
 
         const viewer = el as HTMLElement & {
           loadBuffer: (b: ArrayBuffer, n: string) => Promise<void>;
@@ -196,6 +214,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       return () => {
         cancelled = true;
         if (el) el.removeEventListener("error", onFailure);
+        if (el) el.removeEventListener("nitro-progress", onProgressEv);
+        if (el) el.removeEventListener("nitro-load", onLoadEv);
         if (el && onSave) el.removeEventListener("nitro-save", onSave);
         try {
           el?.remove();

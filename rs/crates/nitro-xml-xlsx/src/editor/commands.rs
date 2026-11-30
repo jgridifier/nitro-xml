@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use crate::address::{format_address, parse_range};
 use crate::edit::host::XlsxHost;
-use crate::model::CellAddress;
+use crate::model::{CellAddress, CellStyle};
 use crate::numfmt::BUILTIN_NUMBER_FORMATS;
 use crate::styles::style_at;
 
@@ -158,7 +158,8 @@ fn op(id: &'static str, args: Value, structure: bool, label: &'static str) -> Ma
     }
 }
 
-fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Value> {
+/// Style of the active cell (the one every format command reads before it flips).
+fn active_style<'a>(target: &SelectionTarget, host: &'a XlsxHost) -> &'a CellStyle {
     let style_id = host.sheet(target.sheet).ok().and_then(|sheet| {
         sheet
             .cells
@@ -166,7 +167,45 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
             .find(|c| c.row == target.row && c.col == target.col)
             .and_then(|c| c.style_id)
     });
-    let style = style_at(&host.workbook.styles, style_id);
+    style_at(&host.workbook.styles, style_id)
+}
+
+/// Toggle commands that are on for the active cell, read the way `style_patch` reads them.
+pub fn pressed_commands(target: &SelectionTarget, host: &XlsxHost) -> Vec<&'static str> {
+    let style = active_style(target, host);
+    let font = &style.font;
+    let align = style.alignment.as_ref();
+    let horizontal = align.and_then(|a| a.horizontal.as_deref());
+    let vertical = align.and_then(|a| a.vertical.as_deref());
+    let underline = font.underline.as_deref();
+    [
+        ("home.bold", font.bold == Some(true)),
+        ("home.italic", font.italic == Some(true)),
+        ("home.underline", underline == Some("single")),
+        ("home.underline-double", underline == Some("double")),
+        ("home.strikethrough", font.strike == Some(true)),
+        (
+            "home.wrap-text",
+            align.and_then(|a| a.wrap_text) == Some(true),
+        ),
+        ("home.align-left", horizontal == Some("left")),
+        ("home.align-center", horizontal == Some("center")),
+        ("home.align-right", horizontal == Some("right")),
+        ("home.align-top", vertical == Some("top")),
+        ("home.align-middle", vertical == Some("center")),
+        // Bottom is the default, so an unset vertical align is bottom.
+        (
+            "home.align-bottom",
+            matches!(vertical, None | Some("bottom")),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(id, on)| on.then_some(id))
+    .collect()
+}
+
+fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Value> {
+    let style = active_style(target, host);
     let font = &style.font;
     let align = style.alignment.as_ref();
     match id {

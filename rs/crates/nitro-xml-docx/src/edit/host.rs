@@ -208,6 +208,28 @@ impl DocxHost {
         Ok(block)
     }
 
+    /// Level-0 `numFmt` ("bullet", "decimal", ...) of list `num_id` in the numbering catalog.
+    pub fn list_format(&self, num_id: u32) -> Option<String> {
+        let catalog = self.numbering_catalog.as_ref()?;
+        let abs_id = catalog
+            .get("nums")?
+            .get(num_id.to_string())?
+            .get("abstractNumId")
+            .and_then(|v| {
+                v.as_str()
+                    .map(str::to_string)
+                    .or_else(|| v.as_u64().map(|n| n.to_string()))
+            })?;
+        let fmt = catalog
+            .get("abstractNums")?
+            .get(&abs_id)?
+            .get("levels")?
+            .get("0")?
+            .get("numFmt")?
+            .as_str()?;
+        Some(fmt.to_string())
+    }
+
     pub fn paragraph(&self, block_index: usize) -> Result<&Value, String> {
         let block = self
             .blocks

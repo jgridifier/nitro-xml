@@ -176,6 +176,45 @@ const CHECKS = [
 			return (await caretRect(page)) ? null : 'caret hidden after undo/redo';
 		},
 	},
+	{
+		id: 'docx.ribbon-toggles-follow-caret',
+		// Catches: Bold/Italic/alignment buttons never showing the formatting at the caret (no aria-pressed), so a bold heading and plain text looked the same.
+		fn: async (page) => {
+			const btn = (name) => page.getByRole('button', { name, exact: true }).first();
+			const pressed = async (name) => (await btn(name).getAttribute('aria-pressed')) ?? 'missing';
+			const until = async (name, want) => {
+				for (let i = 0; i < 30; i++) {
+					if ((await pressed(name)) === want) return null;
+					await sleep(page, 100);
+				}
+				return `${name} aria-pressed=${await pressed(name)}, want ${want}`;
+			};
+			const click = async (text) => {
+				const i = await inEl(page, 'docx', (el, sr, t) => [...sr.querySelectorAll('.dve-print-line')].findIndex((n) => (n.textContent || '').includes(t)), text);
+				if (i < 0) throw new Error(`no line with "${text}"`);
+				const r = await line(page, i);
+				await page.mouse.click(r.x + 40, midY(r));
+				await sleep(page, 300);
+			};
+			await click('What we shipped');
+			let bad = await until('Bold', 'true');
+			if (bad) return `caret in the bold heading: ${bad}`;
+			await click('This sample');
+			if ((bad = await until('Bold', 'false'))) return `caret in plain text: ${bad}`;
+			if ((bad = await until('Italic', 'false'))) return `caret in plain text: ${bad}`;
+			await btn('Italic').click();
+			if ((bad = await until('Italic', 'true'))) return `after Italic: ${bad}`;
+			await click('What we shipped');
+			if ((bad = await until('Italic', 'false'))) return `caret back in the heading: ${bad}`;
+			await click('This sample');
+			if ((bad = await until('Italic', 'true'))) return `caret back in the italic text: ${bad}`;
+			if ((bad = await until('Align left', 'true'))) return `plain paragraph: ${bad}`;
+			await btn('Center').click();
+			if ((bad = await until('Center', 'true'))) return `after Center: ${bad}`;
+			if ((bad = await until('Align left', 'false'))) return `after Center: ${bad}`;
+			return null;
+		},
+	},
 ];
 
 /** Run the caret checks in each browser. Returns { ok, rows, summary } like the other selection stages. */

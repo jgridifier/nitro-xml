@@ -157,6 +157,12 @@ impl XlsxState {
         nitro_xml_xlsx::editor::formula_bar_html(&view)
     }
 
+    /// Toggle commands that are on for the active cell, for the ribbon's `aria-pressed`.
+    pub fn pressed_commands(&self) -> Option<Vec<&'static str>> {
+        let edit = self.edit.as_ref()?;
+        Some(edit.pressed_commands(&self.selection_target()))
+    }
+
     pub fn save_bytes(&self, original: &[u8]) -> Result<Vec<u8>, String> {
         match &self.edit {
             Some(edit) => edit.save(original),

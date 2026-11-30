@@ -129,6 +129,11 @@ impl PptxEditor {
         )
     }
 
+    /// Chrome ids of the toggle commands that are on for the shape `selection` names.
+    pub fn pressed_commands(&self, selection: &SelectionState) -> Vec<&'static str> {
+        commands::pressed_commands(&self.session, selection)
+    }
+
     pub fn dispatch_command(&mut self, id: &str, args: &Value) -> Result<(), EditError> {
         if id == "file.save" {
             if self.read_only {

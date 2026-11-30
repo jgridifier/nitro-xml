@@ -1499,6 +1499,11 @@ impl Handle {
             .map(|xlsx| xlsx.formula_bar_html(false))
             .unwrap_or_default();
         self.editor.set_formula_html(html);
+        let pressed = self.xlsx.as_ref().and_then(|xlsx| xlsx.pressed_commands());
+        if self.editor.set_live_checked(pressed.as_deref()) {
+            // The ribbon strip is cached between selection changes; its pressed state changed.
+            self.shell.dirty_chrome_rest = true;
+        }
         self.refresh_office_ribbon();
     }
 
@@ -1511,6 +1516,10 @@ impl Handle {
         } else {
             String::new()
         };
+        if self.editor.office_ribbon() != html {
+            // The strip carries aria-pressed for the caret or selection, so it can change on a move.
+            self.shell.dirty_chrome_rest = true;
+        }
         self.editor.set_office_ribbon(html);
     }
 
@@ -1620,6 +1629,14 @@ impl Handle {
         if let (Some(docx), Some(obj)) = (self.docx.as_mut(), payload.as_object_mut()) {
             if let Some(k) = docx.caret_json() {
                 obj.insert("k".into(), k);
+            }
+        }
+        if moved {
+            // A caret move changes which run and paragraph the ribbon toggles report.
+            self.shell.touch_ui();
+            self.refresh_formula_bar();
+            if let Some(obj) = payload.as_object_mut() {
+                Self::insert_chrome_delta(obj, self.chrome_delta_from_ui());
             }
         }
         Ok(payload.to_string())
@@ -1744,13 +1761,26 @@ impl Handle {
         }
         docx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let mut moved = false;
         let mut it = arg.rsplitn(3, ':');
         let total = it.next().and_then(|v| v.parse::<usize>().ok());
         let before = it.next().and_then(|v| v.parse::<usize>().ok());
         if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
             docx.set_caret_from_view(bid, before, total);
+            moved = true;
         }
-        Ok(serde_json::json!({ "k": docx.caret_json() }).to_string())
+        let mut out = serde_json::Map::new();
+        out.insert(
+            "k".into(),
+            docx.caret_json().unwrap_or(serde_json::Value::Null),
+        );
+        if moved {
+            // The ribbon's pressed state follows the caret paragraph and run.
+            self.shell.touch_ui();
+            self.refresh_formula_bar();
+            Self::insert_chrome_delta(&mut out, self.chrome_delta_from_ui());
+        }
+        Ok(serde_json::Value::Object(out).to_string())
     }
 
     fn dispatch_chrome_command(&mut self, id: &str) -> Result<String, JsValue> {

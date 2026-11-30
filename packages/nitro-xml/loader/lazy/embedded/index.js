@@ -75,7 +75,8 @@ function build(host, spec) {
         const m = it.u ? q(".rb") : mirror(it);
         on = !!m;
         dis = !m || (!it.u && m.disabled);
-        pressed = !it.u && m && m.getAttribute("aria-pressed");
+        // The editor reports a toggle's state at the caret or selection as aria-pressed.
+        pressed = !it.u && m ? m.getAttribute("aria-pressed") : null;
       } else if (it.v) {
         // Shell Copy only while the editor's home.copy is absent (read-only chrome).
         on = !q('[data-a="cmd"][data-g="home.copy"]');
@@ -86,7 +87,8 @@ function build(host, spec) {
       } else if (it.x) pressed = String(findOpen);
       el.hidden = !on;
       el.disabled = dis;
-      if (it.p) el.setAttribute("aria-pressed", pressed === "true" ? "true" : "false");
+      if (it.p || pressed !== null) el.setAttribute("aria-pressed", pressed === "true" ? "true" : "false");
+      else el.removeAttribute("aria-pressed");
     });
     for (const r of bar.querySelectorAll(".nx-r")) {
       r.textContent =

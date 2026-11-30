@@ -155,6 +155,14 @@ impl EditorChrome {
         self.commands.is_checked(id)
     }
 
+    pub fn has_live_state(&self) -> bool {
+        self.commands.has_live_state()
+    }
+
+    pub fn set_live_checked(&mut self, on: Option<&[&str]>) -> bool {
+        self.commands.set_live_checked(on)
+    }
+
     pub fn dispatch_command(&mut self, id: &str, host: &mut dyn std::any::Any) -> bool {
         match self.commands.dispatch(id, host) {
             Ok(()) => true,

@@ -53,6 +53,7 @@ use crate::edit::picture::INSERTED_PNG;
 use crate::edit::shapes::register_shape_commands;
 use crate::edit::table::register_table_commands;
 use crate::edit::text::register_text_commands;
+use crate::edit::text::{BASELINE_SUBSCRIPT, BASELINE_SUPERSCRIPT};
 use crate::editor::selection::SelectionState;
 
 #[derive(Debug, Clone)]
@@ -1046,6 +1047,70 @@ fn merge_selection_args(id: &str, args: &Value, selection: &SelectionState) -> V
         }
     }
     Value::Object(map)
+}
+
+/// Toggle commands that are on for the primary selected shape, read the way each command reads
+/// its current value before flipping it. Empty with no selection.
+pub(super) fn pressed_commands(
+    session: &EditSession<PptxHost, EditHistory>,
+    selection: &SelectionState,
+) -> Vec<&'static str> {
+    let Some(id) = selection.primary_id() else {
+        return Vec::new();
+    };
+    let slide = selection.slide_index;
+    let Some(el) = session
+        .host
+        .slide(slide)
+        .ok()
+        .and_then(|s| s.elements.iter().find(|e| e.id == id))
+    else {
+        return Vec::new();
+    };
+    let style = el.text_style.as_ref();
+    let (small, all) = shape_cap_flags(session, slide, id);
+    let (strike, double) = shape_strike_flags(session, slide, id);
+    let underline = style
+        .and_then(|ts| ts.underline)
+        .unwrap_or_else(|| el.text_segments.iter().any(|seg| seg.underline));
+    let baseline = style
+        .and_then(|ts| ts.baseline)
+        .or_else(|| el.text_segments.iter().find_map(|seg| seg.baseline))
+        .unwrap_or(0);
+    let first = el.text_segments.first();
+    let align = first.and_then(|seg| seg.align.as_deref());
+    let bullet = first
+        .and_then(|seg| seg.bullet_info.as_ref())
+        .filter(|b| !b.none);
+    let mut on = Vec::new();
+    for (cmd, set) in [
+        ("home.bold", style.is_some_and(|ts| ts.bold)),
+        ("home.italic", style.is_some_and(|ts| ts.italic)),
+        ("home.underline", underline),
+        ("home.strikethrough", strike),
+        ("home.double-strike", double),
+        ("home.small-caps", small),
+        ("home.caps", all),
+        ("home.subscript", baseline == BASELINE_SUBSCRIPT),
+        ("home.superscript", baseline == BASELINE_SUPERSCRIPT),
+        ("home.align-left", matches!(align, None | Some("left"))),
+        ("home.align-center", align == Some("center")),
+        ("home.align-right", align == Some("right")),
+        ("home.align-justify", align == Some("justify")),
+        (
+            "home.bullets",
+            bullet.is_some_and(|b| b.auto_num_type.is_none() && b.char.is_some()),
+        ),
+        (
+            "home.numbering",
+            bullet.is_some_and(|b| b.auto_num_type.is_some()),
+        ),
+    ] {
+        if set {
+            on.push(cmd);
+        }
+    }
+    on
 }
 
 /// `(small caps on, all caps on)` for the selected shape. Style wins; else a segment flag.

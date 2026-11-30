@@ -15,6 +15,7 @@ pub use ribbon::{ribbon_html, search_panel_html};
 pub use search::{SearchController, SearchMatch, SearchStatus};
 pub use shortcuts::{find_shortcut, matches_keys, KeyEvent, Shortcut, ShortcutMatch, SHORTCUTS};
 
+use crate::edit::format::effective_run_formatting;
 use nitro_xml_opc::edit::{EditError, EditHistory, EditSession};
 use serde_json::Value;
 
@@ -91,6 +92,54 @@ impl DocxEditor {
             ribbon::ribbon_html(&self.commands, &self.active_tab),
             ribbon::search_panel_html(&self.commands)
         )
+    }
+
+    /// Chrome ids of the toggle commands that are on at the caret: the run `dispatch_command`
+    /// formats (style-resolved, so a bold heading style presses Bold) and the caret paragraph.
+    pub fn pressed_commands(&self) -> Vec<&'static str> {
+        let block = self.print.caret.block_index;
+        let host = &self.session.host;
+        let run = effective_run_formatting(host, block, self.caret_run);
+        let flag = |k: &str| run.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+        let vertical = run.get("verticalAlign").and_then(|v| v.as_str());
+        let underline = run
+            .get("underline")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let para = host.paragraph(block).ok();
+        let align = para.and_then(|p| p.get("align")).and_then(|v| v.as_str());
+        let list_fmt = para
+            .and_then(|p| p.get("numbering"))
+            .and_then(|n| n.get("numId"))
+            .and_then(|id| id.as_u64())
+            .and_then(|id| host.list_format(id as u32));
+        let mut on = Vec::new();
+        for (id, set) in [
+            ("home.bold", flag("bold")),
+            ("home.italic", flag("italic")),
+            ("home.underline", underline),
+            ("home.strikethrough", flag("strike")),
+            ("home.double-strike", flag("doubleStrike")),
+            ("home.caps", flag("caps")),
+            ("home.small-caps", flag("smallCaps")),
+            ("home.hidden", flag("vanish")),
+            ("home.subscript", vertical == Some("subscript")),
+            ("home.superscript", vertical == Some("superscript")),
+            ("home.align-left", matches!(align, None | Some("left"))),
+            ("home.align-center", align == Some("center")),
+            ("home.align-right", align == Some("right")),
+            ("home.align-justify", align == Some("justify")),
+            ("home.bullets", list_fmt.as_deref() == Some("bullet")),
+            (
+                "home.numbering",
+                list_fmt.is_some() && list_fmt.as_deref() != Some("bullet"),
+            ),
+        ] {
+            if set {
+                on.push(id);
+            }
+        }
+        on
     }
 
     pub fn dispatch_command(&mut self, id: &str, args: &Value) -> Result<(), EditError> {

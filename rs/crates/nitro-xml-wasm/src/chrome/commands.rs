@@ -4,7 +4,7 @@
 //! Runners stay stubs until #66+; ribbon and shortcuts share ids with upstream.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nitro_xml::opc::edit::{Command, CommandRegistry, EditError};
 use serde_json::Value;
@@ -232,6 +232,8 @@ pub struct ChromeCommands {
     registry: CommandRegistry,
     meta: BTreeMap<String, CommandMeta>,
     read_only: bool,
+    /// Toggle ids that are on for the live selection. `None` until an editor reports one.
+    live_checked: Option<BTreeSet<String>>,
     pub last_ribbon_action: Option<String>,
 }
 
@@ -247,6 +249,7 @@ impl ChromeCommands {
             registry: CommandRegistry::new(),
             meta: BTreeMap::new(),
             read_only: true,
+            live_checked: None,
             last_ribbon_action: None,
         }
     }
@@ -298,10 +301,28 @@ impl ChromeCommands {
         self.registry.is_enabled(id)
     }
 
+    /// True while an editor reports live toggle state, so split-button mains such as Underline
+    /// can carry `aria-pressed` too.
+    pub fn has_live_state(&self) -> bool {
+        self.live_checked.is_some()
+    }
+
+    /// Set the toggles that are on for the current selection (`None`: no editor state).
+    /// Returns true when the reported state differs from the previous one.
+    pub fn set_live_checked(&mut self, on: Option<&[&str]>) -> bool {
+        let next = on.map(|ids| ids.iter().map(|s| s.to_string()).collect());
+        let changed = next != self.live_checked;
+        self.live_checked = next;
+        changed
+    }
+
     pub fn is_checked(&self, id: &str) -> bool {
-        // Catches: Excel default vertical align is bottom — open chrome must press
-        // Bottom Align (poi-45544 edit-chrome) until #66 wires live cell state.
-        id == "home.align-bottom"
+        match &self.live_checked {
+            Some(on) => on.contains(id),
+            // Catches: Excel default vertical align is bottom — open chrome must press
+            // Bottom Align (poi-45544 edit-chrome) before any selection state exists.
+            None => id == "home.align-bottom",
+        }
     }
 
     pub fn dispatch(&mut self, id: &str, host: &mut dyn Any) -> Result<(), EditError> {

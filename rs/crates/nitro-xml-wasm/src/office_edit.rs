@@ -12,6 +12,26 @@ pub enum OfficeEffect {
     Clipboard { text: String, changed: bool },
 }
 
+/// Ribbon commands that are on/off buttons in both Word and PowerPoint (they carry `aria-pressed`).
+pub const OFFICE_TOGGLES: &[&str] = &[
+    "home.bold",
+    "home.italic",
+    "home.underline",
+    "home.strikethrough",
+    "home.double-strike",
+    "home.caps",
+    "home.small-caps",
+    "home.hidden",
+    "home.subscript",
+    "home.superscript",
+    "home.align-left",
+    "home.align-center",
+    "home.align-right",
+    "home.align-justify",
+    "home.bullets",
+    "home.numbering",
+];
+
 pub struct RibbonItem {
     pub id: &'static str,
     pub label: &'static str,
@@ -20,14 +40,30 @@ pub struct RibbonItem {
 
 /// Compact command strip. Buttons use `data-a="cmd"` so the loader and embedded
 /// toolbar dispatch them through `shellAction("cmd", id)` with no eager-JS change.
-pub fn command_ribbon(aria: &str, items: &[RibbonItem]) -> String {
+///
+/// `toggles` lists the command ids that are on/off buttons: each gets `aria-pressed`, `"true"`
+/// when the id is in `pressed` (the format at the caret or selection) and `"false"` otherwise.
+pub fn command_ribbon(
+    aria: &str,
+    items: &[RibbonItem],
+    toggles: &[&str],
+    pressed: &[&str],
+) -> String {
     let mut buttons = String::new();
     for item in items {
         let disabled = if item.enabled { "" } else { " disabled" };
+        let state = if !toggles.contains(&item.id) {
+            ""
+        } else if pressed.contains(&item.id) {
+            " aria-pressed=\"true\""
+        } else {
+            " aria-pressed=\"false\""
+        };
         buttons.push_str(&format!(
-            "<button type=\"button\" data-a=\"cmd\" data-g=\"{id}\" aria-label=\"{label}\"{disabled}>{label}</button>",
+            "<button type=\"button\" data-a=\"cmd\" data-g=\"{id}\" aria-label=\"{label}\"{state}{disabled}>{label}</button>",
             id = esc(item.id),
             label = esc(item.label),
+            state = state,
             disabled = disabled,
         ));
     }

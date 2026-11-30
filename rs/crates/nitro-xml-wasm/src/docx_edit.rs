@@ -6,7 +6,7 @@ use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
 
 use crate::docx::DocxState;
-use crate::office_edit::{command_ribbon, is_text_key, OfficeEffect, RibbonItem};
+use crate::office_edit::{command_ribbon, is_text_key, OfficeEffect, RibbonItem, OFFICE_TOGGLES};
 
 /// What a key did at the caret: nothing, moved it (no relayout), or changed the document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -457,6 +457,7 @@ impl DocxState {
         let Some(edit) = &self.edit else {
             return String::new();
         };
+        let pressed = edit.pressed_commands();
         command_ribbon(
             "Document",
             &[
@@ -816,6 +817,8 @@ impl DocxState {
                     enabled: true,
                 },
             ],
+            OFFICE_TOGGLES,
+            &pressed,
         )
     }
 }

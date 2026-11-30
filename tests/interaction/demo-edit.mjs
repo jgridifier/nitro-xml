@@ -209,6 +209,16 @@ async function editDemo(page, base, demo, shotDir) {
 	await waitState(page, demo.format, (s) => s.present, 'typed text missing from save()');
 	await clickButton(page, ['Bold']);
 	const styled = await waitState(page, demo.format, (s) => s.present && s.bold, 'bold did not mark the typed run');
+	// Catches: the Bold button not showing the formatting at the caret / selected shape (no aria-pressed).
+	// Read the attribute off the toolbar's own button: at this width it can sit in the closed "More" popover.
+	const boldPressed = () =>
+		page.evaluate((tag) => {
+			const q = 'button[aria-label=Bold]:not([data-a])';
+			const b = document.querySelector(tag).shadowRoot.querySelector(q) || document.querySelector(q);
+			return b?.getAttribute('aria-pressed') ?? 'missing';
+		}, tag);
+	for (let i = 0; i < 30 && (await boldPressed()) !== 'true'; i++) await page.waitForTimeout(100);
+	if ((await boldPressed()) !== 'true') return `Bold aria-pressed=${await boldPressed()} after bolding the caret text, want true`;
 
 	await clickButton(page, ['Undo']);
 	const undone = await waitState(page, demo.format, (s) => s.present !== styled.present || s.bold !== styled.bold, 'undo left the package unchanged');

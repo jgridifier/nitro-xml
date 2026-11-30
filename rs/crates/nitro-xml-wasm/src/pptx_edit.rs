@@ -6,7 +6,9 @@ use nitro_xml_pptx::editor::PptxEditor;
 use nitro_xml_pptx::save_pptx;
 use serde_json::Value;
 
-use crate::office_edit::{command_ribbon, edit_plain, is_text_key, OfficeEffect, RibbonItem};
+use crate::office_edit::{
+    command_ribbon, edit_plain, is_text_key, OfficeEffect, RibbonItem, OFFICE_TOGGLES,
+};
 use crate::pptx::PptxState;
 
 const SHAPE_COMMANDS: &[&str] = &[
@@ -383,6 +385,12 @@ impl PptxState {
         let Some(edit) = &self.edit else {
             return String::new();
         };
+        // The viewer's own selection, not the editor's: the editor copy only syncs on a command.
+        let selection = nitro_xml_pptx::editor::SelectionState {
+            slide_index: self.active as u32,
+            element_ids: self.selected_ids.clone(),
+        };
+        let pressed = edit.pressed_commands(&selection);
         command_ribbon(
             "Presentation",
             &[
@@ -667,6 +675,8 @@ impl PptxState {
                     enabled: true,
                 },
             ],
+            OFFICE_TOGGLES,
+            &pressed,
         )
     }
 }

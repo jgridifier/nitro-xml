@@ -88,6 +88,11 @@ impl EditorSession {
         cell_input_text(&self.session.host.workbook, ws, row, col)
     }
 
+    /// Toggle commands that are on for the active cell (ribbon `aria-pressed`).
+    pub fn pressed_commands(&self, target: &SelectionTarget) -> Vec<&'static str> {
+        super::commands::pressed_commands(target, &self.session.host)
+    }
+
     pub fn formula_bar(&self, target: &SelectionTarget, read_only: bool) -> FormulaBarView {
         let (text, caret, editing) = if self.cell.is_editing() {
             (self.cell.text().to_owned(), self.cell.focus(), true)

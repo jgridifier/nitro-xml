@@ -227,6 +227,37 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'xlsx.ribbon-toggles-follow-selection',
+		// Catches: Bold/Italic/Wrap text/alignment buttons never showing the formatting of the selected cell (no aria-pressed), and Bottom align staying pressed on a top-aligned cell.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const a = at(g, 12, 10), b = at(g, 12, 11);
+			const state = async (name) => (await ribbon(page, name).getAttribute('aria-pressed')) ?? 'missing';
+			const want = async (name, v, what) => {
+				if (await until(page, async () => (await state(name)) === v)) return null;
+				return `${what}: ${name} aria-pressed=${await state(name)}, want ${v}`;
+			};
+			await page.mouse.click(a.x, a.y);
+			let bad = (await want('Bold', 'false', 'plain cell')) || (await want('Bottom align', 'true', 'plain cell'));
+			if (bad) return bad;
+			await page.keyboard.press('Control+b');
+			if ((bad = await want('Bold', 'true', 'after Ctrl+B'))) return bad;
+			await page.mouse.click(b.x, b.y);
+			if ((bad = await want('Bold', 'false', 'other cell'))) return bad;
+			await page.mouse.click(a.x, a.y);
+			if ((bad = await want('Bold', 'true', 'reselected bold cell'))) return bad;
+			await ribbon(page, 'Wrap text').click();
+			if ((bad = await want('Wrap text', 'true', 'after Wrap text'))) return bad;
+			await ribbon(page, 'Center').click();
+			if ((bad = (await want('Center', 'true', 'after Center')) || (await want('Align left', 'false', 'after Center')))) return bad;
+			await ribbon(page, 'Top align').click();
+			if ((bad = (await want('Top align', 'true', 'after Top align')) || (await want('Bottom align', 'false', 'after Top align')))) return bad;
+			await page.mouse.click(b.x, b.y);
+			if ((bad = (await want('Center', 'false', 'other cell')) || (await want('Wrap text', 'false', 'other cell')))) return bad;
+			return null;
+		},
+	},
 ];
 
 export async function runXlsxEditChecks(browserNames) {

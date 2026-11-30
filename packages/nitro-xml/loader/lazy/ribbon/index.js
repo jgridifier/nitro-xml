@@ -164,6 +164,7 @@ ${
       const it = byKey.get(b.dataset.k);
       let dis = !ch();
       let on = false;
+      let state = !!it.p;
       if (it.n) {
         b.hidden = tb.length < 2;
         dis = at < 0 || at + it.n < 0 || at + it.n >= tb.length;
@@ -172,13 +173,19 @@ ${
         // PowerPoint and Word hide a button the strip does not emit, so a dead command
         // cannot stay clickable after the editor drops it.
         const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
+        // The editor reports a toggle's state at the caret or selection as aria-pressed.
+        if (m?.hasAttribute("aria-pressed")) {
+          state = true;
+          on = m.getAttribute("aria-pressed") === "true";
+        }
         dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
       } else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
       else if (it.s) on = !$(".pane").dataset.off;
       b.disabled = dis;
-      if (it.p) b.setAttribute("aria-pressed", String(on));
+      if (state) b.setAttribute("aria-pressed", String(on));
+      else b.removeAttribute("aria-pressed");
     }
     for (const r of $$(".rd")) {
       r.textContent = r.dataset.r === "zoom" ? zoomTxt : tb.length > 1 ? `${at + 1} of ${tb.length}` : "";

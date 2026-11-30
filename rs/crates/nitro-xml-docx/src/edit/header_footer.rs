@@ -178,7 +178,11 @@ fn is_empty_paragraph(block: &Value) -> bool {
             runs.iter().all(|run| {
                 run.get("field").is_none()
                     && run.get("image").is_none()
-                    && run.get("text").and_then(|t| t.as_str()).unwrap_or("").is_empty()
+                    && run
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .is_empty()
             })
         })
 }
@@ -187,7 +191,11 @@ fn is_page_field(run: &Value) -> bool {
     run.get("field")
         .and_then(|f| f.get("instr"))
         .and_then(|v| v.as_str())
-        .is_some_and(|i| i.split_whitespace().next().is_some_and(|c| c.eq_ignore_ascii_case("PAGE")))
+        .is_some_and(|i| {
+            i.split_whitespace()
+                .next()
+                .is_some_and(|c| c.eq_ignore_ascii_case("PAGE"))
+        })
 }
 
 /// Make sure the default header/footer slot exists with at least one paragraph.
@@ -246,18 +254,33 @@ pub fn set_story_text(
 ) -> Result<(), EditError> {
     let slot = HeaderFooterSlot::Default;
     let mut blocks = header_footer_blocks(host, section_index, kind, slot);
-    if blocks.is_empty() {
-        blocks.push(story_paragraph("hf0", None, Vec::new()));
-    }
-    let runs = blocks[0]
+    let at = match blocks.iter().position(|b| {
+        b.get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or("paragraph")
+            == "paragraph"
+    }) {
+        Some(at) => at,
+        None => {
+            blocks.insert(0, story_paragraph("hf0", None, Vec::new()));
+            0
+        }
+    };
+    let runs = blocks[at]
         .get("runs")
         .and_then(|r| r.as_array())
         .cloned()
         .unwrap_or_default();
     let first_text = runs.iter().position(|r| r.get("field").is_none());
-    let mut next: Vec<Value> = runs.into_iter().filter(|r| r.get("field").is_some()).collect();
-    next.insert(first_text.unwrap_or(0).min(next.len()), json!({ "text": text }));
-    blocks[0]["runs"] = Value::Array(next);
+    let mut next: Vec<Value> = runs
+        .into_iter()
+        .filter(|r| r.get("field").is_some())
+        .collect();
+    next.insert(
+        first_text.unwrap_or(0).min(next.len()),
+        json!({ "text": text }),
+    );
+    blocks[at]["runs"] = Value::Array(next);
     set_header_footer_blocks(host, section_index, kind, slot, blocks)
 }
 

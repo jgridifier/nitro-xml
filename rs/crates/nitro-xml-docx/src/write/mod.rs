@@ -22,8 +22,8 @@ use nitro_xml_opc::xml::parse_xml_str;
 
 use self::apply::apply_model;
 use self::document_xml::build_document_xml;
-use self::numbering_part::write_numbering;
 use self::header_footer::write_header_footer;
+use self::numbering_part::write_numbering;
 use self::picture::{rels_xml, write_inline_pictures};
 use self::xml_escape::XML_HEADER;
 

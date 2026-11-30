@@ -140,8 +140,14 @@ pub fn ribbon_html(surface: &DocxCommandSurface, active_tab: &str) -> String {
         html.push_str(&button("insert.footer", "Footer", surface, false));
         for (id, label) in [
             ("insert.page-number.bottom-left", "Page Number: Bottom Left"),
-            ("insert.page-number.bottom-center", "Page Number: Bottom Center"),
-            ("insert.page-number.bottom-right", "Page Number: Bottom Right"),
+            (
+                "insert.page-number.bottom-center",
+                "Page Number: Bottom Center",
+            ),
+            (
+                "insert.page-number.bottom-right",
+                "Page Number: Bottom Right",
+            ),
             ("insert.page-number.top-left", "Page Number: Top Left"),
             ("insert.page-number.top-center", "Page Number: Top Center"),
             ("insert.page-number.top-right", "Page Number: Top Right"),

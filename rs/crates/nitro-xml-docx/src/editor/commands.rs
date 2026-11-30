@@ -126,12 +126,42 @@ pub const DOCX_EDITOR_COMMANDS: &[CommandMeta] = &[
     word_cmd!("insert.footer", "Footer", None, true),
     word_cmd!("header.text", "Header Text", None, true),
     word_cmd!("footer.text", "Footer Text", None, true),
-    word_cmd!("insert.page-number.top-left", "Page Number: Top Left", None, true),
-    word_cmd!("insert.page-number.top-center", "Page Number: Top Center", None, true),
-    word_cmd!("insert.page-number.top-right", "Page Number: Top Right", None, true),
-    word_cmd!("insert.page-number.bottom-left", "Page Number: Bottom Left", None, true),
-    word_cmd!("insert.page-number.bottom-center", "Page Number: Bottom Center", None, true),
-    word_cmd!("insert.page-number.bottom-right", "Page Number: Bottom Right", None, true),
+    word_cmd!(
+        "insert.page-number.top-left",
+        "Page Number: Top Left",
+        None,
+        true
+    ),
+    word_cmd!(
+        "insert.page-number.top-center",
+        "Page Number: Top Center",
+        None,
+        true
+    ),
+    word_cmd!(
+        "insert.page-number.top-right",
+        "Page Number: Top Right",
+        None,
+        true
+    ),
+    word_cmd!(
+        "insert.page-number.bottom-left",
+        "Page Number: Bottom Left",
+        None,
+        true
+    ),
+    word_cmd!(
+        "insert.page-number.bottom-center",
+        "Page Number: Bottom Center",
+        None,
+        true
+    ),
+    word_cmd!(
+        "insert.page-number.bottom-right",
+        "Page Number: Bottom Right",
+        None,
+        true
+    ),
     word_cmd!("font-size", "Font Size", None, true),
     word_cmd!("grow-font", "Grow Font", None, true),
     word_cmd!("shrink-font", "Shrink Font", None, true),

@@ -16,14 +16,13 @@ use nitro_xml_opc::xml::{ns, Attr, Document, Element, Node};
 use super::document_xml::build_document_xml;
 use super::element::{make_w, set_w_attr};
 use super::paragraph::create_paragraph;
+use super::table::create_table;
 use super::xml_escape::XML_HEADER;
 use crate::edit::host::DocxHost;
 
 const DOCUMENT_PART: &str = "word/document.xml";
-const CT_HEADER: &str =
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml";
-const CT_FOOTER: &str =
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml";
+const CT_HEADER: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml";
+const CT_FOOTER: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml";
 const SLOTS: [&str; 3] = ["default", "even", "first"];
 
 struct Job {
@@ -35,7 +34,12 @@ struct Job {
     reuse_part: Option<String>,
 }
 
-fn slot_blocks<'a>(sections: Option<&'a Value>, si: usize, key: &str, slot: &str) -> Option<&'a Value> {
+fn slot_blocks<'a>(
+    sections: Option<&'a Value>,
+    si: usize,
+    key: &str,
+    slot: &str,
+) -> Option<&'a Value> {
     sections?.get(si)?.get(key)?.get(slot)
 }
 
@@ -97,10 +101,15 @@ fn jobs(host: &DocxHost) -> Vec<Job> {
 fn story_xml(blocks: &[Value], footer: bool) -> Result<String, String> {
     let mut root = make_w(if footer { "ftr" } else { "hdr" });
     for block in blocks {
-        if block.get("type").and_then(|t| t.as_str()).unwrap_or("paragraph") != "paragraph" {
-            return Err("header/footer tables are not writable yet".into());
-        }
-        root.children.push(Node::Element(create_paragraph(block)?));
+        let element = match block
+            .get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or("paragraph")
+        {
+            "table" => create_table(block)?,
+            _ => create_paragraph(block)?,
+        };
+        root.children.push(Node::Element(element));
     }
     if blocks.is_empty() {
         root.children.push(Node::Element(make_w("p")));
@@ -152,7 +161,11 @@ fn nth_sect_pr_mut(body: &mut Element, n: usize) -> Option<&mut Element> {
 }
 
 fn set_reference(sect: &mut Element, footer: bool, slot: &str, rel_id: &str) {
-    let local = if footer { "footerReference" } else { "headerReference" };
+    let local = if footer {
+        "footerReference"
+    } else {
+        "headerReference"
+    };
     let is_same = |n: &Node| {
         matches!(n, Node::Element(e) if e.local == local
             && e.attrs.iter().any(|a| a.local == "type" && a.value == slot))
@@ -267,7 +280,11 @@ mod tests {
         let mut pkg = Package::open(&out).expect("package");
         let ct = pkg.content_type("word/footer1.xml").map(str::to_owned);
         assert!(ct.unwrap().ends_with("footer+xml"));
-        let rels = pkg.text("word/_rels/document.xml.rels").unwrap().unwrap().to_owned();
+        let rels = pkg
+            .text("word/_rels/document.xml.rels")
+            .unwrap()
+            .unwrap()
+            .to_owned();
         assert!(rels.contains("footer1.xml") && rels.contains("/relationships/footer"));
     }
 
@@ -275,13 +292,25 @@ mod tests {
     // file that already has stories.
     #[test]
     fn editing_header_keeps_footer_part_bytes() {
-        let bytes = include_bytes!("../../../../../fixtures/real/docx/python-docx-blk-paras-and-tables.docx");
+        let bytes = include_bytes!(
+            "../../../../../fixtures/real/docx/python-docx-blk-paras-and-tables.docx"
+        );
         let mut host = DocxHost::open(bytes.as_slice()).expect("open");
-        let before = Package::open(bytes.as_slice()).unwrap().part_names().filter(|n| n.starts_with("word/footer")).map(str::to_owned).collect::<Vec<_>>();
+        let before = Package::open(bytes.as_slice())
+            .unwrap()
+            .part_names()
+            .filter(|n| n.starts_with("word/footer"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
         set_story_text(&mut host, 0, HeaderFooterKind::Header, "Edited").unwrap();
         let out = save_docx(&host, bytes.as_slice()).expect("save");
         let reopened = DocxHost::open(&out).expect("reopen");
-        assert_eq!(slot(&reopened, HeaderFooterKind::Header)[0]["runs"][0]["text"], "Edited");
+        let header = slot(&reopened, HeaderFooterKind::Header);
+        let edited = header
+            .iter()
+            .find(|b| b["type"] == "paragraph")
+            .expect("paragraph");
+        assert_eq!(edited["runs"][0]["text"], "Edited");
         let mut a = Package::open(bytes.as_slice()).unwrap();
         let mut b = Package::open(&out).unwrap();
         for name in before {

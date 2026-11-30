@@ -102,7 +102,8 @@ fn push_complex_field(node: &mut Element, instr: &str, cached: &str) {
         Node::Element(el)
     };
     node.children.push(fld_char("begin"));
-    node.children.push(text_el("instrText", &format!(" {} ", instr.trim())));
+    node.children
+        .push(text_el("instrText", &format!(" {} ", instr.trim())));
     node.children.push(fld_char("separate"));
     node.children.push(text_el("t", cached));
     node.children.push(fld_char("end"));

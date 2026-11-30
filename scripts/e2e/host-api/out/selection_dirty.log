@@ -1,0 +1,35 @@
+  PASS docx: focus; no load/selection event; first edit exactly once; dirty=true; save resets; clean save and zoom/scroll/navigation silent
+  docx selection: {"format": "docx", "text": "", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 3}, "end": {"paragraph": 0, "run": 0, "offset": 3}, "collapsed": true}
+  PASS docx: real selection payload
+  docx drag selection: {"format": "docx", "text": "Qu", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 2}, "collapsed": false}
+  docx multi-line selection: {"format": "docx", "text": "Quarterly field notes\nPrepared for", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 1, "run": 0, "offset": 12}, "collapsed": false}
+  docx multi-line screenshot taken (rects=2)
+  docx backwards selection: {"format": "docx", "text": "field notes", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 10}, "end": {"paragraph": 0, "run": 0, "offset": 21}, "collapsed": false}
+  docx shift+click selection: {"format": "docx", "text": "Quarterly field no", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 18}, "collapsed": false}
+  docx double-click selection: {"format": "docx", "text": "Quarterly", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 9}, "collapsed": false}
+  docx triple-click selection: {"format": "docx", "text": "Quarterly field notes", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 21}, "collapsed": false}
+  docx cross-run selection: {"format": "docx", "text": "Bold, italic and underlined", "page": 0, "start": {"paragraph": 21, "run": 0, "offset": 0}, "end": {"paragraph": 21, "run": 4, "offset": 10}, "collapsed": false}
+  docx shift-arrow selection: {"format": "docx", "text": "Quar", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 4}, "collapsed": false}
+  docx after-type selection: {"format": "docx", "text": "", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 1}, "end": {"paragraph": 0, "run": 0, "offset": 1}, "collapsed": true}
+  docx after-undo selection: {"format": "docx", "text": "Quar", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 4}, "collapsed": false}
+  docx after-backspace selection: {"format": "docx", "text": "", "page": 0, "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 0}, "collapsed": true}
+  PASS docx: S1 selection + HoP strict asserts
+  PASS xlsx: focus; no load/selection event; first edit exactly once; dirty=true; save resets; clean save and zoom/scroll/navigation silent
+  xlsx selection: {"format": "xlsx", "sheet": "Sheet1", "sheetIndex": 0, "range": "B2:C3", "anchor": "B2", "values": [[4, 6], [6, 9]], "truncated": false}
+  PASS xlsx: real selection payload
+  PASS pptx: focus; no load/selection event; first edit exactly once; dirty=true; save resets; clean save and zoom/scroll/navigation silent
+  pptx selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-0", "shapeName": "TextBox 1", "text": "Nitro XML", "textRange": null, "collapsed": true}
+  PASS pptx: real selection payload
+  pptx drag selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-0", "shapeName": "TextBox 1", "text": "Nitro XML", "textRange": {"text": "N", "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 1}}, "collapsed": false}
+  pptx backwards selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-0", "shapeName": "TextBox 1", "text": "Nitro XML", "textRange": {"text": "itro XML", "start": {"paragraph": 0, "run": 0, "offset": 1}, "end": {"paragraph": 0, "run": 0, "offset": 9}}, "collapsed": false}
+  pptx shift+click selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-0", "shapeName": "TextBox 1", "text": "Nitro XML", "textRange": {"text": "Nitro X", "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 7}}, "collapsed": false}
+  pptx double-click selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-0", "shapeName": "TextBox 1", "text": "Nitro XML", "textRange": {"text": "Nitro", "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 5}}, "collapsed": false}
+  pptx triple-click selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-0", "shapeName": "TextBox 1", "text": "Nitro XML", "textRange": {"text": "Nitro XML", "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 9}}, "collapsed": false}
+  pptx shift-arrow selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-0", "shapeName": "TextBox 1", "text": "Nitro XML", "textRange": {"text": "Nitr", "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 4}}, "collapsed": false}
+  pptx after-type selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-0", "shapeName": "TextBox 1", "text": "Qo XML", "textRange": null, "collapsed": true}
+  pptx after-undo selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-0", "shapeName": "TextBox 1", "text": "Nitro XML", "textRange": {"text": "Nitr", "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 0, "offset": 4}}, "collapsed": false}
+  pptx after-backspace selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-0", "shapeName": "TextBox 1", "text": "o XML", "textRange": null, "collapsed": true}
+  pptx cross-run selection: {"format": "pptx", "slide": 0, "shapeId": "ppt/slides/slide1.xml-shape-6", "shapeName": "Rectangle 5", "text": "[1] This is a footnote.", "textRange": {"text": "[1] This is a footnote.", "start": {"paragraph": 0, "run": 0, "offset": 0}, "end": {"paragraph": 0, "run": 2, "offset": 20}}, "collapsed": false}
+  PASS pptx: S1 selection + HoP strict asserts
+
+failures: 0

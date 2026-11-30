@@ -211,9 +211,9 @@ pub(super) fn write(
     host: &XlsxHost,
     taken: &mut HashSet<String>,
 ) -> Result<(), String> {
-    let mut next_shape = plan.drawing_xml.as_deref().map_or(1, max_shape_id) + 1;
+    let first_shape = plan.drawing_xml.as_deref().map_or(1, max_shape_id) + 1;
     let mut anchors = String::new();
-    for chart in charts {
+    for (shape_id, chart) in (first_shape..).zip(charts) {
         let sheet = host.sheet(chart.sheet)?;
         let cpart = unique_part(taken, "xl/charts", "chart");
         writer.add_text(&cpart, chart_space_xml(sheet, chart), Some(CT_CHART));
@@ -222,8 +222,7 @@ pub(super) fn write(
             relative_target(&plan.drawing_part, &cpart),
             false,
         );
-        anchors.push_str(&anchor_xml(chart, next_shape, &rid));
-        next_shape += 1;
+        anchors.push_str(&anchor_xml(chart, shape_id, &rid));
     }
     let xml = match plan.drawing_xml.take() {
         Some(src) => {

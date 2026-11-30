@@ -1096,6 +1096,11 @@ impl DocxState {
                     enabled: true,
                 },
                 RibbonItem {
+                    id: "insert.link",
+                    label: "Link",
+                    enabled: true,
+                },
+                RibbonItem {
                     id: "table.delete",
                     label: "Delete Table",
                     enabled: true,

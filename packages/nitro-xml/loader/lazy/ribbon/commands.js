@@ -359,6 +359,10 @@ export function tabsFor(format, unit, edit) {
                   g: "Pictures",
                   big: [it("insert.picture", "picture", "Picture", "Insert a picture")],
                 },
+                {
+                  g: "Links",
+                  big: [it("insert.link", "link", "Link", "Insert a link (Ctrl+K)")],
+                },
               ],
               Layout: [
                 {

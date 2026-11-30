@@ -794,7 +794,27 @@ export function attach(el) {
   });
 
   const origAction = el.shellAction.bind(el);
+  // Insert/edit link (Ctrl+K, ribbon Link) and the hover card live in the lazy link-ui chunk (#558).
+  const linkHooks = {
+    done: (r) => {
+      anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
+      drawHighlights();
+      if (r && r.k) { caretK = r.k; setFromK(r.k, false); }
+    },
+    restore: () => el.focus(),
+  };
+  listen(dom, "pointerover", (ev) => {
+    const run = editable() && ev.target.closest && ev.target.closest("[data-run]");
+    if (run) void import("./link-ui.js").then((m) => m.hoverLink(el, run, linkHooks));
+  });
+  listen(dom, "pointerout", (ev) => {
+    if (ev.target.closest && ev.target.closest("[data-run]")) void import("./link-ui.js").then((m) => m.hideLink(el));
+  });
   el.shellAction = async (op, arg) => {
+    if (op === "cmd" && arg === "insert.link" && editable()) {
+      const a = selArg();
+      return (await import("./link-ui.js")).openLinkBox(el, { spec: a ? `sel:${a}` : "caret", ...linkHooks });
+    }
     if (op === "cmd" && editable() && arg === "edit.undo" && preReplaceState) {
       const saved = preReplaceState;
       preReplaceState = null;

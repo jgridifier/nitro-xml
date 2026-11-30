@@ -167,6 +167,39 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.formula-commit-then-ribbon-no-reentrant-borrow',
+		// Catches: #604, a ribbon command after a formula-edit session (autocomplete Escape, click-to-reference commit) throwing wasm-bindgen's "recursive use of an object" and wedging every later command.
+		fn: async (page) => {
+			const errs = [];
+			page.on('pageerror', (e) => errs.push(String(e.stack || e).slice(0, 900)));
+			const g = await settledGrid(page);
+			const click = async (c, r, mod) => {
+				if (mod) await page.keyboard.down(mod);
+				const p = at(g, c, r);
+				await page.mouse.click(p.x, p.y);
+				await sleep(page, 150);
+				if (mod) await page.keyboard.up(mod);
+			};
+			const enter = async (c, r, f) => { await click(c, r); await page.keyboard.type(f); await page.keyboard.press('Enter'); };
+			await click(6, 1); await page.keyboard.type('Hello'); await page.keyboard.press('Tab'); await page.keyboard.type('=B2*2'); await page.keyboard.press('Enter');
+			const fs = ['=SUM(B2:B11)', '=AVERAGE(B2:D2)', '=IF(B2>1,"big","small")', '=VLOOKUP("row-3",A1:C10,2,FALSE)', '=ROUND(10/3,2)', '=CONCAT(A2,"-x")', '=1/0', '=TODAY()', '=SUMIF(B2:B11,">10")'];
+			for (let i = 0; i < fs.length; i++) await enter(6, 2 + i, fs[i]);
+			await sleep(page, 500);
+			await click(7, 3); await page.keyboard.type('=SU'); await sleep(page, 300); await page.keyboard.press('Escape');
+			await click(7, 4); await page.keyboard.type('='); await click(1, 1); await page.keyboard.type('+'); await click(2, 1); await page.keyboard.press('Enter');
+			await sleep(page, 300);
+			await click(1, 1); await click(2, 2, 'Shift'); await page.keyboard.press('Control+b');
+			await ribbon(page, 'Center').click();
+			await sleep(page, 500);
+			if (errs.length) return `page error after Center: ${errs[0]}`;
+			// The editor must not be wedged: Save still produces a workbook.
+			const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 10_000 }), ribbon(page, 'Save').click()]);
+			if (errs.length) return `page error after Save: ${errs[0]}`;
+			if (!/\.xlsx$/.test(dl.suggestedFilename())) return `Save produced "${dl.suggestedFilename()}"`;
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.dblclick-edit-in-place',
 		// Catches: double-click replacing the cell (typing started from empty) instead of editing the existing text with the caret at its end.
 		fn: async (page) => {

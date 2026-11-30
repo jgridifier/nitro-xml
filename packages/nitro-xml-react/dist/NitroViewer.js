@@ -44,16 +44,14 @@ async function bytesFromFile(file, fileName, checkSize) {
  * Module evaluate does not touch `window` / `document`; custom elements and
  * WASM load only inside `useEffect` on the client.
  */
-export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, editable = false, mode = "embedded", onReady, onChange, onHighlightClick, onError, className, style, }, ref) {
+export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, editable = false, mode = "embedded", onReady, onChange, onError, className, style, }, ref) {
     const wrapRef = useRef(null);
     const elRef = useRef(null);
     const onReadyRef = useRef(onReady);
     const onChangeRef = useRef(onChange);
-    const onHighlightClickRef = useRef(onHighlightClick);
     const onErrorRef = useRef(onError);
     onReadyRef.current = onReady;
     onChangeRef.current = onChange;
-    onHighlightClickRef.current = onHighlightClick;
     onErrorRef.current = onError;
     useImperativeHandle(ref, () => ({
         get element() {
@@ -76,40 +74,6 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
             const s = typeof spec === "string" ? spec : JSON.stringify(spec);
             return d.applyEdit(s);
         },
-        async setHighlights(list) {
-            const el = elRef.current;
-            if (!el?.setHighlights)
-                throw new Error("NitroViewer: not ready");
-            return el.setHighlights(list);
-        },
-        async addHighlights(list) {
-            const el = elRef.current;
-            if (!el?.addHighlights)
-                throw new Error("NitroViewer: not ready");
-            return el.addHighlights(list);
-        },
-        async removeHighlight(id) {
-            const el = elRef.current;
-            if (!el?.removeHighlight)
-                throw new Error("NitroViewer: not ready");
-            return el.removeHighlight(id);
-        },
-        async clearHighlights() {
-            const el = elRef.current;
-            if (!el?.clearHighlights)
-                throw new Error("NitroViewer: not ready");
-            return el.clearHighlights();
-        },
-        getHighlights() {
-            const el = elRef.current;
-            return el?.getHighlights ? el.getHighlights() : [];
-        },
-        async revealHighlight(id) {
-            const el = elRef.current;
-            if (!el?.revealHighlight)
-                throw new Error("NitroViewer: not ready");
-            return el.revealHighlight(id);
-        },
     }));
     useEffect(() => {
         if (file == null)
@@ -125,7 +89,6 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
         };
         const onFailure = (ev) => report(ev.detail);
         let onSave = null;
-        let onHlClick = null;
         (async () => {
             const wrap = wrapRef.current;
             if (!wrap || typeof document === "undefined")
@@ -155,13 +118,7 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
                 if (detail)
                     onChangeRef.current?.(detail);
             };
-            onHlClick = (ev) => {
-                const detail = ev.detail;
-                if (detail)
-                    onHighlightClickRef.current?.(detail);
-            };
             el.addEventListener("nitro-save", onSave);
-            el.addEventListener("nitro-highlight-click", onHlClick);
             el.addEventListener("error", onFailure);
             const viewer = el;
             await viewer.loadBuffer(bytes, name);
@@ -181,8 +138,6 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
                 el.removeEventListener("error", onFailure);
             if (el && onSave)
                 el.removeEventListener("nitro-save", onSave);
-            if (el && onHlClick)
-                el.removeEventListener("nitro-highlight-click", onHlClick);
             try {
                 el?.remove();
             }

@@ -151,6 +151,7 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       throw Object.assign(new Error(UF), { code: "unsupported_format" });
     }
     ev.start(n, b.byteLength);
+    el._fn = n;
     el._surf();
     // With a signal the previous document stays live until the new one has opened.
     const prev = el._d;

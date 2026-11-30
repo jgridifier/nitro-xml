@@ -20,20 +20,28 @@ export type FontEntry =
   | { family: string; url: string; weight?: string; style?: string }
   | string;
 
+/** Initialized WASM core; hosts usually only await readiness. */
+export interface NitroCore {
+  glue: unknown;
+  exports: WebAssembly.Exports;
+  memory: WebAssembly.Memory | null;
+}
 export function initCore(opts?: {
   /** Where to load webfont stylesheets from.
    * - omitted / string: CSS2 mirror base URL (default: fonts.googleapis.com/css2)
    * - `false` / `"off"`: no remote fetch; substitutions recorded as diagnostics
    * - `"page"`: reuse families already in document.fonts; no Google request
    * - function: main-thread resolver `(families) => href | null` (openDocument only)
-   */
+   * false disables automatic remote font requests; explicit fonts still load.
+   * Same-origin CSP: script-src 'self' 'wasm-unsafe-eval'; worker-src 'self';
+   * style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:. No inline scripts needed. */
   fontSource?: string | false | "page" | ((families: string[]) => string | null);
   /** Explicit font list loaded via FontFace on the main thread and in the worker.
    * No request to fonts.googleapis.com / fonts.gstatic.com is made when this is set. */
   fonts?: FontEntry[];
   glueUrl?: string | URL;
   wasmUrl?: string | URL;
-}): Promise<void>;
+}): Promise<NitroCore>;
 export function compileWasmModule(source: unknown): Promise<WebAssembly.Module>;
 export function loadFormatModule(ext: string): Promise<unknown>;
 export function loadEditorModule(): Promise<unknown>;
@@ -109,13 +117,14 @@ export class WorkerDocument {
 }
 
 /** Selection snapshot returned by `getSelection()` on each element type. */
-/** v0.2.0: the caret only; `text` is "" and `start` equals `end` (text ranges: #561). */
 export type NitroDocxSelection = {
   format: "docx";
+  /** Selected text; empty string when collapsed. */
   text: string;
   page: number;
   start: { paragraph: number; run: number; offset: number } | null;
   end: { paragraph: number; run: number; offset: number } | null;
+  /** `true` when no text is selected (caret only). */
   collapsed: boolean;
 };
 export type NitroXlsxSelection = {
@@ -127,15 +136,21 @@ export type NitroXlsxSelection = {
   values: (string | number | boolean | null)[][];
   truncated: boolean;
 };
-/** v0.2.0: the clicked shape only; `text` is its whole text, `textRange` is null (text ranges: #561). */
 export type NitroPptxSelection = {
   format: "pptx";
   slide: number;
   shapeId: string | null;
   shapeName: string | null;
+  /** Whole shape text; null when nothing is selected. */
   text: string | null;
-  textRange: { start: number; end: number } | null;
-  collapsed: true;
+  /** Text-range selection within a text box; null when only the shape is selected (collapsed). */
+  textRange: {
+    text: string;
+    start: { paragraph: number; run: number; offset: number };
+    end: { paragraph: number; run: number; offset: number };
+  } | null;
+  /** `true` when no text range is selected (shape selected / caret only). */
+  collapsed: boolean;
 };
 export type NitroSelection = NitroDocxSelection | NitroXlsxSelection | NitroPptxSelection;
 
@@ -175,6 +190,13 @@ export interface NitroOpenOptions {
   /** Opt-in: focus the editor after load. Same as the `autofocus` attribute. */
   focus?: boolean;
 }
+/** Host-controlled link activation. Clicks include rendered text; shell-only actions may use "". */
+export interface NitroHyperlinkDetail { href: string; text: string; }
+/** Bubbles and is composed. Fires on hyperlink activation, never on load or ordinary selection.
+ * Nitro does not navigate/open windows; hosts decide what to do with href. */
+export type NitroHyperlinkEvent = CustomEvent<NitroHyperlinkDetail>;
+/** Emits nitro-hyperlink with NitroHyperlinkDetail. Stable data-testid selectors are
+ * documented in the package README Host API section; renames/removals are breaking. */
 export class ShellViewerElement extends ViewerElement {
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
@@ -186,8 +208,9 @@ export class ShellViewerElement extends ViewerElement {
    */
   readonly dirty: boolean;
   /**
-   * Selection snapshot (#561). v0.2.0: DOCX returns the caret only and PPTX the clicked
-   * shape only, both `collapsed: true` with no selected text range (text ranges: #561).
+   * Selection snapshot (#561). DOCX returns the caret position or a text range
+   * (`collapsed: false`, `text` filled, `start`/`end` offsets). PPTX returns the
+   * clicked shape and, when text is drag-selected, a `textRange` with text and offsets.
    * XLSX: stored cell values of the range, at most 10,000 cells (`truncated` past it).
    * Call after load completes. Never marks the document dirty; no nitro-selectionchange event.
    */

@@ -653,14 +653,12 @@ impl PptxCommandSurface {
                     .get("shapeType")
                     .and_then(|v| v.as_str())
                     .unwrap_or("rect");
-                let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(100.0);
-                let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(100.0);
-                let width = args.get("width").and_then(|v| v.as_f64()).unwrap_or(200.0);
-                let height = args.get("height").and_then(|v| v.as_f64()).unwrap_or(120.0);
+                let (x, y, width, height) = placement(args, (100.0, 100.0, 200.0, 120.0));
                 let id = args
                     .get("id")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("shape-editor");
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| unused_id(session, selection.slide_index, "shape"));
                 let op_args = json!({
                     "slideIndex": selection.slide_index,
                     "shapeType": shape_type,
@@ -672,24 +670,20 @@ impl PptxCommandSurface {
                 });
                 let result = self.run_shape_op("addShape", &op_args, session);
                 if result.is_ok() {
-                    selection.select(vec![id.to_string()]);
+                    selection.select(vec![id]);
                 }
                 result
             }
             "insert.text-box" => {
                 let slide = selection.slide_index;
-                let n = session
-                    .host
-                    .slide(slide)
-                    .map(|s| s.elements.len())
-                    .unwrap_or(0);
-                let id = format!("text-box-{slide}-{n}");
+                let (x, y, width, height) = placement(args, (80.0, 80.0, 240.0, 80.0));
+                let id = unused_id(session, slide, "text-box");
                 session.run(
                     "insert.text-box",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| -> Result<(), EditError> {
-                        host.add_text_box(slide, &id, 80.0, 80.0, 240.0, 80.0)
+                        host.add_text_box(slide, &id, x, y, width, height)
                             .map_err(|e| EditError::Other { message: e })?;
                         Ok(())
                     },
@@ -1014,6 +1008,33 @@ fn table_target(host: &PptxHost, selection: &SelectionState) -> Option<String> {
         .map(|el| el.id.clone())
 }
 
+/// Box of an insert command: the caller's `x`/`y`/`width`/`height` (slide px), else the defaults.
+fn placement(args: &Value, default: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    let num = |key: &str, fallback: f64| args.get(key).and_then(|v| v.as_f64()).unwrap_or(fallback);
+    (
+        num("x", default.0),
+        num("y", default.1),
+        num("width", default.2),
+        num("height", default.3),
+    )
+}
+
+/// `<prefix>-<slide>-<n>` with the lowest `n` no element on the slide already uses, so inserting
+/// twice (or after a delete) never reuses an id.
+fn unused_id(session: &EditSession<PptxHost, EditHistory>, slide: u32, prefix: &str) -> String {
+    let taken = |id: &str| {
+        session
+            .host
+            .slide(slide)
+            .map(|s| s.elements.iter().any(|el| el.id == id))
+            .unwrap_or(false)
+    };
+    (0..)
+        .map(|n| format!("{prefix}-{slide}-{n}"))
+        .find(|id| !taken(id))
+        .expect("unbounded range")
+}
+
 fn kind_for_op(id: &str) -> ChangeKind {
     match id {
         "setShapeFill"
@@ -1197,5 +1218,47 @@ mod tests {
         assert!(surface
             .dispatch("insert.shape", &Value::Null, &mut selection, &mut session)
             .is_err());
+    }
+
+    #[test]
+    fn catches_insert_shape_reusing_an_id_and_ignoring_the_placed_box() {
+        // Catches: a second Insert > Shape reusing id "shape-editor" (two shapes, one id) and the
+        // gallery's preset and click/drag box being dropped for a fixed rectangle (#602).
+        let mut surface = PptxCommandSurface::new(false);
+        let mut session = stub_session();
+        let mut selection = SelectionState::new(0);
+        let args =
+            json!({"shapeType": "roundRect", "x": 30.0, "y": 40.0, "width": 90.0, "height": 60.0});
+        for _ in 0..2 {
+            surface
+                .dispatch("insert.shape", &args, &mut selection, &mut session)
+                .expect("insert shape");
+        }
+        surface
+            .dispatch(
+                "insert.text-box",
+                &json!({"x": 5.0, "y": 6.0, "width": 70.0, "height": 20.0}),
+                &mut selection,
+                &mut session,
+            )
+            .expect("insert text box");
+        let els = &session.host.slide(0).expect("slide").elements;
+        let ids: std::collections::HashSet<_> = els.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids.len(), els.len(), "duplicate element ids: {ids:?}");
+        let shape = els
+            .iter()
+            .find(|e| e.id == "shape-0-0")
+            .expect("first shape");
+        assert_eq!(shape.shape_type.as_deref(), Some("roundRect"));
+        assert_eq!(
+            (shape.x, shape.y, shape.width, shape.height),
+            (30.0, 40.0, 90.0, 60.0)
+        );
+        let tb = els
+            .iter()
+            .find(|e| e.id == "text-box-0-0")
+            .expect("text box");
+        assert_eq!((tb.x, tb.y, tb.width, tb.height), (5.0, 6.0, 70.0, 20.0));
+        assert_eq!(selection.primary_id(), Some("text-box-0-0"));
     }
 }

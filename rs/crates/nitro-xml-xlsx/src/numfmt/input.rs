@@ -217,9 +217,15 @@ pub fn parse_cell_input(text: &str, options: &FormatOptions<'_>) -> ParsedInput 
     }
     if let Some(formula) = text.strip_prefix('=') {
         if !formula.is_empty() {
+            // Excel gives a bare `=TODAY()` / `=NOW()` a date format instead of showing the serial.
+            let num_fmt = match formula.trim().to_ascii_uppercase().as_str() {
+                "TODAY()" => Some("m/d/yyyy"),
+                "NOW()" => Some("m/d/yyyy h:mm"),
+                _ => None,
+            };
             return ParsedInput {
                 value: CellValue::Blank,
-                num_fmt: None,
+                num_fmt: num_fmt.map(String::from),
                 formula: Some(formula.to_string()),
             };
         }
@@ -280,6 +286,21 @@ pub fn parse_cell_input(text: &str, options: &FormatOptions<'_>) -> ParsedInput 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bare_today_and_now_get_a_date_format() {
+        // Catches: `=TODAY()` showing the serial 46298 instead of a date (#601).
+        let o = FormatOptions::default();
+        assert_eq!(
+            parse_cell_input("=today()", &o).num_fmt.as_deref(),
+            Some("m/d/yyyy")
+        );
+        assert_eq!(
+            parse_cell_input("=NOW()", &o).num_fmt.as_deref(),
+            Some("m/d/yyyy h:mm")
+        );
+        assert_eq!(parse_cell_input("=TODAY()+1", &o).num_fmt, None);
+    }
 
     #[test]
     fn parenthesized_signed_stays_text() {

@@ -21,7 +21,9 @@ const STRUCT_CMDS = new Set([
 ]);
 
 const STYLE = `
-.xg-root .xg-overlay>.xg-outline,.xg-root .xg-overlay>.xg-active,.xg-root .xg-overlay>.xg-handle{display:none!important}
+.nx-live .xg-root .xg-overlay>.xg-outline,.nx-live .xg-root .xg-overlay>.xg-active,.nx-live .xg-root .xg-overlay>.xg-handle{display:none!important}
+.nx-sel-outline,.nx-sel-active,.nx-sel-handle{display:none}
+.nx-live .nx-sel-outline,.nx-live .nx-sel-active,.nx-live .nx-sel-handle{display:block}
 .nx-sel-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
 .nx-sel-q{position:absolute;overflow:hidden;pointer-events:none}
 .nx-sel-shade{position:absolute;background:var(--xve-selection,rgba(33,115,70,.14));pointer-events:none}
@@ -182,6 +184,8 @@ export function attach(el) {
     lastDoc: null,
     syncSeq: 0,
     syncPending: Promise.resolve(),
+    live: false, // overlay outline replaces the native one until the worker frame catches up
+    awaitFrame: false,
   };
 
   let suppressViewer = false;
@@ -424,6 +428,8 @@ export function attach(el) {
   }
 
   function updateHeaderClasses() {
+    // At rest the Rust frame owns header highlighting (parity with the TS viewer).
+    if (!state.live) return;
     const root = el._r && el._r.querySelector(".xg-root");
     if (!root) return;
     const hdrCol = root.querySelector(".xg-hdr-col");
@@ -548,7 +554,7 @@ export function attach(el) {
         const ol = Math.max(-4, b.x0 - 1), ot = Math.max(-4, b.y0 - 1);
         const or = Math.min(q.w + 4, b.x1), ob = Math.min(q.h + 4, b.y1);
         const isSingleOutline = singleRange && isSingleCell;
-        addBox(qEl, isSingleOutline ? "nx-sel-outline xg-active" : "nx-sel-outline", ol, ot, or - ol, ob - ot);
+        addBox(qEl, "nx-sel-outline", ol, ot, or - ol, ob - ot);
 
         if (editable && singleRange && rg.kind === "cell" && b.x1 >= 0 && b.x1 <= q.w + 4 && b.y1 >= 0 && b.y1 <= q.h + 4) {
           addBox(qEl, "nx-sel-handle", b.x1 - 4, b.y1 - 4, 7, 7);
@@ -563,7 +569,7 @@ export function attach(el) {
         hasContent = true;
         const al = Math.max(-4, aBox.x0 - 1), at = Math.max(-4, aBox.y0 - 1);
         const ar = Math.min(q.w + 4, aBox.x1), ab = Math.min(q.h + 4, aBox.y1);
-        addBox(qEl, "nx-sel-active xg-active", al, at, ar - al, ab - at);
+        addBox(qEl, "nx-sel-active", al, at, ar - al, ab - at);
       }
 
       if (hasContent) frag.appendChild(qEl);
@@ -594,7 +600,13 @@ export function attach(el) {
     tip.style.top = ly + "px";
   }
 
-  function schedulePaint() {
+  function setLive(on) {
+    state.live = on;
+    v.classList.toggle("nx-live", on);
+  }
+
+  function schedulePaint(fromNative) {
+    if (!fromNative) setLive(true);
     if (state.paintRaf) return;
     state.paintRaf = requestAnimationFrame(() => {
       state.paintRaf = 0;
@@ -740,6 +752,9 @@ export function attach(el) {
         if (el._ch && (r.h != null || r.hf != null)) applyChromePatch(el._ch, r);
         updateNameBox();
       } catch {}
+      if (state.dragging) return;
+      state.awaitFrame = true;
+      origElTick();
     };
     state.syncPending = state.syncPending.then(run, run);
     return state.syncPending;
@@ -974,6 +989,8 @@ export function attach(el) {
     if (!el.document) return;
     if (sr.querySelector(".xfb-editing")) return;
     if (e.target && e.target.classList && e.target.classList.contains("q")) return;
+    // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement).
+    if (e.composedPath().some((n) => n === el._ch || (n.classList && n.classList.contains("nx")) || n.tagName === "BUTTON")) return;
     wrapDoc(el.document);
     if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
@@ -1110,6 +1127,11 @@ export function attach(el) {
   // Observe `.dom` replacements (scroll, zoom, edit, sheet switch) to keep overlay glued
   const mo = new MutationObserver(() => {
     readGridMetrics();
+    if (state.awaitFrame && !state.dragging && !suppressViewer) {
+      state.awaitFrame = false;
+      // Rust only paints the last range; keep the overlay for multi-range selections.
+      if (state.ranges.length === 1) setLive(false);
+    }
     paintOverlayNow();
   });
   mo.observe(el._r, { childList: true });
@@ -1140,7 +1162,7 @@ export function attach(el) {
         state.colMap.clear();
         state.rowMap.clear();
         state.merges = [];
-        schedulePaint();
+        schedulePaint(true);
       }
     },
   };

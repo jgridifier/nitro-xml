@@ -16,7 +16,8 @@ from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[3]
 SITE = ROOT / "_site"
-SHOTS = Path("/workspace/nitro-nightly/shots-agy-612")
+SHOTS = Path(os.environ.get("SHOTS_DIR", ROOT / "docs/pr-shots/625"))
+VIEWPORT = tuple(int(n) for n in os.environ.get("SHOT_VIEWPORT", "1440x900").split("x"))
 
 
 def _chrome_path():
@@ -38,7 +39,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 def open_xlsx(browser, port):
-    page = browser.new_page(viewport={"width": 1440, "height": 900})
+    page = browser.new_page(viewport={"width": VIEWPORT[0], "height": VIEWPORT[1]})
     page.goto(f"http://127.0.0.1:{port}/demo/xlsx-full.html")
     page.wait_for_function(
         "() => { const el = document.querySelector('nitro-xlsx'); return el && el.shadowRoot && el.shadowRoot.querySelector('.xg-c') && el._nxSel; }",
@@ -112,7 +113,7 @@ def check_all(browser, port, save_shots):
         assert shade_info["hasOutline"] and shade_info["hasActive"], f"missing outline/active: {shade_info}"
         assert not shade_info["overlapsActive"], f"shade must leave active cell white: {shade_info}"
         if save_shots:
-            page.screenshot(path=str(SHOTS / "after-b12-e19.png"))
+            page.screenshot(path=str(SHOTS / f"after-b12-e19-{VIEWPORT[0]}x{VIEWPORT[1]}.png"))
         print("  PASS: shaded range B12:E19 with active cell white, Name Box, and size tip '8R × 4C'", flush=True)
 
         # 2. Ctrl+click + Ctrl+drag second range G14:H17 with size tip visible
@@ -129,7 +130,7 @@ def check_all(browser, port, save_shots):
         }""")
         assert tip2 == "4R × 2C", f"expected second-range tip '4R × 2C', got {tip2!r}"
         if save_shots:
-            page.screenshot(path=str(SHOTS / "after-multi-range-tip.png"))
+            page.screenshot(path=str(SHOTS / f"after-multi-range-tip-{VIEWPORT[0]}x{VIEWPORT[1]}.png"))
         page.mouse.up()
         page.keyboard.up("Control")
         page.wait_for_timeout(200)
@@ -211,7 +212,7 @@ def check_all(browser, port, save_shots):
         page.wait_for_timeout(120)
         assert name_box(page) == "C:C", f"expected 'C:C', got {name_box(page)!r}"
         if save_shots:
-            page.screenshot(path=str(SHOTS / "after-col-header.png"))
+            page.screenshot(path=str(SHOTS / f"after-col-header-{VIEWPORT[0]}x{VIEWPORT[1]}.png"))
 
         page.keyboard.down("Shift")
         page.mouse.click(*col_hdr_xy(g, 4))  # Shift+click Col E -> C:E

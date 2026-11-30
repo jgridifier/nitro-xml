@@ -388,10 +388,10 @@ export function attachRibbon(el) {
       if (!v) {
         this._ribbonCfg = null;
         if (el._emb) {
-          import("./embedded/index.js").then((m) => m.syncEmbeddedRibbon(el)).catch(() => {});
+          import("./embedded/index.js").then((m) => m.syncEmbeddedRibbon(el)).catch((error) => console.error("[nitro-xml] Failed to reset embedded ribbon", error));
         }
         if (el._ch && el._ch.firstChild && el._d) {
-          void el.shellAction("ui").catch(() => {});
+          void el.shellAction("ui").catch((error) => console.error("[nitro-xml] Failed to refresh chrome after ribbon reset", error));
         }
         return;
       }
@@ -408,7 +408,7 @@ export function attachRibbon(el) {
       if (el._ch && el._ch.firstChild) applyRibbonToChrome(el._ch, cfg, el);
       // Also sync the embedded toolbar (hide + add) if it's already mounted.
       if (el._emb) {
-        import("./embedded/index.js").then((m) => m.syncEmbeddedRibbon(el)).catch(() => {});
+        import("./embedded/index.js").then((m) => m.syncEmbeddedRibbon(el)).catch((error) => console.error("[nitro-xml] Failed to sync embedded ribbon", error));
       }
     },
   });

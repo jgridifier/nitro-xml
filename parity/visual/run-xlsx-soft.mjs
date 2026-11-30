@@ -60,9 +60,6 @@ async function shot(browser, base, c, side, dpr) {
 		} catch (e) {
 			await context.close().catch(() => {});
 			lastErr = e;
-			const msg = String(e && e.message ? e.message : e);
-			// Measure-batch race (tests/a11y/keyboard.mjs): retry, do not fail soft on flake.
-			if (attempt < maxAttempts && /expected \d+ widths, got \d+/.test(msg)) continue;
 			throw e;
 		}
 	}
@@ -130,8 +127,6 @@ async function printRaster(browser, base, c, side) {
 		} catch (e) {
 			await context.close().catch(() => {});
 			lastErr = e;
-			const msg = String(e && e.message ? e.message : e);
-			if (attempt < maxAttempts && /expected \d+ widths, got \d+/.test(msg)) continue;
 			throw e;
 		}
 	}

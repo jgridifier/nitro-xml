@@ -87,6 +87,9 @@ if [ "$demo_rc" -ne 0 ]; then
   exit 1
 fi
 
+echo "selection: burst typing keeps the slide/page painted (#638)"
+( cd tests/interaction && bun ./burst-typing.mjs ) || { echo "selection: burst typing FAIL" >&2; exit 1; }
+
 echo "selection: docx zoom on the Pages demos (chromium, webkit)"
 set +e
 ( cd tests/interaction && DOCX_ZOOM_BROWSERS=chromium,webkit bun ./docx-zoom.mjs )

@@ -72,6 +72,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   // so the queue does not grow; a later take-frame can re-request on scroll/resize.
   let measureReqs = null;
   let measureCount = 0;
+  let measureGen = 0;
   const frameType = extra.type || "frame";
   const skipXlsxMutMeasures =
     frameType === "mut-frame" &&
@@ -79,6 +80,9 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
     handle.documentFormat() === "xlsx";
   if ((handle.measureCount | 0) > 0) {
     const t = handle.takeMeasureReqs();
+    // Each take supersedes the previous in-flight batch (wasm keeps one). Replies carry the
+    // generation so a stale reply is dropped instead of tripping "expected N widths".
+    measureGen = workerSelf._measureGen = ((workerSelf._measureGen | 0) + 1) | 0;
     if (!skipXlsxMutMeasures) {
       measureReqs = { fonts: t[0], sizes: t[1], texts: t[2] };
       measureCount = measureReqs.fonts.length;
@@ -138,6 +142,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
       commands,
       measureReqs,
       measureCount,
+      measureGen,
       outlineReqs,
       outlineCount,
       layoutReqs,

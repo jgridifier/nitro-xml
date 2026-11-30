@@ -122,6 +122,11 @@ break;
 }
 case "measure-results": {
 if (!handle) throw new Error("no document");
+// A newer take-frame/mut-frame superseded this batch; its own reply follows.
+if (msg.gen !== undefined && msg.gen !== (self._measureGen | 0)) {
+self.postMessage({ type: "measure-acked", count: 0, stale: true });
+break;
+}
 handle.setMeasureResults(msg.widths);
 self.postMessage({ type: "measure-acked", count: msg.widths.length });
 break;

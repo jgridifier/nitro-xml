@@ -85,8 +85,7 @@ async function waitReady(page, timeoutMs = 60_000) {
 }
 
 /**
- * Open a viewer page; retry on flaky worker "no document" (#156) and measure-batch
- * race ("expected N widths, got M") — same pattern as tests/a11y/keyboard.mjs.
+ * Open a viewer page; retry on flaky worker "no document" (#156).
  */
 async function openViewer(ctx, server, c, side) {
 	const url = viewerUrl(server.url, c, side);
@@ -102,8 +101,7 @@ async function openViewer(ctx, server, c, side) {
 			lastErr = e;
 			await page.close().catch(() => {});
 			const msg = String(e && e.message ? e.message : e);
-			const retryable =
-				msg.includes('no document') || /expected \d+ widths, got \d+/.test(msg);
+			const retryable = msg.includes('no document');
 			if (attempt < maxAttempts - 1 && retryable) continue;
 			throw e;
 		}

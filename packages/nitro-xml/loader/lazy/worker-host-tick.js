@@ -75,7 +75,7 @@ export async function tickBody(doc) {
             (i) => (strings && strings[measureReqs.texts[i]]) || "",
           );
           await doc._request("measure-acked", () => {
-            doc._worker.postMessage({ type: "measure-results", widths }, [
+            doc._worker.postMessage({ type: "measure-results", widths, gen: frame.measureGen }, [
               widths.buffer,
             ]);
           });

@@ -186,7 +186,17 @@ const CHECKS = [
 			await page.keyboard.type('QQ');
 			await page.keyboard.press('Escape');
 			await sleep(page, 400);
-			return (await text(page, d)) === origD ? null : `Escape after dblclick-edit changed "${origD}" to "${await text(page, d)}"`;
+			if ((await text(page, d)) !== origD) return `Escape after dblclick-edit changed "${origD}" to "${await text(page, d)}"`;
+			// F2 edit then Esc: the cancel repaint must not throw (#543).
+			const f = at(g, 0, 3);
+			const origF = await text(page, f);
+			await page.mouse.click(f.x, f.y);
+			await page.keyboard.press('F2');
+			await sleep(page, 300);
+			await page.keyboard.type('zz');
+			await page.keyboard.press('Escape');
+			await sleep(page, 400);
+			return (await text(page, f)) === origF ? null : `Escape after F2-edit changed "${origF}" to "${await text(page, f)}"`;
 		},
 	},
 	{
@@ -241,11 +251,15 @@ export async function runXlsxEditChecks(browserNames) {
 				for (const c of CHECKS.filter((x) => x.id.includes(only))) {
 					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 					if (name === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-					const page = await context.newPage(); if (process.env.XLSXEDIT_DEBUG) { page.on('console', (m) => console.log('console:', m.text())); page.on('pageerror', (e) => console.log('pageerror:', String(e).slice(0, 300))); }
+					const page = await context.newPage();
+						const pageErrors = [];
+						page.on('pageerror', (e) => pageErrors.push(String(e).slice(0, 200)));
+						if (process.env.XLSXEDIT_DEBUG) { page.on('console', (m) => console.log('console:', m.text())); page.on('pageerror', (e) => console.log('pageerror:', String(e).slice(0, 300))); }
 					let msg;
 					try {
 						await openDemo(page, server.url, 'xlsx');
 						msg = await c.fn(page);
+							if (!msg && pageErrors.length) msg = `uncaught page error: ${pageErrors[0]}`;
 					} catch (e) {
 						msg = `error: ${String(e.message || e).split('\n')[0]}`;
 					}

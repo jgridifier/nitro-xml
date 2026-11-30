@@ -26,9 +26,15 @@ fn structural_first_edit_roundtrip() {
                 4,
                 3,
                 "SUM(Sheet1!D5:E6)",
-                "Sheet1!$D$5:$E$6",
+                "Sheet1!$D$5:$E$6,Sheet1!$D$8:$E$9",
             ),
-            ("deleteRows", 3, 2, "SUM(Sheet1!C4:D5)", "Sheet1!$C$4:$D$5"),
+            (
+                "deleteRows",
+                3,
+                2,
+                "SUM(Sheet1!C4:D5)",
+                "Sheet1!$C$4:$D$5,Sheet1!$C$7:$D$8",
+            ),
         ] {
             let mut host = XlsxHost::open(FIXTURE).unwrap();
             assert_eq!(save_xlsx(&host, FIXTURE).unwrap(), FIXTURE);
@@ -71,4 +77,18 @@ fn structural_first_edit_roundtrip() {
             assert!(host.workbook_dirty);
         }
     }
+}
+
+#[test]
+fn sample_shift_does_not_dirty_workbook_part() {
+    // Catches: fixing first-edit saves by marking unrelated workbook parts dirty (#678, #68).
+    let original = include_bytes!("../../../../demo/samples/sample.xlsx");
+    let mut host = XlsxHost::open(original).unwrap();
+    assert_eq!(save_xlsx(&host, original).unwrap(), original);
+    shift::insert_columns(&mut host, 0, 2, 1).unwrap();
+    assert!(!host.workbook_dirty);
+    let saved = save_xlsx(&host, original).unwrap();
+    let reopened = XlsxHost::open(&saved).unwrap();
+    assert_eq!(value(&reopened, 4, 2), DumpCellValue::Null);
+    assert_eq!(value(&reopened, 4, 3), DumpCellValue::Number(15.0));
 }

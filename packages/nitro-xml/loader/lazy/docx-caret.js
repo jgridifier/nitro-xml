@@ -386,7 +386,7 @@ export function attach(el) {
   const origAction = el.shellAction.bind(el);
   el.shellAction = async (op, arg) => {
     const r = await origAction(op, arg);
-    if (op === "cmd" && editable()) {
+    if ((op === "cmd" || op === "cmd-value") && editable()) {
       const c = await origAction("docx-caret", "");
       setFromK(c && c.k, false);
     }

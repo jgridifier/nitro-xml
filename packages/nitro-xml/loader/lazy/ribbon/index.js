@@ -187,26 +187,20 @@ ${
       r.textContent = r.dataset.r === "zoom" ? zoomTxt : tb.length > 1 ? `${at + 1} of ${tb.length}` : "";
       r.hidden = !r.textContent;
     }
-    // Sync font combo-box values from the hidden Rust chrome inputs.
-    // DOCX/PPTX chrome strip uses buttons (data-a="cmd" data-g="...") not inputs, so .value
-    // is unavailable; fall back to sensible Office defaults until selection-sync (#53).
+    // Font boxes show the selection's font, read back from the chrome: xlsx Select inputs carry it
+    // as .value, the docx/pptx command strip as data-v on the matching button. Office defaults
+    // only fill in while the engine reports nothing (no selection yet).
     for (const span of $$(".rbn .rcb")) {
-      const item = byKey.get(span.dataset.k);
       const inp = span.querySelector("input");
-      if (!inp || inp === document.activeElement) continue;
-      const chromeKey = item && (item.c || item.ck);
-      const chromeEl = chromeKey ? q(`[data-a="cmd"][data-g="${chromeKey}"]`) : null;
-      const chromeVal = chromeEl && chromeEl.tagName === "INPUT" ? (chromeEl.value || "") : null;
-      const fallback = item && item.c === "home.font-name" ? "Calibri"
-        : item && (item.c === "home.font-size" || item.ck === "home.font-size") ? "11"
-        : item && item.ck === "home.font-name" ? "Calibri" : "";
-      const val = chromeVal !== null ? chromeVal : (chromeEl ? fallback : (ch() ? fallback : ""));
-      if (inp.dataset.base !== val || inp.value !== val) { inp.value = val; inp.dataset.base = val; }
+      if (!inp) continue;
       const dis = !ch();
       span.setAttribute("aria-disabled", String(dis));
       inp.disabled = dis;
       const caret = span.querySelector(".rcb-caret");
       if (caret) caret.disabled = dis;
+      if (inp === document.activeElement) continue;
+      const val = comboValue(span);
+      if (inp.dataset.base !== val || inp.value !== val) { inp.value = val; inp.dataset.base = val; }
     }
     for (const g of $$(".rg")) g.hidden = !g.querySelector(".rb:not([hidden]), .rd:not([hidden]), .rcb");
     $("[data-pos]").textContent = tb.length ? `${app.unit} ${at + 1} of ${tb.length}` : "";
@@ -244,22 +238,49 @@ ${
   const poll = setInterval(watch, 400);
   watch();
 
+  // Current value of a font box: what the engine reports for the selection, else the Office default.
+  function comboValue(span) {
+    const item = byKey.get(span.dataset.k);
+    const el = item && ch() ? q(`[data-a="cmd"][data-g="${item.c}"]`) : null;
+    const live = el ? (el.tagName === "INPUT" ? el.value : el.dataset.v) : "";
+    return live || (!ch() ? "" : item.c === "home.font-name" ? "Calibri" : "11");
+  }
+  // Apply what was typed or picked: the value travels with the command; the box then re-reads the selection.
+  async function commitCombo(inp, v) {
+    const span = inp.closest(".rcb");
+    const item = span && byKey.get(span.dataset.k);
+    const val = String(v).trim();
+    openComboList(inp, false);
+    if (!item || !val || val === inp.dataset.base) {
+      inp.value = inp.dataset.base || "";
+      return;
+    }
+    group(null);
+    try {
+      await act("cmd-value", `${item.c}\t${val}`);
+      inp.removeAttribute("aria-invalid");
+      inp.removeAttribute("title");
+      const now = comboValue(span);
+      inp.value = inp.dataset.base = now;
+    } catch (err) {
+      // The engine refused the value (not a size, empty name): show it on the box, keep the old value.
+      inp.value = inp.dataset.base || "";
+      inp.setAttribute("aria-invalid", "true");
+      inp.title = String((err && err.message) || err);
+    }
+  }
+
   // ---- events ----
   root.addEventListener("click", (e) => {
     // Combo-box list item selection.
     const li = e.target.closest("#ox-cb-lb li");
     if (li) {
       const inp = cbLb._for;
-      if (inp) {
-        inp.value = li.dataset.v;
-        inp.dataset.base = li.dataset.v;
-        const rcb = inp.closest(".rcb");
-        const item = rcb && byKey.get(rcb.dataset.k);
-        openComboList(inp, false);
-        if (item && item.c) void (group(null), act("cmd", item.c));
-      }
+      if (inp) void commitCombo(inp, li.dataset.v);
       return;
     }
+    // Clicking a font box opens its list, like Word.
+    if (e.target.tagName === "INPUT" && e.target.closest(".rcb")) return void openComboList(e.target, true);
     const t = e.target.closest("button");
     if (!t || !root.contains(t) || t.disabled || t.hidden) return;
     // Combo-box caret toggle.
@@ -346,7 +367,7 @@ ${
   document.addEventListener("pointerdown", (e) => dm && !dm.hidden && !e.composedPath().some((n) => n === dm || n === dm._for) && dropdown(false));
   // Combo-box listbox: single shared popup, filled and positioned per active input.
   const cbLb = $("#ox-cb-lb");
-  function openComboList(inp, open) {
+  function openComboList(inp, open, filtered) {
     if (!cbLb) return;
     if (!open) {
       if (!inp || cbLb._for === inp) {
@@ -359,7 +380,7 @@ ${
     const rcb = inp.closest(".rcb");
     const item = rcb && byKey.get(rcb.dataset.k);
     if (!item || !item.list) return;
-    const filter = inp.value.toLowerCase();
+    const filter = filtered ? inp.value.toLowerCase() : "";
     const opts = item.list.filter((v) => !filter || String(v).toLowerCase().startsWith(filter));
     cbLb.innerHTML = opts.map((v) => `<li role="option" data-v="${esc(String(v))}"${inp.value === String(v) ? ' aria-selected="true"' : ""}>${esc(String(v))}</li>`).join("");
     cbLb.setAttribute("aria-label", item.l);
@@ -468,11 +489,7 @@ ${
       if (e.key === "Enter") {
         e.preventDefault();
         const focused = cbLb && cbLb._for === t ? cbLb.querySelector("[data-focused=true]") : null;
-        if (focused) { t.value = focused.dataset.v; t.dataset.base = focused.dataset.v; }
-        openComboList(t, false);
-        const rcb = t.closest(".rcb");
-        const item = rcb && byKey.get(rcb.dataset.k);
-        if (item && item.c) void (group(null), act("cmd", item.c));
+        void commitCombo(t, focused ? focused.dataset.v : t.value);
         return;
       }
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -524,12 +541,13 @@ ${
     if (!l.includes(cur)) cur = l[0];
     for (const b of $$(".rbn .rb")) b.tabIndex = b === cur ? 0 : -1;
   }
+  root.addEventListener("focusin", (e) => e.target.tagName === "INPUT" && e.target.closest(".rcb") && e.target.select());
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
   // Live-filter the combo listbox as the user types.
   root.addEventListener("input", (e) => {
     const inp = e.target;
     if (inp.tagName !== "INPUT" || !inp.closest(".rcb")) return;
-    if (cbLb && cbLb._for === inp && !cbLb.hidden) openComboList(inp, true);
+    openComboList(inp, true, true);
   });
   root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .rcb-caret") && e.preventDefault());
   const rv = new MutationObserver(rove);

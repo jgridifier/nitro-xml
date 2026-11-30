@@ -101,6 +101,55 @@ S('docx.type', ['docx'], 'S1', 'Typing inserts text and the page stays rendered'
 	return kids > 0 && txt.includes('XYZ') ? pass(detail) : fail(detail);
 });
 
+// Home > Font name / size boxes (#544): the typed or picked value must reach the saved file.
+const fontBox = (page, label) => page.locator(`.rcb input[aria-label="${label}"]`);
+const fontList = (page) => page.evaluate(() => [...document.querySelectorAll('#ox-cb-lb li')].map((li) => li.textContent));
+
+S('docx.font-size-box-applies-typed-value', ['docx'], 'S2', 'Typing 20 in the Font size box and pressing Enter saves w:sz=40; the list opens on click; Esc reverts', async (ctx) => {
+	const { page } = ctx;
+	await docxClick(ctx, 3, 100);
+	const box = fontBox(page, 'Font size');
+	await box.click();
+	const options = await fontList(page);
+	await box.fill('20');
+	await box.press('Enter');
+	await sleep(page, 800);
+	const sz40 = await savedContains(page, 'docx', '<w:sz w:val="40"/>').catch(() => false);
+	const shown = await box.inputValue();
+	await box.fill('14');
+	await box.press('Escape');
+	const reverted = await box.inputValue();
+	await ctx.shot('docx-font-size-box');
+	const detail = `list options=${options.length}, saved w:sz=40 ${sz40}, box shows ${shown}, after Esc ${reverted}`;
+	return options.length > 5 && sz40 && shown === '20' && reverted === '20' ? pass(detail) : fail(detail);
+});
+
+S('docx.font-name-box-applies-picked-value', ['docx'], 'S2', 'Picking Verdana from the Font name list saves w:rFonts Verdana and the box shows it', async (ctx) => {
+	const { page } = ctx;
+	await docxClick(ctx, 3, 100);
+	const box = fontBox(page, 'Font name');
+	await box.click();
+	await page.locator('#ox-cb-lb li', { hasText: 'Verdana' }).click();
+	await sleep(page, 800);
+	const saved = await savedContains(page, 'docx', 'w:ascii="Verdana"').catch(() => false);
+	const shown = await box.inputValue();
+	const detail = `saved Verdana ${saved}, box shows ${shown}`;
+	return saved && shown === 'Verdana' ? pass(detail) : fail(detail);
+});
+
+S('xlsx.font-size-box-applies-typed-value', ['xlsx'], 'S2', 'Typing 20 in the Font size box styles the active cell at 20 pt', async (ctx) => {
+	const { page } = ctx;
+	const box = fontBox(page, 'Font size');
+	await box.click();
+	await box.fill('20');
+	await box.press('Enter');
+	await sleep(page, 800);
+	const saved = await savedContains(page, 'xlsx', 'sz val="20"').catch(() => false);
+	const shown = await box.inputValue();
+	const detail = `saved sz=20 ${saved}, box shows ${shown}`;
+	return saved && shown === '20' ? pass(detail) : fail(detail);
+});
+
 const paraIdx = (paras, prefix) => paras.findIndex((p) => p.startsWith(prefix));
 
 S('docx.rapid-typing', ['docx'], 'S1', 'Fast typing (10 ms/char) keeps every character (checked against the saved model)', async (ctx) => {

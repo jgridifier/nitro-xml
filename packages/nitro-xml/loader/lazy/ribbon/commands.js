@@ -252,7 +252,7 @@ const XLSX_HOME = [
   {
     g: "Font",
     rows: [
-      [{ cb: 1, ck: "home.font-name", l: "Font name", t: "Set the font name", list: FONT_NAME_LIST, w: 130 }, { cb: 1, ck: "home.font-size", l: "Font size", t: "Set the font size", list: FONT_SIZE_LIST, w: 52 }, it("home.bold", "bold", "Bold", "Bold (Ctrl+B)"), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)"), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)"), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)")],
+      [{ cb: 1, c: "home.font-name", l: "Font name", t: "Set the font name", list: FONT_NAME_LIST, w: 130 }, { cb: 1, c: "home.font-size", l: "Font size", t: "Set the font size", list: FONT_SIZE_LIST, w: 52 }, it("home.bold", "bold", "Bold", "Bold (Ctrl+B)"), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)"), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)"), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)")],
       [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size")],
     ],
   },

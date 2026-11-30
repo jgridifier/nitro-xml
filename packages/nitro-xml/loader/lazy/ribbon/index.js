@@ -64,7 +64,9 @@ async function readSldSz(buf) {
       }
       pos += 46 + fnLen + exLen + cmLen;
     }
-  } catch {}
+  } catch (e) {
+    console.warn("[nitro-xml] could not read slide size from presentation.xml:", e);
+  }
   return null;
 }
 

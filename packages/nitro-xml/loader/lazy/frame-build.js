@@ -126,7 +126,12 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   const result =
     type === "mut-frame" ? lightMutResult(extra.result) : extra.result;
   let snapshot = null;
-  try { snapshot = JSON.parse(handle.shellAction?.("host-position", "") || "null"); } catch {}
+  try {
+    snapshot = JSON.parse(handle.shellAction?.("host-position", "") || "null");
+  } catch (e) {
+    // Older WASM builds predate the host-position action; degrade, but say so.
+    console.warn("[nitro-xml] host-position unavailable:", e);
+  }
   const positionReady = snapshot?._ready;
   if (snapshot) delete snapshot._ready;
   workerSelf.postMessage(

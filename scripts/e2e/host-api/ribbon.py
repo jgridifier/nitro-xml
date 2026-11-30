@@ -264,6 +264,36 @@ try:
             assert cleared['cfg'] is True and cleared['hostGrp'] is False, (fmt, 'ribbon = null did not clear', cleared)
             print(fmt, 'ribbon=null clear ok', flush=True)
 
+            # Catches: ribbon setter failures disappearing into empty promise catches.
+            page.evaluate("""() => {
+              window.__ribbonErrors = [];
+              window.__originalConsoleError = console.error;
+              console.error = (...args) => {
+                window.__ribbonErrors.push(args.map(String).join(" "));
+                window.__originalConsoleError(...args);
+              };
+              window.__originalSyncRibbon = el._emb.syncRibbon;
+              window.__originalShellAction = el.shellAction;
+              el._emb.syncRibbon = () => { throw new Error("embedded sync failure"); };
+              el.shellAction = () => Promise.reject(new Error("chrome refresh failure"));
+              el.ribbon = {add: []};
+            }""")
+            try:
+                page.wait_for_function('window.__ribbonErrors.some(e => e.includes("Failed to sync embedded ribbon") && e.includes("embedded sync failure"))')
+                page.evaluate('el.ribbon = null')
+                page.wait_for_function("""window.__ribbonErrors.some(e =>
+                  e.includes("Failed to reset embedded ribbon") && e.includes("embedded sync failure")) &&
+                  window.__ribbonErrors.some(e =>
+                  e.includes("Failed to refresh chrome after ribbon reset") && e.includes("chrome refresh failure"))""")
+                assert page.evaluate('window.__ribbonErrors.length') == 3
+            finally:
+                page.evaluate("""() => {
+                  console.error = window.__originalConsoleError;
+                  el._emb.syncRibbon = window.__originalSyncRibbon;
+                  el.shellAction = window.__originalShellAction;
+                }""")
+            print(fmt, 'all three async ribbon failures logged with context and cause', flush=True)
+
             # Filter known browser-permission errors that are not code bugs.
             real_errors = [e for e in errors if 'Clipboard' not in e]
             assert not real_errors, (fmt, real_errors)

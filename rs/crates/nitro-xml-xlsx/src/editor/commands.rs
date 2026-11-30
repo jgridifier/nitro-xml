@@ -47,6 +47,11 @@ pub enum MappedCommand {
     Unmapped,
 }
 
+/// Ids that capture the selection's cell styles for Format Painter (no edit).
+pub const FORMAT_COPY_IDS: &[&str] = &["home.format-painter", "home.format-copy"];
+/// Id that paints the captured styles over the selection.
+pub const FORMAT_PASTE_ID: &str = "home.format-paste";
+
 const FONT_SIZES: &[f64] = &[
     8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0, 72.0,
 ];

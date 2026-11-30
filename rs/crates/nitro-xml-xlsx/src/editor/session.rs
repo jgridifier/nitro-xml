@@ -20,7 +20,10 @@ use crate::model::{CellAddress, CellStyle};
 use crate::write::save_xlsx;
 
 use super::cell_editor::CellEditor;
-use super::commands::{map_chrome_command, paint_range, MappedCommand, SelectionTarget};
+use super::commands::{
+    map_chrome_command, paint_range, MappedCommand, SelectionTarget, FORMAT_COPY_IDS,
+    FORMAT_PASTE_ID,
+};
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
 use super::session_calc::{SessionCalculator, StepMode};
@@ -137,11 +140,11 @@ impl EditorSession {
             self.commit_edit()?;
         }
         match id {
-            "home.format-painter" | "home.format-copy" => {
+            _ if FORMAT_COPY_IDS.contains(&id) => {
                 self.painter = Some(self.capture_styles(target));
                 return Ok(ChromeEffect::Unmapped);
             }
-            "home.format-paste" => {
+            _ if id == FORMAT_PASTE_ID => {
                 let Some(tile) = self.painter.clone() else {
                     return Ok(ChromeEffect::Unmapped);
                 };
@@ -345,7 +348,10 @@ impl EditorSession {
         structure: bool,
     ) -> Result<(), EditError> {
         if id == "setCellStyle" {
-            self.last_style_range = args.get("range").and_then(|v| v.as_str()).map(str::to_owned);
+            self.last_style_range = args
+                .get("range")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
         }
         let (kind, scopes) = op_meta(id, &args, structure);
         // No engine at open: allocate only when a command first needs calculation.

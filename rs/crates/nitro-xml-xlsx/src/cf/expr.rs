@@ -407,12 +407,7 @@ fn excel_month(serial: f64) -> Option<u32> {
 }
 
 fn chrono_lite_month() -> u32 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let days = (secs / 86400) as i64;
+    let days = crate::clock::unix_secs().div_euclid(86_400);
     // Unix epoch → Excel serial (date1904=false): 25569 = 1970-01-01.
     excel_month((days + 25569) as f64).unwrap_or(1)
 }

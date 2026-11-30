@@ -185,7 +185,7 @@ fn guides_axis(
     let gap_marker = |a: &Span, b: &Span| {
         // `a` ends where `b` begins; the marker runs through the middle of their shared rows.
         let c = (a.clo.max(b.clo) + a.chi.min(b.chi)) / 2.0;
-        let g = if horizontal {
+        if horizontal {
             Guide {
                 gap: true,
                 x1: a.hi,
@@ -201,8 +201,7 @@ fn guides_axis(
                 x2: c,
                 y2: b.lo,
             }
-        };
-        g
+        }
     };
     let l = neighbour(others, m, true, None);
     let r = neighbour(others, m, false, None);

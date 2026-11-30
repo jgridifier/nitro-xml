@@ -69,6 +69,8 @@ try {
 await this._ao();
 if (opts.position && this.setPosition) await this.setPosition(opts.position);
 } finally { this._openingPosition = false; }
+// The observer's first callback fires before the document exists; size from the real box now.
+this._fit();
 this._tick();
 if (opts.focus || this.autofocus) this._v?.focus();
 } catch (e) { this._fail(e); throw e; }
@@ -173,7 +175,11 @@ this._tick();
 { passive: !this._wp },
 );
 if (typeof ResizeObserver !== "undefined") {
-this._ro = new ResizeObserver(() => {
+this._ro = new ResizeObserver(() => this._fit());
+this._ro.observe(this._v);
+}
+}
+_fit() {
 if (!this._d) return;
 if (this._openingPosition) return;
 const d = window.devicePixelRatio || 1;
@@ -190,9 +196,6 @@ height: h,
 dpr: d,
 });
 this._tick();
-});
-this._ro.observe(this._v);
-}
 }
 _tick() {
 if (this._openingPosition) return;

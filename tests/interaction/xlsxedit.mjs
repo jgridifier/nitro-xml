@@ -48,6 +48,28 @@ const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).f
 
 const CHECKS = [
 	{
+		id: 'xlsx.grid-fills-element-without-host-resize',
+		// Catches: #636 grid sized before the element had a box (~767 px of a full-width element) until a window resize; the host never pushes a Resize event here.
+		fn: async (page) => {
+			const r = await page.evaluate(async () => {
+				const { GRID_CSS } = await import('./xlsx-grid-css.js');
+				const el = document.createElement('nitro-xlsx');
+				el.style.cssText = 'height:640px';
+				document.body.replaceChildren(el);
+				const st = document.createElement('style');
+				st.textContent = GRID_CSS;
+				el.shadowRoot.append(st);
+				await el.loadBuffer(await (await fetch('./samples/sample.xlsx')).arrayBuffer(), 'sample.xlsx');
+				for (let i = 0; i < 60 && !el.shadowRoot.querySelector('.xg-q-main'); i++) await new Promise((f) => setTimeout(f, 100));
+				await new Promise((f) => setTimeout(f, 500));
+				const q = el.shadowRoot.querySelector('.xg-q-main');
+				return { qw: q ? q.getBoundingClientRect().width : 0, vw: window.innerWidth };
+			});
+			// The row-header gutter and scrollbar take a few dozen px; 767 of 1280 must not pass.
+			return r.qw >= r.vw - 80 ? '' : `grid quadrant ${r.qw}px of ${r.vw}px element`;
+		},
+	},
+	{
 		id: 'xlsx.ribbon-insert-delete-rows-columns',
 		// Catches: Insert/Delete rows and columns missing from the Excel ribbon (or dead), or acting on one line when several are selected.
 		fn: async (page) => {

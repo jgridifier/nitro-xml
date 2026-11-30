@@ -327,7 +327,10 @@ impl Handle {
             alt_key: alt,
             shift_key: shift,
         };
-        match self.editor.match_shortcut(&ev, mac) {
+        match self
+            .editor
+            .match_shortcut(&ev, mac, self.shell.format.as_str())
+        {
             Some(m) => {
                 let mut out = serde_json::Map::new();
                 if let Some(c) = m.command {

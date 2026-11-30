@@ -112,7 +112,11 @@ fn set_all(target: &mut Value, values: &Map<String, Value>) {
 }
 
 /// Replace the direct formatting of every run and the paragraph with `format`.
-pub fn paint(host: &mut DocxHost, block_index: usize, format: &CopiedFormat) -> Result<(), EditError> {
+pub fn paint(
+    host: &mut DocxHost,
+    block_index: usize,
+    format: &CopiedFormat,
+) -> Result<(), EditError> {
     let block = host.paragraph_mut(block_index).map_err(other)?;
     reset(block, PARAGRAPH_KEYS);
     reset(block, &["style", "numbering"]);

@@ -50,23 +50,36 @@ export function createPainter({ el, act, sync }) {
     true,
   );
 
+  let arming = null;
+  let stickyWanted = false;
   return {
     get armed() {
       return mode !== "off";
     },
     /** Button press: arm (copy), double-click to stick, or press again to cancel. */
-    async press(detail) {
+    press(detail) {
+      if (arming) {
+        // The double-click's second press lands while the first press is still copying.
+        if (detail >= 2) stickyWanted = true;
+        return arming;
+      }
       if (mode !== "off") {
         if (detail >= 2) return set("sticky");
         return cancel();
       }
-      try {
-        await act("cmd", COPY);
-      } catch (e) {
-        el._emitError(e);
-        return;
-      }
-      set("once");
+      stickyWanted = false;
+      arming = (async () => {
+        try {
+          await act("cmd", COPY);
+        } catch (e) {
+          el._emitError(e);
+          return;
+        } finally {
+          arming = null;
+        }
+        set(stickyWanted ? "sticky" : "once");
+      })();
+      return arming;
     },
   };
 }

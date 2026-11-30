@@ -205,7 +205,6 @@ impl EditableElement {
             table: None,
             table_authored: false,
             image_png: None,
-        text_format_cleared: false,
             text_format_cleared: false,
         }
     }

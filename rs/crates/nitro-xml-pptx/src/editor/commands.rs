@@ -132,8 +132,18 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.move-slide-to", "Move Slide To", None, true),
     pptx_cmd!("home.delete-slide", "Delete Slide", None, true),
     pptx_cmd!("home.format-painter", "Format Painter", None, false),
-    pptx_cmd!("home.format-copy", "Copy Formatting", Some("Ctrl+Shift+C"), false),
-    pptx_cmd!("home.format-paste", "Paste Formatting", Some("Ctrl+Shift+V"), true),
+    pptx_cmd!(
+        "home.format-copy",
+        "Copy Formatting",
+        Some("Ctrl+Shift+C"),
+        false
+    ),
+    pptx_cmd!(
+        "home.format-paste",
+        "Paste Formatting",
+        Some("Ctrl+Shift+V"),
+        true
+    ),
     pptx_cmd!("home.clear-formats", "Clear All Formatting", None, true),
 ];
 
@@ -243,7 +253,7 @@ impl PptxCommandSurface {
                 };
                 session
                     .run(label, ChangeKind::Format, vec![EditScope::Workbook], |h| {
-                        h.paint_text_format(slide, Some(element_id.as_str()), None, format.as_ref())
+                        h.paint_text_format(slide, Some(element_id), None, format.as_ref())
                             .map_err(|message| EditError::Other { message })
                     })
                     .map(|_| ())

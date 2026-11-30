@@ -135,8 +135,18 @@ pub const DOCX_EDITOR_COMMANDS: &[CommandMeta] = &[
     word_cmd!("cut", "Cut", Some("Ctrl+X"), true),
     word_cmd!("copy", "Copy", Some("Ctrl+C"), false),
     word_cmd!("format-painter", "Format Painter", None, false),
-    word_cmd!("format-copy", "Copy Formatting", Some("Ctrl+Shift+C"), false),
-    word_cmd!("format-paste", "Paste Formatting", Some("Ctrl+Shift+V"), true),
+    word_cmd!(
+        "format-copy",
+        "Copy Formatting",
+        Some("Ctrl+Shift+C"),
+        false
+    ),
+    word_cmd!(
+        "format-paste",
+        "Paste Formatting",
+        Some("Ctrl+Shift+V"),
+        true
+    ),
     word_cmd!("clear-formats", "Clear All Formatting", None, true),
 ];
 

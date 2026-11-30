@@ -317,7 +317,10 @@ pub fn paint_range(target: &SelectionTarget, tile: &Value) -> String {
     if !single {
         return style_range(target);
     }
-    let start = CellAddress { row: target.row, col: target.col };
+    let start = CellAddress {
+        row: target.row,
+        col: target.col,
+    };
     let end = CellAddress {
         row: target.row + rows - 1,
         col: target.col + cols - 1,

@@ -767,7 +767,10 @@ pub fn clear_text_format(el: &mut EditableElement) -> Result<(), String> {
 pub fn paint_text_format(el: &mut EditableElement, format: &TextFormat) -> Result<(), String> {
     clear_text_format(el)?;
     let mut style = format.style.clone();
-    let fit = el.text_style.as_ref().map(|s| (s.auto_fit, s.auto_fit_mode.clone()));
+    let fit = el
+        .text_style
+        .as_ref()
+        .map(|s| (s.auto_fit, s.auto_fit_mode.clone()));
     if let Some((auto_fit, mode)) = fit {
         style.auto_fit = auto_fit;
         style.auto_fit_mode = mode;
@@ -1144,7 +1147,10 @@ mod painter_tests {
         assert_eq!(style.font_size, Some(32.0));
         assert_eq!(style.color.as_deref(), Some("C00000"));
         assert_eq!(target.text_segments[0].align.as_deref(), Some("center"));
-        assert!(target.text_format_cleared, "writer strips old rPr before authoring");
+        assert!(
+            target.text_format_cleared,
+            "writer strips old rPr before authoring"
+        );
 
         clear_text_format(&mut target).expect("clear");
         assert_eq!(target.text_style, Some(TextStyleSnap::default()));

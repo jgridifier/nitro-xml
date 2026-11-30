@@ -337,7 +337,9 @@ pub fn set_range_styles(
                 .cloned()
                 .flatten();
             let next = match tile {
-                Some(style) => intern_style(&mut host.workbook.styles, &mut host.style_cache, style),
+                Some(style) => {
+                    intern_style(&mut host.workbook.styles, &mut host.style_cache, style)
+                }
                 None => 0,
             };
             let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;

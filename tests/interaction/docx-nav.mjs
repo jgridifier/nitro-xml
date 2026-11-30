@@ -310,6 +310,9 @@ async function run() {
 				const st = document.querySelector('.nav-srch-st');
 				return st && st.textContent.trim() !== '';
 			}, null, { timeout: 5000 });
+			await page.waitForSelector('.nav-res-item mark', { timeout: 5000 });
+			const hits = await page.$$eval('.nav-res-item', (els) => els.map((e) => e.textContent));
+			if (!hits.length || !hits.every((t) => /nitro/i.test(t))) throw new Error(`results list should show Nitro hits: ${JSON.stringify(hits)}`);
 			await page.close();
 		});
 
@@ -402,6 +405,8 @@ async function run() {
 			await page.screenshot({ path: join(SHOTS, `pages-${vp.width}x${vp.height}.png`) });
 			await page.keyboard.press('Control+f');
 			await page.waitForFunction(() => document.activeElement === document.querySelector('.nav-srch input'));
+			await page.fill('.nav-srch input', 'Nitro');
+			await page.waitForSelector('.nav-res-item', { timeout: 8000 });
 			await page.screenshot({ path: join(SHOTS, `results-${vp.width}x${vp.height}.png`) });
 			await c.close();
 			ok(`screenshots ${vp.width}x${vp.height}`);

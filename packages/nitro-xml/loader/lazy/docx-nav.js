@@ -205,7 +205,49 @@ export function mountNavPane(opts) {
       const hasResults = f.count > 0;
       prevBtn.disabled = !hasResults;
       nextBtn.disabled = !hasResults;
+      renderResults(f, query);
     }
+  }
+
+  function renderResults(f, query) {
+    const frag = document.createDocumentFragment();
+    const needle = query.toLowerCase();
+    (f.matches || []).forEach((m, i) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'nav-res-item';
+      b.setAttribute('role', 'listitem');
+      if (i === f.index) b.setAttribute('aria-current', 'true');
+      const at = m.text.toLowerCase().indexOf(needle);
+      if (at < 0) b.textContent = m.text;
+      else {
+        const mk = document.createElement('mark');
+        mk.textContent = m.text.slice(at, at + query.length);
+        b.append(m.text.slice(0, at), mk, m.text.slice(at + query.length));
+      }
+      b.addEventListener('click', () => void report(gotoResult(i)));
+      frag.appendChild(b);
+    });
+    resList.replaceChildren(frag);
+  }
+
+  /** Step the engine's find cursor to result `to` by the shortest direction. */
+  async function gotoResult(to) {
+    const r = await act('ui');
+    const f = r.ui.find;
+    const n = f.count;
+    const from = f.index ?? 0;
+    const fwd = (to - from + n) % n;
+    const back = n - fwd;
+    for (let k = fwd <= back ? fwd : back; k > 0; k--) await act(fwd <= back ? 'find-next' : 'find-prev');
+    const after = await act('ui');
+    renderResults(after.ui.find, lastQuery);
+  }
+
+  async function stepFind(action) {
+    await act(action);
+    const r = await act('ui');
+    renderResults(r.ui.find, lastQuery);
   }
 
   async function closeFindPane() {
@@ -230,7 +272,7 @@ export function mountNavPane(opts) {
   srchInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      void report(act(e.shiftKey ? 'find-prev' : 'find-next'));
+      void report(stepFind(e.shiftKey ? 'find-prev' : 'find-next'));
     } else if (e.key === 'Escape') {
       e.preventDefault();
       void report(closeFindPane());
@@ -239,8 +281,8 @@ export function mountNavPane(opts) {
   });
   srchInput.addEventListener('keyup', (e) => e.stopPropagation());
 
-  nextBtn.addEventListener('click', () => void report(act('find-next')));
-  prevBtn.addEventListener('click', () => void report(act('find-prev')));
+  nextBtn.addEventListener('click', () => void report(stepFind('find-next')));
+  prevBtn.addEventListener('click', () => void report(stepFind('find-prev')));
   closeBtn.addEventListener('click', () => void report(closeFindPane()));
 
   function focusResultsSearch() {

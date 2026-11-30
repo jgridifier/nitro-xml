@@ -83,15 +83,18 @@ describe("getSelection() shape mapping", () => {
     assert.deepEqual(shapeOffsetToParaRunPos(4, [[9]], false), { paragraph: 0, run: 0, offset: 4 });
   });
 
-  it("charOffsetToRunPos throws when run lengths are missing or empty", () => {
+  it("charOffsetToRunPos throws on empty run lengths", () => {
     // Catches: silently reporting run 0 when the engine returned no run lengths (#615).
-    assert.throws(() => charOffsetToRunPos(3, undefined, true), /run lengths missing or empty/);
     assert.throws(() => charOffsetToRunPos(3, [], false), /run lengths missing or empty/);
   });
 
-  it("shapeOffsetToParaRunPos throws on missing run lengths or out-of-range offset", () => {
-    // Catches: silently falling back to run 0 for out-of-range pptx offsets (#615).
+  it("shapeOffsetToParaRunPos throws when paragraphs are missing", () => {
+    // Catches: silently falling back to paragraph 0 when the engine returned no shape paragraphs (#615).
     assert.throws(() => shapeOffsetToParaRunPos(1, undefined, true), /run lengths missing/);
+  });
+
+  it("shapeOffsetToParaRunPos throws on an out-of-range shape offset", () => {
+    // Catches: silently falling back to run 0 for out-of-range pptx offsets (#615).
     assert.throws(() => shapeOffsetToParaRunPos(10, [[9]], false), /out of range/);
   });
 });

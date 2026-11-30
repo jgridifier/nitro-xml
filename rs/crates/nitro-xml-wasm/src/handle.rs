@@ -737,6 +737,9 @@ impl Handle {
         if op == "docx-sel-delete" {
             return self.docx_sel_delete(arg);
         }
+        if matches!(op, "docx-link-info" | "docx-link-set" | "docx-link-remove") {
+            return self.docx_link_op(op, arg);
+        }
         if op == "pptx-caret" {
             return self.pptx_caret_op(arg);
         }
@@ -1835,6 +1838,53 @@ impl Handle {
         } else {
             Ok("{}".into())
         }
+    }
+
+    /// Insert-link box ops (#558). `docx-link-info` reads; `docx-link-set` / `docx-link-remove`
+    /// edit as one undo step and repaint. arg: target spec (`caret`, `sel:...`, `run:bid:i`), or
+    /// for set a JSON object `{ "spec", "href"|"headingBlock", "text", "tooltip" }`.
+    fn docx_link_op(&mut self, op: &str, arg: &str) -> Result<String, JsValue> {
+        let bad = |m: String| JsValue::from(OoxmlError::with_code("bad_link", m));
+        if self.docx.is_none() {
+            return Err(bad("links need a Word document".into()));
+        }
+        if self.editor.read_only() {
+            return Err(bad("the document is read-only".into()));
+        }
+        let docx = self.docx.as_mut().expect("checked above");
+        docx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        if op == "docx-link-info" {
+            let spec = if arg.is_empty() { "caret" } else { arg };
+            return docx
+                .link_info(spec)
+                .map(|v| v.to_string())
+                .map_err(|e| bad(e));
+        }
+        let applied = if op == "docx-link-set" {
+            let payload: serde_json::Value =
+                serde_json::from_str(arg).map_err(|e| bad(e.to_string()))?;
+            let spec = payload
+                .get("spec")
+                .and_then(|s| s.as_str())
+                .unwrap_or("caret")
+                .to_owned();
+            docx.link_set(&spec, &payload)
+        } else {
+            docx.link_remove(if arg.is_empty() { "caret" } else { arg })
+        };
+        applied.map_err(bad)?;
+        let k = self.docx.as_mut().and_then(|d| d.caret_json());
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let (Some(k_val), Some(obj)) = (k, payload.as_object_mut()) {
+            obj.insert("k".into(), k_val);
+        }
+        Ok(payload.to_string())
     }
 
     /// Get or set the pptx text caret position within a shape (#561).

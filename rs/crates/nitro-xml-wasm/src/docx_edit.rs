@@ -2,7 +2,11 @@
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
 use nitro_xml_docx::edit::host::DocxHost;
-use nitro_xml_docx::edit::{join_paragraph, text::delete_text};
+use nitro_xml_docx::edit::link::{self, link_at, link_span, set_link};
+use nitro_xml_docx::edit::{
+    join_paragraph,
+    text::{delete_text, insert_text},
+};
 use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
 
@@ -546,6 +550,158 @@ impl DocxState {
             }
         }
         self.caret_json()
+    }
+
+    /// Resolve a link target spec to `(block, start, end)` byte offsets (`start == end` = caret).
+    /// Specs: `caret`, `sel:bid1:s1:t1:bid2:s2:t2`, `run:bid:runIndex`.
+    fn link_target(&mut self, spec: &str) -> Result<(usize, usize, usize), String> {
+        if let Some(rest) = spec.strip_prefix("run:") {
+            let (bid, run) = rest.rsplit_once(':').ok_or("bad run spec")?;
+            let run: usize = run.parse().map_err(|_| "bad run index")?;
+            let edit = self.edit.as_ref().ok_or("no edit session")?;
+            let bi = edit
+                .session
+                .host
+                .blocks
+                .iter()
+                .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid))
+                .ok_or("block not found")?;
+            let runs = edit.session.host.blocks[bi]
+                .get("runs")
+                .and_then(|r| r.as_array())
+                .ok_or("block has no runs")?;
+            let at: usize = runs
+                .iter()
+                .take(run)
+                .map(|r| r.get("text").and_then(|t| t.as_str()).map_or(0, str::len))
+                .sum();
+            return Ok((bi, at, at));
+        }
+        if let Some(rest) = spec.strip_prefix("sel:") {
+            let p: Vec<&str> = rest.splitn(6, ':').collect();
+            if p.len() < 6 {
+                return Err("bad selection".into());
+            }
+            let n = |i: usize| {
+                p[i].parse::<usize>()
+                    .map_err(|_| "bad selection".to_string())
+            };
+            let (bi1, off1) = self
+                .view_to_block(p[0], n(1)?, n(2)?)
+                .ok_or("selection start not found")?;
+            let (bi2, off2) = self
+                .view_to_block(p[3], n(4)?, n(5)?)
+                .ok_or("selection end not found")?;
+            if bi1 != bi2 {
+                return Err("Select text within one paragraph to make a link".into());
+            }
+            return Ok((bi1, off1.min(off2), off1.max(off2)));
+        }
+        let (bi, off, _) = self.caret_paragraph().ok_or("no caret")?;
+        Ok((bi, off, off))
+    }
+
+    /// What the Insert link box needs: selected text, the link there (if any), and headings.
+    pub fn link_info(&mut self, spec: &str) -> Result<Value, String> {
+        let (bi, start, end) = self.link_target(spec)?;
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        let host = &edit.session.host;
+        let text = paragraph_text(host.blocks.get(bi).ok_or("block not found")?);
+        let existing = link_at(host, bi, start);
+        let selected = if start == end {
+            String::new()
+        } else {
+            text.get(start..end).unwrap_or("").to_owned()
+        };
+        let headings: Vec<Value> = host
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| {
+                let style = b.get("style").and_then(|s| s.as_str())?;
+                let level = style
+                    .strip_prefix("Heading")
+                    .or_else(|| style.strip_prefix("heading"))
+                    .and_then(|n| n.trim().parse::<u32>().ok())
+                    .or_else(|| (style == "Title").then_some(0))?;
+                let t = paragraph_text(b);
+                (!t.trim().is_empty()).then(|| {
+                    serde_json::json!({
+                        "block": i, "text": t, "level": level,
+                        "bookmarks": b.get("bookmarks").cloned().unwrap_or(Value::Null),
+                    })
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "block": bi, "start": start, "end": end,
+            "text": selected, "link": existing, "headings": headings,
+        }))
+    }
+
+    /// Insert or edit a link as one undo step. `payload`: `href` or `headingBlock`, `text`, `tooltip`.
+    pub fn link_set(&mut self, spec: &str, payload: &Value) -> Result<(), String> {
+        let (bi, start, end) = self.link_target(spec)?;
+        let want_text = payload
+            .get("text")
+            .and_then(|t| t.as_str())
+            .map(str::to_owned);
+        let mut args = serde_json::Map::new();
+        for key in ["href", "headingBlock", "tooltip"] {
+            if let Some(v) = payload.get(key) {
+                args.insert(key.into(), v.clone());
+            }
+        }
+        let args = Value::Object(args);
+        self.typing = None;
+        let edit = self.edit.as_mut().ok_or("no edit session")?;
+        let (new_end, _) = edit
+            .session
+            .batch("setLink", |h: &mut DocxHost| {
+                let existing = link_span(h, bi, start).ok();
+                let (mut s, mut e) = (start, end);
+                if s == e {
+                    if let Some((ls, le)) = existing {
+                        (s, e) = (ls, le);
+                    }
+                }
+                let current = paragraph_text(&h.blocks[bi]);
+                let current_sel = current.get(s..e).unwrap_or("").to_owned();
+                if let Some(t) = want_text.as_deref().filter(|t| !t.is_empty()) {
+                    if t != current_sel {
+                        if s < e {
+                            delete_text(h, bi, s, e)?;
+                        }
+                        insert_text(h, bi, s, t)?;
+                        e = s + t.len();
+                    }
+                }
+                if s == e {
+                    return Err(nitro_xml::opc::edit::EditError::Other {
+                        message: "Enter the text to display".into(),
+                    });
+                }
+                let link_value = link::link_from_args(h, &args)?;
+                set_link(h, bi, s, e, Some(link_value))?;
+                Ok(e)
+            })
+            .map_err(|e| e.to_string())?;
+        edit.set_caret_block(bi, new_end);
+        Ok(())
+    }
+
+    /// Remove the link under the caret / selection / run as one undo step.
+    pub fn link_remove(&mut self, spec: &str) -> Result<(), String> {
+        let (bi, start, end) = self.link_target(spec)?;
+        self.typing = None;
+        let edit = self.edit.as_mut().ok_or("no edit session")?;
+        edit.session
+            .batch("removeLink", |h: &mut DocxHost| {
+                set_link(h, bi, start, end, None)
+            })
+            .map_err(|e| e.to_string())?;
+        edit.set_caret_block(bi, end.max(start));
+        Ok(())
     }
 
     /// Re-layout the painted document from the bytes a save would produce.

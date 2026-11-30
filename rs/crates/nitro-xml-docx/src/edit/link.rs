@@ -212,7 +212,7 @@ pub fn set_link(
 }
 
 /// Link for the `setLink` command args: `href` (validated) or `headingBlock` (bookmark target).
-fn link_from_args(host: &mut DocxHost, args: &Value) -> Result<Value, EditError> {
+pub fn link_from_args(host: &mut DocxHost, args: &Value) -> Result<Value, EditError> {
     let tooltip = args
         .get("tooltip")
         .and_then(|t| t.as_str())

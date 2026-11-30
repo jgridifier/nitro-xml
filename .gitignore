@@ -61,3 +61,5 @@ tests/a11y/node_modules/
 tests/bidi/out/
 tests/text/out/
 tests/interaction/out/
+__pycache__/
+*.pyc

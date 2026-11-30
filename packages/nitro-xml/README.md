@@ -188,10 +188,11 @@ Returns a snapshot of the current selection (#561). Call after loading
 completes and after the user's selection gesture. No `nitro-selectionchange`
 event is emitted, and reading the selection never marks the document dirty.
 
-<<<<<<< HEAD
-- **DOCX**: the caret only. Returns `start`/`end` `{paragraph, run, offset}` at
-  the caret (`offset` counts code points from the paragraph start, `run` is `0`),
-  `text: ""` and `collapsed: true`. With no caret, `start`/`end` are `null`.
+- **DOCX**: the caret position or a text range. Returns `start`/`end`
+  `{paragraph, run, offset}` (zero-based paragraph, run within that paragraph,
+  and code-point offset within that run). `collapsed: true` = caret only,
+  `text: ""`; `collapsed: false` = drag / Shift+Arrow selection with `text`
+  filled. With no caret, `start`/`end` are `null`.
 - **XLSX**: `{format, sheet, sheetIndex, range, anchor, values, truncated, ranges}`.
   `values` holds the stored cell values row by row of the first selected range:
   numbers, strings, booleans, error text such as `"#DIV/0!"`, or `null` for an
@@ -199,28 +200,10 @@ event is emitted, and reading the selection never marks the document dirty.
   are dropped and `truncated` is `true`. `ranges` lists every selected range
   (`{range, anchor, values, truncated}`), including extra ranges added with
   Ctrl/Cmd+click or Ctrl/Cmd+drag (when `range` is comma-separated).
-- **PPTX**: the clicked shape only. Returns its `shapeId`, `shapeName` and whole
-  `text`, with `textRange: null` and `collapsed: true`. With nothing selected,
-  the shape fields are `null`.
-
-**v0.2.0 limit:** in Word and PowerPoint, `getSelection()` returns the caret or the
-clicked shape only. It never reports a selected text range. Text-range selection
-is tracked in #561.
-=======
-- **DOCX**: the caret position or a text range. Returns `start`/`end`
-  `{paragraph, run, offset}` (zero-based paragraph, run within that paragraph,
-  and code-point offset within that run). `collapsed: true` = caret only,
-  `text: ""`; `collapsed: false` = drag / Shift+Arrow selection with `text`
-  filled. With no caret, `start`/`end` are `null`.
-- **XLSX**: `{format, sheet, sheetIndex, range, anchor, values, truncated}`.
-  `values` holds the stored cell values row by row: numbers, strings, booleans,
-  error text such as `"#DIV/0!"`, or `null` for an empty cell. At most 10,000
-  cells are returned; past that, whole rows are dropped and `truncated` is `true`.
 - **PPTX**: the clicked shape plus an optional text range within a text box.
   Returns `shapeId`, `shapeName` and whole shape `text`. When text is drag- or
   Shift+Arrow-selected inside a text box: `textRange: {text, start, end}` and
   `collapsed: false`. With nothing selected, shape fields are `null`.
->>>>>>> origin/main
 
 ```js
 const selection = await viewer.getSelection();

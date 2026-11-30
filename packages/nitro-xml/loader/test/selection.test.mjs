@@ -2,11 +2,8 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { rangeOf } from "../lazy/input-proxy.js";
-<<<<<<< HEAD
 import { parseSelectionString, rangeRef } from "../lazy/xlsx-selection.js";
-=======
 import { charOffsetToRunPos, shapeOffsetToParaRunPos } from "../lazy/s.js";
->>>>>>> origin/main
 
 describe("getSelection() shape mapping", () => {
   it("rangeOf maps single cell to 1×1 block (xlsxSel count gate)", () => {
@@ -61,13 +58,13 @@ describe("getSelection() shape mapping", () => {
     assert.equal(count2 > VALUES_CAP, true, "11000 cells MUST be truncated");
   });
 
-<<<<<<< HEAD
   it("parseSelectionString and rangeRef round-trip multi-range and whole-header refs", () => {
     // Catches: Ctrl+click multi-range or whole-column/row header refs being dropped or misformatted
     const parsed = parseSelectionString("B12:E19,C:C,3:5,1:1048576");
     assert.equal(parsed.length, 4);
     assert.deepEqual(parsed.map(rangeRef), ["B12:E19", "C:C", "3:5", "1:1048576"]);
-=======
+  });
+
   it("charOffsetToRunPos maps docx cross-run offsets to run-local indices", () => {
     // Catches: docx getSelection() hardcoding run=0 instead of mapping across runs (#615).
     const runs = [4, 2, 6, 5, 10, 28]; // "Bold" ", " "italic" " and " "underlined" " runs..."
@@ -107,6 +104,5 @@ describe("getSelection() shape mapping", () => {
   it("shapeOffsetToParaRunPos throws on an out-of-range shape offset", () => {
     // Catches: silently falling back to run 0 for out-of-range pptx offsets (#615).
     assert.throws(() => shapeOffsetToParaRunPos(10, [[9]], false), /out of range/);
->>>>>>> origin/main
   });
 });

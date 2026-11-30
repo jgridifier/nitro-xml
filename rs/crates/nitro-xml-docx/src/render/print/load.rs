@@ -657,13 +657,14 @@ mod incremental_layout_tests {
 
     #[test]
     fn block_capped_first_view_converges_to_full_model() {
-        // Catches: a flowing document (no hard page breaks) parsing every body block before
+        // Catches: a document whose hard-page-break limit is not reached parsing every body block before
         // first paint, and the capped first view leaving a different final pagination.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../fixtures/generated/docx/pages_500.docx");
-        let bytes = std::fs::read(&path).expect("pages_500 fixture");
+            .join("../../../fixtures/generated/docx/pages_100.docx");
+        let bytes = std::fs::read(&path).expect("pages_100 fixture");
         let mut first =
-            PrintSession::open_first_view(&bytes, 1, Some(FIRST_VIEW_BLOCK_CAP)).expect("first");
+            PrintSession::open_first_view(&bytes, usize::MAX, Some(FIRST_VIEW_BLOCK_CAP))
+                .expect("first");
         assert!(
             first.body_truncated,
             "flowing doc must stop at the block cap"

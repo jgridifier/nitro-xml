@@ -20,7 +20,7 @@ use crate::model::{
 use crate::number_format::js_number_string;
 use crate::view::anchors::anchor_to_pixel_box;
 use crate::view::metrics::{create_grid_metrics, GridMetrics, GridMetricsOptions};
-use crate::write::xml_out::{escape_attr, escape_text};
+use crate::write::xml_out::escape_text;
 
 use super::host::XlsxHost;
 
@@ -420,7 +420,7 @@ pub fn anchor_for_box(sheet: &ActiveWorksheet, x: i64, y: i64, w: i64, h: i64) -
     }
 }
 
-fn default_anchor(sheet: &ActiveWorksheet, range: &CellRange) -> DrawingAnchor {
+fn default_anchor(range: &CellRange) -> DrawingAnchor {
     let col = (range.end.col + 2).min(MAX_COL - DEFAULT_COLS);
     let mk = |row, col| DrawingMarker {
         row,
@@ -428,7 +428,6 @@ fn default_anchor(sheet: &ActiveWorksheet, range: &CellRange) -> DrawingAnchor {
         row_offset: 0,
         col_offset: 0,
     };
-    let _ = sheet;
     DrawingAnchor {
         from: mk(range.start.row, col),
         to: Some(mk(range.start.row + DEFAULT_ROWS, col + DEFAULT_COLS)),
@@ -497,7 +496,7 @@ pub fn insert_chart(
     };
     let (header_row, cat_col) = resolve_layout(sheet, &range).map_err(err)?;
     let id = host.next_chart_id;
-    let anchor = default_anchor(sheet, &range);
+    let anchor = default_anchor(&range);
     host.next_chart_id += 1;
     host.charts.push(InsertedChart {
         id,

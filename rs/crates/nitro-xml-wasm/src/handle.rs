@@ -1389,6 +1389,54 @@ impl Handle {
                 "editing is disabled",
             )));
         }
+        let args: serde_json::Value = serde_json::from_str(spec)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e.to_string())))?;
+        if matches!(
+            args["command"].as_str(),
+            Some("search.replaceOne" | "search.replaceAll")
+        ) && self.docx.is_none()
+        {
+            let all = args["command"] == "search.replaceAll";
+            let count = if let Some(xlsx) = self.xlsx.as_mut() {
+                xlsx.ensure_edit(&self.bytes)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                let count = xlsx
+                    .edit
+                    .as_mut()
+                    .expect("edit opened")
+                    .replace_text(&args, all)
+                    .map_err(|e| {
+                        JsValue::from(OoxmlError::with_code("edit_failed", e.to_string()))
+                    })?;
+                xlsx.sync_model_from_edit();
+                count
+            } else if let Some(pptx) = self.pptx.as_mut() {
+                pptx.ensure_edit(&self.bytes)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                let count = pptx
+                    .edit
+                    .as_mut()
+                    .expect("edit opened")
+                    .replace_text(&args, all)
+                    .map_err(|e| {
+                        JsValue::from(OoxmlError::with_code("edit_failed", e.to_string()))
+                    })?;
+                self.refresh_office_view()?;
+                self.sync_office_tabs();
+                process_frame(self);
+                count
+            } else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not opened",
+                )));
+            };
+            self.shell.touch_chrome_rest();
+            let mut payload: serde_json::Value = serde_json::from_str(&self.chrome_payload(false))
+                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e.to_string())))?;
+            payload["replaced"] = serde_json::json!(count);
+            return Ok(payload.to_string());
+        }
         if self.xlsx.is_some() {
             let xlsx = self
                 .xlsx
@@ -1729,6 +1777,12 @@ impl Handle {
         Self::insert_chrome_delta(&mut out, delta);
         out.insert("ui".into(), ui);
         out.insert("save".into(), serde_json::json!(save));
+        if let Some(edit) = self.docx.as_ref().and_then(|d| d.edit.as_ref()) {
+            out.insert(
+                "replaced".into(),
+                serde_json::json!(edit.commands.search.last_replaced),
+            );
+        }
         out.insert(
             "ribbonAction".into(),
             serde_json::json!(self.editor.commands.last_ribbon_action),

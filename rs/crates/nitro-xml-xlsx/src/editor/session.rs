@@ -61,6 +61,80 @@ impl EditorSession {
         }
     }
 
+    /// Replace literal, non-formula cell values as one history transaction.
+    pub fn replace_text(&mut self, args: &Value, all: bool) -> Result<usize, EditError> {
+        use crate::model::DumpCellValue;
+        use nitro_xml_opc::edit::search::TextSearch;
+        let search = TextSearch::from_args(args, all);
+        let mut changes = Vec::new();
+        let mut ordinal = 0;
+        let mut count = 0;
+        for (si, sheet) in self.session.host.sheets.iter().enumerate() {
+            for cell in &sheet.cells {
+                if cell.formula.is_some() {
+                    continue;
+                }
+                let mut text = match &cell.value {
+                    DumpCellValue::String(s) => s.clone(),
+                    DumpCellValue::Number(n) => n.to_string(),
+                    DumpCellValue::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_owned(),
+                    _ => continue,
+                };
+                let ranges: Vec<_> = search
+                    .ranges(&text)
+                    .into_iter()
+                    .filter(|_| {
+                        let selected = search.index.is_none_or(|i| i == ordinal);
+                        ordinal += 1;
+                        selected
+                    })
+                    .collect();
+                if ranges.is_empty() {
+                    continue;
+                }
+                count += ranges.len();
+                for range in ranges.into_iter().rev() {
+                    text.replace_range(range, search.replacement);
+                }
+                changes.push((si as u32, cell.row, cell.col, text));
+            }
+        }
+        if changes.is_empty() {
+            return Ok(0);
+        }
+        let scopes = changes
+            .iter()
+            .map(|(sheet, row, col, _)| EditScope::Cells {
+                sheet: *sheet,
+                ranges: vec![format!("R{row}C{col}")],
+            })
+            .collect();
+        let calc = self.calculator.get_or_insert_with(|| {
+            Box::new(Mutex::new(SessionCalculator::from_host(&self.session.host)))
+        });
+        self.session
+            .run("Replace", ChangeKind::Cells, scopes, |host| {
+                for (sheet, row, col, text) in &changes {
+                    crate::edit::cells::write_value(
+                        host,
+                        *sheet,
+                        *row,
+                        *col,
+                        &crate::numfmt::CellValue::Text(text.clone()),
+                    )?;
+                }
+                Ok(())
+            })?;
+        if let Some(step) = self.session.history.done().last() {
+            calc.get_mut().expect("calculator lock").after_step(
+                &mut self.session.host,
+                &crate::edit::editor_step_from_history(step),
+                StepMode::Apply,
+            );
+        }
+        Ok(count)
+    }
+
     pub fn host(&self) -> &XlsxHost {
         &self.session.host
     }

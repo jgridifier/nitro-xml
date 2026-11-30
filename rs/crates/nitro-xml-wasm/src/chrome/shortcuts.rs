@@ -561,6 +561,7 @@ const OFFICE_SHORTCUTS: &[Shortcut] = &[
 
 /// Word paragraph shortcuts; each id is the ribbon command of the same name.
 const WORD_SHORTCUTS: &[Shortcut] = &[
+    cmd(&["Mod+E"], "Center", "home.align-center"),
     cmd(&["Mod+L"], "Align Left", "home.align-left"),
     cmd(&["Mod+R"], "Align Right", "home.align-right"),
     cmd(&["Mod+J"], "Justify", "home.align-justify"),
@@ -701,8 +702,9 @@ mod tests {
 
     #[test]
     fn word_paragraph_keys_map_to_ribbon_commands() {
-        // Catches: Word paragraph shortcuts missing or mapped to a different command than the ribbon (#538).
+        // Catches: Word paragraph shortcuts (incl. Ctrl+E, #524) missing or mapped to a different command than the ribbon (#538).
         let table = [
+            ("e", "KeyE", false, "home.align-center"),
             ("l", "KeyL", false, "home.align-left"),
             ("r", "KeyR", false, "home.align-right"),
             ("j", "KeyJ", false, "home.align-justify"),

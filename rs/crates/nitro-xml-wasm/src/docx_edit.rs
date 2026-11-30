@@ -496,6 +496,13 @@ impl DocxState {
         (a != off).then(|| (bi, a.min(off), a.max(off)))
     }
 
+    /// Selected text, or None when collapsed.
+    pub fn selected_text(&mut self) -> Option<String> {
+        let (_, s, e) = self.selection()?;
+        let (_, _, text) = self.caret_paragraph()?;
+        Some(text[s..e].to_owned())
+    }
+
     /// The range a character-format toggle acts on: the selection, else the word at the caret.
     fn format_range(&mut self) -> Option<(usize, usize)> {
         if let Some((_, s, e)) = self.selection() {
@@ -514,6 +521,25 @@ impl DocxState {
             if let Some((s, e)) = word_range(&text, off) {
                 self.anchor = Some((self.block_id(bi), s));
                 self.place_caret(bi, e);
+            }
+        }
+        true
+    }
+
+    /// Triple-click: select the whole paragraph under the pointer.
+    pub fn select_paragraph_from_view(
+        &mut self,
+        block_id: &str,
+        before: usize,
+        total: usize,
+    ) -> bool {
+        if !self.set_caret_from_view(block_id, before, total) {
+            return false;
+        }
+        if let Some((bi, _, text)) = self.caret_paragraph() {
+            if !text.is_empty() {
+                self.anchor = Some((self.block_id(bi), 0));
+                self.place_caret(bi, text.len());
             }
         }
         true

@@ -10,7 +10,8 @@
  */
 const STYLE =
   ".nxc{position:absolute;z-index:5;pointer-events:none;width:1.5px;margin-left:-.75px;background:#000;" +
-  "animation:nxcb 1.06s steps(1) infinite;display:none}@keyframes nxcb{50%{opacity:0}}";
+  "animation:nxcb 1.06s steps(1) infinite;display:none}@keyframes nxcb{50%{opacity:0}}" +
+  ".nxs{position:absolute;z-index:4;pointer-events:none;background:Highlight;opacity:.35}";
 
 export function attach(el) {
   if (el._nxc) return;
@@ -31,6 +32,11 @@ export function attach(el) {
   bar.part = "caret";
   v.appendChild(bar);
 
+  const selLayer = document.createElement("div");
+  selLayer.className = "nxs-l";
+  selLayer.part = "selection";
+  v.appendChild(selLayer);
+  let selR = null; // { bid, s, e } rendered chars; null when collapsed
   let caret = null; // { bid, shown } shown = rendered chars before the caret in the block
   let lineStart = false; // caret sits at the start of a wrapped line (not the end of the previous)
   let goalX = null;
@@ -177,6 +183,29 @@ export function attach(el) {
     return boundaryRect(e.s, Math.max(0, Math.min(e.n, t - e.start)));
   };
 
+  /** Highlight rects for the selected rendered chars, one per span the range touches. */
+  const drawSel = () => {
+    selLayer.textContent = "";
+    if (!selR || el.readonly || listeners.signal.aborted) return;
+    const { list } = shownIndex(selR.bid);
+    const vr = v.getBoundingClientRect();
+    for (const e of list) {
+      const a = Math.max(selR.s, e.start) - e.start;
+      const b = Math.min(selR.e, e.start + e.n) - e.start;
+      if (a >= b) continue;
+      const r0 = boundaryRect(e.s, a);
+      const r1 = boundaryRect(e.s, b);
+      if (!r0.h) continue;
+      const box = document.createElement("div");
+      box.className = "nxs";
+      box.style.left = r0.x - vr.left + "px";
+      box.style.top = r0.top - vr.top + "px";
+      box.style.width = Math.max(0, r1.x - r0.x) + "px";
+      box.style.height = r0.h + "px";
+      selLayer.appendChild(box);
+    }
+  };
+
   // WebKit often reports a 0-height range on the same turn the page is replaced.
   // Hiding on that sample, then stopping after 40 frames, left the bar at display:none
   // for the rest of the click: frames spent on the previous root used up the budget, so
@@ -215,10 +244,23 @@ export function attach(el) {
       a.cancel();
       a.play();
     }
+    drawSel();
   };
 
-  const setFromK = (k, keepGoal) => {
+  const setSelFrom = (sel) => {
+    if (!sel) {
+      selR = null;
+      return;
+    }
+    const [bid, s0, e0, model] = sel;
+    const { total } = shownIndex(bid);
+    const off = Math.max(0, total - model);
+    selR = { bid, s: off + s0, e: off + e0 };
+  };
+
+  const setFromK = (k, keepGoal, sel) => {
     if (!keepGoal) goalX = null;
+    setSelFrom(sel);
     if (!k) {
       caret = null;
       return place(true);
@@ -231,17 +273,22 @@ export function attach(el) {
     place(true);
   };
 
-  const syncModel = async (hit) => {
-    const r = await el.shellAction("docx-caret", `${hit.bid}:${hit.shown}:${hit.total}`);
-    setFromK(r && r.k, true);
+  const syncModel = async (hit, mode = "") => {
+    const r = await el.shellAction("docx-caret", `${mode}${hit.bid}:${hit.shown}:${hit.total}`);
+    setFromK(r && r.k, true, r && r.s);
   };
+
+  // Pointer actions reach the model in order, so a drag never lands behind its own pointerdown.
+  let chain = Promise.resolve();
+  const queue = (fn) => (chain = chain.then(fn));
 
   /** Move the caret to a hit result: optimistic overlay first, then the model. */
   const commit = (hit) => {
     caret = { bid: hit.bid, shown: hit.shown };
     lineStart = hit.lineStart;
+    selR = null;
     place(true);
-    return syncModel(hit);
+    return queue(() => syncModel(hit));
   };
 
   const editable = () => el.readonly === false && el.document;
@@ -257,10 +304,34 @@ export function attach(el) {
       if (!line) return;
       goalX = null;
       reveal = false;
-      void commit(hitLine(line, e.clientX));
+      const hit = hitLine(line, e.clientX);
+      if (e.shiftKey) void queue(() => syncModel(hit, "E|"));
+      else void commit(hit);
+      dragFrom = e.shiftKey ? null : `${hit.bid}:${hit.shown}`;
     },
     true,
   );
+
+  // Drag from a press extends the selection to the pointer.
+  let dragFrom = null;
+  listen(v, "pointermove", (e) => {
+    if (dragFrom === null || !(e.buttons & 1) || !editable()) return;
+    const line = lineAt(e.clientX, e.clientY);
+    if (!line) return;
+    const hit = hitLine(line, e.clientX);
+    const at = `${hit.bid}:${hit.shown}`;
+    if (at === dragFrom) return;
+    dragFrom = at;
+    void queue(() => syncModel(hit, "E|"));
+  });
+  listen(v, "pointerup", () => { dragFrom = null; }, true);
+
+  // Double-click selects the word under the pointer, triple-click the paragraph.
+  listen(v, "click", (e) => {
+    if (e.button !== 0 || e.detail < 2 || e.detail > 3 || !editable()) return;
+    const line = lineAt(e.clientX, e.clientY);
+    if (line) void queue(() => syncModel(hitLine(line, e.clientX), e.detail === 2 ? "W|" : "P|"));
+  });
 
   let restoreKey;
   const wrapDoc = () => {
@@ -295,7 +366,7 @@ export function attach(el) {
         lineStart = false;
         d._nxCaretK = r.k || null;
         d._nxCaretTries = 0;
-        setFromK(r.k, false);
+        setFromK(r.k, false, r.s);
         if (bar.style.display === "block") d._nxCaretK = null;
       }
       return r;
@@ -307,6 +378,17 @@ export function attach(el) {
     (e) => {
       if (!editable()) return;
       wrapDoc();
+      if (e.shiftKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        const word = e.ctrlKey || e.metaKey ? "W" : "";
+        e.preventDefault();
+        e.stopPropagation();
+        reveal = true;
+        void queue(async () => {
+          const r = await el.shellAction("docx-caret", `X|${word}${e.key === "ArrowLeft" ? "L" : "R"}`);
+          setFromK(r && r.k, false, r && r.s);
+        });
+        return;
+      }
       const nav = ["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key);
       if (!nav || e.shiftKey || e.altKey || !caret) return;
       const cmd = e.ctrlKey || e.metaKey;
@@ -388,13 +470,13 @@ export function attach(el) {
     const r = await origAction(op, arg);
     if (op === "cmd" && editable()) {
       const c = await origAction("docx-caret", "");
-      setFromK(c && c.k, false);
+      setFromK(c && c.k, false, c && c.s);
     }
     return r;
   };
 
   el._detachCaret = () => {
     listeners.abort(); mo.disconnect(); resize?.disconnect(); restoreKey?.();
-    st.remove(); bar.remove(); el.shellAction = originalAction; el._nxc = 0;
+    st.remove(); bar.remove(); selLayer.remove(); el.shellAction = originalAction; el._nxc = 0;
   };
 }

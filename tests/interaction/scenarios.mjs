@@ -242,6 +242,34 @@ S('docx.select-dblclick-word', ['docx'], 'S2', 'Double-click selects one word', 
 	return st.bbox && st.bbox.w > 12 && st.bbox.w < 170 ? pass(`bbox w=${st.bbox.w}`) : fail(`bbox=${JSON.stringify(st.bbox)} (expect a single-word highlight 12..170px)`);
 });
 
+// Text of every rendered span whose computed style matches `prop` (bold: weight >= 700, italic: font-style).
+const docxStyled = (page, prop) => inEl(page, 'docx', (el, sr, p) => [...sr.querySelectorAll('.dve-print-line > span')]
+	.filter((n) => { const c = getComputedStyle(n); return p === 'bold' ? +c.fontWeight >= 700 : c.fontStyle === 'italic'; })
+	.map((n) => n.textContent), prop);
+
+S('docx.format-selected-word', ['docx'], 'S2', 'Ctrl+B on a double-clicked word bolds only that word; Ctrl+I after Ctrl+Shift+Left italicises only that word (#523)', async (ctx) => {
+	const { page } = ctx;
+	const r = await docxLine(page, 3);
+	const before = { b: await docxStyled(page, 'bold'), i: await docxStyled(page, 'italic') };
+	await page.mouse.dblclick(r.x + 60, midY(r));
+	await sleep(page, 300);
+	await page.keyboard.press('Control+b');
+	await sleep(page, 1200);
+	const bold = (await docxStyled(page, 'bold')).filter((t) => !before.b.includes(t));
+	await page.keyboard.press('Control+z');
+	await sleep(page, 800);
+	await page.mouse.click(r.x + 150, midY(r));
+	await sleep(page, 200);
+	await page.keyboard.press('Control+Shift+ArrowLeft');
+	await page.keyboard.press('Control+i');
+	await sleep(page, 1200);
+	const ital = (await docxStyled(page, 'italic')).filter((t) => !before.i.includes(t));
+	await ctx.shot('docx-format-word');
+	const one = (a) => a.length === 1 && a[0].trim().length > 0 && !/\s/.test(a[0].trim()) && a[0].length < 30;
+	const d = `bold=${JSON.stringify(bold)} italic=${JSON.stringify(ital)}`;
+	return one(bold) && one(ital) ? pass(d) : fail(d);
+});
+
 S('docx.select-triple-paragraph', ['docx'], 'S2', 'Triple-click selects the whole paragraph (both wrapped lines)', async (ctx) => {
 	const { page } = ctx;
 	const r2 = await docxLine(page, 2), r3 = await docxLine(page, 3);

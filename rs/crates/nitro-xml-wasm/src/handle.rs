@@ -757,7 +757,10 @@ impl Handle {
                 } else if self.pptx.is_some() {
                     self.copy_pptx_selection()?
                 } else if self.docx.is_some() {
-                    self.copy_docx_plain()
+                    match self.docx.as_mut().and_then(|d| d.selected_text()) {
+                        Some(selected) => selected,
+                        None => self.copy_docx_plain(),
+                    }
                 } else {
                     String::new()
                 };
@@ -1758,7 +1761,7 @@ impl Handle {
         }
         docx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-        // `W|`/`E|` prefix a pointer hit: select the word there / extend the selection to it.
+        // `W|`/`P|`/`E|` prefix a pointer hit: select the word / paragraph there, or extend the selection to it.
         // `X|L`, `X|R`, `X|WL`, `X|WR` are Shift(+Ctrl)+Arrow.
         if let Some(dir) = arg.strip_prefix("X|") {
             docx.extend_selection_by(dir);
@@ -1773,6 +1776,7 @@ impl Handle {
             if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
                 match mode {
                     "W" => docx.select_word_from_view(bid, before, total),
+                    "P" => docx.select_paragraph_from_view(bid, before, total),
                     "E" => docx.extend_from_view(bid, before, total),
                     _ => docx.set_caret_from_view(bid, before, total),
                 };

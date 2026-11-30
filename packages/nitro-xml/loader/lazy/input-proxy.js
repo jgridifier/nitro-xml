@@ -266,8 +266,11 @@ export function attach(el) {
       if (!editingCell()) void cutCells();
       return;
     }
-    const viaKey = performance.now() - cutKeyAt < 400; // Ctrl+X already reached the keydown path
-    void copyOut().then(() => !viaKey && enqueue(() => key("Delete").then(() => el._tick())));
+    // Ctrl+X reaches the keydown path only for pptx; the docx key path ignores Ctrl, so it deletes here,
+    // and only when there was a selection to cut (an empty copy must not delete the next character).
+    const docx = el.localName === "nitro-docx";
+    const viaKey = !docx && performance.now() - cutKeyAt < 400;
+    void copyOut().then((r) => (docx ? !!(r && r.c) : !viaKey) && enqueue(() => key("Delete").then(() => el._tick())));
   });
   listen(ta, "paste", (e) => {
     if (!editable()) return;

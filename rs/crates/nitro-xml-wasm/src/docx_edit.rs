@@ -2,6 +2,7 @@
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
 use nitro_xml_docx::edit::host::DocxHost;
+use nitro_xml_docx::edit::text::CellRef;
 use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
 
@@ -34,6 +35,54 @@ fn paragraph_text(block: &Value) -> String {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn cell_paragraph(table: &Value, cell: CellRef) -> Option<&Value> {
+    table
+        .get("rows")?
+        .get(cell.row)?
+        .get(cell.col)?
+        .get("paragraphs")?
+        .get(cell.para)
+}
+
+/// The table block and cell holding the paragraph whose model id is `id`.
+fn find_cell_paragraph(blocks: &[Value], id: &str) -> Option<(usize, CellRef)> {
+    for (bi, block) in blocks.iter().enumerate() {
+        if block.get("type").and_then(|t| t.as_str()) != Some("table") {
+            continue;
+        }
+        let rows = block.get("rows").and_then(|r| r.as_array())?;
+        for (row, cells) in rows.iter().enumerate() {
+            for (col, c) in cells.as_array().into_iter().flatten().enumerate() {
+                let paras = c.get("paragraphs").and_then(|p| p.as_array());
+                let found = paras
+                    .into_iter()
+                    .flatten()
+                    .position(|p| p.get("id").and_then(|v| v.as_str()) == Some(id));
+                if let Some(para) = found {
+                    return Some((bi, CellRef { row, col, para }));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn cell_insert_spec(table: usize, cell: CellRef, offset: usize, text: &str) -> Value {
+    serde_json::json!({
+        "command": "insertCellText", "blockIndex": table,
+        "row": cell.row, "col": cell.col, "para": cell.para,
+        "offset": offset, "text": text,
+    })
+}
+
+fn cell_delete_spec(table: usize, cell: CellRef, start: usize, end: usize) -> Value {
+    serde_json::json!({
+        "command": "deleteCellText", "blockIndex": table,
+        "row": cell.row, "col": cell.col, "para": cell.para,
+        "start": start, "end": end,
+    })
 }
 
 fn prev_boundary(text: &str, mut off: usize) -> usize {
@@ -98,6 +147,9 @@ impl DocxState {
     /// Copy, cut, or paste the caret paragraph's plain text. Copy does not touch the package.
     /// Cut and paste are one history step each, so edit.undo restores the paragraph.
     fn clipboard_command(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        if let Some((tb, cell, off, text)) = self.cell_caret() {
+            return self.clipboard_in_cell(id, tb, cell, off, text);
+        }
         let (bi, off, text) = self
             .caret_paragraph()
             .ok_or_else(|| "no paragraph".to_string())?;
@@ -152,6 +204,103 @@ impl DocxState {
         }
     }
 
+    /// `clipboard_command` for a caret inside a table cell paragraph.
+    fn clipboard_in_cell(
+        &mut self,
+        id: &str,
+        tb: usize,
+        cell: CellRef,
+        off: usize,
+        text: String,
+    ) -> Result<OfficeEffect, String> {
+        let unchanged = |text: String| OfficeEffect::Clipboard {
+            text,
+            changed: false,
+        };
+        match id {
+            "copy" => {
+                self.text_clip = text.clone();
+                Ok(unchanged(text))
+            }
+            "cut" => {
+                self.text_clip = text.clone();
+                if text.is_empty() {
+                    return Ok(unchanged(text));
+                }
+                self.apply_edit_spec(&cell_delete_spec(tb, cell, 0, text.len()).to_string())?;
+                self.set_cell_caret(tb, cell, 0);
+                Ok(OfficeEffect::Clipboard {
+                    text: self.text_clip.clone(),
+                    changed: true,
+                })
+            }
+            "paste" => {
+                let clip = self.text_clip.clone();
+                if clip.is_empty() {
+                    return Ok(unchanged(String::new()));
+                }
+                self.apply_edit_spec(&cell_insert_spec(tb, cell, off, &clip).to_string())?;
+                self.set_cell_caret(tb, cell, off + clip.len());
+                Ok(OfficeEffect::Applied)
+            }
+            _ => Err(format!("unknown clipboard command {id}")),
+        }
+    }
+
+    /// Typing, Backspace/Delete and Left/Right inside one table cell paragraph. Enter and joins
+    /// across cell paragraphs are not supported yet and leave the cell unchanged.
+    fn type_key_in_cell(
+        &mut self,
+        key: &str,
+        (tb, cell, off, text): (usize, CellRef, usize, String),
+    ) -> Result<KeyOutcome, String> {
+        let (kind, spec, to): (&str, Option<Value>, usize) = match key {
+            "ArrowLeft" => ("", None, prev_boundary(&text, off)),
+            "ArrowRight" => ("", None, next_boundary(&text, off)),
+            "Backspace" if off > 0 => {
+                let start = prev_boundary(&text, off);
+                ("del", Some(cell_delete_spec(tb, cell, start, off)), start)
+            }
+            "Delete" if off < text.len() => (
+                "del",
+                Some(cell_delete_spec(tb, cell, off, next_boundary(&text, off))),
+                off,
+            ),
+            "Enter" | "Backspace" | "Delete" => return Ok(KeyOutcome::Moved),
+            _ => (
+                "ins",
+                Some(cell_insert_spec(tb, cell, off, key)),
+                off + key.len(),
+            ),
+        };
+        let Some(spec) = spec else {
+            self.typing = None;
+            self.set_cell_caret(tb, cell, to);
+            return Ok(KeyOutcome::Moved);
+        };
+        let block_id = self.block_id(tb);
+        let continues = self.typing.as_ref().is_some_and(|t| {
+            t.kind == kind
+                && t.block_id == block_id
+                && t.offset == off
+                && Some(t.done_len) == self.done_len()
+        });
+        self.apply_edit_spec(&spec.to_string())?;
+        if continues {
+            if let Some(edit) = self.edit.as_mut() {
+                edit.session.history.merge_last_into_previous();
+            }
+        }
+        self.set_cell_caret(tb, cell, to);
+        self.typing = Some(Typing {
+            kind,
+            block_id,
+            offset: to,
+            done_len: self.done_len().unwrap_or(0),
+        });
+        Ok(KeyOutcome::Edited)
+    }
+
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
         self.apply_edit_spec(spec)
@@ -198,6 +347,9 @@ impl DocxState {
             );
         if ctrl || meta || alt || !known {
             return Ok(KeyOutcome::Ignored);
+        }
+        if let Some(at) = self.cell_caret() {
+            return self.type_key_in_cell(key, at);
         }
         let Some((bi, off, text)) = self.caret_paragraph() else {
             return Ok(KeyOutcome::Ignored);
@@ -376,13 +528,59 @@ impl DocxState {
     }
 
     fn set_caret(&mut self, bi: usize, off: usize) {
+        self.cell = None;
         if let Some(edit) = self.edit.as_mut() {
             edit.set_caret_block(bi, off);
         }
     }
 
+    fn set_cell_caret(&mut self, table: usize, cell: CellRef, off: usize) {
+        if let Some(edit) = self.edit.as_mut() {
+            edit.set_caret_block(table, off);
+            self.cell = Some(cell);
+        }
+    }
+
+    /// The caret's table cell paragraph (table block index, cell, clamped byte offset, text), when
+    /// the caret is in a cell that still exists (undo or structure edits can remove it).
+    fn cell_caret(&mut self) -> Option<(usize, CellRef, usize, String)> {
+        let cell = self.cell?;
+        let edit = self.edit.as_mut()?;
+        let tb = edit.print.caret.block_index;
+        let text = cell_paragraph(edit.session.host.blocks.get(tb)?, cell).map(paragraph_text);
+        let Some(text) = text else {
+            self.cell = None;
+            return None;
+        };
+        let mut off = edit.print.caret.offset.min(text.len());
+        while !text.is_char_boundary(off) {
+            off -= 1;
+        }
+        Some((tb, cell, off, text))
+    }
+
     /// `[block id, chars before the caret, chars in the paragraph]` for the loader's caret overlay.
     pub fn caret_json(&mut self) -> Option<serde_json::Value> {
+        if let Some((tb, cell, off, text)) = self.cell_caret() {
+            let id = self
+                .edit
+                .as_ref()?
+                .session
+                .host
+                .blocks
+                .get(tb)
+                .and_then(|t| {
+                    cell_paragraph(t, cell)?
+                        .get("id")?
+                        .as_str()
+                        .map(str::to_owned)
+                });
+            return Some(serde_json::json!([
+                id.unwrap_or_default(),
+                text[..off].chars().count(),
+                text.chars().count()
+            ]));
+        }
         let (bi, off, text) = self.caret_paragraph()?;
         Some(serde_json::json!([
             self.block_id(bi),
@@ -403,13 +601,23 @@ impl DocxState {
         let Some(edit) = self.edit.as_ref() else {
             return false;
         };
-        let Some(bi) = edit.session.host.blocks.iter().position(|b| {
+        let blocks = &edit.session.host.blocks;
+        let top = blocks.iter().position(|b| {
             b.get("id").and_then(|v| v.as_str()) == Some(block_id)
                 && b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-        }) else {
-            return false;
+        });
+        let (bi, cell, text) = match top {
+            Some(bi) => (bi, None, paragraph_text(&blocks[bi])),
+            None => {
+                let Some((bi, cell)) = find_cell_paragraph(blocks, block_id) else {
+                    return false;
+                };
+                let text = cell_paragraph(&blocks[bi], cell)
+                    .map(paragraph_text)
+                    .unwrap_or_default();
+                (bi, Some(cell), text)
+            }
         };
-        let text = paragraph_text(&edit.session.host.blocks[bi]);
         let n = text.chars().count();
         let chars = shown_before
             .saturating_sub(shown_total.saturating_sub(n))
@@ -420,7 +628,10 @@ impl DocxState {
             .map(|(i, _)| i)
             .unwrap_or(text.len());
         self.typing = None;
-        self.set_caret(bi, off);
+        match cell {
+            Some(cell) => self.set_cell_caret(bi, cell, off),
+            None => self.set_caret(bi, off),
+        }
         true
     }
 
@@ -431,6 +642,7 @@ impl DocxState {
         let zoom = self.zoom;
         let edit = self.edit.take();
         let typing = self.typing.take();
+        let cell = self.cell;
         let clip = self.text_clip.clone();
         let opened = Self::open(&bytes);
         let mut next = match opened {
@@ -438,11 +650,13 @@ impl DocxState {
             Err(e) => {
                 self.edit = edit;
                 self.typing = typing;
+                self.cell = cell;
                 return Err(e);
             }
         };
         next.edit = edit;
         next.typing = typing;
+        next.cell = cell;
         next.text_clip = clip;
         next.zoom = zoom;
         let n = next.page_count();

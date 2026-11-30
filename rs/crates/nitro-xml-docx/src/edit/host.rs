@@ -220,6 +220,23 @@ impl DocxHost {
         Ok(block)
     }
 
+    /// Paragraph `para` of the table cell (`row`, `col`) in table block `block_index`.
+    pub fn cell_paragraph_mut(
+        &mut self,
+        block_index: usize,
+        row: usize,
+        col: usize,
+        para: usize,
+    ) -> Result<&mut Value, String> {
+        self.table_mut(block_index)?
+            .get_mut("rows")
+            .and_then(|r| r.get_mut(row))
+            .and_then(|r| r.get_mut(col))
+            .and_then(|c| c.get_mut("paragraphs"))
+            .and_then(|p| p.get_mut(para))
+            .ok_or_else(|| format!("cell paragraph {block_index}:{row},{col},{para} missing"))
+    }
+
     pub fn table_mut(&mut self, block_index: usize) -> Result<&mut Value, String> {
         self.ensure_base_blocks();
         let block = self

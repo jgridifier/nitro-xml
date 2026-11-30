@@ -26,6 +26,8 @@ pub struct DocxState {
     pending_body_complete: bool,
     /// Last coalescible edit (typing / deleting), see `docx_edit`.
     pub(crate) typing: Option<crate::docx_edit::Typing>,
+    /// Set when the caret is in a table cell paragraph: the caret's block index is then the table.
+    pub(crate) cell: Option<nitro_xml_docx::edit::text::CellRef>,
     /// Plain text captured by home.copy / home.cut for a later home.paste.
     pub(crate) text_clip: String,
 }
@@ -44,6 +46,7 @@ impl DocxState {
             edit: None,
             pending_body_complete,
             typing: None,
+            cell: None,
             text_clip: String::new(),
         })
     }

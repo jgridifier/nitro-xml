@@ -18,6 +18,31 @@ pub fn cell_input_text(
     formula_bar_text(workbook, cell)
 }
 
+/// Input texts of `range` as rows (the internal clipboard of a copy, so formulas survive a paste).
+/// `None` when the range holds more than `cap` cells.
+pub fn cell_inputs_block(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    range: &crate::model::CellRange,
+    cap: u64,
+) -> Option<Vec<Vec<String>>> {
+    let rows = (range.end.row - range.start.row) as u64 + 1;
+    let cols = (range.end.col - range.start.col) as u64 + 1;
+    if rows * cols > cap {
+        return None;
+    }
+    let index = crate::sheet_access::CellIndex::build(sheet);
+    Some(
+        (range.start.row..=range.end.row)
+            .map(|r| {
+                (range.start.col..=range.end.col)
+                    .map(|c| formula_bar_text(workbook, index.get(sheet, r, c)))
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
 fn formula_bar_text(workbook: &WorkbookSlice, cell: Option<&DumpCell>) -> String {
     let Some(cell) = cell else {
         return String::new();
@@ -139,7 +164,9 @@ fn plain_number(n: f64) -> String {
         return "0".into();
     }
     let mut buf = ryu::Buffer::new();
-    buf.format_finite(rounded).to_owned()
+    let text = buf.format_finite(rounded);
+    // ryu always prints a fraction (`16.0`); Excel edits the stored `16`.
+    text.strip_suffix(".0").unwrap_or(text).to_owned()
 }
 
 fn round_sig(n: f64, digits: i32) -> f64 {
@@ -153,4 +180,19 @@ fn round_sig(n: f64, digits: i32) -> f64 {
         return n;
     }
     (n * scale).round() / scale
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_number;
+
+    #[test]
+    fn plain_number_has_no_trailing_point_zero() {
+        // Catches: F2 seeding `16.0` so typing `9` stored 16.09 instead of 169 (#599).
+        assert_eq!(plain_number(16.0), "16");
+        assert_eq!(plain_number(-20.0), "-20");
+        assert_eq!(plain_number(0.0), "0");
+        assert_eq!(plain_number(2.5), "2.5");
+        assert_eq!(plain_number(0.1 + 0.2), "0.3");
+    }
 }

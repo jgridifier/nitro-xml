@@ -6,7 +6,7 @@ use nitro_xml_render::command_buffer::CommandBuffer;
 use crate::intern::StringIntern;
 use crate::model::{ActiveWorksheet, CellRange};
 use crate::render::geometry::header_sizes;
-use crate::render::grid::{OVERLAY_ID, OVERLAY_TOP_ID};
+use crate::render::grid::{OVERLAY_ID, OVERLAY_TOP_ID, OVERLAY_LEFT_ID, OVERLAY_CORNER_ID};
 use crate::render::paint_encode::{place_style_attr, ChromeKeys};
 use crate::render::selection_ops::paint_selection;
 use crate::render::viewport::visible_cells_for_host;
@@ -146,6 +146,10 @@ pub fn paint<I: StringIntern>(
     let mut parents = vec![OVERLAY_ID];
     if viewport.frozen_rows > 0 {
         parents.push(OVERLAY_TOP_ID);
+    }
+    if viewport.frozen_cols > 0 {
+        parents.push(OVERLAY_LEFT_ID);
+        if viewport.frozen_rows > 0 { parents.push(OVERLAY_CORNER_ID); }
     }
     for (qi, parent) in parents.into_iter().enumerate() {
         let id_off = (qi as u32) * 10;

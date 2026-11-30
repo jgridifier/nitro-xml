@@ -11,7 +11,7 @@ use crate::cf::icon_body;
 use crate::intern::StringIntern;
 use crate::model::{ActiveWorksheet, WorkbookSlice};
 use crate::render::geometry::header_sizes;
-use crate::render::grid::{CELLS_ID, CELLS_TOP_ID, OVERLAY_ID};
+use crate::render::grid::cell_layer;
 use crate::render::paint_encode::intern_px;
 use crate::render::viewport::{paint_indices, visible_cells_for_host};
 use crate::render::{EditorPaintHints, GridPaintViewport};
@@ -660,7 +660,7 @@ pub fn paint<I: StringIntern>(
     let vis = visible_cells_for_host(metrics, viewport, sizes.w, sizes.h);
     let (rows, cols) = paint_indices(&vis);
     if rows.is_empty() || cols.is_empty() {
-        paint_edit_overlay(buf, intern, &keys, metrics, hints);
+        paint_edit_overlay(buf, intern, &keys, metrics, viewport, hints);
         return;
     }
     // Prefer the maintained sheet index. Rebuilding over cells_1m is ~150–250ms per
@@ -707,7 +707,6 @@ pub fn paint<I: StringIntern>(
     // Upstream CellViewCache returns null for isBlankView — no DOM node.
     // View-IR keeps blanks (oracle view() never null); only the painter skips.
     let stale: HashSet<(u32, u32)> = hints.stale.iter().copied().collect();
-    let frozen_rows = viewport.frozen_rows;
     let mut n = 0usize;
     let mut style_buf = String::with_capacity(256);
     let mut style_memo = StyleInternMemo::new();
@@ -718,12 +717,7 @@ pub fn paint<I: StringIntern>(
         if !item.merged && item.is_blank() && !is_stale {
             continue;
         }
-        // Frozen rows live in `xg-q-top`; scrolling rows in `xg-q-main` (grid-view.ts).
-        let parent = if frozen_rows > 0 && item.row < frozen_rows {
-            CELLS_TOP_ID
-        } else {
-            CELLS_ID
-        };
+        let parent = cell_layer(viewport, item.row, item.col);
         paint_one_cell(
             buf,
             intern,
@@ -741,7 +735,7 @@ pub fn paint<I: StringIntern>(
         );
         n += 1;
     }
-    paint_edit_overlay(buf, intern, &keys, metrics, hints);
+    paint_edit_overlay(buf, intern, &keys, metrics, viewport, hints);
 }
 
 /// Viewer first-paint has no edit hints; keep the overlay body out of line so cold open
@@ -751,12 +745,13 @@ fn paint_edit_overlay<I: StringIntern>(
     intern: &mut I,
     keys: &PaintKeys,
     metrics: &crate::view::metrics::GridMetrics,
+    viewport: &GridPaintViewport,
     hints: &EditorPaintHints,
 ) {
     let Some(edit) = &hints.edit else {
         return;
     };
-    paint_edit_overlay_body(buf, intern, keys, metrics, edit);
+    paint_edit_overlay_body(buf, intern, keys, metrics, edit, cell_layer(viewport, edit.row, edit.col) + 1);
 }
 
 #[inline(never)]
@@ -766,6 +761,7 @@ fn paint_edit_overlay_body<I: StringIntern>(
     keys: &PaintKeys,
     metrics: &crate::view::metrics::GridMetrics,
     edit: &super::EditOverlay,
+    parent: u32,
 ) {
     let div = intern.intern("div");
     let span = intern.intern("span");
@@ -773,7 +769,7 @@ fn paint_edit_overlay_body<I: StringIntern>(
     let top = metrics.row_top(edit.row);
     let w = metrics.col_width(edit.col).max(8);
     let h = metrics.row_height(edit.row).max(8);
-    buf.create_element(EDITOR_BOX, div, OVERLAY_ID);
+    buf.create_element(EDITOR_BOX, div, parent);
     set_attr_v(buf, intern, EDITOR_BOX, keys.class, "xg-edit");
     set_style_v(buf, intern, EDITOR_BOX, keys.position, "absolute");
     buf.set_style(EDITOR_BOX, keys.left, intern_px(intern, left));

@@ -55,9 +55,16 @@ def collapse(seq):
     return out
 
 
+def wait_for_event(page, type_):
+    try:
+        page.wait_for_function(f"events.some(e=>e.type==={type_!r})")
+    except Exception as e:
+        raise AssertionError(f'no {type_}; saw {page.evaluate("JSON.stringify(events)")}') from e
+
+
 def open_page(browser, base, fmt):
     page = browser.new_page(viewport={'width': 1280, 'height': 800})
-    page.set_default_timeout(60000)
+    page.set_default_timeout(20000)
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.goto(f'{base}/demo/host-api/load-events.html?f={fmt}')
@@ -76,8 +83,8 @@ def run(port):
 
             # 1. Event order, throttling, focus and dirty on the L-tier workbook.
             page, errors = open_page(browser, base, 'xlsx')
-            page.evaluate(f'startUrl("{out}l-tier.xlsx")')
-            page.wait_for_function("events.some(e=>e.type==='nitro-load')")
+            page.evaluate(f'() => {{ startUrl("{out}l-tier.xlsx"); }}')
+            wait_for_event(page, 'nitro-load')
             expect(collapse(types(page)), ['nitro-loadstart', 'nitro-progress', 'nitro-ready', 'nitro-load'], 'xlsx event order')
             start = page.evaluate("events.find(e=>e.type==='nitro-loadstart').detail")
             expect(start['name'], 'l-tier.xlsx', 'loadstart name')
@@ -101,13 +108,14 @@ def run(port):
             expect(page.evaluate('document.activeElement === chat'), True, 'reload stole focus')
             expect(page.evaluate('!!el.dirty'), False, 'reload marked dirty')
 
-            # 3. Abort keeps the previous document and position, at the download and at each worker phase.
+            # 3. Abort keeps the previous document and position, mid-download and while the worker parses (the
+            # layout step is the long one on an L-tier file; short steps coalesce into it within a frame).
             page.evaluate('window.prev = el.document')
-            for phase in ['download', 'parse', 'layout']:
+            for phase in ['download', 'layout']:
                 page.evaluate('events.length = 0')
-                page.evaluate(f'''window.abortSeen = new Promise(res => el.addEventListener("nitro-progress", function h(e) {{
-                    if (e.detail.phase === "{phase}") {{ el.removeEventListener("nitro-progress", h); abort(); res(); }} }}))''')
-                result = page.evaluate(f'''(async()=>{{ const p = startUrl("{out}l-tier.xlsx"); await abortSeen;
+                page.evaluate(f'''() => {{ window.abortSeen = new Promise(res => el.addEventListener("nitro-progress", function h(e) {{
+                    if (e.detail.phase === "{phase}") {{ el.removeEventListener("nitro-progress", h); abort(); res(); }} }})); }}''')
+                result = page.evaluate(f'''(async()=>{{ const p = startUrl("{out}l-tier.xlsx"); await Promise.race([abortSeen, new Promise((_, no) => setTimeout(() => no(new Error("no {phase} progress")), 20000))]);
                     try {{ await p; return "resolved" }} catch (e) {{ return e.name }} }})()''')
                 expect(result, 'AbortError', f'abort during {phase}')
                 expect(page.evaluate('el.document === prev'), True, f'abort during {phase} replaced the previous document')
@@ -116,8 +124,8 @@ def run(port):
                 expect(page.evaluate('document.activeElement === chat'), True, f'abort during {phase} stole focus')
             # The worker pool is not wedged: a fresh load still completes.
             page.evaluate('events.length = 0')
-            page.evaluate(f'startUrl("{out}sample.xlsx")')
-            page.wait_for_function("events.some(e=>e.type==='nitro-load')")
+            page.evaluate(f'() => {{ startUrl("{out}sample.xlsx"); }}')
+            wait_for_event(page, 'nitro-load')
             assert not errors, errors
             page.close()
 
@@ -129,8 +137,8 @@ def run(port):
             ]
             for code, call in cases:
                 page, errors = open_page(browser, base, 'xlsx')
-                page.evaluate(f'window.r = {call}.then(()=>"resolved", e=>e.code||e.message)')
-                page.wait_for_function("events.some(e=>e.type==='nitro-error')")
+                page.evaluate(f'() => {{ window.r = {call}.then(()=>"resolved", e=>e.code||e.message); }}')
+                wait_for_event(page, 'nitro-error')
                 err = page.evaluate("events.find(e=>e.type==='nitro-error').detail")
                 expect(err['code'], code, 'nitro-error code')
                 assert err['message'], err
@@ -141,8 +149,8 @@ def run(port):
             # 5. docx and pptx fire the same ordered events.
             for fmt, sample in [('docx', 'notes.docx'), ('pptx', 'deck.pptx')]:
                 page, errors = open_page(browser, base, fmt)
-                page.evaluate(f'startUrl("{out}{sample}")')
-                page.wait_for_function("events.some(e=>e.type==='nitro-load')")
+                page.evaluate(f'() => {{ startUrl("{out}{sample}"); }}')
+                wait_for_event(page, 'nitro-load')
                 expect(collapse(types(page)), ['nitro-loadstart', 'nitro-progress', 'nitro-ready', 'nitro-load'], f'{fmt} event order')
                 expect(page.evaluate('document.activeElement === chat'), True, f'{fmt} load stole focus')
                 assert not errors, errors

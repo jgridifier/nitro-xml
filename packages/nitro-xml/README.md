@@ -96,32 +96,22 @@ not need one for the element chrome to appear:
 Give the element an explicit height (or a flex parent). The `:host` rule only
 sets a `min-height` of `12rem`.
 
-### Excel grid stylesheet (optional export)
+### Excel grid stylesheet
 
-The full `.xg-*` grid stylesheet is **not** in the eager loader (the 17 408 B
-brotli budget must stay). It is shipped as a separate package export, matching
-the visual-gate / demo `GRID_CSS` string:
+`<nitro-xlsx>` adopts the `.xg-*` grid stylesheet into its own shadow root when
+a workbook opens (from a lazy chunk, so the eager loader budget is untouched).
+A plain page needs no host CSS for the grid to show.
+
+To override or extend it, append your own `<style>` to `el.shadowRoot`; the
+built-in one is `style[data-nitro-grid]` and sits first. The same string is a
+package export, and a document-level copy is available too (neither is required):
 
 ```js
 import { GRID_CSS } from "nitro-xml/xlsx-grid-css.js";
-
-const el = document.querySelector("nitro-xlsx");
-if (el?.shadowRoot && !el.shadowRoot.querySelector("style[data-nitro-grid]")) {
-  const style = document.createElement("style");
-  style.dataset.nitroGrid = "";
-  style.textContent = GRID_CSS;
-  el.shadowRoot.appendChild(style);
-}
+import "nitro-xml/xlsx-grid.css"; // document stylesheet; does not pierce the shadow root
 ```
 
-```js
-import "nitro-xml/xlsx-grid.css"; // bundler / document stylesheet
-```
-
-A document-level import does **not** pierce the shadow root. For `<nitro-xlsx>`,
-inject `GRID_CSS` into `el.shadowRoot` as in the first example (the demo does
-the same). `demo/xlsx-grid-css.js` and `parity/visual/xlsx-grid-css.js` are
-demo and test copies of the same stylesheet; they are not the package path.
+`parity/visual/xlsx-grid-css.js` is the visual-gate copy of the same stylesheet.
 
 ### Theming
 

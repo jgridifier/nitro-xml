@@ -55,7 +55,8 @@ export async function paintFrame(doc, frame) {
           images: doc._images,
           nodes: doc._nodes,
         });
-    doc._queueLayout(layoutReqs, layoutCount || 0);
+    doc._layoutGen = frame.layoutGen;
+  doc._queueLayout(layoutReqs, layoutCount || 0);
     const needRefine =
       (measureCount > 0 && measureReqs) || (outlineCount > 0 && outlineReqs);
     if (needRefine) {

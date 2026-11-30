@@ -57,6 +57,7 @@ export async function tickBody(doc) {
     images: doc._images,
     nodes: doc._nodes,
   });
+  doc._layoutGen = frame.layoutGen;
   doc._queueLayout(layoutReqs, layoutCount || 0);
   // Refine measures/outlines after apply without blocking first-paint: waitFirstPaint
   // only observes DOM between ticks, so awaiting measure-acked here kept ~0.6s on

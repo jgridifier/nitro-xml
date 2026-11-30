@@ -618,7 +618,10 @@ export function attach(el) {
     if (!d || d._nxpc) return;
     d._nxpc = 1;
     const orig = d.editorKey.bind(d);
-    d.editorKey = async (ev, mac) => {
+    // Each key reads and then clears the selection after an await, so a burst of keys must run one at a
+    // time or every key sees the stale selection and re-replaces it (only the last characters survive).
+    let keyChain = Promise.resolve();
+    const exec = async (ev, mac) => {
       const hasSelection = anchor && caret && anchor.shapeId === caret.shapeId &&
         anchor.offset !== caret.offset;
       const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.length === 1;
@@ -690,6 +693,11 @@ export function attach(el) {
         if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
       }
       return r;
+    };
+    d.editorKey = (ev, mac) => {
+      const run = keyChain.then(() => exec(ev, mac));
+      keyChain = run.then(() => {}, () => {}); // the caller of `run` still sees the rejection
+      return run;
     };
   };
 

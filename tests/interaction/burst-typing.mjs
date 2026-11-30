@@ -49,7 +49,8 @@ async function burst(page, base, fmt) {
 	const bad = errors.find((e) => ERR.test(e));
 	if (bad) throw new Error(`${fmt}: ${bad}`);
 	const t = await shadowText(page, fmt);
-	if (!t.includes('burst typing')) throw new Error(`${fmt}: typed text not on screen after burst`);
+	// Wrapped lines are separate nodes, so compare with whitespace removed.
+	if (!t.replace(/\s+/g, '').includes('bursttyping')) throw new Error(`${fmt}: typed text not on screen after burst`);
 }
 
 const server = await startServer();

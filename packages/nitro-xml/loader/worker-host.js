@@ -207,7 +207,7 @@ this._nodes,
 if (valuesHolder.values) {
 const values = valuesHolder.values;
 await this._request("layout-acked", () => {
-this._worker.postMessage({ type: "layout-results", values }, [values.buffer]);
+this._worker.postMessage({ type: "layout-results", values, gen: this._layoutGen }, [values.buffer]);
 });
 }
 return n;

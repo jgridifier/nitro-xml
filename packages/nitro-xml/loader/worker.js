@@ -139,6 +139,10 @@ break;
 }
 case "layout-results": {
 if (!handle) throw new Error("no document");
+if (msg.gen !== undefined && msg.gen !== (self._layoutGen | 0)) {
+self.postMessage({ type: "layout-acked", count: 0, stale: true });
+break;
+}
 handle.setLayoutResults(msg.values);
 self.postMessage({ type: "layout-acked", count: msg.values.length });
 break;

@@ -100,8 +100,11 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   for (let i = 0; i < exported.length; i++) strings[i] = exported[i];
   let layoutReqs = null;
   let layoutCount = 0;
+  let layoutGen = 0;
   if ((handle.layoutCount | 0) > 0) {
     const taken = handle.takeLayoutReqs();
+    // Same supersede rule as measures: a reply to an older take must not reach wasm.
+    layoutGen = workerSelf._layoutGen = ((workerSelf._layoutGen | 0) + 1) | 0;
     layoutReqs = { nodes: taken[0], kinds: taken[1], props: taken[2] };
     layoutCount = layoutReqs.nodes.length;
     for (let i = 0; i < layoutCount; i++) {
@@ -147,6 +150,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
       outlineCount,
       layoutReqs,
       layoutCount,
+      layoutGen,
       strings,
       t: handle.t !== false,
     },

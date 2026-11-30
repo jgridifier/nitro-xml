@@ -22,7 +22,7 @@ use super::cell_editor::CellEditor;
 use super::commands::{map_chrome_command, MappedCommand, SelectionTarget};
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
-use super::session_calc::{SessionCalculator, StepMode};
+use super::session_calc::{needs_open_calc, SessionCalculator, StepMode};
 
 /// Result of a ribbon, shortcut, or headless chrome command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,15 @@ impl EditorSession {
     }
 
     pub fn from_host(host: XlsxHost) -> Self {
+        let mut host = host;
+        // #680: a formula without a cached value (openpyxl output) must show its computed
+        // value from open, not only after the first edit recalculates — otherwise the grid
+        // the editor paints goes blank the moment editing starts. Nothing is marked dirty,
+        // so an unedited save still returns the original bytes (#68).
+        if needs_open_calc(&host) {
+            let mut calc = SessionCalculator::from_host(&host);
+            calc.calculate_on_open(&mut host);
+        }
         let mut registry = CommandRegistry::new();
         register_cell_commands(&mut registry);
         register_fill_commands(&mut registry);
@@ -348,6 +357,41 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
         std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+
+    fn openpyxl() -> Vec<u8> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/openpyxl.xlsx");
+        std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+
+    #[test]
+    fn open_computes_unvalued_formula_and_unedited_save_stays_lossless() {
+        // Catches: formulas without a cached value (openpyxl output, fullCalcOnLoad) opening blank in the editor (#680).
+        use crate::model::DumpCellValue;
+        let bytes = openpyxl();
+        let session = EditorSession::open(&bytes).expect("open");
+        let host = session.host();
+        let b3 = host.sheets[0]
+            .cells
+            .iter()
+            .find(|cell| cell.row == 2 && cell.col == 1)
+            .expect("B3");
+        assert_eq!(b3.formula.as_deref(), Some("SUM(B2:B2)"));
+        assert!(
+            matches!(b3.value, DumpCellValue::Number(n) if n == 42.0),
+            "B3 must compute SUM(B2:B2) to 42 on open, got {:?}",
+            b3.value
+        );
+        assert!(
+            !host.is_dirty(),
+            "open-time calc must not mark the host dirty (unedited save stays lossless, #68)"
+        );
+        let saved = session.save(&bytes).expect("save");
+        assert_eq!(
+            saved, bytes,
+            "an unedited save must return the original bytes (#68)"
+        );
     }
 
     #[test]

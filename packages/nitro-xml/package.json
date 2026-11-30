@@ -42,6 +42,11 @@
       "import": "./pkg/nitro_xml_wasm.js"
     },
     "./nitro_xml_wasm_bg.wasm": "./pkg/nitro_xml_wasm_bg.wasm",
+    "./xlsx-grid.css": "./styles/xlsx-grid.css",
+    "./xlsx-grid-css.js": {
+      "types": "./styles/xlsx-grid-css.d.ts",
+      "import": "./styles/xlsx-grid-css.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -54,6 +59,9 @@
     "loader/**/*.js",
     "loader/**/*.d.ts",
     "loader/README.md",
+    "styles/xlsx-grid.css",
+    "styles/xlsx-grid-css.js",
+    "styles/xlsx-grid-css.d.ts",
     "README.md",
     "LICENSE",
     "LICENSE-THIRD-PARTY",
@@ -62,7 +70,8 @@
   "sideEffects": [
     "./loader/element.js",
     "./loader/index.js",
-    "./index.js"
+    "./index.js",
+    "./styles/*.css"
   ],
   "publishConfig": {
     "access": "public",

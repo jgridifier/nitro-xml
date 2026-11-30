@@ -17,7 +17,7 @@ for (const dir of ['nitro-xml', 'nitro-xml-react']) {
   const [pack] = JSON.parse(raw);
   const files = new Set(pack.files.map(f => f.path));
   const allowed = dir === 'nitro-xml'
-    ? /^(?:package\.json|index\.(?:js|d\.ts)|README\.md|LICENSE(?:-THIRD-PARTY)?|NOTICE|pkg\/nitro_xml_wasm(?:_bg\.wasm)?\.(?:js|d\.ts)|pkg\/nitro_xml_wasm_bg\.wasm|loader\/(?:[\w/-]+\.(?:js|d\.ts)|(?:lazy\/)?README\.md))$/
+    ? /^(?:package\.json|index\.(?:js|d\.ts)|README\.md|LICENSE(?:-THIRD-PARTY)?|NOTICE|pkg\/nitro_xml_wasm(?:_bg\.wasm)?\.(?:js|d\.ts)|pkg\/nitro_xml_wasm_bg\.wasm|loader\/(?:[\w/-]+\.(?:js|d\.ts)|(?:lazy\/)?README\.md)|styles\/xlsx-grid(?:-css\.(?:js|d\.ts)|\.css))$/
     : /^(?:package\.json|README\.md|LICENSE|dist\/[\w-]+\.(?:js|d\.ts))$/;
   for (const file of files) {
     assert.ok(allowed.test(file), `Unexpected package file: ${file}`);
@@ -30,6 +30,13 @@ for (const dir of ['nitro-xml', 'nitro-xml-react']) {
   };
   check(pkg.exports);
   for (const key of ['main', 'module', 'types']) check(pkg[key]);
+  if (dir === 'nitro-xml') {
+    // Every JS export needs a types condition (#637) and CSS imports must survive webpack tree-shaking.
+    for (const [key, value] of Object.entries(pkg.exports)) {
+      if (typeof value === 'object') assert.ok(value.types, `export ${key} has no types condition`);
+    }
+    assert.ok(pkg.sideEffects.includes('./styles/*.css'), 'sideEffects must keep ./styles/*.css');
+  }
   for (const file of ['README.md', 'LICENSE']) assert.ok(files.has(file), file);
   assert.equal(pkg.version, coreVersion, `${dir} version must match nitro-xml ${coreVersion}`);
   assert.equal(pack.version, pkg.version, `${dir} packed version differs from package.json`);

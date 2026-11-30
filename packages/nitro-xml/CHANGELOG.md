@@ -5,7 +5,46 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+Ships as **0.3.0** (breaking; not a patch release).
+
+### Breaking
+
+- **Breaking:** `nitro-hyperlink` now bubbles and is `composed`, and its detail
+  changes. Before (0.2.0): `{ target?: string, location?: string, open: boolean,
+  tooltip?: string }`, with Nitro deciding whether to open a window. After:
+  `{ href: string, text: string }`, with Nitro never navigating or opening a
+  window (#573). Migration: read `event.detail.href` where you read `target`
+  (an internal bookmark link arrives as `#<bookmark>`, formerly `location`),
+  `event.detail.text` is the clicked text, and drop any use of `open` and
+  `tooltip`; call `window.open` or route yourself in your listener. Listeners
+  may now sit on an ancestor of the viewer instead of the element itself.
+
+- `data-testid` selectors are now a stable, guarded contract across all formats
+  and full/embedded modes (#574). Renaming or removing one requires a breaking
+  release.
+
+### Changed
+
+- Corrected the `initCore()` return type to `Promise<NitroCore>`, matching its
+  existing `{glue, exports, memory}` result.
+- Real text-range selection in Word body and PowerPoint text boxes (#561):
+  `getSelection()` returns `collapsed: false` with `text` and `start`/`end`
+  offsets; the v0.2.0 caret-only restriction is lifted.
+
+### Fixed
+
+- **docx typing repaint (#593)**: typed text now appears in the rendered page of
+  a multi-page Word document immediately after typing. The deferred body
+  re-parse in `refresh_view` now uses the edited bytes, preventing the original
+  bytes from overwriting the view session.
+
 ### Added
+
+- **Excel grid stylesheet export** (`nitro-xml/xlsx-grid.css` and
+  `import { GRID_CSS } from "nitro-xml/xlsx-grid-css.js"`). Same rules as the
+  visual-gate `GRID_CSS` string. Not imported by the eager loader, so the
+  17 408 B brotli budget is unchanged. Document-level CSS does not pierce the
+  shadow root; inject `GRID_CSS` into `el.shadowRoot` for `<nitro-xlsx>`.
 
 - **Font supply without Google Fonts** (`fonts`, `fontSource: "page"`) — #566
   - `initCore({ fonts: [...], fontSource: "off" })` accepts an explicit font list
@@ -22,3 +61,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     the host page had focused (e.g. a chat textarea).
   - Opt-in: `<nitro-docx autofocus>` attribute or `loadBuffer(buf, name, { focus: true })`.
   - User pointer clicks on the document area always focus the editor.
+
+### Docs
+
+- README **Styling** section: elements style themselves in a shadow root;
+  theming via the `theme` attribute/property, `--nx-*` / `--xve-*` variables
+  and `::part()`; how to import the optional grid stylesheet.

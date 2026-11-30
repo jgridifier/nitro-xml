@@ -243,6 +243,15 @@ pub fn cell_view_with_cf_cache(
         }
         None => cf_at(sheet, index, row, col, &workbook.theme, &indexed),
     };
+    // PivotTable look underlies conditional formatting: a CF dxf on the same cell wins.
+    let cf = match crate::pivot::pivot_style_at(&sheet.pivot_tables, row, col) {
+        Some(style) => {
+            let mut applied = cf.unwrap_or_default();
+            applied.style.get_or_insert(style);
+            Some(applied)
+        }
+        None => cf,
+    };
     let hide_value = cf.as_ref().is_some_and(|c| c.hide_value);
     let shown = if hide_value {
         (String::new(), None)
@@ -570,6 +579,7 @@ mod tests {
                     stop_if_true: false,
                 }],
             }],
+            pivot_tables: Vec::new(),
             dimension: None,
         };
         let index = CellIndex::build(&sheet);

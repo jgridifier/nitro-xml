@@ -499,6 +499,34 @@ impl CalcEngine {
         self.run(all, true);
     }
 
+    /// Evaluate formula cells that have no cached value, plus formulas that read them.
+    /// Formulas with a cached value keep it: Excel only recomputes those on open when
+    /// the workbook asks for `fullCalcOnLoad` (see [`Self::recalculate_all`]).
+    /// Used for open-time calculation (#680); seeds are read off the live grid rather
+    /// than `unvalued_ids`, which a prior [`Self::recalculate_all`] clears.
+    pub fn recalculate_unvalued(&mut self) {
+        self.fresh = false;
+        if self.needs_full {
+            self.release_spills();
+            self.rebuild();
+        } else if !self.built {
+            let _ = self.prepare(None);
+        }
+        self.needs_full = false;
+        self.cycles = InsSet::default();
+        self.ranked = false;
+        let seeds: Vec<u32> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| {
+                node.alive && self.cell_scalar(node.sheet, node.row, node.col).is_empty()
+            })
+            .map(|(id, _)| id as u32)
+            .collect();
+        self.run(seeds, false);
+    }
+
     /// Recalculate formulas that read `changes`, plus every volatile formula.
     pub fn recalculate_from(&mut self, changes: &[CellPos]) {
         let mut missing = Vec::new();
@@ -3773,6 +3801,36 @@ mod tests {
         assert!(formula.cyclic);
         assert!(engine.cycles.contains(engine.by_cell[&(0, 0, 0)]));
         assert!(matches!(engine.cell_scalar(0, 0, 0), Scalar::Number(n) if n == 0.0));
+    }
+
+    #[test]
+    fn recalculate_unvalued_computes_formula_without_cached_value() {
+        // Catches: formulas without a cached value (openpyxl output, fullCalcOnLoad) opening blank (#680).
+        let bytes = include_bytes!("../../../../../fixtures/agent-generated/openpyxl.xlsx");
+        let mut engine = CalcEngine::load(bytes).expect("load");
+        engine.recalculate_unvalued();
+        let b3 = engine
+            .export_calculated()
+            .into_iter()
+            .find(|cell| cell.sheet == 0 && cell.row == 2 && cell.col == 1)
+            .expect("B3");
+        assert!(
+            matches!(b3.value, DumpCellValue::Number(n) if n == 42.0),
+            "B3 must compute SUM(B2:B2) to 42, got {:?}",
+            b3.value
+        );
+    }
+
+    #[test]
+    fn recalculate_unvalued_keeps_cached_formula_values() {
+        // Catches: open-time calc recomputing every formula (volatile RAND/NOW churn) instead of only unvalued ones (#680).
+        let mut engine = engine(&[(1, 1, None, 42.0), (2, 1, Some("SUM(B2:B2)"), 7.0)]);
+        engine.recalculate_unvalued();
+        assert!(
+            matches!(engine.cell_scalar(0, 2, 1), Scalar::Number(n) if n == 7.0),
+            "a cached formula value must survive open-time calc, got {:?}",
+            engine.cell_scalar(0, 2, 1)
+        );
     }
 
     #[test]

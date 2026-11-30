@@ -148,6 +148,7 @@ ${
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
   let io = null;
+  let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
 
   // ---- state mirrored from the Rust chrome ----
   const ch = () => o.el._ch;
@@ -179,7 +180,10 @@ ${
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
       } else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
-      else if (it.s) on = !$(".pane").dataset.off;
+      else if (it.s) {
+        on = !$(".pane").dataset.off && view !== "sorter";
+        dis = dis || view === "sorter";
+      } else if (it.v) on = it.v === view;
       b.disabled = dis;
       if (it.p) b.setAttribute("aria-pressed", String(on));
     }
@@ -198,12 +202,13 @@ ${
       if (pane.dataset.sig !== sig) {
         pane.dataset.sig = sig;
         pane.innerHTML = tb
-          .map((b, i) => `<button type="button" role="listitem" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span></button>`)
+          .map((b, i) => `<button type="button" role="listitem" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
           .join("");
         lazyThumbs();
       }
       [...pane.children].forEach((b, i) => (i === at ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current")));
-      pane.closest(".pane").hidden = tb.length < 2 || !!pane.closest(".pane").dataset.off;
+      pane.closest(".pane").hidden = view === "sorter" ? tb.length < 1 : tb.length < 2 || !!pane.closest(".pane").dataset.off;
+      if (view === "sorter" && pane.children[at]) pane.children[at].scrollIntoView({ block: "nearest" });
     }
     const sheets = $(".sheets");
     if (sheets) {
@@ -246,6 +251,7 @@ ${
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.s) return paneToggle();
+      if (it.v) return setView(it.v);
       if (it.c) return void (group(null), act("cmd", it.c));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
     }
@@ -515,6 +521,77 @@ ${
     if (pl) pl.dataset.sig = "";
     sync();
   }
+  // Reopen the thumbnail renderer on the current bytes (after a delete, duplicate, undo or redo).
+  async function refreshThumbs() {
+    const d = o.el._d;
+    if (!thumbs || !d || !edit) return;
+    thumbs.start(await d.save(), docName);
+    const pl = $(".pl");
+    if (pl) pl.dataset.sig = "";
+    sync();
+  }
+  // ---- Slide Sorter: the thumbnail list laid out as a grid over the whole canvas ----
+  function setView(next) {
+    if (!thumbs || next === view) return;
+    view = next;
+    const sorter = view === "sorter";
+    root.dataset.view = view;
+    stage.inert = sorter;
+    $(".pl").dataset.grid = sorter ? "1" : "";
+    if (sorter) {
+      // Edits made in Normal view are not in the thumbnails the renderer cached.
+      if (dirty) refreshThumbs().catch((e) => console.error("refreshThumbs", e && e.message || e));
+      sync();
+      $(".pane").tabIndex = -1;
+      $(".pane").focus({ preventScroll: true });
+    } else {
+      sync();
+      host().focus && host().focus({ preventScroll: true });
+    }
+  }
+  root.addEventListener("dblclick", (e) => {
+    const b = view === "sorter" && e.target.closest && e.target.closest(".pane button[data-g]");
+    if (!b) return;
+    act("sheet", b.dataset.g);
+    setView("normal");
+  });
+  root.addEventListener(
+    "keydown",
+    (e) => {
+      if (view !== "sorter") return;
+      const t = e.target;
+      if (t.closest && t.closest("input, textarea, select, .rbn, .tabs, .fm, .dm")) return;
+      const items = [...$(".pl").children];
+      const at = items.findIndex((b) => b.getAttribute("aria-current") === "true");
+      const go = (i) => {
+        const b = items[Math.max(0, Math.min(items.length - 1, i))];
+        if (!b) return;
+        act("sheet", b.dataset.g);
+        b.focus({ preventScroll: true });
+      };
+      const cols = items.filter((b) => b.offsetTop === (items[0] || {}).offsetTop).length || 1;
+      const mod = e.ctrlKey || e.metaKey;
+      let handled = true;
+      if (e.altKey) handled = false; // Alt+arrows reorder (thumb-drag.js)
+      else if (e.key === "Escape" || e.key === "Enter") setView("normal");
+      else if (!mod && e.key === "ArrowRight") go(at + 1);
+      else if (!mod && e.key === "ArrowLeft") go(at - 1);
+      else if (!mod && e.key === "ArrowDown") go(at + cols);
+      else if (!mod && e.key === "ArrowUp") go(at - cols);
+      else if (!mod && e.key === "Home") go(0);
+      else if (!mod && e.key === "End") go(items.length - 1);
+      else if (edit && !mod && (e.key === "Delete" || e.key === "Backspace")) items.length > 1 && act("cmd", "home.delete-slide");
+      else if (edit && mod && e.key.toLowerCase() === "d") act("cmd", "insert.duplicate-slide");
+      else if (edit && mod && e.key.toLowerCase() === "z") act("cmd", e.shiftKey ? "edit.redo" : "edit.undo");
+      else if (edit && mod && e.key.toLowerCase() === "y") act("cmd", "edit.redo");
+      else handled = false;
+      if (handled) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true,
+  );
   thumbs && $(".pl") && attachThumbDrag($(".pl"), { enabled: () => edit && !!o.el._d, move: (a, b) => void moveSlide(a, b).catch((e) => console.error("moveSlide", e && e.message || e)) });
   const thumbSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => thumbs && $$(".pl .th[data-live]").forEach((b) => thumbs.fit(b)));
   thumbs && $(".pl") && thumbSize && thumbSize.observe($(".pl"));
@@ -547,6 +624,8 @@ ${
     o.el.shellAction = async (op, arg) => {
       const r = await shell(op, arg);
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
+      // Delete, duplicate, undo and redo change the slide list the sorter's thumbnails were rendered from.
+      if (op === "cmd" && view === "sorter" && arg !== "file.save") await refreshThumbs();
       return r;
     };
   }

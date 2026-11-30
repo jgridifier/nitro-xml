@@ -12,7 +12,7 @@
 // delete, z-order (one step and all the way), shape fill, outline, dashed outline, and slide layout are listed
 // only after they change the saved package.
 //   i icon · l label · t tooltip · o op · a op arg · x op sent while pressed · p toggle · n tab step
-//   c editor cmd id · d diagnostics toggle · s slide-pane toggle (host) · m dropdown entries · r readout
+//   c editor cmd id · d diagnostics toggle · s slide-pane toggle (host) · v slide view (host: normal | sorter) · m dropdown entries · r readout
 //   g group caption · big: large buttons · rows: stacked small buttons · sm: small button style
 const it = (c, i, l, t, extra) => ({ c, i, l, t: t || l, ...extra });
 
@@ -205,6 +205,17 @@ const pptxSlides = {
 
 
 const view = (format) => [
+  ...(format === "pptx"
+    ? [
+        {
+          g: "Presentation Views",
+          big: [
+            { i: "normalView", l: "Normal", v: "normal", p: 1 },
+            { i: "sorter", l: "Slide Sorter", v: "sorter", p: 1 },
+          ],
+        },
+      ]
+    : []),
   {
     g: "Zoom",
     big: [

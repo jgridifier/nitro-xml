@@ -227,6 +227,52 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'xlsx.fill-down-right-and-formula-paste',
+		// Catches: Ctrl+D / Ctrl+R doing nothing (#520), and copy/paste of a formula cell pasting nothing instead of the formula with its relative references shifted.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const c = (col, r) => at(g, col, r);
+			const [o11, o12] = [await text(page, c(14, 11)), await text(page, c(14, 12))];
+			// Ctrl+D: 42 in the top cell of a three-cell selection fills the cells below.
+			await page.mouse.click(c(14, 10).x, c(14, 10).y);
+			await page.keyboard.type('42');
+			await page.keyboard.press('Enter');
+			await sleep(page, 200);
+			await page.mouse.click(c(14, 10).x, c(14, 10).y);
+			await page.keyboard.press('Shift+ArrowDown');
+			await page.keyboard.press('Shift+ArrowDown');
+			await sleep(page, 200); const selD = await selection(page);
+			await page.keyboard.press('Control+d');
+			if (!(await until(page, async () => (await text(page, c(14, 11))) === '42' && (await text(page, c(14, 12))) === '42'))) return `Ctrl+D (selection ${selD}): rows below = "${await text(page, c(14, 11))}","${await text(page, c(14, 12))}", want 42,42`;
+			// One undo reverts the whole fill.
+			await page.keyboard.press('Control+z');
+			if (!(await until(page, async () => (await text(page, c(14, 11))) === o11 && (await text(page, c(14, 12))) === o12))) return 'one Ctrl+Z should revert the whole Ctrl+D fill';
+			// Ctrl+R: fill right across a row selection.
+			await page.mouse.click(c(14, 10).x, c(14, 10).y);
+			await page.keyboard.press('Shift+ArrowRight');
+			await page.keyboard.press('Shift+ArrowRight');
+			await page.keyboard.press('Control+r');
+			if (!(await until(page, async () => (await text(page, c(15, 10))) === '42' && (await text(page, c(16, 10))) === '42'))) return `Ctrl+R: cells right = "${await text(page, c(15, 10))}","${await text(page, c(16, 10))}", want 42,42`;
+			// Formula copy/paste: =A2 pasted two rows down becomes =A4.
+			const [a2, a4] = [await text(page, at(g, 0, 1)), await text(page, at(g, 0, 3))];
+			if (!a2 || !a4 || a2 === a4) return `fixture A2/A4 not distinct: "${a2}" "${a4}"`;
+			await page.mouse.click(c(18, 10).x, c(18, 10).y);
+			await page.keyboard.type('=A2');
+			await page.keyboard.press('Enter');
+			await sleep(page, 300);
+			await page.mouse.click(c(18, 10).x, c(18, 10).y);
+			await sleep(page, 200);
+			await page.keyboard.press('Control+c');
+			await sleep(page, 400);
+			await page.mouse.click(c(18, 12).x, c(18, 12).y);
+			await sleep(page, 200);
+			await page.keyboard.press('Control+v');
+			const want = a4.split('|')[0];
+			if (!(await until(page, async () => (await text(page, c(18, 12))).split('|')[0] === want))) return `formula paste: source "${await text(page, c(18, 10))}" got "${await text(page, c(18, 12))}", want A4's "${want}" (A2 is "${a2}")`;
+			return null;
+		},
+	},
 ];
 
 export async function runXlsxEditChecks(browserNames) {

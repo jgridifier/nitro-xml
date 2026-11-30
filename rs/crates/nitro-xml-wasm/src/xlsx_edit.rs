@@ -192,6 +192,12 @@ impl XlsxState {
                         sheet.view.selection = Some(sel);
                     }
                 }
+            } else if matches!(
+                id,
+                "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left"
+            ) {
+                // Fill writes every selected cell (and, for a one-line selection, the line it copies).
+                self.sync_model_from_edit();
             } else {
                 // Bold / number-format etc.: sync the active cell (selection), not the grid.
                 self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);

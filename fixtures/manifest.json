@@ -6246,6 +6246,23 @@
         "tool": "fixtures/agent-generated/generate.py",
         "id": "python-pptx"
       }
+    },
+    {
+      "id": "xlsx-structure-first-edit",
+      "format": "xlsx",
+      "path": "fixtures/generated/xlsx/structure_first_edit.xlsx",
+      "sha256": "894bc0197c01cf06678e1020518066f43a1dd2f54e45eff0699779c3d348debe",
+      "bytes": 8642,
+      "tier": "S",
+      "source": "Generated from MIT demo/samples/sample.xlsx for #678; added cross-sheet formula, print area and unchanged control sheet.",
+      "licence": "MIT",
+      "features": [
+        "structural-edit",
+        "cross-sheet-formula",
+        "defined-names"
+      ],
+      "redistributable": true,
+      "on_demand": false
     }
   ]
 }

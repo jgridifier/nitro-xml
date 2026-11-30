@@ -751,7 +751,7 @@ export function attach(el) {
         const r = JSON.parse(msg.result || "{}");
         if (el._ch && (r.h != null || r.hf != null)) applyChromePatch(el._ch, r);
         updateNameBox();
-      } catch (error) { console.error("[nitro-xlsx] Selection update failed:", error); }
+      } catch (error) { console.error("[nitro-xlsx] Failed to sync selection chrome:", error); }
       if (state.dragging) return;
       state.awaitFrame = true;
       origElTick();
@@ -804,7 +804,7 @@ export function attach(el) {
         }
       }
       state.dragging = { area: "col", pointerId: e.pointerId, ctrl, x: e.clientX, y: e.clientY };
-      try { v.setPointerCapture(e.pointerId); } catch (error) { console.error("[nitro-xlsx] Selection update failed:", error); }
+      try { v.setPointerCapture(e.pointerId); } catch (error) { console.error("[nitro-xlsx] Failed to capture selection pointer:", error); }
       schedulePaint();
       return;
     }
@@ -828,7 +828,7 @@ export function attach(el) {
         }
       }
       state.dragging = { area: "row", pointerId: e.pointerId, ctrl, x: e.clientX, y: e.clientY };
-      try { v.setPointerCapture(e.pointerId); } catch (error) { console.error("[nitro-xlsx] Selection update failed:", error); }
+      try { v.setPointerCapture(e.pointerId); } catch (error) { console.error("[nitro-xlsx] Failed to capture selection pointer:", error); }
       schedulePaint();
       return;
     }
@@ -856,7 +856,7 @@ export function attach(el) {
       }
     }
     state.dragging = { area: "cell", pointerId: e.pointerId, ctrl, x: e.clientX, y: e.clientY };
-    try { v.setPointerCapture(e.pointerId); } catch (error) { console.error("[nitro-xlsx] Selection update failed:", error); }
+    try { v.setPointerCapture(e.pointerId); } catch (error) { console.error("[nitro-xlsx] Failed to capture selection pointer:", error); }
     schedulePaint();
   }, true);
 
@@ -877,7 +877,7 @@ export function attach(el) {
     if (!state.dragging) return;
     suppressViewer = true;
     stopAutoScroll();
-    try { v.releasePointerCapture(state.dragging.pointerId); } catch (error) { console.error("[nitro-xlsx] Selection update failed:", error); }
+    try { v.releasePointerCapture(state.dragging.pointerId); } catch (error) { console.error("[nitro-xlsx] Failed to release selection pointer:", error); }
     state.dragging = null;
     schedulePaint();
     void syncSelectionToWorker();
@@ -978,7 +978,7 @@ export function attach(el) {
       }
     }
     if (lastPatch && el._ch) {
-      try { applyChromePatch(el._ch, JSON.parse(lastPatch)); } catch (error) { console.error("[nitro-xlsx] Selection update failed:", error); }
+      try { applyChromePatch(el._ch, JSON.parse(lastPatch)); } catch (error) { console.error("[nitro-xlsx] Failed to apply cleared-selection chrome:", error); }
     }
     updateNameBox();
     doc._nxPainted = 0;
@@ -1032,7 +1032,7 @@ export function attach(el) {
             adoptSingleOrMultiRef(r.ui.selection);
             schedulePaint();
           }
-        } catch (error) { console.error("[nitro-xlsx] Selection update failed:", error); }
+        } catch (error) { console.error("[nitro-xlsx] Failed to parse select-all response:", error); }
       });
     }
   }, true);

@@ -50,10 +50,12 @@ The host persists returned bytes. `onChange` reports saves, not every keystroke.
 | `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
 | `fileName` | `string` | Required for raw bytes (format from extension) |
 | `editable` | `boolean` | Default `false` (`readonly` on the custom element) |
-| `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
-| `onReady` | `(el) => void` | After open + first tick |
+| `mode` | `"embedded" \| "full"` | `embedded` (default) is the compact toolbar. `full` mounts the Office-style frame (title bar, File menu, tabbed ribbon, status bar) from a lazy chunk; give the wrapper a height and pair it with `editable` for the editing controls |
+| `onReady` | `(el: NitroViewerElement) => void` | After open + first tick |
 | `onError` | `(error) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, and `part` when available |
-| `onChange` | `(bytes) => void` | `nitro-save` / save path |
+| `onChange` | `(bytes) => void` | Every completed save: `ref.save()`, Ctrl+S, or the ribbon's Save |
+
+`ref.current.element` is typed `NitroXlsxElement | NitroDocxElement | NitroPptxElement` (from `nitro-xml/loader`), so `dirty`, `theme`, `getSelection()`, `reload()` and `readonly` need no casts.
 
 WASM and custom elements load only inside `useEffect` — safe to import from
 RSC / SSR bundles (no `window` at module top level).

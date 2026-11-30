@@ -4,4 +4,5 @@ export {
   type NitroViewerProps,
   type NitroViewerHandle,
   type NitroViewerMode,
+  type NitroViewerElement,
 } from "./NitroViewer.js";

@@ -157,3 +157,37 @@ test("onError is called when NitroViewer fails to load (error surfacing)", async
     timeout: 15_000,
   });
 });
+
+for (const format of FORMATS) {
+  test(`ref.save() fires onChange once with the saved bytes (${format})`, async ({ page }) => {
+    // Catches: onChange documented as firing on programmatic save but only wired
+    // to the nitro-save event, which ref.save() never dispatches (#603).
+    await page.goto("/");
+    if (format !== "xlsx") await page.getByTestId(`format-${format}`).click();
+    await expect(page.getByTestId("status")).toContainText("ready=yes", { timeout: 90_000 });
+    await expect(page.getByTestId("status")).toContainText("changes=0");
+
+    await page.getByTestId("noop-save").click();
+    await expect(page.getByTestId("status")).toContainText(/noop-saved:\d+/, { timeout: 60_000 });
+    await expect(page.getByTestId("status")).toContainText("changes=1");
+  });
+
+  test(`mode="full" mounts the Office ribbon, not the fallback button wall (${format})`, async ({ page }) => {
+    // Catches: mode="full" rendering the element's unstyled ~70-button fallback toolbar
+    // because the real ribbon was only reachable from the demo (#603).
+    await page.goto("/");
+    if (format !== "xlsx") await page.getByTestId(`format-${format}`).click();
+    await page.getByTestId("toggle-mode").click();
+    await expect(page.getByTestId("status")).toContainText("ready=yes", { timeout: 90_000 });
+
+    // The first match is the frame's ribbon; the second is the element's own (hidden) shadow-DOM strip.
+    const ribbon = page.locator('.ox [role="tablist"][aria-label="Ribbon tabs"]').first();
+    await expect(ribbon).toBeVisible();
+    await expect(ribbon.getByRole("tab", { name: "Home" })).toHaveAttribute("aria-selected", "true");
+    // The ribbon's controls are styled (not browser-default buttons).
+    const font = await page.locator(".ox .rb").first().evaluate((b) => getComputedStyle(b).backgroundColor);
+    expect(font).not.toBe("rgb(239, 239, 239)");
+    // No Full/Embedded switch or sample entry in an embedding host.
+    await expect(page.locator(".ox .seg")).toHaveCount(0);
+  });
+}

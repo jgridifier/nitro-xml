@@ -1178,6 +1178,7 @@ mod tests {
                 source_slide_id: None,
                 layout_target: None,
             }],
+            new_slide_template: None,
             dirty_parts: Default::default(),
             structure_dirty: false,
         };

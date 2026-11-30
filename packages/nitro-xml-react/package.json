@@ -56,7 +56,8 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/*.mjs",
+    "test": "npm run build && npm run test:types && node --test test/*.mjs",
+    "test:types": "tsc -p test/tsconfig.json",
     "prepublishOnly": "npm run build",
     "prepack": "npm run build"
   },

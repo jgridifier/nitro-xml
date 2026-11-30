@@ -6,6 +6,10 @@ import {
   useImperativeHandle,
   type ReactElement,
 } from "react";
+import type {
+  NitroHyperlinkDetail,
+  NitroHyperlinkEvent,
+} from "nitro-xml/loader";
 
 export type NitroViewerMode = "embedded" | "full";
 
@@ -21,6 +25,9 @@ export type NitroViewerProps = {
   onReady?: (el: HTMLElement) => void;
   /** Fired when `nitro-save` / programmatic save produces bytes. */
   onChange?: (bytes: Uint8Array) => void;
+  /** Fired when a document hyperlink is activated (`nitro-hyperlink`, #681).
+   * Nitro never navigates or opens a window; the host decides what to do with `href`. */
+  onHyperlink?: (detail: NitroHyperlinkDetail) => void;
   /** Open, paint, and save failures, including typed security limits. */
   onError?: (error: Error & { code?: string; limit?: number; actual?: number; part?: string }) => void;
   className?: string;
@@ -92,6 +99,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       mode = "embedded",
       onReady,
       onChange,
+      onHyperlink,
       onError,
       className,
       style,
@@ -102,9 +110,11 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const elRef = useRef<HTMLElement | null>(null);
     const onReadyRef = useRef(onReady);
     const onChangeRef = useRef(onChange);
+    const onHyperlinkRef = useRef(onHyperlink);
     const onErrorRef = useRef(onError);
     onReadyRef.current = onReady;
     onChangeRef.current = onChange;
+    onHyperlinkRef.current = onHyperlink;
     onErrorRef.current = onError;
 
     useImperativeHandle(ref, () => ({
@@ -145,6 +155,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       };
       const onFailure = (ev: Event) => report((ev as CustomEvent<Error>).detail);
       let onSave: ((ev: Event) => void) | null = null;
+      let onLink: ((ev: NitroHyperlinkEvent) => void) | null = null;
 
       (async () => {
         const wrap = wrapRef.current;
@@ -178,6 +189,11 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           if (detail) onChangeRef.current?.(detail);
         };
         el.addEventListener("nitro-save", onSave);
+        // Typed by the loader's HTMLElementEventMap (#681): no cast needed.
+        onLink = (ev) => {
+          onHyperlinkRef.current?.(ev.detail);
+        };
+        el.addEventListener("nitro-hyperlink", onLink);
         el.addEventListener("error", onFailure);
 
         const viewer = el as HTMLElement & {
@@ -197,6 +213,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         cancelled = true;
         if (el) el.removeEventListener("error", onFailure);
         if (el && onSave) el.removeEventListener("nitro-save", onSave);
+        if (el && onLink) el.removeEventListener("nitro-hyperlink", onLink);
         try {
           el?.remove();
         } catch {

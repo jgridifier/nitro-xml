@@ -1,3 +1,4 @@
+import type { NitroHyperlinkDetail } from "nitro-xml/loader";
 export type NitroViewerMode = "embedded" | "full";
 export type NitroViewerProps = {
     /** File bytes, Blob, File, or URL string. */
@@ -11,6 +12,9 @@ export type NitroViewerProps = {
     onReady?: (el: HTMLElement) => void;
     /** Fired when `nitro-save` / programmatic save produces bytes. */
     onChange?: (bytes: Uint8Array) => void;
+    /** Fired when a document hyperlink is activated (`nitro-hyperlink`, #681).
+     * Nitro never navigates or opens a window; the host decides what to do with `href`. */
+    onHyperlink?: (detail: NitroHyperlinkDetail) => void;
     /** Open, paint, and save failures, including typed security limits. */
     onError?: (error: Error & {
         code?: string;

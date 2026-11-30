@@ -23,7 +23,15 @@ fn main() {
     };
     match load_workbook(&bytes) {
         Ok(wb) => match parse_all_worksheets(&bytes, &wb) {
-            Ok(worksheets) => println!("{}", dump_xlsx_view_ir_string(&wb, &worksheets)),
+            Ok(mut worksheets) => {
+                // The upstream TS oracle never paints PivotTables; the pivot underlay (#624) is
+                // a deliberate extension covered by `pivot` unit tests and screenshots, so the
+                // upstream-equivalence dump compares the sheet without it.
+                for sheet in worksheets.iter_mut().flatten() {
+                    sheet.pivot_tables.clear();
+                }
+                println!("{}", dump_xlsx_view_ir_string(&wb, &worksheets));
+            }
             Err(e) => fail_json(json!({"error": e})),
         },
         Err(e) => fail_json(json!({"error": e})),

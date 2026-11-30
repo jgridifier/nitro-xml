@@ -26,6 +26,15 @@ const nav = (unit) => ({
 });
 const find = { g: "Editing", big: [{ i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", x: "find-close", p: 1 }] };
 const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
+/** Shapes the painter and writer round-trip as `a:prstGeom`; `pl` is the preset placed through `c` (`insert.shape`). */
+export const SHAPE_GALLERY = [
+  { c: "insert.shape", pl: "rect", i: "shape", l: "Rectangle" },
+  { c: "insert.shape", pl: "roundRect", i: "shape", l: "Rounded Rectangle" },
+  { c: "insert.shape", pl: "ellipse", i: "shape", l: "Oval" },
+  { c: "insert.shape", pl: "triangle", i: "shape", l: "Triangle" },
+  { c: "insert.shape", pl: "diamond", i: "shape", l: "Diamond" },
+  { c: "insert.shape", pl: "rightArrow", i: "shape", l: "Right Arrow" },
+];
 const drawing = {
   g: "Drawing",
   rows: [[
@@ -370,8 +379,8 @@ export function tabsFor(format, unit, edit) {
               {
                 g: "Illustrations",
                 big: [
-                  it("insert.shape", "shape", "Shape", "Insert a shape"),
-                  it("insert.text-box", "text", "Text Box"),
+                  menu("shape", "Shape", SHAPE_GALLERY),
+                  { c: "insert.text-box", pl: "text-box", i: "text", l: "Text Box", t: "Text Box" },
                 ],
               },
             ],

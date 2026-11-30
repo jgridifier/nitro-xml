@@ -635,7 +635,7 @@ DOCX_REAL = {
     "gen-docx-pages-500": ("docx/pages_500.docx", "L", 1_200, 96, 20),
     "gen-docx-pages-500-b": ("docx/pages_500_b.docx", "L", 2_000, 96, 30),
     "gen-docx-pages-500-c": ("docx/pages_500_c.docx", "L", 3_000, 128, 24),
-    "gen-docx-xl-a": ("docx/xl_a.docx", "XL", 5_000, 160, 50),
+    "gen-docx-xl-a": ("docx/xl_a.docx", "XL", 4_000, 192, 60),
     "gen-docx-xl-b": ("docx/xl_b.docx", "XL", 6_000, 160, 58),
     "gen-docx-xl-c": ("docx/xl_c.docx", "XL", 7_000, 192, 44),
 }

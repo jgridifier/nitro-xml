@@ -5,6 +5,7 @@
 // enabled/pressed/readout state is mirrored from the Rust chrome (host._ch), which stays the
 // single source of truth. The frame hides the Rust toolbar/tab strip with injected shadow CSS;
 // nothing in the element's default mode changes.
+import { attachTestIds } from "../testids.js";
 import { applyTheme } from "../theme.js";
 import { ICONS } from "./icons.js";
 import { CANVAS_CSS, CSS, SHADOW_CSS } from "./style.js";
@@ -12,6 +13,7 @@ import { QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { attachThumbDrag } from "./thumb-drag.js";
+import { armPlacement } from "./place.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -66,9 +68,10 @@ export function mountOffice(o) {
   const style = document.createElement("style");
   style.textContent = CSS;
 
+  const testId = (x) => "ribbon-command-" + (x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${svg(x.i)}${size === "lg" || x.wide || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${svg(x.i)}${size === "lg" || x.wide || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
   const panel = (name) =>
     tabsSpec[name]
       .map(
@@ -85,7 +88,7 @@ export function mountOffice(o) {
   <span class="tile" aria-hidden="true">${app.tile}</span>
   <button type="button" class="ib" data-q="open" aria-label="Open file" title="Open file">${svg("open")}</button>
   <span class="sep" aria-hidden="true"></span>
-  ${edit ? `<div class="qat" role="toolbar" aria-label="Quick access">${qat.map((x) => `<button type="button" class="ib" data-k="${x.k}" aria-label="${lbl(x)}" title="${esc(x.t)}">${svg(x.i)}</button>`).join("")}</div><span class="sep" aria-hidden="true"></span>` : ""}
+  ${edit ? `<div class="qat" role="toolbar" aria-label="Quick access">${qat.map((x) => `<button type="button" class="ib" data-testid="${esc(testId(x))}" data-k="${x.k}" aria-label="${lbl(x)}" title="${esc(x.t)}">${svg(x.i)}</button>`).join("")}</div><span class="sep" aria-hidden="true"></span>` : ""}
   <div class="doc"><h1 data-doc>${esc(app.name)}</h1><i data-state aria-live="polite"></i></div>
   ${full ? `<span class="srch"><label class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden" for="ox-q">Search in document</label>${svg("find")}<input id="ox-q" type="search" autocomplete="off" placeholder="Search this ${app.noun}" aria-label="Search in document" /></span>` : `<span class="grow"></span>`}
   <div class="seg" role="group" aria-label="Toolbar mode">${seg("full", "Full")}${seg("embedded", "Embedded")}</div>
@@ -125,6 +128,7 @@ ${
 }
 </div>`;
   o.container.replaceChildren(style, root);
+  attachTestIds(root, o.format);
   const $ = (s) => root.querySelector(s);
   const $$ = (s) => [...root.querySelectorAll(s)];
   const stage = $(".stage");
@@ -132,6 +136,12 @@ ${
 
   const host = () => o.el;
   const act = (op, arg) => host().shellAction && host().shellAction(op, arg || "");
+  // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
+  let cancelPlace = null;
+  const place = (kind) => {
+    cancelPlace && cancelPlace();
+    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()));
+  };
 
   // ---- injected rules for the viewer's shadow root ----
   let shadowStyle = null;
@@ -236,6 +246,8 @@ ${
     }
     if (t.closest(".dm")) {
       const m = byKey.get(t.dataset.k);
+      dropdown(false);
+      if (m && m.pl) return void place(m.pl);
       dropdown(false, true);
       return void (m && act("cmd", m.c));
     }
@@ -243,6 +255,7 @@ ${
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.s) return paneToggle();
+      if (it.pl) return void (group(null), place(it.pl));
       if (it.c) return void (group(null), act("cmd", it.c));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
     }
@@ -250,7 +263,7 @@ ${
     if (t.dataset.z) {
       return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
     }
-    if (t.dataset.t) return selectTab(t.dataset.t, true);
+    if (t.dataset.t) return selectTab(t.dataset.t);
     if (t.classList.contains("col")) return collapse();
     if (t.classList.contains("file")) return menu(menuEl.hidden);
     if (t.dataset.f) {
@@ -287,7 +300,7 @@ ${
       b && b.setAttribute("aria-expanded", "false");
       return void (focus && b && b.focus());
     }
-    dm.innerHTML = it.m.map((m) => `<button type="button" role="menuitem" tabindex="-1" data-k="${m.k}">${esc(m.l)}</button>`).join("");
+    dm.innerHTML = it.m.map((m) => `<button type="button" role="menuitem" tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${esc(m.l)}</button>`).join("");
     dm.setAttribute("aria-label", it.l);
     const r = btn.getBoundingClientRect();
     const b = root.getBoundingClientRect();
@@ -412,7 +425,7 @@ ${
     for (const b of $$(".rbn .rb")) b.tabIndex = b === cur ? 0 : -1;
   }
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
-  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button") && e.preventDefault());
+  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, [role=tab][data-t]") && e.preventDefault());
   const rv = new MutationObserver(rove);
   typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove())).observe(root);
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });

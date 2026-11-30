@@ -214,6 +214,12 @@ impl XlsxState {
                 }
             } else if id.starts_with("home.cf-") {
                 self.sync_conditional_formats_from_edit(target.sheet);
+            } else if matches!(
+                id,
+                "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left"
+            ) {
+                // Fill writes every selected cell (and, for a one-line selection, the line it copies).
+                self.sync_model_from_edit();
             } else {
                 // Bold / number-format etc.: sync the active cell (selection), not the grid.
                 self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
@@ -517,6 +523,16 @@ fn apply_surface_key(
     alt: bool,
     mac: bool,
 ) -> Surface {
+    if !ctrl && !meta && !alt {
+        // The function-name list owns Tab while it is showing (Up/Down arrive as grid key events).
+        let used = match key {
+            "Tab" if !shift => edit.cell_mut().accept_suggestion(),
+            _ => false,
+        };
+        if used {
+            return Surface::Edited;
+        }
+    }
     let cell = edit.cell();
     let mut field = TextField::new(cell.text());
     field.set_caret(cell.anchor());

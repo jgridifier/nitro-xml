@@ -746,6 +746,61 @@ mod tests {
         assert!(!xml.contains("fullCalcOnLoad"));
     }
 
+    fn workbook_xml_after_formula_edit(bytes: &[u8]) -> String {
+        let mut host = XlsxHost::open(bytes).expect("open");
+        {
+            let sheet = host.sheet_mut(0).expect("sheet");
+            sheet.ensure_cell_pos();
+            sheet.push_cell(DumpCell {
+                row: 0,
+                col: 200,
+                value: DumpCellValue::Null,
+                type_tag: None,
+                formula: Some("A1+1".into()),
+                style_id: None,
+                rich_text: None,
+                array_range: None,
+                legacy_formula: None,
+                dynamic_array: None,
+                spill_anchor: None,
+                cell_metadata: None,
+                value_metadata: None,
+            });
+        }
+        write_input(&mut host, 0, 0, 0, "99").expect("edit");
+        let saved = save_xlsx(&host, bytes).expect("save");
+        let mut pkg = Package::open(&saved).expect("reopen");
+        pkg.text("xl/workbook.xml")
+            .expect("read")
+            .expect("workbook")
+            .to_string()
+    }
+
+    // Catches: a formula save rewrites workbook.xml fileVersion/calcId (claims Excel last edited the file) instead of only adding fullCalcOnLoad (#509).
+    #[test]
+    fn formula_save_keeps_file_version_and_calc_id() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
+        let real = std::fs::read(root.join("real/xlsx/poi-45544.xlsx")).expect("read real");
+        let mut pkg = Package::open(&real).expect("orig");
+        let src = pkg.text("xl/workbook.xml").expect("read").expect("wb");
+        let grab = |xml: &str, tag: &str| {
+            let start = xml.find(tag).unwrap_or_else(|| panic!("{tag} in {xml}"));
+            let end = xml[start..].find("/>").expect("end") + start + 2;
+            xml[start..end].to_string()
+        };
+        let out = workbook_xml_after_formula_edit(&real);
+        assert_eq!(grab(&out, "<fileVersion"), grab(src, "<fileVersion"));
+        assert!(out.contains("fullCalcOnLoad=\"1\""));
+        assert!(out.contains("calcId=\"125725\""), "calcId rewritten: {out}");
+
+        let bare = workbook_xml_after_formula_edit(&cells_1k());
+        assert!(
+            !bare.contains("fileVersion"),
+            "invented fileVersion: {bare}"
+        );
+        assert!(bare.contains("fullCalcOnLoad=\"1\""));
+    }
+
     // Catches: a plain-text setCellInput rewrites untouched parts (styles, theme).
     #[test]
     fn text_cell_edit_only_touches_sheet_and_strings() {

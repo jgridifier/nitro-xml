@@ -1856,10 +1856,7 @@ impl Handle {
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
         if op == "docx-link-info" {
             let spec = if arg.is_empty() { "caret" } else { arg };
-            return docx
-                .link_info(spec)
-                .map(|v| v.to_string())
-                .map_err(|e| bad(e));
+            return docx.link_info(spec).map(|v| v.to_string()).map_err(bad);
         }
         let applied = if op == "docx-link-set" {
             let payload: serde_json::Value =

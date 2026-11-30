@@ -29,6 +29,19 @@ const office = await import("nitro-xml/loader/lazy/ribbon/index.js");
 office.mountOffice({ container, el, format: "xlsx", mode: "full", theme: "quiet", /* … */ });
 ```
 
+### React
+
+```tsx
+import { NitroViewer, type NitroTheme } from "@nitro-xml/react";
+
+const brand: NitroTheme = { accent: "#0b6e4f", radius: "6px" };
+
+<NitroViewer file={file} fileName="deck.pptx" theme="quiet" />
+<NitroViewer file={file} fileName="deck.pptx" mode="full" editable theme={brand} />
+```
+
+`theme` accepts the same value as the element property, is applied before the first paint (also to the Office frame in `mode="full"`), and re-applies when it changes without reloading the document. Changes are compared by content, so an inline object literal does not churn.
+
 Applying a theme sets `data-theme` (`office`, `quiet`, `dark`, or `custom` for an object) and the `--nx-*` variables inline on the element. Object keys may be `--nx-accent`, `accent` or camelCase (`fontSans`); values containing `;` or `}` are ignored. The code lives under `loader/lazy/theme.js`, so the first-load budget is unchanged; the element only imports it when `theme` is set.
 
 You can also skip the API and set variables from CSS on the element or any ancestor:

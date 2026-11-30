@@ -26,6 +26,12 @@ export type NitroViewerProps = {
   /** When true, sets `readonly="false"` on the custom element. */
   editable?: boolean;
   mode?: NitroViewerMode;
+  /**
+   * Chrome theme: `"office" | "quiet" | "dark"` or `--nx-*` tokens (see docs/theme.md). Applied to the
+   * element (and the Office frame in `mode="full"`) and kept in sync when it changes, without reloading the document.
+   * Pass a stable value or compare by content: an inline object is re-applied on every change of identity.
+   */
+  theme?: NitroTheme;
   /** Fired after open + first paint attempt with the host element. */
   onReady?: (el: NitroViewerElement) => void;
   /** Fired with the bytes whenever a save completes: `ref.save()`, Ctrl+S, or the ribbon's Save. */
@@ -43,7 +49,7 @@ export type NitroViewerHandle = {
   applyEdit: (spec: string | object) => Promise<string>;
 };
 
-import type { NitroXlsxElement, NitroDocxElement, NitroPptxElement } from "nitro-xml/loader";
+import type { NitroXlsxElement, NitroDocxElement, NitroPptxElement, NitroTheme } from "nitro-xml/loader";
 
 type LoaderMod = typeof import("nitro-xml/loader");
 
@@ -95,6 +101,7 @@ async function mountFull(
   el: NitroViewerElement,
   tag: "nitro-xlsx" | "nitro-docx" | "nitro-pptx",
   edit: boolean,
+  theme: NitroTheme | undefined,
   onFile: (f: File) => void,
 ) {
   const { mountOffice } = await import("nitro-xml/loader/lazy/ribbon/index.js");
@@ -105,6 +112,7 @@ async function mountFull(
     mode: "full",
     chrome: true,
     edit,
+    theme,
     onFile,
   });
 }
@@ -121,6 +129,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       fileName,
       editable = false,
       mode = "embedded",
+      theme,
       onReady,
       onChange,
       onError,
@@ -137,6 +146,9 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     onReadyRef.current = onReady;
     onChangeRef.current = onChange;
     onErrorRef.current = onError;
+    const themeRef = useRef(theme);
+    themeRef.current = theme;
+    const frameRef = useRef<HTMLElement | null>(null);
 
     useImperativeHandle(ref, () => ({
       get element() {
@@ -199,6 +211,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el = node;
         node.setAttribute("mode", mode === "full" ? "full" : "embedded");
         node.setAttribute("readonly", editable ? "false" : "true");
+        if (themeRef.current !== undefined) node.theme = themeRef.current;
         node.style.display = "block";
         node.style.height = "100%";
         node.style.minHeight = "320px";
@@ -212,7 +225,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           ui?.opened(buf, n);
         };
         if (mode === "full") {
-          ui = await mountFull(wrap, node, tag, editable, async (f) => {
+          ui = await mountFull(wrap, node, tag, editable, themeRef.current, async (f) => {
             try {
               await open(await f.arrayBuffer(), f.name);
             } catch (err) {
@@ -225,6 +238,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
             return;
           }
           ribbon = ui;
+          frameRef.current = ui.root;
         } else wrap.replaceChildren(node);
 
         onSave = (ev: Event) => {
@@ -252,9 +266,24 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           /* ignore */
         }
         elRef.current = null;
+        frameRef.current = null;
         if (wrapRef.current) wrapRef.current.replaceChildren();
       };
     }, [file, fileName, editable, mode]);
+
+    // Live theme changes: no reload. A string-tokens object compares by content so inline literals don't churn.
+    const themeKey = theme === undefined ? undefined : JSON.stringify(theme);
+    useEffect(() => {
+      const el = elRef.current;
+      const frame = frameRef.current;
+      if (!el) return; // first open reads themeRef when it creates the element
+      el.theme = themeRef.current ?? null;
+      if (frame) {
+        import("nitro-xml/loader/lazy/theme.js")
+          .then(({ applyTheme }) => applyTheme(frame, themeRef.current))
+          .catch((err) => onErrorRef.current?.(err instanceof Error ? err : new Error(String(err))));
+      }
+    }, [themeKey]);
 
     return <div className={className} style={style} ref={wrapRef} />;
   },

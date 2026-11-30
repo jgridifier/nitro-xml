@@ -51,6 +51,7 @@ The host persists returned bytes. `onChange` reports saves, not every keystroke.
 | `fileName` | `string` | Required for raw bytes (format from extension) |
 | `editable` | `boolean` | Default `false` (`readonly` on the custom element) |
 | `mode` | `"embedded" \| "full"` | `embedded` (default) is the compact toolbar. `full` mounts the Office-style frame (title bar, File menu, tabbed ribbon, status bar) from a lazy chunk; give the wrapper a height and pair it with `editable` for the editing controls |
+| `theme` | `NitroTheme` (re-exported) | `"office" \| "quiet" \| "dark"` or `--nx-*` tokens, e.g. `theme={{ accent: "#0b6e4f" }}`; kept in sync on change without reloading (see [docs/theme.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md)) |
 | `onReady` | `(el: NitroViewerElement) => void` | After open + first tick |
 | `onError` | `(error) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, and `part` when available |
 | `onChange` | `(bytes) => void` | Every completed save: `ref.save()`, Ctrl+S, or the ribbon's Save |

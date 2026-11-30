@@ -73,6 +73,7 @@ echo "selection: pages demo edit round-trip (chromium, webkit)"
 set +e
 ( cd tests/interaction && DEMO_EDIT_BROWSERS=chromium,webkit bun ./demo-edit.mjs )
 demo_rc=$?
+( cd tests/interaction && HF_BROWSERS=chromium,webkit bun ./docx-header-footer.mjs ) || demo_rc=1
 set -e
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f tests/interaction/out/demo-edit-summary.txt ]; then
   {

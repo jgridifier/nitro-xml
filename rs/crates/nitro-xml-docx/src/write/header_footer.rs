@@ -317,4 +317,17 @@ mod tests {
             assert_eq!(a.read(&name).unwrap(), b.read(&name).unwrap(), "{name}");
         }
     }
+
+    // Catches: a saved header the editor view never paints, because the viewer's first-view
+    // loader (not DocxHost::open) did not resolve the new header reference.
+    #[test]
+    fn saved_header_reaches_the_print_view_model() {
+        let bytes = include_bytes!("../../../../../fixtures/generated/docx/pages_10.docx");
+        let mut host = DocxHost::open(bytes.as_slice()).expect("open");
+        set_story_text(&mut host, 0, HeaderFooterKind::Header, "Painted").unwrap();
+        let out = save_docx(&host, bytes.as_slice()).expect("save");
+        let session = crate::render::print::PrintSession::open(&out).expect("view");
+        let header = &session.model.sections.as_ref().expect("sections")[0]["headers"]["default"];
+        assert_eq!(header["blocks"][0]["runs"][0]["text"], "Painted");
+    }
 }

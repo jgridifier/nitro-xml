@@ -246,7 +246,8 @@ ${
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.s) return paneToggle();
-      if (it.c) return void (group(null), act("cmd", it.c));
+      // Header and Footer open an in-page edit surface: typing goes there, so the viewer takes focus.
+      if (it.c) return void (group(null), Promise.resolve(act("cmd", it.c)).then(() => /^insert\.(header|footer)$/.test(it.c) && host()._nxpTa?.focus({ preventScroll: true })));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
     }
     if (t.closest(".pane, .sheets")) return void act("sheet", t.dataset.g);

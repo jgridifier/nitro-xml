@@ -2632,6 +2632,22 @@ mod tests {
     }
 
     #[test]
+    fn catches_host_selection_formula_without_cached_value_blank() {
+        // Catches: getSelection() returning null for a formula without a cached value (openpyxl output, fullCalcOnLoad) instead of its computed value (#680).
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/agent-generated/openpyxl.xlsx").to_vec(),
+        );
+        h.open_document("openpyxl.xlsx").expect("open");
+        let v: serde_json::Value =
+            serde_json::from_str(&h.shell_action("host-selection", "0\tB3").expect("sel"))
+                .expect("json");
+        assert_eq!(
+            v,
+            serde_json::json!({"values": [[42.0]], "truncated": false})
+        );
+    }
+
+    #[test]
     fn catches_host_selection_shape_name_missing() {
         // Catches: getSelection() pptx shapeId/shapeName left null for a selected shape (#561).
         let mut h = Handle::new(include_bytes!("../../../../demo/samples/deck.pptx").to_vec());

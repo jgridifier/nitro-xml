@@ -338,6 +338,11 @@ impl XlsxState {
         let parsed = parse_all_worksheets(bytes, &workbook)?;
         self.sheets = parsed;
         self.workbook = workbook;
+        // Search / hyperlinks parse outside the lazy loader: keep the open-time formula
+        // values (#680) the windows were painting.
+        if let Some(lazy) = self.lazy.as_mut() {
+            lazy.apply_open_calc_to(&mut self.sheets);
+        }
         self.drop_lazy_view();
         Ok(())
     }

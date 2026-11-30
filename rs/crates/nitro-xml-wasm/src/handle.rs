@@ -1632,6 +1632,9 @@ impl Handle {
             if let Some(k) = docx.caret_json() {
                 obj.insert("k".into(), k);
             }
+            if let Some(sel) = docx.selection_json() {
+                obj.insert("s".into(), sel);
+            }
         }
         Ok(payload.to_string())
     }
@@ -1755,13 +1758,27 @@ impl Handle {
         }
         docx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-        let mut it = arg.rsplitn(3, ':');
-        let total = it.next().and_then(|v| v.parse::<usize>().ok());
-        let before = it.next().and_then(|v| v.parse::<usize>().ok());
-        if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
-            docx.set_caret_from_view(bid, before, total);
+        // `W|`/`E|` prefix a pointer hit: select the word there / extend the selection to it.
+        // `X|L`, `X|R`, `X|WL`, `X|WR` are Shift(+Ctrl)+Arrow.
+        if let Some(dir) = arg.strip_prefix("X|") {
+            docx.extend_selection_by(dir);
+        } else {
+            let (mode, hit) = match arg.split_once('|') {
+                Some((m, rest)) => (m, rest),
+                None => ("", arg),
+            };
+            let mut it = hit.rsplitn(3, ':');
+            let total = it.next().and_then(|v| v.parse::<usize>().ok());
+            let before = it.next().and_then(|v| v.parse::<usize>().ok());
+            if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
+                match mode {
+                    "W" => docx.select_word_from_view(bid, before, total),
+                    "E" => docx.extend_from_view(bid, before, total),
+                    _ => docx.set_caret_from_view(bid, before, total),
+                };
+            }
         }
-        Ok(serde_json::json!({ "k": docx.caret_json() }).to_string())
+        Ok(serde_json::json!({ "k": docx.caret_json(), "s": docx.selection_json() }).to_string())
     }
 
     fn dispatch_chrome_command(&mut self, id: &str) -> Result<String, JsValue> {

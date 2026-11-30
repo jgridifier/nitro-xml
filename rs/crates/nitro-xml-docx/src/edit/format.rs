@@ -1229,6 +1229,98 @@ pub fn set_run_formatting(
     Ok(())
 }
 
+/// Run-property patch that sets Bold/Italic/Underline/Strike `key` to `on` on `run`.
+pub fn toggle_patch(run: &Value, key: &str, on: bool) -> Map<String, Value> {
+    let mut patch = Map::new();
+    patch.insert(key.into(), json!(on));
+    if key == "underline" {
+        patch.insert("underlineStyle".into(), json!(""));
+    }
+    let doubled = run
+        .get("doubleStrike")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if key == "strike" && on && doubled {
+        patch.insert("doubleStrike".into(), json!(false));
+    }
+    patch
+}
+
+/// Toggle `key` on the paragraph's text between byte offsets `start..end`, splitting runs at the
+/// edges so only that text changes. Like Word: if every character already has it, turn it off,
+/// otherwise turn it on across the whole range. Returns false when the range covers no text.
+pub fn toggle_range_formatting(
+    host: &mut DocxHost,
+    block_index: usize,
+    start: usize,
+    end: usize,
+    key: &str,
+) -> Result<bool, EditError> {
+    host.ensure_base_blocks();
+    let block = host
+        .paragraph_mut(block_index)
+        .map_err(|e| EditError::Other { message: e })?;
+    let runs = block
+        .get_mut("runs")
+        .and_then(|r| r.as_array_mut())
+        .ok_or_else(|| EditError::Other {
+            message: format!("runs missing on block {block_index}"),
+        })?;
+    let mut out: Vec<Value> = Vec::with_capacity(runs.len() + 2);
+    let mut covered: Vec<usize> = Vec::new();
+    let mut pos = 0usize;
+    for run in runs.drain(..) {
+        let Some(text) = run.get("text").and_then(|t| t.as_str()).map(str::to_owned) else {
+            out.push(run);
+            continue;
+        };
+        let (rs, re) = (pos, pos + text.len());
+        pos = re;
+        let (lo, hi) = (start.max(rs), end.min(re));
+        if lo >= hi {
+            out.push(run);
+            continue;
+        }
+        for cut in [lo - rs, hi - rs] {
+            if !text.is_char_boundary(cut) {
+                return Err(EditError::Other {
+                    message: "selection offset not on char boundary".into(),
+                });
+            }
+        }
+        for (a, b, inside) in [
+            (0, lo - rs, false),
+            (lo - rs, hi - rs, true),
+            (hi - rs, text.len(), false),
+        ] {
+            if a == b {
+                continue;
+            }
+            let mut piece = run.clone();
+            piece["text"] = json!(&text[a..b]);
+            if inside {
+                covered.push(out.len());
+            }
+            out.push(piece);
+        }
+    }
+    *runs = out;
+    if covered.is_empty() {
+        return Ok(false);
+    }
+    let all_on = covered
+        .iter()
+        .all(|&i| runs[i].get(key).and_then(|v| v.as_bool()).unwrap_or(false));
+    let patches: Vec<(usize, Map<String, Value>)> = covered
+        .iter()
+        .map(|&i| (i, toggle_patch(&runs[i], key, !all_on)))
+        .collect();
+    for (i, patch) in patches {
+        set_run_formatting(host, block_index, i, &patch)?;
+    }
+    Ok(true)
+}
+
 /// Set paragraph alignment (TS `setParagraphAlign`).
 pub fn set_paragraph_align(
     host: &mut DocxHost,

@@ -15,11 +15,13 @@ use crate::edit::{
     fill_area, register_cell_commands, register_fill_commands, register_shift_commands,
     register_structure_commands, XlsxHost,
 };
-use crate::model::CellAddress;
+use crate::address::parse_range;
+use crate::model::{CellAddress, CellStyle};
 use crate::write::save_xlsx;
 
 use super::cell_editor::CellEditor;
-use super::commands::{map_chrome_command, MappedCommand, SelectionTarget};
+use super::commands::{map_chrome_command, paint_range, MappedCommand, SelectionTarget};
+use crate::styles::style_at;
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
 use super::session_calc::{SessionCalculator, StepMode};
@@ -37,6 +39,8 @@ pub struct EditorSession {
     session: EditSession<XlsxHost, EditHistory>,
     registry: CommandRegistry,
     cell: CellEditor,
+    /// Copied cell styles (rows of columns) for Format Painter; `None` entries are the default style.
+    painter: Option<Vec<Vec<Option<CellStyle>>>>,
     // Box keeps the unopened session small; Mutex preserves Sync for the Python host.
     calculator: Option<Box<Mutex<SessionCalculator>>>,
 }
@@ -57,6 +61,7 @@ impl EditorSession {
             session: EditSession::new(host, EditHistory::new()),
             registry,
             cell: CellEditor::default(),
+            painter: None,
             calculator: None,
         }
     }
@@ -128,6 +133,39 @@ impl EditorSession {
         if self.cell.is_editing() && !matches!(id, "edit.undo" | "edit.redo" | "file.save") {
             self.commit_edit()?;
         }
+        match id {
+            "home.format-painter" | "home.format-copy" => {
+                self.painter = Some(self.capture_styles(target));
+                return Ok(ChromeEffect::Unmapped);
+            }
+            "home.format-paste" => {
+                let Some(tile) = self.painter.clone() else {
+                    return Ok(ChromeEffect::Unmapped);
+                };
+                let tile = serde_json::to_value(
+                    tile.iter()
+                        .map(|line| {
+                            line.iter()
+                                .map(|s| s.as_ref().map_or(Value::Null, CellStyle::to_json))
+                                .collect::<Vec<_>>()
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .expect("styles are JSON");
+                self.apply_op(
+                    "setCellStyle",
+                    serde_json::json!({
+                        "sheet": target.sheet,
+                        "range": paint_range(target, &tile),
+                        "tile": tile,
+                    }),
+                    "Format Painter",
+                    false,
+                )?;
+                return Ok(ChromeEffect::Applied { structure: false });
+            }
+            _ => {}
+        }
         match map_chrome_command(id, target, &self.session.host) {
             MappedCommand::Save => Ok(ChromeEffect::Save),
             MappedCommand::Undo => {
@@ -177,6 +215,39 @@ impl EditorSession {
                 Ok(ChromeEffect::Applied { structure })
             }
         }
+    }
+
+    /// Whole cell styles under the selection, capped like [`style_range`] so a column pick stays cheap.
+    fn capture_styles(&self, target: &SelectionTarget) -> Vec<Vec<Option<CellStyle>>> {
+        let host = &self.session.host;
+        let range = parse_range(&target.range)
+            .filter(|r| {
+                u64::from(r.end.row.abs_diff(r.start.row) + 1)
+                    * u64::from(r.end.col.abs_diff(r.start.col) + 1)
+                    <= 4096
+            })
+            .unwrap_or(crate::model::CellRange {
+                start: CellAddress { row: target.row, col: target.col },
+                end: CellAddress { row: target.row, col: target.col },
+            });
+        let sheet = host.sheet(target.sheet).ok();
+        let style_of = |row: u32, col: u32| {
+            let id = sheet.and_then(|sh| {
+                sh.cells
+                    .iter()
+                    .find(|c| c.row == row && c.col == col)
+                    .and_then(|c| c.style_id)
+            });
+            id.filter(|i| *i != 0)
+                .map(|_| style_at(&host.workbook.styles, id).clone())
+        };
+        (range.start.row.min(range.end.row)..=range.start.row.max(range.end.row))
+            .map(|row| {
+                (range.start.col.min(range.end.col)..=range.start.col.max(range.end.col))
+                    .map(|col| style_of(row, col))
+                    .collect()
+            })
+            .collect()
     }
 
     /// Direct #66/#67 op (`setCellInput`, `applyStyle`, `addSheet`, …).
@@ -290,7 +361,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             .unwrap_or_default();
         return (ChangeKind::Cells, vec![EditScope::Cells { sheet, ranges }]);
     }
-    let kind = if id == "applyStyle" {
+    let kind = if matches!(id, "applyStyle" | "setCellStyle") {
         ChangeKind::Format
     } else {
         ChangeKind::Cells
@@ -300,7 +371,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     let num = |k: &str| args.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     let ranges = match id {
         "setCellInput" | "setCellValue" => vec![format!("R{}C{}", num("row"), num("col"))],
-        "applyStyle" | "applyCellStyle" => args
+        "applyStyle" | "applyCellStyle" | "setCellStyle" => args
             .get("range")
             .and_then(|v| v.as_str())
             .map(|r| vec![r.to_owned()])
@@ -347,6 +418,46 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
         std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+
+    fn style_id_at(s: &EditorSession, row: u32, col: u32) -> Option<u32> {
+        s.session
+            .host
+            .sheet(0)
+            .ok()
+            .and_then(|sh| sh.cells.iter().find(|c| c.row == row && c.col == col))
+            .and_then(|c| c.style_id)
+    }
+
+    #[test]
+    fn format_painter_copies_the_whole_cell_style_clears_and_undoes() {
+        // Catches: Format Painter copying only one property (or none), and Clear Formats leaving
+        // the style behind or needing more than one Undo.
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        let src = SelectionTarget::cell(0, 0, 0);
+        let dst = SelectionTarget { sheet: 0, row: 2, col: 2, range: "C3:D4".into() };
+        let before = style_id_at(&session, 2, 2);
+        session.dispatch_chrome("home.bold", &src).expect("bold");
+        session
+            .dispatch_chrome("home.format-painter", &src)
+            .expect("copy");
+        assert_eq!(style_id_at(&session, 2, 2), before, "copying changes nothing");
+        session.dispatch_chrome("home.format-paste", &dst).expect("paste");
+        let painted = style_id_at(&session, 2, 2);
+        assert_ne!(painted, before);
+        for (r, c) in [(2, 3), (3, 2), (3, 3)] {
+            assert_eq!(style_id_at(&session, r, c), painted, "whole range painted");
+        }
+        let bold = |id| style_at(&session.session.host.workbook.styles, id).font.bold;
+        assert_eq!(bold(painted), Some(true));
+        session.dispatch_chrome("edit.undo", &dst).expect("undo");
+        assert_eq!(style_id_at(&session, 2, 2), before, "one undo reverts the paint");
+        session.dispatch_chrome("home.format-paste", &dst).expect("repaint");
+        session.dispatch_chrome("home.clear-formats", &dst).expect("clear");
+        assert_eq!(style_id_at(&session, 2, 2), None);
+        assert_eq!(style_id_at(&session, 3, 3), None);
+        session.dispatch_chrome("edit.undo", &dst).expect("undo clear");
+        assert_eq!(style_id_at(&session, 2, 2), painted, "one undo restores the cleared style");
     }
 
     #[test]

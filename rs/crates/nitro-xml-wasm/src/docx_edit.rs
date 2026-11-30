@@ -491,6 +491,21 @@ impl DocxState {
                     enabled: true,
                 },
                 RibbonItem {
+                    id: "home.format-painter",
+                    label: "Format Painter",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "home.format-paste",
+                    label: "Paste Formatting",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "home.clear-formats",
+                    label: "Clear All Formatting",
+                    enabled: true,
+                },
+                RibbonItem {
                     id: "home.bold",
                     label: "Bold",
                     enabled: true,
@@ -884,6 +899,10 @@ fn canonical_command(id: &str) -> &str {
         "home.grow-font" => "grow-font",
         "home.shrink-font" => "shrink-font",
         "home.font-color" => "font-color",
+        "home.format-painter" => "format-painter",
+        "home.format-copy" => "format-copy",
+        "home.format-paste" => "format-paste",
+        "home.clear-formats" => "clear-formats",
         other => other,
     }
 }

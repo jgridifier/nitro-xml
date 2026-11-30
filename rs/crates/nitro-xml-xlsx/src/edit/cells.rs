@@ -17,7 +17,9 @@ use crate::numfmt::{parse_cell_input, CellValue, FormatOptions};
 use crate::styles::style_at;
 
 use super::host::XlsxHost;
-use super::style_patch::{apply_style_patch, style_patch_from_value, StylePatch};
+use super::style_patch::{
+    apply_style_patch, cell_style_from_json, intern_style, style_patch_from_value, StylePatch,
+};
 
 pub(super) fn host_mut(host: &mut dyn Any) -> Result<&mut XlsxHost, EditError> {
     host.downcast_mut::<XlsxHost>()
@@ -317,6 +319,38 @@ pub fn patch_range(
     Ok(())
 }
 
+/// Replaces the style of every cell in `range` (Format Painter, Clear Formats). `styles` is a tile
+/// of whole styles repeated over the range from its top-left; an empty tile resets to the default.
+pub fn set_range_styles(
+    host: &mut XlsxHost,
+    sheet_index: u32,
+    range: &CellRange,
+    styles: &[Vec<Option<crate::model::CellStyle>>],
+) -> Result<(), EditError> {
+    let r = normalize_range(range.clone());
+    for row in r.start.row..=r.end.row {
+        for col in r.start.col..=r.end.col {
+            host.mark_touched(sheet_index, row, col);
+            let tile = styles
+                .get((row - r.start.row) as usize % styles.len().max(1))
+                .and_then(|line| line.get((col - r.start.col) as usize % line.len().max(1)))
+                .cloned()
+                .flatten();
+            let next = match tile {
+                Some(style) => intern_style(&mut host.workbook.styles, &mut host.style_cache, style),
+                None => 0,
+            };
+            let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;
+            let cell = ensure_cell(sheet, row, col);
+            set_style_id(cell, next);
+            prune_cell(sheet, row, col);
+        }
+    }
+    host.dirty_sheets.insert(sheet_index);
+    host.styles_dirty = true;
+    Ok(())
+}
+
 fn arg_u32(args: &Value, key: &str) -> Result<u32, EditError> {
     args.get(key)
         .and_then(|v| v.as_u64())
@@ -409,6 +443,47 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
                 style_patch_from_value(patch_v).map_err(|e| EditError::Other { message: e })?;
             patch_range(h, sheet, &range, &patch)?;
             Ok(ChangeSet::new(ChangeKind::Format, "applyStyle").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("setCellStyle", "setCellStyle").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = arg_u32(args, "sheet")?;
+            let range_str =
+                args.get("range")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| EditError::Other {
+                        message: "setCellStyle missing range".into(),
+                    })?;
+            let range = parse_range(range_str).ok_or_else(|| EditError::Other {
+                message: format!("bad range {range_str}"),
+            })?;
+            // `tile`: rows of whole styles (null = default style). Absent: reset to default.
+            let mut tile = Vec::new();
+            for line in args
+                .get("tile")
+                .and_then(|v| v.as_array())
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                let line = line.as_array().ok_or_else(|| EditError::Other {
+                    message: "setCellStyle tile rows must be arrays".into(),
+                })?;
+                let mut out = Vec::with_capacity(line.len());
+                for style in line {
+                    out.push(if style.is_null() {
+                        None
+                    } else {
+                        Some(
+                            cell_style_from_json(style)
+                                .map_err(|e| EditError::Other { message: e })?,
+                        )
+                    });
+                }
+                tile.push(out);
+            }
+            set_range_styles(h, sheet, &range, &tile)?;
+            Ok(ChangeSet::new(ChangeKind::Format, "setCellStyle").with_sheet(sheet))
         }),
     );
 }

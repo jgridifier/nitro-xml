@@ -168,6 +168,10 @@ pub struct EditableElement {
     /// and are rewritten from their source `p:pic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_png: Option<Vec<u8>>,
+    /// Clear All Formatting or Format Painter ran: save drops every run's `a:rPr` before the
+    /// authored style is written. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_format_cleared: bool,
 }
 
 impl EditableElement {
@@ -201,6 +205,8 @@ impl EditableElement {
             table: None,
             table_authored: false,
             image_png: None,
+        text_format_cleared: false,
+            text_format_cleared: false,
         }
     }
 
@@ -463,6 +469,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image_png: None,
+        text_format_cleared: false,
     }
 }
 

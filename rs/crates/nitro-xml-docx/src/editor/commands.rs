@@ -134,6 +134,10 @@ pub const DOCX_EDITOR_COMMANDS: &[CommandMeta] = &[
     word_cmd!("paste", "Paste", Some("Ctrl+V"), true),
     word_cmd!("cut", "Cut", Some("Ctrl+X"), true),
     word_cmd!("copy", "Copy", Some("Ctrl+C"), false),
+    word_cmd!("format-painter", "Format Painter", None, false),
+    word_cmd!("format-copy", "Copy Formatting", Some("Ctrl+Shift+C"), false),
+    word_cmd!("format-paste", "Paste Formatting", Some("Ctrl+Shift+V"), true),
+    word_cmd!("clear-formats", "Clear All Formatting", None, true),
 ];
 
 /// Chrome + script registry for one docx editor session.
@@ -144,6 +148,8 @@ pub struct DocxCommandSurface {
     pub search_panel_open: bool,
     pub search_focus: SearchPanelFocus,
     pub last_command: Option<String>,
+    /// Formatting captured by Format Painter, painted by `format-paste`.
+    pub painter: Option<crate::edit::painter::CopiedFormat>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -169,6 +175,7 @@ impl DocxCommandSurface {
             search_panel_open: false,
             search_focus: SearchPanelFocus::Find,
             last_command: None,
+            painter: None,
         }
     }
 
@@ -323,6 +330,37 @@ impl DocxCommandSurface {
                         set_run_formatting(h, caret_block, caret_run, &patch)?;
                         Ok(())
                     },
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            "format-painter" | "format-copy" => {
+                self.painter = Some(crate::edit::painter::capture(
+                    &session.host,
+                    caret_block,
+                    caret_run,
+                )?);
+                Ok(())
+            }
+            "format-paste" => {
+                let Some(format) = self.painter.clone() else {
+                    return Ok(());
+                };
+                session.run(
+                    String::from("Format Painter"),
+                    ChangeKind::Format,
+                    vec![EditScope::Workbook],
+                    |h| crate::edit::painter::paint(h, caret_block, &format),
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            "clear-formats" => {
+                session.run(
+                    String::from("Clear All Formatting"),
+                    ChangeKind::Format,
+                    vec![EditScope::Workbook],
+                    |h| crate::edit::painter::clear(h, caret_block),
                 )?;
                 schedule_relayout(print_edit);
                 Ok(())

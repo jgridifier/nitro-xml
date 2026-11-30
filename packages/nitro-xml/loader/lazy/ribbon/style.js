@@ -218,6 +218,7 @@ export const SHADOW_CSS = `
 .chrome{background:var(--ox-st,#f3f2f1)}
 :host{background:var(--ox-bg,#fff)}
 .v{background:var(--ox-bg,#fff)}
+:host([data-painter]),:host([data-painter]) *{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%23242424' stroke-width='1.6'%3E%3Crect x='4' y='3' width='13' height='6' rx='1.5' fill='%23fff'/%3E%3Cpath d='M17 6h3v5h-8v3'/%3E%3Crect x='10' y='14' width='4' height='7' rx='1' fill='%23fff'/%3E%3C/svg%3E") 4 20, copy!important}
 `;
 /** Page-style formats sit on a gray canvas like Word's; slides and grids keep the document background. */
 // .dve-print-pages width:fit-content lets margin:0 auto (set by WASM) center pages in the scroll host.

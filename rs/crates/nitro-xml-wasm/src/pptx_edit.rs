@@ -44,6 +44,10 @@ const SHAPE_COMMANDS: &[&str] = &[
     "home.send-to-back",
     "home.group",
     "home.ungroup",
+    "home.format-painter",
+    "home.format-copy",
+    "home.format-paste",
+    "home.clear-formats",
 ];
 
 impl PptxState {
@@ -414,6 +418,21 @@ impl PptxState {
                 RibbonItem {
                     id: "home.paste",
                     label: "Paste",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "home.format-painter",
+                    label: "Format Painter",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "home.format-paste",
+                    label: "Paste Formatting",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "home.clear-formats",
+                    label: "Clear All Formatting",
                     enabled: true,
                 },
                 RibbonItem {

@@ -62,7 +62,8 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .dm{position:absolute;z-index:30;min-width:176px;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .dm[hidden]{display:none}
 .dm button{all:unset;box-sizing:border-box;display:block;width:100%;padding:6px 14px;font-size:12.5px;cursor:pointer}
-.dm button:hover{background:var(--hov)}
+.dm button:hover:not(:disabled){background:var(--hov)}
+.dm button:disabled{opacity:.42;cursor:default}
 .dm button:focus-visible{outline:0;background:var(--sel);box-shadow:inset 3px 0 0 var(--acc)}
 /* file-menu card items: icon + title on row 1, description on row 2 */
 .fm button{all:unset;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;width:100%;padding:9px 16px;font-size:13px;cursor:pointer}
@@ -85,6 +86,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm svg{width:18px;height:18px}
 .rb.sm.wide{justify-content:space-between;width:100%;min-width:118px;padding:0 6px 0 8px;border-color:var(--bd);background:var(--bg)}
 .rb.sm.wide span{flex:1;text-align:left}
+.rb.sm.lbl{justify-content:flex-start;width:100%;padding:0 6px;gap:5px}
 .rb.dd svg:last-child{width:12px;height:12px;stroke-width:2}
 .rb.sm.dd{padding:0 4px 0 5px;gap:2px;min-width:auto}
 .rb.sm.dd>span{font-size:11px}

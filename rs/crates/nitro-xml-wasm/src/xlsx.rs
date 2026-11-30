@@ -16,9 +16,9 @@ use nitro_xml_xlsx::view::metrics::{create_grid_metrics, GridMetrics, GridMetric
 use std::sync::Arc;
 
 use nitro_xml_xlsx::{
-    cell_text_tsv, cell_values_json, clipped_dims, hyperlink_at, hyperlinks_in_sheet,
-    load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
-    parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_cell_text_tsv,
+    cell_values_json, clipped_dims, hyperlink_at, hyperlinks_in_sheet, load_workbook_meta,
+    open_first_view_arc, paint_grid_frame, paint_grid_frame_host, parse_all_worksheets,
+    parse_range, parse_worksheet_at, search_workbook, visible_cell_text_tsv,
     visible_cell_text_tsv_dense, visible_sheets_json, FirstView, GridPaintViewport, SearchOptions,
     ViewportRect, WorkbookSlice,
 };
@@ -169,9 +169,7 @@ impl XlsxState {
     /// Active sheet `zoomScale` (percent). Used to seed shell zoom on open/sheet switch
     /// so live paint matches upstream (`sheet.view.zoom` when no override).
     pub fn active_view_zoom(&self) -> f64 {
-        self.sheets
-            .get(self.active)
-            .and_then(|s| s.as_ref())
+        self.sheet_ref(self.active)
             .map(|s| s.view.zoom)
             .filter(|z| z.is_finite() && *z > 0.0)
             .unwrap_or(100.0)
@@ -203,6 +201,9 @@ impl XlsxState {
     /// first paint itself (that stays O(viewport) for WASM TTFV).
     fn ensure_merges_ready(&mut self) -> Result<(), String> {
         self.pending_tail_complete = false;
+        if self.edit.is_some() || self.grid_in_host {
+            return Ok(());
+        }
         let Some(lazy) = self.lazy.as_mut() else {
             return Ok(());
         };
@@ -237,11 +238,8 @@ impl XlsxState {
 
     /// Scroll so `(row, col)` is fully visible (upstream `GridView.reveal` / `scrollToReveal`).
     pub fn scroll_to_cell(&mut self, row: u32, col: u32) {
-        let Some((metrics, header, frozen_rows, frozen_cols)) = self
-            .sheets
-            .get(self.active)
-            .and_then(|s| s.as_ref())
-            .map(|sheet| {
+        let Some((metrics, header, frozen_rows, frozen_cols)) =
+            self.sheet_ref(self.active).map(|sheet| {
                 let metrics = grid_metrics(sheet, self.zoom_pct);
                 let header = header_sizes(sheet, &metrics, metrics.last_row);
                 let (frozen_rows, frozen_cols) = sheet
@@ -279,11 +277,7 @@ impl XlsxState {
     pub fn apply_saved_top_left(&mut self) {
         self.scroll_x = 0;
         self.scroll_y = 0;
-        let top = self
-            .sheets
-            .get(self.active)
-            .and_then(|s| s.as_ref())
-            .and_then(|s| s.view.top_left);
+        let top = self.sheet_ref(self.active).and_then(|s| s.view.top_left);
         if let Some(addr) = top {
             self.scroll_to_cell(addr.row, addr.col);
         }
@@ -330,8 +324,18 @@ impl XlsxState {
         if self.lazy.is_none() {
             return Ok(());
         }
+        let sels: Vec<Option<SheetSelection>> = self
+            .sheets
+            .iter()
+            .map(|s| s.as_ref().and_then(|sh| sh.view.selection.clone()))
+            .collect();
         let workbook = load_workbook_meta(bytes)?;
-        let parsed = parse_all_worksheets(bytes, &workbook)?;
+        let mut parsed = parse_all_worksheets(bytes, &workbook)?;
+        for (i, sel) in sels.into_iter().enumerate() {
+            if let (Some(sel), Some(Some(sh))) = (sel, parsed.get_mut(i)) {
+                sh.view.selection = Some(sel);
+            }
+        }
         self.sheets = parsed;
         self.workbook = workbook;
         self.drop_lazy_view();
@@ -411,7 +415,9 @@ impl XlsxState {
         if index >= self.workbook.sheets.len() {
             return Err(format!("sheet index {} out of range", index));
         }
-        self.ensure_sheet_parsed(bytes, index)?;
+        if self.edit.is_none() && !self.grid_in_host {
+            self.ensure_sheet_parsed(bytes, index)?;
+        }
         self.active = index;
         self.workbook.active_sheet = index as u32;
         // Upstream resets scroll then reveal(topLeft) on sheet change.
@@ -422,7 +428,7 @@ impl XlsxState {
 
     /// Set absolute host scroll offsets, bounded by the rendered grid extent.
     pub fn set_host_scroll(&mut self, left: Option<f64>, top: Option<f64>) {
-        if let Some(sheet) = self.sheets[self.active].as_ref() {
+        if let Some(sheet) = self.sheet_ref(self.active) {
             let m = grid_metrics(sheet, self.zoom_pct);
             let max_x = (m.col_left(m.last_col + 1) - self.viewport_w).max(0);
             let max_y = (m.row_top(m.last_row + 1) - self.viewport_h).max(0);
@@ -904,6 +910,20 @@ impl XlsxState {
         sheet_index: usize,
         range: &str,
     ) -> Result<String, String> {
+        if let Some(edit) = self.edit.as_ref() {
+            let host = edit.host();
+            let sheet = host
+                .sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
+            return visible_cell_text_tsv_dense(
+                &host.workbook,
+                sheet,
+                sheet_index,
+                &host.sheets,
+                range,
+            );
+        }
         if self.lazy.is_some() {
             if let Some(r) = parse_range(range) {
                 // Copy / TSV must see every cell in the selection, not only the paint window.
@@ -923,7 +943,38 @@ impl XlsxState {
         let workbook = &self.workbook;
         let sheets = &self.sheets;
         let sheet = sheets[sheet_index].as_ref().expect("parsed");
-        cell_text_tsv(workbook, sheet, sheet_index, sheets, range)
+        visible_cell_text_tsv(workbook, sheet, sheet_index, sheets, range)
+    }
+
+    /// AutoFilter dropdown menu payload (distinct sorted values + Blanks + check states).
+    pub fn autofilter_menu(
+        &mut self,
+        bytes: &[u8],
+        sheet_index: usize,
+        col_id: u32,
+    ) -> Result<Value, String> {
+        if let Some(edit) = self.edit.as_ref() {
+            let host = edit.host();
+            let sheet = host
+                .sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
+            return nitro_xml_xlsx::edit::autofilter_menu_json(
+                &host.workbook,
+                sheet,
+                sheet_index,
+                Some(&host.sheets),
+                col_id,
+            );
+        }
+        self.materialise_full(bytes)?;
+        self.ensure_sheet_parsed(bytes, sheet_index)?;
+        let sheet = self
+            .sheets
+            .get(sheet_index)
+            .and_then(|s| s.as_ref())
+            .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
+        nitro_xml_xlsx::edit::autofilter_menu_json(&self.workbook, sheet, sheet_index, None, col_id)
     }
 
     /// Typed values of at most `cap` cells of `range` for `getSelection()` (#561); same cell
@@ -935,6 +986,15 @@ impl XlsxState {
         range: &str,
         cap: usize,
     ) -> Result<Value, String> {
+        if let Some(edit) = self.edit.as_ref() {
+            let host = edit.host();
+            let sheet = host
+                .sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
+            let (values, truncated) = cell_values_json(sheet, range, cap)?;
+            return Ok(serde_json::json!({ "values": values, "truncated": truncated }));
+        }
         if sheet_index >= self.sheets.len() {
             return Err(format!("sheet index {} out of range", sheet_index));
         }

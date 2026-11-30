@@ -13,7 +13,7 @@ use crate::render::viewport::visible_cells_for_host;
 use crate::render::GridPaintViewport;
 use crate::view::metrics::GridMetrics;
 
-const AF_ARROW_BASE: u32 = 90_000;
+const AF_ARROW_BASE: u32 = 500_000;
 const MAX_AF_ARROWS: u32 = 10_000;
 
 pub fn paint<I: StringIntern>(
@@ -98,7 +98,13 @@ pub fn paint<I: StringIntern>(
         buf.set_attr(id, haspopup_key, haspopup_val);
         buf.set_attr(id, expanded_key, expanded_val);
         set_attr_v(buf, intern, id, col_key, &col_id.to_string());
-        set_attr_v(buf, intern, id, testid_key, &format!("autofilter-arrow-{col_id}"));
+        set_attr_v(
+            buf,
+            intern,
+            id,
+            testid_key,
+            &format!("autofilter-arrow-{col_id}"),
+        );
         set_attr_v(
             buf,
             intern,

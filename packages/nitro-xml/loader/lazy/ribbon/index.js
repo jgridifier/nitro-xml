@@ -70,7 +70,7 @@ export function mountOffice(o) {
   const testId = (x) => "ribbon-command-" + (x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${svg(x.i)}${size === "lg" || x.wide || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.lbl ? " lbl" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${svg(x.i)}${size === "lg" || x.wide || x.m || x.lbl ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
   const panel = (name) =>
     tabsSpec[name]
       .map(
@@ -163,6 +163,9 @@ ${
     const diagOpen = !!q(".d") && !q(".d").hidden;
     const zoomTxt = (q(".z") || {}).textContent || "100%";
     const zoom = parseInt(zoomTxt, 10) || 100;
+    const xg = o.el.shadowRoot?.querySelector(".xg-root");
+    const afOn = xg?.dataset.af === "1";
+    const afFiltered = xg?.dataset.afFiltered === "1";
     for (const b of [...$$(".rbn .rb"), ...$$(".qat .ib")]) {
       const it = byKey.get(b.dataset.k);
       let dis = !ch();
@@ -175,7 +178,13 @@ ${
         // PowerPoint and Word hide a button the strip does not emit, so a dead command
         // cannot stay clickable after the editor drops it.
         const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
-        dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
+        dis =
+          dis ||
+          !!(m && m.disabled) ||
+          (it.c === "sheet.delete" && tb.length < 2) ||
+          (it.c === "data.filter-clear" && !afFiltered) ||
+          (it.c === "data.filter-reapply" && !afOn);
+        if (it.c === "data.filter") on = afOn;
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
       } else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
@@ -211,15 +220,27 @@ ${
       sheets.hidden = !tb.length;
     }
   }
-  const mo = new MutationObserver(sync);
   let watched = null;
+  let watchedDom = null;
+  let watchedXg = null;
   const watch = () => {
     if (ch() && watched !== ch()) {
       watched = ch();
       mo.observe(watched, { childList: true });
     }
+    const dom = o.el.shadowRoot?.querySelector(".dom");
+    if (dom && watchedDom !== dom) {
+      watchedDom = dom;
+      mo.observe(dom, { childList: true });
+    }
+    const xg = dom?.querySelector(".xg-root");
+    if (xg && watchedXg !== xg) {
+      watchedXg = xg;
+      mo.observe(xg, { attributes: true, attributeFilter: ["data-af", "data-af-filtered"] });
+    }
     sync();
   };
+  const mo = new MutationObserver(watch);
   const poll = setInterval(watch, 400);
   watch();
 
@@ -290,7 +311,15 @@ ${
       b && b.setAttribute("aria-expanded", "false");
       return void (focus && b && b.focus());
     }
-    dm.innerHTML = it.m.map((m) => `<button type="button" role="menuitem" tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${esc(m.l)}</button>`).join("");
+    const xg = o.el.shadowRoot?.querySelector(".xg-root");
+    const afOn = xg?.dataset.af === "1";
+    const afFiltered = xg?.dataset.afFiltered === "1";
+    dm.innerHTML = it.m
+      .map((m) => {
+        const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn);
+        return `<button type="button" role="menuitem" tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${dis ? " disabled" : ""}>${esc(m.l)}</button>`;
+      })
+      .join("");
     dm.setAttribute("aria-label", it.l);
     const r = btn.getBoundingClientRect();
     const b = root.getBoundingClientRect();
@@ -549,6 +578,10 @@ ${
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
       return r;
     };
+    o.el.addEventListener("nitro-edit", () => {
+      track.touch();
+      sync();
+    });
   }
 
   // ---- file picker + drag and drop ----

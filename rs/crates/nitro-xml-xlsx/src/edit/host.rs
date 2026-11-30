@@ -1378,10 +1378,7 @@ fn auto_filter_from_snap(v: &Value) -> Result<AutoFilter, String> {
                 }
                 _ => None,
             };
-            let raw_xml = co
-                .get("rawXml")
-                .and_then(|x| x.as_str())
-                .map(str::to_owned);
+            let raw_xml = co.get("rawXml").and_then(|x| x.as_str()).map(str::to_owned);
             filter_columns.push(FilterColumn {
                 col_id,
                 hidden_button,

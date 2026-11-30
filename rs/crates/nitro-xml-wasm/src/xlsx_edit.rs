@@ -562,6 +562,7 @@ fn is_chrome_id(id: &str) -> bool {
         || id.starts_with("file.")
         || id.starts_with("cells.")
         || id.starts_with("format.")
+        || id.starts_with("data.")
 }
 
 pub fn editor_key_json(effect: EditorKeyEffect, selection: Option<String>) -> String {
@@ -997,5 +998,51 @@ mod tests {
             !painted.is_empty(),
             "prepareFrame after applyEdit should emit paint commands"
         );
+    }
+
+    #[test]
+    fn catches_copy_and_autofilter_menu_on_grid_in_host_after_filter() {
+        // Catches: copy failing or including hidden rows when grid_in_host is true,
+        // and data.filter / host-autofilter-menu / sortRange failing through Handle.
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/sample.xlsx");
+        let bytes = std::fs::read(&path).expect("sample.xlsx");
+        let mut h = Handle::new(bytes);
+        h.open_document("sample.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+
+        // Toggle AutoFilter via chrome command (lazy soft-share -> grid_in_host = true).
+        h.apply_edit(r#"{"command":"data.filter"}"#)
+            .expect("toggle filter");
+        let menu_str = {
+            let x = h.xlsx.as_mut().unwrap();
+            x.autofilter_menu(&h.bytes, 0, 0).expect("menu").to_string()
+        };
+        let menu: serde_json::Value = serde_json::from_str(&menu_str).expect("json");
+        assert_eq!(menu["colId"], 0);
+        assert!(menu["values"].as_array().unwrap().len() > 2);
+
+        // Filter col 0 to only "row-1".
+        h.apply_edit(r#"{"command":"applyColumnFilter","sheet":0,"colId":0,"blank":false,"values":["row-1"]}"#)
+            .expect("filter row-1");
+
+        // Copy A1:B5 skips hidden rows (header row-0 + row-1 only).
+        let tsv = {
+            let bytes = &h.bytes;
+            let x = h.xlsx.as_mut().unwrap();
+            x.cell_text(bytes, 0, "A1:B5").expect("copy tsv")
+        };
+        assert_eq!(tsv, "row-0\t2\nrow-1\t4");
+
+        // Clear filter restores hidden rows in copy.
+        h.apply_edit(r#"{"command":"data.filter-clear"}"#)
+            .expect("clear");
+        let tsv_all = {
+            let bytes = &h.bytes;
+            let x = h.xlsx.as_mut().unwrap();
+            x.cell_text(bytes, 0, "A1:B3").expect("copy tsv all")
+        };
+        assert_eq!(tsv_all, "row-0\t2\nrow-1\t4\nrow-2\t6");
     }
 }

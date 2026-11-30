@@ -124,6 +124,14 @@ fn resolve_sort_range(
     determine_region(workbook, sheet, row, col, range_str)
 }
 
+struct FilterCtx<'a> {
+    workbook: &'a WorkbookSlice,
+    sheet: &'a ActiveWorksheet,
+    index: &'a CellIndex,
+    sheet_index: usize,
+    all_sheets: Option<&'a [ActiveWorksheet]>,
+}
+
 fn displayed_cell_text(
     workbook: &WorkbookSlice,
     sheet: &ActiveWorksheet,
@@ -142,20 +150,24 @@ fn displayed_cell_text(
 }
 
 fn row_matches_filter_col(
-    workbook: &WorkbookSlice,
-    sheet: &ActiveWorksheet,
-    index: &CellIndex,
+    ctx: &FilterCtx<'_>,
     af_start_col: u32,
     fc: &FilterColumn,
     row: u32,
-    sheet_index: usize,
-    all_sheets: Option<&[ActiveWorksheet]>,
 ) -> bool {
     let Some(fl) = &fc.filters else {
         return true;
     };
     let col = af_start_col + fc.col_id;
-    let text = displayed_cell_text(workbook, sheet, index, row, col, sheet_index, all_sheets);
+    let text = displayed_cell_text(
+        ctx.workbook,
+        ctx.sheet,
+        ctx.index,
+        row,
+        col,
+        ctx.sheet_index,
+        ctx.all_sheets,
+    );
     if text.is_empty() {
         fl.blank
     } else {
@@ -164,30 +176,15 @@ fn row_matches_filter_col(
 }
 
 fn row_matches_filters(
-    workbook: &WorkbookSlice,
-    sheet: &ActiveWorksheet,
-    index: &CellIndex,
+    ctx: &FilterCtx<'_>,
     af: &AutoFilter,
     row: u32,
     skip_col_id: Option<u32>,
-    sheet_index: usize,
-    all_sheets: Option<&[ActiveWorksheet]>,
 ) -> bool {
     af.filter_columns
         .iter()
         .filter(|fc| Some(fc.col_id) != skip_col_id)
-        .all(|fc| {
-            row_matches_filter_col(
-                workbook,
-                sheet,
-                index,
-                af.range.start.col,
-                fc,
-                row,
-                sheet_index,
-                all_sheets,
-            )
-        })
+        .all(|fc| row_matches_filter_col(ctx, af.range.start.col, fc, row))
 }
 
 fn apply_visibility_from_filter(host: &mut XlsxHost, sheet_idx: u32) -> Result<(), EditError> {
@@ -198,18 +195,20 @@ fn apply_visibility_from_filter(host: &mut XlsxHost, sheet_idx: u32) -> Result<(
         return Ok(());
     };
     let index = CellIndex::build(sheet);
-    for r in af.range.start.row.saturating_add(1)..=af.range.end.row {
-        let visible = row_matches_filters(
-            &workbook,
+    let hidden_rows: Vec<bool> = {
+        let ctx = FilterCtx {
+            workbook: &workbook,
             sheet,
-            &index,
-            &af,
-            r,
-            None,
-            sheet_idx as usize,
-            Some(&all_sheets),
-        );
-        set_row_hidden(sheet, r, !visible);
+            index: &index,
+            sheet_index: sheet_idx as usize,
+            all_sheets: Some(&all_sheets),
+        };
+        (af.range.start.row.saturating_add(1)..=af.range.end.row)
+            .map(|r| !row_matches_filters(&ctx, &af, r, None))
+            .collect()
+    };
+    for (offset, hidden) in hidden_rows.into_iter().enumerate() {
+        set_row_hidden(sheet, af.range.start.row + 1 + offset as u32, hidden);
     }
     Ok(())
 }
@@ -268,22 +267,25 @@ pub fn apply_column_filter(
         let col = af.range.start.col + col_id;
         let index = CellIndex::build(sheet);
         let selected: HashSet<&str> = values.iter().map(String::as_str).collect();
-        let mut all_selected = blank;
-        if all_selected {
-            for r in af.range.start.row.saturating_add(1)..=af.range.end.row {
-                let text = displayed_cell_text(
-                    &workbook,
-                    sheet,
-                    &index,
-                    r,
-                    col,
-                    sheet_idx as usize,
-                    Some(&all_sheets),
-                );
-                if !text.is_empty() && !selected.contains(text.as_str()) {
+        let mut all_selected = true;
+        for r in af.range.start.row.saturating_add(1)..=af.range.end.row {
+            let text = displayed_cell_text(
+                &workbook,
+                sheet,
+                &index,
+                r,
+                col,
+                sheet_idx as usize,
+                Some(&all_sheets),
+            );
+            if text.is_empty() {
+                if !blank {
                     all_selected = false;
                     break;
                 }
+            } else if !selected.contains(text.as_str()) {
+                all_selected = false;
+                break;
             }
         }
         let af_mut = sheet.auto_filter.as_mut().expect("auto_filter checked");
@@ -544,23 +546,21 @@ pub fn autofilter_menu_json(
     );
     let fc = af.filter_columns.iter().find(|f| f.col_id == col_id);
     let active_filter = fc.and_then(|f| f.filters.as_ref());
-    let blank_checked = active_filter.map_or(true, |f| f.blank);
+    let blank_checked = active_filter.is_none_or(|f| f.blank);
     let selected: Option<HashSet<&str>> =
         active_filter.map(|f| f.values.iter().map(String::as_str).collect());
 
+    let ctx = FilterCtx {
+        workbook,
+        sheet,
+        index: &index,
+        sheet_index,
+        all_sheets,
+    };
     let mut has_blanks = false;
     let mut seen: BTreeMap<String, SortKey> = BTreeMap::new();
     for r in af.range.start.row.saturating_add(1)..=af.range.end.row {
-        if !row_matches_filters(
-            workbook,
-            sheet,
-            &index,
-            af,
-            r,
-            Some(col_id),
-            sheet_index,
-            all_sheets,
-        ) {
+        if !row_matches_filters(&ctx, af, r, Some(col_id)) {
             continue;
         }
         let text = displayed_cell_text(workbook, sheet, &index, r, col, sheet_index, all_sheets);
@@ -582,7 +582,7 @@ pub fn autofilter_menu_json(
         .map(|(val, _)| {
             let checked = selected
                 .as_ref()
-                .map_or(true, |set| set.contains(val.as_str()));
+                .is_none_or(|set| set.contains(val.as_str()));
             json!({ "val": val, "checked": checked })
         })
         .collect();
@@ -665,4 +665,276 @@ pub fn register_filter_commands(registry: &mut CommandRegistry) {
             Ok(ChangeSet::new(ChangeKind::Cells, "sortRange").with_sheet(sheet))
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::{EditorSession, SelectionTarget};
+    use crate::engine_api::visible_cell_text_tsv_dense;
+    use std::path::PathBuf;
+
+    fn open_sample_session() -> (Vec<u8>, EditorSession) {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/sample.xlsx");
+        let bytes = std::fs::read(&path).expect("sample.xlsx");
+        let session = EditorSession::open(&bytes).expect("open sample.xlsx");
+        (bytes, session)
+    }
+
+    fn seed_table(session: &mut EditorSession, sheet: u32) {
+        let rows = [
+            ("Item", "Qty", "Calc"),
+            ("Cherry", "30", "=B2*2"),
+            ("Apple", "10", "=B3*2"),
+            ("", "20", "=B4*2"),
+            ("Banana", "40", "=B5*2"),
+        ];
+        for (r, (a, b, c)) in rows.iter().enumerate() {
+            for (col, text) in [a, b, c].into_iter().enumerate() {
+                session
+                    .apply_raw(
+                        "setCellInput",
+                        json!({ "sheet": sheet, "row": r, "col": col, "text": text }),
+                    )
+                    .expect("seed cell");
+            }
+        }
+    }
+
+    #[test]
+    fn catches_toggle_filter_menu_apply_clear_copy_undo_roundtrip() {
+        // Catches: AutoFilter toggle, discrete/blank filtering, visible-only copy, undo, and XML roundtrip.
+        let (bytes, mut session) = open_sample_session();
+        session
+            .dispatch_chrome("sheet.insert", &SelectionTarget::cell(0, 0, 0))
+            .expect("add sheet");
+        seed_table(&mut session, 1);
+
+        // Toggle AutoFilter from empty cell outside the table -> falls back to used_range.
+        session
+            .dispatch_chrome("data.filter", &SelectionTarget::cell(1, 40, 10))
+            .expect("toggle filter on");
+        let af = session.host().sheets[1]
+            .auto_filter
+            .as_ref()
+            .expect("autoFilter enabled");
+        assert_eq!(af.range.start.row, 0);
+        assert_eq!(af.range.start.col, 0);
+
+        // Menu on col 0 lists distinct values + hasBlanks.
+        let menu = autofilter_menu_json(
+            &session.host().workbook,
+            &session.host().sheets[1],
+            1,
+            Some(&session.host().sheets),
+            0,
+        )
+        .expect("menu");
+        assert_eq!(menu["hasBlanks"], true);
+        let vals: Vec<&str> = menu["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["val"].as_str().unwrap())
+            .collect();
+        assert_eq!(vals, vec!["Apple", "Banana", "Cherry"]);
+
+        // Filter to only "Apple" (excluding blanks).
+        session
+            .apply_raw(
+                "applyColumnFilter",
+                json!({ "sheet": 1, "colId": 0, "blank": false, "values": ["Apple"] }),
+            )
+            .expect("apply filter");
+        assert!(is_row_hidden(&session.host().sheets[1], 1));
+        assert!(!is_row_hidden(&session.host().sheets[1], 2));
+        assert!(is_row_hidden(&session.host().sheets[1], 3));
+        assert!(is_row_hidden(&session.host().sheets[1], 4));
+
+        // Visible-only copy skips hidden rows (only header + Apple row).
+        let tsv = visible_cell_text_tsv_dense(
+            &session.host().workbook,
+            &session.host().sheets[1],
+            1,
+            &session.host().sheets,
+            "A1:B5",
+        )
+        .expect("visible tsv");
+        assert_eq!(tsv, "Item\tQty\nApple\t10");
+
+        // Re-selecting all values on a column without blanks clears filterColumn cleanly.
+        session
+            .apply_raw(
+                "applyColumnFilter",
+                json!({ "sheet": 1, "colId": 1, "blank": false, "values": ["10"] }),
+            )
+            .expect("col 1 filter");
+        assert_eq!(
+            session.host().sheets[1]
+                .auto_filter
+                .as_ref()
+                .unwrap()
+                .filter_columns
+                .len(),
+            2
+        );
+        session
+            .apply_raw(
+                "applyColumnFilter",
+                json!({ "sheet": 1, "colId": 1, "blank": false, "values": ["10", "20", "30", "40"] }),
+            )
+            .expect("col 1 all selected");
+        assert_eq!(
+            session.host().sheets[1]
+                .auto_filter
+                .as_ref()
+                .unwrap()
+                .filter_columns
+                .len(),
+            1
+        );
+
+        // Save roundtrip preserves <autoFilter> and hidden rows.
+        let saved = session.save(&bytes).expect("save");
+        let reopened = EditorSession::open(&saved).expect("reopen");
+        assert!(reopened.host().sheets[1].auto_filter.is_some());
+        assert!(is_row_hidden(&reopened.host().sheets[1], 1));
+        assert!(!is_row_hidden(&reopened.host().sheets[1], 2));
+
+        // Undo reverts filter in one step, then clear/toggle off unhides rows.
+        session
+            .dispatch_chrome("edit.undo", &SelectionTarget::cell(1, 0, 0))
+            .expect("undo col 1 clear");
+        session
+            .dispatch_chrome("edit.undo", &SelectionTarget::cell(1, 0, 0))
+            .expect("undo col 1 filter");
+        session
+            .dispatch_chrome("edit.undo", &SelectionTarget::cell(1, 0, 0))
+            .expect("undo col 0 filter");
+        assert!(!is_row_hidden(&session.host().sheets[1], 1));
+        assert!(session.host().sheets[1].auto_filter.is_some());
+
+        // Clear filter leaves arrows on; toggle off removes arrows and unhides rows.
+        session
+            .apply_raw(
+                "applyColumnFilter",
+                json!({ "sheet": 1, "colId": 0, "blank": true, "values": ["Banana"] }),
+            )
+            .expect("filter banana");
+        assert!(is_row_hidden(&session.host().sheets[1], 2));
+        session
+            .dispatch_chrome("data.filter-clear", &SelectionTarget::cell(1, 0, 0))
+            .expect("clear");
+        assert!(!is_row_hidden(&session.host().sheets[1], 2));
+        assert!(session.host().sheets[1].auto_filter.is_some());
+        session
+            .dispatch_chrome("data.filter", &SelectionTarget::cell(1, 0, 0))
+            .expect("toggle off");
+        assert!(session.host().sheets[1].auto_filter.is_none());
+    }
+
+    #[test]
+    fn catches_sort_keeps_header_translates_formulas_and_skips_hidden_rows() {
+        // Catches: sort moving header row, breaking relative formulas, or moving hidden rows.
+        let (bytes, mut session) = open_sample_session();
+        // Clear sample cells below row 4 by starting from a blanked A1:C5 region after row 5 empty?
+        // Actually sample.xlsx has 30 rows, so let's sort a fresh sheet we add!
+        session
+            .dispatch_chrome("sheet.insert", &SelectionTarget::cell(0, 0, 0))
+            .expect("add sheet");
+        let rows = [
+            ("Name", "Score", "Double"),
+            ("Zoe", "30", "=B2*2"),
+            ("Amy", "10", "=B3*2"),
+            ("Hidden", "5", "=B4*2"),
+            ("Ben", "20", "=B5*2"),
+        ];
+        for (r, (a, b, c)) in rows.iter().enumerate() {
+            for (col, text) in [a, b, c].into_iter().enumerate() {
+                session
+                    .apply_raw(
+                        "setCellInput",
+                        json!({ "sheet": 1, "row": r, "col": col, "text": text }),
+                    )
+                    .expect("seed");
+            }
+        }
+        session
+            .dispatch_chrome("data.filter", &SelectionTarget::cell(1, 0, 0))
+            .expect("filter on");
+        // Hide "Hidden" row (row index 3) via column filter.
+        session
+            .apply_raw(
+                "applyColumnFilter",
+                json!({ "sheet": 1, "colId": 0, "blank": false, "values": ["Zoe", "Amy", "Ben"] }),
+            )
+            .expect("hide row 3");
+        assert!(is_row_hidden(&session.host().sheets[1], 3));
+
+        // Sort ascending on column 0.
+        session
+            .dispatch_chrome("data.sort-asc", &SelectionTarget::cell(1, 1, 0))
+            .expect("sort asc");
+
+        let cell_str = |s: &EditorSession, r: u32, c: u32| -> String {
+            let sh = &s.host().sheets[1];
+            let idx = CellIndex::build(sh);
+            displayed_cell_text(
+                &s.host().workbook,
+                sh,
+                &idx,
+                r,
+                c,
+                1,
+                Some(&s.host().sheets),
+            )
+        };
+        assert_eq!(cell_str(&session, 0, 0), "Name"); // header stays put
+        assert_eq!(cell_str(&session, 1, 0), "Amy");
+        assert_eq!(cell_str(&session, 2, 0), "Ben");
+        assert_eq!(cell_str(&session, 3, 0), "Hidden"); // hidden row stayed at row 3
+        assert_eq!(cell_str(&session, 4, 0), "Zoe");
+        assert_eq!(
+            session.input_text(1, 1, 2),
+            "=B2*2",
+            "Amy's formula moved from row 3 to row 2 (index 1)"
+        );
+        assert_eq!(
+            session.input_text(1, 4, 2),
+            "=B5*2",
+            "Zoe's formula moved from row 2 to row 5 (index 4)"
+        );
+
+        // One undo restores original row order.
+        session
+            .dispatch_chrome("edit.undo", &SelectionTarget::cell(1, 0, 0))
+            .expect("undo sort");
+        assert_eq!(cell_str(&session, 1, 0), "Zoe");
+        assert_eq!(cell_str(&session, 2, 0), "Amy");
+
+        // Sort descending and save roundtrip.
+        session
+            .dispatch_chrome("data.sort-desc", &SelectionTarget::cell(1, 1, 0))
+            .expect("sort desc");
+        assert_eq!(cell_str(&session, 1, 0), "Zoe");
+        assert_eq!(cell_str(&session, 2, 0), "Ben");
+        assert_eq!(cell_str(&session, 4, 0), "Amy");
+        let saved = session.save(&bytes).expect("save");
+        let reopened = EditorSession::open(&saved).expect("reopen");
+        let sh = &reopened.host().sheets[1];
+        let idx = CellIndex::build(sh);
+        assert_eq!(
+            displayed_cell_text(
+                &reopened.host().workbook,
+                sh,
+                &idx,
+                1,
+                0,
+                1,
+                Some(&reopened.host().sheets)
+            ),
+            "Zoe"
+        );
+    }
 }

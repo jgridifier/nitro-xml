@@ -138,7 +138,15 @@
         "ribbon-command-nav-prev",
         "ribbon-command-nav-next",
         "ribbon-command-home.clear-contents",
+        "ribbon-command-sort-filter",
         "ribbon-command-find-open"
+      ],
+      "Data": [
+        "ribbon-command-data.sort-asc",
+        "ribbon-command-data.sort-desc",
+        "ribbon-command-data.filter",
+        "ribbon-command-data.filter-clear",
+        "ribbon-command-data.filter-reapply"
       ],
       "View": [
         "ribbon-command-zoom-out",

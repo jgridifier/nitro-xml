@@ -277,7 +277,35 @@ const XLSX_HOME = [
     ],
   },
   { g: "Sheets", big: [it("sheet.insert", "sheetAdd", "Insert sheet"), it("sheet.delete", "sheetDel", "Delete sheet")] },
-  { g: "Editing", big: [it("home.clear-contents", "clear", "Clear", "Clear contents"), find.big[0]] },
+  {
+    g: "Editing",
+    big: [
+      it("home.clear-contents", "clear", "Clear", "Clear contents"),
+      menu("filter", "Sort & Filter", [
+        it("data.sort-asc", "sortAsc", "Sort A to Z"),
+        it("data.sort-desc", "sortDesc", "Sort Z to A"),
+        it("data.filter", "filter", "Filter", "Filter (Ctrl+Shift+L)"),
+        it("data.filter-clear", "filterClear", "Clear", "Clear filter"),
+        it("data.filter-reapply", "filterReapply", "Reapply", "Reapply filter"),
+      ], "Sort & Filter"),
+      find.big[0],
+    ],
+  },
+];
+
+const XLSX_DATA = [
+  {
+    g: "Sort & Filter",
+    big: [
+      it("data.sort-asc", "sortAsc", "Sort A to Z"),
+      it("data.sort-desc", "sortDesc", "Sort Z to A"),
+      it("data.filter", "filter", "Filter", "Filter (Ctrl+Shift+L)", { p: 1 }),
+    ],
+    rows: [
+      [it("data.filter-clear", "filterClear", "Clear", "Clear filter", { lbl: 1 })],
+      [it("data.filter-reapply", "filterReapply", "Reapply", "Reapply filter", { lbl: 1 })],
+    ],
+  },
 ];
 
 /**
@@ -301,7 +329,10 @@ export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
   const tabs =
     format === "xlsx" && edit
-      ? { Home: [...XLSX_HOME.slice(0, 6), nav(unit), XLSX_HOME[6]] }
+      ? {
+          Home: [...XLSX_HOME.slice(0, 6), nav(unit), XLSX_HOME[6]],
+          Data: XLSX_DATA,
+        }
       : format === "pptx" && edit
         ? {
             Home: [editorClip, pptxSlides, pptxFont, pptxParagraph, drawing, arrange, find],

@@ -6,5 +6,6 @@ export function attach(el) {
   el._testIdsOff?.();
   el._testIdsOff = attachTestIds(el.shadowRoot, el.localName.slice(6));
   import("./s.js").then((m) => m.attach(el)).catch(() => {});
+  if (el.localName === "nitro-xlsx") import("./autofilter.js").then((m) => m.attach(el)).catch(() => {});
   if (!el._readonly) import("./input-proxy.js").then((m) => m.attach(el)).catch(() => {});
 }

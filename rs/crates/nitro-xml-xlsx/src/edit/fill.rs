@@ -234,9 +234,8 @@ pub fn register_fill_commands(registry: &mut CommandRegistry) {
                     }
                 };
                 let ws = h.sheet(sheet).map_err(sheet_err)?;
-                let is_hidden_row = |row: u32| {
-                    ws.row_info.get(&row).and_then(|info| info.hidden) == Some(true)
-                };
+                let is_hidden_row =
+                    |row: u32| ws.row_info.get(&row).and_then(|info| info.hidden) == Some(true);
                 let (lo, hi) = if vertical { (r0, r1) } else { (c0, c1) };
                 let along: Vec<u32> = if sign > 0 {
                     (lo..=hi)

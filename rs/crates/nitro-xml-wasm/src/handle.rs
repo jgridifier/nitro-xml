@@ -692,6 +692,26 @@ impl Handle {
             }
             return Ok("{}".into());
         }
+        if op == "host-autofilter-menu" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            let (sheet_idx, col_str) = match arg.split_once('\t') {
+                Some((s, c)) => (
+                    s.parse::<usize>().unwrap_or(self.shell.nav_index as usize),
+                    c,
+                ),
+                None => (self.shell.nav_index as usize, arg),
+            };
+            let col_id = col_str
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| JsValue::from(OoxmlError::with_code("bad_col", "invalid colId")))?;
+            return x
+                .autofilter_menu(&self.bytes, sheet_idx, col_id)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("autofilter_error", e)));
+        }
         if op == "host-scroll" {
             let p: serde_json::Value =
                 serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?;

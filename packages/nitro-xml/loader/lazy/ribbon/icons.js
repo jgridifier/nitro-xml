@@ -64,4 +64,9 @@ export const ICONS = {
   font: '<path d="M5 19L11 5h2l6 14M7.5 14h9"/><path class="a" d="M16 5h3"/>',
   style: '<path d="M6 18l4-12h2l4 12"/><path class="a" d="M8 13h6"/>',
   pageBreak: '<path d="M6 4h12v7H6zM6 13h12v7H6z"/><path class="a" d="M4 12h16"/>',
+  sortAsc: '<path d="M5 17l3-10 3 10M6 14h4"/><path class="a" d="M17 5v14M14 16l3 3 3-3"/>',
+  sortDesc: '<path d="M5 7h6l-6 10h6"/><path class="a" d="M17 5v14M14 16l3 3 3-3"/>',
+  filter: '<path class="a" d="M4 5h16l-6.5 7.5V19l-3 1.5v-8z"/>',
+  filterClear: '<path d="M4 5h14l-5.5 6.5V18l-2.5 1.2v-7.7z"/><path class="a" d="M15.5 14.5l5 5M20.5 14.5l-5 5"/>',
+  filterReapply: '<path d="M4 5h14l-5.5 6.5V18l-2.5 1.2v-7.7z"/><path class="a" d="M15 15a3.5 3.5 0 1 1 1 2.5M15 12v3h3"/>',
 };

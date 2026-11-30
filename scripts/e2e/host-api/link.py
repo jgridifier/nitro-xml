@@ -8,7 +8,10 @@ Python; HOST_API_CHROME overrides the browser. Any failed expectation exits nonz
 import io
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import zipfile
 
 sys.dont_write_bytecode = True
@@ -71,10 +74,34 @@ def link_at(page, bid, run):
     return page.evaluate("([b, r]) => document.querySelector('#viewer').shellAction('hyperlink-block', b + ',' + r)", [bid, run])['p']
 
 
-def saved_zip(page):
+def saved_bytes(page):
     page.evaluate("window.saved = null; document.querySelector('#save').click()")
     page.wait_for_function('() => window.saved && window.saved.length > 0', timeout=15000)
-    return zipfile.ZipFile(io.BytesIO(bytes(page.evaluate('window.saved'))))
+    return bytes(page.evaluate('window.saved'))
+
+
+def saved_zip(page):
+    return zipfile.ZipFile(io.BytesIO(saved_bytes(page)))
+
+
+def check_libreoffice(data):
+    """LibreOffice must open the saved file and carry both links into the PDF it prints."""
+    soffice = shutil.which('soffice')
+    if not soffice:
+        print('  SKIP libreoffice round-trip: soffice not installed', flush=True)
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        src = os.path.join(tmp, 'linked.docx')
+        with open(src, 'wb') as f:
+            f.write(data)
+        run = subprocess.run(
+            [soffice, f'-env:UserInstallation=file://{tmp}/profile', '--headless', '--convert-to', 'pdf', '--outdir', tmp, src],
+            capture_output=True, text=True, timeout=180)
+        pdf = os.path.join(tmp, 'linked.pdf')
+        assert run.returncode == 0 and os.path.exists(pdf), f'LibreOffice could not convert the saved file: {run.stderr}'
+        body = open(pdf, 'rb').read()
+        assert b'/URI' in body and b'example.com/a' in body, 'LibreOffice PDF has no link annotation for the external link'
+    print('  PASS libreoffice: saved file opens and the external link survives into the PDF', flush=True)
 
 
 def check_word(browser, base):
@@ -190,7 +217,12 @@ def check_word(browser, base):
     page.locator('[data-testid="link-card"]').wait_for(state='visible', timeout=3000)
 
     # Save round trip: relationship is TargetMode=External, bookmark target exists, no tokens.
-    z = saved_zip(page)
+    data = saved_bytes(page)
+    z = zipfile.ZipFile(io.BytesIO(data))
+    if os.environ.get('LINK_KEEP'):
+        with open(os.environ['LINK_KEEP'], 'wb') as f:
+            f.write(data)
+    check_libreoffice(data)
     doc = z.read('word/document.xml').decode()
     rels = z.read('word/_rels/document.xml.rels').decode()
     assert 'nitroLink' not in doc, 'unresolved link token in document.xml'

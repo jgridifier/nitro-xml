@@ -223,6 +223,98 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.formula-point-mode',
+		// Catches: clicking a cell while typing a formula ending the edit and selecting that cell (formula lost) instead of inserting its reference (#601).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const target = at(g, 12, 12), b2 = at(g, 1, 1), c2 = at(g, 2, 1), d4 = at(g, 3, 3);
+			const [vb, vc] = [await text(page, b2), await text(page, c2)];
+			const want = Number(vb) + Number(vc);
+			if (!Number.isFinite(want)) return `fixture B2/C2 not numeric: "${vb}" "${vc}"`;
+			const editing = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit')].map((e) => e.textContent).join('|'));
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=');
+			await sleep(page, 200);
+			await page.mouse.click(b2.x, b2.y);
+			await sleep(page, 200);
+			await page.keyboard.type('+');
+			await sleep(page, 200);
+			await page.mouse.click(c2.x, c2.y);
+			const live = await until(page, async () => (await editing()) === '=B2+C2');
+			if (!live) return `in-cell editor shows "${await editing()}", want =B2+C2`;
+			if ((await selection(page)) !== 'M13') return `selection moved to ${await selection(page)} while pointing, want M13`;
+			// Drag across cells makes a range reference.
+			await page.keyboard.press('Escape');
+			await sleep(page, 300);
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=SUM(');
+			await sleep(page, 200);
+			await page.mouse.move(b2.x, b2.y);
+			await page.mouse.down();
+			await page.mouse.move(d4.x, d4.y, { steps: 4 });
+			await page.mouse.up();
+			await sleep(page, 200);
+			if (!(await until(page, async () => (await editing()) === '=SUM(B2:D4'))) return `drag shows "${await editing()}", want =SUM(B2:D4`;
+			await page.keyboard.type(')');
+			await sleep(page, 200);
+			await page.keyboard.press('Enter');
+			await sleep(page, 300);
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.press('F2');
+			if (!(await until(page, async () => (await editing()) === '=SUM(B2:D4)'))) return `F2 shows "${await editing()}", want =SUM(B2:D4)`;
+			await page.keyboard.press('Escape');
+			await sleep(page, 300);
+			// Enter commits =B2+C2 computed from the pointed cells.
+			const dest = at(g, 12, 14);
+			await page.mouse.click(dest.x, dest.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=');
+			await sleep(page, 200);
+			await page.mouse.click(b2.x, b2.y);
+			await sleep(page, 200);
+			await page.keyboard.type('+');
+			await sleep(page, 200);
+			await page.mouse.click(c2.x, c2.y);
+			await sleep(page, 200);
+			await page.keyboard.press('Enter');
+			const got = await until(page, async () => (await text(page, dest)) === String(want) && String(want));
+			return got ? null : `=B2+C2 committed as "${await text(page, dest)}", want ${want}`;
+		},
+	},
+	{
+		id: 'xlsx.formula-function-autocomplete',
+		// Catches: typing =SU listing no function names, so SUM/SUMIF/SUMPRODUCT can't be picked and Tab commits instead of accepting (#601).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const target = at(g, 12, 12);
+			const list = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit-item')].map((e) => e.textContent));
+			const editing = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit')].map((e) => e.textContent).join('|'));
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=su');
+			const names = await until(page, async () => { const l = await list(); return l.length ? l : null; });
+			if (!names || !['SUM', 'SUMIF', 'SUMPRODUCT'].every((n) => names.includes(n))) return `list for =su is ${JSON.stringify(names)}, want SUM, SUMIF, SUMPRODUCT`;
+			await page.keyboard.press('ArrowDown');
+			const selected = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit-sel')].map((e) => e.textContent).join('|'));
+			const sel = await until(page, async () => (await selected()) === names[1] && names[1]) || await selected();
+			if (sel !== names[1]) return `ArrowDown highlighted "${sel}", want "${names[1]}"`;
+			await page.keyboard.press('ArrowUp');
+			await sleep(page, 200);
+			const idx = names.indexOf('SUM');
+			for (let i = 0; i < idx; i++) await page.keyboard.press('ArrowDown');
+			await sleep(page, 200);
+			await page.keyboard.press('Tab');
+			if (!(await until(page, async () => (await editing()) === '=SUM('))) return `Tab left "${await editing()}", want =SUM(`;
+			if ((await list()).length) return 'list still showing after Tab accepted a name';
+			if ((await selection(page)) !== 'M13') return `Tab moved the selection to ${await selection(page)}`;
+			await page.keyboard.press('Escape');
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.fill-handle-series-and-undo',
 		// Catches: no fill handle / dragging it doing nothing, a series not extended (1,3 -> 5,7), or the fill taking more than one undo step.
 		fn: async (page) => {

@@ -60,6 +60,8 @@ pub struct XlsxState {
     pub zoom_pct: Option<f64>,
     /// Last cell visited while a primary-button cell drag is active.
     drag: Option<(u32, u32)>,
+    /// A point-mode drag is extending the reference being typed into a formula.
+    point_drag: bool,
     /// In-flight fill-handle drag (#fill): the source block and the area it will cover.
     fill: Option<FillDrag>,
     /// Viewport-sized workbook. `None` after a search or hyperlink lookup upgrades to the full
@@ -111,6 +113,7 @@ impl XlsxState {
                 viewport_h: DEFAULT_H,
                 zoom_pct: None,
                 drag: None,
+                point_drag: false,
                 fill: None,
                 lazy: Some(first),
                 edit: None,
@@ -528,6 +531,13 @@ impl XlsxState {
                 col: edit.cell().col(),
                 text: edit.cell().text().to_owned(),
                 caret: edit.cell().focus(),
+                suggestions: edit
+                    .cell()
+                    .suggestions()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                suggestion: edit.cell().suggestion_index(),
             })
         } else {
             None
@@ -601,11 +611,24 @@ impl XlsxState {
         let py = y.round() as i32;
         match type_ {
             0 if button == 0 => {
-                if self
+                let editing = self
                     .edit
                     .as_ref()
-                    .is_some_and(|edit| edit.cell().is_editing())
-                {
+                    .is_some_and(|edit| edit.cell().is_editing());
+                if editing {
+                    // Point mode: a click on a cell while typing a formula inserts its reference.
+                    if let Some(at) = self.cell_at(px, py) {
+                        let extend = mods & MOD_SHIFT != 0;
+                        let pointed = self
+                            .edit
+                            .as_mut()
+                            .is_some_and(|e| e.cell_mut().point_ref(at.row, at.col, extend));
+                        if pointed {
+                            self.drag = None;
+                            self.point_drag = true;
+                            return None;
+                        }
+                    }
                     let _ = self.commit_live_edit();
                 }
                 if let Some(src) = self.fill_handle_at(px, py) {
@@ -634,6 +657,18 @@ impl XlsxState {
                 };
                 self.drag = Some((at.row, at.col));
                 self.commit_selection(at, mods & MOD_SHIFT != 0)
+            }
+            1 if self.point_drag => {
+                if let Some(at) = self.clamped_cell_at(px, py) {
+                    if let Some(edit) = self.edit.as_mut() {
+                        edit.cell_mut().point_ref(at.row, at.col, true);
+                    }
+                }
+                None
+            }
+            2 | 3 if self.point_drag => {
+                self.point_drag = false;
+                None
             }
             1 if self.fill.is_some() => self.fill_move(px, py),
             2 if self.fill.is_some() => self.fill_finish(),
@@ -666,6 +701,41 @@ impl XlsxState {
             }
             _ => None,
         }
+    }
+
+    /// The grid cell under `(px, py)`, or `None` over headers and blank chrome.
+    fn cell_at(&self, px: i32, py: i32) -> Option<CellAddress> {
+        let sheet = self.active_sheet()?;
+        let metrics = grid_metrics(sheet, self.zoom_pct);
+        let input = grid_hit_input(
+            &metrics,
+            sheet,
+            self.scroll_x,
+            self.scroll_y,
+            self.viewport_w,
+            self.viewport_h,
+        );
+        let h = hit(&input, px, py);
+        (h.area == HitArea::Cell && h.row >= 0 && h.col >= 0).then_some(CellAddress {
+            row: h.row as u32,
+            col: h.col as u32,
+        })
+    }
+
+    /// Like [`Self::cell_at`] but clamps to the nearest cell while a drag leaves the grid.
+    fn clamped_cell_at(&self, px: i32, py: i32) -> Option<CellAddress> {
+        let sheet = self.active_sheet()?;
+        let metrics = grid_metrics(sheet, self.zoom_pct);
+        let input = grid_hit_input(
+            &metrics,
+            sheet,
+            self.scroll_x,
+            self.scroll_y,
+            self.viewport_w,
+            self.viewport_h,
+        );
+        let (row, col) = clamped_hit(&input, px, py);
+        Some(CellAddress { row, col })
     }
 
     /// The selection block when `(px, py)` lands on its fill handle (editable sheet, one range).
@@ -780,11 +850,14 @@ impl XlsxState {
     }
 
     fn on_key(&mut self, key: &str, mods: u8) -> Option<String> {
-        if self
-            .edit
-            .as_ref()
-            .is_some_and(|edit| edit.cell().is_editing())
-        {
+        if let Some(edit) = self.edit.as_mut().filter(|edit| edit.cell().is_editing()) {
+            // Arrows reach the host as grid key events, not through `editor_key`: the function
+            // list's highlight moves here; with no list showing they do nothing mid-edit.
+            match key {
+                "ArrowDown" => edit.cell_mut().move_suggestion(1),
+                "ArrowUp" => edit.cell_mut().move_suggestion(-1),
+                _ => false,
+            };
             return None;
         }
         if mods & MOD_ALT != 0 {

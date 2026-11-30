@@ -501,6 +501,16 @@ fn apply_surface_key(
     alt: bool,
     mac: bool,
 ) -> Surface {
+    if !ctrl && !meta && !alt {
+        // The function-name list owns Tab while it is showing (Up/Down arrive as grid key events).
+        let used = match key {
+            "Tab" if !shift => edit.cell_mut().accept_suggestion(),
+            _ => false,
+        };
+        if used {
+            return Surface::Edited;
+        }
+    }
     let cell = edit.cell();
     let mut field = TextField::new(cell.text());
     field.set_caret(cell.anchor());

@@ -6,6 +6,7 @@
 //! The wasm handle keeps that session and paints from it. Crash recovery stays a
 //! loader journal (`TODO(#62)`); this session is in-memory only.
 
+pub mod autocomplete;
 mod cell_editor;
 mod commands;
 mod formula_bar;

@@ -1,6 +1,25 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
+## 0.3.0 — upcoming
+
+- **Breaking:** `nitro-hyperlink` now bubbles and is `composed`, and its detail
+  changes. Before (0.2.0): `{ target?: string, location?: string, open: boolean,
+  tooltip?: string }`, with Nitro deciding whether to open a window. After:
+  `{ href: string, text: string }`, with Nitro never navigating or opening a
+  window (#573). Migration: read `event.detail.href` where you read `target`
+  (an internal bookmark link arrives as `#<bookmark>`, formerly `location`),
+  `event.detail.text` is the clicked text, and drop any use of `open` and
+  `tooltip`; call `window.open` or route yourself in your listener. Listeners
+  may now sit on an ancestor of the viewer instead of the element itself.
+
+- Corrected the `initCore()` return type to `Promise<NitroCore>` matching its
+  existing `{glue, exports, memory}` result.
+- Stable `data-testid` selectors for host automation, guarded across all formats
+  and full/embedded modes. Selector renames/removals require a breaking release (#574).
+- Six self-generated MIT fixtures from Python/npm Office generators, real browser
+  edit/save/reopen checks, and a strict-CSP host sample with request allowlisting (#570).
+
 ## 0.2.0 — 2026-11-20
 
 - **docx repaint after edit**: typed text now appears in the rendered page of a

@@ -2019,6 +2019,8 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                xlsx.apply_color_command(cmd_id, Some(color))
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("color_failed", e)))?;
                 if op == "fill-color" {
                     xlsx.last_fill_color = color.to_string();
                     self.editor.last_fill_color = color.to_string();
@@ -2026,7 +2028,6 @@ impl Handle {
                     xlsx.last_font_color = color.to_string();
                     self.editor.last_font_color = color.to_string();
                 }
-                let _ = xlsx.apply_color_command(cmd_id, Some(color));
             }
         }
         process_frame(self);

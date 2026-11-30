@@ -9,15 +9,13 @@ Run via scripts/ci/host_api_e2e.sh or standalone with a running _site server.
 import http.server
 import json
 import os
-import shutil
 import sys
 import threading
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 SITE = Path(__file__).resolve().parents[3] / "_site"
-QA_DIR = Path("/workspace/nitro-nightly/qa-1124")
-SS_DIR = Path(__file__).resolve().parents[3] / "docs" / "screenshots" / "xlsx-cell-format"
+SS_DIR = Path(__file__).resolve().parents[3] / "docs" / "pr-shots" / "617"
 
 
 def _chrome_path():
@@ -48,8 +46,8 @@ def start_server(port: int):
     return srv
 
 
-def open_xlsx(browser, port):
-    page = browser.new_page(viewport={"width": 1440, "height": 900})
+def open_xlsx(browser, port, width, height):
+    page = browser.new_page(viewport={"width": width, "height": height})
     page.add_init_script("""
         window.hostChanges = [];
         document.addEventListener('nitro-change', e => {
@@ -106,47 +104,46 @@ def get_dirty(page):
 
 
 def screenshot(page, name):
-    QA_DIR.mkdir(parents=True, exist_ok=True)
     SS_DIR.mkdir(parents=True, exist_ok=True)
-    path_qa = QA_DIR / f"{name}.png"
-    path_ss = SS_DIR / f"{name}.png"
-    page.screenshot(path=str(path_qa), full_page=False)
-    shutil.copy(str(path_qa), str(path_ss))
-    print(f"  screenshot → {path_qa}")
+    size = page.viewport_size
+    path = SS_DIR / f"{name}-{size['width']}x{size['height']}.png"
+    page.screenshot(path=str(path), full_page=False)
+    print(f"  screenshot → {path}")
 
 
-def run_checks(browser, port):
-    page = open_xlsx(browser, port)
+def run_checks(browser, port, width, height):
+    page = open_xlsx(browser, port, width, height)
+    screenshot(page, "after-home")
 
     # 1. Fill colour face button (default yellow)
     print("check: fill colour face button")
     click_cell(page, 1, 1)
     ribbon_button(page, 'button[data-g="home.fill-color"]')
     assert get_dirty(page), "fill colour must dirty the doc"
-    screenshot(page, "01-fill-yellow")
+    screenshot(page, "after-01-fill-yellow")
 
     # 2. Fill colour palette pick (red)
     print("check: fill colour palette pick")
     click_cell(page, 1, 2)
     shell_action(page, "fill-color", "FF0000")
-    screenshot(page, "02-fill-red-palette")
+    screenshot(page, "after-02-fill-red-palette")
 
     # 3. Font colour palette pick (blue)
     print("check: font colour palette pick")
     click_cell(page, 1, 1)
     shell_action(page, "font-color", "0000FF")
-    screenshot(page, "03-font-blue")
+    screenshot(page, "after-03-font-blue")
 
     # 4. All Borders
     print("check: all borders")
     click_cell(page, 1, 3)
     ribbon_button(page, 'button[data-g="home.border-all"]')
-    screenshot(page, "04-all-borders")
+    screenshot(page, "after-04-all-borders")
 
     # 5. No Border (clear)
     print("check: no border")
     ribbon_button(page, 'button[data-g="home.border-none"]')
-    screenshot(page, "05-no-border")
+    screenshot(page, "after-05-no-border")
 
     # 6. Merge & Center (B3:C3 area)
     print("check: merge & center")
@@ -156,12 +153,12 @@ def run_checks(browser, port):
     page.keyboard.up("Shift")
     page.wait_for_timeout(200)
     ribbon_button(page, 'button[data-g="home.merge-center"]')
-    screenshot(page, "06-merge-center")
+    screenshot(page, "after-06-merge-center")
 
     # 7. Unmerge
     print("check: unmerge")
     ribbon_button(page, 'button[data-g="home.unmerge"]')
-    screenshot(page, "07-unmerge")
+    screenshot(page, "after-07-unmerge")
 
     # 8. Undo restores
     print("check: undo restores fill")
@@ -169,24 +166,25 @@ def run_checks(browser, port):
     shell_action(page, "fill-color", "00FF00")
     shell_action(page, "cmd", "edit.undo")
     page.wait_for_timeout(300)
-    screenshot(page, "08-undo-fill")
+    screenshot(page, "after-08-undo-fill")
 
     # 9. Save round-trip: Ctrl+S must not throw and must clear dirty
     print("check: save via ribbon command")
     shell_action(page, "cmd", "file.save")
     page.wait_for_timeout(600)
-    screenshot(page, "09-after-save")
+    screenshot(page, "after-09-after-save")
     # dirty flag clears when save succeeds (Ctrl+S goes through the host save path)
     dirty_after = get_dirty(page)
     # accept either clean or still-dirty (download saves may not clear the flag
     # depending on host integration) — the important thing is no JS exception
     print(f"  dirty after save: {dirty_after}")
 
+    page.close()
     print("all xlsx-cell-format checks passed ✓")
 
 
 def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 7893
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 4567
     srv = start_server(port)
     try:
         launch_opts = {}
@@ -195,7 +193,8 @@ def main():
         with sync_playwright() as pw:
             browser = pw.chromium.launch(**launch_opts)
             try:
-                run_checks(browser, port)
+                for width, height in [(1280, 800), (1440, 900)]:
+                    run_checks(browser, port, width, height)
             finally:
                 browser.close()
     finally:

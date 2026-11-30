@@ -376,6 +376,19 @@ internal link); `text` is the clicked rendered text. Programmatic shell actions
 without rendered text return `text: ""`. Hosts must choose whether/how to navigate.
 The former `{target, open, ...}` detail is replaced by `{href, text}`.
 
+### Print or save as PDF — `print()` (#559)
+
+`el.print()` (React: `ref.print()`) opens the print view; File > Print… and Ctrl+P inside the viewer do the same
+(the browser's own Ctrl+P is not triggered, in read-only mode too). The view has a page range, paper size,
+orientation and scale (Excel: fit sheet on one page, gridlines) beside a preview of the document pages only, one per
+sheet of paper. **Print** opens the browser print dialog, where *Save as PDF* works; in print media only the pages
+are visible (no toolbar, ribbon or status bar). `el.print({ preview: false })` skips the view and opens the browser
+print dialog straight away with the file's own page size. Events: `nitro-print-open`, `nitro-print-close`.
+Pages are laid into the view lazily, so a long document does not hold every page twice. The code is a lazy chunk,
+not part of the first load. Selectors: `print-dialog`, `print-range`, `print-paper`, `print-orientation`,
+`print-scale`, `print-fit`, `print-gridlines`, `print-submit`, `print-cancel`, `print-preview`, `print-page`.
+Excel prints the rendered grid of each sheet (not yet its print area, page breaks or fit-to-page settings).
+
 ### Stable `data-testid` contract
 
 These attributes add no visible UI. Additions are compatible; renames/removals

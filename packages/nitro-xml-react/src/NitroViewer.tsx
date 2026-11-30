@@ -31,6 +31,8 @@ export type NitroViewerHandle = {
   /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
   element: HTMLElement | null;
   save: () => Promise<Uint8Array>;
+  /** Same as `el.print()`: the print view, or `{ preview: false }` for the browser print dialog directly. */
+  print: (opts?: { preview?: boolean }) => Promise<void>;
   applyEdit: (spec: string | object) => Promise<string>;
 };
 
@@ -121,6 +123,17 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           throw error;
         }
         return el.save();
+      },
+      async print(opts) {
+        const el = elRef.current as HTMLElement & {
+          print?: (o?: { preview?: boolean }) => Promise<void>;
+        };
+        if (!el?.print) {
+          const error = new Error("NitroViewer: not ready");
+          onErrorRef.current?.(error);
+          throw error;
+        }
+        return el.print(opts);
       },
       async applyEdit(spec) {
         const el = elRef.current as HTMLElement & {

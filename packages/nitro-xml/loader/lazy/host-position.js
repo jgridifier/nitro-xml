@@ -24,6 +24,17 @@ export async function setPosition(el, pos = {}) {
   try { await positionBody(el, pos); }
   finally { if (el._openingPosition) el._v.style.visibility = visibility; }
 }
+/** Tick until the first-view slice, layout and pending measures are done (rejects after 60 s without settling). */
+export async function settle(el) {
+  const d = el.document;
+  const deadline = performance.now() + 60000;
+  for (let i = 0; ; i++) {
+    await d.tick();
+    await d._refining;
+    if (i > 0 && d._positionReady !== false && !d._measureCount && !d._outlineCount) return;
+    if (performance.now() > deadline) throw new Error('Position layout did not settle');
+  }
+}
 async function positionBody(el, pos) {
   if (!el.document) throw new Error('no document');
   const d = el.document;
@@ -33,15 +44,7 @@ async function positionBody(el, pos) {
   }
   // DOCX initially exposes only the first-page body slice. Finish layout and tail
   // materialization before clamping a requested page against its final tab count.
-  {
-    const deadline = performance.now() + 60000;
-    for (let i = 0; ; i++) {
-      await d.tick();
-      await d._refining;
-      if (i > 0 && d._positionReady !== false && !d._measureCount && !d._outlineCount) break;
-      if (performance.now() > deadline) throw new Error('Position layout did not settle');
-    }
-  }
+  await settle(el);
   const {ui} = await action(el, 'ui');
   const value = el.localName === 'nitro-xlsx' ? pos.sheet ?? pos.sheetName : el.localName === 'nitro-docx' ? pos.page : pos.slide;
   if (value != null) {

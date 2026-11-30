@@ -18,6 +18,10 @@ const m = e.ctrlKey || e.metaKey;
 let k = (m ? "m" : "") + e.key;
 if (q && e.key == "Enter") k = e.shiftKey ? "qSEnter" : "qEnter";
 else if (q && e.key == "Escape") k = "qEscape";
+if (m && !e.shiftKey && !e.altKey && e.key.toLowerCase() == "p") {
+e.preventDefault();
+return void this.print().catch((x) => this._emitError(x));
+}
 const hkRoot = (ch.querySelector && ch.querySelector("[data-hk]")) || ch.firstElementChild;
 for (const p of ((hkRoot && hkRoot.dataset.hk) || "").split("|")) {
 const i = p.indexOf(":");

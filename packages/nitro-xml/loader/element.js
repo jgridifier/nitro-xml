@@ -368,8 +368,13 @@ const bytes = await this.save();
 this.dispatchEvent(new CustomEvent("nitro-save", { detail: bytes, bubbles: !0 }));
 return this._downloadBytes(bytes, name);
 }
+async print(o) {
+if (!this._d) throw new Error("no document");
+return (await import("./lazy/print.js")).print(this, o);
+}
 async shellAction(op, arg = "") {
 if (!this._d) return null;
+if (op == "cmd" && arg == "file.print") return void (await this.print());
 const r = await this._d.shellAction(op, arg);
 if (this._ch && r.h != null) this._ch.innerHTML = r.h;
 if (r.save && !this._readonly && this._d?.save) {

@@ -13,6 +13,7 @@ import { runCaretChecks } from '../interaction/caret.mjs';
 import { runInputProxyChecks } from '../interaction/inputproxy.mjs';
 import { runKeyPathChecks } from '../interaction/keypath.mjs';
 import { runXlsxEditChecks } from '../interaction/xlsxedit.mjs';
+import { runPrintChecks } from '../interaction/print.mjs';
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), 'out');
 
@@ -51,12 +52,14 @@ async function main() {
 		(process.env.SELECTION_BROWSERS || 'chromium,webkit,firefox').split(',').map((b) => b.trim()).filter(Boolean),
 	);
 	console.log(xlsxEdit.summary);
+	const print = await runPrintChecks();
+	console.log(print.summary);
 
 	const deferred = deferredCases().map(
 		(c) => `${c.id}: allowList ${c.allowList || '—'} — ${c.todo || ''}`,
 	);
-	const rows = [...shell.rows, ...live.rows, ...caret.rows, ...proxy.rows, ...keypath.rows, ...xlsxEdit.rows];
-	const ok = shell.ok && live.ok && caret.ok && proxy.ok && keypath.ok && xlsxEdit.ok;
+	const rows = [...shell.rows, ...live.rows, ...caret.rows, ...proxy.rows, ...keypath.rows, ...xlsxEdit.rows, ...print.rows];
+	const ok = shell.ok && live.ok && caret.ok && proxy.ok && keypath.ok && xlsxEdit.ok && print.ok;
 	const breakdown = formatBreakdown(rows);
 	const summary = [
 		`selection: ${ok ? 'PASS' : 'FAIL'}`,
@@ -67,6 +70,7 @@ async function main() {
 		proxy.summary,
 		keypath.summary,
 		xlsxEdit.summary,
+		print.summary,
 		...(deferred.length
 			? ['deferred / allow-listed:', ...deferred.map((d) => `  - ${d}`)]
 			: []),

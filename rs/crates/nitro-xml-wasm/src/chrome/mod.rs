@@ -38,6 +38,7 @@ enum Overlay {
 /// Lazy-loaded editor chrome state shared by ribbon HTML and command dispatch.
 pub struct EditorChrome {
     pub commands: ChromeCommands,
+    pub frozen_panes: bool,
     active_tab: String,
     read_only: bool,
     loaded: bool,
@@ -53,6 +54,7 @@ impl EditorChrome {
     pub fn new() -> Self {
         Self {
             commands: ChromeCommands::new(),
+            frozen_panes: false,
             active_tab: "home".to_string(),
             read_only: true,
             loaded: false,

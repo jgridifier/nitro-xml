@@ -590,6 +590,34 @@ pub fn set_hidden(
 /// Register `addSheet`, `renameSheet`, and `deleteSheet` runners.
 pub fn register_structure_commands(registry: &mut CommandRegistry) {
     registry.register(
+        Command::stub("setFreezePanes", "Freeze Panes").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = arg_u32(args, "sheet")?;
+            let count = |key: &str, limit: u64| -> Result<u32, EditError> {
+                args.get(key)
+                    .and_then(Value::as_u64)
+                    .filter(|n| *n < limit)
+                    .map(|n| n as u32)
+                    .ok_or_else(|| EditError::Other {
+                        message: format!("invalid freeze {key}"),
+                    })
+            };
+            let rows = count("rows", 1_048_576)?;
+            let cols = count("cols", 16_384)?;
+            let ws = h
+                .sheets
+                .get_mut(sheet as usize)
+                .ok_or_else(|| EditError::Other {
+                    message: "freeze sheet out of range".into(),
+                })?;
+            ws.view.freeze =
+                (rows != 0 || cols != 0).then_some(crate::model::FreezePane { rows, cols });
+            ws.view.top_left = None;
+            h.dirty_sheets.insert(sheet);
+            Ok(ChangeSet::new(ChangeKind::Meta, "setFreezePanes").with_sheet(sheet))
+        }),
+    );
+    registry.register(
         Command::stub("addSheet", "addSheet").with_runner(|host, args| {
             let h = host_mut(host)?;
             let name = args.get("name").and_then(|v| v.as_str()).map(str::to_owned);

@@ -37,6 +37,6 @@ export function startServer() {
 				rsp.writeHead(404).end('not found');
 			}
 		});
-		s.listen(0, '127.0.0.1', () => res({ url: `http://127.0.0.1:${s.address().port}/demo`, close: () => s.close() }));
+		s.listen(Number(process.env.NITRO_TEST_PORT || 0), '127.0.0.1', () => res({ url: `http://127.0.0.1:${s.address().port}/demo`, close: () => s.close() }));
 	});
 }

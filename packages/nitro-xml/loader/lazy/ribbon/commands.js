@@ -382,6 +382,13 @@ export function tabsFor(format, unit, edit) {
             }
           : viewOnly;
   tabs.View = view(format);
+  if (format === "xlsx" && edit) tabs.View.push({ g: "Window", big: [
+    { ...menu("table", "Freeze Panes", [
+      it("view.freeze-panes", "table", "Freeze Panes"),
+      it("view.freeze-top-row", "table", "Freeze Top Row"),
+      it("view.freeze-first-column", "table", "Freeze First Column"),
+    ]), freeze: true },
+  ] });
   // Give every control a stable key; groups normalise to { big, rows } lists.
   let n = 0;
   for (const [tab, groups] of Object.entries(tabs)) {

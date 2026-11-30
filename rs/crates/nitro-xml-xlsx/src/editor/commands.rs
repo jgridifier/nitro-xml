@@ -73,6 +73,23 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "Clear Contents",
             );
         }
+        "view.freeze-panes"
+        | "view.freeze-top-row"
+        | "view.freeze-first-column"
+        | "view.unfreeze-panes" => {
+            let (rows, cols) = match id {
+                "view.freeze-top-row" => (1, 0),
+                "view.freeze-first-column" => (0, 1),
+                "view.unfreeze-panes" => (0, 0),
+                _ => (target.row, target.col),
+            };
+            return op(
+                "setFreezePanes",
+                json!({"sheet": target.sheet, "rows": rows, "cols": cols}),
+                true,
+                "Freeze Panes",
+            );
+        }
         "sheet.insert" => {
             return op(
                 "addSheet",

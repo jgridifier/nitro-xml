@@ -1528,6 +1528,12 @@ impl Handle {
             .as_ref()
             .map(|xlsx| xlsx.formula_bar_html(false))
             .unwrap_or_default();
+        self.editor.frozen_panes = self
+            .xlsx
+            .as_ref()
+            .and_then(|xlsx| xlsx.sheet_ref(xlsx.active))
+            .and_then(|sheet| sheet.view.freeze.as_ref())
+            .is_some_and(|pane| pane.rows > 0 || pane.cols > 0);
         self.editor.set_formula_html(html);
         self.refresh_office_ribbon();
     }

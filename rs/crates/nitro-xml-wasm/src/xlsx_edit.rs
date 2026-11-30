@@ -224,7 +224,7 @@ impl XlsxState {
         if structure
             || matches!(
                 command.as_str(),
-                "insertRows" | "deleteRows" | "insertColumns" | "deleteColumns"
+                "setFreezePanes" | "insertRows" | "deleteRows" | "insertColumns" | "deleteColumns"
             )
         {
             self.sync_model_from_edit();
@@ -561,6 +561,7 @@ fn is_chrome_id(id: &str) -> bool {
         || id.starts_with("edit.")
         || id.starts_with("file.")
         || id.starts_with("cells.")
+        || id.starts_with("view.")
         || id.starts_with("format.")
 }
 

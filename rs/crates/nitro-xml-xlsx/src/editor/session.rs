@@ -183,7 +183,8 @@ impl EditorSession {
     pub fn apply_raw(&mut self, id: &str, args: Value) -> Result<(), EditError> {
         let structure = matches!(
             id,
-            "addSheet"
+            "setFreezePanes"
+                | "addSheet"
                 | "renameSheet"
                 | "deleteSheet"
                 | "insertRows"
@@ -260,6 +261,15 @@ impl EditorSession {
         structure: bool,
     ) -> Result<(), EditError> {
         let (kind, scopes) = op_meta(id, &args, structure);
+        if id == "setFreezePanes" {
+            let registry = &self.registry;
+            return self
+                .session
+                .run(label, kind, scopes, |host| {
+                    registry.run(id, host.as_any(), &args).map(|_| ())
+                })
+                .map(|_| ());
+        }
         // No engine at open: allocate only when a command first needs calculation.
         let calc = self.calculator.get_or_insert_with(|| {
             Box::new(Mutex::new(SessionCalculator::from_host(&self.session.host)))
@@ -281,6 +291,9 @@ impl EditorSession {
 
 fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScope>) {
     let sheet = args.get("sheet").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    if id == "setFreezePanes" {
+        return (ChangeKind::Meta, vec![EditScope::Workbook]);
+    }
     if structure || matches!(id, "addSheet" | "renameSheet" | "deleteSheet") {
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
     }

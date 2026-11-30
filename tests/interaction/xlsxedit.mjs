@@ -48,6 +48,58 @@ const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).f
 
 const CHECKS = [
 	{
+		id: 'xlsx.freeze-columns-and-corner',
+		// Catches: frozen columns/corner routed into the scrolling plane, misaligned headers, or wrong frozen-cell hit testing.
+		fn: async (page) => {
+			const g = await settledGrid(page), a1 = at(g, 0, 0), c3 = at(g, 2, 2);
+			const before = await text(page, a1);
+			if (!before) return 'fixture A1 is empty';
+			await page.mouse.click(c3.x, c3.y);
+			await page.getByRole('tab', { name: 'View', exact: true }).click();
+			await ribbon(page, 'Freeze Panes').click();
+			await page.getByRole('menuitem', { name: 'Freeze Panes', exact: true }).click();
+			if (!(await until(page, () => inEl(page, 'xlsx', (el, sr) => !!sr.querySelector('.xg-freeze-v'))))) return 'no column divider';
+			await page.mouse.move(c3.x + 100, c3.y + 100);
+			await page.mouse.wheel(500, 800);
+			await sleep(page, 500);
+			if (await text(page, a1) !== before) return 'frozen corner moved after scrolling both axes';
+			await page.mouse.click(a1.x, a1.y);
+			if (!(await until(page, async () => await selection(page) === 'A1'))) return 'corner hit-test missed A1';
+			const headers = await inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-hd')].filter(e => e.textContent === '1' || e.textContent === 'A').map(e => e.getBoundingClientRect().toJSON()));
+			if (headers.length !== 2 || headers.some(r => r.x < 0 || r.y < 0)) return 'frozen headers moved';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.freeze-top-row',
+		// Catches: freezing from View fails to retain and hit-test row 1 after scrolling forty rows, or undo fails to restore the pane.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const a1 = at(g, 0, 0);
+			const before = await text(page, a1);
+			if (!before) return 'fixture A1 is empty';
+			await page.getByRole('tab', { name: 'View', exact: true }).click();
+			await ribbon(page, 'Freeze Panes').click();
+			await page.getByRole('menuitem', { name: 'Freeze Top Row', exact: true }).click();
+			if (!(await until(page, () => inEl(page, 'xlsx', (el, sr) => !!sr.querySelector('.xg-freeze-h'))))) return 'no freeze divider';
+			await page.mouse.move(a1.x + 100, a1.y + 100);
+			await page.mouse.wheel(0, (g.rows[1][1]) * 40);
+			await sleep(page, 500);
+			if (!(await inEl(page, 'xlsx', (el) => el.getPosition().scrollTop > 500))) return 'wheel did not scroll forty rows';
+			if (await text(page, a1) !== before) return 'row 1 moved after forty-row scroll';
+			await page.mouse.click(a1.x, a1.y);
+			if (!(await until(page, async () => await selection(page) === 'A1'))) return 'frozen cell hit-test missed A1';
+			await ribbon(page, 'Undo').click();
+			if (!(await until(page, () => inEl(page, 'xlsx', (el, sr) => !sr.querySelector('.xg-freeze-h'))))) return 'undo left pane';
+			await ribbon(page, 'Redo').click();
+			if (!(await until(page, () => inEl(page, 'xlsx', (el, sr) => !!sr.querySelector('.xg-freeze-h'))))) return 'redo lost pane';
+			await ribbon(page, 'Unfreeze Panes').click();
+			await page.getByRole('menuitem', { name: 'Unfreeze Panes', exact: true }).click();
+			if (!(await until(page, () => inEl(page, 'xlsx', (el, sr) => !sr.querySelector('.xg-freeze-h'))))) return 'unfreeze left pane';
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.ribbon-insert-delete-rows-columns',
 		// Catches: Insert/Delete rows and columns missing from the Excel ribbon (or dead), or acting on one line when several are selected.
 		fn: async (page) => {

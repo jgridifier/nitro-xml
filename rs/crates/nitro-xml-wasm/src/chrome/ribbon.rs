@@ -857,7 +857,8 @@ pub fn ribbon_html(chrome: &EditorChrome) -> String {
     }
     let tab = esc(chrome.active_tab());
     format!(
-        r##"<div class="xve-ribbon rb" role="toolbar" aria-label="Ribbon" style="{vars}"><style>.xve-ribbon{{{vars}}}{skin}.rb-menu-stub{{display:none!important}}</style><div role="tablist" aria-label="Ribbon tabs"><button type="button" role="tab" aria-selected="true" aria-label="Home" data-tab="{tab}">Home</button></div><div class="ribbon-panel" id="xve-panel-{tab}" data-tab="{tab}" data-ribbon-tab="{tab}" data-label="Home">{groups}</div></div>"##,
+        r##"<div class="xve-ribbon rb" data-frozen-panes="{frozen}" role="toolbar" aria-label="Ribbon" style="{vars}"><style>.xve-ribbon{{{vars}}}{skin}.rb-menu-stub{{display:none!important}}</style><div role="tablist" aria-label="Ribbon tabs"><button type="button" role="tab" aria-selected="true" aria-label="Home" data-tab="{tab}">Home</button></div><div class="ribbon-panel" id="xve-panel-{tab}" data-tab="{tab}" data-ribbon-tab="{tab}" data-label="Home">{groups}</div></div>"##,
+        frozen = chrome.frozen_panes,
         vars = RIBBON_VARS,
         skin = RIBBON_SKIN,
         tab = tab,

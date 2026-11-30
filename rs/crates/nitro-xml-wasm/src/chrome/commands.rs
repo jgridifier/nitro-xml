@@ -42,6 +42,15 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
         Some("Ctrl+Alt+V"),
         true
     ),
+    chrome_cmd!("view.freeze-panes", "Freeze Panes", None, true),
+    chrome_cmd!("view.freeze-top-row", "Freeze Top Row", None, true),
+    chrome_cmd!(
+        "view.freeze-first-column",
+        "Freeze First Column",
+        None,
+        true
+    ),
+    chrome_cmd!("view.unfreeze-panes", "Unfreeze Panes", None, true),
     chrome_cmd!("home.cut", "Cut", Some("Ctrl+X"), true),
     chrome_cmd!("home.copy", "Copy", Some("Ctrl+C"), false),
     chrome_cmd!("home.format-painter", "Format Painter", None, true),

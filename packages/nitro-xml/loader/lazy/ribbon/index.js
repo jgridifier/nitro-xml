@@ -165,6 +165,15 @@ ${
     const zoom = parseInt(zoomTxt, 10) || 100;
     for (const b of [...$$(".rbn .rb"), ...$$(".qat .ib")]) {
       const it = byKey.get(b.dataset.k);
+      if (it.freeze) {
+        const frozen = q('[data-frozen-panes="true"]');
+        it.l = frozen ? "Unfreeze Panes" : "Freeze Panes";
+        it.m[0].l = it.l;
+        it.m[0].c = frozen ? "view.unfreeze-panes" : "view.freeze-panes";
+        b.querySelector("span").textContent = it.l;
+        b.setAttribute("aria-label", it.l);
+        b.title = it.l;
+      }
       let dis = !ch();
       let on = false;
       if (it.n) {

@@ -413,6 +413,9 @@ impl XlsxState {
         self.ensure_sheet_parsed(bytes, index)?;
         self.active = index;
         self.workbook.active_sheet = index as u32;
+        if let Some(edit) = self.edit.as_mut() {
+            edit.host_mut().workbook.active_sheet = index as u32;
+        }
         // Upstream resets scroll then reveal(topLeft) on sheet change.
         self.apply_saved_top_left();
         self.pending_view_scroll = false;

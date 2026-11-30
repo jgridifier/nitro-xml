@@ -94,7 +94,7 @@ def shell_action(page, op, arg):
     """Call shellAction directly on the element."""
     page.evaluate(f"""() => {{
         const el = document.querySelector('#viewer');
-        el.shellAction({json.dumps(op)}, {json.dumps(arg)});
+        return el.shellAction({json.dumps(op)}, {json.dumps(arg)});
     }}""")
     page.wait_for_timeout(300)
 
@@ -113,6 +113,8 @@ def screenshot(page, name):
 
 def run_checks(browser, port, width, height):
     page = open_xlsx(browser, port, width, height)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
     screenshot(page, "after-home")
 
     # 1. Fill colour face button (default yellow)
@@ -179,6 +181,7 @@ def run_checks(browser, port, width, height):
     # depending on host integration) — the important thing is no JS exception
     print(f"  dirty after save: {dirty_after}")
 
+    assert not errors, f"browser errors: {errors}"
     page.close()
     print("all xlsx-cell-format checks passed ✓")
 

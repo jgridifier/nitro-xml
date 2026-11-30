@@ -13,6 +13,7 @@ import { QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { attachThumbDrag } from "./thumb-drag.js";
+import { armPlacement } from "./place.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -135,6 +136,12 @@ ${
 
   const host = () => o.el;
   const act = (op, arg) => host().shellAction && host().shellAction(op, arg || "");
+  // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
+  let cancelPlace = null;
+  const place = (kind) => {
+    cancelPlace && cancelPlace();
+    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()));
+  };
 
   // ---- injected rules for the viewer's shadow root ----
   let shadowStyle = null;
@@ -239,6 +246,8 @@ ${
     }
     if (t.closest(".dm")) {
       const m = byKey.get(t.dataset.k);
+      dropdown(false);
+      if (m && m.pl) return void place(m.pl);
       dropdown(false, true);
       return void (m && act("cmd", m.c));
     }
@@ -246,6 +255,7 @@ ${
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.s) return paneToggle();
+      if (it.pl) return void (group(null), place(it.pl));
       if (it.c) return void (group(null), act("cmd", it.c));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
     }
@@ -253,7 +263,7 @@ ${
     if (t.dataset.z) {
       return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
     }
-    if (t.dataset.t) return selectTab(t.dataset.t, true);
+    if (t.dataset.t) return selectTab(t.dataset.t);
     if (t.classList.contains("col")) return collapse();
     if (t.classList.contains("file")) return menu(menuEl.hidden);
     if (t.dataset.f) {
@@ -415,7 +425,7 @@ ${
     for (const b of $$(".rbn .rb")) b.tabIndex = b === cur ? 0 : -1;
   }
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
-  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button") && e.preventDefault());
+  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, [role=tab][data-t]") && e.preventDefault());
   const rv = new MutationObserver(rove);
   typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove())).observe(root);
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });

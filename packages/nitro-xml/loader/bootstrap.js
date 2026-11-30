@@ -90,7 +90,7 @@ input = res;
 input = String(wasmUrl);
 }
 }
-const exports = await glue.default(input);
+const exports = await glue.default({ module_or_path: input });
 wasmMemory = exports.memory || null;
 return { glue, exports, memory: wasmMemory };
 } catch (e) {

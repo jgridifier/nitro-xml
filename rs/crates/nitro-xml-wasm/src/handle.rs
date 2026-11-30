@@ -327,7 +327,10 @@ impl Handle {
             alt_key: alt,
             shift_key: shift,
         };
-        match self.editor.match_shortcut(&ev, mac) {
+        match self
+            .editor
+            .match_shortcut(&ev, mac, self.shell.format.as_str())
+        {
             Some(m) => {
                 let mut out = serde_json::Map::new();
                 if let Some(c) = m.command {
@@ -783,6 +786,9 @@ impl Handle {
                 } else {
                     String::new()
                 };
+                if self.xlsx.is_some() {
+                    result.copy_cells = self.copy_selection_inputs()?;
+                }
                 self.shell.last_copy = text.clone();
                 result.copy_text = Some(text);
             }
@@ -899,6 +905,7 @@ impl Handle {
         Self::insert_chrome_delta(&mut out, self.chrome_delta_from_ui());
         out.insert("c".into(), serde_json::json!(result.copy_text));
         out.insert("copyText".into(), serde_json::json!(result.copy_text));
+        out.insert("cells".into(), serde_json::json!(result.copy_cells));
         out.insert(
             "p".into(),
             pending.clone().unwrap_or(serde_json::Value::Null),
@@ -2398,6 +2405,20 @@ impl Handle {
             .as_mut()
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.cell_text(&self.bytes, sheet as usize, &range)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)))
+    }
+
+    /// Largest copied block whose input texts ride along for a formula-preserving paste.
+    const COPY_CELLS_CAP: u64 = 100_000;
+
+    fn copy_selection_inputs(&mut self) -> Result<Option<serde_json::Value>, JsValue> {
+        let range = self.shell.selection_ref.clone();
+        let sheet = self.shell.nav_index;
+        let xlsx = self
+            .xlsx
+            .as_mut()
+            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
+        xlsx.cell_inputs(&self.bytes, sheet as usize, &range, Self::COPY_CELLS_CAP)
             .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)))
     }
 

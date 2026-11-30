@@ -183,6 +183,17 @@ pub fn save_xlsx_with_options(
     }
 
     let style_count = host.workbook.styles.len();
+    // Authored conditional formats that format with a style each add a `dxf`; ids follow the
+    // source `dxfs`, in sheet then op order.
+    let base_dxfs = StyleWriter::dxf_count(styles_xml.as_deref());
+    let mut new_dxfs: Vec<&'static str> = Vec::new();
+    let mut cf_first_dxf: Vec<usize> = Vec::with_capacity(host.sheets.len());
+    for sheet in &host.sheets {
+        cf_first_dxf.push(base_dxfs + new_dxfs.len());
+        if let Some(ops) = host.cf_ops.get(&sheet.sheet_id) {
+            new_dxfs.extend(crate::cf::author::dxfs_for(ops));
+        }
+    }
     let dynamic_cm = dynamic_cm_index(metadata_xml.as_deref());
     let mut strings =
         SharedStringTable::from_source(strings_xml.as_deref(), host.workbook.palette.as_deref());
@@ -223,7 +234,7 @@ pub fn save_xlsx_with_options(
                   part: &str,
                   strings: &mut SharedStringTable,
                   dynamic_used: &mut bool|
-     -> String {
+     -> Result<String, String> {
         let shifts: Vec<_> = host
             .axis_shifts
             .iter()
@@ -244,6 +255,11 @@ pub fn save_xlsx_with_options(
                 shifts: &shifts,
                 dynamic_cm,
                 dynamic_used,
+                cf_ops: host
+                    .cf_ops
+                    .get(&host.sheets[index].sheet_id)
+                    .map_or(&[], Vec::as_slice),
+                cf_first_dxf: cf_first_dxf[index],
             },
         )
     };
@@ -253,7 +269,7 @@ pub fn save_xlsx_with_options(
     let mut sheet_xml: Vec<Option<String>> = vec![None; plans.len()];
     for (index, plan) in plans.iter().enumerate() {
         if needs_render(plan) {
-            sheet_xml[index] = Some(render(index, &plan.part, &mut strings, &mut dynamic_used));
+            sheet_xml[index] = Some(render(index, &plan.part, &mut strings, &mut dynamic_used)?);
         }
     }
     let ids_changed = plans.iter().any(|plan| plan.reused_rel.is_none());
@@ -305,12 +321,13 @@ pub fn save_xlsx_with_options(
     let out_styles = styles_part
         .clone()
         .unwrap_or_else(|| "xl/styles.xml".into());
-    if host.styles_dirty || styles_part.is_none() {
+    if host.styles_dirty || styles_part.is_none() || !new_dxfs.is_empty() {
         let mut style_writer = StyleWriter::new(
             &host.workbook.styles,
             &host.workbook.named_styles,
             styles_xml.as_deref(),
         );
+        style_writer.append_dxfs(&new_dxfs);
         writer.add_text(&out_styles, style_writer.xml(), Some(CT_STYLES));
         rels.add(rt::STYLES, relative_target(&book_part, &out_styles), false);
     } else if let Some(rel) = book_rels.iter().find(|r| r.type_ == rt::STYLES) {
@@ -727,6 +744,61 @@ mod tests {
             .expect("read")
             .expect("workbook");
         assert!(!xml.contains("fullCalcOnLoad"));
+    }
+
+    fn workbook_xml_after_formula_edit(bytes: &[u8]) -> String {
+        let mut host = XlsxHost::open(bytes).expect("open");
+        {
+            let sheet = host.sheet_mut(0).expect("sheet");
+            sheet.ensure_cell_pos();
+            sheet.push_cell(DumpCell {
+                row: 0,
+                col: 200,
+                value: DumpCellValue::Null,
+                type_tag: None,
+                formula: Some("A1+1".into()),
+                style_id: None,
+                rich_text: None,
+                array_range: None,
+                legacy_formula: None,
+                dynamic_array: None,
+                spill_anchor: None,
+                cell_metadata: None,
+                value_metadata: None,
+            });
+        }
+        write_input(&mut host, 0, 0, 0, "99").expect("edit");
+        let saved = save_xlsx(&host, bytes).expect("save");
+        let mut pkg = Package::open(&saved).expect("reopen");
+        pkg.text("xl/workbook.xml")
+            .expect("read")
+            .expect("workbook")
+            .to_string()
+    }
+
+    // Catches: a formula save rewrites workbook.xml fileVersion/calcId (claims Excel last edited the file) instead of only adding fullCalcOnLoad (#509).
+    #[test]
+    fn formula_save_keeps_file_version_and_calc_id() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
+        let real = std::fs::read(root.join("real/xlsx/poi-45544.xlsx")).expect("read real");
+        let mut pkg = Package::open(&real).expect("orig");
+        let src = pkg.text("xl/workbook.xml").expect("read").expect("wb");
+        let grab = |xml: &str, tag: &str| {
+            let start = xml.find(tag).unwrap_or_else(|| panic!("{tag} in {xml}"));
+            let end = xml[start..].find("/>").expect("end") + start + 2;
+            xml[start..end].to_string()
+        };
+        let out = workbook_xml_after_formula_edit(&real);
+        assert_eq!(grab(&out, "<fileVersion"), grab(src, "<fileVersion"));
+        assert!(out.contains("fullCalcOnLoad=\"1\""));
+        assert!(out.contains("calcId=\"125725\""), "calcId rewritten: {out}");
+
+        let bare = workbook_xml_after_formula_edit(&cells_1k());
+        assert!(
+            !bare.contains("fileVersion"),
+            "invented fileVersion: {bare}"
+        );
+        assert!(bare.contains("fullCalcOnLoad=\"1\""));
     }
 
     // Catches: a plain-text setCellInput rewrites untouched parts (styles, theme).

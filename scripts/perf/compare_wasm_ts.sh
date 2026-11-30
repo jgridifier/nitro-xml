@@ -423,8 +423,7 @@ const report = {
   caveats: [
     "xlsx metric = 'time to first view' (not full load): TS loadWorkbook loads the entire workbook; WASM openDocument calls open_first_view (lazy per-sheet parse, only the first visible sheet is parsed). Both timings reflect first-sheet availability, not full-workbook completion. Rows are labeled 'time-to-first-view' in the cold-open table. See #283.",
     "Node cold-open numbers start after initSync — they do not include WASM fetch, compile, or instantiate. See the 'Browser e2e' section for timings that include the full cold-start path.",
-    "docx XL cold open: TS oracle rejects word/document.xml > 25 MiB — BLOCKED for fair comparison (see #550).",
-    "docx XL peak memory: same TS oracle limit applies — BLOCKED.",
+    "docx XL: xl_a.docx keeps word/document.xml (22.8 MiB) under the oracle's 25 MiB limit so TS and WASM open the same file (#550).",
     "XL tier benchmarks run with COMPARE_ALLOW_LARGE_XL=0 by default; large fixtures (>50 MiB) are skipped to avoid OOM on constrained runners",
     "Save latency: not measured — WASM save path not yet available at M1 viewer stage",
     "Platform: Linux x86_64 (not macOS/Apple Silicon); results may differ on other hardware",
@@ -476,7 +475,7 @@ lines.push(``);
 
 lines.push(`## Peak memory — VmHWM growth (MiB)`);
 lines.push(``);
-lines.push(`N=7 runs; fresh Node process per (engine, fixture, run); baseline subtracted (post-init VmHWM). XL tier: xlsx and pptx measured; docx XL BLOCKED (#550 — TS oracle limit). Every measured cell shows the absolute median value and 95% CI.`);
+lines.push(`N=7 runs; fresh Node process per (engine, fixture, run); baseline subtracted (post-init VmHWM). XL tier: xlsx, docx and pptx measured. Every measured cell shows the absolute median value and 95% CI.`);
 lines.push(``);
 lines.push(`| Format | Tier | TS median (MiB) | TS p95 | TS stdev | WASM median (MiB) | WASM p95 | WASM stdev | WASM/TS | 95% CI | Verdict |`);
 lines.push(`|--------|------|----------------:|-------:|---------:|------------------:|---------:|-----------:|--------:|-------:|---------|`);
@@ -562,7 +561,7 @@ lines.push(`## Method`);
 lines.push(``);
 lines.push(`- **Cold open (Node):** \`perf/large/ts-vs-wasm.mjs\` — xlsx: TS=\`loadWorkbook\` (full), WASM=\`openDocument\` (open_first_view, time-to-first-view). docx/pptx: cold open. After \`initSync\`; does not include WASM fetch/compile.`);
 lines.push(`- **Browser e2e:** \`scripts/perf/browser_e2e.py\` — Playwright headless Chromium; navigationStart to first shadow-DOM content paint; fresh browser per run. Includes WASM fetch, compile, instantiate.`);
-lines.push(`- **Peak memory:** \`perf/large/peak-mem.mjs\` — VmHWM from \`/proc/self/status\`, growth over post-init baseline; fresh process per sample. XL: xlsx + pptx measured; docx XL BLOCKED (#550).`);
+lines.push(`- **Peak memory:** \`perf/large/peak-mem.mjs\` — VmHWM from \`/proc/self/status\`, growth over post-init baseline; fresh process per sample. XL: xlsx, docx and pptx measured.`);
 lines.push(`- **Bundle size:** \`perf/sizes.mjs\` — raw + gzip (level 9) + brotli (quality 11); TS bundles from \`perf/dist/ts/\`, WASM from \`packages/nitro-xml/pkg/\`.`);
 lines.push(`- **Statistics:** median, p95, stdev, IQR from raw sample arrays. WASM/TS ratio = median(WASM)/median(TS). 95% CI via unpaired bootstrap (B=2000, deterministic seed).`);
 lines.push(`- **WIN rule:** median ratio < 1 AND 95% CI upper < 1 (PRODUCT_SPEC §5). A tie is a fail.`);

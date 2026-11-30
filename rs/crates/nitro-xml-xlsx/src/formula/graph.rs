@@ -507,6 +507,11 @@ pub(crate) fn function_volatile(name: &str) -> Option<bool> {
         .map(|i| FUNCTIONS[i].1)
 }
 
+/// Every implemented function name, upper-case and sorted (formula-entry autocomplete).
+pub(crate) fn function_names() -> impl Iterator<Item = &'static str> {
+    FUNCTIONS.iter().map(|entry| entry.0)
+}
+
 fn reference_argument(name: &str) -> bool {
     matches!(
         name,

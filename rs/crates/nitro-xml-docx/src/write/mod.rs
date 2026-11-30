@@ -4,6 +4,7 @@
 mod apply;
 mod document_xml;
 mod element;
+mod header_footer;
 mod inline;
 mod numbering_part;
 mod paragraph;
@@ -22,7 +23,8 @@ use nitro_xml_opc::xml::parse_xml_str;
 use self::apply::apply_model;
 use self::document_xml::build_document_xml;
 use self::numbering_part::write_numbering;
-use self::picture::write_inline_pictures;
+use self::header_footer::write_header_footer;
+use self::picture::{rels_xml, write_inline_pictures};
 use self::xml_escape::XML_HEADER;
 
 const CT_DOCUMENT: &str =
@@ -61,9 +63,14 @@ pub fn save_docx_with_options(
 
     let mut doc = parse_xml_str(&host.source_document_xml).map_err(|e| e.to_string())?;
     apply_model(&mut doc, host)?;
-    let mut xml = format!("{}{}", XML_HEADER, build_document_xml(&doc.root));
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
-    write_inline_pictures(&mut writer, original, host, &mut xml)?;
+    let story_rels = write_header_footer(&mut doc, &mut writer, original, host)?;
+    let mut xml = format!("{}{}", XML_HEADER, build_document_xml(&doc.root));
+    let rels_written =
+        write_inline_pictures(&mut writer, original, host, &mut xml, story_rels.clone())?;
+    if let Some(rels) = story_rels.filter(|_| !rels_written) {
+        writer.replace("word/_rels/document.xml.rels", rels_xml(&rels).into_bytes());
+    }
     writer.add_text("word/document.xml", xml, Some(CT_DOCUMENT));
     write_numbering(&mut writer, original, host)?;
     ensure_gallery_styles(&mut writer, original, host)?;

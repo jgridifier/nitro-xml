@@ -344,6 +344,19 @@ export function tabsFor(format, unit, edit) {
                   big: [it("insert.page-break", "pageBreak", "Page Break", "Insert a page break")],
                 },
                 {
+                  g: "Header & Footer",
+                  big: [
+                    it("insert.header", "header", "Header", "Edit the page header"),
+                    it("insert.footer", "footer", "Footer", "Edit the page footer"),
+                    it("insert.page-number.bottom-left", "pageNumber", "Page Number: Bottom Left", "Page number at the bottom, left"),
+                    it("insert.page-number.bottom-center", "pageNumber", "Page Number: Bottom Center", "Page number at the bottom, centre"),
+                    it("insert.page-number.bottom-right", "pageNumber", "Page Number: Bottom Right", "Page number at the bottom, right"),
+                    it("insert.page-number.top-left", "pageNumber", "Page Number: Top Left", "Page number at the top, left"),
+                    it("insert.page-number.top-center", "pageNumber", "Page Number: Top Center", "Page number at the top, centre"),
+                    it("insert.page-number.top-right", "pageNumber", "Page Number: Top Right", "Page number at the top, right"),
+                  ],
+                },
+                {
                   g: "Tables",
                   big: [
                     it("insert.table", "table", "Table", "Insert a table"),

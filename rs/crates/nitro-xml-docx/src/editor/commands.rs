@@ -35,6 +35,9 @@ use crate::edit::table::{
 
 /// Plain text written into the first cell by `table.cell-text`.
 const CELL_TEXT: &str = "Nitro cell";
+use crate::edit::header_footer::{
+    ensure_story, insert_page_number, section_for_block, set_story_text, HeaderFooterKind,
+};
 use crate::editor::print_edit::schedule_relayout;
 use crate::editor::search::SearchController;
 
@@ -119,6 +122,16 @@ pub const DOCX_EDITOR_COMMANDS: &[CommandMeta] = &[
     word_cmd!("insert.page-break", "Page Break", None, true),
     word_cmd!("insert.table", "Table", None, true),
     word_cmd!("insert.picture", "Picture", None, true),
+    word_cmd!("insert.header", "Header", None, true),
+    word_cmd!("insert.footer", "Footer", None, true),
+    word_cmd!("header.text", "Header Text", None, true),
+    word_cmd!("footer.text", "Footer Text", None, true),
+    word_cmd!("insert.page-number.top-left", "Page Number: Top Left", None, true),
+    word_cmd!("insert.page-number.top-center", "Page Number: Top Center", None, true),
+    word_cmd!("insert.page-number.top-right", "Page Number: Top Right", None, true),
+    word_cmd!("insert.page-number.bottom-left", "Page Number: Bottom Left", None, true),
+    word_cmd!("insert.page-number.bottom-center", "Page Number: Bottom Center", None, true),
+    word_cmd!("insert.page-number.bottom-right", "Page Number: Bottom Right", None, true),
     word_cmd!("font-size", "Font Size", None, true),
     word_cmd!("grow-font", "Grow Font", None, true),
     word_cmd!("shrink-font", "Shrink Font", None, true),
@@ -900,6 +913,59 @@ impl DocxCommandSurface {
                 schedule_relayout(print_edit);
                 Ok(())
             }
+            "insert.header" | "insert.footer" => {
+                let kind = story_kind(id);
+                let section = section_for_block(&session.host, caret_block);
+                session.run(
+                    id.to_string(),
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    move |h| ensure_story(h, section, kind),
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            "header.text" | "footer.text" => {
+                let kind = story_kind(id);
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| EditError::Other {
+                        message: format!("{id} needs a text argument"),
+                    })?
+                    .to_owned();
+                let section = section_for_block(&session.host, caret_block);
+                session.run(
+                    id.to_string(),
+                    ChangeKind::Other,
+                    vec![EditScope::Workbook],
+                    move |h| set_story_text(h, section, kind, &text),
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            _ if id.starts_with("insert.page-number.") => {
+                let (placement, align) = id["insert.page-number.".len()..]
+                    .split_once('-')
+                    .ok_or_else(|| EditError::unsupported(id))?;
+                let kind = match placement {
+                    "top" => HeaderFooterKind::Header,
+                    "bottom" => HeaderFooterKind::Footer,
+                    _ => return Err(EditError::unsupported(id)),
+                };
+                if !matches!(align, "left" | "center" | "right") {
+                    return Err(EditError::unsupported(id));
+                }
+                let section = section_for_block(&session.host, caret_block);
+                session.run(
+                    id.to_string(),
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    move |h| insert_page_number(h, section, kind, align),
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
             "insert.picture" => {
                 session.run(
                     String::from("insert.picture"),
@@ -1104,6 +1170,14 @@ pub fn register_editor_commands(registry: &mut CommandRegistry) {
         "search.replaceAll",
     ] {
         registry.register(Command::stub(id, id));
+    }
+}
+
+fn story_kind(id: &str) -> HeaderFooterKind {
+    if id.starts_with("footer") || id == "insert.footer" {
+        HeaderFooterKind::Footer
+    } else {
+        HeaderFooterKind::Header
     }
 }
 

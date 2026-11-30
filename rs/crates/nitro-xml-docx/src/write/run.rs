@@ -34,6 +34,16 @@ pub fn create_run(run: &Value, base: Option<&Value>, old: Option<&Element>) -> E
     }
 
     let text = run.get("text").and_then(|t| t.as_str()).unwrap_or("");
+    if old.is_none() {
+        if let Some(instr) = run
+            .get("field")
+            .and_then(|f| f.get("instr"))
+            .and_then(|v| v.as_str())
+        {
+            push_complex_field(&mut node, instr, text);
+            return node;
+        }
+    }
     if run.get("break").is_some() {
         let mut br = make_w("br");
         if let Some(ty) = run.get("break").and_then(|t| t.as_str()) {
@@ -71,6 +81,31 @@ pub fn create_run(run: &Value, base: Option<&Value>, old: Option<&Element>) -> E
         node.children.push(Node::Element(make_w("t")));
     }
     node
+}
+
+/// `begin` / instruction / `separate` / cached result / `end` inside one run.
+/// Word recomputes the cached result (`PAGE`, `NUMPAGES`) on layout.
+fn push_complex_field(node: &mut Element, instr: &str, cached: &str) {
+    let fld_char = |kind: &str| {
+        let mut el = make_w("fldChar");
+        set_w_attr(&mut el, "fldCharType", kind);
+        Node::Element(el)
+    };
+    let text_el = |local: &str, value: &str| {
+        let mut el = make_w(local);
+        el.attrs.push(Attr {
+            ns: Some(ns::XML.into()),
+            local: "space".to_owned(),
+            value: "preserve".to_owned(),
+        });
+        el.children.push(Node::Text(encode_escapes(value)));
+        Node::Element(el)
+    };
+    node.children.push(fld_char("begin"));
+    node.children.push(text_el("instrText", &format!(" {} ", instr.trim())));
+    node.children.push(fld_char("separate"));
+    node.children.push(text_el("t", cached));
+    node.children.push(fld_char("end"));
 }
 
 fn preserved_drawing(old: Option<&Element>) -> Option<Element> {

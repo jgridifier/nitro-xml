@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
+use nitro_xml_docx::edit::header_footer::{
+    header_footer_blocks, section_for_block, HeaderFooterKind, HeaderFooterSlot,
+};
 use nitro_xml_docx::edit::host::DocxHost;
 use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
 
 use crate::docx::DocxState;
-use crate::office_edit::{command_ribbon, is_text_key, OfficeEffect, RibbonItem};
+use crate::office_edit::{command_ribbon, edit_plain, is_text_key, OfficeEffect, RibbonItem};
 
 /// What a key did at the caret: nothing, moved it (no relayout), or changed the document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,9 +93,77 @@ impl DocxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
+        let caret_block = edit.print.caret.block_index;
+        let entered = match id {
+            "insert.header" => Some(HeaderFooterKind::Header),
+            "insert.footer" => Some(HeaderFooterKind::Footer),
+            _ => None,
+        };
         edit.dispatch_command(id, &Value::Null)
             .map_err(|e| e.to_string())?;
+        self.story = entered.map(|kind| {
+            let host = &self.edit.as_ref().expect("edit session").session.host;
+            (kind, section_for_block(host, caret_block))
+        });
         Ok(OfficeEffect::Applied)
+    }
+
+    /// Plain text of the story's first paragraph, without its fields.
+    fn story_text(&self, kind: HeaderFooterKind, section: usize) -> String {
+        let Some(edit) = self.edit.as_ref() else {
+            return String::new();
+        };
+        header_footer_blocks(&edit.session.host, section, kind, HeaderFooterSlot::Default)
+            .first()
+            .and_then(|p| p.get("runs").and_then(|r| r.as_array()).cloned())
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| r.get("field").is_none())
+            .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+            .collect()
+    }
+
+    /// Keys while a header or footer is open: typing and Backspace edit its text at the end,
+    /// Esc leaves. One run of typing folds into one undo step, like the body.
+    fn story_key(
+        &mut self,
+        (kind, section): (HeaderFooterKind, usize),
+        key: &str,
+        modified: bool,
+    ) -> Result<KeyOutcome, String> {
+        if key == "Escape" {
+            self.story = None;
+            self.typing = None;
+            return Ok(KeyOutcome::Moved);
+        }
+        let printable = is_text_key(key) && key != "Delete";
+        if modified || !printable {
+            return Ok(KeyOutcome::Ignored);
+        }
+        let text = self.story_text(kind, section);
+        let Some(next) = edit_plain(&text, text.len(), key) else {
+            return Ok(KeyOutcome::Ignored);
+        };
+        let command = match kind {
+            HeaderFooterKind::Header => "header.text",
+            HeaderFooterKind::Footer => "footer.text",
+        };
+        let continues = self.typing.as_ref().is_some_and(|t| {
+            t.kind == "story" && t.block_id == command && Some(t.done_len) == self.done_len()
+        });
+        self.apply_edit_spec(&serde_json::json!({ "command": command, "text": next }).to_string())?;
+        if continues {
+            if let Some(edit) = self.edit.as_mut() {
+                edit.session.history.merge_last_into_previous();
+            }
+        }
+        self.typing = Some(Typing {
+            kind: "story",
+            block_id: command.to_owned(),
+            offset: next.len(),
+            done_len: self.done_len().unwrap_or(0),
+        });
+        Ok(KeyOutcome::Edited)
     }
 
     /// Copy, cut, or paste the caret paragraph's plain text. Copy does not touch the package.
@@ -190,6 +261,9 @@ impl DocxState {
         meta: bool,
         alt: bool,
     ) -> Result<KeyOutcome, String> {
+        if let Some(story) = self.story {
+            return self.story_key(story, key, ctrl || meta || alt);
+        }
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
         let known = printable
             || matches!(
@@ -420,6 +494,7 @@ impl DocxState {
             .map(|(i, _)| i)
             .unwrap_or(text.len());
         self.typing = None;
+        self.story = None;
         self.set_caret(bi, off);
         true
     }
@@ -431,6 +506,7 @@ impl DocxState {
         let zoom = self.zoom;
         let edit = self.edit.take();
         let typing = self.typing.take();
+        let story = self.story.take();
         let clip = self.text_clip.clone();
         let opened = Self::open(&bytes);
         let mut next = match opened {
@@ -438,11 +514,13 @@ impl DocxState {
             Err(e) => {
                 self.edit = edit;
                 self.typing = typing;
+                self.story = story;
                 return Err(e);
             }
         };
         next.edit = edit;
         next.typing = typing;
+        next.story = story;
         next.text_clip = clip;
         next.zoom = zoom;
         let n = next.page_count();
@@ -808,6 +886,46 @@ impl DocxState {
                 RibbonItem {
                     id: "insert.page-break",
                     label: "Page Break",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.header",
+                    label: "Header",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.footer",
+                    label: "Footer",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.bottom-left",
+                    label: "Page Number: Bottom Left",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.bottom-center",
+                    label: "Page Number: Bottom Center",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.bottom-right",
+                    label: "Page Number: Bottom Right",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.top-left",
+                    label: "Page Number: Top Left",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.top-center",
+                    label: "Page Number: Top Center",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.top-right",
+                    label: "Page Number: Top Right",
                     enabled: true,
                 },
                 RibbonItem {

@@ -46,6 +46,13 @@ const SHAPE_COMMANDS: &[&str] = &[
     "home.ungroup",
 ];
 
+/// The last coalescible typing edit: the shape it landed in and the history depth after it.
+pub struct Typing {
+    slide: u32,
+    element_id: String,
+    done_len: usize,
+}
+
 impl PptxState {
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
@@ -124,6 +131,7 @@ impl PptxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        self.typing = None;
         self.ensure_shape_if_needed(id);
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
@@ -255,6 +263,7 @@ impl PptxState {
         if command == "file.save" {
             return Ok(OfficeEffect::Save);
         }
+        self.typing = None;
         self.ensure_shape_if_needed(&command);
         let mut args = v;
         if let Some(obj) = args.as_object_mut() {
@@ -290,17 +299,20 @@ impl PptxState {
         let interactive = self.interactive;
         let clip = self.text_clip.clone();
         let shape_clip = self.shape_clip.clone();
+        let typing = self.typing.take();
         let opened = Self::open(std::sync::Arc::<[u8]>::from(bytes));
         let mut next = match opened {
             Ok(state) => state,
             Err(e) => {
                 self.edit = edit;
+                self.typing = typing;
                 return Err(e);
             }
         };
         next.edit = edit;
         next.text_clip = clip;
         next.shape_clip = shape_clip;
+        next.typing = typing;
         next.interactive = interactive;
         next.viewport_w = vw;
         next.viewport_h = vh;
@@ -322,7 +334,29 @@ impl PptxState {
         meta: bool,
         alt: bool,
     ) -> Result<bool, String> {
+        let mod_key = ctrl || meta;
+        if mod_key && !alt {
+            // PowerPoint: Ctrl+M adds a slide, Ctrl+D duplicates the selected shape.
+            let command = match key.to_lowercase().as_str() {
+                "m" => Some("insert.slide"),
+                "d" => Some("home.duplicate"),
+                _ => None,
+            };
+            if let Some(command) = command {
+                return self.dispatch_chrome(command).map(|_| true);
+            }
+        }
+        if !meta && !alt && matches!(key, "PageDown" | "PageUp") {
+            self.typing = None;
+            let step: isize = if key == "PageDown" { 1 } else { -1 };
+            let next = self.active.saturating_add_signed(step);
+            if next == self.active || self.set_active_slide(next).is_err() {
+                return Ok(false);
+            }
+            return Ok(true);
+        }
         if !meta && !alt && key.starts_with("Arrow") {
+            self.typing = None;
             let Some(specs) = self.nudge(key, ctrl) else {
                 // Nothing to nudge: Left/Right keep turning slides.
                 let step: isize = match key {
@@ -342,6 +376,7 @@ impl PptxState {
             return Ok(true);
         }
         if ctrl || meta || alt || !is_text_key(key) {
+            self.typing = None;
             return Ok(false);
         }
         self.ensure_shape_target();
@@ -375,8 +410,25 @@ impl PptxState {
             "elementId": id,
             "text": next,
         });
+        let continues = self.typing.as_ref().is_some_and(|t| {
+            t.slide == slide && t.element_id == id && Some(t.done_len) == self.done_len()
+        });
         self.apply_raw_edit(&spec.to_string())?;
+        if continues {
+            if let Some(edit) = self.edit.as_mut() {
+                edit.session.history.merge_last_into_previous();
+            }
+        }
+        self.typing = Some(Typing {
+            slide,
+            element_id: id,
+            done_len: self.done_len().unwrap_or(0),
+        });
         Ok(true)
+    }
+
+    fn done_len(&self) -> Option<usize> {
+        self.edit.as_ref().map(|e| e.session.history.done().len())
     }
 
     pub fn ribbon_html(&self) -> String {

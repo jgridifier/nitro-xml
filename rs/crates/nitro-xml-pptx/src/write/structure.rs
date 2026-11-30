@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use nitro_xml_opc::opc::rel_types::SLIDE;
+use nitro_xml_opc::opc::rel_types::{SLIDE, SLIDE_LAYOUT};
 use nitro_xml_opc::opc::{parse_relationships, Package, RelMode, Relationship};
 use nitro_xml_opc::write::PackageWriter;
 
@@ -79,6 +79,12 @@ pub fn save_with_structure(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, 
         }
     }
 
+    // A blank new slide uses the first layout that has a title and body
+    // placeholder (PowerPoint's "Title and Content"), else the blank layout.
+    let blank_rels = match pick_content_layout(&mut pkg)? {
+        Some(file) => LAYOUT_RELS.replace("slideLayout1.xml", &file),
+        None => LAYOUT_RELS.to_owned(),
+    };
     let mut next_id = max_id + 1;
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
     let kept: BTreeSet<&str> = assigned.iter().map(String::as_str).collect();
@@ -103,10 +109,13 @@ pub fn save_with_structure(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, 
         }
         let source_xml = source_xml(slide, &part_xml);
         let rels_xml = if is_new {
-            part_rels
-                .get(slide.source_slide_id.as_deref().unwrap_or(""))
-                .map(String::as_str)
-                .unwrap_or(LAYOUT_RELS)
+            match slide.source_slide_id.as_deref() {
+                Some(src) => part_rels
+                    .get(src)
+                    .map(String::as_str)
+                    .unwrap_or(LAYOUT_RELS),
+                None => blank_rels.as_str(),
+            }
         } else {
             part_rels
                 .get(path.as_str())
@@ -123,7 +132,18 @@ pub fn save_with_structure(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, 
             }
         }
         let (pic_rels, planned) = plan_pictures(slide, &rels, &mut used_parts);
-        let rewritten = rewrite_slide_with_pics(&source_xml, slide, &mut next_id, &pic_rels)?;
+        let mut rewritten = rewrite_slide_with_pics(&source_xml, slide, &mut next_id, &pic_rels)?;
+        if is_new && slide.source_slide_id.is_none() {
+            // A blank new slide gets the layout's placeholders ("Click to add title").
+            let layout = layout_part(&rels, &pkg);
+            let layout_xml = match layout.as_deref() {
+                Some(name) => pkg.text(name).map_err(|e| e.to_string())?,
+                None => None,
+            };
+            if let Some(layout_xml) = layout_xml {
+                rewritten = add_layout_placeholders(&rewritten, layout_xml, &mut next_id)?;
+            }
+        }
         if is_new {
             writer.add_text(path, rewritten, Some(SLIDE_CT));
             if planned.is_empty() {
@@ -167,6 +187,97 @@ pub fn save_with_structure(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, 
         writer.replace("ppt/_rels/presentation.xml.rels", rels_out.into_bytes());
     }
     writer.finish().map_err(|e| e.to_string())
+}
+
+/// File name of the layout best suited to a new slide: `type="obj"` first,
+/// else the lowest-numbered layout declaring both a title and a body placeholder.
+fn pick_content_layout(pkg: &mut Package) -> Result<Option<String>, String> {
+    let mut layouts: Vec<(u32, String)> = pkg
+        .part_names()
+        .filter_map(|name| {
+            let file = name.strip_prefix("ppt/slideLayouts/")?;
+            let n = file
+                .strip_prefix("slideLayout")?
+                .strip_suffix(".xml")?
+                .parse()
+                .ok()?;
+            Some((n, file.to_owned()))
+        })
+        .collect();
+    layouts.sort();
+    let mut fallback = None;
+    for (_, file) in layouts {
+        let Some(xml) = pkg
+            .text(&format!("ppt/slideLayouts/{file}"))
+            .map_err(|e| e.to_string())?
+        else {
+            continue;
+        };
+        let head = xml.split("<p:cSld").next().unwrap_or("");
+        if attr_value(head, "type").as_deref() == Some("obj") {
+            return Ok(Some(file));
+        }
+        let has_title = xml.contains("<p:ph type=\"title\"");
+        let has_body = xml.contains("<p:ph idx=\"1\"") || xml.contains("type=\"body\"");
+        if fallback.is_none() && has_title && has_body {
+            fallback = Some(file);
+        }
+    }
+    Ok(fallback)
+}
+
+/// Package part name of the slide layout a slide's relationships point at.
+fn layout_part(rels: &indexmap::IndexMap<String, Relationship>, pkg: &Package) -> Option<String> {
+    let rel = rels.values().find(|r| r.type_ == SLIDE_LAYOUT)?;
+    let file = rel.target.rsplit('/').next()?;
+    let name = format!("ppt/slideLayouts/{file}");
+    pkg.part_names().any(|n| n == name).then_some(name)
+}
+
+/// Placeholder shapes (title, body, ...) the layout declares, as empty slide
+/// shapes that inherit geometry and text style from the layout. Date, footer
+/// and slide-number placeholders are skipped, as PowerPoint does for new slides.
+fn add_layout_placeholders(
+    slide_xml: &str,
+    layout_xml: &str,
+    next_id: &mut i64,
+) -> Result<String, String> {
+    let mut shapes = String::new();
+    let mut rest = layout_xml;
+    while let Some(at) = rest.find("<p:ph") {
+        let tail = &rest[at..];
+        let end = tail.find('>').ok_or("unterminated p:ph in layout")?;
+        let tag = &tail[..=end];
+        rest = &tail[end..];
+        let ty = attr_value(tag, "type");
+        if matches!(ty.as_deref(), Some("dt" | "ftr" | "sldNum")) {
+            continue;
+        }
+        let name = match ty.as_deref() {
+            Some("title" | "ctrTitle") => "Title",
+            Some("subTitle") => "Subtitle",
+            Some("body") | None => "Content Placeholder",
+            Some(_) => "Placeholder",
+        };
+        let id = *next_id;
+        *next_id += 1;
+        let tag = if tag.ends_with("/>") {
+            tag.to_owned()
+        } else {
+            format!("{}/>", tag.trim_end_matches('>'))
+        };
+        shapes.push_str(&format!(
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"{name} {id}\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr>{tag}</p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang=\"en-US\"/></a:p></p:txBody></p:sp>"
+        ));
+    }
+    let close = slide_xml
+        .rfind("</p:spTree>")
+        .ok_or("p:spTree missing in new slide")?;
+    let mut out = String::with_capacity(slide_xml.len() + shapes.len());
+    out.push_str(&slide_xml[..close]);
+    out.push_str(&shapes);
+    out.push_str(&slide_xml[close..]);
+    Ok(out)
 }
 
 fn source_xml(slide: &EditableSlide, parts: &HashMap<String, String>) -> String {

@@ -337,6 +337,49 @@ mod tests {
     }
 
     #[test]
+    fn catches_pptx_typing_run_undone_per_character_and_ctrl_m_d_ignored() {
+        // Catches: #527 — one Ctrl+Z undoing a single typed character, and Ctrl+M / Ctrl+D doing nothing.
+        let mut h = open_editable(PPTX, "slides.pptx");
+        for k in ["a", "b", "c"] {
+            let r = h
+                .editor_key(k, false, false, false, false, false)
+                .expect("type");
+            assert!(r.contains("\"handled\":true"), "{r}");
+        }
+        h.editor_key("Escape", false, false, false, false, false)
+            .expect("escape");
+        h.apply_edit(r#"{"command":"edit.undo"}"#).expect("undo");
+        assert_eq!(
+            h.save_document().expect("undone"),
+            PPTX,
+            "typing run not one undo step"
+        );
+
+        let count = |bytes: &[u8]| slide_elements(bytes).len();
+        let before = count(PPTX);
+        let r = h
+            .editor_key("d", true, false, false, false, false)
+            .expect("ctrl+d");
+        assert!(r.contains("\"handled\":true"), "{r}");
+        assert_eq!(count(&h.save_document().expect("save")), before + 1);
+
+        let slides = |bytes: &[u8]| {
+            nitro_xml_pptx::editor::PptxEditor::open(bytes)
+                .expect("reopen")
+                .session
+                .host
+                .slides
+                .len()
+        };
+        let before = slides(PPTX);
+        let r = h
+            .editor_key("m", true, false, false, false, false)
+            .expect("ctrl+m");
+        assert!(r.contains("\"handled\":true"), "{r}");
+        assert_eq!(slides(&h.save_document().expect("save")), before + 1);
+    }
+
+    #[test]
     fn catches_pptx_justify_bullets_and_numbering_missing_after_reopen() {
         // Catches: justify, bullets, or numbering applied from the ribbon but absent after save.
         let mut h = open_editable(PPTX, "slides.pptx");

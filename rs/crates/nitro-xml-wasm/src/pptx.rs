@@ -40,6 +40,8 @@ pub struct PptxState {
     pub(crate) text_clip: String,
     /// Shape or picture captured by home.copy. Paste inserts this, not just its text.
     pub(crate) shape_clip: Option<nitro_xml_pptx::edit::host::EditableElement>,
+    /// Last typing edit, so a run of keystrokes in one shape is one undo step.
+    pub(crate) typing: Option<crate::pptx_edit::Typing>,
     /// The deck is editable, so selections draw handles and drags commit.
     pub(crate) interactive: bool,
     pub(crate) drag: Option<crate::pptx_drag::Drag>,
@@ -78,6 +80,7 @@ impl PptxState {
             edit: None,
             text_clip: String::new(),
             shape_clip: None,
+            typing: None,
             interactive: false,
             drag: None,
             live: Vec::new(),

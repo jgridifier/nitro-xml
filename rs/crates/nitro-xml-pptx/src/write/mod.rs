@@ -579,6 +579,28 @@ mod tests {
         assert_eq!(info.auto_num_type.as_deref(), Some("arabicPeriod"));
     }
 
+    // Catches: New Slide saving an empty spTree, leaving nothing to click into (#528).
+    #[test]
+    fn catches_new_slide_saved_without_layout_placeholders() {
+        let bytes = include_bytes!("../../../../../fixtures/real/pptx/poi-customGeo.pptx");
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        let before = host.slides.len();
+        host.add_slide(None).expect("add");
+        let saved = save_pptx(&host, bytes.as_slice()).expect("save add");
+        let again = PptxHost::open(&saved).expect("reopen");
+        assert_eq!(again.slides.len(), before + 1);
+        let added = again.slides.last().expect("slide");
+        let xml = slide_xml(&saved, &added.path);
+        assert!(
+            xml.contains("<p:ph"),
+            "new slide has no placeholders: {xml}"
+        );
+        assert!(
+            !xml.contains("type=\"dt\""),
+            "footer placeholder copied: {xml}"
+        );
+    }
+
     // Catches: new, duplicated and deleted slides never landing in the package, and a text box saved without txBox.
     #[test]
     fn catches_slide_structure_and_text_box_missing_after_reopen() {

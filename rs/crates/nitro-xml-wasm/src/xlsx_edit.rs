@@ -114,6 +114,15 @@ impl XlsxState {
                 None => sh.remove_cell_at_coord(row, col),
             }
         }
+        // Inserted charts follow their source cells (#606).
+        for chart in &host.charts {
+            let index = chart.sheet as usize;
+            if let (Some(Some(view)), Some(source)) =
+                (self.sheets.get_mut(index), host.sheets.get(index))
+            {
+                view.drawings = source.drawings.clone();
+            }
+        }
         // Recalculation can update dependents on any sheet, including spill cells.
         for (index, source) in host.sheets.iter().enumerate() {
             if let Some(Some(view)) = self.sheets.get_mut(index) {
@@ -224,7 +233,12 @@ impl XlsxState {
         if structure
             || matches!(
                 command.as_str(),
-                "insertRows" | "deleteRows" | "insertColumns" | "deleteColumns"
+                "insertRows"
+                    | "deleteRows"
+                    | "insertColumns"
+                    | "deleteColumns"
+                    | "insertChart"
+                    | "setChartBox"
             )
         {
             self.sync_model_from_edit();

@@ -223,6 +223,10 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("sheet.next", "Next sheet", Some("Ctrl+PageDown"), false),
     chrome_cmd!("insert.table", "Create a table", None, true),
     chrome_cmd!("insert.link", "Insert link", Some("Ctrl+K"), true),
+    chrome_cmd!("insert.chart-column", "Column Chart", None, true),
+    chrome_cmd!("insert.chart-bar", "Bar Chart", None, true),
+    chrome_cmd!("insert.chart-line", "Line Chart", None, true),
+    chrome_cmd!("insert.chart-pie", "Pie Chart", None, true),
     chrome_cmd!("review.new-comment", "New comment", None, true),
     chrome_cmd!("formulas.calculate-now", "Calculate Now", None, true),
 ];

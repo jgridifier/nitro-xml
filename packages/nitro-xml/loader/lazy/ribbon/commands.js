@@ -244,6 +244,18 @@ export const QAT = [
   it("edit.redo", "redo", "Redo", "Redo (Ctrl+Y)"),
 ];
 
+/** Insert Chart gallery: clustered column and bar, line, pie over the selected range (#606). */
+export const CHART_TYPES = [
+  it("insert.chart-column", "chart", "Column", "Clustered column chart of the selected range"),
+  it("insert.chart-bar", "chart", "Bar", "Clustered bar chart of the selected range"),
+  it("insert.chart-line", "chart", "Line", "Line chart of the selected range"),
+  it("insert.chart-pie", "chart", "Pie", "Pie chart of the selected range"),
+];
+
+const XLSX_INSERT = [
+  { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: CHART_TYPES }] },
+];
+
 const XLSX_HOME = [
   { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")] },
   {
@@ -301,7 +313,7 @@ export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
   const tabs =
     format === "xlsx" && edit
-      ? { Home: [...XLSX_HOME.slice(0, 6), nav(unit), XLSX_HOME[6]] }
+      ? { Home: [...XLSX_HOME.slice(0, 6), nav(unit), XLSX_HOME[6]], Insert: XLSX_INSERT }
       : format === "pptx" && edit
         ? {
             Home: [editorClip, pptxSlides, pptxFont, pptxParagraph, drawing, arrange, find],

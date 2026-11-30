@@ -25,6 +25,19 @@ use serde_json::Value;
 const DEFAULT_W: i32 = 800;
 const DEFAULT_H: i32 = 600;
 
+/// Drag of an inserted chart (#606): move from the body, resize from the bottom-right corner.
+struct ChartDrag {
+    id: u32,
+    resize: bool,
+    start: (i32, i32),
+    /// Plane box `(x, y, w, h)` at 100% zoom when the drag began.
+    orig: (i64, i64, i64, i64),
+    now: Option<(i64, i64, i64, i64)>,
+}
+
+/// Corner square (px) that resizes instead of moves.
+const CHART_RESIZE_PX: i32 = 12;
+
 /// Fill-handle drag: `src` is the selection being extended, `to` the pending extension.
 struct FillDrag {
     src: CellRange,
@@ -60,6 +73,7 @@ pub struct XlsxState {
     drag: Option<(u32, u32)>,
     /// In-flight fill-handle drag (#fill): the source block and the area it will cover.
     fill: Option<FillDrag>,
+    chart_drag: Option<ChartDrag>,
     /// Viewport-sized workbook. `None` after a search or hyperlink lookup upgrades to the full
     /// full materialise path (those need every cell, not the painted window).
     lazy: Option<FirstView>,
@@ -110,6 +124,7 @@ impl XlsxState {
                 zoom_pct: None,
                 drag: None,
                 fill: None,
+                chart_drag: None,
                 lazy: Some(first),
                 edit: None,
                 // Apply after the host Resize so reveal uses the real stage size.
@@ -606,6 +621,11 @@ impl XlsxState {
                 {
                     let _ = self.commit_live_edit();
                 }
+                if let Some(chart) = self.chart_hit(px, py) {
+                    self.chart_drag = Some(chart);
+                    self.drag = None;
+                    return self.selection_text();
+                }
                 if let Some(src) = self.fill_handle_at(px, py) {
                     self.fill = Some(FillDrag { src, to: None });
                     self.drag = None;
@@ -633,6 +653,9 @@ impl XlsxState {
                 self.drag = Some((at.row, at.col));
                 self.commit_selection(at, mods & MOD_SHIFT != 0)
             }
+            1 if self.chart_drag.is_some() => self.chart_move(px, py),
+            2 if self.chart_drag.is_some() => self.chart_finish(),
+            3 if self.chart_drag.is_some() => self.chart_cancel(),
             1 if self.fill.is_some() => self.fill_move(px, py),
             2 if self.fill.is_some() => self.fill_finish(),
             3 if self.fill.is_some() => {
@@ -664,6 +687,105 @@ impl XlsxState {
             }
             _ => None,
         }
+    }
+
+    /// Inserted chart under `(px, py)`, topmost first.
+    fn chart_hit(&self, px: i32, py: i32) -> Option<ChartDrag> {
+        let host = self.edit.as_ref()?.host();
+        let sheet = self.active_sheet()?;
+        let metrics = grid_metrics(sheet, self.zoom_pct);
+        let input = grid_hit_input(
+            &metrics,
+            sheet,
+            self.scroll_x,
+            self.scroll_y,
+            self.viewport_w,
+            self.viewport_h,
+        );
+        if px < input.header_w || py < input.header_h {
+            return None;
+        }
+        for chart in host
+            .charts
+            .iter()
+            .rev()
+            .filter(|c| c.sheet == self.active as u32)
+        {
+            let b = nitro_xml_xlsx::view::anchors::anchor_to_pixel_box(&chart.anchor, &metrics);
+            let vx = input.header_w + b.x - self.scroll_x.max(0);
+            let vy = input.header_h + b.y - self.scroll_y.max(0);
+            if px >= vx && px < vx + b.w && py >= vy && py < vy + b.h {
+                return Some(ChartDrag {
+                    id: chart.id,
+                    resize: px >= vx + b.w - CHART_RESIZE_PX && py >= vy + b.h - CHART_RESIZE_PX,
+                    start: (px, py),
+                    orig: host.chart_box_px(chart)?,
+                    now: None,
+                });
+            }
+        }
+        None
+    }
+
+    /// Live preview: the drawing follows the pointer; the model changes only on release.
+    fn chart_move(&mut self, px: i32, py: i32) -> Option<String> {
+        let zoom = self.zoom_pct.unwrap_or(100.0).max(1.0);
+        let (id, resize, start, (x, y, w, h)) = {
+            let d = self.chart_drag.as_ref()?;
+            (d.id, d.resize, d.start, d.orig)
+        };
+        let dx = (f64::from(px - start.0) * 100.0 / zoom).round() as i64;
+        let dy = (f64::from(py - start.1) * 100.0 / zoom).round() as i64;
+        let next = if resize {
+            (x, y, w + dx, h + dy)
+        } else {
+            ((x + dx).max(0), (y + dy).max(0), w, h)
+        };
+        let active = self.active;
+        let sheet = self.sheet_mut(active)?;
+        let anchor = nitro_xml_xlsx::edit::chart::anchor_for_box(sheet, next.0, next.1, next.2, next.3);
+        let part = format!("{}{id}", nitro_xml_xlsx::edit::chart::SESSION_PART_PREFIX);
+        for d in &mut sheet.drawings {
+            if let nitro_xml_xlsx::model::DrawingObject::Chart {
+                part_name,
+                anchor: a,
+                ..
+            } = d
+            {
+                if *part_name == part {
+                    *a = anchor.clone();
+                }
+            }
+        }
+        self.chart_drag.as_mut()?.now = Some(next);
+        self.selection_text()
+    }
+
+    /// Release: one `setChartBox` command (one undo step). A click without movement does nothing.
+    fn chart_finish(&mut self) -> Option<String> {
+        let d = self.chart_drag.take()?;
+        let (x, y, w, h) = d.now?;
+        let args = serde_json::json!({
+            "command": "setChartBox", "sheet": self.active as u32,
+            "id": d.id, "x": x, "y": y, "w": w, "h": h,
+        });
+        if self.apply_raw_edit(&args.to_string()).is_err() {
+            self.restore_chart_preview();
+        }
+        self.selection_text()
+    }
+
+    fn chart_cancel(&mut self) -> Option<String> {
+        self.chart_drag = None;
+        self.restore_chart_preview();
+        self.selection_text()
+    }
+
+    fn restore_chart_preview(&mut self) {
+        if let Some(edit) = self.edit.as_mut() {
+            edit.host_mut().refresh_charts();
+        }
+        self.sync_model_from_edit();
     }
 
     /// The selection block when `(px, py)` lands on its fill handle (editable sheet, one range).

@@ -83,7 +83,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             return op(
                 "insertChart",
                 json!({ "sheet": target.sheet, "range": target.range, "kind": kind }),
-                false,
+                true,
                 label,
             );
         }

@@ -569,3 +569,153 @@ pub fn register_chart_commands(registry: &mut CommandRegistry) {
         }),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::{EditorSession, SelectionTarget};
+    use nitro_xml_opc::opc::{relationship_types as rt, Package};
+    use std::path::Path;
+
+    fn session_with_table() -> EditorSession {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let mut s = EditorSession::open(&bytes).expect("open");
+        let rows = [["Region", "Q1", "Q2"], ["North", "5", "7"], ["South", "9", "4"]];
+        for (r, row) in rows.iter().enumerate() {
+            for (c, text) in row.iter().enumerate() {
+                s.apply_raw(
+                    "setCellInput",
+                    json!({ "sheet": 0, "row": 50 + r, "col": 30 + c, "text": text }),
+                )
+                .expect("set cell");
+            }
+        }
+        s
+    }
+
+    fn insert(s: &mut EditorSession, kind: &str) {
+        s.apply_raw(
+            "insertChart",
+            json!({ "sheet": 0, "range": "AE51:AG53", "kind": kind }),
+        )
+        .expect("insert chart");
+    }
+
+    #[test]
+    fn catches_saved_chart_dropping_parts_rels_or_cache_and_undo_leaving_it_behind() {
+        // Catches: Insert Chart that is not one undo step, saves without a chart/drawing part
+        // reachable from the sheet, writes a cache that disagrees with the cells, or keeps
+        // showing stale values after a source cell edit.
+        let mut s = session_with_table();
+        for kind in ["column", "bar", "line", "pie"] {
+            insert(&mut s, kind);
+        }
+        assert_eq!(s.host().charts.len(), 4);
+        let sheet_name = s.host().sheets[0].name.clone();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let original = std::fs::read(path).expect("read");
+        let bytes = s.save(&original).expect("save");
+        let mut pkg = Package::open(&bytes).expect("reopen");
+        let sheet_part = s.host().sheets[0].part_name.clone().expect("part");
+        let rel = pkg
+            .target_of_type(&sheet_part, rt::DRAWING)
+            .expect("rels")
+            .expect("sheet reaches its drawing");
+        let drawing = pkg.text(&rel).expect("read").expect("drawing").to_owned();
+        assert_eq!(drawing.matches("<xdr:twoCellAnchor").count(), 4);
+        let chart_rels: Vec<_> = pkg
+            .rels(&rel)
+            .expect("drawing rels")
+            .values()
+            .filter(|r| r.type_ == rt::CHART)
+            .cloned()
+            .collect();
+        assert_eq!(chart_rels.len(), 4);
+        let first = nitro_xml_opc::opc::resolve_part_path(&rel, &chart_rels[0].target);
+        let chart = pkg.text(&first).expect("read").expect("chart part").to_owned();
+        assert!(chart.contains("<c:barChart><c:barDir val=\"col\"/><c:grouping val=\"clustered\"/>"));
+        assert!(chart.contains(&format!("<c:f>{}!$AF$52:$AF$53</c:f>", quote_sheet(&sheet_name))));
+        assert!(chart.contains("<c:pt idx=\"0\"><c:v>5</c:v></c:pt><c:pt idx=\"1\"><c:v>9</c:v></c:pt>"));
+        assert!(chart.contains("<c:legend>"));
+
+        // Reopen: the chart paints from the saved part.
+        let reopened = crate::edit::XlsxHost::open(&bytes).expect("host");
+        let charts = reopened.sheets[0]
+            .drawings
+            .iter()
+            .filter(|d| matches!(d, DrawingObject::Chart { .. }))
+            .count();
+        assert_eq!(charts, 4);
+
+        // Editing a source cell refreshes the chart text the painter reads.
+        s.apply_raw(
+            "setCellInput",
+            json!({ "sheet": 0, "row": 51, "col": 31, "text": "99" }),
+        )
+        .expect("edit source");
+        let painted = s.host().sheets[0]
+            .drawings
+            .iter()
+            .find_map(|d| match d {
+                DrawingObject::Chart { chart_xml, .. } => Some(chart_xml.clone()),
+                _ => None,
+            })
+            .expect("chart drawing");
+        assert!(painted.contains("<c:v>99</c:v>"), "{painted}");
+
+        // Each insert is one undo step; undoing all four leaves no chart and no chart-only dirt.
+        let target = SelectionTarget::cell(0, 0, 0);
+        s.apply_raw(
+            "setCellInput",
+            json!({ "sheet": 0, "row": 51, "col": 31, "text": "5" }),
+        )
+        .expect("restore");
+        for expected in [3, 2, 1, 0] {
+            s.dispatch_chrome("edit.undo", &target).expect("undo");
+            assert_eq!(s.host().charts.len(), expected);
+        }
+        assert!(s.host().sheets[0]
+            .drawings
+            .iter()
+            .all(|d| !matches!(d, DrawingObject::Chart { part_name, .. } if part_name.starts_with(SESSION_PART_PREFIX))));
+    }
+
+    #[test]
+    fn catches_move_not_restoring_the_old_anchor_on_undo() {
+        // Catches: setChartBox mutating the chart without a snapshot, so undo cannot put it back.
+        let mut s = session_with_table();
+        insert(&mut s, "line");
+        let before = s.host().charts[0].anchor.clone();
+        s.apply_raw(
+            "setChartBox",
+            json!({ "sheet": 0, "id": 1, "x": 500, "y": 300, "w": 240, "h": 160 }),
+        )
+        .expect("move");
+        assert_ne!(s.host().charts[0].anchor, before);
+        s.dispatch_chrome("edit.undo", &SelectionTarget::cell(0, 0, 0))
+            .expect("undo");
+        assert_eq!(s.host().charts[0].anchor, before);
+    }
+
+    #[test]
+    fn catches_single_cell_selection_not_expanding_or_text_only_range_accepted() {
+        // Catches: a one-cell selection charting one cell, or a range with no numbers charting nothing silently.
+        let mut s = session_with_table();
+        s.apply_raw(
+            "insertChart",
+            json!({ "sheet": 0, "range": "AF52", "kind": "pie" }),
+        )
+        .expect("current region");
+        assert_eq!(format_range(&s.host().charts[0].range), "AE51:AG53");
+        let err = s
+            .apply_raw(
+                "insertChart",
+                json!({ "sheet": 0, "range": "AE51:AE53", "kind": "column" }),
+            )
+            .expect_err("text only");
+        assert!(err.to_string().contains("numbers"), "{err}");
+    }
+}

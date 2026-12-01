@@ -18,7 +18,10 @@ pub mod text;
 
 pub use format::{register_format_commands, set_paragraph_align, set_run_formatting};
 pub use host::DocxHost;
-pub use numbering::{apply_numbering, clear_numbering, ensure_list_definition, toggle_bullet_list};
+pub use numbering::{
+    apply_numbering, change_list_level, clear_numbering, ensure_list_definition, exit_list_item,
+    paragraph_list, remove_list, toggle_bullet_list, toggle_list,
+};
 pub use table::register_table_commands;
 pub use text::{join_paragraph, register_text_commands, set_paragraph_text, split_paragraph};
 
@@ -31,6 +34,7 @@ use serde_json::Value;
 /// All script + model mutation commands for [`DocxHost`].
 pub fn register_docx_command_registry(registry: &mut CommandRegistry) {
     register_text_commands(registry);
+    numbering::register_numbering_commands(registry);
     register_format_commands(registry);
     register_table_commands(registry);
     revisions::register_revision_commands(registry);

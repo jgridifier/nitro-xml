@@ -14,7 +14,7 @@ SEED_DIR="$FUZZ_DIR/seed"
 CORPUS_DIR="$FUZZ_DIR/corpus"
 FIXTURES_FUZZ="$ROOT/fixtures/fuzz"
 
-TARGETS=(xml_parse zip_open opc_open xlsx_load docx_load pptx_load safe_href)
+TARGETS=(xml_parse zip_open range_source opc_open xlsx_load docx_load pptx_load safe_href)
 
 if ! command -v cargo-fuzz >/dev/null 2>&1; then
   echo "cargo-fuzz not installed; install with: cargo install cargo-fuzz"
@@ -39,7 +39,7 @@ sync_corpus() {
     xml_parse)
       [[ -d "$FIXTURES_FUZZ/xml" ]] && cp -a "$FIXTURES_FUZZ/xml"/. "$dest"/ || true
       ;;
-    zip_open)
+    zip_open|range_source)
       [[ -d "$FIXTURES_FUZZ/zip" ]] && cp -a "$FIXTURES_FUZZ/zip"/. "$dest"/ || true
       ;;
     opc_open)

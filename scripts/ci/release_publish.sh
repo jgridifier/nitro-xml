@@ -28,13 +28,17 @@ from pathlib import Path
 import re, json
 ver = Path("VERSION").read_text().strip()
 # npm
-for pkg in [
-    Path("packages/nitro-xml/package.json"),
-    Path("packages/nitro-xml-react/package.json"),
-]:
+manifest = json.loads(Path("scripts/ci/publish_packages.json").read_text())
+names = {e["name"] for e in manifest["npm"]}
+for entry in manifest["npm"]:
+    pkg = Path("packages") / entry["dir"] / "package.json"
     if pkg.is_file():
         data = json.loads(pkg.read_text())
         data["version"] = ver
+        for field in ("dependencies", "peerDependencies", "optionalDependencies"):
+            for dep in data.get(field, {}):
+                if dep in names:
+                    data[field][dep] = f"^{ver}"
         pkg.write_text(json.dumps(data, indent=2) + "\n")
 # cargo workspace
 cargo = Path("rs/Cargo.toml")
@@ -90,9 +94,12 @@ if [[ "${SKIP_NPM:-0}" != "1" ]]; then
       npm publish --access public --provenance
     fi
   )
-  if [[ -f packages/nitro-xml-react/package.json ]]; then
+  # Wrapper packages from scripts/ci/publish_packages.json (those not in the tree yet are skipped here and
+  # reported PENDING by npm_pack_check.mjs).
+  for dir in $(node -e 'for (const e of JSON.parse(require("fs").readFileSync("scripts/ci/publish_packages.json")).npm) if (e.kind !== "core") console.log(e.dir)'); do
+    [[ -f "packages/$dir/package.json" ]] || continue
     (
-      cd packages/nitro-xml-react
+      cd "packages/$dir"
       npm install --ignore-scripts
       npm run build
       if [[ "$DRY_RUN" == "1" ]]; then
@@ -101,7 +108,7 @@ if [[ "${SKIP_NPM:-0}" != "1" ]]; then
         npm publish --access public --provenance
       fi
     )
-  fi
+  done
 fi
 
 # --- crates.io ---

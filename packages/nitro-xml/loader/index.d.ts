@@ -195,6 +195,31 @@ export interface NitroHyperlinkDetail { href: string; text: string; }
 /** Bubbles and is composed. Fires on hyperlink activation, never on load or ordinary selection.
  * Nitro does not navigate/open windows; hosts decide what to do with href. */
 export type NitroHyperlinkEvent = CustomEvent<NitroHyperlinkDetail>;
+/** Detail of `nitro-change`: `dirty` flips on the first edit and resets after a successful `save()`. */
+export interface NitroChangeDetail { dirty: boolean; }
+/** Bubbles and is composed. Fires only when `dirty` flips — never on load, scroll, zoom, navigation, or a no-op `save()`. */
+export type NitroChangeEvent = CustomEvent<NitroChangeDetail>;
+/** Detail of `nitro-mode`: the live readonly state after a mode transition finishes. */
+export interface NitroModeDetail { readonly: boolean; }
+/** Bubbles and is composed. Fires after a live mode transition finishes, not on initial open or a redundant assignment. */
+export type NitroModeEvent = CustomEvent<NitroModeDetail>;
+/** `nitro-save` detail: the saved package bytes (same bytes `save()` / `download()` resolve with). */
+export type NitroSaveEvent = CustomEvent<Uint8Array>;
+/** `nitro-copy` detail: the copied text (also written to the clipboard when available). */
+export type NitroCopyEvent = CustomEvent<string>;
+/** Detail of `nitro-find`: the find-bar state after a `find-*` shell action. `current` is present only when a match is selected. */
+export interface NitroFindDetail {
+  open: boolean;
+  query: string;
+  status: string;
+  index: number | null;
+  count: number;
+  caseSensitive: boolean;
+  matchEntire: boolean;
+  current?: { sheet: number; row: number; col: number; text: string };
+}
+/** Fires after a `find-*` shell action updates the find state. */
+export type NitroFindEvent = CustomEvent<NitroFindDetail>;
 /** Emits nitro-hyperlink with NitroHyperlinkDetail. Stable data-testid selectors are
  * documented in the package README Host API section; renames/removals are breaking. */
 export class ShellViewerElement extends ViewerElement {
@@ -242,3 +267,26 @@ export class NitroDocxElement extends ShellViewerElement {}
 export function applyFontSourceToHandle(...args: unknown[]): unknown;
 export function setDefaultFontSource(...args: unknown[]): void;
 export function getDefaultFontSource(): unknown;
+
+/**
+ * Global DOM maps for all `nitro-*` elements and events (#681, #750).
+ * Importing `nitro-xml/loader` (or `nitro-xml`) registers these so
+ * `document.createElement` / `querySelector` return the typed element class
+ * and `addEventListener("nitro-*", ...)` receives the typed `CustomEvent`.
+ */
+declare global {
+  interface HTMLElementTagNameMap {
+    "nitro-xml": NitroXmlElement;
+    "nitro-docx": NitroDocxElement;
+    "nitro-xlsx": NitroXlsxElement;
+    "nitro-pptx": NitroPptxElement;
+  }
+  interface HTMLElementEventMap {
+    "nitro-hyperlink": NitroHyperlinkEvent;
+    "nitro-change": NitroChangeEvent;
+    "nitro-mode": NitroModeEvent;
+    "nitro-save": NitroSaveEvent;
+    "nitro-copy": NitroCopyEvent;
+    "nitro-find": NitroFindEvent;
+  }
+}

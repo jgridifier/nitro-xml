@@ -185,6 +185,7 @@ ${
         const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
         dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
+        on = !!m && m.getAttribute("aria-pressed") === "true";
       } else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
       else if (it.s) {

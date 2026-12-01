@@ -169,6 +169,13 @@ impl XlsxState {
         }
     }
 
+    /// Home toggles on for the active cell's style (empty before the edit session opens).
+    pub fn pressed_commands(&self) -> Vec<&'static str> {
+        self.edit.as_ref().map_or_else(Vec::new, |edit| {
+            nitro_xml_xlsx::editor::pressed_commands(&self.selection_target(), edit.host())
+        })
+    }
+
     pub fn formula_bar_html(&self, read_only: bool) -> String {
         let Some(edit) = &self.edit else {
             return String::new();

@@ -1108,6 +1108,45 @@ fn shape_cap_flags(
         .unwrap_or((false, false))
 }
 
+/// Home toggles that read as pressed for the selected shape `id` on `slide`: the same
+/// text-style values the Bold / Italic / Underline / Strikethrough commands flip.
+pub fn pressed_commands(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    id: Option<&str>,
+) -> Vec<&'static str> {
+    let Some(id) = id else {
+        return Vec::new();
+    };
+    let Some(el) = session
+        .host
+        .slide(slide)
+        .ok()
+        .and_then(|s| s.elements.iter().find(|e| e.id == id).cloned())
+    else {
+        return Vec::new();
+    };
+    let ts = el.text_style.as_ref();
+    let mut on = Vec::new();
+    if ts.is_some_and(|t| t.bold) {
+        on.push("home.bold");
+    }
+    if ts.is_some_and(|t| t.italic) {
+        on.push("home.italic");
+    }
+    let underline = ts
+        .and_then(|t| t.underline)
+        .or_else(|| el.text_segments.iter().find(|s| s.underline).map(|_| true))
+        .unwrap_or(false);
+    if underline {
+        on.push("home.underline");
+    }
+    if shape_strike_flags(session, slide, id).0 {
+        on.push("home.strikethrough");
+    }
+    on
+}
+
 /// `(single strikethrough on, double strikethrough on)` for the selected shape.
 fn shape_strike_flags(
     session: &EditSession<PptxHost, EditHistory>,

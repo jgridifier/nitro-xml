@@ -586,6 +586,7 @@ impl DocxState {
         let Some(edit) = &self.edit else {
             return String::new();
         };
+        let pressed = edit.pressed_commands();
         command_ribbon(
             "Document",
             &[
@@ -945,6 +946,7 @@ impl DocxState {
                     enabled: true,
                 },
             ],
+            &pressed,
         )
     }
 }

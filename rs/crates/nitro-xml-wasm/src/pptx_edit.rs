@@ -457,6 +457,12 @@ impl PptxState {
         let Some(edit) = &self.edit else {
             return String::new();
         };
+        // The viewer's selection is the source of truth; the editor only mirrors it when a command runs.
+        let pressed = nitro_xml_pptx::editor::pressed_commands(
+            &edit.session,
+            self.active as u32,
+            self.selected_ids.first().map(String::as_str),
+        );
         command_ribbon(
             "Presentation",
             &[
@@ -741,6 +747,7 @@ impl PptxState {
                     enabled: true,
                 },
             ],
+            &pressed,
         )
     }
 }

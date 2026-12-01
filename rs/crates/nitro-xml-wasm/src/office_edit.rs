@@ -12,6 +12,14 @@ pub enum OfficeEffect {
     Clipboard { text: String, changed: bool },
 }
 
+/// Toggle commands whose pressed state the strip reports.
+const PRESSABLE: &[&str] = &[
+    "home.bold",
+    "home.italic",
+    "home.underline",
+    "home.strikethrough",
+];
+
 pub struct RibbonItem {
     pub id: &'static str,
     pub label: &'static str,
@@ -20,14 +28,23 @@ pub struct RibbonItem {
 
 /// Compact command strip. Buttons use `data-a="cmd"` so the loader and embedded
 /// toolbar dispatch them through `shellAction("cmd", id)` with no eager-JS change.
-pub fn command_ribbon(aria: &str, items: &[RibbonItem]) -> String {
+///
+/// Commands in [`PRESSABLE`] carry `aria-pressed`, `true` when `pressed` lists them, so the
+/// shell ribbon can mirror what the current selection already has on.
+pub fn command_ribbon(aria: &str, items: &[RibbonItem], pressed: &[&str]) -> String {
     let mut buttons = String::new();
     for item in items {
         let disabled = if item.enabled { "" } else { " disabled" };
+        let state = if PRESSABLE.contains(&item.id) {
+            format!(" aria-pressed=\"{}\"", pressed.contains(&item.id))
+        } else {
+            String::new()
+        };
         buttons.push_str(&format!(
-            "<button type=\"button\" data-a=\"cmd\" data-g=\"{id}\" aria-label=\"{label}\"{disabled}>{label}</button>",
+            "<button type=\"button\" data-a=\"cmd\" data-g=\"{id}\" aria-label=\"{label}\"{state}{disabled}>{label}</button>",
             id = esc(item.id),
             label = esc(item.label),
+            state = state,
             disabled = disabled,
         ));
     }

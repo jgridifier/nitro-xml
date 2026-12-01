@@ -68,14 +68,17 @@ def docx_a(pg):
 
 
 def docx_b(pg):
-    x, y = span_center(pg, "nitro-docx", "browser:")
+    x, y = span_center(pg, "nitro-docx", "Embedded")
     pg.mouse.dblclick(x, y)
 
 
+# name -> (select A, select B, B's expected aria-pressed). A starts plain and is made bold with
+# a real click. B is a different selection: plain in docx/xlsx, and the deck's title in pptx,
+# which the file authors as bold, so selecting it must read pressed with no click at all.
 STEPS = {
-    "docx": (docx_a, docx_b),
-    "xlsx": (lambda pg: pg.mouse.click(128, 251), lambda pg: pg.mouse.click(192, 291)),
-    "pptx": (lambda pg: pg.mouse.click(450, 445), lambda pg: pg.mouse.click(500, 565)),
+    "docx": (docx_a, docx_b, "false"),
+    "xlsx": (lambda pg: pg.mouse.click(128, 251), lambda pg: pg.mouse.click(192, 291), "false"),
+    "pptx": (lambda pg: pg.mouse.click(500, 565), lambda pg: pg.mouse.click(450, 445), "true"),
 }
 
 
@@ -85,7 +88,7 @@ def settle(pg):
 
 with sync_playwright() as p:
     b = p.chromium.launch(**({"executable_path": CHROME} if CHROME else {}), args=["--no-sandbox"])
-    for name, (first, second) in STEPS.items():
+    for name, (first, second, second_want) in STEPS.items():
         print(f"\n=== {name} ===", flush=True)
         pg = b.new_context(viewport={"width": 1440, "height": 900}).new_page()
         pg.goto(f"http://127.0.0.1:{PORT}/demo/{name}-full.html")
@@ -108,10 +111,10 @@ with sync_playwright() as p:
         second(pg)
         settle(pg)
         v = pressed(pg, "full")
-        if v == "false":
-            ok(f"{name}: Bold clears on a plain selection elsewhere")
+        if v == second_want:
+            ok(f"{name}: Bold follows the selection elsewhere ({v})")
         else:
-            fail(f"{name}: Bold aria-pressed={v!r} on other plain selection (want 'false')")
+            fail(f"{name}: Bold aria-pressed={v!r} on other selection (want {second_want!r})")
         first(pg)
         settle(pg)
         v = pressed(pg, "full")

@@ -113,6 +113,7 @@ ${
 }
 <div class="body" role="main" aria-label="${esc(app.name)} document">
   ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails" hidden><h2>Slides</h2><div class="pl" role="list"></div></aside>` : ""}
+  ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div></div>
 </div>
 <div class="foot" role="region" aria-label="Status">
@@ -191,7 +192,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       else if (it.s) {
         on = !$(".pane").dataset.off && view !== "sorter";
         dis = dis || view === "sorter";
-      } else if (it.v) on = it.v === view;
+      } else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
+      else if (it.v) on = it.v === view;
       b.disabled = dis;
       if (it.p) b.setAttribute("aria-pressed", String(on));
     }
@@ -264,6 +266,7 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
+      if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
@@ -348,6 +351,27 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     else pane.dataset.off = "1";
     sync();
   }
+  let navController = null;
+  async function navToggle(openToTab) {
+    const np = $(".nav-pane");
+    if (!np) return;
+    // Ctrl+F (openToTab) always shows the pane; only the View button toggles it closed.
+    const opening = np.hidden || !!openToTab;
+    np.hidden = !opening;
+    if (opening) {
+      if (!navController) {
+        const { mountNavPane } = await import("../docx-nav.js");
+        const actNav = async (op, arg) => {
+          const r = await act(op, arg);
+          return r && (typeof r === "string" ? JSON.parse(r) : r);
+        };
+        navController = mountNavPane({ pane: np, el: o.el, act: actNav });
+      }
+      if (openToTab === "Results") navController.focusSearch();
+      else if (openToTab) navController.switchTo(openToTab, true);
+    }
+    sync();
+  }
   function selectTab(name, focus) {
     dropdown(false);
     for (const t of $$("[role=tab][data-t]")) {
@@ -429,6 +453,17 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       n.focus();
     }
   });
+  if (o.format === "docx" && full) {
+    const ctrlFHandler = (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f" && root.isConnected) {
+        e.preventDefault();
+        e.stopPropagation();
+        void navToggle("Results");
+      }
+    };
+    document.addEventListener("keydown", ctrlFHandler, true);
+    root._ctrlFCleanup = () => document.removeEventListener("keydown", ctrlFHandler, true);
+  }
   let cur = null;
   function rove() {
     const l = $$(".rbn .rb").filter((b) => !b.hidden && !b.disabled && b.offsetParent);
@@ -783,6 +818,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       thumbSize && thumbSize.disconnect();
       thumbs && thumbs.stop();
       removeEventListener("beforeunload", warn);
+      root._ctrlFCleanup && root._ctrlFCleanup();
+      navController && navController.destroy();
       mo.disconnect();
       rv.disconnect();
       root.remove();

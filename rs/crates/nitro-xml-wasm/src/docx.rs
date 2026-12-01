@@ -231,6 +231,18 @@ impl DocxState {
         })
     }
 
+    /// Heading list for the Navigation pane (#607). Returns paragraphs with style Title/Heading1-3.
+    /// Reads the live editor blocks when editing (so typing, style changes and undo show up),
+    /// otherwise the viewer model, which the caller must have completed past the first page.
+    pub(crate) fn nav_headings_json(&self) -> serde_json::Value {
+        let mut out = Vec::new();
+        match &self.edit {
+            Some(edit) => nav_walk_blocks(&edit.session.host.blocks, &mut out),
+            None => nav_walk_blocks(&self.session.model.blocks, &mut out),
+        }
+        serde_json::json!(out)
+    }
+
     pub(crate) fn hyperlinks_json(&self) -> Vec<serde_json::Value> {
         let paras = body_paragraphs(&self.session.model.blocks);
         let mut out = Vec::new();
@@ -316,6 +328,47 @@ fn walk_blocks(blocks: &[Value], out: &mut Vec<ParaRec>) {
                     }
                     if let Some(nested) = cell.get("nestedTables").and_then(|v| v.as_array()) {
                         walk_blocks(nested, out);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn nav_heading_level(style: &str) -> Option<i64> {
+    match style {
+        "Title" => Some(0),
+        "Heading1" | "Heading 1" | "heading 1" | "heading1" => Some(1),
+        "Heading2" | "Heading 2" | "heading 2" | "heading2" => Some(2),
+        "Heading3" | "Heading 3" | "heading 3" | "heading3" => Some(3),
+        _ => None,
+    }
+}
+
+fn nav_walk_blocks(blocks: &[Value], out: &mut Vec<serde_json::Value>) {
+    for block in blocks {
+        let ty = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if ty == "paragraph" {
+            let style = block.get("style").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(level) = nav_heading_level(style) else {
+                continue;
+            };
+            let id = block
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let text = paragraph_plain(block);
+            out.push(serde_json::json!({ "id": id, "level": level, "text": text }));
+        } else if ty == "table" {
+            if let Some(rows) = block.get("rows").and_then(|v| v.as_array()) {
+                for row in rows {
+                    if let Some(cells) = row.as_array() {
+                        for cell in cells {
+                            if let Some(paras) = cell.get("paragraphs").and_then(|v| v.as_array()) {
+                                nav_walk_blocks(paras, out);
+                            }
+                        }
                     }
                 }
             }

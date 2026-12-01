@@ -648,6 +648,35 @@ impl Handle {
     #[wasm_bindgen(js_name = shellAction)]
     pub fn shell_action(&mut self, op: &str, arg: &str) -> Result<String, JsValue> {
         // Host snapshots are independent of chrome generation and never create edit commands.
+        // Navigation pane headings (#607): early-return before ShellAction::parse so the
+        // string comparison is never DCE'd by LTO. Returns {"headings": [...]} JSON.
+        if op == "nav-headings" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let mut completed = false;
+            if let Some(docx) = self.docx.as_mut() {
+                // The viewer opens only the first page's body; headings need the whole document.
+                if docx.edit.is_none() && !docx.viewer_model_complete() {
+                    completed = docx
+                        .flush_pending_body(bytes.as_ref())
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    if docx.session.body_truncated {
+                        completed |= docx
+                            .session
+                            .ensure_body_complete(bytes.as_ref())
+                            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    }
+                }
+            }
+            if completed {
+                self.resync_docx_shell_diagnostics();
+            }
+            let headings = self
+                .docx
+                .as_ref()
+                .map(|d| d.nav_headings_json())
+                .unwrap_or_else(|| serde_json::json!([]));
+            return Ok(serde_json::json!({ "headings": headings }).to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});

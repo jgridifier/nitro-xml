@@ -3,7 +3,7 @@
 // Chrome is themed by --nx-* tokens (docs/theme.md; presets in ../theme.js); every colour, the font, radius
 // and shadow below derives from them. Document/paint canvases are never recoloured.
 export const CSS = `
-.ox{container:ox/inline-size;position:relative;min-width:0;overflow:hidden;--acc:var(--nx-accent,#185abd);--acf:var(--nx-accent-contrast,#fff);--tb:var(--nx-titlebar,var(--acc));--tbf:var(--nx-titlebar-ink,var(--acf));--bg:var(--nx-bg,#fff);--rbn:var(--nx-bg,#fafafa);--tabs:var(--nx-bg-subtle,#f3f2f1);--fg:var(--nx-ink,#242424);--mut:var(--nx-ink-muted,#605e5c);--bd:var(--nx-border,#e1dfdd);--hov:color-mix(in srgb,var(--fg) 8%,var(--bg));--sel:var(--nx-sel,color-mix(in srgb,var(--acc) 14%,var(--bg)));--canvas:var(--nx-canvas,#e6e6e6);--st:var(--tabs);--ico:var(--fg);--r:var(--nx-radius,4px);--r2:calc(var(--r) + 2px);--sh:var(--nx-shadow,0 8px 24px rgba(0,0,0,.22));--fnt:var(--nx-font-sans,"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);--ox-st:var(--st);--ox-bd:var(--bd);--ox-fg:var(--fg);--ox-bg:var(--bg);--ox-canvas:var(--canvas);--ox-font:var(--fnt);
+.ox{container:ox/inline-size;position:relative;min-width:0;overflow:hidden;--acc:var(--nx-accent,#185abd);--acf:var(--nx-accent-contrast,#fff);--tb:var(--nx-titlebar,var(--acc));--tbf:var(--nx-titlebar-ink,var(--acf));--bg:var(--nx-bg,#fff);--rbn:var(--nx-bg,#fafafa);--tabs:var(--nx-bg-subtle,#f3f2f1);--fg:var(--nx-ink,#242424);--mut:var(--nx-ink-muted,#605e5c);--bd:var(--nx-border,#e1dfdd);--hov:color-mix(in srgb,var(--fg) 8%,var(--bg));--sel:var(--nx-sel,color-mix(in srgb,var(--acc) 14%,var(--bg)));--canvas:var(--nx-canvas,#e6e6e6);--ok:var(--nx-ok,#9be4b4);--xve-header-bg:var(--tabs);--xve-header-fg:var(--mut);--xve-header-line:var(--bd);--xve-header-active-bg:var(--sel);--xve-header-full-bg:color-mix(in srgb,var(--acc) 22%,var(--tabs));--xve-selection-border:var(--acc);--xve-selection:color-mix(in srgb,var(--acc) 14%,transparent);--warn:var(--nx-warn,#ffd166);--dng:var(--nx-danger,#d13438);--shd:color-mix(in srgb,var(--fg) 18%,transparent);scrollbar-color:color-mix(in srgb,var(--fg) 35%,var(--bg)) transparent;--st:var(--tabs);--ico:var(--fg);--r:var(--nx-radius,4px);--r2:calc(var(--r) + 2px);--sh:var(--nx-shadow,0 8px 24px rgba(0,0,0,.22));--fnt:var(--nx-font-sans,"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);--ox-st:var(--st);--ox-bd:var(--bd);--ox-fg:var(--fg);--ox-bg:var(--bg);--ox-canvas:var(--canvas);--ox-font:var(--fnt);
 display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:var(--bg);color:var(--fg);font:12px/1.3 var(--fnt)}
 .ox[data-app=pptx]{--acc:var(--nx-accent,#c43e1c)}.ox[data-app=xlsx]{--acc:var(--nx-accent,#107c41)}
 .ox button{font:inherit;color:inherit}
@@ -23,13 +23,13 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .tb .qat .ib{width:28px;height:28px}
 .tb .qat .ib{position:relative}
 .tb .qat .ib svg{width:18px;height:18px}
-.ox[data-dirty] .qat .ib:first-child::after{content:"";position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:#ffd166;box-shadow:0 0 0 2px var(--tb)}
+.ox[data-dirty] .qat .ib:first-child::after{content:"";position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;background:var(--warn);box-shadow:0 0 0 2px var(--tb)}
 .tb .sep{width:1px;height:18px;background:color-mix(in srgb,var(--tbf) 35%,transparent);margin:0 4px}
 .tb .doc{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:13px}
 .tb .doc h1{margin:0;font:inherit;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:26vw}
 .tb .doc i{font-style:normal;font-size:12px;white-space:nowrap;opacity:.92}
-.tb .doc i[data-s=dirty]::before,.tb .doc i[data-s=clean]::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:#9be4b4;vertical-align:1px}
-.tb .doc i[data-s=dirty]::before{background:#ffd166;box-shadow:0 0 0 2px rgba(255,209,102,.35)}
+.tb .doc i[data-s=dirty]::before,.tb .doc i[data-s=clean]::before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;border-radius:50%;background:var(--ok);vertical-align:1px}
+.tb .doc i[data-s=dirty]::before{background:var(--warn);box-shadow:0 0 0 2px color-mix(in srgb,var(--warn) 35%,transparent)}
 .tb .doc i[data-s=dirty]{font-weight:600}
 .tb .doc i[data-s=ro]{padding:1px 8px;border:1px solid color-mix(in srgb,var(--tbf) 55%,transparent);border-radius:10px;font-size:11px;cursor:help}
 .tb .grow{flex:1 1 0}
@@ -111,7 +111,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane button{all:unset;box-sizing:border-box;display:flex;align-items:flex-start;gap:8px;width:100%;padding:6px 10px;cursor:pointer}
 .pane button:hover{background:var(--hov)}
 .pane button .n{width:18px;text-align:right;color:var(--mut);padding-top:2px;font-variant-numeric:tabular-nums}
-.pane button .th{position:relative;flex:1;min-width:0;aspect-ratio:16/9;display:grid;place-items:center;background:#fff;color:#605e5c;border:1px solid #c8c6c4;border-radius:2px;font-size:11px;overflow:hidden;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.pane button .th{position:relative;flex:1;min-width:0;aspect-ratio:16/9;display:grid;place-items:center;background:#fff;color:var(--mut);border:1px solid var(--bd);border-radius:2px;font-size:11px;overflow:hidden;white-space:nowrap;box-shadow:0 1px 2px var(--shd)}
 .pane button .ph{padding:0 6px;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .pane .pl{user-select:none}.pane button[data-drag]{opacity:.55}.pane button[data-ins=before]{box-shadow:inset 0 3px 0 var(--acc)}.pane button[data-ins=after]{box-shadow:inset 0 -3px 0 var(--acc)}
 .pane button[aria-current=true]{background:color-mix(in srgb,var(--acc) 12%,transparent)}
@@ -146,7 +146,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .btn.pri{background:var(--acc);border-color:var(--acc);color:var(--acf)}
 .btn.pri:hover{background:color-mix(in srgb,var(--acc) 85%,#000)}
 .drop a,.drop .lnk{all:unset;color:var(--acc);font-size:13px;text-decoration:underline;cursor:pointer;margin-top:4px}
-.drop .err{margin:0;padding:8px 12px;border-radius:var(--r);background:color-mix(in srgb,#d13438 14%,var(--bg));border:1px solid #d13438;color:var(--fg);font-size:13px;max-width:100%;overflow-wrap:anywhere}
+.drop .err{margin:0;padding:8px 12px;border-radius:var(--r);background:color-mix(in srgb,var(--dng) 14%,var(--bg));border:1px solid var(--dng);color:var(--fg);font-size:13px;max-width:100%;overflow-wrap:anywhere}
 .drop .err[hidden]{display:none}
 .spin{width:28px;height:28px;border-radius:50%;border:3px solid var(--bd);border-top-color:var(--acc);animation:sp .8s linear infinite}
 @keyframes sp{to{transform:rotate(360deg)}}
@@ -168,9 +168,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .sb input[type=range]:focus{outline:none}
 .sb input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:3px;border-radius:3px}
 .sb input[type=range]::-webkit-slider-runnable-track{height:3px;border-radius:2px;background:color-mix(in srgb,var(--fg) 22%,transparent)}
-.sb input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;margin-top:-4.5px;background:var(--fg);box-shadow:0 0 0 1.5px var(--st),0 1px 3px rgba(0,0,0,.18)}
+.sb input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;margin-top:-4.5px;background:var(--fg);box-shadow:0 0 0 1.5px var(--st),0 1px 3px var(--shd)}
 .sb input[type=range]::-moz-range-track{height:3px;border-radius:2px;background:color-mix(in srgb,var(--fg) 22%,transparent);border:none}
-.sb input[type=range]::-moz-range-thumb{width:12px;height:12px;border:none;border-radius:50%;background:var(--fg);box-shadow:0 0 0 1.5px var(--st),0 1px 3px rgba(0,0,0,.18)}
+.sb input[type=range]::-moz-range-thumb{width:12px;height:12px;border:none;border-radius:50%;background:var(--fg);box-shadow:0 0 0 1.5px var(--st),0 1px 3px var(--shd)}
 @media(pointer:coarse){.sb input[type=range]{height:24px}.sb input[type=range]::-webkit-slider-thumb{width:20px;height:20px;margin-top:-8.5px}.sb input[type=range]::-moz-range-thumb{width:20px;height:20px}}
 .sb .pct{min-width:40px;text-align:right;color:var(--fg);font-variant-numeric:tabular-nums}
 .sb .zl{all:unset;cursor:pointer;min-width:36px;text-align:right;color:var(--fg);font-variant-numeric:tabular-nums;padding:2px 4px;border-radius:3px;font-size:12px}

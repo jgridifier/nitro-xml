@@ -9,6 +9,7 @@ use nitro_xml_opc::opc::{relationships_part_for, Package, RelMode, Relationship}
 use nitro_xml_opc::write::PackageWriter;
 
 use crate::edit::host::DocxHost;
+use crate::edit::numbering::{generated_level_indent, MAX_LEVEL};
 
 const CT_NUMBERING: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml";
@@ -134,13 +135,28 @@ fn merge_numbering_xml(existing: Option<&str>, defs: &[ListDef]) -> String {
     out
 }
 
+/// All nine levels, as the catalog holds them, so Tab-demoted items reopen with a defined `ilvl`.
 fn def_xml(def: &ListDef) -> String {
+    let mut levels = String::new();
+    for level in 0..=MAX_LEVEL {
+        let text = if def.fmt == "bullet" {
+            def.lvl_text.clone()
+        } else {
+            format!("%{}.", level + 1)
+        };
+        let ind = generated_level_indent(level).map_or(String::new(), |left| {
+            format!(r#"<w:pPr><w:ind w:left="{left}" w:hanging="360"/></w:pPr>"#)
+        });
+        let start = if level == 0 { def.start } else { 1 };
+        levels.push_str(&format!(
+            r#"<w:lvl w:ilvl="{level}"><w:start w:val="{start}"/><w:numFmt w:val="{fmt}"/><w:lvlText w:val="{text}"/>{ind}</w:lvl>"#,
+            fmt = xml_attr(&def.fmt),
+            text = xml_attr(&text),
+        ));
+    }
     format!(
-        r#"<w:abstractNum w:abstractNumId="{abs}"><w:lvl w:ilvl="0"><w:start w:val="{start}"/><w:numFmt w:val="{fmt}"/><w:lvlText w:val="{text}"/></w:lvl></w:abstractNum><w:num w:numId="{id}"><w:abstractNumId w:val="{abs}"/></w:num>"#,
+        r#"<w:abstractNum w:abstractNumId="{abs}">{levels}</w:abstractNum><w:num w:numId="{id}"><w:abstractNumId w:val="{abs}"/></w:num>"#,
         abs = xml_attr(&def.abs_id),
-        start = def.start,
-        fmt = xml_attr(&def.fmt),
-        text = xml_attr(&def.lvl_text),
         id = def.num_id,
     )
 }

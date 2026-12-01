@@ -287,6 +287,30 @@ fn unique_block_id(host: &DocxHost, base: &str) -> String {
     }
 }
 
+struct NextStyle {
+    id: String,
+    is_default: bool,
+}
+
+/// The `w:next` style of the paragraph's style, when it differs from the current one.
+fn next_paragraph_style(host: &DocxHost, block: &Value) -> Option<NextStyle> {
+    let styles = host.paragraph_styles.as_ref()?.get("styles")?;
+    let current = block.get("style").and_then(|v| v.as_str())?;
+    let next = styles.get(current)?.get("next")?.as_str()?;
+    if next == current {
+        return None;
+    }
+    let is_default = styles
+        .get(next)
+        .and_then(|s| s.get("isDefault"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Some(NextStyle {
+        id: next.to_owned(),
+        is_default,
+    })
+}
+
 /// Split a top-level paragraph at a byte offset, keeping run formatting and paragraph
 /// properties on both halves (Enter).
 pub fn split_paragraph_runs(
@@ -352,9 +376,25 @@ pub fn split_paragraph_runs(
         .unwrap_or("p")
         .to_owned();
     let new_id = unique_block_id(host, &id);
+    let at_end = offset >= pos;
+    let next_style = if at_end {
+        next_paragraph_style(host, &block)
+    } else {
+        None
+    };
     let mut right_para = block;
     right_para["id"] = json!(new_id);
     right_para["runs"] = json!(right);
+    if let Some(next) = next_style {
+        // Word starts the following paragraph in `w:next` when Enter ends a paragraph.
+        let obj = right_para.as_object_mut().expect("paragraph object");
+        obj.remove("numbering");
+        if next.is_default {
+            obj.remove("style");
+        } else {
+            obj.insert("style".into(), json!(next.id));
+        }
+    }
     host.blocks[block_index]["runs"] = json!(left);
     host.blocks.insert(block_index + 1, right_para);
     host.mark_touched(block_index);
@@ -513,5 +553,33 @@ mod tests {
             .map(|b| b["id"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(ids.len(), 3);
+    }
+
+    #[test]
+    fn catches_enter_at_heading_end_ignoring_w_next() {
+        // Catches: #726 Enter at the end of Heading1 keeping Heading1 instead of w:next=Normal.
+        let mk = || {
+            let mut host = DocxHost::stub(vec![json!({
+                "type": "paragraph", "id": "p", "style": "Heading1",
+                "runs": [{ "text": "Head" }]
+            })]);
+            host.paragraph_styles = Some(json!({ "styles": {
+                "Normal": { "id": "Normal", "isDefault": true },
+                "Heading1": { "id": "Heading1", "next": "Normal" },
+                "Plain": { "id": "Plain" }
+            }}));
+            host
+        };
+        let mut host = mk();
+        split_paragraph_runs(&mut host, 0, 4).unwrap();
+        assert_eq!(host.blocks[0]["style"], json!("Heading1"));
+        assert!(host.blocks[1].get("style").is_none());
+        let mut host = mk();
+        split_paragraph_runs(&mut host, 0, 2).unwrap();
+        assert_eq!(host.blocks[1]["style"], json!("Heading1"));
+        let mut host = mk();
+        host.blocks[0]["style"] = json!("Plain");
+        split_paragraph_runs(&mut host, 0, 4).unwrap();
+        assert_eq!(host.blocks[1]["style"], json!("Plain"));
     }
 }

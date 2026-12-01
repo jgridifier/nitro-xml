@@ -6,9 +6,17 @@ export function attachReplace(el) {
   const root = el.shadowRoot;
   let expanded = false, replacement = '', message = '', busy = false, matchCase = false, wholeWord = false;
   const style = document.createElement('style');
-  style.textContent = '.nx-replace{flex-basis:100%;display:flex;align-items:center;gap:.4rem;flex-wrap:wrap}.nx-replace input[type=text]{min-width:8rem}.nx-replace label{display:inline-flex;align-items:center;gap:.2rem}.nx-replace-status{font:inherit}';
+  style.textContent = '.nx-replace{flex-basis:100%;display:flex;align-items:center;gap:.4rem;flex-wrap:wrap}.nx-replace input[type=text]{min-width:8rem}.nx-replace input[type=checkbox]{min-width:0;flex:none}.nx-replace label{display:inline-flex;align-items:center;gap:.2rem}.nx-replace-status{font:inherit}';
   root.append(style);
   const render = () => {
+    const find = root.querySelector('.b [data-a="find-open"]');
+    if (find && !root.querySelector('[data-replace-open]')) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.textContent = 'Replace';
+      button.dataset.replaceOpen = '';
+      button.onclick = open;
+      find.after(button);
+    }
     const bar = root.querySelector('.f');
     if (!bar || bar.querySelector('[data-replace-toggle]')) return;
     const toggle = document.createElement('button');
@@ -16,7 +24,7 @@ export function attachReplace(el) {
     toggle.textContent = 'Replace';
     toggle.dataset.replaceToggle = '';
     toggle.setAttribute('aria-expanded', String(expanded));
-    toggle.onclick = () => { expanded = !expanded; message = ''; refresh(); };
+    toggle.onclick = () => { expanded = !expanded; void syncOptions(); };
     bar.querySelector('.q').after(toggle);
     if (!expanded) return;
     const row = document.createElement('div');
@@ -27,11 +35,11 @@ export function attachReplace(el) {
     input.oninput = () => { replacement = input.value; };
     const caseInput = row.querySelector('[data-case]'), wordInput = row.querySelector('[data-word]');
     caseInput.checked = matchCase; wordInput.checked = wholeWord;
-    caseInput.onchange = () => { matchCase = caseInput.checked; message = ''; refresh(); };
-    wordInput.onchange = () => { wholeWord = wordInput.checked; message = ''; refresh(); };
+    caseInput.onchange = () => { matchCase = caseInput.checked; void syncOptions(); };
+    wordInput.onchange = () => { wholeWord = wordInput.checked; void syncOptions(); };
     row.querySelector('[role=status]').textContent = message;
     row.querySelectorAll('button').forEach((button, i) => {
-      button.disabled = busy;
+      button.disabled = busy || el.readonly;
       button.onclick = () => replace(i === 1);
     });
     row.addEventListener('keydown', e => {
@@ -50,6 +58,15 @@ export function attachReplace(el) {
     root.querySelector('[data-replace-toggle]')?.remove();
     root.querySelector('.nx-replace')?.remove();
     render();
+  };
+  const syncOptions = async () => {
+    message = '';
+    busy = true;
+    refresh();
+    try {
+      await el.shellAction('replace-opts', `case=${+matchCase}&word=${+wholeWord}`);
+    } catch (error) { message = error.message || String(error); }
+    finally { busy = false; refresh(); }
   };
   const replace = async all => {
     if (busy || el.readonly || !el.document) return;
@@ -72,13 +89,16 @@ export function attachReplace(el) {
       root.querySelector('[aria-label="Replace with"]')?.focus();
     }
   };
+  const open = () => {
+    expanded = true;
+    void el.shellAction('find-open').then(async () => {
+      await syncOptions(); root.querySelector('[aria-label="Replace with"]')?.focus();
+    }).catch(error => { message = error.message || String(error); refresh(); });
+  };
   el.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'h') {
       e.preventDefault(); e.stopImmediatePropagation();
-      expanded = true;
-      void el.shellAction('find-open').then(() => {
-        refresh(); root.querySelector('[aria-label="Replace with"]')?.focus();
-      });
+      open();
     }
   }, true);
   root.addEventListener('input', e => {

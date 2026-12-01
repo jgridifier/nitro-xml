@@ -2670,6 +2670,49 @@ mod tests {
     }
 
     #[test]
+    fn catches_docx_loader_selection_not_reaching_the_model_for_bold() {
+        // Catches: #523, the loader keeps the text selection itself, so Ctrl+B bolded the word at the caret (or run 0) instead of the selected range until it mirrors `S|anchor|caret` to the model.
+        let mut h = open_editable(DOCX, "pages.docx");
+        let (bi, id, text) = {
+            let blocks = &h
+                .docx
+                .as_ref()
+                .unwrap()
+                .edit
+                .as_ref()
+                .unwrap()
+                .session
+                .host
+                .blocks;
+            let i = blocks
+                .iter()
+                .position(|b| {
+                    b["type"] == "paragraph"
+                        && b["runs"].as_array().is_some_and(|r| r.len() == 1)
+                        && b["runs"][0]["text"]
+                            .as_str()
+                            .is_some_and(|t| t.split(' ').count() > 2)
+                })
+                .expect("multi-word single-run paragraph");
+            let text = blocks[i]["runs"][0]["text"].as_str().unwrap().to_owned();
+            (i, blocks[i]["id"].as_str().unwrap().to_owned(), text)
+        };
+        let n = text.chars().count();
+        // Select the first two characters through the wire the loader uses.
+        let mirrored = h
+            .shell_action("docx-caret", &format!("S|{id}:0:{n}|{id}:2:{n}"))
+            .expect("mirror");
+        assert!(
+            mirrored.contains("\"s\":[\"") && mirrored.contains(",0,2,"),
+            "{mirrored}"
+        );
+        h.shell_action("cmd", "home.bold").expect("bold");
+        let runs = docx_runs(&h, bi);
+        assert_eq!(runs[0].0.chars().count(), 2, "{runs:?}");
+        assert!(runs[0].1 && runs[1..].iter().all(|r| !r.1), "{runs:?}");
+    }
+
+    #[test]
     fn catches_docx_range_bold_saving_split_runs_in_reverse_order() {
         // Catches: write_paragraph inserting two or more new runs at one index, so a bolded middle word saved after the text that follows it ("no .upload").
         let mut h = open_editable(DOCX, "pages.docx");

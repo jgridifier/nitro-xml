@@ -172,6 +172,14 @@ export function attach(el) {
     return `${anchor.bid}:${anchor.shown}:${at}:${caret.bid}:${caret.shown}:${ct}`;
   };
 
+  /** Tell the model the loader's selection (`S|anchor|caret`) so format / clipboard commands act on it. */
+  const mirrorSel = async () => {
+    const sa = selArg();
+    if (!sa) return;
+    const [ab, a0, at, cb, c0, ct] = sa.split(":");
+    await originalAction.call(el, "docx-caret", `S|${ab}:${a0}:${at}|${cb}:${c0}:${ct}`);
+  };
+
   /** Clear selection, keeping just the caret. */
   const clearSel = () => {
     anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
@@ -407,55 +415,28 @@ export function attach(el) {
     return syncModel(hit);
   };
 
-  /** Select the word around the given hit position. */
+  /** Select the word around the given hit position; the model picks the word (Word's rules). */
   const selectWord = async (hit) => {
     const mySeq = ++syncSeq;
-    const { list, total } = shownIndex(hit.bid);
-    const text = list.map((e) => spanText(e.s)).join("");
-    const cps = Array.from(text);
-    const pos = Math.min(hit.shown, cps.length);
-    const isW = (ch) => /\w/.test(ch);
-    let start = pos, end = pos;
-    // extend backward then forward over the word class at the cursor
-    const ch = pos < cps.length ? cps[pos] : (pos > 0 ? cps[pos - 1] : "");
-    const inWord = isW(ch);
-    if (inWord || (pos > 0 && isW(cps[pos - 1]))) {
-      let s = pos > 0 && isW(cps[pos - 1]) ? pos - 1 : pos;
-      while (s > 0 && isW(cps[s - 1])) s--;
-      start = s;
-      end = pos > 0 && isW(cps[pos - 1]) ? pos : pos;
-      while (end < cps.length && isW(cps[end])) end++;
-    }
-    if (start === end && start < cps.length) end = start + 1;
-    anchor = { bid: hit.bid, shown: start };
-    anchorK = null;
-    anchorRuns = null;
-    caret = { bid: hit.bid, shown: end };
-    caretK = null;
-    caretRuns = null;
+    const { total } = shownIndex(hit.bid);
+    const r = await el.shellAction("docx-caret", `W|${hit.bid}:${hit.shown}:${total}`);
+    if (syncSeq !== mySeq || !r || !r.k) return;
+    const [bid, chars, model] = r.k;
+    const off = Math.max(0, total - model);
+    caretK = r.k;
+    caret = { bid, shown: off + chars };
     lineStart = false;
-    updateSel();
-    place(true);
-    drawHighlights();
-    const [ra, rc] = await Promise.all([
-      el.shellAction("docx-caret", `${hit.bid}:${start}:${total}`),
-      el.shellAction("docx-caret", `${hit.bid}:${end}:${total}`),
-    ]);
-    if (syncSeq !== mySeq) return;
-    anchorK = ra && ra.k;
-    anchorRuns = (ra && ra.runs) || null;
-    if (ra && ra.k) {
-      const [bid, chars, model] = ra.k;
-      const { total: t } = shownIndex(bid);
-      anchor = { bid, shown: Math.max(0, t - model) + chars };
+    const m = r.s;
+    if (m && m[0] === bid) {
+      const from = caret.shown === off + m[2] ? m[1] : m[2];
+      anchor = { bid, shown: off + from };
+      anchorK = [bid, from, model];
+    } else {
+      anchor = null;
+      anchorK = null;
     }
-    if (rc && rc.k) {
-      caretK = rc.k;
-      caretRuns = (rc && rc.runs) || null;
-      const [bid, chars, model] = rc.k;
-      const { total: t } = shownIndex(bid);
-      caret = { bid, shown: Math.max(0, t - model) + chars };
-    }
+    anchorRuns = null;
+    caretRuns = r.runs || null;
     updateSel();
     drawHighlights();
     place(true);
@@ -705,6 +686,7 @@ export function attach(el) {
         anchorRuns = caretRuns;
       }
 
+      if (hasSelection && (ev.ctrlKey || ev.metaKey) && !isUndo) await mirrorSel();
       const r = await orig(ev, mac);
       if (r && r.handled) {
         reveal = true;
@@ -816,11 +798,7 @@ export function attach(el) {
     }
     if (op === "cmd" && editable()) preReplaceState = null;
     // Format / clipboard commands act on the selection in the model, so mirror it there first.
-    const sa = (op === "cmd" || op === "copy" || op === "cut") && editable() ? selArg() : null;
-    if (sa) {
-      const [ab, a0, at, cb, c0, ct] = sa.split(":");
-      await origAction("docx-caret", `S|${ab}:${a0}:${at}|${cb}:${c0}:${ct}`);
-    }
+    if ((op === "cmd" || op === "copy" || op === "cut") && editable()) await mirrorSel();
     const r = await origAction(op, arg);
     if (op === "cmd" && editable()) {
       anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;

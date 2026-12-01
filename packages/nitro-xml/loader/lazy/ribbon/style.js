@@ -85,6 +85,12 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm svg{width:18px;height:18px}
 .rb.sm.wide{justify-content:space-between;width:100%;min-width:118px;padding:0 6px 0 8px;border-color:var(--bd);background:var(--bg)}
 .rb.sm.wide span{flex:1;text-align:left}
+.rb.sm.gal{min-width:64px;padding:0 8px;border-color:var(--bd);background:var(--bg);justify-content:flex-start}
+.rb.gal span{overflow:hidden;text-overflow:ellipsis}
+.rb.g-title span{font-size:15px;font-weight:300}
+.rb.g-h1 span{font-size:14px;font-weight:700}
+.rb.g-h2 span{font-size:13px;font-weight:700}
+.rb.g-h3 span{font-size:12px;font-weight:700;font-style:italic}
 .rb.dd svg:last-child{width:12px;height:12px;stroke-width:2}
 .rb.sm.dd{padding:0 4px 0 5px;gap:2px;min-width:auto}
 .rb.sm.dd>span{font-size:11px}
@@ -117,6 +123,51 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane button[aria-current=true]{background:color-mix(in srgb,var(--acc) 12%,transparent)}
 .pane button[aria-current=true] .th{border:2px solid var(--acc)}
 .pane button[aria-current=true] .n{color:var(--acc);font-weight:600}
+.nav-pane{flex:none;width:230px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-right:1px solid var(--bd);overflow:hidden}
+.nav-pane[hidden]{display:none}
+.nav-tabs{display:flex;flex:none;border-bottom:1px solid var(--bd)}
+.nav-tab{all:unset;box-sizing:border-box;flex:1;padding:8px 4px;text-align:center;font-size:12px;cursor:pointer;color:var(--mut);white-space:nowrap;border-bottom:2px solid transparent;margin-bottom:-1px}
+.nav-tab:hover{color:var(--fg)}
+.nav-tab[aria-selected=true]{color:var(--acc);font-weight:600;border-bottom-color:var(--acc)}
+.nav-tab:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.nav-panels{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.nav-panel{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden}
+.nav-panel[hidden]{display:none}
+.nav-panel[hidden]{display:none}
+.nav-empty{padding:16px 12px;color:var(--mut);font-size:12px;line-height:1.5;text-align:center}
+.nav-h-item{all:unset;box-sizing:border-box;display:flex;align-items:center;width:100%;padding:5px 10px;cursor:pointer;font-size:12.5px;color:var(--fg);line-height:1.4}
+.nav-h-item:hover{background:var(--hov)}
+.nav-h-item[aria-current=true]{background:color-mix(in srgb,var(--acc) 10%,transparent);color:var(--acc);font-weight:600}
+.nav-h-item:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.nav-h-item[data-lv="0"]{font-size:13px;font-weight:600}
+.nav-h-item[data-lv="1"]{padding-left:10px}
+.nav-h-item[data-lv="2"]{padding-left:22px;font-size:12px}
+.nav-h-item[data-lv="3"]{padding-left:34px;font-size:11.5px;color:var(--mut)}
+.nav-h-item[data-lv="3"][aria-current=true]{color:var(--acc)}
+.nav-pg-item{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;padding:6px 10px;cursor:pointer;font-size:12.5px;color:var(--fg)}
+.nav-pg-item:hover{background:var(--hov)}
+.nav-pg-item[aria-current=true]{background:color-mix(in srgb,var(--acc) 10%,transparent);font-weight:600;color:var(--acc)}
+.nav-pg-item:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.nav-pg-item .n{width:22px;text-align:right;color:var(--mut);font-variant-numeric:tabular-nums;font-size:11.5px;flex:none}
+.nav-pg-item[aria-current=true] .n{color:var(--acc)}
+.nav-srch{padding:8px}
+.nav-srch input{all:unset;box-sizing:border-box;width:100%;height:28px;padding:0 10px;border:1px solid var(--bd);border-radius:var(--r);background:var(--bg);color:var(--fg);font:12.5px/1 var(--fnt)}
+.nav-srch input::placeholder{color:var(--mut)}
+.nav-srch input:focus{outline:2px solid var(--acc);outline-offset:1px}
+.nav-srch-row{display:flex;align-items:center;gap:4px;padding:0 8px 4px}
+.nav-srch-row button{all:unset;box-sizing:border-box;display:grid;place-items:center;width:24px;height:24px;border-radius:var(--r);cursor:pointer;color:var(--mut)}
+.nav-srch-row button:hover:not(:disabled){background:var(--hov);color:var(--fg)}
+.nav-srch-row button:disabled{opacity:.4;cursor:default}
+.nav-srch-row button:focus-visible{outline:2px solid var(--acc);outline-offset:-1px}
+.nav-srch-row svg{width:16px;height:16px}
+.nav-srch-st{flex:1;font-size:11.5px;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nav-res-list{padding:4px 0}
+.nav-res-item{all:unset;box-sizing:border-box;display:block;width:100%;padding:5px 10px;cursor:pointer;font-size:12px;color:var(--fg);line-height:1.4}
+.nav-res-item:hover{background:var(--hov)}
+.nav-res-item[aria-current=true]{background:color-mix(in srgb,var(--acc) 10%,transparent)}
+.nav-res-item:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.nav-res-item mark{background:color-mix(in srgb,var(--acc) 20%,transparent);color:inherit;border-radius:2px}
+@container ox (max-width:560px){.nav-pane{display:none}}
 .pane .tt{display:none}
 /* Slide Sorter: the thumbnail list becomes a wrapping grid over the whole canvas. */
 .ox[data-view=sorter] .stage{visibility:hidden}
@@ -152,11 +203,21 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 @keyframes sp{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.spin{animation-duration:2.4s}}
 /* sheet tabs (xlsx) */
-.sheets{display:flex;align-items:flex-end;gap:2px;padding:0 8px;height:30px;background:var(--st);border-top:1px solid var(--bd);overflow-x:auto}
-.sheets[hidden]{display:none}
-.sheets button{all:unset;box-sizing:border-box;position:relative;padding:5px 14px 6px;font-size:12.5px;cursor:pointer;color:var(--fg);white-space:nowrap}
-.sheets button:hover{background:var(--hov)}
+.shbar{display:flex;align-items:stretch;background:var(--st);border-top:1px solid var(--bd)}
+.shbar[hidden]{display:none}
+.sheets{flex:1;min-width:0;display:flex;align-items:flex-end;gap:2px;padding:0 8px;height:30px;overflow-x:auto;scrollbar-width:none}
+.sheets::-webkit-scrollbar{display:none}
+.sheets button{all:unset;box-sizing:border-box;position:relative;flex:none;padding:5px 14px 6px;font-size:12.5px;cursor:pointer;color:var(--mut);white-space:nowrap;border-radius:var(--r) var(--r) 0 0}
+.sheets button::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--tc,transparent)}
+.sheets button:hover{background:var(--hov);color:var(--fg)}
+.sheets button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 .sheets button[aria-current=true]{background:var(--bg);color:var(--acc);font-weight:600;box-shadow:inset 0 -2px 0 var(--acc)}
+.sn{all:unset;box-sizing:border-box;flex:none;display:grid;place-items:center;width:24px;cursor:pointer;color:var(--fg)}
+.sn[hidden]{display:none}
+.sn:hover:not(:disabled){background:var(--hov)}
+.sn:disabled{opacity:.35;cursor:default}
+.sn:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.sn svg{width:14px;height:14px}
 /* status bar */
 .sb{display:flex;align-items:center;gap:12px;height:26px;padding:0 10px;background:var(--st);border-top:1px solid var(--bd);color:var(--mut);font-size:12px}
 .sb .grow{flex:1}
@@ -192,6 +253,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .wcd .wcd-close{all:unset;box-sizing:border-box;cursor:pointer;padding:5px 20px;background:var(--acc);color:var(--acf);border-radius:var(--r);font-size:13px;font-weight:500}
 .wcd .wcd-close:hover{background:color-mix(in srgb,var(--acc) 85%,#000)}
 .wcd .wcd-close:focus-visible{outline:2px solid var(--acf);outline-offset:-2px}
+[data-sel-stats]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rgc{display:none}
 @media(max-width:820px){.tb .srch,.tb .doc i,.tb .lnks{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}
 /* narrow frames: ribbon groups collapse to chips that open as popups (like Office's collapsed groups) */
@@ -223,6 +285,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm{min-width:44px;height:44px}
 .rb.lg{min-width:56px;height:72px}
 .rb.sm.wide{min-width:132px}
+.rb.sm.gal{min-width:64px}
 .rgc{height:44px}
 .dm button,.fm button{padding:12px 16px}
 .btn{min-height:44px;display:inline-flex;align-items:center}
@@ -232,6 +295,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .sb .zl{min-width:48px;padding:12px 4px}
 .sb input[type=range]{height:44px}
 .sheets{height:44px}
+.sn{width:44px}
 .sheets button{padding:12px 16px}
 .pane button{min-height:44px}
 }
@@ -252,4 +316,4 @@ export const SHADOW_CSS = `
 /** Page-style formats sit on a gray canvas like Word's; slides and grids keep the document background. */
 // .dve-print-pages width:fit-content lets margin:0 auto (set by WASM) center pages in the scroll host.
 // Without it, the flex container stretches to 100% and auto margins have no effect.
-export const CANVAS_CSS = ":host{background:var(--ox-canvas,#e6e6e6)}.v{background:var(--ox-canvas,#e6e6e6)}canvas{background:transparent!important}.dve-print-pages{width:fit-content;padding:24px 48px;box-sizing:content-box}";
+export const CANVAS_CSS = ":host{background:var(--ox-canvas,#e6e6e6)}.v{background:var(--ox-canvas,#e6e6e6)}canvas{background:transparent!important}.dve-print-pages{width:fit-content;padding:24px 48px;box-sizing:content-box}.chrome .f{display:none!important}";

@@ -71,9 +71,9 @@ MEASURE = """() => {
     const v = root.querySelector('.v');
     const pages = [...root.querySelectorAll('.dve-print-page')].map(p => {
         const r = p.getBoundingClientRect();
-        return { w: r.width, h: r.height };
+        return { w: r.width, h: r.height, left: r.left - v.getBoundingClientRect().left };
     });
-    return { vw: v.clientWidth, vh: v.clientHeight, pages };
+    return { vw: v.clientWidth, vh: v.clientHeight, sw: v.scrollWidth, pages };
 }"""
 
 
@@ -122,6 +122,9 @@ def check(browser, port, size):
         want = m['vw'] - 2 * MARGIN
         assert abs(widest - want) <= 1.0, f"fit-width: page {widest:.1f}px != viewport {m['vw']} - {2 * MARGIN}"
         assert abs(m['pages'][0]['w'] - m['pages'][1]['h']) < 1, "pages must scale uniformly"
+        wide = max(m['pages'], key=lambda pg: pg['w'])
+        assert abs(wide['left'] - MARGIN) <= 1.0, f"fit-width: page must sit {MARGIN}px from the left edge (centred), got {wide['left']:.1f}"
+        assert m['sw'] <= m['vw'] + 1, f"fit-width must not overflow horizontally: scrollWidth {m['sw']} > {m['vw']}"
         print(f"  PASS {tag} fit-width: widest page {widest:.1f}px == {m['vw']} - {2 * MARGIN}", flush=True)
         if shots:
             page.screenshot(path=f"{shots}/docx_fit_width_{tag}.png")
@@ -162,6 +165,28 @@ def check(browser, port, size):
         page.close()
 
 
+def check_ribbon(browser, port, size):
+    # Catches: the ribbon canvas padding (scaled by CSS zoom) pushing a fitted page off-centre and
+    # overflowing the surface horizontally, so fit-width could not match the viewport minus margins.
+    page = browser.new_page(viewport={"width": size[0], "height": size[1]})
+    tag = f"{size[0]}x{size[1]}"
+    try:
+        page.goto(f"http://127.0.0.1:{port}/demo/docx-full.html")
+        page.wait_for_function(
+            "() => document.querySelector('nitro-docx')?.shadowRoot?.querySelector('.dve-print-page')", timeout=45000)
+        page.locator('[data-testid="ribbon-tab-view"]').click()
+        page.locator('[data-testid="ribbon-command-zoom-fit-width"]').click()
+        page.wait_for_timeout(1000)
+        m = page.evaluate(MEASURE.replace("'#viewer'", "'nitro-docx'"))
+        pg = m['pages'][0]
+        assert abs(pg['w'] - (m['vw'] - 2 * MARGIN)) <= 1.0, f"ribbon fit-width: page {pg['w']:.1f}px vs surface {m['vw']}"
+        assert abs(pg['left'] - MARGIN) <= 1.0, f"ribbon fit-width: page left {pg['left']:.1f}px, want {MARGIN}"
+        assert m['sw'] <= m['vw'] + 1, f"ribbon fit-width overflows: scrollWidth {m['sw']} > {m['vw']}"
+        print(f"  PASS {tag} ribbon Page width button: page {pg['w']:.0f}px centred in {m['vw']}px", flush=True)
+    finally:
+        page.close()
+
+
 def main():
     failures = []
     handler = functools.partial(Handler, directory=str(SITE))
@@ -179,6 +204,7 @@ def main():
                     for size in SIZES:
                         try:
                             check(browser, server.server_port, size)
+                            check_ribbon(browser, server.server_port, size)
                         except Exception as error:
                             failures.append(f"{size[0]}x{size[1]}: {error}")
                             print(f"  FAIL {size[0]}x{size[1]}: {error}", flush=True)

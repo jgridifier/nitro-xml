@@ -35,6 +35,17 @@ describe("Office ribbon manifests", () => {
     // Catches: a PowerPoint button whose command does not rewrite the package (notes).
     const bound = [...ids(tabsFor("pptx", "Slide", true)), ...QAT.map((x) => x.c)];
     const allowed = new Set([
+      // Align / Distribute move shapes (a:off); the two reference toggles set what they measure against.
+      "arrange.align-left",
+      "arrange.align-center",
+      "arrange.align-right",
+      "arrange.align-top",
+      "arrange.align-middle",
+      "arrange.align-bottom",
+      "arrange.distribute-horizontal",
+      "arrange.distribute-vertical",
+      "arrange.align-to-slide",
+      "arrange.align-to-selection",
       "file.save",
       "edit.undo",
       "edit.redo",
@@ -145,6 +156,18 @@ describe("Office ribbon manifests", () => {
     ]) {
       assert.ok(bound.includes(id), `missing pptx command ${id}`);
     }
+  });
+
+  it("PowerPoint Arrange keeps two rows and carries the Align menu with every command bound", () => {
+    // Catches: Align/Distribute growing Arrange to a third row, or menu entries with no command id (#619).
+    const arrange = tabsFor("pptx", "Slide", true).Home.find((g) => g.g === "Arrange");
+    assert.ok(arrange.rows.length <= 2, `Arrange has ${arrange.rows.length} rows, max is 2`);
+    const align = arrange.rows.flat().find((x) => x.m && x.l === "Align");
+    assert.ok(align, "Align menu missing from Arrange");
+    assert.deepEqual(
+      align.m.map((x) => x.c),
+      ["arrange.align-left", "arrange.align-center", "arrange.align-right", "arrange.align-top", "arrange.align-middle", "arrange.align-bottom", "arrange.distribute-horizontal", "arrange.distribute-vertical", "arrange.align-to-slide", "arrange.align-to-selection"],
+    );
   });
 
   it("lists only Word commands that change the saved package", () => {

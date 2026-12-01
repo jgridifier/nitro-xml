@@ -48,6 +48,14 @@ const SHAPE_COMMANDS: &[&str] = &[
     "home.format-copy",
     "home.format-paste",
     "home.clear-formats",
+    "arrange.align-left",
+    "arrange.align-center",
+    "arrange.align-right",
+    "arrange.align-top",
+    "arrange.align-middle",
+    "arrange.align-bottom",
+    "arrange.distribute-horizontal",
+    "arrange.distribute-vertical",
 ];
 
 impl PptxState {
@@ -63,6 +71,8 @@ impl PptxState {
         let mut edit =
             PptxEditor::from_opened_host(host, std::sync::Arc::clone(self.package_arc()));
         edit.set_read_only(false);
+        let (cw, ch) = self.pres.canvas_size();
+        edit.commands.set_canvas(cw, ch);
         let slide = self.active as u32;
         let _ = edit.set_slide(slide);
         self.edit = Some(edit);
@@ -692,6 +702,56 @@ impl PptxState {
                 RibbonItem {
                     id: "home.ungroup",
                     label: "Ungroup",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "arrange.align-left",
+                    label: "Align Left",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "arrange.align-center",
+                    label: "Align Center",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "arrange.align-right",
+                    label: "Align Right",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "arrange.align-top",
+                    label: "Align Top",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "arrange.align-middle",
+                    label: "Align Middle",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "arrange.align-bottom",
+                    label: "Align Bottom",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "arrange.distribute-horizontal",
+                    label: "Distribute Horizontally",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "arrange.distribute-vertical",
+                    label: "Distribute Vertically",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "arrange.align-to-slide",
+                    label: "Align to Slide",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "arrange.align-to-selection",
+                    label: "Align Selected Objects",
                     enabled: true,
                 },
                 RibbonItem {

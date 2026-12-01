@@ -30,6 +30,12 @@ pub enum ZipError {
     },
     /// An entry inflated to a size other than its declared size.
     SizeMismatch { name: String },
+    /// No end-of-central-directory record in the source (not a zip, or the tail is cut off).
+    EocdMissing,
+    /// The central directory extends past the source or is shorter than its entry count needs.
+    CdTruncated,
+    /// A [`RangeSource`](super::RangeSource) read failed or returned the wrong number of bytes.
+    SourceRead(String),
 }
 
 impl ZipError {
@@ -55,6 +61,9 @@ impl ZipError {
             Self::TotalTooLarge { .. } => "total_too_large",
             Self::CompressionRatio { .. } => "compression_ratio",
             Self::SizeMismatch { .. } => "size_mismatch",
+            Self::EocdMissing => "zip_eocd_missing",
+            Self::CdTruncated => "zip_cd_truncated",
+            Self::SourceRead(_) => "source_read",
         }
     }
 }
@@ -77,6 +86,9 @@ impl fmt::Display for ZipError {
                     "part {name} exceeds the compression-ratio limit (zip-bomb guard)"
                 )
             }
+            Self::EocdMissing => write!(f, "zip end-of-central-directory record not found"),
+            Self::CdTruncated => write!(f, "zip central directory is truncated"),
+            Self::SourceRead(msg) => write!(f, "package source read failed: {msg}"),
             Self::SizeMismatch { name } => {
                 write!(f, "part {name} does not inflate to its declared size")
             }

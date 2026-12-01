@@ -15,7 +15,7 @@ use crate::opc::relationships::{
     parse_relationships, relationships_part_for, resolve_part_path, RelMode, Relationship,
 };
 use crate::opc::signature::{detect_digital_signatures, is_signature_part};
-use crate::zip::{ZipLimits, ZipPackage};
+use crate::zip::{RangeSource, ZipLimits, ZipPackage};
 
 /// Property part paths discovered from package relationships (listed only; XML not parsed here).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -64,7 +64,21 @@ impl<'a> Package<'a> {
         if let Some(detected) = sniff_unsupported_container(bytes) {
             return Err(OpcError::unsupported(detected));
         }
-        let mut zip = ZipPackage::open_with_limits(bytes, options.zip)?;
+        let zip = ZipPackage::open_with_limits(bytes, options.zip)?;
+        Self::from_zip(zip)
+    }
+
+    /// Open from a random-access source: only the end-of-central-directory record, the central
+    /// directory and the parts a caller reads are fetched (no whole-file read).
+    pub fn open_range(
+        source: &'a dyn RangeSource,
+        options: PackageOpenOptions,
+    ) -> Result<Self, OpcError> {
+        let zip = ZipPackage::open_range(source, options.zip)?;
+        Self::from_zip(zip)
+    }
+
+    fn from_zip(mut zip: ZipPackage<'a>) -> Result<Self, OpcError> {
         let ct_xml = Self::read_text_uncached(&mut zip, "[Content_Types].xml")?;
         let content_types = parse_content_types(ct_xml.as_deref())?;
 

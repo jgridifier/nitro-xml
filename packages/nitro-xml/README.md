@@ -13,8 +13,18 @@ npm install nitro-xml
 npm install @nitro-xml/react react react-dom
 ```
 
-Names are recommended in [`docs/PUBLISHING_NAMES.md`](../../docs/PUBLISHING_NAMES.md);
-nothing is published until Jared registers the scope and runs a release.
+### EMF/WMF images (lazy `emf-converter` chunk)
+
+Browsers cannot draw EMF/WMF images, so the loader converts them with the
+[`emf-converter`](https://www.npmjs.com/package/emf-converter) runtime
+dependency. It is loaded with a dynamic `import()` only when a document
+actually contains an EMF/WMF image; nothing is fetched otherwise. Bundlers emit
+it as a separate chunk (about 844 kB, 387 kB gzip, in a Vite build), which can
+trigger the "chunks are larger than 500 kB" warning. It is not part of the
+eager loader budget. If you never open documents with EMF/WMF images, you can
+silence the warning with `build.chunkSizeWarningLimit` (Vite) or keep the
+package out of the bundle with `build.rollupOptions.external: ["emf-converter"]`
+and serve it yourself (e.g. via an import map); such images then stay blank.
 
 ## ESM + lazy WASM
 
@@ -127,7 +137,7 @@ demo and test copies of the same stylesheet; they are not the package path.
 
 Set the `theme` attribute or property to `"office"`, `"quiet"`, `"dark"`, or a
 token object. That sets `data-theme` and the `--nx-*` variables on the element
-(lazy-loaded; see [`docs/theme.md`](../../docs/theme.md)). Themes restyle
+(lazy-loaded; see [`docs/theme.md`](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md)). Themes restyle
 **chrome only** — the painted document stays document-faithful.
 
 ```html
@@ -209,20 +219,19 @@ Returns a snapshot of the current selection (#561). Call after loading
 completes and after the user's selection gesture. No `nitro-selectionchange`
 event is emitted, and reading the selection never marks the document dirty.
 
-- **DOCX**: the caret only. Returns `start`/`end` `{paragraph, run, offset}` at
-  the caret (`offset` counts code points from the paragraph start, `run` is `0`),
-  `text: ""` and `collapsed: true`. With no caret, `start`/`end` are `null`.
+- **DOCX**: the caret position or a text range. Returns `start`/`end`
+  `{paragraph, run, offset}` (zero-based paragraph, run within that paragraph,
+  and code-point offset within that run). `collapsed: true` = caret only,
+  `text: ""`; `collapsed: false` = drag / Shift+Arrow selection with `text`
+  filled. With no caret, `start`/`end` are `null`.
 - **XLSX**: `{format, sheet, sheetIndex, range, anchor, values, truncated}`.
   `values` holds the stored cell values row by row: numbers, strings, booleans,
   error text such as `"#DIV/0!"`, or `null` for an empty cell. At most 10,000
   cells are returned; past that, whole rows are dropped and `truncated` is `true`.
-- **PPTX**: the clicked shape only. Returns its `shapeId`, `shapeName` and whole
-  `text`, with `textRange: null` and `collapsed: true`. With nothing selected,
-  the shape fields are `null`.
-
-**v0.2.0 limit:** in Word and PowerPoint, `getSelection()` returns the caret or the
-clicked shape only. It never reports a selected text range. Text-range selection
-is tracked in #561.
+- **PPTX**: the clicked shape plus an optional text range within a text box.
+  Returns `shapeId`, `shapeName` and whole shape `text`. When text is drag- or
+  Shift+Arrow-selected inside a text box: `textRange: {text, start, end}` and
+  `collapsed: false`. With nothing selected, shape fields are `null`.
 
 ```js
 const selection = await viewer.getSelection();

@@ -4,6 +4,7 @@
 // changes listed in PROVENANCE.md.
 //! Conditional formatting read + evaluate + icon SVG (#150 soft / #18 leftover).
 
+pub mod author;
 mod eval;
 mod expr;
 mod icon_sets;

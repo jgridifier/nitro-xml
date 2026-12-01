@@ -418,6 +418,25 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.ctrl-home-end-arrow',
+		// Catches: Ctrl+Home / Ctrl+End doing nothing and Ctrl+Arrow stepping one cell instead of jumping to the data edge (#519).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			await page.mouse.click(at(g, 3, 3).x, at(g, 3, 3).y);
+			await page.keyboard.press('Control+ArrowRight');
+			let s = await until(page, async () => (await selection(page)) === 'T4' && 'T4');
+			if (s !== 'T4') return `Ctrl+Right from D4 -> ${await selection(page)}, want T4`;
+			await page.keyboard.press('Control+Home');
+			if (!(await until(page, async () => (await selection(page)) === 'A1'))) return `Ctrl+Home -> ${await selection(page)}, want A1`;
+			await page.keyboard.press('Control+End');
+			const end = await until(page, async () => { const v = await selection(page); return v && v !== 'A1' && v; });
+			if (!end || !/^T\d+$/.test(end)) return `Ctrl+End -> ${end}, want the last used cell (column T)`;
+			await page.keyboard.press('Control+ArrowUp');
+			if (!(await until(page, async () => (await selection(page)) === 'T1'))) return `Ctrl+Up from ${end} -> ${await selection(page)}, want T1`;
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.fill-down-right-and-formula-paste',
 		// Catches: Ctrl+D / Ctrl+R doing nothing (#520), and copy/paste of a formula cell pasting nothing instead of the formula with its relative references shifted.
 		fn: async (page) => {

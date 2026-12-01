@@ -1,0 +1,21 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>nitro-render</title>
+<style>html,body{margin:0;background:#fff}</style>
+<script type="module">
+import * as loader from '/nitro-xml/loader/index.js';
+window.errors = [];
+try {
+  const format = new URLSearchParams(location.search).get('f');
+  await loader.initCore({ fontSource: false });
+  loader[{ docx: 'defineNitroDocx', xlsx: 'defineNitroXlsx', pptx: 'defineNitroPptx' }[format]]();
+  const el = window.viewer = document.createElement(`nitro-${format}`);
+  el.setAttribute('mode', 'embedded');
+  el.addEventListener('error', e => window.errors.push(String(e.detail?.message || e.detail)));
+  document.body.append(el);
+  const response = await fetch('/input');
+  if (!response.ok) throw new Error(`input fetch: ${response.status}`);
+  await el.loadBuffer(await response.arrayBuffer(), 'input.' + format);
+  window.ready = true;
+} catch (error) { window.errors.push(String(error)); }
+</script></head><body></body></html>

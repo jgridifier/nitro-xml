@@ -6,10 +6,11 @@
 //! queues one `patchShapeGeometry` per moved shape, which `process_frame` applies through the
 //! normal edit path (undoable, saved with the deck).
 
-use nitro_xml_pptx::render::{handle_centers, rotate_about, SelectionBox, RESIZE_HANDLES};
+use nitro_xml_pptx::editor::{align::aabb, guides::snap_move};
+use nitro_xml_pptx::render::{handle_centers, rotate_about, Guide, SelectionBox, RESIZE_HANDLES};
 use serde_json::json;
 
-use crate::events::{MOD_CTRL, MOD_META, MOD_SHIFT};
+use crate::events::{MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
 use crate::pptx::PptxState;
 
 /// Screen pixels of pointer travel before a press on a shape becomes a drag.
@@ -18,6 +19,8 @@ const DRAG_START_PX: f64 = 3.0;
 const HANDLE_HIT_PX: f64 = 8.0;
 /// Smallest width / height a resize can reach, in slide pixels.
 const MIN_SIZE: f64 = 8.0;
+/// Screen pixels within which a dragged shape snaps to a smart guide.
+const SNAP_PX: f64 = 5.0;
 /// Arrow nudge in slide pixels; Ctrl nudges by one.
 const NUDGE: f64 = 8.0;
 const SNAP_DEG: f64 = 15.0;
@@ -60,12 +63,43 @@ impl PptxState {
         })
     }
 
+    /// Snap offset and guides for moving `orig` by `(dx, dy)` against the other top-level shapes.
+    fn smart_snap(
+        &mut self,
+        orig: &[SelectionBox],
+        dx: f64,
+        dy: f64,
+        threshold: f64,
+    ) -> (f64, f64, Vec<Guide>) {
+        let slide_size = self.pres.canvas_size();
+        let active = self.active;
+        let Ok(slide) = self.pres.slide(active) else {
+            return (0.0, 0.0, Vec::new());
+        };
+        let others: Vec<_> = slide
+            .elements
+            .iter()
+            .filter(|e| !orig.iter().any(|o| o.id == e.id))
+            .map(|e| aabb(e.x, e.y, e.width, e.height, e.rotation.unwrap_or(0.0)))
+            .collect();
+        let moving = orig
+            .iter()
+            .map(|o| aabb(o.x + dx, o.y + dy, o.width, o.height, o.rotation))
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)));
+        let Some(moving) = moving else {
+            return (0.0, 0.0, Vec::new());
+        };
+        let snap = snap_move(moving, &others, slide_size, threshold);
+        (snap.dx, snap.dy, snap.guides)
+    }
+
     pub(crate) fn take_pending_edits(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending_edits)
     }
 
     pub(crate) fn cancel_drag(&mut self) -> bool {
         self.live.clear();
+        self.guides.clear();
         self.drag.take().is_some()
     }
 
@@ -137,6 +171,7 @@ impl PptxState {
         if buttons & 1 == 0 {
             // The release happened outside the surface.
             self.live.clear();
+            self.guides.clear();
             return false;
         }
         let scale = self.effective_scale();
@@ -151,6 +186,7 @@ impl PptxState {
         }
         let shift = mods & MOD_SHIFT != 0;
         let (px, py) = (mx / scale, my / scale);
+        self.guides.clear();
         self.live = match d.kind {
             Kind::Move => {
                 let (mut ddx, mut ddy) = (dx / scale, dy / scale);
@@ -160,6 +196,17 @@ impl PptxState {
                     } else {
                         ddx = 0.0;
                     }
+                }
+                if mods & MOD_ALT == 0 {
+                    let (sx, sy, guides) = self.smart_snap(&d.orig, ddx, ddy, SNAP_PX / scale);
+                    // Shift locks an axis; snapping must not break the lock.
+                    if !shift || ddx != 0.0 {
+                        ddx += sx;
+                    }
+                    if !shift || ddy != 0.0 {
+                        ddy += sy;
+                    }
+                    self.guides = guides;
                 }
                 d.orig
                     .iter()
@@ -192,6 +239,7 @@ impl PptxState {
             return false;
         };
         let live = std::mem::take(&mut self.live);
+        self.guides.clear();
         if !d.active {
             return false;
         }

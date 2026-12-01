@@ -2123,6 +2123,7 @@ mod tests {
                 viewport_h: 600,
                 selected_ids: Vec::new(),
                 live: Vec::new(),
+                guides: Vec::new(),
                 handles: false,
             },
         )
@@ -2276,6 +2277,7 @@ mod tests {
                 viewport_h: 540,
                 selected_ids: Vec::new(),
                 live: Vec::new(),
+                guides: Vec::new(),
                 handles: false,
             },
         )
@@ -2433,6 +2435,7 @@ mod tests {
                 viewport_h: 540,
                 selected_ids: Vec::new(),
                 live: Vec::new(),
+                guides: Vec::new(),
                 handles: false,
             },
         )

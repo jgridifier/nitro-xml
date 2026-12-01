@@ -1,30 +1,35 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Public scoreboard parse race (#40) vs upstream TS and pinned competitors, with equivalence checks.
-# Builds the harness, runs the race on this runner and posts the per-format/tier table (wins and
-# losses alike) to the job summary. Result JSON goes to $SCOREBOARD_OUT (default /tmp) and is
-# never written over the committed docs/scoreboard/data/parse-latest.json. The render and
-# open-edit-save races are tracked in #41 / #42's successors.
-# Needs system Google Chrome (ubuntu-latest has it); override with CHROME_PATH.
+# Public scoreboard races vs the upstream TS engine and pinned competitors, with equivalence checks
+# (job: scoreboard; method: docs/scoreboard-method.md; harness: perf/scoreboard/).
+# Builds the competitor shims and bundles, runs the parse race into a temp file (the committed
+# docs/scoreboard/data/ is only refreshed by a deliberate local run), prints every win and loss to the
+# job summary, and fails if Nitro XML or the upstream reference errors, or Nitro XML's output differs from upstream's.
+# Speed itself is gated by perf.sh / perf_beats_ts.sh, not here.
+# Agents never edit .github/workflows/. Branch protection: ask Jared to require `scoreboard`.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
+
+# shellcheck source=versions.env
+. scripts/ci/versions.env
 export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
 
+OUT="${SCOREBOARD_OUT:-/tmp/scoreboard-$(git rev-parse --short HEAD)}"
+mkdir -p "$OUT"
+SUMMARY="${GITHUB_STEP_SUMMARY:-$OUT/summary.md}"
+
+git submodule update --init upstream
 if ! command -v bun >/dev/null 2>&1; then
   curl -fsSL https://bun.sh/install | bash
   export PATH="$HOME/.bun/bin:$PATH"
 fi
-rustup toolchain install --no-self-update >/dev/null
-# shellcheck source=ensure-upstream-oracle.sh
-source "$ROOT/scripts/ci/ensure-upstream-oracle.sh" "$ROOT"
+(cd upstream && bun install && bun run build)
 
-OUT="${SCOREBOARD_OUT:-/tmp/scoreboard-$(git rev-parse --short HEAD)}"
-mkdir -p "$OUT"
 cd perf/scoreboard
 npm ci
 bash adapters/rust/build.sh
 node build.mjs
-node run.mjs --runs="${SCOREBOARD_RUNS:-7}" --out="$OUT/parse.json"
-node ci-summary.mjs "$OUT/parse.json" | tee "$OUT/summary.md"
-if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then cat "$OUT/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
+node run.mjs --runs="${SCOREBOARD_RUNS:-7}" --warmup="${SCOREBOARD_WARMUP:-2}" --out="$OUT/parse.json"
+node ci-summary.mjs "$OUT/parse.json" | tee -a "$SUMMARY"
+node check.mjs "$OUT/parse.json" "$SUMMARY"

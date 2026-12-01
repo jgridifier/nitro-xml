@@ -18,6 +18,7 @@ pub fn paint_slide_stage<I: StringIntern>(
     selected: &[String],
     live: &[selection::SelectionBox],
     handles: bool,
+    guides: &[selection::Guide],
 ) {
     stage_root_styles(
         ctx.buffer,
@@ -41,4 +42,5 @@ pub fn paint_slide_stage<I: StringIntern>(
         placeholder::paint_other_kind(ctx, kind, i, STAGE_ROOT_ID, ctx.canvas_w, ctx.canvas_h);
     }
     selection::paint(ctx, slide, selected, live, handles);
+    selection::paint_guides(ctx, guides);
 }

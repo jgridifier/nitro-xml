@@ -37,6 +37,10 @@ Ratios on the page are the geometric mean of (entrant median / upstream median) 
 
 The parse race uses the 90 real files in `fixtures/real/{xlsx,docx,pptx}/`, with provenance in their `SOURCES.md`. Generated size tiers are added when #4 lands.
 
+## CI gate
+
+`scripts/ci/scoreboard.sh` (job `scoreboard`, non-PR events) builds the shims and bundles, runs the parse race into a temp file, writes every win and loss (losses first) to the job summary, and fails when Nitro XML or the upstream reference errors on a file, or when Nitro XML's output differs from upstream's. It does not gate on speed (that is `perf.sh`). A third-party library that errors or differs on a real file is shown in the table as a result, not a gate failure. TODO(#39): render and open-edit-save races in the gate once #71 lands.
+
 ## Reproduce
 
 ```bash

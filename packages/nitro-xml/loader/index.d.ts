@@ -194,6 +194,13 @@ export interface NitroOpenOptions {
   headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
   /** URL sources only: replaces `fetch` for every request. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
+  /**
+   * Cancel the open. `loadUrl` aborts the fetch and body read; every loader aborts the worker
+   * parse by terminating the worker (replaced for the next open). The promise rejects with
+   * `name === "AbortError"` (`code: "aborted"`), the element stays empty and reusable, and no
+   * `error` event fires: a user abort is not an error.
+   */
+  signal?: AbortSignal;
 }
 /** Host-controlled link activation. Clicks include rendered text; shell-only actions may use "". */
 export interface NitroHyperlinkDetail { href: string; text: string; }

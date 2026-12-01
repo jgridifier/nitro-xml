@@ -19,6 +19,7 @@ let k = (m ? "m" : "") + e.key;
 if (q && e.key == "Enter") k = e.shiftKey ? "qSEnter" : "qEnter";
 else if (q && e.key == "Escape") k = "qEscape";
 const paintEdit = (edit) => {
+if (k == "Tab") this._tabFree = !(edit && edit.handled);
 if (!edit || !edit.handled) return;
 e.preventDefault();
 if (edit.h != null && this._ch) this._ch.innerHTML = edit.h;
@@ -36,6 +37,7 @@ return g(p.slice(i + 1));
 const inFind = (e.composedPath ? e.composedPath() : []).some(
 (n) => n.classList && n.classList.contains("q"),
 );
+
 if (!this._readonly && (e.ctrlKey || e.metaKey || e.altKey)) {
 void this._d.matchShortcut(e, mac).then((hit) => {
 if (hit && (hit.command || hit.action)) {

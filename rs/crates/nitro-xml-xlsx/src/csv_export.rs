@@ -106,13 +106,12 @@ impl From<std::io::Error> for CsvError {
     }
 }
 
-/// Convert one sheet of the `.xlsx` in `bytes` to CSV, writing to `sink`.
-pub fn export_sheet_csv<W: Write>(
-    bytes: &[u8],
+/// Everything resolved before the first row: the exporter state and the worksheet part name.
+fn prepare<'b>(
+    bytes: &'b [u8],
     sheet: SheetSelector<'_>,
-    sink: &mut W,
-) -> Result<CsvStats, CsvError> {
-    let meta = load_workbook_meta(bytes).map_err(CsvError::Workbook)?;
+) -> Result<(Exporter, String, Package<'b>), CsvError> {
+    let mut meta = load_workbook_meta(bytes).map_err(CsvError::Workbook)?;
     let stub = match sheet {
         SheetSelector::Index(i) => meta
             .sheets
@@ -124,12 +123,12 @@ pub fn export_sheet_csv<W: Write>(
             .find(|s| s.name == n)
             .ok_or_else(|| CsvError::SheetNotFound(format!("no sheet named \"{n}\"")))?,
     };
-    let part = stub.part_name.as_deref().ok_or_else(|| {
+    let part = stub.part_name.clone().ok_or_else(|| {
         CsvError::NotWorksheet(format!("sheet \"{}\" has no worksheet part", stub.name))
     })?;
     let mut pkg = Package::open(bytes).map_err(|e| CsvError::Workbook(e.to_string()))?;
 
-    let merges = collect_merges(&mut pkg, part)?;
+    let merges = collect_merges(&mut pkg, &part)?;
 
     // One flag per cell-style index (`s` attribute), so a cell is classified without touching
     // the format string.
@@ -143,24 +142,125 @@ pub fn export_sheet_csv<W: Write>(
         })
         .collect();
 
-    let mut ex = Exporter {
-        sst: &meta.shared_strings,
-        date_style: &date_style,
+    let ex = Exporter {
+        sst: std::mem::take(&mut meta.shared_strings),
+        date_style,
         date1904: meta.date1904,
         merges,
         merge_next: 0,
         merge_active: Vec::new(),
         out: Vec::with_capacity(CHUNK_BYTES + 4096),
-        sink,
         stats: CsvStats::default(),
         next_row: 0,
         prev_row: None,
         fields: Vec::new(),
         nfields: 0,
         cur_row: 0,
+        buf: Vec::new(),
+        row_tag: None,
+        done: false,
     };
-    ex.run(&mut pkg, part)?;
-    ex.finish()
+    Ok((ex, part, pkg))
+}
+
+/// Convert one sheet of the `.xlsx` in `bytes` to CSV, writing to `sink`.
+///
+/// Push model: the sheet is inflated straight out of `bytes` (no copy) and `sink` receives
+/// writes of about [`CHUNK_BYTES`]. For a pull model with caller-controlled pacing use
+/// [`CsvSession`].
+pub fn export_sheet_csv<W: Write>(
+    bytes: &[u8],
+    sheet: SheetSelector<'_>,
+    sink: &mut W,
+) -> Result<CsvStats, CsvError> {
+    let (mut ex, part, mut pkg) = prepare(bytes, sheet)?;
+    let mut failure: Option<CsvError> = None;
+    let r = pkg.stream_part(&part, |chunk| {
+        let step = ex.feed(chunk).and_then(|()| {
+            if ex.out.len() >= CHUNK_BYTES {
+                ex.write_out(sink)
+            } else {
+                Ok(())
+            }
+        });
+        match step {
+            Ok(()) => true,
+            Err(e) => {
+                failure = Some(e);
+                false
+            }
+        }
+    });
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    r.map_err(|e| CsvError::Workbook(e.to_string()))?
+        .ok_or_else(|| CsvError::NotWorksheet(format!("worksheet part {part} is missing")))?;
+    ex.end()?;
+    ex.write_out(sink)?;
+    sink.flush()?;
+    Ok(ex.stats)
+}
+
+/// Pull-model export: the caller asks for one chunk at a time, so a slow consumer simply stops
+/// asking and nothing is inflated or parsed in the meantime (this is how the Node `Readable`
+/// honours backpressure). Memory is the input bytes, the parsed shared strings, one inflate
+/// buffer and one output chunk.
+pub struct CsvSession {
+    bytes: Vec<u8>,
+    ex: Exporter,
+    inflater: nitro_xml_opc::zip::PartInflater,
+    scratch: Vec<u8>,
+    inflated_all: bool,
+    ended: bool,
+}
+
+impl CsvSession {
+    pub fn open(bytes: Vec<u8>, sheet: SheetSelector<'_>) -> Result<Self, CsvError> {
+        let (ex, part, mut pkg) = prepare(&bytes, sheet)?;
+        let inflater = pkg
+            .part_inflater(&part)
+            .map_err(|e| CsvError::Workbook(e.to_string()))?
+            .ok_or_else(|| CsvError::NotWorksheet(format!("worksheet part {part} is missing")))?;
+        drop(pkg);
+        Ok(Self {
+            bytes,
+            ex,
+            inflater,
+            scratch: Vec::new(),
+            inflated_all: false,
+            ended: false,
+        })
+    }
+
+    /// The next piece of CSV (at least [`CHUNK_BYTES`] unless it is the last), or `None` once the
+    /// sheet is fully written.
+    pub fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, CsvError> {
+        while self.ex.out.len() < CHUNK_BYTES && !self.inflated_all {
+            self.scratch.clear();
+            self.inflated_all = self
+                .inflater
+                .pull(&self.bytes, &mut self.scratch)
+                .map_err(|e| CsvError::Workbook(e.to_string()))?;
+            self.ex.feed(&self.scratch)?;
+        }
+        if self.inflated_all && !self.ended {
+            self.ex.end()?;
+            self.ended = true;
+        }
+        if self.ex.out.is_empty() {
+            return Ok(None);
+        }
+        self.ex.stats.bytes += self.ex.out.len() as u64;
+        Ok(Some(std::mem::replace(
+            &mut self.ex.out,
+            Vec::with_capacity(CHUNK_BYTES + 4096),
+        )))
+    }
+
+    pub fn stats(&self) -> CsvStats {
+        self.ex.stats
+    }
 }
 
 /// Pass 1: `<mergeCells>` come after `<sheetData>`, so they are read in a separate inflate pass.
@@ -230,15 +330,14 @@ fn attr_value(tag: &[u8], name: &[u8]) -> Option<String> {
     None
 }
 
-struct Exporter<'a, W: Write> {
-    sst: &'a [crate::model::SharedString],
-    date_style: &'a [bool],
+struct Exporter {
+    sst: Vec<crate::model::SharedString>,
+    date_style: Vec<bool>,
     date1904: bool,
     merges: Vec<CellRange>,
     merge_next: usize,
     merge_active: Vec<usize>,
     out: Vec<u8>,
-    sink: &'a mut W,
     stats: CsvStats,
     /// Zero-based index of the next line to write.
     next_row: u32,
@@ -249,43 +348,54 @@ struct Exporter<'a, W: Write> {
     nfields: usize,
     /// Zero-based index of the row being parsed (for merge lookups).
     cur_row: u32,
+    /// Inflated bytes not yet consumed (at most one row plus a partial tag).
+    buf: Vec<u8>,
+    /// `(open, close)` tag names of `<row>` once `<sheetData>` has been entered.
+    row_tag: Option<(Vec<u8>, Vec<u8>)>,
+    /// `</sheetData>` seen.
+    done: bool,
 }
 
-impl<W: Write> Exporter<'_, W> {
-    fn run(&mut self, pkg: &mut Package<'_>, part: &str) -> Result<(), CsvError> {
-        let mut buf: Vec<u8> = Vec::new();
-        // `None` until the `<sheetData>` open tag has been consumed; then the row tag name.
-        let mut row_tag: Option<(Vec<u8>, Vec<u8>)> = None;
-        let mut failure: Option<CsvError> = None;
-        let mut done = false;
-        let r = pkg.stream_part(part, |chunk| {
-            if done {
-                return true;
-            }
-            buf.extend_from_slice(chunk);
-            if let Err(e) = self.drain(&mut buf, &mut row_tag, &mut done) {
-                failure = Some(e);
-                return false;
-            }
-            true
-        });
-        if let Some(e) = failure {
-            return Err(e);
+impl Exporter {
+    /// Add inflated worksheet bytes and emit every row they complete.
+    fn feed(&mut self, chunk: &[u8]) -> Result<(), CsvError> {
+        if self.done {
+            return Ok(());
         }
-        r.map_err(|e| CsvError::Workbook(e.to_string()))?
-            .ok_or_else(|| CsvError::NotWorksheet(format!("worksheet part {part} is missing")))?;
+        self.buf.extend_from_slice(chunk);
+        self.drain()
+    }
+
+    /// The worksheet part ended: it must have closed `<sheetData>` if it opened it.
+    fn end(&mut self) -> Result<(), CsvError> {
+        if self.row_tag.is_some() && !self.done {
+            return Err(CsvError::Xml(
+                "worksheet ended before </sheetData> (truncated part)".to_owned(),
+            ));
+        }
         // A worksheet without `<sheetData>` has no rows: valid, empty CSV.
         Ok(())
     }
 
+    fn write_out<W: Write>(&mut self, sink: &mut W) -> Result<(), CsvError> {
+        if !self.out.is_empty() {
+            sink.write_all(&self.out)?;
+            self.stats.bytes += self.out.len() as u64;
+            self.out.clear();
+        }
+        Ok(())
+    }
+
     /// Consume every complete `<row>` in `buf`.
-    fn drain(
-        &mut self,
-        buf: &mut Vec<u8>,
-        row_tag: &mut Option<(Vec<u8>, Vec<u8>)>,
-        done: &mut bool,
-    ) -> Result<(), CsvError> {
-        if row_tag.is_none() {
+    fn drain(&mut self) -> Result<(), CsvError> {
+        let mut buf = std::mem::take(&mut self.buf);
+        let r = self.drain_buf(&mut buf);
+        self.buf = buf;
+        r
+    }
+
+    fn drain_buf(&mut self, buf: &mut Vec<u8>) -> Result<(), CsvError> {
+        if self.row_tag.is_none() {
             let Some((prefix, consumed)) = find_sheet_data_open(buf) else {
                 if buf.len() > MAX_PRELUDE_BYTES {
                     return Err(CsvError::Xml(
@@ -299,16 +409,16 @@ impl<W: Write> Exporter<'_, W> {
             let mut close = b"</".to_vec();
             close.extend_from_slice(&open);
             buf.drain(..consumed);
-            *row_tag = Some((open, close));
+            self.row_tag = Some((open, close));
         }
-        let (open, close) = row_tag.as_ref().expect("set above");
+        let (open, close) = self.row_tag.clone().expect("set above");
         let mut pos = 0;
         loop {
-            let Some(rel) = find_tag_start(&buf[pos..], open) else {
+            let Some(rel) = find_tag_start(&buf[pos..], &open) else {
                 // Nothing but (possibly) the end of sheetData or a partial tag: keep the tail.
                 if let Some(end) = memchr::memmem::find(&buf[pos..], b"</") {
                     if is_sheet_data_close(&buf[pos + end..]) {
-                        *done = true;
+                        self.done = true;
                         pos = buf.len();
                     } else {
                         pos += end;
@@ -327,7 +437,7 @@ impl<W: Write> Exporter<'_, W> {
             let end = if self_closing {
                 start + gt + 1
             } else {
-                match memchr::memmem::find(&buf[start + gt..], close) {
+                match memchr::memmem::find(&buf[start + gt..], &close) {
                     Some(c) => {
                         let at = start + gt + c;
                         match memchr::memchr(b'>', &buf[at..]) {
@@ -347,9 +457,7 @@ impl<W: Write> Exporter<'_, W> {
                     }
                 }
             };
-            // Borrow juggling: the row slice is read while `self` is mutated.
-            let row_bytes: Vec<u8> = buf[start..end].to_vec();
-            self.row(&row_bytes)?;
+            self.row(&buf[start..end])?;
             pos = end;
         }
         buf.drain(..pos);
@@ -610,25 +718,7 @@ impl<W: Write> Exporter<'_, W> {
         self.stats.rows += 1;
         self.stats.fields += self.nfields as u64;
         self.next_row = row + 1;
-        if self.out.len() >= CHUNK_BYTES {
-            self.flush()?;
-        }
         Ok(())
-    }
-
-    fn flush(&mut self) -> Result<(), CsvError> {
-        if !self.out.is_empty() {
-            self.sink.write_all(&self.out)?;
-            self.stats.bytes += self.out.len() as u64;
-            self.out.clear();
-        }
-        Ok(())
-    }
-
-    fn finish(mut self) -> Result<CsvStats, CsvError> {
-        self.flush()?;
-        self.sink.flush()?;
-        Ok(self.stats)
     }
 }
 

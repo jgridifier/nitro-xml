@@ -153,6 +153,15 @@ impl<'a> Package<'a> {
         Ok(self.zip.stream_part(part_name, on_chunk)?)
     }
 
+    /// Resumable pull-model inflater for a part; the caller keeps the package bytes (see
+    /// [`crate::zip::PartInflater`]). `Ok(None)` when the part is absent.
+    pub fn part_inflater(
+        &mut self,
+        part_name: &str,
+    ) -> Result<Option<crate::zip::PartInflater>, OpcError> {
+        Ok(self.zip.part_inflater(part_name)?)
+    }
+
     fn read_text_uncached(
         zip: &mut ZipPackage<'_>,
         part_name: &str,

@@ -8,7 +8,7 @@
 use std::io::{Cursor, Write};
 use std::path::PathBuf;
 
-use nitro_xml_xlsx::csv_export::{export_sheet_csv, CsvError, SheetSelector};
+use nitro_xml_xlsx::csv_export::{export_sheet_csv, CsvError, CsvSession, SheetSelector};
 
 const STYLES: &str = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="165" formatCode="h:mm:ss"/><numFmt numFmtId="166" formatCode="yyyy\-mm\-dd\ hh:mm:ss"/></numFmts><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="5"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>"#;
 
@@ -61,9 +61,16 @@ fn build_xlsx(sheet_xml: &str, sst: Option<&str>, date1904: bool) -> Vec<u8> {
     zw.finish().unwrap().into_inner()
 }
 
+/// CSV via the push API; also asserts the pull API ([`CsvSession`]) yields identical bytes.
 fn csv_of(xlsx: &[u8]) -> String {
     let mut out = Vec::new();
     export_sheet_csv(xlsx, SheetSelector::Index(0), &mut out).expect("export");
+    let mut pulled = Vec::new();
+    let mut session = CsvSession::open(xlsx.to_vec(), SheetSelector::Index(0)).expect("session");
+    while let Some(chunk) = session.next_chunk().expect("chunk") {
+        pulled.extend_from_slice(&chunk);
+    }
+    assert_eq!(out, pulled, "pull and push exports differ");
     String::from_utf8(out).expect("utf-8")
 }
 
@@ -121,6 +128,7 @@ fn streams_across_chunk_boundaries() {
     let stats = export_sheet_csv(&xlsx, SheetSelector::Name("Data"), &mut sink).unwrap();
     assert_eq!(String::from_utf8(sink.1).unwrap(), want);
     assert_eq!(stats.rows, 40_000);
+    assert_eq!(csv_of(&xlsx), want);
     assert!(
         chunks > 4,
         "output must reach the sink in bounded chunks, got {chunks}"
@@ -167,4 +175,44 @@ fn rows_out_of_order_are_rejected() {
     );
     let e = export_sheet_csv(&xlsx, SheetSelector::Index(0), &mut Vec::new()).unwrap_err();
     assert_eq!(e.code(), "invalid-sheet-xml");
+}
+
+#[test]
+fn truncated_sheet_data_is_an_error() {
+    // Catches: a worksheet cut off before </sheetData> silently exporting only the rows seen.
+    let xlsx = build_xlsx(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1"><v>1</v></c></row>"#,
+        None,
+        false,
+    );
+    let e = export_sheet_csv(&xlsx, SheetSelector::Index(0), &mut Vec::new()).unwrap_err();
+    assert_eq!(e.code(), "invalid-sheet-xml");
+    let mut s = CsvSession::open(xlsx, SheetSelector::Index(0)).unwrap();
+    let e = s.next_chunk().unwrap_err();
+    assert_eq!(e.code(), "invalid-sheet-xml");
+}
+
+#[test]
+fn pull_session_is_paced_by_the_caller() {
+    // Catches: a pull API that inflates the whole sheet up front (no backpressure possible).
+    let mut sheet = String::from(
+        r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>"#,
+    );
+    for r in 1..=40_000u32 {
+        sheet.push_str(&format!(r#"<row r="{r}"><c r="A{r}"><v>{r}</v></c></row>"#));
+    }
+    sheet.push_str("</sheetData></worksheet>");
+    let xlsx = build_xlsx(&sheet, None, false);
+    let mut s = CsvSession::open(xlsx, SheetSelector::Index(0)).unwrap();
+    let first = s.next_chunk().unwrap().unwrap();
+    assert!(
+        first.len() < 256 * 1024,
+        "first chunk is {} bytes",
+        first.len()
+    );
+    assert!(
+        s.stats().rows < 40_000,
+        "one pull must not process the whole sheet ({} rows)",
+        s.stats().rows
+    );
 }

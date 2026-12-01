@@ -16,6 +16,7 @@
 //!   `SourceIndex.actual`. Names are stored without one leading `/`.
 
 mod error;
+mod inflater;
 
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
@@ -23,6 +24,7 @@ use std::io::{Cursor, Read};
 use ::zip::ZipArchive;
 
 pub use error::ZipError;
+pub use inflater::{PartInflater, PULL_BYTES};
 
 /// Largest accepted compressed package (upstream parity).
 pub const MAX_INPUT_BYTES: u64 = 50 * 1024 * 1024;
@@ -381,6 +383,51 @@ impl<'a> ZipPackage<'a> {
             self.note_touch(&stored_name);
         }
         Ok(Some(finished))
+    }
+
+    /// A resumable inflater for `name` over the same bytes this package was opened on (see
+    /// [`PartInflater`]). `Ok(None)` when the part is absent. Encrypted entries and methods other
+    /// than stored/deflate are rejected.
+    pub fn part_inflater(&mut self, name: &str) -> Result<Option<PartInflater>, ZipError> {
+        let Some(entry) = self.position(name).and_then(|pos| self.entries.get(pos)) else {
+            return Ok(None);
+        };
+        let (index, declared, compressed) = (entry.index, entry.size, entry.compressed);
+        let stored_name = entry.name.clone();
+        let file = self.archive.by_index_raw(index).map_err(invalid)?;
+        let method = match file.compression() {
+            ::zip::CompressionMethod::Stored => inflater::Method::Stored,
+            ::zip::CompressionMethod::Deflated => inflater::Method::Deflated,
+            other => {
+                return Err(ZipError::InvalidArchive(format!(
+                    "{stored_name}: unsupported compression method {other:?}"
+                )))
+            }
+        };
+        if file.encrypted() {
+            return Err(ZipError::InvalidArchive(format!(
+                "{stored_name}: encrypted entry"
+            )));
+        }
+        let start = file
+            .data_start()
+            .and_then(|o| usize::try_from(o).ok())
+            .ok_or_else(|| invalid(format!("{stored_name}: data offset unavailable")))?;
+        let crc = file.crc32();
+        drop(file);
+        let inflater = PartInflater::new(
+            stored_name.clone(),
+            method,
+            start,
+            compressed,
+            declared,
+            crc,
+            self.limits,
+            self.inflated_total,
+        )?;
+        self.inflated_total = self.inflated_total.saturating_add(declared);
+        self.note_touch(&stored_name);
+        Ok(Some(inflater))
     }
 
     /// Inflates a whole part straight into one exactly-sized buffer (no chunk buffer, no second copy).

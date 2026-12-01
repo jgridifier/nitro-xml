@@ -130,6 +130,8 @@ export function attach(el) {
     return;
   }
   const sr = el.shadowRoot;
+  // The grid draws `.xg-edit` in the same pass as the editor state; the formula-bar `.xfb-editing` class arrives with a later chrome patch.
+  const isEditing = () => !!sr.querySelector(".xg-edit, .xfb-editing");
   const v = sr && sr.querySelector(".v");
   if (!sr || !v) return;
 
@@ -764,7 +766,7 @@ export function attach(el) {
   v.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !el.document) return;
     wrapDoc(el.document);
-    if (sr.querySelector(".xfb-editing")) return;
+    if (isEditing()) return;
     if (e.target && e.target.closest && e.target.closest(".xg-obj")) return;
     readGridMetrics();
     const h = hitTestClient(e.clientX, e.clientY);
@@ -987,7 +989,7 @@ export function attach(el) {
 
   sr.addEventListener("keydown", (e) => {
     if (!el.document) return;
-    if (sr.querySelector(".xfb-editing")) return;
+    if (isEditing()) return;
     if (e.target && e.target.classList && e.target.classList.contains("q")) return;
     // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement).
     if (e.composedPath().some((n) => n === el._ch || (n.classList && n.classList.contains("nx")) || n.tagName === "BUTTON")) return;
@@ -1038,7 +1040,7 @@ export function attach(el) {
   }, true);
   sr.addEventListener("keydown", clearSuppress, false);
   sr.addEventListener("cut", (e) => {
-    if (state.ranges.length > 1 && !sr.querySelector(".xfb-editing")) {
+    if (state.ranges.length > 1 && !isEditing()) {
       e.preventDefault();
       e.stopPropagation();
       showToast("That command cannot be used on multiple selections.");
@@ -1138,7 +1140,7 @@ export function attach(el) {
 
   // Observe `.chrome` patches so Name Box keeps normalized header/multi-range refs
   const chMo = new MutationObserver(() => {
-    if (!sr.querySelector(".xfb-editing")) updateNameBox();
+    if (!isEditing()) updateNameBox();
   });
   if (el._ch) chMo.observe(el._ch, { childList: true, subtree: true });
 

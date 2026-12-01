@@ -52,6 +52,9 @@ pub struct EditOverlay {
     pub col: u32,
     pub text: String,
     pub caret: usize,
+    /// Function names listed under the cell while a name is being typed, and the highlighted row.
+    pub suggestions: Vec<String>,
+    pub suggestion: usize,
 }
 
 /// Stale-formula marks and the in-cell editor for one paint (#69). Empty in the viewer.

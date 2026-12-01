@@ -30,7 +30,7 @@ const DEMOS = [
 	{ format: 'docx', mode: 'embedded', structure: 'table' },
 ];
 
-function assemble(dir) {
+export function assemble(dir) {
 	rmSync(dir, { recursive: true, force: true });
 	mkdirSync(dir, { recursive: true });
 	cpSync(join(ROOT, 'demo'), dir, { recursive: true });
@@ -47,7 +47,7 @@ function assemble(dir) {
 	cpSync(pkg, join(dir, 'nitro-xml/pkg'), { recursive: true });
 }
 
-function startBuilt(demoDir) {
+export function startBuilt(demoDir) {
 	return new Promise((resolve) => {
 		const s = createServer((req, rsp) => {
 			const pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname);

@@ -44,10 +44,11 @@ def check(cond, m):
 
 with sync_playwright() as p:
     b = p.chromium.launch(**({"executable_path": CHROME} if CHROME else {}), args=["--no-sandbox"])
-    X
+    for scheme, (w, h) in (("light", (1280, 800)), ("dark", (1280, 800)), ("light", (1440, 900)), ("dark", (1440, 900))):
         print(f"\n=== {scheme} {w}x{h} ===", flush=True)
-        pg = b.new_context(viewport={"width": w, "height": h}, color_scheme=scheme).new_page()
-        pg.goto(f"http://127.0.0.1:{PORT}/demo/pptx-full.html")
+        ctx = b.new_context(viewport={"width": w, "height": h}, color_scheme=scheme)
+        pg = ctx.new_page()
+        pg.goto(f"http://127.0.0.1:{PORT}/demo/pptx-full.html?theme={'dark' if scheme == 'dark' else 'quiet'}")
         pg.wait_for_selector("#app .pl button[data-g]", timeout=30000, state="attached")
         pg.wait_for_timeout(3000)
 
@@ -81,6 +82,11 @@ with sync_playwright() as p:
         pg.wait_for_timeout(600)
         check(pos()[0] == 1 and active() == 1, "Home -> first slide")
 
+        if SHOTS:
+            os.makedirs(SHOTS, exist_ok=True)
+            pg.mouse.move(w // 2, h - 20)
+            pg.screenshot(path=os.path.join(SHOTS, f"after-{scheme}-{w}x{h}.png"))
+
         # canvas -> rail sync (#516)
         pg.mouse.click(w // 2 + 60, h // 2)
         pg.keyboard.press("PageDown")
@@ -102,9 +108,6 @@ with sync_playwright() as p:
             sep.focus()
             pg.keyboard.press("Home")
             check(abs(pg.evaluate("document.querySelector('#app .pane').getBoundingClientRect().width") - 120) < 2, "Home on separator -> min width")
-        if SHOTS:
-            os.makedirs(SHOTS, exist_ok=True)
-            pg.screenshot(path=os.path.join(SHOTS, f"after-{scheme}-{w}x{h}.png"))
     b.close()
 
 httpd.shutdown()

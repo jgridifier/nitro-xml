@@ -22,12 +22,13 @@
 mod sheet;
 mod sst;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use nitro_xml_opc::opc::Package;
 
-use crate::model::{ActiveWorksheet, SheetState, WorkbookSlice};
+use crate::formula::CalcEngine;
+use crate::model::{ActiveWorksheet, DumpCellValue, SheetState, WorkbookSlice};
 use crate::shared_strings::parse_shared_strings;
 use crate::workbook::{load_workbook_shell, stub_worksheet};
 use crate::worksheet::{parse_worksheet, WorksheetContext};
@@ -66,6 +67,20 @@ pub struct FirstView {
     truncated: Vec<bool>,
     /// Post-`sheetData` shell (merges / CF) has been loaded at least once for this sheet.
     tail_complete: Vec<bool>,
+    /// Open-time calculated values for formula cells, keyed by (sheet, row, col).
+    /// Filled once, on first need, by the formula engine; applied to every window the
+    /// lazy loader materialises so a formula without a cached value paints its computed
+    /// value instead of blank (#680). `None` until the first window is checked.
+    open_calc: Option<OpenCalc>,
+}
+
+/// Values the formula engine computed on open (#680), for viewer windows to paint.
+struct OpenCalc {
+    /// Computed value per formula cell.
+    values: HashMap<(u32, u32, u32), DumpCellValue>,
+    /// True when the workbook asks for `fullCalcOnLoad`: every formula cell takes its
+    /// computed value, not only cells without a cached value.
+    full: bool,
 }
 
 /// Open the package and materialise `view` on the active sheet only.
@@ -95,6 +110,7 @@ pub fn open_first_view(bytes: &[u8], view: ViewportRect) -> Result<FirstView, St
         resolved_sst: Default::default(),
         truncated: vec![false; n],
         tail_complete: vec![false; n],
+        open_calc: None,
     };
     view_state.merge_pkg(&pkg);
     if active < n {
@@ -128,6 +144,7 @@ pub fn open_first_view_arc(bytes: Arc<[u8]>, view: ViewportRect) -> Result<First
         resolved_sst: Default::default(),
         truncated: vec![false; n],
         tail_complete: vec![false; n],
+        open_calc: None,
     };
     view_state.merge_pkg(&pkg);
     if active < n {
@@ -264,6 +281,77 @@ impl FirstView {
             *slot = true;
         }
         Ok(true)
+    }
+
+    /// Fill the open-time calc cache when the workbook needs it (#680): `fullCalcOnLoad`
+    /// is set, or `has_unvalued` reports a formula cell without a cached value in the
+    /// grid just parsed. Runs the engine at most once; a failed run caches empty so a
+    /// later scroll does not retry it. Spill cells are not cached (TODO(#680) follow-up:
+    /// dynamic-array spill values on open).
+    fn ensure_open_calc(&mut self, has_unvalued: bool) {
+        if self.open_calc.is_some() {
+            return;
+        }
+        let full = self.workbook.full_calc_on_load == Some(true);
+        if !full && !has_unvalued {
+            return;
+        }
+        let mut values = HashMap::new();
+        if let Ok(mut engine) = CalcEngine::load(self.bytes.as_ref()) {
+            if full {
+                engine.recalculate_all();
+            } else {
+                engine.recalculate_unvalued();
+            }
+            for cell in engine.export_calculated() {
+                if cell.has_formula {
+                    values.insert((cell.sheet, cell.row, cell.col), cell.value);
+                }
+            }
+        }
+        self.open_calc = Some(OpenCalc { values, full });
+    }
+
+    /// Overwrite formula-cell values in the stored window for `sheet` with open-time
+    /// computed values (#680).
+    fn apply_open_calc(&mut self, sheet: usize) {
+        let has_unvalued = self
+            .sheets
+            .get(sheet)
+            .and_then(|s| s.as_ref())
+            .is_some_and(|ws| {
+                ws.cells
+                    .iter()
+                    .any(|cell| cell.formula.is_some() && matches!(cell.value, DumpCellValue::Null))
+            });
+        self.ensure_open_calc(has_unvalued);
+        let Some(cache) = self.open_calc.as_ref() else {
+            return;
+        };
+        let Some(ws) = self.sheets.get_mut(sheet).and_then(|s| s.as_mut()) else {
+            return;
+        };
+        apply_open_calc_values(cache, sheet as u32, ws);
+    }
+
+    /// Apply open-time computed values to an externally parsed grid (#680): the search /
+    /// hyperlink path materialises every sheet outside the lazy loader, so it would
+    /// otherwise lose the values [`Self::apply_open_calc`] paints in windows.
+    pub fn apply_open_calc_to(&mut self, sheets: &mut [Option<ActiveWorksheet>]) {
+        let has_unvalued = sheets.iter().flatten().any(|ws| {
+            ws.cells
+                .iter()
+                .any(|cell| cell.formula.is_some() && matches!(cell.value, DumpCellValue::Null))
+        });
+        self.ensure_open_calc(has_unvalued);
+        let Some(cache) = self.open_calc.as_ref() else {
+            return;
+        };
+        for (index, slot) in sheets.iter_mut().enumerate() {
+            if let Some(ws) = slot.as_mut() {
+                apply_open_calc_values(cache, index as u32, ws);
+            }
+        }
     }
 
     /// Materialise every worksheet for the edit host (full sheetData, no viewport filter).
@@ -448,6 +536,9 @@ impl FirstView {
                 *slot = true;
             }
         }
+        // #680: a formula without a cached value paints its computed value, and the
+        // cached values survive every re-stream of this window.
+        self.apply_open_calc(sheet);
         Ok(())
     }
 
@@ -457,6 +548,22 @@ impl FirstView {
         }
         for part in pkg.parts_read() {
             push_unique(&mut self.parts_read, part);
+        }
+    }
+}
+
+/// Overwrite formula-cell values in `ws` from the open-time cache (#680): cells without
+/// a cached value, or every formula cell when the workbook asks for `fullCalcOnLoad`.
+fn apply_open_calc_values(cache: &OpenCalc, sheet: u32, ws: &mut ActiveWorksheet) {
+    for cell in &mut ws.cells {
+        if cell.formula.is_none() {
+            continue;
+        }
+        let Some(computed) = cache.values.get(&(sheet, cell.row, cell.col)) else {
+            continue;
+        };
+        if cache.full || matches!(cell.value, DumpCellValue::Null) {
+            cell.value = computed.clone();
         }
     }
 }
@@ -611,6 +718,53 @@ mod tests {
         );
         assert!(lazy.shared_strings_resolved() < full.shared_strings.len() / 2);
         assert!(lazy.shared_strings_resolved() < 200);
+    }
+
+    // Catches: formulas without a cached value (openpyxl output, fullCalcOnLoad) opening blank (#680).
+    #[test]
+    fn open_first_view_computes_formula_without_cached_value() {
+        let bytes = include_bytes!("../../../../../fixtures/agent-generated/openpyxl.xlsx");
+        let view = ViewportRect {
+            r0: 0,
+            c0: 0,
+            r1: 20,
+            c1: 8,
+        };
+        let mut lazy = open_first_view(bytes, view).expect("first view");
+        let b3 = lazy
+            .sheet(0)
+            .expect("sheet")
+            .cells
+            .iter()
+            .find(|cell| cell.row == 2 && cell.col == 1)
+            .expect("B3");
+        assert_eq!(b3.formula.as_deref(), Some("SUM(B2:B2)"));
+        assert!(
+            matches!(b3.value, DumpCellValue::Number(n) if n == 42.0),
+            "B3 must paint SUM(B2:B2) as 42 on open, got {:?}",
+            b3.value
+        );
+        // Scrolling away and back re-streams the window; the computed value must survive.
+        let far = ViewportRect {
+            r0: 30,
+            c0: 0,
+            r1: 40,
+            c1: 8,
+        };
+        lazy.ensure_sheet(0, far).expect("far");
+        lazy.ensure_sheet(0, view).expect("back");
+        let b3 = lazy
+            .sheet(0)
+            .expect("sheet")
+            .cells
+            .iter()
+            .find(|cell| cell.row == 2 && cell.col == 1)
+            .expect("B3");
+        assert!(
+            matches!(b3.value, DumpCellValue::Number(n) if n == 42.0),
+            "B3 must keep 42 after re-stream, got {:?}",
+            b3.value
+        );
     }
 
     // Catches: edit soft-share materialize_worksheets_for_edit keeping a viewport-sized cell

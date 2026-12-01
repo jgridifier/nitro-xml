@@ -26,6 +26,16 @@ describe("bootstrap wasm module cache", () => {
     assert.doesNotMatch(src, /input = cachedModule \|\| res/);
   });
 
+  it("passes a single { module_or_path } object to the wasm-bindgen init", async () => {
+    // Catches: #529 positional init arg making wasm-bindgen console.warn
+    // "using deprecated parameters for the initialization function" on every load.
+    const src = await import("node:fs").then((fs) =>
+      fs.readFileSync(new URL("../bootstrap.js", import.meta.url), "utf8"),
+    );
+    assert.match(src, /glue\.default\(\{ module_or_path: input \}\)/);
+    assert.doesNotMatch(src, /glue\.default\(input\)/);
+  });
+
   it("preload compiles and seeds the worker without host initCore", async () => {
     // Catches: preload() calling initCore() on the host and doubling peak wasm
     // memory for WorkerDocument-only React embeds.

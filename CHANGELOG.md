@@ -3,6 +3,14 @@
 
 ## 0.3.0 — upcoming
 
+- **New packages** (not yet published; every package shares the 0.3.0 version
+  and passes the same dry-run gates, `scripts/ci/npm_pack_check.mjs` and
+  `scripts/ci/pypi_build_dry_run.sh`): `@nitro-xml/node`, `@nitro-xml/server`,
+  `@nitro-xml/vue`, `@nitro-xml/angular`, `@nitro-xml/svelte`, and the
+  `nitro-xml` on PyPI wheel (`import nitro_xml`). `nitro-xml`,
+  `@nitro-xml/react`, the Rust workspace crates and the Python wheel all move
+  to 0.3.0 (#761).
+
 - **Breaking:** `nitro-hyperlink` now bubbles and is `composed`, and its detail
   changes. Before (0.2.0): `{ target?: string, location?: string, open: boolean,
   tooltip?: string }`, with Nitro deciding whether to open a window. After:

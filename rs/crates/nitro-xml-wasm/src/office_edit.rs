@@ -145,6 +145,37 @@ mod tests {
     }
 
     #[test]
+    fn catches_pptx_align_command_not_moving_the_selected_shapes() {
+        // Catches: the Arrange > Align commands reaching the editor but leaving every shape in place (#619).
+        const DECK: &[u8] = include_bytes!("../../../../demo/samples/deck.pptx");
+        let mut h = open_editable(DECK, "deck.pptx");
+        let ids: Vec<String> = {
+            let pptx = h.pptx.as_mut().expect("pptx");
+            pptx.active = 1;
+            pptx.pres
+                .slide(1)
+                .expect("slide")
+                .elements
+                .iter()
+                .map(|e| e.id.clone())
+                .collect()
+        };
+        assert!(ids.len() >= 3, "slide 2 needs the card shapes");
+        let before = h.save_document().expect("before");
+        h.pptx.as_mut().unwrap().selected_ids = ids;
+        h.shell_action("cmd", "arrange.align-left")
+            .expect("align left");
+        let after = h.save_document().expect("after");
+        assert_ne!(before, after, "Align Left left the saved package unchanged");
+        h.shell_action("cmd", "edit.undo").expect("undo align");
+        assert_eq!(
+            h.save_document().expect("undone"),
+            before,
+            "one undo reverts Align Left"
+        );
+    }
+
+    #[test]
     fn catches_pptx_shell_cmd_not_routed_to_the_editor() {
         // Catches: shellAction("cmd") still hitting the xlsx session (no_document) for a deck.
         let mut h = open_editable(PPTX, "slides.pptx");
@@ -4153,5 +4184,255 @@ mod tests {
                 "word ribbon dropped {id}"
             );
         }
+    }
+
+    const LISTS: &[u8] = include_bytes!("../../../../fixtures/agent-generated/python-docx.docx");
+
+    fn key(h: &mut Handle, k: &str, shift: bool) {
+        h.editor_key(k, false, false, false, shift, false).expect(k);
+    }
+
+    /// Block index of the paragraph with this text, in the live edit model.
+    fn block_with(h: &Handle, text: &str) -> usize {
+        let blocks = &h
+            .docx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks;
+        blocks
+            .iter()
+            .position(|b| {
+                b["runs"].as_array().is_some_and(|r| {
+                    r.iter()
+                        .map(|x| x["text"].as_str().unwrap_or(""))
+                        .collect::<String>()
+                        == text
+                })
+            })
+            .unwrap_or_else(|| panic!("no paragraph {text:?}"))
+    }
+
+    fn caret(h: &mut Handle, bi: usize, off: usize) {
+        h.docx
+            .as_mut()
+            .unwrap()
+            .edit
+            .as_mut()
+            .unwrap()
+            .set_caret_block(bi, off);
+    }
+
+    /// Save, reopen, and return the reopened paragraph blocks.
+    fn reopened(h: &mut Handle) -> Vec<serde_json::Value> {
+        let saved = h.save_document().expect("save");
+        let again = open_editable(&saved, "lists.docx");
+        again
+            .docx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks
+            .clone()
+    }
+
+    fn text_of(b: &serde_json::Value) -> String {
+        b["runs"]
+            .as_array()
+            .map(|r| r.iter().map(|x| x["text"].as_str().unwrap_or("")).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn catches_enter_on_empty_bullet_item_adding_another_bullet() {
+        // Catches: #537 End, Enter, Enter at the last bullet leaving the next text in ListBullet.
+        let mut h = open_editable(LISTS, "lists.docx");
+        let bi = block_with(&h, "Second bullet");
+        caret(&mut h, bi, "Second bullet".len());
+        key(&mut h, "Enter", false);
+        key(&mut h, "Enter", false);
+        for c in "After".chars() {
+            key(&mut h, &c.to_string(), false);
+        }
+        let blocks = reopened(&mut h);
+        let after = blocks
+            .iter()
+            .find(|b| text_of(b) == "After")
+            .expect("After");
+        assert!(
+            after.get("style").is_none(),
+            "After kept style {:?}",
+            after.get("style")
+        );
+        assert!(after.get("numbering").is_none());
+        let second = blocks
+            .iter()
+            .find(|b| text_of(b) == "Second bullet")
+            .expect("Second");
+        assert_eq!(second["style"], "ListBullet");
+        assert!(
+            !blocks
+                .iter()
+                .any(|b| text_of(b).is_empty() && b["style"] == "ListBullet"),
+            "stray empty bullet"
+        );
+    }
+
+    #[test]
+    fn catches_tab_in_list_not_changing_list_level() {
+        // Catches: #537 Tab / Shift+Tab in a list leaving w:ilvl (or the List Bullet rung) unchanged.
+        let mut h = open_editable(LISTS, "lists.docx");
+        // A list the editor created has nine defined levels: Tab sets w:ilvl.
+        let bi = block_with(&h, "Editable source text.");
+        caret(&mut h, bi, 0);
+        h.shell_action("cmd", "home.numbering").expect("numbered");
+        key(&mut h, "Tab", false);
+        let blocks = reopened(&mut h);
+        assert_eq!(
+            blocks[bi]["numbering"]["level"], 1,
+            "Tab did not demote: {}",
+            blocks[bi]
+        );
+        key(&mut h, "Tab", true);
+        let n = h
+            .docx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks[bi]["numbering"]
+            .clone();
+        assert_eq!(n["level"], 0, "Shift+Tab did not promote: {n}");
+        // A single-level List Bullet climbs Word's style ladder instead.
+        let li = block_with(&h, "Second bullet");
+        caret(&mut h, li, 0);
+        key(&mut h, "Tab", false);
+        let blocks = reopened(&mut h);
+        assert_eq!(blocks[li]["style"], "ListBullet2", "{}", blocks[li]);
+        key(&mut h, "Tab", true);
+        let style = h
+            .docx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks[li]["style"]
+            .clone();
+        assert_eq!(style, "ListBullet");
+    }
+
+    #[test]
+    fn catches_backspace_at_list_item_start_eating_text_or_keeping_bullet() {
+        // Catches: #537 Backspace at the start of a list item must remove the bullet, not join or delete.
+        let mut h = open_editable(LISTS, "lists.docx");
+        let bi = block_with(&h, "Second bullet");
+        caret(&mut h, bi, 0);
+        key(&mut h, "Backspace", false);
+        let blocks = reopened(&mut h);
+        assert_eq!(text_of(&blocks[bi]), "Second bullet");
+        assert!(blocks[bi].get("style").is_none());
+        assert_eq!(text_of(&blocks[bi - 1]), "First bullet");
+    }
+
+    #[test]
+    fn catches_list_buttons_not_toggling_or_converting() {
+        // Catches: #537 Numbered twice staying numbered; Bulleted on numbered removing; Bulleted on ListBullet no-op.
+        let mut h = open_editable(LISTS, "lists.docx");
+        let bi = block_with(&h, "Editable source text.");
+        caret(&mut h, bi, 0);
+        let numbering = |h: &Handle| {
+            h.docx
+                .as_ref()
+                .unwrap()
+                .edit
+                .as_ref()
+                .unwrap()
+                .session
+                .host
+                .blocks[bi]
+                .get("numbering")
+                .cloned()
+        };
+        h.shell_action("cmd", "home.numbering").expect("on");
+        let on = numbering(&h).expect("numbered");
+        h.shell_action("cmd", "home.numbering").expect("off");
+        assert!(
+            numbering(&h).is_none(),
+            "second Numbered click kept the list"
+        );
+        h.shell_action("cmd", "home.numbering").expect("on");
+        h.shell_action("cmd", "home.bullets").expect("convert");
+        let bullet = numbering(&h).expect("one click converts to bullets");
+        assert_ne!(bullet["numId"], on["numId"]);
+        h.shell_action("cmd", "home.bullets").expect("off");
+        assert!(numbering(&h).is_none());
+        let bi2 = block_with(&h, "First bullet");
+        caret(&mut h, bi2, 0);
+        h.shell_action("cmd", "home.bullets")
+            .expect("off style bullet");
+        let blocks = reopened(&mut h);
+        assert!(
+            blocks[bi2].get("style").is_none(),
+            "bullet remained: {:?}",
+            blocks[bi2]
+        );
+    }
+
+    #[test]
+    fn catches_enter_then_home_backspace_on_new_bullet_keeps_text_without_bullet() {
+        // Catches: #537 refresh_view re-numbering split paragraphs (`p7` vs `p6-s1`) so Home fails and Backspace deletes text.
+        let mut h = open_editable(LISTS, "lists.docx");
+        let bi = block_with(&h, "Second bullet");
+        caret(&mut h, bi, "Second bullet".len());
+        key(&mut h, "Enter", false);
+        for c in "NewBullet".chars() {
+            key(&mut h, &c.to_string(), false);
+        }
+        let k = h.docx.as_mut().unwrap().caret_json().expect("caret_json");
+        let bid = k[0].as_str().expect("bid").to_owned();
+        let view_matches = h
+            .docx
+            .as_ref()
+            .unwrap()
+            .session
+            .model
+            .blocks
+            .iter()
+            .any(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid.as_str()));
+        assert!(
+            view_matches,
+            "caret_json returned {bid:?} missing from view model"
+        );
+        let placed = h
+            .docx
+            .as_mut()
+            .unwrap()
+            .set_caret_from_view(&bid, 0, "NewBullet".len());
+        assert!(placed, "set_caret_from_view failed for {bid:?}");
+        key(&mut h, "Backspace", false);
+        let blocks = reopened(&mut h);
+        let nb = blocks
+            .iter()
+            .find(|b| text_of(b) == "NewBullet")
+            .expect("NewBullet intact");
+        assert!(
+            nb.get("style").is_none(),
+            "bullet remained after Home+Backspace: {nb:?}"
+        );
+        assert!(nb.get("numbering").is_none());
     }
 }

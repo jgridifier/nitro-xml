@@ -159,7 +159,11 @@ export function attach(el) {
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
     // Tab / Shift+Tab move the active cell (editorKey), so the browser must not also move focus
     // (WebKit dropped every later key once focus left the grid); the async editorKey reply is too late.
-    if ((plain && [...e.key].length === 1) || keyOwned || (plain && e.key === "Tab" && el.localName === "nitro-xlsx")) e.preventDefault();
+    // Word: Tab / Shift+Tab change a list item's level. The editor says asynchronously whether it took the
+    // Tab (el._tabFree); a Tab it did not take is let through once, so the document is not a keyboard trap.
+    const docxTab = e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey && el.localName === "nitro-docx" && !el._tabFree;
+    if (e.key !== "Tab") el._tabFree = false;
+    if ((plain && [...e.key].length === 1) || keyOwned || (plain && e.key === "Tab" && el.localName === "nitro-xlsx") || docxTab) e.preventDefault();
   });
 
   // ---- beforeinput: soft keyboards, dictation, autocorrect, native edit commands ----

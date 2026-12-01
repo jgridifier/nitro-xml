@@ -45,7 +45,8 @@ node --test \
   "$ROOT/packages/nitro-xml/loader/test/save-gaps.test.mjs"
 ( cd packages/nitro-xml-react && npm ci --no-fund --no-audit && npm run build )
 node --test \
-  "$ROOT/packages/nitro-xml-react/test/on-error.mjs"
+  "$ROOT/packages/nitro-xml-react/test/on-error.mjs" \
+  "$ROOT/packages/nitro-xml-react/test/parity.test.mjs"
 
 echo "roundtrip: TS-vs-TS + Rust identity-shortcut + Open XML SDK + LibreOffice (#49 / #65 / #48)"
 set +e

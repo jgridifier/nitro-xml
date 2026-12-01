@@ -7,7 +7,7 @@ import os
 import xml.etree.ElementTree as ET
 import zipfile
 from playwright.sync_api import sync_playwright
-from common import server
+from common import server, ready
 
 NS = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
 
@@ -40,20 +40,24 @@ def main():
         )
         try:
             page = browser.new_page(viewport={'width': 1440, 'height': 900})
-            page.goto(f'{base}/demo/xlsx-full.html')
-            page.get_by_test_id('cell-C5').wait_for(timeout=60000)
-            page.wait_for_function("document.body.innerText.includes('No changes')", timeout=20000)
-            original = page.evaluate("async () => Array.from(await document.querySelector('nitro-xlsx').save())")
+            # csp.html uses an external script (no inline script) so it passes strict CSP.
+            # mode=full mounts the full ribbon including the Insert columns button.
+            page.goto(f'{base}/demo/host-api/csp.html?f=xlsx&mode=full')
+            ready(page)
+            # Cells carry data-testid="cell-XN" set by the WASM renderer; C5 must be
+            # visible in the initial 1440x900 viewport for sample.xlsx (1000-cell grid).
+            page.get_by_test_id('cell-C5').wait_for(timeout=10000)
+            original = page.evaluate("async () => Array.from(await window.viewer.save())")
             assert values(original)['C5'] == '15', f"baseline C5={values(original).get('C5')}"
             page.get_by_test_id('cell-C5').click()
             page.get_by_role('button', name='Insert sheet columns left of the selection', exact=True).click()
             page.wait_for_function("document.body.innerText.includes('Unsaved changes')", timeout=10000)
-            saved = page.evaluate("async () => Array.from(await document.querySelector('nitro-xlsx').save())")
+            saved = page.evaluate("async () => Array.from(await window.viewer.save())")
             cells = values(saved)
             assert cells.get('C5') is None and cells['D5'] == '15', cells
             page.get_by_role('button', name='Undo', exact=True).click()
             page.wait_for_function("document.body.innerText.includes('No changes')", timeout=10000)
-            undone = page.evaluate("async () => Array.from(await document.querySelector('nitro-xlsx').save())")
+            undone = page.evaluate("async () => Array.from(await window.viewer.save())")
             assert undone == original, 'Undo did not restore original bytes'
             print('PASS: first ribbon Insert columns -> Unsaved changes -> saved C5 empty/D5=15; undo -> original bytes/No changes')
         finally:

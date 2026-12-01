@@ -44,16 +44,14 @@ async function bytesFromFile(file, fileName, checkSize) {
  * Module evaluate does not touch `window` / `document`; custom elements and
  * WASM load only inside `useEffect` on the client.
  */
-export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, editable = false, mode = "embedded", onReady, onChange, onHyperlink, onError, className, style, }, ref) {
+export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, editable = false, mode = "embedded", onReady, onChange, onError, className, style, }, ref) {
     const wrapRef = useRef(null);
     const elRef = useRef(null);
     const onReadyRef = useRef(onReady);
     const onChangeRef = useRef(onChange);
-    const onHyperlinkRef = useRef(onHyperlink);
     const onErrorRef = useRef(onError);
     onReadyRef.current = onReady;
     onChangeRef.current = onChange;
-    onHyperlinkRef.current = onHyperlink;
     onErrorRef.current = onError;
     useImperativeHandle(ref, () => ({
         get element() {
@@ -91,7 +89,6 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
         };
         const onFailure = (ev) => report(ev.detail);
         let onSave = null;
-        let onLink = null;
         (async () => {
             const wrap = wrapRef.current;
             if (!wrap || typeof document === "undefined")
@@ -111,8 +108,7 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
             el = document.createElement(tag);
             el.setAttribute("mode", mode === "full" ? "full" : "embedded");
             el.setAttribute("readonly", editable ? "false" : "true");
-            // Keep the element's own :host display (flex column for the editors);
-            // forcing block collapses the .v viewport to height 0 (#598).
+            el.style.display = "block";
             el.style.height = "100%";
             el.style.minHeight = "320px";
             wrap.replaceChildren(el);
@@ -123,11 +119,6 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
                     onChangeRef.current?.(detail);
             };
             el.addEventListener("nitro-save", onSave);
-            // Typed by the loader's HTMLElementEventMap (#681): no cast needed.
-            onLink = (ev) => {
-                onHyperlinkRef.current?.(ev.detail);
-            };
-            el.addEventListener("nitro-hyperlink", onLink);
             el.addEventListener("error", onFailure);
             const viewer = el;
             await viewer.loadBuffer(bytes, name);
@@ -147,8 +138,6 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
                 el.removeEventListener("error", onFailure);
             if (el && onSave)
                 el.removeEventListener("nitro-save", onSave);
-            if (el && onLink)
-                el.removeEventListener("nitro-hyperlink", onLink);
             try {
                 el?.remove();
             }

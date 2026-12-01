@@ -232,6 +232,12 @@ const view = (format) => [
       { r: "zoom" },
       { i: "zoomIn", l: "Zoom in", t: "Zoom in (Ctrl++)", o: "zoom-in" },
       { i: "zoom100", l: "100%", t: "Zoom to 100%", o: "zoom-set", a: "100" },
+      ...(format === "docx"
+        ? [
+            { i: "fitWidth", l: "Page width", t: "Fit page width to the window", o: "zoom-fit-width" },
+            { i: "fitPage", l: "Whole page", t: "Fit the whole page in the window", o: "zoom-fit-page" },
+          ]
+        : []),
     ],
   },
   {

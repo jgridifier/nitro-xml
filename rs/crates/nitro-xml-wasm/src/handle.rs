@@ -717,7 +717,9 @@ impl Handle {
         }
         // Pointer events flushed just before a selection read (copy, ui) must act first, as in
         // editorKey: Ctrl+V right after a click would otherwise paste at the old selection.
-        if matches!(op, "copy" | "ui" | "") && self.events.len() > 0 {
+        if matches!(op, "copy" | "ui" | "" | "zoom-fit-width" | "zoom-fit-page")
+            && self.events.len() > 0
+        {
             process_frame(self);
         }
         if op == "cmd" {
@@ -826,12 +828,25 @@ impl Handle {
                     self.shell.pending_hyperlink = None;
                 }
             }
-            ShellAction::Sheet(_)
-            | ShellAction::NavNext
-            | ShellAction::NavPrev
-            | ShellAction::ZoomIn
-            | ShellAction::ZoomOut
-            | ShellAction::ZoomSet(_) => {}
+            ShellAction::ZoomFit(mode) => {
+                let Some(docx) = self.docx.as_mut() else {
+                    return Err(JsValue::from(OoxmlError::with_code(
+                        "unsupported_zoom_fit",
+                        format!("{op} is only supported for docx"),
+                    )));
+                };
+                let pct = docx
+                    .fit_zoom_pct(*mode)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("zoom_fit_unavailable", e)))?;
+                docx.fit = Some(*mode);
+                self.shell.set_zoom_exact(pct);
+            }
+            ShellAction::ZoomIn | ShellAction::ZoomOut | ShellAction::ZoomSet(_) => {
+                if let Some(docx) = self.docx.as_mut() {
+                    docx.fit = None;
+                }
+            }
+            ShellAction::Sheet(_) | ShellAction::NavNext | ShellAction::NavPrev => {}
             _ => {}
         }
         if let Some(idx) = result.navigate_sheet {
@@ -871,6 +886,7 @@ impl Handle {
                 ShellAction::ZoomIn
                     | ShellAction::ZoomOut
                     | ShellAction::ZoomSet(_)
+                    | ShellAction::ZoomFit(_)
                     | ShellAction::Sheet(_)
                     | ShellAction::NavNext
                     | ShellAction::NavPrev

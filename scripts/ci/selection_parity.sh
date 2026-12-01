@@ -14,6 +14,8 @@ export SELECTION_BROWSERS="${SELECTION_BROWSERS:-chromium,webkit,firefox}"
 
 # shellcheck source=versions.env
 . scripts/ci/versions.env
+# shellcheck source=playwright_browsers.sh
+. scripts/ci/playwright_browsers.sh
 export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
 
 if ! command -v bun >/dev/null 2>&1; then
@@ -42,8 +44,11 @@ bash scripts/build-wasm.sh
 
 echo "selection: installing visual host deps (Playwright from #45)"
 ( cd parity/visual && bun install )
-( cd parity/visual && bunx playwright install --with-deps chromium webkit firefox ) \
-  || ( cd parity/visual && bunx playwright install chromium webkit firefox )
+# Fail loudly on a broken browser install (#708): the old silent `||`
+# fallback let a failed install surface later as a misleading harness
+# failure. Same pattern as parity.sh; selection-parity failed one main
+# run the same way.
+install_playwright_browsers parity/visual chromium webkit firefox
 echo "selection: browsers=${SELECTION_BROWSERS}"
 
 echo "selection: preparing upstream viewer bundles (xlsx-editor + pptx-slide)"

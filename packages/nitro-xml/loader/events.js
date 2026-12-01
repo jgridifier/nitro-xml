@@ -17,6 +17,8 @@ a: 5,
 A: 6,
 PageUp: 7,
 PageDown: 8,
+Home: 9,
+End: 10,
 });
 function eventFlags(ev) {
 let f = (ev.mods | 0) & 255;

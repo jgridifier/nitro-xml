@@ -1,0 +1,21 @@
+docx waiting for initial open
+docx initial open ready
+docx initial paint ready
+docx open position {'page': 1, 'scrollLeft': 0, 'scrollTop': 40, 'zoom': 100}
+docx typing changed content
+docx live readonly round trip kept unsaved edits
+PASS docx: open position; round-trip; reload content/identity/position; readonly typing blocked; live readonly keeps edits; chat focus; bounds
+xlsx waiting for initial open
+xlsx initial open ready
+xlsx initial paint ready
+xlsx open position {'scrollLeft': 0, 'scrollTop': 40, 'sheet': 1, 'sheetName': 'Budget', 'zoom': 100}
+xlsx typing changed content
+xlsx live readonly round trip kept unsaved edits
+PASS xlsx: open position; round-trip; reload content/identity/position; readonly typing blocked; live readonly keeps edits; chat focus; bounds
+pptx waiting for initial open
+pptx initial open ready
+pptx initial paint ready
+pptx open position {'scrollLeft': 0, 'scrollTop': 0, 'slide': 2, 'zoom': 100}
+pptx typing changed content
+pptx live readonly round trip kept unsaved edits
+PASS pptx: open position; round-trip; reload content/identity/position; readonly typing blocked; live readonly keeps edits; chat focus; bounds

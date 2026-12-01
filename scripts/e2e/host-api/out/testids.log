@@ -1,0 +1,10 @@
+PASS docx/full: 26 documented ids + every rendered command; survives chrome replacement
+PASS docx/embedded: 87 documented ids + every rendered command; survives chrome replacement
+PASS xlsx/full: 28 documented ids + every rendered command; survives chrome replacement
+PASS xlsx/embedded: 37 documented ids + every rendered command; survives chrome replacement
+FAIL pptx/full: Locator.wait_for: Timeout 30000ms exceeded.
+Call log:
+  - waiting for locator(".ox .rbn [data-testid=\"ribbon-command-insert.shape\"]").first
+
+PASS pptx/embedded: 72 documented ids + every rendered command; survives chrome replacement
+failures: 1

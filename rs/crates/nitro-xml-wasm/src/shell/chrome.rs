@@ -116,8 +116,13 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool) -> String {
         } else {
             ""
         };
+        let color = state
+            .tab_colors
+            .get(index)
+            .map(|c| format!(" data-tc=\"{}\"", esc(c)))
+            .unwrap_or_default();
         tabs.push_str(&format!(
-            "<button type=\"button\" role=\"tab\" data-a=\"sheet\" data-g=\"{index}\"{cur}>{}</button>",
+            "<button type=\"button\" role=\"tab\" data-a=\"sheet\" data-g=\"{index}\"{cur}{color}>{}</button>",
             esc(name)
         ));
     }

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: Apache-2.0
-// Demo copy of parity/visual/xlsx-grid-css.js (not part of the shipped loader budget).
 // Ported from ChristopherVR/ooxml@e66aaec src/ui/src/xlsx/grid/styles.ts; changes listed in PROVENANCE.md.
 
 /** Shadow-grid stylesheet (upstream GRID_CSS). */

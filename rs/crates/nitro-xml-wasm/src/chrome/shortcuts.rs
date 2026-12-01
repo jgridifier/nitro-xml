@@ -598,12 +598,20 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
     cmd(&["Mod+5"], "1.5 line spacing", "home.line-spacing-1-5"),
 ];
 
+/// PowerPoint shortcuts; each id is the ribbon command of the same name.
+/// Ctrl+G is Group here, not Excel's Go To (#713).
+const PPTX_SHORTCUTS: &[Shortcut] = &[
+    cmd(&["Mod+A"], "Select All", "home.select-all"),
+    cmd(&["Mod+G"], "Group", "home.group"),
+    cmd(&["Mod+Shift+G"], "Ungroup", "home.ungroup"),
+];
+
 /// Shortcut tables live for one format: `xlsx` gets the Excel table, `docx` the shared Office
-/// keys plus the Word paragraph keys, `pptx` the shared Office keys.
+/// keys plus the Word paragraph keys, `pptx` the shared Office keys plus the PowerPoint keys.
 pub fn shortcut_tables(format: &str) -> [&'static [Shortcut]; 2] {
     match format {
         "docx" => [OFFICE_SHORTCUTS, WORD_SHORTCUTS],
-        "pptx" => [OFFICE_SHORTCUTS, &[]],
+        "pptx" => [OFFICE_SHORTCUTS, PPTX_SHORTCUTS],
         _ => [SHORTCUTS, &[]],
     }
 }
@@ -714,6 +722,24 @@ mod tests {
         // Ctrl+K is Word's Insert link (#558); the other formats have no link box yet.
         assert_eq!(command_for("docx", "k", "KeyK", false), Some("insert.link"));
         assert_eq!(command_for("pptx", "k", "KeyK", false), None);
+    }
+
+    #[test]
+    fn pptx_select_all_group_ungroup_keys() {
+        // Catches: Ctrl+A / Ctrl+G / Ctrl+Shift+G doing nothing in the PowerPoint editor
+        // because the pptx chrome table only carried the shared Office keys (#713).
+        assert_eq!(
+            command_for("pptx", "a", "KeyA", false),
+            Some("home.select-all")
+        );
+        assert_eq!(command_for("pptx", "g", "KeyG", false), Some("home.group"));
+        assert_eq!(command_for("pptx", "G", "KeyG", true), Some("home.ungroup"));
+        // No cross-talk: Excel keeps Ctrl+G as Go To and has no Select All key;
+        // Word binds neither key.
+        assert_eq!(command_for("xlsx", "g", "KeyG", false), Some("home.go-to"));
+        assert_eq!(command_for("xlsx", "a", "KeyA", false), None);
+        assert_eq!(command_for("docx", "g", "KeyG", false), None);
+        assert_eq!(command_for("docx", "a", "KeyA", false), None);
     }
 
     #[test]

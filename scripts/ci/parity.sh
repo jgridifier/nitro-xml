@@ -16,6 +16,8 @@ ROOT=$PWD
 
 # shellcheck source=versions.env
 . scripts/ci/versions.env
+# shellcheck source=playwright_browsers.sh
+. scripts/ci/playwright_browsers.sh
 export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
 
 if ! command -v bun >/dev/null 2>&1; then
@@ -48,8 +50,10 @@ echo "parity: building Rust dump examples"
 
 echo "parity: chromium for docx page-count (#22)"
 ( cd parity/visual && bun install )
-( cd parity/visual && bunx playwright install --with-deps chromium ) \
-  || ( cd parity/visual && bunx playwright install chromium )
+# Fail loudly on a broken browser install (#708): the old silent `||`
+# fallback let a failed install surface later as a misleading harness
+# failure at docx-pagecount.
+install_playwright_browsers parity/visual chromium
 ( cd rs && cargo build --release -q -p nitro-xml-pptx --example pptx_dump )
 python3 tools/model-compare/gates/make_opc_fixtures.py >/dev/null
 
@@ -76,9 +80,8 @@ printf '%s\n' 'visual: not run yet' > parity/visual/out/summary.txt
 # Wasm package for <nitro-xlsx> visual cases (loader hosts the built pkg/).
 bash scripts/build-wasm.sh
 ( cd parity/visual && bun install )
-# System deps when the runner allows; fall back to browser-only install.
-( cd parity/visual && bunx playwright install --with-deps chromium ) \
-  || ( cd parity/visual && bunx playwright install chromium )
+# Fail loudly on a broken browser install (#708); see above.
+install_playwright_browsers parity/visual chromium
 set +e
 ( cd parity/visual && bun test && bun ./run.mjs )
 visual_rc=$?

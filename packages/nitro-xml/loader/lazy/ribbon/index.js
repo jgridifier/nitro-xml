@@ -71,7 +71,7 @@ export function mountOffice(o) {
   const testId = (x) => "ribbon-command-" + (x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${svg(x.i)}${size === "lg" || x.wide || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.gal ? " gal g-" + x.gal : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
   const panel = (name) =>
     tabsSpec[name]
       .map(
@@ -113,13 +113,15 @@ ${
 }
 <div class="body" role="main" aria-label="${esc(app.name)} document">
   ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails" hidden><h2>Slides</h2><div class="pl" role="list"></div></aside>` : ""}
+  ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div></div>
 </div>
 <div class="foot" role="region" aria-label="Status">
-${o.format === "xlsx" && full ? `<div class="sheets" role="tablist" aria-label="Sheets" hidden></div>` : ""}
+${o.format === "xlsx" && full ? `<div class="shbar" hidden><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div><button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
 ${
   full
     ? `<div class="sb"><span data-pos></span><span data-find></span><span class="grow"></span>
+${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
 <input type="range" min="10" max="400" step="10" value="100" aria-label="Zoom" />
 <button type="button" class="ib" data-z="zoom-in" aria-label="Zoom in" title="Zoom in">${svg("zoomIn")}</button>
@@ -155,6 +157,7 @@ ${
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
   let io = null;
+  let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
 
   // ---- state mirrored from the Rust chrome ----
   const ch = () => o.el._ch;
@@ -186,7 +189,11 @@ ${
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
       } else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
-      else if (it.s) on = !$(".pane").dataset.off;
+      else if (it.s) {
+        on = !$(".pane").dataset.off && view !== "sorter";
+        dis = dis || view === "sorter";
+      } else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
+      else if (it.v) on = it.v === view;
       b.disabled = dis;
       if (it.p) b.setAttribute("aria-pressed", String(on));
     }
@@ -205,17 +212,40 @@ ${
       if (pane.dataset.sig !== sig) {
         pane.dataset.sig = sig;
         pane.innerHTML = tb
-          .map((b, i) => `<button type="button" role="listitem" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span></button>`)
+          .map((b, i) => `<button type="button" role="listitem" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
           .join("");
         lazyThumbs();
       }
       [...pane.children].forEach((b, i) => (i === at ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current")));
-      pane.closest(".pane").hidden = tb.length < 2 || !!pane.closest(".pane").dataset.off;
+      pane.closest(".pane").hidden = view === "sorter" ? tb.length < 1 : tb.length < 2 || !!pane.closest(".pane").dataset.off;
+      if (view === "sorter" && pane.children[at]) pane.children[at].scrollIntoView({ block: "nearest" });
     }
     const sheets = $(".sheets");
     if (sheets) {
+      const left = sheets.scrollLeft;
       sheets.innerHTML = tb.map((b, i) => `<button type="button" role="tab" data-g="${b.dataset.g}" aria-selected="${i === at}"${i === at ? ' aria-current="true"' : ""}>${esc(b.textContent)}</button>`).join("");
-      sheets.hidden = !tb.length;
+      // Tab colours come from the file (`sheetPr/tabColor`); set through CSSOM so a strict CSP holds.
+      tb.forEach((b, i) => b.dataset.tc && sheets.children[i].style.setProperty("--tc", b.dataset.tc));
+      sheets.parentElement.hidden = !tb.length;
+      sheets.scrollLeft = left;
+      sheetOverflow(); // buttons narrow the strip: settle that before scrolling the active tab in
+      // An unlaid-out strip (clientWidth 0, e.g. while the host is hidden) cannot scroll yet: retry on the next sync.
+      if (sheets.dataset.at !== String(at) && sheets.clientWidth) {
+        sheets.dataset.at = String(at);
+        sheets.children[at]?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+      sheetOverflow();
+    }
+  }
+  /** Show the scroll buttons only while the tab strip overflows; disable the one at its end. */
+  function sheetOverflow() {
+    const sheets = $(".sheets");
+    if (!sheets) return;
+    const max = sheets.scrollWidth - sheets.clientWidth;
+    const over = max > 1;
+    for (const b of $$(".shbar .sn")) {
+      b.hidden = !over;
+      b.disabled = b.dataset.sc === "-1" ? sheets.scrollLeft <= 0 : sheets.scrollLeft >= max - 1;
     }
   }
   const mo = new MutationObserver(sync);
@@ -229,6 +259,10 @@ ${
   };
   const poll = setInterval(watch, 400);
   watch();
+
+  if (o.format === "xlsx" && full) {
+    import("../xlsx-status-sum.js").then(({ mountSelStats }) => mountSelStats(o.el, $("[data-sel-stats]"), ch));
+  }
 
   // ---- events ----
   root.addEventListener("click", (e) => {
@@ -254,12 +288,18 @@ ${
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
+      if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
+      if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
       if (it.c) return void (group(null), act("cmd", it.c));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
     }
     if (t.closest(".pane, .sheets")) return void act("sheet", t.dataset.g);
+    if (t.dataset.sc) {
+      const st = $(".sheets");
+      return void st.scrollBy({ left: Number(t.dataset.sc) * st.clientWidth * 0.8, behavior: "smooth" });
+    }
     if (t.dataset.z) {
       return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
     }
@@ -335,6 +375,27 @@ ${
     if (!pane) return;
     if (pane.dataset.off) delete pane.dataset.off;
     else pane.dataset.off = "1";
+    sync();
+  }
+  let navController = null;
+  async function navToggle(openToTab) {
+    const np = $(".nav-pane");
+    if (!np) return;
+    // Ctrl+F (openToTab) always shows the pane; only the View button toggles it closed.
+    const opening = np.hidden || !!openToTab;
+    np.hidden = !opening;
+    if (opening) {
+      if (!navController) {
+        const { mountNavPane } = await import("../docx-nav.js");
+        const actNav = async (op, arg) => {
+          const r = await act(op, arg);
+          return r && (typeof r === "string" ? JSON.parse(r) : r);
+        };
+        navController = mountNavPane({ pane: np, el: o.el, act: actNav });
+      }
+      if (openToTab === "Results") navController.focusSearch();
+      else if (openToTab) navController.switchTo(openToTab, true);
+    }
     sync();
   }
   function selectTab(name, focus) {
@@ -418,6 +479,17 @@ ${
       n.focus();
     }
   });
+  if (o.format === "docx" && full) {
+    const ctrlFHandler = (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f" && root.isConnected) {
+        e.preventDefault();
+        e.stopPropagation();
+        void navToggle("Results");
+      }
+    };
+    document.addEventListener("keydown", ctrlFHandler, true);
+    root._ctrlFCleanup = () => document.removeEventListener("keydown", ctrlFHandler, true);
+  }
   let cur = null;
   function rove() {
     const l = $$(".rbn .rb").filter((b) => !b.hidden && !b.disabled && b.offsetParent);
@@ -425,9 +497,10 @@ ${
     for (const b of $$(".rbn .rb")) b.tabIndex = b === cur ? 0 : -1;
   }
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
-  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, [role=tab][data-t]") && e.preventDefault());
+  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .sn, [role=tab][data-t]") && e.preventDefault());
   const rv = new MutationObserver(rove);
-  typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove())).observe(root);
+  typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow())).observe(root);
+  $(".sheets")?.addEventListener("scroll", sheetOverflow, { passive: true });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
 
   // search box → the same find-open / find-query / find-next ops the Rust bar uses
@@ -525,6 +598,99 @@ ${
     if (pl) pl.dataset.sig = "";
     sync();
   }
+  // Reopen the thumbnail renderer on the current bytes (after a delete, duplicate, undo or redo).
+  async function refreshThumbs() {
+    const d = o.el._d;
+    if (!thumbs || !d || !edit) return;
+    thumbs.start(await d.save(), docName);
+    const pl = $(".pl");
+    if (pl) pl.dataset.sig = "";
+    sync();
+  }
+  // ---- Slide Sorter: the thumbnail list laid out as a grid over the whole canvas ----
+  function setView(next) {
+    if (!thumbs || next === view) return;
+    view = next;
+    const sorter = view === "sorter";
+    root.dataset.view = view;
+    stage.inert = sorter;
+    $(".pl").dataset.grid = sorter ? "1" : "";
+    if (sorter) {
+      // Edits made in Normal view are not in the thumbnails the renderer cached.
+      if (dirty) refreshThumbs().catch((e) => console.error("refreshThumbs", e && e.message || e));
+      sync();
+      $(".pane").tabIndex = -1;
+      $(".pane").focus({ preventScroll: true });
+    } else {
+      sync();
+      host().focus && host().focus({ preventScroll: true });
+    }
+  }
+  root.addEventListener("dblclick", (e) => {
+    const b = view === "sorter" && e.target.closest && e.target.closest(".pane button[data-g]");
+    if (!b) return;
+    act("sheet", b.dataset.g);
+    setView("normal");
+  });
+  root.addEventListener(
+    "keydown",
+    (e) => {
+      if (view !== "sorter") {
+        // Normal view: Ctrl/Cmd+A, Ctrl/Cmd+G and Ctrl/Cmd+Shift+G reach the pptx
+        // editor even when focus sits in the ribbon — e.g. on a ribbon button, whose
+        // keydown never reaches the element's onkeydown shell handler (#713). The
+        // chrome table carries these pptx-only (xlsx keeps Ctrl+G for Go To), and
+        // form controls / open menus keep their native meaning. Capture +
+        // stopPropagation also keeps the shell from running the command a second
+        // time when focus is on the canvas itself.
+        if (o.format === "pptx" && edit) {
+          const t = e.target;
+          const mod = e.ctrlKey || e.metaKey;
+          const k = typeof e.key === "string" ? e.key.toLowerCase() : "";
+          if (mod && !e.altKey && (k === "a" || k === "g") && (!t.closest || !t.closest("input, textarea, select, .fm, .dm"))) {
+            const cmd = k === "g" ? (e.shiftKey ? "home.ungroup" : "home.group") : e.shiftKey ? null : "home.select-all";
+            if (cmd) {
+              e.preventDefault();
+              e.stopPropagation();
+              act("cmd", cmd);
+            }
+          }
+        }
+        return;
+      }
+      const t = e.target;
+      if (t.closest && t.closest("input, textarea, select, .rbn, .tabs, .fm, .dm")) return;
+      const items = [...$(".pl").children];
+      const at = items.findIndex((b) => b.getAttribute("aria-current") === "true");
+      const go = (i) => {
+        const b = items[Math.max(0, Math.min(items.length - 1, i))];
+        if (!b) return;
+        act("sheet", b.dataset.g);
+        b.focus({ preventScroll: true });
+      };
+      const cols = items.filter((b) => b.offsetTop === (items[0] || {}).offsetTop).length || 1;
+      const mod = e.ctrlKey || e.metaKey;
+      let handled = true;
+      if (e.altKey) handled = false; // Alt+arrows reorder (thumb-drag.js)
+      else if (e.key === "Escape" || e.key === "Enter") setView("normal");
+      else if (!mod && e.key === "ArrowRight") go(at + 1);
+      else if (!mod && e.key === "ArrowLeft") go(at - 1);
+      else if (!mod && e.key === "ArrowDown") go(at + cols);
+      else if (!mod && e.key === "ArrowUp") go(at - cols);
+      else if (!mod && e.key === "Home") go(0);
+      else if (!mod && e.key === "End") go(items.length - 1);
+      else if (edit && !mod && (e.key === "Delete" || e.key === "Backspace")) items.length > 1 && act("cmd", "home.delete-slide");
+      else if (edit && mod && e.key.toLowerCase() === "d") act("cmd", "insert.duplicate-slide");
+      else if (edit && mod && e.key.toLowerCase() === "z") act("cmd", e.shiftKey ? "edit.redo" : "edit.undo");
+      else if (edit && mod && e.key.toLowerCase() === "y") act("cmd", "edit.redo");
+      else handled = false;
+      if (handled) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true,
+  );
   thumbs && $(".pl") && attachThumbDrag($(".pl"), { enabled: () => edit && !!o.el._d, move: (a, b) => void moveSlide(a, b).catch((e) => console.error("moveSlide", e && e.message || e)) });
   const thumbSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => thumbs && $$(".pl .th[data-live]").forEach((b) => thumbs.fit(b)));
   thumbs && $(".pl") && thumbSize && thumbSize.observe($(".pl"));
@@ -557,6 +723,8 @@ ${
     o.el.shellAction = async (op, arg) => {
       const r = await shell(op, arg);
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
+      // Delete, duplicate, undo and redo change the slide list the sorter's thumbnails were rendered from.
+      if (op === "cmd" && view === "sorter" && arg !== "file.save") await refreshThumbs();
       return r;
     };
   }
@@ -677,6 +845,8 @@ ${
       thumbSize && thumbSize.disconnect();
       thumbs && thumbs.stop();
       removeEventListener("beforeunload", warn);
+      root._ctrlFCleanup && root._ctrlFCleanup();
+      navController && navController.destroy();
       mo.disconnect();
       rv.disconnect();
       root.remove();

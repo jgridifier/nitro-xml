@@ -374,6 +374,7 @@ impl Handle {
                 .unwrap_or_default(),
             state.active as u32,
         );
+        self.shell.set_tab_colors(state.tab_colors_by_index());
         // Seed shell zoom from sheet zoomScale (upstream grid-view.ts).
         self.shell.set_zoom(state.active_view_zoom());
         state.set_zoom_pct(self.shell.zoom_pct);
@@ -648,6 +649,35 @@ impl Handle {
     #[wasm_bindgen(js_name = shellAction)]
     pub fn shell_action(&mut self, op: &str, arg: &str) -> Result<String, JsValue> {
         // Host snapshots are independent of chrome generation and never create edit commands.
+        // Navigation pane headings (#607): early-return before ShellAction::parse so the
+        // string comparison is never DCE'd by LTO. Returns {"headings": [...]} JSON.
+        if op == "nav-headings" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let mut completed = false;
+            if let Some(docx) = self.docx.as_mut() {
+                // The viewer opens only the first page's body; headings need the whole document.
+                if docx.edit.is_none() && !docx.viewer_model_complete() {
+                    completed = docx
+                        .flush_pending_body(bytes.as_ref())
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    if docx.session.body_truncated {
+                        completed |= docx
+                            .session
+                            .ensure_body_complete(bytes.as_ref())
+                            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    }
+                }
+            }
+            if completed {
+                self.resync_docx_shell_diagnostics();
+            }
+            let headings = self
+                .docx
+                .as_ref()
+                .map(|d| d.nav_headings_json())
+                .unwrap_or_else(|| serde_json::json!([]));
+            return Ok(serde_json::json!({ "headings": headings }).to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
@@ -1443,7 +1473,7 @@ impl Handle {
             process_frame(self);
         }
         if self.xlsx.is_none() {
-            return self.editor_key_office(key, ctrl, meta, alt);
+            return self.editor_key_office(key, ctrl, meta, alt, shift);
         }
         let xlsx = self
             .xlsx
@@ -1614,6 +1644,7 @@ impl Handle {
         ctrl: bool,
         meta: bool,
         alt: bool,
+        shift: bool,
     ) -> Result<String, JsValue> {
         let mut moved = false;
         let handled = if let Some(pptx) = self.pptx.as_mut() {
@@ -1625,7 +1656,7 @@ impl Handle {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
             match docx
-                .type_key(key, ctrl, meta, alt)
+                .type_key(key, ctrl, meta, alt, shift)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?
             {
                 crate::docx_edit::KeyOutcome::Ignored => false,
@@ -1702,8 +1733,9 @@ impl Handle {
         let Some(xlsx) = self.xlsx.as_ref() else {
             return;
         };
-        let tabs = xlsx
-            .sheets_json()
+        let sheets = xlsx.sheets_json();
+        let colors = xlsx.tab_colors_by_index();
+        let tabs = sheets
             .as_array()
             .map(|arr| {
                 arr.iter()
@@ -1716,6 +1748,7 @@ impl Handle {
             })
             .unwrap_or_default();
         let active = xlsx.active as u32;
+        self.shell.set_tab_colors(colors);
         self.shell.set_tabs(tabs, active);
     }
 
@@ -1835,6 +1868,7 @@ impl Handle {
             self.sync_office_tabs();
             process_frame(self);
             self.shell.touch_chrome_rest();
+            let k = self.docx.as_mut().and_then(|d| d.caret_json()).or(k);
             let mut payload =
                 serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
                     .unwrap_or_else(|_| serde_json::json!({}));
@@ -2040,6 +2074,7 @@ impl Handle {
             self.sync_office_tabs();
             process_frame(self);
             self.shell.touch_chrome_rest();
+            let k = self.docx.as_mut().and_then(|d| d.caret_json()).or(k);
             let mut payload =
                 serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
                     .unwrap_or_else(|_| serde_json::json!({}));
@@ -2066,7 +2101,15 @@ impl Handle {
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Applied { structure: s }) => {
                         structure = s;
                     }
-                    Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) | Err(_) => {}
+                    Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) => {}
+                    // A rule that cannot be authored (e.g. a partial clear of a formula rule) must say so.
+                    Err(e) if id.starts_with("home.cf-") => {
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "cf_failed",
+                            e.to_string(),
+                        )));
+                    }
+                    Err(_) => {}
                 }
             } else if self.pptx.is_some() || self.docx.is_some() {
                 match self.dispatch_office_command(id)? {
@@ -2668,6 +2711,22 @@ mod tests {
         let x = h.xlsx.as_mut().expect("xlsx");
         assert!(x.cell_values(&bytes, 0, "not a range", 10).is_err());
         assert!(x.cell_values(&bytes, 9, "A1", 10).is_err());
+    }
+
+    #[test]
+    fn catches_host_selection_formula_without_cached_value_blank() {
+        // Catches: getSelection() returning null for a formula without a cached value (openpyxl output, fullCalcOnLoad) instead of its computed value (#680).
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/agent-generated/openpyxl.xlsx").to_vec(),
+        );
+        h.open_document("openpyxl.xlsx").expect("open");
+        let v: serde_json::Value =
+            serde_json::from_str(&h.shell_action("host-selection", "0\tB3").expect("sel"))
+                .expect("json");
+        assert_eq!(
+            v,
+            serde_json::json!({"values": [[42.0]], "truncated": false})
+        );
     }
 
     #[test]

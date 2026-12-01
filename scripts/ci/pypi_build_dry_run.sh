@@ -10,6 +10,9 @@ if ! command -v maturin >/dev/null 2>&1; then
   export PATH="${HOME}/.local/bin:${PATH}"
 fi
 
+# test_read_api.py streams the on-demand (gitignored) cells_1m fixture.
+python3 "$ROOT/fixtures/gen/generate.py" --id gen-xlsx-cells-1m
+
 cd "$PY"
 VENV="$PY/.venv"
 if [[ ! -d "$VENV" ]]; then

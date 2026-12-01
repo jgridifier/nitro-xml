@@ -12,6 +12,7 @@ use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditE
 use serde_json::Value;
 
 use crate::address::{parse_range, MAX_COL, MAX_ROW};
+use crate::cf::author::CfOp;
 use crate::formula_translate::translate_formula;
 use crate::model::{ActiveWorksheet, CellRange, DumpCell, DumpCellValue};
 use crate::numfmt::{parse_cell_input, CellValue, FormatOptions};
@@ -426,5 +427,44 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
             patch_range(h, sheet, &range, &patch)?;
             Ok(ChangeSet::new(ChangeKind::Format, "applyStyle").with_sheet(sheet))
         }),
+    );
+    // Conditional formatting authoring (#618): one undo step per rule.
+    registry.register(
+        Command::stub("addConditionalFormat", "addConditionalFormat").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = arg_u32(args, "sheet")?;
+            let text = |key: &str| {
+                args.get(key)
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned)
+                    .ok_or_else(|| EditError::Other {
+                        message: format!("addConditionalFormat missing {key}"),
+                    })
+            };
+            h.cf_apply(
+                sheet,
+                CfOp::Add {
+                    range: text("range")?,
+                    preset: text("preset")?,
+                },
+            )
+            .map_err(|message| EditError::Other { message })?;
+            Ok(ChangeSet::new(ChangeKind::Format, "addConditionalFormat").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("clearConditionalFormats", "clearConditionalFormats").with_runner(
+            |host, args| {
+                let h = host_mut(host)?;
+                let sheet = arg_u32(args, "sheet")?;
+                let range = args
+                    .get("range")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned);
+                h.cf_apply(sheet, CfOp::Clear { range })
+                    .map_err(|message| EditError::Other { message })?;
+                Ok(ChangeSet::new(ChangeKind::Format, "clearConditionalFormats").with_sheet(sheet))
+            },
+        ),
     );
 }

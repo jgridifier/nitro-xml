@@ -225,10 +225,7 @@ impl<'a> ZipPackage<'a> {
         Self::from_archive(archive, limits)
     }
 
-    fn from_archive(
-        archive: ZipArchive<Backing<'a>>,
-        limits: ZipLimits,
-    ) -> Result<Self, ZipError> {
+    fn from_archive(archive: ZipArchive<Backing<'a>>, limits: ZipLimits) -> Result<Self, ZipError> {
         let mut found: Vec<(String, usize, u64, u64)> = Vec::new();
         for index in 0..archive.len() {
             let file = archive.by_index_data(index).map_err(invalid)?;

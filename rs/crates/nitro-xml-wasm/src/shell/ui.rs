@@ -40,6 +40,19 @@ impl ShellUi {
             "caseSensitive": state.find.case_sensitive,
             "matchEntire": state.find.match_entire,
         });
+        find.as_object_mut().unwrap().insert(
+            "matches".into(),
+            Value::Array(
+                state
+                    .find
+                    .matches
+                    .iter()
+                    .map(
+                        |m| json!({ "sheet": m.sheet, "row": m.row, "col": m.col, "text": m.text }),
+                    )
+                    .collect(),
+            ),
+        );
         if let Some(m) = state.find.current() {
             find.as_object_mut().unwrap().insert(
                 "current".into(),

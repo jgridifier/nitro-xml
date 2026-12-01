@@ -118,6 +118,10 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane button[aria-current=true] .th{border:2px solid var(--acc)}
 .pane button[aria-current=true] .n{color:var(--acc);font-weight:600}
 .pane .tt{display:none}
+.pane button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.prs{flex:none;width:5px;margin-left:-3px;z-index:2;cursor:col-resize;touch-action:none;background:transparent}
+.prs:hover,.prs:focus-visible,.prs:active{background:var(--acc)}
+.prs[hidden],.ox[data-view=sorter] .prs{display:none}
 /* Slide Sorter: the thumbnail list becomes a wrapping grid over the whole canvas. */
 .ox[data-view=sorter] .stage{visibility:hidden}
 .ox[data-view=sorter] .pane{position:absolute;inset:0;z-index:3;display:block;width:auto;padding:16px 20px;background:var(--canvas);border:0;outline:0}

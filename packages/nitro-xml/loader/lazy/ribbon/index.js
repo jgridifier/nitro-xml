@@ -112,7 +112,7 @@ ${
     : ""
 }
 <div class="body" role="main" aria-label="${esc(app.name)} document">
-  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails" hidden><h2>Slides</h2><div class="pl" role="list"></div></aside>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails" hidden><h2>Slides</h2><div class="pl" role="list"></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0" hidden></div>` : ""}
   <div class="stage"><div class="over" hidden></div></div>
 </div>
 <div class="foot" role="region" aria-label="Status">
@@ -215,6 +215,7 @@ ${
       }
       [...pane.children].forEach((b, i) => (i === at ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current")));
       pane.closest(".pane").hidden = view === "sorter" ? tb.length < 1 : tb.length < 2 || !!pane.closest(".pane").dataset.off;
+      $(".prs").hidden = pane.closest(".pane").hidden || view === "sorter";
       if (view === "sorter" && pane.children[at]) pane.children[at].scrollIntoView({ block: "nearest" });
     }
     const sheets = $(".sheets");
@@ -265,7 +266,12 @@ ${
       if (it.c) return void (group(null), act("cmd", it.c));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
     }
-    if (t.closest(".pane, .sheets")) return void act("sheet", t.dataset.g);
+    if (t.closest(".pane, .sheets")) {
+      act("sheet", t.dataset.g);
+      // Rail buttons take focus on click (pointerdown is cancelled to keep the editor focused), so arrows work next.
+      if (view !== "sorter" && t.closest(".pane")) t.focus({ preventScroll: true });
+      return;
+    }
     if (t.dataset.z) {
       return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
     }
@@ -559,6 +565,43 @@ ${
       host().focus && host().focus({ preventScroll: true });
     }
   }
+  // Rail width: drag the separator, or focus it and use Left/Right (Home/End for the limits).
+  {
+    const prs = $(".prs");
+    const pane = $(".pane");
+    if (prs && pane) {
+      const set = (w) => {
+        const v = Math.round(Math.max(120, Math.min(420, w)));
+        pane.style.width = v + "px";
+        prs.setAttribute("aria-valuenow", String(v));
+        thumbs && $$(".pl .th[data-live]").forEach((b) => thumbs.fit(b));
+      };
+      prs.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        prs.setPointerCapture(e.pointerId);
+        const x0 = e.clientX;
+        const w0 = pane.getBoundingClientRect().width;
+        const mv = (m) => set(w0 + m.clientX - x0);
+        const up = () => {
+          prs.removeEventListener("pointermove", mv);
+          prs.removeEventListener("pointerup", up);
+          prs.removeEventListener("pointercancel", up);
+        };
+        prs.addEventListener("pointermove", mv);
+        prs.addEventListener("pointerup", up);
+        prs.addEventListener("pointercancel", up);
+      });
+      prs.addEventListener("keydown", (e) => {
+        const w = pane.getBoundingClientRect().width;
+        const to = e.key === "ArrowRight" ? w + 16 : e.key === "ArrowLeft" ? w - 16 : e.key === "Home" ? 120 : e.key === "End" ? 420 : null;
+        if (to === null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        set(to);
+      });
+    }
+  }
   root.addEventListener("dblclick", (e) => {
     const b = view === "sorter" && e.target.closest && e.target.closest(".pane button[data-g]");
     if (!b) return;
@@ -569,6 +612,22 @@ ${
     "keydown",
     (e) => {
       if (view !== "sorter") {
+        // Normal view, focus on a rail thumbnail: arrows step the active slide and the canvas follows.
+        const rb = e.target.closest && e.target.closest(".pane button[data-g]");
+        if (rb && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+          const items = [...$(".pl").children];
+          const at = items.indexOf(rb);
+          const to = e.key === "ArrowDown" ? at + 1 : e.key === "ArrowUp" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : null;
+          if (to !== null) {
+            e.preventDefault();
+            e.stopPropagation();
+            const b = items[Math.max(0, Math.min(items.length - 1, to))];
+            act("sheet", b.dataset.g);
+            b.focus({ preventScroll: true });
+            b.scrollIntoView({ block: "nearest" });
+            return;
+          }
+        }
         // Normal view: Ctrl/Cmd+A, Ctrl/Cmd+G and Ctrl/Cmd+Shift+G reach the pptx
         // editor even when focus sits in the ribbon — e.g. on a ribbon button, whose
         // keydown never reaches the element's onkeydown shell handler (#713). The

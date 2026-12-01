@@ -26,6 +26,11 @@ use crate::layout::{
 };
 use crate::review_formatting_display::ReviewDisplayMode;
 
+/// Top-level body blocks a viewer first view parses when the document has no hard page
+/// break to stop at. Roughly the first few pages of a flowing document (about 16 blocks a
+/// page in the 500-page corpus fixture); the full body is parsed right after first paint.
+pub const FIRST_VIEW_BLOCK_CAP: usize = 96;
+
 /// MeasureBatch sizePx sentinels (loader `fillMeasureWidths`; createCanvasMeasurer).
 const SIZE_LINE_HEIGHT: f32 = -1.0;
 const SIZE_ASCENT: f32 = -2.0;
@@ -42,6 +47,9 @@ pub struct PrintSession {
     pub warnings: Vec<String>,
     /// True when [`Self::open_first_view`] stopped before the end of `w:body`.
     pub body_truncated: bool,
+    /// Truncation came from the block cap: the last laid-out page may end mid-flow, so
+    /// it is withheld from paint until the full body lands (see `tick_measure`).
+    truncated_by_block_cap: bool,
     /// Top-level body blocks parsed on the last open / ensure.
     pub blocks_parsed: usize,
     measure_cache: MeasureCache,
@@ -66,9 +74,13 @@ impl PrintSession {
 
     /// Parse only enough body blocks for the first N hard page breaks (viewer TTFV).
     /// Same ownership contract as [`Self::open`]: no retained zip buffer.
-    pub fn open_first_view(bytes: &[u8], max_hard_page_breaks: usize) -> Result<Self, String> {
-        let (loaded, stats) =
-            read_package_first_view(bytes, max_hard_page_breaks).map_err(|e| e.to_string())?;
+    pub fn open_first_view(
+        bytes: &[u8],
+        max_hard_page_breaks: usize,
+        max_blocks: Option<usize>,
+    ) -> Result<Self, String> {
+        let (loaded, stats) = read_package_first_view(bytes, max_hard_page_breaks, max_blocks)
+            .map_err(|e| e.to_string())?;
         Self::from_loaded(loaded, stats)
     }
 
@@ -107,6 +119,7 @@ impl PrintSession {
             chart_color_palettes,
             warnings,
             body_truncated: stats.body_truncated,
+            truncated_by_block_cap: stats.truncated_by_block_cap,
             blocks_parsed,
             measure_cache: MeasureCache::new(),
             measure_pending: Vec::new(),
@@ -227,6 +240,10 @@ impl PrintSession {
                 .and_then(|session| session.result())
             {
                 self.result = result;
+            }
+            if self.truncated_by_block_cap && self.result.pages.len() > 1 {
+                // The prefix ran out mid-page; that page would show a false end of document.
+                self.result.pages.pop();
             }
             self.layout_complete = true;
             self.layout_ready = true;
@@ -541,6 +558,7 @@ mod incremental_layout_tests {
             suppressed: HashSet::new(),
             warnings: Vec::new(),
             body_truncated: false,
+            truncated_by_block_cap: false,
             blocks_parsed,
             measure_cache: MeasureCache::new(),
             measure_pending: Vec::new(),
@@ -570,7 +588,7 @@ mod incremental_layout_tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../fixtures/generated/docx/pages_10.docx");
         let bytes = std::fs::read(&path).expect("pages_10 fixture");
-        let first = PrintSession::open_first_view(&bytes, 1).expect("first view");
+        let first = PrintSession::open_first_view(&bytes, 1, None).expect("first view");
         assert!(first.body_truncated, "expected truncated body");
         let full = PrintSession::open(&bytes).expect("full");
         assert!(!full.body_truncated);
@@ -580,7 +598,7 @@ mod incremental_layout_tests {
             first.blocks_parsed,
             full.blocks_parsed
         );
-        let mut ensured = PrintSession::open_first_view(&bytes, 1).expect("first");
+        let mut ensured = PrintSession::open_first_view(&bytes, 1, None).expect("first");
         assert!(ensured.ensure_body_complete(&bytes).expect("ensure"));
         assert!(!ensured.body_truncated);
         assert_eq!(ensured.blocks_parsed, full.blocks_parsed);
@@ -633,6 +651,50 @@ mod incremental_layout_tests {
         assert!(
             saw_first_page,
             "expected layout_ready with at least one page before layout_complete"
+        );
+    }
+
+    fn lay_out_first_page(session: &mut PrintSession) {
+        let mut measures = MeasureBatch::new();
+        let mut intern = TestIntern::new();
+        for _ in 0..100_000 {
+            session.tick_measure(&mut measures, &mut intern);
+            if session.layout_ready && !session.result.pages.is_empty() {
+                return;
+            }
+            resolve_measures(&mut measures);
+        }
+        panic!("no page became paintable");
+    }
+
+    #[test]
+    fn block_capped_first_view_converges_to_full_model() {
+        // Catches: a document whose hard-page-break limit is not reached parsing every body block before
+        // first paint, and the capped first view leaving a different final pagination.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/pages_100.docx");
+        let bytes = std::fs::read(&path).expect("pages_100 fixture");
+        let mut first =
+            PrintSession::open_first_view(&bytes, usize::MAX, Some(FIRST_VIEW_BLOCK_CAP))
+                .expect("first");
+        assert!(
+            first.body_truncated,
+            "flowing doc must stop at the block cap"
+        );
+        assert_eq!(first.blocks_parsed, FIRST_VIEW_BLOCK_CAP);
+        lay_out_first_page(&mut first);
+        assert!(
+            !first.result.pages.is_empty(),
+            "first view must paint at least one page"
+        );
+
+        assert!(first.ensure_body_complete(&bytes).expect("ensure"));
+        let full = PrintSession::open(&bytes).expect("full");
+        assert!(!first.body_truncated);
+        assert_eq!(
+            serde_json::to_string(&first.model.blocks).unwrap(),
+            serde_json::to_string(&full.model.blocks).unwrap(),
+            "deferred full parse must give the same model, so the same pagination, as a full open"
         );
     }
 }

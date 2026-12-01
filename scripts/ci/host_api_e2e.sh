@@ -88,7 +88,7 @@ PY
 fi
 
 shopt -s nullglob
-scripts=("$ROOT"/scripts/e2e/host-api/*.py)
+scripts=("$ROOT"/scripts/e2e/host-api/*.py "$ROOT"/scripts/e2e/ui/*.spec.py)
 if [[ ${#scripts[@]} -eq 0 ]]; then
   echo "host-api-e2e: no scripts found under scripts/e2e/host-api/*.py" >&2
   if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then

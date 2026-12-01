@@ -371,10 +371,12 @@ pub fn save_xlsx_with_options(
             .zip(&host.sheets)
             .all(|(state, sheet)| *state == sheet.state);
         let calc_only = !host.workbook_dirty && !ids_changed && states_kept;
-        let source = workbook_raw
-            .as_deref()
-            .and_then(|raw| std::str::from_utf8(raw).ok());
-        // A source that is not UTF-8 or has no parseable <workbook> root takes the model rebuild.
+        let source = match workbook_raw.as_deref().map(std::str::from_utf8) {
+            Some(Ok(src)) => Some(src),
+            // Not UTF-8 (e.g. UTF-16): cannot patch in place; the model rebuild re-encodes it.
+            Some(Err(_)) | None => None,
+        };
+        // No parseable <workbook> root also takes the model rebuild (patch_calc_pr returns None).
         let patched = source
             .filter(|_| calc_only)
             .and_then(|src| patch_calc_pr(src, full_calc));

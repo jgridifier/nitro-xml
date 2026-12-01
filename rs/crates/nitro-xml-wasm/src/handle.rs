@@ -1549,7 +1549,20 @@ impl Handle {
         let html = if let Some(pptx) = self.pptx.as_ref() {
             pptx.ribbon_html()
         } else if let Some(docx) = self.docx.as_ref() {
-            docx.ribbon_html()
+            match docx.ribbon_html() {
+                Ok(html) => html,
+                Err(e) => {
+                    // The caret is not on a paragraph, so the strip cannot report pressed state.
+                    // Surface it in the diagnostics panel and keep the previous strip.
+                    let message = format!("ribbon state unavailable: {e}");
+                    if !self.shell.diagnostics.has_message(&message) {
+                        self.shell
+                            .diagnostics
+                            .ingest_warning("ribbon_state", &message, None);
+                    }
+                    self.editor.office_ribbon().to_owned()
+                }
+            }
         } else {
             String::new()
         };
@@ -1817,10 +1830,7 @@ impl Handle {
             "k".into(),
             docx.caret_json().unwrap_or(serde_json::Value::Null),
         );
-        out.insert(
-            "runs".into(),
-            serde_json::json!(docx.caret_runs_json()),
-        );
+        out.insert("runs".into(), serde_json::json!(docx.caret_runs_json()));
         if moved {
             // The ribbon's pressed state follows the caret paragraph and run.
             self.shell.touch_ui();

@@ -96,20 +96,20 @@ impl DocxEditor {
 
     /// Chrome ids of the toggle commands that are on at the caret: the run `dispatch_command`
     /// formats (style-resolved, so a bold heading style presses Bold) and the caret paragraph.
-    pub fn pressed_commands(&self) -> Vec<&'static str> {
+    pub fn pressed_commands(&self) -> Result<Vec<&'static str>, String> {
         let block = self.print.caret.block_index;
         let host = &self.session.host;
-        let run = effective_run_formatting(host, block, self.caret_run);
+        let run = effective_run_formatting(host, block, self.caret_run)?;
         let flag = |k: &str| run.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
         let vertical = run.get("verticalAlign").and_then(|v| v.as_str());
         let underline = run
             .get("underline")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-        let para = host.paragraph(block).ok();
-        let align = para.and_then(|p| p.get("align")).and_then(|v| v.as_str());
+        let para = host.paragraph(block)?;
+        let align = para.get("align").and_then(|v| v.as_str());
         let list_fmt = para
-            .and_then(|p| p.get("numbering"))
+            .get("numbering")
             .and_then(|n| n.get("numId"))
             .and_then(|id| id.as_u64())
             .and_then(|id| host.list_format(id as u32));
@@ -139,7 +139,7 @@ impl DocxEditor {
                 on.push(id);
             }
         }
-        on
+        Ok(on)
     }
 
     pub fn dispatch_command(&mut self, id: &str, args: &Value) -> Result<(), EditError> {

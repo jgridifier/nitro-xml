@@ -582,12 +582,12 @@ impl DocxState {
         Ok(())
     }
 
-    pub fn ribbon_html(&self) -> String {
+    pub fn ribbon_html(&self) -> Result<String, String> {
         let Some(edit) = &self.edit else {
-            return String::new();
+            return Ok(String::new());
         };
-        let pressed = edit.pressed_commands();
-        command_ribbon(
+        let pressed = edit.pressed_commands()?;
+        Ok(command_ribbon(
             "Document",
             &[
                 RibbonItem {
@@ -948,7 +948,7 @@ impl DocxState {
             ],
             OFFICE_TOGGLES,
             &pressed,
-        )
+        ))
     }
 }
 

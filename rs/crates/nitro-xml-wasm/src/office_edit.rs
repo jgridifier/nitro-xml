@@ -619,6 +619,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("docx ribbon")
             .contains("data-g=\"home.caps\""));
     }
 
@@ -654,6 +655,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("docx ribbon")
             .contains("data-g=\"home.double-strike\""));
     }
 
@@ -910,7 +912,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo after");
         assert_eq!(h.save_document().expect("undone after"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.space-before\""));
         assert!(strip.contains("data-g=\"home.space-after\""));
         let pptx = open_editable(PPTX, "slides.pptx");
@@ -974,7 +976,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo hanging");
         assert_eq!(h.save_document().expect("undone hanging"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.hanging-indent\""));
         let home = h
             .docx
@@ -1052,7 +1054,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo first line");
         assert_eq!(h.save_document().expect("undone first line"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.first-line\""));
         let home = h
             .docx
@@ -1153,7 +1155,7 @@ mod tests {
             assert_eq!(h.save_document().expect("undone outdent right"), DOCX);
         }
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.indent-right\""));
         assert!(strip.contains("data-g=\"home.outdent-right\""));
         let home = h
@@ -1280,7 +1282,7 @@ mod tests {
         }
         assert!(restored, "undo did not restore the package");
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.double-underline\""));
         let home = h
             .docx
@@ -1344,7 +1346,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.caps\""));
         let home = h
             .docx
@@ -1409,7 +1411,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.small-caps\""));
         let home = h
             .docx
@@ -1474,7 +1476,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.double-strike\""));
         let home = h
             .docx
@@ -1538,7 +1540,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.hidden\""));
         let home = h
             .docx
@@ -1609,7 +1611,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo expand");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.expand-spacing\""));
         assert!(strip.contains("data-g=\"home.condense-spacing\""));
         let home = h
@@ -1681,7 +1683,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo up");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.scale-up\""));
         assert!(strip.contains("data-g=\"home.scale-down\""));
         let home = h
@@ -1744,7 +1746,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.shading\""));
         let home = h
             .docx
@@ -1807,7 +1809,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.border-bottom\""));
         let home = h
             .docx
@@ -1871,7 +1873,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.border-left\""));
         let home = h
             .docx
@@ -1935,7 +1937,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.border-double\""));
         let home = h
             .docx
@@ -1999,7 +2001,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.border-dash\""));
         let home = h
             .docx
@@ -2063,7 +2065,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.border-dot\""));
         let home = h
             .docx
@@ -2121,7 +2123,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.narrow-margins\""));
         let home = h
             .docx
@@ -2179,7 +2181,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.moderate-margins\""));
         let home = h
             .docx
@@ -2237,7 +2239,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.page-break-before\""));
         let home = h
             .docx
@@ -2296,7 +2298,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.landscape\""));
         let home = h
             .docx
@@ -2354,7 +2356,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.wide-margins\""));
         let home = h
             .docx
@@ -2405,7 +2407,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.page-a4\""));
         let home = h
             .docx
@@ -2456,7 +2458,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.page-legal\""));
         let home = h
             .docx
@@ -2520,7 +2522,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.border-top\""));
         let home = h
             .docx
@@ -2584,7 +2586,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), DOCX);
 
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.border-right\""));
         let home = h
             .docx
@@ -3011,7 +3013,7 @@ mod tests {
         assert_eq!(h.save_document().expect("shrink undone"), grown);
         h.shell_action("cmd", "edit.undo").expect("undo grow");
         assert_eq!(h.save_document().expect("grow undone"), DOCX);
-        let strip = h.docx.as_ref().unwrap().ribbon_html();
+        let strip = h.docx.as_ref().unwrap().ribbon_html().expect("docx ribbon");
         assert!(strip.contains("data-g=\"home.grow-font\""));
         assert!(strip.contains("data-g=\"home.shrink-font\""));
 
@@ -3722,7 +3724,12 @@ mod tests {
         assert!(strip.contains("data-g=\"home.group\""));
         assert!(strip.contains("data-g=\"home.ungroup\""));
         let word = open_editable(DOCX, "pages.docx");
-        let word_strip = word.docx.as_ref().unwrap().ribbon_html();
+        let word_strip = word
+            .docx
+            .as_ref()
+            .unwrap()
+            .ribbon_html()
+            .expect("docx ribbon");
         assert!(!word_strip.contains("home.group"));
         assert!(!word_strip.contains("home.ungroup"));
     }

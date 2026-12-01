@@ -958,28 +958,32 @@ pub fn toggle_first_line_indent(host: &mut DocxHost, block_index: usize) -> Resu
 }
 
 /// Style-resolved run formatting (`bold`, `italic`, `underline`, `verticalAlign`, ...).
-/// Empty object when the paragraph or run does not exist.
-pub fn effective_run_formatting(host: &DocxHost, block_index: usize, run_index: usize) -> Value {
-    let block = host.paragraph(block_index).ok();
+/// Empty object when the paragraph has no such run; an error when the block is not a paragraph.
+pub fn effective_run_formatting(
+    host: &DocxHost,
+    block_index: usize,
+    run_index: usize,
+) -> Result<Value, String> {
+    let block = host.paragraph(block_index)?;
     let style_id = block
-        .and_then(|b| b.get("style"))
+        .get("style")
         .and_then(|v| v.as_str())
         .map(str::to_string);
     let Some(run) = block
-        .and_then(|b| b.get("runs"))
+        .get("runs")
         .and_then(|r| r.as_array())
         .and_then(|runs| runs.get(run_index))
     else {
-        return json!({});
+        return Ok(json!({}));
     };
-    resolve_run_formatting(
+    Ok(resolve_run_formatting(
         run,
         RunFormattingContext {
             paragraph_style_id: style_id,
             paragraph_catalog: host.paragraph_styles.clone(),
             run_catalog: host.character_styles.clone(),
         },
-    )
+    ))
 }
 
 /// Direct `w:caps`, or the style chain when the run does not set it.

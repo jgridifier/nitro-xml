@@ -232,8 +232,9 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `rs/crates/nitro-xml-xlsx/src/view/number_fit.rs` | `src/core/xlsx/ui/grid/number-fit.ts` @ e66aaec | `fitNumber` via `format_value` width option. |
 | `rs/crates/nitro-xml-xlsx/src/view/css_font_family.rs` | `src/core/text/css-font-family.ts` @ e66aaec | Font fallback stacks for measure/CSS. |
 | `parity/visual/xlsx-grid-css.js` | `src/ui/src/xlsx/grid/styles.ts` (`GRID_CSS`) @ e66aaec | Visual-gate stylesheet for `<nitro-xlsx>` host (#150); not shipped in the loader. |
-| `packages/nitro-xml/styles/xlsx-grid.css` | `src/ui/src/xlsx/grid/styles.ts` (`GRID_CSS`) @ e66aaec | Shipped grid stylesheet (`nitro-xml/xlsx-grid.css`); same rules as the visual-gate copy. Not imported by the eager loader. |
-| `packages/nitro-xml/styles/xlsx-grid-css.js` | `src/ui/src/xlsx/grid/styles.ts` (`GRID_CSS`) @ e66aaec | Shipped ESM `GRID_CSS` export (`nitro-xml/xlsx-grid-css.js`); same content. Not imported by the eager loader. |
+| `packages/nitro-xml/styles/xlsx-grid.css` | `src/ui/src/xlsx/grid/styles.ts` (`GRID_CSS`) @ e66aaec | Shipped grid stylesheet (`nitro-xml/xlsx-grid.css`); uses `--nx-*` theme tokens for chrome/selection (#763). Not imported by the eager loader. |
+| `packages/nitro-xml/loader/lazy/xlsx-grid-css.js` | `src/ui/src/xlsx/grid/styles.ts` (`GRID_CSS`) @ e66aaec | Lazy shadow-grid stylesheet adopted by `<nitro-xlsx>` after open (#635, #763); uses `--nx-*` theme tokens. |
+| `packages/nitro-xml/styles/xlsx-grid-css.js` | `src/ui/src/xlsx/grid/styles.ts` (`GRID_CSS`) @ e66aaec | Shipped ESM `GRID_CSS` export (`nitro-xml/xlsx-grid-css.js`); re-exports `loader/lazy/xlsx-grid-css.js`. |
 | `rs/crates/nitro-xml-xlsx/src/render/drawings.rs` | `src/ui/src/xlsx/grid/drawings.ts` @ e66aaec | `.xg-drawings` layer: unsupported placeholders + chart SVG; image object-URL paint deferred to loader. |
 | `rs/crates/nitro-xml-xlsx/src/render/grid.rs` | `src/ui/src/xlsx/grid/grid-view.ts`, `grid-a11y.ts` @ e66aaec | Frame shell + `role=grid`/aria counts/live region (#42); full quadrants TODO(#19). |
 | `rs/crates/nitro-xml-xlsx/src/render/cells.rs` | `src/ui/src/xlsx/grid/cell-layer.ts` @ e66aaec | Stable `cell-A1` host test selectors (#574); Cell DOM command buffer (`paintCell` parity); text geometry packed into one `style` attr; border/editor px via `intern_px` (#30). |
@@ -247,7 +248,7 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `rs/crates/nitro-xml-xlsx/src/render/headers.rs` | `src/ui/src/xlsx/grid/headers.ts`, `pane-chrome.ts` @ e66aaec | Row/column header + corner DOM; `role=rowheader|columnheader` (#42); `place` packs box geometry. |
 | `rs/crates/nitro-xml-xlsx/src/render/geometry.rs` | `src/core/xlsx/ui/grid/geometry.ts` @ e66aaec | Header sizes plus `colAtX` / `rowAtY` / `hit` / `clampedHit` / `scrollToReveal`. |
 | `rs/crates/nitro-xml-xlsx/src/render/viewport.rs` | `src/core/xlsx/layout/viewport.ts` @ e66aaec | `visibleCells` for grid paint culling. |
-| `rs/crates/nitro-xml-xlsx/src/render/selection.rs` | `src/ui/src/xlsx/grid/selection-layer.ts` @ e66aaec | Selection overlay: range outline + active cell (shades/handle deferred). |
+| `rs/crates/nitro-xml-xlsx/src/render/selection.rs` | `src/ui/src/xlsx/grid/selection-layer.ts` @ e66aaec | Selection overlay: shaded ranges with active-cell cutout, range outline, active-cell outline, fill handle and preview (#763). |
 | `rs/crates/nitro-xml-xlsx/src/render/selection_ops.rs` | `src/core/xlsx/ui/grid/selection-ops.ts`, `src/core/xlsx/ui/selection.ts` (`rangeRef`), `src/ui/src/xlsx/grid/grid-commands.ts` (`currentRegionOrAll`), `src/core/xlsx/edit/filter.ts` (`currentRegion`) @ e66aaec | Merge expansion, select/extend, A1 selection refs, current region. Header state kept. |
 | `rs/crates/nitro-xml-xlsx/src/render/navigate.rs` | `src/core/xlsx/layout/navigate.ts`, `src/ui/src/xlsx/grid/grid-selection.ts` @ e66aaec | Arrow navigation (hidden size 0 skipped) and merge far-edge departure. |
 | `rs/crates/nitro-xml-xlsx/src/view/types.rs` | `src/core/xlsx/layout/types.ts` @ e66aaec | `CellView` / `CellItem` view types + JSON dump shape. |

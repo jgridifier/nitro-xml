@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CSS as EMBEDDED } from "../lazy/embedded/style.js";
 import { CSS as RIBBON } from "../lazy/ribbon/style.js";
+import { GRID_CSS } from "../lazy/xlsx-grid-css.js";
 import { THEMES, applyTheme, resolveTheme } from "../lazy/theme.js";
 
 const fake = () => {
@@ -54,5 +55,12 @@ describe("chrome theme tokens", () => {
       assert.ok(RIBBON.includes(`--nx-${t}`), `ribbon CSS does not read --nx-${t}`);
     for (const t of ["ink", "bg-subtle", "border", "accent", "font-sans", "radius"])
       assert.ok(EMBEDDED.includes(`--nx-${t}`), `embedded CSS does not read --nx-${t}`);
+  });
+
+  it("xlsx grid CSS reads --nx-* tokens and drops legacy --xve-* tokens (#763)", () => {
+    // Catches: xlsx grid headers/selection ignoring office/quiet/dark themes via legacy --xve-* vars.
+    assert.equal(GRID_CSS.includes("--xve-"), false, "xlsx grid CSS still references --xve-*");
+    for (const t of ["ink", "ink-muted", "bg", "bg-subtle", "border", "accent", "accent-contrast", "sel", "font-sans", "radius"])
+      assert.ok(GRID_CSS.includes(`--nx-${t}`), `xlsx grid CSS does not read --nx-${t}`);
   });
 });

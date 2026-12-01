@@ -131,3 +131,33 @@ pub fn ribbon_icon_svg(path: &str, size: u32, icon_name: &str) -> String {
         d = path,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chrome::ribbon::{all_ribbon_command_ids, all_ribbon_menu_labels};
+
+    #[test]
+    fn catches_every_ribbon_command_maps_to_non_placeholder_icon() {
+        // Catches: any ribbon button, menu item, or launcher missing from command_icon or falling back to caret.
+        let caret = icon_path("caret").expect("caret icon");
+        let missing: Vec<&str> = all_ribbon_command_ids()
+            .into_iter()
+            .filter(|id| match command_icon(id) {
+                None => true,
+                Some(p) => p == caret,
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "ribbon commands missing real icons in ribbon_icons::command_icon: {missing:?}"
+        );
+        for lbl in all_ribbon_menu_labels() {
+            let p = menu_icon(lbl);
+            assert!(
+                p.is_some() && p != Some(caret),
+                "ribbon menu {lbl:?} missing real icon in ribbon_icons::menu_icon"
+            );
+        }
+    }
+}

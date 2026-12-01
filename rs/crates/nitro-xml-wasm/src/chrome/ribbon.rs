@@ -866,6 +866,52 @@ pub fn ribbon_html(chrome: &EditorChrome) -> String {
 }
 
 #[cfg(test)]
+pub(super) fn all_ribbon_command_ids() -> Vec<&'static str> {
+    let mut ids = Vec::new();
+    for g in HOME_GROUPS {
+        for c in g.controls {
+            if matches!(c.kind, ControlKind::Stack) {
+                for sc in STACK_CLIP {
+                    if let Some(id) = sc.command {
+                        ids.push(id);
+                    }
+                }
+            } else if !matches!(c.kind, ControlKind::Select) {
+                if let Some(id) = c.command {
+                    ids.push(id);
+                }
+            }
+            for entry in c.menu {
+                if let MenuEntry::Cmd(id) = entry {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids.extend_from_slice(&[
+        "home.font-settings",
+        "home.alignment-settings",
+        "home.number-settings",
+    ]);
+    ids
+}
+
+#[cfg(test)]
+pub(super) fn all_ribbon_menu_labels() -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    for g in HOME_GROUPS {
+        for c in g.controls {
+            if matches!(c.kind, ControlKind::Menu) {
+                if let Some(lbl) = c.label {
+                    labels.push(lbl);
+                }
+            }
+        }
+    }
+    labels
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::chrome::EditorChrome;

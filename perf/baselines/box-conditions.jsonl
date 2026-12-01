@@ -104,3 +104,11 @@
 {"timestamp":"2026-11-12T20:02:38.255Z","free_mem_mb":10035,"swap_used_mb":0,"loadavg_1m":4.86,"loadavg_5m":4.39,"loadavg_15m":3.68,"fixture_id":"docx-S","mode":"warm","cpu":1}
 {"timestamp":"2026-11-13T00:40:08.274Z","free_mem_mb":9240,"swap_used_mb":0,"loadavg_1m":2.8,"loadavg_5m":2.19,"loadavg_15m":1.77,"fixture_id":"xlsx-S","mode":"cold","cpu":1}
 {"timestamp":"2026-11-13T00:40:24.977Z","free_mem_mb":9006,"swap_used_mb":0,"loadavg_1m":3.17,"loadavg_5m":2.31,"loadavg_15m":1.82,"fixture_id":"xlsx-M","mode":"cold","cpu":1}
+{"timestamp":"2026-12-01T03:03:45.544Z","free_mem_mb":10222,"swap_used_mb":0,"loadavg_1m":8.16,"loadavg_5m":4.7,"loadavg_15m":3.57,"fixture_id":"xlsx-S","mode":"cold","cpu":1}
+{"timestamp":"2026-12-01T03:04:00.995Z","free_mem_mb":10185,"swap_used_mb":0,"loadavg_1m":6.64,"loadavg_5m":4.58,"loadavg_15m":3.56,"fixture_id":"xlsx-M","mode":"cold","cpu":1}
+{"timestamp":"2026-12-01T04:19:40.590Z","free_mem_mb":6412,"swap_used_mb":0,"loadavg_1m":5.05,"loadavg_5m":4.35,"loadavg_15m":3.64,"fixture_id":"docx-S","mode":"cold","cpu":1}
+{"timestamp":"2026-12-01T04:20:06.075Z","free_mem_mb":6405,"swap_used_mb":0,"loadavg_1m":5.24,"loadavg_5m":4.47,"loadavg_15m":3.69,"fixture_id":"docx-M","mode":"cold","cpu":1}
+{"timestamp":"2026-12-01T04:20:48.958Z","free_mem_mb":8409,"swap_used_mb":0,"loadavg_1m":4.2,"loadavg_5m":4.28,"loadavg_15m":3.66,"fixture_id":"pptx-S","mode":"cold","cpu":1}
+{"timestamp":"2026-12-01T04:21:15.846Z","free_mem_mb":9697,"swap_used_mb":0,"loadavg_1m":3.85,"loadavg_5m":4.21,"loadavg_15m":3.66,"fixture_id":"pptx-M","mode":"cold","cpu":1}
+{"timestamp":"2026-12-01T04:23:12.006Z","free_mem_mb":10347,"swap_used_mb":0,"loadavg_1m":1.8,"loadavg_5m":3.35,"loadavg_15m":3.41,"fixture_id":"xlsx-S","mode":"warm","cpu":1}
+{"timestamp":"2026-12-01T04:23:39.089Z","free_mem_mb":9714,"swap_used_mb":0,"loadavg_1m":1.76,"loadavg_5m":3.21,"loadavg_15m":3.36,"fixture_id":"xlsx-M","mode":"warm","cpu":1}

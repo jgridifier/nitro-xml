@@ -16,13 +16,16 @@
 //!   `SourceIndex.actual`. Names are stored without one leading `/`.
 
 mod error;
+mod range;
 
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use ::zip::ZipArchive;
 
 pub use error::ZipError;
+use range::RangeReader;
+pub use range::{Bytes, RangeSource};
 
 /// Largest accepted compressed package (upstream parity).
 pub const MAX_INPUT_BYTES: u64 = 50 * 1024 * 1024;
@@ -114,9 +117,33 @@ fn exceeds_compression_ratio(
         && uncompressed > compressed.saturating_mul(ratio)
 }
 
+/// Where the archive bytes come from: a full in-memory buffer or a random-access source.
+enum Backing<'a> {
+    Memory(Cursor<&'a [u8]>),
+    Range(RangeReader<'a>),
+}
+
+impl Read for Backing<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Memory(r) => r.read(buf),
+            Self::Range(r) => r.read(buf),
+        }
+    }
+}
+
+impl Seek for Backing<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Memory(r) => r.seek(to),
+            Self::Range(r) => r.seek(to),
+        }
+    }
+}
+
 /// An opened zip package. Parts are inflated on demand by [`ZipPackage::read`].
 pub struct ZipPackage<'a> {
-    archive: ZipArchive<Cursor<&'a [u8]>>,
+    archive: ZipArchive<Backing<'a>>,
     /// One entry per normalised name, in first-occurrence archive order.
     entries: Vec<Entry>,
     /// Exact name to position in `entries`.
@@ -173,8 +200,31 @@ impl<'a> ZipPackage<'a> {
                 actual: bytes.len() as u64,
             });
         }
-        let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(invalid)?;
+        let archive = ZipArchive::new(Backing::Memory(Cursor::new(bytes))).map_err(invalid)?;
+        Self::from_archive(archive, limits)
+    }
 
+    /// Opens a package from a random-access source: reads the end-of-central-directory record and
+    /// the central directory (ZIP64 included), then fetches each part by offset on demand. The
+    /// same limits as [`Self::open_with_limits`] apply.
+    pub fn open_range(source: &'a dyn RangeSource, limits: ZipLimits) -> Result<Self, ZipError> {
+        let mut reader = RangeReader::new(source)?;
+        let total = reader.total_len();
+        if total > limits.max_input_bytes {
+            return Err(ZipError::InputTooLarge {
+                limit: limits.max_input_bytes,
+                actual: total,
+            });
+        }
+        reader.check_directory()?;
+        let archive = ZipArchive::new(Backing::Range(reader)).map_err(invalid)?;
+        Self::from_archive(archive, limits)
+    }
+
+    fn from_archive(
+        mut archive: ZipArchive<Backing<'a>>,
+        limits: ZipLimits,
+    ) -> Result<Self, ZipError> {
         let mut found: Vec<(String, usize, u64, u64)> = Vec::new();
         for index in 0..archive.len() {
             let file = archive.by_index_raw(index).map_err(invalid)?;

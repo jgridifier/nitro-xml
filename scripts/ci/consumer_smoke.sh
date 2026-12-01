@@ -9,6 +9,7 @@ trap 'rm -rf "$WORK"' EXIT
 export NITRO_CONSUMER_OUT="${NITRO_CONSUMER_OUT:-$ROOT/out/consumer-smoke}"
 mkdir -p "$NITRO_CONSUMER_OUT" "$WORK/app/public/fixtures" "$WORK/packs"
 ( cd packages/nitro-xml-angular && npm ci --no-fund --no-audit && npm run build )
+bash scripts/ci/test_check_publish_names.sh
 node scripts/ci/npm_pack_check.mjs "$NITRO_CONSUMER_OUT"
 (cd packages/nitro-xml && npm pack --pack-destination "$WORK/packs" --json > "$WORK/core-pack.json")
 (cd packages/nitro-xml-react && npm pack --pack-destination "$WORK/packs" --json > "$WORK/react-pack.json")

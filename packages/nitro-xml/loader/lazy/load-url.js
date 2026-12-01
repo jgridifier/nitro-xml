@@ -24,7 +24,9 @@ export function nitroError(el, e) {
 }
 export function abortError(signal) {
   const r = signal && signal.reason;
-  return r && r.name === "AbortError" ? r : new DOMException("The operation was aborted.", "AbortError");
+  const e = r && r.name === "AbortError" ? r : new DOMException("The operation was aborted.", "AbortError");
+  if (!e.code || e.code === DOMException.ABORT_ERR) Object.defineProperty(e, "code", { value: "aborted", configurable: true });
+  return e;
 }
 /** One load's event channel. Progress is coalesced to at most one event per animation frame. */
 function loadEvents(el) {
@@ -167,16 +169,14 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       if (el._ch && h) el._ch.innerHTML = h;
     };
     d.onProgress = (m) => ev.progress(m);
-    // Terminating (via _fatalError) frees the worker even while it is busy parsing.
-    const onAbort = () => { d._fatalError = abortError(signal); d.dispose(); };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    try { await d.open(b, n, { readonly: el._readonly !== false }); }
+    // With a signal, WorkerDocument.open terminates the worker on abort, even while it is busy parsing.
+    try { await d.open(b, n, { readonly: el._readonly !== false, signal }); }
     catch (e) {
       if (signal?.aborted) throw abortError(signal);
       d.dispose();
       throw e;
     }
-    finally { signal?.removeEventListener("abort", onAbort); d.onProgress = null; }
+    finally { d.onProgress = null; }
     guard(signal);
     if (signal) {
       el._clr();
@@ -191,8 +191,9 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
     } finally { el._openingPosition = false; }
     el._tick();
     if (opts.focus || el.autofocus) el._v?.focus();
-    if (await ready(el, d, ev)) {
-      void loaded(el, d, ev).catch((e) => { if (d === el._d) el._fail(e); });
-    }
+    // Milestones follow the first paint; loadBuffer itself resolves as soon as the document is open.
+    void ready(el, d, ev)
+      .then((current) => current && loaded(el, d, ev))
+      .catch((e) => { if (d === el._d) el._fail(e); });
   } catch (e) { throw bail(el, committed ? undefined : signal, e, ev); }
 }

@@ -101,10 +101,12 @@ const keyEv = (type) => (e) => {
 if (!this._d) return;
 const id = KeyId[e.key];
 if (!id) return;
+const corner = e.key === "Home" || e.key === "End";
+if (corner && !((e.ctrlKey || e.metaKey) && this.localName === "nitro-xlsx")) return;
 const arrow = e.key.indexOf("Arrow") === 0 || e.key === "PageUp" || e.key === "PageDown";
 if (arrow && /nitro-(pptx|docx)/.test(this.localName)) return;
 const selectAll = (e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A");
-if (arrow || selectAll) {
+if (arrow || selectAll || corner) {
 e.preventDefault();
 e.stopPropagation();
 }

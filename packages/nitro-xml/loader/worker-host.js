@@ -74,7 +74,9 @@ this._viewerReloadAttempted = false;
 this._editRecoveryAttempted = false;
 this._journal = null;
 checkInputSize(u8.byteLength);
-const opened = await this._openBytes(u8, n, opts);
+const opened = opts.signal
+? await (await import("./lazy/abort.js")).withAbort(this, opts.signal, () => this._openBytes(u8, n, opts))
+: await this._openBytes(u8, n, opts);
 if (!this._ro && /\.(pptx|pptm|potx|potm)$/i.test(n)) await this._ej();
 if (this._ro) {
 void this._ensureOriginalBytes().catch((error) => this.onError?.(error));
@@ -183,7 +185,7 @@ this._events.flushNow();
 for (const [, p] of this._pending) p.reject(new Error("document disposed"));
 this._pending.clear();
 try{this._worker.postMessage({type:"dispose"});}catch{}
-if (this._fatalError) this._worker?.terminate();
+if (this._fatalError || this._aborted) this._worker?.terminate();
 else takePrewarmedWorker(this._worker);
 this._worker=null;
 }

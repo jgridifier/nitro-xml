@@ -162,6 +162,7 @@ export function defineTag(tag: string, ctor: CustomElementConstructor): void;
  * Failed load/save calls also reject with that error. */
 export class ViewerElement extends HTMLElement {
   addEventListener<K extends keyof NitroLoadEventMap>(type: K, listener: (this: ViewerElement, ev: NitroLoadEventMap[K]) => unknown, options?: boolean | AddEventListenerOptions): void;
+  addEventListener<K extends keyof HTMLElementEventMap>(type: K, listener: (this: ViewerElement, ev: HTMLElementEventMap[K]) => unknown, options?: boolean | AddEventListenerOptions): void;
   addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void;
   /** Open a file, optionally at position. Does not steal focus unless `{ focus: true }` or `autofocus`. */
   loadFile(file: Blob, name?: string, opts?: NitroOpenOptions): Promise<void>;
@@ -220,20 +221,17 @@ export interface NitroLoadEventMap {
   "nitro-error": CustomEvent<NitroErrorDetail>;
 }
 export interface NitroOpenOptions {
-  /** Abort the load: the call rejects with `AbortError`, the worker is freed, and the previous
-   * document and position stay on screen. No nitro-error is fired for an abort. */
+  /**
+   * Cancel the open. `loadUrl` aborts the fetch and body read; every loader aborts the worker
+   * parse by terminating the worker (replaced for the next open). The promise rejects with
+   * `name === "AbortError"` (`code: "aborted"`), the previous document and position stay on
+   * screen, and no `error` / `nitro-error` event fires: a user abort is not an error.
+   */
   signal?: AbortSignal;
   /** Applied before the requested frame; does not focus or emit nitro-change. */
   position?: NitroPositionInput;
   /** Opt-in: focus the editor after load. Same as the `autofocus` attribute. */
   focus?: boolean;
-  /**
-   * Cancel the open. `loadUrl` aborts the fetch and body read; every loader aborts the worker
-   * parse by terminating the worker (replaced for the next open). The promise rejects with
-   * `name === "AbortError"` (`code: "aborted"`), the element stays empty and reusable, and no
-   * `error` event fires: a user abort is not an error.
-   */
-  signal?: AbortSignal;
 }
 /** Host-controlled link activation. Clicks include rendered text; shell-only actions may use "". */
 export interface NitroHyperlinkDetail { href: string; text: string; }

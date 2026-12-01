@@ -28,15 +28,30 @@ export function abortError(signal) {
   if (!e.code || e.code === DOMException.ABORT_ERR) Object.defineProperty(e, "code", { value: "aborted", configurable: true });
   return e;
 }
+const scheduleRaf = (fn) =>
+  typeof requestAnimationFrame === "function" ? requestAnimationFrame(fn) : setTimeout(fn, 0);
+const cancelRaf = (id) => {
+  if (!id) return;
+  if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+  else clearTimeout(id);
+};
 /** One load's event channel. Progress is coalesced to at most one event per animation frame. */
 function loadEvents(el) {
-  let pending = null, raf = 0;
-  const flush = () => {
-    if (raf) cancelAnimationFrame(raf);
+  let pending = null, raf = 0, frameBusy = false, frameResetRaf = 0;
+  const markFrame = () => {
+    frameBusy = true;
+    cancelRaf(frameResetRaf);
+    frameResetRaf = scheduleRaf(() => { frameResetRaf = 0; frameBusy = false; });
+  };
+  const emitPending = () => {
+    cancelRaf(raf);
     raf = 0;
     const d = pending;
     pending = null;
-    if (d) emit(el, "nitro-progress", d);
+    if (d) {
+      markFrame();
+      emit(el, "nitro-progress", d);
+    }
   };
   return {
     started: false,
@@ -47,10 +62,27 @@ function loadEvents(el) {
     },
     progress(m) {
       pending = { phase: m.phase, loaded: m.loaded, total: m.total };
-      raf ||= requestAnimationFrame(() => { raf = 0; flush(); });
+      raf ||= scheduleRaf(() => { raf = 0; emitPending(); });
     },
-    flush,
-    cancel() { if (raf) cancelAnimationFrame(raf); raf = 0; pending = null; },
+    async flush(signal) {
+      if (!pending) return;
+      if (frameBusy) {
+        await new Promise((r) => {
+          const onAbort = () => { cancelRaf(id); r(); };
+          const id = scheduleRaf(() => { signal?.removeEventListener("abort", onAbort); r(); });
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+        if (signal?.aborted) return;
+      }
+      emitPending();
+    },
+    cancel() {
+      cancelRaf(raf);
+      cancelRaf(frameResetRaf);
+      raf = frameResetRaf = 0;
+      frameBusy = false;
+      pending = null;
+    },
     emit: (type, detail) => emit(el, type, detail),
   };
 }
@@ -58,7 +90,8 @@ function loadEvents(el) {
 async function ready(el, d, ev) {
   await d.tick();
   if (d !== el._d) return false;
-  ev.flush();
+  await ev.flush();
+  if (d !== el._d) return false;
   ev.emit("nitro-ready", {});
   return true;
 }
@@ -73,7 +106,7 @@ async function loaded(el, d, ev) {
     if (performance.now() > deadline) {
       throw Object.assign(new Error("Document did not finish loading"), { code: "NITRO_TIMEOUT", limit: 120000 });
     }
-    await new Promise((r) => requestAnimationFrame(r));
+    await new Promise((r) => scheduleRaf(r));
   }
   ev.emit("nitro-load", {});
 }
@@ -136,6 +169,8 @@ export async function loadUrl(el, u, opts = {}) {
     checkInputSize(total);
     ev.start(n, total);
     const bytes = await readBody(r, total, ev, signal);
+    await ev.flush(signal);
+    guard(signal);
     await loadBuffer(el, bytes, n, { ...opts, [EV]: ev });
   } catch (e) { throw bail(el, signal, e, ev); }
 }
@@ -170,14 +205,14 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
     };
     d.onProgress = (m) => ev.progress(m);
     // With a signal, WorkerDocument.open terminates the worker on abort, even while it is busy parsing.
-    try { await d.open(b, n, { readonly: el._readonly !== false, signal }); }
-    catch (e) {
-      if (signal?.aborted) throw abortError(signal);
+    try {
+      await d.open(b, n, { readonly: el._readonly !== false, signal });
+      guard(signal);
+    } catch (e) {
       d.dispose();
+      if (signal?.aborted) throw abortError(signal);
       throw e;
-    }
-    finally { d.onProgress = null; }
-    guard(signal);
+    } finally { d.onProgress = null; }
     if (signal) {
       el._clr();
       prev && prev.dispose();

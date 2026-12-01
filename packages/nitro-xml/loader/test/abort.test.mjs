@@ -83,4 +83,23 @@ describe("open abort (#738)", () => {
     await el.loadBuffer(bytes(), "b.docx");
     assert.ok(el.document);
   });
+
+  it("aborting a second load preserves the previous document and emits no error", async () => {
+    const el = new El();
+    await el.loadBuffer(bytes(), "first.docx");
+    const prev = el.document;
+    assert.ok(prev);
+    const ac = new AbortController();
+    hang = true;
+    el.events.length = 0;
+    const p = el.loadBuffer(bytes(), "second.docx", { signal: ac.signal });
+    await new Promise((r) => setTimeout(r, 10));
+    ac.abort();
+    await assert.rejects(p, { name: "AbortError" });
+    hang = false;
+    assert.equal(el.document, prev, "previous document stays live after abort");
+    assert.equal(el.events.filter((e) => e.type === "error" || e.type === "nitro-error").length, 0);
+    prev.dispose();
+    takePrewarmedWorker()?.terminate();
+  });
 });

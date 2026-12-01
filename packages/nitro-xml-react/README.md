@@ -56,6 +56,8 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
 | `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
+| `onProgress` | `(detail: { phase: "download" \| "init" \| "parse" \| "fonts" \| "layout"; loaded: number; total: number }) => void` | Load progress, at most once per animation frame |
+| `onLoad` | `(el: HTMLElement) => void` | Everything is loaded (`onReady` fires earlier on first paint) |
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
 | `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |

@@ -22,7 +22,7 @@ use super::cell_editor::CellEditor;
 use super::commands::{map_chrome_command, MappedCommand, SelectionTarget};
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
-use super::session_calc::{SessionCalculator, StepMode};
+use super::session_calc::{needs_open_calc, SessionCalculator, StepMode};
 
 /// Result of a ribbon, shortcut, or headless chrome command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +48,15 @@ impl EditorSession {
     }
 
     pub fn from_host(host: XlsxHost) -> Self {
+        let mut host = host;
+        // #680: a formula without a cached value (openpyxl output) must show its computed
+        // value from open, not only after the first edit recalculates — otherwise the grid
+        // the editor paints goes blank the moment editing starts. Nothing is marked dirty,
+        // so an unedited save still returns the original bytes (#68).
+        if needs_open_calc(&host) {
+            let mut calc = SessionCalculator::from_host(&host);
+            calc.calculate_on_open(&mut host);
+        }
         let mut registry = CommandRegistry::new();
         register_cell_commands(&mut registry);
         register_fill_commands(&mut registry);
@@ -412,6 +421,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::ConditionalRule;
     use crate::render::{paint_grid_frame_with_hints, EditorPaintHints, GridPaintViewport};
     use crate::styles::style_at;
     use serde_json::json;
@@ -421,6 +431,41 @@ mod tests {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
         std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+
+    fn openpyxl() -> Vec<u8> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/openpyxl.xlsx");
+        std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+    }
+
+    #[test]
+    fn open_computes_unvalued_formula_and_unedited_save_stays_lossless() {
+        // Catches: formulas without a cached value (openpyxl output, fullCalcOnLoad) opening blank in the editor (#680).
+        use crate::model::DumpCellValue;
+        let bytes = openpyxl();
+        let session = EditorSession::open(&bytes).expect("open");
+        let host = session.host();
+        let b3 = host.sheets[0]
+            .cells
+            .iter()
+            .find(|cell| cell.row == 2 && cell.col == 1)
+            .expect("B3");
+        assert_eq!(b3.formula.as_deref(), Some("SUM(B2:B2)"));
+        assert!(
+            matches!(b3.value, DumpCellValue::Number(n) if n == 42.0),
+            "B3 must compute SUM(B2:B2) to 42 on open, got {:?}",
+            b3.value
+        );
+        assert!(
+            !host.is_dirty(),
+            "open-time calc must not mark the host dirty (unedited save stays lossless, #68)"
+        );
+        let saved = session.save(&bytes).expect("save");
+        assert_eq!(
+            saved, bytes,
+            "an unedited save must return the original bytes (#68)"
+        );
     }
 
     #[test]
@@ -479,6 +524,31 @@ mod tests {
             strings.iter().any(|s| s.contains("xg-stale")),
             "paint must mark stale formula cells, classes: {strings:?}"
         );
+    }
+
+    #[test]
+    fn f2_begin_edit_seeds_integer_without_point_zero() {
+        // Catches: F2 seeding `16.0` so typing `9` stored 16.09 instead of 169 (#599).
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let target = SelectionTarget::cell(0, 0, 0);
+        session
+            .apply_raw(
+                "setCellInput",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 0, "text": "16"}),
+            )
+            .expect("set 16");
+        session.begin_edit(&target, None).expect("begin edit");
+        assert_eq!(session.cell().text(), "16");
+        session.cancel_edit();
+        session
+            .apply_raw(
+                "setCellInput",
+                serde_json::json!({"sheet": 0, "row": 0, "col": 0, "text": "2.5"}),
+            )
+            .expect("set 2.5");
+        session.begin_edit(&target, None).expect("begin edit");
+        assert_eq!(session.cell().text(), "2.5");
     }
 
     #[test]
@@ -609,5 +679,199 @@ mod tests {
         session.dispatch_chrome("edit.undo", &target).unwrap();
         assert_eq!((at(&session, 2), at(&session, 3)), ("".into(), "".into()));
         assert_eq!(at(&session, 1), "3");
+    }
+
+    fn cf_part(bytes: &[u8], part: &str) -> String {
+        let mut package = nitro_xml_opc::opc::Package::open(bytes).expect("package");
+        package
+            .text(part)
+            .expect("text")
+            .expect("part exists")
+            .to_owned()
+    }
+
+    fn cf_target(range: &str) -> SelectionTarget {
+        SelectionTarget {
+            sheet: 0,
+            row: 0,
+            col: 0,
+            range: range.into(),
+        }
+    }
+
+    #[test]
+    fn cf_authoring_saves_valid_rules_beside_untouched_ones_and_undoes() {
+        // Catches: Home > Conditional Formatting writing nothing (or rewriting the rules the file
+        // already had), a styled rule saved without its dxf, and undo leaving the rule painted.
+        let bytes = cells_1k();
+        let carried = "<conditionalFormatting sqref=\"B1:T10\"><cfRule type=\"colorScale\" priority=\"1\"><colorScale><cfvo type=\"min\"/><cfvo type=\"max\"/><color rgb=\"FFF8696B\"/><color rgb=\"FF63BE7B\"/></colorScale></cfRule></conditionalFormatting>";
+        let mut session = EditorSession::open(&bytes).expect("open");
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            1
+        );
+
+        session
+            .dispatch_chrome("home.cf-bar-blue", &cf_target("U1:U20"))
+            .expect("data bar");
+        session
+            .dispatch_chrome("home.cf-top10-items", &cf_target("V1:V20"))
+            .expect("top 10");
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            3
+        );
+
+        let saved = session.save(&bytes).expect("save");
+        let sheet = cf_part(&saved, "xl/worksheets/sheet1.xml");
+        assert!(
+            sheet.contains(carried),
+            "carried block must stay byte-identical"
+        );
+        assert!(
+            sheet.contains("sqref=\"U1:U20\"><cfRule type=\"dataBar\" priority=\"2\">"),
+            "{sheet}"
+        );
+        assert!(
+            sheet.contains("type=\"top10\" dxfId=\"0\" priority=\"3\" rank=\"10\""),
+            "{sheet}"
+        );
+        assert!(cf_part(&saved, "xl/styles.xml").contains("<dxfs count=\"1\"><dxf>"));
+
+        let reopened = XlsxHost::open(&saved).expect("reopen");
+        let blocks = &reopened.sheet(0).unwrap().conditional_formats;
+        assert_eq!(blocks.len(), 3);
+        match &blocks[2].rules[0] {
+            ConditionalRule::Top10 { style, .. } => {
+                assert!(style.fill.is_some(), "top 10 must reopen with its fill")
+            }
+            other => panic!("expected top10, got {other:?}"),
+        }
+
+        session
+            .dispatch_chrome("edit.undo", &cf_target("V1"))
+            .expect("undo");
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            2
+        );
+        session
+            .dispatch_chrome("edit.undo", &cf_target("V1"))
+            .expect("undo");
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            1
+        );
+        session
+            .dispatch_chrome("edit.redo", &cf_target("V1"))
+            .expect("redo");
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            2
+        );
+    }
+
+    #[test]
+    fn cf_clear_rules_cuts_the_selection_and_clear_sheet_removes_everything() {
+        // Catches: Clear Rules from Selected Cells leaving the selection coloured, dropping the
+        // part of a rule outside the selection, or Clear Rules from Entire Sheet keeping blocks.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        session
+            .dispatch_chrome("home.cf-clear-selection", &cf_target("B1:T5"))
+            .expect("clear");
+        let saved = session.save(&bytes).expect("save");
+        let sheet = cf_part(&saved, "xl/worksheets/sheet1.xml");
+        assert!(
+            sheet.contains("<conditionalFormatting sqref=\"B6:T10\">"),
+            "{sheet}"
+        );
+
+        session
+            .dispatch_chrome("home.cf-clear-sheet", &cf_target("A1"))
+            .expect("clear sheet");
+        assert!(session
+            .host()
+            .sheet(0)
+            .unwrap()
+            .conditional_formats
+            .is_empty());
+        let saved = session.save(&bytes).expect("save");
+        assert!(!cf_part(&saved, "xl/worksheets/sheet1.xml").contains("conditionalFormatting"));
+        session
+            .dispatch_chrome("edit.undo", &cf_target("A1"))
+            .expect("undo");
+        assert_eq!(
+            session.host().sheet(0).unwrap().conditional_formats.len(),
+            1
+        );
+    }
+
+    #[test]
+    fn fill_down_copies_the_top_row_with_formulas_translated_and_is_one_undo_step() {
+        // Catches: Ctrl+D doing nothing, stepping a lone "Item 1" into a series, or leaving V7:V8 empty.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let text = |s: &EditorSession, r: u32, c: u32| {
+            let t = s.input_text(0, r, c);
+            t.strip_suffix(".0").map_or(t.clone(), str::to_owned)
+        };
+        let set = |s: &mut EditorSession, r: u32, c: u32, t: &str| {
+            s.apply_raw("setCellInput", json!({"sheet":0,"row":r,"col":c,"text":t}))
+                .unwrap();
+        };
+        set(&mut session, 5, 21, "42");
+        set(&mut session, 5, 22, "Item 1");
+        set(&mut session, 5, 23, "=B2+C2");
+        let mut target = SelectionTarget::cell(0, 5, 21);
+        target.range = "V6:X8".into();
+        session.dispatch_chrome("home.fill-down", &target).unwrap();
+        for r in [6, 7] {
+            assert_eq!(text(&session, r, 21), "42");
+            assert_eq!(session.input_text(0, r, 22), "Item 1");
+        }
+        assert_eq!(session.input_text(0, 6, 23), "=B3+C3");
+        assert_eq!(session.input_text(0, 7, 23), "=B4+C4");
+        session.dispatch_chrome("edit.undo", &target).unwrap();
+        assert_eq!(text(&session, 6, 21), "");
+        assert_eq!(text(&session, 5, 21), "42");
+    }
+
+    #[test]
+    fn fill_right_and_one_row_fill_down_copy_from_the_neighbour() {
+        // Catches: Ctrl+R ignored, and Ctrl+D on one cell not copying the cell above.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        session
+            .apply_raw(
+                "setCellInput",
+                json!({"sheet":0,"row":10,"col":1,"text":"=A1"}),
+            )
+            .unwrap();
+        let mut target = SelectionTarget::cell(0, 10, 1);
+        target.range = "B11:D11".into();
+        session.dispatch_chrome("home.fill-right", &target).unwrap();
+        assert_eq!(session.input_text(0, 10, 2), "=B1");
+        assert_eq!(session.input_text(0, 10, 3), "=C1");
+        let below = SelectionTarget::cell(0, 11, 1);
+        session.dispatch_chrome("home.fill-down", &below).unwrap();
+        assert_eq!(session.input_text(0, 11, 1), "=A2");
+    }
+
+    #[test]
+    fn set_cell_block_with_origin_translates_formulas_but_not_text() {
+        // Catches: pasting a copied formula cell as its old references (or as nothing).
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        session
+            .apply_raw(
+                "setCellBlock",
+                json!({"sheet":0,"row":3,"col":20,"fromRow":2,"fromCol":20,
+                       "rows":[["=B2+C2","=$B$2"],["Item 1","7"]]}),
+            )
+            .unwrap();
+        assert_eq!(session.input_text(0, 3, 20), "=B3+C3");
+        assert_eq!(session.input_text(0, 3, 21), "=$B$2");
+        assert_eq!(session.input_text(0, 4, 20), "Item 1");
     }
 }

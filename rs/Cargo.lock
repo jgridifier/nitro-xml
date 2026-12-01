@@ -344,6 +344,7 @@ dependencies = [
 name = "nitro-xml-xlsx"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "libc",
  "memchr",
  "nitro-xml-opc",

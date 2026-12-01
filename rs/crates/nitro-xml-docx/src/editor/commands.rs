@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::edit::drawing::append_inline_picture;
 use crate::edit::format::{
     adjust_left_indent, adjust_right_indent, cycle_line_spacing, effective_character_spacing_twips,
-    effective_run_font_pt, effective_text_scale_percent, set_character_spacing,
+    effective_run_font_pt, effective_text_scale_percent, set_character_spacing, set_line_spacing,
     set_paragraph_align, set_paragraph_style, set_run_formatting, set_text_scale,
     step_office_font_pt, toggle_caps, toggle_double_strike, toggle_double_underline,
     toggle_first_line_indent, toggle_hanging_indent, toggle_page_break_before,
@@ -19,7 +19,8 @@ use crate::edit::format::{
     toggle_paragraph_double_border, toggle_paragraph_left_border, toggle_paragraph_right_border,
     toggle_paragraph_shading, toggle_paragraph_space, toggle_paragraph_top_border,
     toggle_small_caps, toggle_vanish, CHAR_SPACING_LIMIT_TWIPS, CHAR_SPACING_STEP_TWIPS,
-    INDENT_STEP_TWIPS, TEXT_SCALE_MAX_PERCENT, TEXT_SCALE_MIN_PERCENT, TEXT_SCALE_STEP_PERCENT,
+    INDENT_STEP_TWIPS, LINE_DOUBLE, LINE_ONE_HALF, LINE_SINGLE, TEXT_SCALE_MAX_PERCENT,
+    TEXT_SCALE_MIN_PERCENT, TEXT_SCALE_STEP_PERCENT,
 };
 use crate::edit::host::DocxHost;
 use crate::edit::numbering::{apply_numbering, ensure_list_definition, toggle_bullet_list};
@@ -83,6 +84,9 @@ pub const DOCX_EDITOR_COMMANDS: &[CommandMeta] = &[
     word_cmd!("indent-right", "Increase Right Indent", None, true),
     word_cmd!("outdent-right", "Decrease Right Indent", None, true),
     word_cmd!("line-spacing", "Line Spacing", None, true),
+    word_cmd!("line-spacing-single", "Single Line Spacing", None, true),
+    word_cmd!("line-spacing-1-5", "1.5 Line Spacing", None, true),
+    word_cmd!("line-spacing-double", "Double Line Spacing", None, true),
     word_cmd!("border-bottom", "Bottom Border", None, true),
     word_cmd!("border-top", "Top Border", None, true),
     word_cmd!("border-left", "Left Border", None, true),
@@ -487,6 +491,24 @@ impl DocxCommandSurface {
                     vec![EditScope::Workbook],
                     |h| {
                         cycle_line_spacing(h, caret_block)?;
+                        Ok(())
+                    },
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            "line-spacing-single" | "line-spacing-1-5" | "line-spacing-double" => {
+                let twips = match id {
+                    "line-spacing-single" => LINE_SINGLE,
+                    "line-spacing-1-5" => LINE_ONE_HALF,
+                    _ => LINE_DOUBLE,
+                };
+                session.run(
+                    id.to_string(),
+                    ChangeKind::Format,
+                    vec![EditScope::Workbook],
+                    |h| {
+                        set_line_spacing(h, caret_block, twips)?;
                         Ok(())
                     },
                 )?;

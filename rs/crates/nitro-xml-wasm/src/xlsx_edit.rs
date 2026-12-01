@@ -186,6 +186,8 @@ impl XlsxState {
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
         let target = self.selection_target();
+        let id = shift_command_for(id, &target);
+        let id = id.as_str();
         // Insert/Delete Rows/Columns keep the selection on the same cells (the engine shifts it with the content).
         let keep_selection = id
             .starts_with("cells.")
@@ -401,6 +403,15 @@ impl XlsxState {
             let _ = self.nudge_active(-(target.row as i32), -(target.col as i32));
             return Ok(EditorKeyEffect::Handled);
         }
+        if key == " " && !alt && (shift || ctrl || meta) {
+            // Shift+Space: entire row(s); Ctrl+Space: entire column(s); both: the whole sheet.
+            self.tab_trail = None;
+            return Ok(if self.select_lines(shift, ctrl || meta) {
+                EditorKeyEffect::Handled
+            } else {
+                EditorKeyEffect::Ignored
+            });
+        }
         if alt || ctrl || meta {
             return Ok(EditorKeyEffect::Ignored);
         }
@@ -473,6 +484,52 @@ impl XlsxState {
         }
     }
 
+    /// Grow the selection to whole rows (`rows`), whole columns (`cols`) or the whole sheet (both),
+    /// keeping the active cell where it is.
+    fn select_lines(&mut self, rows: bool, cols: bool) -> bool {
+        let active = self.active;
+        let Some(sheet) = self.sheet_mut(active) else {
+            return false;
+        };
+        let current = sheet
+            .view
+            .selection
+            .clone()
+            .unwrap_or_else(|| select_cell(sheet, CellAddress { row: 0, col: 0 }));
+        let range = current
+            .ranges
+            .last()
+            .cloned()
+            .unwrap_or(nitro_xml_xlsx::model::CellRange {
+                start: current.active,
+                end: current.active,
+            });
+        let (r0, r1) = (
+            range.start.row.min(range.end.row),
+            range.start.row.max(range.end.row),
+        );
+        let (c0, c1) = (
+            range.start.col.min(range.end.col),
+            range.start.col.max(range.end.col),
+        );
+        let span = nitro_xml_xlsx::model::CellRange {
+            start: CellAddress {
+                row: if cols { 0 } else { r0 },
+                col: if rows { 0 } else { c0 },
+            },
+            end: CellAddress {
+                row: if cols { MAX_ROW } else { r1 },
+                col: if rows { MAX_COL } else { c1 },
+            },
+        };
+        sheet.view.selection = Some(SheetSelection {
+            active: current.active,
+            anchor: current.anchor,
+            ranges: vec![span],
+        });
+        true
+    }
+
     fn nudge_active(&mut self, d_row: i32, d_col: i32) -> Option<String> {
         let active = self.active;
         let sheet = self.sheet_mut(active)?;
@@ -488,6 +545,22 @@ impl XlsxState {
         sheet.view.selection = Some(next);
         Some(text)
     }
+}
+
+/// Ctrl+Shift+= / Ctrl+- (`cells.insert` / `cells.delete`) act on whole columns when whole columns
+/// are selected and on whole rows otherwise (Excel's Insert/Delete dialog is not built yet).
+fn shift_command_for(id: &str, target: &SelectionTarget) -> String {
+    let verb = match id {
+        "cells.insert" => "insert",
+        "cells.delete" => "delete",
+        _ => return id.to_owned(),
+    };
+    let whole_cols = nitro_xml_xlsx::parse_range(&target.range)
+        .is_some_and(|r| r.start.row == 0 && r.end.row == MAX_ROW && r.end.col < MAX_COL);
+    format!(
+        "cells.{verb}-{}",
+        if whole_cols { "columns" } else { "rows" }
+    )
 }
 
 /// Expand an A1-style style range to cell coords. Large ranges return `None` → full sync.
@@ -887,6 +960,45 @@ mod tests {
             xlsx.selection_ref_now().as_deref(),
             Some("G8"),
             "shell selection_ref must follow host nudge after commit"
+        );
+    }
+
+    #[test]
+    fn catches_shift_space_ctrl_space_and_ctrl_minus_doing_nothing() {
+        // Catches: Shift+Space / Ctrl+Space left the selection on the cell; Ctrl+- / Ctrl+Shift+= (cells.delete / cells.insert) did nothing (#728).
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        xlsx.apply_selection_ref("A7").expect("A7");
+        let eff = xlsx
+            .editor_key(" ", true, false, false, false, false)
+            .expect("shift+space");
+        assert!(matches!(eff, EditorKeyEffect::Handled));
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("7:7"));
+        let a8 = xlsx.edit.as_ref().expect("edit").input_text(0, 7, 0);
+        xlsx.dispatch_chrome("cells.delete").expect("delete");
+        assert_eq!(
+            xlsx.edit.as_ref().expect("edit").input_text(0, 6, 0),
+            a8,
+            "Ctrl+- on a whole row deletes it"
+        );
+        xlsx.apply_selection_ref("A7").expect("A7");
+        xlsx.editor_key(" ", false, true, false, false, false)
+            .expect("ctrl+space");
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("A:A"));
+        let b1 = xlsx.edit.as_ref().expect("edit").input_text(0, 0, 1);
+        xlsx.dispatch_chrome("cells.insert").expect("insert");
+        assert_eq!(
+            xlsx.edit.as_ref().expect("edit").input_text(0, 0, 2),
+            b1,
+            "Ctrl+Shift+= on a whole column inserts a column"
         );
     }
 

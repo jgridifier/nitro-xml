@@ -126,15 +126,6 @@ impl DocxState {
 
     /// Body find over paragraph plain text, including table cells.
     /// Page index comes from the print layout when a block has been placed.
-    pub(crate) fn search_body(
-        &self,
-        query: &str,
-        case_sensitive: bool,
-        match_entire: bool,
-    ) -> Vec<FindMatch> {
-        self.search_body_options(query, case_sensitive, match_entire, None)
-    }
-
     pub(crate) fn search_body_options(
         &self,
         query: &str,
@@ -148,7 +139,7 @@ impl DocxState {
         for para in &paras {
             let sheet = pages.get(&para.block_id).copied().unwrap_or(0);
             (if replacement.is_some() {
-                crate::shell::state::push_replace_hits
+                crate::shell::push_replace_hits
             } else {
                 push_text_hits
             })(

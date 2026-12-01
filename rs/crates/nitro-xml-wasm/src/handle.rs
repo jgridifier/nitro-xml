@@ -2209,7 +2209,7 @@ impl Handle {
                         }
                         _ => continue,
                     };
-                    for _ in nitro_xml_opc::edit::search::text_ranges(
+                    for _ in nitro_xml::opc::edit::search::text_ranges(
                         &text,
                         &query,
                         case_sensitive,

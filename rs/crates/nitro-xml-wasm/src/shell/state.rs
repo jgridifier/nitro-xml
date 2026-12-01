@@ -218,7 +218,7 @@ pub fn push_replace_hits(
     case: bool,
     word: bool,
 ) {
-    for range in nitro_xml_opc::edit::search::text_ranges(text, query, case, word) {
+    for range in nitro_xml::opc::edit::search::text_ranges(text, query, case, word) {
         matches.push(FindMatch {
             sheet,
             row,

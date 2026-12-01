@@ -3,12 +3,12 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { zipEntries } from './lib.mjs';
 import { startServer } from './server.mjs';
 const require = createRequire(new URL('../../parity/visual/package.json', import.meta.url));
 const { chromium } = require('playwright');
-const server = await startServer();
+const server = await startServer(4568);
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 try {
  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -31,7 +31,10 @@ try {
  assert.equal((xml(changed).match(/Q4/g) || []).length, 2);
  const shots = process.env.REPLACE_SHOTS || fileURLToPath(new URL('./out', import.meta.url));
  mkdirSync(shots, { recursive: true });
- await page.screenshot({ path: `${shots}/feature-542-replace-docx.png` });
+ for (const [width, height] of [[1280, 800], [1440, 900]]) {
+  await page.setViewportSize({ width, height });
+  await page.screenshot({ path: `${shots}/docx-${width}x${height}.png` });
+ }
  await page.keyboard.press('Control+z');
  await page.waitForFunction(() => document.querySelector('nitro-docx').shadowRoot.querySelector('.dom').textContent.includes('Q3'));
  assert.equal(xml(await save()), before);
@@ -54,4 +57,51 @@ try {
  assert.equal((single.match(/Q4/g) || []).length, 1);
  assert.match(single, /Q4 summary/);
  console.log('PASS Word replace-all, single Ctrl+Z, save/reopen, selected table match and empty replacement');
+ for (const format of ['xlsx', 'pptx']) {
+  await page.goto(`${process.env.DEMO_URL || server.url}/${format}-full.html`);
+  const app = page.locator(`nitro-${format}`);
+  await app.locator('.b [data-a="find-open"]').waitFor();
+  const fixture = readFileSync(new URL(`../../fixtures/generated/find-replace/replace.${format}`, import.meta.url));
+  await page.locator('input[type=file]').setInputFiles({ name: `replace.${format}`, mimeType: 'application/octet-stream', buffer: fixture });
+  await app.locator('.dom').filter({ hasText: 'food FOO' }).waitFor();
+  await app.locator('[data-replace-open]').waitFor();
+  const saved = async () => Buffer.from(await app.evaluate(async e => Array.from(await e.save())));
+  const part = format === 'xlsx' ? 'xl/worksheets/sheet1.xml' : 'ppt/slides/slide1.xml';
+  const contents = bytes => zipEntries(bytes)[part]().toString();
+  const original = contents(await saved());
+  await app.locator('[data-replace-open]').click();
+  await app.getByRole('searchbox', { name: 'Find', exact: true }).fill('foo');
+  await app.getByLabel('Match case', { exact: true }).check();
+  await app.getByLabel('Whole word', { exact: true }).check();
+  const count = format === 'xlsx' ? 3 : 2;
+  await app.locator('.fs').filter({ hasText: `of ${count}` }).waitFor();
+  await app.getByRole('textbox', { name: 'Replace with', exact: true }).fill('=literal');
+  await app.getByRole('button', { name: 'Replace all', exact: true }).click();
+  await app.getByText(`Replaced ${count}`, { exact: true }).waitFor();
+  const changed = await saved();
+  const edited = contents(changed);
+  assert.equal((edited.match(/=literal/g) || []).length, count);
+  assert.match(edited, /food FOO/);
+  if (format === 'xlsx') assert.match(edited, /<f>(?:&quot;|")foo(?:&quot;|")<\/f>/);
+  for (const [width, height] of [[1280, 800], [1440, 900]]) {
+   await page.setViewportSize({ width, height });
+   await page.screenshot({ path: `${shots}/${format}-${width}x${height}.png` });
+  }
+  await page.keyboard.press('Control+z');
+  await app.evaluate(async e => { await e.shellAction('ui'); });
+  assert.equal(contents(await saved()), original);
+  await page.locator('input[type=file]').setInputFiles({ name: `replaced.${format}`, mimeType: 'application/octet-stream', buffer: changed });
+  await app.locator('[data-replace-open]').waitFor();
+  await app.locator('[data-replace-open]').click();
+  await app.getByRole('searchbox', { name: 'Find', exact: true }).fill('=literal');
+  await app.locator('.fs').filter({ hasText: `of ${count}` }).waitFor();
+  assert.equal(contents(await saved()), edited);
+  await app.getByRole('textbox', { name: 'Replace with', exact: true }).fill('');
+  await app.getByRole('button', { name: 'Find next', exact: true }).click();
+  await app.locator('.fs').filter({ hasText: `2 of ${count}` }).waitFor();
+  await app.locator('.nx-replace').getByRole('button', { name: 'Replace', exact: true }).click();
+  await app.getByText('Replaced 1', { exact: true }).waitFor();
+  assert.equal((contents(await saved()).match(/=literal/g) || []).length, count - 1);
+  console.log(`PASS ${format} options, replace-all, one-step undo, save/reopen and selected occurrence`);
+ }
 } finally { await browser.close(); server.close(); }

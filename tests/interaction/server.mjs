@@ -25,7 +25,7 @@ function resolve(urlPath) {
 	return null;
 }
 
-export function startServer() {
+export function startServer(port = 0) {
 	return new Promise((res) => {
 		const s = http.createServer((req, rsp) => {
 			const f = resolve(new URL(req.url, 'http://x').pathname);
@@ -37,6 +37,6 @@ export function startServer() {
 				rsp.writeHead(404).end('not found');
 			}
 		});
-		s.listen(0, '127.0.0.1', () => res({ url: `http://127.0.0.1:${s.address().port}/demo`, close: () => s.close() }));
+		s.listen(port, '127.0.0.1', () => res({ url: `http://127.0.0.1:${s.address().port}/demo`, close: () => s.close() }));
 	});
 }

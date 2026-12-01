@@ -18,5 +18,8 @@ pub use chrome::{
     chrome_rest_html_calls, chrome_rest_html_calls_lock, chrome_rest_html_calls_reset,
 };
 pub use diagnostics::open_diagnostic_code;
-pub use state::{cap_chars, push_text_hits, FindMatch, FormatKind, PendingHyperlink, ShellState};
+pub use state::{
+    cap_chars, push_replace_hits, push_text_hits, FindMatch, FormatKind, PendingHyperlink,
+    ShellState,
+};
 pub use ui::ShellUi;

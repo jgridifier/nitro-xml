@@ -6298,6 +6298,23 @@
       ],
       "redistributable": true,
       "on_demand": false
+    },
+    {
+      "id": "find-replace-docx",
+      "format": "docx",
+      "path": "fixtures/generated/find-replace/replace.docx",
+      "sha256": "d8854edb0f7880f13ac9995ce4d58e63250e8ddd3c2376b634a6f083441c4857",
+      "bytes": 37402,
+      "tier": "S",
+      "source": "Original MIT generator fixtures/generated/find-replace/generate.py using project demo samples",
+      "licence": "MIT",
+      "features": [
+        "find-replace",
+        "styled-text",
+        "undo"
+      ],
+      "redistributable": true,
+      "on_demand": false
     }
   ]
 }

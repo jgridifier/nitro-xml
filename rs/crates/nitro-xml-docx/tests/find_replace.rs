@@ -32,10 +32,10 @@ fn replace_body_and_table_save_undo() {
 #[test]
 fn unicode_and_mixed_runs() {
     // Catches: folded UTF-8 offsets panicking, overlapping matches, or formatting leaking across runs.
-    let mut host = DocxHost::open(NOTES).unwrap();
-    host.blocks = vec![json!({"type":"paragraph","id":"p0","runs":[
-        {"text":"İ é ","italic":true}, {"text":"fo","bold":true}, {"text":"o foo food","color":"123456"}
-    ]})];
+    let host = DocxHost::open(include_bytes!(
+        "../../../../fixtures/generated/find-replace/replace.docx"
+    ))
+    .unwrap();
     let mut editor = DocxEditor::from_host(host);
     editor.set_read_only(false);
     editor

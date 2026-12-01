@@ -23,6 +23,8 @@ mod docx_edit;
 mod edit;
 mod events;
 mod handle;
+#[cfg(feature = "node")]
+mod node_reader;
 mod office_edit;
 mod pptx;
 mod pptx_drag;

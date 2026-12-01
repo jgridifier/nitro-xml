@@ -485,11 +485,8 @@ pub fn resolve_font_with_diagnostics(
     if is_generic_family(raw) {
         return (stack, None);
     }
-    let is_available = available_fonts.is_some_and(|avail| {
-        avail
-            .iter()
-            .any(|f| f.trim().eq_ignore_ascii_case(raw))
-    });
+    let is_available = available_fonts
+        .is_some_and(|avail| avail.iter().any(|f| f.trim().eq_ignore_ascii_case(raw)));
     if is_available {
         return (stack, None);
     }
@@ -509,8 +506,7 @@ fn fallback_summary(
         .collect();
     if let Some(avail) = available_fonts {
         for cand in &candidates {
-            if is_generic_family(cand)
-                || avail.iter().any(|f| f.trim().eq_ignore_ascii_case(cand))
+            if is_generic_family(cand) || avail.iter().any(|f| f.trim().eq_ignore_ascii_case(cand))
             {
                 return (*cand).to_owned();
             }

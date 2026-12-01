@@ -304,22 +304,13 @@ pub fn parse_css_linear_gradient(css: &str) -> Option<SvgGradient> {
                 if let Ok(pct) = pct_str.parse::<f64>() {
                     (p[..space].trim().to_owned(), pct.clamp(0.0, 100.0))
                 } else {
-                    (
-                        p.to_owned(),
-                        (idx as f64 / (total - 1) as f64) * 100.0,
-                    )
+                    (p.to_owned(), (idx as f64 / (total - 1) as f64) * 100.0)
                 }
             } else {
-                (
-                    p.to_owned(),
-                    (idx as f64 / (total - 1) as f64) * 100.0,
-                )
+                (p.to_owned(), (idx as f64 / (total - 1) as f64) * 100.0)
             }
         } else {
-            (
-                p.to_owned(),
-                (idx as f64 / (total - 1) as f64) * 100.0,
-            )
+            (p.to_owned(), (idx as f64 / (total - 1) as f64) * 100.0)
         };
         if !color.is_empty() {
             stops.push(SvgGradientStop { offset_pct, color });
@@ -579,7 +570,8 @@ impl<'a> SvgRenderCtx<'a> {
                 flip_v,
                 children,
             } => {
-                let transform = box_transform_attr(*x, *y, *width, *height, *rotation, *flip_h, *flip_v);
+                let transform =
+                    box_transform_attr(*x, *y, *width, *height, *rotation, *flip_h, *flip_v);
                 let _ = write!(
                     self.body,
                     "<g data-element-id=\"{}\" transform=\"{transform}\">",
@@ -605,7 +597,8 @@ impl<'a> SvgRenderCtx<'a> {
                 opacity,
                 text,
             } => {
-                let transform = box_transform_attr(*x, *y, *width, *height, *rotation, *flip_h, *flip_v);
+                let transform =
+                    box_transform_attr(*x, *y, *width, *height, *rotation, *flip_h, *flip_v);
                 let opacity_attr = if (*opacity - 1.0).abs() > 0.001 {
                     format!(" opacity=\"{}\"", n(*opacity))
                 } else {
@@ -642,7 +635,8 @@ impl<'a> SvgRenderCtx<'a> {
 
                 let has_visible_shape = *width > 0.0
                     && *height > 0.0
-                    && (!matches!(fill, SvgFill::None) || stroke.as_ref().is_some_and(|s| s.width > 0.0));
+                    && (!matches!(fill, SvgFill::None)
+                        || stroke.as_ref().is_some_and(|s| s.width > 0.0));
                 if has_visible_shape {
                     match geometry {
                         SvgGeometry::Rect => {
@@ -716,7 +710,8 @@ impl<'a> SvgRenderCtx<'a> {
                 fit_rect,
                 opacity,
             } => {
-                let transform = box_transform_attr(*x, *y, *width, *height, *rotation, *flip_h, *flip_v);
+                let transform =
+                    box_transform_attr(*x, *y, *width, *height, *rotation, *flip_h, *flip_v);
                 let opacity_attr = if (*opacity - 1.0).abs() > 0.001 {
                     format!(" opacity=\"{}\"", n(*opacity))
                 } else {
@@ -743,19 +738,20 @@ impl<'a> SvgRenderCtx<'a> {
                     .map(|c| format!(" clip-path=\"url(#{c})\""))
                     .unwrap_or_default();
 
-                let (img_x, img_y, img_w, img_h) = if let Some([cl, ct, cr, cb, fl, ft, fr, fb]) = fit_rect {
-                    let crop_w = (1.0 - cl - cr).max(0.01);
-                    let crop_h = (1.0 - ct - cb).max(0.01);
-                    let fill_w = (1.0 - fl - fr).max(0.01);
-                    let fill_h = (1.0 - ft - fb).max(0.01);
-                    let iw = (*width * fill_w) / crop_w;
-                    let ih = (*height * fill_h) / crop_h;
-                    let ix = (*width * fl) - iw * cl;
-                    let iy = (*height * ft) - ih * ct;
-                    (ix, iy, iw, ih)
-                } else {
-                    (0.0, 0.0, *width, *height)
-                };
+                let (img_x, img_y, img_w, img_h) =
+                    if let Some([cl, ct, cr, cb, fl, ft, fr, fb]) = fit_rect {
+                        let crop_w = (1.0 - cl - cr).max(0.01);
+                        let crop_h = (1.0 - ct - cb).max(0.01);
+                        let fill_w = (1.0 - fl - fr).max(0.01);
+                        let fill_h = (1.0 - ft - fb).max(0.01);
+                        let iw = (*width * fill_w) / crop_w;
+                        let ih = (*height * fill_h) / crop_h;
+                        let ix = (*width * fl) - iw * cl;
+                        let iy = (*height * ft) - ih * ct;
+                        (ix, iy, iw, ih)
+                    } else {
+                        (0.0, 0.0, *width, *height)
+                    };
 
                 let _ = write!(
                     self.body,
@@ -777,7 +773,7 @@ impl<'a> SvgRenderCtx<'a> {
                 col_widths,
                 rows,
             } => {
-                self.render_table(id, *x, *y, *width, *height, col_widths, rows);
+                self.render_table(id, (*x, *y, *width, *height), col_widths, rows);
             }
             SvgSlideNode::EmbeddedSvg {
                 id,
@@ -790,7 +786,8 @@ impl<'a> SvgRenderCtx<'a> {
                 flip_v,
                 svg_markup,
             } => {
-                let transform = box_transform_attr(*x, *y, *width, *height, *rotation, *flip_h, *flip_v);
+                let transform =
+                    box_transform_attr(*x, *y, *width, *height, *rotation, *flip_h, *flip_v);
                 let cleaned = strip_xml_decl(svg_markup);
                 let _ = write!(
                     self.body,
@@ -807,10 +804,7 @@ impl<'a> SvgRenderCtx<'a> {
     fn render_table(
         &mut self,
         id: &str,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
+        (x, y, width, height): (f64, f64, f64, f64),
         col_widths: &[f64],
         rows: &[SvgTableRow],
     ) {
@@ -1027,7 +1021,11 @@ impl<'a> SvgRenderCtx<'a> {
             .iter()
             .enumerate()
             .map(|(i, l)| {
-                let gap = if i + 1 < lines.len() { l.space_after } else { 0.0 };
+                let gap = if i + 1 < lines.len() {
+                    l.space_after
+                } else {
+                    0.0
+                };
                 l.line_h + gap
             })
             .sum();
@@ -1067,14 +1065,10 @@ impl<'a> SvgRenderCtx<'a> {
                 continue;
             }
             let (anchor, anchor_x) = match line.align {
-                SvgTextAlign::Center if box_w > 0.0 => (
-                    Some("middle"),
-                    body.inset_left + avail_w / 2.0,
-                ),
-                SvgTextAlign::Right if box_w > 0.0 => (
-                    Some("end"),
-                    body.inset_left + avail_w,
-                ),
+                SvgTextAlign::Center if box_w > 0.0 => {
+                    (Some("middle"), body.inset_left + avail_w / 2.0)
+                }
+                SvgTextAlign::Right if box_w > 0.0 => (Some("end"), body.inset_left + avail_w),
                 _ => (None, body.inset_left + line.x_offset),
             };
             let anchor_attr = anchor

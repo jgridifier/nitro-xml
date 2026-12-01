@@ -196,8 +196,7 @@ fn sample_pptx_slide_1_matches_golden_svg() {
     assert!(result.svg.contains("<text"), "expected <text> element");
     assert!(result.svg.contains("Slide 1"), "expected Slide 1 text");
 
-    let golden_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/sample_slide1.svg");
+    let golden_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/sample_slide1.svg");
     let golden = std::fs::read_to_string(&golden_path).expect("read golden sample_slide1.svg");
     assert_eq!(
         normalize_svg(&result.svg),
@@ -305,7 +304,12 @@ fn images_render_as_data_uris_and_missing_fonts_emit_diagnostics() {
         res.svg
     );
     assert!(res.svg.contains("<text "), "expected <text> in SVG");
-    assert_eq!(res.diagnostics.len(), 1, "diagnostics={:?}", res.diagnostics);
+    assert_eq!(
+        res.diagnostics.len(),
+        1,
+        "diagnostics={:?}",
+        res.diagnostics
+    );
     assert_eq!(res.diagnostics[0].code, DIAGNOSTIC_MISSING_FONT);
     assert_eq!(
         res.diagnostics[0].requested_font.as_deref(),

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/pptx/core/utils/font-substitution.ts; changes in PROVENANCE.md.
 
-pub use nitro_xml_render::font_substitution::{
-    substitute_font_family_stack, DEFAULT_FONT_FAMILY_STACK,
-};
+pub use nitro_xml_render::font_substitution::substitute_font_family_stack;
+#[cfg(test)]
+use nitro_xml_render::font_substitution::DEFAULT_FONT_FAMILY_STACK;
 
 #[cfg(test)]
 mod tests {

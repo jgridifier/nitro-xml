@@ -23,7 +23,7 @@ use crate::edit::format::{
     TEXT_SCALE_MAX_PERCENT, TEXT_SCALE_MIN_PERCENT, TEXT_SCALE_STEP_PERCENT,
 };
 use crate::edit::host::DocxHost;
-use crate::edit::numbering::{apply_numbering, ensure_list_definition, toggle_bullet_list};
+use crate::edit::numbering::{toggle_bullet_list, toggle_list};
 use crate::edit::register_docx_command_registry;
 use crate::edit::section::{
     toggle_moderate_margins, toggle_narrow_margins, toggle_page_a4, toggle_page_landscape,
@@ -387,8 +387,7 @@ impl DocxCommandSurface {
                     ChangeKind::Format,
                     vec![EditScope::Workbook],
                     |h| {
-                        let id = ensure_list_definition(h, "decimal")?;
-                        apply_numbering(h, caret_block, id, 0)?;
+                        toggle_list(h, caret_block, "decimal")?;
                         Ok(())
                     },
                 )?;

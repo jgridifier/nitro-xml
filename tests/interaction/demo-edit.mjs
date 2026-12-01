@@ -30,7 +30,7 @@ const DEMOS = [
 	{ format: 'docx', mode: 'embedded', structure: 'table' },
 ];
 
-function assemble(dir) {
+export function assemble(dir) {
 	rmSync(dir, { recursive: true, force: true });
 	mkdirSync(dir, { recursive: true });
 	cpSync(join(ROOT, 'demo'), dir, { recursive: true });
@@ -47,7 +47,7 @@ function assemble(dir) {
 	cpSync(pkg, join(dir, 'nitro-xml/pkg'), { recursive: true });
 }
 
-function startBuilt(demoDir) {
+export function startBuilt(demoDir) {
 	return new Promise((resolve) => {
 		const s = createServer((req, rsp) => {
 			const pathname = decodeURIComponent(new URL(req.url, 'http://x').pathname);
@@ -201,6 +201,11 @@ async function editDemo(page, base, demo, shotDir) {
 	);
 	await page.waitForTimeout(500);
 	await shot(page, join(shotDir, `${id}-before.png`));
+	if (demo.format === 'docx' && demo.mode === 'full') {
+		// Catches: #526, the Home > Styles gallery rendering five identical unlabeled glyphs.
+		const labels = await page.locator('.ox [role=group][aria-label=Styles] .rb.gal').allInnerTexts();
+		if (labels.join('|') !== 'Normal|Title|Heading 1|Heading 2|Heading 3') return `Styles gallery labels wrong: ${labels.join('|')}`;
+	}
 	const before = stateOf(demo.format, await packageBytes(page, demo.format));
 	if (before.present) return `${MARK} already in the sample`;
 

@@ -84,6 +84,26 @@ impl XlsxState {
         }
     }
 
+    /// Copy one sheet's conditional-format rules (and the dxf-resolved styles) host → viewer, so
+    /// the painter shows a rule the moment it is authored without cloning the grid.
+    fn sync_conditional_formats_from_edit(&mut self, sheet: u32) {
+        if self.grid_in_host {
+            return;
+        }
+        let Some(edit) = self.edit.as_ref() else {
+            return;
+        };
+        let Some(host_sh) = edit.host().sheets.get(sheet as usize) else {
+            self.sync_model_from_edit();
+            return;
+        };
+        let blocks = host_sh.conditional_formats.clone();
+        match self.sheets.get_mut(sheet as usize) {
+            Some(Some(sh)) => sh.conditional_formats = blocks,
+            _ => self.sync_model_from_edit(),
+        }
+    }
+
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
     fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
         if self.grid_in_host {
@@ -192,6 +212,8 @@ impl XlsxState {
                         sheet.view.selection = Some(sel);
                     }
                 }
+            } else if id.starts_with("home.cf-") {
+                self.sync_conditional_formats_from_edit(target.sheet);
             } else if matches!(
                 id,
                 "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left"

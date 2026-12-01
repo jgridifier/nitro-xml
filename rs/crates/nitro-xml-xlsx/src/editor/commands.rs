@@ -51,6 +51,44 @@ const FONT_SIZES: &[f64] = &[
     8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0, 72.0,
 ];
 
+/// Ribbon ids that add a conditional-format preset (the id after `home.cf-` names the preset).
+const CF_PRESET_COMMANDS: &[&str] = &[
+    "home.cf-top10-items",
+    "home.cf-top10-percent",
+    "home.cf-bottom10-items",
+    "home.cf-bottom10-percent",
+    "home.cf-above-average",
+    "home.cf-below-average",
+    "home.cf-duplicate",
+    "home.cf-unique",
+    "home.cf-bar-blue",
+    "home.cf-bar-green",
+    "home.cf-bar-red",
+    "home.cf-bar-orange",
+    "home.cf-bar-lightblue",
+    "home.cf-bar-purple",
+    "home.cf-scale-gyr",
+    "home.cf-scale-ryg",
+    "home.cf-scale-gwr",
+    "home.cf-scale-rwg",
+    "home.cf-scale-bwr",
+    "home.cf-scale-rwb",
+    "home.cf-scale-wr",
+    "home.cf-scale-rw",
+    "home.cf-scale-wg",
+    "home.cf-scale-gw",
+    "home.cf-scale-gy",
+    "home.cf-scale-yg",
+    "home.cf-icons-3arrows",
+    "home.cf-icons-3lights",
+    "home.cf-icons-3symbols",
+    "home.cf-icons-3flags",
+    "home.cf-icons-4arrows",
+    "home.cf-icons-5arrows",
+    "home.cf-icons-5rating",
+    "home.cf-icons-5quarters",
+];
+
 /// Ribbon / shortcut ids that correspond to cell, style, or sheet ops.
 pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
     match id {
@@ -97,6 +135,38 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         }
         "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left" => {
             return fill_op(id, target);
+        }
+        _ => {}
+    }
+
+    match id {
+        "home.cf-clear-selection" => {
+            return op(
+                "clearConditionalFormats",
+                json!({ "sheet": target.sheet, "range": cf_range(target) }),
+                false,
+                "Clear Rules",
+            );
+        }
+        "home.cf-clear-sheet" => {
+            return op(
+                "clearConditionalFormats",
+                json!({ "sheet": target.sheet }),
+                false,
+                "Clear Rules",
+            );
+        }
+        _ if CF_PRESET_COMMANDS.contains(&id) => {
+            return op(
+                "addConditionalFormat",
+                json!({
+                    "sheet": target.sheet,
+                    "range": cf_range(target),
+                    "preset": &id["home.cf-".len()..],
+                }),
+                false,
+                "Conditional Formatting",
+            );
         }
         _ => {}
     }
@@ -320,6 +390,17 @@ fn step_font_size(size: f64, grow: bool) -> f64 {
 }
 
 /// Cap a style range so a whole-sheet selection cannot intern a million xfs.
+/// The whole selection: unlike cell styles, a rule covers a range without touching every cell.
+fn cf_range(target: &SelectionTarget) -> String {
+    match parse_range(&target.range) {
+        Some(range) => crate::address::format_range(&range),
+        None => format_address(&CellAddress {
+            row: target.row,
+            col: target.col,
+        }),
+    }
+}
+
 fn style_range(target: &SelectionTarget) -> String {
     let fallback = format_address(&CellAddress {
         row: target.row,
@@ -334,5 +415,20 @@ fn style_range(target: &SelectionTarget) -> String {
         fallback
     } else {
         target.range.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CF_PRESET_COMMANDS;
+
+    #[test]
+    fn every_ribbon_cf_command_names_a_real_preset() {
+        // Catches: a ribbon id listed here with no preset behind it, which would run an op that
+        // errors, or a preset the ribbon can never reach.
+        for id in CF_PRESET_COMMANDS {
+            let preset = id.strip_prefix("home.cf-").expect("prefix");
+            assert!(crate::cf::author::preset(preset).is_some(), "{id}");
+        }
     }
 }

@@ -193,6 +193,13 @@ export interface NitroOpenOptions {
    * the workbook parts and the active sheet (other sheets are absent from the preview). Falls back to
    * the full download when the server ignores Range or hides Content-Range, and for editable elements. */
   range?: boolean;
+  /**
+   * Cancel the open. `loadUrl` aborts the fetch and body read; every loader aborts the worker
+   * parse by terminating the worker (replaced for the next open). The promise rejects with
+   * `name === "AbortError"` (`code: "aborted"`), the element stays empty and reusable, and no
+   * `error` event fires: a user abort is not an error.
+   */
+  signal?: AbortSignal;
 }
 /** Host-controlled link activation. Clicks include rendered text; shell-only actions may use "". */
 export interface NitroHyperlinkDetail { href: string; text: string; }

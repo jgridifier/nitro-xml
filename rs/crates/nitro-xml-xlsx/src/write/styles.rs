@@ -142,6 +142,36 @@ impl<'a> StyleWriter<'a> {
         }
     }
 
+    /// Number of `dxf` entries in a source `styles.xml`.
+    pub fn dxf_count(source_xml: Option<&str>) -> usize {
+        read_source(source_xml)
+            .dxfs
+            .map_or(0, |raw| direct_child_xml(&raw).len())
+    }
+
+    /// Append `dxf` markup after the source entries (ids continue from [`Self::dxf_count`]).
+    pub fn append_dxfs(&mut self, extra: &[&str]) {
+        if extra.is_empty() {
+            return;
+        }
+        let mut items: Vec<String> = self
+            .dxfs
+            .as_deref()
+            .map(|raw| {
+                direct_child_xml(raw)
+                    .into_iter()
+                    .map(|(_, xml)| xml)
+                    .collect()
+            })
+            .unwrap_or_default();
+        items.extend(extra.iter().map(|x| (*x).to_owned()));
+        self.dxfs = Some(format!(
+            "<dxfs count=\"{}\">{}</dxfs>",
+            items.len(),
+            items.concat()
+        ));
+    }
+
     fn num_fmt_id(&mut self, code: &str) -> u32 {
         if let Some(id) = builtin_format_id(code) {
             return u32::from(id);

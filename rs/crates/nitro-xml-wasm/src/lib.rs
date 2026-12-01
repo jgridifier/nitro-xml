@@ -70,6 +70,28 @@ pub fn inspect_package(bytes: &[u8]) -> Result<String, OoxmlError> {
     }
 }
 
+/// Headless xlsx range render (#746): `to` is `"svg"` or `"html"`; `sheet` defaults to the active
+/// sheet. Failures carry a stable `code` (`render_range_too_large`, `render_invalid_range`, ...).
+#[wasm_bindgen(js_name = renderXlsxRange)]
+pub fn render_xlsx_range(
+    bytes: &[u8],
+    sheet: Option<String>,
+    range: &str,
+    to: &str,
+) -> Result<String, OoxmlError> {
+    use nitro_xml_xlsx::{render_range, RenderRangeOptions, RenderTarget};
+    let to = RenderTarget::parse(to).map_err(|e| OoxmlError::with_code(e.code, e.message))?;
+    render_range(
+        bytes,
+        &RenderRangeOptions {
+            sheet: sheet.as_deref(),
+            range,
+            to,
+        },
+    )
+    .map_err(|e| OoxmlError::with_code(e.code, e.message))
+}
+
 /// Routes Rust panics to `console.error` in debug builds only; release builds keep the hook out.
 #[cfg(debug_assertions)]
 #[wasm_bindgen(start)]

@@ -31,6 +31,7 @@ pub mod numfmt;
 pub mod password_hash;
 pub mod read_api;
 pub mod render;
+pub mod row_blocks;
 pub mod shared_strings;
 pub mod sheet_access;
 pub mod sheet_data;

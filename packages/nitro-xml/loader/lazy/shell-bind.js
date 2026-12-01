@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Existing shell keyboard/chrome handlers, loaded before the first document opens.
+import { applyChromePatch } from "./chrome-patch.js";
 export function bindShell() {
 const g = (o, a) => this.shellAction(o, a || "");
 const ch = this._ch;
@@ -21,7 +22,7 @@ else if (q && e.key == "Escape") k = "qEscape";
 const paintEdit = (edit) => {
 if (!edit || !edit.handled) return;
 e.preventDefault();
-if (edit.h != null && this._ch) this._ch.innerHTML = edit.h;
+applyChromePatch(this._ch, edit);
 this._tick();
 };
 const hkRoot = (ch.querySelector && ch.querySelector("[data-hk]")) || ch.firstElementChild;

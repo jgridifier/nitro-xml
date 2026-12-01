@@ -1,0 +1,15 @@
+
+=== docx ===
+  PASS: docx: focus stays on NITRO-DOCX after clicking View tab
+  PASS: docx: Ctrl+S downloads after tab click
+  PASS: docx: ArrowRight moves tab 'View' -> 'Home'
+
+=== xlsx ===
+  PASS: xlsx: focus stays on NITRO-XLSX after clicking View tab
+  PASS: xlsx: Ctrl+S downloads after tab click
+  PASS: xlsx: ArrowRight moves tab 'View' -> 'Home'
+
+=== pptx ===
+  PASS: pptx: focus stays on NITRO-PPTX after clicking View tab
+  PASS: pptx: Ctrl+S downloads after tab click
+  PASS: pptx: ArrowRight moves tab 'View' -> 'Home'

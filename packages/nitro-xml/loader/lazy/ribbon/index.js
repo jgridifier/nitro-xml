@@ -135,7 +135,20 @@ ${
   stage.prepend(o.el);
 
   const host = () => o.el;
-  const act = (op, arg) => host().shellAction && host().shellAction(op, arg || "");
+  const act = async (op, arg) => {
+    const el = host();
+    if (!el.shellAction) return;
+    // Docx zoom keeps the viewport centre fixed: content height scales with zoom, so the
+    // centre's fractional position in the scroll height survives the repaint.
+    const sc = el.localName === "nitro-docx" && op.startsWith("zoom-") ? el._r : null;
+    const frac = sc && sc.scrollHeight > 0 ? (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight : null;
+    const r = await el.shellAction(op, arg || "");
+    if (frac != null) {
+      await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+      sc.scrollTop = Math.max(0, frac * sc.scrollHeight - sc.clientHeight / 2);
+    }
+    return r;
+  };
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
   const place = (kind) => {

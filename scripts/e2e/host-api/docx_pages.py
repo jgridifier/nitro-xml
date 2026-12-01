@@ -183,6 +183,17 @@ def check_ribbon(browser, port, size):
         assert abs(pg['left'] - MARGIN) <= 1.0, f"ribbon fit-width: page left {pg['left']:.1f}px, want {MARGIN}"
         assert m['sw'] <= m['vw'] + 1, f"ribbon fit-width overflows: scrollWidth {m['sw']} > {m['vw']}"
         print(f"  PASS {tag} ribbon Page width button: page {pg['w']:.0f}px centred in {m['vw']}px", flush=True)
+
+        # Zoom anchoring: zooming in from a scrolled position keeps the viewport centre's
+        # fractional place in the document (scrolled to the middle, centre stays the middle).
+        centre = "() => { const r = document.querySelector('nitro-docx')._r; return (r.scrollTop + r.clientHeight / 2) / r.scrollHeight; }"
+        page.evaluate("() => { const r = document.querySelector('nitro-docx')._r; r.scrollTop = (r.scrollHeight - r.clientHeight) / 2; }")
+        before = page.evaluate(centre)
+        page.locator('[data-testid="ribbon-command-zoom-in"]').click()
+        page.wait_for_timeout(1000)
+        after = page.evaluate(centre)
+        assert abs(before - after) < 0.02, f"zoom-in must keep the viewport centre anchored: {before:.3f} -> {after:.3f}"
+        print(f"  PASS {tag} zoom anchors viewport centre ({before:.3f} -> {after:.3f})", flush=True)
     finally:
         page.close()
 

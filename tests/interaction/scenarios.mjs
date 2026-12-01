@@ -172,6 +172,22 @@ S('docx.list-buttons-toggle-and-convert', ['docx'], 'S2', 'Numbered list toggles
 	return on?.num && !off?.num && converted?.num && bullet && !bullet.num && !bullet.style ? pass(detail) : fail(detail);
 });
 
+// Catches: converting a style-based bullet then removing it resurrects the inherited bullet.
+S('docx.list-converted-style-removal', ['docx'], 'S2', 'Removing a converted style list stays removed after save and reopen (#537)', async (ctx) => {
+	const { page } = ctx;
+	await docxLineAt(ctx, 'Embedded toolbars');
+	for (const name of ['Numbered list', 'Numbered list']) {
+		await page.getByRole('button', { name, exact: true }).click();
+		await sleep(page, 500);
+	}
+	const bytes = await inEl(page, 'docx', async (el) => Array.from(await el.save()));
+	await inEl(page, 'docx', async (el, sr, bytes) => el.reload(new Uint8Array(bytes)), bytes);
+	await sleep(page, 800);
+	const para = (await docxParaXml(page)).find((p) => paraText(p).startsWith('Embedded toolbars'));
+	const removed = para && !para.includes('ListBullet') && !para.includes('<w:numPr>');
+	return removed ? pass('converted list remains plain after reopen') : fail(`inherited bullet remains: ${para}`);
+});
+
 S('docx.rapid-typing', ['docx'], 'S1', 'Fast typing (10 ms/char) keeps every character (checked against the saved model)', async (ctx) => {
 	const { page } = ctx;
 	await docxClick(ctx, 3, 100);

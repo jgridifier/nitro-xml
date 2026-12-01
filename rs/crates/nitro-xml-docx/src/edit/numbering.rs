@@ -196,26 +196,29 @@ fn list_is_bullet(host: &DocxHost, num_id: i64, level: i64) -> bool {
 
 /// Take a paragraph out of its list, whether the numbering is direct or from its style.
 pub fn remove_list(host: &mut DocxHost, block_index: usize) -> Result<(), EditError> {
-    let from_style = host
-        .paragraph(block_index)
-        .map(|b| b.get("numbering").is_none_or(Value::is_null))
-        .unwrap_or(false);
+    // Clear direct numbering first, then check whether the paragraph style would
+    // restore a list (including after converting an inherited list to another kind).
     let block = host
         .paragraph_mut(block_index)
         .map_err(|e| EditError::Other { message: e })?;
     if let Some(obj) = block.as_object_mut() {
-        if !from_style {
-            obj.remove("numbering");
-        } else if obj
-            .get("style")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.starts_with("List"))
-        {
-            // Word's List Bullet / List Number styles exist only to carry the list.
-            obj.remove("style");
-        } else {
-            // A style that owns the numbering (e.g. a numbered heading): override with numId 0.
-            obj.insert("numbering".into(), json!({ "numId": 0, "level": 0 }));
+        obj.remove("numbering");
+    }
+    if paragraph_list(host, block_index).is_some() {
+        let block = host
+            .paragraph_mut(block_index)
+            .map_err(|e| EditError::Other { message: e })?;
+        if let Some(obj) = block.as_object_mut() {
+            if obj
+                .get("style")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.starts_with("List"))
+            {
+                obj.remove("style");
+            } else {
+                // Preserve non-list styles such as headings with a no-list override.
+                obj.insert("numbering".into(), json!({ "numId": 0, "level": 0 }));
+            }
         }
     }
     host.mark_touched(block_index);

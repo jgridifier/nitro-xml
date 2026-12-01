@@ -4,7 +4,7 @@
 #   /             plan (docs/)
 #   /demo/        live WASM demos (normal + embedded × xlsx/docx/pptx)
 #   /perf/        perf scoreboard dashboard (generated from perf/history.jsonl; #9)
-#   /benchmarks/  public benchmark page shell (#495)
+#   /benchmarks/  public benchmark report from history.jsonl (#495)
 #
 # Called by .github/workflows/pages.yml. Agents must not edit that workflow —
 # ask Jared to set Pages source to "GitHub Actions" and repo variable
@@ -55,14 +55,14 @@ else
   echo "pages: perf/history.jsonl not found; dashboard will show a load error" >&2
 fi
 
-# --- Public benchmarks page shell (#495) ---
+# --- Public benchmarks report (#495); site dir lets it measure shipped bundle sizes ---
 mkdir -p _site/benchmarks
 # Pass history if it exists; gen-benchmarks.mjs shows "not yet measured" if rows are absent.
 _BENCH_HIST="$( [ -f "$HIST" ] && echo "$HIST" || echo /dev/null )"
-node "$ROOT/scripts/ci/gen-benchmarks.mjs" "$_BENCH_HIST" _site/benchmarks/index.html
+node "$ROOT/scripts/ci/gen-benchmarks.mjs" "$_BENCH_HIST" _site/benchmarks/index.html _site
 echo "pages: benchmarks page written to _site/benchmarks/index.html"
 
-msg="pages: plan + /demo/ (wasm $(du -h _site/demo/nitro-xml/pkg/nitro_xml_wasm_bg.wasm | awk '{print $1}')) + /perf/ dashboard + /benchmarks/ shell assembled"
+msg="pages: plan + /demo/ (wasm $(du -h _site/demo/nitro-xml/pkg/nitro_xml_wasm_bg.wasm | awk '{print $1}')) + /perf/ dashboard + /benchmarks/ report assembled"
 echo "$msg"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   echo "$msg" >> "$GITHUB_STEP_SUMMARY"

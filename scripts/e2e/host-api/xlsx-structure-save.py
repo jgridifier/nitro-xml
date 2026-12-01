@@ -35,6 +35,17 @@ def edit_ready(page):
     page.evaluate("async () => { const d = window.viewer.document; if (d?.whenEditReady) await d.whenEditReady(); }")
 
 
+def select_cell(page, ref):
+    """Set the WASM selection to a cell reference (e.g. 'C5') via shellAction('select', ref).
+
+    Clicking a cell in the shadow DOM (page.get_by_test_id / locator click) does not reach
+    the WASM selection engine: cells are siblings of the viewport (.v), so pointer events
+    dispatched on a cell div don't bubble through .v's event path.  The WASM exposes a
+    public 'select' shell action (shell/actions.rs:SelectRef) that moves the caret directly.
+    """
+    page.evaluate(f"async () => await window.viewer.shellAction('select', '{ref}')")
+
+
 def main():
     chrome = _chrome()
     with server() as base, sync_playwright() as p:
@@ -48,15 +59,13 @@ def main():
             # mode=full mounts the full ribbon including the Insert columns button.
             page.goto(f'{base}/demo/host-api/csp.html?f=xlsx&mode=full')
             ready(page)
-            # Cells carry data-testid="cell-XN" set by the WASM renderer.
+            # Cells carry data-testid="cell-XN" set by the WASM renderer; wait for C5.
             page.get_by_test_id('cell-C5').wait_for(timeout=10000)
             original = page.evaluate("async () => Array.from(await window.viewer.save())")
             assert values(original)['C5'] == '15', f"baseline C5={values(original).get('C5')}"
-            # Click C5 to set the selection, then use the ribbon button.
-            # Playwright locator clicks use CDP (not eval), so they pass strict CSP.
-            page.get_by_test_id('cell-C5').click()
+            # Set the WASM selection to C5 so Insert columns inserts before column C.
+            select_cell(page, 'C5')
             page.get_by_role('button', name='Insert sheet columns left of the selection', exact=True).click()
-            # wait_for_function(str) calls eval() which CSP blocks; use whenEditReady instead.
             edit_ready(page)
             saved = page.evaluate("async () => Array.from(await window.viewer.save())")
             cells = values(saved)

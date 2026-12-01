@@ -44,7 +44,7 @@ def check(cond, m):
 
 with sync_playwright() as p:
     b = p.chromium.launch(**({"executable_path": CHROME} if CHROME else {}), args=["--no-sandbox"])
-    for scheme, (w, h) in (("light", (1280, 800)), ("dark", (1440, 900))):
+    X
         print(f"\n=== {scheme} {w}x{h} ===", flush=True)
         pg = b.new_context(viewport={"width": w, "height": h}, color_scheme=scheme).new_page()
         pg.goto(f"http://127.0.0.1:{PORT}/demo/pptx-full.html")

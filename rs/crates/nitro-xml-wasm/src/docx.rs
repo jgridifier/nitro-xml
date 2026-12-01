@@ -7,7 +7,7 @@ use crate::events::Event;
 use crate::shell::{push_text_hits, FindMatch, PendingHyperlink};
 use crate::transport::StringTable;
 use nitro_xml::opc::opc::hyperlink_policy;
-use nitro_xml_docx::{PrintNow, PrintSession, PrintStringIntern};
+use nitro_xml_docx::{PrintNow, PrintSession, PrintStringIntern, FIRST_VIEW_BLOCK_CAP};
 use serde_json::Value;
 
 impl PrintStringIntern for StringTable {
@@ -35,7 +35,7 @@ impl DocxState {
     pub fn open(bytes: &[u8]) -> Result<Self, String> {
         // Borrow the handle's package Arc during parse only — PrintSession owns
         // its model/media after open (no Box::leak second copy of the zip).
-        let session = PrintSession::open_first_view(bytes, 1)?;
+        let session = PrintSession::open_first_view(bytes, 1, Some(FIRST_VIEW_BLOCK_CAP))?;
         let pending_body_complete = session.body_truncated;
         Ok(Self {
             session,

@@ -217,6 +217,8 @@
         "ribbon-command-zoom-out",
         "ribbon-command-zoom-in",
         "ribbon-command-zoom-set",
+        "ribbon-command-normal",
+        "ribbon-command-slide-sorter",
         "ribbon-command-slide-pane",
         "ribbon-command-diagnostics-toggle",
         "ribbon-command-nav-prev",

@@ -59,7 +59,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .tabs .col svg{width:16px;height:16px}
 .fm{position:absolute;z-index:30;min-width:260px;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .fm[hidden]{display:none}
-.dm{position:absolute;z-index:30;min-width:176px;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
+.dm{position:absolute;z-index:30;min-width:176px;max-height:min(70vh,26rem);overflow-y:auto;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .dm[hidden]{display:none}
 .dm button{all:unset;box-sizing:border-box;display:block;width:100%;padding:6px 14px;font-size:12.5px;cursor:pointer}
 .dm button:hover:not(:disabled){background:var(--hov)}
@@ -119,6 +119,20 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane button[aria-current=true]{background:color-mix(in srgb,var(--acc) 12%,transparent)}
 .pane button[aria-current=true] .th{border:2px solid var(--acc)}
 .pane button[aria-current=true] .n{color:var(--acc);font-weight:600}
+.pane .tt{display:none}
+/* Slide Sorter: the thumbnail list becomes a wrapping grid over the whole canvas. */
+.ox[data-view=sorter] .stage{visibility:hidden}
+.ox[data-view=sorter] .pane{position:absolute;inset:0;z-index:3;display:block;width:auto;padding:16px 20px;background:var(--canvas);border:0;outline:0}
+.ox[data-view=sorter] .pane[hidden]{display:none}
+.ox[data-view=sorter] .pane h2{display:none}
+.ox[data-view=sorter] .pl{display:grid;grid-template-columns:repeat(auto-fill,minmax(224px,1fr));gap:12px 16px;align-items:start}
+.ox[data-view=sorter] .pane button{display:grid;grid-template-columns:auto minmax(0,1fr);grid-template-areas:"th th" "n tt";gap:6px 8px;align-items:center;padding:8px;border-radius:var(--r2);min-height:0}
+.ox[data-view=sorter] .pane button .th{grid-area:th;flex:none}
+.ox[data-view=sorter] .pane button .n{grid-area:n;width:auto;padding:0;text-align:left}
+.ox[data-view=sorter] .pane button .tt{grid-area:tt;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);font-size:12px}
+.ox[data-view=sorter] .pane button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.ox[data-view=sorter] .pane button[data-ins=before]{box-shadow:inset 4px 0 0 var(--acc)}
+.ox[data-view=sorter] .pane button[data-ins=after]{box-shadow:inset -4px 0 0 var(--acc)}
 .stage{flex:1;min-width:0;min-height:0;display:flex;position:relative}
 .stage>*:not(.over){flex:1;min-width:0}
 .over{position:absolute;inset:0;z-index:20;display:grid;place-items:center;padding:24px;background:var(--canvas);overflow:auto}

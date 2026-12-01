@@ -8,6 +8,7 @@ use crate::address::parse_range;
 use crate::model::{ActiveWorksheet, SheetState, WorkbookSlice};
 use crate::sheet_access::CellIndex;
 use crate::view::cell_view::{cell_view, CellViewOptions};
+use crate::view::sheets_ref::AllSheetsRef;
 
 pub fn visible_sheets_json(workbook: &WorkbookSlice) -> Value {
     let sheets: Vec<Value> = workbook
@@ -34,11 +35,11 @@ fn displayed_text(
     row: u32,
     col: u32,
     sheet_index: usize,
-    all_sheets: &[Option<ActiveWorksheet>],
+    all_sheets: AllSheetsRef,
 ) -> String {
     let opts = CellViewOptions {
         sheet_index: Some(sheet_index),
-        all_sheets: Some(crate::view::sheets_ref::AllSheetsRef::Sparse(all_sheets)),
+        all_sheets: Some(all_sheets),
         ..CellViewOptions::default()
     };
     cell_view(workbook, sheet, index, row, col, opts).text
@@ -290,7 +291,7 @@ pub fn search_workbook(
                 cell.row,
                 cell.col,
                 sheet_index,
-                sheets,
+                AllSheetsRef::Sparse(sheets),
             );
             let hit = if opts.case_sensitive {
                 if opts.match_entire {

@@ -136,7 +136,15 @@ pub fn fill_line(src: &[String], n: usize, dir: i32, vertical: bool) -> Vec<Stri
             }
         }
     }
-    // Copy the block cyclically; formulas move with the cell.
+    copy_line(src, n, dir, vertical)
+}
+
+/// Copy the block cyclically (Fill Down / Right, no series); formulas move with the cell.
+pub fn copy_line(src: &[String], n: usize, dir: i32, vertical: bool) -> Vec<String> {
+    let k = src.len();
+    if k == 0 {
+        return vec![String::new(); n];
+    }
     (0..n)
         .map(|i| {
             let off = k + i;
@@ -279,7 +287,11 @@ pub fn register_fill_commands(registry: &mut CommandRegistry) {
                         }
                     })
                     .collect();
-                let out = fill_line(&src, targets.len(), sign, vertical);
+                let out = if args.get("copy").and_then(Value::as_bool) == Some(true) {
+                    copy_line(&src, targets.len(), sign, vertical)
+                } else {
+                    fill_line(&src, targets.len(), sign, vertical)
+                };
                 for (i, text) in out.iter().enumerate() {
                     let (r, c) = cell(targets[i]);
                     write_input(h, sheet, r, c, text)?;

@@ -152,11 +152,21 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 @keyframes sp{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.spin{animation-duration:2.4s}}
 /* sheet tabs (xlsx) */
-.sheets{display:flex;align-items:flex-end;gap:2px;padding:0 8px;height:30px;background:var(--st);border-top:1px solid var(--bd);overflow-x:auto}
-.sheets[hidden]{display:none}
-.sheets button{all:unset;box-sizing:border-box;position:relative;padding:5px 14px 6px;font-size:12.5px;cursor:pointer;color:var(--fg);white-space:nowrap}
-.sheets button:hover{background:var(--hov)}
+.shbar{display:flex;align-items:stretch;background:var(--st);border-top:1px solid var(--bd)}
+.shbar[hidden]{display:none}
+.sheets{flex:1;min-width:0;display:flex;align-items:flex-end;gap:2px;padding:0 8px;height:30px;overflow-x:auto;scrollbar-width:none}
+.sheets::-webkit-scrollbar{display:none}
+.sheets button{all:unset;box-sizing:border-box;position:relative;flex:none;padding:5px 14px 6px;font-size:12.5px;cursor:pointer;color:var(--mut);white-space:nowrap;border-radius:var(--r) var(--r) 0 0}
+.sheets button::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--tc,transparent)}
+.sheets button:hover{background:var(--hov);color:var(--fg)}
+.sheets button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 .sheets button[aria-current=true]{background:var(--bg);color:var(--acc);font-weight:600;box-shadow:inset 0 -2px 0 var(--acc)}
+.sn{all:unset;box-sizing:border-box;flex:none;display:grid;place-items:center;width:24px;cursor:pointer;color:var(--fg)}
+.sn[hidden]{display:none}
+.sn:hover:not(:disabled){background:var(--hov)}
+.sn:disabled{opacity:.35;cursor:default}
+.sn:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.sn svg{width:14px;height:14px}
 /* status bar */
 .sb{display:flex;align-items:center;gap:12px;height:26px;padding:0 10px;background:var(--st);border-top:1px solid var(--bd);color:var(--mut);font-size:12px}
 .sb .grow{flex:1}
@@ -216,6 +226,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .sb .zl{min-width:48px;padding:12px 4px}
 .sb input[type=range]{height:44px}
 .sheets{height:44px}
+.sn{width:44px}
 .sheets button{padding:12px 16px}
 .pane button{min-height:44px}
 }

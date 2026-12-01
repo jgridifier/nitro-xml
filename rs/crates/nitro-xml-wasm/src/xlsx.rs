@@ -13,8 +13,10 @@ use nitro_xml_xlsx::render::{
     HitInput,
 };
 use nitro_xml_xlsx::render::{EditOverlay, EditorPaintHints};
+use nitro_xml_xlsx::tab_color::read_tab_colors;
 use nitro_xml_xlsx::view::metrics::{create_grid_metrics, GridMetrics, GridMetricsOptions};
 use nitro_xml_xlsx::view::sheets_ref::AllSheetsRef;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use nitro_xml_xlsx::{
@@ -77,6 +79,8 @@ pub struct XlsxState {
     pending_tail_complete: bool,
     /// Edit host owns the full grid; viewer `sheets` slots stay empty until a structure sync.
     pub(crate) grid_in_host: bool,
+    /// `sheetPr/tabColor` by sheet id, read once at open (#765).
+    tab_colors: HashMap<u32, String>,
     /// `(origin col, row, col)` of the last Tab move. Enter returns to the origin column while
     /// the active cell is still where that Tab left it (Excel's type-across-a-row-then-Enter).
     pub(crate) tab_trail: Option<(u32, u32, u32)>,
@@ -85,9 +89,10 @@ pub struct XlsxState {
 impl XlsxState {
     /// Open via the shared package `Arc` so [`FirstView`] does not retain a second copy.
     pub fn open(bytes: Arc<[u8]>) -> Result<(Self, Vec<String>), String> {
-        let mut first = open_first_view_arc(bytes, default_cell_rect())?;
+        let mut first = open_first_view_arc(Arc::clone(&bytes), default_cell_rect())?;
         let warnings = first.workbook().warnings.clone();
         let workbook = first.workbook().clone();
+        let tab_colors = read_tab_colors(&bytes, &workbook)?;
         let mut sheets: Vec<Option<ActiveWorksheet>> = vec![None; workbook.sheets.len()];
         let active = workbook.active_sheet as usize;
         // `workbook.active_worksheet` stays `None`: nothing in the wasm path reads it (it only feeds
@@ -121,6 +126,7 @@ impl XlsxState {
                 pending_view_scroll: true,
                 pending_tail_complete: false,
                 grid_in_host: false,
+                tab_colors,
                 tab_trail: None,
             },
             warnings,
@@ -973,8 +979,30 @@ impl XlsxState {
         self.sheet_ref(self.active)
     }
 
+    /// Tab colours keyed by sheet index (the shell's tab key).
+    pub fn tab_colors_by_index(&self) -> HashMap<u32, String> {
+        self.workbook
+            .sheets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i as u32, self.tab_colors.get(&s.sheet_id)?.clone())))
+            .collect()
+    }
+
     pub fn sheets_json(&self) -> Value {
-        visible_sheets_json(&self.workbook)
+        let mut sheets = visible_sheets_json(&self.workbook);
+        if let Some(list) = sheets.as_array_mut() {
+            for sheet in list {
+                let color = sheet
+                    .get("sheetId")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| self.tab_colors.get(&(id as u32)));
+                if let Some(color) = color {
+                    sheet["tabColor"] = Value::String(color.clone());
+                }
+            }
+        }
+        sheets
     }
 
     /// The edit host's grid once editing started: it holds the edits, while a lazy reload of a
@@ -1221,5 +1249,14 @@ pub fn process_frame(handle: &mut crate::handle::Handle) {
             &mut handle.commands,
             &mut handle.measures,
         );
+    }
+}
+#[cfg(test)]
+mod tmpdbg {
+    #[test]
+    fn dbg() {
+        let b = std::fs::read("/workspace/nitro-xml-work/claude-max-L4/_site/fixtures/tmp-765/many-sheets.xlsx").unwrap();
+        let (s, _) = super::XlsxState::open(std::sync::Arc::from(b)).unwrap();
+        eprintln!("COLORS {:?}", s.tab_colors_by_index());
     }
 }

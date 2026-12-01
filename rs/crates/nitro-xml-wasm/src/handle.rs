@@ -374,6 +374,7 @@ impl Handle {
                 .unwrap_or_default(),
             state.active as u32,
         );
+        self.shell.set_tab_colors(state.tab_colors_by_index());
         // Seed shell zoom from sheet zoomScale (upstream grid-view.ts).
         self.shell.set_zoom(state.active_view_zoom());
         state.set_zoom_pct(self.shell.zoom_pct);
@@ -1699,8 +1700,9 @@ impl Handle {
         let Some(xlsx) = self.xlsx.as_ref() else {
             return;
         };
-        let tabs = xlsx
-            .sheets_json()
+        let sheets = xlsx.sheets_json();
+        let colors = xlsx.tab_colors_by_index();
+        let tabs = sheets
             .as_array()
             .map(|arr| {
                 arr.iter()
@@ -1713,6 +1715,7 @@ impl Handle {
             })
             .unwrap_or_default();
         let active = xlsx.active as u32;
+        self.shell.set_tab_colors(colors);
         self.shell.set_tabs(tabs, active);
     }
 

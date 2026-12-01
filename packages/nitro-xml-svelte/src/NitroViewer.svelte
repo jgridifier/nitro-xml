@@ -64,7 +64,7 @@
   async function bytesFromFile(src, hint, checkSize) {
     if (typeof src === "string") {
       const res = await fetch(src);
-      if (!res.ok) throw new Error(`fetch failed: ${res.status}`);
+      if (!res.ok) throw Object.assign(new Error(`fetch failed: ${res.status}`), { code: "NITRO_FETCH_FAILED" });
       checkSize(Number(res.headers.get("content-length")));
       const name = hint || src.split("?")[0]?.split("#")[0]?.split("/").pop() || "document.xlsx";
       return { bytes: await res.arrayBuffer(), name };

@@ -8,9 +8,9 @@ use nitro_xml_xlsx::editor::EditorSession;
 use nitro_xml_xlsx::model::ActiveWorksheet;
 use nitro_xml_xlsx::model::{CellAddress, CellRange, SheetSelection};
 use nitro_xml_xlsx::render::{
-    all_range, arrow_origin, clamped_hit, current_region_or_all, extend_selection, header_sizes,
-    hit, moving_end, navigate_arrow, scroll_to_reveal, select_cell, selection_ref, Arrow, HitArea,
-    HitInput,
+    all_range, arrow_origin, clamped_hit, ctrl_arrow_target, current_region_or_all,
+    extend_selection, header_sizes, hit, last_used_cell, moving_end, navigate_arrow,
+    scroll_to_reveal, select_cell, selection_ref, Arrow, HitArea, HitInput,
 };
 use nitro_xml_xlsx::render::{EditOverlay, EditorPaintHints};
 use nitro_xml_xlsx::view::metrics::{create_grid_metrics, GridMetrics, GridMetricsOptions};
@@ -873,23 +873,34 @@ impl XlsxState {
         if ctrl && !shift && (key == "a" || key == "A") {
             return self.select_region_or_all();
         }
+        if ctrl && (key == "Home" || key == "End") {
+            return self.jump_to_corner(key == "End", shift);
+        }
         let arrow = Arrow::from_key(key)?;
         let _ = self.ensure_merges_ready();
         let active = self.active;
         let zoom = self.zoom_pct;
-        let sheet = self.sheet_mut(active)?;
-        let metrics = grid_metrics(sheet, zoom);
-        let current = sheet
-            .view
-            .selection
-            .clone()
-            .unwrap_or_else(|| select_cell(sheet, CellAddress { row: 0, col: 0 }));
-        let from = if shift {
-            moving_end(&current)
-        } else {
-            arrow_origin(sheet, &current, arrow)
+        let (current, to) = {
+            let sheet = self.sheet_ref(active)?;
+            let metrics = grid_metrics(sheet, zoom);
+            let current = sheet
+                .view
+                .selection
+                .clone()
+                .unwrap_or_else(|| select_cell(sheet, CellAddress { row: 0, col: 0 }));
+            let from = if shift {
+                moving_end(&current)
+            } else {
+                arrow_origin(sheet, &current, arrow)
+            };
+            let to = if ctrl {
+                ctrl_arrow_target(&self.workbook, sheet, from, arrow)
+            } else {
+                navigate_arrow(&metrics, from, arrow)
+            };
+            (current, to)
         };
-        let to = navigate_arrow(&metrics, from, arrow);
+        let sheet = self.sheet_mut(active)?;
         let next = if shift {
             extend_selection(&current, sheet, to)
         } else {
@@ -897,6 +908,43 @@ impl XlsxState {
         };
         let text = selection_ref(&next);
         sheet.view.selection = Some(next);
+        if ctrl {
+            self.scroll_to_cell(to.row, to.col);
+        }
+        Some(text)
+    }
+
+    /// Ctrl+Home (A1) / Ctrl+End (last used cell); Shift extends from the anchor.
+    fn jump_to_corner(&mut self, end: bool, shift: bool) -> Option<String> {
+        // Incomplete sheet data cannot provide a reliable corner or merged selection.
+        // Leave selection and scroll unchanged when loading fails.
+        if self.ensure_merges_ready().is_err() {
+            return None;
+        }
+        let active = self.active;
+        let sheet = self.sheet_mut(active)?;
+        let to = if end {
+            last_used_cell(sheet)
+        } else {
+            CellAddress { row: 0, col: 0 }
+        };
+        let next = if shift {
+            let current = sheet
+                .view
+                .selection
+                .clone()
+                .unwrap_or_else(|| select_cell(sheet, CellAddress { row: 0, col: 0 }));
+            extend_selection(&current, sheet, to)
+        } else {
+            select_cell(sheet, to)
+        };
+        let text = selection_ref(&next);
+        sheet.view.selection = Some(next);
+        if !end {
+            self.scroll_x = 0;
+            self.scroll_y = 0;
+        }
+        self.scroll_to_cell(to.row, to.col);
         Some(text)
     }
 

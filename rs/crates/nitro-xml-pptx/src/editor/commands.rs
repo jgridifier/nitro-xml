@@ -8,7 +8,7 @@ use nitro_xml_opc::edit::{
 };
 use serde_json::{json, Value};
 
-use crate::edit::host::{GeometryPatch, PptxHost};
+use crate::edit::host::{EditableElement, GeometryPatch, PptxHost};
 use crate::editor::align::{self, AlignOp};
 
 /// Authored solid fill for `home.shape-fill`. Distinct from the font-color red.
@@ -1189,22 +1189,17 @@ fn merge_selection_args(id: &str, args: &Value, selection: &SelectionState) -> V
 pub(super) fn pressed_commands(
     session: &EditSession<PptxHost, EditHistory>,
     selection: &SelectionState,
-) -> Vec<&'static str> {
+) -> Result<Vec<&'static str>, String> {
     let Some(id) = selection.primary_id() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    let slide = selection.slide_index;
-    let Some(el) = session
-        .host
-        .slide(slide)
-        .ok()
-        .and_then(|s| s.elements.iter().find(|e| e.id == id))
-    else {
-        return Vec::new();
+    let slide = session.host.slide(selection.slide_index)?;
+    let Some(el) = slide.elements.iter().find(|e| e.id == id) else {
+        return Ok(Vec::new());
     };
     let style = el.text_style.as_ref();
-    let (small, all) = shape_cap_flags(session, slide, id);
-    let (strike, double) = shape_strike_flags(session, slide, id);
+    let (small, all) = element_cap_flags(el);
+    let (strike, double) = element_strike_flags(el);
     let underline = style
         .and_then(|ts| ts.underline)
         .unwrap_or_else(|| el.text_segments.iter().any(|seg| seg.underline));
@@ -1245,7 +1240,54 @@ pub(super) fn pressed_commands(
             on.push(cmd);
         }
     }
-    on
+    Ok(on)
+}
+
+fn element_cap_flags(el: &EditableElement) -> (bool, bool) {
+    let small = el
+        .text_style
+        .as_ref()
+        .and_then(|ts| ts.small_caps)
+        .or_else(|| {
+            el.text_segments
+                .iter()
+                .find(|seg| seg.small_caps)
+                .map(|_| true)
+        })
+        .unwrap_or(false);
+    let all = el
+        .text_style
+        .as_ref()
+        .and_then(|ts| ts.all_caps)
+        .or_else(|| {
+            el.text_segments
+                .iter()
+                .find(|seg| seg.all_caps)
+                .map(|_| true)
+        })
+        .unwrap_or(false);
+    (small, all)
+}
+
+fn element_strike_flags(el: &EditableElement) -> (bool, bool) {
+    let single = el
+        .text_style
+        .as_ref()
+        .and_then(|ts| ts.strike)
+        .or_else(|| el.text_segments.iter().find(|seg| seg.strike).map(|_| true))
+        .unwrap_or(false);
+    let double = el
+        .text_style
+        .as_ref()
+        .and_then(|ts| ts.double_strike)
+        .or_else(|| {
+            el.text_segments
+                .iter()
+                .find(|seg| seg.double_strike)
+                .map(|_| true)
+        })
+        .unwrap_or(false);
+    (single, double)
 }
 
 /// `(small caps on, all caps on)` for the selected shape. Style wins; else a segment flag.
@@ -1259,31 +1301,7 @@ fn shape_cap_flags(
         .slide(slide)
         .ok()
         .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
-        .map(|e| {
-            let small = e
-                .text_style
-                .as_ref()
-                .and_then(|ts| ts.small_caps)
-                .or_else(|| {
-                    e.text_segments
-                        .iter()
-                        .find(|seg| seg.small_caps)
-                        .map(|_| true)
-                })
-                .unwrap_or(false);
-            let all = e
-                .text_style
-                .as_ref()
-                .and_then(|ts| ts.all_caps)
-                .or_else(|| {
-                    e.text_segments
-                        .iter()
-                        .find(|seg| seg.all_caps)
-                        .map(|_| true)
-                })
-                .unwrap_or(false);
-            (small, all)
-        })
+        .map(element_cap_flags)
         .unwrap_or((false, false))
 }
 
@@ -1298,26 +1316,7 @@ fn shape_strike_flags(
         .slide(slide)
         .ok()
         .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
-        .map(|e| {
-            let single = e
-                .text_style
-                .as_ref()
-                .and_then(|ts| ts.strike)
-                .or_else(|| e.text_segments.iter().find(|seg| seg.strike).map(|_| true))
-                .unwrap_or(false);
-            let double = e
-                .text_style
-                .as_ref()
-                .and_then(|ts| ts.double_strike)
-                .or_else(|| {
-                    e.text_segments
-                        .iter()
-                        .find(|seg| seg.double_strike)
-                        .map(|_| true)
-                })
-                .unwrap_or(false);
-            (single, double)
-        })
+        .map(element_strike_flags)
         .unwrap_or((false, false))
 }
 

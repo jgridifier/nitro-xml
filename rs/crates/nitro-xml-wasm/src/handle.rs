@@ -1554,6 +1554,15 @@ impl Handle {
         ChromeDelta::Full(full.to_owned())
     }
 
+    fn ingest_ribbon_warning(&mut self, err: &str) {
+        let message = format!("ribbon state unavailable: {err}");
+        if !self.shell.diagnostics.has_message(&message) {
+            self.shell
+                .diagnostics
+                .ingest_warning("ribbon_state", &message, None);
+        }
+    }
+
     fn refresh_formula_bar(&mut self) {
         if self.editor.read_only() || !self.editor.loaded() {
             self.editor.set_formula_html(String::new());
@@ -1566,35 +1575,39 @@ impl Handle {
             .map(|xlsx| xlsx.formula_bar_html(false))
             .unwrap_or_default();
         self.editor.set_formula_html(html);
-        let pressed = self.xlsx.as_ref().and_then(|xlsx| xlsx.pressed_commands());
-        if self.editor.set_live_checked(pressed.as_deref()) {
-            // The ribbon strip is cached between selection changes; its pressed state changed.
-            self.shell.dirty_chrome_rest = true;
+        match self.xlsx.as_ref().and_then(|xlsx| xlsx.pressed_commands()) {
+            Some(Ok(ids)) => {
+                if self.editor.set_live_checked(Some(&ids)) {
+                    // The ribbon strip is cached between selection changes; its pressed state changed.
+                    self.shell.dirty_chrome_rest = true;
+                }
+            }
+            Some(Err(e)) => self.ingest_ribbon_warning(&e),
+            None => {
+                if self.editor.set_live_checked(None) {
+                    self.shell.dirty_chrome_rest = true;
+                }
+            }
         }
         self.refresh_office_ribbon();
     }
 
     /// Pptx/docx command strip. Xlsx leaves it empty so the Home ribbon is unchanged.
     fn refresh_office_ribbon(&mut self) {
-        let html = if let Some(pptx) = self.pptx.as_ref() {
-            pptx.ribbon_html()
-        } else if let Some(docx) = self.docx.as_ref() {
-            match docx.ribbon_html() {
-                Ok(html) => html,
-                Err(e) => {
-                    // The caret is not on a paragraph, so the strip cannot report pressed state.
-                    // Surface it in the diagnostics panel and keep the previous strip.
-                    let message = format!("ribbon state unavailable: {e}");
-                    if !self.shell.diagnostics.has_message(&message) {
-                        self.shell
-                            .diagnostics
-                            .ingest_warning("ribbon_state", &message, None);
-                    }
-                    self.editor.office_ribbon().to_owned()
-                }
+        let strip = self
+            .pptx
+            .as_ref()
+            .map(|p| p.ribbon_html())
+            .or_else(|| self.docx.as_ref().map(|d| d.ribbon_html()));
+        let html = match strip {
+            Some(Ok(html)) => html,
+            Some(Err(e)) => {
+                // The caret or selection target is unavailable, so the strip cannot report pressed state.
+                // Surface it in the diagnostics panel and keep the previous strip.
+                self.ingest_ribbon_warning(&e);
+                self.editor.office_ribbon().to_owned()
             }
-        } else {
-            String::new()
+            None => String::new(),
         };
         if self.editor.office_ribbon() != html {
             // The strip carries aria-pressed for the caret or selection, so it can change on a move.

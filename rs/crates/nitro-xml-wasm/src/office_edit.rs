@@ -597,7 +597,12 @@ mod tests {
     fn catches_small_caps_leaving_cap_off_the_saved_slide() {
         // Catches: Small caps leaving a:rPr/@cap off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");
-        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        let strip = pptx
+            .pptx
+            .as_ref()
+            .unwrap()
+            .ribbon_html()
+            .expect("pptx ribbon");
         assert!(strip.contains("data-g=\"home.small-caps\""));
         pptx.shell_action("cmd", "home.small-caps")
             .expect("small caps");
@@ -625,7 +630,12 @@ mod tests {
     fn catches_all_caps_leaving_cap_off_the_saved_slide() {
         // Catches: All caps leaving a:rPr/@cap="all" off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");
-        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        let strip = pptx
+            .pptx
+            .as_ref()
+            .unwrap()
+            .ribbon_html()
+            .expect("pptx ribbon");
         assert!(strip.contains("data-g=\"home.caps\""));
         pptx.shell_action("cmd", "home.caps").expect("all caps");
         let saved = pptx.save_document().expect("save");
@@ -658,7 +668,12 @@ mod tests {
     fn catches_double_strike_leaving_dbl_strike_off_the_saved_slide() {
         // Catches: Double strikethrough leaving a:rPr/@strike="dblStrike" off the saved run, or undoing as more than one step.
         let mut pptx = open_editable(PPTX, "slides.pptx");
-        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        let strip = pptx
+            .pptx
+            .as_ref()
+            .unwrap()
+            .ribbon_html()
+            .expect("pptx ribbon");
         assert!(strip.contains("data-g=\"home.double-strike\""));
         pptx.shell_action("cmd", "home.double-strike")
             .expect("double strike");
@@ -952,6 +967,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.space-before"));
     }
 
@@ -1024,6 +1040,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.hanging-indent"));
     }
 
@@ -1102,6 +1119,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.first-line"));
     }
 
@@ -1205,6 +1223,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.indent-right"));
     }
 
@@ -1330,6 +1349,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.double-underline"));
     }
 
@@ -1394,6 +1414,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("data-g=\"home.caps\""));
     }
 
@@ -1459,6 +1480,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.small-caps"));
     }
 
@@ -1524,6 +1546,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("data-g=\"home.double-strike\""));
     }
 
@@ -1588,6 +1611,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.hidden"));
     }
 
@@ -1661,6 +1685,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.expand-spacing"));
     }
 
@@ -1733,6 +1758,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.scale-up"));
     }
 
@@ -1794,6 +1820,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.shading"));
     }
 
@@ -1857,6 +1884,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.border-bottom"));
     }
 
@@ -1921,6 +1949,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.border-left"));
     }
 
@@ -1985,6 +2014,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.border-double"));
     }
 
@@ -2049,6 +2079,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.border-dash"));
     }
 
@@ -2113,6 +2144,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.border-dot"));
     }
 
@@ -2171,6 +2203,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.narrow-margins"));
     }
 
@@ -2229,6 +2262,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.moderate-margins"));
     }
 
@@ -2287,6 +2321,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.page-break-before"));
     }
 
@@ -2346,6 +2381,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.landscape"));
     }
 
@@ -2404,6 +2440,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.wide-margins"));
     }
 
@@ -2455,6 +2492,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.page-a4"));
     }
 
@@ -2506,6 +2544,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.page-legal"));
     }
 
@@ -2570,6 +2609,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.border-top"));
     }
 
@@ -2634,6 +2674,7 @@ mod tests {
             .as_ref()
             .unwrap()
             .ribbon_html()
+            .expect("pptx ribbon")
             .contains("home.border-right"));
     }
 
@@ -3074,7 +3115,7 @@ mod tests {
         );
         p.shell_action("cmd", "edit.undo").expect("undo slide grow");
         assert_eq!(p.save_document().expect("slide undone"), PPTX);
-        let strip = p.pptx.as_ref().unwrap().ribbon_html();
+        let strip = p.pptx.as_ref().unwrap().ribbon_html().expect("pptx ribbon");
         assert!(strip.contains("data-g=\"home.grow-font\""));
         assert!(strip.contains("data-g=\"home.shrink-font\""));
     }
@@ -3669,7 +3710,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo shape");
         assert_eq!(h.save_document().expect("clean"), PPTX);
 
-        let strip = h.pptx.as_ref().unwrap().ribbon_html();
+        let strip = h.pptx.as_ref().unwrap().ribbon_html().expect("pptx ribbon");
         assert!(strip.contains("data-g=\"home.bring-to-front\""));
         assert!(strip.contains("data-g=\"home.send-to-back\""));
         assert!(strip.contains("data-g=\"home.group\""));
@@ -3751,7 +3792,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo group");
         assert_eq!(h.save_document().expect("group undone"), with_shape);
 
-        let strip = h.pptx.as_ref().unwrap().ribbon_html();
+        let strip = h.pptx.as_ref().unwrap().ribbon_html().expect("pptx ribbon");
         assert!(strip.contains("data-g=\"home.group\""));
         assert!(strip.contains("data-g=\"home.ungroup\""));
         let word = open_editable(DOCX, "pages.docx");
@@ -3826,7 +3867,7 @@ mod tests {
         assert_eq!(h.save_document().expect("delete undone"), with_table);
         h.shell_action("cmd", "edit.undo").expect("undo insert");
         assert_eq!(h.save_document().expect("insert undone"), PPTX);
-        let strip = h.pptx.as_ref().unwrap().ribbon_html();
+        let strip = h.pptx.as_ref().unwrap().ribbon_html().expect("pptx ribbon");
         assert!(strip.contains("data-g=\"table.delete\""));
     }
 
@@ -3902,7 +3943,7 @@ mod tests {
             }
             edit.set_active_tab("home");
         }
-        let strip = h.pptx.as_ref().unwrap().ribbon_html();
+        let strip = h.pptx.as_ref().unwrap().ribbon_html().expect("pptx ribbon");
         for id in [
             "insert.slide",
             "insert.duplicate-slide",

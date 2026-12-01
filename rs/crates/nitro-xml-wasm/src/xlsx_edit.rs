@@ -178,7 +178,7 @@ impl XlsxState {
     }
 
     /// Toggle commands that are on for the active cell, for the ribbon's `aria-pressed`.
-    pub fn pressed_commands(&self) -> Option<Vec<&'static str>> {
+    pub fn pressed_commands(&self) -> Option<Result<Vec<&'static str>, String>> {
         let edit = self.edit.as_ref()?;
         Some(edit.pressed_commands(&self.selection_target()))
     }

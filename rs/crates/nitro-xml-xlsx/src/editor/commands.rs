@@ -90,16 +90,20 @@ const CF_PRESET_COMMANDS: &[&str] = &[
 ];
 
 /// Ribbon / shortcut ids that correspond to cell, style, or sheet ops.
-pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
+pub fn map_chrome_command(
+    id: &str,
+    target: &SelectionTarget,
+    host: &XlsxHost,
+) -> Result<MappedCommand, String> {
     match id {
-        "file.save" => return MappedCommand::Save,
-        "edit.undo" => return MappedCommand::Undo,
-        "edit.redo" => return MappedCommand::Redo,
+        "file.save" => return Ok(MappedCommand::Save),
+        "edit.undo" => return Ok(MappedCommand::Undo),
+        "edit.redo" => return Ok(MappedCommand::Redo),
         // Cut and Paste need the browser clipboard; the loader runs them (setCellBlock) and
         // this arm only records that the ids are known to the editor.
-        "home.cut" | "home.paste" => return MappedCommand::Unmapped,
+        "home.cut" | "home.paste" => return Ok(MappedCommand::Unmapped),
         "home.clear-contents" => {
-            return op(
+            return Ok(op(
                 "setCellInput",
                 json!({
                     "sheet": target.sheet,
@@ -109,55 +113,55 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 }),
                 false,
                 "Clear Contents",
-            );
+            ));
         }
         "sheet.insert" => {
-            return op(
+            return Ok(op(
                 "addSheet",
                 json!({ "at": target.sheet.saturating_add(1) }),
                 true,
                 "Insert Sheet",
-            );
+            ));
         }
         "sheet.delete" => {
-            return op(
+            return Ok(op(
                 "deleteSheet",
                 json!({ "index": target.sheet }),
                 true,
                 "Delete Sheet",
-            );
+            ));
         }
         "cells.insert-rows"
         | "cells.delete-rows"
         | "cells.insert-columns"
         | "cells.delete-columns" => {
-            return shift_op(id, target);
+            return Ok(shift_op(id, target));
         }
         "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left" => {
-            return fill_op(id, target);
+            return Ok(fill_op(id, target));
         }
         _ => {}
     }
 
     match id {
         "home.cf-clear-selection" => {
-            return op(
+            return Ok(op(
                 "clearConditionalFormats",
                 json!({ "sheet": target.sheet, "range": cf_range(target) }),
                 false,
                 "Clear Rules",
-            );
+            ));
         }
         "home.cf-clear-sheet" => {
-            return op(
+            return Ok(op(
                 "clearConditionalFormats",
                 json!({ "sheet": target.sheet }),
                 false,
                 "Clear Rules",
-            );
+            ));
         }
         _ if CF_PRESET_COMMANDS.contains(&id) => {
-            return op(
+            return Ok(op(
                 "addConditionalFormat",
                 json!({
                     "sheet": target.sheet,
@@ -166,15 +170,15 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 }),
                 false,
                 "Conditional Formatting",
-            );
+            ));
         }
         _ => {}
     }
 
-    let Some(patch) = style_patch(id, target, host) else {
-        return MappedCommand::Unmapped;
+    let Some(patch) = style_patch(id, target, host)? else {
+        return Ok(MappedCommand::Unmapped);
     };
-    op(
+    Ok(op(
         "applyStyle",
         json!({
             "sheet": target.sheet,
@@ -183,7 +187,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         }),
         false,
         "Format",
-    )
+    ))
 }
 
 /// Fill Down / Up / Right / Left (Ctrl+D, Ctrl+R): copy the selection's first line (last for Up / Left)
@@ -269,26 +273,28 @@ fn op(id: &'static str, args: Value, structure: bool, label: &'static str) -> Ma
 }
 
 /// Style of the active cell (the one every format command reads before it flips).
-fn active_style<'a>(target: &SelectionTarget, host: &'a XlsxHost) -> &'a CellStyle {
-    let style_id = host.sheet(target.sheet).ok().and_then(|sheet| {
-        sheet
-            .cells
-            .iter()
-            .find(|c| c.row == target.row && c.col == target.col)
-            .and_then(|c| c.style_id)
-    });
-    style_at(&host.workbook.styles, style_id)
+fn active_style<'a>(target: &SelectionTarget, host: &'a XlsxHost) -> Result<&'a CellStyle, String> {
+    let sheet = host.sheet(target.sheet)?;
+    let style_id = sheet
+        .cells
+        .iter()
+        .find(|c| c.row == target.row && c.col == target.col)
+        .and_then(|c| c.style_id);
+    Ok(style_at(&host.workbook.styles, style_id))
 }
 
 /// Toggle commands that are on for the active cell, read the way `style_patch` reads them.
-pub fn pressed_commands(target: &SelectionTarget, host: &XlsxHost) -> Vec<&'static str> {
-    let style = active_style(target, host);
+pub fn pressed_commands(
+    target: &SelectionTarget,
+    host: &XlsxHost,
+) -> Result<Vec<&'static str>, String> {
+    let style = active_style(target, host)?;
     let font = &style.font;
     let align = style.alignment.as_ref();
     let horizontal = align.and_then(|a| a.horizontal.as_deref());
     let vertical = align.and_then(|a| a.vertical.as_deref());
     let underline = font.underline.as_deref();
-    [
+    Ok([
         ("home.bold", font.bold == Some(true)),
         ("home.italic", font.italic == Some(true)),
         ("home.underline", underline == Some("single")),
@@ -311,14 +317,18 @@ pub fn pressed_commands(target: &SelectionTarget, host: &XlsxHost) -> Vec<&'stat
     ]
     .into_iter()
     .filter_map(|(id, on)| on.then_some(id))
-    .collect()
+    .collect())
 }
 
-fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Value> {
-    let style = active_style(target, host);
+fn style_patch(
+    id: &str,
+    target: &SelectionTarget,
+    host: &XlsxHost,
+) -> Result<Option<Value>, String> {
+    let style = active_style(target, host)?;
     let font = &style.font;
     let align = style.alignment.as_ref();
-    match id {
+    Ok(match id {
         "home.bold" => Some(font_toggle("bold", font.bold == Some(true), json!(true))),
         "home.italic" => Some(font_toggle(
             "italic",
@@ -371,7 +381,7 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
         "home.format-date" => Some(num_fmt("d-mmm-yy")),
         "home.format-time" => Some(num_fmt("h:mm AM/PM")),
         _ => None,
-    }
+    })
 }
 
 fn font_toggle(key: &str, on: bool, on_value: Value) -> Value {

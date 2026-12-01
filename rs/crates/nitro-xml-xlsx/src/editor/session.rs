@@ -98,7 +98,7 @@ impl EditorSession {
     }
 
     /// Toggle commands that are on for the active cell (ribbon `aria-pressed`).
-    pub fn pressed_commands(&self, target: &SelectionTarget) -> Vec<&'static str> {
+    pub fn pressed_commands(&self, target: &SelectionTarget) -> Result<Vec<&'static str>, String> {
         super::commands::pressed_commands(target, &self.session.host)
     }
 
@@ -142,7 +142,9 @@ impl EditorSession {
         if self.cell.is_editing() && !matches!(id, "edit.undo" | "edit.redo" | "file.save") {
             self.commit_edit()?;
         }
-        match map_chrome_command(id, target, &self.session.host) {
+        let mapped = map_chrome_command(id, target, &self.session.host)
+            .map_err(|message| EditError::Other { message })?;
+        match mapped {
             MappedCommand::Save => Ok(ChromeEffect::Save),
             MappedCommand::Undo => {
                 let step = self

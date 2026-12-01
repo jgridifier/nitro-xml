@@ -132,7 +132,10 @@ impl PptxEditor {
     }
 
     /// Chrome ids of the toggle commands that are on for the shape `selection` names.
-    pub fn pressed_commands(&self, selection: &SelectionState) -> Vec<&'static str> {
+    pub fn pressed_commands(
+        &self,
+        selection: &SelectionState,
+    ) -> Result<Vec<&'static str>, String> {
         commands::pressed_commands(&self.session, selection)
     }
 

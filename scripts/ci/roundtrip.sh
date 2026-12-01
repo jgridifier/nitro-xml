@@ -48,7 +48,7 @@ node --test \
   "$ROOT/packages/nitro-xml-react/test/on-error.mjs" \
   "$ROOT/packages/nitro-xml-react/test/parity.test.mjs"
 echo "roundtrip: Angular wrapper parity, SSR and zoneless specs (#752)"
-( cd packages/nitro-xml-angular && npm run build && node --test test/*.spec.ts )
+( cd packages/nitro-xml-angular && npm ci --no-fund --no-audit && npm run build && node --test test/*.spec.ts )
 
 echo "roundtrip: TS-vs-TS + Rust identity-shortcut + Open XML SDK + LibreOffice (#49 / #65 / #48)"
 set +e

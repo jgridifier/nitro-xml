@@ -85,6 +85,12 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm svg{width:18px;height:18px}
 .rb.sm.wide{justify-content:space-between;width:100%;min-width:118px;padding:0 6px 0 8px;border-color:var(--bd);background:var(--bg)}
 .rb.sm.wide span{flex:1;text-align:left}
+.rb.sm.gal{min-width:64px;padding:0 8px;border-color:var(--bd);background:var(--bg);justify-content:flex-start}
+.rb.gal span{overflow:hidden;text-overflow:ellipsis}
+.rb.g-title span{font-size:15px;font-weight:300}
+.rb.g-h1 span{font-size:14px;font-weight:700}
+.rb.g-h2 span{font-size:13px;font-weight:700}
+.rb.g-h3 span{font-size:12px;font-weight:700;font-style:italic}
 .rb.dd svg:last-child{width:12px;height:12px;stroke-width:2}
 .rb.sm.dd{padding:0 4px 0 5px;gap:2px;min-width:auto}
 .rb.sm.dd>span{font-size:11px}
@@ -207,6 +213,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm{min-width:44px;height:44px}
 .rb.lg{min-width:56px;height:72px}
 .rb.sm.wide{min-width:132px}
+.rb.sm.gal{min-width:64px}
 .rgc{height:44px}
 .dm button,.fm button{padding:12px 16px}
 .btn{min-height:44px;display:inline-flex;align-items:center}

@@ -13,7 +13,7 @@
 // only after they change the saved package.
 //   i icon · l label · t tooltip · o op · a op arg · x op sent while pressed · p toggle · n tab step
 //   c editor cmd id · d diagnostics toggle · s slide-pane toggle (host) · v slide view (host: normal | sorter) · m dropdown entries · r readout
-//   g group caption · big: large buttons · rows: stacked small buttons · sm: small button style
+//   g group caption · big: large buttons · rows: stacked small buttons · sm: small button style · gal: named style-gallery tile (label shown, previewed in that style)
 const it = (c, i, l, t, extra) => ({ c, i, l, t: t || l, ...extra });
 
 const nav = (unit) => ({
@@ -75,11 +75,11 @@ const arrange = {
 const wordStyles = {
   g: "Styles",
   rows: [[
-    it("home.style-normal", "style", "Normal"),
-    it("home.style-title", "style", "Title"),
-    it("home.style-heading-1", "style", "Heading 1"),
-    it("home.style-heading-2", "style", "Heading 2"),
-    it("home.style-heading-3", "style", "Heading 3"),
+    it("home.style-normal", "style", "Normal", "Normal", { gal: "normal" }),
+    it("home.style-title", "style", "Title", "Title", { gal: "title" }),
+    it("home.style-heading-1", "style", "Heading 1", "Heading 1", { gal: "h1" }),
+    it("home.style-heading-2", "style", "Heading 2", "Heading 2", { gal: "h2" }),
+    it("home.style-heading-3", "style", "Heading 3", "Heading 3", { gal: "h3" }),
   ]],
 };
 const copy = { i: "copy", l: "Copy", t: "Copy (Ctrl+C)", o: "copy" };

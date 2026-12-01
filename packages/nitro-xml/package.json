@@ -59,7 +59,6 @@
     "loader/**/*.js",
     "loader/**/*.d.ts",
     "loader/README.md",
-    "wrapper-contract.json",
     "styles/xlsx-grid.css",
     "styles/xlsx-grid-css.js",
     "styles/xlsx-grid-css.d.ts",

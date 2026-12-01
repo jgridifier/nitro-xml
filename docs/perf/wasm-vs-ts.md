@@ -18,7 +18,7 @@
 - xlsx metric = **time to first view** (not full load): TS `loadWorkbook` loads the entire workbook; WASM `openDocument` calls `open_first_view` (lazy per-sheet parse; only the first visible sheet is parsed). Both timings reflect first-sheet availability. Rows labeled "time-to-first-view" in the cold-open table. See #283.
 - Node cold-open numbers start after `initSync` — they do not include WASM fetch, compile, or instantiate. See the **Browser e2e** section for timings that include the full cold-start path in Chromium.
 - docx XL (xl_a.docx): TS oracle rejects word/document.xml > 25 MiB — BLOCKED for cold open and peak memory. WASM opens the file; a one-sided WASM-only time is not useful. See #550.
-- Save latency: not measured at M1 viewer stage — WASM save path not yet available. See draft issue.
+- Save latency: measured by `perf/large/save-vs-ts.mjs` (#552) from the next `compare_wasm_ts.sh` run; this checked-in file predates it.
 - Platform: Linux x86_64 CI box; results may differ on macOS/Apple Silicon. The spec gates perf in Chromium.
 - Known-loss exceptions per Jared #30: xlsx S peak_mem, docx S/M peak_mem — stay LOSS with numbers; they are not gate-blocking.
 - Perf gate is in REPORT MODE (PERF_GATE_MODE=report). WASM-beats-TS is tracked but not enforced. Jared sets PERF_GATE_MODE=enforce when READY (see #8).
@@ -164,7 +164,7 @@ Measured after a release WASM build (`opt-level=3`, LTO, `codegen-units=1`, `was
 
 ## Save latency
 
-_Not measured at M1 viewer stage. The WASM engine has no exposed save path at this milestone. TS save exists but measuring it without an equivalent WASM save would be a one-sided number. See draft issue — save latency will be added in M2 (E1 for xlsx, E3 for docx, E4 for pptx)._
+_Not in this checked-in snapshot. `Handle.saveDocument()` now exists, and `compare_wasm_ts.sh` times it against the TS save after one minimal edit per engine (#552). The table appears the next time the script is run (CI `perf.sh record`)._
 
 ## Fixture hashes (SHA-256)
 

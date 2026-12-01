@@ -30,6 +30,7 @@ pub mod model;
 pub mod number_format;
 pub mod numfmt;
 pub mod password_hash;
+pub mod read_api;
 pub mod render;
 pub mod shared_strings;
 pub mod sheet_access;

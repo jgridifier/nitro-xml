@@ -353,6 +353,7 @@ dependencies = [
  "regex",
  "ryu",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

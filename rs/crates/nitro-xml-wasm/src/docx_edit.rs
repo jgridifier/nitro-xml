@@ -318,6 +318,19 @@ impl DocxState {
             .to_owned()
     }
 
+    /// The `data-bid` the rendered view gives top-level paragraph `bi`. The view is re-opened from
+    /// the saved bytes, so it numbers blocks `p{index}`, while host blocks created by Enter keep a
+    /// split id (`p3-s1`) and stale ids after it; the caret overlay needs the rendered one (#725).
+    fn view_id(&self, bi: usize) -> String {
+        format!("p{bi}")
+    }
+
+    /// Block index of the paragraph the loader calls `bid` (inverse of [`Self::view_id`]).
+    fn view_block_index(&self, bid: &str) -> Option<usize> {
+        let bi = bid.strip_prefix('p')?.parse::<usize>().ok()?;
+        self.is_paragraph(bi).then_some(bi)
+    }
+
     fn is_paragraph(&self, bi: usize) -> bool {
         self.edit
             .as_ref()
@@ -386,7 +399,7 @@ impl DocxState {
     pub fn caret_json(&mut self) -> Option<serde_json::Value> {
         let (bi, off, text) = self.caret_paragraph()?;
         Some(serde_json::json!([
-            self.block_id(bi),
+            self.view_id(bi),
             text[..off].chars().count(),
             text.chars().count()
         ]))
@@ -412,10 +425,7 @@ impl DocxState {
         let Some(edit) = self.edit.as_ref() else {
             return false;
         };
-        let Some(bi) = edit.session.host.blocks.iter().position(|b| {
-            b.get("id").and_then(|v| v.as_str()) == Some(block_id)
-                && b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-        }) else {
+        let Some(bi) = self.view_block_index(block_id) else {
             return false;
         };
         let text = paragraph_text(&edit.session.host.blocks[bi]);
@@ -436,10 +446,7 @@ impl DocxState {
     /// Convert a view position `(block_id, shown_before, shown_total)` to `(block_index, byte_offset)`.
     fn view_to_block(&self, bid: &str, shown: usize, total: usize) -> Option<(usize, usize)> {
         let edit = self.edit.as_ref()?;
-        let bi = edit.session.host.blocks.iter().position(|b| {
-            b.get("id").and_then(|v| v.as_str()) == Some(bid)
-                && b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-        })?;
+        let bi = self.view_block_index(bid)?;
         let text = paragraph_text(&edit.session.host.blocks[bi]);
         let n = text.chars().count();
         let chars = shown.saturating_sub(total.saturating_sub(n)).min(n);

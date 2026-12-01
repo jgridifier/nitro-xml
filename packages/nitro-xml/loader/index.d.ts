@@ -189,6 +189,11 @@ export interface NitroOpenOptions {
   position?: NitroPositionInput;
   /** Opt-in: focus the editor after load. Same as the `autofocus` attribute. */
   focus?: boolean;
+  /** URL sources only: headers added to every request (a function is called per request).
+   *  A throwing hook rejects the open with code `request_hook_failed` and the thrown error as `cause`. */
+  headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
+  /** URL sources only: replaces `fetch` for every request. */
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
 /** Host-controlled link activation. Clicks include rendered text; shell-only actions may use "". */
 export interface NitroHyperlinkDetail { href: string; text: string; }

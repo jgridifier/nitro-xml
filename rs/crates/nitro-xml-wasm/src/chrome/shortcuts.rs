@@ -110,6 +110,22 @@ pub const SHORTCUTS: &[Shortcut] = &[
         global: false,
     },
     Shortcut {
+        keys: &["Mod+D"],
+        label: "Fill Down",
+        command: Some("home.fill-down"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+R"],
+        label: "Fill Right",
+        command: Some("home.fill-right"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
         keys: &["Mod+B", "Mod+2"],
         label: "Bold",
         command: Some("home.bold"),
@@ -489,13 +505,130 @@ pub fn format_keys(spec: KeySpec, mac: bool) -> String {
         .join("+")
 }
 
-pub fn find_shortcut(event: &KeyEventLike<'_>, mac: bool) -> Option<&'static Shortcut> {
-    SHORTCUTS.iter().find(|shortcut| {
-        shortcut
-            .keys
-            .iter()
-            .any(|spec| matches_keys(event, spec, mac))
-    })
+const fn cmd(keys: &'static [KeySpec], label: &'static str, command: &'static str) -> Shortcut {
+    Shortcut {
+        keys,
+        label,
+        command: Some(command),
+        arg: None,
+        action: None,
+        global: false,
+    }
+}
+
+const fn shell(
+    keys: &'static [KeySpec],
+    label: &'static str,
+    action: ShellAction,
+    global: bool,
+) -> Shortcut {
+    Shortcut {
+        keys,
+        label,
+        command: None,
+        arg: None,
+        action: Some(action),
+        global,
+    }
+}
+
+/// Word and PowerPoint: the keys both editors share. The xlsx table (Ctrl+1 Format Cells,
+/// Ctrl+Shift+L AutoFilter, Ctrl+2..5 as bold/italic/underline/strike) never applies here (#538).
+const OFFICE_SHORTCUTS: &[Shortcut] = &[
+    Shortcut {
+        global: true,
+        ..cmd(&["Mod+S"], "Save", "file.save")
+    },
+    Shortcut {
+        global: true,
+        ..cmd(&["Mod+O"], "Open", "file.open")
+    },
+    Shortcut {
+        global: true,
+        ..cmd(&["Mod+N"], "New", "file.new")
+    },
+    Shortcut {
+        global: true,
+        ..cmd(&["Mod+P"], "Print", "file.print")
+    },
+    cmd(&["Mod+F"], "Find", "home.find"),
+    cmd(&["Mod+H"], "Replace", "home.replace"),
+    cmd(&["Mod+Z"], "Undo", "edit.undo"),
+    cmd(&["Mod+Y", "Mod+Shift+Z"], "Redo", "edit.redo"),
+    cmd(&["Mod+B"], "Bold", "home.bold"),
+    cmd(&["Mod+I"], "Italic", "home.italic"),
+    cmd(&["Mod+U"], "Underline", "home.underline"),
+    shell(&["F6"], "Move to the next region", "next-region", true),
+    shell(
+        &["Shift+F6"],
+        "Move to the previous region",
+        "previous-region",
+        true,
+    ),
+    shell(&["F10", "Alt"], "Show KeyTips", "keytips", true),
+    shell(
+        &["Shift+F10", "ContextMenu"],
+        "Open the context menu",
+        "context-menu",
+        false,
+    ),
+    shell(&["Mod+/", "F1"], "Keyboard shortcuts", "help", true),
+];
+
+/// Word paragraph shortcuts; each id is the ribbon command of the same name.
+const WORD_SHORTCUTS: &[Shortcut] = &[
+    cmd(&["Mod+E"], "Center", "home.align-center"),
+    cmd(&["Mod+L"], "Align Left", "home.align-left"),
+    cmd(&["Mod+R"], "Align Right", "home.align-right"),
+    cmd(&["Mod+J"], "Justify", "home.align-justify"),
+    cmd(&["Mod+M"], "Increase Indent", "home.indent"),
+    cmd(&["Mod+Shift+M"], "Decrease Indent", "home.outdent"),
+    cmd(&["Mod+Shift+L"], "Bullets", "home.bullets"),
+    cmd(
+        &["Mod+1"],
+        "Single line spacing",
+        "home.line-spacing-single",
+    ),
+    cmd(
+        &["Mod+2"],
+        "Double line spacing",
+        "home.line-spacing-double",
+    ),
+    cmd(&["Mod+5"], "1.5 line spacing", "home.line-spacing-1-5"),
+];
+
+/// PowerPoint shortcuts; each id is the ribbon command of the same name.
+/// Ctrl+G is Group here, not Excel's Go To (#713).
+const PPTX_SHORTCUTS: &[Shortcut] = &[
+    cmd(&["Mod+A"], "Select All", "home.select-all"),
+    cmd(&["Mod+G"], "Group", "home.group"),
+    cmd(&["Mod+Shift+G"], "Ungroup", "home.ungroup"),
+];
+
+/// Shortcut tables live for one format: `xlsx` gets the Excel table, `docx` the shared Office
+/// keys plus the Word paragraph keys, `pptx` the shared Office keys plus the PowerPoint keys.
+pub fn shortcut_tables(format: &str) -> [&'static [Shortcut]; 2] {
+    match format {
+        "docx" => [OFFICE_SHORTCUTS, WORD_SHORTCUTS],
+        "pptx" => [OFFICE_SHORTCUTS, PPTX_SHORTCUTS],
+        _ => [SHORTCUTS, &[]],
+    }
+}
+
+pub fn find_shortcut(
+    event: &KeyEventLike<'_>,
+    mac: bool,
+    format: &str,
+) -> Option<&'static Shortcut> {
+    shortcut_tables(format)
+        .into_iter()
+        .flatten()
+        .find(|shortcut| {
+            shortcut
+                .keys
+                .iter()
+                .any(|spec| matches_keys(event, spec, mac))
+        })
 }
 
 #[cfg(test)]
@@ -514,7 +647,7 @@ mod tests {
             shift_key: false,
         };
         assert!(matches_keys(&ev, "Mod+B", false));
-        let s = find_shortcut(&ev, false).expect("shortcut");
+        let s = find_shortcut(&ev, false, "xlsx").expect("shortcut");
         assert_eq!(s.command, Some("home.bold"));
     }
 
@@ -530,5 +663,105 @@ mod tests {
             shift_key: false,
         };
         assert!(!matches_keys(&ev, "Mod+B", true));
+    }
+
+    fn press(key: &'static str, code: &'static str, shift: bool) -> KeyEventLike<'static> {
+        KeyEventLike {
+            key,
+            code: Some(code),
+            ctrl_key: true,
+            meta_key: false,
+            alt_key: false,
+            shift_key: shift,
+        }
+    }
+
+    fn command_for(
+        format: &str,
+        key: &'static str,
+        code: &'static str,
+        shift: bool,
+    ) -> Option<&'static str> {
+        find_shortcut(&press(key, code, shift), false, format).and_then(|s| s.command)
+    }
+
+    #[test]
+    fn excel_only_keys_are_not_bound_outside_xlsx() {
+        // Catches: Ctrl+1 / Ctrl+Shift+L / Ctrl+T dispatching Excel ops (format.cells,
+        // data.filter, insert.table) in the Word and PowerPoint editors (#538).
+        assert_eq!(
+            command_for("xlsx", "1", "Digit1", false),
+            Some("format.cells")
+        );
+        assert_eq!(command_for("xlsx", "L", "KeyL", true), Some("data.filter"));
+        for format in ["docx", "pptx"] {
+            for (key, code, shift) in [
+                ("t", "KeyT", false),
+                ("k", "KeyK", false),
+                ("5", "Digit5", true),
+            ] {
+                assert_eq!(
+                    command_for(format, key, code, shift),
+                    None,
+                    "{format} {key}"
+                );
+            }
+            let all = shortcut_tables(format).into_iter().flatten();
+            for sc in all {
+                let id = sc.command.unwrap_or("");
+                assert!(
+                    ![
+                        "format.cells",
+                        "data.filter",
+                        "insert.table",
+                        "formulas.show-formulas"
+                    ]
+                    .contains(&id),
+                    "{format} binds xlsx command {id}"
+                );
+            }
+        }
+        assert_eq!(command_for("pptx", "1", "Digit1", false), None);
+    }
+
+    #[test]
+    fn pptx_select_all_group_ungroup_keys() {
+        // Catches: Ctrl+A / Ctrl+G / Ctrl+Shift+G doing nothing in the PowerPoint editor
+        // because the pptx chrome table only carried the shared Office keys (#713).
+        assert_eq!(
+            command_for("pptx", "a", "KeyA", false),
+            Some("home.select-all")
+        );
+        assert_eq!(command_for("pptx", "g", "KeyG", false), Some("home.group"));
+        assert_eq!(command_for("pptx", "G", "KeyG", true), Some("home.ungroup"));
+        // No cross-talk: Excel keeps Ctrl+G as Go To and has no Select All key;
+        // Word binds neither key.
+        assert_eq!(command_for("xlsx", "g", "KeyG", false), Some("home.go-to"));
+        assert_eq!(command_for("xlsx", "a", "KeyA", false), None);
+        assert_eq!(command_for("docx", "g", "KeyG", false), None);
+        assert_eq!(command_for("docx", "a", "KeyA", false), None);
+    }
+
+    #[test]
+    fn word_paragraph_keys_map_to_ribbon_commands() {
+        // Catches: Word paragraph shortcuts (incl. Ctrl+E, #524) missing or mapped to a different command than the ribbon (#538).
+        let table = [
+            ("e", "KeyE", false, "home.align-center"),
+            ("l", "KeyL", false, "home.align-left"),
+            ("r", "KeyR", false, "home.align-right"),
+            ("j", "KeyJ", false, "home.align-justify"),
+            ("m", "KeyM", false, "home.indent"),
+            ("M", "KeyM", true, "home.outdent"),
+            ("L", "KeyL", true, "home.bullets"),
+            ("1", "Digit1", false, "home.line-spacing-single"),
+            ("2", "Digit2", false, "home.line-spacing-double"),
+            ("5", "Digit5", false, "home.line-spacing-1-5"),
+        ];
+        for (key, code, shift, want) in table {
+            assert_eq!(command_for("docx", key, code, shift), Some(want), "{key}");
+        }
+        assert_eq!(command_for("docx", "b", "KeyB", false), Some("home.bold"));
+        // Ctrl+2 is bold in Excel, double spacing in Word.
+        assert_eq!(command_for("xlsx", "2", "Digit2", false), Some("home.bold"));
     }
 }

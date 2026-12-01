@@ -748,6 +748,47 @@ mod tests {
     }
 
     #[test]
+    fn catches_word_paragraph_hotkeys_unbound_or_dispatching_excel_ops() {
+        // Catches: Ctrl+1/2/5 and Ctrl+L/R/J/M in a docx doing nothing, or Ctrl+1 resolving to Excel's format.cells (#538).
+        let mut docx = open_editable(DOCX, "pages.docx");
+        let hit = |h: &Handle, key: &str, code: &str, shift: bool| -> String {
+            h.match_shortcut(key, code, true, false, false, shift, false)
+        };
+        assert!(hit(&docx, "1", "Digit1", false).contains("home.line-spacing-single"));
+        assert!(!hit(&docx, "L", "KeyL", true).contains("data.filter"));
+        for (key, code, want) in [
+            ("2", "Digit2", 480),
+            ("5", "Digit5", 360),
+            ("1", "Digit1", 240),
+        ] {
+            let m: serde_json::Value =
+                serde_json::from_str(&hit(&docx, key, code, false)).expect("match json");
+            let cmd = m["command"].as_str().expect("command").to_owned();
+            docx.shell_action("cmd", &cmd).expect("dispatch hotkey");
+            let saved = docx.save_document().expect("save");
+            let again = open_editable(&saved, "pages.docx");
+            let host = &again
+                .docx
+                .as_ref()
+                .unwrap()
+                .edit
+                .as_ref()
+                .unwrap()
+                .session
+                .host;
+            assert!(
+                host.blocks
+                    .iter()
+                    .any(|b| b["lineSpacingTwips"] == want && b["lineSpacingRule"] == "auto"),
+                "{cmd}: no paragraph with w:line={want}"
+            );
+        }
+        let m: serde_json::Value =
+            serde_json::from_str(&hit(&docx, "r", "KeyR", false)).expect("match json");
+        assert_eq!(m["command"], "home.align-right");
+    }
+
+    #[test]
     fn catches_indent_spacing_script_font_and_word_bullets_missing_after_reopen_or_undo() {
         // Catches: indent, line spacing, subscript/superscript, or font name never reaching the saved package, or undo failing to restore it. Word bullets too.
         let mut pptx = open_editable(PPTX, "slides.pptx");

@@ -216,18 +216,22 @@ impl<'a> ZipPackage<'a> {
                 actual: total,
             });
         }
-        reader.check_directory()?;
-        let archive = ZipArchive::new(Backing::Range(reader)).map_err(invalid)?;
+        let offset = reader.check_directory()?;
+        // A known offset stops the zip parser scanning the whole source for signatures.
+        let config = ::zip::read::Config {
+            archive_offset: ::zip::read::ArchiveOffset::Known(offset),
+        };
+        let archive = ZipArchive::with_config(config, Backing::Range(reader)).map_err(invalid)?;
         Self::from_archive(archive, limits)
     }
 
     fn from_archive(
-        mut archive: ZipArchive<Backing<'a>>,
+        archive: ZipArchive<Backing<'a>>,
         limits: ZipLimits,
     ) -> Result<Self, ZipError> {
         let mut found: Vec<(String, usize, u64, u64)> = Vec::new();
         for index in 0..archive.len() {
-            let file = archive.by_index_raw(index).map_err(invalid)?;
+            let file = archive.by_index_data(index).map_err(invalid)?;
             if file.is_dir() {
                 continue;
             }

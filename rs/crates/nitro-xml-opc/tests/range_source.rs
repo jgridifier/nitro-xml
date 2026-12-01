@@ -29,7 +29,8 @@ impl RangeSource for Counting<'_> {
         let start = usize::try_from(off).unwrap();
         let end = start.saturating_add(len as usize).min(self.data.len());
         let out = self.data.get(start..end).unwrap_or_default().to_vec();
-        self.bytes_read.set(self.bytes_read.get() + out.len() as u64);
+        self.bytes_read
+            .set(self.bytes_read.get() + out.len() as u64);
         Ok(out)
     }
 }
@@ -96,7 +97,7 @@ fn build_zip(name: &str, data: &[u8], descriptor: bool, zip64: bool) -> Vec<u8> 
     c(&mut cd, &n.to_le_bytes());
     c(&mut cd, &n.to_le_bytes());
     c(&mut cd, &(name.len() as u16).to_le_bytes());
-    c(&mut cd, &[0; 16]); // extra, comment, disk, attrs
+    c(&mut cd, &[0; 12]); // extra, comment, disk, attrs
     c(&mut cd, &0u32.to_le_bytes()); // local header offset
     c(&mut cd, name.as_bytes());
     let cd_size = cd.len() as u64;
@@ -150,7 +151,10 @@ fn data_descriptor_entry_opens() {
     let mut pkg = open(&bytes).unwrap();
     assert_eq!(pkg.read("a.txt").unwrap().unwrap(), b"hello descriptor");
     let bytes = build_zip("a.txt", b"both", true, true);
-    assert_eq!(open(&bytes).unwrap().read("a.txt").unwrap().unwrap(), b"both");
+    assert_eq!(
+        open(&bytes).unwrap().read("a.txt").unwrap().unwrap(),
+        b"both"
+    );
 }
 
 #[test]
@@ -203,19 +207,31 @@ fn limits_are_enforced_on_the_range_path() {
     let kind = |limits| ZipPackage::open_range(&zip, limits).err().map(|e| e.kind());
     let base = ZipLimits::default();
     assert_eq!(
-        kind(ZipLimits { max_part_bytes: 100, ..base }),
+        kind(ZipLimits {
+            max_part_bytes: 100,
+            ..base
+        }),
         Some("part_too_large")
     );
     assert_eq!(
-        kind(ZipLimits { max_parts: 0, ..base }),
+        kind(ZipLimits {
+            max_parts: 0,
+            ..base
+        }),
         Some("too_many_parts")
     );
     assert_eq!(
-        kind(ZipLimits { max_input_bytes: 10, ..base }),
+        kind(ZipLimits {
+            max_input_bytes: 10,
+            ..base
+        }),
         Some("input_too_large")
     );
     assert_eq!(
-        kind(ZipLimits { max_total_bytes: 100, ..base }),
+        kind(ZipLimits {
+            max_total_bytes: 100,
+            ..base
+        }),
         Some("total_too_large")
     );
 }
@@ -282,7 +298,7 @@ fn build_many(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
         c(&mut cd, &n.to_le_bytes());
         c(&mut cd, &n.to_le_bytes());
         c(&mut cd, &(name.len() as u16).to_le_bytes());
-        c(&mut cd, &[0; 16]);
+        c(&mut cd, &[0; 12]);
         c(&mut cd, &off.to_le_bytes());
         c(&mut cd, name.as_bytes());
     }
@@ -297,4 +313,14 @@ fn build_many(parts: &[(String, Vec<u8>)]) -> Vec<u8> {
     c(&mut out, &cd_off.to_le_bytes());
     c(&mut out, &[0; 2]);
     out
+}
+
+#[test]
+fn prepended_bytes_before_the_zip_are_tolerated() {
+    let mut bytes = vec![b'J'; 1000];
+    bytes.extend(build_zip("a.txt", b"shifted", false, false));
+    assert_eq!(
+        open(&bytes).unwrap().read("a.txt").unwrap().unwrap(),
+        b"shifted"
+    );
 }

@@ -15,6 +15,8 @@ use super::ZipError;
 pub type Bytes = Vec<u8>;
 
 /// A random-access byte source of known length.
+// `len` is fallible by contract (#732), so it cannot pair with an infallible `is_empty`.
+#[allow(clippy::len_without_is_empty)]
 pub trait RangeSource {
     /// Total length in bytes.
     fn len(&self) -> Result<u64, ZipError>;
@@ -32,15 +34,6 @@ fn slice_at(data: &[u8], off: u64, len: u32) -> Result<Bytes, ZipError> {
 impl RangeSource for Vec<u8> {
     fn len(&self) -> Result<u64, ZipError> {
         Ok(self.as_slice().len() as u64)
-    }
-    fn read_at(&self, off: u64, len: u32) -> Result<Bytes, ZipError> {
-        slice_at(self, off, len)
-    }
-}
-
-impl RangeSource for &[u8] {
-    fn len(&self) -> Result<u64, ZipError> {
-        Ok((*self).len() as u64)
     }
     fn read_at(&self, off: u64, len: u32) -> Result<Bytes, ZipError> {
         slice_at(self, off, len)
@@ -86,7 +79,9 @@ impl<'a> RangeReader<'a> {
 
     /// Reads the EOCD (and ZIP64 records) and checks the central directory lies inside the
     /// source, so a truncated or lying directory is a typed error before the zip parser runs.
-    pub(crate) fn check_directory(&mut self) -> Result<(), ZipError> {
+    /// Returns the archive offset (bytes prepended before the zip), which lets the zip parser skip
+    /// its whole-file signature scan.
+    pub(crate) fn check_directory(&mut self) -> Result<u64, ZipError> {
         const EOCD_LEN: u64 = 22;
         const MAX_COMMENT: u64 = 65_535;
         if self.len < EOCD_LEN {
@@ -147,7 +142,7 @@ impl<'a> RangeReader<'a> {
         if end > limit || cd_size < min_size {
             return Err(ZipError::CdTruncated);
         }
-        Ok(())
+        Ok(limit - end)
     }
 }
 

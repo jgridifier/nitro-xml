@@ -71,7 +71,7 @@ export function mountOffice(o) {
   const testId = (x) => "ribbon-command-" + (x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${svg(x.i)}${size === "lg" || x.wide || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.gal ? " gal g-" + x.gal : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
   const panel = (name) =>
     tabsSpec[name]
       .map(
@@ -306,7 +306,7 @@ ${
       b && b.setAttribute("aria-expanded", "false");
       return void (focus && b && b.focus());
     }
-    dm.innerHTML = it.m.map((m) => `<button type="button" role="menuitem" tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${esc(m.l)}</button>`).join("");
+    dm.innerHTML = it.m.map((m) => `<button type="button" role="menuitem" tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`).join("");
     dm.setAttribute("aria-label", it.l);
     const r = btn.getBoundingClientRect();
     const b = root.getBoundingClientRect();

@@ -28,18 +28,18 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
     let caret_hidden = if view.editing { "" } else { " hidden" };
     format!(
         r##"<div class="xfb{editing}{expanded}" part="formula-bar" role="group" aria-label="Formula Bar"><style>
-.xfb{{position:relative;display:flex;align-items:stretch;gap:0;min-height:26px;padding:3px 6px;box-sizing:border-box;background:#fff;border-bottom:1px solid #e1dfdd;font:12px/1.4 system-ui,sans-serif;color:#252423}}
-.xfb-name{{display:flex;align-items:center;width:110px;flex:none;border:1px solid #c8c6c4;border-radius:2px;padding:0 6px;height:22px;box-sizing:border-box;overflow:hidden;white-space:nowrap}}
-.xfb-actions{{display:flex;align-items:center;flex:none;padding:0 4px;margin-left:4px;border-left:1px solid #e1dfdd}}
+.xfb{{position:relative;display:flex;align-items:stretch;gap:0;min-height:26px;padding:calc(var(--nx-space,8px)*0.375) calc(var(--nx-space,8px)*0.75);box-sizing:border-box;background:var(--nx-bg,#fff);border-bottom:1px solid var(--nx-border,#e1dfdd);font:var(--nx-text-sm,12px)/1.35 var(--nx-font-sans,"Segoe UI",system-ui,sans-serif);color:var(--nx-ink,#242424)}}
+.xfb-name{{display:flex;align-items:center;width:110px;flex:none;border:1px solid var(--nx-border,#e1dfdd);border-radius:var(--nx-radius,2px);padding:0 calc(var(--nx-space,8px)*0.75);height:22px;box-sizing:border-box;overflow:hidden;white-space:nowrap}}
+.xfb-actions{{display:flex;align-items:center;flex:none;padding:0 calc(var(--nx-space,8px)*0.5);margin-left:calc(var(--nx-space,8px)*0.5);border-left:1px solid var(--nx-border,#e1dfdd)}}
 .xfb-btn{{border:0;background:transparent;color:inherit;width:24px;height:22px;padding:0;cursor:pointer}}
 .xfb-cancel,.xfb-enter{{display:none}}
 .xfb-editing .xfb-cancel,.xfb-editing .xfb-enter{{display:inline-flex;align-items:center;justify-content:center}}
-.xfb-field{{flex:1;min-width:0;height:22px;border:1px solid transparent;border-radius:2px;padding:1px 4px;font:13px/18px Calibri,Carlito,'Segoe UI',sans-serif;white-space:pre;overflow:hidden;box-sizing:border-box}}
-.xfb-field:focus{{border-color:#c8c6c4;outline:none}}
+.xfb-field{{flex:1;min-width:0;height:22px;border:1px solid transparent;border-radius:var(--nx-radius,2px);padding:1px calc(var(--nx-space,8px)*0.5);font:var(--nx-text-md,13px)/18px var(--nx-font-sans,"Segoe UI",system-ui,sans-serif);white-space:pre;overflow:hidden;box-sizing:border-box}}
+.xfb-field:focus{{border-color:var(--nx-border,#e1dfdd);outline:none}}
 .xfb-expanded .xfb-field{{height:76px;white-space:pre-wrap}}
-.xfb-caret{{display:inline-block;width:1px;height:1em;background:#252423;vertical-align:text-bottom}}
+.xfb-caret{{display:inline-block;width:1px;height:1em;background:var(--nx-ink,#242424);vertical-align:text-bottom}}
 .xfb-caret[hidden]{{display:none}}
-.xfb-save{{margin-left:4px;font:inherit;padding:0 6px}}
+.xfb-save{{margin-left:calc(var(--nx-space,8px)*0.5);font:inherit;padding:0 calc(var(--nx-space,8px)*0.75)}}
 </style>
 <div class="xfb-name" part="name-box" aria-label="Name Box {name}">{name}</div>
 <div class="xfb-actions">

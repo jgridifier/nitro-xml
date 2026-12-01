@@ -204,6 +204,19 @@ fn esc(s: &str) -> String {
     out
 }
 
+const MENU_CSS: &str = "<style>\
+.xve-menu,.xve-context-menu{min-width:176px;padding:calc(var(--nx-space,8px)*0.5) 0;background:var(--nx-bg,#fff);color:var(--nx-ink,#242424);border:1px solid var(--nx-border,#e1dfdd);border-radius:calc(var(--nx-radius,4px)+2px);box-shadow:var(--nx-shadow,0 8px 24px rgba(0,0,0,.22));font:var(--nx-text-sm,12px)/1.35 var(--nx-font-sans,\"Segoe UI\",system-ui,sans-serif)}\
+.rb-menu-item{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:var(--nx-space,8px);width:100%;padding:calc(var(--nx-space,8px)*0.75) calc(var(--nx-space,8px)*1.5);color:inherit;cursor:pointer}\
+.rb-menu-item:hover,.rb-menu-item.active{background:color-mix(in srgb,var(--nx-ink,#242424) 8%,var(--nx-bg,#fff))}\
+.rb-menu-item:focus-visible{outline:0;background:var(--nx-sel,color-mix(in srgb,var(--nx-accent,#107c41) 14%,var(--nx-bg,#fff)));box-shadow:inset 3px 0 0 var(--nx-accent,#107c41)}\
+.rb-menu-item[aria-disabled=\"true\"]{opacity:.42;cursor:default}\
+.rb-menu-item[data-danger=\"1\"]{color:var(--nx-danger,#d13438)}\
+.rb-menu-item .ribbon-icon{width:16px;height:16px;flex:none}\
+.rb-menu-sep{border:0;border-top:1px solid var(--nx-border,#e1dfdd);margin:calc(var(--nx-space,8px)*0.5) 0}\
+.rb-menu-heading{padding:calc(var(--nx-space,8px)*0.5) calc(var(--nx-space,8px)*1.5);font-size:var(--nx-text-xs,11px);font-weight:600;color:var(--nx-ink-muted,#605e5c)}\
+.rb-menu-shortcut{margin-left:auto;color:var(--nx-ink-muted,#605e5c);font-size:var(--nx-text-xs,11px)}\
+</style>";
+
 /// Render an open menu / context menu as trusted HTML.
 pub fn menu_html(open: &OpenMenu) -> String {
     let kind = if open.context { "context-menu" } else { "menu" };
@@ -243,6 +256,9 @@ pub fn menu_html(open: &OpenMenu) -> String {
         } else {
             ""
         };
+        let icon = super::ribbon_icons::command_icon(&item.id)
+            .map(|p| super::ribbon_icons::ribbon_icon_svg(p, 16, &item.id))
+            .unwrap_or_default();
         let shortcut = item
             .shortcut
             .as_ref()
@@ -259,9 +275,10 @@ pub fn menu_html(open: &OpenMenu) -> String {
             .map(|s| format!(" aria-keyshortcuts=\"{}\"", esc(s)))
             .unwrap_or_default();
         items.push_str(&format!(
-            "<button type=\"button\" role=\"{role}\" data-a=\"menu-item\" data-g=\"{id}\"{disabled}{active}{checked}{danger}{aria_keys}>{label}{shortcut}</button>",
+            "<button type=\"button\" role=\"{role}\" data-a=\"menu-item\" data-g=\"{id}\"{disabled}{active}{checked}{danger}{aria_keys}>{icon}<span>{label}</span>{shortcut}</button>",
             id = esc(&item.id),
             label = esc(&item.label),
+            icon = icon,
             role = role,
             disabled = disabled,
             active = active,
@@ -274,12 +291,13 @@ pub fn menu_html(open: &OpenMenu) -> String {
     format!(
         "<div class=\"xve-{kind}\" role=\"menu\" aria-label=\"{label}\" \
             data-menu=\"1\" data-context=\"{ctx}\" \
-            style=\"position:fixed;left:{left}px;top:{top}px;z-index:40\">{items}</div>",
+            style=\"position:fixed;left:{left}px;top:{top}px;z-index:40\">{css}{items}</div>",
         kind = kind,
         label = esc(&open.label),
         ctx = if open.context { "1" } else { "0" },
         left = open.left,
         top = open.top,
+        css = MENU_CSS,
         items = items,
     )
 }

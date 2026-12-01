@@ -606,9 +606,7 @@ fn render_group(chrome: &EditorChrome, group: &Group, out: &mut String) {
 
 fn icon_markup(command: &str, label: &str, large: bool) -> String {
     let size = if large { 28 } else { 16 };
-    let path = command_icon(command)
-        .or_else(|| menu_icon(label))
-        .or_else(|| icon_path("caret"));
+    let path = command_icon(command).or_else(|| menu_icon(label));
     path.map(|p| ribbon_icon_svg(p, size, command))
         .unwrap_or_default()
 }

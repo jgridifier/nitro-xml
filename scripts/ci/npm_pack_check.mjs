@@ -10,7 +10,7 @@ const out = resolve(process.argv[2] || '/tmp/nitro-pack-check');
 const coreVersion = JSON.parse(readFileSync(resolve('packages', 'nitro-xml', 'package.json'))).version;
 assert.match(coreVersion, /^\d+\.\d+\.\d+$/, `nitro-xml version is not a plain release semver: ${coreVersion}`);
 mkdirSync(out, { recursive: true });
-for (const dir of ['nitro-xml', 'nitro-xml-react']) {
+for (const dir of ['nitro-xml', 'nitro-xml-react', 'nitro-xml-angular']) {
   const cwd = resolve('packages', dir);
   const pkg = JSON.parse(readFileSync(`${cwd}/package.json`));
   const raw = execFileSync('npm', ['pack', '--dry-run', '--json'], { cwd, encoding: 'utf8' });
@@ -18,7 +18,7 @@ for (const dir of ['nitro-xml', 'nitro-xml-react']) {
   const files = new Set(pack.files.map(f => f.path));
   const allowed = dir === 'nitro-xml'
     ? /^(?:package\.json|index\.(?:js|d\.ts)|README\.md|LICENSE(?:-THIRD-PARTY)?|NOTICE|pkg\/nitro_xml_wasm(?:_bg\.wasm)?\.(?:js|d\.ts)|pkg\/nitro_xml_wasm_bg\.wasm|loader\/(?:[\w/-]+\.(?:js|d\.ts)|(?:lazy\/)?README\.md)|styles\/xlsx-grid(?:-css\.(?:js|d\.ts)|\.css))$/
-    : /^(?:package\.json|README\.md|LICENSE|dist\/[\w-]+\.(?:js|d\.ts))$/;
+    : /^(?:package\.json|README\.md|LICENSE|dist\/[\w.-]+\.(?:js|d\.ts))$/;
   for (const file of files) {
     assert.ok(allowed.test(file), `Unexpected package file: ${file}`);
     assert.ok(!/(^|\/)(test|tests|fixtures|src|node_modules)(\/|$)|\.map$|\.env|\.pem$|\.key$/i.test(file), file);
@@ -45,9 +45,13 @@ for (const dir of ['nitro-xml', 'nitro-xml-react']) {
     assert.ok(pack.unpackedSize < 15 * 1024 * 1024, 'Unexpected package growth (pack sanity check, not loader budget)');
   } else {
     assert.equal(pkg.dependencies['nitro-xml'], `^${coreVersion}`);
-    assert.equal(pkg.peerDependencies.react, '>=18');
-    assert.equal(pkg.peerDependencies['react-dom'], '>=18');
-    assert.ok(pack.unpackedSize < 100 * 1024, 'Unexpected React package growth');
+    if (dir === 'nitro-xml-angular') {
+      assert.equal(pkg.peerDependencies['@angular/core'], '>=17');
+    } else {
+      assert.equal(pkg.peerDependencies.react, '>=18');
+      assert.equal(pkg.peerDependencies['react-dom'], '>=18');
+    }
+    assert.ok(pack.unpackedSize < 100 * 1024, `Unexpected ${dir} package growth`);
   }
   writeFileSync(`${out}/${dir}.json`, JSON.stringify(pack, null, 2) + '\n');
   console.log(`${pkg.name}: ${pack.size} B packed; ${pack.unpackedSize} B unpacked; ${files.size} files`);

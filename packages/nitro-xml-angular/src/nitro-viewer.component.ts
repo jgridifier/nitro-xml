@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: MIT
+import {
+  Component,
+  ChangeDetectionStrategy,
+  ElementRef,
+  EventEmitter,
+  InjectionToken,
+  Input,
+  NgZone,
+  OnChanges,
+  OnDestroy,
+  Output,
+  PLATFORM_ID,
+  SimpleChanges,
+  ViewChild,
+  inject,
+} from "@angular/core";
+import { isPlatformBrowser } from "@angular/common";
+
+export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
+export type NitroViewerMode = "embedded" | "full";
+export type NitroViewerFile = ArrayBuffer | Uint8Array | Blob | File | string | null | undefined;
+
+type LoaderMod = typeof import("nitro-xml/loader");
+export type NitroTheme = import("nitro-xml/loader").NitroTheme;
+export type NitroSelection = import("nitro-xml/loader").NitroSelection;
+export type NitroPosition = import("nitro-xml/loader").NitroPosition;
+export type NitroPositionInput = import("nitro-xml/loader").NitroPositionInput;
+
+/** Lazy loader import; override in tests or to host the loader elsewhere. */
+export const NITRO_LOADER = new InjectionToken<() => Promise<LoaderMod>>("NITRO_LOADER", {
+  providedIn: "root",
+  factory: () => () => import("nitro-xml/loader"),
+});
+
+type NitroEl = HTMLElement & {
+  loadBuffer: (b: ArrayBuffer, n: string) => Promise<void>;
+  document?: { tick?: () => Promise<unknown>; applyEdit?: (s: string) => Promise<string> };
+  save?: () => Promise<Uint8Array>;
+  getSelection?: () => Promise<NitroSelection | null>;
+  getPosition?: () => NitroPosition;
+  setPosition?: (pos: NitroPositionInput) => Promise<void>;
+  reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
+  theme?: NitroTheme | null;
+  readonly?: boolean;
+};
+
+function notReady(): NitroViewerError {
+  return Object.assign(new Error("NitroViewer: not ready"), { code: "NITRO_NOT_READY" });
+}
+
+const FORMATS: Record<string, "nitro-xlsx" | "nitro-docx" | "nitro-pptx"> = {
+  xlsx: "nitro-xlsx", xlsm: "nitro-xlsx", xltx: "nitro-xlsx", xltm: "nitro-xlsx",
+  docx: "nitro-docx", docm: "nitro-docx", dotx: "nitro-docx", dotm: "nitro-docx",
+  pptx: "nitro-pptx", pptm: "nitro-pptx", potx: "nitro-pptx", potm: "nitro-pptx",
+};
+
+async function bytesFromFile(
+  file: NonNullable<NitroViewerFile>,
+  fileName: string | undefined,
+  checkSize: (size: number) => void,
+): Promise<{ bytes: ArrayBuffer; name: string }> {
+  if (typeof file === "string") {
+    const res = await fetch(file);
+    if (!res.ok) throw Object.assign(new Error(`fetch failed: ${res.status}`), { code: "NITRO_FETCH_FAILED" });
+    checkSize(Number(res.headers.get("content-length")));
+    const name = fileName || file.split("?")[0]?.split("#")[0]?.split("/").pop() || "document.xlsx";
+    return { bytes: await res.arrayBuffer(), name };
+  }
+  if (file instanceof Blob) {
+    checkSize(file.size);
+    return { bytes: await file.arrayBuffer(), name: fileName || (file instanceof File ? file.name : "document.xlsx") };
+  }
+  checkSize(file.byteLength);
+  const name = fileName || "document.xlsx";
+  if (file instanceof ArrayBuffer) return { bytes: file, name };
+  const copy = new Uint8Array(file.byteLength);
+  copy.set(file);
+  return { bytes: copy.buffer, name };
+}
+
+/**
+ * Standalone Angular host for the Nitro XML custom elements.
+ * Module evaluation never touches `window` / `document`; the element and WASM
+ * load only in the browser. The element is created imperatively (its tag depends
+ * on the file), so no `CUSTOM_ELEMENTS_SCHEMA` leaks into consumers.
+ * Element events are re-emitted inside `NgZone`, so zone and zoneless apps both
+ * see output handlers run with change detection scheduled.
+ */
+@Component({
+  selector: "nitro-viewer",
+  standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `<div #wrap class="nitro-viewer-wrap"></div>`,
+  styles: [":host{display:block}.nitro-viewer-wrap{height:100%}"],
+})
+export class NitroViewerComponent implements OnChanges, OnDestroy {
+  /** File bytes, Blob, File, or URL string. */
+  @Input() file: NitroViewerFile;
+  /** Hint name when `file` is bytes (used for format detection). */
+  @Input() fileName?: string;
+  /** When true, the element is editable. Toggles live without reopening. */
+  @Input() editable = false;
+  /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
+  @Input() theme?: NitroTheme;
+  @Input() mode: NitroViewerMode = "embedded";
+
+  /** After open + first tick, with the host element. */
+  @Output() nitroReady = new EventEmitter<HTMLElement>();
+  /** Open, paint, and save failures, including typed security limits. */
+  @Output() nitroError = new EventEmitter<NitroViewerError>();
+  /** Fired when `nitro-save` produces bytes. */
+  @Output() nitroChange = new EventEmitter<Uint8Array>();
+  /** Fires only when the document's dirty state flips (`nitro-change`). */
+  @Output() nitroDirtyChange = new EventEmitter<boolean>();
+  /** Host-controlled link click (`nitro-hyperlink`). */
+  @Output() nitroHyperlink = new EventEmitter<{ href: string; text: string }>();
+  /** After a live readonly transition finishes (`nitro-mode`). */
+  @Output() nitroModeChange = new EventEmitter<{ readonly: boolean }>();
+
+  @ViewChild("wrap", { static: true }) private wrap!: ElementRef<HTMLDivElement>;
+
+  private readonly zone = inject(NgZone);
+  private readonly loaderImport = inject(NITRO_LOADER);
+  private readonly browser = isPlatformBrowser(inject(PLATFORM_ID));
+  private el: NitroEl | null = null;
+  private teardown: (() => void) | null = null;
+
+  /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
+  get element(): HTMLElement | null {
+    return this.el;
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (!this.browser) return;
+    if (changes["file"] || changes["fileName"] || changes["mode"]) {
+      this.open();
+      return;
+    }
+    // Live toggles: change the existing element in place, never reopen.
+    if (this.el && changes["editable"] && this.el.readonly === this.editable) this.el.readonly = !this.editable;
+    if (this.el && changes["theme"] && this.theme !== undefined) this.el.theme = this.theme;
+  }
+
+  ngOnDestroy(): void {
+    this.close();
+  }
+
+  save(): Promise<Uint8Array> {
+    return this.call("save");
+  }
+  getSelection(): Promise<NitroSelection | null> {
+    return this.call("getSelection");
+  }
+  getPosition(): NitroPosition {
+    return this.call("getPosition");
+  }
+  setPosition(pos: NitroPositionInput): Promise<void> {
+    return this.call("setPosition", pos);
+  }
+  reload(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }): Promise<void> {
+    return this.call("reload", bytes, opts);
+  }
+  async applyEdit(spec: string | object): Promise<string> {
+    const d = this.el?.document;
+    if (!d?.applyEdit) throw this.fail(notReady());
+    return d.applyEdit(typeof spec === "string" ? spec : JSON.stringify(spec));
+  }
+
+  private call<K extends "save" | "getSelection" | "getPosition" | "setPosition" | "reload">(
+    name: K,
+    ...args: Parameters<NonNullable<NitroEl[K]>>
+  ): ReturnType<NonNullable<NitroEl[K]>> {
+    const fn = this.el?.[name] as ((...a: unknown[]) => ReturnType<NonNullable<NitroEl[K]>>) | undefined;
+    if (!fn) throw this.fail(notReady());
+    return fn.apply(this.el, args);
+  }
+
+  private fail(error: NitroViewerError): NitroViewerError {
+    this.nitroError.emit(error);
+    return error;
+  }
+
+  private close(): void {
+    this.teardown?.();
+    this.teardown = null;
+  }
+
+  private open(): void {
+    this.close();
+    const file = this.file;
+    if (file == null) return;
+    let cancelled = false;
+    let el: NitroEl | null = null;
+    const removers: Array<() => void> = [];
+    this.teardown = () => {
+      cancelled = true;
+      for (const r of removers) r();
+      el?.remove();
+      this.el = null;
+      this.wrap.nativeElement.replaceChildren();
+    };
+
+    const reported = new WeakSet<object>();
+    const report = (error: NitroViewerError) => {
+      if (cancelled || reported.has(error)) return;
+      reported.add(error);
+      this.nitroError.emit(error);
+    };
+    const listen = <T>(type: string, fn: (detail: T) => void) => {
+      const h = (ev: Event) => this.zone.run(() => fn((ev as CustomEvent<T>).detail));
+      el!.addEventListener(type, h);
+      removers.push(() => el?.removeEventListener(type, h));
+    };
+
+    // Loading and element wiring run outside Angular so WASM/worker chatter
+    // does not trigger change detection; only emitted outputs re-enter the zone.
+    this.zone.runOutsideAngular(async () => {
+      const loader = await this.loaderImport();
+      if (cancelled) return;
+      loader.defineNitroXlsx();
+      loader.defineNitroDocx();
+      loader.defineNitroPptx();
+
+      const { bytes, name } = await bytesFromFile(file, this.fileName, loader.checkInputSize);
+      if (cancelled) return;
+      const tag = FORMATS[name.slice(name.lastIndexOf(".") + 1).toLowerCase()];
+      if (!tag) throw Object.assign(new Error(`unsupported format: ${name}`), { code: "NITRO_UNSUPPORTED_FORMAT" });
+
+      el = document.createElement(tag) as NitroEl;
+      el.setAttribute("mode", this.mode === "full" ? "full" : "embedded");
+      el.setAttribute("readonly", this.editable ? "false" : "true");
+      if (this.theme !== undefined) el.theme = this.theme;
+      // Keep the element's own :host display; forcing block collapses the viewport (#598).
+      el.style.height = "100%";
+      el.style.minHeight = "320px";
+      this.wrap.nativeElement.replaceChildren(el);
+      this.el = el;
+
+      listen<Uint8Array>("nitro-save", (d) => d && this.nitroChange.emit(d));
+      listen<NitroViewerError>("error", report);
+      listen<{ dirty: boolean }>("nitro-change", (d) => this.nitroDirtyChange.emit(d.dirty));
+      listen<{ href: string; text: string }>("nitro-hyperlink", (d) => this.nitroHyperlink.emit(d));
+      listen<{ readonly: boolean }>("nitro-mode", (d) => this.nitroModeChange.emit(d));
+
+      await el.loadBuffer(bytes, name);
+      if (cancelled) return;
+      await el.document?.tick?.();
+      if (!cancelled) this.zone.run(() => this.nitroReady.emit(el!));
+    }).catch((err) => {
+      this.zone.run(() =>
+        report(err instanceof Error ? err : Object.assign(new Error(String(err?.message || err)), { cause: err })),
+      );
+      if (!cancelled) console.error("NitroViewer:", err);
+    });
+  }
+}

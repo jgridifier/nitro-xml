@@ -9,7 +9,7 @@
 // paragraph space before and after, paragraph shading, paragraph bottom, top, left, and right borders, double, dashed, and dotted bottom borders, page break before,
 // hanging indent, first-line indent, double underline, all caps, hidden text, script, font name,
 // Word bullets, insert shape, duplicate,
-// delete, z-order (one step and all the way), shape fill, outline, dashed outline, and slide layout are listed
+// delete, align and distribute, z-order (one step and all the way), shape fill, outline, dashed outline, and slide layout are listed
 // only after they change the saved package.
 //   i icon · l label · t tooltip · o op · a op arg · x op sent while pressed · p toggle · n tab step
 //   c editor cmd id · d diagnostics toggle · s slide-pane toggle (host) · v slide view (host: normal | sorter) · m dropdown entries · r readout
@@ -57,6 +57,18 @@ const arrange = {
       it("home.send-backward", "back", "Send Backward"),
       it("home.bring-to-front", "front", "Bring to Front"),
       it("home.send-to-back", "toBack", "Send to Back"),
+      menu("alignLeft", "Align", [
+        it("arrange.align-left", "alignLeft", "Align Left", "Align the selected shapes to the left edge"),
+        it("arrange.align-center", "alignCenter", "Align Center", "Align the selected shapes to their horizontal centre"),
+        it("arrange.align-right", "alignRight", "Align Right", "Align the selected shapes to the right edge"),
+        it("arrange.align-top", "alignTop", "Align Top", "Align the selected shapes to the top edge"),
+        it("arrange.align-middle", "alignMiddle", "Align Middle", "Align the selected shapes to their vertical middle"),
+        it("arrange.align-bottom", "alignBottom", "Align Bottom", "Align the selected shapes to the bottom edge"),
+        it("arrange.distribute-horizontal", "distributeH", "Distribute Horizontally", "Space the selected shapes evenly across"),
+        it("arrange.distribute-vertical", "distributeV", "Distribute Vertically", "Space the selected shapes evenly down"),
+        it("arrange.align-to-slide", "slide", "Align to Slide", "Align and distribute relative to the slide"),
+        it("arrange.align-to-selection", "alignSel", "Align Selected Objects", "Align and distribute relative to the selection"),
+      ], "Align and distribute shapes"),
     ],
   ],
 };

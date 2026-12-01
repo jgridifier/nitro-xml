@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! PowerPoint editor UI: ribbon, shortcuts, selection chrome (#88).
 
+pub mod align;
 mod commands;
+pub mod guides;
 mod ribbon;
 mod selection;
 mod shortcuts;

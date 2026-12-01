@@ -145,6 +145,37 @@ mod tests {
     }
 
     #[test]
+    fn catches_pptx_align_command_not_moving_the_selected_shapes() {
+        // Catches: the Arrange > Align commands reaching the editor but leaving every shape in place (#619).
+        const DECK: &[u8] = include_bytes!("../../../../demo/samples/deck.pptx");
+        let mut h = open_editable(DECK, "deck.pptx");
+        let ids: Vec<String> = {
+            let pptx = h.pptx.as_mut().expect("pptx");
+            pptx.active = 1;
+            pptx.pres
+                .slide(1)
+                .expect("slide")
+                .elements
+                .iter()
+                .map(|e| e.id.clone())
+                .collect()
+        };
+        assert!(ids.len() >= 3, "slide 2 needs the card shapes");
+        let before = h.save_document().expect("before");
+        h.pptx.as_mut().unwrap().selected_ids = ids;
+        h.shell_action("cmd", "arrange.align-left")
+            .expect("align left");
+        let after = h.save_document().expect("after");
+        assert_ne!(before, after, "Align Left left the saved package unchanged");
+        h.shell_action("cmd", "edit.undo").expect("undo align");
+        assert_eq!(
+            h.save_document().expect("undone"),
+            before,
+            "one undo reverts Align Left"
+        );
+    }
+
+    #[test]
     fn catches_pptx_shell_cmd_not_routed_to_the_editor() {
         // Catches: shellAction("cmd") still hitting the xlsx session (no_document) for a deck.
         let mut h = open_editable(PPTX, "slides.pptx");

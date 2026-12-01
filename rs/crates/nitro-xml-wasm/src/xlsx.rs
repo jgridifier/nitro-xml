@@ -8,11 +8,12 @@ use nitro_xml_xlsx::editor::EditorSession;
 use nitro_xml_xlsx::model::ActiveWorksheet;
 use nitro_xml_xlsx::model::{CellAddress, CellRange, SheetSelection};
 use nitro_xml_xlsx::render::{
-    all_range, arrow_origin, clamped_hit, current_region_or_all, extend_selection, header_sizes,
-    hit, moving_end, navigate_arrow, scroll_to_reveal, select_cell, selection_ref, Arrow, HitArea,
-    HitInput,
+    all_range, arrow_origin, clamped_hit, ctrl_arrow_target, current_region_or_all,
+    extend_selection, header_sizes, hit, last_used_cell, moving_end, navigate_arrow,
+    scroll_to_reveal, select_cell, selection_ref, Arrow, HitArea, HitInput,
 };
 use nitro_xml_xlsx::render::{EditOverlay, EditorPaintHints};
+use nitro_xml_xlsx::tab_color::read_tab_colors;
 use nitro_xml_xlsx::view::metrics::{create_grid_metrics, GridMetrics, GridMetricsOptions};
 use std::sync::Arc;
 
@@ -77,6 +78,8 @@ pub struct XlsxState {
     pending_tail_complete: bool,
     /// Edit host owns the full grid; viewer `sheets` slots stay empty until a structure sync.
     pub(crate) grid_in_host: bool,
+    /// `sheetPr/tabColor` by sheet id, read once at open (#765).
+    tab_colors: HashMap<u32, String>,
     /// `(origin col, row, col)` of the last Tab move. Enter returns to the origin column while
     /// the active cell is still where that Tab left it (Excel's type-across-a-row-then-Enter).
     pub(crate) tab_trail: Option<(u32, u32, u32)>,
@@ -85,9 +88,10 @@ pub struct XlsxState {
 impl XlsxState {
     /// Open via the shared package `Arc` so [`FirstView`] does not retain a second copy.
     pub fn open(bytes: Arc<[u8]>) -> Result<(Self, Vec<String>), String> {
-        let mut first = open_first_view_arc(bytes, default_cell_rect())?;
+        let mut first = open_first_view_arc(Arc::clone(&bytes), default_cell_rect())?;
         let warnings = first.workbook().warnings.clone();
         let workbook = first.workbook().clone();
+        let tab_colors = read_tab_colors(&bytes, &workbook)?;
         let mut sheets: Vec<Option<ActiveWorksheet>> = vec![None; workbook.sheets.len()];
         let active = workbook.active_sheet as usize;
         // `workbook.active_worksheet` stays `None`: nothing in the wasm path reads it (it only feeds
@@ -121,6 +125,7 @@ impl XlsxState {
                 pending_view_scroll: true,
                 pending_tail_complete: false,
                 grid_in_host: false,
+                tab_colors,
                 tab_trail: None,
             },
             warnings,
@@ -879,23 +884,34 @@ impl XlsxState {
         if ctrl && !shift && (key == "a" || key == "A") {
             return self.select_region_or_all();
         }
+        if ctrl && (key == "Home" || key == "End") {
+            return self.jump_to_corner(key == "End", shift);
+        }
         let arrow = Arrow::from_key(key)?;
         let _ = self.ensure_merges_ready();
         let active = self.active;
         let zoom = self.zoom_pct;
-        let sheet = self.sheet_mut(active)?;
-        let metrics = grid_metrics(sheet, zoom);
-        let current = sheet
-            .view
-            .selection
-            .clone()
-            .unwrap_or_else(|| select_cell(sheet, CellAddress { row: 0, col: 0 }));
-        let from = if shift {
-            moving_end(&current)
-        } else {
-            arrow_origin(sheet, &current, arrow)
+        let (current, to) = {
+            let sheet = self.sheet_ref(active)?;
+            let metrics = grid_metrics(sheet, zoom);
+            let current = sheet
+                .view
+                .selection
+                .clone()
+                .unwrap_or_else(|| select_cell(sheet, CellAddress { row: 0, col: 0 }));
+            let from = if shift {
+                moving_end(&current)
+            } else {
+                arrow_origin(sheet, &current, arrow)
+            };
+            let to = if ctrl {
+                ctrl_arrow_target(&self.workbook, sheet, from, arrow)
+            } else {
+                navigate_arrow(&metrics, from, arrow)
+            };
+            (current, to)
         };
-        let to = navigate_arrow(&metrics, from, arrow);
+        let sheet = self.sheet_mut(active)?;
         let next = if shift {
             extend_selection(&current, sheet, to)
         } else {
@@ -903,6 +919,43 @@ impl XlsxState {
         };
         let text = selection_ref(&next);
         sheet.view.selection = Some(next);
+        if ctrl {
+            self.scroll_to_cell(to.row, to.col);
+        }
+        Some(text)
+    }
+
+    /// Ctrl+Home (A1) / Ctrl+End (last used cell); Shift extends from the anchor.
+    fn jump_to_corner(&mut self, end: bool, shift: bool) -> Option<String> {
+        // Incomplete sheet data cannot provide a reliable corner or merged selection.
+        // Leave selection and scroll unchanged when loading fails.
+        if self.ensure_merges_ready().is_err() {
+            return None;
+        }
+        let active = self.active;
+        let sheet = self.sheet_mut(active)?;
+        let to = if end {
+            last_used_cell(sheet)
+        } else {
+            CellAddress { row: 0, col: 0 }
+        };
+        let next = if shift {
+            let current = sheet
+                .view
+                .selection
+                .clone()
+                .unwrap_or_else(|| select_cell(sheet, CellAddress { row: 0, col: 0 }));
+            extend_selection(&current, sheet, to)
+        } else {
+            select_cell(sheet, to)
+        };
+        let text = selection_ref(&next);
+        sheet.view.selection = Some(next);
+        if !end {
+            self.scroll_x = 0;
+            self.scroll_y = 0;
+        }
+        self.scroll_to_cell(to.row, to.col);
         Some(text)
     }
 
@@ -979,8 +1032,30 @@ impl XlsxState {
         self.sheet_ref(self.active)
     }
 
+    /// Tab colours keyed by sheet index (the shell's tab key).
+    pub fn tab_colors_by_index(&self) -> HashMap<u32, String> {
+        self.workbook
+            .sheets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i as u32, self.tab_colors.get(&s.sheet_id)?.clone())))
+            .collect()
+    }
+
     pub fn sheets_json(&self) -> Value {
-        visible_sheets_json(&self.workbook)
+        let mut sheets = visible_sheets_json(&self.workbook);
+        if let Some(list) = sheets.as_array_mut() {
+            for sheet in list {
+                let color = sheet
+                    .get("sheetId")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| self.tab_colors.get(&(id as u32)));
+                if let Some(color) = color {
+                    sheet["tabColor"] = Value::String(color.clone());
+                }
+            }
+        }
+        sheets
     }
 
     /// The edit host's grid once editing started: it holds the edits, while a lazy reload of a

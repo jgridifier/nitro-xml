@@ -21,8 +21,8 @@ pub use geometry::{
 pub use navigate::{arrow_origin, navigate_arrow, Arrow};
 pub use selection::FILL_HANDLE_PX;
 pub use selection_ops::{
-    all_range, current_region, current_region_or_all, extend_selection, moving_end, select_cell,
-    selection_ref,
+    all_range, ctrl_arrow_target, current_region, current_region_or_all, extend_selection,
+    last_used_cell, moving_end, select_cell, selection_ref,
 };
 
 pub mod chart;

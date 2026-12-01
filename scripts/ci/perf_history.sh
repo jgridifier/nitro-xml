@@ -59,6 +59,8 @@ fi
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
   short=$(git rev-parse --short HEAD)
   tmp=$(mktemp -d)
+  # Always remove the temp worktree, even if the record fails below (#697).
+  trap 'git worktree remove --force "$tmp" 2>/dev/null || true' EXIT
   if git fetch --depth=1 origin perf-data 2>/dev/null; then
     git worktree add -B perf-data "$tmp" FETCH_HEAD >/dev/null
   else
@@ -68,6 +70,12 @@ if [ -n "${GITHUB_ACTIONS:-}" ]; then
   fi
   mkdir -p "$tmp/perf" && cp "$HIST" "$tmp/perf/history.jsonl"
   git -C "$tmp" add -f perf/history.jsonl
-  git -C "$tmp" -c user.name=perf-bot -c user.email=perf-bot@users.noreply.github.com commit -qm "perf: record $short"
-  git -C "$tmp" push origin perf-data
+  if git -C "$tmp" diff --cached --quiet; then
+    # Nothing new to record (e.g. a rerun with identical measurements):
+    # committing would exit 1 and, under `set -e`, fail the job (#697).
+    echo "perf_history: history unchanged, nothing to record"
+  else
+    git -C "$tmp" -c user.name=perf-bot -c user.email=perf-bot@users.noreply.github.com commit -qm "perf: record $short"
+    git -C "$tmp" push origin perf-data
+  fi
 fi

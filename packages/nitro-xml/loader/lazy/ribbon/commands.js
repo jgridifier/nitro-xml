@@ -12,7 +12,7 @@
 // delete, z-order (one step and all the way), shape fill, outline, dashed outline, and slide layout are listed
 // only after they change the saved package.
 //   i icon · l label · t tooltip · o op · a op arg · x op sent while pressed · p toggle · n tab step
-//   c editor cmd id · d diagnostics toggle · s slide-pane toggle (host) · m dropdown entries · r readout
+//   c editor cmd id · d diagnostics toggle · s slide-pane toggle (host) · v slide view (host: normal | sorter) · m dropdown entries · r readout
 //   g group caption · big: large buttons · rows: stacked small buttons · sm: small button style
 const it = (c, i, l, t, extra) => ({ c, i, l, t: t || l, ...extra });
 
@@ -214,6 +214,17 @@ const pptxSlides = {
 
 
 const view = (format) => [
+  ...(format === "pptx"
+    ? [
+        {
+          g: "Presentation Views",
+          big: [
+            { i: "normalView", l: "Normal", v: "normal", p: 1 },
+            { i: "sorter", l: "Slide Sorter", v: "sorter", p: 1 },
+          ],
+        },
+      ]
+    : []),
   {
     g: "Zoom",
     big: [
@@ -253,6 +264,46 @@ export const QAT = [
   it("edit.redo", "redo", "Redo", "Redo (Ctrl+Y)"),
 ];
 
+/** Conditional Formatting presets (`home.cf-*`): each writes a real `cfRule` over the selection. */
+const CF_PRESETS = [
+  it("home.cf-top10-items", "condFormat", "Top 10 Items"),
+  it("home.cf-top10-percent", "condFormat", "Top 10 %"),
+  it("home.cf-bottom10-items", "condFormat", "Bottom 10 Items"),
+  it("home.cf-bottom10-percent", "condFormat", "Bottom 10 %"),
+  it("home.cf-above-average", "condFormat", "Above Average"),
+  it("home.cf-below-average", "condFormat", "Below Average"),
+  it("home.cf-duplicate", "condFormat", "Duplicate Values"),
+  it("home.cf-unique", "condFormat", "Unique Values"),
+  it("home.cf-bar-blue", "condFormat", "Data Bar: Blue"),
+  it("home.cf-bar-green", "condFormat", "Data Bar: Green"),
+  it("home.cf-bar-red", "condFormat", "Data Bar: Red"),
+  it("home.cf-bar-orange", "condFormat", "Data Bar: Orange"),
+  it("home.cf-bar-lightblue", "condFormat", "Data Bar: Light Blue"),
+  it("home.cf-bar-purple", "condFormat", "Data Bar: Purple"),
+  it("home.cf-scale-gyr", "condFormat", "Color Scale: Green - Yellow - Red"),
+  it("home.cf-scale-ryg", "condFormat", "Color Scale: Red - Yellow - Green"),
+  it("home.cf-scale-gwr", "condFormat", "Color Scale: Green - White - Red"),
+  it("home.cf-scale-rwg", "condFormat", "Color Scale: Red - White - Green"),
+  it("home.cf-scale-bwr", "condFormat", "Color Scale: Blue - White - Red"),
+  it("home.cf-scale-rwb", "condFormat", "Color Scale: Red - White - Blue"),
+  it("home.cf-scale-wr", "condFormat", "Color Scale: White - Red"),
+  it("home.cf-scale-rw", "condFormat", "Color Scale: Red - White"),
+  it("home.cf-scale-wg", "condFormat", "Color Scale: White - Green"),
+  it("home.cf-scale-gw", "condFormat", "Color Scale: Green - White"),
+  it("home.cf-scale-gy", "condFormat", "Color Scale: Green - Yellow"),
+  it("home.cf-scale-yg", "condFormat", "Color Scale: Yellow - Green"),
+  it("home.cf-icons-3arrows", "condFormat", "Icon Set: 3 Arrows"),
+  it("home.cf-icons-3lights", "condFormat", "Icon Set: 3 Traffic Lights"),
+  it("home.cf-icons-3symbols", "condFormat", "Icon Set: 3 Symbols"),
+  it("home.cf-icons-3flags", "condFormat", "Icon Set: 3 Flags"),
+  it("home.cf-icons-4arrows", "condFormat", "Icon Set: 4 Arrows"),
+  it("home.cf-icons-5arrows", "condFormat", "Icon Set: 5 Arrows"),
+  it("home.cf-icons-5rating", "condFormat", "Icon Set: 5 Ratings"),
+  it("home.cf-icons-5quarters", "condFormat", "Icon Set: 5 Quarters"),
+  it("home.cf-clear-selection", "condFormat", "Clear Rules from Selected Cells"),
+  it("home.cf-clear-sheet", "condFormat", "Clear Rules from Entire Sheet"),
+];
+
 const XLSX_HOME = [
   { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")] },
   {
@@ -276,6 +327,7 @@ const XLSX_HOME = [
       [it("home.accounting", "accounting", "Accounting number format"), it("home.percent", "percent", "Percent style"), it("home.comma", "comma", "Comma style")],
     ],
   },
+  { g: "Styles", big: [{ i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_PRESETS }] },
   {
     g: "Cells",
     big: [
@@ -310,7 +362,7 @@ export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
   const tabs =
     format === "xlsx" && edit
-      ? { Home: [...XLSX_HOME.slice(0, 6), nav(unit), XLSX_HOME[6]] }
+      ? { Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]] }
       : format === "pptx" && edit
         ? {
             Home: [editorClip, pptxSlides, pptxFont, pptxParagraph, drawing, arrange, find],

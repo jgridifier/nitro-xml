@@ -14,6 +14,8 @@ export SELECTION_BROWSERS="${SELECTION_BROWSERS:-chromium,webkit,firefox}"
 
 # shellcheck source=versions.env
 . scripts/ci/versions.env
+# shellcheck source=playwright_browsers.sh
+. scripts/ci/playwright_browsers.sh
 export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
 
 if ! command -v bun >/dev/null 2>&1; then
@@ -42,8 +44,11 @@ bash scripts/build-wasm.sh
 
 echo "selection: installing visual host deps (Playwright from #45)"
 ( cd parity/visual && bun install )
-( cd parity/visual && bunx playwright install --with-deps chromium webkit firefox ) \
-  || ( cd parity/visual && bunx playwright install chromium webkit firefox )
+# Fail loudly on a broken browser install (#708): the old silent `||`
+# fallback let a failed install surface later as a misleading harness
+# failure. Same pattern as parity.sh; selection-parity failed one main
+# run the same way.
+install_playwright_browsers parity/visual chromium webkit firefox
 echo "selection: browsers=${SELECTION_BROWSERS}"
 
 echo "selection: preparing upstream viewer bundles (xlsx-editor + pptx-slide)"
@@ -89,6 +94,24 @@ fi
 
 echo "selection: burst typing keeps the slide/page painted (#638)"
 ( cd tests/interaction && bun ./burst-typing.mjs ) || { echo "selection: burst typing FAIL" >&2; exit 1; }
+
+echo "selection: PowerPoint Slide Sorter on the Pages demo (chromium, webkit)"
+set +e
+( cd tests/interaction && SORTER_BROWSERS=chromium,webkit bun ./slide-sorter.mjs )
+sorter_rc=$?
+set -e
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f tests/interaction/out/slide-sorter-summary.txt ]; then
+  {
+    echo "## Slide Sorter"
+    echo '```'
+    cat tests/interaction/out/slide-sorter-summary.txt
+    echo '```'
+  } >> "$GITHUB_STEP_SUMMARY"
+fi
+if [ "$sorter_rc" -ne 0 ]; then
+  echo "selection: slide sorter FAIL" >&2
+  exit 1
+fi
 
 echo "selection: docx zoom on the Pages demos (chromium, webkit)"
 set +e

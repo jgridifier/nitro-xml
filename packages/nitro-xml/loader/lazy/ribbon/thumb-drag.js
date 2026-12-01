@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Drag-to-reorder for the pptx slide pane. Pointer-driven (not HTML5 drag and drop) so it behaves
-// the same in Chromium and WebKit; touch keeps scrolling the pane. Alt+Up / Alt+Down moves the
+// the same in Chromium and WebKit; touch keeps scrolling the pane. Alt+Up / Alt+Down (Alt+Left / Alt+Right in the sorter grid) moves the
 // focused slide one step for keyboard users. `move(from, to)` does the actual edit.
 const SLOP = 5;
 
@@ -13,11 +13,18 @@ export function attachThumbDrag(pl, { enabled, move }) {
       delete b.dataset.drag;
     }
   };
-  const slotAt = (y) => {
+  // The rail is one column (compare the pointer's y with each thumbnail's midline). The sorter
+  // is a wrapping grid (`data-grid`): a thumbnail's row is its top..bottom band, and within it the
+  // pointer's x against the midline picks before or after.
+  const slotAt = (x, y) => {
     const l = items();
+    const grid = pl.dataset.grid === "1";
     for (let i = 0; i < l.length; i++) {
       const r = l[i].getBoundingClientRect();
-      if (y < r.top + r.height / 2) return i;
+      if (grid) {
+        if (y < r.top) return i;
+        if (y <= r.bottom && x < r.left + r.width / 2) return i;
+      } else if (y < r.top + r.height / 2) return i;
     }
     return l.length;
   };
@@ -48,7 +55,7 @@ export function attachThumbDrag(pl, { enabled, move }) {
         /* capture is optional */
       }
     }
-    d.slot = slotAt(e.clientY);
+    d.slot = slotAt(e.clientX, e.clientY);
     mark(d.slot);
   });
   const end = (e) => {
@@ -70,11 +77,13 @@ export function attachThumbDrag(pl, { enabled, move }) {
   pl.addEventListener("pointerup", end);
   pl.addEventListener("pointercancel", end);
   pl.addEventListener("keydown", (e) => {
-    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown") || !enabled()) return;
+    const back = e.key === "ArrowUp" || (pl.dataset.grid === "1" && e.key === "ArrowLeft");
+    const fwd = e.key === "ArrowDown" || (pl.dataset.grid === "1" && e.key === "ArrowRight");
+    if (!e.altKey || (!back && !fwd) || !enabled()) return;
     const b = e.target.closest && e.target.closest("button[data-g]");
     if (!b) return;
     const from = items().indexOf(b);
-    const to = from + (e.key === "ArrowUp" ? -1 : 1);
+    const to = from + (back ? -1 : 1);
     if (to < 0 || to >= pl.children.length) return;
     e.preventDefault();
     move(from, to);

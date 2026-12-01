@@ -45,15 +45,10 @@ The host persists returned bytes. `onChange` reports saves, not every keystroke.
 
 ## Props
 
-| Prop | Type | Notes |
-|------|------|--------|
-| `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
-| `fileName` | `string` | Required for raw bytes (format from extension) |
-| `editable` | `boolean` | Default `false` (`readonly` on the custom element) |
-| `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
-| `onReady` | `(el) => void` | After open + first tick |
-| `onError` | `(error) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, and `part` when available |
-| `onChange` | `(bytes) => void` | `nitro-save` / save path |
+Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/wrapper-contract.json) (`node scripts/gen-readme-props.mjs`).
+
+<!-- contract:begin -->
+<!-- contract:end -->
 
 WASM and custom elements load only inside `useEffect` — safe to import from
 RSC / SSR bundles (no `window` at module top level).

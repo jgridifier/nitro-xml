@@ -2,6 +2,7 @@
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
 use nitro_xml_docx::edit::host::DocxHost;
+use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
 use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
 
@@ -189,12 +190,13 @@ impl DocxState {
         ctrl: bool,
         meta: bool,
         alt: bool,
+        shift: bool,
     ) -> Result<KeyOutcome, String> {
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
         let known = printable
             || matches!(
                 key,
-                "Backspace" | "Delete" | "Enter" | "ArrowLeft" | "ArrowRight"
+                "Backspace" | "Delete" | "Enter" | "ArrowLeft" | "ArrowRight" | "Tab"
             );
         if ctrl || meta || alt || !known {
             return Ok(KeyOutcome::Ignored);
@@ -202,6 +204,10 @@ impl DocxState {
         let Some((bi, off, text)) = self.caret_paragraph() else {
             return Ok(KeyOutcome::Ignored);
         };
+        let in_list = self
+            .edit
+            .as_ref()
+            .is_some_and(|e| paragraph_list(&e.session.host, bi).is_some());
         let prev_para = |s: &Self| s.paragraph_before(bi);
         let next_para = |s: &Self| s.paragraph_after(bi);
         let (kind, spec, caret): (&str, Option<serde_json::Value>, (usize, usize)) = match key {
@@ -225,12 +231,35 @@ impl DocxState {
                 };
                 ("", None, to)
             }
+            // Word: Tab at the start of a list item demotes it, Shift+Tab promotes it anywhere in
+            // the item; elsewhere Tab is not an editor key.
+            "Tab" if in_list && (shift || off == 0) => (
+                "",
+                Some(serde_json::json!({
+                    "command": "changeListLevel", "blockIndex": bi,
+                    "delta": if shift { -1 } else { 1 },
+                })),
+                (bi, off),
+            ),
+            "Tab" => return Ok(KeyOutcome::Ignored),
+            // Enter on an empty list item ends the list (one level up when nested).
+            "Enter" if in_list && text.is_empty() => (
+                "",
+                Some(serde_json::json!({ "command": "exitListItem", "blockIndex": bi })),
+                (bi, 0),
+            ),
             "Enter" => (
                 "",
                 Some(serde_json::json!({
                     "command": "splitParagraph", "blockIndex": bi, "offset": off,
                 })),
                 (bi + 1, 0),
+            ),
+            // Backspace at the start of a list item removes the bullet before joining.
+            "Backspace" if in_list && off == 0 => (
+                "",
+                Some(serde_json::json!({ "command": "removeList", "blockIndex": bi })),
+                (bi, 0),
             ),
             "Backspace" if off > 0 => {
                 let start = prev_boundary(&text, off);
@@ -381,14 +410,65 @@ impl DocxState {
         }
     }
 
+    /// View block id for host block `bi`. `refresh_view` re-opens the saved bytes,
+    /// which re-numbers blocks (`p7` instead of `p6-s1`), so view lookups use
+    /// `session.model.blocks` when it matches `host.blocks` in length.
+    fn view_block_id(&self, bi: usize) -> String {
+        let edit_len = self.edit.as_ref().map(|e| e.session.host.blocks.len());
+        if edit_len == Some(self.session.model.blocks.len()) {
+            if let Some(id) = self
+                .session
+                .model
+                .blocks
+                .get(bi)
+                .and_then(|b| b.get("id"))
+                .and_then(|v| v.as_str())
+            {
+                return id.to_owned();
+            }
+        }
+        self.block_id(bi)
+    }
+
+    pub(crate) fn block_index_from_view(&self, bid: &str) -> Option<usize> {
+        let edit = self.edit.as_ref()?;
+        let is_para = |b: &Value| b.get("type").and_then(|t| t.as_str()) == Some("paragraph");
+        if self.session.model.blocks.len() == edit.session.host.blocks.len() {
+            if let Some(bi) = self
+                .session
+                .model
+                .blocks
+                .iter()
+                .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid) && is_para(b))
+            {
+                if edit.session.host.blocks.get(bi).is_some_and(is_para) {
+                    return Some(bi);
+                }
+            }
+        }
+        edit.session
+            .host
+            .blocks
+            .iter()
+            .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid) && is_para(b))
+    }
+
     /// `[block id, chars before the caret, chars in the paragraph]` for the loader's caret overlay.
     pub fn caret_json(&mut self) -> Option<serde_json::Value> {
         let (bi, off, text) = self.caret_paragraph()?;
         Some(serde_json::json!([
-            self.block_id(bi),
+            self.view_block_id(bi),
             text[..off].chars().count(),
             text.chars().count()
         ]))
+    }
+
+    /// Code-point length of each run in the caret's paragraph (`getSelection()` run mapping).
+    pub fn caret_runs_json(&mut self) -> Option<Vec<usize>> {
+        let (bi, _, _) = self.caret_paragraph()?;
+        let edit = self.edit.as_ref()?;
+        let block = edit.session.host.blocks.get(bi)?;
+        Some(crate::docx::paragraph_run_lens(block))
     }
 
     /// Place the caret from a pointer hit: `shown_before` rendered chars precede the click inside
@@ -400,13 +480,10 @@ impl DocxState {
         shown_before: usize,
         shown_total: usize,
     ) -> bool {
-        let Some(edit) = self.edit.as_ref() else {
+        let Some(bi) = self.block_index_from_view(block_id) else {
             return false;
         };
-        let Some(bi) = edit.session.host.blocks.iter().position(|b| {
-            b.get("id").and_then(|v| v.as_str()) == Some(block_id)
-                && b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-        }) else {
+        let Some(edit) = self.edit.as_ref() else {
             return false;
         };
         let text = paragraph_text(&edit.session.host.blocks[bi]);
@@ -422,6 +499,118 @@ impl DocxState {
         self.typing = None;
         self.set_caret(bi, off);
         true
+    }
+
+    /// Convert a view position `(block_id, shown_before, shown_total)` to `(block_index, byte_offset)`.
+    fn view_to_block(&self, bid: &str, shown: usize, total: usize) -> Option<(usize, usize)> {
+        let bi = self.block_index_from_view(bid)?;
+        let edit = self.edit.as_ref()?;
+        let text = paragraph_text(&edit.session.host.blocks[bi]);
+        let n = text.chars().count();
+        let chars = shown.saturating_sub(total.saturating_sub(n)).min(n);
+        let off = text
+            .char_indices()
+            .nth(chars)
+            .map(|(i, _)| i)
+            .unwrap_or(text.len());
+        Some((bi, off))
+    }
+
+    /// Delete the range between two view positions as a single undo step (#561).
+    /// Each position is `(block_id, shown_before, shown_total)`. Returns the new caret JSON.
+    pub fn delete_range(
+        &mut self,
+        start: (&str, usize, usize),
+        end: (&str, usize, usize),
+    ) -> Option<serde_json::Value> {
+        let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
+        let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
+        // Normalise direction: from < to
+        let (bi_from, off_from, bi_to, off_to) = if bi1 < bi2 || (bi1 == bi2 && off1 <= off2) {
+            (bi1, off1, bi2, off2)
+        } else {
+            (bi2, off2, bi1, off1)
+        };
+        if bi_from == bi_to && off_from == off_to {
+            return self.caret_json(); // collapsed — nothing to delete
+        }
+        self.typing = None;
+        if bi_from == bi_to {
+            // Single paragraph: one deleteText step.
+            let spec = serde_json::json!({
+                "command": "deleteText",
+                "blockIndex": bi_from,
+                "start": off_from,
+                "end": off_to,
+            });
+            self.apply_edit_spec(&spec.to_string()).ok()?;
+        } else {
+            // Multi-paragraph: use a batch so the whole deletion is one undo step.
+            let edit = self.edit.as_mut()?;
+            edit.session
+                .batch("deleteRange", |host: &mut DocxHost| {
+                    // 1. Delete prefix of last paragraph [0, off_to).
+                    let len_to = paragraph_text(&host.blocks[bi_to]).len();
+                    let off_to_c = off_to.min(len_to);
+                    if off_to_c > 0 {
+                        delete_text(host, bi_to, 0, off_to_c)?;
+                    }
+                    // 2. Delete suffix of first paragraph [off_from, len).
+                    let len_from = paragraph_text(&host.blocks[bi_from]).len();
+                    let off_from_c = off_from.min(len_from);
+                    if off_from_c < len_from {
+                        delete_text(host, bi_from, off_from_c, len_from)?;
+                    }
+                    // 3. For every block between bi_from+1 and bi_to (inclusive):
+                    //    clear its text, then join it into bi_from.
+                    for _ in bi_from..bi_to {
+                        let next = bi_from + 1;
+                        let len_next = paragraph_text(&host.blocks[next]).len();
+                        if len_next > 0 {
+                            delete_text(host, next, 0, len_next)?;
+                        }
+                        join_paragraph(host, bi_from)?;
+                    }
+                    Ok(())
+                })
+                .ok()?;
+            edit.set_caret_block(bi_from, off_from);
+            return self.caret_json();
+        }
+        self.set_caret(bi_from, off_from);
+        self.caret_json()
+    }
+
+    /// Delete the selected range and insert `key`, atomically as a single undo step (#561).
+    /// Returns the new caret JSON, or None on failure.
+    pub fn delete_range_and_type(
+        &mut self,
+        start: (&str, usize, usize),
+        end: (&str, usize, usize),
+        key: &str,
+    ) -> Option<serde_json::Value> {
+        let len_before = self
+            .edit
+            .as_ref()
+            .map(|e| e.session.history.done().len())
+            .unwrap_or(0);
+        self.delete_range(start, end)?;
+        let outcome = self.type_key(key, false, false, false, false).ok()?;
+        if !matches!(outcome, KeyOutcome::Edited) {
+            return self.caret_json();
+        }
+        let len_after = self
+            .edit
+            .as_ref()
+            .map(|e| e.session.history.done().len())
+            .unwrap_or(0);
+        // Merge the type entry with the delete entry into one undo step.
+        if len_after == len_before + 2 {
+            if let Some(edit) = self.edit.as_mut() {
+                edit.session.history.merge_last_into_previous();
+            }
+        }
+        self.caret_json()
     }
 
     /// Re-layout the painted document from the bytes a save would produce.
@@ -441,6 +630,11 @@ impl DocxState {
                 return Err(e);
             }
         };
+        // process_frame calls flush_pending_body with handle.bytes (the original pre-edit
+        // bytes), which would overwrite the edited view session.  Complete the body now
+        // using the edited bytes so the deferred load never fires with wrong bytes.
+        // flush_pending_body is a no-op when body_truncated is already false.
+        let _ = next.flush_pending_body(&bytes);
         next.edit = edit;
         next.typing = typing;
         next.text_clip = clip;
@@ -846,6 +1040,9 @@ fn canonical_command(id: &str) -> &str {
         "home.indent-right" => "indent-right",
         "home.outdent-right" => "outdent-right",
         "home.line-spacing" => "line-spacing",
+        "home.line-spacing-single" => "line-spacing-single",
+        "home.line-spacing-1-5" => "line-spacing-1-5",
+        "home.line-spacing-double" => "line-spacing-double",
         "home.shading" => "shading",
         "home.border-bottom" => "border-bottom",
         "home.border-top" => "border-top",

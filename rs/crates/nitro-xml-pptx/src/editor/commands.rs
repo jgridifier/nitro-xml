@@ -8,7 +8,8 @@ use nitro_xml_opc::edit::{
 };
 use serde_json::{json, Value};
 
-use crate::edit::host::PptxHost;
+use crate::edit::host::{GeometryPatch, PptxHost};
+use crate::editor::align::{self, AlignOp};
 
 /// Authored solid fill for `home.shape-fill`. Distinct from the font-color red.
 const SHAPE_FILL: &str = "5B2C6F";
@@ -115,6 +116,31 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.send-to-back", "Send to Back", None, true),
     pptx_cmd!("home.group", "Group", Some("Ctrl+G"), true),
     pptx_cmd!("home.ungroup", "Ungroup", Some("Ctrl+Shift+G"), true),
+    pptx_cmd!("arrange.align-left", "Align Left", None, true),
+    pptx_cmd!("arrange.align-center", "Align Center", None, true),
+    pptx_cmd!("arrange.align-right", "Align Right", None, true),
+    pptx_cmd!("arrange.align-top", "Align Top", None, true),
+    pptx_cmd!("arrange.align-middle", "Align Middle", None, true),
+    pptx_cmd!("arrange.align-bottom", "Align Bottom", None, true),
+    pptx_cmd!(
+        "arrange.distribute-horizontal",
+        "Distribute Horizontally",
+        None,
+        true
+    ),
+    pptx_cmd!(
+        "arrange.distribute-vertical",
+        "Distribute Vertically",
+        None,
+        true
+    ),
+    pptx_cmd!("arrange.align-to-slide", "Align to Slide", None, false),
+    pptx_cmd!(
+        "arrange.align-to-selection",
+        "Align Selected Objects",
+        None,
+        false
+    ),
     pptx_cmd!("insert.shape", "Shape", None, true),
     pptx_cmd!("insert.text-box", "Text Box", None, true),
     pptx_cmd!("insert.table", "Table", None, true),
@@ -138,6 +164,10 @@ pub struct PptxCommandSurface {
     pub registry: CommandRegistry,
     meta: BTreeMap<String, CommandMeta>,
     pub last_command: Option<String>,
+    /// Slide size in pixels, for Align to Slide.
+    canvas: Option<(f64, f64)>,
+    /// Align / Distribute measure against the slide (`true`) or the selection (`false`).
+    align_to_slide: bool,
 }
 
 impl PptxCommandSurface {
@@ -155,6 +185,8 @@ impl PptxCommandSurface {
             registry,
             meta,
             last_command: None,
+            canvas: None,
+            align_to_slide: false,
         };
         if read_only {
             surface.set_read_only(true);
@@ -164,6 +196,14 @@ impl PptxCommandSurface {
 
     pub fn set_read_only(&mut self, read_only: bool) {
         self.registry.set_read_only(read_only);
+    }
+
+    pub fn set_canvas(&mut self, width: f64, height: f64) {
+        self.canvas = Some((width, height));
+    }
+
+    pub fn align_to_slide(&self) -> bool {
+        self.align_to_slide
     }
 
     pub fn label(&self, id: &str) -> Option<&str> {
@@ -596,6 +636,14 @@ impl PptxCommandSurface {
                 }
                 result
             }
+            "arrange.align-to-slide" | "arrange.align-to-selection" => {
+                self.align_to_slide = id == "arrange.align-to-slide";
+                Ok(())
+            }
+            _ if AlignOp::from_command(id).is_some() => {
+                let op = AlignOp::from_command(id).expect("checked");
+                self.align(op, id, selection, session)
+            }
             "home.bring-forward" => self.reorder("bringForward", selection, session),
             "home.send-backward" => self.reorder("sendBackward", selection, session),
             "home.bring-to-front" => self.reorder("bringToFront", selection, session),
@@ -653,14 +701,12 @@ impl PptxCommandSurface {
                     .get("shapeType")
                     .and_then(|v| v.as_str())
                     .unwrap_or("rect");
-                let x = args.get("x").and_then(|v| v.as_f64()).unwrap_or(100.0);
-                let y = args.get("y").and_then(|v| v.as_f64()).unwrap_or(100.0);
-                let width = args.get("width").and_then(|v| v.as_f64()).unwrap_or(200.0);
-                let height = args.get("height").and_then(|v| v.as_f64()).unwrap_or(120.0);
+                let (x, y, width, height) = placement(args, (100.0, 100.0, 200.0, 120.0));
                 let id = args
                     .get("id")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("shape-editor");
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| unused_id(session, selection.slide_index, "shape"));
                 let op_args = json!({
                     "slideIndex": selection.slide_index,
                     "shapeType": shape_type,
@@ -672,24 +718,20 @@ impl PptxCommandSurface {
                 });
                 let result = self.run_shape_op("addShape", &op_args, session);
                 if result.is_ok() {
-                    selection.select(vec![id.to_string()]);
+                    selection.select(vec![id]);
                 }
                 result
             }
             "insert.text-box" => {
                 let slide = selection.slide_index;
-                let n = session
-                    .host
-                    .slide(slide)
-                    .map(|s| s.elements.len())
-                    .unwrap_or(0);
-                let id = format!("text-box-{slide}-{n}");
+                let (x, y, width, height) = placement(args, (80.0, 80.0, 240.0, 80.0));
+                let id = unused_id(session, slide, "text-box");
                 session.run(
                     "insert.text-box",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| -> Result<(), EditError> {
-                        host.add_text_box(slide, &id, 80.0, 80.0, 240.0, 80.0)
+                        host.add_text_box(slide, &id, x, y, width, height)
                             .map_err(|e| EditError::Other { message: e })?;
                         Ok(())
                     },
@@ -862,6 +904,72 @@ impl PptxCommandSurface {
         }
     }
 
+    /// Align or Distribute the selection: every move lands in one undo step.
+    fn align(
+        &self,
+        op: AlignOp,
+        label: &str,
+        selection: &SelectionState,
+        session: &mut EditSession<PptxHost, EditHistory>,
+    ) -> Result<(), EditError> {
+        let slide = selection.slide_index;
+        let boxes: Vec<align::Bounds> = {
+            let s = session
+                .host
+                .slide(slide)
+                .map_err(|message| EditError::Other { message })?;
+            s.elements
+                .iter()
+                .filter(|el| selection.element_ids.contains(&el.id))
+                .map(|el| {
+                    (
+                        el.id.clone(),
+                        align::aabb(el.x, el.y, el.width, el.height, el.rotation),
+                    )
+                })
+                .collect()
+        };
+        let moves = align::plan(op, &boxes, self.align_to_slide, self.canvas)
+            .map_err(|message| EditError::Other { message })?;
+        session
+            .run(
+                label,
+                ChangeKind::Structure,
+                vec![EditScope::Workbook],
+                |host| {
+                    for (id, dx, dy) in &moves {
+                        if *dx == 0.0 && *dy == 0.0 {
+                            continue;
+                        }
+                        let (x, y) = {
+                            let s = host
+                                .slide(slide)
+                                .map_err(|message| EditError::Other { message })?;
+                            let el = s.elements.iter().find(|e| &e.id == id).ok_or_else(|| {
+                                EditError::Other {
+                                    message: format!("shape {id} missing"),
+                                }
+                            })?;
+                            (el.x + dx, el.y + dy)
+                        };
+                        host.patch_geometry(
+                            slide,
+                            Some(id),
+                            None,
+                            GeometryPatch {
+                                x: Some(x),
+                                y: Some(y),
+                                ..GeometryPatch::default()
+                            },
+                        )
+                        .map_err(|message| EditError::Other { message })?;
+                    }
+                    Ok(())
+                },
+            )
+            .map(|_| ())
+    }
+
     fn reorder(
         &self,
         op: &str,
@@ -1012,6 +1120,33 @@ fn table_target(host: &PptxHost, selection: &SelectionState) -> Option<String> {
         .iter()
         .find(|el| el.type_ == "table")
         .map(|el| el.id.clone())
+}
+
+/// Box of an insert command: the caller's `x`/`y`/`width`/`height` (slide px), else the defaults.
+fn placement(args: &Value, default: (f64, f64, f64, f64)) -> (f64, f64, f64, f64) {
+    let num = |key: &str, fallback: f64| args.get(key).and_then(|v| v.as_f64()).unwrap_or(fallback);
+    (
+        num("x", default.0),
+        num("y", default.1),
+        num("width", default.2),
+        num("height", default.3),
+    )
+}
+
+/// `<prefix>-<slide>-<n>` with the lowest `n` no element on the slide already uses, so inserting
+/// twice (or after a delete) never reuses an id.
+fn unused_id(session: &EditSession<PptxHost, EditHistory>, slide: u32, prefix: &str) -> String {
+    let taken = |id: &str| {
+        session
+            .host
+            .slide(slide)
+            .map(|s| s.elements.iter().any(|el| el.id == id))
+            .unwrap_or(false)
+    };
+    (0..)
+        .map(|n| format!("{prefix}-{slide}-{n}"))
+        .find(|id| !taken(id))
+        .expect("unbounded range")
 }
 
 fn kind_for_op(id: &str) -> ChangeKind {
@@ -1188,6 +1323,58 @@ mod tests {
     }
 
     #[test]
+    fn catches_align_taking_one_undo_step_per_shape() {
+        // Catches: Align Left recording one history step per moved shape, so one Ctrl+Z only half-undoes it (#619).
+        let mut surface = PptxCommandSurface::new(false);
+        let mut session = stub_session();
+        let mut selection = SelectionState::new(0);
+        selection.select(vec!["el-a".into(), "el-b".into()]);
+        surface
+            .dispatch(
+                "arrange.align-left",
+                &Value::Null,
+                &mut selection,
+                &mut session,
+            )
+            .expect("align");
+        let xs: Vec<f64> = session.host.slides[0]
+            .elements
+            .iter()
+            .map(|e| e.x)
+            .collect();
+        assert_eq!(xs, vec![10.0, 10.0]);
+        session.undo();
+        let xs: Vec<f64> = session.host.slides[0]
+            .elements
+            .iter()
+            .map(|e| e.x)
+            .collect();
+        assert_eq!(xs, vec![10.0, 40.0]);
+        assert!(!session.can_undo());
+    }
+
+    #[test]
+    fn catches_align_to_slide_ignoring_the_mode_toggle() {
+        // Catches: Align to Slide still measuring against the selection (#619).
+        let mut surface = PptxCommandSurface::new(false);
+        surface.set_canvas(400.0, 300.0);
+        let mut session = stub_session();
+        let mut selection = SelectionState::new(0);
+        selection.select(vec!["el-a".into(), "el-b".into()]);
+        for id in ["arrange.align-to-slide", "arrange.align-right"] {
+            surface
+                .dispatch(id, &Value::Null, &mut selection, &mut session)
+                .expect(id);
+        }
+        let right: Vec<f64> = session.host.slides[0]
+            .elements
+            .iter()
+            .map(|e| e.x + e.width)
+            .collect();
+        assert_eq!(right, vec![400.0, 400.0]);
+    }
+
+    #[test]
     fn catches_readonly_blocks_insert_shape() {
         // Catches: insert.shape running while the pptx editor is read-only (#88).
         let mut surface = PptxCommandSurface::new(true);
@@ -1197,5 +1384,47 @@ mod tests {
         assert!(surface
             .dispatch("insert.shape", &Value::Null, &mut selection, &mut session)
             .is_err());
+    }
+
+    #[test]
+    fn catches_insert_shape_reusing_an_id_and_ignoring_the_placed_box() {
+        // Catches: a second Insert > Shape reusing id "shape-editor" (two shapes, one id) and the
+        // gallery's preset and click/drag box being dropped for a fixed rectangle (#602).
+        let mut surface = PptxCommandSurface::new(false);
+        let mut session = stub_session();
+        let mut selection = SelectionState::new(0);
+        let args =
+            json!({"shapeType": "roundRect", "x": 30.0, "y": 40.0, "width": 90.0, "height": 60.0});
+        for _ in 0..2 {
+            surface
+                .dispatch("insert.shape", &args, &mut selection, &mut session)
+                .expect("insert shape");
+        }
+        surface
+            .dispatch(
+                "insert.text-box",
+                &json!({"x": 5.0, "y": 6.0, "width": 70.0, "height": 20.0}),
+                &mut selection,
+                &mut session,
+            )
+            .expect("insert text box");
+        let els = &session.host.slide(0).expect("slide").elements;
+        let ids: std::collections::HashSet<_> = els.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids.len(), els.len(), "duplicate element ids: {ids:?}");
+        let shape = els
+            .iter()
+            .find(|e| e.id == "shape-0-0")
+            .expect("first shape");
+        assert_eq!(shape.shape_type.as_deref(), Some("roundRect"));
+        assert_eq!(
+            (shape.x, shape.y, shape.width, shape.height),
+            (30.0, 40.0, 90.0, 60.0)
+        );
+        let tb = els
+            .iter()
+            .find(|e| e.id == "text-box-0-0")
+            .expect("text box");
+        assert_eq!((tb.x, tb.y, tb.width, tb.height), (5.0, 6.0, 70.0, 20.0));
+        assert_eq!(selection.primary_id(), Some("text-box-0-0"));
     }
 }

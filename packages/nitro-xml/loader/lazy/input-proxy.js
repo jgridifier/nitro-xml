@@ -159,7 +159,11 @@ export function attach(el) {
     const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
     // Tab / Shift+Tab move the active cell (editorKey), so the browser must not also move focus
     // (WebKit dropped every later key once focus left the grid); the async editorKey reply is too late.
-    if ((plain && [...e.key].length === 1) || keyOwned || (plain && e.key === "Tab" && el.localName === "nitro-xlsx")) e.preventDefault();
+    // Word: Tab / Shift+Tab change a list item's level. The editor says asynchronously whether it took the
+    // Tab (el._tabFree); a Tab it did not take is let through once, so the document is not a keyboard trap.
+    const docxTab = e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey && el.localName === "nitro-docx" && !el._tabFree;
+    if (e.key !== "Tab") el._tabFree = false;
+    if ((plain && [...e.key].length === 1) || keyOwned || (plain && e.key === "Tab" && el.localName === "nitro-xlsx") || docxTab) e.preventDefault();
   });
 
   // ---- beforeinput: soft keyboards, dictation, autocorrect, native edit commands ----
@@ -215,11 +219,17 @@ export function attach(el) {
 
   // ---- clipboard ----
   let lastCopy = ""; // fallback for ribbon Paste when the browser denies clipboard reads
+  // xlsx: input texts (formulas included) of the last in-app copy, so pasting it back keeps formulas.
+  let lastCells = null;
+  /** Remember what a copy put on the clipboard (Ctrl+C via the shortcut table, copy event, ribbon, menu). */
+  const rememberCopy = (r) => {
+    if (r && r.c != null) lastCopy = r.c;
+    lastCells = (r && r.cells) || null;
+    return r;
+  };
   const copyOut = async () => {
     el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
-    const r = await el.shellAction("copy");
-    if (r && r.c != null) lastCopy = r.c;
-    return r;
+    return el.shellAction("copy");
   };
   const isXlsx = el.localName === "nitro-xlsx";
   const editingCell = () => !!sr.querySelector(".xfb-editing");
@@ -248,10 +258,10 @@ export function attach(el) {
     return { rg: rangeOf(ui.selection), sheet: tab ? tab.index : 0 };
   };
   /** One undoable setCellBlock for a grid of cell input texts. */
-  const writeBlock = async (sheet, row, col, rows) => {
+  const writeBlock = async (sheet, row, col, rows, from) => {
     const d = el.document;
     if (!d || !d.applyEdit) return;
-    const last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows }));
+    const last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col }));
     let patch = null;
     try {
       patch = last && JSON.parse(last);
@@ -269,6 +279,7 @@ export function attach(el) {
       if (!rg || (rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1) > 100000) return;
       const rows = Array.from({ length: rg.r1 - rg.r0 + 1 }, () => Array(rg.c1 - rg.c0 + 1).fill(""));
       await writeBlock(sheet, rg.r0, rg.c0, rows);
+      lastCells = lastCells && { ...lastCells, cut: true }; // a moved formula keeps its references
     });
   listen(ta, "copy", (e) => {
     if (!editable()) return;
@@ -290,7 +301,7 @@ export function attach(el) {
     if (!editable()) return;
     e.preventDefault();
     const text = (e.clipboardData && e.clipboardData.getData("text/plain")) || (isXlsx ? lastCopy : "");
-    if (text) void pasteText(text);
+    if (text || (isXlsx && lastCells)) void pasteText(text);
   });
   const pasteText = (text) =>
     enqueue(async () => {
@@ -301,7 +312,14 @@ export function attach(el) {
           return;
         }
         const { rg, sheet } = await sel();
-        if (rg) await writeBlock(sheet, rg.r0, rg.c0, parseTsv(text));
+        if (!rg) return;
+        // The clipboard still holds our own copy: paste its formulas (relative references shift
+        // with the move) instead of the displayed text.
+        if (lastCells && text === lastCopy) {
+          await writeBlock(sheet, rg.r0, rg.c0, lastCells.rows, lastCells.cut ? null : lastCells);
+          return;
+        }
+        await writeBlock(sheet, rg.r0, rg.c0, parseTsv(text));
         return;
       }
       for (const k of keysOf(text)) await key(k);
@@ -322,7 +340,8 @@ export function attach(el) {
         }
         return void (await pasteText(text || lastCopy));
       }
-      return shell(op, arg);
+      const r = await shell(op, arg);
+      return op === "copy" ? rememberCopy(r) : r;
     };
   }
 

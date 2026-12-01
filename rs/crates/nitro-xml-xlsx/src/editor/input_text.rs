@@ -18,6 +18,31 @@ pub fn cell_input_text(
     formula_bar_text(workbook, cell)
 }
 
+/// Input texts of `range` as rows (the internal clipboard of a copy, so formulas survive a paste).
+/// `None` when the range holds more than `cap` cells.
+pub fn cell_inputs_block(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    range: &crate::model::CellRange,
+    cap: u64,
+) -> Option<Vec<Vec<String>>> {
+    let rows = (range.end.row - range.start.row) as u64 + 1;
+    let cols = (range.end.col - range.start.col) as u64 + 1;
+    if rows * cols > cap {
+        return None;
+    }
+    let index = crate::sheet_access::CellIndex::build(sheet);
+    Some(
+        (range.start.row..=range.end.row)
+            .map(|r| {
+                (range.start.col..=range.end.col)
+                    .map(|c| formula_bar_text(workbook, index.get(sheet, r, c)))
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
 fn formula_bar_text(workbook: &WorkbookSlice, cell: Option<&DumpCell>) -> String {
     let Some(cell) = cell else {
         return String::new();
@@ -34,7 +59,19 @@ fn formula_bar_text(workbook: &WorkbookSlice, cell: Option<&DumpCell>) -> String
             let style = style_at(&workbook.styles, cell.style_id);
             number_input_text(*n, &style.num_fmt, workbook.date1904)
         }
-        DumpCellValue::NumberRaw(s) => s.clone(),
+        DumpCellValue::NumberRaw(s) => {
+            // Raw `<v>` text preserved for large-integer JSON parity; a producer that wrote
+            // `16.0` (or `2.50`) would otherwise seed the editor with a fraction Excel never
+            // shows, so F2-append rewrites the stored value (#599). Normalise through the
+            // same path as `Number` when the text parses; keep unparseable text verbatim.
+            match s.trim().parse::<f64>() {
+                Ok(n) if n.is_finite() => {
+                    let style = style_at(&workbook.styles, cell.style_id);
+                    number_input_text(n, &style.num_fmt, workbook.date1904)
+                }
+                _ => s.clone(),
+            }
+        }
         DumpCellValue::String(_) => {
             let text = if let Some(runs) = &cell.rich_text {
                 if runs.is_empty() {
@@ -139,7 +176,9 @@ fn plain_number(n: f64) -> String {
         return "0".into();
     }
     let mut buf = ryu::Buffer::new();
-    buf.format_finite(rounded).to_owned()
+    let text = buf.format_finite(rounded);
+    // ryu always prints a fraction (`16.0`); Excel edits the stored `16`.
+    text.strip_suffix(".0").unwrap_or(text).to_owned()
 }
 
 fn round_sig(n: f64, digits: i32) -> f64 {
@@ -153,4 +192,90 @@ fn round_sig(n: f64, digits: i32) -> f64 {
         return n;
     }
     (n * scale).round() / scale
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plain_number;
+    use super::{formula_bar_text, DumpCell, DumpCellValue, WorkbookSlice};
+    use crate::workbook::{default_cell_style, default_theme};
+
+    fn book() -> WorkbookSlice {
+        WorkbookSlice {
+            format: "xlsx".into(),
+            date1904: false,
+            active_sheet: 0,
+            sheets: vec![],
+            defined_names: vec![],
+            theme: default_theme(),
+            styles: vec![default_cell_style()],
+            named_styles: vec![],
+            xf_map: vec![0],
+            palette: None,
+            dxfs: vec![],
+            shared_strings: vec![],
+            warnings: vec![],
+            full_calc_on_load: None,
+            structure_locked: None,
+            calc_mode: None,
+            iterate: None,
+            workbook_password_hash: None,
+            workbook_modern_hash: None,
+            active_worksheet: None,
+        }
+    }
+
+    fn cell(value: DumpCellValue) -> DumpCell {
+        DumpCell {
+            row: 0,
+            col: 0,
+            value,
+            type_tag: None,
+            formula: None,
+            style_id: None,
+            rich_text: None,
+            array_range: None,
+            legacy_formula: None,
+            dynamic_array: None,
+            spill_anchor: None,
+            cell_metadata: None,
+            value_metadata: None,
+        }
+    }
+
+    fn seed(value: DumpCellValue) -> String {
+        let book = book();
+        let c = cell(value);
+        formula_bar_text(&book, Some(&c))
+    }
+
+    #[test]
+    fn plain_number_has_no_trailing_point_zero() {
+        // Catches: F2 seeding `16.0` so typing `9` stored 16.09 instead of 169 (#599).
+        assert_eq!(plain_number(16.0), "16");
+        assert_eq!(plain_number(-20.0), "-20");
+        assert_eq!(plain_number(0.0), "0");
+        assert_eq!(plain_number(2.5), "2.5");
+        assert_eq!(plain_number(0.1 + 0.2), "0.3");
+    }
+
+    #[test]
+    fn raw_number_seed_is_normalised_like_a_loaded_number() {
+        // Catches: a raw `<v>` of `16.0` (or `2.50`) seeding the editor verbatim, so F2-append
+        // rewrote the stored value (16 + 9 -> 16.09 instead of 169) (#599).
+        assert_eq!(seed(DumpCellValue::NumberRaw("16.0".into())), "16");
+        assert_eq!(seed(DumpCellValue::NumberRaw("2.50".into())), "2.5");
+        assert_eq!(seed(DumpCellValue::NumberRaw("16".into())), "16");
+        assert_eq!(seed(DumpCellValue::NumberRaw("-20.0".into())), "-20");
+        assert_eq!(seed(DumpCellValue::Number(16.0)), "16");
+        assert_eq!(seed(DumpCellValue::Number(2.5)), "2.5");
+    }
+
+    #[test]
+    fn unparseable_raw_number_seed_is_kept_verbatim() {
+        // Catches: normalising a non-numeric raw value into something else instead of
+        // leaving the preserved text alone (#599).
+        assert_eq!(seed(DumpCellValue::NumberRaw("abc".into())), "abc");
+        assert_eq!(seed(DumpCellValue::NumberRaw("".into())), "");
+    }
 }

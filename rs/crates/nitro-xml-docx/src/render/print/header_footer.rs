@@ -23,6 +23,16 @@ pub fn decorate_pages<I: StringIntern>(
     pages: &[LayoutPageBox],
     options: &PrintLayoutOptions<'_>,
 ) {
+    decorate_pages_with_story(dom, sheets, pages, options, None);
+}
+
+pub fn decorate_pages_with_story<I: StringIntern>(
+    dom: &mut Dom<'_, I>,
+    sheets: &[u32],
+    pages: &[LayoutPageBox],
+    options: &PrintLayoutOptions<'_>,
+    editing_story: Option<(&str, usize, &str)>,
+) {
     let Some(model) = options.model else {
         return;
     };
@@ -57,16 +67,19 @@ pub fn decorate_pages<I: StringIntern>(
             .sections
             .as_ref()
             .and_then(|s| s.get(page.section_index));
+        let page_slot = slot_for_page(model, page, page_number);
         for kind in ["header", "footer"] {
             let slots_key = if kind == "header" {
                 "headers"
             } else {
                 "footers"
             };
+            let is_active = editing_story == Some((kind, page.section_index, page_slot));
             let Some(content) = header_footer_for_page(model, page, page_number, slots_key) else {
                 continue;
             };
-            let element = paint_header_footer(dom, sheet, &content, &values, kind, options);
+            let element =
+                paint_header_footer(dom, sheet, &content, &values, kind, options, is_active);
             let distance = section
                 .and_then(|s| {
                     let key = if kind == "header" {
@@ -85,6 +98,11 @@ pub fn decorate_pages<I: StringIntern>(
             } else {
                 dom.px(element, "bottom", distance);
             }
+            if is_active {
+                dom.attr(sheet, "data-editing-story", kind);
+                dom.attr(element, "data-story-active", "1");
+                paint_story_chrome(dom, sheet, page, kind, page_slot);
+            }
             let anchor_top = if kind == "header" {
                 distance
             } else {
@@ -98,6 +116,42 @@ pub fn decorate_pages<I: StringIntern>(
                 }
             }
         }
+    }
+}
+
+fn paint_story_chrome<I: StringIntern>(
+    dom: &mut Dom<'_, I>,
+    sheet: u32,
+    page: &LayoutPageBox,
+    kind: &str,
+    slot: &str,
+) {
+    let divider = dom.el(sheet, "div");
+    dom.class(divider, "dve-print-story-divider");
+    let top_px = if kind == "header" {
+        page.margin_top_px
+    } else {
+        page.height_px - page.margin_bottom_px
+    };
+    dom.px(divider, "top", top_px);
+
+    let badge = dom.el(sheet, "div");
+    dom.class(badge, "dve-print-story-label");
+    dom.attr(badge, "data-story-kind", kind);
+    let text = match (kind, slot) {
+        ("header", "first") => "First Page Header",
+        ("header", "even") => "Even Page Header",
+        ("header", _) => "Header",
+        ("footer", "first") => "First Page Footer",
+        ("footer", "even") => "Even Page Footer",
+        _ => "Footer",
+    };
+    dom.text(badge, text);
+    dom.px(badge, "left", page.margin_left_px);
+    if kind == "header" {
+        dom.px(badge, "top", top_px + 1.0);
+    } else {
+        dom.px(badge, "bottom", page.margin_bottom_px + 1.0);
     }
 }
 
@@ -119,6 +173,27 @@ fn section_page_counts(pages: &[LayoutPageBox]) -> HashMap<usize, usize> {
     counts
 }
 
+fn slot_for_page(
+    model: &DocumentModel,
+    page: &LayoutPageBox,
+    page_number: i32,
+) -> &'static str {
+    let title = model
+        .sections
+        .as_ref()
+        .and_then(|s| s.get(page.section_index))
+        .and_then(|s| s.get("titlePage"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if page.page_in_section == 0 && title {
+        "first"
+    } else if model.even_and_odd_headers && page_number % 2 == 0 {
+        "even"
+    } else {
+        "default"
+    }
+}
+
 fn header_footer_for_page(
     model: &DocumentModel,
     page: &LayoutPageBox,
@@ -126,18 +201,8 @@ fn header_footer_for_page(
     kind: &str,
 ) -> Option<Value> {
     let sections = model.sections.as_ref()?;
-    let section = sections.get(page.section_index)?;
-    let title = section
-        .get("titlePage")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let slot = if page.page_in_section == 0 && title {
-        "first"
-    } else if model.even_and_odd_headers && page_number % 2 == 0 {
-        "even"
-    } else {
-        "default"
-    };
+    let _section = sections.get(page.section_index)?;
+    let slot = slot_for_page(model, page, page_number);
     for index in (0..=page.section_index).rev() {
         if let Some(content) = sections
             .get(index)
@@ -159,6 +224,7 @@ fn paint_header_footer<I: StringIntern>(
     values: &PageFieldContext,
     kind: &str,
     options: &PrintLayoutOptions<'_>,
+    is_active: bool,
 ) -> u32 {
     let element = dom.el(parent, "div");
     dom.class(element, &format!("dve-print-{kind}"));
@@ -168,8 +234,15 @@ fn paint_header_footer<I: StringIntern>(
         if kind == "header" { "Header" } else { "Footer" },
     );
     if let Some(blocks) = content.get("blocks").and_then(|v| v.as_array()) {
-        for block in blocks {
-            paint_block(dom, element, block, values, options);
+        for (block_idx, block) in blocks.iter().enumerate() {
+            paint_block(
+                dom,
+                element,
+                block,
+                values,
+                options,
+                is_active.then_some(block_idx),
+            );
         }
     }
     element
@@ -181,9 +254,13 @@ fn paint_block<I: StringIntern>(
     block: &Value,
     values: &PageFieldContext,
     options: &PrintLayoutOptions<'_>,
+    story_para_idx: Option<usize>,
 ) {
     if block.get("type").and_then(|v| v.as_str()) == Some("paragraph") {
-        paint_paragraph(dom, parent, block, values, options);
+        let p_el = paint_paragraph(dom, parent, block, values, options);
+        if let Some(idx) = story_para_idx {
+            dom.attr(p_el, "data-story-para", &idx.to_string());
+        }
         return;
     }
     let table = dom.el(parent, "table");
@@ -217,7 +294,7 @@ fn paint_paragraph<I: StringIntern>(
     paragraph: &Value,
     values: &PageFieldContext,
     options: &PrintLayoutOptions<'_>,
-) {
+) -> u32 {
     let element = dom.el(parent, "p");
     if let Some(align) = paragraph.get("align").and_then(|v| v.as_str()) {
         dom.style(element, "text-align", align);
@@ -226,7 +303,7 @@ fn paint_paragraph<I: StringIntern>(
         dom.attr(element, "dir", dir);
     }
     let Some(runs) = paragraph.get("runs").and_then(|v| v.as_array()) else {
-        return;
+        return element;
     };
     for run in runs {
         if is_run_hidden_for_review(run, options.review_mode) {
@@ -248,6 +325,7 @@ fn paint_paragraph<I: StringIntern>(
         }
         paint_run(dom, element, run, values, options);
     }
+    element
 }
 
 fn paint_run<I: StringIntern>(

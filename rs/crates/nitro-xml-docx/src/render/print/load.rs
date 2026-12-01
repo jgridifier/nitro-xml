@@ -14,7 +14,7 @@ use super::line_numbers::{
 };
 use super::options::{PrintLayoutOptions, PrintNow};
 use super::page_borders::{page_borders_from_section, PageBorders};
-use super::pages::paint_print_layout;
+use super::pages::paint_print_layout_with_story;
 use crate::body::{
     read_package_first_view, read_package_with_opts, BodyParseStats, BodyViewOpts, DocumentModel,
     LoadedDocument,
@@ -299,6 +299,18 @@ impl PrintSession {
         current_page: Option<usize>,
         now: PrintNow,
     ) {
+        self.paint_with_story(buf, intern, zoom, current_page, now, None);
+    }
+
+    pub fn paint_with_story<I: StringIntern>(
+        &self,
+        buf: &mut CommandBuffer,
+        intern: &mut I,
+        zoom: f64,
+        current_page: Option<usize>,
+        now: PrintNow,
+        editing_story: Option<(&str, usize, &str)>,
+    ) {
         let options = PrintLayoutOptions {
             line_numbers: &self.line_numbers,
             page_borders: &self.page_borders,
@@ -314,7 +326,7 @@ impl PrintSession {
             current_page,
             chart_svg_cache: &self.chart_svg_cache,
         };
-        paint_print_layout(buf, intern, &self.result, &options);
+        paint_print_layout_with_story(buf, intern, &self.result, &options, editing_story);
     }
 }
 

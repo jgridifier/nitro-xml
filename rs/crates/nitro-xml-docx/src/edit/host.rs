@@ -7,11 +7,15 @@
 use std::any::Any;
 use std::collections::BTreeSet;
 
-use nitro_xml_opc::edit::{EditHost, EditScope, HostSnapshot};
+use nitro_xml_opc::edit::{EditError, EditHost, EditScope, HostSnapshot};
 use serde_json::{json, Map, Value};
 
 use nitro_xml_opc::opc::Package;
 
+use super::header_footer::{
+    ensure_story_slot, header_footer_blocks, set_header_footer_blocks, HeaderFooterKind,
+    HeaderFooterSlot,
+};
 use crate::body::{read_package, DocumentModel};
 
 /// In-memory docx document the text/format/table/section runners mutate.
@@ -193,6 +197,55 @@ impl DocxHost {
         for i in 0..self.blocks.len() {
             self.touched.insert(i);
         }
+    }
+
+    /// Run `f` with `host.blocks` temporarily pointing at the given header/footer story's blocks
+    /// (read-only view; never marks `base_blocks_ready` or mutates sections).
+    pub fn read_story_blocks<R>(
+        &mut self,
+        section: usize,
+        kind: HeaderFooterKind,
+        slot: HeaderFooterSlot,
+        f: impl FnOnce(&DocxHost) -> R,
+    ) -> R {
+        let mut story = header_footer_blocks(self, section, kind, slot);
+        if story.is_empty() {
+            story.push(json!({ "type": "paragraph", "id": "hf0", "runs": [{ "text": "" }] }));
+        }
+        std::mem::swap(&mut self.blocks, &mut story);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        std::mem::swap(&mut self.blocks, &mut story);
+        match res {
+            Ok(v) => v,
+            Err(e) => std::panic::resume_unwind(e),
+        }
+    }
+
+    /// Run `f` with `host.blocks` temporarily pointing at the given header/footer story's blocks,
+    /// persisting the updated story blocks back into `sections` on `Ok`.
+    pub fn edit_story_blocks<R>(
+        &mut self,
+        section: usize,
+        kind: HeaderFooterKind,
+        slot: HeaderFooterSlot,
+        f: impl FnOnce(&mut DocxHost) -> Result<R, EditError>,
+    ) -> Result<R, EditError> {
+        ensure_story_slot(self, section, kind, slot)?;
+        let mut story = header_footer_blocks(self, section, kind, slot);
+        let saved_touched = std::mem::take(&mut self.touched);
+        let saved_base_ready = self.base_blocks_ready;
+        self.base_blocks_ready = true;
+        std::mem::swap(&mut self.blocks, &mut story);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        std::mem::swap(&mut self.blocks, &mut story);
+        self.touched = saved_touched;
+        self.base_blocks_ready = saved_base_ready;
+        let out = match res {
+            Ok(r) => r?,
+            Err(e) => std::panic::resume_unwind(e),
+        };
+        set_header_footer_blocks(self, section, kind, slot, story)?;
+        Ok(out)
     }
 
     pub fn paragraph_mut(&mut self, block_index: usize) -> Result<&mut Value, String> {

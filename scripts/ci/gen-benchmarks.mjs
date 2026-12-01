@@ -1,240 +1,218 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Generates /benchmarks/index.html for GitHub Pages from perf/history.jsonl.
-// Usage: node scripts/ci/gen-benchmarks.mjs <history.jsonl> <out.html>
+// Usage: node scripts/ci/gen-benchmarks.mjs <history.jsonl> <out.html> [site-dir] [failure-provenance.json]
+//   site-dir  assembled Pages dir (reads demo/nitro-xml/{pkg,loader} for the bundle section)
+//   failure-provenance.json  defaults to perf/baselines/failure-provenance.json (timeouts are kept, #495)
 // Called by scripts/ci/pages.sh. No npm dependencies; Node builtins only.
 //
 // Design rules (from #495):
-//  - Headline speedup: "not yet measured" until WASM data exists in history.jsonl
+//  - Headline cells claim nothing until same-host WASM+TS rows exist; wins never use the word "faster"
 //  - Losses must be listed before wins when both exist
 //  - Method section discloses host, Chrome version and memory measurement approach
 //  - No provisional numbers; measured-only table
 //  - No npm install link (package not yet published)
 
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
+import { brotliCompressSync, constants as zc } from 'node:zlib';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const [,, histFile, outFile] = process.argv;
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const [,, histFile, outFile, siteDir, provArg] = process.argv;
 if (!histFile || !outFile) {
-  process.stderr.write('usage: gen-benchmarks.mjs <history.jsonl> <out.html>\n');
+  process.stderr.write('usage: gen-benchmarks.mjs <history.jsonl> <out.html> [site-dir] [failure-provenance.json]\n');
   process.exit(1);
 }
 
 const rows = readFileSync(histFile, 'utf8')
   .split('\n').filter(Boolean).map(l => JSON.parse(l));
 
-// Latest entry per (fixture_id, engine, mode, cpu_throttle)
-const latestKey = r => `${r.fixture_id}|${r.engine}|${r.mode}|${r.cpu_throttle ?? 1}`;
-const latestMap = new Map();
-for (const r of rows) {
-  const k = latestKey(r);
-  const prev = latestMap.get(k);
-  if (!prev || r.date > prev.date) latestMap.set(k, r);
-}
-const get = (fid, eng, mode, cpu = 1) => latestMap.get(`${fid}|${eng}|${mode}|${cpu}`) ?? null;
-const mv = (r, key) => r?.metrics?.[key]?.median ?? null;
-
-const FORMATS = ['xlsx', 'docx', 'pptx'];
-const FORMAT_LABEL = { xlsx: 'Excel (.xlsx)', docx: 'Word (.docx)', pptx: 'PowerPoint (.pptx)' };
-const TIERS = ['S', 'M', 'L', 'XL'];
-
-// Build format/tier lookup from explicit fields (new rows) or infer from fixture_id prefix (legacy seeded rows).
-const fixtureFormatMap = new Map();
-const fixtureTierMap   = new Map();
-for (const r of rows) {
-  if (r.format && !fixtureFormatMap.has(r.fixture_id)) fixtureFormatMap.set(r.fixture_id, r.format);
-  if (r.tier   && !fixtureTierMap.has(r.fixture_id))   fixtureTierMap.set(r.fixture_id, r.tier);
-}
-
-function fixtureFormat(fid) {
-  if (fixtureFormatMap.has(fid)) return fixtureFormatMap.get(fid);
-  return FORMATS.find(fmt => fid.startsWith(fmt + '-')) ?? null;
-}
-function fixtureTier(fid) {
-  if (fixtureTierMap.has(fid)) return fixtureTierMap.get(fid);
-  const fmt = fixtureFormat(fid);
-  if (fmt) { const t = fid.slice(fmt.length + 1); if (TIERS.includes(t)) return t; }
-  return null;
-}
-
-const allFixtures = [...new Set(rows.map(r => r.fixture_id))];
-
-// If per-fixture rows exist for a format+tier, skip the legacy tier-aggregate row
-const tierHasPerFixture = new Set();
-for (const fid of allFixtures) {
-  const fmt = fixtureFormat(fid), tier = fixtureTier(fid);
-  if (!fmt || !tier) continue;
-  if (fid !== `${fmt}-${tier}`) tierHasPerFixture.add(`${fmt}|${tier}`);
-}
-
-const fixturesByFmt = Object.fromEntries(FORMATS.map(fmt => [
-  fmt,
-  allFixtures
-    .filter(fid => {
-      const f = fixtureFormat(fid);
-      if (f !== fmt) return false;
-      const tier = fixtureTier(fid);
-      if (!tier) return false;
-      const isTierAggregate = fid === `${fmt}-${tier}`;
-      if (isTierAggregate && tierHasPerFixture.has(`${fmt}|${tier}`)) return false;
-      return true;
-    })
-    .sort((a, b) => {
-      const ta = fixtureTier(a) ?? '', tb = fixtureTier(b) ?? '';
-      const d = TIERS.indexOf(ta) - TIERS.indexOf(tb);
-      return d !== 0 ? d : a.localeCompare(b);
-    }),
-]));
-
 const hasWasm = rows.some(r => r.engine === 'wasm');
 const latestRow = rows.reduce((b, r) => (!b || r.date > b.date) ? r : b, null);
 const latestCommit = (latestRow?.commit ?? '').slice(0, 7);
 const latestDate = (latestRow?.date ?? '').slice(0, 10);
-const chrome = latestRow?.chrome_version ?? latestRow?.host?.chrome_version ?? 'unknown';
-const hostCpu = latestRow?.host?.cpu ?? 'unknown';
-const hostCores = latestRow?.host?.cores ?? '?';
-const hostOs = latestRow?.host?.os ?? '';
 const generatedAt = new Date().toISOString();
 
+// --- Host / comparability ---
+// Two rows are comparable only when measured on the same host id with the same Chrome build.
+const hostId = r => r?.host?.id ?? r?.runner ?? 'unknown';
+const chromeOf = r => r?.chrome_version ?? r?.host?.chrome_version ?? 'unknown';
+const sameConditions = (a, b) => hostId(a) === hostId(b) && chromeOf(a) === chromeOf(b);
+const hostLabel = r => r ? `${hostId(r)} (${r.host?.cpu ?? 'cpu unknown'}, ${r.host?.cores ?? '?'} cores, Chrome ${chromeOf(r)})` : 'unknown';
+const hostsSeen = new Map();
+for (const r of rows) if (!hostsSeen.has(hostId(r))) hostsSeen.set(hostId(r), r);
+
+const latestOf = list => list.reduce((b, r) => (!b || r.date > b.date) ? r : b, null);
+const pick = (fid, engine, mode, cpu, pred = () => true) =>
+  latestOf(rows.filter(r => r.fixture_id === fid && r.engine === engine && r.mode === mode && (r.cpu_throttle ?? 1) === cpu && pred(r)));
+const mv = (r, key) => r?.metrics?.[key]?.median ?? null;
+const mmin = (r, key) => r?.metrics?.[key]?.min ?? null;
+const mmax = (r, key) => r?.metrics?.[key]?.max ?? null;
+const heapKey = r => r?.metrics?.peak_heap_used_bytes ? 'peak_heap_used_bytes' : 'JSHeapUsedSize';
+
+// One head-to-head per fixture (cold, 1x CPU). Never mixes hosts.
+function compare(fid, metric) {
+  const w = pick(fid, 'wasm', 'cold', 1);
+  const tsAny = pick(fid, 'ts', 'cold', 1);
+  if (!w) return { fid, status: 'unmeasured', ts: tsAny, wasm: null };
+  const ts = pick(fid, 'ts', 'cold', 1, r => sameConditions(r, w));
+  if (!ts) return { fid, status: tsAny ? 'cross-host' : 'unmeasured', ts: tsAny, wasm: w };
+  const key = metric ?? 'first_paint_ms';
+  const k = key === 'heap' ? heapKey(ts) : key;
+  const [tm, wm] = [mv(ts, k), mv(w, k)];
+  if (tm == null || wm == null || tm <= 0) return { fid, status: 'unmeasured', ts, wasm: w };
+  const ratio = wm / tm;
+  const lo = mmin(w, k) / mmax(ts, k), hi = mmax(w, k) / mmin(ts, k);
+  const status = ratio > 1 ? 'loss' : (Number.isFinite(hi) && hi < 1 ? 'win' : 'tie');
+  return { fid, status, ts, wasm: w, ratio, lo, hi, tsVal: tm, wasmVal: wm };
+}
+const ORDER = { loss: 0, tie: 1, win: 2, 'cross-host': 3, unmeasured: 4 };
+const byLossFirst = (a, b) => (ORDER[a.status] - ORDER[b.status]) || ((b.ratio ?? 0) - (a.ratio ?? 0)) || a.fid.localeCompare(b.fid);
+
+// --- Fixtures ---
+const FORMATS = ['xlsx', 'docx', 'pptx'];
+const FORMAT_LABEL = { xlsx: 'Excel (.xlsx)', docx: 'Word (.docx)', pptx: 'PowerPoint (.pptx)' };
+const TIERS = ['S', 'M', 'L', 'XL'];
+const fmtOf = fid => FORMATS.find(f => fid.includes(`${f}-`)) ?? null;
+const allFixtures = [...new Set(rows.map(r => r.fixture_id))].filter(fmtOf);
+const canonical = (fmt, tier) => `${fmt}-${tier}`;
+
 // --- HTML helpers ---
-const h = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const fmtMs = v => v == null ? '<span class="na">not yet measured</span>' : `${Math.round(v).toLocaleString()} ms`;
-const fmtMiB = v => v == null ? '<span class="na">not yet measured</span>' : `${(v / 1_048_576).toFixed(1)} MiB`;
+const h = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const NA = '<span class="na">not yet measured</span>';
+const fmtMs = v => v == null ? NA : `${v >= 100 ? Math.round(v).toLocaleString('en-US') : v.toFixed(1)} ms`;
+const fmtMiB = v => v == null ? NA : `${(v / 1_048_576).toFixed(1)} MiB`;
+const runLink = r => {
+  if (!r) return '';
+  const id = String(r.ci_job ?? '').replace(/[^0-9]/g, '');
+  return id ? `<a href="https://github.com/jgridifier/nitro-xml/actions/runs/${id}">CI run ${id}</a>` : `<span class="muted">${h(r.runner ?? 'local')} run, ${h((r.date ?? '').slice(0, 10))}</span>`;
+};
+const verdictCell = c => {
+  switch (c.status) {
+    case 'loss': return `<td class="loss"><span aria-hidden="true">▼</span> WASM ${c.ratio.toFixed(2)}× the TS time (loss)</td>`;
+    case 'tie': return `<td class="tie"><span aria-hidden="true">●</span> ratio ${c.ratio.toFixed(2)}, min–max range spans 1.0 (not a win)</td>`;
+    case 'win': return `<td class="win"><span aria-hidden="true">▲</span> ratio ${c.ratio.toFixed(2)}, range ${c.lo.toFixed(2)}–${c.hi.toFixed(2)}</td>`;
+    case 'cross-host': return '<td class="xhost">not comparable: TS and WASM measured on different hosts</td>';
+    default: return '<td class="na">not yet measured</td>';
+  }
+};
 
-// Comparison table per format.
-// Rows sorted losses-first (WASM slower than TS first) when WASM data exists.
-function comparisonTable(fmt) {
-  const fixtures = fixturesByFmt[fmt] ?? [];
-  if (!fixtures.length) return '<p class="na-block">No data yet for this format.</p>';
-
-  // Build row data
-  const tableData = fixtures.map(fid => {
-    const tier = fixtureTier(fid) ?? fid.slice(fmt.length + 1);
-    const ts1 = get(fid, 'ts', 'cold', 1);
-    const w1  = get(fid, 'wasm', 'cold', 1);
-    const tsFp   = mv(ts1, 'first_paint_ms');
-    const tsParse = mv(ts1, 'parse_ms');
-    const tsHeap = mv(ts1, 'JSHeapUsedSize');
-    const wasmFp = mv(w1, 'first_paint_ms');
-    const ratio  = (tsFp != null && wasmFp != null) ? wasmFp / tsFp : null;
-    return { fid, tier, tsFp, tsParse, tsHeap, wasmFp, ratio };
-  });
-
-  // Sort: losses first (ratio > 1), then wins (ratio < 1), then unmeasured
-  tableData.sort((a, b) => {
-    const ra = a.ratio, rb = b.ratio;
-    if (ra == null && rb == null) return TIERS.indexOf(a.tier) - TIERS.indexOf(b.tier);
-    if (ra == null) return 1;   // unmeasured after measured
-    if (rb == null) return -1;
-    if (ra > 1 && rb <= 1) return -1; // losses first
-    if (ra <= 1 && rb > 1) return 1;
-    return ra - rb;
-  });
-
-  const tbody = tableData.map(({ fid, tier, tsFp, tsParse, tsHeap, wasmFp, ratio }) => {
-    let statusCell;
-    if (ratio == null) {
-      statusCell = '<td class="na" colspan="2">not yet measured</td>';
-    } else if (ratio < 1) {
-      statusCell = `<td class="r num win">${fmtMs(wasmFp)}</td><td class="win">▲ ${(1 / ratio).toFixed(2)}× faster</td>`;
-    } else {
-      statusCell = `<td class="r num loss">${fmtMs(wasmFp)}</td><td class="loss">▼ ${ratio.toFixed(2)}× slower</td>`;
-    }
-
-    return `<tr>
-  <td>${h(fid)}</td><td class="tier">${h(tier)}</td>
-  <td class="r num">${fmtMs(tsFp)}</td>
-  <td class="r num">${fmtMs(tsParse)}</td>
-  <td class="r num">${fmtMiB(tsHeap)}</td>
-  ${statusCell}
-</tr>`;
-  }).join('\n');
-
-  return `<div class="scroll"><table>
-<caption>${h(FORMAT_LABEL[fmt] ?? fmt)} — first_paint cold 1× CPU; TS baseline at <code>${h(latestCommit)}</code></caption>
-<thead><tr>
-  <th>Fixture</th><th>Tier</th>
-  <th title="upstream TS engine, cold load, 1× CPU (ms)">TS first_paint (ms)</th>
-  <th title="upstream TS engine, cold load, 1× CPU (ms)">TS parse (ms)</th>
-  <th title="JS heap after cold parse (MiB; approximate — performance.memory API)">TS heap (MiB)</th>
-  <th title="Nitro XML Rust/WASM, same conditions">WASM first_paint (ms)</th>
-  <th>WASM vs TS</th>
-</tr></thead>
+// Sections of results: one table per format, losses first.
+function resultsTable(fmt, metric) {
+  const fixtures = allFixtures.filter(f => fmtOf(f) === fmt);
+  const cmp = fixtures.map(fid => compare(fid, metric)).filter(c => c.ts || c.wasm);
+  if (!cmp.length) return '<p class="na-block">No data yet for this format.</p>';
+  cmp.sort(byLossFirst);
+  const mem = metric === 'heap';
+  const f = mem ? fmtMiB : fmtMs;
+  const key = c => mem ? heapKey(c.ts) : 'first_paint_ms';
+  const body = cmp.map(c => `<tr>
+  <td data-label="Fixture">${h(c.fid)}</td>
+  <td data-label="TS" class="r num">${f(mv(c.ts, mem ? heapKey(c.ts) : 'first_paint_ms'))}</td>
+  <td data-label="WASM" class="r num">${f(mv(c.wasm, mem ? heapKey(c.wasm) : 'first_paint_ms'))}</td>
+  ${verdictCell(c)}
+  <td data-label="Run">${runLink(c.wasm ?? c.ts)}</td>
+</tr>`).join('\n');
+  return `<div class="scroll"><table class="stack">
+<caption>${h(FORMAT_LABEL[fmt])} — ${mem ? 'JS heap after cold parse' : 'first paint, cold load'}, 1× CPU; median of n runs per row; sorted losses first</caption>
+<thead><tr><th>Fixture</th><th>TS</th><th>WASM</th><th>WASM vs TS</th><th>Source</th></tr></thead>
 <tbody>
-${tbody}
-</tbody>
-</table></div>`;
+${body}
+</tbody></table></div>`;
 }
 
-const compSections = FORMATS.map(fmt => `
-<h3>${h(FORMAT_LABEL[fmt] ?? fmt)}</h3>
-${comparisonTable(fmt)}`).join('\n');
+// --- Headline: format × tier grid + chart (canonical S/M/L/XL fixtures only) ---
+const headline = FORMATS.flatMap(fmt => TIERS.map(tier => ({ fmt, tier, ...compare(canonical(fmt, tier)) })));
+const headlineRows = [...headline].sort(byLossFirst);
 
-// Headline speedup chart: simple ASCII/SVG bar chart placeholder
-// Until WASM data exists, render a "not yet measured" state.
+function headlineGrid() {
+  const cells = headlineRows.map(c => {
+    let body;
+    if (c.status === 'loss') body = `<strong class="loss">▼ loss</strong><span>WASM ${c.ratio.toFixed(2)}× TS time</span>`;
+    else if (c.status === 'tie') body = `<strong class="tie">● no clear win</strong><span>ratio ${c.ratio.toFixed(2)}; range spans 1.0</span>`;
+    else if (c.status === 'win') body = `<strong class="win">▲ lower time</strong><span>ratio ${c.ratio.toFixed(2)}</span>`;
+    else if (c.status === 'cross-host') body = '<strong class="xhost">not comparable</strong><span>different hosts</span>';
+    else body = '<strong class="na">not yet measured</strong><span>no WASM run</span>';
+    return `<li class="cell ${c.status}"><b>${h(FORMAT_LABEL[c.fmt])} · ${c.tier}</b>${body}</li>`;
+  }).join('\n');
+  return `<ul class="grid">\n${cells}\n</ul>`;
+}
+
 function headlineChart() {
-  if (!hasWasm) {
-    return `<div class="chart-placeholder" role="img" aria-label="Speedup chart: not yet measured">
-  <div class="chart-inner">
-    <div class="chart-label">WASM vs TypeScript speedup</div>
-    <div class="chart-empty">
-      <span class="na-badge">not yet measured</span>
-      <p>Once the Rust/WASM engine has a full open-to-first-paint path,
-         this chart will show the speedup ratio per format and file size,
-         with any regressions highlighted in red. No provisional numbers
-         are shown here; every cell reflects an actual run.</p>
-    </div>
-  </div>
+  const pts = headlineRows.filter(c => ['loss', 'tie', 'win'].includes(c.status));
+  if (!pts.length) {
+    return `<div class="chart-placeholder" role="img" aria-label="WASM vs TS chart: not yet measured">
+  <span class="na-badge">not yet measured</span>
+  <p>No tier has a same-host WASM and TS run in <code>perf/history.jsonl</code> yet. The chart appears
+     only from real runs, with losses first; there are no provisional numbers.</p>
 </div>`;
   }
-
-  // If WASM data exists, build a simple bar chart from it
-  const fmtRatios = FORMATS.map(fmt => {
-    const pts = (fixturesByFmt[fmt] ?? []).map(fid => {
-      const tsFp = mv(get(fid, 'ts', 'cold', 1), 'first_paint_ms');
-      const wFp  = mv(get(fid, 'wasm', 'cold', 1), 'first_paint_ms');
-      return (tsFp != null && wFp != null) ? wFp / tsFp : null;
-    }).filter(x => x != null);
-    if (!pts.length) return null;
-    const geomean = Math.exp(pts.reduce((s, r) => s + Math.log(r), 0) / pts.length);
-    return { fmt, geomean };
-  }).filter(Boolean);
-
-  if (!fmtRatios.length) return '<p class="na-block">No WASM vs TS comparison data available yet.</p>';
-
-  const W = 480, barH = 36, gap = 10, padL = 90, padR = 20, padT = 10;
-  const totalH = padT + fmtRatios.length * (barH + gap);
-  const maxRatio = Math.max(...fmtRatios.map(x => x.geomean), 1) * 1.1;
-  const bars = fmtRatios.map((x, i) => {
-    const y = padT + i * (barH + gap);
-    const barW = (x.geomean / maxRatio) * (W - padL - padR);
-    const cls = x.geomean < 1 ? 'win' : 'loss';
-    const label = x.geomean < 1 ? `${(1 / x.geomean).toFixed(2)}× faster` : `${x.geomean.toFixed(2)}× slower`;
-    return `<text x="${padL - 6}" y="${y + barH / 2 + 5}" text-anchor="end" font-size="13">${h(FORMAT_LABEL[x.fmt] ?? x.fmt)}</text>
-<rect x="${padL}" y="${y}" width="${barW.toFixed(1)}" height="${barH}" class="bar-${cls}"/>
-<text x="${padL + barW + 4}" y="${y + barH / 2 + 5}" font-size="12">${h(label)}</text>`;
+  const W = 560, rowH = 30, padL = 150, padR = 24, padT = 8, H = padT + pts.length * rowH + 26;
+  const maxR = Math.max(2, ...pts.map(p => p.ratio)) * 1.05;
+  const x = r => padL + (r / maxR) * (W - padL - padR);
+  const bars = pts.map((p, i) => {
+    const y = padT + i * rowH;
+    return `<text x="${padL - 8}" y="${y + 19}" text-anchor="end" class="lbl">${h(`${p.fmt} ${p.tier}`)}</text>
+<rect x="${padL}" y="${y + 4}" width="${(x(p.ratio) - padL).toFixed(1)}" height="${rowH - 10}" class="bar-${p.status}"/>
+<text x="${x(p.ratio) + 5}" y="${y + 19}" class="lbl">${p.ratio.toFixed(2)}</text>`;
   }).join('\n');
-
-  return `<svg width="${W}" height="${totalH}" role="img" aria-label="WASM vs TS speedup (geomean first_paint cold 1×)">
-<style>.bar-win{fill:#1a7f37}.bar-loss{fill:#c0392b}text{fill:var(--ink);font-family:system-ui}</style>
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="WASM/TS first-paint time ratio per format and tier; below 1.0 means WASM took less time">
 ${bars}
+<line x1="${x(1)}" x2="${x(1)}" y1="${padT}" y2="${H - 22}" class="one"/>
+<text x="${x(1)}" y="${H - 6}" text-anchor="middle" class="lbl">1.0 = parity</text>
 </svg>`;
 }
 
-const page = `<!doctype html>
-<!-- SPDX-License-Identifier: MIT; generated ${generatedAt} by scripts/ci/gen-benchmarks.mjs -->
-<html lang="en"><head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nitro XML &mdash; Benchmarks</title>
-<meta name="description" content="Performance benchmarks for Nitro XML: a Rust/WebAssembly port of ChristopherVR/ooxml for Excel, Word and PowerPoint in the browser. Measured against the upstream TypeScript engine on first paint, parse time and memory.">
-<meta property="og:type" content="website">
-<meta property="og:title" content="Nitro XML &mdash; Benchmarks">
-<meta property="og:description" content="Measured performance: Nitro XML (Rust/WASM) vs the upstream TypeScript engine on Excel, Word and PowerPoint. No provisional numbers — every cell is a real measured run.">
-<meta property="og:url" content="https://jgridifier.github.io/nitro-xml/benchmarks/">
-<link rel="canonical" href="https://jgridifier.github.io/nitro-xml/benchmarks/">
-<style>
-:root{--navy:#0b1f3a;--ink:#000;--paper:#fff;--muted:#555;--rule:#c9d3e3;--tint:#e8eef7}
+// --- Timeouts / failures (kept, from failure-provenance) ---
+const provPath = provArg ?? join(repoRoot, 'perf/baselines/failure-provenance.json');
+const prov = existsSync(provPath) ? JSON.parse(readFileSync(provPath, 'utf8')) : null;
+function failuresSection() {
+  if (!prov?.cells?.length) return '<p class="na-block">No failure record available.</p>';
+  const counts = {};
+  for (const c of prov.cells) counts[c.status] = (counts[c.status] ?? 0) + 1;
+  const desc = prov.statuses ?? {};
+  const summary = Object.entries(counts).sort((a, b) => b[1] - a[1])
+    .map(([s, n]) => `<li><strong>${n}</strong> ${h(s.replace(/_/g, ' '))} — ${h(desc[s] ?? '')}</li>`).join('\n');
+  const timeouts = prov.cells.filter(c => c.status === 'observed_timeout').sort((a, b) => a.fixture.localeCompare(b.fixture));
+  const trs = timeouts.map(c => `<tr><td data-label="Fixture">${h(c.fixture)}</td><td data-label="Mode">${h(c.mode)}</td><td data-label="CPU">${c.cpu_throttle}×</td><td data-label="Error">${h(String(c.error ?? '').split('\n')[0])}</td></tr>`).join('\n');
+  return `<p>Cells that did not complete on the TS baseline sweep are kept here, not dropped from the record. ${prov.cells.length} cells in total:</p>
+<ul>${summary}</ul>
+<details><summary>${timeouts.length} observed timeouts (TS baseline)</summary>
+<div class="scroll"><table class="stack"><thead><tr><th>Fixture</th><th>Mode</th><th>CPU</th><th>Error</th></tr></thead><tbody>
+${trs}
+</tbody></table></div></details>`;
+}
+
+// --- Bundle size (measured at Pages build time from the shipped artefacts) ---
+function bundleSection() {
+  const dir = siteDir ? join(siteDir, 'demo/nitro-xml') : null;
+  if (!dir || !existsSync(join(dir, 'pkg'))) return `<p class="na-block">${NA} (bundle sizes are measured when the Pages site is assembled).</p>`;
+  const br = buf => brotliCompressSync(buf, { params: { [zc.BROTLI_PARAM_QUALITY]: 11 } }).length;
+  const kib = n => `${(n / 1024).toFixed(1)} KiB`;
+  const wasmFile = readdirSync(join(dir, 'pkg')).find(f => f.endsWith('_bg.wasm'));
+  const wasm = readFileSync(join(dir, 'pkg', wasmFile));
+  const jsFiles = [];
+  const walk = d => { for (const e of readdirSync(d, { withFileTypes: true })) { const p = join(d, e.name); if (e.isDirectory()) { if (e.name !== 'lazy' && e.name !== 'test') walk(p); } else if (e.name.endsWith('.js')) jsFiles.push(p); } };
+  walk(join(dir, 'loader'));
+  jsFiles.sort();
+  const glue = join(dir, 'pkg/nitro_xml_wasm.js');
+  const loaderBuf = Buffer.concat([...jsFiles.map(f => Buffer.concat([readFileSync(f), Buffer.from('\n')])), ...(existsSync(glue) ? [readFileSync(glue)] : [])]);
+  const budget = JSON.parse(readFileSync(join(repoRoot, 'perf/budgets.json'), 'utf8')).loader_js_brotli_kb;
+  return `<div class="scroll"><table><thead><tr><th>Artefact</th><th>Raw</th><th>Brotli (q11)</th><th>Budget</th></tr></thead><tbody>
+<tr><td>Eager loader JS (hand-written + wasm-bindgen glue)</td><td class="r num">${kib(loaderBuf.length)}</td><td class="r num">${kib(br(loaderBuf))}</td><td class="r num">≤ ${budget} KiB</td></tr>
+<tr><td>WASM engine (<code>${h(wasmFile)}</code>, loaded lazily)</td><td class="r num">${kib(wasm.length)}</td><td class="r num">${kib(br(wasm))}</td><td class="r muted">no ceiling yet</td></tr>
+</tbody></table></div>
+<p class="muted">The upstream TypeScript bundles are measurement baselines only and are not compared here: no like-for-like bundle comparison has been run.</p>`;
+}
+
+const hostsList = [...hostsSeen.values()].map(r => `<li>${h(hostLabel(r))}</li>`).join('\n');
+const nextClaim = hasWasm
+  ? 'Where a cell shows lower WASM time it is a measurement on the stated host, not a published speed claim; Head of Product signs off any public claim.'
+  : 'No WASM run is recorded in the history yet, so every comparison cell is <em>not yet measured</em>.';
+
+const css = `
+:root{--navy:#0b1f3a;--navy-2:#16325c;--ink:#000;--paper:#fff;--muted:#555;--rule:#c9d3e3;--tint:#e8eef7;--win:#1a7f37;--loss:#b3261e;--tie:#7a5b00}
 *{box-sizing:border-box}
 body{margin:0;font:16px/1.6 system-ui,sans-serif;color:var(--ink);background:var(--paper)}
 header{background:var(--navy);color:#fff;padding:1.1rem 1.25rem}
@@ -248,20 +226,23 @@ a{color:var(--navy)}
 .note{background:var(--tint);border-left:4px solid var(--navy);padding:10px 14px;margin:.8rem 0;font-size:.9rem}
 .na{color:var(--muted);font-style:italic}
 .na-block{color:var(--muted);font-style:italic;padding:1rem 0}
-.na-badge{display:inline-block;background:#e8eef7;border:1px solid #c9d3e3;color:var(--navy);padding:4px 12px;border-radius:4px;font-weight:600;font-size:.95rem}
-.chart-placeholder{border:2px dashed var(--rule);border-radius:6px;padding:1.5rem;margin:1rem 0;text-align:center}
-.chart-inner .chart-label{font-weight:700;font-size:1.05rem;color:var(--navy);margin-bottom:.8rem}
-.chart-empty{max-width:520px;margin:0 auto}
-.chart-empty p{color:var(--muted);font-size:.9rem;margin:.7rem 0 0}
+.na-badge{display:inline-block;background:var(--tint);border:1px solid var(--rule);color:var(--navy);padding:4px 12px;border-radius:4px;font-weight:600}
+.chart-placeholder{border:2px dashed var(--rule);border-radius:6px;padding:1.2rem;margin:1rem 0;text-align:center;color:var(--muted)}
+svg{width:100%;height:auto;max-width:640px;display:block;margin:.6rem 0}
+svg .lbl{font:12px system-ui;fill:var(--ink)}
+svg .one{stroke:var(--navy);stroke-width:1.5;stroke-dasharray:4 3}
+.bar-loss{fill:var(--loss)}.bar-win{fill:var(--win)}.bar-tie{fill:var(--tie)}
+.grid{list-style:none;margin:.6rem 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:.5rem}
+.cell{border:1px solid var(--rule);border-left:5px solid var(--rule);padding:.5rem .7rem;display:flex;flex-direction:column;font-size:.88rem}
+.cell.loss{border-left-color:var(--loss)}.cell.win{border-left-color:var(--win)}.cell.tie{border-left-color:var(--tie)}.cell.cross-host{border-left-color:var(--muted)}
+.cell span{color:var(--muted)}
 .scroll{overflow-x:auto;border:1px solid var(--navy);margin:.6rem 0}
 table{border-collapse:collapse;width:100%;font-size:.85rem}
 caption{text-align:left;padding:5px 8px;font-size:.82rem;color:var(--muted);background:var(--tint)}
 th{background:var(--navy);color:#fff;padding:5px 8px;text-align:left;white-space:nowrap}
-td{border-top:1px solid var(--rule);padding:5px 8px;vertical-align:middle;white-space:nowrap}
+td{border-top:1px solid var(--rule);padding:5px 8px;vertical-align:middle}
 .r{text-align:right}.num{font-variant-numeric:tabular-nums}
-.tier{text-align:right;font-variant-numeric:tabular-nums}
-.win{color:#1a7f37;font-weight:600}
-.loss{color:#c0392b;font-weight:600}
+.win{color:var(--win);font-weight:600}.loss{color:var(--loss);font-weight:600}.tie{color:var(--tie);font-weight:600}.xhost{color:var(--muted);font-weight:600}
 .muted{color:var(--muted)}
 .gen{font-size:.78rem;color:var(--muted);margin-top:2rem}
 dl.method{display:grid;grid-template-columns:max-content 1fr;gap:.35rem 1rem;font-size:.9rem}
@@ -269,13 +250,40 @@ dl.method dt{font-weight:600;white-space:nowrap}
 dl.method dd{margin:0}
 .links{display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;margin:1rem 0}
 .links a{display:inline-block;background:var(--navy);color:#fff;padding:7px 16px;border-radius:4px;text-decoration:none;font-size:.93rem}
-.links a:hover{background:#16325c}
-@media(prefers-color-scheme:dark){
-  :root{--paper:#06101f;--ink:#e8eef7;--rule:#1e3050;--tint:#0d1e35;--muted:#9db6dc}
-  a{color:#9db6dc}
-  .na-badge{background:#0d1e35;border-color:#1e3050;color:#9db6dc}
-  tr:nth-child(even) td{background:#0a1829}
+.links a:hover{background:var(--navy-2)}
+details{margin:.6rem 0}
+@media(max-width:640px){
+  main{padding:.5rem .8rem 3rem}
+  dl.method{grid-template-columns:1fr}
+  dl.method dt{margin-top:.5rem}
+  .scroll{border:0}
+  table.stack thead{position:absolute;left:-9999px}
+  table.stack tr{display:block;border:1px solid var(--navy);margin:.5rem 0}
+  table.stack td{display:flex;justify-content:space-between;gap:1rem;border-top:1px solid var(--rule);text-align:right}
+  table.stack td[data-label]::before{content:attr(data-label);font-weight:600;color:var(--navy);text-align:left}
+  caption{display:block}
 }
+@media(prefers-color-scheme:dark){
+  :root{--paper:#06101f;--ink:#e8eef7;--rule:#1e3050;--tint:#0d1e35;--muted:#9db6dc;--win:#4cc474;--loss:#ff8a80;--tie:#e6c35c}
+  a{color:#9db6dc}
+  .links a,header nav a{color:#fff}
+  .scroll{border-color:var(--rule)}
+}`;
+
+const page = `<!doctype html>
+<!-- SPDX-License-Identifier: MIT; generated ${generatedAt} by scripts/ci/gen-benchmarks.mjs -->
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nitro XML &mdash; Benchmarks</title>
+<meta name="description" content="Benchmarks for Nitro XML, a Rust/WebAssembly Office viewer/editor for Excel, Word and PowerPoint in the browser, against the upstream TypeScript engine: losses first, timeouts kept, method and host disclosed.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Nitro XML &mdash; Benchmarks">
+<meta property="og:description" content="Measured, reproducible benchmarks: WASM vs TypeScript on Excel, Word and PowerPoint (S/M/L/XL). Losses first, timeouts kept, hosts disclosed.">
+<meta property="og:url" content="https://jgridifier.github.io/nitro-xml/benchmarks/">
+<meta name="twitter:card" content="summary">
+<link rel="canonical" href="https://jgridifier.github.io/nitro-xml/benchmarks/">
+<style>${css}
 </style>
 </head><body>
 <header>
@@ -291,52 +299,60 @@ dl.method dd{margin:0}
 <main>
 
 <div class="note">
-  <strong>Status (${h(latestDate)}):</strong>
-  The Rust/WASM engine has not yet reached a full open-to-first-paint path.
-  All WASM vs TS cells are <em>not yet measured</em>; no provisional numbers are shown.
-  The measurement PR for WASM numbers is tracked separately in issue <a href="https://github.com/jgridifier/nitro-xml/issues/10">#10</a>.
-  Head of Product signs off on public claims before they are released.
+  <strong>Data as of ${h(latestDate)} (commit <code>${h(latestCommit)}</code>).</strong>
+  ${nextClaim}
+  A comparison appears only when TS and WASM were measured on the same host and Chrome build; otherwise it says <em>not comparable</em>.
+  Losses are listed first. Head of Product signs off on public claims.
 </div>
 
-<h2>WASM vs TypeScript &mdash; first_paint speedup</h2>
+<h2>Headline: WASM vs TypeScript by format and tier</h2>
+<p>First paint, cold load, 1× CPU, canonical S/M/L/XL fixtures. Losses and no-clear-win cells come first.</p>
+${headlineGrid()}
 ${headlineChart()}
 
-<h2>Results: WASM vs TypeScript baseline</h2>
-<p>All numbers are median over ${latestRow?.n ?? 'N'} runs, cold load, 1× CPU.
-Losses (WASM slower than TS) are listed first within each format.
-Unmeasured cells are labelled <em>not yet measured</em> and are never replaced by estimates.</p>
-${compSections}
+<h2>All results</h2>
+<p>Every fixture in the history, losses first within each format. <em>Not yet measured</em> is never replaced by an estimate.</p>
+${FORMATS.map(fmt => `<h3>${h(FORMAT_LABEL[fmt])} &mdash; speed</h3>\n${resultsTable(fmt)}`).join('\n')}
+
+<h3>Memory</h3>
+<p>JS heap after a cold parse. It excludes WASM linear memory, so on its own it flatters WASM; a like-for-like peak-RSS comparison is produced by the <code>perf-beats-ts</code> job, not by this history.</p>
+${FORMATS.map(fmt => `<h4>${h(FORMAT_LABEL[fmt])}</h4>\n${resultsTable(fmt, 'heap')}`).join('\n')}
+
+<h3>Bundle size</h3>
+${bundleSection()}
+
+<h2>Timeouts and failures</h2>
+${failuresSection()}
 
 <h2>Method</h2>
 <dl class="method">
-  <dt>Engine</dt>
-  <dd>upstream ChristopherVR/ooxml TypeScript engine, pinned at commit <code>e66aaec</code> (the correctness oracle and speed baseline)</dd>
+  <dt>Engines</dt>
+  <dd>TS: upstream ChristopherVR/ooxml pinned at <code>e66aaec</code> (correctness oracle and baseline). WASM: this repo's Rust engine through the Nitro loader.</dd>
   <dt>Browser</dt>
-  <dd>Google Chrome (headless) ${h(chrome)} via Playwright; cross-origin-isolated page (COOP/COEP on the perf harness only — not required by the shipped package)</dd>
-  <dt>Host</dt>
-  <dd>${h(hostCpu)}, ${hostCores} logical cores, ${h(hostOs)}; runner: ${h(latestRow?.runner ?? 'unknown')}</dd>
+  <dd>Headless Chromium via Playwright (Chrome ${h(chromeOf(latestRow))} on the latest run), one fresh page per iteration.</dd>
+  <dt>Hosts</dt>
+  <dd><ul>${hostsList}</ul>Rows from different hosts are never compared with each other.</dd>
+  <dt>Fixtures</dt>
+  <dd>Canonical tiers S/M/L/XL per format from <code>perf/fixtures.json</code>, plus the generated and real-world corpus in <code>perf/history.jsonl</code>.</dd>
+  <dt>Runs (n)</dt>
+  <dd>Median of the n recorded in each row (cold ${latestRow?.n ?? 'n'} on the latest row). The min–max range shown is the envelope of the recorded runs, not a bootstrap confidence interval; the bootstrap interval is produced by the <code>perf-beats-ts</code> job and linked from the CI run.</dd>
   <dt>Timing</dt>
-  <dd><code>first_paint_ms</code>: navigation start to first painted frame (PerformancePaintTiming "first-paint"); <code>parse_ms</code>: engine parse call only; <code>tti_ms</code> (warm): time to interactive, measured as the harness interaction start (immediately after first_paint) so that harness scroll and page-walk steps do not inflate the metric — this corrects an earlier bimodal p95 on xlsx-M warm 1× (see <a href="../perf/baseline/">TS baseline report §xlsx-M warm 1× TTI</a> for the full investigation)</dd>
-  <dt>Memory</dt>
-  <dd>JS heap size via <code>performance.memory.usedJSHeapSize</code> after a cold parse with the model retained. This is an approximate lower bound — it does not include off-heap WASM linear memory, which is reported separately when WASM data exists.</dd>
-  <dt>Fairness</dt>
-  <dd>Same machine, same Chrome build, same fixtures per run. Losses are shown as prominently as wins. Cross-host rows (data from different machines) are flagged as not comparable.</dd>
+  <dd><code>first_paint_ms</code>: navigation start to first painted frame; cold = no cache, 1× CPU.</dd>
   <dt>Source</dt>
-  <dd><code>perf/history.jsonl</code> in the repo; harness scripts in <code>perf/</code>; this page generated by <code>scripts/ci/gen-benchmarks.mjs</code></dd>
+  <dd><code>perf/history.jsonl</code> and <code>perf/baselines/failure-provenance.json</code>; generated by <code>scripts/ci/gen-benchmarks.mjs</code> via <code>scripts/ci/pages.sh</code> on every Pages build. Reproduce with <code>node perf/run.mjs</code> (see <a href="https://github.com/jgridifier/nitro-xml/blob/main/perf/README.md">perf/README</a>).</dd>
 </dl>
 
-<h2>Scoreboard vs third-party alternatives</h2>
-<p>A separate scoreboard compares Nitro XML to SheetJS, ExcelJS, calamine, mammoth.js and others on parse speed and render-to-first-paint. Races that are not yet run show <em>not entered</em>.</p>
-<p><a href="../scoreboard/">View the scoreboard &rarr;</a></p>
+<h2>Comparison with other viewers</h2>
+<p>Only tools measured on our own harness appear on the <a href="../scoreboard/">scoreboard</a>; races not yet run show <em>not entered</em>.</p>
 
 <h2>Try it</h2>
 <div class="links">
-  <a href="../demo/">Live demo (TypeScript engine)</a>
+  <a href="../demo/">Live demo</a>
   <a href="https://github.com/jgridifier/nitro-xml">Source on GitHub</a>
 </div>
-<p class="note">The <code>nitro-xml</code> npm package is not yet published. This page will be updated when it is.</p>
+<p class="note">The <code>nitro-xml</code> npm package is not yet published; this page will link it once it is.</p>
 
-<p class="gen">Generated ${generatedAt} &middot; TS baseline commit <code>${h(latestCommit)}</code> &middot; <code>scripts/ci/gen-benchmarks.mjs</code> via <code>scripts/ci/pages.sh</code></p>
+<p class="gen">Generated ${generatedAt} &middot; <code>scripts/ci/gen-benchmarks.mjs</code> via <code>scripts/ci/pages.sh</code></p>
 </main>
 </body></html>
 `;

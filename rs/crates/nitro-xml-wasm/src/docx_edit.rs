@@ -558,7 +558,7 @@ impl DocxState {
             .map(|e| e.session.history.done().len())
             .unwrap_or(0);
         self.delete_range(start, end)?;
-        let outcome = self.type_key(key, false, false, false).ok()?;
+        let outcome = self.type_key(key, false, false, false, false).ok()?;
         if !matches!(outcome, KeyOutcome::Edited) {
             return self.caret_json();
         }

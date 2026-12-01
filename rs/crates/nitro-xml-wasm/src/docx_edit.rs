@@ -3,7 +3,7 @@
 
 use nitro_xml_docx::edit::host::DocxHost;
 use nitro_xml_docx::edit::text::CellRef;
-use nitro_xml_docx::edit::{join_paragraph, text::delete_text};
+use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
 use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
 
@@ -339,12 +339,13 @@ impl DocxState {
         ctrl: bool,
         meta: bool,
         alt: bool,
+        shift: bool,
     ) -> Result<KeyOutcome, String> {
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
         let known = printable
             || matches!(
                 key,
-                "Backspace" | "Delete" | "Enter" | "ArrowLeft" | "ArrowRight"
+                "Backspace" | "Delete" | "Enter" | "ArrowLeft" | "ArrowRight" | "Tab"
             );
         if ctrl || meta || alt || !known {
             return Ok(KeyOutcome::Ignored);
@@ -355,6 +356,10 @@ impl DocxState {
         let Some((bi, off, text)) = self.caret_paragraph() else {
             return Ok(KeyOutcome::Ignored);
         };
+        let in_list = self
+            .edit
+            .as_ref()
+            .is_some_and(|e| paragraph_list(&e.session.host, bi).is_some());
         let prev_para = |s: &Self| s.paragraph_before(bi);
         let next_para = |s: &Self| s.paragraph_after(bi);
         let (kind, spec, caret): (&str, Option<serde_json::Value>, (usize, usize)) = match key {
@@ -378,12 +383,35 @@ impl DocxState {
                 };
                 ("", None, to)
             }
+            // Word: Tab at the start of a list item demotes it, Shift+Tab promotes it anywhere in
+            // the item; elsewhere Tab is not an editor key.
+            "Tab" if in_list && (shift || off == 0) => (
+                "",
+                Some(serde_json::json!({
+                    "command": "changeListLevel", "blockIndex": bi,
+                    "delta": if shift { -1 } else { 1 },
+                })),
+                (bi, off),
+            ),
+            "Tab" => return Ok(KeyOutcome::Ignored),
+            // Enter on an empty list item ends the list (one level up when nested).
+            "Enter" if in_list && text.is_empty() => (
+                "",
+                Some(serde_json::json!({ "command": "exitListItem", "blockIndex": bi })),
+                (bi, 0),
+            ),
             "Enter" => (
                 "",
                 Some(serde_json::json!({
                     "command": "splitParagraph", "blockIndex": bi, "offset": off,
                 })),
                 (bi + 1, 0),
+            ),
+            // Backspace at the start of a list item removes the bullet before joining.
+            "Backspace" if in_list && off == 0 => (
+                "",
+                Some(serde_json::json!({ "command": "removeList", "blockIndex": bi })),
+                (bi, 0),
             ),
             "Backspace" if off > 0 => {
                 let start = prev_boundary(&text, off);
@@ -560,6 +588,49 @@ impl DocxState {
         Some((tb, cell, off, text))
     }
 
+    /// View block id for host block `bi`. `refresh_view` re-opens the saved bytes,
+    /// which re-numbers blocks (`p7` instead of `p6-s1`), so view lookups use
+    /// `session.model.blocks` when it matches `host.blocks` in length.
+    fn view_block_id(&self, bi: usize) -> String {
+        let edit_len = self.edit.as_ref().map(|e| e.session.host.blocks.len());
+        if edit_len == Some(self.session.model.blocks.len()) {
+            if let Some(id) = self
+                .session
+                .model
+                .blocks
+                .get(bi)
+                .and_then(|b| b.get("id"))
+                .and_then(|v| v.as_str())
+            {
+                return id.to_owned();
+            }
+        }
+        self.block_id(bi)
+    }
+
+    pub(crate) fn block_index_from_view(&self, bid: &str) -> Option<usize> {
+        let edit = self.edit.as_ref()?;
+        let is_para = |b: &Value| b.get("type").and_then(|t| t.as_str()) == Some("paragraph");
+        if self.session.model.blocks.len() == edit.session.host.blocks.len() {
+            if let Some(bi) = self
+                .session
+                .model
+                .blocks
+                .iter()
+                .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid) && is_para(b))
+            {
+                if edit.session.host.blocks.get(bi).is_some_and(is_para) {
+                    return Some(bi);
+                }
+            }
+        }
+        edit.session
+            .host
+            .blocks
+            .iter()
+            .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid) && is_para(b))
+    }
+
     /// `[block id, chars before the caret, chars in the paragraph]` for the loader's caret overlay.
     pub fn caret_json(&mut self) -> Option<serde_json::Value> {
         if let Some((tb, cell, off, text)) = self.cell_caret() {
@@ -584,7 +655,7 @@ impl DocxState {
         }
         let (bi, off, text) = self.caret_paragraph()?;
         Some(serde_json::json!([
-            self.block_id(bi),
+            self.view_block_id(bi),
             text[..off].chars().count(),
             text.chars().count()
         ]))
@@ -610,14 +681,10 @@ impl DocxState {
         let Some(edit) = self.edit.as_ref() else {
             return false;
         };
-        let blocks = &edit.session.host.blocks;
-        let top = blocks.iter().position(|b| {
-            b.get("id").and_then(|v| v.as_str()) == Some(block_id)
-                && b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-        });
-        let (bi, cell, text) = match top {
-            Some(bi) => (bi, None, paragraph_text(&blocks[bi])),
+        let (bi, cell, text) = match self.block_index_from_view(block_id) {
+            Some(bi) => (bi, None, paragraph_text(&edit.session.host.blocks[bi])),
             None => {
+                let blocks = &edit.session.host.blocks;
                 let Some((bi, cell)) = find_cell_paragraph(blocks, block_id) else {
                     return false;
                 };
@@ -646,11 +713,8 @@ impl DocxState {
 
     /// Convert a view position `(block_id, shown_before, shown_total)` to `(block_index, byte_offset)`.
     fn view_to_block(&self, bid: &str, shown: usize, total: usize) -> Option<(usize, usize)> {
+        let bi = self.block_index_from_view(bid)?;
         let edit = self.edit.as_ref()?;
-        let bi = edit.session.host.blocks.iter().position(|b| {
-            b.get("id").and_then(|v| v.as_str()) == Some(bid)
-                && b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-        })?;
         let text = paragraph_text(&edit.session.host.blocks[bi]);
         let n = text.chars().count();
         let chars = shown.saturating_sub(total.saturating_sub(n)).min(n);
@@ -741,7 +805,7 @@ impl DocxState {
             .map(|e| e.session.history.done().len())
             .unwrap_or(0);
         self.delete_range(start, end)?;
-        let outcome = self.type_key(key, false, false, false).ok()?;
+        let outcome = self.type_key(key, false, false, false, false).ok()?;
         if !matches!(outcome, KeyOutcome::Edited) {
             return self.caret_json();
         }

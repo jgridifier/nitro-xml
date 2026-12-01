@@ -183,3 +183,223 @@ fn defined_name_xml(name: &DefinedName) -> String {
         escape_text(&name.formula),
     )
 }
+
+/// Elements CT_Workbook allows after `calcPr` (ECMA-376 §18.2.27); a new `calcPr` goes before the first.
+const AFTER_CALC_PR: &[&str] = &[
+    "oleSize",
+    "customWorkbookViews",
+    "pivotCaches",
+    "smartTagPr",
+    "smartTagTypes",
+    "webPublishing",
+    "fileRecoveryPr",
+    "webPublishObjects",
+    "extLst",
+];
+
+/// A direct child start tag of the root: byte span, qualified name, and whether it self-closes.
+struct ChildTag<'a> {
+    start: usize,
+    tag_end: usize,
+    qname: &'a str,
+}
+
+fn local_of(qname: &str) -> &str {
+    qname.rsplit(':').next().unwrap_or(qname)
+}
+
+/// End (exclusive) of a start/end tag beginning at `lt`, honouring quoted attribute values.
+fn tag_end(xml: &[u8], lt: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    let mut i = lt + 1;
+    while i < xml.len() {
+        let b = xml[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(i + 1),
+            None => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn find_from(xml: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    xml.get(from..)?
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| p + from)
+}
+
+fn tag_qname(src: &str, lt: usize) -> &str {
+    let rest = &src[lt + 1..];
+    let end = rest
+        .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+        .unwrap_or(rest.len());
+    &rest[..end]
+}
+
+/// Root qualified name plus its direct child start tags and the offset of the root end tag.
+fn scan_children(src: &str) -> Option<(&str, Vec<ChildTag<'_>>, usize)> {
+    let xml = src.as_bytes();
+    let mut i = 0;
+    let mut root: Option<&str> = None;
+    let mut depth = 0usize;
+    let mut kids = Vec::new();
+    while let Some(lt) = find_from(xml, i, b"<") {
+        if xml[lt..].starts_with(b"<!--") {
+            i = find_from(xml, lt + 4, b"-->")? + 3;
+            continue;
+        }
+        if xml[lt..].starts_with(b"<![CDATA[") {
+            i = find_from(xml, lt + 9, b"]]>")? + 3;
+            continue;
+        }
+        if xml[lt..].starts_with(b"<?") {
+            i = find_from(xml, lt + 2, b"?>")? + 2;
+            continue;
+        }
+        if xml[lt..].starts_with(b"<!") {
+            i = tag_end(xml, lt)?;
+            continue;
+        }
+        let end = tag_end(xml, lt)?;
+        if xml.get(lt + 1) == Some(&b'/') {
+            depth = depth.checked_sub(1)?;
+            if depth == 0 {
+                return Some((root?, kids, lt));
+            }
+            i = end;
+            continue;
+        }
+        let self_closing = xml[end - 2] == b'/';
+        let qname = tag_qname(src, lt);
+        if root.is_none() {
+            if self_closing {
+                return None;
+            }
+            root = Some(qname);
+        } else if depth == 1 {
+            kids.push(ChildTag {
+                start: lt,
+                tag_end: end,
+                qname,
+            });
+        }
+        if !self_closing {
+            depth += 1;
+        }
+        i = end;
+    }
+    None
+}
+
+/// Byte span `(start, end)` of attribute `name` (unprefixed), including its leading whitespace.
+fn attr_span(tag: &str, name: &str) -> Option<(usize, usize, usize, usize)> {
+    let bytes = tag.as_bytes();
+    let mut i = 1 + tag_qname(tag, 0).len();
+    loop {
+        let ws = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'/' || bytes[i] == b'>' || i == ws {
+            return None;
+        }
+        let name_start = i;
+        while i < bytes.len() && bytes[i] != b'=' && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let attr_name = &tag[name_start..i];
+        while i < bytes.len() && bytes[i] != b'"' && bytes[i] != b'\'' {
+            i += 1;
+        }
+        let quote = *bytes.get(i)?;
+        let value_start = i + 1;
+        let value_end = value_start + tag[value_start..].find(quote as char)?;
+        i = value_end + 1;
+        if attr_name == name {
+            return Some((ws, i, value_start, value_end));
+        }
+    }
+}
+
+/// Patches only `calcPr` in the original `workbook.xml` text: sets `fullCalcOnLoad="1"` (or removes it
+/// when `full_calc_on_load` is false), creating `<calcPr fullCalcOnLoad="1"/>` in schema order when absent.
+/// Every other byte is kept (#509). `None` means the source is not a well-formed workbook root.
+pub fn patch_calc_pr(src: &str, full_calc_on_load: bool) -> Option<String> {
+    let (root, kids, root_close) = scan_children(src)?;
+    if local_of(root) != "workbook" {
+        return None;
+    }
+    if let Some(calc) = kids.iter().find(|k| local_of(k.qname) == "calcPr") {
+        let tag = &src[calc.start..calc.tag_end];
+        let patched = match (attr_span(tag, "fullCalcOnLoad"), full_calc_on_load) {
+            (Some((_, _, vs, ve)), true) => format!("{}1{}", &tag[..vs], &tag[ve..]),
+            (Some((ws, end, _, _)), false) => format!("{}{}", &tag[..ws], &tag[end..]),
+            (None, true) => {
+                let close = if tag.ends_with("/>") { 2 } else { 1 };
+                let body = tag[..tag.len() - close].trim_end();
+                format!("{body} fullCalcOnLoad=\"1\"{}", &tag[body.len()..])
+            }
+            (None, false) => tag.to_owned(),
+        };
+        return Some(format!(
+            "{}{patched}{}",
+            &src[..calc.start],
+            &src[calc.tag_end..]
+        ));
+    }
+    if !full_calc_on_load {
+        return Some(src.to_owned());
+    }
+    let at = kids
+        .iter()
+        .find(|k| AFTER_CALC_PR.contains(&local_of(k.qname)))
+        .map_or(root_close, |k| k.start);
+    let prefix = root.strip_suffix("workbook").unwrap_or("");
+    Some(format!(
+        "{}<{prefix}calcPr fullCalcOnLoad=\"1\"/>{}",
+        &src[..at],
+        &src[at..]
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::patch_calc_pr;
+
+    // Catches: a missing calcPr appended after extLst (schema order) or without the root's prefix.
+    #[test]
+    fn absent_calc_pr_goes_before_ext_lst_with_root_prefix() {
+        let src = "<?xml version=\"1.0\"?>\n<x:workbook xmlns:x=\"m\"><x:sheets><x:sheet/></x:sheets><!-- <x:extLst/> --><x:extLst><x:ext/></x:extLst></x:workbook>";
+        let out = patch_calc_pr(src, true).expect("patch");
+        assert_eq!(
+            out,
+            "<?xml version=\"1.0\"?>\n<x:workbook xmlns:x=\"m\"><x:sheets><x:sheet/></x:sheets><!-- <x:extLst/> --><x:calcPr fullCalcOnLoad=\"1\"/><x:extLst><x:ext/></x:extLst></x:workbook>"
+        );
+    }
+
+    // Catches: an existing fullCalcOnLoad="0" left as is, or other calcPr bytes rewritten.
+    #[test]
+    fn existing_calc_pr_sets_or_clears_only_full_calc() {
+        let src =
+            "<workbook><sheets/><calcPr calcId='1' fullCalcOnLoad=\"0\" /><extLst/></workbook>";
+        assert_eq!(
+            patch_calc_pr(src, true).expect("set"),
+            "<workbook><sheets/><calcPr calcId='1' fullCalcOnLoad=\"1\" /><extLst/></workbook>"
+        );
+        assert_eq!(
+            patch_calc_pr(src, false).expect("clear"),
+            "<workbook><sheets/><calcPr calcId='1' /><extLst/></workbook>"
+        );
+        let plain = "<workbook><calcPr calcId=\"9\"/></workbook>";
+        assert_eq!(
+            patch_calc_pr(plain, true).expect("add"),
+            "<workbook><calcPr calcId=\"9\" fullCalcOnLoad=\"1\"/></workbook>"
+        );
+        assert_eq!(patch_calc_pr("<notworkbook/>", true), None);
+    }
+}

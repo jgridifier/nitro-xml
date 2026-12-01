@@ -22,13 +22,14 @@ if [ ! -f "$BUDGETS" ]; then
   exit 1
 fi
 
-# Loader unit tests (protocol / allow-list); run before size so failures are obvious.
-node --test "$LOADER_DIR"/test/*.mjs
-
 if [ ! -f "$GLUE" ]; then
   echo "bundle-budget: building wasm package (glue missing)"
   bash "$ROOT/scripts/build-wasm.sh" >/dev/null
 fi
+
+# Save metadata tests exercise Rust/WASM exports, so build the glue before tests.
+# Loader unit tests (protocol / allow-list); run before size so failures are obvious.
+node --test "$LOADER_DIR"/test/*.mjs
 
 # Measure hand-written loader + generated glue (concatenated, brotli q=11).
 read -r MEASURED_BYTES CEILING_KB <<EOF

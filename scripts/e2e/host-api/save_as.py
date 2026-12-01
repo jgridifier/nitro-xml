@@ -31,7 +31,13 @@ def run():
                 with page.expect_download() as download:
                     page.click("#download")
                 assert download.value.suggested_filename == 'report.docx'
-                print('PASS: built-in download preserves report.docx', flush=True)
+                with page.expect_download() as shell_download:
+                    page.locator('#viewer').get_by_role('button', name='Save', exact=True).click()
+                assert shell_download.value.suggested_filename == 'report.docx'
+                with page.expect_download() as renamed:
+                    page.evaluate("document.querySelector('#viewer').download('copy.docx')")
+                assert renamed.value.suggested_filename == 'copy.docx'
+                print('PASS: built-in Save/download preserves report.docx; explicit override preserved', flush=True)
                 result = page.evaluate("""async () => {
                     const el = document.querySelector('#viewer');
                     const saved = await el.saveAs();

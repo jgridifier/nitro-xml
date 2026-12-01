@@ -28,3 +28,23 @@ for (const entry of cases) {
     writeFileSync(join(out, `${entry.id}.${entry.format}`), Buffer.from(saved));
   });
 }
+
+const xlsx = cases.find(c => c.format === 'xlsx');
+test('xlsx-grid-visible-without-host-css', async ({ page }) => {
+  // Catches: <nitro-xlsx> painting a blank grid unless the host injects GRID_CSS (#635).
+  await page.goto(`/?file=${encodeURIComponent(xlsx.file)}`);
+  await expect(page.locator('#status')).toHaveText('ready', { timeout: 90000 });
+  const cell = await page.evaluate(() => {
+    const sr = document.querySelector('nitro-xlsx').shadowRoot;
+    const c = [...sr.querySelectorAll('.xg-c')].find(n => n.textContent.trim());
+    if (!c) return null;
+    const r = c.getBoundingClientRect();
+    const cs = getComputedStyle(c);
+    return { w: r.width, h: r.height, position: cs.position, text: c.textContent.trim(), visibility: cs.visibility };
+  });
+  expect(cell, 'a non-empty .xg-c cell must exist').not.toBeNull();
+  expect(cell.position).toBe('absolute');
+  expect(cell.w).toBeGreaterThan(0);
+  expect(cell.h).toBeGreaterThan(0);
+  expect(cell.visibility).toBe('visible');
+});

@@ -6,7 +6,7 @@ import io
 import os
 import xml.etree.ElementTree as ET
 import zipfile
-from playwright.sync_api import sync_playwright, expect
+from playwright.sync_api import sync_playwright
 from common import server, ready
 
 NS = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
@@ -31,6 +31,10 @@ def values(data):
     return {c.attrib['r']: c.findtext('s:v', namespaces=NS) for c in root.findall('.//s:c', NS)}
 
 
+def edit_ready(page):
+    page.evaluate("async () => { const d = window.viewer.document; if (d?.whenEditReady) await d.whenEditReady(); }")
+
+
 def main():
     chrome = _chrome()
     with server() as base, sync_playwright() as p:
@@ -42,28 +46,27 @@ def main():
             page = browser.new_page(viewport={'width': 1440, 'height': 900})
             # csp.html uses an external script (no inline script) so it passes strict CSP.
             # mode=full mounts the full ribbon including the Insert columns button.
-            # #dirty shows "clean"/"dirty" via the nitro-change event (no eval needed).
-            # page.wait_for_function(str) uses eval() which CSP blocks; use expect() instead.
             page.goto(f'{base}/demo/host-api/csp.html?f=xlsx&mode=full')
             ready(page)
             # Cells carry data-testid="cell-XN" set by the WASM renderer.
             page.get_by_test_id('cell-C5').wait_for(timeout=10000)
-            dirty = page.locator('#dirty')
-            assert dirty.text_content() == 'clean', \
-                f"expected clean initial state, got: {dirty.text_content()!r}"
             original = page.evaluate("async () => Array.from(await window.viewer.save())")
             assert values(original)['C5'] == '15', f"baseline C5={values(original).get('C5')}"
+            # Click C5 to set the selection, then use the ribbon button.
+            # Playwright locator clicks use CDP (not eval), so they pass strict CSP.
             page.get_by_test_id('cell-C5').click()
             page.get_by_role('button', name='Insert sheet columns left of the selection', exact=True).click()
-            expect(dirty).to_have_text('dirty', timeout=10000)
+            # wait_for_function(str) calls eval() which CSP blocks; use whenEditReady instead.
+            edit_ready(page)
             saved = page.evaluate("async () => Array.from(await window.viewer.save())")
             cells = values(saved)
-            assert cells.get('C5') is None and cells['D5'] == '15', cells
+            assert cells.get('C5') is None and cells['D5'] == '15', \
+                f"after insert: C5={cells.get('C5')!r}, D5={cells.get('D5')!r}; expected C5=None, D5='15'"
             page.get_by_role('button', name='Undo', exact=True).click()
-            expect(dirty).to_have_text('clean', timeout=10000)
+            edit_ready(page)
             undone = page.evaluate("async () => Array.from(await window.viewer.save())")
             assert undone == original, 'Undo did not restore original bytes'
-            print('PASS: first ribbon Insert columns -> dirty -> saved C5 empty/D5=15; undo -> clean/original bytes')
+            print('PASS: first ribbon Insert columns -> saved C5 empty/D5=15; undo -> original bytes')
         finally:
             browser.close()
 

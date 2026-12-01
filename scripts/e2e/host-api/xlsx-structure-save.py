@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: MIT
+"""Catches #678: a ribbon structural edit as the first edit must survive save."""
+import sys
+sys.dont_write_bytecode = True
+import io
+import os
+import xml.etree.ElementTree as ET
+import zipfile
+from playwright.sync_api import sync_playwright
+from common import server
+
+NS = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
+
+
+def _chrome():
+    env = os.environ.get('HOST_API_CHROME')
+    if env:
+        return env
+    default = '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell'
+    return default if os.path.exists(default) else None
+
+
+def values(data):
+    with zipfile.ZipFile(io.BytesIO(bytes(data))) as package:
+        root = ET.fromstring(package.read('xl/worksheets/sheet1.xml'))
+    return {c.attrib['r']: c.findtext('s:v', namespaces=NS) for c in root.findall('.//s:c', NS)}
+
+
+def main():
+    chrome = _chrome()
+    with server() as base, sync_playwright() as p:
+        browser = p.chromium.launch(
+            **({} if not chrome else {'executable_path': chrome}),
+            args=['--no-sandbox', '--disable-dev-shm-usage'],
+        )
+        try:
+            page = browser.new_page(viewport={'width': 1440, 'height': 900})
+            page.goto(f'{base}/demo/xlsx-full.html')
+            page.get_by_test_id('cell-C5').wait_for(timeout=30000)
+            page.wait_for_function("document.body.innerText.includes('No changes')", timeout=15000)
+            original = page.evaluate("async () => Array.from(await document.querySelector('nitro-xlsx').save())")
+            assert values(original)['C5'] == '15', f"baseline C5={values(original).get('C5')}"
+            page.get_by_test_id('cell-C5').click()
+            page.get_by_role('button', name='Insert sheet columns left of the selection', exact=True).click()
+            page.wait_for_function("document.body.innerText.includes('Unsaved changes')", timeout=10000)
+            saved = page.evaluate("async () => Array.from(await document.querySelector('nitro-xlsx').save())")
+            cells = values(saved)
+            assert cells.get('C5') is None and cells['D5'] == '15', cells
+            page.get_by_role('button', name='Undo', exact=True).click()
+            page.wait_for_function("document.body.innerText.includes('No changes')", timeout=10000)
+            undone = page.evaluate("async () => Array.from(await document.querySelector('nitro-xlsx').save())")
+            assert undone == original, 'Undo did not restore original bytes'
+            print('PASS: first ribbon Insert columns -> Unsaved changes -> saved C5 empty/D5=15; undo -> original bytes/No changes')
+        finally:
+            browser.close()
+
+
+if __name__ == '__main__':
+    main()

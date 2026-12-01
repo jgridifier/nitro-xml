@@ -14,7 +14,6 @@ use nitro_xml_xlsx::render::{
 };
 use nitro_xml_xlsx::render::{EditOverlay, EditorPaintHints};
 use nitro_xml_xlsx::view::metrics::{create_grid_metrics, GridMetrics, GridMetricsOptions};
-use nitro_xml_xlsx::view::sheets_ref::AllSheetsRef;
 use std::sync::Arc;
 
 use nitro_xml_xlsx::{

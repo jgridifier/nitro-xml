@@ -942,13 +942,14 @@ impl PptxCommandSurface {
                             continue;
                         }
                         let (x, y) = {
-                            let el = host
+                            let s = host
                                 .slide(slide)
-                                .ok()
-                                .and_then(|s| s.elements.iter().find(|e| &e.id == id))
-                                .ok_or_else(|| EditError::Other {
+                                .map_err(|message| EditError::Other { message })?;
+                            let el = s.elements.iter().find(|e| &e.id == id).ok_or_else(|| {
+                                EditError::Other {
                                     message: format!("shape {id} missing"),
-                                })?;
+                                }
+                            })?;
                             (el.x + dx, el.y + dy)
                         };
                         host.patch_geometry(

@@ -133,7 +133,13 @@ def check_snap(page):
         page.wait_for_timeout(1500)
         cards = boxes(page)
         a, c = cards[0], cards[2]
-        sx, sy = c["x"] + c["w"] / 2, c["y"] + 6
+        # Click once to read the shape's full box (.pptx-sel), then drag from its empty
+        # lower area below the text line so text-range selection (#615) does not capture the drag.
+        page.mouse.click(c["x"] + c["w"] / 2, c["y"] + 6)
+        page.wait_for_timeout(300)
+        sel = page.evaluate("document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel').getBoundingClientRect()")
+        sx = sel["x"] + sel["width"] / 2
+        sy = sel["y"] + (c["h"] + sel["height"]) / 2
         page.mouse.move(sx, sy)
         page.mouse.down()
         if alt:

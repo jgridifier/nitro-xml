@@ -20,7 +20,7 @@ test("opens cells_100k.xlsx fetched via HEAD + 206 range requests", async ({ pag
 });
 
 test("server refuses traversal and non-document paths", async ({ request }) => {
-  expect((await request.get("http://127.0.0.1:4580/%2e%2e/%2e%2e/etc/passwd")).status()).toBe(404);
+  expect((await request.get("http://127.0.0.1:4580/..%2f..%2fetc%2fpasswd.xlsx")).status()).toBe(404);
   const denied = await request.get("http://127.0.0.1:4580/manifest.json");
   expect(denied.status()).toBe(403);
   expect((await denied.body()).length).toBe(0);

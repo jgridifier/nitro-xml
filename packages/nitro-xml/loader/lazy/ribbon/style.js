@@ -9,8 +9,6 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .ox button{font:inherit;color:inherit}
 .ox svg{width:20px;height:20px;fill:none;stroke:var(--ico);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .ox svg .a{stroke:var(--acc)}
-.ox :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
-.ox .tb :focus-visible{outline-color:var(--tbf)}
 /* title bar */
 .tb{display:flex;align-items:center;gap:6px;height:40px;padding:0 8px 0 10px;background:var(--tb);color:var(--tbf)}
 .tb .ib svg,.tb .ib svg .a{stroke:var(--tbf)}
@@ -196,6 +194,13 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 @media(max-height:500px){.rbn{flex-wrap:nowrap;overflow-x:auto}}
 @container ox (max-width:900px){.tb .lnks{display:none}}
 @container ox (max-width:560px){.pane{display:none}.tb .seg button{padding:4px 6px}.tb .tile,.tb .sep{display:none}.tb .doc h1{max-width:30vw}.tb{gap:2px;padding:0 4px}}
+/* Focus rings (#771, WCAG 2.4.7/2.4.11/2.4.13): last in the sheet so they win the cascade against the
+   all:unset control resets above (same specificity), 2px and >=3:1 against the fill they sit on. */
+.ox :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.ox .tb :focus-visible,.ox .tabs .file:focus-visible{outline-color:var(--tbf)}
+.ox .tabs .file:focus-visible{outline-color:var(--acf);outline-offset:-4px}
+.ox .tb .seg button:focus-visible{outline:2px solid var(--tbf);outline-offset:-2px}
+.ox .tb .seg button[aria-pressed=true]:focus-visible{outline-color:var(--tb)}
 @media(pointer:coarse){
 .tb{height:52px}
 .tb .ib,.tb .qat .ib{width:44px;height:44px}

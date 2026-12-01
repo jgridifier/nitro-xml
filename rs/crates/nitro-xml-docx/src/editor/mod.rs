@@ -268,4 +268,22 @@ mod tests {
         assert!(editor.commands.search_panel_open);
         assert!(editor.ribbon_html().contains("Find and replace"));
     }
+
+    #[test]
+    fn caret_run_follows_the_character_before_the_caret() {
+        // Catches: Bold toggled and read run 0 whatever the caret was in, so a caret at the
+        // end of a bold word reported plain text (#762).
+        let mut editor = DocxEditor::from_host(DocxHost::stub(vec![json!({
+            "type": "paragraph", "id": "p",
+            "runs": [{ "text": "ab" }, { "text": "cd", "bold": true }, { "text": "ef" }]
+        })]));
+        for (offset, bold) in [(0, false), (2, false), (3, true), (4, true), (5, false)] {
+            editor.set_caret_block(0, offset);
+            assert_eq!(
+                editor.pressed_commands().contains(&"home.bold"),
+                bold,
+                "offset {offset}"
+            );
+        }
+    }
 }

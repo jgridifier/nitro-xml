@@ -224,6 +224,22 @@ await el.save(); // resets dirty → false, fires nitro-change {dirty:false}
 Fires only when `dirty` flips. Never fires during load, scroll, zoom, navigation,
 or `save()` on an unedited document.
 
+### `nitro-edit` event (#755)
+
+`nitro-edit` says *what* changed; `nitro-change` says whether the document is dirty. It is a
+bubbling, composed `CustomEvent<NitroEditEvent>` (typed union in `loader/index.d.ts`):
+
+| format | `kind` | `target` |
+| --- | --- | --- |
+| xlsx | `cell-range` | `{ sheet, sheetIndex, range }` (e.g. `B2`) |
+| docx | `paragraph-range` | `{ startParagraph, endParagraph }` (zero-based) |
+| pptx | `shape` | `{ slide, shapeId }` |
+
+The target is the selection at the first key/clipboard event of the burst, so an xlsx `Enter` that
+moves the cursor still reports the edited cell. **Debounce:** one event per edit burst, 350 ms after the
+last key/clipboard/pointer activity, and only if the saved bytes changed. Nothing fires on load,
+selection, navigation or `reload()`. The payload carries no cell values or text. React: `onEdit`.
+
 ### Position, reload, and live readonly
 
 The following APIs apply to `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>`.

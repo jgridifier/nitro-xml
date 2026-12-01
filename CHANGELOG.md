@@ -3,6 +3,7 @@
 
 ## 0.3.0 — upcoming
 
+- **`nitro-edit`** event and React `onEdit`: debounced (350 ms) typed payload `{format, kind, target}` (xlsx sheet + range, docx paragraph range, pptx slide + shapeId); no values, silent on load/selection/`reload()` (#755).
 - **Breaking:** `nitro-hyperlink` now bubbles and is `composed`, and its detail
   changes. Before (0.2.0): `{ target?: string, location?: string, open: boolean,
   tooltip?: string }`, with Nitro deciding whether to open a window. After:

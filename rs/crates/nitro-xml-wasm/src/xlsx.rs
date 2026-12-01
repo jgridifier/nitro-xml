@@ -916,7 +916,11 @@ impl XlsxState {
 
     /// Ctrl+Home (A1) / Ctrl+End (last used cell); Shift extends from the anchor.
     fn jump_to_corner(&mut self, end: bool, shift: bool) -> Option<String> {
-        let _ = self.ensure_merges_ready();
+        // Incomplete sheet data cannot provide a reliable corner or merged selection.
+        // Leave selection and scroll unchanged when loading fails.
+        if self.ensure_merges_ready().is_err() {
+            return None;
+        }
         let active = self.active;
         let sheet = self.sheet_mut(active)?;
         let to = if end {

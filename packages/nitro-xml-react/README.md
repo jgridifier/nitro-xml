@@ -45,18 +45,37 @@ The host persists returned bytes. `onChange` reports saves, not every keystroke.
 
 ## Props
 
+Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/wrapper-contract.json) (`node scripts/gen-readme-props.mjs`).
+
+<!-- contract:begin -->
 | Prop | Type | Notes |
 |------|------|--------|
 | `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
 | `fileName` | `string` | Required for raw bytes (format from extension) |
-| `editable` | `boolean` | Default `false` (`readonly` on the custom element) |
-| `mode` | `"embedded" \| "full"` | `embedded` (default) is the compact toolbar. `full` mounts the Office-style frame (title bar, File menu, tabbed ribbon, status bar) from a lazy chunk; give the wrapper a height and pair it with `editable` for the editing controls |
-| `theme` | `NitroTheme` (re-exported) | `"office" \| "quiet" \| "dark"` or `--nx-*` tokens, e.g. `theme={{ accent: "#0b6e4f" }}`; kept in sync on change without reloading (see [docs/theme.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md)) |
-| `onReady` | `(el: NitroViewerElement) => void` | After open + first tick |
-| `onError` | `(error) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, and `part` when available |
-| `onChange` | `(bytes) => void` | Every completed save: `ref.save()`, Ctrl+S, or the ribbon's Save |
+| `editable` | `boolean` | Default `false`; toggles live without reopening |
+| `mode` | `"embedded" \| "full"` | `embedded` (default) is the compact toolbar; `full` mounts the Office-style frame (title bar, File menu, tabbed ribbon, status bar) from a lazy chunk. Give the wrapper a height and pair with `editable` |
+| `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
+| `onReady` | `(el: HTMLElement) => void` | After open + first tick |
+| `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
+| `onChange` | `(bytes: Uint8Array) => void` | Every completed save: `ref.save()`, Ctrl+S, or the ribbon's Save; not every keystroke |
+| `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
+| `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
+| `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
 
-`ref.current.element` is typed `NitroXlsxElement | NitroDocxElement | NitroPptxElement` (from `nitro-xml/loader`), so `dirty`, `theme`, `getSelection()`, `reload()` and `readonly` need no casts.
+Ref handle (`NitroViewerHandle`):
+
+| Member | Type | Notes |
+|--------|------|--------|
+| `element` | `NitroXlsxElement \| NitroDocxElement \| NitroPptxElement \| null` | Underlying custom element (getter), typed from `nitro-xml/loader`; `dirty`, `theme`, `readonly` need no casts |
+| `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
+| `applyEdit` | `(spec: string \| object) => Promise<string>` |  |
+| `getSelection` | `() => Promise<NitroSelection \| null>` |  |
+| `getPosition` | `() => NitroPosition` |  |
+| `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
+| `reload` | `(bytes: ArrayBuffer \| Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` |  |
+
+Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).
+<!-- contract:end -->
 
 WASM and custom elements load only inside `useEffect` — safe to import from
 RSC / SSR bundles (no `window` at module top level).

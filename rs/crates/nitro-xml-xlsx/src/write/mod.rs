@@ -20,7 +20,7 @@ use nitro_xml_opc::opc::{is_signature_part, relationship_types as rt};
 use nitro_xml_opc::opc::{
     relationships_part_for, resolve_part_path, Package, RelMode, Relationship,
 };
-use nitro_xml_opc::write::PackageWriter;
+use nitro_xml_opc::write::{PackageWriter, PartWrite};
 use nitro_xml_opc::xml::ns;
 
 use crate::edit::shift::Axis;
@@ -32,7 +32,7 @@ use self::dynamic_array::DYNAMIC_ARRAY_METADATA_XML;
 use self::shared_strings::SharedStringTable;
 use self::styles::StyleWriter;
 use self::theme::theme_part;
-use self::workbook_part::{workbook_xml, SheetRef};
+use self::workbook_part::{patch_calc_pr, workbook_xml, SheetRef};
 use self::worksheet::{worksheet_xml, SheetWriteExtra};
 use self::xml_out::{escape_attr, relative_target};
 
@@ -122,6 +122,8 @@ pub fn save_xlsx_with_options(
     let metadata_source = rel_target(&book_part, &book_rels, rt::SHEET_METADATA);
     let metadata_xml = part_text(&mut package, metadata_source.as_deref())?;
     let workbook_xml_src = part_text(&mut package, Some(&book_part))?;
+    // Raw bytes so a formula-only save can patch calcPr and keep everything else byte-for-byte (#509).
+    let workbook_raw = package.read(&book_part).map_err(|e| e.to_string())?;
     let mut sheet_sources: HashMap<String, String> = HashMap::new();
     for sheet in &host.sheets {
         if let Some(name) = &sheet.part_name {
@@ -361,17 +363,45 @@ pub fn save_xlsx_with_options(
         } else {
             CT_WORKBOOK
         };
-        writer.add_text(
-            &book_part,
-            workbook_xml(
-                &host.workbook,
-                &sheet_refs,
-                active,
-                workbook_xml_src.as_deref(),
-                full_calc,
-            ),
-            Some(book_ct),
-        );
+        // Stale formulas alone touch only calcPr: patch the original bytes instead of rebuilding
+        // workbook.xml from the model (which drops mc:/x15/xr markup and reorders attributes, #509).
+        // Sheet list, names, states or rel ids changing still need the model rebuild.
+        let states_kept = states
+            .iter()
+            .zip(&host.sheets)
+            .all(|(state, sheet)| *state == sheet.state);
+        let calc_only = !host.workbook_dirty && !ids_changed && states_kept;
+        let source = match workbook_raw.as_deref().map(std::str::from_utf8) {
+            Some(Ok(src)) => Some(src),
+            // Not UTF-8 (e.g. UTF-16): cannot patch in place; the model rebuild re-encodes it.
+            Some(Err(_)) | None => None,
+        };
+        // No parseable <workbook> root also takes the model rebuild (patch_calc_pr returns None).
+        let patched = source
+            .filter(|_| calc_only)
+            .and_then(|src| patch_calc_pr(src, full_calc));
+        match (patched, source) {
+            (Some(xml), Some(src)) if xml == src => {}
+            (Some(xml), _) => {
+                writer.add(
+                    book_part.clone(),
+                    PartWrite::bytes(xml.into_bytes()).with_content_type(book_ct),
+                );
+            }
+            (None, _) => {
+                writer.add_text(
+                    &book_part,
+                    workbook_xml(
+                        &host.workbook,
+                        &sheet_refs,
+                        active,
+                        workbook_xml_src.as_deref(),
+                        full_calc,
+                    ),
+                    Some(book_ct),
+                );
+            }
+        }
     }
     if rels_changed(&rels, &book_rels) {
         writer.add_text(relationships_part_for(&book_part), rels.xml(), None);
@@ -799,6 +829,137 @@ mod tests {
             "invented fileVersion: {bare}"
         );
         assert!(bare.contains("fullCalcOnLoad=\"1\""));
+    }
+
+    /// `(start, end)` of the direct `calcPr` start tag (any prefix); the test's own scan, not the writer's.
+    fn calc_pr_span(xml: &str) -> Option<(usize, usize)> {
+        let mut from = 0;
+        while let Some(rel) = xml[from..].find("calcPr") {
+            let at = from + rel;
+            let lt = xml[..at].rfind('<')?;
+            let between = &xml[lt + 1..at];
+            let after = xml[at + 6..].chars().next();
+            let name_ok = between.is_empty()
+                || (between.ends_with(':') && !between.contains(char::is_whitespace));
+            if name_ok && matches!(after, Some(' ' | '/' | '>' | '\t' | '\r' | '\n')) {
+                let end = at + xml[at..].find('>')? + 1;
+                return Some((lt, end));
+            }
+            from = at + 6;
+        }
+        None
+    }
+
+    fn without_full_calc(tag: &str) -> String {
+        let Some(at) = tag.find(" fullCalcOnLoad=") else {
+            return tag.to_owned();
+        };
+        let rest = &tag[at + " fullCalcOnLoad=".len()..];
+        let quote = rest.chars().next().expect("quote");
+        let close = rest[1..].find(quote).expect("closing quote") + 2;
+        format!("{}{}", &tag[..at], &rest[close..])
+    }
+
+    /// Every xlsx/xlsm under fixtures/, sorted.
+    fn xlsx_fixtures() -> Vec<std::path::PathBuf> {
+        fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("read fixtures dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    walk(&path, out);
+                } else if matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("xlsx" | "xlsm")
+                ) {
+                    out.push(path);
+                }
+            }
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
+        let mut out = Vec::new();
+        walk(&root, &mut out);
+        out.sort();
+        out
+    }
+
+    // Catches: a formula save rebuilds workbook.xml from the model (drops xmlns:mc, mc:Ignorable,
+    // x15, mc:AlternateContent, xr:revisionPtr; reorders workbookView attributes) instead of
+    // patching only calcPr fullCalcOnLoad="1" in the original bytes (#509). Runs every fixture.
+    #[test]
+    fn formula_save_changes_only_calc_pr_on_every_fixture() {
+        let mut checked = Vec::new();
+        let mut not_openable = Vec::new();
+        for path in xlsx_fixtures() {
+            let label = path.display().to_string();
+            let bytes = std::fs::read(&path).expect("read fixture");
+            let Ok(mut pkg) = Package::open(&bytes) else {
+                not_openable.push(label);
+                continue;
+            };
+            let book = pkg
+                .target_of_type("", rt::OFFICE_DOCUMENT)
+                .expect("root rels")
+                .unwrap_or_else(|| "xl/workbook.xml".to_owned());
+            let Some(original) = pkg.read(&book).expect("read workbook") else {
+                not_openable.push(label);
+                continue;
+            };
+            let Ok(mut host) = XlsxHost::open(&bytes) else {
+                not_openable.push(label);
+                continue;
+            };
+            if host.sheets.is_empty() {
+                not_openable.push(label);
+                continue;
+            }
+            write_input(&mut host, 0, 0, 200, "=1+1").expect("formula edit");
+            assert!(
+                host.stale.values().any(|cells| !cells.is_empty()),
+                "{label}: formula edit must leave a stale formula"
+            );
+            let saved = save_xlsx(&host, &bytes).expect("save");
+            let mut out = Package::open(&saved).expect("reopen");
+            let saved_book = out.read(&book).expect("read").expect("workbook kept");
+            let orig = std::str::from_utf8(&original).expect("utf-8 source");
+            let new = std::str::from_utf8(&saved_book).expect("utf-8 output");
+            let (ns, ne) =
+                calc_pr_span(new).unwrap_or_else(|| panic!("{label}: no calcPr in {new}"));
+            let new_tag = &new[ns..ne];
+            assert!(
+                new_tag.contains("fullCalcOnLoad=\"1\""),
+                "{label}: calcPr lacks fullCalcOnLoad=\"1\": {new_tag}"
+            );
+            let (outside_orig, orig_tag) = match calc_pr_span(orig) {
+                Some((os, oe)) => (format!("{}{}", &orig[..os], &orig[oe..]), &orig[os..oe]),
+                None => (orig.to_owned(), ""),
+            };
+            let outside_new = format!("{}{}", &new[..ns], &new[ne..]);
+            assert!(
+                outside_new == outside_orig,
+                "{label}: workbook.xml changed outside calcPr\n--- original\n{orig}\n--- saved\n{new}"
+            );
+            if orig_tag.is_empty() {
+                let prefix = &new_tag[1..new_tag.find("calcPr").expect("name")];
+                assert_eq!(
+                    new_tag,
+                    format!("<{prefix}calcPr fullCalcOnLoad=\"1\"/>"),
+                    "{label}: inserted calcPr"
+                );
+            } else {
+                assert_eq!(
+                    without_full_calc(new_tag),
+                    without_full_calc(orig_tag),
+                    "{label}: calcPr attributes other than fullCalcOnLoad changed"
+                );
+            }
+            checked.push(label);
+        }
+        eprintln!(
+            "#509 workbook.xml preserve: {} fixtures checked, {} not openable: {not_openable:?}",
+            checked.len(),
+            not_openable.len()
+        );
+        assert!(checked.len() >= 40, "too few fixtures checked: {checked:?}");
     }
 
     // Catches: a plain-text setCellInput rewrites untouched parts (styles, theme).

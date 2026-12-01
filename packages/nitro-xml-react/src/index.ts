@@ -5,5 +5,8 @@ export {
   type NitroViewerHandle,
   type NitroViewerMode,
   type NitroViewerElement,
+  type NitroTheme,
+  type NitroSelection,
+  type NitroPosition,
+  type NitroPositionInput,
 } from "./NitroViewer.js";
-export type { NitroTheme } from "nitro-xml/loader";

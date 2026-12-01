@@ -52,6 +52,10 @@ You can also skip the API and set variables from CSS on the element or any ances
 
 Inline values from `theme` win over page CSS on the same element; set one or the other.
 
+## React
+
+`<NitroViewer theme="dark" />` or `<NitroViewer theme={{ accent: "#0b6e4f" }} />` forwards to the element's `theme` property and updates live when the prop changes.
+
 ## Tokens
 
 | Token | Role | `office` | `quiet` | `dark` |

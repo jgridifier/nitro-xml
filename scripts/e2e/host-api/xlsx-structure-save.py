@@ -16,8 +16,13 @@ def _chrome():
     env = os.environ.get('HOST_API_CHROME')
     if env:
         return env
-    default = '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell'
-    return default if os.path.exists(default) else None
+    for candidate in (
+        '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell',
+        '/home/box/.cache/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell',
+    ):
+        if os.path.exists(candidate):
+            return candidate
+    return None
 
 
 def values(data):

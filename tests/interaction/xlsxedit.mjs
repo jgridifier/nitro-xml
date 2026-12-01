@@ -437,7 +437,37 @@ const CHECKS = [
 export async function runXlsxEditChecks(browserNames) {
 	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
 	const server = await startServer();
-	const rows = [];
+	const rows = [	{
+		id: 'xlsx.format-repaints-first-edit',
+		// Catches: Bold / Center / Percent style (first edits in a fresh workbook) saved but never repainted (#724): the viewer's style table was not synced while the edit host held the grid.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const paint = (p) =>
+				inEl(page, 'xlsx', (el, sr, q) => {
+					const els = sr.elementsFromPoint(q.x, q.y);
+					const t = els.find((e) => e.classList.contains('xg-t'));
+					const c = els.find((e) => e.classList.contains('xg-c'));
+					const cs = t && getComputedStyle(t);
+					return { text: t ? t.textContent : '', weight: cs ? cs.fontWeight : '', align: [t, c].filter(Boolean).map((e) => getComputedStyle(e).textAlign) };
+				}, p);
+			const bold = (w) => w === 'bold' || Number(w) >= 600;
+			const [c2, a3, b4] = [at(g, 2, 1), at(g, 0, 2), at(g, 1, 3)];
+			const w0 = await paint(c2);
+			if (bold(w0.weight)) return `fixture C2 already bold (${w0.weight})`;
+			await page.mouse.click(c2.x, c2.y);
+			await page.keyboard.press('Control+b');
+			if (!(await until(page, async () => bold((await paint(c2)).weight)))) return `Ctrl+B on C2 never painted bold: ${JSON.stringify(await paint(c2))}`;
+			await page.mouse.click(a3.x, a3.y);
+			await ribbon(page, 'Center').click();
+			if (!(await until(page, async () => (await paint(a3)).align.includes('center')))) return `Center on A3 never painted: ${JSON.stringify(await paint(a3))}`;
+			const before = (await paint(b4)).text;
+			await page.mouse.click(b4.x, b4.y);
+			await ribbon(page, 'Percent Style').click();
+			if (!(await until(page, async () => /%$/.test((await paint(b4)).text)))) return `Percent style on B4 never painted: "${before}" -> "${(await paint(b4)).text}"`;
+			return null;
+		},
+	},
+];
 	const only = process.env.XLSXEDIT_ONLY || '';
 	try {
 		for (const name of browserNames) {

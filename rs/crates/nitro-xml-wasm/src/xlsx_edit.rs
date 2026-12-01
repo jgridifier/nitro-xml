@@ -106,16 +106,17 @@ impl XlsxState {
 
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
     fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
-        if self.grid_in_host {
-            return;
-        }
         let Some(edit) = self.edit.as_ref() else {
             return;
         };
         let host = edit.host();
-        // Styles stay small; SST / sheet grids must not be cloned per keystroke.
+        // Styles stay small; SST / sheet grids must not be cloned per keystroke. The painter reads
+        // `self.workbook.styles` even when the grid itself lives in the host, so sync it first.
         self.workbook.styles = host.workbook.styles.clone();
         self.workbook.active_sheet = host.workbook.active_sheet;
+        if self.grid_in_host {
+            return;
+        }
         let Some(host_sh) = host.sheets.get(sheet as usize) else {
             self.sync_model_from_edit();
             return;
@@ -221,8 +222,11 @@ impl XlsxState {
                 // Fill writes every selected cell (and, for a one-line selection, the line it copies).
                 self.sync_model_from_edit();
             } else {
-                // Bold / number-format etc.: sync the active cell (selection), not the grid.
-                self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
+                // Bold / number-format etc.: sync the selected range, not the grid.
+                match coords_for_style_range(&target.range) {
+                    Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
+                    None => self.sync_model_from_edit(),
+                }
             }
         }
         Ok(effect)
@@ -887,6 +891,34 @@ mod tests {
             xlsx.selection_ref_now().as_deref(),
             Some("G8"),
             "shell selection_ref must follow host nudge after commit"
+        );
+    }
+
+    #[test]
+    fn catches_bold_not_synced_to_viewer_styles_while_grid_in_host() {
+        // Catches: Ctrl+B / ribbon Bold saved but never repainted on a fresh workbook (#724)
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        h.xlsx
+            .as_mut()
+            .expect("xlsx")
+            .apply_selection_ref("B2:C3")
+            .expect("select");
+        h.shell_action("cmd", "home.bold").expect("bold");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        assert!(xlsx.grid_in_host, "precondition: grid lives in the edit host");
+        let host = xlsx.edit.as_ref().expect("edit").host().workbook.styles.clone();
+        assert_eq!(
+            format!("{:?}", xlsx.workbook.styles),
+            format!("{host:?}"),
+            "viewer style table must follow the host so the painter sees the new font"
         );
     }
 

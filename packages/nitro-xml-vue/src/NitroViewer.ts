@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MIT
+// Thin Vue 3 adapter: maps props/events onto <nitro-xlsx|docx|pptx>. No document logic.
+import { defineComponent, h, onBeforeUnmount, onMounted, ref, watch, type PropType } from "vue";
+
+export type NitroViewerMode = "embedded" | "full";
+export type NitroViewerSrc = ArrayBuffer | Uint8Array | Blob | File | string;
+type NitroError = Error & { code?: string; limit?: number; actual?: number; part?: string };
+type Theme = import("nitro-xml/loader").NitroTheme;
+type Pos = import("nitro-xml/loader").NitroPosition;
+type PosIn = import("nitro-xml/loader").NitroPositionInput;
+type Sel = import("nitro-xml/loader").NitroSelection;
+
+export type NitroViewerHandle = {
+  element: HTMLElement | null;
+  save: () => Promise<Uint8Array>;
+  applyEdit: (spec: string | object) => Promise<string>;
+  getSelection: () => Promise<Sel | null>;
+  getPosition: () => Pos;
+  setPosition: (pos: PosIn) => Promise<void>;
+  reload: (
+    bytes: ArrayBuffer | Uint8Array,
+    opts?: { keepPosition?: boolean; name?: string },
+  ) => Promise<void>;
+};
+
+type NitroEl = HTMLElement & {
+  save(): Promise<Uint8Array>;
+  getSelection(): Promise<Sel | null>;
+  getPosition(): Pos;
+  setPosition(pos: PosIn): Promise<void>;
+  reload(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }): Promise<void>;
+  loadBuffer(bytes: ArrayBuffer | Uint8Array, name: string): Promise<void>;
+  loadFile(file: Blob, name?: string): Promise<void>;
+  loadUrl(url: string): Promise<void>;
+  document?: { applyEdit?: (s: string) => Promise<string>; tick?: () => Promise<unknown> };
+  theme?: Theme | null;
+  readonly: boolean;
+};
+
+const TAGS: Record<string, string> = {
+  xlsx: "nitro-xlsx", xlsm: "nitro-xlsx", xltx: "nitro-xlsx", xltm: "nitro-xlsx",
+  docx: "nitro-docx", docm: "nitro-docx", dotx: "nitro-docx", dotm: "nitro-docx",
+  pptx: "nitro-pptx", pptm: "nitro-pptx", potx: "nitro-pptx", potm: "nitro-pptx",
+};
+
+const nameOf = (src: NitroViewerSrc, fileName?: string): string =>
+  fileName ||
+  (typeof src === "string" ? src.split(/[?#]/)[0]!.split("/").pop() : (src as File).name) ||
+  "";
+
+function fail(code: string, message: string): NitroError {
+  return Object.assign(new Error(message), { code });
+}
+
+/**
+ * SSR-safe Vue 3 host for Nitro XML. Nothing touches `window`/`document` at
+ * import or during server render; the loader and WASM load in `onMounted`.
+ */
+export const NitroViewer = defineComponent({
+  name: "NitroViewer",
+  props: {
+    src: { type: [String, Object] as PropType<NitroViewerSrc | null>, default: null },
+    fileName: { type: String, default: undefined },
+    editable: { type: Boolean, default: false },
+    mode: { type: String as PropType<NitroViewerMode>, default: "embedded" },
+    theme: { type: [String, Object] as PropType<Theme>, default: undefined },
+  },
+  emits: [
+    "ready", "error", "change", "dirty-change", "hyperlink", "mode-change",
+    // Dormant until the element ships `nitro-command` (#590).
+    "command",
+  ],
+  setup(props, { emit, expose }) {
+    const host = ref<HTMLElement | null>(null);
+    let el: NitroEl | null = null;
+    let gen = 0;
+    const reported = new WeakSet<object>();
+    const report = (e: unknown) => {
+      const err = e as NitroError;
+      if (reported.has(err)) return;
+      reported.add(err);
+      emit("error", err);
+    };
+    const live = (): NitroEl => {
+      if (!el) {
+        const e = fail("NITRO_NOT_READY", "NitroViewer: not ready");
+        report(e);
+        throw e;
+      }
+      return el;
+    };
+
+    function teardown() {
+      gen++;
+      el?.remove();
+      el = null;
+      host.value?.replaceChildren();
+    }
+
+    async function open() {
+      teardown();
+      const my = gen;
+      const src = props.src;
+      const wrap = host.value;
+      if (src == null || !wrap) return;
+      try {
+        const loader = await import("nitro-xml/loader");
+        if (my !== gen) return;
+        loader.defineNitroXlsx();
+        loader.defineNitroDocx();
+        loader.defineNitroPptx();
+        const name = nameOf(src, props.fileName);
+        const tag = TAGS[name.slice(name.lastIndexOf(".") + 1).toLowerCase()];
+        if (!tag) throw fail("NITRO_UNSUPPORTED_FORMAT", `unsupported format: ${name || "(no name)"}`);
+        const node = document.createElement(tag) as NitroEl;
+        node.setAttribute("mode", props.mode === "full" ? "full" : "embedded");
+        node.setAttribute("readonly", props.editable ? "false" : "true");
+        if (props.theme !== undefined) node.theme = props.theme;
+        node.style.height = "100%";
+        node.style.minHeight = "320px";
+        node.addEventListener("nitro-save", (ev) => emit("change", (ev as CustomEvent<Uint8Array>).detail));
+        node.addEventListener("error", (ev) => report((ev as unknown as CustomEvent<Error>).detail));
+        node.addEventListener("nitro-change", (ev) => emit("dirty-change", (ev as CustomEvent<{ dirty: boolean }>).detail.dirty));
+        node.addEventListener("nitro-hyperlink", (ev) => emit("hyperlink", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-mode", (ev) => emit("mode-change", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-command", (ev) => emit("command", (ev as CustomEvent).detail));
+        wrap.replaceChildren(node);
+        el = node;
+        if (typeof src === "string") await node.loadUrl(src);
+        else if (src instanceof Blob) await node.loadFile(src, name || undefined);
+        else await node.loadBuffer(src, name);
+        if (my !== gen) return;
+        await node.document?.tick?.();
+        if (my === gen) emit("ready", node);
+      } catch (e) {
+        if (my === gen) report(e);
+      }
+    }
+
+    onMounted(open);
+    onBeforeUnmount(teardown);
+    watch(() => [props.src, props.fileName, props.mode], open);
+    watch(() => props.editable, (v) => {
+      if (el && el.readonly === v) el.readonly = !v;
+    });
+    watch(() => props.theme, (v) => {
+      if (el && v !== undefined) el.theme = v;
+    });
+
+    const handle: NitroViewerHandle = {
+      get element() {
+        return el;
+      },
+      save: () => live().save(),
+      applyEdit: async (spec) => {
+        const d = live().document;
+        if (!d?.applyEdit) throw fail("NITRO_NOT_READY", "NitroViewer: not ready");
+        return d.applyEdit(typeof spec === "string" ? spec : JSON.stringify(spec));
+      },
+      getSelection: () => live().getSelection(),
+      getPosition: () => live().getPosition(),
+      setPosition: (pos) => live().setPosition(pos),
+      reload: (bytes, opts) => live().reload(bytes, opts),
+    };
+    expose(handle);
+
+    return () => h("div", { ref: host });
+  },
+});

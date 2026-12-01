@@ -1,0 +1,32 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>nitro-xml states host</title>
+  <style>
+    html, body { margin: 0; background: var(--page-bg, #fff); }
+    #stage { width: 100vw; height: 100vh; }
+    #stage > * { display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <div id="stage" data-ready="0"></div>
+  <script type="module">
+    // ?tag=nitro-xlsx|nitro-docx|nitro-pptx  &src=url (optional)  &theme=office|quiet|dark
+    const q = new URLSearchParams(location.search);
+    const L = await import('/repo/packages/nitro-xml/loader/index.js');
+    const fontMirror = new URL('/out/fonts/css2', location.origin).href;
+    await L.initCore({ fontSource: fontMirror });
+    const tag = q.get('tag') || 'nitro-xlsx';
+    ({ 'nitro-xlsx': L.defineNitroXlsx, 'nitro-docx': L.defineNitroDocx, 'nitro-pptx': L.defineNitroPptx })[tag]();
+    const el = document.createElement(tag);
+    if (q.get('theme')) el.setAttribute('theme', q.get('theme'));
+    if (q.get('src')) el.setAttribute('src', q.get('src'));
+    window.__errors = [];
+    el.addEventListener('error', (e) => window.__errors.push(e.detail && e.detail.code));
+    document.getElementById('stage').appendChild(el);
+    document.getElementById('stage').dataset.ready = '1';
+  </script>
+</body>
+</html>

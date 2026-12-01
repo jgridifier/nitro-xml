@@ -634,6 +634,23 @@ S('xlsx.f2-and-escape', ['xlsx'], 'S3', 'F2 edits in place; Escape cancels witho
 	return t === orig ? pass() : fail(`"${orig}" -> "${t}" after F2, type, Esc (should be unchanged)`);
 });
 
+S('xlsx.f2-append-keeps-value', ['xlsx'], 'S1', 'F2 on a numeric cell edits the stored value (16 + 9 = 169, 2.5 + 1 = 2.51), not a `.0` rendering', async (ctx) => {
+	const { page } = ctx;
+	const g = await xlSetup(ctx);
+	const p = pt(g, 4, 4);
+	await page.mouse.click(p.x, p.y);
+	await page.keyboard.type('16'); await page.keyboard.press('Enter'); await settle(page);
+	await page.mouse.click(p.x, p.y);
+	await page.keyboard.press('F2'); await page.keyboard.type('9'); await page.keyboard.press('Enter'); await settle(page);
+	const a = await cellText(page, p);
+	await page.mouse.click(p.x, p.y);
+	await page.keyboard.type('2.5'); await page.keyboard.press('Enter'); await settle(page);
+	await page.mouse.click(p.x, p.y);
+	await page.keyboard.press('F2'); await page.keyboard.type('1'); await page.keyboard.press('Enter'); await settle(page);
+	const b = await cellText(page, p);
+	return a.startsWith('169') && b.startsWith('2.51') ? pass(`${a} / ${b}`) : fail(`16 F2 9 -> "${a}" (want 169); 2.5 F2 1 -> "${b}" (want 2.51)`);
+});
+
 S('xlsx.delete-clears', ['xlsx'], 'S3', 'Delete clears selected cells; Backspace clears too', async (ctx) => {
 	const { page } = ctx;
 	const g = await xlSetup(ctx);

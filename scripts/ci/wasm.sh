@@ -48,3 +48,10 @@ cd "$ROOT/rs"
 cargo build --release --locked -p nitro-xml-wasm --target wasm32-unknown-unknown
 ls -l target/wasm32-unknown-unknown/release/*.wasm
 cargo test --workspace --locked --target wasm32-unknown-unknown --exclude nitro-xml-py
+
+# Node convert() (#744): the packaged wasm glue drives the CSV pull stream (golden-equal output,
+# backpressure with a slow consumer, error codes, peak RSS on cells_1m).
+cd "$ROOT"
+bash scripts/build-wasm.sh
+[ -f fixtures/generated/xlsx/cells_1m.xlsx ] || python3 fixtures/gen/generate.py --id gen-xlsx-cells-1m
+node --test packages/nitro-xml/test/convert.test.mjs

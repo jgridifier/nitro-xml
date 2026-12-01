@@ -46,7 +46,8 @@ impl CsvExport {
     }
 
     /// Next CSV chunk, or `undefined` when the sheet is complete.
-    pub fn next(&mut self) -> Result<Option<Vec<u8>>, JsValue> {
+    #[wasm_bindgen(js_name = next)]
+    pub fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, JsValue> {
         self.session.next_chunk().map_err(js_err)
     }
 

@@ -10,8 +10,8 @@ use nitro_xml_render::measure::MeasureBatch;
 use crate::cf::icon_body;
 use crate::intern::StringIntern;
 use crate::model::{ActiveWorksheet, WorkbookSlice};
-use crate::render::geometry::header_sizes;
-use crate::render::grid::cell_layer;
+use crate::render::geometry::{header_sizes, HeaderSizes};
+use crate::render::grid::{cell_layer, OVERLAY_ID, ROOT_ID};
 use crate::render::paint_encode::intern_px;
 use crate::render::viewport::{paint_indices, visible_cells_for_host};
 use crate::render::{EditorPaintHints, GridPaintViewport};
@@ -662,7 +662,7 @@ pub fn paint<I: StringIntern>(
     let vis = visible_cells_for_host(metrics, viewport, sizes.w, sizes.h);
     let (rows, cols) = paint_indices(&vis);
     if rows.is_empty() || cols.is_empty() {
-        paint_edit_overlay(buf, intern, &keys, metrics, viewport, hints);
+        paint_edit_overlay(buf, intern, &keys, metrics, viewport, sizes, hints);
         return;
     }
     // Prefer the maintained sheet index. Rebuilding over cells_1m is ~150–250ms per
@@ -737,7 +737,7 @@ pub fn paint<I: StringIntern>(
         );
         n += 1;
     }
-    paint_edit_overlay(buf, intern, &keys, metrics, viewport, hints);
+    paint_edit_overlay(buf, intern, &keys, metrics, viewport, sizes, hints);
 }
 
 /// Viewer first-paint has no edit hints; keep the overlay body out of line so cold open
@@ -748,14 +748,47 @@ fn paint_edit_overlay<I: StringIntern>(
     keys: &PaintKeys,
     metrics: &crate::view::metrics::GridMetrics,
     viewport: &GridPaintViewport,
+    sizes: HeaderSizes,
     hints: &EditorPaintHints,
 ) {
     let Some(edit) = &hints.edit else {
         return;
     };
-    paint_edit_overlay_body(buf, intern, keys, metrics, edit, cell_layer(viewport, edit.row, edit.col) + 1);
+    let parent = cell_layer(viewport, edit.row, edit.col) + 1;
+    let list_parent = if parent == OVERLAY_ID {
+        OVERLAY_ID
+    } else {
+        ROOT_ID
+    };
+    let (list_off_x, list_off_y) = if parent == OVERLAY_ID {
+        (0, 0)
+    } else {
+        let sx = if edit.col < viewport.frozen_cols {
+            0
+        } else {
+            viewport.scroll_x.max(0)
+        };
+        let sy = if edit.row < viewport.frozen_rows {
+            0
+        } else {
+            viewport.scroll_y.max(0)
+        };
+        (sizes.w - sx, sizes.h - sy)
+    };
+    paint_edit_overlay_body(
+        buf,
+        intern,
+        keys,
+        metrics,
+        edit,
+        parent,
+        list_parent,
+        list_off_x,
+        list_off_y,
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn paint_edit_overlay_body<I: StringIntern>(
     buf: &mut CommandBuffer,
@@ -764,6 +797,9 @@ fn paint_edit_overlay_body<I: StringIntern>(
     metrics: &crate::view::metrics::GridMetrics,
     edit: &super::EditOverlay,
     parent: u32,
+    list_parent: u32,
+    list_off_x: i32,
+    list_off_y: i32,
 ) {
     let div = intern.intern("div");
     let span = intern.intern("span");
@@ -814,11 +850,11 @@ fn paint_edit_overlay_body<I: StringIntern>(
         return;
     }
     // Function-name list (Tab accepts), hung under the cell like Excel's.
-    buf.create_element(EDITOR_LIST, div, OVERLAY_ID);
+    buf.create_element(EDITOR_LIST, div, list_parent);
     set_attr_v(buf, intern, EDITOR_LIST, keys.class, "xg-edit-list");
     set_style_v(buf, intern, EDITOR_LIST, keys.position, "absolute");
-    buf.set_style(EDITOR_LIST, keys.left, intern_px(intern, left));
-    buf.set_style(EDITOR_LIST, keys.top, intern_px(intern, top + h));
+    buf.set_style(EDITOR_LIST, keys.left, intern_px(intern, left + list_off_x));
+    buf.set_style(EDITOR_LIST, keys.top, intern_px(intern, top + h + list_off_y));
     set_style_v(
         buf,
         intern,

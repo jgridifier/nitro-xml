@@ -124,7 +124,8 @@ ${body}
 
 // --- Headline: format × tier grid + chart (canonical S/M/L/XL fixtures only) ---
 const headline = FORMATS.flatMap(fmt => TIERS.map(tier => ({ fmt, tier, ...compare(canonical(fmt, tier)) })));
-const headlineRows = [...headline].sort(byLossFirst);
+// Stable: within a status, keep xlsx/docx/pptx × S/M/L/XL order.
+const headlineRows = [...headline].sort((a, b) => (ORDER[a.status] - ORDER[b.status]) || ((b.ratio ?? 0) - (a.ratio ?? 0)));
 
 function headlineGrid() {
   const cells = headlineRows.map(c => {

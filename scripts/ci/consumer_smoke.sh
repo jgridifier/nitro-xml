@@ -12,6 +12,7 @@ python3 fixtures/gen/generate.py --id gen-xlsx-cells-1m
 bash scripts/build-wasm.sh --node
 (cd packages/nitro-xml-node && node --test test/*.test.mjs)
 mkdir -p "$NITRO_CONSUMER_OUT" "$WORK/app/public/fixtures" "$WORK/packs"
+bash scripts/ci/test_check_publish_names.sh
 node scripts/ci/npm_pack_check.mjs "$NITRO_CONSUMER_OUT"
 (cd packages/nitro-xml && npm pack --pack-destination "$WORK/packs" --json > "$WORK/core-pack.json")
 (cd packages/nitro-xml-react && npm pack --pack-destination "$WORK/packs" --json > "$WORK/react-pack.json")

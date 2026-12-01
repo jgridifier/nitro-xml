@@ -587,7 +587,7 @@ pub fn set_hidden(
     Ok(())
 }
 
-/// Register `addSheet`, `renameSheet`, and `deleteSheet` runners.
+/// Register `addSheet`, `renameSheet`, `deleteSheet`, `setColumnWidth`, and `setRowHeight` runners.
 pub fn register_structure_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("addSheet", "addSheet").with_runner(|host, args| {
@@ -618,6 +618,38 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
             let index = arg_u32(args, "index")?;
             delete_sheet(h, index)?;
             Ok(ChangeSet::new(ChangeKind::Sheets, "deleteSheet"))
+        }),
+    );
+    registry.register(
+        Command::stub("setColumnWidth", "setColumnWidth").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = arg_u32(args, "sheet")?;
+            let cols: Vec<u32> = args
+                .get("cols")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect())
+                .unwrap_or_default();
+            let width = args.get("width").and_then(|v| v.as_f64());
+            set_column_width(h, sheet, &cols, width)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "setColumnWidth").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("setRowHeight", "setRowHeight").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = arg_u32(args, "sheet")?;
+            let rows: Vec<u32> = args
+                .get("rows")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect())
+                .unwrap_or_default();
+            let height = args.get("height").and_then(|v| v.as_f64()).ok_or_else(|| {
+                EditError::Other {
+                    message: "setRowHeight: missing height".into(),
+                }
+            })?;
+            set_row_height(h, sheet, &rows, height)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "setRowHeight").with_sheet(sheet))
         }),
     );
 }

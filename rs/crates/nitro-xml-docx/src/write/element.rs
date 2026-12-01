@@ -103,9 +103,9 @@ pub fn replace_body_blocks(body: &mut Element, outputs: &[Element]) {
 
     if out_i < outputs.len() {
         let insert_at = body.children.len();
-        for block in outputs.iter().skip(out_i) {
+        for (offset, block) in outputs.iter().skip(out_i).enumerate() {
             body.children
-                .insert(insert_at, Node::Element(block.clone()));
+                .insert(insert_at + offset, Node::Element(block.clone()));
         }
     }
 

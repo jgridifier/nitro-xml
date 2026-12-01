@@ -7,6 +7,8 @@ use super::state::ShellState;
 #[derive(Debug, Clone, Default)]
 pub struct ShellActionResult {
     pub copy_text: Option<String>,
+    /// xlsx copy: input texts and origin of the block (see `XlsxView::cell_inputs`).
+    pub copy_cells: Option<serde_json::Value>,
     pub navigate_sheet: Option<u32>,
     pub scroll_to: Option<(u32, u32)>,
     pub reopen_paint: bool,

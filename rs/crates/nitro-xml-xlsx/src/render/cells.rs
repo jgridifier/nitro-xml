@@ -37,6 +37,8 @@ const EDITOR_BOX: u32 = 70_000;
 const EDITOR_BEFORE: u32 = 70_001;
 const EDITOR_CARET: u32 = 70_002;
 const EDITOR_AFTER: u32 = 70_003;
+const EDITOR_LIST: u32 = 70_010;
+const EDITOR_ITEM_BASE: u32 = 70_011;
 
 /// CSS / attr keys interned once per `paint()` frame (#30 encode cut).
 struct PaintKeys {
@@ -812,6 +814,65 @@ fn paint_edit_overlay_body<I: StringIntern>(
     );
     buf.create_element(EDITOR_AFTER, span, EDITOR_BOX);
     buf.set_text(EDITOR_AFTER, intern.intern(after));
+    if edit.suggestions.is_empty() {
+        return;
+    }
+    // Function-name list (Tab accepts), hung under the cell like Excel's.
+    buf.create_element(EDITOR_LIST, div, OVERLAY_ID);
+    set_attr_v(buf, intern, EDITOR_LIST, keys.class, "xg-edit-list");
+    set_style_v(buf, intern, EDITOR_LIST, keys.position, "absolute");
+    buf.set_style(EDITOR_LIST, keys.left, intern_px(intern, left));
+    buf.set_style(EDITOR_LIST, keys.top, intern_px(intern, top + h));
+    set_style_v(
+        buf,
+        intern,
+        EDITOR_LIST,
+        keys.background,
+        "var(--xve-sheet-bg, #fff)",
+    );
+    set_style_v(
+        buf,
+        intern,
+        EDITOR_LIST,
+        keys.color,
+        "var(--xve-text, #111)",
+    );
+    set_style_v(
+        buf,
+        intern,
+        EDITOR_LIST,
+        keys.border,
+        "1px solid var(--xve-border, #8a8a8a)",
+    );
+    set_style_v(buf, intern, EDITOR_LIST, keys.box_sizing, "border-box");
+    set_style_v(buf, intern, EDITOR_LIST, keys.z_index, "7");
+    set_style_v(
+        buf,
+        intern,
+        EDITOR_LIST,
+        keys.font,
+        "13px Calibri,Carlito,sans-serif",
+    );
+    set_style_v(buf, intern, EDITOR_LIST, keys.padding, "1px 0");
+    for (i, name) in edit.suggestions.iter().enumerate() {
+        let id = EDITOR_ITEM_BASE + i as u32;
+        buf.create_element(id, div, EDITOR_LIST);
+        set_attr_v(buf, intern, id, keys.class, "xg-edit-item");
+        set_style_v(buf, intern, id, keys.padding, "0 8px");
+        set_style_v(buf, intern, id, keys.white_space, "pre");
+        if i == edit.suggestion {
+            set_attr_v(buf, intern, id, keys.class, "xg-edit-item xg-edit-sel");
+            set_style_v(
+                buf,
+                intern,
+                id,
+                keys.background,
+                "var(--xve-accent, #217346)",
+            );
+            set_style_v(buf, intern, id, keys.color, "var(--xve-on-accent, #fff)");
+        }
+        buf.set_text(id, intern.intern(name));
+    }
 }
 
 fn split_caret(text: &str, caret: usize) -> (&str, &str) {

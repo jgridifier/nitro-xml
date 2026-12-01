@@ -52,6 +52,7 @@ this._show(UF);
 throw Object.assign(new Error(UF), { code: "unsupported_format" });
 }
 this._clr();
+this._fn = n;
 this._surf();
 this._d && this._d.dispose();
 this._d = null;

@@ -283,7 +283,9 @@ pub fn pressed_commands(target: &SelectionTarget, host: &XlsxHost) -> Vec<&'stat
     let align = style.alignment.as_ref();
     let horizontal = align.and_then(|a| a.horizontal.as_deref());
     // Excel's default vertical alignment is bottom.
-    let vertical = align.and_then(|a| a.vertical.as_deref()).unwrap_or("bottom");
+    let vertical = align
+        .and_then(|a| a.vertical.as_deref())
+        .unwrap_or("bottom");
     let mut on = Vec::new();
     if font.bold == Some(true) {
         on.push("home.bold");

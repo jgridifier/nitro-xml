@@ -68,6 +68,16 @@ set +e
 pw_rc=$?
 set -e
 
+# --- Node range server + React page (#741): opens the XL fixture over HEAD + 206 requests. ---
+echo "react-e2e: node-efs-react example"
+NODE_EFS="$ROOT/examples/node-efs-react"
+( cd "$NODE_EFS" && npm install --no-fund --no-audit )
+set +e
+( cd "$NODE_EFS" && npm run test:e2e -- --reporter=line )
+node_efs_rc=$?
+set -e
+if [ "$node_efs_rc" -ne 0 ]; then pw_rc=$node_efs_rc; fi
+
 if [ "$pw_rc" -ne 0 ]; then
   echo "react-e2e: Playwright FAILED (exit $pw_rc)" >&2
 fi

@@ -24,6 +24,8 @@ fi
 
 # Loader unit tests (protocol / allow-list); run before size so failures are obvious.
 node --test "$LOADER_DIR"/test/*.mjs
+# Range server for the streaming first-paint harness (#733); no browser needed.
+node --test "$ROOT/perf/large/range-first-paint.test.mjs"
 
 if [ ! -f "$GLUE" ]; then
   echo "bundle-budget: building wasm package (glue missing)"

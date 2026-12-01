@@ -84,6 +84,26 @@ impl XlsxState {
         }
     }
 
+    /// Copy one sheet's conditional-format rules (and the dxf-resolved styles) host → viewer, so
+    /// the painter shows a rule the moment it is authored without cloning the grid.
+    fn sync_conditional_formats_from_edit(&mut self, sheet: u32) {
+        if self.grid_in_host {
+            return;
+        }
+        let Some(edit) = self.edit.as_ref() else {
+            return;
+        };
+        let Some(host_sh) = edit.host().sheets.get(sheet as usize) else {
+            self.sync_model_from_edit();
+            return;
+        };
+        let blocks = host_sh.conditional_formats.clone();
+        match self.sheets.get_mut(sheet as usize) {
+            Some(Some(sh)) => sh.conditional_formats = blocks,
+            _ => self.sync_model_from_edit(),
+        }
+    }
+
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
     fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
         if self.grid_in_host {
@@ -199,6 +219,14 @@ impl XlsxState {
             {
                 // Format Painter / Clear Formats restyle a whole range.
                 self.sync_cells_from_edit(target.sheet, &coords);
+            } else if id.starts_with("home.cf-") {
+                self.sync_conditional_formats_from_edit(target.sheet);
+            } else if matches!(
+                id,
+                "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left"
+            ) {
+                // Fill writes every selected cell (and, for a one-line selection, the line it copies).
+                self.sync_model_from_edit();
             } else {
                 // Bold / number-format etc.: sync the active cell (selection), not the grid.
                 self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
@@ -502,6 +530,16 @@ fn apply_surface_key(
     alt: bool,
     mac: bool,
 ) -> Surface {
+    if !ctrl && !meta && !alt {
+        // The function-name list owns Tab while it is showing (Up/Down arrive as grid key events).
+        let used = match key {
+            "Tab" if !shift => edit.cell_mut().accept_suggestion(),
+            _ => false,
+        };
+        if used {
+            return Surface::Edited;
+        }
+    }
     let cell = edit.cell();
     let mut field = TextField::new(cell.text());
     field.set_caret(cell.anchor());

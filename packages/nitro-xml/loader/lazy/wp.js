@@ -13,6 +13,7 @@
  */
 
 import { extensionOf } from "../formats.js";
+import { emit, hideHint, isEditKey, notReady, notReadyError, showHint } from "./open-progress.js";
 
 function isSpreadsheet(doc) {
   const ext = extensionOf(doc && doc._name);
@@ -30,10 +31,17 @@ export function patch(WorkerDocument) {
   const origOnMessage = WorkerDocument.prototype._onMessage;
   WorkerDocument.prototype._onMessage = function (msg) {
     if (msg && msg.type === "er") {
-      if (this._eR) {
-        this._eR();
-        this._eR = null;
-      }
+      // Parse-complete: resolve after the first paint so hosts always see first-paint first.
+      const done = () => {
+        if (this._eR) {
+          this._eR();
+          this._eR = null;
+        }
+        hideHint(this);
+        emit(this, "parse-complete");
+      };
+      if (this._fp) done();
+      else this._fpQ = done;
       return;
     }
     return origOnMessage.call(this, msg);
@@ -117,6 +125,10 @@ export function patch(WorkerDocument) {
 
   WorkerDocument.prototype.applyEdit = function (spec) {
     const s = spec || "";
+    if (notReady(this)) {
+      showHint(this);
+      return Promise.reject(notReadyError());
+    }
     return new Promise((resolve, reject) => {
       if (!this._eq) this._eq = [];
       let key = null;
@@ -198,6 +210,10 @@ export function patch(WorkerDocument) {
   }
 
   WorkerDocument.prototype.editorKey = async function (ev, mac) {
+    if (notReady(this) && isEditKey(ev)) {
+      showHint(this);
+      return {};
+    }
     if (isSpreadsheet(this) || !(this._worker && typeof this._request === "function")) {
       return origKey.call(this, ev, mac);
     }

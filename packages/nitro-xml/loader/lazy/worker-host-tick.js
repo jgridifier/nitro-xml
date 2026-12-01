@@ -7,6 +7,7 @@
 import { applyCommandBuffer } from "../apply.js";
 import { fillMeasureWidths } from "../measure.js";
 import { applyChromePatch } from "./chrome-patch.js";
+import { emit } from "./open-progress.js";
 
 export async function tickBody(doc) {
   if (!doc.constructor._nxPark) {
@@ -58,6 +59,15 @@ export async function tickBody(doc) {
     nodes: doc._nodes,
   });
   doc._queueLayout(layoutReqs, layoutCount || 0);
+  if (!doc._fp && !keep) {
+    doc._fp = 1;
+    emit(doc, "first-paint");
+    if (doc._fpQ) {
+      const done = doc._fpQ;
+      doc._fpQ = null;
+      done();
+    }
+  }
   // Refine measures/outlines after apply without blocking first-paint: waitFirstPaint
   // only observes DOM between ticks, so awaiting measure-acked here kept ~0.6s on
   // cells_1m even after apply-before-measure. Fire-and-forget + bounded re-tick.

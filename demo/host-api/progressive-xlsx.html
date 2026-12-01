@@ -1,0 +1,21 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html><meta charset="utf-8"><title>Nitro host API — progressive xlsx open</title>
+<style>body{font:14px system-ui;margin:0}nitro-xlsx{display:block;height:100vh}</style>
+<div id="mount"></div>
+<script type="module">
+import {defineNitroXlsx,initCore} from '../nitro-xml/loader/index.js';
+const src=new URLSearchParams(location.search).get('src');
+await initCore({fontSource:false});
+defineNitroXlsx();
+window.progress=[];
+document.addEventListener('nitro-progress',e=>window.progress.push({phase:e.detail.phase,t:performance.now()}),true);
+window.errors=[];
+addEventListener('error',e=>window.errors.push(String(e.message)));
+document.addEventListener('error',e=>window.errors.push(String(e.detail&&e.detail.message)),true);
+const el=document.createElement('nitro-xlsx');
+el.readonly=false;
+el.id='viewer';
+mount.append(el);
+const bytes=new Uint8Array(await (await fetch(src)).arrayBuffer());
+window.ready=el.loadBuffer(bytes,src.split('/').pop()).then(()=>true);
+</script>

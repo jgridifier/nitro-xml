@@ -77,6 +77,8 @@ export class DocumentSession {
   dispose(): void;
   tick(): Promise<unknown>;
   save(): Promise<Uint8Array>;
+  /** Rejects with code `edit_not_ready` (and shows a read-only hint) while an editable
+   * document is still parsing; await `whenEditReady()` first. */
   applyEdit(spec: string): Promise<string>;
   editorKey(ev: unknown, mac?: boolean): Promise<string>;
 }
@@ -112,7 +114,9 @@ export class WorkerDocument {
   save(): Promise<Uint8Array>;
   applyEdit(spec: string): Promise<string>;
   editorKey(ev: unknown, mac?: boolean): Promise<string>;
-  /** Resolves after first editable paint + soft-share unlock (no-op when read-only). */
+  /** Resolves after first editable paint + soft-share unlock (no-op when read-only). Hosts also
+   * get bubbling, composed `nitro-progress` events, `detail.phase` `"first-paint"` then
+   * `"parse-complete"` (editable documents only; a read-only open never parses the full workbook). */
   whenEditReady(): Promise<void>;
 }
 

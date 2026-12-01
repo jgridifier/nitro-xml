@@ -74,7 +74,7 @@ export async function reload(el, bytes, {keepPosition = true, name} = {}) {
   await d._tickLock;
   d._rt = 0; d._xf = null; d._nxFollow = 0; d._positionReady = false;
   d._nodes.clear(); d._images.clear(); d._pendingLayoutReqs = null;
-  d._eArmed = 0; d._eP = null; d._eR = null; d._nxPainted = 0;
+  d._eArmed = 0; d._eP = null; d._eR = null; d._nxPainted = 0; d._fp = 0; d._fpQ = null;
   await d.open(new Uint8Array(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)), name || d._name, {readonly:el.readonly});
   await el._dT?.rebase(true);
   el._dy = false;

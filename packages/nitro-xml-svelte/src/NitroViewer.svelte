@@ -1,0 +1,168 @@
+<!-- SPDX-License-Identifier: MIT -->
+<script>
+  // SSR-safe Svelte 5 host for Nitro XML custom elements. Nothing here touches
+  // `window` / `document` during server render: the loader and WASM are imported
+  // inside `$effect`, which only runs in the browser.
+  let {
+    file,
+    fileName,
+    editable = false,
+    theme,
+    mode = "embedded",
+    onReady,
+    onChange,
+    onError,
+    onDirtyChange,
+    onHyperlink,
+    onModeChange,
+    class: className,
+    style,
+  } = $props();
+
+  let wrap = $state.raw(null);
+  /** Underlying `<nitro-xlsx|docx|pptx>` element, or null (read via `bind:this`). */
+  let element = $state.raw(null);
+  export { element };
+
+  function notReady() {
+    return Object.assign(new Error("NitroViewer: not ready"), { code: "NITRO_NOT_READY" });
+  }
+
+  function live(name) {
+    const fn = element?.[name];
+    if (!fn) {
+      const error = notReady();
+      onError?.(error);
+      throw error;
+    }
+    return fn.bind(element);
+  }
+
+  export const save = () => live("save")();
+  export const getSelection = () => live("getSelection")();
+  export const getPosition = () => live("getPosition")();
+  export const setPosition = (pos) => live("setPosition")(pos);
+  export const reload = (bytes, opts) => live("reload")(bytes, opts);
+  export async function applyEdit(spec) {
+    const d = element?.document;
+    if (!d?.applyEdit) throw notReady();
+    return d.applyEdit(typeof spec === "string" ? spec : JSON.stringify(spec));
+  }
+
+  const extOf = (name) => {
+    const i = name.lastIndexOf(".");
+    return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
+  };
+  function tagForName(name) {
+    const e = extOf(name);
+    if (["xlsx", "xlsm", "xltx", "xltm"].includes(e)) return "nitro-xlsx";
+    if (["docx", "docm", "dotx", "dotm"].includes(e)) return "nitro-docx";
+    if (["pptx", "pptm", "potx", "potm"].includes(e)) return "nitro-pptx";
+    return null;
+  }
+
+  async function bytesFromFile(src, hint, checkSize) {
+    if (typeof src === "string") {
+      const res = await fetch(src);
+      if (!res.ok) throw new Error(`fetch failed: ${res.status}`);
+      checkSize(Number(res.headers.get("content-length")));
+      const name = hint || src.split("?")[0]?.split("#")[0]?.split("/").pop() || "document.xlsx";
+      return { bytes: await res.arrayBuffer(), name };
+    }
+    if (src instanceof Blob) {
+      checkSize(src.size);
+      return { bytes: await src.arrayBuffer(), name: hint || (src instanceof File ? src.name : "document.xlsx") };
+    }
+    checkSize(src.byteLength);
+    const name = hint || "document.xlsx";
+    if (src instanceof ArrayBuffer) return { bytes: src, name };
+    const copy = new Uint8Array(src.byteLength);
+    copy.set(src);
+    return { bytes: copy.buffer, name };
+  }
+
+  // Live toggles change the existing element in place and never reopen it.
+  $effect(() => {
+    const on = editable;
+    if (element && element.readonly === on) element.readonly = !on;
+  });
+  $effect(() => {
+    const t = theme;
+    if (element && t !== undefined) element.theme = t;
+  });
+
+  $effect(() => {
+    const src = file;
+    const hint = fileName;
+    const m = mode;
+    if (src == null || !wrap) return undefined;
+    const host = wrap;
+    let cancelled = false;
+    let el = null;
+    const reported = new WeakSet();
+    const report = (error) => {
+      if (cancelled || reported.has(error)) return;
+      reported.add(error);
+      onError?.(error);
+    };
+    const onFailure = (ev) => report(ev.detail);
+    const onSave = (ev) => {
+      if (ev.detail) onChange?.(ev.detail);
+    };
+    const onDirty = (ev) => onDirtyChange?.(ev.detail.dirty);
+    const onLink = (ev) => onHyperlink?.(ev.detail);
+    const onMode = (ev) => onModeChange?.(ev.detail);
+
+    (async () => {
+      const loader = await import("nitro-xml/loader");
+      if (cancelled) return;
+      loader.defineNitroXlsx();
+      loader.defineNitroDocx();
+      loader.defineNitroPptx();
+
+      const { bytes, name } = await bytesFromFile(src, hint, loader.checkInputSize);
+      if (cancelled) return;
+      const tag = tagForName(name);
+      if (!tag) throw Object.assign(new Error(`unsupported format: ${name}`), { code: "NITRO_UNSUPPORTED_FORMAT" });
+
+      el = document.createElement(tag);
+      el.setAttribute("mode", m === "full" ? "full" : "embedded");
+      el.setAttribute("readonly", editable ? "false" : "true");
+      if (theme !== undefined) el.theme = theme;
+      // Keep the element's own :host display; forcing block collapses the viewport (#598).
+      el.style.height = "100%";
+      el.style.minHeight = "320px";
+      host.replaceChildren(el);
+      element = el;
+      el.addEventListener("nitro-save", onSave);
+      el.addEventListener("error", onFailure);
+      el.addEventListener("nitro-change", onDirty);
+      el.addEventListener("nitro-hyperlink", onLink);
+      el.addEventListener("nitro-mode", onMode);
+
+      await el.loadBuffer(bytes, name);
+      if (cancelled) return;
+      await el.document?.tick?.();
+      if (!cancelled) onReady?.(el);
+    })().catch((err) => {
+      report(err);
+      if (!cancelled) console.error("NitroViewer:", err);
+    });
+
+    return () => {
+      cancelled = true;
+      if (el) {
+        el.removeEventListener("nitro-save", onSave);
+        el.removeEventListener("error", onFailure);
+        el.removeEventListener("nitro-change", onDirty);
+        el.removeEventListener("nitro-hyperlink", onLink);
+        el.removeEventListener("nitro-mode", onMode);
+        el.remove();
+      }
+      element = null;
+      host.replaceChildren();
+    };
+  });
+</script>
+
+<div class={className} {style} bind:this={wrap}></div>

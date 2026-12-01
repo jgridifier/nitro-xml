@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT
+import type { Component } from "svelte";
+import type { NitroTheme, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";
+
+export type NitroViewerMode = "embedded" | "full";
+export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
+
+export type NitroViewerProps = {
+  /** File bytes, Blob, File, or URL string. */
+  file: ArrayBuffer | Uint8Array | Blob | File | string | null | undefined;
+  /** Hint name when `file` is bytes (used for format detection). */
+  fileName?: string;
+  /** Toggles `readonly` live without reopening. Default `false`. */
+  editable?: boolean;
+  /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
+  theme?: NitroTheme;
+  mode?: NitroViewerMode;
+  onReady?: (el: HTMLElement) => void;
+  onChange?: (bytes: Uint8Array) => void;
+  onError?: (error: NitroViewerError) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onHyperlink?: (link: { href: string; text: string }) => void;
+  onModeChange?: (mode: { readonly: boolean }) => void;
+  class?: string;
+  style?: string;
+};
+
+/** Members available through `bind:this`. */
+export type NitroViewerHandle = {
+  readonly element: HTMLElement | null;
+  save: () => Promise<Uint8Array>;
+  applyEdit: (spec: string | object) => Promise<string>;
+  getSelection: () => Promise<NitroSelection | null>;
+  getPosition: () => NitroPosition;
+  setPosition: (pos: NitroPositionInput) => Promise<void>;
+  reload: (
+    bytes: ArrayBuffer | Uint8Array,
+    opts?: { keepPosition?: boolean; name?: string },
+  ) => Promise<void>;
+};
+
+declare const NitroViewer: Component<NitroViewerProps, NitroViewerHandle>;
+export default NitroViewer;

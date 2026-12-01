@@ -1,0 +1,53 @@
+# @nitro-xml/svelte
+
+SSR-safe Svelte 5 `<NitroViewer>` for Nitro XML (xlsx, docx, pptx). Props and callbacks follow the shared wrapper contract (`packages/nitro-xml/wrapper-contract.json`, docs/wrapper-contract.md). Svelte 4 is not supported.
+
+```svelte
+<script>
+  import { NitroViewer } from "@nitro-xml/svelte";
+  let viewer;
+  let dirty = false;
+</script>
+
+<NitroViewer
+  bind:this={viewer}
+  file="/report.xlsx"
+  editable
+  onDirtyChange={(d) => (dirty = d)}
+  onChange={(bytes) => console.log("saved", bytes.length)}
+/>
+<button onclick={() => viewer.save()}>Save</button>
+```
+
+The loader and WASM are imported inside `$effect`, so the component renders an empty host `<div>` on the server and loads in the browser only (SvelteKit SSR safe). The package ships `.svelte` source; your bundler needs `@sveltejs/vite-plugin-svelte` (SvelteKit includes it).
+
+## Props and callbacks
+
+| Prop | Type | Notes |
+|------|------|-------|
+| `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
+| `fileName` | `string` | Required for raw bytes (format from extension) |
+| `editable` | `boolean` | Default `false`; toggles live without reopening |
+| `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
+| `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
+| `onReady` | `(el: HTMLElement) => void` | After open + first tick |
+| `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
+| `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
+| `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
+| `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
+| `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
+| `class`, `style` | `string` | Applied to the host `<div>` |
+
+## `bind:this` handle
+
+| Member | Type | Notes |
+|--------|------|-------|
+| `element` | `HTMLElement \| null` | Underlying custom element (read-only by convention) |
+| `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
+| `applyEdit` | `(spec: string \| object) => Promise<string>` | |
+| `getSelection` | `() => Promise<NitroSelection \| null>` | |
+| `getPosition` | `() => NitroPosition` | |
+| `setPosition` | `(pos: NitroPositionInput) => Promise<void>` | |
+| `reload` | `(bytes, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` | |
+
+Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).

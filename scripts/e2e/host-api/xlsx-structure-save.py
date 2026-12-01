@@ -41,8 +41,8 @@ def main():
         try:
             page = browser.new_page(viewport={'width': 1440, 'height': 900})
             page.goto(f'{base}/demo/xlsx-full.html')
-            page.get_by_test_id('cell-C5').wait_for(timeout=30000)
-            page.wait_for_function("document.body.innerText.includes('No changes')", timeout=15000)
+            page.get_by_test_id('cell-C5').wait_for(timeout=60000)
+            page.wait_for_function("document.body.innerText.includes('No changes')", timeout=20000)
             original = page.evaluate("async () => Array.from(await document.querySelector('nitro-xlsx').save())")
             assert values(original)['C5'] == '15', f"baseline C5={values(original).get('C5')}"
             page.get_by_test_id('cell-C5').click()

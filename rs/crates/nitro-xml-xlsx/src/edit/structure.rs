@@ -653,3 +653,24 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
         }),
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nitro_xml_opc::edit::commands::CommandRegistry;
+
+    #[test]
+    fn catches_set_column_width_and_set_row_height_registered() {
+        // Catches: setColumnWidth / setRowHeight not registered in register_structure_commands
+        let mut registry = CommandRegistry::new();
+        register_structure_commands(&mut registry);
+        assert!(
+            registry.get("setColumnWidth").is_some(),
+            "setColumnWidth must be registered"
+        );
+        assert!(
+            registry.get("setRowHeight").is_some(),
+            "setRowHeight must be registered"
+        );
+    }
+}

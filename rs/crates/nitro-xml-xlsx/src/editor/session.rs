@@ -293,6 +293,10 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     if structure || matches!(id, "addSheet" | "renameSheet" | "deleteSheet") {
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
     }
+    // Column/row size edits: scope to the whole sheet so the snapshot includes column/row data.
+    if matches!(id, "setColumnWidth" | "setRowHeight") {
+        return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
+    }
     if id == "fillRange" {
         let ranges = fill_area(args)
             .map(|r| vec![format_range(&r)])
@@ -392,6 +396,20 @@ mod tests {
             saved, bytes,
             "an unedited save must return the original bytes (#68)"
         );
+    }
+
+    #[test]
+    fn catches_set_column_width_apply_raw() {
+        // Catches: setColumnWidth not reaching EditorSession::apply_raw (command missing or not dispatched).
+        use crate::view::metrics::{create_grid_metrics, GridMetricsOptions};
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let w_before = create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default()).col_width(1);
+        session
+            .apply_raw("setColumnWidth", serde_json::json!({"sheet": 0, "cols": [1], "width": 22.4}))
+            .expect("setColumnWidth must succeed");
+        let w_after = create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default()).col_width(1);
+        assert!(w_after > w_before, "col B must widen: {w_before} -> {w_after}");
     }
 
     #[test]

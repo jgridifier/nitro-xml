@@ -1041,45 +1041,33 @@ mod tests {
     fn catches_set_column_width_and_set_row_height_round_trip() {
         // Catches: setColumnWidth / setRowHeight commands not registered so applyEdit rejects them,
         // or sync_model_from_edit not propagating the new sizes so the grid metrics stay stale.
+        use nitro_xml_xlsx::editor::EditorSession;
         use nitro_xml_xlsx::view::metrics::{create_grid_metrics, GridMetricsOptions};
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
         let bytes = std::fs::read(&path).expect("cells_1k");
-        let mut h = Handle::new(bytes);
-        h.open_document("cells_1k.xlsx").expect("open");
-        h.load_editor_chrome();
-        h.set_read_only(false);
-        // Prime the edit session to ensure the sheet is fully materialised.
-        let _ = h.take_frame_commands();
+        let mut session = EditorSession::open(&bytes).expect("open cells_1k");
 
-        fn col_width(h: &Handle, col: u32) -> i32 {
-            let st = h.xlsx.as_ref().unwrap();
-            let sh = st.sheets[st.active].as_ref().expect("sheet");
-            create_grid_metrics(sh, GridMetricsOptions::default()).col_width(col)
+        fn col_width(session: &EditorSession, col: u32) -> i32 {
+            create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default())
+                .col_width(col)
         }
-        fn row_height(h: &Handle, row: u32) -> i32 {
-            let st = h.xlsx.as_ref().unwrap();
-            let sh = st.sheets[st.active].as_ref().expect("sheet");
-            create_grid_metrics(sh, GridMetricsOptions::default()).row_height(row)
+        fn row_height(session: &EditorSession, row: u32) -> i32 {
+            create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default())
+                .row_height(row)
         }
 
-        let w_before = col_width(&h, 1);
-        // Set column B (index 1) to 22.4 characters (~160 px for mdw=7).
-        h.apply_edit(r#"{"command":"setColumnWidth","sheet":0,"cols":[1],"width":22.4}"#)
+        let w_before = col_width(&session, 1);
+        session
+            .apply_raw("setColumnWidth", serde_json::json!({"sheet": 0, "cols": [1], "width": 22.4}))
             .expect("setColumnWidth must succeed");
-        let w_after = col_width(&h, 1);
+        let w_after = col_width(&session, 1);
         assert!(
             w_after > w_before,
             "column B should be wider after setColumnWidth: before={w_before} after={w_after}"
         );
         // Edit host must carry customWidth=true.
-        let has_custom = h
-            .xlsx
-            .as_ref()
-            .unwrap()
-            .edit
-            .as_ref()
-            .unwrap()
+        let has_custom = session
             .host()
             .sheets
             .first()
@@ -1091,14 +1079,16 @@ mod tests {
             .unwrap_or(false);
         assert!(has_custom, "column B must have customWidth=true after setColumnWidth");
         // Undo restores original width.
-        h.xlsx.as_mut().unwrap().dispatch_chrome("edit.undo").unwrap();
-        assert_eq!(col_width(&h, 1), w_before, "undo must restore column B width");
+        let target = nitro_xml_xlsx::editor::SelectionTarget::cell(0, 0, 0);
+        session.dispatch_chrome("edit.undo", &target).unwrap();
+        assert_eq!(col_width(&session, 1), w_before, "undo must restore column B width");
 
         // Set row 2 (index 1) to 40 points (~53 px at 96 dpi).
-        let h_before = row_height(&h, 1);
-        h.apply_edit(r#"{"command":"setRowHeight","sheet":0,"rows":[1],"height":40.0}"#)
+        let h_before = row_height(&session, 1);
+        session
+            .apply_raw("setRowHeight", serde_json::json!({"sheet": 0, "rows": [1], "height": 40.0}))
             .expect("setRowHeight must succeed");
-        let h_after = row_height(&h, 1);
+        let h_after = row_height(&session, 1);
         assert!(
             h_after > h_before,
             "row 2 should be taller after setRowHeight: before={h_before} after={h_after}"

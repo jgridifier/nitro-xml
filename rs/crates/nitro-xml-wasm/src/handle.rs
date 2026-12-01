@@ -2198,8 +2198,13 @@ impl Handle {
             .find
             .replace_mode
             .then_some(self.shell.find.whole_word);
-        let matches = if self.xlsx.is_some() && replacement.is_some() {
-            let xlsx = self.xlsx.as_mut().expect("xlsx");
+        let whole_word = self.shell.find.whole_word;
+        let xlsx_replace = if replacement.is_some() {
+            self.xlsx.as_mut()
+        } else {
+            None
+        };
+        let matches = if let Some(xlsx) = xlsx_replace {
             xlsx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("search_failed", e)))?;
             let mut hits = Vec::new();
@@ -2228,7 +2233,7 @@ impl Handle {
                         &text,
                         &query,
                         case_sensitive,
-                        self.shell.find.whole_word,
+                        whole_word,
                     ) {
                         hits.push(FindMatch {
                             sheet: si as u32,

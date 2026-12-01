@@ -13,7 +13,10 @@ const CSS =
   ".nx-hint{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);z-index:8;" +
   "padding:4px 10px;border:1px solid var(--nx-border,currentColor);border-radius:var(--nx-radius,3px);" +
   "background:var(--nx-bg-subtle,Canvas);color:var(--nx-ink,CanvasText);font:var(--nx-text-sm,12px) var(--nx-font-sans,system-ui,sans-serif);" +
-  "pointer-events:none}.nx-hint[hidden]{display:none}";
+  "pointer-events:none}.nx-hint[hidden]{display:none}" +
+  ".nx-ph{position:absolute;inset:0;z-index:7;pointer-events:none;opacity:.5;" +
+  "background:repeating-linear-gradient(to bottom,var(--nx-bg-subtle,Canvas) 0,var(--nx-bg-subtle,Canvas) 19px,var(--nx-border,currentColor) 19px,var(--nx-border,currentColor) 20px)}" +
+  ".nx-ph[hidden]{display:none}";
 
 function hostOf(doc) {
   const root = doc && doc._root && doc._root.getRootNode && doc._root.getRootNode();
@@ -37,9 +40,7 @@ export function showHint(doc) {
   if (!root) return;
   let node = root.querySelector(".nx-hint");
   if (!node) {
-    const style = document.createElement("style");
-    style.textContent = CSS;
-    root.appendChild(style);
+    ensureStyle(root);
     node = document.createElement("div");
     node.className = "nx-hint";
     node.setAttribute("role", "status");
@@ -52,8 +53,46 @@ export function showHint(doc) {
 
 export function hideHint(doc) {
   const el = hostOf(doc);
-  const node = el && el.shadowRoot && el.shadowRoot.querySelector(".nx-hint");
-  if (node) node.hidden = true;
+  const root = el && el.shadowRoot;
+  for (const sel of [".nx-hint", ".nx-ph"]) {
+    const node = root && root.querySelector(sel);
+    if (node) node.hidden = true;
+  }
+}
+
+function ensureStyle(root) {
+  if (root.querySelector("style[data-nx-progress]")) return;
+  const style = document.createElement("style");
+  style.dataset.nxProgress = "";
+  style.textContent = CSS;
+  root.appendChild(style);
+}
+
+/**
+ * Scrolling while the worker is still parsing queues the scroll behind the parse, so the grid
+ * cannot repaint yet: cover it with a placeholder row band until parse-complete.
+ */
+export function watchScroll(doc) {
+  const el = hostOf(doc);
+  const root = el && el.shadowRoot;
+  if (!root || !notReady(doc)) return;
+  root.addEventListener(
+    "scroll",
+    () => {
+      if (!notReady(doc)) return;
+      ensureStyle(root);
+      let band = root.querySelector(".nx-ph");
+      if (!band) {
+        band = document.createElement("div");
+        band.className = "nx-ph";
+        band.dataset.testid = "placeholder-band";
+        band.setAttribute("aria-hidden", "true");
+        (root.querySelector(".v") || root).appendChild(band);
+      }
+      band.hidden = false;
+    },
+    { capture: true, passive: true },
+  );
 }
 
 export function notReadyError() {

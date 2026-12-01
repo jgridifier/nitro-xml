@@ -78,12 +78,27 @@ def run(base):
         if not refused.get('skipped'):
             expect(refused['code'], 'edit_not_ready', 'applyEdit before parse-complete')
             expect(page.locator('[data-testid="readonly-hint"]').is_visible(), True, 'read-only hint visible')
+        # Scroll to the last row while parsing: a placeholder band, never a frozen or blank grid.
+        scrolled = page.evaluate("""() => {
+            const sc = document.querySelector('#viewer').shadowRoot.querySelector('.xg-scroller');
+            if (!sc || window.progress.some(p => p.phase === 'parse-complete')) return false;
+            sc.scrollTop = sc.scrollHeight;
+            return true;
+        }""")
+        if scrolled:
+            page.locator('[data-testid="placeholder-band"]').wait_for(state='visible', timeout=5000)
         page.wait_for_function('() => window.progress.some(p => p.phase === "parse-complete")', timeout=120000)
         phases = page.evaluate('() => window.progress.map(p => p.phase)')
         expect(phases, ['first-paint', 'parse-complete'], 'progress order')
         page.evaluate('() => document.querySelector("#viewer").document.whenEditReady()')
         expect(page.locator('[data-testid="readonly-hint"]').count() == 0 or not page.locator('[data-testid="readonly-hint"]').is_visible(), True, 'hint cleared after parse')
-        page.wait_for_timeout(500)
+        page.wait_for_timeout(1000)
+        if scrolled:
+            expect(page.locator('[data-testid="placeholder-band"]').is_visible(), False, 'placeholder band cleared')
+            tail_rows = page.evaluate(GRID_TEXT)
+            assert tail_rows and any(r.strip('|') for r in tail_rows), f'no real rows after scrolling to the end: {tail_rows}'
+            page.evaluate("""() => { document.querySelector('#viewer').shadowRoot.querySelector('.xg-scroller').scrollTop = 0; }""")
+            page.wait_for_timeout(1000)
         final_rows = page.evaluate(GRID_TEXT)
         n = min(40, len(first_rows), len(final_rows))
         expect(final_rows[:n], first_rows[:n], 'rows 1-40 match the fully parsed values')

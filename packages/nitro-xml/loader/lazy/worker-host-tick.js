@@ -7,7 +7,7 @@
 import { applyCommandBuffer } from "../apply.js";
 import { fillMeasureWidths } from "../measure.js";
 import { applyChromePatch } from "./chrome-patch.js";
-import { emit } from "./open-progress.js";
+import { emit, watchScroll } from "./open-progress.js";
 
 export async function tickBody(doc) {
   if (!doc.constructor._nxPark) {
@@ -62,6 +62,7 @@ export async function tickBody(doc) {
   if (!doc._fp && !keep) {
     doc._fp = 1;
     emit(doc, "first-paint");
+    watchScroll(doc);
     if (doc._fpQ) {
       const done = doc._fpQ;
       doc._fpQ = null;

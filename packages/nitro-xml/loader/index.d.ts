@@ -255,6 +255,13 @@ export interface NitroOpenOptions {
   position?: NitroPositionInput;
   /** Opt-in: focus the editor after load. Same as the `autofocus` attribute. */
   focus?: boolean;
+  /**
+   * Cancel the open. `loadUrl` aborts the fetch and body read; every loader aborts the worker
+   * parse by terminating the worker (replaced for the next open). The promise rejects with
+   * `name === "AbortError"` (`code: "aborted"`), the element stays empty and reusable, and no
+   * `error` event fires: a user abort is not an error.
+   */
+  signal?: AbortSignal;
 }
 /** One entry in the `el.commands` snapshot. */
 export interface NitroCommandEntry {

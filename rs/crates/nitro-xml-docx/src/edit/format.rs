@@ -58,9 +58,9 @@ pub const TEXT_SCALE_MAX_PERCENT: i64 = 600;
 pub const TEXT_SCALE_NORMAL_PERCENT: i64 = 100;
 
 /// `w:spacing/@w:line` with `w:lineRule="auto"`: single, 1.5, double.
-const LINE_SINGLE: i64 = 240;
-const LINE_ONE_HALF: i64 = 360;
-const LINE_DOUBLE: i64 = 480;
+pub const LINE_SINGLE: i64 = 240;
+pub const LINE_ONE_HALF: i64 = 360;
+pub const LINE_DOUBLE: i64 = 480;
 
 fn json_i64(value: &Value, key: &str) -> i64 {
     value
@@ -150,6 +150,23 @@ pub fn cycle_line_spacing(host: &mut DocxHost, block_index: usize) -> Result<(),
         .map_err(|e| EditError::Other { message: e })?;
     if let Some(obj) = block.as_object_mut() {
         obj.insert("lineSpacingTwips".into(), json!(next));
+        obj.insert("lineSpacingRule".into(), json!("auto"));
+    }
+    host.mark_touched(block_index);
+    Ok(())
+}
+
+/// Set the paragraph's line spacing to an explicit `w:spacing/@w:line` (auto rule) value.
+pub fn set_line_spacing(
+    host: &mut DocxHost,
+    block_index: usize,
+    twips: i64,
+) -> Result<(), EditError> {
+    let block = host
+        .paragraph_mut(block_index)
+        .map_err(|e| EditError::Other { message: e })?;
+    if let Some(obj) = block.as_object_mut() {
+        obj.insert("lineSpacingTwips".into(), json!(twips));
         obj.insert("lineSpacingRule".into(), json!("auto"));
     }
     host.mark_touched(block_index);

@@ -43,11 +43,56 @@ npm install @nitro-xml/react react react-dom   # optional React host
   [`packages/nitro-xml-react/README.md`](packages/nitro-xml-react/README.md)
 - Vite + React example + Playwright open/edit/save:
   [`examples/vite-react/`](examples/vite-react/)
+- No-bundler plain-HTML importmap example + Playwright smoke test:
+  [`examples/vanilla-importmap/`](examples/vanilla-importmap/)
 - Eager loader must stay ≤ **17 408 B** brotli (`bash scripts/ci/bundle_budget.sh`).
   React code is a separate package so it cannot grow that budget.
 - Styling: the elements ship their own shadow CSS; optional Excel grid stylesheet
   (`nitro-xml/xlsx-grid.css` / `GRID_CSS`) and theming notes are in
   [`packages/nitro-xml/README.md#styling`](packages/nitro-xml/README.md#styling).
+
+### Use without a framework
+
+Plain HTML pages (and any non-React framework) can load `<nitro-docx>`,
+`<nitro-xlsx>`, and `<nitro-pptx>` directly with `<script type="importmap">` and
+one `<script type="module">` — no bundler or build step required:
+
+```html
+<script type="importmap">
+{
+  "imports": {
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.2.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.2.0/styles/xlsx-grid-css.js"
+  }
+}
+</script>
+<nitro-xlsx id="sheet" style="height: 600px"></nitro-xlsx>
+<script type="module">
+  import { initCore, defineNitroXlsx } from "nitro-xml/loader";
+  import { GRID_CSS } from "nitro-xml/xlsx-grid-css.js";
+
+  await initCore({ fontSource: false });
+  defineNitroXlsx();
+
+  const el = document.querySelector("#sheet");
+  if (el.shadowRoot && !el.shadowRoot.querySelector("style[data-nitro-grid]")) {
+    const style = document.createElement("style");
+    style.dataset.nitroGrid = "";
+    style.textContent = GRID_CSS;
+    el.shadowRoot.appendChild(style);
+  }
+  el.addEventListener("nitro-hyperlink", (e) => console.log(e.detail.href));
+  await el.loadUrl("/budget.xlsx");
+</script>
+```
+
+The loader resolves `nitro_xml_wasm.js`, `nitro_xml_wasm_bg.wasm`, `worker.js`,
+and lazy chunks relative to `import.meta.url`. In TypeScript, importing
+`"nitro-xml"` or `"nitro-xml/loader"` registers global `HTMLElementTagNameMap`
+and `HTMLElementEventMap` entries for all `nitro-*` tags and events, and
+`"nitro-xml/xlsx-grid-css.js"` exports typed `GRID_CSS: string`. See
+[`examples/vanilla-importmap/`](examples/vanilla-importmap/) for a complete
+static example covering `.docx`, `.xlsx`, and `.pptx`.
 
 ### React editing and host save
 

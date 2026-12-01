@@ -46,9 +46,47 @@ defineNitroPptx();
 
 - Default import `"nitro-xml"` re-exports the loader (tree-shakeable; side-effect
   free except `loader/element.js` / `loader/index.js` when you call `define*`).
+- Importing `"nitro-xml"` or `"nitro-xml/loader"` in TypeScript also registers
+  global `HTMLElementTagNameMap` and `HTMLElementEventMap` entries for all
+  `nitro-*` tags and events (`nitro-hyperlink`, `nitro-change`, `nitro-mode`,
+  `nitro-save`, `nitro-copy`, `nitro-find`).
 - WASM bytes load only when `initCore` / `WorkerDocument.open` run — not at
   module evaluate time.
 - Advanced: `"nitro-xml/wasm"` is the raw wasm-bindgen glue; `"nitro-xml/nitro_xml_wasm_bg.wasm"` is the binary URL for bundlers.
+
+### Use without a framework
+
+You can use `<nitro-docx>`, `<nitro-xlsx>`, and `<nitro-pptx>` in plain HTML
+with `<script type="importmap">` and no build step (see
+[`examples/vanilla-importmap/`](https://github.com/jgridifier/nitro-xml/tree/main/examples/vanilla-importmap)):
+
+```html
+<script type="importmap">
+{
+  "imports": {
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.2.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.2.0/styles/xlsx-grid-css.js"
+  }
+}
+</script>
+<nitro-xlsx id="sheet" style="height: 600px"></nitro-xlsx>
+<script type="module">
+  import { initCore, defineNitroXlsx } from "nitro-xml/loader";
+  import { GRID_CSS } from "nitro-xml/xlsx-grid-css.js";
+
+  await initCore({ fontSource: false });
+  defineNitroXlsx();
+
+  const el = document.querySelector("#sheet");
+  if (el.shadowRoot && !el.shadowRoot.querySelector("style[data-nitro-grid]")) {
+    const style = document.createElement("style");
+    style.dataset.nitroGrid = "";
+    style.textContent = GRID_CSS;
+    el.shadowRoot.appendChild(style);
+  }
+  await el.loadUrl("/budget.xlsx");
+</script>
+```
 
 ## React
 

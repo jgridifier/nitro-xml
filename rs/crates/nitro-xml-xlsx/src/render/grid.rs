@@ -31,7 +31,6 @@ const FREEZE_H_ID: u32 = 15;
 const FREEZE_V_ID: u32 = 16;
 /// Frozen-rows quadrant (`xg-q-top`) and its plane/layers (upstream grid-view.ts).
 pub const Q_TOP_ID: u32 = 20;
-pub const PLANE_TOP_ID: u32 = 21;
 pub const LINES_TOP_ID: u32 = 22;
 pub const CELLS_TOP_ID: u32 = 23;
 pub const OVERLAY_TOP_ID: u32 = 24;

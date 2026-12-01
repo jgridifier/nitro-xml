@@ -147,7 +147,7 @@ pub fn paint<I: StringIntern>(
     let role_col = intern.intern("columnheader");
     let role_row = intern.intern("rowheader");
 
-    // pane-chrome.ts: corner + xg-hbox / xg-hdr-plane wrappers (scroll panes; freeze TODO).
+    // pane-chrome.ts: corner + xg-hbox / xg-hdr-plane wrappers (frozen headers stay put).
     buf.create_element(CORNER_ID, div, ROOT_ID);
     buf.set_attr(CORNER_ID, keys.class, class_corner);
     place_style_attr(buf, intern, keys, CORNER_ID, 0, 0, sizes.w, sizes.h);
@@ -176,12 +176,24 @@ pub fn paint<I: StringIntern>(
         intern_translate3d(intern, 0, -scroll_y),
     );
 
-    for (n, col) in cols.iter().enumerate() {
+    let frozen_w = metrics.col_left(viewport.frozen_cols);
+    let frozen_h = metrics.row_top(viewport.frozen_rows);
+    // Scrolling headers first, frozen ones last so they sit on top and stay put
+    // (the plane is translated by the scroll, so a frozen header adds it back).
+    let cols_ordered = cols
+        .iter()
+        .filter(|c| **c >= viewport.frozen_cols)
+        .chain(cols.iter().filter(|c| **c < viewport.frozen_cols));
+    for (n, col) in cols_ordered.enumerate() {
         let id = COL_HDR_BASE + n as u32;
-        let left = metrics.col_left(*col);
+        let frozen = *col < viewport.frozen_cols;
         let w = metrics.col_width(*col);
+        let left = metrics.col_left(*col) + if frozen { scroll_x } else { 0 };
         let screen_left = sizes.w + left - scroll_x;
-        if screen_left + w < sizes.w || screen_left > viewport.width {
+        if !frozen
+            && (screen_left + w < sizes.w + frozen_w
+                || screen_left > viewport.width)
+        {
             continue;
         }
         buf.create_element(id, div, HDR_COL_ID);
@@ -200,12 +212,20 @@ pub fn paint<I: StringIntern>(
         buf.set_text(id, label);
     }
 
-    for (n, row) in rows.iter().enumerate() {
+    let rows_ordered = rows
+        .iter()
+        .filter(|r| **r >= viewport.frozen_rows)
+        .chain(rows.iter().filter(|r| **r < viewport.frozen_rows));
+    for (n, row) in rows_ordered.enumerate() {
         let id = ROW_HDR_BASE + n as u32;
-        let top = metrics.row_top(*row);
+        let frozen = *row < viewport.frozen_rows;
         let h = metrics.row_height(*row);
+        let top = metrics.row_top(*row) + if frozen { scroll_y } else { 0 };
         let screen_top = sizes.h + top - scroll_y;
-        if screen_top + h < sizes.h || screen_top > viewport.height {
+        if !frozen
+            && (screen_top + h < sizes.h + frozen_h
+                || screen_top > viewport.height)
+        {
             continue;
         }
         buf.create_element(id, div, HDR_ROW_ID);

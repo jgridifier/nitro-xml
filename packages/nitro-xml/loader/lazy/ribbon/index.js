@@ -5,6 +5,7 @@
 // enabled/pressed/readout state is mirrored from the Rust chrome (host._ch), which stays the
 // single source of truth. The frame hides the Rust toolbar/tab strip with injected shadow CSS;
 // nothing in the element's default mode changes.
+import { attachTestIds } from "../testids.js";
 import { applyTheme } from "../theme.js";
 import { ICONS } from "./icons.js";
 import { CANVAS_CSS, CSS, SHADOW_CSS } from "./style.js";
@@ -12,6 +13,7 @@ import { QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { attachThumbDrag } from "./thumb-drag.js";
+import { armPlacement } from "./place.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -66,9 +68,10 @@ export function mountOffice(o) {
   const style = document.createElement("style");
   style.textContent = CSS;
 
+  const testId = (x) => "ribbon-command-" + (x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${svg(x.i)}${size === "lg" || x.wide || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${svg(x.i)}${size === "lg" || x.wide || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
   const cbHtml = (x) =>
     `<span class="rcb" data-k="${x.k}" title="${esc(x.t || x.l)}" aria-disabled="true"><input type="text" role="combobox" aria-label="${esc(x.l)}" aria-autocomplete="list" aria-expanded="false" aria-haspopup="listbox" aria-controls="ox-cb-lb" style="width:${x.w}px" /><button type="button" class="rcb-caret" tabindex="-1" aria-hidden="true">${svg("chevDown")}</button></span>`;
   const panel = (name) =>
@@ -87,7 +90,7 @@ export function mountOffice(o) {
   <span class="tile" aria-hidden="true">${app.tile}</span>
   <button type="button" class="ib" data-q="open" aria-label="Open file" title="Open file">${svg("open")}</button>
   <span class="sep" aria-hidden="true"></span>
-  ${edit ? `<div class="qat" role="toolbar" aria-label="Quick access">${qat.map((x) => `<button type="button" class="ib" data-k="${x.k}" aria-label="${lbl(x)}" title="${esc(x.t)}">${svg(x.i)}</button>`).join("")}</div><span class="sep" aria-hidden="true"></span>` : ""}
+  ${edit ? `<div class="qat" role="toolbar" aria-label="Quick access">${qat.map((x) => `<button type="button" class="ib" data-testid="${esc(testId(x))}" data-k="${x.k}" aria-label="${lbl(x)}" title="${esc(x.t)}">${svg(x.i)}</button>`).join("")}</div><span class="sep" aria-hidden="true"></span>` : ""}
   <div class="doc"><h1 data-doc>${esc(app.name)}</h1><i data-state aria-live="polite"></i></div>
   ${full ? `<span class="srch"><label class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden" for="ox-q">Search in document</label>${svg("find")}<input id="ox-q" type="search" autocomplete="off" placeholder="Search this ${app.noun}" aria-label="Search in document" /></span>` : `<span class="grow"></span>`}
   <div class="seg" role="group" aria-label="Toolbar mode">${seg("full", "Full")}${seg("embedded", "Embedded")}</div>
@@ -128,6 +131,7 @@ ${
 }
 </div>`;
   o.container.replaceChildren(style, root);
+  attachTestIds(root, o.format);
   const $ = (s) => root.querySelector(s);
   const $$ = (s) => [...root.querySelectorAll(s)];
   const stage = $(".stage");
@@ -135,6 +139,12 @@ ${
 
   const host = () => o.el;
   const act = (op, arg) => host().shellAction && host().shellAction(op, arg || "");
+  // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
+  let cancelPlace = null;
+  const place = (kind) => {
+    cancelPlace && cancelPlace();
+    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()));
+  };
 
   // ---- injected rules for the viewer's shadow root ----
   let shadowStyle = null;
@@ -148,6 +158,7 @@ ${
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
   let io = null;
+  let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
 
   // ---- state mirrored from the Rust chrome ----
   const ch = () => o.el._ch;
@@ -179,7 +190,10 @@ ${
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
       } else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
-      else if (it.s) on = !$(".pane").dataset.off;
+      else if (it.s) {
+        on = !$(".pane").dataset.off && view !== "sorter";
+        dis = dis || view === "sorter";
+      } else if (it.v) on = it.v === view;
       b.disabled = dis;
       if (it.p) b.setAttribute("aria-pressed", String(on));
     }
@@ -213,12 +227,13 @@ ${
       if (pane.dataset.sig !== sig) {
         pane.dataset.sig = sig;
         pane.innerHTML = tb
-          .map((b, i) => `<button type="button" role="listitem" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span></button>`)
+          .map((b, i) => `<button type="button" role="listitem" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
           .join("");
         lazyThumbs();
       }
       [...pane.children].forEach((b, i) => (i === at ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current")));
-      pane.closest(".pane").hidden = tb.length < 2 || !!pane.closest(".pane").dataset.off;
+      pane.closest(".pane").hidden = view === "sorter" ? tb.length < 1 : tb.length < 2 || !!pane.closest(".pane").dataset.off;
+      if (view === "sorter" && pane.children[at]) pane.children[at].scrollIntoView({ block: "nearest" });
     }
     const sheets = $(".sheets");
     if (sheets) {
@@ -302,6 +317,8 @@ ${
     }
     if (t.closest(".dm")) {
       const m = byKey.get(t.dataset.k);
+      dropdown(false);
+      if (m && m.pl) return void place(m.pl);
       dropdown(false, true);
       return void (m && act("cmd", m.c));
     }
@@ -309,6 +326,8 @@ ${
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.s) return paneToggle();
+      if (it.v) return setView(it.v);
+      if (it.pl) return void (group(null), place(it.pl));
       if (it.c) return void (group(null), act("cmd", it.c));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
     }
@@ -316,7 +335,7 @@ ${
     if (t.dataset.z) {
       return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
     }
-    if (t.dataset.t) return selectTab(t.dataset.t, true);
+    if (t.dataset.t) return selectTab(t.dataset.t);
     if (t.classList.contains("col")) return collapse();
     if (t.classList.contains("file")) return menu(menuEl.hidden);
     if (t.dataset.f) {
@@ -353,7 +372,7 @@ ${
       b && b.setAttribute("aria-expanded", "false");
       return void (focus && b && b.focus());
     }
-    dm.innerHTML = it.m.map((m) => `<button type="button" role="menuitem" tabindex="-1" data-k="${m.k}">${esc(m.l)}</button>`).join("");
+    dm.innerHTML = it.m.map((m) => `<button type="button" role="menuitem" tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${esc(m.l)}</button>`).join("");
     dm.setAttribute("aria-label", it.l);
     const r = btn.getBoundingClientRect();
     const b = root.getBoundingClientRect();
@@ -549,7 +568,7 @@ ${
     if (inp.tagName !== "INPUT" || !inp.closest(".rcb")) return;
     openComboList(inp, true, true);
   });
-  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .rcb-caret") && e.preventDefault());
+  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .rcb-caret, [role=tab][data-t]") && e.preventDefault());
   const rv = new MutationObserver(rove);
   typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove())).observe(root);
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
@@ -649,6 +668,77 @@ ${
     if (pl) pl.dataset.sig = "";
     sync();
   }
+  // Reopen the thumbnail renderer on the current bytes (after a delete, duplicate, undo or redo).
+  async function refreshThumbs() {
+    const d = o.el._d;
+    if (!thumbs || !d || !edit) return;
+    thumbs.start(await d.save(), docName);
+    const pl = $(".pl");
+    if (pl) pl.dataset.sig = "";
+    sync();
+  }
+  // ---- Slide Sorter: the thumbnail list laid out as a grid over the whole canvas ----
+  function setView(next) {
+    if (!thumbs || next === view) return;
+    view = next;
+    const sorter = view === "sorter";
+    root.dataset.view = view;
+    stage.inert = sorter;
+    $(".pl").dataset.grid = sorter ? "1" : "";
+    if (sorter) {
+      // Edits made in Normal view are not in the thumbnails the renderer cached.
+      if (dirty) refreshThumbs().catch((e) => console.error("refreshThumbs", e && e.message || e));
+      sync();
+      $(".pane").tabIndex = -1;
+      $(".pane").focus({ preventScroll: true });
+    } else {
+      sync();
+      host().focus && host().focus({ preventScroll: true });
+    }
+  }
+  root.addEventListener("dblclick", (e) => {
+    const b = view === "sorter" && e.target.closest && e.target.closest(".pane button[data-g]");
+    if (!b) return;
+    act("sheet", b.dataset.g);
+    setView("normal");
+  });
+  root.addEventListener(
+    "keydown",
+    (e) => {
+      if (view !== "sorter") return;
+      const t = e.target;
+      if (t.closest && t.closest("input, textarea, select, .rbn, .tabs, .fm, .dm")) return;
+      const items = [...$(".pl").children];
+      const at = items.findIndex((b) => b.getAttribute("aria-current") === "true");
+      const go = (i) => {
+        const b = items[Math.max(0, Math.min(items.length - 1, i))];
+        if (!b) return;
+        act("sheet", b.dataset.g);
+        b.focus({ preventScroll: true });
+      };
+      const cols = items.filter((b) => b.offsetTop === (items[0] || {}).offsetTop).length || 1;
+      const mod = e.ctrlKey || e.metaKey;
+      let handled = true;
+      if (e.altKey) handled = false; // Alt+arrows reorder (thumb-drag.js)
+      else if (e.key === "Escape" || e.key === "Enter") setView("normal");
+      else if (!mod && e.key === "ArrowRight") go(at + 1);
+      else if (!mod && e.key === "ArrowLeft") go(at - 1);
+      else if (!mod && e.key === "ArrowDown") go(at + cols);
+      else if (!mod && e.key === "ArrowUp") go(at - cols);
+      else if (!mod && e.key === "Home") go(0);
+      else if (!mod && e.key === "End") go(items.length - 1);
+      else if (edit && !mod && (e.key === "Delete" || e.key === "Backspace")) items.length > 1 && act("cmd", "home.delete-slide");
+      else if (edit && mod && e.key.toLowerCase() === "d") act("cmd", "insert.duplicate-slide");
+      else if (edit && mod && e.key.toLowerCase() === "z") act("cmd", e.shiftKey ? "edit.redo" : "edit.undo");
+      else if (edit && mod && e.key.toLowerCase() === "y") act("cmd", "edit.redo");
+      else handled = false;
+      if (handled) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    true,
+  );
   thumbs && $(".pl") && attachThumbDrag($(".pl"), { enabled: () => edit && !!o.el._d, move: (a, b) => void moveSlide(a, b).catch((e) => console.error("moveSlide", e && e.message || e)) });
   const thumbSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => thumbs && $$(".pl .th[data-live]").forEach((b) => thumbs.fit(b)));
   thumbs && $(".pl") && thumbSize && thumbSize.observe($(".pl"));
@@ -681,6 +771,8 @@ ${
     o.el.shellAction = async (op, arg) => {
       const r = await shell(op, arg);
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
+      // Delete, duplicate, undo and redo change the slide list the sorter's thumbnails were rendered from.
+      if (op === "cmd" && view === "sorter" && arg !== "file.save") await refreshThumbs();
       return r;
     };
   }

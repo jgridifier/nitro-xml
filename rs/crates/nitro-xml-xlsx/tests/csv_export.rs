@@ -145,11 +145,11 @@ fn errors_carry_codes_and_sink_failures_propagate() {
     );
     let mut out = Vec::new();
     let e = export_sheet_csv(&xlsx, SheetSelector::Name("Nope"), &mut out).unwrap_err();
-    assert_eq!(e.code(), "sheet-not-found");
+    assert_eq!(e.code(), "sheet_not_found");
     let e = export_sheet_csv(&xlsx, SheetSelector::Index(3), &mut out).unwrap_err();
-    assert_eq!(e.code(), "sheet-not-found");
+    assert_eq!(e.code(), "sheet_not_found");
     let e = export_sheet_csv(b"not a zip", SheetSelector::Index(0), &mut out).unwrap_err();
-    assert_eq!(e.code(), "invalid-workbook");
+    assert_eq!(e.code(), "invalid_workbook");
 
     struct Broken;
     impl Write for Broken {
@@ -162,7 +162,7 @@ fn errors_carry_codes_and_sink_failures_propagate() {
     }
     let e = export_sheet_csv(&xlsx, SheetSelector::Index(0), &mut Broken).unwrap_err();
     assert!(matches!(e, CsvError::Io(_)), "{e}");
-    assert_eq!(e.code(), "sink-error");
+    assert_eq!(e.code(), "sink_error");
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn rows_out_of_order_are_rejected() {
         false,
     );
     let e = export_sheet_csv(&xlsx, SheetSelector::Index(0), &mut Vec::new()).unwrap_err();
-    assert_eq!(e.code(), "invalid-sheet-xml");
+    assert_eq!(e.code(), "invalid_sheet_xml");
 }
 
 #[test]
@@ -186,10 +186,10 @@ fn truncated_sheet_data_is_an_error() {
         false,
     );
     let e = export_sheet_csv(&xlsx, SheetSelector::Index(0), &mut Vec::new()).unwrap_err();
-    assert_eq!(e.code(), "invalid-sheet-xml");
+    assert_eq!(e.code(), "invalid_sheet_xml");
     let mut s = CsvSession::open(xlsx, SheetSelector::Index(0)).unwrap();
     let e = s.next_chunk().unwrap_err();
-    assert_eq!(e.code(), "invalid-sheet-xml");
+    assert_eq!(e.code(), "invalid_sheet_xml");
 }
 
 #[test]

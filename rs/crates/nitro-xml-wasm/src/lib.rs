@@ -18,6 +18,7 @@ use wasm_bindgen::prelude::*;
 #[cfg(feature = "bench")]
 mod bench;
 mod chrome;
+mod csv;
 mod docx;
 mod docx_edit;
 mod edit;
@@ -33,6 +34,7 @@ mod transport;
 mod xlsx;
 mod xlsx_edit;
 
+pub use csv::CsvExport;
 pub use handle::{Handle, OoxmlError, Warning};
 
 /// Version of the Nitro XML engine (the crate version), for the loader and diagnostics.

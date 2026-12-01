@@ -77,11 +77,11 @@ pub enum CsvError {
 impl CsvError {
     pub fn code(&self) -> &'static str {
         match self {
-            CsvError::Workbook(_) => "invalid-workbook",
-            CsvError::SheetNotFound(_) => "sheet-not-found",
-            CsvError::NotWorksheet(_) => "not-a-worksheet",
-            CsvError::Xml(_) => "invalid-sheet-xml",
-            CsvError::Io(_) => "sink-error",
+            CsvError::Workbook(_) => "invalid_workbook",
+            CsvError::SheetNotFound(_) => "sheet_not_found",
+            CsvError::NotWorksheet(_) => "not_a_worksheet",
+            CsvError::Xml(_) => "invalid_sheet_xml",
+            CsvError::Io(_) => "sink_error",
         }
     }
 }

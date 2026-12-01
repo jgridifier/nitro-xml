@@ -303,6 +303,7 @@ name = "nitro-xml-py"
 version = "0.1.0"
 dependencies = [
  "nitro-xml-docx",
+ "nitro-xml-opc",
  "nitro-xml-pptx",
  "nitro-xml-xlsx",
  "pyo3",
@@ -344,6 +345,7 @@ dependencies = [
 name = "nitro-xml-xlsx"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "libc",
  "memchr",
  "nitro-xml-opc",

@@ -22,6 +22,12 @@ if (m && !e.shiftKey && !e.altKey && e.key.toLowerCase() == "p") {
 e.preventDefault();
 return void this.print().catch((x) => this._emitError(x));
 }
+const paintEdit = (edit) => {
+if (!edit || !edit.handled) return;
+e.preventDefault();
+if (edit.h != null && this._ch) this._ch.innerHTML = edit.h;
+this._tick();
+};
 const hkRoot = (ch.querySelector && ch.querySelector("[data-hk]")) || ch.firstElementChild;
 for (const p of ((hkRoot && hkRoot.dataset.hk) || "").split("|")) {
 const i = p.indexOf(":");
@@ -34,12 +40,6 @@ return g(p.slice(i + 1));
 const inFind = (e.composedPath ? e.composedPath() : []).some(
 (n) => n.classList && n.classList.contains("q"),
 );
-const paintEdit = (edit) => {
-if (!edit || !edit.handled) return;
-e.preventDefault();
-if (edit.h != null && this._ch) this._ch.innerHTML = edit.h;
-this._tick();
-};
 if (!this._readonly && (e.ctrlKey || e.metaKey || e.altKey)) {
 void this._d.matchShortcut(e, mac).then((hit) => {
 if (hit && (hit.command || hit.action)) {

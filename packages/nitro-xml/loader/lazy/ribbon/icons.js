@@ -2,6 +2,15 @@
 // Canonical 24x24 stroke icons (drawn for this project; no Microsoft assets). Inner markup only.
 // Elements with class="a" take the app accent colour; everything else is currentColor.
 export const ICONS = {
+  alignLeft: '<path d="M4 4v16"/><path class="a" d="M7 7h12v4H7zM7 14h7v4H7z"/>',
+  alignCenter: '<path d="M12 4v16"/><path class="a" d="M6 7h12v4H6zM8.5 14h7v4h-7z"/>',
+  alignRight: '<path d="M20 4v16"/><path class="a" d="M5 7h12v4H5zM10 14h7v4h-7z"/>',
+  alignTop: '<path d="M4 4h16"/><path class="a" d="M7 7h4v12H7zM14 7h4v7h-4z"/>',
+  alignMiddle: '<path d="M4 12h16"/><path class="a" d="M7 6h4v12H7zM14 8.5h4v7h-4z"/>',
+  alignBottom: '<path d="M4 20h16"/><path class="a" d="M7 5h4v12H7zM14 10h4v7h-4z"/>',
+  distributeH: '<path d="M4 4v16M20 4v16"/><path class="a" d="M9 8h6v8H9z"/>',
+  distributeV: '<path d="M4 4h16M4 20h16"/><path class="a" d="M8 9h8v6H8z"/>',
+  alignSel: '<path d="M4 4h5v5H4zM15 15h5v5h-5z"/><path class="a" d="M12 4v16M4 12h16" stroke-dasharray="2 2"/>',
   paste: '<rect x="5" y="5" width="14" height="16" rx="2"/><path class="a" d="M9 5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1M9 5h6"/><path d="M8.5 11h7M8.5 14.5h7M8.5 18h4"/>',
   cut: '<circle cx="6" cy="7" r="2"/><circle cx="6" cy="17" r="2"/><path d="M8 8.2L20 18M8 15.8L20 6"/>',
   copy: '<rect x="8" y="8" width="12" height="13" rx="2"/><path class="a" d="M4 16V5a2 2 0 0 1 2-2h8"/>',
@@ -23,6 +32,8 @@ export const ICONS = {
   slides: '<rect x="3" y="5" width="14" height="10" rx="1.5"/><path class="a" d="M7 19h14V9"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path class="a" d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M5 5l1.8 1.8M17.2 17.2L19 19M19 5l-1.8 1.8M6.8 17.2L5 19"/>',
   moon: '<path class="a" d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>',
+  chevL: '<path d="M15 6l-6 6 6 6"/>',
+  chevR: '<path d="M9 6l6 6-6 6"/>',
   chevUp: '<path d="M6 15l6-6 6 6"/>',
   chevDown: '<path d="M6 9l6 6 6-6"/>',
   embed: '<rect x="3" y="5" width="18" height="14" rx="2"/><path class="a" d="M3 9.5h18"/>',
@@ -142,4 +153,5 @@ export const ICONS = {
   toBack: '<path class="a" d="M10 12h10v8H10z"/><path d="M7 9h10v8H7z"/><path d="M4 6h10v8H4z"/>',
   group: '<rect x="3" y="8" width="8" height="8"/><rect x="13" y="8" width="8" height="8"/><path class="a" d="M3 5h18M3 19h18"/>',
   ungroup: '<rect x="2" y="8" width="7" height="7"/><rect x="15" y="8" width="7" height="7"/><path class="a" d="M10 5v14"/>',
+  navPane: '<rect x="3" y="4" width="18" height="16" rx="2"/><path class="a" d="M3 9h8v11H3z" fill="none"/><path d="M14 12h4M14 15.5h4M14 8.5h4"/>',
 };

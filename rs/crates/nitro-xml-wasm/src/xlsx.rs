@@ -1251,12 +1251,3 @@ pub fn process_frame(handle: &mut crate::handle::Handle) {
         );
     }
 }
-#[cfg(test)]
-mod tmpdbg {
-    #[test]
-    fn dbg() {
-        let b = std::fs::read("/workspace/nitro-xml-work/claude-max-L4/_site/fixtures/tmp-765/many-sheets.xlsx").unwrap();
-        let (s, _) = super::XlsxState::open(std::sync::Arc::from(b)).unwrap();
-        eprintln!("COLORS {:?}", s.tab_colors_by_index());
-    }
-}

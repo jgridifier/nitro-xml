@@ -705,7 +705,29 @@ ${
   root.addEventListener(
     "keydown",
     (e) => {
-      if (view !== "sorter") return;
+      if (view !== "sorter") {
+        // Normal view: Ctrl/Cmd+A, Ctrl/Cmd+G and Ctrl/Cmd+Shift+G reach the pptx
+        // editor even when focus sits in the ribbon — e.g. on a ribbon button, whose
+        // keydown never reaches the element's onkeydown shell handler (#713). The
+        // chrome table carries these pptx-only (xlsx keeps Ctrl+G for Go To), and
+        // form controls / open menus keep their native meaning. Capture +
+        // stopPropagation also keeps the shell from running the command a second
+        // time when focus is on the canvas itself.
+        if (o.format === "pptx" && edit) {
+          const t = e.target;
+          const mod = e.ctrlKey || e.metaKey;
+          const k = typeof e.key === "string" ? e.key.toLowerCase() : "";
+          if (mod && !e.altKey && (k === "a" || k === "g") && (!t.closest || !t.closest("input, textarea, select, .fm, .dm"))) {
+            const cmd = k === "g" ? (e.shiftKey ? "home.ungroup" : "home.group") : e.shiftKey ? null : "home.select-all";
+            if (cmd) {
+              e.preventDefault();
+              e.stopPropagation();
+              act("cmd", cmd);
+            }
+          }
+        }
+        return;
+      }
       const t = e.target;
       if (t.closest && t.closest("input, textarea, select, .rbn, .tabs, .fm, .dm")) return;
       const items = [...$(".pl").children];

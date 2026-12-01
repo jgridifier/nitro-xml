@@ -231,9 +231,8 @@ this._r.style.display = "none";
 }
 }
 _st(k, e) {
-this._surf();
 this._stk = k;
-if (k == "loading") { this._m.hidden = !1; this._m.textContent = "Opening…"; }
+if (k == "loading") { this._surf(); this._m.hidden = !1; this._m.textContent = "Opening…"; }
 else this._show(k == "error" ? openMsg(e) : "Drop a file here or click to browse");
 import("./lazy/states.js").then((m) => m.render(this, k, e)).catch((x) => this._emitError(x));
 }

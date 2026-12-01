@@ -40,7 +40,7 @@ const CSS = `:host{position:relative}
 .sk .gb{flex:1;display:grid;grid-template-columns:40px 1fr;min-height:0}
 .sk .gr{background:var(--nx-bg-subtle,ButtonFace);border-right:1px solid var(--nx-border,ButtonBorder);display:flex;flex-direction:column;gap:11px;padding:7px 12px}
 .sk .gr i{height:8px}
-.sk .gc{background-image:linear-gradient(var(--nx-border,ButtonBorder) 1px,transparent 1px),linear-gradient(90deg,var(--nx-border,ButtonBorder) 1px,transparent 1px);background-size:100% 26px,89px 100%;opacity:.5}
+.sk .gc{background-image:linear-gradient(var(--nx-border,ButtonBorder) 1px,transparent 1px),linear-gradient(90deg,var(--nx-border,ButtonBorder) 1px,transparent 1px);background-size:100% 26px,89px 100%;opacity:.3}
 .sk[data-layout=page]{background:var(--nx-bg-subtle,ButtonFace);align-items:center;padding:calc(var(--nx-space,8px)*3) 0}
 .sk .pp{width:min(612px,86%);flex:1;background:var(--nx-bg,Canvas);border:1px solid var(--nx-border,ButtonBorder);padding:48px 56px;display:flex;flex-direction:column;gap:12px}
 .sk .pp i{height:9px}

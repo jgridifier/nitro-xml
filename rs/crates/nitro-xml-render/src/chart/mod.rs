@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use nitro_xml_opc::chart::ChartSpace;
 
 use crate::command_buffer::StringTable;
+pub(crate) use render::svg_util::{esc, n};
 use crate::measure::MeasureBatch;
 use crate::CommandBuffer;
 

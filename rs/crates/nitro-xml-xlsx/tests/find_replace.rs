@@ -9,7 +9,7 @@ const INPUT: &[u8] = include_bytes!("../../../../fixtures/generated/find-replace
 fn literal_replace_preserves_formulas_and_undo() {
     // Catches: formula destruction, replacement becoming a formula, and fragmented Replace all undo.
     let mut editor = EditorSession::open(INPUT).unwrap();
-    let original = serde_json::to_value(&editor.host().sheets[0].cells).unwrap();
+    let original = editor.host().sheets[0].cells.clone();
     assert_eq!(editor.replace_text(&json!({"query":"foo", "replacement":"=literal", "caseSensitive":true,"wholeWord":true}), true).unwrap(), 3);
     let saved = editor.save(INPUT).unwrap();
     let reopened = XlsxHost::open(&saved).unwrap();
@@ -23,8 +23,5 @@ fn literal_replace_preserves_formulas_and_undo() {
     editor
         .dispatch_chrome("edit.undo", &SelectionTarget::cell(0, 0, 0))
         .unwrap();
-    assert_eq!(
-        serde_json::to_value(&editor.host().sheets[0].cells).unwrap(),
-        original
-    );
+    assert_eq!(editor.host().sheets[0].cells.clone(), original);
 }

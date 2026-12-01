@@ -9,14 +9,6 @@ export function attachReplace(el) {
   style.textContent = '.nx-replace{flex-basis:100%;display:flex;align-items:center;gap:.4rem;flex-wrap:wrap}.nx-replace input[type=text]{min-width:8rem}.nx-replace input[type=checkbox]{min-width:0;flex:none}.nx-replace label{display:inline-flex;align-items:center;gap:.2rem}.nx-replace-status{font:inherit}';
   root.append(style);
   const render = () => {
-    const find = root.querySelector('.b [data-a="find-open"]');
-    if (find && !root.querySelector('[data-replace-open]')) {
-      const button = document.createElement('button');
-      button.type = 'button'; button.textContent = 'Replace';
-      button.dataset.replaceOpen = '';
-      button.onclick = open;
-      find.after(button);
-    }
     const bar = root.querySelector('.f');
     if (!bar || bar.querySelector('[data-replace-toggle]')) return;
     const toggle = document.createElement('button');
@@ -95,6 +87,7 @@ export function attachReplace(el) {
       await syncOptions(); root.querySelector('[aria-label="Replace with"]')?.focus();
     }).catch(error => { message = error.message || String(error); refresh(); });
   };
+  el.addEventListener('nitro-replace-open', open);
   el.addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'h') {
       e.preventDefault(); e.stopImmediatePropagation();

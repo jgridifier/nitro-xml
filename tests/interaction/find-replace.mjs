@@ -57,19 +57,32 @@ try {
  assert.equal((single.match(/Q4/g) || []).length, 1);
  assert.match(single, /Q4 summary/);
  console.log('PASS Word replace-all, single Ctrl+Z, save/reopen, selected table match and empty replacement');
+ await page.close();
  for (const format of ['xlsx', 'pptx']) {
+  // Fresh page per format: the previous document's worker must not be able to affect this one.
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  page.on('pageerror', e => console.error('pageerror', e.message));
   await page.goto(`${process.env.DEMO_URL || server.url}/${format}-full.html`);
-  const app = page.locator(`nitro-${format}`);
-  await app.locator('.b [data-a="find-open"]').waitFor();
+  const app = page.locator(`nitro-${format}:not([inert])`);
+  const replaceButton = page.getByTestId('ribbon-command-replace');
+  await replaceButton.waitFor();
+  // The demo's built-in sample must be open before the file input handler is armed.
+  await page.waitForFunction(tag => document.querySelector(`${tag}:not([inert])`)?.document, `nitro-${format}`);
   const fixture = readFileSync(new URL(`../../fixtures/generated/find-replace/replace.${format}`, import.meta.url));
   await page.locator('input[type=file]').setInputFiles({ name: `replace.${format}`, mimeType: 'application/octet-stream', buffer: fixture });
   await app.locator('.dom').filter({ hasText: 'food FOO' }).waitFor();
-  await app.locator('[data-replace-open]').waitFor();
   const saved = async () => Buffer.from(await app.evaluate(async e => Array.from(await e.save())));
   const part = format === 'xlsx' ? 'xl/worksheets/sheet1.xml' : 'ppt/slides/slide1.xml';
-  const contents = bytes => zipEntries(bytes)[part]().toString();
+  // Edited xlsx strings are saved to the shared string table (old entries stay, unreferenced); inline the
+  // strings the sheet actually references so counts reflect cell text.
+  const contents = bytes => {
+   const xml = zipEntries(bytes)[part]().toString();
+   if (format !== 'xlsx') return xml;
+   const sst = [...zipEntries(bytes)['xl/sharedStrings.xml']().toString().matchAll(/<si[^>]*>(.*?)<\/si>/gs)].map(m => m[1].replace(/<[^>]+>/g, ''));
+   return xml.replace(/<c([^>]*?) t="s"([^>]*)><v>(\d+)<\/v>/g, (_, pre, post, i) => `<c${pre} t="inlineStr"${post}><is><t>${sst[i]}</t></is>`);
+  };
   const original = contents(await saved());
-  await app.locator('[data-replace-open]').click();
+  await replaceButton.click();
   await app.getByRole('searchbox', { name: 'Find', exact: true }).fill('foo');
   await app.getByLabel('Match case', { exact: true }).check();
   await app.getByLabel('Whole word', { exact: true }).check();
@@ -90,9 +103,10 @@ try {
   await page.keyboard.press('Control+z');
   await app.evaluate(async e => { await e.shellAction('ui'); });
   assert.equal(contents(await saved()), original);
+  await page.waitForFunction(() => !document.querySelector('.ox')?.hasAttribute('data-dirty'));
   await page.locator('input[type=file]').setInputFiles({ name: `replaced.${format}`, mimeType: 'application/octet-stream', buffer: changed });
-  await app.locator('[data-replace-open]').waitFor();
-  await app.locator('[data-replace-open]').click();
+  await app.locator('.dom').filter({ hasText: '=literal' }).waitFor();
+  await replaceButton.click();
   await app.getByRole('searchbox', { name: 'Find', exact: true }).fill('=literal');
   await app.locator('.fs').filter({ hasText: `of ${count}` }).waitFor();
   assert.equal(contents(await saved()), edited);
@@ -102,6 +116,7 @@ try {
   await app.locator('.nx-replace').getByRole('button', { name: 'Replace', exact: true }).click();
   await app.getByText('Replaced 1', { exact: true }).waitFor();
   assert.equal((contents(await saved()).match(/=literal/g) || []).length, count - 1);
+  await page.close();
   console.log(`PASS ${format} options, replace-all, one-step undo, save/reopen and selected occurrence`);
  }
 } finally { await browser.close(); server.close(); }

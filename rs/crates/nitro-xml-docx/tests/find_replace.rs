@@ -50,7 +50,7 @@ fn unicode_and_mixed_runs() {
     assert_eq!(runs[1]["text"], "X");
     assert_eq!(runs[1]["bold"], true);
     assert_eq!(runs[2]["text"], " X food");
-    assert_eq!(runs[2]["color"], "123456");
+    assert_eq!(runs[2]["color"], "#123456");
     editor
         .dispatch_command("search.replaceAll", &json!({"query":"é","replacement":"E"}))
         .unwrap();

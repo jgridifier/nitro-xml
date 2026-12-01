@@ -20,6 +20,10 @@ fn styled_replace_save_and_undo() {
     let reopened = PptxHost::open(&saved).unwrap();
     let shape = &reopened.slides[0].elements[0];
     assert_eq!(shape.text.as_deref(), Some("X X food FOO"));
+    // Catches: the saved file keeping the replaced-away tail of a run the match spanned.
+    assert_eq!(shape.text_segments.len(), 2);
+    assert_eq!(shape.text_segments[0].text, "X");
+    assert_eq!(shape.text_segments[1].text, " X food FOO");
     assert!(shape.text_segments[0].bold);
     assert!(shape.text_segments[1].italic);
     editor.dispatch_command("edit.undo", &json!({})).unwrap();

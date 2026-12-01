@@ -184,12 +184,19 @@ impl DocxState {
     /// Host selection run lengths for paragraph `bid` (#561): `{ "runs": [len0, ...] }`
     /// or `{}` when `bid` is not found. Read-only; never mutates document or dirty state.
     pub(crate) fn host_paragraph_runs(&self, bid: &str) -> Value {
-        let blocks = self
-            .edit
-            .as_ref()
-            .map(|e| e.session.host.blocks.as_slice())
-            .unwrap_or(self.session.model.blocks.as_slice());
-        let Some(block) = find_paragraph_by_id(blocks, bid) else {
+        if let Some(edit) = self.edit.as_ref() {
+            if let Some(bi) = self.block_index_from_view(bid) {
+                if let Some(block) = edit.session.host.blocks.get(bi) {
+                    return serde_json::json!({ "runs": paragraph_run_lens(block) });
+                }
+            }
+        }
+        let block = find_paragraph_by_id(&self.session.model.blocks, bid).or_else(|| {
+            self.edit
+                .as_ref()
+                .and_then(|e| find_paragraph_by_id(&e.session.host.blocks, bid))
+        });
+        let Some(block) = block else {
             return serde_json::json!({});
         };
         serde_json::json!({ "runs": paragraph_run_lens(block) })

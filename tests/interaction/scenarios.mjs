@@ -188,6 +188,28 @@ S('docx.list-converted-style-removal', ['docx'], 'S2', 'Removing a converted sty
 	return removed ? pass('converted list remains plain after reopen') : fail(`inherited bullet remains: ${para}`);
 });
 
+// Catches: #537 Home on a newly split list paragraph fails when view block_id disagrees with host block_id, causing Backspace to delete the last char instead of the bullet.
+S('docx.list-backspace-removes-bullet', ['docx'], 'S2', 'Home then Backspace on a newly created bullet removes the bullet and keeps all text (#537)', async (ctx) => {
+	const { page } = ctx;
+	await docxLineAt(ctx, 'Right-to-left');
+	await page.keyboard.press('End');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('NewBullet');
+	await sleep(page, 300);
+	await page.keyboard.press('Home');
+	await sleep(page, 200);
+	await page.keyboard.press('Backspace');
+	await sleep(page, 600);
+	const paras = await docxParaXml(page);
+	const para = paras.find((p) => paraText(p) === 'NewBullet');
+	if (!para) {
+		const partial = paras.find((p) => paraText(p).startsWith('NewBulle'));
+		return fail(`text damaged after Home+Backspace: ${partial ? paraText(partial) : 'missing'}`);
+	}
+	const plain = !para.includes('ListBullet') && !para.includes('<w:numPr>');
+	return plain ? pass('bullet removed, text kept') : fail(`bullet remained: ${para}`);
+});
+
 S('docx.rapid-typing', ['docx'], 'S1', 'Fast typing (10 ms/char) keeps every character (checked against the saved model)', async (ctx) => {
 	const { page } = ctx;
 	await docxClick(ctx, 3, 100);

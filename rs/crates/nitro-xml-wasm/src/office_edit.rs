@@ -4234,4 +4234,48 @@ mod tests {
             blocks[bi2]
         );
     }
+
+    #[test]
+    fn catches_enter_then_home_backspace_on_new_bullet_keeps_text_without_bullet() {
+        // Catches: #537 refresh_view re-numbering split paragraphs (`p7` vs `p6-s1`) so Home fails and Backspace deletes text.
+        let mut h = open_editable(LISTS, "lists.docx");
+        let bi = block_with(&h, "Second bullet");
+        caret(&mut h, bi, "Second bullet".len());
+        key(&mut h, "Enter", false);
+        for c in "NewBullet".chars() {
+            key(&mut h, &c.to_string(), false);
+        }
+        let k = h.docx.as_mut().unwrap().caret_json().expect("caret_json");
+        let bid = k[0].as_str().expect("bid").to_owned();
+        let view_matches = h
+            .docx
+            .as_ref()
+            .unwrap()
+            .session
+            .model
+            .blocks
+            .iter()
+            .any(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid.as_str()));
+        assert!(
+            view_matches,
+            "caret_json returned {bid:?} missing from view model"
+        );
+        let placed = h
+            .docx
+            .as_mut()
+            .unwrap()
+            .set_caret_from_view(&bid, 0, "NewBullet".len());
+        assert!(placed, "set_caret_from_view failed for {bid:?}");
+        key(&mut h, "Backspace", false);
+        let blocks = reopened(&mut h);
+        let nb = blocks
+            .iter()
+            .find(|b| text_of(b) == "NewBullet")
+            .expect("NewBullet intact");
+        assert!(
+            nb.get("style").is_none(),
+            "bullet remained after Home+Backspace: {nb:?}"
+        );
+        assert!(nb.get("numbering").is_none());
+    }
 }

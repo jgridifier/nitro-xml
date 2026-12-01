@@ -1833,6 +1833,7 @@ impl Handle {
             self.sync_office_tabs();
             process_frame(self);
             self.shell.touch_chrome_rest();
+            let k = self.docx.as_mut().and_then(|d| d.caret_json()).or(k);
             let mut payload =
                 serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
                     .unwrap_or_else(|_| serde_json::json!({}));
@@ -1994,6 +1995,7 @@ impl Handle {
             self.sync_office_tabs();
             process_frame(self);
             self.shell.touch_chrome_rest();
+            let k = self.docx.as_mut().and_then(|d| d.caret_json()).or(k);
             let mut payload =
                 serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
                     .unwrap_or_else(|_| serde_json::json!({}));

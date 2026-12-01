@@ -410,11 +410,54 @@ impl DocxState {
         }
     }
 
+    /// View block id for host block `bi`. `refresh_view` re-opens the saved bytes,
+    /// which re-numbers blocks (`p7` instead of `p6-s1`), so view lookups use
+    /// `session.model.blocks` when it matches `host.blocks` in length.
+    fn view_block_id(&self, bi: usize) -> String {
+        let edit_len = self.edit.as_ref().map(|e| e.session.host.blocks.len());
+        if edit_len == Some(self.session.model.blocks.len()) {
+            if let Some(id) = self
+                .session
+                .model
+                .blocks
+                .get(bi)
+                .and_then(|b| b.get("id"))
+                .and_then(|v| v.as_str())
+            {
+                return id.to_owned();
+            }
+        }
+        self.block_id(bi)
+    }
+
+    pub(crate) fn block_index_from_view(&self, bid: &str) -> Option<usize> {
+        let edit = self.edit.as_ref()?;
+        let is_para = |b: &Value| b.get("type").and_then(|t| t.as_str()) == Some("paragraph");
+        if self.session.model.blocks.len() == edit.session.host.blocks.len() {
+            if let Some(bi) = self
+                .session
+                .model
+                .blocks
+                .iter()
+                .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid) && is_para(b))
+            {
+                if edit.session.host.blocks.get(bi).is_some_and(is_para) {
+                    return Some(bi);
+                }
+            }
+        }
+        edit.session
+            .host
+            .blocks
+            .iter()
+            .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid) && is_para(b))
+    }
+
     /// `[block id, chars before the caret, chars in the paragraph]` for the loader's caret overlay.
     pub fn caret_json(&mut self) -> Option<serde_json::Value> {
         let (bi, off, text) = self.caret_paragraph()?;
         Some(serde_json::json!([
-            self.block_id(bi),
+            self.view_block_id(bi),
             text[..off].chars().count(),
             text.chars().count()
         ]))
@@ -437,13 +480,10 @@ impl DocxState {
         shown_before: usize,
         shown_total: usize,
     ) -> bool {
-        let Some(edit) = self.edit.as_ref() else {
+        let Some(bi) = self.block_index_from_view(block_id) else {
             return false;
         };
-        let Some(bi) = edit.session.host.blocks.iter().position(|b| {
-            b.get("id").and_then(|v| v.as_str()) == Some(block_id)
-                && b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-        }) else {
+        let Some(edit) = self.edit.as_ref() else {
             return false;
         };
         let text = paragraph_text(&edit.session.host.blocks[bi]);
@@ -463,11 +503,8 @@ impl DocxState {
 
     /// Convert a view position `(block_id, shown_before, shown_total)` to `(block_index, byte_offset)`.
     fn view_to_block(&self, bid: &str, shown: usize, total: usize) -> Option<(usize, usize)> {
+        let bi = self.block_index_from_view(bid)?;
         let edit = self.edit.as_ref()?;
-        let bi = edit.session.host.blocks.iter().position(|b| {
-            b.get("id").and_then(|v| v.as_str()) == Some(bid)
-                && b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-        })?;
         let text = paragraph_text(&edit.session.host.blocks[bi]);
         let n = text.chars().count();
         let chars = shown.saturating_sub(total.saturating_sub(n)).min(n);

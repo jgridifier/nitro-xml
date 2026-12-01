@@ -19,8 +19,24 @@
   and full/embedded modes. Selector renames/removals require a breaking release (#574).
 - Six self-generated MIT fixtures from Python/npm Office generators, real browser
   edit/save/reopen checks, and a strict-CSP host sample with request allowlisting (#570).
-
+- **Real text-range selection in Word body and PowerPoint text boxes** (#561).
+  `getSelection()` now returns `collapsed: false` with `text` and `start`/`end`
+  offsets for drag, Shift+Arrow, double-click (word), and triple-click (paragraph)
+  selections in `<nitro-docx>`. In `<nitro-pptx>`, dragging or using Shift+Arrow
+  inside a text box fills `textRange: { text, start, end }` and sets `collapsed: false`.
+  Typing or paste replaces the selection; Backspace/Delete removes it; Undo restores.
+  Visible highlight overlay uses `Range.getClientRects()` with no simulated selection.
+  The caret-only / clicked-shape-only restriction from v0.2.0 is lifted.
 ## 0.2.0 — 2026-11-20
+
+- **docx repaint after edit**: typed text now appears in the rendered page of a
+  multi-page Word document immediately after typing (#593). The root cause was
+  `refresh_view` opening a fresh view on the edited bytes and then
+  `flush_pending_body` re-loading from the original (pre-edit) handle bytes,
+  wiping the edit from the view session. Fix: eagerly complete the deferred body
+  parse inside `refresh_view` using the edited bytes so the deferred load never
+  fires with the wrong bytes. Covered by a new Playwright e2e check that
+  asserts the typed sentinel is visible in a rendered span.
 
 - `getSelection()` payloads (Part of #561). XLSX returns the stored values of
   the selected range (numbers stay numbers, capped at 10,000 cells with
@@ -41,7 +57,7 @@
 - In Word and PowerPoint, `getSelection()` returns the caret or the clicked shape
   only, with `collapsed: true` and no selected text range. Text-range selection
   is tracked in #561.
-- In multi-page Word documents, typed text is saved but does not repaint (#593).
+- ~~In multi-page Word documents, typed text is saved but does not repaint~~ — fixed (#593).
 - The host-API browser checks (`scripts/ci/host_api_e2e.sh`) do not run in CI yet;
   the `ci.yml` job is pending. For this release they were run once on the
   tagged commit and passed (see #575).

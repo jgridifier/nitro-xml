@@ -190,10 +190,7 @@ pub fn paint<I: StringIntern>(
         let w = metrics.col_width(*col);
         let left = metrics.col_left(*col) + if frozen { scroll_x } else { 0 };
         let screen_left = sizes.w + left - scroll_x;
-        if !frozen
-            && (screen_left + w < sizes.w + frozen_w
-                || screen_left > viewport.width)
-        {
+        if !frozen && (screen_left + w < sizes.w + frozen_w || screen_left > viewport.width) {
             continue;
         }
         buf.create_element(id, div, HDR_COL_ID);
@@ -222,10 +219,7 @@ pub fn paint<I: StringIntern>(
         let h = metrics.row_height(*row);
         let top = metrics.row_top(*row) + if frozen { scroll_y } else { 0 };
         let screen_top = sizes.h + top - scroll_y;
-        if !frozen
-            && (screen_top + h < sizes.h + frozen_h
-                || screen_top > viewport.height)
-        {
+        if !frozen && (screen_top + h < sizes.h + frozen_h || screen_top > viewport.height) {
             continue;
         }
         buf.create_element(id, div, HDR_ROW_ID);

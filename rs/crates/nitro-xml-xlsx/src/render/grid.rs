@@ -115,18 +115,60 @@ pub fn paint_frame<I: StringIntern>(
     let origin_y = metrics.row_top(viewport.frozen_rows) + viewport.scroll_y;
     // Same boxes and plane origins as GridGeometry.box/origin in upstream.
     for (base, class, x, y, w, h, ox, oy) in [
-        (Q_MAIN_ID, "xg-q xg-q-main", sizes.w + frozen_w, sizes.h + frozen_h, cells_w - frozen_w, cells_h - frozen_h, origin_x, origin_y),
-        (Q_TOP_ID, "xg-q xg-q-top", sizes.w + frozen_w, sizes.h, cells_w - frozen_w, frozen_h, origin_x, 0),
-        (30, "xg-q xg-q-left", sizes.w, sizes.h + frozen_h, frozen_w, cells_h - frozen_h, 0, origin_y),
-        (40, "xg-q xg-q-corner", sizes.w, sizes.h, frozen_w, frozen_h, 0, 0),
+        (
+            Q_MAIN_ID,
+            "xg-q xg-q-main",
+            sizes.w + frozen_w,
+            sizes.h + frozen_h,
+            cells_w - frozen_w,
+            cells_h - frozen_h,
+            origin_x,
+            origin_y,
+        ),
+        (
+            Q_TOP_ID,
+            "xg-q xg-q-top",
+            sizes.w + frozen_w,
+            sizes.h,
+            cells_w - frozen_w,
+            frozen_h,
+            origin_x,
+            0,
+        ),
+        (
+            30,
+            "xg-q xg-q-left",
+            sizes.w,
+            sizes.h + frozen_h,
+            frozen_w,
+            cells_h - frozen_h,
+            0,
+            origin_y,
+        ),
+        (
+            40,
+            "xg-q xg-q-corner",
+            sizes.w,
+            sizes.h,
+            frozen_w,
+            frozen_h,
+            0,
+            0,
+        ),
     ] {
-        if (w <= 0 || h <= 0) && base != Q_MAIN_ID { continue; }
+        if (w <= 0 || h <= 0) && base != Q_MAIN_ID {
+            continue;
+        }
         buf.create_element(base, div, ROOT_ID);
         buf.set_attr(base, keys.class, intern.intern(class));
         place_style_attr(buf, intern, keys, base, x, y, w, h);
         buf.create_element(base + 1, div, base);
         buf.set_attr(base + 1, keys.class, intern.intern("xg-plane"));
-        buf.set_style(base + 1, keys.transform, intern_translate3d(intern, -ox, -oy));
+        buf.set_style(
+            base + 1,
+            keys.transform,
+            intern_translate3d(intern, -ox, -oy),
+        );
         for (offset, class) in [(2, "xg-lines"), (3, "xg-cells"), (4, "xg-overlay")] {
             buf.create_element(base + offset, div, base + 1);
             buf.set_attr(base + offset, keys.class, intern.intern(class));

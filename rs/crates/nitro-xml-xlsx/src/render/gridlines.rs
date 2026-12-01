@@ -6,7 +6,7 @@ use nitro_xml_render::command_buffer::CommandBuffer;
 use crate::intern::StringIntern;
 use crate::model::ActiveWorksheet;
 use crate::render::geometry::header_sizes;
-use crate::render::grid::{LINES_ID, LINES_TOP_ID, LINES_LEFT_ID, LINES_CORNER_ID};
+use crate::render::grid::{LINES_CORNER_ID, LINES_ID, LINES_LEFT_ID, LINES_TOP_ID};
 use crate::render::paint_encode::{place_style_attr, ChromeKeys};
 use crate::render::viewport::visible_cells_for_host;
 use crate::render::GridPaintViewport;

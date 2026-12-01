@@ -854,7 +854,11 @@ fn paint_edit_overlay_body<I: StringIntern>(
     set_attr_v(buf, intern, EDITOR_LIST, keys.class, "xg-edit-list");
     set_style_v(buf, intern, EDITOR_LIST, keys.position, "absolute");
     buf.set_style(EDITOR_LIST, keys.left, intern_px(intern, left + list_off_x));
-    buf.set_style(EDITOR_LIST, keys.top, intern_px(intern, top + h + list_off_y));
+    buf.set_style(
+        EDITOR_LIST,
+        keys.top,
+        intern_px(intern, top + h + list_off_y),
+    );
     set_style_v(
         buf,
         intern,

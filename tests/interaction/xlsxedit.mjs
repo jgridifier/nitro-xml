@@ -21,7 +21,7 @@ const nameBox = (page) =>
 	inEl(page, 'xlsx', (el, sr) => sr.querySelector('.xfb-name')?.textContent?.trim() ?? '');
 const activeBox = (page) =>
 	inEl(page, 'xlsx', (el, sr) => {
-		const a = sr.querySelector('.xg-active:not([hidden])');
+		const a = sr.querySelector('.xg-outline:not([hidden])');
 		if (!a) return null;
 		const r = a.getBoundingClientRect();
 		return { x: r.x, y: r.y, w: r.width, h: r.height };
@@ -226,7 +226,7 @@ const CHECKS = [
 		// leaves the painted selection, name box and formula bar on the paste target,
 		// and typed values go into the model but never appear on screen. The worker-side
 		// selection stays correct throughout, so this reads the PAINTED state (the
-		// .xg-active outline, the .xfb-name box, the painted cell text), not ui.selection.
+		// .xg-outline (single-cell selections have no .xg-active), the .xfb-name box, the painted cell text), not ui.selection.
 		fn: async (page) => {
 			const g = await settledGrid(page);
 			const [b2, f2, d7] = [at(g, 1, 1), at(g, 5, 1), at(g, 3, 6)];
@@ -250,7 +250,7 @@ const CHECKS = [
 				const b = await activeBox(page);
 				return b && d7.x >= b.x - 1 && d7.x <= b.x + b.w + 1 && d7.y >= b.y - 1 && d7.y <= b.y + b.h + 1 ? b : null;
 			});
-			if (!box) return `after paste, the painted .xg-active outline never moved to D7 (still ${JSON.stringify(await activeBox(page))})`;
+			if (!box) return `after paste, the painted .xg-outline never moved to D7 (still ${JSON.stringify(await activeBox(page))})`;
 			// Type 99, Enter: the typed value must appear on screen, not just in the model.
 			await page.keyboard.type('99');
 			await page.keyboard.press('Enter');

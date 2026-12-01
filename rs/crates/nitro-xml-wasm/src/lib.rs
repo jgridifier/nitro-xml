@@ -27,6 +27,7 @@ mod office_edit;
 mod pptx;
 mod pptx_drag;
 mod pptx_edit;
+mod save;
 mod shell;
 mod text;
 mod transport;

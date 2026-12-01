@@ -364,6 +364,9 @@ if (!this._d?.save) throw new Error("no document");
 return await this._d.save();
 } catch (e) { this._fail(e); throw e; }
 }
+async saveAs() {
+return (await import("./lazy/download.js")).saveAs(this);
+}
 async download(name) {
 const bytes = await this.save();
 this.dispatchEvent(new CustomEvent("nitro-save", { detail: bytes, bubbles: !0 }));

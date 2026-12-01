@@ -84,6 +84,12 @@ export class DocumentSession {
 export function createJournal(...args: unknown[]): unknown;
 /** Size errors retain existing codes; limits are bytes, entry counts, or compression ratios.
  * NITRO_TIMEOUT uses milliseconds. */
+export interface NitroSaveResult {
+  blob: Blob;
+  name: string;
+  type: string;
+}
+
 export interface NitroError extends Error {
   code?: string;
   limit?: number;
@@ -198,6 +204,8 @@ export type NitroHyperlinkEvent = CustomEvent<NitroHyperlinkDetail>;
 /** Emits nitro-hyperlink with NitroHyperlinkDetail. Stable data-testid selectors are
  * documented in the package README Host API section; renames/removals are breaking. */
 export class ShellViewerElement extends ViewerElement {
+  /** Save using the opened filename and OOXML MIME type. Pending-input semantics match save(). */
+  saveAs(): Promise<NitroSaveResult>;
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
   /**

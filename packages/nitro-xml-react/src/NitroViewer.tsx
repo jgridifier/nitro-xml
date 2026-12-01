@@ -31,6 +31,7 @@ export type NitroViewerHandle = {
   /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
   element: HTMLElement | null;
   save: () => Promise<Uint8Array>;
+  saveAs: () => Promise<import("nitro-xml/loader").NitroSaveResult>;
   applyEdit: (spec: string | object) => Promise<string>;
 };
 
@@ -121,6 +122,17 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           throw error;
         }
         return el.save();
+      },
+      async saveAs() {
+        const el = elRef.current as import("nitro-xml/loader").NitroDocxElement | null;
+        if (!el) {
+          const error = Object.assign(new Error("NitroViewer: not ready"), {
+            name: "NitroError", code: "no_document",
+          });
+          onErrorRef.current?.(error);
+          throw error;
+        }
+        return el.saveAs();
       },
       async applyEdit(spec) {
         const el = elRef.current as HTMLElement & {

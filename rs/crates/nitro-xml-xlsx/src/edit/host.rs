@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use nitro_xml_opc::edit::{EditHost, EditScope, HostSnapshot};
 use serde_json::{json, Map, Value};
 
+use crate::cf::author::{self as cf_author, CfOp};
 use crate::model::{
     ActiveWorksheet, CellAddress, CellRange, ColumnInfo, DataValidation, DefinedName, DumpCell,
     DumpCellValue, FreezePane, HyperlinkInfo, RowInfo, SheetSelection, SheetView, WorkbookSlice,
@@ -51,6 +52,10 @@ pub struct XlsxHost {
     /// Row/column shifts applied since open, in order. Save uses this to move
     /// conditional-format `sqref`s that are still copied from the source part.
     pub axis_shifts: Vec<AxisShiftRecord>,
+    /// Conditional-format model per sheet id as opened, kept once a sheet is first authored.
+    pub cf_base: BTreeMap<u32, Vec<crate::model::ConditionalFormat>>,
+    /// Authored conditional-format edits per sheet id, applied over `cf_base` and at save.
+    pub cf_ops: BTreeMap<u32, Vec<CfOp>>,
     /// Parsed references per formula text, for the stale scan.
     ref_cache: crate::write::RefCache,
     /// Charts made by Insert Chart this session (#606); save writes them as chart parts.
@@ -113,6 +118,8 @@ impl XlsxHost {
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
+            cf_base: BTreeMap::new(),
+            cf_ops: BTreeMap::new(),
             ref_cache: Default::default(),
             charts: Vec::new(),
             next_chart_id: 1,
@@ -140,6 +147,8 @@ impl XlsxHost {
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
+            cf_base: BTreeMap::new(),
+            cf_ops: BTreeMap::new(),
             ref_cache: Default::default(),
             charts: Vec::new(),
             next_chart_id: 1,
@@ -229,6 +238,68 @@ impl XlsxHost {
         for (sheet, row, col) in stale {
             self.stale.entry(sheet).or_default().insert((row, col));
         }
+    }
+
+    /// Author one conditional-format edit on the sheet at `index`: the painter's model and the
+    /// ops saved with the part change together. On error nothing changes.
+    pub fn cf_apply(&mut self, index: u32, op: CfOp) -> Result<(), String> {
+        let sheet = self.sheet(index)?;
+        let id = sheet.sheet_id;
+        let base = match self.cf_base.get(&id) {
+            Some(base) => base.clone(),
+            None => sheet.conditional_formats.clone(),
+        };
+        let mut ops = self.cf_ops.get(&id).cloned().unwrap_or_default();
+        ops.push(op);
+        let blocks = cf_author::apply_ops(&base, &ops)?;
+        self.cf_base.entry(id).or_insert(base);
+        self.cf_ops.insert(id, ops);
+        self.sheet_mut(index)?.conditional_formats = blocks;
+        self.dirty_sheets.insert(index);
+        Ok(())
+    }
+
+    /// Snapshot of the authored edits, keyed by sheet id.
+    fn cf_ops_json(&self) -> Value {
+        Value::Object(
+            self.cf_ops
+                .iter()
+                .map(|(id, ops)| {
+                    (
+                        id.to_string(),
+                        Value::Array(ops.iter().map(CfOp::to_json).collect()),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// Restore authored edits from a snapshot and rebuild each edited sheet's model from them.
+    fn apply_cf_ops_json(&mut self, v: Option<&Value>) -> Result<(), String> {
+        let empty = serde_json::Map::new();
+        let snap = v.and_then(|x| x.as_object()).unwrap_or(&empty);
+        let mut ops_by_id: BTreeMap<u32, Vec<CfOp>> = BTreeMap::new();
+        for (key, list) in snap {
+            let id: u32 = key.parse().map_err(|_| format!("bad cf sheet id {key}"))?;
+            let list = list.as_array().ok_or("cf ops must be an array")?;
+            ops_by_id.insert(
+                id,
+                list.iter().map(CfOp::from_json).collect::<Result<_, _>>()?,
+            );
+        }
+        let ids: Vec<u32> = self.cf_base.keys().copied().collect();
+        for id in ids {
+            let ops = ops_by_id.remove(&id).unwrap_or_default();
+            let blocks = cf_author::apply_ops(&self.cf_base[&id], &ops)?;
+            if let Some(sheet) = self.sheets.iter_mut().find(|s| s.sheet_id == id) {
+                sheet.conditional_formats = blocks;
+            }
+            self.cf_ops.insert(id, ops);
+        }
+        if let Some(id) = ops_by_id.keys().next() {
+            return Err(format!("cf ops for sheet {id} that was never authored"));
+        }
+        Ok(())
     }
 
     pub fn sheet_mut(&mut self, index: u32) -> Result<&mut ActiveWorksheet, String> {
@@ -441,6 +512,7 @@ impl XlsxHost {
         }
         json!({
             "kind": "cells",
+            "cfOps": self.cf_ops_json(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
             "cellPatches": patches,
@@ -461,6 +533,7 @@ impl XlsxHost {
     }
 
     fn apply_cells_scope_json(&mut self, v: &Value) -> Result<(), String> {
+        self.apply_cf_ops_json(v.get("cfOps"))?;
         if let Some(styles) = v.get("styles").and_then(|x| x.as_array()) {
             self.workbook.styles = styles
                 .iter()
@@ -644,6 +717,7 @@ impl XlsxHost {
             );
         }
         json!({
+            "cfOps": self.cf_ops_json(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
             "definedNames": self.workbook.defined_names.iter().map(|n| n.to_json()).collect::<Vec<_>>(),
@@ -688,6 +762,7 @@ impl XlsxHost {
     }
 
     fn apply_state_json(&mut self, v: &Value) -> Result<(), String> {
+        let cf_ops = v.get("cfOps");
         let styles = v
             .get("styles")
             .and_then(|x| x.as_array())
@@ -833,6 +908,7 @@ impl XlsxHost {
             restored.push(ws);
         }
         self.sheets = restored;
+        self.apply_cf_ops_json(cf_ops)?;
         self.workbook.sheets = self
             .sheets
             .iter()

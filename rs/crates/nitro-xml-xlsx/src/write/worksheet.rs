@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use nitro_xml_opc::xml::ns;
 
+use crate::cf::author::{max_priority, rewrite_blocks, CfOp};
 use crate::edit::shift::{rewrite_carried_sqrefs, AxisShift};
 use crate::model::ActiveWorksheet;
 
@@ -80,6 +81,9 @@ pub struct SheetWriteExtra<'a> {
     pub dynamic_used: &'a mut bool,
     /// Relationship id of a drawing part the writer just created for this sheet.
     pub new_drawing_rid: Option<&'a str>,
+    /// Authored conditional-format edits for this sheet, with the `dxfId` of the first styled one.
+    pub cf_ops: &'a [CfOp],
+    pub cf_first_dxf: usize,
 }
 
 pub fn worksheet_xml(
@@ -89,7 +93,7 @@ pub fn worksheet_xml(
     strings: &mut SharedStringTable,
     source_xml: Option<&str>,
     extra: SheetWriteExtra<'_>,
-) -> String {
+) -> Result<String, String> {
     let mut generated: HashMap<&str, String> = HashMap::new();
     generated.insert("dimension", dimension_xml(sheet));
     generated.insert("sheetViews", sheet_views_xml(sheet, tab_selected));
@@ -114,6 +118,12 @@ pub fn worksheet_xml(
     let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
     for (name, xml) in source {
         grouped.entry(name).or_default().push(xml);
+    }
+    if !extra.cf_ops.is_empty() {
+        let carried = grouped.remove("conditionalFormatting").unwrap_or_default();
+        let base_priority = source_xml.map(max_priority).unwrap_or(0);
+        let blocks = rewrite_blocks(carried, extra.cf_ops, extra.cf_first_dxf, base_priority)?;
+        grouped.insert("conditionalFormatting".to_owned(), blocks);
     }
     let mut body = String::new();
     for name in ORDER {
@@ -140,12 +150,12 @@ pub fn worksheet_xml(
             }
         }
     }
-    format!(
+    Ok(format!(
         "{XML_HEADER}<worksheet xmlns=\"{}\" xmlns:r=\"{}\" xmlns:mc=\"{}\" mc:Ignorable=\"x14ac xr xr2 xr3\" xmlns:x14ac=\"{}\" xmlns:xr=\"{}\" xmlns:xr2=\"{NS_XR2}\" xmlns:xr3=\"{NS_XR3}\">{body}</worksheet>",
         ns::X,
         ns::R,
         ns::MC,
         ns::X14AC,
         ns::XR,
-    )
+    ))
 }

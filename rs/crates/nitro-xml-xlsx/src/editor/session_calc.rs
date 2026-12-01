@@ -181,6 +181,24 @@ impl SessionCalculator {
         self.finish(host);
     }
 
+    /// Compute formula values on open (#680): every formula when the workbook asks for
+    /// `fullCalcOnLoad`, otherwise only formulas without a cached value. Writes results
+    /// into the host without marking anything dirty, so an unedited save still returns
+    /// the original bytes (#68).
+    pub fn calculate_on_open(&mut self, host: &mut XlsxHost) {
+        if !self.enabled {
+            return;
+        }
+        if host.workbook.full_calc_on_load == Some(true) {
+            self.full(host);
+        } else {
+            self.stale_graph = false;
+            self.dirty.clear();
+            self.engine.recalculate_unvalued();
+            self.finish(host);
+        }
+    }
+
     /// Calculate Now: dirty cells since the last calculation, or everything when `full`.
     pub fn now(&mut self, host: &mut XlsxHost, full: bool) {
         if !self.enabled {
@@ -286,6 +304,20 @@ fn hint_for(step: &EditorStep, mode: StepMode) -> Option<CalcHint> {
 
 fn is_manual(host: &XlsxHost) -> bool {
     host.workbook.calc_mode.as_deref() == Some("manual")
+}
+
+/// Whether opening `host` should compute formulas before first paint (#680): the
+/// workbook asks for `fullCalcOnLoad`, or a formula cell has no cached value.
+pub fn needs_open_calc(host: &XlsxHost) -> bool {
+    if host.workbook.full_calc_on_load == Some(true) {
+        return true;
+    }
+    host.sheets.iter().any(|sheet| {
+        sheet
+            .cells
+            .iter()
+            .any(|cell| cell.formula.is_some() && matches!(cell.value, DumpCellValue::Null))
+    })
 }
 
 /// Iteration settings and the 1904 date system. A change recalculates everything.
@@ -506,6 +538,12 @@ mod tests {
         fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
     }
 
+    fn openpyxl_fixture() -> Vec<u8> {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/openpyxl.xlsx");
+        fs::read(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()))
+    }
+
     fn cell_value(host: &XlsxHost, row: u32, col: u32) -> DumpCellValue {
         host.sheets[0]
             .cells
@@ -542,6 +580,52 @@ mod tests {
             matches!(cell_value(&host, 0, 2), DumpCellValue::Number(n) if n == 3.0),
             "Calculate Now must publish =1+2 as 3, got {:?}",
             cell_value(&host, 0, 2)
+        );
+    }
+
+    #[test]
+    fn catches_open_calc_filling_formula_without_cached_value_without_dirtying() {
+        // Catches: formulas without a cached value (openpyxl output, fullCalcOnLoad) opening blank (#680).
+        let bytes = openpyxl_fixture();
+        let mut host = XlsxHost::open(&bytes).expect("open");
+        assert!(
+            matches!(cell_value(&host, 2, 1), DumpCellValue::Null),
+            "precondition: B3 has no cached value"
+        );
+        assert!(
+            needs_open_calc(&host),
+            "fixture must trigger open-time calc"
+        );
+        let mut calc = SessionCalculator::from_host(&host);
+        calc.calculate_on_open(&mut host);
+        assert!(
+            matches!(cell_value(&host, 2, 1), DumpCellValue::Number(n) if n == 42.0),
+            "B3 must compute SUM(B2:B2) to 42 on open, got {:?}",
+            cell_value(&host, 2, 1)
+        );
+        assert!(
+            !host.is_dirty(),
+            "open-time calc must not mark the host dirty (unedited save stays lossless, #68)"
+        );
+    }
+
+    #[test]
+    fn catches_open_calc_without_full_calc_on_load_filling_only_unvalued() {
+        // Catches: open-time calc without fullCalcOnLoad recomputing valued formulas (#680).
+        let bytes = openpyxl_fixture();
+        let mut host = XlsxHost::open(&bytes).expect("open");
+        // Same formulas, no fullCalcOnLoad: only the unvalued leg may run.
+        host.workbook.full_calc_on_load = None;
+        assert!(
+            needs_open_calc(&host),
+            "unvalued B3 must still trigger open-time calc"
+        );
+        let mut calc = SessionCalculator::from_host(&host);
+        calc.calculate_on_open(&mut host);
+        assert!(
+            matches!(cell_value(&host, 2, 1), DumpCellValue::Number(n) if n == 42.0),
+            "B3 must compute SUM(B2:B2) to 42 on open, got {:?}",
+            cell_value(&host, 2, 1)
         );
     }
 }

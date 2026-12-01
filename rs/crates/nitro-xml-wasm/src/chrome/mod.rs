@@ -174,11 +174,12 @@ impl EditorChrome {
         &self,
         event: &KeyEventLike<'_>,
         mac: bool,
+        format: &str,
     ) -> Option<shortcut::ShortcutMatch> {
         if !self.loaded || self.read_only {
             return None;
         }
-        find_shortcut(event, mac).map(|s| shortcut::ShortcutMatch {
+        find_shortcut(event, mac, format).map(|s| shortcut::ShortcutMatch {
             command: s.command,
             action: s.action,
         })

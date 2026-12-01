@@ -54,6 +54,8 @@ pub struct PptxState {
     pub(crate) live: Vec<nitro_xml_pptx::render::SelectionBox>,
     /// Edit specs queued by a finished drag; `process_frame` applies them.
     pub(crate) pending_edits: Vec<String>,
+    /// Smart guides for the move in progress.
+    pub(crate) guides: Vec<nitro_xml_pptx::render::Guide>,
     /// Character-level text caret within a shape text box (#561).
     pub(crate) text_caret: Option<PptxTextCaret>,
     /// Last coalescible edit (typing / deleting), see `pptx_edit`.
@@ -93,6 +95,7 @@ impl PptxState {
             drag: None,
             live: Vec::new(),
             pending_edits: Vec::new(),
+            guides: Vec::new(),
             text_caret: None,
             typing: None,
         })
@@ -199,6 +202,7 @@ impl PptxState {
             viewport_h: self.viewport_h,
             selected_ids: self.selected_ids.clone(),
             live: self.live.clone(),
+            guides: self.guides.clone(),
             handles: self.interactive,
         }
     }

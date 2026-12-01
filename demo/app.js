@@ -18,18 +18,6 @@ const LOADER = "./nitro-xml/loader/";
 // Editing is on for every format whose editor is wired through the WASM handle.
 const EDITABLE = { xlsx: true, docx: true, pptx: true };
 
-async function injectXlsxGridCss(host) {
-  if (!host?.shadowRoot) return;
-  const { GRID_CSS } = await import("./xlsx-grid-css.js");
-  let style = host.shadowRoot.querySelector('style[data-demo="grid"]');
-  if (!style) {
-    style = document.createElement("style");
-    style.dataset.demo = "grid";
-    host.shadowRoot.appendChild(style);
-  }
-  style.textContent = GRID_CSS;
-}
-
 export async function boot(opts) {
   const format = opts.format;
   let mode = opts.mode === "embedded" ? "embedded" : "full";
@@ -74,7 +62,6 @@ export async function boot(opts) {
   }
 
   async function settlePaint(el) {
-    if (format === "xlsx") await injectXlsxGridCss(el);
     // Match visual harness: push Resize then tick so print/slide layout paints.
     const d = el.document;
     if (d) {

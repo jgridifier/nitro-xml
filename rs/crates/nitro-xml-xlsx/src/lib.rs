@@ -40,6 +40,7 @@ pub mod sheet_props;
 pub mod sparklines;
 pub mod style_parts;
 pub mod styles;
+pub mod tab_color;
 pub mod theme;
 pub mod view;
 pub mod workbook;

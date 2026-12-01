@@ -1,0 +1,13 @@
+{
+  "_comment": "Single list of every package that must pass the packaging dry-run gates (npm pack --dry-run, maturin, cargo package -n). Versions come from the repo-root VERSION file. Nothing here is published by CI.",
+  "npm": [
+    { "dir": "nitro-xml", "name": "nitro-xml", "kind": "core" },
+    { "dir": "nitro-xml-react", "name": "@nitro-xml/react", "kind": "wrapper", "needsCore": true, "maxUnpackedBytes": 102400, "peers": { "react": ">=18", "react-dom": ">=18" } },
+    { "dir": "nitro-xml-node", "name": "@nitro-xml/node", "kind": "wrapper", "needsCore": false, "maxUnpackedBytes": 262144 },
+    { "dir": "nitro-xml-server", "name": "@nitro-xml/server", "kind": "wrapper", "needsCore": false, "maxUnpackedBytes": 262144 },
+    { "dir": "nitro-xml-vue", "name": "@nitro-xml/vue", "kind": "wrapper", "needsCore": true, "maxUnpackedBytes": 262144 },
+    { "dir": "nitro-xml-angular", "name": "@nitro-xml/angular", "kind": "wrapper", "needsCore": true, "maxUnpackedBytes": 262144 },
+    { "dir": "nitro-xml-svelte", "name": "@nitro-xml/svelte", "kind": "wrapper", "needsCore": true, "maxUnpackedBytes": 262144 }
+  ],
+  "pypi": { "dir": "python", "name": "nitro-xml" }
+}

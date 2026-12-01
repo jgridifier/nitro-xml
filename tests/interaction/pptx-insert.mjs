@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: MIT
+/**
+ * PowerPoint Insert > Text Box and Insert > Shape on the built pptx-full demo (Chromium), #602.
+ * Run: node tests/interaction/pptx-insert.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
+ *
+ * Catches: Insert > Text Box leaving no caret (typed text lost, empty shape saved); Insert > Shape
+ * dropping a fixed blue rectangle with no gallery, no chosen preset and no click/drag placement.
+ */
+import { createServer } from 'node:http';
+import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
+import { dirname, extname, join, normalize } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { zipEntries } from './lib.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '../..');
+const SITE = join(HERE, 'out/pptx-insert-site');
+const SHOTS = process.env.PPTX_INSERT_SHOTS || '';
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' };
+const EMU = 9525; // one slide px
+
+rmSync(SITE, { recursive: true, force: true });
+mkdirSync(SITE, { recursive: true });
+cpSync(join(ROOT, 'demo'), SITE, { recursive: true });
+rmSync(join(SITE, 'nitro-xml'), { recursive: true, force: true });
+cpSync(join(ROOT, 'packages/nitro-xml/loader'), join(SITE, 'nitro-xml/loader'), { recursive: true, filter: (s) => !s.split(/[/\\]/).includes('test') });
+cpSync(join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
+const server = createServer((req, rsp) => {
+	const f = normalize(join(SITE, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/demo\/?/, '')));
+	try {
+		if (!f.startsWith(SITE) || !statSync(f).isFile()) throw new Error('404');
+		rsp.writeHead(200, { 'content-type': MIME[extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' });
+		createReadStream(f).pipe(rsp);
+	} catch {
+		rsp.writeHead(404).end();
+	}
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}/demo`;
+
+const pw = await import(pathToFileURL(join(ROOT, 'parity/visual/node_modules/playwright/index.mjs')).href);
+const browser = await pw.chromium.launch();
+const failures = [];
+const check = (ok, msg) => ok || failures.push(msg);
+
+try {
+	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+	await page.goto(`${base}/pptx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await page.waitForFunction(() => {
+		const e = document.querySelector('nitro-pptx');
+		return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('[aria-roledescription=slide]');
+	}, null, { timeout: 60_000 });
+	await page.waitForTimeout(400);
+	const slideRect = () =>
+		page.evaluate(() => {
+			const s = document.querySelector('nitro-pptx').shadowRoot.querySelector('[aria-roledescription=slide]');
+			const r = s.getBoundingClientRect();
+			return { x: r.x, y: r.y, k: r.width / s.offsetWidth };
+		});
+	const slideXml = async () => {
+		const bytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-pptx').save())));
+		return zipEntries(bytes)['ppt/slides/slide1.xml']().toString('utf8');
+	};
+	const shot = async (name) => {
+		if (!SHOTS) return;
+		mkdirSync(SHOTS, { recursive: true });
+		await page.screenshot({ path: join(SHOTS, name) });
+	};
+	await page.getByRole('tab', { name: 'Insert', exact: true }).click();
+	const r = await slideRect();
+
+	// Text Box: drag a box, type straight away, no click in between.
+	await page.getByRole('button', { name: 'Text Box', exact: true }).click();
+	await page.mouse.move(r.x + 300, r.y + 120);
+	await page.mouse.down();
+	await page.mouse.move(r.x + 560, r.y + 190, { steps: 4 });
+	await page.mouse.up();
+	await page.waitForTimeout(300);
+	await page.keyboard.type('Box text', { delay: 30 });
+	await page.waitForTimeout(400);
+	await shot('text-box-typing.png');
+	let xml = await slideXml();
+	check(xml.includes('Box text'), 'text typed right after Insert > Text Box is not in the saved slide');
+	const tb = xml.split('<p:sp>').find((s) => s.includes('Box text')) || '';
+	check(/txBox="1"/.test(tb), 'the typed shape is not a text box (txBox)');
+	const m = /<a:off x="(\d+)" y="(\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"/.exec(tb);
+	if (m) {
+		const [x, y, w, h] = m.slice(1).map((v) => (+v / EMU) * 1);
+		const near = (a, b) => Math.abs(a - b) <= 3;
+		check(near(x, 300 / r.k) && near(y, 120 / r.k) && near(w, 260 / r.k) && near(h, 70 / r.k), `text box not placed where dragged: ${[x, y, w, h].map(Math.round)}`);
+	} else check(false, 'text box has no xfrm');
+
+	// Shape gallery: it lists the presets and Oval is placed by dragging.
+	await page.getByRole('button', { name: 'Shape', exact: true }).click();
+	const items = await page.getByRole('menuitem').allTextContents();
+	await shot('shape-gallery.png');
+	for (const want of ['Rectangle', 'Rounded Rectangle', 'Oval', 'Right Arrow']) check(items.includes(want), `shape gallery lacks ${want}: ${items}`);
+	await page.getByRole('menuitem', { name: 'Oval', exact: true }).click();
+	await page.mouse.move(r.x + 120, r.y + 300);
+	await page.mouse.down();
+	await page.mouse.move(r.x + 320, r.y + 400, { steps: 4 });
+	await page.mouse.up();
+	await page.waitForTimeout(300);
+	xml = await slideXml();
+	check(/prst="ellipse"/.test(xml), 'Oval was not saved as an ellipse');
+
+	// Rounded rectangle by a plain click: default size at the click, and a second insert gets its own id.
+	await page.getByRole('button', { name: 'Shape', exact: true }).click();
+	await page.getByRole('menuitem', { name: 'Rounded Rectangle', exact: true }).click();
+	await page.mouse.click(r.x + 700, r.y + 300);
+	await page.waitForTimeout(300);
+	await shot('shapes-placed.png');
+	xml = await slideXml();
+	const rr = xml.split('<p:sp>').find((s) => s.includes('prst="roundRect"')) || '';
+	const sz = /<a:ext cx="(\d+)" cy="(\d+)"/.exec(rr);
+	check(!!sz && Math.round(+sz[1] / EMU) === 200 && Math.round(+sz[2] / EMU) === 120, `click did not drop the default 200x120 shape: ${sz && sz.slice(1)}`);
+	const ids = [...xml.matchAll(/<p:cNvPr id="(\d+)"/g)].map((x) => x[1]);
+	check(new Set(ids).size === ids.length, `duplicate shape ids on the slide: ${ids}`);
+} finally {
+	await browser.close();
+	server.close();
+}
+if (failures.length) {
+	console.error('FAIL pptx insert:\n  ' + failures.join('\n  '));
+	process.exit(1);
+}
+console.log('ok pptx insert: text box types, shape gallery places by drag and click');

@@ -112,7 +112,13 @@ export class WorkerDocument {
   save(): Promise<Uint8Array>;
   applyEdit(spec: string): Promise<string>;
   editorKey(ev: unknown, mac?: boolean): Promise<string>;
-  /** Resolves after first editable paint + soft-share unlock (no-op when read-only). */
+  /**
+   * Resolves only after the full parse completes (no-op when read-only). Until then
+   * `applyEdit` rejects with `NitroError` code `edit_not_ready` and the viewer shows a
+   * `data-testid="readonly-hint"` notice. Hosts can observe the open phases through the
+   * bubbling, composed `nitro-first-paint` (grid content painted) and `nitro-parse-complete`
+   * (edit-ready) events, dispatched in that order.
+   */
   whenEditReady(): Promise<void>;
 }
 

@@ -1059,7 +1059,10 @@ mod tests {
 
         let w_before = col_width(&session, 1);
         session
-            .apply_raw("setColumnWidth", serde_json::json!({"sheet": 0, "cols": [1], "width": 22.4}))
+            .apply_raw(
+                "setColumnWidth",
+                serde_json::json!({"sheet": 0, "cols": [1], "width": 22.4}),
+            )
             .expect("setColumnWidth must succeed");
         let w_after = col_width(&session, 1);
         assert!(
@@ -1077,16 +1080,26 @@ mod tests {
                     .any(|c| c.min <= 1 && c.max >= 1 && c.custom_width == Some(true))
             })
             .unwrap_or(false);
-        assert!(has_custom, "column B must have customWidth=true after setColumnWidth");
+        assert!(
+            has_custom,
+            "column B must have customWidth=true after setColumnWidth"
+        );
         // Undo restores original width.
         let target = nitro_xml_xlsx::editor::SelectionTarget::cell(0, 0, 0);
         session.dispatch_chrome("edit.undo", &target).unwrap();
-        assert_eq!(col_width(&session, 1), w_before, "undo must restore column B width");
+        assert_eq!(
+            col_width(&session, 1),
+            w_before,
+            "undo must restore column B width"
+        );
 
         // Set row 2 (index 1) to 40 points (~53 px at 96 dpi).
         let h_before = row_height(&session, 1);
         session
-            .apply_raw("setRowHeight", serde_json::json!({"sheet": 0, "rows": [1], "height": 40.0}))
+            .apply_raw(
+                "setRowHeight",
+                serde_json::json!({"sheet": 0, "rows": [1], "height": 40.0}),
+            )
             .expect("setRowHeight must succeed");
         let h_after = row_height(&session, 1);
         assert!(

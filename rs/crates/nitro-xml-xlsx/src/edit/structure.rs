@@ -627,7 +627,11 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
             let cols: Vec<u32> = args
                 .get("cols")
                 .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_u64().map(|n| n as u32))
+                        .collect()
+                })
                 .unwrap_or_default();
             let width = args.get("width").and_then(|v| v.as_f64());
             set_column_width(h, sheet, &cols, width)?;
@@ -641,13 +645,18 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
             let rows: Vec<u32> = args
                 .get("rows")
                 .and_then(|v| v.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_u64().map(|n| n as u32)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_u64().map(|n| n as u32))
+                        .collect()
+                })
                 .unwrap_or_default();
-            let height = args.get("height").and_then(|v| v.as_f64()).ok_or_else(|| {
-                EditError::Other {
-                    message: "setRowHeight: missing height".into(),
-                }
-            })?;
+            let height =
+                args.get("height")
+                    .and_then(|v| v.as_f64())
+                    .ok_or_else(|| EditError::Other {
+                        message: "setRowHeight: missing height".into(),
+                    })?;
             set_row_height(h, sheet, &rows, height)?;
             Ok(ChangeSet::new(ChangeKind::Structure, "setRowHeight").with_sheet(sheet))
         }),

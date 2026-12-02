@@ -404,12 +404,21 @@ mod tests {
         use crate::view::metrics::{create_grid_metrics, GridMetricsOptions};
         let bytes = cells_1k();
         let mut session = EditorSession::open(&bytes).expect("open");
-        let w_before = create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default()).col_width(1);
+        let w_before =
+            create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default())
+                .col_width(1);
         session
-            .apply_raw("setColumnWidth", serde_json::json!({"sheet": 0, "cols": [1], "width": 22.4}))
+            .apply_raw(
+                "setColumnWidth",
+                serde_json::json!({"sheet": 0, "cols": [1], "width": 22.4}),
+            )
             .expect("setColumnWidth must succeed");
-        let w_after = create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default()).col_width(1);
-        assert!(w_after > w_before, "col B must widen: {w_before} -> {w_after}");
+        let w_after = create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default())
+            .col_width(1);
+        assert!(
+            w_after > w_before,
+            "col B must widen: {w_before} -> {w_after}"
+        );
     }
 
     #[test]

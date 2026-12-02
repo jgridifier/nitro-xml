@@ -9,11 +9,12 @@ import { attachTestIds } from "../testids.js";
 import { applyTheme } from "../theme.js";
 import { ICONS } from "./icons.js";
 import { CANVAS_CSS, CSS, SHADOW_CSS } from "./style.js";
-import { QAT, officeCommandHidden, tabsFor } from "./commands.js";
+import { CF_PRESETS, QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { attachThumbDrag } from "./thumb-drag.js";
 import { armPlacement } from "./place.js";
+import { openCfDialog } from "./cf-dialog.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -280,9 +281,14 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     }
     if (t.closest(".dm")) {
       const m = byKey.get(t.dataset.k);
+      const opener = dm._for;
       dropdown(false);
       if (m && m.pl) return void place(m.pl);
       dropdown(false, true);
+      if (m && m.cf) {
+        const presets = CF_PRESETS.filter((x) => !x.cf && !/^home\.cf-clear/.test(x.c)).map((x) => [x.c, x.l]);
+        return void openCfDialog(root, m.cf, presets, (id) => act("cmd", id), opener);
+      }
       return void (m && act("cmd", m.c));
     }
     if (t.dataset.k) {

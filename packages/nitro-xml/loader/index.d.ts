@@ -154,6 +154,15 @@ export type NitroPptxSelection = {
 };
 export type NitroSelection = NitroDocxSelection | NitroXlsxSelection | NitroPptxSelection;
 
+/** Payload of the debounced, bubbling, composed `nitro-edit` CustomEvent (detail). Carries where the
+ * edit landed, never cell values or text. One event per edit burst (trailing 350 ms after the last
+ * key/clipboard/pointer activity); none on load, selection, navigation or `reload()`. */
+export type NitroEditEvent =
+  | { format: "xlsx"; kind: "cell-range"; target: { sheet: string; sheetIndex: number; range: string } }
+  | { format: "docx"; kind: "paragraph-range"; target: { startParagraph: number; endParagraph: number } }
+  | { format: "pptx"; kind: "shape"; target: { slide: number; shapeId: string } };
+export type NitroEditKind = NitroEditEvent["kind"];
+
 export function defineNitroXml(): void;
 export function defineTag(tag: string, ctor: CustomElementConstructor): void;
 /** Emits bubbling, composed `error` CustomEvents with NitroError in detail.
@@ -213,6 +222,8 @@ export class ShellViewerElement extends ViewerElement {
    * Resets to false after `save()` succeeds or a new document is loaded.
    */
   readonly dirty: boolean;
+  /** Emits `nitro-edit` (`CustomEvent<NitroEditEvent>`) after each debounced edit burst; see {@link NitroEditEvent}.
+   * Complements `nitro-change`: that says whether the document is dirty, this says what changed. */
   /**
    * Selection snapshot (#561). DOCX returns the caret position or a text range
    * (`collapsed: false`, `text` filled, `start`/`end` offsets). PPTX returns the

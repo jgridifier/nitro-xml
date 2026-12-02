@@ -340,7 +340,15 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       b && b.setAttribute("aria-expanded", "false");
       return void (focus && b && b.focus());
     }
-    dm.innerHTML = it.m.map((m) => `<button type="button" role="menuitem" tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${esc(m.l)}</button>`).join("");
+    // A mode item whose Rust control carries aria-pressed is a radio: the active mode shows a check.
+    const mode = (m) => (m.c && q(`[data-a="cmd"][data-g="${m.c}"]`)?.getAttribute("aria-pressed")) || null;
+    dm.innerHTML = it.m
+      .map((m) => {
+        const on = mode(m);
+        const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${esc(m.l)}</button>`;
+      })
+      .join("");
     dm.setAttribute("aria-label", it.l);
     const r = btn.getBoundingClientRect();
     const b = root.getBoundingClientRect();

@@ -45,15 +45,38 @@ The host persists returned bytes. `onChange` reports saves, not every keystroke.
 
 ## Props
 
+Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/wrapper-contract.json) (`node scripts/gen-readme-props.mjs`).
+
+<!-- contract:begin -->
 | Prop | Type | Notes |
 |------|------|--------|
 | `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
 | `fileName` | `string` | Required for raw bytes (format from extension) |
-| `editable` | `boolean` | Default `false` (`readonly` on the custom element) |
+| `editable` | `boolean` | Default `false`; toggles live without reopening |
 | `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
-| `onReady` | `(el) => void` | After open + first tick |
-| `onError` | `(error) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, and `part` when available |
-| `onChange` | `(bytes) => void` | `nitro-save` / save path |
+| `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
+| `onReady` | `(el: HTMLElement) => void` | After open + first tick |
+| `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
+| `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
+| `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
+| `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
+| `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
+| `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
+
+Ref handle (`NitroViewerHandle`):
+
+| Member | Type | Notes |
+|--------|------|--------|
+| `element` | `HTMLElement \| null` | Underlying custom element (getter) |
+| `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
+| `applyEdit` | `(spec: string \| object) => Promise<string>` |  |
+| `getSelection` | `() => Promise<NitroSelection \| null>` |  |
+| `getPosition` | `() => NitroPosition` |  |
+| `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
+| `reload` | `(bytes: ArrayBuffer \| Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` |  |
+
+Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).
+<!-- contract:end -->
 
 WASM and custom elements load only inside `useEffect` — safe to import from
 RSC / SSR bundles (no `window` at module top level).

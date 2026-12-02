@@ -126,9 +126,9 @@ let raf = 0;
 // Batches actually sent to the worker (#679). A push only queues an event; the
 // worker has not seen it until a flush runs, so the painted-frame generation in
 // lazy/wp.js counts flushes, not pushes.
-let flushed = 0;
+let f = 0;
 function send(batch) {
-flushed++;
+f++;
 flush(encodeEventBatch(batch));
 }
 function schedule() {
@@ -167,15 +167,15 @@ if (!pending.length) return null;
 const batch = pending;
 pending = [];
 const bytes = encodeEventBatch(batch);
-flushed++;
+f++;
 flush(bytes);
 return bytes;
 },
 get length() {
 return pending.length;
 },
-get flushed() {
-return flushed;
+get f() {
+return f;
 },
 };
 }

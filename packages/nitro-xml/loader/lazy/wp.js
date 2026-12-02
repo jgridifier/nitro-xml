@@ -29,9 +29,9 @@ function isSpreadsheet(doc) {
  * after a paste never took a fresh frame).
  */
 function mutGen(doc) {
-  const flushed =
-    doc._events && typeof doc._events.flushed === "number" ? doc._events.flushed : 0;
-  return (doc._nxMutGen | 0) + flushed;
+  const f =
+    doc._events && typeof doc._events.f === "number" ? doc._events.f : 0;
+  return (doc._nxMutGen | 0) + f;
 }
 
 export function patch(WorkerDocument) {

@@ -110,7 +110,8 @@ break;
 }
 case "measure-results": {
 if (!handle) throw new Error("no document");
-handle.setMeasureResults(msg.widths);
+// A reply for an older take (frames can paint out of order) must not hit the newer batch's length check.
+if (msg.gen === undefined || msg.gen === (self._measureGen | 0)) handle.setMeasureResults(msg.widths);
 self.postMessage({type:"measure-acked",count:msg.widths.length});
 break;
 }
@@ -122,7 +123,7 @@ break;
 }
 case "layout-results": {
 if (!handle) throw new Error("no document");
-handle.setLayoutResults(msg.values);
+if (msg.gen === undefined || msg.gen === (self._layoutGen | 0)) handle.setLayoutResults(msg.values);
 self.postMessage({type:"layout-acked",count:msg.values.length});
 break;
 }

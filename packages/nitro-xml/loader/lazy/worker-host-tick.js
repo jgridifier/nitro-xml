@@ -57,7 +57,7 @@ export async function tickBody(doc) {
     images: doc._images,
     nodes: doc._nodes,
   });
-  doc._queueLayout(layoutReqs, layoutCount || 0);
+  doc._queueLayout(layoutReqs, layoutCount || 0, frame.layoutGen);
   // Refine measures/outlines after apply without blocking first-paint: waitFirstPaint
   // only observes DOM between ticks, so awaiting measure-acked here kept ~0.6s on
   // cells_1m even after apply-before-measure. Fire-and-forget + bounded re-tick.
@@ -75,7 +75,7 @@ export async function tickBody(doc) {
             (i) => (strings && strings[measureReqs.texts[i]]) || "",
           );
           await doc._request("measure-acked", () => {
-            doc._worker.postMessage({ type: "measure-results", widths }, [
+            doc._worker.postMessage({ type: "measure-results", widths, gen: frame.measureGen }, [
               widths.buffer,
             ]);
           });

@@ -61,6 +61,13 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .fm[hidden]{display:none}
 .dm{position:absolute;z-index:30;min-width:176px;max-height:min(70vh,26rem);overflow-y:auto;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .dm[hidden]{display:none}
+.cx{position:absolute;z-index:40;min-width:200px;max-height:min(80vh,32rem);overflow-y:auto;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
+.cx[hidden]{display:none}
+.cx button{all:unset;box-sizing:border-box;display:block;width:100%;padding:6px 14px;font-size:12.5px;cursor:pointer}
+.cx button:hover{background:var(--hov)}
+.cx button:focus-visible{outline:0;background:var(--sel);box-shadow:inset 3px 0 0 var(--acc)}
+.cx button[disabled]{opacity:.45;cursor:default;background:none}
+.cx [role=separator]{height:1px;margin:4px 0;background:var(--bd)}
 .dm button{all:unset;box-sizing:border-box;display:block;width:100%;padding:6px 14px;font-size:12.5px;cursor:pointer}
 .dm button:hover{background:var(--hov)}
 .dm button:focus-visible{outline:0;background:var(--sel);box-shadow:inset 3px 0 0 var(--acc)}

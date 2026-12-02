@@ -14,6 +14,7 @@ import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { attachThumbDrag } from "./thumb-drag.js";
 import { armPlacement } from "./place.js";
+import { mountContextMenu } from "./ctxmenu.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -258,6 +259,7 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     sync();
   };
   const poll = setInterval(watch, 400);
+  const disposeCtx = edit && full ? mountContextMenu({ root, stage, el: o.el, format: o.format, act, ch, after: () => (track && track.touch(), sync()) }) : null;
   watch();
 
   if (o.format === "xlsx" && full) {
@@ -840,6 +842,7 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     ready: () => (over.hidden = true),
     destroy() {
       clearInterval(poll);
+      disposeCtx && disposeCtx();
       track && track.destroy();
       io && io.disconnect();
       thumbSize && thumbSize.disconnect();

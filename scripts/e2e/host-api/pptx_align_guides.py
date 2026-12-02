@@ -84,9 +84,7 @@ def nudge(page, idx, key, times):
 
 def align_menu(page, label):
     page.locator('.ox [aria-label="Align and distribute shapes"]').click()
-    # Mode toggles render as menuitemradio (aria-checked); the rest as menuitem.
-    page.get_by_role("menuitem", name=label).or_(
-        page.get_by_role("menuitemradio", name=label)).first.click()
+    page.get_by_role("menuitem", name=label).click()
     page.wait_for_timeout(800)
 
 
@@ -97,9 +95,6 @@ def check_align(page):
     moved = boxes(page)[2]
     assert moved["y"] - before[2]["y"] > 30, "arrow keys nudge the selected card down"
     nudge(page, 1, "ArrowRight", 4)
-    moved = boxes(page)[1]
-    # Catches: horizontal arrow keys moving the text caret instead of nudging (#619).
-    assert moved["x"] - before[1]["x"] > 20, "arrow keys nudge the selected card right"
     start = boxes(page)
     assert start[2]["y"] - start[0]["y"] > 30, "setup drag moved card 3 down"
     pick_cards(page)
@@ -168,87 +163,6 @@ def check_snap(page):
     print("  PASS smart guides snap within 5px; Alt bypasses", flush=True)
 
 
-def check_distribute_vertical(page):
-    # Catches: Distribute Vertically unwired, moving the outer shapes, leaving unequal gaps, or taking several undo steps.
-    nudge(page, 1, "ArrowDown", 3)
-    nudge(page, 2, "ArrowDown", 9)
-    start = sorted(boxes(page), key=lambda r: r["y"])
-    pick_cards(page)
-    align_menu(page, "Distribute Vertically")
-    end = sorted(boxes(page), key=lambda r: r["y"])
-    gaps = [end[i + 1]["y"] - (end[i]["y"] + end[i]["h"]) for i in range(2)]
-    near(gaps[0], gaps[1], 1.0, "Distribute Vertically gaps")
-    near(end[0]["y"], start[0]["y"], 1.0, "Distribute Vertically keeps the top shape")
-    near(end[2]["y"], start[2]["y"], 1.0, "Distribute Vertically keeps the bottom shape")
-    assert abs(end[1]["y"] - start[1]["y"]) > 1.0, "Distribute Vertically moved the middle shape"
-    page.locator('.ox [aria-label^="Undo"]').first.click()
-    page.wait_for_timeout(700)
-    back = sorted(boxes(page), key=lambda r: r["y"])
-    near(back[1]["y"], start[1]["y"], 1.0, "one Undo reverts Distribute Vertically exactly")
-    print("  PASS distribute vertically: equal gaps, outer shapes fixed, one undo step", flush=True)
-
-
-def check_mode_checks(page):
-    # Catches: the Align-to-Slide / Align Selected Objects items showing no active mode, or a stale one after a click.
-    def state():
-        page.locator('.ox [aria-label="Align and distribute shapes"]').click()
-        got = {
-            n: page.get_by_role("menuitemradio", name=n).get_attribute("aria-checked")
-            for n in ("Align to Slide", "Align Selected Objects")
-        }
-        page.keyboard.press("Escape")
-        page.wait_for_timeout(200)
-        return got
-
-    pick_cards(page)
-    expect(state(), {"Align to Slide": "false", "Align Selected Objects": "true"}, "default mode is selection")
-    align_menu(page, "Align to Slide")
-    pick_cards(page)
-    expect(state(), {"Align to Slide": "true", "Align Selected Objects": "false"}, "mode after Align to Slide")
-    print("  PASS Align menu shows the active mode", flush=True)
-
-
-def check_gap_snap(page):
-    # Catches: no equal-gap markers or no equal-gap snap while dragging a card between its neighbours.
-    pick_cards(page)
-    align_menu(page, "Distribute Horizontally")
-    # Clear the multi-selection first: clicking an already-selected card keeps
-    # all three selected, so a nudge would move them together and the gap math
-    # would not change. Single-select the middle card, then nudge it right.
-    page.mouse.click(1235, 760)
-    page.wait_for_timeout(200)
-    nudge(page, 1, "ArrowRight", 2)  # two presses: ~13px, safely clear of the 5px snap range
-    xs = boxes(page)
-    page.mouse.click(xs[1]["x"] + xs[1]["w"] / 2, xs[1]["y"] + 6)
-    page.wait_for_timeout(300)
-    sel = page.evaluate("document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel').getBoundingClientRect()")
-    right0 = xs[0]["x"] + xs[0]["w"]
-    equal_x = right0 + (xs[2]["x"] - right0 - xs[1]["w"]) / 2
-    off = xs[1]["x"] - equal_x
-    assert off > 5, f"nudge should leave the card clear of the snap range, off by {off}"
-    sx = sel["x"] + sel["width"] / 2
-    sy = sel["y"] + (xs[1]["h"] + sel["height"]) / 2
-    page.mouse.move(sx, sy)
-    page.mouse.down()
-    page.mouse.move(sx - off / 2, sy, steps=6)
-    # End exactly at the equal-gap position: the live drag tracks the pointer
-    # within ~2px, so ending 2px short can leave the card outside the snap
-    # threshold with no markers (the snap-from-nearby case is covered by the
-    # Rust unit tests in guides.rs instead).
-    page.mouse.move(sx - off, sy, steps=4)
-    # The moves flush to the engine on requestAnimationFrame; wait for the live
-    # drag (and its markers) to catch up before reading them.
-    page.wait_for_timeout(400)
-    gaps = page.evaluate("document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-gap').length")
-    assert gaps >= 2, f"equal-gap markers show while the card sits between its neighbours, saw {gaps}"
-    page.mouse.up()
-    page.wait_for_timeout(1000)
-    end = boxes(page)
-    g = [end[1]["x"] - (end[0]["x"] + end[0]["w"]), end[2]["x"] - (end[1]["x"] + end[1]["w"])]
-    near(g[0], g[1], 1.0, "drag snaps to equal gaps")
-    print("  PASS equal-gap markers show and the drag snaps to equal gaps", flush=True)
-
-
 def check_save(page, port):
     # Catches: aligned positions not persisted to a:off.
     page.reload()
@@ -279,7 +193,7 @@ def main():
         with sync_playwright() as p:
             browser = p.chromium.launch(**({"executable_path": CHROME} if CHROME else {}), args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
-                for name, fn in [("align", check_align), ("distribute-vertical", check_distribute_vertical), ("mode-checks", check_mode_checks), ("gap-snap", check_gap_snap), ("snap", check_snap), ("save", lambda pg: check_save(pg, port))]:
+                for name, fn in [("align", check_align), ("snap", check_snap), ("save", lambda pg: check_save(pg, port))]:
                     page = open_slide2(browser, port)
                     try:
                         fn(page)

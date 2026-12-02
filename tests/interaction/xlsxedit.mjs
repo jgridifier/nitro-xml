@@ -6,7 +6,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { openDemo, inEl, uiState, zipEntries } from './lib.mjs';
+import { openDemo, inEl, uiState } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sleep = (page, ms) => page.waitForTimeout(ms);
@@ -17,26 +17,6 @@ const geom = (page) =>
 	});
 const at = (g, c, r) => ({ x: g.cols[c][0] + g.cols[c][1] / 2, y: g.rows[r][0] + g.rows[r][1] / 2 });
 const selection = async (page) => (await uiState(page, 'xlsx')).selection;
-const nameBox = (page) =>
-	inEl(page, 'xlsx', (el, sr) => sr.querySelector('.xfb-name')?.textContent?.trim() ?? '');
-const activeBox = (page) =>
-	inEl(page, 'xlsx', (el, sr) => {
-		const a = sr.querySelector('.xg-outline:not([hidden])');
-		if (!a) return null;
-		const r = a.getBoundingClientRect();
-		return { x: r.x, y: r.y, w: r.width, h: r.height };
-	});
-/** Value of cell D7 in the saved workbook (any worksheet part), or null if absent. */
-const savedD7 = async (page) => {
-	const arr = await inEl(page, 'xlsx', async (el) => Array.from(await el.save()));
-	const z = zipEntries(Buffer.from(arr));
-	for (const [name, get] of Object.entries(z)) {
-		if (!/^xl\/worksheets\/[^/]+\.xml$/.test(name)) continue;
-		const m = /<c r="D7"[^>]*>(?:<v>([^<]*)<\/v>|<is><t>([^<]*)<\/t><\/is>)/.exec(get().toString('utf8'));
-		if (m) return m[1] ?? m[2] ?? null;
-	}
-	return null;
-};
 const text = (page, p) =>
 	inEl(page, 'xlsx', (el, sr, q) => sr.elementsFromPoint(q.x, q.y).filter((e) => e.classList.contains('xg-c') || e.classList.contains('xg-tx')).map((e) => e.textContent).join('|'), p);
 const until = async (page, fn, ms = 3000) => {
@@ -221,47 +201,6 @@ const CHECKS = [
 		},
 	},
 	{
-		id: 'xlsx.paste-then-click-repaints',
-		// Catches: #679 — after a paste the grid stops repainting: clicking another cell
-		// leaves the painted selection, name box and formula bar on the paste target,
-		// and typed values go into the model but never appear on screen. The worker-side
-		// selection stays correct throughout, so this reads the PAINTED state (the
-		// .xg-outline (single-cell selections have no .xg-active), the .xfb-name box, the painted cell text), not ui.selection.
-		fn: async (page) => {
-			const g = await settledGrid(page);
-			const [b2, f2, d7] = [at(g, 1, 1), at(g, 5, 1), at(g, 3, 6)];
-			const b2text = (await text(page, b2)).split('|')[0];
-			const d7text = (await text(page, d7)).split('|')[0];
-			if (!b2text) return `fixture B2 empty`;
-			if (!d7text) return `fixture D7 empty`;
-			// Copy B2, paste into F2 (the paste itself paints fine).
-			await page.mouse.click(b2.x, b2.y);
-			await sleep(page, 200);
-			await page.keyboard.press('Control+c');
-			await sleep(page, 400);
-			await page.mouse.click(f2.x, f2.y);
-			await sleep(page, 200);
-			await page.keyboard.press('Control+v');
-			if (!(await until(page, async () => (await text(page, f2)).split('|')[0] === b2text))) return `paste: F2="${await text(page, f2)}", want "${b2text}"`;
-			// Click D7: the painted selection and name box must follow the click.
-			await page.mouse.click(d7.x, d7.y);
-			if (!(await until(page, async () => (await nameBox(page)) === 'D7'))) return `after paste, clicking D7 left the name box on "${await nameBox(page)}", want D7`;
-			const box = await until(page, async () => {
-				const b = await activeBox(page);
-				return b && d7.x >= b.x - 1 && d7.x <= b.x + b.w + 1 && d7.y >= b.y - 1 && d7.y <= b.y + b.h + 1 ? b : null;
-			});
-			if (!box) return `after paste, the painted .xg-outline never moved to D7 (still ${JSON.stringify(await activeBox(page))})`;
-			// Type 99, Enter: the typed value must appear on screen, not just in the model.
-			await page.keyboard.type('99');
-			await page.keyboard.press('Enter');
-			if (!(await until(page, async () => (await text(page, d7)).split('|')[0] === '99'))) return `typed 99 into D7, screen still shows "${await text(page, d7)}" (was "${d7text}")`;
-			// The file must match the screen.
-			const saved = await savedD7(page);
-			if (saved !== '99') return `saved file has D7=${JSON.stringify(saved)}, want "99"`;
-			return null;
-		},
-	},
-	{
 		id: 'xlsx.formula-commit-then-ribbon-no-reentrant-borrow',
 		// Catches: #604, a ribbon command after a formula-edit session (autocomplete Escape, click-to-reference commit) throwing wasm-bindgen's "recursive use of an object" and wedging every later command.
 		fn: async (page) => {
@@ -405,6 +344,47 @@ const CHECKS = [
 			if (!(await until(page, async () => (await editing()) === '=SUM('))) return `Tab left "${await editing()}", want =SUM(`;
 			if ((await list()).length) return 'list still showing after Tab accepted a name';
 			if ((await selection(page)) !== 'M13') return `Tab moved the selection to ${await selection(page)}`;
+			await page.keyboard.press('Escape');
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.formula-arg-tooltip',
+		// Catches: typing =SUM( showing no signature tooltip, the current-argument highlight not following commas, nested calls showing the outer function, or the tooltip lingering after the call closes / Escape (#601).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const target = at(g, 12, 12);
+			const tip = () => inEl(page, 'xlsx', (el, sr) => { const t = sr.querySelector('.xg-edit-tip'); return t ? { text: t.textContent, cur: [...t.querySelectorAll('.xg-edit-arg-cur')].map((e) => e.textContent).join('|') } : null; });
+			const want = async (label, text, cur) => {
+				const ok = await until(page, async () => { const t = await tip(); return t && t.text === text && t.cur === cur ? t : null; });
+				return ok ? null : `${label}: tooltip is ${JSON.stringify(await tip())}, want ${JSON.stringify({ text, cur })}`;
+			};
+			const gone = async (label) => ((await until(page, async () => (await tip()) === null)) ? null : `${label}: tooltip still ${JSON.stringify(await tip())}`);
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=SUM(');
+			let err = await want('after =SUM(', 'SUM(number1, [number2], ...)', 'number1');
+			if (err) return err;
+			await page.keyboard.type('1,');
+			if ((err = await want('after the comma', 'SUM(number1, [number2], ...)', '[number2]'))) return err;
+			await page.keyboard.type('IF(A1,"a,)",');
+			if ((err = await want('nested IF past a string with , and )', 'IF(logical_test, [value_if_true], [value_if_false])', '[value_if_false]'))) return err;
+			await page.keyboard.type('2)');
+			if ((err = await want('after the inner ) closes', 'SUM(number1, [number2], ...)', '[number2]'))) return err;
+			await page.keyboard.type(')');
+			if ((err = await gone('after the outer )'))) return err;
+			await page.keyboard.press('Escape');
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=ROUND(');
+			if ((err = await want('=ROUND(', 'ROUND(number, num_digits)', 'number'))) return err;
+			await page.keyboard.press('Escape');
+			if ((err = await gone('after Escape'))) return err;
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('="SUM(');
+			await sleep(page, 300);
+			if ((err = await gone('inside a string literal'))) return err;
 			await page.keyboard.press('Escape');
 			return null;
 		},

@@ -21,28 +21,13 @@ pub struct RibbonItem {
 /// Compact command strip. Buttons use `data-a="cmd"` so the loader and embedded
 /// toolbar dispatch them through `shellAction("cmd", id)` with no eager-JS change.
 pub fn command_ribbon(aria: &str, items: &[RibbonItem]) -> String {
-    command_ribbon_pressed(aria, items, &[])
-}
-
-/// Like [`command_ribbon`], and any item id listed in `pressed` carries
-/// `aria-pressed` with that state (mode toggles such as Align to Slide).
-pub fn command_ribbon_pressed(
-    aria: &str,
-    items: &[RibbonItem],
-    pressed: &[(&str, bool)],
-) -> String {
     let mut buttons = String::new();
     for item in items {
         let disabled = if item.enabled { "" } else { " disabled" };
-        let toggle = match pressed.iter().find(|(id, _)| *id == item.id) {
-            Some((_, on)) => format!(" aria-pressed=\"{on}\""),
-            None => String::new(),
-        };
         buttons.push_str(&format!(
-            "<button type=\"button\" data-a=\"cmd\" data-g=\"{id}\" aria-label=\"{label}\"{toggle}{disabled}>{label}</button>",
+            "<button type=\"button\" data-a=\"cmd\" data-g=\"{id}\" aria-label=\"{label}\"{disabled}>{label}</button>",
             id = esc(item.id),
             label = esc(item.label),
-            toggle = toggle,
             disabled = disabled,
         ));
     }
@@ -570,30 +555,6 @@ mod tests {
             .expect("undo highlight");
         docx.shell_action("cmd", "edit.undo").expect("undo strike");
         assert_eq!(docx.save_document().expect("docx undone"), DOCX);
-    }
-
-    #[test]
-    fn catches_align_mode_menu_items_missing_their_pressed_state() {
-        // Catches: Align to Slide / Align Selected Objects showing no active mode, or a stale one after a click.
-        let mut pptx = open_editable(PPTX, "slides.pptx");
-        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
-        let pressed = |strip: &str, id: &str, on: &str| {
-            strip.contains(&format!(
-                "data-g=\"{id}\" aria-label=\"{}\" aria-pressed=\"{on}\"",
-                if id.ends_with("slide") {
-                    "Align to Slide"
-                } else {
-                    "Align Selected Objects"
-                }
-            ))
-        };
-        assert!(pressed(&strip, "arrange.align-to-selection", "true"));
-        assert!(pressed(&strip, "arrange.align-to-slide", "false"));
-        pptx.shell_action("cmd", "arrange.align-to-slide")
-            .expect("align to slide");
-        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
-        assert!(pressed(&strip, "arrange.align-to-slide", "true"));
-        assert!(pressed(&strip, "arrange.align-to-selection", "false"));
     }
 
     #[test]

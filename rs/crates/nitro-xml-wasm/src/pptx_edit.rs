@@ -6,9 +6,7 @@ use nitro_xml_pptx::editor::PptxEditor;
 use nitro_xml_pptx::save_pptx;
 use serde_json::Value;
 
-use crate::office_edit::{
-    command_ribbon_pressed, edit_plain, is_text_key, OfficeEffect, RibbonItem,
-};
+use crate::office_edit::{command_ribbon, edit_plain, is_text_key, OfficeEffect, RibbonItem};
 use crate::pptx::PptxState;
 
 const SHAPE_COMMANDS: &[&str] = &[
@@ -526,8 +524,7 @@ impl PptxState {
         let Some(edit) = &self.edit else {
             return String::new();
         };
-        let to_slide = edit.commands.align_to_slide();
-        command_ribbon_pressed(
+        command_ribbon(
             "Presentation",
             &[
                 RibbonItem {
@@ -860,10 +857,6 @@ impl PptxState {
                     label: "Delete Slide",
                     enabled: true,
                 },
-            ],
-            &[
-                ("arrange.align-to-slide", to_slide),
-                ("arrange.align-to-selection", !to_slide),
             ],
         )
     }

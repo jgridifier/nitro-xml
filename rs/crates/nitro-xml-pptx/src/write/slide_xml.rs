@@ -683,41 +683,17 @@ fn new_shape_xml(el: &EditableElement, id: i64, pic_rels: &HashMap<String, Strin
         .as_deref()
         .filter(|s| !s.is_empty())
         .unwrap_or("rect");
-    // A layout placeholder (`p:ph`, #528) is not a text box: PowerPoint writes
-    // no `txBox` on its `p:cNvSpPr`, and the prompt comes from the
-    // placeholder type, not the shape.
-    let ph = el.placeholder.as_ref();
-    let tx_box = if ph.is_some() {
-        None
-    } else if el.type_ == "text" {
-        Some("1")
-    } else {
-        Some("0")
-    };
+    let tx_box = if el.type_ == "text" { "1" } else { "0" };
 
     let mut c_nv_pr = elem(ns::P, "cNvPr");
     set_attr(&mut c_nv_pr, "id", &id.to_string());
-    let name = ph
-        .and_then(|p| p.name.clone())
-        .unwrap_or_else(|| format!("Rectangle {id}"));
-    set_attr(&mut c_nv_pr, "name", &name);
+    set_attr(&mut c_nv_pr, "name", &format!("Rectangle {id}"));
     let mut c_nv_sp_pr = elem(ns::P, "cNvSpPr");
-    if let Some(tx_box) = tx_box {
-        set_attr(&mut c_nv_sp_pr, "txBox", tx_box);
-    }
+    set_attr(&mut c_nv_sp_pr, "txBox", tx_box);
     let mut nv = elem(ns::P, "nvSpPr");
     nv.children.push(Node::Element(c_nv_pr));
     nv.children.push(Node::Element(c_nv_sp_pr));
-    let mut nv_pr = elem(ns::P, "nvPr");
-    if let Some(ph) = ph {
-        let mut ph_el = elem(ns::P, "ph");
-        set_attr(&mut ph_el, "type", &ph.type_);
-        if let Some(idx) = ph.idx.as_deref() {
-            set_attr(&mut ph_el, "idx", idx);
-        }
-        nv_pr.children.push(Node::Element(ph_el));
-    }
-    nv.children.push(Node::Element(nv_pr));
+    nv.children.push(Node::Element(elem(ns::P, "nvPr")));
 
     let mut off = elem(ns::A, "off");
     set_attr(&mut off, "x", &x.to_string());

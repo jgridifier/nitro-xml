@@ -58,6 +58,13 @@ export async function tickBody(doc) {
     nodes: doc._nodes,
   });
   doc._queueLayout(layoutReqs, layoutCount || 0);
+  // #737: first frame with grid content applied; parse-complete follows on `er`.
+  if (!doc._fp && result.ops > 0 && doc._root) {
+    doc._fp = 1;
+    doc._root.dispatchEvent(
+      new CustomEvent("nitro-first-paint", { bubbles: true, composed: true }),
+    );
+  }
   // Refine measures/outlines after apply without blocking first-paint: waitFirstPaint
   // only observes DOM between ticks, so awaiting measure-acked here kept ~0.6s on
   // cells_1m even after apply-before-measure. Fire-and-forget + bounded re-tick.

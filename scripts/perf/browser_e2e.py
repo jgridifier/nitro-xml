@@ -30,9 +30,11 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-CHROMIUM = (
-    "/home/box/.cache/ms-playwright/chromium_headless_shell-1254"
-    "/chrome-headless-shell-linux64/chrome-headless-shell"
+CHROMIUM = max(
+    Path("/home/box/.cache/ms-playwright").glob(
+        "chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell"
+    ),
+    key=lambda p: int(p.parts[-3].split("-")[-1]),
 )
 SEED = 20261019
 

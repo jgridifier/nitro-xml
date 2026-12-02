@@ -1104,7 +1104,7 @@ mod tests {
     fn type_keys(state: &mut DocxState, keys: &[&str]) {
         for k in keys {
             assert_eq!(
-                state.type_key(k, false, false, false).expect("type_key"),
+                state.type_key(k, false, false, false, false).expect("type_key"),
                 KeyOutcome::Edited,
                 "key {k} should edit"
             );

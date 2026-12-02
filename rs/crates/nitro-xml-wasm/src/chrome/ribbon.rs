@@ -165,6 +165,7 @@ const CF_MENU: &[MenuEntry] = &[
     MenuEntry::Cmd("home.cf-new-rule"),
     MenuEntry::Cmd("home.cf-clear-selection"),
     MenuEntry::Cmd("home.cf-clear-sheet"),
+    // TODO(#618): Manage Rules dialog — still an unwired stub; menu entry only.
     MenuEntry::Cmd("home.cf-manage"),
 ];
 const STACK_CLIP: &[Control] = &[

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use nitro_xml_opc::xml::{ns, parse_xml_str};
 use serde_json::{json, Value};
 
-use crate::address::format_range;
+use crate::address::{format_address, format_range};
 use crate::model::{CellAddress, CellRange, ConditionalFormat, ConditionalRule, DifferentialStyle};
 use crate::sheet_props::parse_sqref;
 use crate::styles::parse_dxf;
@@ -21,6 +21,16 @@ use super::read::read_rule;
 
 /// Excel's "Light Red Fill with Dark Red Text".
 const DXF_LIGHT_RED: &str = "<dxf><font><color rgb=\"FF9C0006\"/></font><fill><patternFill><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf>";
+
+/// Excel's "Yellow Fill with Dark Yellow Text".
+const DXF_YELLOW: &str = "<dxf><font><color rgb=\"FF9C5700\"/></font><fill><patternFill><bgColor rgb=\"FFFFEB9C\"/></patternFill></fill></dxf>";
+/// Excel's "Green Fill with Dark Green Text".
+const DXF_GREEN: &str = "<dxf><font><color rgb=\"FF006100\"/></font><fill><patternFill><bgColor rgb=\"FFC6EFCE\"/></patternFill></fill></dxf>";
+/// Excel's "Light Red Fill".
+const DXF_RED_FILL: &str =
+    "<dxf><fill><patternFill><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf>";
+/// Excel's "Red Text".
+const DXF_RED_TEXT: &str = "<dxf><font><color rgb=\"FF9C0006\"/></font></dxf>";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
@@ -196,23 +206,172 @@ impl Preset {
 
     /// The rule as the painter reads it, parsed from the same markup that is saved.
     fn model_rule(&self, priority: i32) -> Result<ConditionalRule, String> {
-        let xml = self.rule_xml(priority, 0).replacen(
-            "<cfRule",
-            &format!("<cfRule xmlns=\"{}\"", ns::X),
-            1,
-        );
-        let doc = parse_xml_str(&xml).map_err(|e| format!("generated cfRule: {e:?}"))?;
-        let dxfs: Vec<DifferentialStyle> = match self.dxf_xml() {
-            Some(dxf) => {
-                let doc =
-                    parse_xml_str(&dxf.replacen("<dxf", &format!("<dxf xmlns=\"{}\"", ns::X), 1))
-                        .map_err(|e| format!("generated dxf: {e:?}"))?;
-                vec![parse_dxf(&doc.root, &HashMap::new(), None)]
-            }
-            None => Vec::new(),
-        };
-        read_rule(&doc.root, &dxfs, None).ok_or_else(|| "generated cfRule was not read".to_owned())
+        parse_generated(&self.rule_xml(priority, 0), self.dxf_xml())
     }
+}
+
+/// Parse generated `cfRule` (and optional `dxf`) markup with the reader the file path uses.
+fn parse_generated(rule_xml: &str, dxf: Option<&str>) -> Result<ConditionalRule, String> {
+    let xml = rule_xml.replacen("<cfRule", &format!("<cfRule xmlns=\"{}\"", ns::X), 1);
+    let doc = parse_xml_str(&xml).map_err(|e| format!("generated cfRule: {e:?}"))?;
+    let dxfs: Vec<DifferentialStyle> = match dxf {
+        Some(dxf) => {
+            let doc = parse_xml_str(&dxf.replacen("<dxf", &format!("<dxf xmlns=\"{}\"", ns::X), 1))
+                .map_err(|e| format!("generated dxf: {e:?}"))?;
+            vec![parse_dxf(&doc.root, &HashMap::new(), None)]
+        }
+        None => Vec::new(),
+    };
+    read_rule(&doc.root, &dxfs, None).ok_or_else(|| "generated cfRule was not read".to_owned())
+}
+
+/// A value-based "Highlight Cells Rules" rule: `cellIs` or text rule plus a built-in style.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Highlight {
+    /// `cellIs` operator (`greaterThan`, `between`, ...) or text kind (`containsText`, ...).
+    pub kind: String,
+    /// One value (two for `between`/`notBetween`): `=…` is a formula, a number stays a number,
+    /// anything else is text.
+    pub values: Vec<String>,
+    /// `light-red`, `yellow`, `green`, `red-fill` or `red-text`.
+    pub style: String,
+    pub stop_if_true: bool,
+}
+
+const CELL_IS_OPERATORS: &[&str] = &[
+    "greaterThan",
+    "lessThan",
+    "between",
+    "notBetween",
+    "equal",
+    "notEqual",
+    "greaterThanOrEqual",
+    "lessThanOrEqual",
+];
+const TEXT_KINDS: &[&str] = &["containsText", "notContainsText", "beginsWith", "endsWith"];
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A `cellIs` operand as formula text: `=expr` → `expr`, a number as is, otherwise a string literal.
+fn operand(value: &str) -> String {
+    let v = value.trim();
+    if let Some(formula) = v.strip_prefix('=') {
+        formula.trim().to_owned()
+    } else if v.parse::<f64>().is_ok_and(f64::is_finite) {
+        v.to_owned()
+    } else {
+        format!("\"{}\"", v.replace('"', "\"\""))
+    }
+}
+
+impl Highlight {
+    fn dxf_xml(&self) -> Result<&'static str, String> {
+        match self.style.as_str() {
+            "light-red" => Ok(DXF_LIGHT_RED),
+            "yellow" => Ok(DXF_YELLOW),
+            "green" => Ok(DXF_GREEN),
+            "red-fill" => Ok(DXF_RED_FILL),
+            "red-text" => Ok(DXF_RED_TEXT),
+            other => Err(format!("unknown highlight style {other:?}")),
+        }
+    }
+
+    /// `cfRule` markup. Text rules carry Excel's formula anchored on `anchor`, the range's first cell.
+    fn rule_xml(&self, priority: i32, dxf_id: usize, anchor: &str) -> Result<String, String> {
+        let stop = if self.stop_if_true {
+            " stopIfTrue=\"1\""
+        } else {
+            ""
+        };
+        if CELL_IS_OPERATORS.contains(&self.kind.as_str()) {
+            let want = if self.kind.ends_with("etween") { 2 } else { 1 };
+            if self.values.len() != want || self.values.iter().any(|v| v.trim().is_empty()) {
+                return Err(format!("{} needs {want} value(s)", self.kind));
+            }
+            let formulas: String = self
+                .values
+                .iter()
+                .map(|v| format!("<formula>{}</formula>", xml_escape(&operand(v))))
+                .collect();
+            return Ok(format!(
+                "<cfRule type=\"cellIs\" dxfId=\"{dxf_id}\" priority=\"{priority}\"{stop} operator=\"{}\">{formulas}</cfRule>",
+                self.kind
+            ));
+        }
+        if TEXT_KINDS.contains(&self.kind.as_str()) {
+            let text = match self.values.as_slice() {
+                [t] if !t.is_empty() => t,
+                _ => return Err(format!("{} needs a text value", self.kind)),
+            };
+            let lit = format!("\"{}\"", text.replace('"', "\"\""));
+            let formula = match self.kind.as_str() {
+                "containsText" => format!("NOT(ISERROR(SEARCH({lit},{anchor})))"),
+                "notContainsText" => format!("ISERROR(SEARCH({lit},{anchor}))"),
+                "beginsWith" => format!("LEFT({anchor},LEN({lit}))={lit}"),
+                _ => format!("RIGHT({anchor},LEN({lit}))={lit}"),
+            };
+            let operator = match self.kind.as_str() {
+                "containsText" => "containsText",
+                "notContainsText" => "notContains",
+                "beginsWith" => "beginsWith",
+                _ => "endsWith",
+            };
+            return Ok(format!(
+                "<cfRule type=\"{}\" dxfId=\"{dxf_id}\" priority=\"{priority}\"{stop} operator=\"{operator}\" text=\"{}\"><formula>{}</formula></cfRule>",
+                self.kind,
+                xml_escape(text),
+                xml_escape(&formula)
+            ));
+        }
+        Err(format!("unknown highlight rule {:?}", self.kind))
+    }
+
+    fn model_rule(&self, priority: i32, anchor: &str) -> Result<ConditionalRule, String> {
+        parse_generated(&self.rule_xml(priority, 0, anchor)?, Some(self.dxf_xml()?))
+    }
+
+    fn to_json(&self) -> Value {
+        json!({"kind": self.kind, "values": self.values, "style": self.style, "stopIfTrue": self.stop_if_true})
+    }
+
+    pub fn from_json(v: &Value) -> Result<Highlight, String> {
+        let text = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("highlight rule missing {k}"))
+        };
+        Ok(Highlight {
+            kind: text("kind")?,
+            values: v
+                .get("values")
+                .and_then(Value::as_array)
+                .ok_or("highlight rule missing values")?
+                .iter()
+                .map(|x| {
+                    x.as_str()
+                        .map(str::to_owned)
+                        .ok_or("highlight value must be a string")
+                })
+                .collect::<Result<_, _>>()?,
+            style: text("style")?,
+            stop_if_true: v
+                .get("stopIfTrue")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })
+    }
+}
+
+/// First cell of `range`, the cell a text rule's formula is written against.
+fn anchor_of(ranges: &[CellRange]) -> String {
+    let (row, col) = top_left(ranges).unwrap_or((0, 0));
+    format_address(&CellAddress { row, col })
 }
 
 /// One authored edit of a sheet's conditional formatting.
@@ -220,6 +379,8 @@ impl Preset {
 pub enum CfOp {
     /// Apply preset `preset` over `range` (A1 range, e.g. `B2:B20`).
     Add { range: String, preset: String },
+    /// Apply a value-based highlight rule over `range`.
+    Highlight { range: String, rule: Highlight },
     /// Remove rules from `range`, or from the whole sheet when `None`.
     Clear { range: Option<String> },
 }
@@ -228,6 +389,9 @@ impl CfOp {
     pub fn to_json(&self) -> Value {
         match self {
             CfOp::Add { range, preset } => json!({"op": "add", "range": range, "preset": preset}),
+            CfOp::Highlight { range, rule } => {
+                json!({"op": "highlight", "range": range, "rule": rule.to_json()})
+            }
             CfOp::Clear { range } => json!({"op": "clear", "range": range}),
         }
     }
@@ -238,6 +402,10 @@ impl CfOp {
             Some("add") => Ok(CfOp::Add {
                 range: text("range").ok_or("cf add op missing range")?,
                 preset: text("preset").ok_or("cf add op missing preset")?,
+            }),
+            Some("highlight") => Ok(CfOp::Highlight {
+                range: text("range").ok_or("cf highlight op missing range")?,
+                rule: Highlight::from_json(v.get("rule").ok_or("cf highlight op missing rule")?)?,
             }),
             Some("clear") => Ok(CfOp::Clear {
                 range: text("range"),
@@ -343,7 +511,19 @@ fn parse_target(range: &str) -> Result<Vec<CellRange>, String> {
 }
 
 fn is_anchored(rule: &ConditionalRule) -> bool {
-    matches!(rule, ConditionalRule::Expression { .. })
+    matches!(
+        rule,
+        ConditionalRule::Expression { .. } | ConditionalRule::Text { .. }
+    )
+}
+
+fn next_priority(blocks: &[ConditionalFormat]) -> i32 {
+    blocks
+        .iter()
+        .flat_map(|b| b.rules.iter().map(rule_priority))
+        .max()
+        .unwrap_or(0)
+        + 1
 }
 
 /// The painter's blocks after `ops`: `base` is the model as opened.
@@ -358,15 +538,19 @@ pub fn apply_ops(
                 let preset = preset(id)
                     .ok_or_else(|| format!("unknown conditional-format preset {id:?}"))?;
                 let ranges = parse_target(range)?;
-                let priority = blocks
-                    .iter()
-                    .flat_map(|b| b.rules.iter().map(rule_priority))
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
+                let priority = next_priority(&blocks);
                 blocks.push(ConditionalFormat {
                     ranges,
                     rules: vec![preset.model_rule(priority)?],
+                });
+            }
+            CfOp::Highlight { range, rule } => {
+                let ranges = parse_target(range)?;
+                let priority = next_priority(&blocks);
+                let anchor = anchor_of(&ranges);
+                blocks.push(ConditionalFormat {
+                    ranges,
+                    rules: vec![rule.model_rule(priority, &anchor)?],
                 });
             }
             CfOp::Clear { range } => {
@@ -416,6 +600,7 @@ pub fn dxfs_for(ops: &[CfOp]) -> Vec<&'static str> {
     ops.iter()
         .filter_map(|op| match op {
             CfOp::Add { preset: id, .. } => preset(id).and_then(|p| p.dxf_xml()),
+            CfOp::Highlight { rule, .. } => rule.dxf_xml().ok(),
             CfOp::Clear { .. } => None,
         })
         .collect()
@@ -454,6 +639,16 @@ pub fn rewrite_blocks(
                 if preset.dxf_xml().is_some() {
                     next_dxf += 1;
                 }
+            }
+            CfOp::Highlight { range, rule } => {
+                let ranges = parse_target(range)?;
+                priority += 1;
+                blocks.push(format!(
+                    "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>",
+                    sqref_of(&ranges),
+                    rule.rule_xml(priority, next_dxf, &anchor_of(&ranges))?
+                ));
+                next_dxf += 1;
             }
             CfOp::Clear { range } => {
                 let cut = range.as_deref().map(parse_target).transpose()?;
@@ -548,6 +743,65 @@ mod tests {
         assert!(out[0].contains("priority=\"5\""), "{}", out[0]);
     }
 
+    fn hl(kind: &str, values: &[&str]) -> Highlight {
+        Highlight {
+            kind: kind.into(),
+            values: values.iter().map(|v| (*v).to_owned()).collect(),
+            style: "light-red".into(),
+            stop_if_true: false,
+        }
+    }
+
+    #[test]
+    fn highlight_rules_paint_and_save_the_same_rule() {
+        // Catches: a Highlight Cells rule whose saved cfRule differs from the one painted (operator,
+        // operand quoting, or the first-cell anchor of a text formula), so reopen looks different.
+        let cases = [
+            (
+                hl("greaterThan", &["10"]),
+                "operator=\"greaterThan\"><formula>10</formula>",
+            ),
+            (
+                hl("between", &["1", "=B1"]),
+                "<formula>1</formula><formula>B1</formula>",
+            ),
+            (
+                hl("equal", &["a\"b"]),
+                "<formula>&quot;a&quot;&quot;b&quot;</formula>",
+            ),
+            (
+                hl("containsText", &["x"]),
+                "text=\"x\"><formula>NOT(ISERROR(SEARCH(&quot;x&quot;,C3)))</formula>",
+            ),
+        ];
+        for (rule, saved) in cases {
+            let ops = [CfOp::Highlight {
+                range: "C3:D9".into(),
+                rule: rule.clone(),
+            }];
+            let blocks = rewrite_blocks(Vec::new(), &ops, 4, 7).unwrap();
+            assert!(
+                blocks[0].contains("dxfId=\"4\" priority=\"8\""),
+                "{}",
+                blocks[0]
+            );
+            assert!(blocks[0].contains(saved), "{saved} in {}", blocks[0]);
+            let model = apply_ops(&[], &ops).unwrap();
+            assert!(!matches!(model[0].rules[0], ConditionalRule::Other { .. }));
+            assert_eq!(dxfs_for(&ops).len(), 1);
+        }
+        assert!(rewrite_blocks(
+            Vec::new(),
+            &[CfOp::Highlight {
+                range: "A1".into(),
+                rule: hl("between", &["1"])
+            }],
+            0,
+            0
+        )
+        .is_err());
+    }
+
     #[test]
     fn clear_keeps_untouched_blocks_byte_identical() {
         // Catches: Clear Rules re-serialising blocks it did not change (round-trip must be identical).
@@ -559,5 +813,20 @@ mod tests {
         let out = rewrite_blocks(vec![keep.clone(), cut], &ops, 0, 2).unwrap();
         assert_eq!(out[0], keep);
         assert!(out[1].contains("sqref=\"C1:C5\""), "{}", out[1]);
+    }
+
+    #[test]
+    fn highlight_add_keeps_untouched_blocks_byte_identical() {
+        // Catches: adding a Highlight Cells rule re-serialising blocks it did not touch.
+        let keep = "<conditionalFormatting sqref=\"E1:E5\" xr:uid=\"{X}\"><cfRule type=\"dataBar\" priority=\"1\"><dataBar><cfvo type=\"min\"/></dataBar></cfRule></conditionalFormatting>".to_owned();
+        let ops = [CfOp::Highlight {
+            range: "B1:B5".into(),
+            rule: hl("greaterThan", &["10"]),
+        }];
+        let out = rewrite_blocks(vec![keep.clone()], &ops, 0, 1).unwrap();
+        assert_eq!(out[0], keep);
+        assert_eq!(out.len(), 2);
+        assert!(out[1].contains("sqref=\"B1:B5\""), "{}", out[1]);
+        assert!(out[1].contains("cellIs"), "{}", out[1]);
     }
 }

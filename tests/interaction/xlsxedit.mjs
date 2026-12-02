@@ -410,6 +410,47 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.formula-arg-tooltip',
+		// Catches: typing =SUM( showing no signature tooltip, the current-argument highlight not following commas, nested calls showing the outer function, or the tooltip lingering after the call closes / Escape (#601).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const target = at(g, 12, 12);
+			const tip = () => inEl(page, 'xlsx', (el, sr) => { const t = sr.querySelector('.xg-edit-tip'); return t ? { text: t.textContent, cur: [...t.querySelectorAll('.xg-edit-arg-cur')].map((e) => e.textContent).join('|') } : null; });
+			const want = async (label, text, cur) => {
+				const ok = await until(page, async () => { const t = await tip(); return t && t.text === text && t.cur === cur ? t : null; });
+				return ok ? null : `${label}: tooltip is ${JSON.stringify(await tip())}, want ${JSON.stringify({ text, cur })}`;
+			};
+			const gone = async (label) => ((await until(page, async () => (await tip()) === null)) ? null : `${label}: tooltip still ${JSON.stringify(await tip())}`);
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=SUM(');
+			let err = await want('after =SUM(', 'SUM(number1, [number2], ...)', 'number1');
+			if (err) return err;
+			await page.keyboard.type('1,');
+			if ((err = await want('after the comma', 'SUM(number1, [number2], ...)', '[number2]'))) return err;
+			await page.keyboard.type('IF(A1,"a,)",');
+			if ((err = await want('nested IF past a string with , and )', 'IF(logical_test, [value_if_true], [value_if_false])', '[value_if_false]'))) return err;
+			await page.keyboard.type('2)');
+			if ((err = await want('after the inner ) closes', 'SUM(number1, [number2], ...)', '[number2]'))) return err;
+			await page.keyboard.type(')');
+			if ((err = await gone('after the outer )'))) return err;
+			await page.keyboard.press('Escape');
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=ROUND(');
+			if ((err = await want('=ROUND(', 'ROUND(number, num_digits)', 'number'))) return err;
+			await page.keyboard.press('Escape');
+			if ((err = await gone('after Escape'))) return err;
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('="SUM(');
+			await sleep(page, 300);
+			if ((err = await gone('inside a string literal'))) return err;
+			await page.keyboard.press('Escape');
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.fill-handle-series-and-undo',
 		// Catches: no fill handle / dragging it doing nothing, a series not extended (1,3 -> 5,7), or the fill taking more than one undo step.
 		fn: async (page) => {

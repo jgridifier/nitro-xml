@@ -549,6 +549,13 @@ impl XlsxState {
                     .map(str::to_owned)
                     .collect(),
                 suggestion: edit.cell().suggestion_index(),
+                tooltip: edit.cell().arg_tooltip().map(|t| {
+                    (
+                        t.name,
+                        t.params.into_iter().map(str::to_owned).collect(),
+                        t.current,
+                    )
+                }),
             })
         } else {
             None

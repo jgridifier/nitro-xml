@@ -6,7 +6,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { openDemo, inEl, uiState } from './lib.mjs';
+import { openDemo, inEl, uiState, zipEntries } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sleep = (page, ms) => page.waitForTimeout(ms);
@@ -17,6 +17,26 @@ const geom = (page) =>
 	});
 const at = (g, c, r) => ({ x: g.cols[c][0] + g.cols[c][1] / 2, y: g.rows[r][0] + g.rows[r][1] / 2 });
 const selection = async (page) => (await uiState(page, 'xlsx')).selection;
+const nameBox = (page) =>
+	inEl(page, 'xlsx', (el, sr) => sr.querySelector('.xfb-name')?.textContent?.trim() ?? '');
+const activeBox = (page) =>
+	inEl(page, 'xlsx', (el, sr) => {
+		const a = sr.querySelector('.xg-outline:not([hidden])');
+		if (!a) return null;
+		const r = a.getBoundingClientRect();
+		return { x: r.x, y: r.y, w: r.width, h: r.height };
+	});
+/** Value of cell D7 in the saved workbook (any worksheet part), or null if absent. */
+const savedD7 = async (page) => {
+	const arr = await inEl(page, 'xlsx', async (el) => Array.from(await el.save()));
+	const z = zipEntries(Buffer.from(arr));
+	for (const [name, get] of Object.entries(z)) {
+		if (!/^xl\/worksheets\/[^/]+\.xml$/.test(name)) continue;
+		const m = /<c r="D7"[^>]*>(?:<v>([^<]*)<\/v>|<is><t>([^<]*)<\/t><\/is>)/.exec(get().toString('utf8'));
+		if (m) return m[1] ?? m[2] ?? null;
+	}
+	return null;
+};
 const text = (page, p) =>
 	inEl(page, 'xlsx', (el, sr, q) => sr.elementsFromPoint(q.x, q.y).filter((e) => e.classList.contains('xg-c') || e.classList.contains('xg-tx')).map((e) => e.textContent).join('|'), p);
 const until = async (page, fn, ms = 3000) => {
@@ -197,6 +217,47 @@ const CHECKS = [
 			await sleep(page, 200);
 			await ribbon(page, 'Paste').click();
 			if (!(await until(page, async () => (await text(page, f14)) === src[0] && (await text(page, g15)) === src[3]))) return `ribbon Paste F14="${await text(page, f14)}" G15="${await text(page, g15)}"`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.paste-then-click-repaints',
+		// Catches: #679 — after a paste the grid stops repainting: clicking another cell
+		// leaves the painted selection, name box and formula bar on the paste target,
+		// and typed values go into the model but never appear on screen. The worker-side
+		// selection stays correct throughout, so this reads the PAINTED state (the
+		// .xg-outline (single-cell selections have no .xg-active), the .xfb-name box, the painted cell text), not ui.selection.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const [b2, f2, d7] = [at(g, 1, 1), at(g, 5, 1), at(g, 3, 6)];
+			const b2text = (await text(page, b2)).split('|')[0];
+			const d7text = (await text(page, d7)).split('|')[0];
+			if (!b2text) return `fixture B2 empty`;
+			if (!d7text) return `fixture D7 empty`;
+			// Copy B2, paste into F2 (the paste itself paints fine).
+			await page.mouse.click(b2.x, b2.y);
+			await sleep(page, 200);
+			await page.keyboard.press('Control+c');
+			await sleep(page, 400);
+			await page.mouse.click(f2.x, f2.y);
+			await sleep(page, 200);
+			await page.keyboard.press('Control+v');
+			if (!(await until(page, async () => (await text(page, f2)).split('|')[0] === b2text))) return `paste: F2="${await text(page, f2)}", want "${b2text}"`;
+			// Click D7: the painted selection and name box must follow the click.
+			await page.mouse.click(d7.x, d7.y);
+			if (!(await until(page, async () => (await nameBox(page)) === 'D7'))) return `after paste, clicking D7 left the name box on "${await nameBox(page)}", want D7`;
+			const box = await until(page, async () => {
+				const b = await activeBox(page);
+				return b && d7.x >= b.x - 1 && d7.x <= b.x + b.w + 1 && d7.y >= b.y - 1 && d7.y <= b.y + b.h + 1 ? b : null;
+			});
+			if (!box) return `after paste, the painted .xg-outline never moved to D7 (still ${JSON.stringify(await activeBox(page))})`;
+			// Type 99, Enter: the typed value must appear on screen, not just in the model.
+			await page.keyboard.type('99');
+			await page.keyboard.press('Enter');
+			if (!(await until(page, async () => (await text(page, d7)).split('|')[0] === '99'))) return `typed 99 into D7, screen still shows "${await text(page, d7)}" (was "${d7text}")`;
+			// The file must match the screen.
+			const saved = await savedD7(page);
+			if (saved !== '99') return `saved file has D7=${JSON.stringify(saved)}, want "99"`;
 			return null;
 		},
 	},

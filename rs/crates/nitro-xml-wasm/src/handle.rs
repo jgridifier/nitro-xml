@@ -284,19 +284,24 @@ impl Handle {
 
     /// Read-only mode hides editor ribbon and disables editing commands (#53).
     #[wasm_bindgen(js_name = setReadOnly)]
-    pub fn set_read_only(&mut self, read_only: bool) {
+    pub fn set_read_only(&mut self, read_only: bool) -> Result<(), JsValue> {
         self.editor.set_read_only(read_only);
         if !read_only {
-            if let Some(xlsx) = self.xlsx.as_mut() {
-                let _ = xlsx.ensure_edit(&self.bytes);
+            // Full parse for editing (#737): a failure must reach the host, not vanish.
+            let parsed = if let Some(xlsx) = self.xlsx.as_mut() {
+                xlsx.ensure_edit(&self.bytes)
             } else if let Some(pptx) = self.pptx.as_mut() {
-                let _ = pptx.ensure_edit(&self.bytes);
+                pptx.ensure_edit(&self.bytes)
             } else if let Some(docx) = self.docx.as_mut() {
-                let _ = docx.ensure_edit(&self.bytes);
-            }
+                docx.ensure_edit(&self.bytes)
+            } else {
+                Ok(())
+            };
+            parsed.map_err(|e| JsValue::from(OoxmlError::with_code("edit_parse_failed", &e)))?;
         }
         self.refresh_formula_bar();
         self.shell.touch_chrome_rest();
+        Ok(())
     }
 
     /// Lazy-load editor chrome: register command stubs and enable ribbon HTML.

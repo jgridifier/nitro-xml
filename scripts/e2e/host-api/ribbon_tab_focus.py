@@ -30,7 +30,24 @@ time.sleep(0.3)
 
 from playwright.sync_api import sync_playwright
 
-CHROME = os.environ.get("HOST_API_CHROME")
+
+
+def _chrome_path():
+    """HOST_API_CHROME, else Playwright's own build, else the newest cached headless shell (#829)."""
+    env = os.environ.get("HOST_API_CHROME")
+    if env:
+        return env
+    with sync_playwright() as pw:
+        if os.path.exists(pw.chromium.executable_path):
+            return None
+    import glob
+    cache = os.path.expanduser("~/.cache/ms-playwright")
+    found = glob.glob(f"{cache}/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell")
+    found.sort(key=lambda f: int(f.split("chromium_headless_shell-")[1].split("/")[0]))
+    return found[-1] if found else None
+
+
+CHROME = _chrome_path()
 failures = []
 
 

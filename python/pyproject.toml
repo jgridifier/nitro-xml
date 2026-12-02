@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "nitro-xml"
-version = "0.1.0"
+version = "0.3.0"
 description = "Python bindings for Nitro XML (.xlsx, .docx, .pptx) via Rust/PyO3"
 readme = "README.md"
 license = { text = "MIT" }

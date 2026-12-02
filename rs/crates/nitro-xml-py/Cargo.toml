@@ -1,7 +1,7 @@
 [package]
 name = "nitro-xml-py"
 description = "Python bindings for Nitro XML (maturin / PyO3)"
-version = "0.1.0"
+version = "0.3.0"
 edition.workspace = true
 license = "MIT"
 repository.workspace = true
@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 [dependencies]
 pyo3 = { version = "0.29", features = ["extension-module"] }
 nitro-xml-xlsx = { path = "../nitro-xml-xlsx" }
+nitro-xml-opc = { path = "../nitro-xml-opc" }
 nitro-xml-docx = { path = "../nitro-xml-docx" }
 nitro-xml-pptx = { path = "../nitro-xml-pptx" }
 serde_json = "1"

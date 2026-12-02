@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Office-style frame for a Nitro viewer element: title bar, tabs, ribbon, panes, status bar.
 // Chrome is themed by --nx-* tokens (docs/theme.md; presets in ../theme.js); every colour, the font, radius
-// and shadow below derives from them. Document/paint canvases are never recoloured.
+// and shadow below derives from them. Document/paint canvases are never recoloured. Intentional constants:
+// dirty/clean/error status colours (semantic, not brand), and `.th[data-live]` (a painted slide thumbnail:
+// document surface, so it stays white under any theme).
 export const CSS = `
 .ox{container:ox/inline-size;position:relative;min-width:0;overflow:hidden;--acc:var(--nx-accent,#185abd);--acf:var(--nx-accent-contrast,#fff);--tb:var(--nx-titlebar,var(--acc));--tbf:var(--nx-titlebar-ink,var(--acf));--bg:var(--nx-bg,#fff);--rbn:var(--nx-bg,#fafafa);--tabs:var(--nx-bg-subtle,#f3f2f1);--fg:var(--nx-ink,#242424);--mut:var(--nx-ink-muted,#605e5c);--bd:var(--nx-border,#e1dfdd);--hov:color-mix(in srgb,var(--fg) 8%,var(--bg));--sel:var(--nx-sel,color-mix(in srgb,var(--acc) 14%,var(--bg)));--canvas:var(--nx-canvas,#e6e6e6);--st:var(--tabs);--ico:var(--fg);--r:var(--nx-radius,4px);--r2:calc(var(--r) + 2px);--sh:var(--nx-shadow,0 8px 24px rgba(0,0,0,.22));--fnt:var(--nx-font-sans,"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);--ox-st:var(--st);--ox-bd:var(--bd);--ox-fg:var(--fg);--ox-bg:var(--bg);--ox-canvas:var(--canvas);--ox-font:var(--fnt);
 display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:var(--bg);color:var(--fg);font:12px/1.3 var(--fnt)}
@@ -118,7 +120,8 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane button{all:unset;box-sizing:border-box;display:flex;align-items:flex-start;gap:8px;width:100%;padding:6px 10px;cursor:pointer}
 .pane button:hover{background:var(--hov)}
 .pane button .n{width:18px;text-align:right;color:var(--mut);padding-top:2px;font-variant-numeric:tabular-nums}
-.pane button .th{position:relative;flex:1;min-width:0;aspect-ratio:16/9;display:grid;place-items:center;background:#fff;color:#605e5c;border:1px solid #c8c6c4;border-radius:2px;font-size:11px;overflow:hidden;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.pane button .th{position:relative;flex:1;min-width:0;aspect-ratio:16/9;display:grid;place-items:center;background:var(--bg);color:var(--mut);border:1px solid var(--bd);border-radius:2px;font-size:11px;overflow:hidden;white-space:nowrap;box-shadow:0 1px 2px color-mix(in srgb,var(--fg) 16%,transparent)}
+.pane button .th[data-live]{background:#fff}
 .pane button .ph{padding:0 6px;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .pane .pl{user-select:none}.pane button[data-drag]{opacity:.55}.pane button[data-ins=before]{box-shadow:inset 0 3px 0 var(--acc)}.pane button[data-ins=after]{box-shadow:inset 0 -3px 0 var(--acc)}
 .pane button[aria-current=true]{background:color-mix(in srgb,var(--acc) 12%,transparent)}

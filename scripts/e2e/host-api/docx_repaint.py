@@ -164,8 +164,10 @@ def check_repaint(page):
 def main():
     failures = []
     handler = functools.partial(Handler, directory=str(SITE))
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 7894
-    with http.server.ThreadingHTTPServer(('127.0.0.1', port), handler) as server:
+    # Bind an ephemeral port (as common.py does): a fixed port collides with
+    # leftover servers from other lanes (issue #826). The page is opened via
+    # server.server_port, so the optional port argument is accepted but unused.
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

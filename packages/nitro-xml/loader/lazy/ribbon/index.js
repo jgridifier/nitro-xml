@@ -636,6 +636,22 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     "keydown",
     (e) => {
       if (view !== "sorter") {
+        // Normal view: PageUp/PageDown move slides even when focus sits outside the
+        // viewer element — e.g. on a thumbnail button, whose keydown never reaches
+        // the element's onkeydown shell handler (#527). xlsx keeps the keys for the
+        // grid, and form controls / open menus keep their native meaning. Capture
+        // + stopPropagation also keeps the element from navigating a second time
+        // when focus is on the canvas itself.
+        if (o.format === "pptx" || o.format === "docx") {
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "PageDown" || e.key === "PageUp")) {
+            const t = e.target;
+            if (!t.closest || !t.closest("input, textarea, select, .fm, .dm")) {
+              e.preventDefault();
+              e.stopPropagation();
+              act(e.key === "PageDown" ? "nav-next" : "nav-prev");
+            }
+          }
+        }
         // Normal view: Ctrl/Cmd+A, Ctrl/Cmd+G and Ctrl/Cmd+Shift+G reach the pptx
         // editor even when focus sits in the ribbon — e.g. on a ribbon button, whose
         // keydown never reaches the element's onkeydown shell handler (#713). The
@@ -677,6 +693,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       else if (!mod && e.key === "ArrowLeft") go(at - 1);
       else if (!mod && e.key === "ArrowDown") go(at + cols);
       else if (!mod && e.key === "ArrowUp") go(at - cols);
+      else if (!mod && e.key === "PageDown") go(at + 1);
+      else if (!mod && e.key === "PageUp") go(at - 1);
       else if (!mod && e.key === "Home") go(0);
       else if (!mod && e.key === "End") go(items.length - 1);
       else if (edit && !mod && (e.key === "Delete" || e.key === "Backspace")) items.length > 1 && act("cmd", "home.delete-slide");

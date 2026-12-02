@@ -612,12 +612,7 @@ impl<'a> Presentation<'a> {
                         .layouts
                         .iter()
                         .map(|l| {
-                            let mut o = json!({ "path": l.path, "name": l.name });
-                            if let Some(t) = &l.type_ {
-                                o.as_object_mut()
-                                    .unwrap()
-                                    .insert("type".to_owned(), json!(t));
-                            }
+                            let o = json!({ "path": l.path, "name": l.name });
                             o
                         })
                         .collect::<Vec<_>>()),

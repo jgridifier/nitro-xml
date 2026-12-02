@@ -241,6 +241,46 @@ if (sel && !sel.collapsed) {
 }
 ```
 
+### `getContent(opts?): Promise<NitroContent | null>` and `getRange(address, opts?)`
+
+Read the document as data (#630) instead of unzipping and parsing the OOXML in the host.
+Both are read-only: they never change the selection, focus, scroll position or dirty state,
+and they work in read-only and edit mode. The JSON is versioned (`schema: 1`) and typed in
+`index.d.ts`. Block, shape and paragraph ids are the ones `getSelection()` reports.
+
+| Element | `getContent()` returns |
+|---|---|
+| `<nitro-docx>` | `{ schema, format, title, outline[{id,level,text,block}], blocks[], blockCount, truncated }`. Blocks are `paragraph` (`text`, `style`, `listLevel`), `table` (`rows` of cell text) and `image` (`alt`). `opts.offset` / `opts.limit` page the blocks (default limit 10 000); the outline is always complete. |
+| `<nitro-pptx>` | `{ schema, format, title, slideCount, slides[{index,title,shapes[{id,name,type,title,text}],notes}], truncated }`, shapes in reading order. `opts.offset` / `opts.limit` page the slides. |
+| `<nitro-xlsx>` | `{ schema, format, activeSheet, sheets[{name,index,hidden,usedRange}] }` |
+
+`<nitro-xlsx>.getRange("Sheet1!A1:F200", { formulas: true, formats: true })` reads any
+range on any sheet (`'My Sheet'!B2` for names with spaces; a bare range reads the active
+sheet). It returns `values` and, when asked, `formulas` (`"=SUM(B2:B9)"` or `null`) and
+`formats` (number-format codes). A call reads at most 50 000 cells; past that the reply
+has `truncated: true` and `nextRange`, the unread remainder to pass to the next call.
+Unknown sheets and bad ranges reject.
+
+```js
+// An agent tool: summarize the open document.
+const el = document.querySelector("nitro-docx");
+const doc = await el.getContent();
+const headings = doc.outline.map((h) => `${"  ".repeat(h.level)}${h.text}`).join("\n");
+const body = doc.blocks.filter((b) => b.type === "paragraph").map((b) => b.text).join("\n");
+const answer = await askModel(`Summarize this document.\n${headings}\n\n${body}`);
+
+// Spreadsheet: page through a big range.
+const xl = document.querySelector("nitro-xlsx");
+let address = "Sales!A1:H200000";
+while (address) {
+  const r = await xl.getRange(address, { formulas: true });
+  consume(r.values, r.formulas);
+  address = r.nextRange;
+}
+```
+
+The React `NitroViewer` handle exposes the same `getContent` and `getRange` methods.
+
 ### `dirty: boolean` (read-only getter)
 
 `true` when the loaded document has unsaved edits; `false` in read-only mode or

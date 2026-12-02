@@ -43,6 +43,13 @@ export type NitroViewerHandle = {
   save: () => Promise<Uint8Array>;
   applyEdit: (spec: string | object) => Promise<string>;
   getSelection: () => Promise<NitroSelection | null>;
+  /** The document as `schema: 1` JSON (#630); read-only. */
+  getContent: (opts?: import("nitro-xml/loader").NitroContentOptions) => Promise<NitroContent | null>;
+  /** xlsx only: values, formulas and number formats of any range (#630). */
+  getRange: (
+    address: string,
+    opts?: import("nitro-xml/loader").NitroRangeOptions,
+  ) => Promise<NitroRange | null>;
   getPosition: () => NitroPosition;
   setPosition: (pos: NitroPositionInput) => Promise<void>;
   reload: (
@@ -54,6 +61,8 @@ export type NitroViewerHandle = {
 type NitroEl = HTMLElement & {
   save?: () => Promise<Uint8Array>;
   getSelection?: () => Promise<NitroSelection | null>;
+  getContent?: NitroViewerHandle["getContent"];
+  getRange?: NitroViewerHandle["getRange"];
   getPosition?: () => NitroPosition;
   setPosition?: (pos: NitroPositionInput) => Promise<void>;
   reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
@@ -68,6 +77,8 @@ function notReady(): NitroViewerError {
 type LoaderMod = typeof import("nitro-xml/loader");
 export type NitroTheme = import("nitro-xml/loader").NitroTheme;
 export type NitroSelection = import("nitro-xml/loader").NitroSelection;
+export type NitroContent = import("nitro-xml/loader").NitroContent;
+export type NitroRange = import("nitro-xml/loader").NitroRange;
 export type NitroPosition = import("nitro-xml/loader").NitroPosition;
 export type NitroPositionInput = import("nitro-xml/loader").NitroPositionInput;
 
@@ -166,7 +177,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         }
         return fn as NonNullable<NitroEl[K]>;
       };
-      const call = <K extends "save" | "getSelection" | "getPosition" | "setPosition" | "reload">(
+      const call = <K extends "save" | "getSelection" | "getContent" | "getRange" | "getPosition" | "setPosition" | "reload">(
         name: K,
         ...args: Parameters<NonNullable<NitroEl[K]>>
       ) =>
@@ -177,6 +188,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         },
         save: () => call("save"),
         getSelection: () => call("getSelection"),
+        getContent: (opts) => call("getContent", opts),
+        getRange: (address, opts) => call("getRange", address, opts),
         getPosition: () => call("getPosition"),
         setPosition: (pos) => call("setPosition", pos),
         reload: (bytes, opts) => call("reload", bytes, opts),

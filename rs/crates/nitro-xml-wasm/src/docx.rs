@@ -342,7 +342,7 @@ fn walk_blocks(blocks: &[Value], out: &mut Vec<ParaRec>) {
     }
 }
 
-fn nav_heading_level(style: &str) -> Option<i64> {
+pub(crate) fn nav_heading_level(style: &str) -> Option<i64> {
     match style {
         "Title" => Some(0),
         "Heading1" | "Heading 1" | "heading 1" | "heading1" => Some(1),
@@ -434,7 +434,7 @@ fn find_paragraph_by_id<'a>(blocks: &'a [Value], bid: &str) -> Option<&'a Value>
     None
 }
 
-fn paragraph_plain(block: &Value) -> String {
+pub(crate) fn paragraph_plain(block: &Value) -> String {
     block
         .get("runs")
         .and_then(|r| r.as_array())

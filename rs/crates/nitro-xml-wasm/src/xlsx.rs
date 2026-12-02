@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nitro_xml_xlsx::{
-    cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims, hyperlink_at,
+    cell_range_json, cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims, hyperlink_at,
     hyperlinks_in_sheet, load_workbook_meta, open_first_view_arc, paint_grid_frame,
     paint_grid_frame_host, parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook,
     visible_sheets_json, FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
@@ -1165,6 +1165,119 @@ impl XlsxState {
         Ok(serde_json::json!({ "values": values, "truncated": truncated }))
     }
 
+    /// Sheet index for a host `getRange()` address prefix (`Sheet1`, `'My Sheet'`), matched
+    /// case-insensitively; `None` means the active sheet.
+    fn host_sheet_index(&self, name: Option<&str>) -> Result<usize, String> {
+        let Some(name) = name else {
+            return Ok(self.active);
+        };
+        self.workbook
+            .sheets
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(name))
+            .ok_or_else(|| format!("sheet {name:?} not found"))
+    }
+
+    /// `getRange()` (#630): `address` is `Sheet!A1:F200`, `'My Sheet'!A1` or a bare range on the
+    /// active sheet. Reads at most `cap` cells; the rest is reported via `truncated`/`nextRange`.
+    /// Read-only: never moves the selection, the viewport or the dirty state.
+    pub fn host_range(
+        &mut self,
+        bytes: &[u8],
+        address: &str,
+        formulas: bool,
+        formats: bool,
+        cap: usize,
+    ) -> Result<Value, String> {
+        let (name, range) = split_sheet_address(address);
+        let sheet_index = self.host_sheet_index(name.as_deref())?;
+        let r = parse_range(range).ok_or_else(|| format!("invalid range {}", range))?;
+        if let Some(host) = self.edit_host_grid() {
+            let sheet = host
+                .sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
+            return Self::finish_range(
+                &self.workbook,
+                sheet,
+                sheet_index,
+                range,
+                cap,
+                formulas,
+                formats,
+            );
+        }
+        let (rows, cols) = clipped_dims(&r, cap);
+        if self.lazy.is_some() {
+            let rect = ViewportRect {
+                r0: r.start.row,
+                c0: r.start.col,
+                r1: r.start.row + rows as u32 - 1,
+                c1: r.start.col + cols as u32 - 1,
+            };
+            self.sync_lazy_sheet(sheet_index, rect)?;
+        } else {
+            self.ensure_sheet_parsed(bytes, sheet_index)?;
+        }
+        let sheet = self.sheets[sheet_index]
+            .as_ref()
+            .ok_or("sheet not parsed")?;
+        Self::finish_range(
+            &self.workbook,
+            sheet,
+            sheet_index,
+            range,
+            cap,
+            formulas,
+            formats,
+        )
+    }
+
+    fn finish_range(
+        workbook: &WorkbookSlice,
+        sheet: &ActiveWorksheet,
+        sheet_index: usize,
+        range: &str,
+        cap: usize,
+        formulas: bool,
+        formats: bool,
+    ) -> Result<Value, String> {
+        let mut v = cell_range_json(workbook, sheet, range, cap, formulas, formats)?;
+        v["sheet"] = serde_json::json!(workbook.sheets[sheet_index].name);
+        v["sheetIndex"] = serde_json::json!(sheet_index);
+        Ok(v)
+    }
+
+    /// `getContent()` for xlsx (#630): every sheet with its used range (`null` when empty).
+    pub fn host_content(&mut self, bytes: &[u8]) -> Result<Value, String> {
+        let mut sheets = Vec::new();
+        for index in 0..self.workbook.sheets.len() {
+            let used = if let Some(host) = self.edit_host_grid() {
+                host.sheets
+                    .get(index)
+                    .and_then(nitro_xml_xlsx::sheet_access::used_range)
+            } else {
+                self.ensure_sheet_parsed(bytes, index)?;
+                self.sheets[index]
+                    .as_ref()
+                    .and_then(nitro_xml_xlsx::sheet_access::used_range)
+            };
+            let stub = &self.workbook.sheets[index];
+            sheets.push(serde_json::json!({
+                "name": stub.name,
+                "index": index,
+                "hidden": stub.state != nitro_xml_xlsx::model::SheetState::Visible,
+                "usedRange": used.map(|r| nitro_xml_xlsx::format_range(&r)),
+            }));
+        }
+        Ok(serde_json::json!({
+            "schema": 1,
+            "format": "xlsx",
+            "activeSheet": self.workbook.sheets.get(self.active).map(|s| s.name.clone()),
+            "sheets": sheets,
+        }))
+    }
+
     pub fn hyperlinks(&mut self, bytes: &[u8], sheet_index: usize) -> Result<Value, String> {
         self.ensure_sheet_parsed(bytes, sheet_index)?;
         let workbook = &self.workbook;
@@ -1297,5 +1410,32 @@ pub fn process_frame(handle: &mut crate::handle::Handle) {
             &mut handle.commands,
             &mut handle.measures,
         );
+    }
+}
+
+/// Split `Sheet!A1:B2` / `'It''s'!A1` into the (unquoted) sheet name and the range part.
+fn split_sheet_address(address: &str) -> (Option<String>, &str) {
+    let a = address.trim();
+    if let Some(rest) = a.strip_prefix('\'') {
+        // Quoted names double any embedded quote.
+        let mut name = String::new();
+        let mut chars = rest.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            if c == '\'' {
+                if matches!(chars.peek(), Some((_, '\''))) {
+                    name.push('\'');
+                    chars.next();
+                    continue;
+                }
+                let tail = rest[i + 1..].strip_prefix('!').unwrap_or(&rest[i + 1..]);
+                return (Some(name), tail);
+            }
+            name.push(c);
+        }
+        return (None, a);
+    }
+    match a.rsplit_once('!') {
+        Some((name, range)) => (Some(name.to_owned()), range),
+        None => (None, a),
     }
 }

@@ -6,6 +6,8 @@ export {
   type NitroViewerMode,
   type NitroTheme,
   type NitroSelection,
+  type NitroContent,
+  type NitroRange,
   type NitroPosition,
   type NitroPositionInput,
 } from "./NitroViewer.js";

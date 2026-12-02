@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: MIT
+//! `getContent()` for docx and pptx (#630): the parsed model as plain JSON (`schema: 1`).
+//! Read-only: builds a fresh value from the model, never edits, repaints or marks dirty.
+
+use crate::docx::{nav_heading_level, paragraph_plain};
+use crate::pptx::PptxState;
+use nitro_xml_pptx::render::copy_text;
+use serde_json::{json, Value};
+
+/// Blocks (docx) or slides (pptx) returned when the host passes no `limit`.
+pub(crate) const DEFAULT_LIMIT: usize = 10_000;
+
+fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
+    v.get(key).and_then(|v| v.as_str()).unwrap_or("")
+}
+
+/// Plain text of a table cell: its paragraphs, then any nested table, joined by `\n`.
+fn cell_text(cell: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(paras) = cell.get("paragraphs").and_then(|v| v.as_array()) {
+        parts.extend(paras.iter().map(paragraph_plain));
+    }
+    if let Some(nested) = cell.get("nestedTables").and_then(|v| v.as_array()) {
+        for t in nested {
+            for row in t
+                .get("rows")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
+                let cells = row.as_array().into_iter().flatten().map(cell_text);
+                parts.push(cells.collect::<Vec<_>>().join("\t"));
+            }
+        }
+    }
+    parts.join("\n")
+}
+
+/// First value `pick` finds on the paragraph's style or the styles it is based on.
+fn from_style_chain<T>(
+    block: &Value,
+    styles: Option<&Value>,
+    pick: impl Fn(&Value) -> Option<T>,
+) -> Option<T> {
+    let all = styles?;
+    let mut id = block.get("style").and_then(|v| v.as_str());
+    // A cyclic `basedOn` would loop forever; the chain is never longer than the style count.
+    for _ in 0..all.as_object().map_or(0, |m| m.len()) {
+        let style = all.get(id?)?;
+        if let Some(found) = pick(style) {
+            return Some(found);
+        }
+        id = style.get("basedOn").and_then(|v| v.as_str());
+    }
+    None
+}
+
+/// Heading level of a top-level paragraph: its style name, else an `outlineLevel` (0-based)
+/// set directly or by its style.
+fn heading_level(block: &Value, styles: Option<&Value>) -> Option<i64> {
+    nav_heading_level(str_of(block, "style")).or_else(|| {
+        block
+            .get("outlineLevel")
+            .and_then(|v| v.as_i64())
+            .or_else(|| {
+                from_style_chain(block, styles, |s| {
+                    s.pointer("/formatting/outlineLevel")?.as_i64()
+                })
+            })
+            .filter(|n| (0..9).contains(n))
+            .map(|n| n + 1)
+    })
+}
+
+/// List nesting level (0-based) from direct numbering or the paragraph style; `None` outside lists.
+fn list_level(block: &Value, styles: Option<&Value>) -> Option<i64> {
+    block
+        .pointer("/numbering/level")
+        .and_then(|v| v.as_i64())
+        .or_else(|| from_style_chain(block, styles, |s| s.pointer("/numbering/level")?.as_i64()))
+}
+
+/// docx `getContent()` from the body `blocks`: title, heading outline (complete) and the typed
+/// block list (paragraph / table / image), paged by `offset` and `limit`. Block ids are the
+/// viewer ids `getSelection()` and the DOM `data-bid` use.
+pub(crate) fn docx_content(
+    blocks: &[Value],
+    styles: Option<&Value>,
+    offset: usize,
+    limit: usize,
+) -> Value {
+    let mut outline = Vec::new();
+    let mut title: Option<String> = None;
+    let mut out = Vec::new();
+    for block in blocks {
+        let id = str_of(block, "id");
+        match str_of(block, "type") {
+            "paragraph" => {
+                let text = paragraph_plain(block);
+                if let Some(level) = heading_level(block, styles) {
+                    if level == 0 && title.is_none() {
+                        title = Some(text.clone());
+                    }
+                    outline.push(
+                        json!({ "id": id, "level": level, "text": text, "block": out.len() }),
+                    );
+                }
+                let mut p = json!({ "type": "paragraph", "id": id, "text": text });
+                if let Some(s) = block.get("style").and_then(|v| v.as_str()) {
+                    p["style"] = json!(s);
+                }
+                if let Some(l) = list_level(block, styles) {
+                    p["listLevel"] = json!(l);
+                }
+                out.push(p);
+                let runs = block.get("runs").and_then(|v| v.as_array());
+                for (k, img) in runs
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r.get("image"))
+                    .enumerate()
+                {
+                    out.push(json!({
+                        "type": "image",
+                        "id": format!("{id}-img{k}"),
+                        "paragraphId": id,
+                        "alt": img.get("altText").and_then(|v| v.as_str()).unwrap_or(""),
+                    }));
+                }
+            }
+            "table" => {
+                let rows: Vec<Value> = block
+                    .get("rows")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .map(|row| {
+                        json!(row
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(cell_text)
+                            .collect::<Vec<_>>())
+                    })
+                    .collect();
+                out.push(json!({ "type": "table", "id": id, "rows": rows }));
+            }
+            _ => {}
+        }
+    }
+    // Outline entries keep `block`, the index into the full block list, so they stay valid
+    // across pages.
+    let total = out.len();
+    let page: Vec<Value> = out.into_iter().skip(offset).take(limit).collect();
+    let truncated = offset + page.len() < total;
+    let mut v = json!({
+        "schema": 1,
+        "format": "docx",
+        "title": title,
+        "outline": outline,
+        "blocks": page,
+        "blockCount": total,
+        "truncated": truncated,
+    });
+    if truncated {
+        v["nextOffset"] = json!(offset + page.len());
+    }
+    v
+}
+
+/// pptx `getContent()`: per slide, the title, text of each shape in reading (document) order
+/// with its shape id, and the speaker notes. Slides are paged by `offset` and `limit`.
+pub(crate) fn pptx_content(p: &mut PptxState, offset: usize, limit: usize) -> Value {
+    let total = p.pres.slide_count();
+    let end = total.min(offset.saturating_add(limit));
+    let mut slides = Vec::new();
+    for index in offset.min(total)..end {
+        let Ok(slide) = p.pres.slide(index) else {
+            slides.push(json!({ "index": index, "error": "slide could not be read" }));
+            continue;
+        };
+        let mut title: Option<String> = None;
+        let mut shapes = Vec::new();
+        for el in &slide.elements {
+            let text = copy_text(slide, std::slice::from_ref(&el.id));
+            if text.is_empty() {
+                continue;
+            }
+            let is_title = matches!(el.placeholder_type.as_deref(), Some("title" | "ctrTitle"));
+            if is_title && title.is_none() {
+                title = Some(text.clone());
+            }
+            shapes.push(json!({
+                "id": el.id,
+                "name": el.name,
+                "type": el.type_,
+                "title": is_title,
+                "text": text,
+            }));
+        }
+        slides.push(json!({
+            "index": index,
+            "title": title,
+            "shapes": shapes,
+            "notes": slide.notes_text,
+        }));
+    }
+    let truncated = end < total;
+    let mut v = json!({
+        "schema": 1,
+        "format": "pptx",
+        "title": slides.first().and_then(|s| s.get("title")).cloned().unwrap_or(Value::Null),
+        "slideCount": total,
+        "slides": slides,
+        "truncated": truncated,
+    });
+    if truncated {
+        v["nextOffset"] = json!(end);
+    }
+    v
+}

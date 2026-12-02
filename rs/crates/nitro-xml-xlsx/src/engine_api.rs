@@ -129,6 +129,87 @@ pub fn cell_values_json(
     Ok((Value::Array(out), truncated))
 }
 
+/// Host `getRange()` read (#630): values like [`cell_values_json`], plus per-cell formulas
+/// (`"=SUM(A1:A3)"`, `null` for constants) and number-format codes when asked.
+/// Returns `{ range, rows, cols, values, formulas?, formats?, truncated, nextRange? }`;
+/// `nextRange` is the unread remainder when whole rows were clipped by `cap`.
+pub fn cell_range_json(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    range_ref: &str,
+    cap: usize,
+    formulas: bool,
+    formats: bool,
+) -> Result<Value, String> {
+    let range = parse_range(range_ref).ok_or_else(|| format!("invalid range {}", range_ref))?;
+    let (rows, cols) = clipped_dims(&range, cap);
+    let (values, truncated) = cell_values_json(sheet, range_ref, cap)?;
+    let read = crate::model::CellRange {
+        start: range.start,
+        end: crate::model::CellAddress {
+            row: range.start.row + rows as u32 - 1,
+            col: range.start.col + cols as u32 - 1,
+        },
+    };
+    let mut out = Map::new();
+    out.insert("range".into(), json!(crate::address::format_range(&read)));
+    out.insert("rows".into(), json!(rows));
+    out.insert("cols".into(), json!(cols));
+    out.insert("values".into(), values);
+    if formulas || formats {
+        let index = CellIndex::build(sheet);
+        let mut f_rows = Vec::new();
+        let mut n_rows = Vec::new();
+        for r in 0..rows as u32 {
+            let mut f_line = Vec::new();
+            let mut n_line = Vec::new();
+            for c in 0..cols as u32 {
+                let cell = crate::sheet_access::get_cell(
+                    sheet,
+                    &index,
+                    range.start.row + r,
+                    range.start.col + c,
+                );
+                if formulas {
+                    f_line.push(match cell.and_then(|c| c.formula.as_deref()) {
+                        Some(f) if f.starts_with('=') => json!(f),
+                        Some(f) => json!(format!("={f}")),
+                        None => Value::Null,
+                    });
+                }
+                if formats {
+                    let style =
+                        crate::styles::style_at(&workbook.styles, cell.and_then(|c| c.style_id));
+                    n_line.push(json!(style.num_fmt));
+                }
+            }
+            f_rows.push(Value::Array(f_line));
+            n_rows.push(Value::Array(n_line));
+        }
+        if formulas {
+            out.insert("formulas".into(), Value::Array(f_rows));
+        }
+        if formats {
+            out.insert("formats".into(), Value::Array(n_rows));
+        }
+    }
+    out.insert("truncated".into(), json!(truncated));
+    if truncated && cols as u32 == range.end.col - range.start.col + 1 {
+        let next = crate::model::CellRange {
+            start: crate::model::CellAddress {
+                row: read.end.row + 1,
+                col: range.start.col,
+            },
+            end: range.end,
+        };
+        out.insert(
+            "nextRange".into(),
+            json!(crate::address::format_range(&next)),
+        );
+    }
+    Ok(Value::Object(out))
+}
+
 /// Rows and columns of `range` that fit in `cap` cells (whole rows first).
 pub fn clipped_dims(range: &crate::model::CellRange, cap: usize) -> (usize, usize) {
     let rows = (range.end.row.saturating_sub(range.start.row) as usize).saturating_add(1);

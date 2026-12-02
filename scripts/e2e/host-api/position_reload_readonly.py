@@ -7,6 +7,7 @@ import http.server
 import os
 import pathlib
 import re
+import sys
 import threading
 import zipfile
 from playwright.sync_api import sync_playwright
@@ -40,14 +41,10 @@ def variants(fmt):
                 z.writestr(n, data.replace(b'HOST ORIGINAL', b'HOST RELOADED') if version == 'changed' else data)
 
 
-def chrome_path():
-    # Same rule as the other host-api drivers: HOST_API_CHROME, else the box-local headless
-    # shell when present, else Playwright's bundled Chromium (CI / ubuntu-latest).
-    env = os.environ.get('HOST_API_CHROME')
-    if env:
-        return env
-    default = '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell'
-    return default if os.path.exists(default) else None
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from chrome_resolver import resolve_chrome  # noqa: E402  shared rule: scripts/e2e/chrome_resolver.py
+
+CHROME = resolve_chrome()
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -61,8 +58,7 @@ server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Han
 threading.Thread(target=server.serve_forever, daemon=True).start()
 try:
     with sync_playwright() as p:
-        chrome = chrome_path()
-        browser = p.chromium.launch(**({'executable_path': chrome} if chrome else {}), args=['--no-sandbox', '--disable-dev-shm-usage'])
+        browser = p.chromium.launch(executable_path=CHROME, args=['--no-sandbox', '--disable-dev-shm-usage'])
         for fmt in ['docx', 'xlsx', 'pptx']:
             page = browser.new_page()
             page.set_default_timeout(20000)

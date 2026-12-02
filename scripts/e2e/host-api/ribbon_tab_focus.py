@@ -30,7 +30,10 @@ time.sleep(0.3)
 
 from playwright.sync_api import sync_playwright
 
-CHROME = os.environ.get("HOST_API_CHROME")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from chrome_resolver import resolve_chrome  # noqa: E402  shared rule: scripts/e2e/chrome_resolver.py
+
+CHROME = resolve_chrome()
 failures = []
 
 
@@ -46,7 +49,7 @@ def ok(m):
 with sync_playwright() as p:
     for name in ("docx", "xlsx", "pptx"):
         print(f"\n=== {name} ===", flush=True)
-        b = p.chromium.launch(**({"executable_path": CHROME} if CHROME else {}), args=["--no-sandbox"])
+        b = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox"])
         pg = b.new_context(viewport={"width": 1440, "height": 900}, accept_downloads=True).new_page()
         pg.goto(f"http://127.0.0.1:{PORT}/demo/{name}-full.html")
         pg.wait_for_selector("#app [role=tab]", timeout=30000)

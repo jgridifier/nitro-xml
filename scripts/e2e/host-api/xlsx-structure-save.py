@@ -7,22 +7,9 @@ import os
 import xml.etree.ElementTree as ET
 import zipfile
 from playwright.sync_api import sync_playwright
-from common import server, ready
+from common import CHROME, server, ready
 
 NS = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
-
-
-def _chrome():
-    env = os.environ.get('HOST_API_CHROME')
-    if env:
-        return env
-    for candidate in (
-        '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell',
-        '/home/box/.cache/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell',
-    ):
-        if os.path.exists(candidate):
-            return candidate
-    return None
 
 
 def values(data):
@@ -47,10 +34,9 @@ def select_cell(page, ref):
 
 
 def main():
-    chrome = _chrome()
     with server() as base, sync_playwright() as p:
         browser = p.chromium.launch(
-            **({} if not chrome else {'executable_path': chrome}),
+            executable_path=CHROME,
             args=['--no-sandbox', '--disable-dev-shm-usage'],
         )
         try:

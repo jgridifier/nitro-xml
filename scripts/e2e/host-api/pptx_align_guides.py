@@ -18,7 +18,10 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 SITE = Path(__file__).resolve().parents[3] / "_site"
-CHROME = os.environ.get("HOST_API_CHROME") or None
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from chrome_resolver import resolve_chrome  # noqa: E402  shared rule: scripts/e2e/chrome_resolver.py
+
+CHROME = resolve_chrome()
 BODY = "pptxv-text"
 
 
@@ -191,7 +194,7 @@ def main():
     with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with sync_playwright() as p:
-            browser = p.chromium.launch(**({"executable_path": CHROME} if CHROME else {}), args=["--no-sandbox", "--disable-dev-shm-usage"])
+            browser = p.chromium.launch(executable_path=CHROME, args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 for name, fn in [("align", check_align), ("snap", check_snap), ("save", lambda pg: check_save(pg, port))]:
                     page = open_slide2(browser, port)

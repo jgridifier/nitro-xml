@@ -29,15 +29,10 @@ from playwright.sync_api import sync_playwright
 SITE = Path(__file__).resolve().parents[3] / "_site"
 
 
-def _chrome_path():
-    env = os.environ.get("HOST_API_CHROME")
-    if env:
-        return env
-    default = "/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell"
-    return default if os.path.exists(default) else None
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from chrome_resolver import resolve_chrome  # noqa: E402  shared rule: scripts/e2e/chrome_resolver.py
 
-
-CHROME = _chrome_path()
+CHROME = resolve_chrome()
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -171,7 +166,7 @@ def main():
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch(
-                    **({} if not CHROME else {"executable_path": CHROME}),
+                    executable_path=CHROME,
                     args=['--no-sandbox', '--disable-dev-shm-usage'],
                 )
                 try:

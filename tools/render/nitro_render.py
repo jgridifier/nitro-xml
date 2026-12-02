@@ -20,6 +20,8 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'scripts' / 'e2e'))
+from chrome_resolver import resolve_chrome  # noqa: E402  shared rule: scripts/e2e/chrome_resolver.py
 PKG = ROOT / 'packages' / 'nitro-xml'
 HERE = Path(__file__).resolve().parent
 FORMATS = ('docx', 'xlsx', 'pptx')
@@ -118,7 +120,7 @@ def render(path, out_dir, formats=('png',), unit_range=None, scale=1, viewport=(
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as p:
-            exe = chrome or os.environ.get('NITRO_RENDER_CHROME') or os.environ.get('HOST_API_CHROME')
+            exe = chrome or os.environ.get('NITRO_RENDER_CHROME') or resolve_chrome()
             browser = p.chromium.launch(executable_path=exe, args=['--no-sandbox', '--disable-dev-shm-usage'])
             try:
                 ctx = browser.new_context(viewport={'width': viewport[0], 'height': viewport[1]}, device_scale_factor=scale)

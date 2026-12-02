@@ -3,12 +3,16 @@ import functools
 import http.server
 from pathlib import Path
 import shutil
+import sys
 import threading
 from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parents[3]
 SITE = ROOT / '_site'
-CHROME = '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell'
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from chrome_resolver import resolve_chrome  # noqa: E402  shared rule: scripts/e2e/chrome_resolver.py
+
+CHROME = resolve_chrome()
 CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:"
 
 def assemble():

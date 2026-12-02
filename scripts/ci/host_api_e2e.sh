@@ -6,8 +6,8 @@
 # fails the job. Browser checks must fail, never warn-and-pass.
 #
 # Optional: HOST_API_PYTHON (venv interpreter that already has Playwright),
-# HOST_API_CHROME (chromium executable; scripts fall back to Playwright's
-# bundled browser when the box-local path is absent, so ubuntu-latest works).
+# HOST_API_CHROME (chromium executable; otherwise scripts/e2e/chrome_resolver.py
+# picks the newest installed Playwright headless shell, or fails loudly).
 #
 # Ask Jared (or the Chief of Staff's gh login) to add the `host-api-e2e` job
 # to ci.yml after this script lands. Agents never edit .github/workflows/.
@@ -66,26 +66,15 @@ echo "host-api-e2e: installing Playwright Chromium"
 "$PY" -m playwright install --with-deps chromium \
   || "$PY" -m playwright install chromium
 
-# Prefer an explicit chrome, else a box-local headless shell if present, else
-# Playwright's installed chromium (CI / ubuntu-latest).
-if [[ -z "${HOST_API_CHROME:-}" ]]; then
-  box_chrome="/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell"
-  if [[ -x "$box_chrome" ]]; then
-    export HOST_API_CHROME="$box_chrome"
-  else
-    HOST_API_CHROME=$("$PY" - <<'PY'
-from playwright.sync_api import sync_playwright
-with sync_playwright() as p:
-    print(p.chromium.executable_path)
-PY
-    ) || true
-    if [[ -n "${HOST_API_CHROME:-}" && -x "${HOST_API_CHROME}" ]]; then
-      export HOST_API_CHROME
-    else
-      unset HOST_API_CHROME || true
-    fi
-  fi
+# One Chromium rule for every script (scripts/e2e/chrome_resolver.py):
+# HOST_API_CHROME, else the newest installed Playwright headless shell, else
+# fail here with a clear message instead of in every script.
+if ! HOST_API_CHROME=$("$PY" "$ROOT/scripts/e2e/chrome_resolver.py"); then
+  echo "host-api-e2e: no Chromium to run against (see chrome_resolver message above)" >&2
+  exit 1
 fi
+export HOST_API_CHROME
+echo "host-api-e2e: chromium ${HOST_API_CHROME}"
 
 shopt -s nullglob
 scripts=("$ROOT"/scripts/e2e/host-api/*.py)

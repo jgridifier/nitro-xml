@@ -83,7 +83,7 @@ def main():
         thread.start()
         try:
             with sync_playwright() as p:
-                browser = p.chromium.launch(**({} if not sd.CHROME else {"executable_path": sd.CHROME}),
+                browser = p.chromium.launch(executable_path=sd.CHROME,
                                             args=['--no-sandbox', '--disable-dev-shm-usage'])
                 try:
                     for fmt in ('xlsx', 'docx', 'pptx'):

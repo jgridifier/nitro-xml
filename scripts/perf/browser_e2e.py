@@ -30,10 +30,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-CHROMIUM = (
-    "/home/box/.cache/ms-playwright/chromium_headless_shell-1254"
-    "/chrome-headless-shell-linux64/chrome-headless-shell"
-)
+sys.path.insert(0, str(ROOT / "scripts" / "e2e"))
+from chrome_resolver import resolve_chrome  # noqa: E402  shared rule: scripts/e2e/chrome_resolver.py
+
+CHROMIUM = resolve_chrome()
 SEED = 20261019
 
 FIXTURES = {

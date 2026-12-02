@@ -68,6 +68,6 @@ with server() as base:
     out.mkdir(parents=True, exist_ok=True)
     (out / 'many-sheets.xlsx').write_bytes(workbook())
     with sync_playwright() as p:
-        browser = p.chromium.launch(**({'executable_path': CHROME} if os.path.exists(CHROME) else {}), args=['--no-sandbox'])
+        browser = p.chromium.launch(executable_path=CHROME, args=['--no-sandbox'])
         try: check(browser, base)
         finally: browser.close()

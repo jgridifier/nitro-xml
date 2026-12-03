@@ -18,6 +18,8 @@ export function attachHyperlinks(el) {
     pressed = null;
     if (!node || !node.closest('.dom')) return;
     e.preventDefault();
+    // In an editable Word document a plain click places the caret; Ctrl/Cmd+Click follows the link.
+    if (el._nxc && !e.ctrlKey && !e.metaKey) return;
     const block = node.closest('[data-bid]');
     const text = node.dataset.run !== undefined && block
       ? [...block.querySelectorAll(`[data-run="${node.dataset.run}"]`)].map(n => n.textContent).join('')

@@ -73,6 +73,33 @@ pub fn create_run(run: &Value, base: Option<&Value>, old: Option<&Element>) -> E
     node
 }
 
+/// Make `w:rStyle` match the model's run `style` (absolute, not relative to a base run).
+pub fn sync_run_style(node: &mut Element, run: &Value) {
+    let want = run
+        .get("style")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let has_props = first_w_mut(node, "rPr").is_some();
+    if want.is_none() && !has_props {
+        return;
+    }
+    if !has_props {
+        node.children.insert(0, Node::Element(make_w("rPr")));
+    }
+    let props = first_w_mut(node, "rPr").expect("rPr");
+    remove_w_children(props, "rStyle");
+    if let Some(style) = want {
+        let mut el = make_w("rStyle");
+        set_w_attr(&mut el, "val", style);
+        props.children.push(Node::Element(el));
+    }
+    order_rpr_children(props);
+    if props.children.is_empty() {
+        node.children
+            .retain(|n| !matches!(n, Node::Element(e) if e.local == "rPr"));
+    }
+}
+
 fn preserved_drawing(old: Option<&Element>) -> Option<Element> {
     let old = old?;
     old.children.iter().find_map(|child| match child {

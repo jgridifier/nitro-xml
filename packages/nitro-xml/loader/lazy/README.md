@@ -20,5 +20,6 @@ same way it skips `loader/test/`.
 | `wp.js` | Microtask `applyEdit` coalesce + **mut-frame** edit+paint for docx/pptx (one worker RT); xlsx keeps coalesce + separate tick. |
 | `frame-build.js` | Worker frame export shared by `take-frame` and `mut-frame` (moved off eager budget). |
 | `paint-frame.js` | Host paint for a frame already returned by mut-frame (avoids a second take-frame). |
+| `link-ui.js` | Word Insert link box (Ctrl+K, Insert > Link) and the hover card (Copy / Edit / Remove), imported by `docx-caret.js` on first use (#558). All edits go through the `docx-link-*` shell ops. |
 
 Keep this directory for on-demand host work that must not grow the initial loader.

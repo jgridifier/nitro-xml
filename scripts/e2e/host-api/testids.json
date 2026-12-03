@@ -87,7 +87,8 @@
         "ribbon-command-table.delete-column",
         "ribbon-command-table.cell-text",
         "ribbon-command-table.delete",
-        "ribbon-command-insert.picture"
+        "ribbon-command-insert.picture",
+        "ribbon-command-insert.link"
       ],
       "Layout": [
         "ribbon-command-home.landscape",

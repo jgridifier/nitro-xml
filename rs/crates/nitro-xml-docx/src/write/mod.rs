@@ -4,25 +4,29 @@
 mod apply;
 mod document_xml;
 mod element;
+mod hyperlink;
 mod inline;
 mod numbering_part;
 mod paragraph;
 mod picture;
+mod rels;
 mod run;
 mod table;
 mod xml_escape;
 
 use nitro_xml_opc::write::PackageWriter;
 
-use crate::default_styles::builtin_paragraph_style_xml;
+use crate::default_styles::{builtin_paragraph_style_xml, hyperlink_style_xml};
 use crate::edit::host::DocxHost;
 use nitro_xml_opc::opc::Package;
 use nitro_xml_opc::xml::parse_xml_str;
 
 use self::apply::apply_model;
 use self::document_xml::build_document_xml;
+use self::hyperlink::resolve_link_tokens;
 use self::numbering_part::write_numbering;
 use self::picture::write_inline_pictures;
+use self::rels::DocumentRels;
 use self::xml_escape::XML_HEADER;
 
 const CT_DOCUMENT: &str =
@@ -63,11 +67,32 @@ pub fn save_docx_with_options(
     apply_model(&mut doc, host)?;
     let mut xml = format!("{}{}", XML_HEADER, build_document_xml(&doc.root));
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
-    write_inline_pictures(&mut writer, original, host, &mut xml)?;
+    let mut rels = DocumentRels::load(original)?;
+    write_inline_pictures(&mut writer, host, &mut xml, &mut rels)?;
+    resolve_link_tokens(&mut xml, &mut rels)?;
     writer.add_text("word/document.xml", xml, Some(CT_DOCUMENT));
-    write_numbering(&mut writer, original, host)?;
+    write_numbering(&mut writer, original, host, &mut rels)?;
+    rels.flush(&mut writer);
     ensure_gallery_styles(&mut writer, original, host)?;
     writer.finish().map_err(|e| e.to_string())
+}
+
+/// Whether any run under `value` (paragraphs, table cells) carries character style `style`.
+fn run_uses_style(value: &serde_json::Value, style: &str) -> bool {
+    match value {
+        serde_json::Value::Object(map) => map.iter().any(|(k, v)| {
+            if k == "runs" {
+                v.as_array().is_some_and(|runs| {
+                    runs.iter()
+                        .any(|r| r.get("style").and_then(|s| s.as_str()) == Some(style))
+                })
+            } else {
+                run_uses_style(v, style)
+            }
+        }),
+        serde_json::Value::Array(items) => items.iter().any(|v| run_uses_style(v, style)),
+        _ => false,
+    }
 }
 
 const GALLERY_STYLES: &[&str] = &["Title", "Heading1", "Heading2", "Heading3"];
@@ -86,6 +111,12 @@ fn ensure_gallery_styles(
                 .iter()
                 .any(|block| block.get("style").and_then(|v| v.as_str()) == Some(*id))
         })
+        .chain(
+            host.blocks
+                .iter()
+                .any(|b| run_uses_style(b, "Hyperlink"))
+                .then_some("Hyperlink"),
+        )
         .collect();
     if needed.is_empty() {
         return Ok(());
@@ -101,7 +132,11 @@ fn ensure_gallery_styles(
         if xml.contains(&marker) {
             continue;
         }
-        let Some(fragment) = builtin_paragraph_style_xml(id) else {
+        let fragment = if id == "Hyperlink" {
+            hyperlink_style_xml().to_owned()
+        } else if let Some(f) = builtin_paragraph_style_xml(id) {
+            f
+        } else {
             continue;
         };
         let Some(at) = xml.rfind("</w:styles>") else {
@@ -423,5 +458,81 @@ mod tests {
             styles.contains("w:styleId=\"Heading1\""),
             "styles part missing Heading1"
         );
+    }
+
+    fn first_text_block(host: &DocxHost) -> usize {
+        host.blocks
+            .iter()
+            .position(|b| {
+                b["type"] == "paragraph"
+                    && b["runs"][0]["text"].as_str().is_some_and(|t| t.len() >= 5)
+            })
+            .expect("a paragraph with text")
+    }
+
+    // Catches: Insert link saving without a TargetMode=External relationship (Word repairs the file),
+    // or a heading link whose bookmark never reaches the heading paragraph.
+    #[test]
+    fn catches_inserted_link_missing_relationship_or_bookmark_after_reopen() {
+        let bytes = include_bytes!("../../../../../fixtures/generated/docx/pages_10.docx");
+        let mut host = DocxHost::open(bytes.as_slice()).expect("open");
+        let bi = first_text_block(&host);
+        let link = serde_json::json!({"href": "https://example.com/a?b=1&c=2"});
+        crate::edit::link::set_link(&mut host, bi, 1, 4, Some(link)).expect("link");
+        let name = crate::edit::link::ensure_heading_bookmark(&mut host, bi).expect("bookmark");
+        let anchor = serde_json::json!({"anchor": name});
+        crate::edit::link::set_link(&mut host, bi, 4, 5, Some(anchor)).expect("anchor link");
+        let saved = save_docx(&host, bytes.as_slice()).expect("save");
+        let again = DocxHost::open(&saved).expect("reopen");
+        let runs = again.blocks[bi]["runs"].as_array().expect("runs");
+        let linked: Vec<_> = runs.iter().filter(|r| r.get("link").is_some()).collect();
+        assert_eq!(linked.len(), 2, "{runs:?}");
+        assert_eq!(linked[0]["link"]["href"], "https://example.com/a?b=1&c=2");
+        assert_eq!(linked[0]["style"], "Hyperlink");
+        assert_eq!(linked[1]["link"]["anchor"], name);
+        assert_eq!(again.blocks[bi]["bookmarks"][0], name);
+        let mut pkg = Package::open(&saved).expect("pkg");
+        let xml = pkg.text("word/document.xml").unwrap().unwrap().to_owned();
+        assert!(!xml.contains("nitroLink"), "token leaked");
+        let rels = pkg.rels("word/document.xml").unwrap();
+        assert!(rels
+            .values()
+            .any(|r| r.mode == nitro_xml_opc::opc::RelMode::External
+                && r.target == "https://example.com/a?b=1&c=2"));
+        let styles = pkg.text("word/styles.xml").unwrap().unwrap().to_owned();
+        assert!(styles.contains("w:styleId=\"Hyperlink\""));
+    }
+
+    // Catches: Remove link (or editing text next to a link) failing on a paragraph whose source
+    // already holds a w:hyperlink, and leaving the old relationship target as live link text.
+    #[test]
+    fn catches_remove_link_on_existing_hyperlink_paragraph() {
+        let bytes = include_bytes!("../../../../../fixtures/real/docx/poi-bug65649.docx");
+        let mut host = DocxHost::open(bytes.as_slice()).expect("open");
+        let (bi, off) = host
+            .blocks
+            .iter()
+            .enumerate()
+            .find_map(|(i, b)| {
+                let runs = b.get("runs")?.as_array()?;
+                let mut pos = 0;
+                for r in runs {
+                    let t = r.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                    if r.get("link").is_some() && !t.is_empty() {
+                        return Some((i, pos));
+                    }
+                    pos += t.len();
+                }
+                None
+            })
+            .expect("fixture has a linked run");
+        crate::edit::link::set_link(&mut host, bi, off, off, None).expect("remove");
+        let saved = save_docx(&host, bytes.as_slice()).expect("save");
+        let again = DocxHost::open(&saved).expect("reopen");
+        assert!(again.blocks[bi]["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r.get("link").is_none()));
     }
 }

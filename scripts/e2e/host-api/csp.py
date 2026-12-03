@@ -38,7 +38,8 @@ def check(browser, base, fmt):
         link = page.locator('#viewer [data-run]').filter(has_text='Host').first if fmt == 'docx' else page.locator('#viewer a[href], #viewer [data-pptx-hyperlink], #viewer .xg-link').first
         assert link.count(), 'No rendered document hyperlink available for real click proof'
         before = page.url
-        link.click()
+        # Editable Word documents follow links on Ctrl+Click only (plain click places the caret, #558).
+        link.click(modifiers=['Control'] if fmt == 'docx' else [])
         page.wait_for_function('() => window.links.length === 1', timeout=3000)
         detail = page.evaluate('window.links[0]')
         assert detail == {'href': 'https://example.com/host-api', 'text': 'Host link'}, detail

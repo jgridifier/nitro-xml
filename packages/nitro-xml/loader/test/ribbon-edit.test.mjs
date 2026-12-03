@@ -192,6 +192,7 @@ describe("Office ribbon manifests", () => {
       "home.style-heading-2",
       "home.style-heading-3",
       "insert.page-break",
+      "insert.link",
       "home.font-size",
       "home.grow-font",
       "home.shrink-font",

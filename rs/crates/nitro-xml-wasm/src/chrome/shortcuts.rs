@@ -577,6 +577,7 @@ const OFFICE_SHORTCUTS: &[Shortcut] = &[
 
 /// Word paragraph shortcuts; each id is the ribbon command of the same name.
 const WORD_SHORTCUTS: &[Shortcut] = &[
+    cmd(&["Mod+K"], "Insert link", "insert.link"),
     cmd(&["Mod+E"], "Center", "home.align-center"),
     cmd(&["Mod+L"], "Align Left", "home.align-left"),
     cmd(&["Mod+R"], "Align Right", "home.align-right"),
@@ -698,11 +699,7 @@ mod tests {
         );
         assert_eq!(command_for("xlsx", "L", "KeyL", true), Some("data.filter"));
         for format in ["docx", "pptx"] {
-            for (key, code, shift) in [
-                ("t", "KeyT", false),
-                ("k", "KeyK", false),
-                ("5", "Digit5", true),
-            ] {
+            for (key, code, shift) in [("t", "KeyT", false), ("5", "Digit5", true)] {
                 assert_eq!(
                     command_for(format, key, code, shift),
                     None,
@@ -725,6 +722,9 @@ mod tests {
             }
         }
         assert_eq!(command_for("pptx", "1", "Digit1", false), None);
+        // Ctrl+K is Word's Insert link (#558); the other formats have no link box yet.
+        assert_eq!(command_for("docx", "k", "KeyK", false), Some("insert.link"));
+        assert_eq!(command_for("pptx", "k", "KeyK", false), None);
     }
 
     #[test]

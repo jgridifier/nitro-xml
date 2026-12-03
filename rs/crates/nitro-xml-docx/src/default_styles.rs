@@ -38,6 +38,11 @@ pub fn builtin_paragraph_style_xml(style_id: &str) -> Option<String> {
     })
 }
 
+/// Character style Word gives link text (blue, underlined). Also used by [`default_styles_xml`].
+pub fn hyperlink_style_xml() -> &'static str {
+    r#"<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:basedOn w:val="DefaultParagraphFont"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>"#
+}
+
 /// Built-in `word/styles.xml` for documents without a styles part (matches upstream `DEFAULT_STYLES_XML`).
 pub fn default_styles_xml() -> String {
     let mut s = format!(

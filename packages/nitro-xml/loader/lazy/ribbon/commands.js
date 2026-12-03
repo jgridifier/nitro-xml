@@ -25,6 +25,9 @@ const nav = (unit) => ({
   ],
 });
 const find = { g: "Editing", big: [{ i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", x: "find-close", p: 1 }] };
+// Replace opens the find bar's lazy replace row (find-replace.js listens for the event).
+const replaceBtn = { i: "find", l: "Replace", t: "Replace (Ctrl+H)", ev: "nitro-replace-open" };
+const findEdit = { g: "Editing", big: [find.big[0], replaceBtn] };
 const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
 /** Shapes the painter and writer round-trip as `a:prstGeom`; `pl` is the preset placed through `c` (`insert.shape`). */
 export const SHAPE_GALLERY = [
@@ -362,7 +365,7 @@ const XLSX_HOME = [
     ],
   },
   { g: "Sheets", big: [it("sheet.insert", "sheetAdd", "Insert sheet"), it("sheet.delete", "sheetDel", "Delete sheet")] },
-  { g: "Editing", big: [it("home.clear-contents", "clear", "Clear", "Clear contents"), find.big[0]] },
+  { g: "Editing", big: [it("home.clear-contents", "clear", "Clear", "Clear contents"), find.big[0], replaceBtn] },
 ];
 
 /**
@@ -389,7 +392,7 @@ export function tabsFor(format, unit, edit) {
       ? { Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]] }
       : format === "pptx" && edit
         ? {
-            Home: [editorClip, pptxSlides, pptxFont, pptxParagraph, drawing, arrange, find],
+            Home: [editorClip, pptxSlides, pptxFont, pptxParagraph, drawing, arrange, findEdit],
             Insert: [
               {
                 g: "Slides",
@@ -422,7 +425,7 @@ export function tabsFor(format, unit, edit) {
           }
         : format === "docx" && edit
           ? {
-              Home: [editorClip, wordFont, wordParagraph, wordStyles, find],
+              Home: [editorClip, wordFont, wordParagraph, wordStyles, findEdit],
               Insert: [
                 {
                   g: "Pages",

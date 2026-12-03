@@ -291,7 +291,12 @@ fn apply_element(shape: &mut Element, el: &EditableElement) {
         );
     }
     let authored = el.text_style.as_ref().is_some_and(style_authored);
-    if el.text.is_some() || authored {
+    if write_segment_runs(shape, el) {
+        // Each run already carries its own text; only the element style is left to apply.
+        if authored {
+            update_text(shape, None, el.text_style.as_ref());
+        }
+    } else if el.text.is_some() || authored {
         update_text(shape, el.text.as_deref(), el.text_style.as_ref());
     }
     apply_paragraph_align(shape, el);
@@ -519,6 +524,51 @@ fn insert_before_line(sp_pr: &mut Element, node: Element) {
     match idx {
         Some(i) => sp_pr.children.insert(i, Node::Element(node)),
         None => sp_pr.children.push(Node::Element(node)),
+    }
+}
+
+/// Writes each text segment back into its own `a:r` so a multi-run shape keeps its run styling
+/// (Replace all can rewrite text across runs). Returns false, writing nothing, unless the
+/// segments are in sync with `el.text` and line up one-to-one with the shape's runs.
+fn write_segment_runs(shape: &mut Element, el: &EditableElement) -> bool {
+    let Some(text) = el.text.as_deref() else {
+        return false;
+    };
+    let runs: Vec<&str> = el
+        .text_segments
+        .iter()
+        .filter(|s| !s.is_paragraph_break && !s.is_line_break)
+        .map(|s| s.text.as_str())
+        .collect();
+    let joined: String = el.text_segments.iter().map(|s| s.text.as_str()).collect();
+    if runs.len() < 2 || joined != text {
+        return false;
+    }
+    let Some(body) = child_mut(shape, "txBody", ns::P) else {
+        return false;
+    };
+    let mut targets = Vec::new();
+    collect_runs(body, &mut targets);
+    if targets.len() != runs.len() {
+        return false;
+    }
+    for (run, text) in targets.into_iter().zip(runs) {
+        if let Some(t) = child_mut(run, "t", ns::A) {
+            set_text(t, text);
+        }
+    }
+    true
+}
+
+fn collect_runs<'a>(el: &'a mut Element, out: &mut Vec<&'a mut Element>) {
+    for child in &mut el.children {
+        if let Node::Element(child) = child {
+            if child.local == "r" && child.ns.as_deref() == Some(ns::A) {
+                out.push(child);
+            } else {
+                collect_runs(child, out);
+            }
+        }
     }
 }
 

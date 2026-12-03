@@ -66,6 +66,77 @@ impl PptxEditor {
         }
     }
 
+    /// Replace shape text without flattening segment styles, in one undo step.
+    pub fn replace_text(&mut self, args: &Value, all: bool) -> Result<usize, EditError> {
+        use nitro_xml_opc::edit::search::TextSearch;
+        if self.read_only {
+            return Err(EditError::unsupported("search.replaceAll"));
+        }
+        let search = TextSearch::from_args(args, all);
+        let mut changes = Vec::new();
+        let mut ordinal = 0;
+        let mut count = 0;
+        for (si, slide) in self.session.host.slides.iter().enumerate() {
+            for (ei, element) in slide.elements.iter().enumerate() {
+                let Some(text) = &element.text else {
+                    continue;
+                };
+                let ranges: Vec<_> = search
+                    .ranges(text)
+                    .into_iter()
+                    .filter(|_| {
+                        let selected = search.index.is_none_or(|i| i == ordinal);
+                        ordinal += 1;
+                        selected
+                    })
+                    .collect();
+                if !ranges.is_empty() {
+                    count += ranges.len();
+                    changes.push((si, ei, ranges));
+                }
+            }
+        }
+        if changes.is_empty() {
+            return Ok(0);
+        }
+        self.session.run(
+            "Replace",
+            ChangeKind::Batch,
+            vec![EditScope::Workbook],
+            |host| {
+                for (si, ei, ranges) in &changes {
+                    let element = &mut host.slides[*si].elements[*ei];
+                    for range in ranges.iter().rev() {
+                        let mut pos = 0;
+                        let mut inserted = false;
+                        for segment in &mut element.text_segments {
+                            let end = pos + segment.text.len();
+                            if end > range.start && pos < range.end {
+                                let start = range.start.saturating_sub(pos);
+                                let stop = (range.end - pos).min(segment.text.len());
+                                segment.text.replace_range(
+                                    start..stop,
+                                    if inserted { "" } else { search.replacement },
+                                );
+                                inserted = true;
+                            }
+                            pos = end;
+                        }
+                        element
+                            .text
+                            .as_mut()
+                            .expect("matched text")
+                            .replace_range(range.clone(), search.replacement);
+                    }
+                    host.touch(*si as u32)
+                        .map_err(|message| EditError::Other { message })?;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(count)
+    }
+
     pub fn set_read_only(&mut self, read_only: bool) {
         self.read_only = read_only;
         self.commands.set_read_only(read_only);

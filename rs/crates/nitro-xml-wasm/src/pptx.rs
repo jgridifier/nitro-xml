@@ -324,11 +324,12 @@ impl PptxState {
 
     /// Visible shape text on every slide (`copy_text` per element).
     /// Table cell text and speaker notes are not on that path — TODO(#27).
-    pub fn search(
+    pub fn search_options(
         &mut self,
         query: &str,
         case_sensitive: bool,
         match_entire: bool,
+        replacement: Option<bool>,
     ) -> Result<Vec<FindMatch>, String> {
         self.pres.ensure_all_slides().map_err(|e| e.to_string())?;
         let mut matches = Vec::new();
@@ -338,14 +339,18 @@ impl PptxState {
             let ids = top_level_ids(slide);
             for (ei, id) in ids.iter().enumerate() {
                 let text = copy_text(slide, std::slice::from_ref(id));
-                push_text_hits(
+                (if replacement.is_some() {
+                    crate::shell::push_replace_hits
+                } else {
+                    push_text_hits
+                })(
                     &mut matches,
                     i as u32,
                     ei as u32,
                     &text,
                     query,
                     case_sensitive,
-                    match_entire,
+                    replacement.unwrap_or(match_entire),
                 );
             }
         }

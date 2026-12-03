@@ -34,6 +34,8 @@ pub struct FindMatch {
 
 #[derive(Debug, Clone, Default)]
 pub struct FindState {
+    pub replace_mode: bool,
+    pub whole_word: bool,
     pub open: bool,
     pub query: String,
     pub case_sensitive: bool,
@@ -206,6 +208,26 @@ pub fn push_text_hits(
         if start >= hay.len() {
             break;
         }
+    }
+}
+
+/// Literal replacement matches use Unicode boundaries and count each occurrence.
+pub fn push_replace_hits(
+    matches: &mut Vec<FindMatch>,
+    sheet: u32,
+    row: u32,
+    text: &str,
+    query: &str,
+    case: bool,
+    word: bool,
+) {
+    for range in nitro_xml::opc::edit::search::text_ranges(text, query, case, word) {
+        matches.push(FindMatch {
+            sheet,
+            row,
+            col: text[..range.start].chars().count() as u32,
+            text: text[range].to_owned(),
+        });
     }
 }
 

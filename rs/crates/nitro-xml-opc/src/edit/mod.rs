@@ -10,6 +10,7 @@ pub mod error;
 pub mod history;
 pub mod replay;
 pub mod script;
+pub mod search;
 pub mod transaction;
 
 pub use change_set::{ChangeKind, ChangeSet, EditScope};

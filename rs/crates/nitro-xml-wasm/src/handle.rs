@@ -719,6 +719,14 @@ impl Handle {
         if op == "pptx-sel-delete" {
             return self.pptx_sel_delete_op(arg);
         }
+        if op == "replace-opts" {
+            self.shell.find.replace_mode = true;
+            self.shell.find.case_sensitive = arg.split('&').any(|s| s == "case=1");
+            self.shell.find.whole_word = arg.split('&').any(|s| s == "word=1");
+            self.run_find()?;
+            self.shell.touch_chrome_rest();
+            return Ok(self.chrome_payload(false));
+        }
         if op == "pptx-sel-replace" {
             return self.pptx_sel_replace_op(arg);
         }
@@ -1325,6 +1333,54 @@ impl Handle {
                 "editing is disabled",
             )));
         }
+        let args: serde_json::Value = serde_json::from_str(spec)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e.to_string())))?;
+        if matches!(
+            args["command"].as_str(),
+            Some("search.replaceOne" | "search.replaceAll")
+        ) && self.docx.is_none()
+        {
+            let all = args["command"] == "search.replaceAll";
+            let count = if let Some(xlsx) = self.xlsx.as_mut() {
+                xlsx.ensure_edit(&self.bytes)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                let count = xlsx
+                    .edit
+                    .as_mut()
+                    .expect("edit opened")
+                    .replace_text(&args, all)
+                    .map_err(|e| {
+                        JsValue::from(OoxmlError::with_code("edit_failed", e.to_string()))
+                    })?;
+                xlsx.sync_model_from_edit();
+                count
+            } else if let Some(pptx) = self.pptx.as_mut() {
+                pptx.ensure_edit(&self.bytes)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                let count = pptx
+                    .edit
+                    .as_mut()
+                    .expect("edit opened")
+                    .replace_text(&args, all)
+                    .map_err(|e| {
+                        JsValue::from(OoxmlError::with_code("edit_failed", e.to_string()))
+                    })?;
+                self.refresh_office_view()?;
+                self.sync_office_tabs();
+                process_frame(self);
+                count
+            } else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not opened",
+                )));
+            };
+            self.shell.touch_chrome_rest();
+            let mut payload: serde_json::Value = serde_json::from_str(&self.chrome_payload(false))
+                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e.to_string())))?;
+            payload["replaced"] = serde_json::json!(count);
+            return Ok(payload.to_string());
+        }
         if self.xlsx.is_some() {
             let xlsx = self
                 .xlsx
@@ -1679,6 +1735,12 @@ impl Handle {
         Self::insert_chrome_delta(&mut out, delta);
         out.insert("ui".into(), ui);
         out.insert("save".into(), serde_json::json!(save));
+        if let Some(edit) = self.docx.as_ref().and_then(|d| d.edit.as_ref()) {
+            out.insert(
+                "replaced".into(),
+                serde_json::json!(edit.commands.search.last_replaced),
+            );
+        }
         out.insert(
             "ribbonAction".into(),
             serde_json::json!(self.editor.commands.last_ribbon_action),
@@ -2076,7 +2138,59 @@ impl Handle {
         let query = self.shell.find.query.clone();
         let case_sensitive = self.shell.find.case_sensitive;
         let match_entire = self.shell.find.match_entire;
-        let matches = if self.xlsx.is_some() {
+        let replacement = self
+            .shell
+            .find
+            .replace_mode
+            .then_some(self.shell.find.whole_word);
+        let whole_word = self.shell.find.whole_word;
+        let xlsx_replace = if replacement.is_some() {
+            self.xlsx.as_mut()
+        } else {
+            None
+        };
+        let matches = if let Some(xlsx) = xlsx_replace {
+            xlsx.ensure_edit(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("search_failed", e)))?;
+            let mut hits = Vec::new();
+            for (si, sheet) in xlsx
+                .edit
+                .as_ref()
+                .expect("edit opened")
+                .host()
+                .sheets
+                .iter()
+                .enumerate()
+            {
+                for cell in &sheet.cells {
+                    if cell.formula.is_some() {
+                        continue;
+                    }
+                    let text = match &cell.value {
+                        nitro_xml_xlsx::model::DumpCellValue::String(s) => s.clone(),
+                        nitro_xml_xlsx::model::DumpCellValue::Number(n) => n.to_string(),
+                        nitro_xml_xlsx::model::DumpCellValue::Bool(b) => {
+                            if *b { "TRUE" } else { "FALSE" }.to_owned()
+                        }
+                        _ => continue,
+                    };
+                    for _ in nitro_xml::opc::edit::search::text_ranges(
+                        &text,
+                        &query,
+                        case_sensitive,
+                        whole_word,
+                    ) {
+                        hits.push(FindMatch {
+                            sheet: si as u32,
+                            row: cell.row,
+                            col: cell.col,
+                            text: text.clone(),
+                        });
+                    }
+                }
+            }
+            hits
+        } else if self.xlsx.is_some() {
             self.find_xlsx(&query, case_sensitive, match_entire)?
         } else if self.docx.is_some() {
             let bytes = std::sync::Arc::clone(&self.bytes);
@@ -2096,10 +2210,10 @@ impl Handle {
             }
             self.docx
                 .as_ref()
-                .map(|d| d.search_body(&query, case_sensitive, match_entire))
+                .map(|d| d.search_body_options(&query, case_sensitive, match_entire, replacement))
                 .unwrap_or_default()
         } else if let Some(pptx) = self.pptx.as_mut() {
-            pptx.search(&query, case_sensitive, match_entire)
+            pptx.search_options(&query, case_sensitive, match_entire, replacement)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("search_failed", e)))?
         } else {
             Vec::new()

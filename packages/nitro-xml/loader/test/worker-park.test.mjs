@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { applyCommandBuffer, Op } from "../apply.js";
 import { takePrewarmedWorker } from "../bootstrap.js";
+import { createEventCoalescer, EventKind } from "../events.js";
 import { patch } from "../lazy/wp.js";
 
 function u32(n) {
@@ -220,6 +221,121 @@ describe("worker park / edit coalesce", () => {
     assert.equal(origTicks, 1);
     assert.equal(d._nxPainted, 0);
     assert.deepEqual(c.ops, [1]);
+  });
+
+  it("repaints an xlsx grid after paste when a flushed pointer event arrives", async () => {
+    // Catches: #679 — after a paste the grid stops repainting: the click's pointer
+    // event is flushed by the coalescer's rAF before the element's tick rAF runs,
+    // so the _nxPainted short-circuit sees an empty pending queue and skips the
+    // take-frame even though the worker has un-painted input.
+    const prevRaf = globalThis.requestAnimationFrame;
+    const prevCancel = globalThis.cancelAnimationFrame;
+    const rafQueue = [];
+    globalThis.requestAnimationFrame = (fn) => {
+      rafQueue.push(fn);
+      return rafQueue.length;
+    };
+    globalThis.cancelAnimationFrame = (id) => {
+      rafQueue[id - 1] = null;
+    };
+    try {
+      let origTicks = 0;
+      let flushed = 0;
+      class SheetDoc {
+        constructor() {
+          this._name = "sample.xlsx";
+          this._events = createEventCoalescer(() => {
+            flushed++;
+          });
+        }
+        pushEvent(ev) {
+          this._events.push(ev);
+        }
+        applyEdit() {
+          return Promise.resolve("{}");
+        }
+        tick() {
+          origTicks++;
+          return Promise.resolve({ ops: [1] });
+        }
+        editorKey() {
+          return Promise.resolve("{}");
+        }
+        shellAction() {
+          return Promise.resolve({});
+        }
+      }
+      patch(SheetDoc);
+      const d = new SheetDoc();
+      // Settled post-paste state: mut-frame painted the grid, nothing since.
+      d._nxPainted = 1;
+      d._nxPaintedGen = 0;
+      assert.deepEqual((await d.tick()).ops, []);
+      assert.equal(origTicks, 0, "empty tick after paste must stay cheap");
+      // Click: the element pushes the pointer, then schedules its tick rAF.
+      d.pushEvent({
+        kind: EventKind.Pointer,
+        time_ms: 1,
+        x: 10,
+        y: 10,
+        type: 0,
+        button: 0,
+        buttons: 1,
+      });
+      let tickP;
+      globalThis.requestAnimationFrame(() => {
+        tickP = d.tick();
+      });
+      // Drain rAFs in scheduling order: coalescer flush first, then the tick.
+      while (rafQueue.length) rafQueue.shift()?.();
+      await tickP;
+      assert.equal(flushed, 1, "pointer event never reached the worker");
+      assert.equal(origTicks, 1, "tick short-circuited after a flushed pointer event");
+    } finally {
+      globalThis.requestAnimationFrame = prevRaf;
+      globalThis.cancelAnimationFrame = prevCancel;
+    }
+  });
+
+  it("repaints an xlsx grid after paste when typing or a ribbon command mutates it", async () => {
+    // Catches: #679 — typed values and ribbon edits go into the model after a paste
+    // but never appear on screen, because editorKey / shellAction mutate the worker
+    // without pushing a coalescer event, so the _nxPainted short-circuit keeps
+    // skipping the take-frame. A pure `ui` read must not defeat the short-circuit.
+    let origTicks = 0;
+    class SheetDoc {
+      constructor() {
+        this._name = "sample.xlsx";
+      }
+      applyEdit() {
+        return Promise.resolve("{}");
+      }
+      tick() {
+        origTicks++;
+        return Promise.resolve({ ops: [1] });
+      }
+      editorKey() {
+        return Promise.resolve("{}");
+      }
+      shellAction() {
+        return Promise.resolve({});
+      }
+    }
+    patch(SheetDoc);
+    const d = new SheetDoc();
+    d._nxPainted = 1;
+    d._nxPaintedGen = 0;
+    await d.shellAction("ui");
+    assert.deepEqual((await d.tick()).ops, []);
+    assert.equal(origTicks, 0, "`ui` must not defeat the short-circuit");
+    await d.editorKey({ key: "9" }, false);
+    assert.deepEqual((await d.tick()).ops, [1]);
+    assert.equal(origTicks, 1, "tick after typing must take a fresh frame");
+    d._nxPainted = 1;
+    d._nxPaintedGen = d._nxMutGen | 0;
+    await d.shellAction("cmd", "home.bold");
+    assert.deepEqual((await d.tick()).ops, [1]);
+    assert.equal(origTicks, 2, "tick after a ribbon command must take a fresh frame");
   });
 
   it("waits for in-flight mut-frame before a concurrent tick take-frame", async () => {

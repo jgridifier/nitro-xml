@@ -74,6 +74,8 @@ Inline values from `theme` win over page CSS on the same element; set one or the
 | `--nx-canvas` | Backdrop behind pages and slides | `#e6e6e6` | `#eceef2` | `#0b0b0c` |
 | `--nx-shadow` | Popup shadow (optional) | soft | soft | soft |
 
+Excel grid popups, tooltips, dropdown buttons and row/column headers read the same tokens (`--nx-bg`, `--nx-ink`, `--nx-border`, `--nx-bg-subtle`, `--nx-ink-muted`, `--nx-sel`); a host-set `--xve-*` variable still wins. The sheet surface, grid lines, selection outline, charts and cell paint are document and are never themed. Status colours (dirty/clean dot, error) and the live slide thumbnail's white page are intentional constants. The WASM core renders the ribbon, formula bar, find/status bars and the pptx/docx edit ribbon with its own hard-coded styles; while a `theme` is set the loader adopts a small sheet (`CORE_CHROME_CSS` in `loader/lazy/theme.js`) that re-points them at these tokens. Tokens set only from page CSS or React's `style` prop inherit into the viewer but do not reach that core chrome: `theme` is the supported path.
+
 Hover fills derive from `--nx-ink` and `--nx-bg` with `color-mix()`, so the minimal custom theme is `accent`, `ink`, `bg` and `font-sans`. The old embedded-toolbar variable `--nx-fg` still works as a fallback for `--nx-ink`; `--nx-bg` for the embedded bar is now `--nx-bg-subtle`.
 
 ## Rules for contributors

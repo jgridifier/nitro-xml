@@ -13,6 +13,7 @@
     { "name": "onReady", "type": "(el: HTMLElement) => void", "element": null, "notes": "After open + first tick" },
     { "name": "onError", "type": "(error: NitroError) => void", "element": "error", "detail": "NitroError", "notes": "Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available" },
     { "name": "onChange", "type": "(bytes: Uint8Array) => void", "element": "nitro-save", "detail": "Uint8Array", "notes": "Every completed save: `ref.save()`, Ctrl+S, or the ribbon's Save; not every keystroke" },
+    { "name": "onEdit", "type": "(edit: NitroEditEvent) => void", "element": "nitro-edit", "detail": "NitroEditEvent", "notes": "Debounced `nitro-edit`: which range/paragraph/shape changed" },
     { "name": "onDirtyChange", "type": "(dirty: boolean) => void", "element": "nitro-change", "detail": "{ dirty: boolean }", "notes": "Fires only when dirty flips" },
     { "name": "onHyperlink", "type": "(link: { href: string; text: string }) => void", "element": "nitro-hyperlink", "detail": "{ href: string; text: string }", "notes": "Host-controlled link clicks" },
     { "name": "onModeChange", "type": "(mode: { readonly: boolean }) => void", "element": "nitro-mode", "detail": "{ readonly: boolean }", "notes": "After a live readonly transition finishes" }

@@ -23,6 +23,7 @@ export type NitroViewerFile = ArrayBuffer | Uint8Array | Blob | File | string | 
 
 type LoaderMod = typeof import("nitro-xml/loader");
 export type NitroTheme = import("nitro-xml/loader").NitroTheme;
+export type NitroSpellchecker = import("nitro-xml/loader").NitroSpellchecker;
 export type NitroSelection = import("nitro-xml/loader").NitroSelection;
 export type NitroEditEvent = import("nitro-xml/loader").NitroEditEvent;
 export type NitroPosition = import("nitro-xml/loader").NitroPosition;
@@ -43,6 +44,8 @@ type NitroEl = HTMLElement & {
   setPosition?: (pos: NitroPositionInput) => Promise<void>;
   reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
   theme?: NitroTheme | null;
+  spellchecker?: NitroSpellchecker | null;
+  _spellRefresh?: () => void;
   readonly?: boolean;
 };
 
@@ -104,6 +107,10 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   @Input() editable = false;
   /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
   @Input() theme?: NitroTheme;
+  /** Word editor squiggles; `false` disables them and never loads the dictionary. Default on. */
+  @Input() spellcheck = true;
+  /** Host checker (replaces the built-in en-US dictionary): `check(words, lang)` returns the misspelled words. */
+  @Input() spellchecker?: NitroSpellchecker;
   @Input() mode: NitroViewerMode = "embedded";
 
   /** After open + first tick, with the host element. */
@@ -118,6 +125,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   @Output() nitroDirtyChange = new EventEmitter<boolean>();
   /** Host-controlled link click (`nitro-hyperlink`). */
   @Output() nitroHyperlink = new EventEmitter<{ href: string; text: string }>();
+  /** Add to Dictionary chosen (`nitro-spell-add`); persist the word host-side. */
+  @Output() nitroSpellAdd = new EventEmitter<{ word: string; words: string[] }>();
   /** After a live readonly transition finishes (`nitro-mode`). */
   @Output() nitroModeChange = new EventEmitter<{ readonly: boolean }>();
 
@@ -143,6 +152,15 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
     // Live toggles: change the existing element in place, never reopen.
     if (this.el && changes["editable"] && this.el.readonly === this.editable) this.el.readonly = !this.editable;
     if (this.el && changes["theme"] && this.theme !== undefined) this.el.theme = this.theme;
+    if (this.el && changes["spellcheck"]) {
+      if (this.spellcheck === false) this.el.setAttribute("spellcheck", "false");
+      else this.el.removeAttribute("spellcheck");
+      this.el._spellRefresh?.();
+    }
+    if (this.el && changes["spellchecker"]) {
+      this.el.spellchecker = this.spellchecker;
+      this.el._spellRefresh?.();
+    }
   }
 
   ngOnDestroy(): void {
@@ -234,6 +252,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       el.setAttribute("mode", this.mode === "full" ? "full" : "embedded");
       el.setAttribute("readonly", this.editable ? "false" : "true");
       if (this.theme !== undefined) el.theme = this.theme;
+      if (this.spellcheck === false) el.setAttribute("spellcheck", "false");
+      if (this.spellchecker) el.spellchecker = this.spellchecker;
       // Keep the element's own :host display; forcing block collapses the viewport (#598).
       el.style.height = "100%";
       el.style.minHeight = "320px";
@@ -245,6 +265,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       listen<NitroViewerError>("error", report);
       listen<{ dirty: boolean }>("nitro-change", (d) => this.nitroDirtyChange.emit(d.dirty));
       listen<{ href: string; text: string }>("nitro-hyperlink", (d) => this.nitroHyperlink.emit(d));
+      listen<{ word: string; words: string[] }>("nitro-spell-add", (d) => this.nitroSpellAdd.emit(d));
       listen<{ readonly: boolean }>("nitro-mode", (d) => this.nitroModeChange.emit(d));
 
       await el.loadBuffer(bytes, name);

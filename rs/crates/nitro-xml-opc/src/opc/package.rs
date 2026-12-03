@@ -164,13 +164,26 @@ impl<'a> Package<'a> {
     where
         F: FnMut(&[u8]) -> bool,
     {
-        Ok(self.zip.stream_part(part_name, on_chunk)?)
+        let mut on_chunk = on_chunk;
+        let mut aborted = false;
+        let streamed = self.zip.stream_part(part_name, |chunk| {
+            if super::cancel::checkpoint().is_err() {
+                aborted = true;
+                return false;
+            }
+            on_chunk(chunk)
+        })?;
+        if aborted {
+            return Err(OpcError::Aborted);
+        }
+        Ok(streamed)
     }
 
     fn read_text_uncached(
         zip: &mut ZipPackage<'_>,
         part_name: &str,
     ) -> Result<Option<String>, OpcError> {
+        super::cancel::checkpoint()?;
         let Some(bytes) = zip.read(part_name)? else {
             return Ok(None);
         };

@@ -83,6 +83,7 @@
   "scripts": {
     "build": "bash ../../scripts/build-wasm.sh",
     "test:loader": "node --test loader/test/*.mjs",
+    "test:types": "tsc -p loader/test/tsconfig.json",
     "prepack": "node --input-type=module -e \"import { accessSync } from 'node:fs'; accessSync('pkg/nitro_xml_wasm_bg.wasm');\""
   }
 }

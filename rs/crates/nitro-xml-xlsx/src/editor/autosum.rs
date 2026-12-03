@@ -20,10 +20,6 @@ fn function_for(id: &str) -> Option<&'static str> {
     })
 }
 
-pub fn is_autosum(id: &str) -> bool {
-    function_for(id).is_some()
-}
-
 /// A number (typed or a formula's cached result) that AutoSum would include. Text, blanks,
 /// booleans and errors end the run, as in Excel; so does an earlier AutoSum total.
 fn is_data(host: &XlsxHost, sheet: u32, row: u32, col: u32) -> bool {

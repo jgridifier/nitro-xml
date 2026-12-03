@@ -274,6 +274,51 @@ try {
 	check(!!aliceColour && !!bobColour && aliceColour !== bobColour, `two reviewers share a markup colour: ${JSON.stringify(colours)}`);
 	check(colours['on'] === aliceColour, 'one author uses two colours (Alice insert vs delete)');
 	check(colours['(revised)'] === bobColour, 'one author uses two colours (Bob insert vs delete)');
+
+	// 9. Change bars: All and Simple Markup draw a bar per line of each changed paragraph (Simple
+	// keeps the final text only); No Markup and Original draw none.
+	const bars = () => ro.evaluate(() => document.querySelector('nitro-docx').shadowRoot.querySelectorAll('.dve-print-change-bar').length);
+	check((await bars()) > 0, 'All Markup draws no change bars');
+	await ro.locator('button.rb[aria-label="Show the final text with a bar beside changed lines"]').click();
+	await ro.waitForTimeout(700);
+	check((await bars()) > 0, 'Simple Markup draws no change bars');
+	r = await roPainted();
+	check(r.struck.length === 0, 'Simple Markup still strikes deleted text');
+	await ro.locator('button.rb[aria-label="Show the final text with every change applied"]').click();
+	await ro.waitForTimeout(700);
+	check((await bars()) === 0, 'No Markup draws change bars');
+	await ro.locator('button.rb[aria-label^="Show the text as it was"]').click();
+	await ro.waitForTimeout(700);
+	check((await bars()) === 0, 'Original draws change bars');
+
+	// 10. Tracked typing inside another reviewer's insertion splits their w:ins and saves.
+	await page.evaluate(async () => {
+		const el = document.querySelector('nitro-docx');
+		await el.loadBuffer(await (await fetch('./fixtures/two.docx')).arrayBuffer(), 'two.docx');
+	});
+	await page.waitForTimeout(1000);
+	await page.evaluate(() => {
+		const el = document.querySelector('nitro-docx');
+		el.reviewAuthor = 'Carol';
+		el.trackChanges = true;
+	});
+	await page.waitForTimeout(600);
+	const p3 = await page.evaluate(() => {
+		const sr = document.querySelector('nitro-docx').shadowRoot;
+		const line = [...sr.querySelectorAll('.dve-print-line')].find((n) => (n.textContent || '').trim().length > 4);
+		const r = line.getBoundingClientRect();
+		return { x: r.x + 6, y: r.y + r.height / 2 };
+	});
+	await page.mouse.click(p3.x, p3.y);
+	await page.waitForTimeout(300);
+	await page.keyboard.press('Home');
+	for (let i = 0; i < 22; i++) await page.keyboard.press('ArrowRight');
+	await page.keyboard.type('Z');
+	await page.waitForTimeout(500);
+	xml = await docXml();
+	check(/w:author="Carol"/.test(xml), 'tracked typing in a redlined paragraph did not save as Carol');
+	check((xml.match(/w:author="Alice Reviewer"/g) || []).length >= 3, 'Alice\'s redlines were lost or merged on save');
+	check(/w:ins [^>]*w:author="Alice Reviewer"[^>]*>(?:(?!<\/w:ins>).)*<\/w:ins><w:ins [^>]*w:author="Carol"/.test(xml), 'Alice\'s insertion was not split around Carol\'s');
 } finally {
 	await browser.close();
 	server.close();

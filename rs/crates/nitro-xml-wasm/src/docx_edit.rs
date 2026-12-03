@@ -64,6 +64,8 @@ impl DocxState {
         } else {
             DocxHost::open(bytes)?
         };
+        let mut host = host;
+        host.guard_redlines = true;
         let mut edit = DocxEditor::from_host(host);
         edit.set_read_only(false);
         self.edit = Some(edit);
@@ -267,6 +269,21 @@ impl DocxState {
                 Some(serde_json::json!({ "command": "removeList", "blockIndex": bi })),
                 (bi, 0),
             ),
+            // Tracked: Backspace over text that is already struck just steps over it.
+            "Backspace"
+                if off > 0 && self.tracking_on() && self.struck_span(bi, off, true).is_some() =>
+            {
+                let (start, _) = self.struck_span(bi, off, true).unwrap_or((off, off));
+                ("", None, (bi, start))
+            }
+            "Delete"
+                if off < text.len()
+                    && self.tracking_on()
+                    && self.struck_span(bi, off, false).is_some() =>
+            {
+                let (_, end) = self.struck_span(bi, off, false).unwrap_or((off, off));
+                ("", None, (bi, end))
+            }
             "Backspace" if off > 0 => {
                 let start = prev_boundary(&text, off);
                 (

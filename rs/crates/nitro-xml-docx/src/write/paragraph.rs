@@ -9,6 +9,7 @@ use super::element::{first_w_mut, make_w, remove_w_children, set_w_attr};
 use super::inline::{collect_inline_slots, replaceable_inline_indices};
 use super::run::create_run;
 use crate::paragraph_alignment::paragraph_justification_for_write;
+use crate::xml_util::ElementExt;
 pub fn write_paragraph(
     paragraph: &Value,
     node: &Element,
@@ -72,21 +73,17 @@ pub fn write_paragraph(
             .and_then(|s| s.element.as_ref())
             .or_else(|| slots.first().and_then(|s| s.element.as_ref()));
         let created = create_run(run, base_run, old);
-        new_runs.push(
-            match (
-                run.get("revision"),
-                base_run.and_then(|b| b.get("revision")),
-            ) {
-                (Some(now), prior) if prior != Some(now) => {
-                    super::run::wrap_tracked_run(run, created)
-                }
-                _ => created,
-            },
-        );
+        // Runs inside revision wrappers are regenerated with the model's id / author / date.
+        new_runs.push(super::run::wrap_tracked_run(run, created));
     }
 
     let indices = replaceable_inline_indices(&out);
-    if new_runs.len() == indices.len() {
+    let single_runs = indices.iter().all(|i| match &out.children[*i] {
+        Node::Element(e) if e.local == "r" => true,
+        Node::Element(e) => e.element_children().len() == 1,
+        _ => false,
+    });
+    if new_runs.len() == indices.len() && single_runs {
         for (child_idx, run_el) in indices.iter().zip(new_runs.iter()) {
             out.children[*child_idx] = Node::Element(run_el.clone());
         }

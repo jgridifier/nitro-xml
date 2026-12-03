@@ -388,7 +388,17 @@ impl PrintSession {
         current_page: Option<usize>,
         now: PrintNow,
     ) {
+        let bars = if self.review_markup
+            && matches!(
+                self.review_mode,
+                ReviewDisplayMode::All | ReviewDisplayMode::Simple
+            ) {
+            super::change_bars::changed_paragraphs(&self.model.blocks)
+        } else {
+            HashMap::new()
+        };
         let options = PrintLayoutOptions {
+            change_bars: &bars,
             line_numbers: &self.line_numbers,
             page_borders: &self.page_borders,
             suppressed_line_number_paragraphs: &self.suppressed,

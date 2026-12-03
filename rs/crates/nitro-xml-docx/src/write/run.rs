@@ -352,10 +352,12 @@ pub fn wrap_tracked_run(run: &Value, node: Element) -> Element {
     let wrapper = match kind {
         "insert" => "ins",
         "delete" => "del",
+        "moveFrom" => "moveFrom",
+        "moveTo" => "moveTo",
         _ => return node,
     };
     let mut node = node;
-    if wrapper == "del" {
+    if wrapper == "del" || wrapper == "moveFrom" {
         for child in &mut node.children {
             if let Node::Element(e) = child {
                 if e.local == "t" && e.ns.as_deref() == Some(ns::W) {

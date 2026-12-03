@@ -48,6 +48,9 @@ pub struct DocxHost {
     /// Track Changes: when set, typing and deleting write `w:ins` / `w:del` for this author (#628).
     /// A UI mode, not document state, so it is not part of undo snapshots.
     pub tracking: Option<Tracking>,
+    /// Editor UI: refuse edits to redlined paragraphs the writer could not save (set by the
+    /// interactive shell; the differential suites leave it off).
+    pub guard_redlines: bool,
 }
 
 /// Who is making tracked edits, and when (the host stamps `date` before each edit).
@@ -81,6 +84,7 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            guard_redlines: false,
         }
     }
 
@@ -133,6 +137,7 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            guard_redlines: false,
         }
     }
 
@@ -161,6 +166,7 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            guard_redlines: false,
         }
     }
 

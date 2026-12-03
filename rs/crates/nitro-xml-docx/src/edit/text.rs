@@ -51,6 +51,11 @@ pub fn split_paragraph(
     block_index: usize,
     offset: usize,
 ) -> Result<(), EditError> {
+    if host.tracking.is_some() {
+        return Err(EditError::Other {
+            message: "Splitting or joining paragraphs is not tracked yet: turn Track Changes off for this edit".into(),
+        });
+    }
     host.ensure_base_blocks();
     let block = host
         .paragraph(block_index)
@@ -117,6 +122,11 @@ pub fn split_paragraph(
 
 /// Join paragraph `block_index + 1` into `block_index` (top-level paragraphs only).
 pub fn join_paragraph(host: &mut DocxHost, block_index: usize) -> Result<(), EditError> {
+    if host.tracking.is_some() {
+        return Err(EditError::Other {
+            message: "Splitting or joining paragraphs is not tracked yet: turn Track Changes off for this edit".into(),
+        });
+    }
     host.ensure_base_blocks();
     if block_index + 1 >= host.blocks.len() {
         return Err(EditError::Other {
@@ -173,12 +183,35 @@ fn runs_mut(block: &mut Value) -> Result<&mut Vec<Value>, EditError> {
 
 /// Insert `text` at a UTF-8 byte `offset` of the paragraph plain text, extending the run that
 /// holds the character before the caret so run formatting is kept (Word behaviour).
+/// Refuse an edit to a redlined (or tracked) paragraph the writer could not save, before
+/// anything changes.
+fn ensure_rewritable(host: &mut DocxHost, block_index: usize) -> Result<(), EditError> {
+    let redlined = host
+        .blocks
+        .get(block_index)
+        .and_then(|b| b.get("runs"))
+        .and_then(|r| r.as_array())
+        .is_some_and(|runs| runs.iter().any(|r| r.get("revision").is_some()));
+    if !(host.tracking.is_some() || (redlined && host.guard_redlines)) {
+        return Ok(());
+    }
+    host.ensure_base_blocks();
+    if crate::write::paragraph_rewritable(host, block_index) {
+        Ok(())
+    } else {
+        Err(EditError::Other {
+            message: "This paragraph contains fields or other content that cannot be edited here without losing it. Accept or reject its tracked changes first.".into(),
+        })
+    }
+}
+
 pub fn insert_text(
     host: &mut DocxHost,
     block_index: usize,
     offset: usize,
     text: &str,
 ) -> Result<(), EditError> {
+    ensure_rewritable(host, block_index)?;
     if host.tracking.is_some() {
         return insert_text_tracked(host, block_index, offset, text);
     }
@@ -237,6 +270,7 @@ pub fn delete_text(
     start: usize,
     end: usize,
 ) -> Result<(), EditError> {
+    ensure_rewritable(host, block_index)?;
     if host.tracking.is_some() {
         return delete_text_tracked(host, block_index, start, end);
     }
@@ -412,6 +446,28 @@ fn delete_text_tracked(
         .paragraph_mut(block_index)
         .map_err(|e| EditError::Other { message: e })?;
     let runs = runs_mut(block)?;
+    // Refuse before touching anything: striking through another reviewer's insertion needs a
+    // delete nested inside their insert, which the model cannot hold yet.
+    let mut at = 0usize;
+    for run in runs.iter() {
+        let Some(t) = run_text(run) else { continue };
+        let (rs, re) = (at, at + t.len());
+        at = re;
+        if start.max(rs) >= end.min(re) {
+            continue;
+        }
+        let rev = run.get("revision");
+        let kind = rev.and_then(|r| r.get("kind")).and_then(|k| k.as_str());
+        let who = rev.and_then(|r| r.get("author")).and_then(|a| a.as_str());
+        if matches!(kind, Some("insert") | Some("moveTo")) && who != Some(author.as_str()) {
+            return Err(EditError::Other {
+                message: format!(
+                    "Cannot delete text inserted by {} while tracking changes: accept or reject that change first",
+                    who.filter(|w| !w.is_empty()).unwrap_or("another reviewer")
+                ),
+            });
+        }
+    }
     let mut pos = 0usize;
     let mut i = 0usize;
     let mut n = 0u64;
@@ -478,6 +534,11 @@ pub fn split_paragraph_runs(
     block_index: usize,
     offset: usize,
 ) -> Result<(), EditError> {
+    if host.tracking.is_some() {
+        return Err(EditError::Other {
+            message: "Splitting or joining paragraphs is not tracked yet: turn Track Changes off for this edit".into(),
+        });
+    }
     host.ensure_base_blocks();
     let block = host
         .paragraph(block_index)

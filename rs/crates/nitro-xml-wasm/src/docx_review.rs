@@ -250,6 +250,35 @@ impl DocxState {
         })
     }
 
+    /// The struck (tracked-deleted) text span the caret sits against: `back` looks at the text
+    /// before `off` (Backspace), otherwise at the text after it (Delete).
+    pub(crate) fn struck_span(&self, bi: usize, off: usize, back: bool) -> Option<(usize, usize)> {
+        let block = self.edit.as_ref()?.session.host.blocks.get(bi)?;
+        let mut pos = 0usize;
+        for run in block.get("runs")?.as_array()? {
+            let Some(t) = run.get("text").and_then(|t| t.as_str()) else {
+                continue;
+            };
+            let (rs, re) = (pos, pos + t.len());
+            pos = re;
+            let gone = matches!(
+                run.get("revision")
+                    .and_then(|r| r.get("kind"))
+                    .and_then(|k| k.as_str()),
+                Some("delete") | Some("moveFrom")
+            );
+            let hit = if back {
+                rs < off && off <= re
+            } else {
+                rs <= off && off < re
+            };
+            if gone && hit {
+                return Some((rs, re));
+            }
+        }
+        None
+    }
+
     fn run_core(&mut self, command: &str, args: Value) -> Result<OfficeEffect, String> {
         let edit = self.edit.as_mut().ok_or("no edit session")?;
         edit.dispatch_command(command, &args)
@@ -573,6 +602,243 @@ mod tracked_tests {
         assert!(
             state.sites().is_empty(),
             "one undo removes the whole typed burst"
+        );
+    }
+
+    fn fixture(rel: &str) -> (DocxState, Vec<u8>) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures")
+            .join(rel);
+        let bytes = std::fs::read(path).expect("fixture");
+        let mut state = DocxState::open(&bytes).expect("open");
+        state.ensure_edit(&bytes).expect("edit");
+        (state, bytes)
+    }
+
+    /// (text, kind, author) of every run of a block.
+    fn runs_of(state: &DocxState, bi: usize) -> Vec<(String, String, String)> {
+        let b = &state.edit.as_ref().unwrap().session.host.blocks[bi];
+        b["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["text"].as_str().unwrap_or("").to_owned(),
+                    r["revision"]["kind"].as_str().unwrap_or("").to_owned(),
+                    r["revision"]["author"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn reopened_runs(saved: &[u8], bi: usize) -> Vec<(String, String, String)> {
+        let mut st = DocxState::open(saved).expect("reopen");
+        st.ensure_edit(saved).expect("edit");
+        runs_of(&st, bi)
+    }
+
+    #[test]
+    fn catches_edit_inside_another_authors_insertion_losing_or_merging_their_wrapper() {
+        // Catches: typing inside a reviewer's w:ins failing to save, or rewriting their insertion under the wrong author.
+        let (mut state, bytes) = fixture("generated/docx/review_two_reviewers.docx");
+        let before = runs_of(&state, 0);
+        assert!(before
+            .iter()
+            .any(|r| r.1 == "insert" && r.2 == "Alice Reviewer"));
+        state.dispatch_chrome("review.author=Carol").unwrap();
+        state.dispatch_chrome("review.track-on").unwrap();
+        // "The report was late" is 19 bytes; Alice's insertion "on time" starts there.
+        state.set_caret(0, 22);
+        state.type_key("Z", false, false, false, false).unwrap();
+        let saved = state
+            .save_bytes(&bytes)
+            .expect("edit inside w:ins must save");
+        let after = reopened_runs(&saved, 0);
+        let text: String = after.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(text, "The report was lateon Ztime and complete.");
+        assert!(
+            after
+                .iter()
+                .any(|r| r.0 == "Z" && r.1 == "insert" && r.2 == "Carol"),
+            "{after:?}"
+        );
+        let alice: String = after
+            .iter()
+            .filter(|r| r.2 == "Alice Reviewer" && r.1 == "insert")
+            .map(|r| r.0.as_str())
+            .collect();
+        assert_eq!(
+            alice, "on time",
+            "Alice's insertion split around Carol's, text intact"
+        );
+        assert!(after
+            .iter()
+            .any(|r| r.0 == "late" && r.1 == "delete" && r.2 == "Alice Reviewer"));
+    }
+
+    #[test]
+    fn catches_untracked_edit_inside_insertion_dropping_the_wrapper() {
+        // Catches: a plain (untracked) edit inside a tracked insertion unwrapping it, which would silently accept the change.
+        let (mut state, bytes) = fixture("generated/docx/review_two_reviewers.docx");
+        state.set_caret(0, 22);
+        state.type_key("Z", false, false, false, false).unwrap();
+        let saved = state.save_bytes(&bytes).expect("save");
+        let after = reopened_runs(&saved, 0);
+        assert!(
+            after
+                .iter()
+                .any(|r| r.0.contains('Z') && r.1 == "insert" && r.2 == "Alice Reviewer"),
+            "{after:?}"
+        );
+        assert!(after.iter().any(|r| r.0 == "late" && r.1 == "delete"));
+    }
+
+    #[test]
+    fn catches_tracked_delete_in_anothers_insertion_half_applying_instead_of_refusing() {
+        // Catches: a tracked delete over another reviewer's insertion mutating the model before (or instead of) refusing.
+        let (mut state, _) = fixture("generated/docx/review_two_reviewers.docx");
+        state.dispatch_chrome("review.author=Carol").unwrap();
+        state.dispatch_chrome("review.track-on").unwrap();
+        let before = runs_of(&state, 0);
+        state.set_caret(0, 22);
+        let err = state.type_key("Backspace", false, false, false, false);
+        assert!(err.is_err(), "refuses deleting inside Alice's insertion");
+        assert!(err.unwrap_err().contains("Alice Reviewer"));
+        assert_eq!(runs_of(&state, 0), before, "no half-applied state");
+    }
+
+    #[test]
+    fn catches_tracked_delete_of_plain_text_in_a_redlined_paragraph_not_saving() {
+        // Catches: a tracked delete beside existing redlines failing to save or dropping the earlier wrappers.
+        let (mut state, bytes) = fixture("generated/docx/review_two_reviewers.docx");
+        state.dispatch_chrome("review.author=Carol").unwrap();
+        state.dispatch_chrome("review.track-on").unwrap();
+        state.set_caret(0, 3);
+        state
+            .type_key("Backspace", false, false, false, false)
+            .unwrap();
+        let saved = state.save_bytes(&bytes).expect("save");
+        let after = reopened_runs(&saved, 0);
+        assert!(
+            after.iter().any(|r| r.1 == "delete" && r.2 == "Carol"),
+            "{after:?}"
+        );
+        assert!(after
+            .iter()
+            .any(|r| r.1 == "insert" && r.2 == "Alice Reviewer"));
+        assert!(after
+            .iter()
+            .any(|r| r.1 == "delete" && r.2 == "Alice Reviewer"));
+    }
+
+    #[test]
+    fn catches_tracked_edit_in_real_world_redlined_paragraph_not_round_tripping() {
+        // Catches: editing a paragraph of the real poi-delins corpus file losing its existing w:ins / w:del on save.
+        let (mut state, bytes) = fixture("real/docx/poi-delins.docx");
+        let redlined: Vec<usize> = {
+            let host = &state.edit.as_ref().unwrap().session.host;
+            (0..host.blocks.len())
+                .filter(|&i| {
+                    host.blocks[i]["runs"]
+                        .as_array()
+                        .is_some_and(|r| r.iter().any(|x| x.get("revision").is_some()))
+                })
+                .collect()
+        };
+        state
+            .edit
+            .as_mut()
+            .unwrap()
+            .session
+            .host
+            .ensure_base_blocks();
+        let (safe, unsafe_): (Vec<usize>, Vec<usize>) = redlined.into_iter().partition(|&i| {
+            nitro_xml_docx::write::paragraph_rewritable(
+                &state.edit.as_ref().unwrap().session.host,
+                i,
+            )
+        });
+        assert!(
+            !safe.is_empty() && !unsafe_.is_empty(),
+            "corpus has both kinds: {safe:?} {unsafe_:?}"
+        );
+        // A redlined paragraph with fields is refused before anything changes.
+        let blocked = unsafe_[0];
+        let frozen = runs_of(&state, blocked);
+        state.set_caret(blocked, 1);
+        assert!(state.type_key("Q", false, false, false, false).is_err());
+        assert_eq!(
+            runs_of(&state, blocked),
+            frozen,
+            "refusal leaves the model untouched"
+        );
+        let bi = safe[0];
+        let before = runs_of(&state, bi);
+        let nrev = before.iter().filter(|r| !r.1.is_empty()).count();
+        state.dispatch_chrome("review.author=Carol").unwrap();
+        state.dispatch_chrome("review.track-on").unwrap();
+        state.set_caret(bi, 1);
+        state.type_key("Q", false, false, false, false).unwrap();
+        let saved = state.save_bytes(&bytes).expect("save");
+        let after = reopened_runs(&saved, bi);
+        let kept = after
+            .iter()
+            .filter(|r| !r.1.is_empty() && r.2 != "Carol")
+            .count();
+        assert!(
+            kept >= nrev,
+            "original revisions kept: {before:?} -> {after:?}"
+        );
+        assert!(after
+            .iter()
+            .any(|r| r.0 == "Q" && r.2 == "Carol" && r.1 == "insert"));
+        let strip = |v: &[(String, String, String)]| -> String {
+            v.iter()
+                .filter(|r| r.2 != "Carol")
+                .map(|r| r.0.as_str())
+                .collect()
+        };
+        assert_eq!(strip(&before), strip(&after), "original text untouched");
+    }
+
+    #[test]
+    fn catches_backspace_onto_struck_text_deleting_again_instead_of_stepping_over() {
+        // Catches: Backspace next to tracked-deleted text re-deleting or adding revisions instead of moving the caret past it.
+        let (mut state, _) = fixture("generated/docx/review_two_reviewers.docx");
+        state.dispatch_chrome("review.author=Carol").unwrap();
+        state.dispatch_chrome("review.track-on").unwrap();
+        let before = runs_of(&state, 0);
+        // Caret right after Alice's struck "late" (bytes 15..19).
+        state.set_caret(0, 19);
+        state
+            .type_key("Backspace", false, false, false, false)
+            .unwrap();
+        assert_eq!(runs_of(&state, 0), before, "no edit, only a caret move");
+        let (_, off, _) = state.caret_paragraph().unwrap();
+        assert_eq!(off, 15, "caret stepped to the start of the struck text");
+        state
+            .type_key("Backspace", false, false, false, false)
+            .unwrap();
+        let after = runs_of(&state, 0);
+        assert!(
+            after.iter().any(|r| r.1 == "delete" && r.2 == "Carol"),
+            "{after:?}"
+        );
+    }
+
+    #[test]
+    fn catches_enter_under_track_changes_splitting_silently_untracked() {
+        // Catches: Enter in Track Changes mode silently splitting the paragraph without a tracked mark, or half-applying.
+        let (mut state, _) = fixture("generated/docx/review_two_reviewers.docx");
+        state.dispatch_chrome("review.track-on").unwrap();
+        let blocks = state.edit.as_ref().unwrap().session.host.blocks.len();
+        state.set_caret(0, 4);
+        let err = state.type_key("Enter", false, false, false, false);
+        assert!(err.is_err_and(|e| e.contains("not tracked")));
+        assert_eq!(
+            state.edit.as_ref().unwrap().session.host.blocks.len(),
+            blocks
         );
     }
 }

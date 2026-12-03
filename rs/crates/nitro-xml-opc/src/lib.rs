@@ -16,3 +16,5 @@ pub mod opc;
 pub mod write;
 pub mod xml;
 pub mod zip;
+
+pub use opc::cancel;

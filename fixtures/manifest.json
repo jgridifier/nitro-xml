@@ -6315,6 +6315,23 @@
       ],
       "redistributable": true,
       "on_demand": false
+    },
+    {
+      "id": "xlsx-structure-first-edit",
+      "format": "xlsx",
+      "path": "fixtures/generated/xlsx/structure_first_edit.xlsx",
+      "sha256": "737c02efb68e39a0b8a440bf9f642caf7fedd7efabe7442b5e4ea36303dbf3f0",
+      "bytes": 8650,
+      "tier": "S",
+      "source": "Generated from MIT demo/samples/sample.xlsx for #678; added cross-sheet formula, multi-range print area and unchanged control sheet.",
+      "licence": "MIT",
+      "features": [
+        "structural-edit",
+        "cross-sheet-formula",
+        "defined-names"
+      ],
+      "redistributable": true,
+      "on_demand": false
     }
   ]
 }

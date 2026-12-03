@@ -50,7 +50,16 @@ pub fn model_to_dump_json(model: &DocumentModel, settings: Value) -> Value {
     let mut out = Map::new();
     out.insert("format".into(), json!(model.format));
     if let Some(v) = &model.paragraph_styles {
-        out.insert("paragraphStyles".into(), v.clone());
+        // `next` (w:next, used by Enter-at-end in the editor, #726) is not in the upstream catalog shape.
+        let mut v = v.clone();
+        if let Some(styles) = v.get_mut("styles").and_then(|s| s.as_object_mut()) {
+            for style in styles.values_mut() {
+                if let Some(o) = style.as_object_mut() {
+                    o.remove("next");
+                }
+            }
+        }
+        out.insert("paragraphStyles".into(), v);
     }
     if let Some(v) = &model.character_styles {
         out.insert("characterStyles".into(), v.clone());

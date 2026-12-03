@@ -2,6 +2,7 @@
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
 use nitro_xml_docx::edit::host::DocxHost;
+use nitro_xml_docx::edit::range_format::{format_text_range, range_all_have};
 use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
 use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
@@ -159,19 +160,10 @@ impl DocxState {
     }
 
     fn apply_edit_spec(&mut self, spec: &str) -> Result<OfficeEffect, String> {
-        let v: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
-        let command = v
-            .get("command")
-            .and_then(|c| c.as_str())
-            .ok_or_else(|| "missing command".to_string())?
-            .to_owned();
+        let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
         let command = canonical_command(&command).to_owned();
         if command == "file.save" {
             return Ok(OfficeEffect::Save);
-        }
-        let mut args = v;
-        if let Some(obj) = args.as_object_mut() {
-            obj.remove("command");
         }
         let edit = self
             .edit
@@ -249,7 +241,7 @@ impl DocxState {
                 (bi, 0),
             ),
             "Enter" => (
-                "",
+                "ins",
                 Some(serde_json::json!({
                     "command": "splitParagraph", "blockIndex": bi, "offset": off,
                 })),
@@ -578,6 +570,67 @@ impl DocxState {
             return self.caret_json();
         }
         self.set_caret(bi_from, off_from);
+        self.caret_json()
+    }
+
+    /// Toggle bold/italic/underline/strike on exactly the selected characters as one undo step
+    /// (#523). Positions are `(block_id, shown_before, shown_total)`. Returns the caret JSON, or
+    /// None when `cmd` is not a character toggle or the range is empty.
+    pub fn format_range(
+        &mut self,
+        cmd: &str,
+        start: (&str, usize, usize),
+        end: (&str, usize, usize),
+    ) -> Option<serde_json::Value> {
+        let key = match canonical_command(cmd) {
+            "bold" => "bold",
+            "italic" => "italic",
+            "underline" => "underline",
+            "strike" => "strike",
+            _ => return None,
+        };
+        let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
+        let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
+        let (bi_from, off_from, bi_to, off_to) = if bi1 < bi2 || (bi1 == bi2 && off1 <= off2) {
+            (bi1, off1, bi2, off2)
+        } else {
+            (bi2, off2, bi1, off1)
+        };
+        if bi_from == bi_to && off_from == off_to {
+            return None;
+        }
+        self.typing = None;
+        let edit = self.edit.as_mut()?;
+        edit.session
+            .batch(format!("toggle {key}"), |host: &mut DocxHost| {
+                // Slice of each paragraph inside the selection (non-paragraphs are skipped).
+                let mut slices = Vec::new();
+                for bi in bi_from..=bi_to.min(host.blocks.len().saturating_sub(1)) {
+                    if host.blocks[bi].get("type").and_then(|t| t.as_str()) != Some("paragraph") {
+                        continue;
+                    }
+                    let len = paragraph_text(&host.blocks[bi]).len();
+                    let a = if bi == bi_from { off_from.min(len) } else { 0 };
+                    let b = if bi == bi_to { off_to.min(len) } else { len };
+                    if a < b {
+                        slices.push((bi, a, b));
+                    }
+                }
+                // Word: if the whole selection already has it, turn it off; otherwise on.
+                let on = !slices
+                    .iter()
+                    .all(|&(bi, a, b)| range_all_have(host, bi, a, b, key));
+                let mut patch = serde_json::Map::new();
+                patch.insert(key.into(), serde_json::json!(on));
+                if key == "underline" {
+                    patch.insert("underlineStyle".into(), serde_json::json!(""));
+                }
+                for (bi, a, b) in slices {
+                    format_text_range(host, bi, a, b, &patch)?;
+                }
+                Ok(())
+            })
+            .ok()?;
         self.caret_json()
     }
 
@@ -1082,5 +1135,170 @@ fn canonical_command(id: &str) -> &str {
         "home.shrink-font" => "shrink-font",
         "home.font-color" => "font-color",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn doc_state() -> DocxState {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/pages_10.docx");
+        let bytes = std::fs::read(&path).expect("pages_10.docx fixture");
+        let mut state = DocxState::open(&bytes).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        // Caret mid-paragraph: the first paragraph is "Page 1 seed=4".
+        state.set_caret(0, 7);
+        state
+    }
+
+    fn type_keys(state: &mut DocxState, keys: &[&str]) {
+        for k in keys {
+            assert_eq!(
+                state
+                    .type_key(k, false, false, false, false)
+                    .expect("type_key"),
+                KeyOutcome::Edited,
+                "key {k} should edit"
+            );
+        }
+    }
+
+    fn done_len(state: &DocxState) -> usize {
+        state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .history
+            .done()
+            .len()
+    }
+
+    fn para_texts(state: &DocxState) -> Vec<String> {
+        state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("paragraph"))
+            .map(paragraph_text)
+            .collect()
+    }
+
+    fn can_undo(state: &DocxState) -> bool {
+        state.edit.as_ref().expect("edit").session.can_undo()
+    }
+
+    #[test]
+    fn catches_ctrl_b_on_a_selected_word_formatting_the_whole_paragraph() {
+        // Catches: a docx bold/italic toggle applied to the whole run instead of just the
+        // selected characters, and taking more than one undo step (#523).
+        let mut state = doc_state();
+        let bid = state.edit.as_ref().unwrap().session.host.blocks[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let n = para_texts(&state)[0].chars().count();
+        // "Page 1 seed=4": select "seed" (chars 7..11).
+        let (a, b) = ((bid.as_str(), 7, n), (bid.as_str(), 11, n));
+        assert!(state.format_range("home.bold", a, b).is_some());
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        let bold: Vec<(&str, bool)> = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["text"].as_str().unwrap(),
+                    r["bold"].as_bool().unwrap_or(false),
+                )
+            })
+            .collect();
+        assert_eq!(bold, [("Page 1 ", false), ("seed", true), ("=4", false)]);
+        assert_eq!(done_len(&state), 1);
+        // Toggling again on the all-bold selection turns it off.
+        assert!(state.format_range("home.bold", a, b).is_some());
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        assert!(runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| !r["bold"].as_bool().unwrap_or(false)));
+        state.dispatch_chrome("edit.undo").expect("undo");
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        assert!(runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["bold"].as_bool() == Some(true)));
+    }
+
+    #[test]
+    fn catches_paste_across_enter_splitting_undo_into_three_steps() {
+        // Catches: pasting `hello\nworld` into a docx recording 3 undo steps (insert
+        // "hello", splitParagraph, insert "world") instead of one, so one Ctrl+Z
+        // removes only "world" (#714).
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        type_keys(
+            &mut state,
+            &["h", "e", "l", "l", "o", "Enter", "w", "o", "r", "l", "d"],
+        );
+        assert_eq!(done_len(&state), 1);
+        let after = para_texts(&state);
+        assert_eq!(after[0], "Page 1 hello");
+        assert_eq!(after[1], "worldseed=4");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
+    }
+
+    #[test]
+    fn catches_paste_with_two_breaks_splitting_undo() {
+        // Catches: pasting `a\nb\nc` (two paragraph breaks) recording 5 undo steps
+        // instead of one, so one Ctrl+Z removes only "c" (#714).
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        type_keys(&mut state, &["a", "Enter", "b", "Enter", "c"]);
+        assert_eq!(done_len(&state), 1);
+        let pasted = para_texts(&state);
+        assert_eq!(&pasted[..3], ["Page 1 a", "b", "cseed=4"]);
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
+        state.dispatch_chrome("edit.redo").expect("redo");
+        assert_eq!(&para_texts(&state)[..3], ["Page 1 a", "b", "cseed=4"]);
+        assert_eq!(done_len(&state), 1);
+    }
+
+    #[test]
+    fn catches_lone_enter_undoing_as_more_than_one_step() {
+        // Catches: a single Enter keypress recording anything other than one undo
+        // step, and Enter at a paragraph boundary splitting the typing run (#714).
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        type_keys(&mut state, &["Enter"]);
+        assert_eq!(done_len(&state), 1);
+        assert_eq!(para_texts(&state)[0], "Page 1 ");
+        assert_eq!(para_texts(&state)[1], "seed=4");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
+
+        // Enter at the start of the paragraph: still one step, undo restores.
+        state.set_caret(0, 0);
+        type_keys(&mut state, &["Enter"]);
+        assert_eq!(done_len(&state), 1);
+        assert_eq!(para_texts(&state)[0], "");
+        assert_eq!(para_texts(&state)[1], "Page 1 seed=4");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
     }
 }

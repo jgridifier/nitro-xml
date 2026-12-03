@@ -69,6 +69,93 @@ export function flushLayoutReadBatch(...args: unknown[]): unknown;
 export function readLayoutReqsFromMemory(...args: unknown[]): unknown;
 export function packLayoutReqs(...args: unknown[]): unknown;
 
+/**
+ * Typed `applyEdit` commands. The `command` names are the op ids of `edits/schema.json`
+ * (the same vocabulary the edit corpus replays). Indexes are 0-based. Pass an object (or its
+ * `JSON.stringify`) to `applyEdit`; an unknown `command` rejects with a message listing the
+ * valid ids for the open document's format.
+ */
+export interface XlsxCellInputEdit { command: "setCellInput"; sheet: number; row: number; col: number; /** Typed as in the formula bar: `=SUM(A1:A3)`, `42`, `hello`. */ text: string }
+export interface XlsxCellValueEdit { command: "setCellValue"; sheet: number; row: number; col: number; value: string | number | boolean | null }
+export interface XlsxApplyStyleEdit { command: "applyStyle"; sheet: number; /** A1 range, e.g. `A1:C3`. */ range: string; /** Style patch, e.g. `{ bold: true }`. */ patch: Record<string, unknown> }
+export interface XlsxApplyCellStyleEdit { command: "applyCellStyle"; sheet: number; range: string; /** Named cell style. */ name: string }
+export interface XlsxAddSheetEdit { command: "addSheet"; name?: string; at?: number }
+export interface XlsxRenameSheetEdit { command: "renameSheet"; index: number; name: string }
+export interface XlsxDeleteSheetEdit { command: "deleteSheet"; index: number }
+export interface XlsxRowColEdit { command: "insertRows" | "deleteRows" | "insertColumns" | "deleteColumns"; sheet: number; at: number; count: number }
+export type XlsxEditCommand =
+  | XlsxCellInputEdit | XlsxCellValueEdit | XlsxApplyStyleEdit | XlsxApplyCellStyleEdit
+  | XlsxAddSheetEdit | XlsxRenameSheetEdit | XlsxDeleteSheetEdit | XlsxRowColEdit;
+
+export interface DocxParagraphTextEdit { command: "setParagraphText"; blockIndex: number; text: string; bold?: boolean; italic?: boolean; fontSize?: number; color?: string }
+export interface DocxRunFormattingEdit { command: "setRunFormatting"; blockIndex: number; runIndex?: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string }
+export interface DocxParagraphAlignEdit { command: "setParagraphAlign"; blockIndex: number; align: "left" | "center" | "right" | "justify" | (string & {}) }
+export interface DocxTableCellTextEdit { command: "setTableCellText"; blockIndex: number; row: number; col: number; text: string }
+export interface DocxTableStructureEdit { command: "insertTableRow" | "deleteTableRow" | "insertTableColumn" | "deleteTableColumn"; blockIndex: number; at: number }
+export interface DocxRevisionEdit { command: "acceptRevision" | "rejectRevision"; id: string }
+export interface DocxAllRevisionsEdit { command: "acceptAllRevisions" | "rejectAllRevisions" }
+export interface DocxAddCommentEdit { command: "addComment"; blockIndex: number; runIndex?: number; author: string; text: string; id?: string }
+export interface DocxReplyCommentEdit { command: "replyToComment"; parentId: string; author: string; text: string; id?: string }
+export interface DocxResolveCommentEdit { command: "resolveComment"; id: string; resolved?: boolean }
+export interface DocxDeleteCommentEdit { command: "deleteComment"; id: string }
+export type DocxEditCommand =
+  | DocxParagraphTextEdit | DocxRunFormattingEdit | DocxParagraphAlignEdit | DocxTableCellTextEdit
+  | DocxTableStructureEdit | DocxRevisionEdit | DocxAllRevisionsEdit | DocxAddCommentEdit
+  | DocxReplyCommentEdit | DocxResolveCommentEdit | DocxDeleteCommentEdit;
+
+/** Shape target on a slide: `elementIndex` or `elementId` (id wins when both are given). */
+export interface PptxShapeTarget { slideIndex: number; elementIndex?: number; elementId?: string }
+export interface PptxSetShapeTextEdit extends PptxShapeTarget { command: "setShapeText"; text: string }
+export interface PptxPatchGeometryEdit extends PptxShapeTarget { command: "patchShapeGeometry"; x?: number; y?: number; width?: number; height?: number; rotation?: number }
+export interface PptxShapeTextStyleEdit extends PptxShapeTarget { command: "setShapeTextStyle"; bold?: boolean; italic?: boolean; fontSize?: number; color?: string }
+export interface PptxAddShapeEdit { command: "addShape"; slideIndex: number; shapeType: string; x: number; y: number; width: number; height: number; id?: string }
+export interface PptxShapeSimpleEdit extends PptxShapeTarget { command: "deleteShape" | "bringForward" | "sendBackward" | "bringToFront" | "sendToBack" }
+export interface PptxDuplicateShapeEdit extends PptxShapeTarget { command: "duplicateShape"; newId?: string }
+export interface PptxGroupShapesEdit { command: "groupShapes"; slideIndex: number; elementIds: string[]; groupId: string }
+export interface PptxUngroupShapesEdit { command: "ungroupShapes"; slideIndex: number; groupId?: string; elementId?: string; childIds?: string[] }
+export interface PptxShapeFillEdit extends PptxShapeTarget { command: "setShapeFill"; fillColor?: string | null; fillMode?: string }
+export interface PptxShapeLineEdit extends PptxShapeTarget { command: "setShapeLine"; strokeColor?: string | null; strokeWidth?: number }
+export interface PptxAddSlideEdit { command: "addSlide"; at?: number }
+export interface PptxSlideIndexEdit { command: "deleteSlide" | "duplicateSlide"; index: number }
+export interface PptxReorderSlideEdit { command: "reorderSlide"; from: number; to: number }
+export interface PptxNotesTextEdit { command: "setNotesText"; slideIndex: number; text: string }
+export interface PptxShapeRunStyleEdit extends PptxShapeTarget { command: "setShapeRunStyle"; paragraphIndex: number; runIndex: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string }
+export interface PptxShapeParagraphAlignEdit extends PptxShapeTarget { command: "setShapeParagraphAlign"; paragraphIndex: number; align: string }
+export interface PptxShapeBulletsEdit extends PptxShapeTarget { command: "setShapeBullets"; kind: string; startParagraph?: number; endParagraph?: number }
+export interface PptxShapeAutofitEdit extends PptxShapeTarget { command: "setShapeAutofit"; mode: string }
+export interface PptxSlideCellTextEdit extends PptxShapeTarget { command: "setSlideCellText"; row: number; col: number; text: string }
+export interface PptxSlideTableRowEdit extends PptxShapeTarget { command: "insertSlideTableRow" | "deleteSlideTableRow"; row: number; position?: "above" | "below" | (string & {}) }
+export interface PptxSlideTableColumnEdit extends PptxShapeTarget { command: "insertSlideTableColumn" | "deleteSlideTableColumn"; col: number; position?: "left" | "right" | (string & {}) }
+export type PptxEditCommand =
+  | PptxSetShapeTextEdit | PptxPatchGeometryEdit | PptxShapeTextStyleEdit | PptxAddShapeEdit
+  | PptxShapeSimpleEdit | PptxDuplicateShapeEdit | PptxGroupShapesEdit | PptxUngroupShapesEdit
+  | PptxShapeFillEdit | PptxShapeLineEdit | PptxAddSlideEdit | PptxSlideIndexEdit
+  | PptxReorderSlideEdit | PptxNotesTextEdit | PptxShapeRunStyleEdit | PptxShapeParagraphAlignEdit
+  | PptxShapeBulletsEdit | PptxShapeAutofitEdit | PptxSlideCellTextEdit | PptxSlideTableRowEdit
+  | PptxSlideTableColumnEdit;
+
+/** Editor-chrome command ids (ribbon/shortcut ids such as `home.bold`, `edit.undo`, `file.save`); extra keys are command arguments. */
+export interface NitroChromeEditCommand { command: `${"home" | "insert" | "edit" | "file" | "view" | "review" | "layout"}.${string}`; [arg: string]: unknown }
+
+/** Every typed `applyEdit` object. Which family applies depends on the open document's format. */
+export type NitroEditCommand = XlsxEditCommand | DocxEditCommand | PptxEditCommand | NitroChromeEditCommand;
+
+/**
+ * Parsed result of `applyEdit` (it resolves to this object serialised as a JSON string, so use
+ * `JSON.parse(result) as NitroEditResult`). Every field is optional beyond `save`/`ribbonAction`
+ * because the chrome delta keys (`c`, `p`, `h`, `hf`, ...) are only present when the toolbar or
+ * formula bar changed.
+ */
+export interface NitroEditResult {
+  /** `true` when the command was `file.save` (call `save()` to get the bytes). */
+  save: boolean;
+  /** Last ribbon command id that ran, or `null`. */
+  ribbonAction: string | null;
+  /** Chrome state for the host UI; shape is internal and may grow. */
+  ui?: unknown;
+  [chromeKey: string]: unknown;
+}
+
 export function openDocument(
   bytes: ArrayBuffer | Uint8Array,
   opts?: { name?: string; fontSource?: unknown },
@@ -77,7 +164,7 @@ export class DocumentSession {
   dispose(): void;
   tick(): Promise<unknown>;
   save(): Promise<Uint8Array>;
-  applyEdit(spec: string): Promise<string>;
+  applyEdit(spec: NitroEditCommand | string | object): Promise<string>;
   editorKey(ev: unknown, mac?: boolean): Promise<string>;
 }
 
@@ -110,9 +197,15 @@ export class WorkerDocument {
   dispose(): void;
   tick(): Promise<unknown>;
   save(): Promise<Uint8Array>;
-  applyEdit(spec: string): Promise<string>;
+  applyEdit(spec: NitroEditCommand | string | object): Promise<string>;
   editorKey(ev: unknown, mac?: boolean): Promise<string>;
-  /** Resolves after first editable paint + soft-share unlock (no-op when read-only). */
+  /**
+   * Resolves only after the full parse completes (no-op when read-only). Until then
+   * `applyEdit` rejects with `NitroError` code `edit_not_ready` and the viewer shows a
+   * `data-testid="readonly-hint"` notice. Hosts can observe the open phases through the
+   * bubbling, composed `nitro-first-paint` (grid content painted) and `nitro-parse-complete`
+   * (edit-ready) events, dispatched in that order.
+   */
   whenEditReady(): Promise<void>;
 }
 
@@ -162,6 +255,15 @@ export type NitroPptxSelection = {
 };
 export type NitroSelection = NitroDocxSelection | NitroXlsxSelection | NitroPptxSelection;
 
+/** Payload of the debounced, bubbling, composed `nitro-edit` CustomEvent (detail). Carries where the
+ * edit landed, never cell values or text. One event per edit burst (trailing 350 ms after the last
+ * key/clipboard/pointer activity); none on load, selection, navigation or `reload()`. */
+export type NitroEditEvent =
+  | { format: "xlsx"; kind: "cell-range"; target: { sheet: string; sheetIndex: number; range: string } }
+  | { format: "docx"; kind: "paragraph-range"; target: { startParagraph: number; endParagraph: number } }
+  | { format: "pptx"; kind: "shape"; target: { slide: number; shapeId: string } };
+export type NitroEditKind = NitroEditEvent["kind"];
+
 export function defineNitroXml(): void;
 export function defineTag(tag: string, ctor: CustomElementConstructor): void;
 /** Emits bubbling, composed `error` CustomEvents with NitroError in detail.
@@ -210,6 +312,31 @@ export interface NitroHyperlinkDetail { href: string; text: string; }
 /** Bubbles and is composed. Fires on hyperlink activation, never on load or ordinary selection.
  * Nitro does not navigate/open windows; hosts decide what to do with href. */
 export type NitroHyperlinkEvent = CustomEvent<NitroHyperlinkDetail>;
+/** Detail of `nitro-change`: `dirty` flips on the first edit and resets after a successful `save()`. */
+export interface NitroChangeDetail { dirty: boolean; }
+/** Bubbles and is composed. Fires only when `dirty` flips — never on load, scroll, zoom, navigation, or a no-op `save()`. */
+export type NitroChangeEvent = CustomEvent<NitroChangeDetail>;
+/** Detail of `nitro-mode`: the live readonly state after a mode transition finishes. */
+export interface NitroModeDetail { readonly: boolean; }
+/** Bubbles and is composed. Fires after a live mode transition finishes, not on initial open or a redundant assignment. */
+export type NitroModeEvent = CustomEvent<NitroModeDetail>;
+/** `nitro-save` detail: the saved package bytes (same bytes `save()` / `download()` resolve with). */
+export type NitroSaveEvent = CustomEvent<Uint8Array>;
+/** `nitro-copy` detail: the copied text (also written to the clipboard when available). */
+export type NitroCopyEvent = CustomEvent<string>;
+/** Detail of `nitro-find`: the find-bar state after a `find-*` shell action. `current` is present only when a match is selected. */
+export interface NitroFindDetail {
+  open: boolean;
+  query: string;
+  status: string;
+  index: number | null;
+  count: number;
+  caseSensitive: boolean;
+  matchEntire: boolean;
+  current?: { sheet: number; row: number; col: number; text: string };
+}
+/** Fires after a `find-*` shell action updates the find state. */
+export type NitroFindEvent = CustomEvent<NitroFindDetail>;
 /** Emits nitro-hyperlink with NitroHyperlinkDetail. Stable data-testid selectors are
  * documented in the package README Host API section; renames/removals are breaking. */
 export class ShellViewerElement extends ViewerElement {
@@ -221,6 +348,8 @@ export class ShellViewerElement extends ViewerElement {
    * Resets to false after `save()` succeeds or a new document is loaded.
    */
   readonly dirty: boolean;
+  /** Emits `nitro-edit` (`CustomEvent<NitroEditEvent>`) after each debounced edit burst; see {@link NitroEditEvent}.
+   * Complements `nitro-change`: that says whether the document is dirty, this says what changed. */
   /**
    * Selection snapshot (#561). DOCX returns the caret position or a text range
    * (`collapsed: false`, `text` filled, `start`/`end` offsets). PPTX returns the
@@ -257,3 +386,36 @@ export class NitroDocxElement extends ShellViewerElement {}
 export function applyFontSourceToHandle(...args: unknown[]): unknown;
 export function setDefaultFontSource(...args: unknown[]): void;
 export function getDefaultFontSource(): unknown;
+
+/**
+ * Global DOM maps for the nitro elements and their host-visible events (#681).
+ * Importing `nitro-xml/loader` (or `nitro-xml`) registers these, so the README
+ * host examples type-check under strict TS with no casts: `querySelector`
+ * returns the typed element class, and `addEventListener("nitro-*", …)`
+ * receives the typed `CustomEvent` detail. Covers every documented `nitro-*`
+ * element (`nitro-xml`, `nitro-docx`, `nitro-xlsx`, `nitro-pptx`) and event
+ * (`nitro-hyperlink`, `nitro-change`, `nitro-mode`, `nitro-save`,
+ * `nitro-copy`, `nitro-find`).
+ * Deliberately NOT remapped: `error` — lib.dom already types it as
+ * `ErrorEvent` for every element, and narrowing it globally to
+ * `CustomEvent<NitroError>` would break standard handlers. Hosts read the
+ * loader's error detail via `onError` / an explicit `as CustomEvent<NitroError>` cast.
+ * There is no `nitro-dirty` event in the shipped surface (the dirty flip is
+ * `nitro-change`); if one is ever added, it belongs in this map too.
+ */
+declare global {
+  interface HTMLElementTagNameMap {
+    "nitro-xml": NitroXmlElement;
+    "nitro-docx": NitroDocxElement;
+    "nitro-xlsx": NitroXlsxElement;
+    "nitro-pptx": NitroPptxElement;
+  }
+  interface HTMLElementEventMap {
+    "nitro-hyperlink": NitroHyperlinkEvent;
+    "nitro-change": NitroChangeEvent;
+    "nitro-mode": NitroModeEvent;
+    "nitro-save": NitroSaveEvent;
+    "nitro-copy": NitroCopyEvent;
+    "nitro-find": NitroFindEvent;
+  }
+}

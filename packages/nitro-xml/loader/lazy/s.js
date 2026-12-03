@@ -19,7 +19,7 @@ function hostAction(el, op, arg = "") {
     .then((m) => JSON.parse(m.result || "{}"));
 }
 
-async function xlsxSel(el) {
+async function xlsxSel(el, withValues = true) {
   const r = await el.shellAction("ui");
   const ui = (r && r.ui) || {};
   const tab = (ui.tabs || []).find((t) => t.active) || (ui.tabs || [])[0] || null;
@@ -35,7 +35,7 @@ async function xlsxSel(el) {
     const count = rg ? (rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1) : 0;
     let values = [];
     let truncated = count > VALUES_CAP;
-    if (rg || /^[A-Za-z]+:[A-Za-z]+$|^\d+:\d+$/.test(ref)) {
+    if (withValues && (rg || /^[A-Za-z]+:[A-Za-z]+$|^\d+:\d+$/.test(ref))) {
       const v = await hostAction(el, "host-selection", `${sheetIndex}\t${ref}`);
       values = v.values || [];
       truncated = !!v.truncated;
@@ -207,9 +207,9 @@ async function pptxSel(el) {
   };
 }
 
-async function getSel(el) {
+export async function getSel(el, withValues = true) {
   const n = el.localName;
-  if (n === "nitro-xlsx") return xlsxSel(el);
+  if (n === "nitro-xlsx") return xlsxSel(el, withValues);
   if (n === "nitro-docx") return docxSel(el);
   if (n === "nitro-pptx") return pptxSel(el);
   return null;

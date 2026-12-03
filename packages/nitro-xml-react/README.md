@@ -58,6 +58,7 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
 | `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
+| `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
@@ -68,7 +69,7 @@ Ref handle (`NitroViewerHandle`):
 |--------|------|--------|
 | `element` | `HTMLElement \| null` | Underlying custom element (getter) |
 | `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
-| `applyEdit` | `(spec: string \| object) => Promise<string>` |  |
+| `applyEdit` | `(spec: NitroEditCommand \| string \| object) => Promise<string>` |  |
 | `getSelection` | `() => Promise<NitroSelection \| null>` |  |
 | `getPosition` | `() => NitroPosition` |  |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
@@ -80,9 +81,81 @@ Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).
 WASM and custom elements load only inside `useEffect` — safe to import from
 RSC / SSR bundles (no `window` at module top level).
 
+## Theming
+
+The viewer chrome (ribbon, title bar, panes, status bar, formula bar, menus, dialogs, grid popups) is styled only
+through `--nx-*` CSS custom properties, so a host app restyles it without forking CSS. The painted document
+(slide, sheet cells, page) is never recoloured. Full reference: [docs/theme.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md).
+
+```tsx
+<NitroViewer file={url} theme="dark" />                          {/* 'office' | 'quiet' | 'dark' */}
+<NitroViewer file={url} theme={{ accent: "#0b6e4f" }} />          {/* any subset of tokens */}
+<NitroViewer file={url} theme={hostTokens} className="viewer" />  {/* custom map: see examples/vite-react/foreign-theme.html */}
+```
+
+`theme` updates live when it changes; drop it (or pass `undefined`) to clear. Keys may be `accent`, `--nx-accent` or
+camelCase (`fontSans`). **Use `theme`**: it styles the whole chrome, including the ribbon, formula bar and toolbars
+that the WASM core renders (the loader re-points the core's own variables at the tokens while a theme is set).
+`className` and `style` reach the wrapper `<div>`, and `--nx-*` custom properties set there inherit into the viewer
+(`style={{ "--nx-bg": "#1b2230" } as React.CSSProperties}`; the cast is needed for the type), but without `theme`
+they only reach the Excel grid's popups/headers and the embedded toolbar, not the core ribbon. Do not set the same
+token through both `theme` and `style`; `theme` wins.
+
+| Token | Role |
+| --- | --- |
+| `--nx-ink` | Primary text, icons |
+| `--nx-ink-muted` | Secondary text, group labels |
+| `--nx-bg` | Ribbon / panel / popup surface |
+| `--nx-bg-subtle` | Tab strip, status bar, embedded toolbar, formula bar, grid headers |
+| `--nx-border` | Hairlines |
+| `--nx-accent` | Active tab, File tab, focus ring, pressed state |
+| `--nx-accent-contrast` | Text on accent |
+| `--nx-sel` | Selected / open-menu background |
+| `--nx-font-sans` | Chrome typeface |
+| `--nx-radius` | Control corner radius (popups use +2 px) |
+| `--nx-titlebar`, `--nx-titlebar-ink` | Title bar fill and text (default: accent / accent-contrast) |
+| `--nx-canvas` | Backdrop behind pages and slides |
+| `--nx-shadow` | Popup shadow (optional) |
+
+The minimal custom theme is `accent`, `ink`, `bg` and `font-sans`; hover fills derive from them. Dialog and
+dropdown surfaces in the Excel grid read the same tokens (the grid's own `--xve-*` variables, listed in the
+`nitro-xml` README, still win when set).
+
 ## Peer deps
 
 `react`, `react-dom` (≥18). Runtime dependency: `nitro-xml ^0.2.0`.
+
+## Editing with `ref.current.applyEdit`
+
+`applyEdit(spec)` runs one edit command headlessly (the same path the ribbon uses, so it is undoable
+and marks the document dirty). `spec` is an object (or its JSON string) with a `command` id plus that
+command's arguments. All indexes are 0-based. Types: `NitroEditCommand` (`nitro-xml/loader`, re-exported types via `NitroViewerHandle`).
+
+```ts
+// xlsx
+await ref.current!.applyEdit({ command: "setCellInput", sheet: 0, row: 0, col: 0, text: "=SUM(B1:B3)" });
+// docx
+await ref.current!.applyEdit({ command: "setRunFormatting", blockIndex: 2, runIndex: 0, bold: true });
+// pptx
+await ref.current!.applyEdit({ command: "setShapeText", slideIndex: 0, elementIndex: 1, text: "Q4 results" });
+```
+
+It resolves to a JSON string; parse it as `NitroEditResult`:
+`{"save":false,"ribbonAction":null,...}` (`save` is `true` only for `file.save`; further keys are
+chrome updates for host UIs and may grow). Failures reject; a failed command is rolled back whole.
+
+| Format | Command ids (`command`) |
+|--------|-------------------------|
+| xlsx | `setCellInput`, `setCellValue`, `applyStyle`, `applyCellStyle`, `addSheet`, `renameSheet`, `deleteSheet`, `insertRows`, `deleteRows`, `insertColumns`, `deleteColumns` |
+| docx | `setParagraphText`, `setRunFormatting`, `setParagraphAlign`, `setTableCellText`, `insertTableRow`, `deleteTableRow`, `insertTableColumn`, `deleteTableColumn`, `acceptRevision`, `rejectRevision`, `acceptAllRevisions`, `rejectAllRevisions`, `addComment`, `replyToComment`, `resolveComment`, `deleteComment` |
+| pptx | `setShapeText`, `patchShapeGeometry`, `setShapeTextStyle`, `setShapeRunStyle`, `setShapeParagraphAlign`, `setShapeBullets`, `setShapeAutofit`, `addShape`, `deleteShape`, `duplicateShape`, `bringForward`, `sendBackward`, `bringToFront`, `sendToBack`, `groupShapes`, `ungroupShapes`, `setShapeFill`, `setShapeLine`, `addSlide`, `deleteSlide`, `duplicateSlide`, `reorderSlide`, `setNotesText`, `setSlideCellText`, `insertSlideTableRow`, `deleteSlideTableRow`, `insertSlideTableColumn`, `deleteSlideTableColumn` |
+
+Ribbon ids such as `home.bold`, `edit.undo` and `file.save` also work; some differ from the corpus ops
+(for example `insert.move-slide-to`). Required and optional arguments per command are in
+[`edits/schema.json`](https://github.com/jgridifier/nitro-xml/blob/main/edits/schema.json) and the
+`*EditCommand` types. An unknown `command` rejects with
+`unsupported edit op \`x\`; valid ops for this document: ...`, and a spec that is not valid JSON rejects with
+`applyEdit: spec is not valid JSON: ...`.
 
 ## Example
 

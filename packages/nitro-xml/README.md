@@ -91,6 +91,38 @@ export default defineConfig({ worker: { format: "es" } });
 The host owns persistence; `save()` returns bytes and `onChange` reports saves.
 See the [0.2.0 changes and known limits](https://github.com/jgridifier/nitro-xml/blob/main/CHANGELOG.md#020--2026-11-20) in the CHANGELOG, and the [0.1.0 release notes](https://github.com/jgridifier/nitro-xml/blob/main/docs/releases/0.1.0.md) for earlier limits and known losses.
 
+## Editing with `applyEdit`
+
+`applyEdit(spec)` runs one edit command headlessly (the same path the ribbon uses, so it is undoable
+and marks the document dirty). `spec` is an object (or its JSON string) with a `command` id plus that
+command's arguments. All indexes are 0-based. Types: `NitroEditCommand` (`nitro-xml/loader`).
+
+```ts
+// xlsx
+await viewer.applyEdit({ command: "setCellInput", sheet: 0, row: 0, col: 0, text: "=SUM(B1:B3)" });
+// docx
+await viewer.applyEdit({ command: "setRunFormatting", blockIndex: 2, runIndex: 0, bold: true });
+// pptx
+await viewer.applyEdit({ command: "setShapeText", slideIndex: 0, elementIndex: 1, text: "Q4 results" });
+```
+
+It resolves to a JSON string; parse it as `NitroEditResult`:
+`{"save":false,"ribbonAction":null,...}` (`save` is `true` only for `file.save`; further keys are
+chrome updates for host UIs and may grow). Failures reject; a failed command is rolled back whole.
+
+| Format | Command ids (`command`) |
+|--------|-------------------------|
+| xlsx | `setCellInput`, `setCellValue`, `applyStyle`, `applyCellStyle`, `addSheet`, `renameSheet`, `deleteSheet`, `insertRows`, `deleteRows`, `insertColumns`, `deleteColumns` |
+| docx | `setParagraphText`, `setRunFormatting`, `setParagraphAlign`, `setTableCellText`, `insertTableRow`, `deleteTableRow`, `insertTableColumn`, `deleteTableColumn`, `acceptRevision`, `rejectRevision`, `acceptAllRevisions`, `rejectAllRevisions`, `addComment`, `replyToComment`, `resolveComment`, `deleteComment` |
+| pptx | `setShapeText`, `patchShapeGeometry`, `setShapeTextStyle`, `setShapeRunStyle`, `setShapeParagraphAlign`, `setShapeBullets`, `setShapeAutofit`, `addShape`, `deleteShape`, `duplicateShape`, `bringForward`, `sendBackward`, `bringToFront`, `sendToBack`, `groupShapes`, `ungroupShapes`, `setShapeFill`, `setShapeLine`, `addSlide`, `deleteSlide`, `duplicateSlide`, `reorderSlide`, `setNotesText`, `setSlideCellText`, `insertSlideTableRow`, `deleteSlideTableRow`, `insertSlideTableColumn`, `deleteSlideTableColumn` |
+
+Ribbon ids such as `home.bold`, `edit.undo` and `file.save` also work; some differ from the corpus ops
+(for example `insert.move-slide-to`). Required and optional arguments per command are in
+[`edits/schema.json`](https://github.com/jgridifier/nitro-xml/blob/main/edits/schema.json) and the
+`*EditCommand` types. An unknown `command` rejects with
+`unsupported edit op \`x\`; valid ops for this document: ...`, and a spec that is not valid JSON rejects with
+`applyEdit: spec is not valid JSON: ...`.
+
 ## Styling
 
 `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>` style themselves inside an
@@ -216,6 +248,22 @@ await el.save(); // resets dirty → false, fires nitro-change {dirty:false}
 
 Fires only when `dirty` flips. Never fires during load, scroll, zoom, navigation,
 or `save()` on an unedited document.
+
+### `nitro-edit` event (#755)
+
+`nitro-edit` says *what* changed; `nitro-change` says whether the document is dirty. It is a
+bubbling, composed `CustomEvent<NitroEditEvent>` (typed union in `loader/index.d.ts`):
+
+| format | `kind` | `target` |
+| --- | --- | --- |
+| xlsx | `cell-range` | `{ sheet, sheetIndex, range }` (e.g. `B2`) |
+| docx | `paragraph-range` | `{ startParagraph, endParagraph }` (zero-based) |
+| pptx | `shape` | `{ slide, shapeId }` |
+
+The target is the selection at the first key/clipboard event of the burst, so an xlsx `Enter` that
+moves the cursor still reports the edited cell. **Debounce:** one event per edit burst, 350 ms after the
+last key/clipboard/pointer activity, and only if the saved bytes changed. Nothing fires on load,
+selection, navigation or `reload()`. The payload carries no cell values or text. React: `onEdit`.
 
 ### Position, reload, and live readonly
 
@@ -362,12 +410,13 @@ import { initCore, defineNitroDocx } from 'nitro-xml/loader';
 await initCore({ fontSource: false });
 defineNitroDocx();
 const viewer = document.querySelector('nitro-docx');
-viewer.addEventListener('nitro-hyperlink', event => {
+viewer?.addEventListener('nitro-hyperlink', event => {
   const { href, text } = event.detail;
   // Display a host-owned confirmation or route internally; Nitro never opens it.
-  document.querySelector('#link-preview').textContent = `${text}: ${href}`;
+  const preview = document.querySelector('#link-preview');
+  if (preview) preview.textContent = `${text}: ${href}`;
 });
-await viewer.loadUrl('/documents/report.docx');
+await viewer?.loadUrl('/documents/report.docx');
 ```
 
 **Breaking change:** `nitro-hyperlink: CustomEvent<{ href: string; text: string }>`

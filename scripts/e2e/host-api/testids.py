@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: MIT
 """Guard stable selectors across all formats/modes and chrome replacement."""
 import json
+import os
 import sys
 sys.dont_write_bytecode = True
 from pathlib import Path
-from playwright.sync_api import sync_playwright
-from common import CHROME, server, ready
+from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
+from common import CHROME as BOX_CHROME, server, ready
+
+# HOST_API_CHROME wins; the box-local shell is used only when present; else Playwright's own Chromium.
+CHROME = os.environ.get('HOST_API_CHROME') or (BOX_CHROME if os.path.exists(BOX_CHROME) else None)
 
 CONTRACT = json.loads(Path(__file__).with_suffix('.json').read_text())
 
@@ -29,8 +33,17 @@ def check(browser, base, fmt, mode):
         if mode == 'full':
             for tab, ids in CONTRACT['ribbon'][fmt].items():
                 page.locator(f'.ox [data-testid="ribbon-tab-{tab.lower()}"]').click()
+                missing = []
                 for testid in ids:
-                    page.locator(f'.ox .rbn [data-testid="{testid}"]').first.wait_for(state='attached')
+                    try: page.locator(f'.ox .rbn [data-testid="{testid}"]').first.wait_for(state='attached', timeout=10000)
+                    except PlaywrightTimeout: missing.append(testid)
+                if missing:
+                    # Menu-borne ids render only in .dm after their menu opens; .dm is rebuilt per open, so check after each.
+                    for i in range(page.locator('.ox .rbn .rb.dd').count()):
+                        page.locator('.ox .rbn .rb.dd').nth(i).click()
+                        missing = [t for t in missing if not page.locator(f'.ox .dm [data-testid="{t}"]').count()]
+                    page.keyboard.press('Escape')
+                assert not missing, f'{fmt}/{mode} ribbon tab {tab}: missing ids {missing}'
             page.locator('.ox [data-testid="file-menu"]').click()
             page.locator('.ox [data-testid="file-save"]').wait_for(state='visible')
         print(f'PASS {fmt}/{mode}: {len(required)} documented ids + every rendered command; survives chrome replacement', flush=True)
@@ -39,7 +52,7 @@ def check(browser, base, fmt, mode):
 def main():
     failures = []
     with server() as base, sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=CHROME, args=['--no-sandbox', '--disable-dev-shm-usage'])
+        browser = p.chromium.launch(**({'executable_path': CHROME} if CHROME else {}), args=['--no-sandbox', '--disable-dev-shm-usage'])
         try:
             for fmt in ('docx', 'xlsx', 'pptx'):
                 for mode in ('full', 'embedded'):

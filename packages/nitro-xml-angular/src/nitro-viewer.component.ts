@@ -24,6 +24,7 @@ export type NitroViewerFile = ArrayBuffer | Uint8Array | Blob | File | string | 
 type LoaderMod = typeof import("nitro-xml/loader");
 export type NitroTheme = import("nitro-xml/loader").NitroTheme;
 export type NitroSelection = import("nitro-xml/loader").NitroSelection;
+export type NitroEditEvent = import("nitro-xml/loader").NitroEditEvent;
 export type NitroPosition = import("nitro-xml/loader").NitroPosition;
 export type NitroPositionInput = import("nitro-xml/loader").NitroPositionInput;
 
@@ -111,6 +112,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   @Output() nitroError = new EventEmitter<NitroViewerError>();
   /** Fired when `nitro-save` produces bytes. */
   @Output() nitroChange = new EventEmitter<Uint8Array>();
+  /** Debounced `nitro-edit`: which range/paragraph/shape changed. */
+  @Output() nitroEdit = new EventEmitter<NitroEditEvent>();
   /** Fires only when the document's dirty state flips (`nitro-change`). */
   @Output() nitroDirtyChange = new EventEmitter<boolean>();
   /** Host-controlled link click (`nitro-hyperlink`). */
@@ -238,6 +241,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       this.el = el;
 
       listen<Uint8Array>("nitro-save", (d) => d && this.nitroChange.emit(d));
+      listen<NitroEditEvent>("nitro-edit", (d) => this.nitroEdit.emit(d));
       listen<NitroViewerError>("error", report);
       listen<{ dirty: boolean }>("nitro-change", (d) => this.nitroDirtyChange.emit(d.dirty));
       listen<{ href: string; text: string }>("nitro-hyperlink", (d) => this.nitroHyperlink.emit(d));

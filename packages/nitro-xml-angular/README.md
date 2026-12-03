@@ -34,6 +34,7 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | `onReady` | `nitroReady` — `(nitroReady)` | After open + first tick |
 | `onError` | `nitroError` — `(nitroError)` | `NitroError` with `code` |
 | `onChange` | `nitroChange` — `(nitroChange)` | Saved bytes |
+| `onEdit` | `nitroEdit` — `(nitroEdit)` | Debounced `nitro-edit`: which range/paragraph/shape changed |
 | `onDirtyChange` | `nitroDirtyChange` — `(nitroDirtyChange)` | Fires only when dirty flips |
 | `onHyperlink` | `nitroHyperlink` — `(nitroHyperlink)` | `{ href, text }` |
 | `onModeChange` | `nitroModeChange` — `(nitroModeChange)` | `{ readonly }` |

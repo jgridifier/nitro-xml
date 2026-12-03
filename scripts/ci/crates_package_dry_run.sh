@@ -20,6 +20,7 @@ CRATES=(
   nitro-xml-wasm
 )
 
+TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 VENDOR_DIR="$PWD/target/publish-vendor"
 CARGO_HOME_PUBLISH="$PWD/target/publish-cargo-home"
 rm -rf "$VENDOR_DIR" "$CARGO_HOME_PUBLISH"
@@ -40,7 +41,7 @@ vendor_internal_crate() {
   local name="$1"
   local version="$2"
   local crate="$VENDOR_DIR/$name"
-  local tarball="$PWD/target/package/${name}-${version}.crate"
+  local tarball="$TARGET_DIR/package/${name}-${version}.crate"
   rm -rf "$crate"
   mkdir -p "$crate"
   tar xzf "$tarball" -C "$crate" --strip-components=1

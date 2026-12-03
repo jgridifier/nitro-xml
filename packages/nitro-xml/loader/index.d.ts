@@ -263,6 +263,15 @@ export class ShellViewerElement extends ViewerElement {
    * Call after load completes. Never marks the document dirty; no nitro-selectionchange event.
    */
   getSelection(): Promise<NitroSelection | null>;
+  /**
+   * File > Print (also Ctrl+P inside the viewer). Opens a print view with page range, paper size,
+   * orientation and scale (Excel: fit on one page, gridlines) next to a preview that contains only the
+   * document pages. Its Print button opens the browser print dialog, where Save as PDF works.
+   * `{ preview: false }` skips the view and opens the browser print dialog straight away with the
+   * defaults (the file's own page size). Resolves when the view is open, or (preview: false) when the
+   * print dialog is done. Read-only: never marks the document dirty. Emits `nitro-print-open` / `nitro-print-close`.
+   */
+  print(opts?: { preview?: boolean }): Promise<void>;
   /** Last painted position, synchronously. Before open: zero scroll offsets. */
   getPosition(): NitroPosition;
   /** Navigate without focus/change events. Bounds clamp; unknown sheet names reject. */

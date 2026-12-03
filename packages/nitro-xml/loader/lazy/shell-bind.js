@@ -18,6 +18,10 @@ const m = e.ctrlKey || e.metaKey;
 let k = (m ? "m" : "") + e.key;
 if (q && e.key == "Enter") k = e.shiftKey ? "qSEnter" : "qEnter";
 else if (q && e.key == "Escape") k = "qEscape";
+if (m && !e.shiftKey && !e.altKey && e.key.toLowerCase() == "p") {
+e.preventDefault();
+return void this.print().catch((x) => this._emitError(x));
+}
 const paintEdit = (edit) => {
 if (k == "Tab") this._tabFree = !(edit && edit.handled);
 if (!edit || !edit.handled) return;

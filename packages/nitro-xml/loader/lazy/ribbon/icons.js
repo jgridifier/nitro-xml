@@ -24,6 +24,7 @@ export const ICONS = {
   open: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path class="a" d="M3 11h18"/>',
   sample: '<path d="M6 3h8l4 4v14H6z"/><path class="a" d="M14 3v4h4M9 12h6M9 16h6"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  print: '<path d="M7 9V4h10v5M7 17H5a1 1 0 0 1-1-1v-5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v5a1 1 0 0 1-1 1h-2M7 14h10v6H7z"/>',
   normalView: '<rect x="3" y="4" width="5" height="16" rx="1"/><rect class="a" x="10" y="6" width="11" height="9" rx="1.5"/><path d="M10 18h11"/>',
   sorter: '<rect x="3" y="4" width="8" height="6" rx="1"/><rect class="a" x="13" y="4" width="8" height="6" rx="1"/><rect x="3" y="14" width="8" height="6" rx="1"/><rect x="13" y="14" width="8" height="6" rx="1"/>',
   slides: '<rect x="3" y="5" width="14" height="10" rx="1.5"/><path class="a" d="M7 19h14V9"/>',

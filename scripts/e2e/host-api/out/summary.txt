@@ -1,3 +1,0 @@
-host-api-e2e: 7 passed, 3 failed, 10 total
-PASS: common docx_pages docx_repaint fonts_focus position_reload_readonly ribbon_tab_focus selection_dirty
-FAIL: agent_fixtures (1) csp (1) testids (1)

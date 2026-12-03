@@ -1,6 +1,0 @@
-  PASS page count before typing: 3 pages
-  PASS page 1 repaint: 'ZPAGE1' visible in page 1 spans
-  PASS page 2 repaint: 'ZPAGE2' visible in page 2 spans
-  PASS cross-page check: 'ZPAGE1' still present on page 1 after page-2 edit
-
-failures: 0

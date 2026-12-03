@@ -7,6 +7,7 @@
 //! loader journal (`TODO(#62)`); this session is in-memory only.
 
 pub mod autocomplete;
+mod autosum;
 mod cell_editor;
 mod commands;
 mod formula_bar;

@@ -362,7 +362,20 @@ const XLSX_HOME = [
     ],
   },
   { g: "Sheets", big: [it("sheet.insert", "sheetAdd", "Insert sheet"), it("sheet.delete", "sheetDel", "Delete sheet")] },
-  { g: "Editing", big: [it("home.clear-contents", "clear", "Clear", "Clear contents"), find.big[0]] },
+  {
+    g: "Editing",
+    big: [
+      menu("sum", "AutoSum", [
+        it("home.autosum", "sum", "Sum", "Sum (Alt+=)"),
+        it("home.autosum-average", "sum", "Average"),
+        it("home.autosum-count", "sum", "Count Numbers"),
+        it("home.autosum-max", "sum", "Max"),
+        it("home.autosum-min", "sum", "Min"),
+      ], "AutoSum (Alt+=)"),
+      it("home.clear-contents", "clear", "Clear", "Clear contents"),
+      find.big[0],
+    ],
+  },
 ];
 
 /**

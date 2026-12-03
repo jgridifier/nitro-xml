@@ -764,6 +764,43 @@ mod tests {
     }
 
     #[test]
+    fn autosum_guesses_the_run_above_then_left_stops_at_blank_and_text_and_undoes_in_one_step() {
+        // Catches: AutoSum summing past a blank or a text header, ignoring the left fallback, or
+        // needing several undo steps for a block of column totals.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let set = |s: &mut EditorSession, r: u32, c: u32, t: &str| {
+            s.apply_raw("setCellInput", json!({"sheet":0,"row":r,"col":c,"text":t}))
+                .unwrap();
+        };
+        // Column X (23): header, 1, 2, blank, 3, 4, 5 then the target row 20.
+        set(&mut session, 10, 23, "Header");
+        for (i, v) in ["1", "2", "", "3", "4", "5"].iter().enumerate() {
+            set(&mut session, 11 + i as u32, 23, v);
+        }
+        let t = SelectionTarget::cell(0, 17, 23);
+        session.dispatch_chrome("home.autosum", &t).unwrap();
+        assert_eq!(session.input_text(0, 17, 23), "=SUM(X15:X17)");
+        // Left fallback: nothing above Y1 (row 0), numbers to its left.
+        set(&mut session, 40, 24, "7");
+        set(&mut session, 40, 25, "9");
+        let t = SelectionTarget::cell(0, 40, 26);
+        session.dispatch_chrome("home.autosum-max", &t).unwrap();
+        assert_eq!(session.input_text(0, 40, 26), "=MAX(Y41:Z41)");
+        // Block: totals in the row below for every column, one undo step.
+        let mut block = SelectionTarget::cell(0, 11, 23);
+        block.range = "X12:Y17".into();
+        session
+            .dispatch_chrome("home.autosum-count", &block)
+            .unwrap();
+        assert_eq!(session.input_text(0, 17, 23), "=COUNT(X12:X17)");
+        assert_eq!(session.input_text(0, 17, 24), "=COUNT(Y12:Y17)");
+        session.dispatch_chrome("edit.undo", &block).unwrap();
+        assert_eq!(session.input_text(0, 17, 24), "");
+        assert_eq!(session.input_text(0, 17, 23), "=SUM(X15:X17)");
+    }
+
+    #[test]
     fn fill_right_and_one_row_fill_down_copy_from_the_neighbour() {
         // Catches: Ctrl+R ignored, and Ctrl+D on one cell not copying the cell above.
         let bytes = cells_1k();

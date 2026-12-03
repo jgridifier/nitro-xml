@@ -68,6 +68,29 @@ const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).f
 
 const CHECKS = [
 	{
+		id: 'xlsx.autosum-alt-equals-and-menu',
+		// Catches: Alt+= and the AutoSum menu doing nothing, summing past a blank, or needing two undos (issue #613).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const click = async (c, r) => { const p = at(g, c, r); await page.mouse.click(p.x, p.y); await sleep(page, 150); };
+			const put = async (c, r, v) => { await click(c, r); await page.keyboard.type(v); await page.keyboard.press('Enter'); };
+			// Column B (overwritten): 5, text stops the run, then 10, 20, 30.
+			await put(1, 1, '5'); await put(1, 2, 'stop');
+			await put(1, 3, '10'); await put(1, 4, '20'); await put(1, 5, '30');
+			await click(1, 6);
+			await page.keyboard.press('Alt+=');
+			const sum = at(g, 1, 6);
+			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank)`;
+			await page.keyboard.press('Control+z');
+			if (!(await until(page, async () => !(await text(page, sum)).includes('60')))) return 'one Ctrl+Z did not remove the AutoSum total';
+			await click(1, 6);
+			await ribbon(page, 'AutoSum').click();
+			await page.getByRole('menuitem', { name: 'Average', exact: true }).click();
+			if (!(await until(page, async () => (await text(page, sum)).includes('20')))) return `AutoSum > Average gave "${await text(page, sum)}", want 20`;
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.ribbon-insert-delete-rows-columns',
 		// Catches: Insert/Delete rows and columns missing from the Excel ribbon (or dead), or acting on one line when several are selected.
 		fn: async (page) => {
@@ -574,23 +597,23 @@ const CHECKS = [
 		fn: async (page) => {
 			const g = await settledGrid(page);
 			const c = (col, r) => at(g, col, r);
-			const [o11, o12] = [await text(page, c(14, 11)), await text(page, c(14, 12))];
+			const [o11, o12] = [await text(page, c(19, 11)), await text(page, c(19, 12))];
 			// Ctrl+D: 42 in the top cell of a three-cell selection fills the cells below.
-			await page.mouse.click(c(14, 10).x, c(14, 10).y);
+			await page.mouse.click(c(19, 10).x, c(19, 10).y);
 			await page.keyboard.type('42');
 			await page.keyboard.press('Enter');
 			await sleep(page, 200);
-			await page.mouse.click(c(14, 10).x, c(14, 10).y);
+			await page.mouse.click(c(19, 10).x, c(19, 10).y);
 			await page.keyboard.press('Shift+ArrowDown');
 			await page.keyboard.press('Shift+ArrowDown');
 			await sleep(page, 200); const selD = await selection(page);
 			await page.keyboard.press('Control+d');
-			if (!(await until(page, async () => (await text(page, c(14, 11))) === '42' && (await text(page, c(14, 12))) === '42'))) return `Ctrl+D (selection ${selD}): rows below = "${await text(page, c(14, 11))}","${await text(page, c(14, 12))}", want 42,42`;
+			if (!(await until(page, async () => (await text(page, c(19, 11))) === '42' && (await text(page, c(19, 12))) === '42'))) return `Ctrl+D (selection ${selD}): rows below = "${await text(page, c(19, 11))}","${await text(page, c(19, 12))}", want 42,42`;
 			// One undo reverts the whole fill.
 			await page.keyboard.press('Control+z');
-			if (!(await until(page, async () => (await text(page, c(14, 11))) === o11 && (await text(page, c(14, 12))) === o12))) return 'one Ctrl+Z should revert the whole Ctrl+D fill';
+			if (!(await until(page, async () => (await text(page, c(19, 11))) === o11 && (await text(page, c(19, 12))) === o12))) return 'one Ctrl+Z should revert the whole Ctrl+D fill';
 			// Ctrl+R: fill right across a row selection.
-			await page.mouse.click(c(14, 10).x, c(14, 10).y);
+			await page.mouse.click(c(19, 10).x, c(19, 10).y);
 			await page.keyboard.press('Shift+ArrowRight');
 			await page.keyboard.press('Shift+ArrowRight');
 			await page.keyboard.press('Control+r');

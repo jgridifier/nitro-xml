@@ -4,6 +4,7 @@
 # Rust worker killed mid-edit, journal replay + writer carry of untouched parts (#30).
 # Job: crash-recovery. Agents never edit .github/workflows/.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/skip-if-docs-only.sh"
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 

@@ -15,6 +15,7 @@
 # against the last 5 main entries (perf/gate.mjs) and, on record, appends to perf-data.
 # PERF_HISTORY=0 skips it. Agents never edit .github/workflows/.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/skip-if-docs-only.sh"
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 

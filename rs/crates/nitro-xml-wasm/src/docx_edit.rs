@@ -7,7 +7,7 @@ use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
 
 use crate::docx::DocxState;
-use crate::office_edit::{command_ribbon, is_text_key, OfficeEffect, RibbonItem};
+use crate::office_edit::{command_ribbon, format_pt, is_text_key, OfficeEffect, RibbonItem};
 
 /// What a key did at the caret: nothing, moved it (no relayout), or changed the document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,7 +78,12 @@ impl DocxState {
         }
     }
 
-    pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
+    /// `value` is what a ribbon box carried (Home > Font name / size); other commands pass `None`.
+    pub fn dispatch_chrome(
+        &mut self,
+        id: &str,
+        value: Option<&str>,
+    ) -> Result<OfficeEffect, String> {
         self.typing = None;
         let id = canonical_command(id);
         if id == "file.save" {
@@ -87,11 +92,12 @@ impl DocxState {
         if matches!(id, "cut" | "copy" | "paste") {
             return self.clipboard_command(id);
         }
+        let args = value.map_or(Value::Null, |v| serde_json::json!({ "value": v }));
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        edit.dispatch_command(id, &Value::Null)
+        edit.dispatch_command(id, &args)
             .map_err(|e| e.to_string())?;
         Ok(OfficeEffect::Applied)
     }
@@ -1010,7 +1016,19 @@ impl DocxState {
                     enabled: true,
                 },
             ],
+            &self.font_values(),
         )
+    }
+
+    /// Font name and size at the caret, for the ribbon's Font boxes.
+    fn font_values(&self) -> Vec<(&'static str, String)> {
+        let Some(edit) = &self.edit else {
+            return Vec::new();
+        };
+        let (name, pt) = edit.caret_font();
+        let mut v = vec![("home.font-size", format_pt(pt))];
+        v.extend(name.map(|n| ("home.font-name", n)));
+        v
     }
 }
 
@@ -1157,7 +1175,7 @@ mod tests {
         let after = para_texts(&state);
         assert_eq!(after[0], "Page 1 hello");
         assert_eq!(after[1], "worldseed=4");
-        state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo", None).expect("undo");
         assert_eq!(para_texts(&state), before);
         assert!(!can_undo(&state));
     }
@@ -1172,10 +1190,10 @@ mod tests {
         assert_eq!(done_len(&state), 1);
         let pasted = para_texts(&state);
         assert_eq!(&pasted[..3], ["Page 1 a", "b", "cseed=4"]);
-        state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo", None).expect("undo");
         assert_eq!(para_texts(&state), before);
         assert!(!can_undo(&state));
-        state.dispatch_chrome("edit.redo").expect("redo");
+        state.dispatch_chrome("edit.redo", None).expect("redo");
         assert_eq!(&para_texts(&state)[..3], ["Page 1 a", "b", "cseed=4"]);
         assert_eq!(done_len(&state), 1);
     }
@@ -1190,7 +1208,7 @@ mod tests {
         assert_eq!(done_len(&state), 1);
         assert_eq!(para_texts(&state)[0], "Page 1 ");
         assert_eq!(para_texts(&state)[1], "seed=4");
-        state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo", None).expect("undo");
         assert_eq!(para_texts(&state), before);
         assert!(!can_undo(&state));
 
@@ -1200,7 +1218,7 @@ mod tests {
         assert_eq!(done_len(&state), 1);
         assert_eq!(para_texts(&state)[0], "");
         assert_eq!(para_texts(&state)[1], "Page 1 seed=4");
-        state.dispatch_chrome("edit.undo").expect("undo");
+        state.dispatch_chrome("edit.undo", None).expect("undo");
         assert_eq!(para_texts(&state), before);
         assert!(!can_undo(&state));
     }

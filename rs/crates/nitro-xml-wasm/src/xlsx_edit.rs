@@ -177,6 +177,16 @@ impl XlsxState {
         nitro_xml_xlsx::editor::formula_bar_html(&view)
     }
 
+    /// Active cell's font name and size (pt) for the Font boxes; `None` before an edit session.
+    pub fn font_readback(&self) -> Option<(String, String)> {
+        let edit = self.edit.as_ref()?;
+        let (name, size) = edit.selection_font(&self.selection_target());
+        Some((
+            name.unwrap_or_else(|| "Calibri".into()),
+            crate::office_edit::format_pt(size.unwrap_or(11.0)),
+        ))
+    }
+
     pub fn save_bytes(&self, original: &[u8]) -> Result<Vec<u8>, String> {
         match &self.edit {
             Some(edit) => edit.save(original),
@@ -185,6 +195,14 @@ impl XlsxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
+        self.dispatch_chrome_with(id, None)
+    }
+
+    pub fn dispatch_chrome_with(
+        &mut self,
+        id: &str,
+        value: Option<&str>,
+    ) -> Result<ChromeEffect, String> {
         let target = self.selection_target();
         // Insert/Delete Rows/Columns keep the selection on the same cells (the engine shifts it with the content).
         let keep_selection = id
@@ -199,7 +217,7 @@ impl XlsxState {
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
         let effect = edit
-            .dispatch_chrome(id, &target)
+            .dispatch_chrome_with(id, value, &target)
             .map_err(|e| e.to_string())?;
         if matches!(effect, ChromeEffect::Applied { .. }) {
             let structure = matches!(effect, ChromeEffect::Applied { structure: true });

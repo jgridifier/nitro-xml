@@ -816,7 +816,7 @@ export function attach(el) {
     }
     if (op === "cmd" && editable()) preReplaceState = null;
     const r = await origAction(op, arg);
-    if (op === "cmd" && editable()) {
+    if ((op === "cmd" || op === "cmd-value") && editable()) {
       anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
       const c = await origAction("docx-caret", "");
       setFromK(c && c.k, false, c && c.runs);

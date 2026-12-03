@@ -673,11 +673,13 @@ fn cmd_button(
 
 fn render_select(chrome: &EditorChrome, id: &str, width: u32) -> String {
     let label = chrome.commands.label(id).unwrap_or(id);
-    // Static defaults until selection sync (#53 follow-up). 10 matches poi-45544 A1.
+    // Live font of the active cell once an edit session exists; before that, the static
+    // defaults (10 matches poi-45544 A1).
+    let live = chrome.font_readback();
     let value = if id == "home.font-name" {
-        "Arial"
+        live.map_or("Arial", |(n, _)| n.as_str())
     } else if id == "home.font-size" {
-        "10"
+        live.map_or("10", |(_, s)| s.as_str())
     } else {
         "General"
     };

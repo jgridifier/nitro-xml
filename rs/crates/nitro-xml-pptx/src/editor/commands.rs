@@ -430,7 +430,11 @@ impl PptxCommandSurface {
                     "elementId": element_id,
                 });
                 if id == "home.font-size" {
-                    patch["fontSize"] = json!(32.0);
+                    // The shape model stores px (pt * 96/72); a typed value is points.
+                    patch["fontSize"] = match value_arg(args)? {
+                        Some(v) => json!(parse_font_pt(v)? * 96.0 / 72.0),
+                        None => json!(32.0),
+                    };
                 } else {
                     patch["color"] = json!("C00000");
                 }
@@ -524,10 +528,10 @@ impl PptxCommandSurface {
                             .or_else(|| e.text_segments.iter().find_map(|seg| seg.typeface.clone()))
                     })
                     .unwrap_or_default();
-                let next = if current == "Georgia" {
-                    "Calibri"
-                } else {
-                    "Georgia"
+                let next = match value_arg(args)? {
+                    Some(name) => name,
+                    None if current == "Georgia" => "Calibri",
+                    None => "Georgia",
                 };
                 let patch = json!({
                     "slideIndex": slide,
@@ -1262,6 +1266,30 @@ pub fn register_editor_commands(registry: &mut CommandRegistry) {
         cmd.editing = m.editing;
         registry.register(cmd);
     }
+}
+
+/// The `value` a ribbon box carried, if any. Blank counts as an error, not "no value".
+fn value_arg(args: &Value) -> Result<Option<&str>, EditError> {
+    match args.get("value").and_then(Value::as_str).map(str::trim) {
+        None => Ok(None),
+        Some("") => Err(EditError::Other {
+            message: "value is empty".into(),
+        }),
+        Some(v) => Ok(Some(v)),
+    }
+}
+
+/// PowerPoint accepts font sizes from 1 to 4000 pt; the ribbon boxes cap at 409 like Excel.
+fn parse_font_pt(v: &str) -> Result<f64, EditError> {
+    let pt: f64 = v.parse().map_err(|_| EditError::Other {
+        message: format!("font size {v:?} is not a number"),
+    })?;
+    if !(1.0..=409.0).contains(&pt) {
+        return Err(EditError::Other {
+            message: format!("font size {pt} must be from 1 to 409 pt"),
+        });
+    }
+    Ok(pt)
 }
 
 #[cfg(test)]

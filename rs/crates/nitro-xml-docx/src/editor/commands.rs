@@ -836,29 +836,36 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "font-name" => {
+                let typed = value_arg(args)?;
                 session.run(
                     String::from("font-name"),
                     ChangeKind::Format,
                     vec![EditScope::Workbook],
                     |h| {
-                        let block = h
-                            .paragraph(caret_block)
-                            .map_err(|e| EditError::Other { message: e })?;
-                        let runs =
-                            block
-                                .get("runs")
-                                .and_then(|r| r.as_array())
-                                .ok_or_else(|| EditError::Other {
-                                    message: "runs missing".into(),
-                                })?;
-                        let run = runs.get(caret_run).ok_or_else(|| EditError::Other {
-                            message: "run missing".into(),
-                        })?;
-                        let current = run.get("fontFamily").and_then(|v| v.as_str()).unwrap_or("");
-                        let next = if current == "Georgia" {
-                            "Calibri"
-                        } else {
-                            "Georgia"
+                        let next = match typed {
+                            Some(name) => name.to_owned(),
+                            None => {
+                                // No value (shortcut / bare id): keep the old Georgia/Calibri flip.
+                                let block = h
+                                    .paragraph(caret_block)
+                                    .map_err(|e| EditError::Other { message: e })?;
+                                let current = block
+                                    .get("runs")
+                                    .and_then(|r| r.as_array())
+                                    .and_then(|runs| runs.get(caret_run))
+                                    .ok_or_else(|| EditError::Other {
+                                        message: "run missing".into(),
+                                    })?
+                                    .get("fontFamily")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if current == "Georgia" {
+                                    "Calibri"
+                                } else {
+                                    "Georgia"
+                                }
+                                .to_owned()
+                            }
                         };
                         let mut patch = serde_json::Map::new();
                         patch.insert("fontFamily".into(), json!(next));
@@ -1006,7 +1013,11 @@ impl DocxCommandSurface {
             "font-size" | "font-color" => {
                 let mut patch = serde_json::Map::new();
                 let label = if id == "font-size" {
-                    patch.insert("fontSize".into(), json!(18.0));
+                    let pt = match value_arg(args)? {
+                        Some(v) => parse_font_pt(v)?,
+                        None => 18.0,
+                    };
+                    patch.insert("fontSize".into(), json!(pt));
                     "font-size"
                 } else {
                     patch.insert("color".into(), json!("C00000"));
@@ -1201,8 +1212,44 @@ fn table_extent(host: &DocxHost, block: usize, rows: bool) -> usize {
     }
 }
 
+/// The `value` a ribbon box carried, if any. Blank counts as an error, not "no value".
+fn value_arg(args: &Value) -> Result<Option<&str>, EditError> {
+    match args.get("value").and_then(Value::as_str).map(str::trim) {
+        None => Ok(None),
+        Some("") => Err(EditError::Other {
+            message: "value is empty".into(),
+        }),
+        Some(v) => Ok(Some(v)),
+    }
+}
+
+/// Word accepts whole and half points from 1 to 1638.
+fn parse_font_pt(v: &str) -> Result<f64, EditError> {
+    let pt: f64 = v.parse().map_err(|_| EditError::Other {
+        message: format!("font size {v:?} is not a number"),
+    })?;
+    if !(1.0..=1638.0).contains(&pt) || (pt * 2.0).fract() != 0.0 {
+        return Err(EditError::Other {
+            message: format!("font size {pt} must be a whole or half point from 1 to 1638"),
+        });
+    }
+    Ok(pt)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::parse_font_pt;
+
+    #[test]
+    fn rejects_font_sizes_word_cannot_store() {
+        // Catches: a typed size like `abc`, `0` or `10.3` being written as w:sz instead of refused.
+        for bad in ["abc", "0", "-4", "10.3", "2000", "NaN"] {
+            assert!(parse_font_pt(bad).is_err(), "{bad} must be rejected");
+        }
+        assert_eq!(parse_font_pt("10.5").unwrap(), 10.5);
+        assert_eq!(parse_font_pt("20").unwrap(), 20.0);
+    }
+
     use super::*;
     use crate::editor::print_edit::PrintEditState;
     use nitro_xml_opc::edit::EditSession;

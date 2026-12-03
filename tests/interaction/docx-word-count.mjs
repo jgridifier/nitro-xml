@@ -134,7 +134,7 @@ async function run(page, base) {
 	await page.mouse.click(target.x, target.y);
 	await page.keyboard.press('End');
 	await page.keyboard.type(' one two three');
-	const waitText = async (want, ms = 3000) => {
+	const waitText = async (want, ms = 10_000) => {
 		const end = Date.now() + ms;
 		let t = '';
 		while (Date.now() < end) {

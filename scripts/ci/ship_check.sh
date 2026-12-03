@@ -13,3 +13,5 @@ n=$(python3 scripts/ci/ship_check.py scripts/ci/ship_check_fixtures/bad-package 
 [ "$n" -ge 5 ] || { echo "ship-check: self-test FAILED: expected >=5 findings in the bad fixture, got $n" >&2; exit 1; }
 [ -f packages/nitro-xml/pkg/nitro_xml_wasm_bg.wasm ] || bash scripts/build-wasm.sh >/dev/null
 python3 scripts/ci/ship_check.py packages/*/
+bash scripts/ci/test_release_publish.sh
+NITRO_CRATES_PACKAGE_SKIP_DRY_RUN=1 bash scripts/ci/test_crates_package_dry_run.sh

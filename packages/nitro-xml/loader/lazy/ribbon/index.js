@@ -9,12 +9,13 @@ import { attachTestIds } from "../testids.js";
 import { applyTheme } from "../theme.js";
 import { ICONS } from "./icons.js";
 import { CANVAS_CSS, CSS, SHADOW_CSS } from "./style.js";
-import { QAT, officeCommandHidden, tabsFor } from "./commands.js";
+import { CF_PRESETS, QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { attachThumbDrag } from "./thumb-drag.js";
 import { armPlacement } from "./place.js";
 import { mountContextMenu } from "./ctxmenu.js";
+import { openCfDialog } from "./cf-dialog.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -282,9 +283,14 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     }
     if (t.closest(".dm")) {
       const m = byKey.get(t.dataset.k);
+      const opener = dm._for;
       dropdown(false);
       if (m && m.pl) return void place(m.pl);
       dropdown(false, true);
+      if (m && m.cf) {
+        const presets = CF_PRESETS.filter((x) => !x.cf && !/^home\.cf-clear/.test(x.c)).map((x) => [x.c, x.l]);
+        return void openCfDialog(root, m.cf, presets, (id) => act("cmd", id), opener);
+      }
       return void (m && act("cmd", m.c));
     }
     if (t.dataset.k) {
@@ -342,7 +348,15 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       b && b.setAttribute("aria-expanded", "false");
       return void (focus && b && b.focus());
     }
-    dm.innerHTML = it.m.map((m) => `<button type="button" role="menuitem" tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${esc(m.l)}</button>`).join("");
+    // A mode item whose Rust control carries aria-pressed is a radio: the active mode shows a check.
+    const mode = (m) => (m.c && q(`[data-a="cmd"][data-g="${m.c}"]`)?.getAttribute("aria-pressed")) || null;
+    dm.innerHTML = it.m
+      .map((m) => {
+        const on = mode(m);
+        const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${esc(m.l)}</button>`;
+      })
+      .join("");
     dm.setAttribute("aria-label", it.l);
     const r = btn.getBoundingClientRect();
     const b = root.getBoundingClientRect();
@@ -638,6 +652,22 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     "keydown",
     (e) => {
       if (view !== "sorter") {
+        // Normal view: PageUp/PageDown move slides even when focus sits outside the
+        // viewer element — e.g. on a thumbnail button, whose keydown never reaches
+        // the element's onkeydown shell handler (#527). xlsx keeps the keys for the
+        // grid, and form controls / open menus keep their native meaning. Capture
+        // + stopPropagation also keeps the element from navigating a second time
+        // when focus is on the canvas itself.
+        if (o.format === "pptx" || o.format === "docx") {
+          if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "PageDown" || e.key === "PageUp")) {
+            const t = e.target;
+            if (!t.closest || !t.closest("input, textarea, select, .fm, .dm")) {
+              e.preventDefault();
+              e.stopPropagation();
+              act(e.key === "PageDown" ? "nav-next" : "nav-prev");
+            }
+          }
+        }
         // Normal view: Ctrl/Cmd+A, Ctrl/Cmd+G and Ctrl/Cmd+Shift+G reach the pptx
         // editor even when focus sits in the ribbon — e.g. on a ribbon button, whose
         // keydown never reaches the element's onkeydown shell handler (#713). The
@@ -679,6 +709,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       else if (!mod && e.key === "ArrowLeft") go(at - 1);
       else if (!mod && e.key === "ArrowDown") go(at + cols);
       else if (!mod && e.key === "ArrowUp") go(at - cols);
+      else if (!mod && e.key === "PageDown") go(at + 1);
+      else if (!mod && e.key === "PageUp") go(at - 1);
       else if (!mod && e.key === "Home") go(0);
       else if (!mod && e.key === "End") go(items.length - 1);
       else if (edit && !mod && (e.key === "Delete" || e.key === "Backspace")) items.length > 1 && act("cmd", "home.delete-slide");

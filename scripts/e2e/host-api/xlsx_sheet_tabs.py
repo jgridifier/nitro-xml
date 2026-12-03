@@ -7,7 +7,10 @@ import sys
 sys.dont_write_bytecode = True
 import zipfile
 from playwright.sync_api import sync_playwright
-from common import CHROME, SITE, server, ready
+from common import CHROME as BOX_CHROME, SITE, server, ready
+
+# HOST_API_CHROME wins; the box-local shell is used only when present; else Playwright's own Chromium.
+CHROME = os.environ.get('HOST_API_CHROME') or (BOX_CHROME if os.path.exists(BOX_CHROME) else None)
 
 SHEETS = 30
 COLORED = {0: 'FFFF0000', 4: 'FF00B050'}
@@ -68,6 +71,6 @@ with server() as base:
     out.mkdir(parents=True, exist_ok=True)
     (out / 'many-sheets.xlsx').write_bytes(workbook())
     with sync_playwright() as p:
-        browser = p.chromium.launch(**({'executable_path': CHROME} if os.path.exists(CHROME) else {}), args=['--no-sandbox'])
+        browser = p.chromium.launch(**({'executable_path': CHROME} if CHROME else {}), args=['--no-sandbox'])
         try: check(browser, base)
         finally: browser.close()

@@ -599,8 +599,11 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
 ];
 
 /// PowerPoint shortcuts; each id is the ribbon command of the same name.
+/// Ctrl+M is New Slide here, not Word's Increase Indent (#527).
 /// Ctrl+G is Group here, not Excel's Go To (#713).
 const PPTX_SHORTCUTS: &[Shortcut] = &[
+    cmd(&["Mod+M"], "New Slide", "insert.slide"),
+    cmd(&["Mod+D"], "Duplicate", "home.duplicate"),
     cmd(&["Mod+A"], "Select All", "home.select-all"),
     cmd(&["Mod+G"], "Group", "home.group"),
     cmd(&["Mod+Shift+G"], "Ungroup", "home.ungroup"),
@@ -722,6 +725,26 @@ mod tests {
         // Ctrl+K is Word's Insert link (#558); the other formats have no link box yet.
         assert_eq!(command_for("docx", "k", "KeyK", false), Some("insert.link"));
         assert_eq!(command_for("pptx", "k", "KeyK", false), None);
+    }
+
+    #[test]
+    fn pptx_new_slide_and_duplicate_keys() {
+        // Catches: Ctrl+M / Ctrl+D doing nothing in the PowerPoint editor because the
+        // pptx chrome table only carried the shared Office keys (#527).
+        assert_eq!(
+            command_for("pptx", "m", "KeyM", false),
+            Some("insert.slide")
+        );
+        assert_eq!(
+            command_for("pptx", "d", "KeyD", false),
+            Some("home.duplicate")
+        );
+        // No cross-talk: Word keeps Ctrl+M as indent, Excel keeps Ctrl+D as fill down.
+        assert_eq!(command_for("docx", "m", "KeyM", false), Some("home.indent"));
+        assert_eq!(
+            command_for("xlsx", "d", "KeyD", false),
+            Some("home.fill-down")
+        );
     }
 
     #[test]

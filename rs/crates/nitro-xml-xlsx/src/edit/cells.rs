@@ -12,7 +12,7 @@ use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditE
 use serde_json::Value;
 
 use crate::address::{parse_range, MAX_COL, MAX_ROW};
-use crate::cf::author::CfOp;
+use crate::cf::author::{CfOp, Highlight};
 use crate::formula_translate::translate_formula;
 use crate::model::{ActiveWorksheet, CellRange, DumpCell, DumpCellValue};
 use crate::numfmt::{parse_cell_input, CellValue, FormatOptions};
@@ -441,14 +441,21 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
                         message: format!("addConditionalFormat missing {key}"),
                     })
             };
-            h.cf_apply(
-                sheet,
-                CfOp::Add {
-                    range: text("range")?,
+            let range = text("range")?;
+            // A value-based highlight rule (`rule`) or a preset id (`preset`).
+            let op = match args.get("rule") {
+                Some(rule) => CfOp::Highlight {
+                    range,
+                    rule: Highlight::from_json(rule)
+                        .map_err(|message| EditError::Other { message })?,
+                },
+                None => CfOp::Add {
+                    range,
                     preset: text("preset")?,
                 },
-            )
-            .map_err(|message| EditError::Other { message })?;
+            };
+            h.cf_apply(sheet, op)
+                .map_err(|message| EditError::Other { message })?;
             Ok(ChangeSet::new(ChangeKind::Format, "addConditionalFormat").with_sheet(sheet))
         }),
     );

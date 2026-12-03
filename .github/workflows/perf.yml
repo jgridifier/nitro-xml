@@ -19,6 +19,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rs/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rs/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
       - run: bash scripts/ci/perf.sh gate
   perf-record:
     if: github.event_name != 'pull_request'
@@ -38,11 +47,29 @@ jobs:
         format: [xlsx, docx, pptx]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rs/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rs/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
       - run: bash scripts/ci/perf_beats_ts.sh ${{ matrix.format }}
   bundle-budget:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rs/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rs/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
       - run: bash scripts/ci/bundle_budget.sh
   scoreboard:
     if: github.event_name != 'pull_request'

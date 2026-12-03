@@ -1,0 +1,345 @@
+// SPDX-License-Identifier: MIT
+/**
+ * Docx spelling squiggles (#685; lazy, off the first-load budget).
+ *
+ * A read-only overlay: it reads the painted text, asks Rust (`spell-check` / `spell-tokens`) or a
+ * host `spellchecker` which words are wrong, and draws red wavy underlines in a layer that is not
+ * part of the document. Nothing here touches the saved file, undo history or dirty state; the one
+ * edit, accepting a suggestion, goes through `docx-spell-replace` as a single undo step.
+ *
+ * Host controls (properties/attributes on the element):
+ *   spellcheck="false" | el.spellcheck = false   turn the overlay off (the dictionary is never fetched)
+ *   el.spellchecker = { check(words, lang) => string[] | Promise<string[]>, suggest?(word, lang) }
+ *       `check` receives the candidate words (skip rules already applied) and returns the misspelled
+ *       ones; when set it replaces the built-in dictionary.
+ *   el.spellDictionaryUrl                        override the en-US word list location
+ * The word list is fetched on the first pointer or key interaction, not at open.
+ */
+const STYLE =
+  ".nxs{position:absolute;z-index:3;pointer-events:none;top:0;left:0;width:100%;height:100%;overflow:hidden}" +
+  ".nxs-r{position:absolute;height:3px;background:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='3'%3E%3Cpath d='M0 2.5 1.5.5 3 2.5 4.5.5 6 2.5' fill='none' stroke='%23d13438' stroke-width='1'/%3E%3C/svg%3E\") repeat-x left bottom}" +
+  ".nxs-m{position:fixed;z-index:50;min-width:180px;background:#fff;color:#201f1e;border:1px solid #c8c6c4;border-radius:4px;" +
+  "box-shadow:0 4px 12px rgba(0,0,0,.2);padding:4px 0;font:13px system-ui,sans-serif}" +
+  ".nxs-m button{display:block;width:100%;text-align:left;border:0;background:none;padding:6px 14px;font:inherit;color:inherit;cursor:pointer}" +
+  ".nxs-m button:hover,.nxs-m button:focus{background:#e1dfdd;outline:0}" +
+  ".nxs-m hr{border:0;border-top:1px solid #e1dfdd;margin:4px 0}" +
+  ".nxs-m .nxs-w{font-weight:600}" +
+  ".nxs-m .nxs-n{padding:6px 14px;color:#605e5c}";
+
+const IDLE_MS = 300;
+const MARGIN_PX = 300;
+const MAX_PARAS_PER_PASS = 200;
+
+export function attach(el) {
+  if (el._nxs) return;
+  const sr = el.shadowRoot;
+  const v = sr && sr.querySelector(".v");
+  const dom = sr && sr.querySelector(".dom");
+  if (!v || !dom) return;
+  el._nxs = 1;
+  const ac = new AbortController();
+  const listen = (t, type, fn, o) => t.addEventListener(type, fn, { ...(o || {}), signal: ac.signal });
+
+  const st = document.createElement("style");
+  st.textContent = STYLE;
+  sr.appendChild(st);
+  const layer = document.createElement("div");
+  layer.className = "nxs";
+  layer.part = "spell";
+  v.appendChild(layer);
+
+  let engaged = false;
+  let dictState = 0; // 0 none, 1 loading, 2 ready, 3 failed
+  let timer = 0;
+  let gen = 0;
+  let marks = []; // [{ bid, start, end, word, rects:[{l,t,w,h}] , text }]
+  let menu = null;
+  const ignored = new Set(); // lower-cased, for the host-checker path
+  const cache = new Map(); // paragraph text -> misspelled tokens
+  const lang = () => el.getAttribute("lang") || el.spellLang || "en-US";
+  const enabled = () => el.getAttribute("spellcheck") !== "false" && el.spellcheck !== false;
+  const host = () => (el.spellchecker && typeof el.spellchecker.check === "function" ? el.spellchecker : null);
+  /** Read-only worker query: bypasses the mut-frame wrapper (which strips payloads), never marks dirty. */
+  const shell = async (op, arg) => {
+    const d = el.document;
+    if (!d || !d._worker) return {};
+    d._events && d._events.flushNow && d._events.flushNow();
+    const msg = await d._request("sa", () => d._worker.postMessage({ type: "sa", op, arg: String(arg) }));
+    return JSON.parse(msg.result || "{}");
+  };
+  const plain = (s) => s.replace(/\n/g, "");
+  const cpLen = (s) => {
+    let n = 0;
+    for (const _ of s) n++;
+    return n;
+  };
+
+  const ensureDict = async () => {
+    if (dictState || host() || !enabled()) return;
+    if (!/^en(-|_|$)/i.test(lang())) return; // only en dictionaries ship; others rely on a host checker
+    dictState = 1;
+    try {
+      const url = el.spellDictionaryUrl || new URL("./dict/en-US.txt", import.meta.url);
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`dictionary ${res.status}`);
+      await shell("spell-dict", await res.text());
+      dictState = 2;
+      cache.clear();
+      schedule(0);
+    } catch (e) {
+      dictState = 3;
+      el.dispatchEvent(new CustomEvent("nitro-error", { detail: { code: "spell_dictionary", message: String(e && e.message || e) }, bubbles: true }));
+    }
+  };
+
+  /** Painted paragraphs near the viewport: [{ bid, text, segs:[{ node, start }] }] (UTF-16 offsets). */
+  const visibleParas = () => {
+    const vp = dom.getBoundingClientRect();
+    const top = vp.top - MARGIN_PX;
+    const bottom = vp.bottom + MARGIN_PX;
+    const byBid = new Map();
+    for (const line of dom.querySelectorAll(".dve-print-line")) {
+      const block = line.closest("[data-bid]");
+      if (!block) continue;
+      const lr = line.getBoundingClientRect();
+      const near = lr.bottom >= top && lr.top <= bottom;
+      let p = byBid.get(block.dataset.bid);
+      if (!p) {
+        p = { bid: block.dataset.bid, text: "", segs: [], near: false };
+        byBid.set(block.dataset.bid, p);
+      }
+      p.near = p.near || near;
+      // Wrapped lines drop the break space: keep words on different lines apart for the checker.
+      // The separator is virtual: addressing (`plain`) strips it again.
+      if (p.segs.length && p.lastLine !== line) p.text += "\n";
+      p.lastLine = line;
+      for (const c of line.children) {
+        const n = c.tagName === "SPAN" ? c.firstChild : null;
+        if (n && n.nodeType === 3 && n.data) {
+          p.segs.push({ node: n, start: p.text.length });
+          p.text += n.data;
+        }
+      }
+    }
+    return [...byBid.values()].filter((p) => p.near && p.text.trim()).slice(0, MAX_PARAS_PER_PASS);
+  };
+
+  const misspelled = async (paras) => {
+    const todo = paras.filter((p) => !cache.has(p.text));
+    if (todo.length) {
+      const h = host();
+      if (h) {
+        const r = await shell("spell-tokens", JSON.stringify(todo.map((p) => p.text)));
+        const toks = r.t || [];
+        const words = [...new Set(toks.flat().map((t) => t[2]))].filter((w) => !ignored.has(w.toLowerCase()));
+        let bad = [];
+        try {
+          bad = (words.length && (await h.check(words, lang()))) || [];
+        } catch (e) {
+          el.dispatchEvent(new CustomEvent("nitro-error", { detail: { code: "spell_host", message: String(e && e.message || e) }, bubbles: true }));
+        }
+        const badSet = new Set(bad);
+        todo.forEach((p, i) => cache.set(p.text, (toks[i] || []).filter((t) => badSet.has(t[2]))));
+      } else if (dictState === 2) {
+        const r = await shell("spell-check", JSON.stringify(todo.map((p) => p.text)));
+        todo.forEach((p, i) => cache.set(p.text, (r.t || [])[i] || []));
+      }
+    }
+    return paras.map((p) => cache.get(p.text) || []);
+  };
+
+  const rangeRects = (p, start, end) => {
+    const at = (off) => {
+      for (let i = p.segs.length - 1; i >= 0; i--) {
+        const s = p.segs[i];
+        if (off >= s.start) return [s.node, Math.min(off - s.start, s.node.data.length)];
+      }
+      return null;
+    };
+    const a = at(start);
+    // End offsets sit between characters: attach them to the segment that contains the last char.
+    const b = at(Math.max(start, end - 1));
+    if (!a || !b) return [];
+    const rng = document.createRange();
+    try {
+      rng.setStart(a[0], a[1]);
+      rng.setEnd(b[0], Math.min(b[1] + (end - Math.max(start, end - 1)), b[0].data.length));
+    } catch (_) {
+      return [];
+    }
+    return [...rng.getClientRects()].filter((r) => r.width >= 1 && r.height >= 1);
+  };
+
+  const run = async () => {
+    timer = 0;
+    const mine = ++gen;
+    if (!enabled()) {
+      layer.textContent = "";
+      marks = [];
+      return;
+    }
+    if (!host() && dictState !== 2) return;
+    const paras = visibleParas();
+    const res = await misspelled(paras);
+    if (mine !== gen) return;
+    const vr = v.getBoundingClientRect();
+    layer.textContent = "";
+    marks = [];
+    paras.forEach((p, i) => {
+      for (const [s, e, word] of res[i]) {
+        const rects = rangeRects(p, s, e);
+        if (!rects.length) continue;
+        const m = { bid: p.bid, start: s, end: e, word, text: p.text, rects: [] };
+        for (const r of rects) {
+          const q = { l: r.left - vr.left, t: r.bottom - vr.top - 3, w: r.width, h: 3, cl: r.left, ct: r.top, cr: r.right, cb: r.bottom };
+          m.rects.push(q);
+          const d = document.createElement("div");
+          d.className = "nxs-r";
+          d.style.left = q.l + "px";
+          d.style.top = q.t + "px";
+          d.style.width = q.w + "px";
+          layer.appendChild(d);
+        }
+        marks.push(m);
+      }
+    });
+    el._nxSpell = marks.map((m) => ({ bid: m.bid, word: m.word, start: m.start, end: m.end }));
+    el.dispatchEvent(new CustomEvent("nitro-spell", { detail: { count: marks.length }, bubbles: true }));
+  };
+
+  function schedule(ms = IDLE_MS) {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      run().catch((e) => {
+        el.dispatchEvent(new CustomEvent("nitro-error", { detail: { code: "spell_check", message: String((e && e.message) || e) }, bubbles: true }));
+      });
+    }, ms);
+  }
+
+  const closeMenu = () => {
+    if (menu) menu.remove();
+    menu = null;
+  };
+
+  const suggestions = async (word) => {
+    const h = host();
+    if (h) {
+      try {
+        return (typeof h.suggest === "function" ? await h.suggest(word, lang()) : []) || [];
+      } catch (_) {
+        return [];
+      }
+    }
+    return (await shell("spell-suggest", word)).s || [];
+  };
+
+  const replaceMark = async (m, word) => {
+    const total = cpLen(plain(m.text));
+    const s = cpLen(plain(m.text.slice(0, m.start)));
+    const e = cpLen(plain(m.text.slice(0, m.end)));
+    await el.shellAction("docx-spell-replace", `${m.bid}:${s}:${total}:${m.bid}:${e}:${total}:${word}`);
+    cache.clear();
+    schedule(0);
+  };
+
+  const ignoreAll = async (m) => {
+    ignored.add(m.word.toLowerCase());
+    await shell("spell-ignore", m.word);
+    cache.clear();
+    schedule(0);
+  };
+
+  const addWord = async (m) => {
+    const r = await shell("spell-add", m.word);
+    ignored.add(m.word.toLowerCase());
+    el.dispatchEvent(new CustomEvent("nitro-spell-add", { detail: { word: m.word, words: r.user || [m.word] }, bubbles: true }));
+    cache.clear();
+    schedule(0);
+  };
+
+  const openMenu = async (m, x, y) => {
+    closeMenu();
+    const sug = (await suggestions(m.word)).slice(0, 5);
+    const d = document.createElement("div");
+    d.className = "nxs-m";
+    d.setAttribute("role", "menu");
+    const item = (label, fn, cls) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("role", "menuitem");
+      if (cls) b.className = cls;
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        closeMenu();
+        void fn();
+      });
+      d.appendChild(b);
+    };
+    if (sug.length) sug.forEach((w) => item(w, () => replaceMark(m, w), "nxs-w"));
+    else {
+      const n = document.createElement("div");
+      n.className = "nxs-n";
+      n.textContent = "No spelling suggestions";
+      d.appendChild(n);
+    }
+    d.appendChild(document.createElement("hr"));
+    item("Ignore All", () => ignoreAll(m));
+    if (!host() || el.spellchecker.addWord !== false) item("Add to Dictionary", () => addWord(m));
+    d.style.left = x + "px";
+    d.style.top = y + "px";
+    sr.appendChild(d);
+    menu = d;
+    const first = d.querySelector("button");
+    if (first) first.focus({ preventScroll: true });
+  };
+
+  listen(el, "contextmenu", (ev) => {
+    if (!enabled() || !marks.length) return;
+    const x = ev.clientX;
+    const y = ev.clientY;
+    const hit = marks.find((m) => m.rects.some((r) => x >= r.cl - 1 && x <= r.cr + 1 && y >= r.ct - 1 && y <= r.cb + 1));
+    if (!hit) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    void openMenu(hit, x, y);
+  }, { capture: true });
+  listen(document, "pointerdown", (ev) => {
+    if (menu && !ev.composedPath().includes(menu)) closeMenu();
+  }, { capture: true });
+  listen(sr, "keydown", (ev) => {
+    if (menu && ev.key === "Escape") {
+      closeMenu();
+      ev.stopPropagation();
+    }
+  }, { capture: true });
+
+  const engage = () => {
+    if (engaged) return;
+    engaged = true;
+    void ensureDict();
+  };
+  for (const t of ["pointerdown", "keydown", "focusin"]) listen(el, t, engage, { capture: true });
+
+  const mo = new MutationObserver(() => schedule());
+  mo.observe(dom, { subtree: true, childList: true, characterData: true });
+  listen(dom, "scroll", () => schedule(150), { passive: true });
+  listen(window, "resize", () => schedule(150));
+  if (host()) schedule(IDLE_MS);
+
+  el._spellParas = () => visibleParas().map((p) => [p.bid, p.text]);
+  el._spellRefresh = () => {
+    cache.clear();
+    if (engaged) void ensureDict();
+    schedule(0);
+  };
+  el._detachSpell = () => {
+    ac.abort();
+    mo.disconnect();
+    clearTimeout(timer);
+    closeMenu();
+    st.remove();
+    layer.remove();
+    el._nxs = 0;
+    el._nxSpell = null;
+  };
+}

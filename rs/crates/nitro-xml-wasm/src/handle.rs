@@ -49,7 +49,7 @@ fn process_frame_docx(handle: &mut Handle) {
     }
 }
 
-fn process_frame(handle: &mut Handle) {
+pub(crate) fn process_frame(handle: &mut Handle) {
     if handle.xlsx.is_some() {
         process_frame_xlsx(handle);
     } else if handle.pptx.is_some() {
@@ -230,6 +230,8 @@ pub struct Handle {
     pub(crate) docx: Option<DocxState>,
     pub(crate) shell: ShellState,
     pub(crate) editor: EditorChrome,
+    /// Lazy dictionary checker behind the squiggle overlay (#685).
+    pub(crate) spell: crate::text::spell_check::SpellChecker,
     /// Last chrome HTML sent to the host via `h` (editorKey / chrome_payload).
     /// Omit unchanged `h` so the loader skips a 50KB+ `.chrome` innerHTML swap
     /// (audit theme 8 / S3-2).
@@ -273,6 +275,7 @@ impl Handle {
             docx: None,
             shell: ShellState::default(),
             editor: EditorChrome::new(),
+            spell: Default::default(),
             last_chrome_html: None,
             last_chrome_rest: None,
             last_formula_html: None,
@@ -706,6 +709,9 @@ impl Handle {
                 "target": h.pending.target, "location": h.pending.location
             })) })
             .to_string());
+        }
+        if let Some(r) = self.spell_op(op, arg) {
+            return r;
         }
         if op == "docx-caret" {
             return self.docx_caret(arg);
@@ -1491,7 +1497,7 @@ impl Handle {
         self.editor.set_office_ribbon(html);
     }
 
-    fn sync_office_tabs(&mut self) {
+    pub(crate) fn sync_office_tabs(&mut self) {
         if let Some(pptx) = self.pptx.as_ref() {
             let n = pptx.pres.slide_count();
             let tabs: Vec<(u32, String)> = (0..n)
@@ -1510,7 +1516,7 @@ impl Handle {
         }
     }
 
-    fn refresh_office_view(&mut self) -> Result<(), JsValue> {
+    pub(crate) fn refresh_office_view(&mut self) -> Result<(), JsValue> {
         if let Some(pptx) = self.pptx.as_mut() {
             pptx.refresh_view(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("save_failed", e)))?;
@@ -1659,7 +1665,7 @@ impl Handle {
         self.shell.set_tabs(tabs, active);
     }
 
-    fn chrome_payload(&mut self, save: bool) -> String {
+    pub(crate) fn chrome_payload(&mut self, save: bool) -> String {
         self.build_chrome_payload(save, true)
     }
 

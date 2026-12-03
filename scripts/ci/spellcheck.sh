@@ -40,6 +40,9 @@ set +e
 rc=$?
 set -e
 
+echo "spellcheck: docx squiggles e2e (#685: typed text, suggestions, Ignore All, host hook, spellcheck=false)"
+( cd tests/interaction && bun ./docx-spell.mjs ) || rc=1
+
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -f tests/spellcheck/out/gate-summary.txt ]; then
   {
     echo "## Spellcheck gate (#58)"

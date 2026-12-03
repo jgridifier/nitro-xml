@@ -176,6 +176,36 @@ const CHECKS = [
 			return (await caretRect(page)) ? null : 'caret hidden after undo/redo';
 		},
 	},
+	{
+		id: 'docx.caret-click-in-table-cell',
+		// Catches: #522, a click inside a table cell leaving the caret in the previous paragraph, so typing edited the body text.
+		fn: async (page) => {
+			const before = await docxModelParas(page);
+			const body = await line(page, 3);
+			await page.mouse.click(body.x + 150, midY(body));
+			await waitCaret(page);
+			const cell = await inEl(page, 'docx', (el, sr) => {
+				const l = [...sr.querySelectorAll('.dve-print-line')].find((n) => n.textContent === 'Files opened');
+				if (!l) return null;
+				const spans = l.querySelectorAll('span');
+				const r = spans[spans.length - 1].getBoundingClientRect();
+				return { x: r.right, y: r.y, h: r.height };
+			});
+			if (!cell) return 'no "Files opened" table cell line rendered';
+			await page.mouse.click(cell.x + 2, cell.y + cell.h / 2);
+			const c = await waitCaret(page);
+			if (!c) return 'no caret overlay after clicking in the table cell';
+			if (Math.abs(c.x - cell.x) > 14 || c.y > cell.y + cell.h || c.y + c.h < cell.y) return `caret ${JSON.stringify(c)} not in the cell at (${cell.x},${cell.y})`;
+			await page.keyboard.type('ZZ', { delay: 30 });
+			await sleep(page, 600);
+			const after = await docxModelParas(page);
+			const changed = after.map((t, i) => (t !== before[i] ? i : -1)).filter((i) => i >= 0);
+			if (changed.length !== 1 || after[changed[0]] !== 'Files openedZZ') return `want exactly "Files openedZZ" edited, got paragraphs ${changed}: ${changed.map((i) => after[i])}`;
+			await press(page, 'Backspace', 2);
+			if ((await docxModelParas(page)).join('|') !== before.join('|')) return 'Backspace did not remove the typed text from the cell';
+			return null;
+		},
+	},
 ];
 
 /** Run the caret checks in each browser. Returns { ok, rows, summary } like the other selection stages. */

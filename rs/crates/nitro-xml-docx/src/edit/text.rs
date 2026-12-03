@@ -18,6 +18,22 @@ fn host_mut(host: &mut dyn Any) -> Result<&mut DocxHost, EditError> {
         })
 }
 
+/// A paragraph inside a table cell: row, column and paragraph index within the cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellRef {
+    pub row: usize,
+    pub col: usize,
+    pub para: usize,
+}
+
+fn cell_ref(args: &Value) -> Result<CellRef, EditError> {
+    Ok(CellRef {
+        row: usize_arg(args, "row")?,
+        col: usize_arg(args, "col")?,
+        para: usize_arg(args, "para")?,
+    })
+}
+
 fn block_index(args: &Value) -> Result<usize, EditError> {
     args.get("blockIndex")
         .and_then(|v| v.as_u64())
@@ -182,6 +198,28 @@ pub fn insert_text(
     let block = host
         .paragraph_mut(block_index)
         .map_err(|e| EditError::Other { message: e })?;
+    insert_into_paragraph(block, offset, text)?;
+    host.mark_touched(block_index);
+    Ok(())
+}
+
+/// `insert_text` for paragraph `para` of table cell (`row`, `col`) in table block `block_index`.
+pub fn insert_cell_text(
+    host: &mut DocxHost,
+    block_index: usize,
+    cell: CellRef,
+    offset: usize,
+    text: &str,
+) -> Result<(), EditError> {
+    let block = host
+        .cell_paragraph_mut(block_index, cell.row, cell.col, cell.para)
+        .map_err(|e| EditError::Other { message: e })?;
+    insert_into_paragraph(block, offset, text)?;
+    host.mark_touched(block_index);
+    Ok(())
+}
+
+fn insert_into_paragraph(block: &mut Value, offset: usize, text: &str) -> Result<(), EditError> {
     if block.get("runs").and_then(|r| r.as_array()).is_none() {
         if let Some(obj) = block.as_object_mut() {
             obj.insert("runs".into(), json!([]));
@@ -222,7 +260,6 @@ pub fn insert_text(
         }
         None => runs.push(json!({ "text": text })),
     }
-    host.mark_touched(block_index);
     Ok(())
 }
 
@@ -237,6 +274,28 @@ pub fn delete_text(
     let block = host
         .paragraph_mut(block_index)
         .map_err(|e| EditError::Other { message: e })?;
+    delete_from_paragraph(block, start, end)?;
+    host.mark_touched(block_index);
+    Ok(())
+}
+
+/// `delete_text` for paragraph `para` of table cell (`row`, `col`) in table block `block_index`.
+pub fn delete_cell_text(
+    host: &mut DocxHost,
+    block_index: usize,
+    cell: CellRef,
+    start: usize,
+    end: usize,
+) -> Result<(), EditError> {
+    let block = host
+        .cell_paragraph_mut(block_index, cell.row, cell.col, cell.para)
+        .map_err(|e| EditError::Other { message: e })?;
+    delete_from_paragraph(block, start, end)?;
+    host.mark_touched(block_index);
+    Ok(())
+}
+
+fn delete_from_paragraph(block: &mut Value, start: usize, end: usize) -> Result<(), EditError> {
     let runs = runs_mut(block)?;
     let mut pos = 0usize;
     let mut emptied: Vec<usize> = Vec::new();
@@ -267,7 +326,6 @@ pub fn delete_text(
     for i in emptied.into_iter().rev() {
         runs.remove(i);
     }
-    host.mark_touched(block_index);
     Ok(())
 }
 
@@ -401,6 +459,34 @@ pub fn register_text_commands(registry: &mut CommandRegistry) {
             let bi = block_index(args)?;
             delete_text(h, bi, usize_arg(args, "start")?, usize_arg(args, "end")?)?;
             Ok(text_change(format!("deleteText {bi}")))
+        }),
+    );
+    registry.register(
+        Command::stub("insertCellText", "insertCellText").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let bi = block_index(args)?;
+            let text =
+                args.get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| EditError::Other {
+                        message: "insertCellText missing text".into(),
+                    })?;
+            insert_cell_text(h, bi, cell_ref(args)?, usize_arg(args, "offset")?, text)?;
+            Ok(text_change(format!("insertCellText {bi}")))
+        }),
+    );
+    registry.register(
+        Command::stub("deleteCellText", "deleteCellText").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let bi = block_index(args)?;
+            delete_cell_text(
+                h,
+                bi,
+                cell_ref(args)?,
+                usize_arg(args, "start")?,
+                usize_arg(args, "end")?,
+            )?;
+            Ok(text_change(format!("deleteCellText {bi}")))
         }),
     );
     registry.register(

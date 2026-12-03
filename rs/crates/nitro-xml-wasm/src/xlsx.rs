@@ -21,9 +21,9 @@ use std::sync::Arc;
 
 use nitro_xml_xlsx::{
     cell_range_json, cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims, hyperlink_at,
-    hyperlinks_in_sheet, load_workbook_meta, open_first_view_arc, paint_grid_frame,
-    paint_grid_frame_host, parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook,
-    visible_sheets_json, FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
+    load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
+    parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_sheets_json,
+    FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
 };
 use serde_json::Value;
 const DEFAULT_W: i32 = 800;
@@ -549,6 +549,13 @@ impl XlsxState {
                     .map(str::to_owned)
                     .collect(),
                 suggestion: edit.cell().suggestion_index(),
+                tooltip: edit.cell().arg_tooltip().map(|t| {
+                    (
+                        t.name,
+                        t.params.into_iter().map(str::to_owned).collect(),
+                        t.current,
+                    )
+                }),
             })
         } else {
             None
@@ -1276,13 +1283,6 @@ impl XlsxState {
             "activeSheet": self.workbook.sheets.get(self.active).map(|s| s.name.clone()),
             "sheets": sheets,
         }))
-    }
-
-    pub fn hyperlinks(&mut self, bytes: &[u8], sheet_index: usize) -> Result<Value, String> {
-        self.ensure_sheet_parsed(bytes, sheet_index)?;
-        let workbook = &self.workbook;
-        let sheet = self.sheets[sheet_index].as_ref().expect("parsed");
-        Ok(hyperlinks_in_sheet(workbook, sheet, sheet_index))
     }
 
     pub fn hyperlink_at(

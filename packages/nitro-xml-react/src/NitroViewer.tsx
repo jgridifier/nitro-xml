@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import type { NitroEditEvent } from "nitro-xml/loader";
 import {
   useEffect,
   useRef,
@@ -25,6 +26,8 @@ export type NitroViewerProps = {
   onReady?: (el: HTMLElement) => void;
   /** Fired when `nitro-save` / programmatic save produces bytes. */
   onChange?: (bytes: Uint8Array) => void;
+  /** Debounced `nitro-edit`: what changed (sheet+range, paragraph range or slide+shape). */
+  onEdit?: (edit: NitroEditEvent) => void;
   /** Open, paint, and save failures, including typed security limits. */
   onError?: (error: Error & { code?: string; limit?: number; actual?: number; part?: string }) => void;
   /** Fires only when the document's dirty state flips (`nitro-change`). */
@@ -139,6 +142,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       mode = "embedded",
       onReady,
       onChange,
+      onEdit,
       onError,
       onDirtyChange,
       onHyperlink,
@@ -152,7 +156,9 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const elRef = useRef<HTMLElement | null>(null);
     const onReadyRef = useRef(onReady);
     const onChangeRef = useRef(onChange);
+    const onEditRef = useRef(onEdit);
     const onErrorRef = useRef(onError);
+    onEditRef.current = onEdit;
     const onDirtyChangeRef = useRef(onDirtyChange);
     const onHyperlinkRef = useRef(onHyperlink);
     const onModeChangeRef = useRef(onModeChange);
@@ -227,6 +233,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       };
       const onFailure = (ev: Event) => report((ev as CustomEvent<Error>).detail);
       let onSave: ((ev: Event) => void) | null = null;
+      const onEditEv = (ev: Event) => onEditRef.current?.((ev as CustomEvent<NitroEditEvent>).detail);
       const onDirty = (ev: Event) =>
         onDirtyChangeRef.current?.((ev as CustomEvent<{ dirty: boolean }>).detail.dirty);
       const onLink = (ev: Event) =>
@@ -267,6 +274,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           if (detail) onChangeRef.current?.(detail);
         };
         el.addEventListener("nitro-save", onSave);
+        el.addEventListener("nitro-edit", onEditEv);
         el.addEventListener("error", onFailure);
         el.addEventListener("nitro-change", onDirty);
         el.addEventListener("nitro-hyperlink", onLink);
@@ -287,6 +295,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
 
       return () => {
         cancelled = true;
+        if (el) el.removeEventListener("error", onFailure);
+        if (el) el.removeEventListener("nitro-edit", onEditEv);
         if (el) {
           el.removeEventListener("error", onFailure);
           el.removeEventListener("nitro-change", onDirty);

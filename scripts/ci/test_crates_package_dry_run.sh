@@ -12,11 +12,16 @@ import sys
 import tomllib
 
 root = pathlib.Path("rs")
+expected_ver = pathlib.Path("VERSION").read_text().strip()
 ws = tomllib.loads((root / "Cargo.toml").read_text())
 ws_pkg = ws.get("workspace", {}).get("package", {})
 ws_ver = ws_pkg.get("version")
-if ws_ver != "0.1.0":
-    sys.exit(f"workspace.package.version must be 0.1.0 for first publish, got {ws_ver!r}")
+if ws_ver != expected_ver:
+    sys.exit(f"workspace.package.version must match VERSION ({expected_ver!r}), got {ws_ver!r}")
+
+py_cargo = tomllib.loads((root / "crates/nitro-xml-py/Cargo.toml").read_text()).get("package", {})
+if isinstance(py_cargo.get("version"), str) and py_cargo["version"] != expected_ver:
+    sys.exit(f"nitro-xml-py version {py_cargo['version']!r} != VERSION {expected_ver!r}")
 
 ws_deps = ws.get("workspace", {}).get("dependencies", {})
 internal = [

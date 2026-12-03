@@ -28,6 +28,21 @@ pub struct DocxState {
     pub(crate) typing: Option<crate::docx_edit::Typing>,
     /// Plain text captured by home.copy / home.cut for a later home.paste.
     pub(crate) text_clip: String,
+    /// What the last frame painted; lets a viewer skip repainting an unchanged, still-growing layout.
+    painted: Option<PaintStamp>,
+    /// The full body replaced the first-view model: shell diagnostics still need a resync.
+    pending_resync: bool,
+}
+
+/// Smallest page-count growth that repaints a still-laying-out viewer.
+const PAINT_GROWTH_MIN_PAGES: usize = 32;
+
+/// Inputs that decide a Print Layout frame while background layout is still adding pages.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PaintStamp {
+    pages: usize,
+    zoom_bits: u64,
+    active: usize,
 }
 
 impl DocxState {
@@ -45,6 +60,8 @@ impl DocxState {
             pending_body_complete,
             typing: None,
             text_clip: String::new(),
+            painted: None,
+            pending_resync: false,
         })
     }
 
@@ -71,6 +88,35 @@ impl DocxState {
         self.session.layout_ready && self.session.charts_measured()
     }
 
+    fn paint_stamp(&self) -> PaintStamp {
+        PaintStamp {
+            pages: self.page_count(),
+            zoom_bits: self.zoom.to_bits(),
+            active: self.active,
+        }
+    }
+
+    /// A read-only viewer whose layout is still growing repaints when the page count has grown by
+    /// a quarter (at least a screenful of pages), so painting every page costs O(pages) in total
+    /// instead of O(pages) per frame. It never shrinks the DOM below what is already painted: the
+    /// full-body relayout rebuilds from page 1 and must not blank pages that are on screen.
+    pub(crate) fn skip_paint_while_growing(&self) -> bool {
+        if self.edit.is_some() || self.session.layout_complete() {
+            return false;
+        }
+        let Some(prev) = self.painted else {
+            return false;
+        };
+        let now = self.paint_stamp();
+        if now.pages < prev.pages {
+            return true;
+        }
+        if now.zoom_bits != prev.zoom_bits || now.active != prev.active {
+            return false;
+        }
+        now.pages < prev.pages + (prev.pages / 4).max(PAINT_GROWTH_MIN_PAGES)
+    }
+
     pub fn set_active_page(&mut self, index: usize) -> Result<(), String> {
         let n = self.page_count();
         if n == 0 {
@@ -95,6 +141,7 @@ impl DocxState {
     ) {
         self.session
             .paint(commands, strings, self.zoom, Some(self.active), print_now());
+        self.painted = Some(self.paint_stamp());
     }
 
     pub fn process_events(&mut self, events: &[Event], strings: &StringTable) {
@@ -610,6 +657,7 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
         let bytes = std::sync::Arc::clone(&handle.bytes);
         if let Some(ref mut docx) = handle.docx {
             body_just_completed = docx.flush_pending_body(bytes.as_ref()).unwrap_or(false);
+            docx.pending_resync |= body_just_completed;
         }
     }
 
@@ -627,6 +675,15 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
         .unwrap_or(false);
 
     if !layout_ready || !paint_ready {
+        handle.commands.begin();
+        return;
+    }
+
+    if handle
+        .docx
+        .as_ref()
+        .is_some_and(|d| d.skip_paint_while_growing())
+    {
         handle.commands.begin();
         return;
     }
@@ -649,7 +706,11 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
         handle.shell.set_tabs(tabs, idx);
         handle.shell.dirty_ui = true;
     }
-    if body_just_completed {
+    let resync = handle
+        .docx
+        .as_mut()
+        .is_some_and(|d| std::mem::take(&mut d.pending_resync));
+    if resync {
         // Truncated open ingested a prefix of warnings; replace with the full set.
         handle.resync_docx_shell_diagnostics();
     } else {

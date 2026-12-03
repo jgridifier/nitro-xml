@@ -12,7 +12,8 @@ use crate::display_text::{display_text, Cell};
 use crate::model::{
     ActiveWorksheet, CellAddress, CellRange, DumpCell, SheetSelection, WorkbookSlice,
 };
-use crate::sheet_access::dump_value_to_cell_value;
+use crate::render::navigate::Arrow;
+use crate::sheet_access::{dump_value_to_cell_value, used_range};
 
 pub type HeaderState = &'static str;
 
@@ -203,6 +204,97 @@ fn displayed_nonempty(workbook: &WorkbookSlice, cell: &DumpCell) -> bool {
         rich_text: cell.rich_text.clone(),
     };
     !display_text(workbook, Some(&view)).is_empty()
+}
+
+/// Ctrl+Arrow: Excel's jump to the edge of the data block. From a non-empty cell with a non-empty
+/// neighbour it runs to the last non-empty cell of the block; otherwise it lands on the next
+/// non-empty cell, or the sheet edge when none follows.
+pub fn ctrl_arrow_target(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    from: CellAddress,
+    arrow: Arrow,
+) -> CellAddress {
+    let (dr, dc): (i64, i64) = match arrow {
+        Arrow::Up => (-1, 0),
+        Arrow::Down => (1, 0),
+        Arrow::Left => (0, -1),
+        Arrow::Right => (0, 1),
+    };
+    let edge = match arrow {
+        Arrow::Up => CellAddress {
+            row: 0,
+            col: from.col,
+        },
+        Arrow::Down => CellAddress {
+            row: MAX_ROW,
+            col: from.col,
+        },
+        Arrow::Left => CellAddress {
+            row: from.row,
+            col: 0,
+        },
+        Arrow::Right => CellAddress {
+            row: from.row,
+            col: MAX_COL,
+        },
+    };
+    let nonempty = |a: CellAddress| {
+        sheet
+            .find_cell_pos(a.row, a.col)
+            .and_then(|i| sheet.cells.get(i))
+            .is_some_and(|c| displayed_nonempty(workbook, c))
+    };
+    let at = |row: i64, col: i64| -> Option<CellAddress> {
+        let in_grid =
+            row >= 0 && col >= 0 && row <= i64::from(MAX_ROW) && col <= i64::from(MAX_COL);
+        in_grid.then_some(CellAddress {
+            row: row as u32,
+            col: col as u32,
+        })
+    };
+    let Some(used) = used_range(sheet) else {
+        return edge;
+    };
+    // Nothing past the used extent in this direction: the sheet edge.
+    let beyond = |a: CellAddress| match arrow {
+        Arrow::Up => a.row < used.start.row,
+        Arrow::Down => a.row > used.end.row,
+        Arrow::Left => a.col < used.start.col,
+        Arrow::Right => a.col > used.end.col,
+    };
+    let step = |a: CellAddress| at(i64::from(a.row) + dr, i64::from(a.col) + dc);
+    let Some(mut cur) = step(from) else {
+        return from;
+    };
+    if nonempty(from) && nonempty(cur) {
+        // Run to the end of the contiguous block.
+        while let Some(next) = step(cur) {
+            if !nonempty(next) {
+                break;
+            }
+            cur = next;
+        }
+        return cur;
+    }
+    // Skip blanks to the next filled cell.
+    loop {
+        if nonempty(cur) {
+            return cur;
+        }
+        if beyond(cur) {
+            return edge;
+        }
+        match step(cur) {
+            Some(next) => cur = next,
+            None => return edge,
+        }
+    }
+}
+
+/// Last used cell (Ctrl+End): bottom-right corner of the used range, or A1 when empty.
+pub fn last_used_cell(sheet: &ActiveWorksheet) -> CellAddress {
+    used_range(sheet).map_or(CellAddress { row: 0, col: 0 }, |r| r.end)
 }
 
 /// Current region around `at`: the smallest rectangle of non-empty displayed text.

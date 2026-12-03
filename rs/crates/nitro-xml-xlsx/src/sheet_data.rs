@@ -53,6 +53,22 @@ impl<'a> CellContext<'a> {
     }
 }
 
+/// Shared-formula masters and dynamic-array anchors seen so far. One-shot parses build a fresh
+/// state; the row-block parser carries one across blocks so a shared child in a later block still
+/// finds its master and spill ranges still reach cells in later blocks.
+#[derive(Default)]
+pub struct SheetDataState {
+    masters: HashMap<String, SharedMaster>,
+    anchors: Vec<DynamicAnchor>,
+}
+
+impl SheetDataState {
+    /// Marks cells of `store` that fall inside a dynamic-array anchor's range seen so far.
+    pub fn mark_spills(&self, store: &mut CellStore) {
+        mark_spills(store, &self.anchors);
+    }
+}
+
 struct SharedMaster {
     row: u32,
     col: u32,
@@ -87,12 +103,29 @@ pub fn read_sheet_data_xml(
     store: &mut CellStore,
     row_info: &mut HashMap<u32, RowInfo>,
 ) {
+    read_sheet_data_xml_with_state(
+        ctx,
+        sheet_data_inner,
+        store,
+        row_info,
+        &mut SheetDataState::default(),
+    );
+}
+
+/// [`read_sheet_data_xml`] with caller-owned formula state, for parsing `sheetData` in row blocks.
+pub fn read_sheet_data_xml_with_state(
+    ctx: &mut CellContext<'_>,
+    sheet_data_inner: &str,
+    store: &mut CellStore,
+    row_info: &mut HashMap<u32, RowInfo>,
+    state: &mut SheetDataState,
+) {
     // Stream path first at every size: no wrapper copy, no DOM tree, no per-element name compares.
     // It declines (returns false) for `inlineStr` / rich-string markup; those take the DOM path.
-    if read_sheet_data_xml_stream(ctx, sheet_data_inner, store, row_info) {
+    if read_sheet_data_xml_stream(ctx, sheet_data_inner, store, row_info, state) {
         return;
     }
-    read_sheet_data_xml_dom(ctx, sheet_data_inner, store, row_info);
+    read_sheet_data_xml_dom(ctx, sheet_data_inner, store, row_info, state);
 }
 
 /// DOM fallback for `inlineStr` / rich-string markup. Cold on the gate S fixture stream path.
@@ -102,6 +135,7 @@ fn read_sheet_data_xml_dom(
     sheet_data_inner: &str,
     store: &mut CellStore,
     row_info: &mut HashMap<u32, RowInfo>,
+    state: &mut SheetDataState,
 ) {
     // Lazy viewport rows keep `x14ac:dyDescent` (and similar) without the outer worksheet
     // xmlns declarations, so the wrapper must re-declare x14ac/mc or parsing drops cells.
@@ -113,7 +147,7 @@ fn read_sheet_data_xml_dom(
         Ok(d) => d,
         Err(_) => return,
     };
-    read_sheet_data_element(ctx, &doc.root, store, row_info);
+    read_sheet_data_element_with_state(ctx, &doc.root, store, row_info, state);
 }
 
 /// Pull-parse `sheetData` inner XML. Returns `false` when the caller should use the DOM path.
@@ -123,6 +157,7 @@ fn read_sheet_data_xml_stream(
     sheet_data_inner: &str,
     store: &mut CellStore,
     row_info: &mut HashMap<u32, RowInfo>,
+    state: &mut SheetDataState,
 ) -> bool {
     // Reject the rare cases the stream path does not handle yet.
     if sheet_data_inner.contains("inlineStr") || sheet_data_inner.contains("<is") {
@@ -134,8 +169,7 @@ fn read_sheet_data_xml_stream(
     let mut reader = Reader::from_str(sheet_data_inner);
     reader.config_mut().trim_text(false);
 
-    let mut masters: HashMap<String, SharedMaster> = HashMap::new();
-    let mut anchors: Vec<DynamicAnchor> = Vec::new();
+    let SheetDataState { masters, anchors } = state;
     let mut row_index: i64 = -1;
     let mut col_index: i64 = -1;
     let mut in_row = false;
@@ -237,8 +271,8 @@ fn read_sheet_data_xml_stream(
                             flush_stream_cell(
                                 ctx,
                                 store,
-                                &mut masters,
-                                &mut anchors,
+                                masters,
+                                anchors,
                                 cell_row,
                                 cell_col,
                                 cell_style,
@@ -316,8 +350,8 @@ fn read_sheet_data_xml_stream(
                         flush_stream_cell(
                             ctx,
                             store,
-                            &mut masters,
-                            &mut anchors,
+                            masters,
+                            anchors,
                             cell_row,
                             cell_col,
                             cell_style,
@@ -334,14 +368,14 @@ fn read_sheet_data_xml_stream(
                     }
                     b"row" => in_row = false,
                     b"sheetData" => {
-                        mark_spills(store, &anchors);
+                        mark_spills(store, anchors);
                         return true;
                     }
                     _ => {}
                 }
             }
             Event::Eof => {
-                mark_spills(store, &anchors);
+                mark_spills(store, anchors);
                 return true;
             }
             _ => {}
@@ -668,8 +702,23 @@ pub fn read_sheet_data_element(
     store: &mut CellStore,
     row_info: &mut HashMap<u32, RowInfo>,
 ) {
-    let mut masters: HashMap<String, SharedMaster> = HashMap::new();
-    let mut anchors: Vec<DynamicAnchor> = Vec::new();
+    read_sheet_data_element_with_state(
+        ctx,
+        sheet_data,
+        store,
+        row_info,
+        &mut SheetDataState::default(),
+    );
+}
+
+fn read_sheet_data_element_with_state(
+    ctx: &mut CellContext<'_>,
+    sheet_data: &Element,
+    store: &mut CellStore,
+    row_info: &mut HashMap<u32, RowInfo>,
+    state: &mut SheetDataState,
+) {
+    let SheetDataState { masters, anchors } = state;
     let mut row_index: i64 = -1;
     for row_el in x_children(sheet_data, "row") {
         let r = num_attr(Some(row_el), "r");
@@ -716,16 +765,7 @@ pub fn read_sheet_data_element(
             }
             if let Some(f_el) = f {
                 read_formula(
-                    ctx,
-                    f_el,
-                    row,
-                    col,
-                    style_id,
-                    store,
-                    cell_idx,
-                    &mut masters,
-                    dynamic,
-                    &mut anchors,
+                    ctx, f_el, row, col, style_id, store, cell_idx, masters, dynamic, anchors,
                 );
             }
             if let Some(idx) = cell_idx {
@@ -735,7 +775,7 @@ pub fn read_sheet_data_element(
             }
         }
     }
-    mark_spills(store, &anchors);
+    mark_spills(store, anchors);
 }
 
 fn read_value(
@@ -1108,7 +1148,13 @@ mod tests {
             warnings: &mut warnings,
         };
         assert!(
-            read_sheet_data_xml_stream(&mut ctx, inner, &mut store, &mut row_info),
+            read_sheet_data_xml_stream(
+                &mut ctx,
+                inner,
+                &mut store,
+                &mut row_info,
+                &mut SheetDataState::default()
+            ),
             "stream must accept fixture"
         );
         let dumps = store_to_dump_cells_with_sst(&store, &[]);

@@ -40,6 +40,60 @@ pub fn copy_text(slide: &Slide, ids: &[String]) -> String {
     parts.join("\n")
 }
 
+/// Code-point length of each run in each paragraph of element `id` (#561).
+pub fn shape_paragraph_run_lens(slide: &Slide, id: &str) -> Vec<Vec<usize>> {
+    let Some(el) = slide.elements.iter().find(|el| el.id == id) else {
+        return Vec::new();
+    };
+    if let Some(paras) = &el.text_paint_paragraphs {
+        return paras
+            .iter()
+            .map(|p| {
+                p.runs
+                    .iter()
+                    .map(|r| {
+                        if r.line_break {
+                            0
+                        } else {
+                            r.text.chars().count()
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+    }
+    if let Some(editor) = &el.editor_text {
+        let mut out = vec![Vec::new()];
+        for seg in &editor.segments {
+            if seg.is_paragraph_break {
+                out.push(Vec::new());
+            } else {
+                let len = if seg.is_line_break {
+                    0
+                } else {
+                    seg.text.chars().count()
+                };
+                if let Some(last) = out.last_mut() {
+                    last.push(len);
+                }
+            }
+        }
+        return out;
+    }
+    el.text
+        .as_deref()
+        .unwrap_or("")
+        .split('\n')
+        .map(|line| {
+            if line.is_empty() {
+                Vec::new()
+            } else {
+                vec![line.chars().count()]
+            }
+        })
+        .collect()
+}
+
 fn element_text(el: &DumpElement) -> String {
     if let Some(text) = el.text.as_deref() {
         let trimmed = text.trim();
@@ -68,6 +122,17 @@ pub struct SelectionBox {
     pub width: f64,
     pub height: f64,
     pub rotation: f64,
+}
+
+/// A smart guide drawn while a shape is dragged (slide pixels).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Guide {
+    /// An equal-gap marker (line with end ticks) rather than an alignment line.
+    pub gap: bool,
+    pub x1: f64,
+    pub y1: f64,
+    pub x2: f64,
+    pub y2: f64,
 }
 
 /// Screen-pixel size of a resize handle and the stem above the top edge to the rotate handle.
@@ -202,5 +267,62 @@ pub fn paint<I: StringIntern>(
         set_style(ctx, line, "background", "#1a73e8");
         set_style(ctx, line, "pointer-events", "none");
         dot(ctx, "rot", b.width / 2.0, -stem, "grab", true);
+    }
+}
+
+const GUIDE_COLOR: &str = "#e5322d";
+/// Length of an equal-gap marker's end ticks, in screen pixels.
+const GAP_TICK_PX: f64 = 8.0;
+
+/// Dashed alignment lines and equal-gap markers for the drag in progress. They sit above the
+/// shapes, ignore the pointer, and stay one screen pixel wide at any zoom.
+pub fn paint_guides<I: StringIntern>(ctx: &mut PaintContext<'_, I>, guides: &[Guide]) {
+    let scale = ctx.scale.max(f64::EPSILON);
+    let line = 1.0 / scale;
+    for g in guides {
+        let (x, y) = (g.x1.min(g.x2), g.y1.min(g.y2));
+        let (w, h) = ((g.x2 - g.x1).abs(), (g.y2 - g.y1).abs());
+        let vertical = w < h;
+        let id = create_child(ctx, STAGE_ROOT_ID, "div");
+        let (bx, by, bw, bh) = if vertical {
+            (x - line / 2.0, y, line, h)
+        } else {
+            (x, y - line / 2.0, w, line)
+        };
+        position_box(ctx, id, bx, by, bw, bh);
+        set_attr(
+            ctx,
+            id,
+            "class",
+            if g.gap { "pptx-gap" } else { "pptx-guide" },
+        );
+        set_style(ctx, id, "pointer-events", "none");
+        set_style(ctx, id, "z-index", "21");
+        if !g.gap {
+            let side = if vertical {
+                "border-left"
+            } else {
+                "border-top"
+            };
+            set_style(ctx, id, "box-sizing", "border-box");
+            set_style(ctx, id, side, &format!("{line:.3}px dashed {GUIDE_COLOR}"));
+            continue;
+        }
+        set_style(ctx, id, "background", GUIDE_COLOR);
+        let tick = GAP_TICK_PX / scale;
+        for end in [0.0, if vertical { h } else { w }] {
+            let t = create_child(ctx, id, "div");
+            set_style(ctx, t, "position", "absolute");
+            set_style(ctx, t, "background", GUIDE_COLOR);
+            let (l, tp, tw, th) = if vertical {
+                (line / 2.0 - tick / 2.0, end - line / 2.0, tick, line)
+            } else {
+                (end - line / 2.0, line / 2.0 - tick / 2.0, line, tick)
+            };
+            set_style(ctx, t, "left", &format!("{l:.3}px"));
+            set_style(ctx, t, "top", &format!("{tp:.3}px"));
+            set_style(ctx, t, "width", &format!("{tw:.3}px"));
+            set_style(ctx, t, "height", &format!("{th:.3}px"));
+        }
     }
 }

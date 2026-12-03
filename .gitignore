@@ -22,6 +22,7 @@ coverage/
 test-results/
 playwright-report/
 perf/out/
+/out/
 _site/
 # Fixtures that must not be committed (unknown licence)
 fixtures/private/
@@ -61,3 +62,5 @@ tests/a11y/node_modules/
 tests/bidi/out/
 tests/text/out/
 tests/interaction/out/
+__pycache__/
+*.pyc

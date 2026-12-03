@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # @nitro-xml/react
 
-SSR-safe React binding for [`nitro-xml`](../nitro-xml/README.md).
+SSR-safe React binding for [`nitro-xml`](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/README.md).
 
 After publication: `npm install @nitro-xml/react@0.2.0 nitro-xml@0.2.0 react react-dom`.
 
@@ -45,19 +45,88 @@ The host persists returned bytes. `onChange` reports saves, not every keystroke.
 
 ## Props
 
+Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/wrapper-contract.json) (`node scripts/gen-readme-props.mjs`).
+
+<!-- contract:begin -->
 | Prop | Type | Notes |
 |------|------|--------|
 | `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
 | `fileName` | `string` | Required for raw bytes (format from extension) |
-| `editable` | `boolean` | Default `false` (`readonly` on the custom element) |
+| `editable` | `boolean` | Default `false`; toggles live without reopening |
 | `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
-| `onReady` | `(el) => void` | After open + first tick |
-| `onError` | `(error) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, and `part` when available |
-| `onChange` | `(bytes) => void` | `nitro-save` / save path |
-| `onHighlightClick` | `({ id, range }) => void` | Fired when a painted host highlight is clicked (`nitro-highlight-click`) |
+| `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
+| `onReady` | `(el: HTMLElement) => void` | After open + first tick |
+| `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
+| `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
+| `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
+| `onHighlightClick` | `(detail: NitroHighlightClickDetail) => void` | A painted host highlight was clicked (`{ id, range }`) |
+| `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
+| `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
+| `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
+
+Ref handle (`NitroViewerHandle`):
+
+| Member | Type | Notes |
+|--------|------|--------|
+| `element` | `HTMLElement \| null` | Underlying custom element (getter) |
+| `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
+| `applyEdit` | `(spec: string \| object) => Promise<string>` |  |
+| `setHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` |  |
+| `addHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` |  |
+| `removeHighlight` | `(id: string) => Promise<boolean>` |  |
+| `clearHighlights` | `() => Promise<void>` |  |
+| `getHighlights` | `() => NitroHighlight[]` |  |
+| `revealHighlight` | `(id: string) => Promise<boolean>` |  |
+| `getSelection` | `() => Promise<NitroSelection \| null>` |  |
+| `getPosition` | `() => NitroPosition` |  |
+| `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
+| `reload` | `(bytes: ArrayBuffer \| Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` |  |
+
+Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).
+<!-- contract:end -->
 
 WASM and custom elements load only inside `useEffect` — safe to import from
 RSC / SSR bundles (no `window` at module top level).
+
+## Theming
+
+The viewer chrome (ribbon, title bar, panes, status bar, formula bar, menus, dialogs, grid popups) is styled only
+through `--nx-*` CSS custom properties, so a host app restyles it without forking CSS. The painted document
+(slide, sheet cells, page) is never recoloured. Full reference: [docs/theme.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md).
+
+```tsx
+<NitroViewer file={url} theme="dark" />                          {/* 'office' | 'quiet' | 'dark' */}
+<NitroViewer file={url} theme={{ accent: "#0b6e4f" }} />          {/* any subset of tokens */}
+<NitroViewer file={url} theme={hostTokens} className="viewer" />  {/* custom map: see examples/vite-react/foreign-theme.html */}
+```
+
+`theme` updates live when it changes; drop it (or pass `undefined`) to clear. Keys may be `accent`, `--nx-accent` or
+camelCase (`fontSans`). **Use `theme`**: it styles the whole chrome, including the ribbon, formula bar and toolbars
+that the WASM core renders (the loader re-points the core's own variables at the tokens while a theme is set).
+`className` and `style` reach the wrapper `<div>`, and `--nx-*` custom properties set there inherit into the viewer
+(`style={{ "--nx-bg": "#1b2230" } as React.CSSProperties}`; the cast is needed for the type), but without `theme`
+they only reach the Excel grid's popups/headers and the embedded toolbar, not the core ribbon. Do not set the same
+token through both `theme` and `style`; `theme` wins.
+
+| Token | Role |
+| --- | --- |
+| `--nx-ink` | Primary text, icons |
+| `--nx-ink-muted` | Secondary text, group labels |
+| `--nx-bg` | Ribbon / panel / popup surface |
+| `--nx-bg-subtle` | Tab strip, status bar, embedded toolbar, formula bar, grid headers |
+| `--nx-border` | Hairlines |
+| `--nx-accent` | Active tab, File tab, focus ring, pressed state |
+| `--nx-accent-contrast` | Text on accent |
+| `--nx-sel` | Selected / open-menu background |
+| `--nx-font-sans` | Chrome typeface |
+| `--nx-radius` | Control corner radius (popups use +2 px) |
+| `--nx-titlebar`, `--nx-titlebar-ink` | Title bar fill and text (default: accent / accent-contrast) |
+| `--nx-canvas` | Backdrop behind pages and slides |
+| `--nx-shadow` | Popup shadow (optional) |
+
+The minimal custom theme is `accent`, `ink`, `bg` and `font-sans`; hover fills derive from them. Dialog and
+dropdown surfaces in the Excel grid read the same tokens (the grid's own `--xve-*` variables, listed in the
+`nitro-xml` README, still win when set).
 
 ## Peer deps
 
@@ -65,13 +134,15 @@ RSC / SSR bundles (no `window` at module top level).
 
 ## Example
 
-See [`examples/vite-react`](../../examples/vite-react/) (Vite + Playwright open /
+See [`examples/vite-react`](https://github.com/jgridifier/nitro-xml/blob/main/examples/vite-react) (Vite + Playwright open /
 edit / save for xlsx, docx, pptx).
 
 Failed imperative saves reject as well as notifying `onError`. Element `loadBuffer`, `loadFile`, and `loadUrl` reject on open failure and emit an `error` CustomEvent (`detail` is the error). Size limits use the existing `input_too_large`, `part_too_large`, `total_too_large`, `too_many_parts`, and `compression_ratio` codes. Worker requests exceeding the existing 120-second harness ceiling terminate the worker and reject with `NITRO_TIMEOUT` (milliseconds). VBA parts are preserved as opaque package data and are never executed.
 
 ## Host API
 
-See the [Nitro XML Host API](../nitro-xml/README.md#host-api) for element
+See the [Nitro XML Host API](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/README.md#host-api) for element
 signatures, event details, examples, and current selection limitations,
 including position, reload and live readonly APIs.
+
+See the shared [Host API contract](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/README.md#host-api) for CSP, `nitro-hyperlink` event details, font options, examples and stable `data-testid` selectors.

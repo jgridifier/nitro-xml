@@ -1,0 +1,40 @@
+{
+  "$comment": "Single source for framework-wrapper parity (#749). Schema: docs/wrapper-contract.md.",
+  "schema": 1,
+  "elements": ["nitro-xlsx", "nitro-docx", "nitro-pptx"],
+  "props": [
+    { "name": "file", "type": "ArrayBuffer | Uint8Array | Blob | File | string", "element": "loadBuffer / loadFile / loadUrl", "notes": "Bytes or URL" },
+    { "name": "fileName", "type": "string", "element": "loadBuffer(name)", "notes": "Required for raw bytes (format from extension)" },
+    { "name": "editable", "type": "boolean", "element": "readonly (inverted)", "notes": "Default `false`; toggles live without reopening" },
+    { "name": "mode", "type": "\"embedded\" | \"full\"", "element": "mode attribute", "notes": "Maps to the web component `mode` attribute" },
+    { "name": "theme", "type": "NitroTheme", "element": "theme property", "notes": "Preset name or `--nx-*` token map; kept in sync on change" }
+  ],
+  "events": [
+    { "name": "onReady", "type": "(el: HTMLElement) => void", "element": null, "notes": "After open + first tick" },
+    { "name": "onError", "type": "(error: NitroError) => void", "element": "error", "detail": "NitroError", "notes": "Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available" },
+    { "name": "onChange", "type": "(bytes: Uint8Array) => void", "element": "nitro-save", "detail": "Uint8Array", "notes": "Save path; not every keystroke" },
+    { "name": "onEdit", "type": "(edit: NitroEditEvent) => void", "element": "nitro-edit", "detail": "NitroEditEvent", "notes": "Debounced `nitro-edit`: which range/paragraph/shape changed" },
+    { "name": "onHighlightClick", "type": "(detail: NitroHighlightClickDetail) => void", "element": "nitro-highlight-click", "detail": "NitroHighlightClickDetail", "notes": "A painted host highlight was clicked (`{ id, range }`)" },
+    { "name": "onDirtyChange", "type": "(dirty: boolean) => void", "element": "nitro-change", "detail": "{ dirty: boolean }", "notes": "Fires only when dirty flips" },
+    { "name": "onHyperlink", "type": "(link: { href: string; text: string }) => void", "element": "nitro-hyperlink", "detail": "{ href: string; text: string }", "notes": "Host-controlled link clicks" },
+    { "name": "onModeChange", "type": "(mode: { readonly: boolean }) => void", "element": "nitro-mode", "detail": "{ readonly: boolean }", "notes": "After a live readonly transition finishes" }
+  ],
+  "methods": [
+    { "name": "element", "type": "HTMLElement | null", "notes": "Underlying custom element (getter)" },
+    { "name": "save", "type": "() => Promise<Uint8Array>", "element": "save", "notes": "Rejects when not ready or readonly" },
+    { "name": "applyEdit", "type": "(spec: string | object) => Promise<string>", "element": "document.applyEdit" },
+    { "name": "setHighlights", "type": "(list: NitroHighlight[]) => Promise<NitroHighlightsResult>", "element": "setHighlights" },
+    { "name": "addHighlights", "type": "(list: NitroHighlight[]) => Promise<NitroHighlightsResult>", "element": "addHighlights" },
+    { "name": "removeHighlight", "type": "(id: string) => Promise<boolean>", "element": "removeHighlight" },
+    { "name": "clearHighlights", "type": "() => Promise<void>", "element": "clearHighlights" },
+    { "name": "getHighlights", "type": "() => NitroHighlight[]", "element": "getHighlights" },
+    { "name": "revealHighlight", "type": "(id: string) => Promise<boolean>", "element": "revealHighlight" },
+    { "name": "getSelection", "type": "() => Promise<NitroSelection | null>", "element": "getSelection" },
+    { "name": "getPosition", "type": "() => NitroPosition", "element": "getPosition" },
+    { "name": "setPosition", "type": "(pos: NitroPositionInput) => Promise<void>", "element": "setPosition" },
+    { "name": "reload", "type": "(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>", "element": "reload" }
+  ],
+  "deferred": [
+    { "name": "onCommand", "element": "nitro-command", "blockedBy": "#590", "notes": "The element has no `nitro-command` event or `execCommand` on main; add it to `events` when the host-ribbon API lands." }
+  ]
+}

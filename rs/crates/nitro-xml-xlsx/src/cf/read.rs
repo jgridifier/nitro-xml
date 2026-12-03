@@ -56,7 +56,7 @@ fn colors_of(parent: Option<&Element>, palette: Option<&[String]>) -> Vec<Color>
         .unwrap_or_default()
 }
 
-fn read_rule(
+pub(super) fn read_rule(
     rule: &Element,
     dxfs: &[DifferentialStyle],
     palette: Option<&[String]>,

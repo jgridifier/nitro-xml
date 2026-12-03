@@ -7,7 +7,7 @@ use crate::events::Event;
 use crate::shell::{push_text_hits, FindMatch, PendingHyperlink};
 use crate::transport::StringTable;
 use nitro_xml::opc::opc::hyperlink_policy;
-use nitro_xml_docx::{PrintNow, PrintSession, PrintStringIntern};
+use nitro_xml_docx::{PrintNow, PrintSession, PrintStringIntern, FIRST_VIEW_BLOCK_CAP};
 use serde_json::Value;
 
 impl PrintStringIntern for StringTable {
@@ -35,7 +35,7 @@ impl DocxState {
     pub fn open(bytes: &[u8]) -> Result<Self, String> {
         // Borrow the handle's package Arc during parse only — PrintSession owns
         // its model/media after open (no Box::leak second copy of the zip).
-        let session = PrintSession::open_first_view(bytes, 1)?;
+        let session = PrintSession::open_first_view(bytes, 1, Some(FIRST_VIEW_BLOCK_CAP))?;
         let pending_body_complete = session.body_truncated;
         Ok(Self {
             session,
@@ -181,6 +181,33 @@ impl DocxState {
             .any(|p| p.block_id == id)
     }
 
+    /// Host selection run lengths for paragraph `bid` (#561): `{ "runs": [len0, ...] }`
+    /// or `{}` when `bid` is not found. Read-only; never mutates document or dirty state.
+    pub(crate) fn host_paragraph_runs(&self, bid: &str) -> Value {
+        if let Some(edit) = self.edit.as_ref() {
+            if let Some(bi) = self.block_index_from_view(bid) {
+                if let Some(block) = edit.session.host.blocks.get(bi) {
+                    return serde_json::json!({ "runs": paragraph_run_lens(block) });
+                }
+            }
+        }
+        let block = find_paragraph_by_id(&self.session.model.blocks, bid).or_else(|| {
+            self.edit
+                .as_ref()
+                .and_then(|e| find_paragraph_by_id(&e.session.host.blocks, bid))
+        });
+        let Some(block) = block else {
+            return serde_json::json!({});
+        };
+        serde_json::json!({ "runs": paragraph_run_lens(block) })
+    }
+
+    pub(crate) fn hyperlink_block_at(&self, block: &str, run: u32) -> Option<DocxHyperlinkHit> {
+        let paras = body_paragraphs(&self.session.model.blocks);
+        let row = paras.iter().find(|p| p.block_id == block)?.ordinal;
+        self.hyperlink_at(row, run)
+    }
+
     /// Safe-href / bookmark target at paragraph ordinal `row`, run `col`.
     pub(crate) fn hyperlink_at(&self, row: u32, col: u32) -> Option<DocxHyperlinkHit> {
         let paras = body_paragraphs(&self.session.model.blocks);
@@ -209,6 +236,18 @@ impl DocxState {
             page,
             block_id,
         })
+    }
+
+    /// Heading list for the Navigation pane (#607). Returns paragraphs with style Title/Heading1-3.
+    /// Reads the live editor blocks when editing (so typing, style changes and undo show up),
+    /// otherwise the viewer model, which the caller must have completed past the first page.
+    pub(crate) fn nav_headings_json(&self) -> serde_json::Value {
+        let mut out = Vec::new();
+        match &self.edit {
+            Some(edit) => nav_walk_blocks(&edit.session.host.blocks, &mut out),
+            None => nav_walk_blocks(&self.session.model.blocks, &mut out),
+        }
+        serde_json::json!(out)
     }
 
     pub(crate) fn hyperlinks_json(&self) -> Vec<serde_json::Value> {
@@ -301,6 +340,98 @@ fn walk_blocks(blocks: &[Value], out: &mut Vec<ParaRec>) {
             }
         }
     }
+}
+
+fn nav_heading_level(style: &str) -> Option<i64> {
+    match style {
+        "Title" => Some(0),
+        "Heading1" | "Heading 1" | "heading 1" | "heading1" => Some(1),
+        "Heading2" | "Heading 2" | "heading 2" | "heading2" => Some(2),
+        "Heading3" | "Heading 3" | "heading 3" | "heading3" => Some(3),
+        _ => None,
+    }
+}
+
+fn nav_walk_blocks(blocks: &[Value], out: &mut Vec<serde_json::Value>) {
+    for block in blocks {
+        let ty = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if ty == "paragraph" {
+            let style = block.get("style").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(level) = nav_heading_level(style) else {
+                continue;
+            };
+            let id = block
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_owned();
+            let text = paragraph_plain(block);
+            out.push(serde_json::json!({ "id": id, "level": level, "text": text }));
+        } else if ty == "table" {
+            if let Some(rows) = block.get("rows").and_then(|v| v.as_array()) {
+                for row in rows {
+                    if let Some(cells) = row.as_array() {
+                        for cell in cells {
+                            if let Some(paras) = cell.get("paragraphs").and_then(|v| v.as_array()) {
+                                nav_walk_blocks(paras, out);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn paragraph_run_lens(block: &Value) -> Vec<usize> {
+    block
+        .get("runs")
+        .and_then(|r| r.as_array())
+        .map(|rs| {
+            rs.iter()
+                .map(|r| {
+                    r.get("text")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .chars()
+                        .count()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn find_paragraph_by_id<'a>(blocks: &'a [Value], bid: &str) -> Option<&'a Value> {
+    for block in blocks {
+        let ty = block.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if ty == "paragraph" {
+            if block.get("id").and_then(|v| v.as_str()) == Some(bid) {
+                return Some(block);
+            }
+        } else if ty == "table" {
+            let Some(rows) = block.get("rows").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for row in rows {
+                let Some(cells) = row.as_array() else {
+                    continue;
+                };
+                for cell in cells {
+                    if let Some(paras) = cell.get("paragraphs").and_then(|v| v.as_array()) {
+                        if let Some(found) = find_paragraph_by_id(paras, bid) {
+                            return Some(found);
+                        }
+                    }
+                    if let Some(nested) = cell.get("nestedTables").and_then(|v| v.as_array()) {
+                        if let Some(found) = find_paragraph_by_id(nested, bid) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn paragraph_plain(block: &Value) -> String {

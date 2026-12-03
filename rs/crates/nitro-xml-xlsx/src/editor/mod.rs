@@ -6,18 +6,20 @@
 //! The wasm handle keeps that session and paints from it. Crash recovery stays a
 //! loader journal (`TODO(#62)`); this session is in-memory only.
 
+pub mod autocomplete;
 mod cell_editor;
 mod commands;
 mod formula_bar;
 mod input_text;
 mod session;
 mod session_calc;
+pub mod signature;
 mod stale_mark;
 
 pub use cell_editor::CellEditor;
 pub use commands::SelectionTarget;
 pub use formula_bar::{formula_bar_html, FormulaBarView};
-pub use input_text::cell_input_text;
+pub use input_text::{cell_input_text, cell_inputs_block};
 pub use session::{ChromeEffect, EditorSession};
 pub use session_calc::{
     formula_cells_json, CalcHint, EditorStep, SessionCalculator, ShiftAxis, StepMode,

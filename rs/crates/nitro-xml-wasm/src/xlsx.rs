@@ -3,20 +3,24 @@
 
 use crate::events::{Event, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
 use crate::transport::StringTable;
+use nitro_xml_xlsx::edit::host::XlsxHost;
 use nitro_xml_xlsx::editor::EditorSession;
 use nitro_xml_xlsx::model::ActiveWorksheet;
 use nitro_xml_xlsx::model::{CellAddress, CellRange, SheetSelection};
 use nitro_xml_xlsx::render::{
-    all_range, arrow_origin, clamped_hit, current_region_or_all, extend_selection, header_sizes,
-    hit, moving_end, navigate_arrow, scroll_to_reveal, select_cell, selection_ref, Arrow, HitArea,
-    HitInput,
+    all_range, arrow_origin, clamped_hit, ctrl_arrow_target, current_region_or_all,
+    extend_selection, header_sizes, hit, last_used_cell, moving_end, navigate_arrow,
+    scroll_to_reveal, select_cell, selection_ref, Arrow, HitArea, HitInput,
 };
 use nitro_xml_xlsx::render::{EditOverlay, EditorPaintHints};
+use nitro_xml_xlsx::tab_color::read_tab_colors;
 use nitro_xml_xlsx::view::metrics::{create_grid_metrics, GridMetrics, GridMetricsOptions};
+use nitro_xml_xlsx::view::sheets_ref::AllSheetsRef;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use nitro_xml_xlsx::{
-    cell_text_tsv, cell_values_json, clipped_dims, hyperlink_at, hyperlinks_in_sheet,
+    cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims, hyperlink_at,
     load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
     parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_sheets_json,
     FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
@@ -58,6 +62,8 @@ pub struct XlsxState {
     pub zoom_pct: Option<f64>,
     /// Last cell visited while a primary-button cell drag is active.
     drag: Option<(u32, u32)>,
+    /// A point-mode drag is extending the reference being typed into a formula.
+    point_drag: bool,
     /// In-flight fill-handle drag (#fill): the source block and the area it will cover.
     fill: Option<FillDrag>,
     /// Viewport-sized workbook. `None` after a search or hyperlink lookup upgrades to the full
@@ -73,6 +79,8 @@ pub struct XlsxState {
     pending_tail_complete: bool,
     /// Edit host owns the full grid; viewer `sheets` slots stay empty until a structure sync.
     pub(crate) grid_in_host: bool,
+    /// `sheetPr/tabColor` by sheet id, read once at open (#765).
+    tab_colors: HashMap<u32, String>,
     /// `(origin col, row, col)` of the last Tab move. Enter returns to the origin column while
     /// the active cell is still where that Tab left it (Excel's type-across-a-row-then-Enter).
     pub(crate) tab_trail: Option<(u32, u32, u32)>,
@@ -81,9 +89,10 @@ pub struct XlsxState {
 impl XlsxState {
     /// Open via the shared package `Arc` so [`FirstView`] does not retain a second copy.
     pub fn open(bytes: Arc<[u8]>) -> Result<(Self, Vec<String>), String> {
-        let mut first = open_first_view_arc(bytes, default_cell_rect())?;
+        let mut first = open_first_view_arc(Arc::clone(&bytes), default_cell_rect())?;
         let warnings = first.workbook().warnings.clone();
         let workbook = first.workbook().clone();
+        let tab_colors = read_tab_colors(&bytes, &workbook)?;
         let mut sheets: Vec<Option<ActiveWorksheet>> = vec![None; workbook.sheets.len()];
         let active = workbook.active_sheet as usize;
         // `workbook.active_worksheet` stays `None`: nothing in the wasm path reads it (it only feeds
@@ -109,6 +118,7 @@ impl XlsxState {
                 viewport_h: DEFAULT_H,
                 zoom_pct: None,
                 drag: None,
+                point_drag: false,
                 fill: None,
                 lazy: Some(first),
                 edit: None,
@@ -116,6 +126,7 @@ impl XlsxState {
                 pending_view_scroll: true,
                 pending_tail_complete: false,
                 grid_in_host: false,
+                tab_colors,
                 tab_trail: None,
             },
             warnings,
@@ -333,6 +344,11 @@ impl XlsxState {
         let parsed = parse_all_worksheets(bytes, &workbook)?;
         self.sheets = parsed;
         self.workbook = workbook;
+        // Search / hyperlinks parse outside the lazy loader: keep the open-time formula
+        // values (#680) the windows were painting.
+        if let Some(lazy) = self.lazy.as_mut() {
+            lazy.apply_open_calc_to(&mut self.sheets);
+        }
         self.drop_lazy_view();
         Ok(())
     }
@@ -526,6 +542,20 @@ impl XlsxState {
                 col: edit.cell().col(),
                 text: edit.cell().text().to_owned(),
                 caret: edit.cell().focus(),
+                suggestions: edit
+                    .cell()
+                    .suggestions()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                suggestion: edit.cell().suggestion_index(),
+                tooltip: edit.cell().arg_tooltip().map(|t| {
+                    (
+                        t.name,
+                        t.params.into_iter().map(str::to_owned).collect(),
+                        t.current,
+                    )
+                }),
             })
         } else {
             None
@@ -599,11 +629,24 @@ impl XlsxState {
         let py = y.round() as i32;
         match type_ {
             0 if button == 0 => {
-                if self
+                let editing = self
                     .edit
                     .as_ref()
-                    .is_some_and(|edit| edit.cell().is_editing())
-                {
+                    .is_some_and(|edit| edit.cell().is_editing());
+                if editing {
+                    // Point mode: a click on a cell while typing a formula inserts its reference.
+                    if let Some(at) = self.cell_at(px, py) {
+                        let extend = mods & MOD_SHIFT != 0;
+                        let pointed = self
+                            .edit
+                            .as_mut()
+                            .is_some_and(|e| e.cell_mut().point_ref(at.row, at.col, extend));
+                        if pointed {
+                            self.drag = None;
+                            self.point_drag = true;
+                            return None;
+                        }
+                    }
                     let _ = self.commit_live_edit();
                 }
                 if let Some(src) = self.fill_handle_at(px, py) {
@@ -632,6 +675,18 @@ impl XlsxState {
                 };
                 self.drag = Some((at.row, at.col));
                 self.commit_selection(at, mods & MOD_SHIFT != 0)
+            }
+            1 if self.point_drag => {
+                if let Some(at) = self.clamped_cell_at(px, py) {
+                    if let Some(edit) = self.edit.as_mut() {
+                        edit.cell_mut().point_ref(at.row, at.col, true);
+                    }
+                }
+                None
+            }
+            2 | 3 if self.point_drag => {
+                self.point_drag = false;
+                None
             }
             1 if self.fill.is_some() => self.fill_move(px, py),
             2 if self.fill.is_some() => self.fill_finish(),
@@ -664,6 +719,41 @@ impl XlsxState {
             }
             _ => None,
         }
+    }
+
+    /// The grid cell under `(px, py)`, or `None` over headers and blank chrome.
+    fn cell_at(&self, px: i32, py: i32) -> Option<CellAddress> {
+        let sheet = self.active_sheet()?;
+        let metrics = grid_metrics(sheet, self.zoom_pct);
+        let input = grid_hit_input(
+            &metrics,
+            sheet,
+            self.scroll_x,
+            self.scroll_y,
+            self.viewport_w,
+            self.viewport_h,
+        );
+        let h = hit(&input, px, py);
+        (h.area == HitArea::Cell && h.row >= 0 && h.col >= 0).then_some(CellAddress {
+            row: h.row as u32,
+            col: h.col as u32,
+        })
+    }
+
+    /// Like [`Self::cell_at`] but clamps to the nearest cell while a drag leaves the grid.
+    fn clamped_cell_at(&self, px: i32, py: i32) -> Option<CellAddress> {
+        let sheet = self.active_sheet()?;
+        let metrics = grid_metrics(sheet, self.zoom_pct);
+        let input = grid_hit_input(
+            &metrics,
+            sheet,
+            self.scroll_x,
+            self.scroll_y,
+            self.viewport_w,
+            self.viewport_h,
+        );
+        let (row, col) = clamped_hit(&input, px, py);
+        Some(CellAddress { row, col })
     }
 
     /// The selection block when `(px, py)` lands on its fill handle (editable sheet, one range).
@@ -778,11 +868,14 @@ impl XlsxState {
     }
 
     fn on_key(&mut self, key: &str, mods: u8) -> Option<String> {
-        if self
-            .edit
-            .as_ref()
-            .is_some_and(|edit| edit.cell().is_editing())
-        {
+        if let Some(edit) = self.edit.as_mut().filter(|edit| edit.cell().is_editing()) {
+            // Arrows reach the host as grid key events, not through `editor_key`: the function
+            // list's highlight moves here; with no list showing they do nothing mid-edit.
+            match key {
+                "ArrowDown" => edit.cell_mut().move_suggestion(1),
+                "ArrowUp" => edit.cell_mut().move_suggestion(-1),
+                _ => false,
+            };
             return None;
         }
         if mods & MOD_ALT != 0 {
@@ -793,23 +886,34 @@ impl XlsxState {
         if ctrl && !shift && (key == "a" || key == "A") {
             return self.select_region_or_all();
         }
+        if ctrl && (key == "Home" || key == "End") {
+            return self.jump_to_corner(key == "End", shift);
+        }
         let arrow = Arrow::from_key(key)?;
         let _ = self.ensure_merges_ready();
         let active = self.active;
         let zoom = self.zoom_pct;
-        let sheet = self.sheet_mut(active)?;
-        let metrics = grid_metrics(sheet, zoom);
-        let current = sheet
-            .view
-            .selection
-            .clone()
-            .unwrap_or_else(|| select_cell(sheet, CellAddress { row: 0, col: 0 }));
-        let from = if shift {
-            moving_end(&current)
-        } else {
-            arrow_origin(sheet, &current, arrow)
+        let (current, to) = {
+            let sheet = self.sheet_ref(active)?;
+            let metrics = grid_metrics(sheet, zoom);
+            let current = sheet
+                .view
+                .selection
+                .clone()
+                .unwrap_or_else(|| select_cell(sheet, CellAddress { row: 0, col: 0 }));
+            let from = if shift {
+                moving_end(&current)
+            } else {
+                arrow_origin(sheet, &current, arrow)
+            };
+            let to = if ctrl {
+                ctrl_arrow_target(&self.workbook, sheet, from, arrow)
+            } else {
+                navigate_arrow(&metrics, from, arrow)
+            };
+            (current, to)
         };
-        let to = navigate_arrow(&metrics, from, arrow);
+        let sheet = self.sheet_mut(active)?;
         let next = if shift {
             extend_selection(&current, sheet, to)
         } else {
@@ -817,6 +921,43 @@ impl XlsxState {
         };
         let text = selection_ref(&next);
         sheet.view.selection = Some(next);
+        if ctrl {
+            self.scroll_to_cell(to.row, to.col);
+        }
+        Some(text)
+    }
+
+    /// Ctrl+Home (A1) / Ctrl+End (last used cell); Shift extends from the anchor.
+    fn jump_to_corner(&mut self, end: bool, shift: bool) -> Option<String> {
+        // Incomplete sheet data cannot provide a reliable corner or merged selection.
+        // Leave selection and scroll unchanged when loading fails.
+        if self.ensure_merges_ready().is_err() {
+            return None;
+        }
+        let active = self.active;
+        let sheet = self.sheet_mut(active)?;
+        let to = if end {
+            last_used_cell(sheet)
+        } else {
+            CellAddress { row: 0, col: 0 }
+        };
+        let next = if shift {
+            let current = sheet
+                .view
+                .selection
+                .clone()
+                .unwrap_or_else(|| select_cell(sheet, CellAddress { row: 0, col: 0 }));
+            extend_selection(&current, sheet, to)
+        } else {
+            select_cell(sheet, to)
+        };
+        let text = selection_ref(&next);
+        sheet.view.selection = Some(next);
+        if !end {
+            self.scroll_x = 0;
+            self.scroll_y = 0;
+        }
+        self.scroll_to_cell(to.row, to.col);
         Some(text)
     }
 
@@ -893,16 +1034,45 @@ impl XlsxState {
         self.sheet_ref(self.active)
     }
 
-    pub fn sheets_json(&self) -> Value {
-        visible_sheets_json(&self.workbook)
+    /// Tab colours keyed by sheet index (the shell's tab key).
+    pub fn tab_colors_by_index(&self) -> HashMap<u32, String> {
+        self.workbook
+            .sheets
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i as u32, self.tab_colors.get(&s.sheet_id)?.clone())))
+            .collect()
     }
 
-    pub fn cell_text(
+    pub fn sheets_json(&self) -> Value {
+        let mut sheets = visible_sheets_json(&self.workbook);
+        if let Some(list) = sheets.as_array_mut() {
+            for sheet in list {
+                let color = sheet
+                    .get("sheetId")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| self.tab_colors.get(&(id as u32)));
+                if let Some(color) = color {
+                    sheet["tabColor"] = Value::String(color.clone());
+                }
+            }
+        }
+        sheets
+    }
+
+    /// The edit host's grid once editing started: it holds the edits, while a lazy reload of a
+    /// window outside the painted one would bring back the file's original cells.
+    fn edit_host_grid(&self) -> Option<&XlsxHost> {
+        self.edit.as_ref().map(|e| e.host())
+    }
+
+    /// Parse (or sync, when lazy) the sheet cells `range` covers: copy must see every selected cell.
+    fn ensure_range_cells(
         &mut self,
         bytes: &[u8],
         sheet_index: usize,
         range: &str,
-    ) -> Result<String, String> {
+    ) -> Result<(), String> {
         if self.lazy.is_some() {
             if let Some(r) = parse_range(range) {
                 // Copy / TSV must see every cell in the selection, not only the paint window.
@@ -912,17 +1082,62 @@ impl XlsxState {
                     r1: r.end.row,
                     c1: r.end.col,
                 };
-                self.sync_lazy_sheet(sheet_index, rect)?;
-            } else {
-                self.ensure_sheet_parsed(bytes, sheet_index)?;
+                return self.sync_lazy_sheet(sheet_index, rect);
             }
-        } else {
-            self.ensure_sheet_parsed(bytes, sheet_index)?;
         }
+        self.ensure_sheet_parsed(bytes, sheet_index)
+    }
+
+    pub fn cell_text(
+        &mut self,
+        bytes: &[u8],
+        sheet_index: usize,
+        range: &str,
+    ) -> Result<String, String> {
+        if let Some(host) = self.edit_host_grid() {
+            let sheet = host
+                .sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
+            return cell_text_tsv_in(
+                &self.workbook,
+                sheet,
+                sheet_index,
+                AllSheetsRef::Dense(&host.sheets),
+                range,
+            );
+        }
+        self.ensure_range_cells(bytes, sheet_index, range)?;
         let workbook = &self.workbook;
         let sheets = &self.sheets;
         let sheet = sheets[sheet_index].as_ref().expect("parsed");
         cell_text_tsv(workbook, sheet, sheet_index, sheets, range)
+    }
+
+    /// Input texts (formulas keep their `=`) of `range` plus its top-left cell, for the internal
+    /// clipboard: a paste translates relative references by the move from that origin. `None` past
+    /// `cap` cells, where paste falls back to the plain-text grid.
+    pub fn cell_inputs(
+        &mut self,
+        bytes: &[u8],
+        sheet_index: usize,
+        range: &str,
+        cap: u64,
+    ) -> Result<Option<Value>, String> {
+        let r = parse_range(range).ok_or_else(|| format!("invalid range {}", range))?;
+        let sheet = if let Some(host) = self.edit_host_grid() {
+            host.sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?
+        } else {
+            self.ensure_range_cells(bytes, sheet_index, range)?;
+            self.sheets[sheet_index].as_ref().expect("parsed")
+        };
+        Ok(
+            nitro_xml_xlsx::editor::cell_inputs_block(&self.workbook, sheet, &r, cap).map(
+                |rows| serde_json::json!({ "row": r.start.row, "col": r.start.col, "rows": rows }),
+            ),
+        )
     }
 
     /// Typed values of at most `cap` cells of `range` for `getSelection()` (#561); same cell
@@ -955,13 +1170,6 @@ impl XlsxState {
             .ok_or("sheet not parsed")?;
         let (values, truncated) = cell_values_json(sheet, range, cap)?;
         Ok(serde_json::json!({ "values": values, "truncated": truncated }))
-    }
-
-    pub fn hyperlinks(&mut self, bytes: &[u8], sheet_index: usize) -> Result<Value, String> {
-        self.ensure_sheet_parsed(bytes, sheet_index)?;
-        let workbook = &self.workbook;
-        let sheet = self.sheets[sheet_index].as_ref().expect("parsed");
-        Ok(hyperlinks_in_sheet(workbook, sheet, sheet_index))
     }
 
     pub fn hyperlink_at(

@@ -60,9 +60,7 @@ fn process_frame(handle: &mut Handle) {
 }
 use js_sys::{Array, Function, JsString};
 use nitro_xml::opc::fonts::{resolve_webfont_plan, FontSource, FONT_SUBSTITUTION_CODE};
-use nitro_xml_render::{
-    CommandBuffer, LayoutReadBatch, LayoutReadKind, MeasureBatch, OutlineBatch,
-};
+use nitro_xml_render::{CommandBuffer, LayoutReadBatch, MeasureBatch, OutlineBatch};
 use wasm_bindgen::prelude::*;
 
 /// Most cells `getSelection()` reads for an xlsx range; the loader reports `truncated` past it.
@@ -148,6 +146,8 @@ pub(crate) fn classify_open_error(message: &str) -> &'static str {
         "compression_ratio"
     } else if m.contains("does not inflate to its declared size") {
         "size_mismatch"
+    } else if m.starts_with("aborted") {
+        "aborted"
     } else if m.starts_with("unsupported format") {
         "unsupported_format"
     } else if m.starts_with("missing package part") {
@@ -327,7 +327,10 @@ impl Handle {
             alt_key: alt,
             shift_key: shift,
         };
-        match self.editor.match_shortcut(&ev, mac) {
+        match self
+            .editor
+            .match_shortcut(&ev, mac, self.shell.format.as_str())
+        {
             Some(m) => {
                 let mut out = serde_json::Map::new();
                 if let Some(c) = m.command {
@@ -371,6 +374,7 @@ impl Handle {
                 .unwrap_or_default(),
             state.active as u32,
         );
+        self.shell.set_tab_colors(state.tab_colors_by_index());
         // Seed shell zoom from sheet zoomScale (upstream grid-view.ts).
         self.shell.set_zoom(state.active_view_zoom());
         state.set_zoom_pct(self.shell.zoom_pct);
@@ -381,6 +385,7 @@ impl Handle {
         self.pptx = None;
         self.docx = None;
         self.shell.diagnostics.parse_ms = now_ms() - t0;
+        nitro_xml::opc::cancel::checkpoint().map_err(|e| js_open_err(e.to_string()))?;
         let t1 = now_ms();
         process_frame(self);
         self.shell.diagnostics.paint_ms = now_ms() - t1;
@@ -422,6 +427,7 @@ impl Handle {
         self.xlsx = None;
         self.docx = None;
         self.shell.diagnostics.parse_ms = now_ms() - t0;
+        nitro_xml::opc::cancel::checkpoint().map_err(|e| js_open_err(e.to_string()))?;
         let t1 = now_ms();
         process_frame(self);
         self.shell.diagnostics.paint_ms = now_ms() - t1;
@@ -446,6 +452,7 @@ impl Handle {
         self.xlsx = None;
         self.pptx = None;
         self.shell.diagnostics.parse_ms = now_ms() - t0;
+        nitro_xml::opc::cancel::checkpoint().map_err(|e| js_open_err(e.to_string()))?;
         let t1 = now_ms();
         process_frame(self);
         self.shell.diagnostics.paint_ms = now_ms() - t1;
@@ -456,6 +463,7 @@ impl Handle {
     /// Open a supported OOXML document (extension hint). Xlsx viewer path loads workbook + first paint.
     #[wasm_bindgen(js_name = openDocument)]
     pub fn open_document(&mut self, name: &str) -> Result<(), JsValue> {
+        nitro_xml::opc::cancel::clear();
         nitro_xml::opc::zip::ZipPackage::check_viewer_limits(&self.bytes).map_err(|e| {
             let mut error = OoxmlError::with_code(e.kind(), e.to_string());
             if let Some((limit, actual)) = e.sizes() {
@@ -482,6 +490,13 @@ impl Handle {
             "unsupported_format",
             format!("viewer open not implemented for {}", name),
         )))
+    }
+
+    /// Request cooperative cancel of an open. The flag is checked at part-read, inflate-chunk
+    /// and body-block boundaries. A single-threaded `openDocument` call cannot observe it
+    /// raised from JS mid-call; that needs the chunked open driver (#736/#737).
+    pub fn cancel(&self) {
+        nitro_xml::opc::cancel::request();
     }
 
     /// Engine tick: apply input, repaint into the pending command buffer.
@@ -537,33 +552,6 @@ impl Handle {
         Ok(nitro_xml_xlsx::stringify_json(&xlsx.sheets_json()))
     }
 
-    #[wasm_bindgen(js_name = setActiveSheet)]
-    pub fn set_active_sheet(&mut self, index: u32) -> Result<(), JsValue> {
-        if let Some(mut xlsx) = self.xlsx.take() {
-            xlsx.set_active_sheet(&self.bytes, index as usize)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_sheet", e)))?;
-            self.xlsx = Some(xlsx);
-            process_frame(self);
-            return Ok(());
-        }
-        if let Some(mut docx) = self.docx.take() {
-            docx.set_active_page(index as usize)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_page", e)))?;
-            self.docx = Some(docx);
-            process_frame(self);
-            return Ok(());
-        }
-        let mut pptx = self
-            .pptx
-            .take()
-            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        pptx.set_active_slide(index as usize)
-            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_slide", e)))?;
-        self.pptx = Some(pptx);
-        process_frame(self);
-        Ok(())
-    }
-
     /// Slide list + active index for pptx (JSON).
     #[wasm_bindgen(js_name = slides)]
     pub fn slides(&self) -> Result<String, JsValue> {
@@ -582,47 +570,6 @@ impl Handle {
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.cell_text(&self.bytes, sheet_index as usize, range)
             .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)))
-    }
-
-    #[wasm_bindgen(js_name = hyperlinks)]
-    pub fn hyperlinks(&mut self, sheet_index: u32) -> Result<String, JsValue> {
-        if let Some(xlsx) = self.xlsx.as_mut() {
-            let v = xlsx
-                .hyperlinks(&self.bytes, sheet_index as usize)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_sheet", e)))?;
-            return Ok(nitro_xml_xlsx::stringify_json(&v));
-        }
-        if let Some(docx) = self.docx.as_ref() {
-            let _ = sheet_index;
-            return Ok(serde_json::Value::Array(docx.hyperlinks_json()).to_string());
-        }
-        if self.pptx.is_some() {
-            // TODO(#27): a:hlinkClick is not stored on the slide model.
-            let _ = sheet_index;
-            return Ok("[]".into());
-        }
-        Err(JsValue::from(OoxmlError::with_code(
-            "no_document",
-            "not opened",
-        )))
-    }
-
-    #[wasm_bindgen(js_name = hyperlinkAt)]
-    pub fn hyperlink_at(
-        &mut self,
-        sheet_index: u32,
-        row: u32,
-        col: u32,
-    ) -> Result<JsValue, JsValue> {
-        let xlsx = self
-            .xlsx
-            .as_mut()
-            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        match xlsx.hyperlink_at(&self.bytes, sheet_index as usize, row, col) {
-            Ok(Some(v)) => Ok(JsValue::from_str(&nitro_xml_xlsx::stringify_json(&v))),
-            Ok(None) => Ok(JsValue::NULL),
-            Err(e) => Err(JsValue::from(OoxmlError::with_code("bad_sheet", e))),
-        }
     }
 
     #[wasm_bindgen(js_name = search)]
@@ -645,6 +592,35 @@ impl Handle {
     #[wasm_bindgen(js_name = shellAction)]
     pub fn shell_action(&mut self, op: &str, arg: &str) -> Result<String, JsValue> {
         // Host snapshots are independent of chrome generation and never create edit commands.
+        // Navigation pane headings (#607): early-return before ShellAction::parse so the
+        // string comparison is never DCE'd by LTO. Returns {"headings": [...]} JSON.
+        if op == "nav-headings" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let mut completed = false;
+            if let Some(docx) = self.docx.as_mut() {
+                // The viewer opens only the first page's body; headings need the whole document.
+                if docx.edit.is_none() && !docx.viewer_model_complete() {
+                    completed = docx
+                        .flush_pending_body(bytes.as_ref())
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    if docx.session.body_truncated {
+                        completed |= docx
+                            .session
+                            .ensure_body_complete(bytes.as_ref())
+                            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    }
+                }
+            }
+            if completed {
+                self.resync_docx_shell_diagnostics();
+            }
+            let headings = self
+                .docx
+                .as_ref()
+                .map(|d| d.nav_headings_json())
+                .unwrap_or_else(|| serde_json::json!([]));
+            return Ok(serde_json::json!({ "headings": headings }).to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
@@ -674,7 +650,8 @@ impl Handle {
         }
         if op == "host-selection" {
             // Read-only snapshot for getSelection() (#561): xlsx `sheet<TAB>range` -> typed
-            // values; pptx element id -> name and text. Never edits or changes the selection.
+            // values; pptx element id -> name, text and run lengths; docx bid -> run lengths.
+            // Never edits or changes the selection.
             if let Some(x) = self.xlsx.as_mut() {
                 let (sheet, range) = arg.split_once('\t').unwrap_or(("0", arg));
                 let sheet = sheet.parse::<usize>().unwrap_or(0);
@@ -685,6 +662,9 @@ impl Handle {
             }
             if let Some(p) = self.pptx.as_mut() {
                 return Ok(p.host_shape(arg).to_string());
+            }
+            if let Some(d) = self.docx.as_ref() {
+                return Ok(d.host_paragraph_runs(arg).to_string());
             }
             return Ok("{}".into());
         }
@@ -716,8 +696,34 @@ impl Handle {
         if op == "cmd" {
             return self.dispatch_chrome_command(arg);
         }
+        if op == "hyperlink-block" {
+            let hit = arg.rsplit_once(',').and_then(|(block, run)| {
+                self.docx
+                    .as_ref()?
+                    .hyperlink_block_at(block, run.parse().ok()?)
+            });
+            return Ok(serde_json::json!({ "p": hit.map(|h| serde_json::json!({
+                "target": h.pending.target, "location": h.pending.location
+            })) })
+            .to_string());
+        }
         if op == "docx-caret" {
             return self.docx_caret(arg);
+        }
+        if op == "docx-sel-delete" {
+            return self.docx_sel_delete(arg);
+        }
+        if op == "pptx-caret" {
+            return self.pptx_caret_op(arg);
+        }
+        if op == "pptx-sel-delete" {
+            return self.pptx_sel_delete_op(arg);
+        }
+        if op == "pptx-sel-replace" {
+            return self.pptx_sel_replace_op(arg);
+        }
+        if op == "docx-sel-replace" {
+            return self.docx_sel_replace_op(arg);
         }
         if op == "ui" || op.is_empty() {
             self.refresh_formula_bar();
@@ -750,6 +756,9 @@ impl Handle {
                 } else {
                     String::new()
                 };
+                if self.xlsx.is_some() {
+                    result.copy_cells = self.copy_selection_inputs()?;
+                }
                 self.shell.last_copy = text.clone();
                 result.copy_text = Some(text);
             }
@@ -866,6 +875,7 @@ impl Handle {
         Self::insert_chrome_delta(&mut out, self.chrome_delta_from_ui());
         out.insert("c".into(), serde_json::json!(result.copy_text));
         out.insert("copyText".into(), serde_json::json!(result.copy_text));
+        out.insert("cells".into(), serde_json::json!(result.copy_cells));
         out.insert(
             "p".into(),
             pending.clone().unwrap_or(serde_json::Value::Null),
@@ -1025,17 +1035,6 @@ impl Handle {
         self.warnings.len()
     }
 
-    /// Append a warning (used by parsers).
-    #[wasm_bindgen(js_name = pushWarning)]
-    pub fn push_warning(&mut self, code: String, message: String, part: Option<String>) {
-        self.warnings.push(Warning::new(code, message, part));
-    }
-
-    /// Intern `s` into this document's string table; returns a stable id.
-    pub fn intern(&mut self, s: &str) -> u32 {
-        self.strings.intern(s)
-    }
-
     /// Resolve an interned string id, or `undefined` if unknown.
     pub fn resolve(&self, id: u32) -> Option<String> {
         self.strings.resolve(id).map(str::to_owned)
@@ -1045,12 +1044,6 @@ impl Handle {
     #[wasm_bindgen(getter, js_name = stringCount)]
     pub fn string_count(&self) -> u32 {
         self.strings.len()
-    }
-
-    /// Start a new frame's command buffer (discards any unflushed ops).
-    #[wasm_bindgen(js_name = beginFrame)]
-    pub fn begin_frame(&mut self) {
-        self.commands.begin();
     }
 
     /// Take the current frame's command bytes (loader applies them in one pass).
@@ -1185,27 +1178,6 @@ impl Handle {
             .map_err(|e| JsValue::from(OoxmlError::with_code("outline_len_mismatch", e)))
     }
 
-    /// Queue a post-apply layout read-back (answered on the next frame after apply).
-    ///
-    /// `kind` is [`LayoutReadKind`] as `u8`. `prop_id` is a string-table id used
-    /// only for [`LayoutReadKind::ComputedStyle`]; pass `0` for other kinds.
-    #[wasm_bindgen(js_name = pushLayoutReadReq)]
-    pub fn push_layout_read_req(
-        &mut self,
-        node_id: u32,
-        kind: u8,
-        prop_id: u32,
-    ) -> Result<(), JsValue> {
-        let kind = LayoutReadKind::from_u8(kind).ok_or_else(|| {
-            JsValue::from(OoxmlError::with_code(
-                "layout_read_kind",
-                format!("unknown layout read kind {kind}"),
-            ))
-        })?;
-        self.layout_reads.push(node_id, kind, prop_id);
-        Ok(())
-    }
-
     /// Pending layout requests not yet taken for a frame.
     #[wasm_bindgen(getter, js_name = layoutCount)]
     pub fn layout_count(&self) -> usize {
@@ -1262,12 +1234,6 @@ impl Handle {
             }
             Err(e) => Err(JsValue::from(e)),
         }
-    }
-
-    /// Number of events waiting for the engine to drain.
-    #[wasm_bindgen(getter, js_name = pendingEventCount)]
-    pub fn pending_event_count(&self) -> usize {
-        self.events.len()
     }
 
     /// Chrome HTML when the shell UI changed (formula bar follows the selection). `None` if clean.
@@ -1403,7 +1369,7 @@ impl Handle {
             process_frame(self);
         }
         if self.xlsx.is_none() {
-            return self.editor_key_office(key, ctrl, meta, alt);
+            return self.editor_key_office(key, ctrl, meta, alt, shift);
         }
         let xlsx = self
             .xlsx
@@ -1442,6 +1408,17 @@ enum ChromeDelta {
 }
 
 impl Handle {
+    /// Append a warning (used by parsers).
+    pub fn push_warning(&mut self, code: String, message: String, part: Option<String>) {
+        self.warnings.push(Warning::new(code, message, part));
+    }
+
+    /// Intern `s` into this document's string table; returns a stable id.
+    /// Rust-only: no JS caller needs it (the loader only resolves ids).
+    pub fn intern(&mut self, s: &str) -> u32 {
+        self.strings.intern(s)
+    }
+
     fn chrome_delta_from_ui(&mut self) -> ChromeDelta {
         let formula = self.editor.formula_html().to_owned();
         if let Some(rest) = self.last_chrome_rest.clone() {
@@ -1574,6 +1551,7 @@ impl Handle {
         ctrl: bool,
         meta: bool,
         alt: bool,
+        shift: bool,
     ) -> Result<String, JsValue> {
         let mut moved = false;
         let handled = if let Some(pptx) = self.pptx.as_mut() {
@@ -1585,7 +1563,7 @@ impl Handle {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
             match docx
-                .type_key(key, ctrl, meta, alt)
+                .type_key(key, ctrl, meta, alt, shift)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?
             {
                 crate::docx_edit::KeyOutcome::Ignored => false,
@@ -1622,6 +1600,12 @@ impl Handle {
                 obj.insert("k".into(), k);
             }
         }
+        // Return pptx text-caret position so the JS overlay can advance (#561).
+        if let (Some(pptx), Some(obj)) = (self.pptx.as_ref(), payload.as_object_mut()) {
+            if let Some(tc) = &pptx.text_caret {
+                obj.insert("k".into(), serde_json::json!([tc.shape_id, tc.offset]));
+            }
+        }
         Ok(payload.to_string())
     }
 
@@ -1656,8 +1640,9 @@ impl Handle {
         let Some(xlsx) = self.xlsx.as_ref() else {
             return;
         };
-        let tabs = xlsx
-            .sheets_json()
+        let sheets = xlsx.sheets_json();
+        let colors = xlsx.tab_colors_by_index();
+        let tabs = sheets
             .as_array()
             .map(|arr| {
                 arr.iter()
@@ -1670,6 +1655,7 @@ impl Handle {
             })
             .unwrap_or_default();
         let active = xlsx.active as u32;
+        self.shell.set_tab_colors(colors);
         self.shell.set_tabs(tabs, active);
     }
 
@@ -1750,7 +1736,218 @@ impl Handle {
         if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
             docx.set_caret_from_view(bid, before, total);
         }
-        Ok(serde_json::json!({ "k": docx.caret_json() }).to_string())
+        Ok(
+            serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() })
+                .to_string(),
+        )
+    }
+
+    /// Delete the selected range (anchor..focus) as a single undo step and repaint (#561).
+    /// arg: `bid1:shown1:total1:bid2:shown2:total2`
+    fn docx_sel_delete(&mut self, arg: &str) -> Result<String, JsValue> {
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        docx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        // arg: "bid1:shown1:total1:bid2:shown2:total2" — block IDs are alphanumeric, no colons.
+        let parts: Vec<&str> = arg.splitn(6, ':').collect();
+        if parts.len() < 6 {
+            return Ok("{}".into());
+        }
+        let (shown1, total1) = match (parts[1].parse::<usize>(), parts[2].parse::<usize>()) {
+            (Ok(s), Ok(t)) => (s, t),
+            _ => return Ok("{}".into()),
+        };
+        let (shown2, total2) = match (parts[4].parse::<usize>(), parts[5].parse::<usize>()) {
+            (Ok(s), Ok(t)) => (s, t),
+            _ => return Ok("{}".into()),
+        };
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        let k = docx.delete_range((parts[0], shown1, total1), (parts[3], shown2, total2));
+        if k.is_some() {
+            self.refresh_office_view()?;
+            self.sync_office_tabs();
+            process_frame(self);
+            self.shell.touch_chrome_rest();
+            let k = self.docx.as_mut().and_then(|d| d.caret_json()).or(k);
+            let mut payload =
+                serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+                    .unwrap_or_else(|_| serde_json::json!({}));
+            if let (Some(k_val), Some(obj)) = (k, payload.as_object_mut()) {
+                obj.insert("k".into(), k_val);
+            }
+            Ok(payload.to_string())
+        } else {
+            Ok("{}".into())
+        }
+    }
+
+    /// Get or set the pptx text caret position within a shape (#561).
+    /// arg: "" → return current; "element_id:offset" → set and return.
+    fn pptx_caret_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        if arg.is_empty() {
+            let k = pptx
+                .text_caret
+                .as_ref()
+                .map(|c| serde_json::json!([c.shape_id, c.offset]));
+            return Ok(serde_json::json!({ "k": k }).to_string());
+        }
+        // "element_id:offset" — element IDs contain "ppt/slides/slideN.xml-shape-N" (no colons after the last hyphen)
+        // Split on the last ':' to get offset.
+        let colon = arg.rfind(':');
+        let (shape_id, offset_str) = match colon {
+            Some(i) => (&arg[..i], &arg[i + 1..]),
+            None => return Ok("{}".into()),
+        };
+        let offset: usize = offset_str.parse().unwrap_or(0);
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let k = pptx.set_text_caret(shape_id, offset);
+        Ok(serde_json::json!({ "k": k }).to_string())
+    }
+
+    /// Delete the selected range within a pptx shape and repaint (#561).
+    /// arg: `element_id:off1:off2`
+    fn pptx_sel_delete_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        // Split on last two colons to get off2, then off1, then shape_id.
+        // element IDs are "ppt/slides/slideN.xml-shape-N" — no trailing colons.
+        let parts: Vec<&str> = arg.rsplitn(3, ':').collect();
+        if parts.len() < 3 {
+            return Ok("{}".into());
+        }
+        // rsplitn reverses: [off2, off1, shape_id]
+        let off2: usize = parts[0].parse().unwrap_or(0);
+        let off1: usize = parts[1].parse().unwrap_or(0);
+        let shape_id = parts[2];
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        let k = pptx
+            .delete_text_range(shape_id, off1, off2)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("k".into(), k);
+        }
+        Ok(payload.to_string())
+    }
+
+    /// Replace a pptx shape text range with a single char, atomically (#561).
+    /// arg: `element_id:off1:off2:codepoint`  — codepoint avoids colon ambiguity.
+    fn pptx_sel_replace_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        // arg: "element_id:off1:off2:codepoint" — rsplitn 4 gives [codepoint, off2, off1, shape_id]
+        let parts: Vec<&str> = arg.rsplitn(4, ':').collect();
+        if parts.len() < 4 {
+            return Ok("{}".into());
+        }
+        let cp: u32 = parts[0].parse().unwrap_or(0);
+        let ch = char::from_u32(cp).ok_or_else(|| JsValue::from("invalid codepoint"))?;
+        let off2: usize = parts[1].parse().unwrap_or(0);
+        let off1: usize = parts[2].parse().unwrap_or(0);
+        let shape_id = parts[3];
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        let k = pptx
+            .replace_range_with_char(shape_id, off1, off2, ch)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("k".into(), k);
+        }
+        Ok(payload.to_string())
+    }
+
+    /// Replace a docx text range with a single char, atomically as one undo step (#561).
+    /// arg: `bid1:shown1:total1:bid2:shown2:total2:codepoint`
+    fn docx_sel_replace_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        docx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        // arg: "bid1:shown1:total1:bid2:shown2:total2:codepoint"
+        let parts: Vec<&str> = arg.splitn(8, ':').collect();
+        if parts.len() < 7 {
+            return Ok("{}".into());
+        }
+        let (shown1, total1) = match (parts[1].parse::<usize>(), parts[2].parse::<usize>()) {
+            (Ok(s), Ok(t)) => (s, t),
+            _ => return Ok("{}".into()),
+        };
+        let (shown2, total2) = match (parts[4].parse::<usize>(), parts[5].parse::<usize>()) {
+            (Ok(s), Ok(t)) => (s, t),
+            _ => return Ok("{}".into()),
+        };
+        let cp: u32 = parts[6].parse().unwrap_or(0);
+        let ch_str = char::from_u32(cp)
+            .map(|c| c.to_string())
+            .unwrap_or_default();
+        if ch_str.is_empty() {
+            return Ok("{}".into());
+        }
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        let k = docx.delete_range_and_type(
+            (parts[0], shown1, total1),
+            (parts[3], shown2, total2),
+            &ch_str,
+        );
+        if k.is_some() {
+            self.refresh_office_view()?;
+            self.sync_office_tabs();
+            process_frame(self);
+            self.shell.touch_chrome_rest();
+            let k = self.docx.as_mut().and_then(|d| d.caret_json()).or(k);
+            let mut payload =
+                serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+                    .unwrap_or_else(|_| serde_json::json!({}));
+            if let (Some(k_val), Some(obj)) = (k, payload.as_object_mut()) {
+                obj.insert("k".into(), k_val);
+            }
+            Ok(payload.to_string())
+        } else {
+            Ok("{}".into())
+        }
     }
 
     fn dispatch_chrome_command(&mut self, id: &str) -> Result<String, JsValue> {
@@ -1767,7 +1964,15 @@ impl Handle {
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Applied { structure: s }) => {
                         structure = s;
                     }
-                    Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) | Err(_) => {}
+                    Ok(nitro_xml_xlsx::editor::ChromeEffect::Unmapped) => {}
+                    // A rule that cannot be authored (e.g. a partial clear of a formula rule) must say so.
+                    Err(e) if id.starts_with("home.cf-") => {
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "cf_failed",
+                            e.to_string(),
+                        )));
+                    }
+                    Err(_) => {}
                 }
             } else if self.pptx.is_some() || self.docx.is_some() {
                 match self.dispatch_office_command(id)? {
@@ -2109,6 +2314,20 @@ impl Handle {
             .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)))
     }
 
+    /// Largest copied block whose input texts ride along for a formula-preserving paste.
+    const COPY_CELLS_CAP: u64 = 100_000;
+
+    fn copy_selection_inputs(&mut self) -> Result<Option<serde_json::Value>, JsValue> {
+        let range = self.shell.selection_ref.clone();
+        let sheet = self.shell.nav_index;
+        let xlsx = self
+            .xlsx
+            .as_mut()
+            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
+        xlsx.cell_inputs(&self.bytes, sheet as usize, &range, Self::COPY_CELLS_CAP)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)))
+    }
+
     fn activate_hyperlink(&mut self, sheet: u32, row: u32, col: u32) -> Result<(), JsValue> {
         let xlsx = self
             .xlsx
@@ -2358,6 +2577,22 @@ mod tests {
     }
 
     #[test]
+    fn catches_host_selection_formula_without_cached_value_blank() {
+        // Catches: getSelection() returning null for a formula without a cached value (openpyxl output, fullCalcOnLoad) instead of its computed value (#680).
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/agent-generated/openpyxl.xlsx").to_vec(),
+        );
+        h.open_document("openpyxl.xlsx").expect("open");
+        let v: serde_json::Value =
+            serde_json::from_str(&h.shell_action("host-selection", "0\tB3").expect("sel"))
+                .expect("json");
+        assert_eq!(
+            v,
+            serde_json::json!({"values": [[42.0]], "truncated": false})
+        );
+    }
+
+    #[test]
     fn catches_host_selection_shape_name_missing() {
         // Catches: getSelection() pptx shapeId/shapeName left null for a selected shape (#561).
         let mut h = Handle::new(include_bytes!("../../../../demo/samples/deck.pptx").to_vec());
@@ -2370,6 +2605,147 @@ mod tests {
         assert_eq!(v["shapeId"], "ppt/slides/slide1.xml-shape-0");
         assert_eq!(v["shapeName"], "TextBox 1");
         assert!(v["shapeText"].as_str().expect("text").starts_with("Nitro"));
+        assert_eq!(v["paragraphs"], serde_json::json!([[9]]));
         assert_eq!(h.shell_action("host-selection", "nope").expect("sel"), "{}");
+    }
+
+    #[test]
+    fn catches_host_selection_docx_and_pptx_multi_run_lengths_missing() {
+        // Catches: docx and pptx getSelection() flattening all runs to run=0 (#615).
+        let mut hd = Handle::new(include_bytes!("../../../../demo/samples/notes.docx").to_vec());
+        hd.open_document("notes.docx").expect("open docx");
+        let dr: serde_json::Value =
+            serde_json::from_str(&hd.shell_action("host-selection", "p10").expect("docx sel"))
+                .expect("json");
+        assert_eq!(dr["runs"], serde_json::json!([4, 2, 6, 5, 10, 28]));
+
+        let mut hp = Handle::new(
+            include_bytes!("../../../../fixtures/real/pptx/poi-with_japanese.pptx").to_vec(),
+        );
+        hp.open_document("poi-with_japanese.pptx")
+            .expect("open pptx");
+        let pr: serde_json::Value = serde_json::from_str(
+            &hp.shell_action("host-selection", "ppt/slides/slide1.xml-shape-4")
+                .expect("pptx sel"),
+        )
+        .expect("json");
+        assert_eq!(
+            pr["paragraphs"].as_array().expect("paragraphs")[2],
+            serde_json::json!([4, 1, 6, 1, 9, 1, 11, 1, 9])
+        );
+    }
+
+    /// Open one format's state without the Handle. The Handle openers surface errors as
+    /// `JsValue`, which cannot be constructed on a native target — a cancelled native
+    /// open would abort inside `JsValue::from` instead of returning `Err`. The state
+    /// openers return `Result<_, String>`, so the abort is observable natively.
+    fn open_state(bytes: &[u8], name: &str) -> Result<(), String> {
+        match name.rsplit('.').next() {
+            Some("xlsx") => {
+                crate::xlsx::XlsxState::open(std::sync::Arc::<[u8]>::from(bytes)).map(|_| ())
+            }
+            Some("pptx") => {
+                crate::pptx::PptxState::open(std::sync::Arc::<[u8]>::from(bytes)).map(|_| ())
+            }
+            _ => crate::docx::DocxState::open(bytes).map(|_| ()),
+        }
+    }
+
+    /// Full-run checkpoint count, then a run cancelled after `n`; returns (full, cancelled).
+    /// Note: the state openers are driven directly (see `open_state`), because the Handle
+    /// openers' `JsValue` errors are unrepresentable natively. The per-format early-stop
+    /// claim lives in the state openers (docx body blocks, xlsx inflate chunks, pptx part
+    /// loads); the `JsValue` surfacing is pinned by
+    /// `catches_aborted_message_classified_as_generic_open_failure` and by the browser run
+    /// of this suite (wasm.sh).
+    fn checkpoints_full_vs_cancelled(bytes: &[u8], name: &str, n: u32) -> (u32, u32) {
+        use nitro_xml::opc::cancel;
+        cancel::clear();
+        open_state(bytes, name).expect("uncancelled open");
+        let full = cancel::checkpoints_seen();
+        cancel::clear();
+        cancel::request_after(n);
+        let r = open_state(bytes, name);
+        assert!(
+            r.is_err(),
+            "{name} must fail when cancelled after {n} checkpoints"
+        );
+        (full, cancel::checkpoints_seen())
+    }
+
+    #[test]
+    fn catches_docx_cancel_mid_parse_still_walking_every_block() {
+        // Catches: a cancel raised mid-parse being ignored so docx keeps parsing every body block.
+        let bytes = include_bytes!("../../../../fixtures/generated/docx/pages_100.docx");
+        let (full, cancelled) = checkpoints_full_vs_cancelled(bytes, "p.docx", 12);
+        assert!(cancelled < full, "cancelled {cancelled} vs full {full}");
+    }
+
+    #[test]
+    fn catches_xlsx_cancel_mid_stream_still_inflating_every_chunk() {
+        // Catches: a cancel raised during the sheet stream being ignored so xlsx inflates every chunk.
+        let bytes = include_bytes!("../../../../fixtures/generated/xlsx/cells_100k.xlsx");
+        let (full, cancelled) = checkpoints_full_vs_cancelled(bytes, "c.xlsx", 4);
+        assert!(cancelled < full, "cancelled {cancelled} vs full {full}");
+    }
+
+    #[test]
+    fn catches_pptx_cancel_mid_open_still_loading_every_part() {
+        // Catches: a cancel raised mid-open being ignored so pptx keeps loading slide and theme parts.
+        let bytes = include_bytes!("../../../../fixtures/generated/pptx/slides_50.pptx");
+        let (full, cancelled) = checkpoints_full_vs_cancelled(bytes, "s.pptx", 3);
+        assert!(cancelled < full, "cancelled {cancelled} vs full {full}");
+    }
+
+    #[test]
+    fn catches_cancel_before_open_starts_not_reported_per_format() {
+        // Catches: a flag raised before open being ignored (or cleared too late) for any format.
+        for (bytes, name) in [
+            (
+                &include_bytes!("../../../../fixtures/generated/docx/pages_10.docx")[..],
+                "a.docx",
+            ),
+            (
+                &include_bytes!("../../../../demo/samples/sample.xlsx")[..],
+                "a.xlsx",
+            ),
+            (
+                &include_bytes!("../../../../demo/samples/deck.pptx")[..],
+                "a.pptx",
+            ),
+        ] {
+            nitro_xml::opc::cancel::clear();
+            nitro_xml::opc::cancel::request();
+            let r = open_state(bytes, name);
+            // The "aborted" code for this exact failure is proven by
+            // catches_aborted_message_classified_as_generic_open_failure.
+            assert!(r.is_err(), "{name} must fail when cancelled before open");
+        }
+        nitro_xml::opc::cancel::clear();
+    }
+
+    #[test]
+    fn catches_open_document_not_clearing_a_stale_cancel() {
+        // Catches: a cancel from a previous open making every later open fail as aborted.
+        nitro_xml::opc::cancel::request();
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/generated/docx/pages_10.docx").to_vec(),
+        );
+        h.open_document("a.docx")
+            .expect("stale flag must be cleared");
+    }
+
+    #[test]
+    fn catches_aborted_message_classified_as_generic_open_failure() {
+        // Catches: classify_open_error mapping the aborted message to open_failed.
+        assert_eq!(classify_open_error("aborted: open cancelled"), "aborted");
+        // Same check on the exact string the cancel checkpoint produces, so the
+        // Handle-level tests above (which can only assert failure, not the code,
+        // because a JsValue error cannot be unwrapped in a native test) still pin
+        // the "aborted" code end to end.
+        assert_eq!(
+            classify_open_error(&nitro_xml::opc::opc::OpcError::Aborted.to_string()),
+            "aborted"
+        );
     }
 }

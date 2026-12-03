@@ -8,4 +8,8 @@ export {
   type NitroHighlightClickDetail,
   type NitroHighlightDrop,
   type NitroHighlightsResult,
+  type NitroTheme,
+  type NitroSelection,
+  type NitroPosition,
+  type NitroPositionInput,
 } from "./NitroViewer.js";

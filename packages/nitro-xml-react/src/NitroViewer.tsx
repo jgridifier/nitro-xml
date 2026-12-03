@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+import type { NitroEditEvent } from "nitro-xml/loader";
 import {
   useEffect,
   useRef,
@@ -21,6 +22,8 @@ export type {
   NitroHighlightsResult,
 };
 
+type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
+
 export type NitroViewerMode = "embedded" | "full";
 
 export type NitroViewerProps = {
@@ -28,17 +31,27 @@ export type NitroViewerProps = {
   file: ArrayBuffer | Uint8Array | Blob | File | string | null | undefined;
   /** Hint name when `file` is bytes (used for format detection). */
   fileName?: string;
-  /** When true, sets `readonly="false"` on the custom element. */
+  /** When true, sets `readonly="false"` on the custom element. Toggles live. */
   editable?: boolean;
+  /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
+  theme?: NitroTheme;
   mode?: NitroViewerMode;
   /** Fired after open + first paint attempt with the host element. */
   onReady?: (el: HTMLElement) => void;
   /** Fired when `nitro-save` / programmatic save produces bytes. */
   onChange?: (bytes: Uint8Array) => void;
-  /** Fired when a painted host highlight is clicked (`{ id, range }`). */
+  /** Fired when a painted host highlight is clicked (`{ id, range }`, `nitro-highlight-click`). */
   onHighlightClick?: (detail: NitroHighlightClickDetail) => void;
+  /** Debounced `nitro-edit`: what changed (sheet+range, paragraph range or slide+shape). */
+  onEdit?: (edit: NitroEditEvent) => void;
   /** Open, paint, and save failures, including typed security limits. */
   onError?: (error: Error & { code?: string; limit?: number; actual?: number; part?: string }) => void;
+  /** Fires only when the document's dirty state flips (`nitro-change`). */
+  onDirtyChange?: (dirty: boolean) => void;
+  /** Host-controlled link click (`nitro-hyperlink`). */
+  onHyperlink?: (link: { href: string; text: string }) => void;
+  /** After a live readonly transition finishes (`nitro-mode`). */
+  onModeChange?: (mode: { readonly: boolean }) => void;
   className?: string;
   style?: React.CSSProperties;
 };
@@ -54,9 +67,40 @@ export type NitroViewerHandle = {
   clearHighlights: () => Promise<void>;
   getHighlights: () => NitroHighlight[];
   revealHighlight: (id: string) => Promise<boolean>;
+  getSelection: () => Promise<NitroSelection | null>;
+  getPosition: () => NitroPosition;
+  setPosition: (pos: NitroPositionInput) => Promise<void>;
+  reload: (
+    bytes: ArrayBuffer | Uint8Array,
+    opts?: { keepPosition?: boolean; name?: string },
+  ) => Promise<void>;
 };
 
+type NitroEl = HTMLElement & {
+  save?: () => Promise<Uint8Array>;
+  getSelection?: () => Promise<NitroSelection | null>;
+  getPosition?: () => NitroPosition;
+  setPosition?: (pos: NitroPositionInput) => Promise<void>;
+  reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
+  setHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  addHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  removeHighlight?: (id: string) => Promise<boolean>;
+  clearHighlights?: () => Promise<void>;
+  getHighlights?: () => NitroHighlight[];
+  revealHighlight?: (id: string) => Promise<boolean>;
+  theme?: NitroTheme | null;
+  readonly?: boolean;
+};
+
+function notReady(): NitroViewerError {
+  return Object.assign(new Error("NitroViewer: not ready"), { code: "NITRO_NOT_READY" });
+}
+
 type LoaderMod = typeof import("nitro-xml/loader");
+export type NitroTheme = import("nitro-xml/loader").NitroTheme;
+export type NitroSelection = import("nitro-xml/loader").NitroSelection;
+export type NitroPosition = import("nitro-xml/loader").NitroPosition;
+export type NitroPositionInput = import("nitro-xml/loader").NitroPositionInput;
 
 function extOf(name: string): string {
   const i = name.lastIndexOf(".");
@@ -111,11 +155,16 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       file,
       fileName,
       editable = false,
+      theme,
       mode = "embedded",
       onReady,
       onChange,
+      onEdit,
       onHighlightClick,
       onError,
+      onDirtyChange,
+      onHyperlink,
+      onModeChange,
       className,
       style,
     },
@@ -125,79 +174,86 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const elRef = useRef<HTMLElement | null>(null);
     const onReadyRef = useRef(onReady);
     const onChangeRef = useRef(onChange);
+    const onEditRef = useRef(onEdit);
     const onHighlightClickRef = useRef(onHighlightClick);
+    onHighlightClickRef.current = onHighlightClick;
     const onErrorRef = useRef(onError);
+    onEditRef.current = onEdit;
+    const onDirtyChangeRef = useRef(onDirtyChange);
+    const onHyperlinkRef = useRef(onHyperlink);
+    const onModeChangeRef = useRef(onModeChange);
+    const editableRef = useRef(editable);
+    const themeRef = useRef(theme);
+    onDirtyChangeRef.current = onDirtyChange;
+    onHyperlinkRef.current = onHyperlink;
+    onModeChangeRef.current = onModeChange;
+    editableRef.current = editable;
+    themeRef.current = theme;
     onReadyRef.current = onReady;
     onChangeRef.current = onChange;
-    onHighlightClickRef.current = onHighlightClick;
     onErrorRef.current = onError;
 
-    useImperativeHandle(ref, () => ({
-      get element() {
-        return elRef.current;
-      },
-      async save() {
-        const el = elRef.current as HTMLElement & {
-          save?: () => Promise<Uint8Array>;
-        };
-        if (!el?.save) {
-          const error = new Error("NitroViewer: not ready");
+    useImperativeHandle(ref, () => {
+      const live = <K extends keyof NitroEl>(name: K): NonNullable<NitroEl[K]> => {
+        const fn = (elRef.current as NitroEl | null)?.[name];
+        if (!fn) {
+          const error = notReady();
           onErrorRef.current?.(error);
           throw error;
         }
-        return el.save();
-      },
-      async applyEdit(spec) {
-        const el = elRef.current as HTMLElement & {
-          document?: { applyEdit?: (s: string) => Promise<string> };
-        };
-        const d = el?.document;
-        if (!d?.applyEdit) throw new Error("NitroViewer: not ready");
-        const s = typeof spec === "string" ? spec : JSON.stringify(spec);
-        return d.applyEdit(s);
-      },
-      async setHighlights(list) {
-        const el = elRef.current as HTMLElement & {
-          setHighlights?: (l: NitroHighlight[]) => Promise<NitroHighlightsResult>;
-        };
-        if (!el?.setHighlights) throw new Error("NitroViewer: not ready");
-        return el.setHighlights(list);
-      },
-      async addHighlights(list) {
-        const el = elRef.current as HTMLElement & {
-          addHighlights?: (l: NitroHighlight[]) => Promise<NitroHighlightsResult>;
-        };
-        if (!el?.addHighlights) throw new Error("NitroViewer: not ready");
-        return el.addHighlights(list);
-      },
-      async removeHighlight(id) {
-        const el = elRef.current as HTMLElement & {
-          removeHighlight?: (i: string) => Promise<boolean>;
-        };
-        if (!el?.removeHighlight) throw new Error("NitroViewer: not ready");
-        return el.removeHighlight(id);
-      },
-      async clearHighlights() {
-        const el = elRef.current as HTMLElement & {
-          clearHighlights?: () => Promise<void>;
-        };
-        if (!el?.clearHighlights) throw new Error("NitroViewer: not ready");
-        return el.clearHighlights();
-      },
-      getHighlights() {
-        const el = elRef.current as HTMLElement & {
-          getHighlights?: () => NitroHighlight[];
-        };
-        return el?.getHighlights ? el.getHighlights() : [];
-      },
-      async revealHighlight(id) {
-        const el = elRef.current as HTMLElement & {
-          revealHighlight?: (i: string) => Promise<boolean>;
-        };
-        if (!el?.revealHighlight) throw new Error("NitroViewer: not ready");
-        return el.revealHighlight(id);
-      },
-    }));
+        return fn as NonNullable<NitroEl[K]>;
+      };
+      const call = <K extends 
+        | "save"
+        | "getSelection"
+        | "getPosition"
+        | "setPosition"
+        | "reload"
+        | "setHighlights"
+        | "addHighlights"
+        | "removeHighlight"
+        | "clearHighlights"
+        | "revealHighlight">(
+        name: K,
+        ...args: Parameters<NonNullable<NitroEl[K]>>
+      ) =>
+        (live(name) as (...a: unknown[]) => ReturnType<NonNullable<NitroEl[K]>>).apply(elRef.current, args);
+      return {
+        get element() {
+          return elRef.current;
+        },
+        save: () => call("save"),
+        getSelection: () => call("getSelection"),
+        getPosition: () => call("getPosition"),
+        setPosition: (pos) => call("setPosition", pos),
+        reload: (bytes, opts) => call("reload", bytes, opts),
+        setHighlights: (list) => call("setHighlights", list),
+        addHighlights: (list) => call("addHighlights", list),
+        removeHighlight: (id) => call("removeHighlight", id),
+        clearHighlights: () => call("clearHighlights"),
+        getHighlights: () => (elRef.current as NitroEl | null)?.getHighlights?.() ?? [],
+        revealHighlight: (id) => call("revealHighlight", id),
+        async applyEdit(spec) {
+          const el = elRef.current as HTMLElement & {
+            document?: { applyEdit?: (s: string) => Promise<string> };
+          };
+          const d = el?.document;
+          if (!d?.applyEdit) throw notReady();
+          const s = typeof spec === "string" ? spec : JSON.stringify(spec);
+          return d.applyEdit(s);
+        },
+      };
+    });
+
+    // Live toggles: change the existing element in place, never reopen.
+    useEffect(() => {
+      const el = elRef.current as NitroEl | null;
+      if (el && el.readonly === editable) el.readonly = !editable;
+    }, [editable]);
+    useEffect(() => {
+      const el = elRef.current as NitroEl | null;
+      if (el && theme !== undefined) el.theme = theme;
+    }, [theme]);
 
     useEffect(() => {
       if (file == null) return undefined;
@@ -211,7 +267,17 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       };
       const onFailure = (ev: Event) => report((ev as CustomEvent<Error>).detail);
       let onSave: ((ev: Event) => void) | null = null;
-      let onHlClick: ((ev: Event) => void) | null = null;
+      const onEditEv = (ev: Event) => onEditRef.current?.((ev as CustomEvent<NitroEditEvent>).detail);
+      const onDirty = (ev: Event) =>
+        onDirtyChangeRef.current?.((ev as CustomEvent<{ dirty: boolean }>).detail.dirty);
+      const onHlClick = (ev: Event) => {
+        const detail = (ev as CustomEvent<NitroHighlightClickDetail>).detail;
+        if (detail) onHighlightClickRef.current?.(detail);
+      };
+      const onLink = (ev: Event) =>
+        onHyperlinkRef.current?.((ev as CustomEvent<{ href: string; text: string }>).detail);
+      const onMode = (ev: Event) =>
+        onModeChangeRef.current?.((ev as CustomEvent<{ readonly: boolean }>).detail);
 
       (async () => {
         const wrap = wrapRef.current;
@@ -232,8 +298,10 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
 
         el = document.createElement(tag);
         el.setAttribute("mode", mode === "full" ? "full" : "embedded");
-        el.setAttribute("readonly", editable ? "false" : "true");
-        el.style.display = "block";
+        el.setAttribute("readonly", editableRef.current ? "false" : "true");
+        if (themeRef.current !== undefined) (el as NitroEl).theme = themeRef.current;
+        // Keep the element's own :host display (flex column for the editors);
+        // forcing block collapses the .v viewport to height 0 (#598).
         el.style.height = "100%";
         el.style.minHeight = "320px";
         wrap.replaceChildren(el);
@@ -243,13 +311,13 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           const detail = (ev as CustomEvent<Uint8Array>).detail;
           if (detail) onChangeRef.current?.(detail);
         };
-        onHlClick = (ev: Event) => {
-          const detail = (ev as CustomEvent<NitroHighlightClickDetail>).detail;
-          if (detail) onHighlightClickRef.current?.(detail);
-        };
         el.addEventListener("nitro-save", onSave);
+        el.addEventListener("nitro-edit", onEditEv);
         el.addEventListener("nitro-highlight-click", onHlClick);
         el.addEventListener("error", onFailure);
+        el.addEventListener("nitro-change", onDirty);
+        el.addEventListener("nitro-hyperlink", onLink);
+        el.addEventListener("nitro-mode", onMode);
 
         const viewer = el as HTMLElement & {
           loadBuffer: (b: ArrayBuffer, n: string) => Promise<void>;
@@ -267,8 +335,15 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       return () => {
         cancelled = true;
         if (el) el.removeEventListener("error", onFailure);
+        if (el) el.removeEventListener("nitro-edit", onEditEv);
+        if (el) el.removeEventListener("nitro-highlight-click", onHlClick);
+        if (el) {
+          el.removeEventListener("error", onFailure);
+          el.removeEventListener("nitro-change", onDirty);
+          el.removeEventListener("nitro-hyperlink", onLink);
+          el.removeEventListener("nitro-mode", onMode);
+        }
         if (el && onSave) el.removeEventListener("nitro-save", onSave);
-        if (el && onHlClick) el.removeEventListener("nitro-highlight-click", onHlClick);
         try {
           el?.remove();
         } catch {
@@ -277,7 +352,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         elRef.current = null;
         if (wrapRef.current) wrapRef.current.replaceChildren();
       };
-    }, [file, fileName, editable, mode]);
+    }, [file, fileName, mode]);
 
     return <div className={className} style={style} ref={wrapRef} />;
   },

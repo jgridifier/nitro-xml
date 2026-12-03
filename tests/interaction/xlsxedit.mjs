@@ -6,7 +6,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { openDemo, inEl, uiState } from './lib.mjs';
+import { openDemo, inEl, uiState, zipEntries, savedContains } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sleep = (page, ms) => page.waitForTimeout(ms);
@@ -17,6 +17,26 @@ const geom = (page) =>
 	});
 const at = (g, c, r) => ({ x: g.cols[c][0] + g.cols[c][1] / 2, y: g.rows[r][0] + g.rows[r][1] / 2 });
 const selection = async (page) => (await uiState(page, 'xlsx')).selection;
+const nameBox = (page) =>
+	inEl(page, 'xlsx', (el, sr) => sr.querySelector('.xfb-name')?.textContent?.trim() ?? '');
+const activeBox = (page) =>
+	inEl(page, 'xlsx', (el, sr) => {
+		const a = sr.querySelector('.xg-outline:not([hidden])');
+		if (!a) return null;
+		const r = a.getBoundingClientRect();
+		return { x: r.x, y: r.y, w: r.width, h: r.height };
+	});
+/** Value of cell D7 in the saved workbook (any worksheet part), or null if absent. */
+const savedD7 = async (page) => {
+	const arr = await inEl(page, 'xlsx', async (el) => Array.from(await el.save()));
+	const z = zipEntries(Buffer.from(arr));
+	for (const [name, get] of Object.entries(z)) {
+		if (!/^xl\/worksheets\/[^/]+\.xml$/.test(name)) continue;
+		const m = /<c r="D7"[^>]*>(?:<v>([^<]*)<\/v>|<is><t>([^<]*)<\/t><\/is>)/.exec(get().toString('utf8'));
+		if (m) return m[1] ?? m[2] ?? null;
+	}
+	return null;
+};
 const text = (page, p) =>
 	inEl(page, 'xlsx', (el, sr, q) => sr.elementsFromPoint(q.x, q.y).filter((e) => e.classList.contains('xg-c') || e.classList.contains('xg-tx')).map((e) => e.textContent).join('|'), p);
 const until = async (page, fn, ms = 3000) => {
@@ -78,6 +98,101 @@ const CHECKS = [
 			if (!(await until(page, async () => (await text(page, e3)) === tc))) return `after Insert columns E3="${await text(page, e3)}", want "${tc}"`;
 			await ribbon(page, 'Delete the selected sheet columns').click();
 			if (!(await until(page, async () => (await text(page, c3)) === tc && (await text(page, d3)) === td))) return `after Delete columns C3="${await text(page, c3)}" D3="${await text(page, d3)}", want "${tc}" "${td}"`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.conditional-format-presets',
+		// Catches: Home > Conditional Formatting being a dead stub (menu never opens, or a preset paints nothing),
+		// one rule needing several Undos, or Clear Rules from Entire Sheet leaving bars/icons behind.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const count = (sel) => inEl(page, 'xlsx', (el, sr, s) => sr.querySelectorAll(s).length, sel);
+			const pick = async (name) => {
+				await page.locator('button[aria-haspopup="menu"][aria-label^="Conditional Formatting"]').click();
+				await page.getByRole('menuitem', { name, exact: true }).click();
+			};
+			// Select a block of numbers (columns B..C, rows 3..9).
+			const a = at(g, 1, 2), b = at(g, 2, 8);
+			await page.mouse.move(a.x, a.y);
+			await page.mouse.down();
+			await page.mouse.move(b.x, b.y, { steps: 4 });
+			await page.mouse.up();
+			await sleep(page, 200);
+			await pick('Clear Rules from Entire Sheet');
+			await sleep(page, 300);
+			const [bars0, icons0] = [await count('.xg-db'), await count('.xg-ic')];
+			if (bars0 || icons0) return `Clear Rules from Entire Sheet left ${bars0} bars and ${icons0} icons`;
+			await pick('Data Bar: Blue');
+			if (!(await until(page, async () => (await count('.xg-db')) > 0))) return 'Blue Data Bar painted no bars on the selection';
+			await pick('Icon Set: 3 Arrows');
+			if (!(await until(page, async () => (await count('.xg-ic')) > 0))) return '3 Arrows painted no icons on the selection';
+			await ribbon(page, 'Undo').click();
+			if (!(await until(page, async () => (await count('.xg-ic')) === 0))) return 'one Undo did not remove the icon set';
+			if ((await count('.xg-db')) === 0) return 'Undo removed the data bar as well as the icon set';
+			await pick('Clear Rules from Entire Sheet');
+			if (!(await until(page, async () => (await count('.xg-db')) === 0))) return 'Clear Rules from Entire Sheet left data bars';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.conditional-format-highlight-rules',
+		// Catches: a Highlight Cells rule that never asks for its value (or applies with none), paints nothing, needs
+		// several Undos, saves anything but a standard cellIs/containsText cfRule, or New Rule... being a dead stub.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			// Light Red Fill (FFC7CE) painted on grid cells.
+			const hot = () =>
+				inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-c')].filter((c) => getComputedStyle(c).backgroundColor === 'rgb(255, 199, 206)').length);
+			const pick = async (name) => {
+				await page.locator('button[aria-haspopup="menu"][aria-label^="Conditional Formatting"]').click();
+				await page.getByRole('menuitem', { name, exact: true }).click();
+			};
+			const dialog = page.getByTestId('cf-dialog');
+			const a = at(g, 1, 2), b = at(g, 2, 8);
+			await page.mouse.move(a.x, a.y);
+			await page.mouse.down();
+			await page.mouse.move(b.x, b.y, { steps: 4 });
+			await page.mouse.up();
+			await sleep(page, 200);
+			await pick('Clear Rules from Entire Sheet');
+			await sleep(page, 300);
+			if (await hot()) return 'Clear Rules from Entire Sheet left highlighted cells';
+			// Greater Than: the value is prompted; OK stays disabled until one is typed; Escape applies nothing.
+			await pick('Greater Than…');
+			if (!(await dialog.isVisible())) return 'Greater Than… opened no value dialog';
+			if (!(await page.getByTestId('cf-ok').isDisabled())) return 'OK enabled with no value typed';
+			await page.keyboard.press('Escape');
+			if (await dialog.count()) return 'Escape left the dialog open';
+			if (await hot()) return 'cancelled dialog still applied a rule';
+			await pick('Greater Than…');
+			await page.getByTestId('cf-value').fill('-1000000000');
+			await page.getByTestId('cf-ok').click();
+			if (!(await until(page, async () => (await hot()) > 0))) return 'Greater Than painted no highlighted cells';
+			const n = await hot();
+			await ribbon(page, 'Undo').click();
+			if (!(await until(page, async () => (await hot()) === 0))) return `one Undo left ${await hot()} of ${n} highlighted cells`;
+			await ribbon(page, 'Redo').click();
+			if (!(await until(page, async () => (await hot()) === n))) return 'Redo did not bring the rule back';
+			// Between takes two values.
+			await pick('Between…');
+			if (!(await page.getByTestId('cf-value2').isVisible())) return 'Between… shows no second value';
+			await page.getByTestId('cf-value').fill('-1000000000');
+			await page.getByTestId('cf-value2').fill('1000000000');
+			await page.getByTestId('cf-ok').click();
+			await until(page, async () => (await savedContains(page, 'xlsx', 'operator="between"')));
+			if (!(await savedContains(page, 'xlsx', 'operator="greaterThan"'))) return 'saved file has no standard cellIs greaterThan rule';
+			if (!(await savedContains(page, 'xlsx', '<formula>-1000000000</formula>'))) return 'saved cellIs formula is not the typed value';
+			if (!(await savedContains(page, 'xlsx', 'operator="between"'))) return 'saved file has no between rule';
+			// New Rule...: pick Specific text, saved as containsText.
+			await pick('New Rule…');
+			await page.getByTestId('cf-type').selectOption('text');
+			await page.getByTestId('cf-text').fill('e');
+			await page.getByTestId('cf-ok').click();
+			await until(page, async () => (await savedContains(page, 'xlsx', 'type="containsText"')));
+			if (!(await savedContains(page, 'xlsx', 'type="containsText"'))) return 'New Rule... text rule did not save as containsText';
+			await pick('Clear Rules from Entire Sheet');
+			if (!(await until(page, async () => (await hot()) === 0))) return 'Clear Rules left highlighted cells';
 			return null;
 		},
 	},
@@ -144,7 +259,7 @@ const CHECKS = [
 			await page.keyboard.press('Control+v');
 			if (!(await until(page, async () => (await dest()).join() === [src[0], src[1], src[2], src[3]].join()))) return `Ctrl+V block: dest=${JSON.stringify(await dest())}, want ${JSON.stringify(src)}`;
 			// One undo reverts the whole block.
-			await page.keyboard.press('Control+z');
+			await ribbon(page, 'Undo').click();
 			if (!(await until(page, async () => (await dest()).join() === orig.join()))) return `a single Ctrl+Z should revert the whole pasted block: orig=${JSON.stringify(orig)} dest=${JSON.stringify(await dest())}`;
 			// Keyboard cut + paste moves the block.
 			await drag(a2, b3);
@@ -163,6 +278,80 @@ const CHECKS = [
 			await sleep(page, 200);
 			await ribbon(page, 'Paste').click();
 			if (!(await until(page, async () => (await text(page, f14)) === src[0] && (await text(page, g15)) === src[3]))) return `ribbon Paste F14="${await text(page, f14)}" G15="${await text(page, g15)}"`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.paste-then-click-repaints',
+		// Catches: #679 — after a paste the grid stops repainting: clicking another cell
+		// leaves the painted selection, name box and formula bar on the paste target,
+		// and typed values go into the model but never appear on screen. The worker-side
+		// selection stays correct throughout, so this reads the PAINTED state (the
+		// .xg-outline (single-cell selections have no .xg-active), the .xfb-name box, the painted cell text), not ui.selection.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const [b2, f2, d7] = [at(g, 1, 1), at(g, 5, 1), at(g, 3, 6)];
+			const b2text = (await text(page, b2)).split('|')[0];
+			const d7text = (await text(page, d7)).split('|')[0];
+			if (!b2text) return `fixture B2 empty`;
+			if (!d7text) return `fixture D7 empty`;
+			// Copy B2, paste into F2 (the paste itself paints fine).
+			await page.mouse.click(b2.x, b2.y);
+			await sleep(page, 200);
+			await page.keyboard.press('Control+c');
+			await sleep(page, 400);
+			await page.mouse.click(f2.x, f2.y);
+			await sleep(page, 200);
+			await page.keyboard.press('Control+v');
+			if (!(await until(page, async () => (await text(page, f2)).split('|')[0] === b2text))) return `paste: F2="${await text(page, f2)}", want "${b2text}"`;
+			// Click D7: the painted selection and name box must follow the click.
+			await page.mouse.click(d7.x, d7.y);
+			if (!(await until(page, async () => (await nameBox(page)) === 'D7'))) return `after paste, clicking D7 left the name box on "${await nameBox(page)}", want D7`;
+			const box = await until(page, async () => {
+				const b = await activeBox(page);
+				return b && d7.x >= b.x - 1 && d7.x <= b.x + b.w + 1 && d7.y >= b.y - 1 && d7.y <= b.y + b.h + 1 ? b : null;
+			});
+			if (!box) return `after paste, the painted .xg-outline never moved to D7 (still ${JSON.stringify(await activeBox(page))})`;
+			// Type 99, Enter: the typed value must appear on screen, not just in the model.
+			await page.keyboard.type('99');
+			await page.keyboard.press('Enter');
+			if (!(await until(page, async () => (await text(page, d7)).split('|')[0] === '99'))) return `typed 99 into D7, screen still shows "${await text(page, d7)}" (was "${d7text}")`;
+			// The file must match the screen.
+			const saved = await savedD7(page);
+			if (saved !== '99') return `saved file has D7=${JSON.stringify(saved)}, want "99"`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.formula-commit-then-ribbon-no-reentrant-borrow',
+		// Catches: #604, a ribbon command after a formula-edit session (autocomplete Escape, click-to-reference commit) throwing wasm-bindgen's "recursive use of an object" and wedging every later command.
+		fn: async (page) => {
+			const errs = [];
+			page.on('pageerror', (e) => errs.push(String(e.stack || e).slice(0, 900)));
+			const g = await settledGrid(page);
+			const click = async (c, r, mod) => {
+				if (mod) await page.keyboard.down(mod);
+				const p = at(g, c, r);
+				await page.mouse.click(p.x, p.y);
+				await sleep(page, 150);
+				if (mod) await page.keyboard.up(mod);
+			};
+			const enter = async (c, r, f) => { await click(c, r); await page.keyboard.type(f); await page.keyboard.press('Enter'); };
+			await click(6, 1); await page.keyboard.type('Hello'); await page.keyboard.press('Tab'); await page.keyboard.type('=B2*2'); await page.keyboard.press('Enter');
+			const fs = ['=SUM(B2:B11)', '=AVERAGE(B2:D2)', '=IF(B2>1,"big","small")', '=VLOOKUP("row-3",A1:C10,2,FALSE)', '=ROUND(10/3,2)', '=CONCAT(A2,"-x")', '=1/0', '=TODAY()', '=SUMIF(B2:B11,">10")'];
+			for (let i = 0; i < fs.length; i++) await enter(6, 2 + i, fs[i]);
+			await sleep(page, 500);
+			await click(7, 3); await page.keyboard.type('=SU'); await sleep(page, 300); await page.keyboard.press('Escape');
+			await click(7, 4); await page.keyboard.type('='); await click(1, 1); await page.keyboard.type('+'); await click(2, 1); await page.keyboard.press('Enter');
+			await sleep(page, 300);
+			await click(1, 1); await click(2, 2, 'Shift'); await page.keyboard.press('Control+b');
+			await ribbon(page, 'Center').click();
+			await sleep(page, 500);
+			if (errs.length) return `page error after Center: ${errs[0]}`;
+			// The editor must not be wedged: Save still produces a workbook.
+			const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 10_000 }), ribbon(page, 'Save').click()]);
+			if (errs.length) return `page error after Save: ${errs[0]}`;
+			if (!/\.xlsx$/.test(dl.suggestedFilename())) return `Save produced "${dl.suggestedFilename()}"`;
 			return null;
 		},
 	},
@@ -187,6 +376,139 @@ const CHECKS = [
 			await page.keyboard.press('Escape');
 			await sleep(page, 400);
 			return (await text(page, d)) === origD ? null : `Escape after dblclick-edit changed "${origD}" to "${await text(page, d)}"`;
+		},
+	},
+	{
+		id: 'xlsx.formula-point-mode',
+		// Catches: clicking a cell while typing a formula ending the edit and selecting that cell (formula lost) instead of inserting its reference (#601).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const target = at(g, 12, 12), b2 = at(g, 1, 1), c2 = at(g, 2, 1), d4 = at(g, 3, 3);
+			const [vb, vc] = [await text(page, b2), await text(page, c2)];
+			const want = Number(vb) + Number(vc);
+			if (!Number.isFinite(want)) return `fixture B2/C2 not numeric: "${vb}" "${vc}"`;
+			const editing = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit')].map((e) => e.textContent).join('|'));
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=');
+			await sleep(page, 200);
+			await page.mouse.click(b2.x, b2.y);
+			await sleep(page, 200);
+			await page.keyboard.type('+');
+			await sleep(page, 200);
+			await page.mouse.click(c2.x, c2.y);
+			const live = await until(page, async () => (await editing()) === '=B2+C2');
+			if (!live) return `in-cell editor shows "${await editing()}", want =B2+C2`;
+			if ((await selection(page)) !== 'M13') return `selection moved to ${await selection(page)} while pointing, want M13`;
+			// Drag across cells makes a range reference.
+			await page.keyboard.press('Escape');
+			await sleep(page, 300);
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=SUM(');
+			await sleep(page, 200);
+			await page.mouse.move(b2.x, b2.y);
+			await page.mouse.down();
+			await page.mouse.move(d4.x, d4.y, { steps: 4 });
+			await page.mouse.up();
+			await sleep(page, 200);
+			if (!(await until(page, async () => (await editing()) === '=SUM(B2:D4'))) return `drag shows "${await editing()}", want =SUM(B2:D4`;
+			await page.keyboard.type(')');
+			await sleep(page, 200);
+			await page.keyboard.press('Enter');
+			await sleep(page, 300);
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.press('F2');
+			if (!(await until(page, async () => (await editing()) === '=SUM(B2:D4)'))) return `F2 shows "${await editing()}", want =SUM(B2:D4)`;
+			await page.keyboard.press('Escape');
+			await sleep(page, 300);
+			// Enter commits =B2+C2 computed from the pointed cells.
+			const dest = at(g, 12, 14);
+			await page.mouse.click(dest.x, dest.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=');
+			await sleep(page, 200);
+			await page.mouse.click(b2.x, b2.y);
+			await sleep(page, 200);
+			await page.keyboard.type('+');
+			await sleep(page, 200);
+			await page.mouse.click(c2.x, c2.y);
+			await sleep(page, 200);
+			await page.keyboard.press('Enter');
+			const got = await until(page, async () => (await text(page, dest)) === String(want) && String(want));
+			return got ? null : `=B2+C2 committed as "${await text(page, dest)}", want ${want}`;
+		},
+	},
+	{
+		id: 'xlsx.formula-function-autocomplete',
+		// Catches: typing =SU listing no function names, so SUM/SUMIF/SUMPRODUCT can't be picked and Tab commits instead of accepting (#601).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const target = at(g, 12, 12);
+			const list = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit-item')].map((e) => e.textContent));
+			const editing = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit')].map((e) => e.textContent).join('|'));
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=su');
+			const names = await until(page, async () => { const l = await list(); return l.length ? l : null; });
+			if (!names || !['SUM', 'SUMIF', 'SUMPRODUCT'].every((n) => names.includes(n))) return `list for =su is ${JSON.stringify(names)}, want SUM, SUMIF, SUMPRODUCT`;
+			await page.keyboard.press('ArrowDown');
+			const selected = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit-sel')].map((e) => e.textContent).join('|'));
+			const sel = await until(page, async () => (await selected()) === names[1] && names[1]) || await selected();
+			if (sel !== names[1]) return `ArrowDown highlighted "${sel}", want "${names[1]}"`;
+			await page.keyboard.press('ArrowUp');
+			await sleep(page, 200);
+			const idx = names.indexOf('SUM');
+			for (let i = 0; i < idx; i++) await page.keyboard.press('ArrowDown');
+			await sleep(page, 200);
+			await page.keyboard.press('Tab');
+			if (!(await until(page, async () => (await editing()) === '=SUM('))) return `Tab left "${await editing()}", want =SUM(`;
+			if ((await list()).length) return 'list still showing after Tab accepted a name';
+			if ((await selection(page)) !== 'M13') return `Tab moved the selection to ${await selection(page)}`;
+			await page.keyboard.press('Escape');
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.formula-arg-tooltip',
+		// Catches: typing =SUM( showing no signature tooltip, the current-argument highlight not following commas, nested calls showing the outer function, or the tooltip lingering after the call closes / Escape (#601).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const target = at(g, 12, 12);
+			const tip = () => inEl(page, 'xlsx', (el, sr) => { const t = sr.querySelector('.xg-edit-tip'); return t ? { text: t.textContent, cur: [...t.querySelectorAll('.xg-edit-arg-cur')].map((e) => e.textContent).join('|') } : null; });
+			const want = async (label, text, cur) => {
+				const ok = await until(page, async () => { const t = await tip(); return t && t.text === text && t.cur === cur ? t : null; });
+				return ok ? null : `${label}: tooltip is ${JSON.stringify(await tip())}, want ${JSON.stringify({ text, cur })}`;
+			};
+			const gone = async (label) => ((await until(page, async () => (await tip()) === null)) ? null : `${label}: tooltip still ${JSON.stringify(await tip())}`);
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=SUM(');
+			let err = await want('after =SUM(', 'SUM(number1, [number2], ...)', 'number1');
+			if (err) return err;
+			await page.keyboard.type('1,');
+			if ((err = await want('after the comma', 'SUM(number1, [number2], ...)', '[number2]'))) return err;
+			await page.keyboard.type('IF(A1,"a,)",');
+			if ((err = await want('nested IF past a string with , and )', 'IF(logical_test, [value_if_true], [value_if_false])', '[value_if_false]'))) return err;
+			await page.keyboard.type('2)');
+			if ((err = await want('after the inner ) closes', 'SUM(number1, [number2], ...)', '[number2]'))) return err;
+			await page.keyboard.type(')');
+			if ((err = await gone('after the outer )'))) return err;
+			await page.keyboard.press('Escape');
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('=ROUND(');
+			if ((err = await want('=ROUND(', 'ROUND(number, num_digits)', 'number'))) return err;
+			await page.keyboard.press('Escape');
+			if ((err = await gone('after Escape'))) return err;
+			await page.mouse.click(target.x, target.y);
+			await sleep(page, 200);
+			await page.keyboard.type('="SUM(');
+			await sleep(page, 300);
+			if ((err = await gone('inside a string literal'))) return err;
+			await page.keyboard.press('Escape');
+			return null;
 		},
 	},
 	{
@@ -224,6 +546,71 @@ const CHECKS = [
 			await ribbon(page, 'Undo').click();
 			if (!(await until(page, async () => (await text(page, c(12))) === o12 && (await text(page, c(13))) === o13))) return `one Undo left filled cells: "${await text(page, c(12))}","${await text(page, c(13))}", want "${o12}","${o13}"`;
 			if ((await text(page, c(11))) !== '3') return 'undo removed the source cells too';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.ctrl-home-end-arrow',
+		// Catches: Ctrl+Home / Ctrl+End doing nothing and Ctrl+Arrow stepping one cell instead of jumping to the data edge (#519).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			await page.mouse.click(at(g, 3, 3).x, at(g, 3, 3).y);
+			await page.keyboard.press('Control+ArrowRight');
+			let s = await until(page, async () => (await selection(page)) === 'T4' && 'T4');
+			if (s !== 'T4') return `Ctrl+Right from D4 -> ${await selection(page)}, want T4`;
+			await page.keyboard.press('Control+Home');
+			if (!(await until(page, async () => (await selection(page)) === 'A1'))) return `Ctrl+Home -> ${await selection(page)}, want A1`;
+			await page.keyboard.press('Control+End');
+			const end = await until(page, async () => { const v = await selection(page); return v && v !== 'A1' && v; });
+			if (!end || !/^T\d+$/.test(end)) return `Ctrl+End -> ${end}, want the last used cell (column T)`;
+			await page.keyboard.press('Control+ArrowUp');
+			if (!(await until(page, async () => (await selection(page)) === 'T1'))) return `Ctrl+Up from ${end} -> ${await selection(page)}, want T1`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.fill-down-right-and-formula-paste',
+		// Catches: Ctrl+D / Ctrl+R doing nothing (#520), and copy/paste of a formula cell pasting nothing instead of the formula with its relative references shifted.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const c = (col, r) => at(g, col, r);
+			const [o11, o12] = [await text(page, c(14, 11)), await text(page, c(14, 12))];
+			// Ctrl+D: 42 in the top cell of a three-cell selection fills the cells below.
+			await page.mouse.click(c(14, 10).x, c(14, 10).y);
+			await page.keyboard.type('42');
+			await page.keyboard.press('Enter');
+			await sleep(page, 200);
+			await page.mouse.click(c(14, 10).x, c(14, 10).y);
+			await page.keyboard.press('Shift+ArrowDown');
+			await page.keyboard.press('Shift+ArrowDown');
+			await sleep(page, 200); const selD = await selection(page);
+			await page.keyboard.press('Control+d');
+			if (!(await until(page, async () => (await text(page, c(14, 11))) === '42' && (await text(page, c(14, 12))) === '42'))) return `Ctrl+D (selection ${selD}): rows below = "${await text(page, c(14, 11))}","${await text(page, c(14, 12))}", want 42,42`;
+			// One undo reverts the whole fill.
+			await page.keyboard.press('Control+z');
+			if (!(await until(page, async () => (await text(page, c(14, 11))) === o11 && (await text(page, c(14, 12))) === o12))) return 'one Ctrl+Z should revert the whole Ctrl+D fill';
+			// Ctrl+R: fill right across a row selection.
+			await page.mouse.click(c(14, 10).x, c(14, 10).y);
+			await page.keyboard.press('Shift+ArrowRight');
+			await page.keyboard.press('Shift+ArrowRight');
+			await page.keyboard.press('Control+r');
+			if (!(await until(page, async () => (await text(page, c(15, 10))) === '42' && (await text(page, c(16, 10))) === '42'))) return `Ctrl+R: cells right = "${await text(page, c(15, 10))}","${await text(page, c(16, 10))}", want 42,42`;
+			// Formula copy/paste: =A2 pasted two rows down becomes =A4.
+			const [a2, a4] = [await text(page, at(g, 0, 1)), await text(page, at(g, 0, 3))];
+			if (!a2 || !a4 || a2 === a4) return `fixture A2/A4 not distinct: "${a2}" "${a4}"`;
+			await page.mouse.click(c(18, 10).x, c(18, 10).y);
+			await page.keyboard.type('=A2');
+			await page.keyboard.press('Enter');
+			await sleep(page, 300);
+			await page.mouse.click(c(18, 10).x, c(18, 10).y);
+			await sleep(page, 200);
+			await page.keyboard.press('Control+c');
+			await sleep(page, 400);
+			await page.mouse.click(c(18, 12).x, c(18, 12).y);
+			await sleep(page, 200);
+			await page.keyboard.press('Control+v');
+			const want = a4.split('|')[0];
+			if (!(await until(page, async () => (await text(page, c(18, 12))).split('|')[0] === want))) return `formula paste: source "${await text(page, c(18, 10))}" got "${await text(page, c(18, 12))}", want A4's "${want}" (A2 is "${a2}")`;
 			return null;
 		},
 	},

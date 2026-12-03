@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { CSS as EMBEDDED } from "../lazy/embedded/style.js";
 import { CSS as RIBBON } from "../lazy/ribbon/style.js";
-import { THEMES, applyTheme, resolveTheme } from "../lazy/theme.js";
+import { GRID_CSS } from "../lazy/xlsx-grid-css.js";
+import { CORE_CHROME_CSS, THEMES, applyTheme, resolveTheme } from "../lazy/theme.js";
 
 const fake = () => {
   const vars = new Map();
@@ -55,5 +56,33 @@ describe("chrome theme tokens", () => {
     for (const t of ["ink", "bg-subtle", "border", "accent", "font-sans", "radius"])
       assert.ok(EMBEDDED.includes(`--nx-${t}`), `embedded CSS does not read --nx-${t}`);
     assert.ok(THEMES.office.highlight && THEMES.quiet.highlight && THEMES.dark.highlight);
+  });
+
+  it("grid popups, tips, dropdown buttons and headers read --nx-*; the sheet surface does not", () => {
+    // Catches: Excel grid overlay chrome keeping white #fff/#fffbe6 surfaces under a dark host theme (#849).
+    for (const t of ["bg", "ink", "border", "bg-subtle", "ink-muted", "sel"])
+      assert.ok(GRID_CSS.includes(`--nx-${t}`), `grid CSS does not read --nx-${t}`);
+    assert.ok(!GRID_CSS.includes("#fffbe6;") && !/\.xg-dd\{[^}]*background:#f3f3f3/.test(GRID_CSS), "hard-coded light chrome surface");
+    const root = /\.xg-root\{[^}]*\}/.exec(GRID_CSS)[0];
+    assert.ok(!root.includes("--nx-"), "the sheet surface is document: no chrome token may reach it");
+  });
+
+  it("core (WASM-rendered) chrome is re-pointed at the tokens, and only while a theme is set", () => {
+    // Catches: the ribbon / formula bar / pptx+docx edit ribbon staying light under a dark host theme (#849).
+    for (const t of ["bg", "bg-subtle", "ink", "ink-muted", "border", "accent", "sel", "font-sans"])
+      assert.ok(CORE_CHROME_CSS.includes(`--nx-${t}`), `core chrome sheet does not read --nx-${t}`);
+    const style = { dataset: {}, remove() { root.sheet = null; } };
+    const root = { sheet: null, querySelector: () => root.sheet, append(s) { root.sheet = s; } };
+    globalThis.document = { createElement: () => style };
+    try {
+      const el = { ...fake(), shadowRoot: root };
+      applyTheme(el, "dark");
+      assert.equal(root.sheet, style);
+      assert.equal(style.textContent, CORE_CHROME_CSS);
+      applyTheme(el, null);
+      assert.equal(root.sheet, null);
+    } finally {
+      delete globalThis.document;
+    }
   });
 });

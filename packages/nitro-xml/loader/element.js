@@ -43,6 +43,7 @@ async loadFile(f,n,opts){return(await import("./lazy/load-url.js")).loadFile(thi
 async loadUrl(u,opts){return(await import("./lazy/load-url.js")).loadUrl(this,u,opts);}
 async loadBuffer(b, n = "", opts = {}) {
 try {
+if (opts.signal) (await import("./lazy/abort.js")).throwIfAborted(opts.signal);
 if (!ws()) {
 this._show(UB);
 throw ube();
@@ -52,6 +53,7 @@ this._show(UF);
 throw Object.assign(new Error(UF), { code: "unsupported_format" });
 }
 this._clr();
+this._fn = n;
 this._surf();
 this._d && this._d.dispose();
 this._d = null;
@@ -61,7 +63,7 @@ d.onError = (e) => { if (d === this._d) this._fail(e); };
 d.onChrome = (h) => {
 if (this._ch && h) this._ch.innerHTML = h;
 };
-try { await d.open(b, n, { readonly: ro }); }
+try { await d.open(b, n, { readonly: ro, signal: opts.signal }); }
 catch (e) { d.dispose(); throw e; }
 this._d = d;
 this._openingPosition = true;
@@ -71,7 +73,7 @@ if (opts.position && this.setPosition) await this.setPosition(opts.position);
 } finally { this._openingPosition = false; }
 this._tick();
 if (opts.focus || this.autofocus) this._v?.focus();
-} catch (e) { this._fail(e); throw e; }
+} catch (e) { if (!(opts.signal?.aborted && e?.name === "AbortError")) this._fail(e); throw e; }
 }
 _ok(n) {
 return !n || ok(n);
@@ -135,10 +137,12 @@ const keyEv = (type) => (e) => {
 if (!this._d) return;
 const id = KeyId[e.key];
 if (!id) return;
+const corner = e.key === "Home" || e.key === "End";
+if (corner && !((e.ctrlKey || e.metaKey) && this.localName === "nitro-xlsx")) return;
 const arrow = e.key.indexOf("Arrow") === 0 || e.key === "PageUp" || e.key === "PageDown";
 if (arrow && /nitro-(pptx|docx)/.test(this.localName)) return;
 const selectAll = (e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A");
-if (arrow || selectAll) {
+if (arrow || selectAll || corner) {
 e.preventDefault();
 e.stopPropagation();
 }
@@ -390,8 +394,7 @@ navigator.clipboard && navigator.clipboard.writeText && navigator.clipboard.writ
 this.dispatchEvent(new CustomEvent("nitro-copy", { detail: r.c, bubbles: !0 }));
 }
 if (r.p) {
-r.p.open && r.p.target && window.open(r.p.target, "_blank", "noopener,noreferrer");
-this.dispatchEvent(new CustomEvent("nitro-hyperlink", { detail: r.p, bubbles: !0 }));
+(await import("./lazy/hyperlink.js")).emit(this, r.p);
 }
 r.ui&&r.ui.find&&!op.indexOf("find")&&this.dispatchEvent(new CustomEvent("nitro-find",{detail:r.ui.find,bubbles:!0}));
 this._tick();

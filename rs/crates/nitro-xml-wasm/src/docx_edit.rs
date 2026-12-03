@@ -622,6 +622,7 @@ impl DocxState {
         let active = self.active;
         let zoom = self.zoom;
         let review_mode = self.session.review_mode;
+        let review_markup = self.session.review_markup;
         let edit = self.edit.take();
         let typing = self.typing.take();
         let clip = self.text_clip.clone();
@@ -640,6 +641,7 @@ impl DocxState {
         // flush_pending_body is a no-op when body_truncated is already false.
         let _ = next.flush_pending_body(&bytes);
         next.session.review_mode = review_mode;
+        next.session.review_markup = review_markup;
         next.edit = edit;
         next.typing = typing;
         next.text_clip = clip;

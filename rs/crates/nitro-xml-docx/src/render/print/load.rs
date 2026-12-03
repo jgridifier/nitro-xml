@@ -57,6 +57,9 @@ pub struct PrintSession {
     layout_input: Option<LayoutDocumentInput>,
     /// Review display (All / Simple / Final / Original Markup); `All` paints redlines (#628).
     pub review_mode: ReviewDisplayMode,
+    /// Paint redlines in All mode. Off until the host asks (`review.view-*`), so default and
+    /// parity renders match upstream.
+    pub review_markup: bool,
     layout_session: Option<LayoutSession>,
     pub layout_ready: bool,
     layout_complete: bool,
@@ -93,6 +96,7 @@ impl PrintSession {
         }
         let mut full = Self::open(bytes)?;
         full.review_mode = self.review_mode;
+        full.review_markup = self.review_markup;
         *self = full;
         Ok(true)
     }
@@ -128,6 +132,7 @@ impl PrintSession {
             measure_pending: Vec::new(),
             layout_input: None,
             review_mode: ReviewDisplayMode::All,
+            review_markup: false,
             layout_session: None,
             layout_ready: false,
             layout_complete: false,
@@ -191,7 +196,7 @@ impl PrintSession {
 
         let options = LayoutReviewOptions {
             review_display_mode: Some(self.review_mode),
-            markup: true,
+            markup: self.review_markup,
         };
         if self.layout_input.is_none() {
             let (input, review_notes) = prepare_layout_document_input(&self.model, options.clone());
@@ -557,6 +562,7 @@ mod incremental_layout_tests {
             measure_pending: Vec::new(),
             layout_input: None,
             review_mode: ReviewDisplayMode::All,
+            review_markup: false,
             layout_session: None,
             layout_ready: false,
             layout_complete: false,

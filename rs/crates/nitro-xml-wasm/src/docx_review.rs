@@ -118,6 +118,7 @@ impl DocxState {
         };
         if let Some(mode) = mode {
             self.session.review_mode = mode;
+            self.session.review_markup = true;
             return Some(Ok(OfficeEffect::Applied));
         }
         Some(match id {
@@ -361,5 +362,21 @@ mod tests {
             before,
             "exactly one change resolved in the saved file"
         );
+    }
+
+    #[test]
+    fn catches_markup_refresh_before_editing_breaking_later_resolution() {
+        // Catches: the frame's initial review-view refresh (viewer, no edit session) leaving the state unable to resolve changes afterwards.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/real/docx/poi-delins.docx");
+        let bytes = std::fs::read(path).unwrap();
+        let mut state = DocxState::open(&bytes).unwrap();
+        state.session.review_markup = true;
+        state.refresh_view(&bytes).expect("refresh");
+        state.ensure_edit(&bytes).expect("edit");
+        state
+            .dispatch_chrome("review.accept-all")
+            .expect("accept all");
+        assert!(state.sites().is_empty());
     }
 }

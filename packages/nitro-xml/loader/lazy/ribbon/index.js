@@ -54,6 +54,8 @@ export function mountOffice(o) {
   const app = APPS[o.format];
   const full = o.chrome !== false;
   const edit = !!o.edit;
+  let reviewView = "all";
+  let reviewDoc = null;
   const tabsSpec = tabsFor(o.format, app.unit, edit);
   const qat = edit && full ? QAT.map((x, i) => ({ ...x, k: "q:" + i })) : [];
   /** @type {Map<string, any>} control by key */
@@ -138,9 +140,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
   stage.prepend(o.el);
 
   const host = () => o.el;
-  let reviewView = "all";
   const act = (op, arg) => {
-    if (op === "review-view") reviewView = arg;
+    if (op === "cmd" && /^review\.view-/.test(arg)) reviewView = arg.slice(12);
     return host().shellAction && host().shellAction(op, arg || "");
   };
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
@@ -168,7 +169,19 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
   const ch = () => o.el._ch;
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
+  // Redlines are opt-in in the engine (parity renders stay as upstream); the Office frame turns them on per document.
+  const showRedlines = () =>
+    Promise.resolve(act("cmd", "review.view-" + reviewView)).catch((e) => {
+      // A document swapped under the call is re-armed by its own signal; anything else is real.
+      if (!/disposed/.test(String(e && e.message))) o.el._emitError && o.el._emitError(e);
+    });
+  if (o.format === "docx" && edit) o.el.addEventListener("nitro-parse-complete", showRedlines);
   function sync() {
+    // Read-only viewers are ready once a page has painted; editors unlock on `nitro-parse-complete`.
+    if (o.format === "docx" && !edit && o.el._d && o.el._d !== reviewDoc && o.el.shadowRoot?.querySelector(".dve-print-line")) {
+      reviewDoc = o.el._d;
+      showRedlines();
+    }
     skin();
     if (!full) return;
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];

@@ -390,10 +390,10 @@ export function tabsFor(format, unit, edit) {
       {
         g: "Tracking",
         big: [
-          { i: "markupAll", l: "All Markup", t: "Show insertions and deletions in each reviewer's colour", o: "review-view", a: "all", rv: "all", p: 1 },
-          { i: "markupSimple", l: "Simple Markup", t: "Show the final text with a bar beside changed lines", o: "review-view", a: "simple", rv: "simple", p: 1 },
-          { i: "markupNone", l: "No Markup", t: "Show the final text with every change applied", o: "review-view", a: "final", rv: "final", p: 1 },
-          { i: "markupOriginal", l: "Original", t: "Show the text as it was before the changes", o: "review-view", a: "original", rv: "original", p: 1 },
+          { i: "markupAll", l: "All Markup", t: "Show insertions and deletions in each reviewer's colour", o: "cmd", a: "review.view-all", rv: "all", p: 1 },
+          { i: "markupSimple", l: "Simple Markup", t: "Show the final text with a bar beside changed lines", o: "cmd", a: "review.view-simple", rv: "simple", p: 1 },
+          { i: "markupNone", l: "No Markup", t: "Show the final text with every change applied", o: "cmd", a: "review.view-final", rv: "final", p: 1 },
+          { i: "markupOriginal", l: "Original", t: "Show the text as it was before the changes", o: "cmd", a: "review.view-original", rv: "original", p: 1 },
         ],
       },
     ];

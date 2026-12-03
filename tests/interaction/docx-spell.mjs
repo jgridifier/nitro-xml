@@ -185,6 +185,43 @@ try {
 		await page.waitForFunction(() => !document.querySelector('nitro-docx').shadowRoot.querySelector('.nxs-m'), null, { timeout: 5000 });
 		await page.close();
 	});
+	await test('pptx text boxes: typed typos get squiggles, suggestion replaces the word, spellcheck=false clears', async () => {
+		const page = await ctx.newPage();
+		await page.goto(`${base}/pptx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+		await page.waitForFunction(() => !!document.querySelector('nitro-pptx')?.shadowRoot?.querySelector('.pptxv-text'), null, { timeout: 60_000 });
+		await page.waitForTimeout(800);
+		const pt = await page.evaluate(() => {
+			const nodes = [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-text')];
+			const n = nodes.find((x) => (x.textContent || '').includes('Open Office')) || nodes[1] || nodes[0];
+			const r = n.getBoundingClientRect();
+			return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+		});
+		for (let i = 0; i < 3; i++) {
+			await page.mouse.dblclick(pt.x, pt.y);
+			const ok = await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.activeElement?.tagName === 'TEXTAREA', null, { timeout: 4000 }).then(() => true, () => false);
+			if (ok) break;
+		}
+		await page.keyboard.type('xqzt reprot', { delay: 40 });
+		await page.waitForFunction(() => (document.querySelector('nitro-pptx')._nxSpell || []).some((m) => m.word === 'reprot'), null, { timeout: 30_000 });
+		const ws = await page.evaluate(() => document.querySelector('nitro-pptx')._nxSpell.map((m) => m.word));
+		want(ws.includes('reprot'), `flagged ${ws}`);
+		const pos = await page.evaluate(() => {
+			const el = document.querySelector('nitro-pptx');
+			const i = el._nxSpell.findIndex((x) => x.word === 'reprot');
+			const r = [...el.shadowRoot.querySelectorAll('.nxs-r')][i].getBoundingClientRect();
+			return { x: r.x + r.width / 2, y: r.y - 4 };
+		});
+		await page.mouse.click(pos.x, pos.y, { button: 'right' });
+		await page.waitForSelector('nitro-pptx .nxs-m button', { timeout: 20_000 });
+		const first = await page.$eval('nitro-pptx .nxs-m button', (b) => b.textContent);
+		await page.click('nitro-pptx .nxs-m button');
+		await page.waitForFunction((w) => document.querySelector('nitro-pptx').shadowRoot.textContent.includes(w), first, { timeout: 20_000 });
+		want(!(await page.evaluate(() => document.querySelector('nitro-pptx').shadowRoot.textContent.includes('reprot'))), 'reprot still present after replace');
+		await page.evaluate(() => document.querySelector('nitro-pptx').setAttribute('spellcheck', 'false'));
+		await page.evaluate(() => document.querySelector('nitro-pptx')._spellRefresh());
+		await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.nxs-r').length === 0, null, { timeout: 10_000 });
+		await page.close();
+	});
 	await test('spellcheck=false draws nothing and never fetches the dictionary', async () => {
 		const { page, dictReqs } = await open(ctx, base, () => document.querySelector('nitro-docx').setAttribute('spellcheck', 'false'));
 		await typeAtEnd(page, ' reprot teh');

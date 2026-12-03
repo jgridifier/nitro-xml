@@ -20,7 +20,7 @@ fn tok_json(t: &Token) -> Value {
 impl Handle {
     /// Returns `None` when `op` is not a spell op.
     pub(crate) fn spell_op(&mut self, op: &str, arg: &str) -> Option<Result<String, JsValue>> {
-        if !op.starts_with("spell-") && op != "docx-spell-replace" {
+        if !op.starts_with("spell-") && !matches!(op, "docx-spell-replace" | "pptx-spell-replace") {
             return None;
         }
         Some(self.spell_op_inner(op, arg))
@@ -92,8 +92,40 @@ impl Handle {
             // arg: `bid1:shown1:total1:bid2:shown2:total2:replacement` (same addressing as
             // docx-sel-replace); one undo step.
             "docx-spell-replace" => self.docx_spell_replace(arg),
+            // arg: `shapeId:off1:off2:replacement` (code-point offsets in the shape's flat text).
+            "pptx-spell-replace" => self.pptx_spell_replace(arg),
             _ => Err(bad("unknown spell op")),
         }
+    }
+
+    fn pptx_spell_replace(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        pptx.ensure_edit(&self.bytes).map_err(|e| bad(&e))?;
+        let parts: Vec<&str> = arg.rsplitn(4, ':').collect();
+        if parts.len() < 4 || parts[0].is_empty() {
+            return Ok("{}".into());
+        }
+        let (Ok(off2), Ok(off1)) = (parts[1].parse::<usize>(), parts[2].parse::<usize>()) else {
+            return Ok("{}".into());
+        };
+        let k = pptx
+            .replace_range_with_text(parts[3], off1, off2, parts[0])
+            .map_err(|e| bad(&e))?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        crate::handle::process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("k".into(), k);
+        }
+        Ok(payload.to_string())
     }
 
     fn docx_spell_replace(&mut self, arg: &str) -> Result<String, JsValue> {

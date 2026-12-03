@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 /**
- * Docx spelling squiggles (#685; lazy, off the first-load budget).
+ * Docx and pptx spelling squiggles (#685; lazy, off the first-load budget).
  *
  * A read-only overlay: it reads the painted text, asks Rust (`spell-check` / `spell-tokens`) or a
  * host `spellchecker` which words are wrong, and draws red wavy underlines in a layer that is not
@@ -48,6 +48,7 @@ export function attach(el) {
   layer.part = "spell";
   v.appendChild(layer);
 
+  const pptx = el.tagName === "NITRO-PPTX";
   let engaged = false;
   let dictState = 0; // 0 none, 1 loading, 2 ready, 3 failed
   let timer = 0;
@@ -70,7 +71,8 @@ export function attach(el) {
     const msg = await d._request("sa", () => d._worker.postMessage({ type: "sa", op, arg: String(arg) }));
     return JSON.parse(msg.result || "{}");
   };
-  const plain = (s) => s.replace(/\n/g, "");
+  // docx: the line-break separator is virtual; pptx: "\n" between paragraphs is a real counted char.
+  const plain = (s) => (pptx ? s : s.replace(/\n/g, ""));
   const cpLen = (s) => {
     let n = 0;
     for (const _ of s) n++;
@@ -95,7 +97,31 @@ export function attach(el) {
   };
 
   /** Painted paragraphs near the viewport: [{ bid, text, segs:[{ node, start }] }] (UTF-16 offsets). */
+  /** pptx: one paragraph per text shape; the shape's flat text joins its paragraphs with a real "\n". */
+  const visiblePptxParas = () => {
+    const vp = dom.getBoundingClientRect();
+    const out = [];
+    for (const shape of dom.querySelectorAll('[data-pptx-kind="text"], [data-pptx-kind="shape"]')) {
+      const id = shape.dataset.elementId;
+      const sr0 = shape.getBoundingClientRect();
+      if (!id || sr0.bottom < vp.top - MARGIN_PX || sr0.top > vp.bottom + MARGIN_PX) continue;
+      const p = { bid: id, text: "", segs: [], near: true };
+      shape.querySelectorAll(".pptxv-para").forEach((para, i) => {
+        if (i) p.text += "\n";
+        for (const sp of para.querySelectorAll("span")) {
+          const n = sp.firstChild;
+          if (sp.hasAttribute("data-pptx-bullet-marker") || !n || n.nodeType !== 3 || !n.data) continue;
+          p.segs.push({ node: n, start: p.text.length });
+          p.text += n.data;
+        }
+      });
+      if (p.text.trim()) out.push(p);
+    }
+    return out.slice(0, MAX_PARAS_PER_PASS);
+  };
+
   const visibleParas = () => {
+    if (pptx) return visiblePptxParas();
     const vp = dom.getBoundingClientRect();
     const top = vp.top - MARGIN_PX;
     const bottom = vp.bottom + MARGIN_PX;
@@ -266,7 +292,9 @@ export function attach(el) {
     const total = cpLen(plain(m.text));
     const s = cpLen(plain(m.text.slice(0, m.start)));
     const e = cpLen(plain(m.text.slice(0, m.end)));
-    await el.shellAction("docx-spell-replace", `${m.bid}:${s}:${total}:${m.bid}:${e}:${total}:${word}`);
+    word = word.replace(/:/g, "");
+    if (pptx) await el.shellAction("pptx-spell-replace", `${m.bid}:${s}:${e}:${word}`);
+    else await el.shellAction("docx-spell-replace", `${m.bid}:${s}:${total}:${m.bid}:${e}:${total}:${word}`);
     cache.clear();
     schedule(0);
   };
@@ -345,7 +373,7 @@ export function attach(el) {
   /** F7: caret to the next flagged word after the caret (wrapping), scrolled into view, suggestions open. */
   const nextIssue = async () => {
     if (!enabled() || !marks.length) return false;
-    const r = await el.shellAction("docx-caret", "");
+    const r = await el.shellAction(pptx ? "pptx-caret" : "docx-caret", "");
     const k = r && r.k;
     const ci = k ? order.indexOf(k[0]) : -1;
     const cc = k ? k[1] | 0 : 0;
@@ -356,7 +384,7 @@ export function attach(el) {
     const m = marks.find(after) || marks[0];
     const total = cpLen(plain(m.text));
     const end = cpLen(plain(m.text.slice(0, m.end)));
-    await el.shellAction("docx-caret", `${m.bid}:${end}:${total}`);
+    await el.shellAction(pptx ? "pptx-caret" : "docx-caret", pptx ? `${m.bid}:${end}` : `${m.bid}:${end}:${total}`);
     const q = m.rects[0];
     const dr = dom.getBoundingClientRect();
     if (q.ct < dr.top + 40 || q.cb > dr.bottom - 40) dom.scrollTop += q.ct - dr.top - dr.height / 3;

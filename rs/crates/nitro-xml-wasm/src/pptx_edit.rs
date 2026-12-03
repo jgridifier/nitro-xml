@@ -491,6 +491,17 @@ impl PptxState {
         off2: usize,
         ch: char,
     ) -> Result<serde_json::Value, String> {
+        self.replace_range_with_text(shape_id, off1, off2, &ch.to_string())
+    }
+
+    /// Replace the code-point range with `insert` as one undo step (typing and spelling fixes).
+    pub(crate) fn replace_range_with_text(
+        &mut self,
+        shape_id: &str,
+        off1: usize,
+        off2: usize,
+        insert: &str,
+    ) -> Result<serde_json::Value, String> {
         let slide = self
             .edit
             .as_ref()
@@ -504,8 +515,9 @@ impl PptxState {
         let to = off1.max(off2).min(cps.len());
         let new_text: String = cps[..from]
             .iter()
-            .chain(std::iter::once(&ch))
-            .chain(&cps[to..])
+            .copied()
+            .chain(insert.chars())
+            .chain(cps[to..].iter().copied())
             .collect();
         let spec = serde_json::json!({
             "command": "setShapeText",
@@ -514,7 +526,7 @@ impl PptxState {
             "text": new_text,
         });
         self.apply_raw_edit(&spec.to_string())?;
-        let new_offset = from + 1;
+        let new_offset = from + insert.chars().count();
         self.text_caret = Some(crate::pptx::PptxTextCaret {
             shape_id: shape_id.to_owned(),
             offset: new_offset,

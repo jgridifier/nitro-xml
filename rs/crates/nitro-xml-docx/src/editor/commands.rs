@@ -202,7 +202,7 @@ impl DocxCommandSurface {
         caret_run: usize,
     ) -> Result<(), EditError> {
         if !self.registry.is_enabled(id) {
-            return Err(EditError::unsupported(id));
+            return Err(self.registry.unsupported_error(id));
         }
         self.last_command = Some(id.to_string());
 

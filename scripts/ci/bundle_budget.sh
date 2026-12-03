@@ -10,6 +10,7 @@
 # and ask Jared (or the Chief of Staff's gh login) to keep `bundle-budget` in required checks.
 # Agents never edit .github/workflows/.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/skip-if-docs-only.sh"
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 

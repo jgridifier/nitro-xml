@@ -40,6 +40,9 @@ set +e
 rc=$?
 set -e
 
+echo "spellcheck: size gate (lazy dictionary and overlay)"
+node tests/spellcheck/size_check.mjs || rc=1
+
 echo "spellcheck: docx squiggles e2e (#685: typed text, suggestions, Ignore All, host hook, spellcheck=false)"
 ( cd tests/interaction && bun ./docx-spell.mjs ) || rc=1
 

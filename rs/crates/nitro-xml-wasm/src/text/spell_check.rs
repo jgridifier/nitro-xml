@@ -335,3 +335,41 @@ mod tests {
         assert!(SpellChecker::default().check("zzzz qqqq").is_empty());
     }
 }
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn real_dictionary() -> SpellChecker {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../packages/nitro-xml/loader/lazy/dict/en-US.txt"
+        );
+        let mut s = SpellChecker::default();
+        s.load_words(&std::fs::read_to_string(path).expect("en-US word list"));
+        s
+    }
+
+    #[test]
+    fn check_pass_over_twenty_pages_stays_under_budget() {
+        // Catches: a quadratic or allocation-heavy check pass making typing sluggish on a 20-page document
+        let d = real_dictionary();
+        let para =
+            "The quarterly report was received on time but the recieved figures were not final. ";
+        let page: String = para.repeat(40); // ~3400 chars, ~600 words per page
+        let pages: Vec<String> = (0..20).map(|_| page.clone()).collect();
+        let t = Instant::now();
+        let n: usize = pages.iter().map(|p| d.check(p).len()).sum();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(n, 20 * 40, "one typo per sentence");
+        // 30 ms is the issue's budget (release build); the debug test build gets 5x headroom
+        // because it is unoptimised, so this still fails on an accidental O(n^2) pass.
+        let budget = if cfg!(debug_assertions) { 150.0 } else { 30.0 };
+        assert!(
+            ms < budget,
+            "20-page check pass took {ms:.1} ms (budget {budget} ms)"
+        );
+        eprintln!("20-page check pass: {ms:.2} ms");
+    }
+}

@@ -25,6 +25,11 @@ assert.equal(react.sideEffects, false);
 cd "$ROOT/packages/nitro-xml-react"
 npm run test
 
+# Catches: loader host-API types regressing (#681) — the strict-TS fixture in
+# loader/test must type-check (tsc comes from the workspace root install,
+# hoisted from @nitro-xml/react's typescript devDependency).
+(cd "$ROOT/packages/nitro-xml" && npm run test:types)
+
 cd "$ROOT"
 bash scripts/ci/bundle_budget.sh
 

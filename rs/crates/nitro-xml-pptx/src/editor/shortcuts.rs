@@ -50,6 +50,12 @@ pub const SHORTCUTS: &[Shortcut] = &[
         global: false,
     },
     Shortcut {
+        keys: &["Mod+M"],
+        label: "New Slide",
+        command: "insert.slide",
+        global: false,
+    },
+    Shortcut {
         keys: &["Delete", "Backspace"],
         label: "Delete",
         command: "home.delete",
@@ -173,6 +179,32 @@ pub fn find_shortcut(event: &KeyEvent, mac: bool) -> Option<ShortcutMatch> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catches_ctrl_m_new_slide_and_ctrl_d_duplicate() {
+        // Catches: Ctrl+M / Ctrl+D missing from the pptx editor shortcut table, so the
+        // headless/API shortcut path never dispatches insert.slide / home.duplicate (#527).
+        let new_slide = KeyEvent {
+            key: "m".into(),
+            code: Some("KeyM".into()),
+            ctrl: true,
+            meta: false,
+            shift: false,
+            alt: false,
+        };
+        let m = find_shortcut(&new_slide, false).expect("match");
+        assert_eq!(m.command, "insert.slide");
+        let dup = KeyEvent {
+            key: "d".into(),
+            code: Some("KeyD".into()),
+            ctrl: true,
+            meta: false,
+            shift: false,
+            alt: false,
+        };
+        let m = find_shortcut(&dup, false).expect("match");
+        assert_eq!(m.command, "home.duplicate");
+    }
 
     #[test]
     fn catches_delete_key_maps_to_home_delete() {

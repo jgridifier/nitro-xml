@@ -119,9 +119,52 @@ async function placeCaret(page, format) {
 		return { x: r.x + r.width / 2, y: r.y + r.height / 2, dbl: true };
 	}, format);
 	if (!point) throw new Error('no text target');
-	if (point.dbl) await page.mouse.dblclick(point.x, point.y);
-	else await page.mouse.click(point.x, point.y);
+	if (point.dbl) {
+		// Wait for edit mode to actually engage (word selection highlight painted and the input
+		// proxy focused; the caret bar stays hidden while a word is selected) instead of a fixed
+		// sleep; re-dblclick if it has not engaged, since a click under load can be dropped (#860).
+		for (let attempt = 0; attempt < 3; attempt++) {
+			await page.mouse.dblclick(point.x, point.y);
+			if (await editEngaged(page, format, 4_000)) return;
+		}
+		throw new Error('edit mode did not engage after double-click');
+	}
+	await page.mouse.click(point.x, point.y);
 	await page.waitForTimeout(350);
+}
+
+async function editEngaged(page, format, timeout) {
+	const tag = format === 'docx' ? 'nitro-docx' : 'nitro-pptx';
+	return page
+		.waitForFunction(
+			(tag) => {
+				const sr = document.querySelector(tag)?.shadowRoot;
+				return !!sr && sr.querySelectorAll('.nxph-r').length > 0 && sr.activeElement?.tagName === 'TEXTAREA';
+			},
+			tag,
+			{ timeout },
+		)
+		.then(() => true, () => false);
+}
+
+/** Type MARK; if it never reaches save(), re-engage edit mode and type again (pptx only). */
+async function typeMark(page, format) {
+	await page.keyboard.type(MARK, { delay: 40 });
+	if (format !== 'pptx') return;
+	const landed = async () => {
+		const end = Date.now() + 3_000;
+		while (Date.now() < end) {
+			try {
+				if (stateOf(format, await packageBytes(page, format)).present) return true;
+			} catch {}
+			await page.waitForTimeout(200);
+		}
+		return false;
+	};
+	for (let attempt = 0; attempt < 2 && !(await landed()); attempt++) {
+		await placeCaret(page, format);
+		await page.keyboard.type(MARK, { delay: 40 });
+	}
 }
 
 async function findButton(page, names) {
@@ -201,11 +244,16 @@ async function editDemo(page, base, demo, shotDir) {
 	);
 	await page.waitForTimeout(500);
 	await shot(page, join(shotDir, `${id}-before.png`));
+	if (demo.format === 'docx' && demo.mode === 'full') {
+		// Catches: #526, the Home > Styles gallery rendering five identical unlabeled glyphs.
+		const labels = await page.locator('.ox [role=group][aria-label=Styles] .rb.gal').allInnerTexts();
+		if (labels.join('|') !== 'Normal|Title|Heading 1|Heading 2|Heading 3') return `Styles gallery labels wrong: ${labels.join('|')}`;
+	}
 	const before = stateOf(demo.format, await packageBytes(page, demo.format));
 	if (before.present) return `${MARK} already in the sample`;
 
 	await placeCaret(page, demo.format);
-	await page.keyboard.type(MARK, { delay: 40 });
+	await typeMark(page, demo.format);
 	await waitState(page, demo.format, (s) => s.present, 'typed text missing from save()');
 	await clickButton(page, ['Bold']);
 	const styled = await waitState(page, demo.format, (s) => s.present && s.bold, 'bold did not mark the typed run');

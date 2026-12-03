@@ -424,12 +424,13 @@ import { initCore, defineNitroDocx } from 'nitro-xml/loader';
 await initCore({ fontSource: false });
 defineNitroDocx();
 const viewer = document.querySelector('nitro-docx');
-viewer.addEventListener('nitro-hyperlink', event => {
+viewer?.addEventListener('nitro-hyperlink', event => {
   const { href, text } = event.detail;
   // Display a host-owned confirmation or route internally; Nitro never opens it.
-  document.querySelector('#link-preview').textContent = `${text}: ${href}`;
+  const preview = document.querySelector('#link-preview');
+  if (preview) preview.textContent = `${text}: ${href}`;
 });
-await viewer.loadUrl('/documents/report.docx');
+await viewer?.loadUrl('/documents/report.docx');
 ```
 
 **Breaking change:** `nitro-hyperlink: CustomEvent<{ href: string; text: string }>`

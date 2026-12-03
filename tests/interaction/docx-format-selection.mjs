@@ -57,6 +57,18 @@ try {
 		return zipEntries(bytes)['word/document.xml']().toString('utf8');
 	};
 
+	/** Poll `fn` until it returns a truthy value (or timeout); returns the last value. */
+	const until = async (fn, ms = 10_000) => {
+		const end = Date.now() + ms;
+		let v;
+		while (Date.now() < end) {
+			v = await fn();
+			if (v) return v;
+			await page.waitForTimeout(100);
+		}
+		return v;
+	};
+
 	const point = await page.evaluate(() => {
 		const sr = document.querySelector('nitro-docx').shadowRoot;
 		const lines = [...sr.querySelectorAll('.dve-print-line')];
@@ -85,14 +97,16 @@ try {
 	});
 	if (!word) throw new Error('no "sample" word in the first view');
 	await page.mouse.dblclick(word.x, word.y);
-	await page.waitForTimeout(350);
+	const selected = await until(() => page.evaluate(() => {
+		const el = document.querySelector('nitro-docx');
+		return !!(el._nxSel && el._nxSel.text === 'sample');
+	}));
+	check(selected, 'double-click did not select the word "sample" within 10s');
 	// Ctrl+C copies just the selected word, not the paragraph.
 	await page.keyboard.press('Control+c');
-	await page.waitForTimeout(300);
-	const copied = await page.evaluate(() => navigator.clipboard.readText());
+	const copied = await until(() => page.evaluate(() => navigator.clipboard.readText())) || '';
 	check(copied === 'sample', `Ctrl+C on a selected word should copy "sample", got ${JSON.stringify(copied)}`);
 	await page.keyboard.press('Control+b');
-	await page.waitForTimeout(500);
 	// Runs of the paragraph: which text is bold.
 	const boldText = async (tag) => {
 		const xml = await docXml();
@@ -101,17 +115,22 @@ try {
 		const runs = [...para.matchAll(/<w:r>(.*?)<\/w:r>|<w:r [^>]*>(.*?)<\/w:r>/gs)].map((m) => m[1] ?? m[2]);
 		return runs.filter((r) => /<w:b\/>|<w:b w:val="(1|true)"\/>/.test(r)).map((r) => [...r.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map((m) => m[1]).join('')).join('|');
 	};
-	let bold = await boldText();
-	check(bold && bold.trim() === 'sample', `Ctrl+B on a selected word should bold only "sample", got bold text: ${JSON.stringify(bold)}`);
+	// Poll the saved document until `want(bold)` holds (the edit is async); returns the last bold text seen.
+	const boldUntil = async (want) => {
+		let last = null;
+		await until(async () => ((last = await boldText()), want(last)));
+		return last;
+	};
+	const isWord = (b) => !!b && b.trim() === 'sample';
+	let bold = await boldUntil(isWord);
+	check(isWord(bold), `Ctrl+B on a selected word should bold only "sample", got bold text: ${JSON.stringify(bold)}`);
 	// Ctrl+B again toggles the selection off; Ctrl+Z restores bold in one step.
 	await page.keyboard.press('Control+b');
-	await page.waitForTimeout(500);
-	bold = await boldText();
+	bold = await boldUntil((b) => !b);
 	check(!bold, `second Ctrl+B should clear bold on the selection, got ${JSON.stringify(bold)}`);
 	await page.keyboard.press('Control+z');
-	await page.waitForTimeout(500);
-	bold = await boldText();
-	check(bold && bold.trim() === 'sample', `one Ctrl+Z should undo the second toggle, got ${JSON.stringify(bold)}`);
+	bold = await boldUntil(isWord);
+	check(isWord(bold), `one Ctrl+Z should undo the second toggle, got ${JSON.stringify(bold)}`);
 } finally {
 	await browser.close();
 	server.close();

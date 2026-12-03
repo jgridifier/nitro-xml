@@ -183,6 +183,7 @@ pub fn read_package_with_opts(
         context: Some(&drawings),
     }
     .parse_container_consuming(body, opts.max_hard_page_breaks, opts.max_blocks);
+    nitro_xml_opc::opc::cancel::checkpoint()?;
 
     let settings_xml = pkg.take_text("word/settings.xml")?;
 
@@ -581,6 +582,10 @@ impl<'a> ParseState<'a> {
         let mut truncated = false;
         let mut capped = false;
         for node in nodes {
+            // Cooperative cancel: stop between blocks; the caller's checkpoint reports it.
+            if nitro_xml_opc::opc::cancel::checkpoint().is_err() {
+                break;
+            }
             if max_blocks.is_some_and(|max| blocks.len() >= max) {
                 truncated = true;
                 capped = true;

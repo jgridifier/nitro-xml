@@ -74,7 +74,9 @@ this._viewerReloadAttempted = false;
 this._editRecoveryAttempted = false;
 this._journal = null;
 checkInputSize(u8.byteLength);
-const opened = await this._openBytes(u8, n, opts);
+const opened = opts.signal
+? await (await import("./lazy/abort.js")).withAbort(this, opts.signal, () => this._openBytes(u8, n, opts))
+: await this._openBytes(u8, n, opts);
 if (!this._ro && /\.(pptx|pptm|potx|potm)$/i.test(n)) await this._ej();
 if (this._ro) {
 void this._ensureOriginalBytes().catch((error) => this.onError?.(error));
@@ -183,7 +185,7 @@ this._events.flushNow();
 for (const [, p] of this._pending) p.reject(new Error("document disposed"));
 this._pending.clear();
 try{this._worker.postMessage({type:"dispose"});}catch{}
-if (this._fatalError) this._worker?.terminate();
+if (this._fatalError || this._aborted) this._worker?.terminate();
 else takePrewarmedWorker(this._worker);
 this._worker=null;
 }
@@ -207,16 +209,19 @@ this._nodes,
 if (valuesHolder.values) {
 const values = valuesHolder.values;
 await this._request("layout-acked", () => {
-this._worker.postMessage({ type: "layout-results", values }, [values.buffer]);
+this._worker.postMessage({ type: "layout-results", values, gen: this._layoutGen }, [values.buffer]);
 });
 }
 return n;
 }
-_queueLayout(layoutReqs, layoutCount) {
+_queueLayout(layoutReqs, layoutCount, gen) {
 if (!layoutCount || !layoutReqs) {
 this._pendingLayoutReqs = null;
 return;
 }
+// Only the newest take is answerable.
+if (gen !== undefined && gen < (this._layoutGen | 0)) return;
+this._layoutGen = gen;
 this._pendingLayoutReqs = packLayoutReqs(
 layoutReqs.nodes,
 layoutReqs.kinds,
@@ -239,10 +244,6 @@ if (msg.type === "geometry-commits") {
 if (this._journal && !this._replayingJournal) {
 for (const spec of msg.commits) this._journal.append({ spec });
 }
-return;
-}
-if (msg.type === "progress") {
-this.onProgress?.(msg);
 return;
 }
 if (msg.type === "error") {

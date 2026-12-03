@@ -1,26 +1,17 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
-## Unreleased
-
-- **`@nitro-xml/react` dirty tracking via `nitro-change`** (Part of #548):
-  - `<nitro-docx>`, `<nitro-xlsx>`, and `<nitro-pptx>` dispatch the existing
-    bubbling, composed `nitro-change` `CustomEvent<{ dirty: boolean }>` on
-    every `dirty` flip (`true` on first edit, `false` after `save()` or undo
-    that returns the package to its last-saved bytes via the hash probe).
-    Never fires on load, reload, scroll, zoom, selection, mode toggle, or
-    clean `save()`.
-  - `@nitro-xml/react`: `<NitroViewer>` adds `onDirtyChange?: (dirty: boolean) => void`
-    (wired to `nitro-change`, listener removed on unmount) and `NitroViewerHandle`
-    adds `isDirty(): boolean` (reads the element's live `dirty` getter; `false`
-    before load).
-  - Docs & types: `ShellViewerElement` JSDoc updated in `loader/index.d.ts`;
-    Host API docs updated in `packages/nitro-xml/README.md`,
-    `packages/nitro-xml/loader/README.md`, and `packages/nitro-xml-react/README.md`
-    (autosave + `beforeunload` examples).
-
-
 ## 0.3.0 — upcoming
+
+- **`nitro-edit`** event and React `onEdit`: debounced (350 ms) typed payload `{format, kind, target}` (xlsx sheet + range, docx paragraph range, pptx slide + shapeId); no values, silent on load/selection/`reload()` (#755).
+
+- **New packages** (not yet published; every package shares the 0.3.0 version
+  and passes the same dry-run gates, `scripts/ci/npm_pack_check.mjs` and
+  `scripts/ci/pypi_build_dry_run.sh`): `@nitro-xml/node`, `@nitro-xml/server`,
+  `@nitro-xml/vue`, `@nitro-xml/angular`, `@nitro-xml/svelte`, and the
+  `nitro-xml` on PyPI wheel (`import nitro_xml`). `nitro-xml`,
+  `@nitro-xml/react`, the Rust workspace crates and the Python wheel all move
+  to 0.3.0 (#761).
 
 - **Breaking:** `nitro-hyperlink` now bubbles and is `composed`, and its detail
   changes. Before (0.2.0): `{ target?: string, location?: string, open: boolean,

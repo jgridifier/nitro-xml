@@ -2,7 +2,7 @@
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
 use nitro_xml_docx::edit::host::DocxHost;
-use nitro_xml_docx::edit::{join_paragraph, text::delete_text};
+use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
 use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
 
@@ -190,12 +190,13 @@ impl DocxState {
         ctrl: bool,
         meta: bool,
         alt: bool,
+        shift: bool,
     ) -> Result<KeyOutcome, String> {
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
         let known = printable
             || matches!(
                 key,
-                "Backspace" | "Delete" | "Enter" | "ArrowLeft" | "ArrowRight"
+                "Backspace" | "Delete" | "Enter" | "ArrowLeft" | "ArrowRight" | "Tab"
             );
         if ctrl || meta || alt || !known {
             return Ok(KeyOutcome::Ignored);
@@ -203,6 +204,10 @@ impl DocxState {
         let Some((bi, off, text)) = self.caret_paragraph() else {
             return Ok(KeyOutcome::Ignored);
         };
+        let in_list = self
+            .edit
+            .as_ref()
+            .is_some_and(|e| paragraph_list(&e.session.host, bi).is_some());
         let prev_para = |s: &Self| s.paragraph_before(bi);
         let next_para = |s: &Self| s.paragraph_after(bi);
         let (kind, spec, caret): (&str, Option<serde_json::Value>, (usize, usize)) = match key {
@@ -226,12 +231,35 @@ impl DocxState {
                 };
                 ("", None, to)
             }
-            "Enter" => (
+            // Word: Tab at the start of a list item demotes it, Shift+Tab promotes it anywhere in
+            // the item; elsewhere Tab is not an editor key.
+            "Tab" if in_list && (shift || off == 0) => (
                 "",
+                Some(serde_json::json!({
+                    "command": "changeListLevel", "blockIndex": bi,
+                    "delta": if shift { -1 } else { 1 },
+                })),
+                (bi, off),
+            ),
+            "Tab" => return Ok(KeyOutcome::Ignored),
+            // Enter on an empty list item ends the list (one level up when nested).
+            "Enter" if in_list && text.is_empty() => (
+                "",
+                Some(serde_json::json!({ "command": "exitListItem", "blockIndex": bi })),
+                (bi, 0),
+            ),
+            "Enter" => (
+                "ins",
                 Some(serde_json::json!({
                     "command": "splitParagraph", "blockIndex": bi, "offset": off,
                 })),
                 (bi + 1, 0),
+            ),
+            // Backspace at the start of a list item removes the bullet before joining.
+            "Backspace" if in_list && off == 0 => (
+                "",
+                Some(serde_json::json!({ "command": "removeList", "blockIndex": bi })),
+                (bi, 0),
             ),
             "Backspace" if off > 0 => {
                 let start = prev_boundary(&text, off);
@@ -382,11 +410,54 @@ impl DocxState {
         }
     }
 
+    /// View block id for host block `bi`. `refresh_view` re-opens the saved bytes,
+    /// which re-numbers blocks (`p7` instead of `p6-s1`), so view lookups use
+    /// `session.model.blocks` when it matches `host.blocks` in length.
+    fn view_block_id(&self, bi: usize) -> String {
+        let edit_len = self.edit.as_ref().map(|e| e.session.host.blocks.len());
+        if edit_len == Some(self.session.model.blocks.len()) {
+            if let Some(id) = self
+                .session
+                .model
+                .blocks
+                .get(bi)
+                .and_then(|b| b.get("id"))
+                .and_then(|v| v.as_str())
+            {
+                return id.to_owned();
+            }
+        }
+        self.block_id(bi)
+    }
+
+    pub(crate) fn block_index_from_view(&self, bid: &str) -> Option<usize> {
+        let edit = self.edit.as_ref()?;
+        let is_para = |b: &Value| b.get("type").and_then(|t| t.as_str()) == Some("paragraph");
+        if self.session.model.blocks.len() == edit.session.host.blocks.len() {
+            if let Some(bi) = self
+                .session
+                .model
+                .blocks
+                .iter()
+                .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid) && is_para(b))
+            {
+                if edit.session.host.blocks.get(bi).is_some_and(is_para) {
+                    return Some(bi);
+                }
+            }
+        }
+        edit.session
+            .host
+            .blocks
+            .iter()
+            .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid) && is_para(b))
+    }
+
     /// `[block id, chars before the caret, chars in the paragraph]` for the loader's caret overlay.
     pub fn caret_json(&mut self) -> Option<serde_json::Value> {
         let (bi, off, text) = self.caret_paragraph()?;
         Some(serde_json::json!([
-            self.block_id(bi),
+            self.view_block_id(bi),
             text[..off].chars().count(),
             text.chars().count()
         ]))
@@ -409,13 +480,10 @@ impl DocxState {
         shown_before: usize,
         shown_total: usize,
     ) -> bool {
-        let Some(edit) = self.edit.as_ref() else {
+        let Some(bi) = self.block_index_from_view(block_id) else {
             return false;
         };
-        let Some(bi) = edit.session.host.blocks.iter().position(|b| {
-            b.get("id").and_then(|v| v.as_str()) == Some(block_id)
-                && b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-        }) else {
+        let Some(edit) = self.edit.as_ref() else {
             return false;
         };
         let text = paragraph_text(&edit.session.host.blocks[bi]);
@@ -435,11 +503,8 @@ impl DocxState {
 
     /// Convert a view position `(block_id, shown_before, shown_total)` to `(block_index, byte_offset)`.
     fn view_to_block(&self, bid: &str, shown: usize, total: usize) -> Option<(usize, usize)> {
+        let bi = self.block_index_from_view(bid)?;
         let edit = self.edit.as_ref()?;
-        let bi = edit.session.host.blocks.iter().position(|b| {
-            b.get("id").and_then(|v| v.as_str()) == Some(bid)
-                && b.get("type").and_then(|t| t.as_str()) == Some("paragraph")
-        })?;
         let text = paragraph_text(&edit.session.host.blocks[bi]);
         let n = text.chars().count();
         let chars = shown.saturating_sub(total.saturating_sub(n)).min(n);
@@ -530,7 +595,7 @@ impl DocxState {
             .map(|e| e.session.history.done().len())
             .unwrap_or(0);
         self.delete_range(start, end)?;
-        let outcome = self.type_key(key, false, false, false).ok()?;
+        let outcome = self.type_key(key, false, false, false, false).ok()?;
         if !matches!(outcome, KeyOutcome::Edited) {
             return self.caret_json();
         }
@@ -1017,5 +1082,126 @@ fn canonical_command(id: &str) -> &str {
         "home.shrink-font" => "shrink-font",
         "home.font-color" => "font-color",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn doc_state() -> DocxState {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/pages_10.docx");
+        let bytes = std::fs::read(&path).expect("pages_10.docx fixture");
+        let mut state = DocxState::open(&bytes).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        // Caret mid-paragraph: the first paragraph is "Page 1 seed=4".
+        state.set_caret(0, 7);
+        state
+    }
+
+    fn type_keys(state: &mut DocxState, keys: &[&str]) {
+        for k in keys {
+            assert_eq!(
+                state
+                    .type_key(k, false, false, false, false)
+                    .expect("type_key"),
+                KeyOutcome::Edited,
+                "key {k} should edit"
+            );
+        }
+    }
+
+    fn done_len(state: &DocxState) -> usize {
+        state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .history
+            .done()
+            .len()
+    }
+
+    fn para_texts(state: &DocxState) -> Vec<String> {
+        state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("paragraph"))
+            .map(paragraph_text)
+            .collect()
+    }
+
+    fn can_undo(state: &DocxState) -> bool {
+        state.edit.as_ref().expect("edit").session.can_undo()
+    }
+
+    #[test]
+    fn catches_paste_across_enter_splitting_undo_into_three_steps() {
+        // Catches: pasting `hello\nworld` into a docx recording 3 undo steps (insert
+        // "hello", splitParagraph, insert "world") instead of one, so one Ctrl+Z
+        // removes only "world" (#714).
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        type_keys(
+            &mut state,
+            &["h", "e", "l", "l", "o", "Enter", "w", "o", "r", "l", "d"],
+        );
+        assert_eq!(done_len(&state), 1);
+        let after = para_texts(&state);
+        assert_eq!(after[0], "Page 1 hello");
+        assert_eq!(after[1], "worldseed=4");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
+    }
+
+    #[test]
+    fn catches_paste_with_two_breaks_splitting_undo() {
+        // Catches: pasting `a\nb\nc` (two paragraph breaks) recording 5 undo steps
+        // instead of one, so one Ctrl+Z removes only "c" (#714).
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        type_keys(&mut state, &["a", "Enter", "b", "Enter", "c"]);
+        assert_eq!(done_len(&state), 1);
+        let pasted = para_texts(&state);
+        assert_eq!(&pasted[..3], ["Page 1 a", "b", "cseed=4"]);
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
+        state.dispatch_chrome("edit.redo").expect("redo");
+        assert_eq!(&para_texts(&state)[..3], ["Page 1 a", "b", "cseed=4"]);
+        assert_eq!(done_len(&state), 1);
+    }
+
+    #[test]
+    fn catches_lone_enter_undoing_as_more_than_one_step() {
+        // Catches: a single Enter keypress recording anything other than one undo
+        // step, and Enter at a paragraph boundary splitting the typing run (#714).
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        type_keys(&mut state, &["Enter"]);
+        assert_eq!(done_len(&state), 1);
+        assert_eq!(para_texts(&state)[0], "Page 1 ");
+        assert_eq!(para_texts(&state)[1], "seed=4");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
+
+        // Enter at the start of the paragraph: still one step, undo restores.
+        state.set_caret(0, 0);
+        type_keys(&mut state, &["Enter"]);
+        assert_eq!(done_len(&state), 1);
+        assert_eq!(para_texts(&state)[0], "");
+        assert_eq!(para_texts(&state)[1], "Page 1 seed=4");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
     }
 }

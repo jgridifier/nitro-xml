@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 import {
+UNSUPPORTED_BROWSER_MESSAGE as UB,
+UNSUPPORTED_FORMAT_MESSAGE as UF,
 viewerOpenErrorMessage as openMsg,
 isSupportedExtension as ok,
 ACCEPT,
@@ -9,6 +11,7 @@ prewarmWorker as pw,
 wasmSupported as ws,
 unsupportedBrowserError as ube,
 } from "./bootstrap.js";
+import { WorkerDocument as WD } from "./worker-host.js";
 import { EventKind as EK, KeyId } from "./events.js";
 export function defineTag(t, C) {
 if (typeof customElements === "undefined" || customElements.get(t)) return;
@@ -38,7 +41,40 @@ return this._d;
 }
 async loadFile(f,n,opts){return(await import("./lazy/load-url.js")).loadFile(this,f,n,opts);}
 async loadUrl(u,opts){return(await import("./lazy/load-url.js")).loadUrl(this,u,opts);}
-async loadBuffer(b,n,opts){return(await import("./lazy/load-url.js")).loadBuffer(this,b,n,opts);}
+async loadBuffer(b, n = "", opts = {}) {
+try {
+if (opts.signal) (await import("./lazy/abort.js")).throwIfAborted(opts.signal);
+if (!ws()) {
+this._show(UB);
+throw ube();
+}
+if (n && !this._ok(n) && !ok(n)) {
+this._show(UF);
+throw Object.assign(new Error(UF), { code: "unsupported_format" });
+}
+this._clr();
+this._fn = n;
+this._surf();
+this._d && this._d.dispose();
+this._d = null;
+const ro = this._readonly !== false;
+const d = new WD({ canvas: this._c, root: this._r, name: n, fonts: this.fonts });
+d.onError = (e) => { if (d === this._d) this._fail(e); };
+d.onChrome = (h) => {
+if (this._ch && h) this._ch.innerHTML = h;
+};
+try { await d.open(b, n, { readonly: ro, signal: opts.signal }); }
+catch (e) { d.dispose(); throw e; }
+this._d = d;
+this._openingPosition = true;
+try {
+await this._ao();
+if (opts.position && this.setPosition) await this.setPosition(opts.position);
+} finally { this._openingPosition = false; }
+this._tick();
+if (opts.focus || this.autofocus) this._v?.focus();
+} catch (e) { if (!(opts.signal?.aborted && e?.name === "AbortError")) this._fail(e); throw e; }
+}
 _ok(n) {
 return !n || ok(n);
 }
@@ -101,10 +137,12 @@ const keyEv = (type) => (e) => {
 if (!this._d) return;
 const id = KeyId[e.key];
 if (!id) return;
+const corner = e.key === "Home" || e.key === "End";
+if (corner && !((e.ctrlKey || e.metaKey) && this.localName === "nitro-xlsx")) return;
 const arrow = e.key.indexOf("Arrow") === 0 || e.key === "PageUp" || e.key === "PageDown";
 if (arrow && /nitro-(pptx|docx)/.test(this.localName)) return;
 const selectAll = (e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A");
-if (arrow || selectAll) {
+if (arrow || selectAll || corner) {
 e.preventDefault();
 e.stopPropagation();
 }
@@ -209,7 +247,6 @@ if (this._reportedErrors.has(e)) return;
 this._reportedErrors.add(e);
 }
 this.dispatchEvent(new CustomEvent("error", { detail: e, bubbles: true, composed: true }));
-import("./lazy/load-url.js").then((m) => m.nitroError(this, e));
 }
 _fail(e) {
 this._emitError(e);

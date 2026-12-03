@@ -245,16 +245,14 @@ if (sel && !sel.collapsed) {
 
 `true` when the loaded document has unsaved edits; `false` in read-only mode or
 after a successful `save()` / new document load. Only available in edit mode
-(`readonly="false"`); always `false` in view-only mode. Undo that returns the
-document to its last-saved bytes also resets `dirty` to `false` (handled by the
-hash probe).
+(`readonly="false"`); always `false` in view-only mode.
 
 ### `nitro-change` event
 
 Fired on the element when `dirty` flips. Bubbles and is composed (crosses shadow
 DOM). Never fires during `loadBuffer` / `loadFile` / `loadUrl`, or for
-scroll / zoom / selection / navigation — only on a first user edit, undo back to
-the saved bytes, and after `save()` resets it.
+scroll / zoom / selection / navigation — only on a first user edit and after
+`save()` resets it.
 
 ```js
 el.addEventListener("nitro-change", (e) => {
@@ -268,9 +266,8 @@ el.addEventListener("nitro-change", (e) => {
 |---|---|
 | First keystroke / cell edit after load | ✅ `{dirty:true}` |
 | Subsequent edits (already dirty) | ❌ no duplicate |
-| `save()` success (when dirty) | ✅ `{dirty:false}` |
-| Undo back to last-saved bytes | ✅ `{dirty:false}` |
-| `loadBuffer` / open / `reload` | ❌ never |
+| `save()` success | ✅ `{dirty:false}` |
+| `loadBuffer` / open | ❌ never |
 | Scroll / zoom / nav / selection | ❌ never |
 | `save()` with no edits (no-op) | ❌ never |
 
@@ -427,12 +424,13 @@ import { initCore, defineNitroDocx } from 'nitro-xml/loader';
 await initCore({ fontSource: false });
 defineNitroDocx();
 const viewer = document.querySelector('nitro-docx');
-viewer.addEventListener('nitro-hyperlink', event => {
+viewer?.addEventListener('nitro-hyperlink', event => {
   const { href, text } = event.detail;
   // Display a host-owned confirmation or route internally; Nitro never opens it.
-  document.querySelector('#link-preview').textContent = `${text}: ${href}`;
+  const preview = document.querySelector('#link-preview');
+  if (preview) preview.textContent = `${text}: ${href}`;
 });
-await viewer.loadUrl('/documents/report.docx');
+await viewer?.loadUrl('/documents/report.docx');
 ```
 
 **Breaking change:** `nitro-hyperlink: CustomEvent<{ href: string; text: string }>`

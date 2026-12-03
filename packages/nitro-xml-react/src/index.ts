@@ -5,6 +5,7 @@ export {
   type NitroViewerHandle,
   type NitroViewerMode,
   type NitroTheme,
+  type NitroSpellchecker,
   type NitroSelection,
   type NitroPosition,
   type NitroPositionInput,

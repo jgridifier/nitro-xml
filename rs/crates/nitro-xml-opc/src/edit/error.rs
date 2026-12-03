@@ -9,6 +9,8 @@ use std::fmt;
 pub enum EditError {
     /// Command id is known to the vocabulary but has no implementation yet (#66+).
     Unsupported { op: String },
+    /// Command id is not registered for this format; carries the valid ids so the caller can fix it.
+    UnknownCommand { op: String, valid: Vec<String> },
     /// `op` string is not in `edits/schema.json`.
     UnknownOp { op: String },
     /// Script JSON failed to parse or failed shape checks.
@@ -25,7 +27,7 @@ impl EditError {
     /// Stable machine-readable tag (gate / WASM `code`).
     pub fn kind(&self) -> &'static str {
         match self {
-            Self::Unsupported { .. } => "unsupported",
+            Self::Unsupported { .. } | Self::UnknownCommand { .. } => "unsupported",
             Self::UnknownOp { .. } => "unknown_op",
             Self::InvalidScript { .. } => "invalid_edit_script",
             Self::Rollback { .. } => "rollback",
@@ -49,6 +51,11 @@ impl fmt::Display for EditError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unsupported { op } => write!(f, "unsupported edit op `{op}`"),
+            Self::UnknownCommand { op, valid } => write!(
+                f,
+                "unsupported edit op `{op}`; valid ops for this document: {} (see the applyEdit section of the nitro-xml README)",
+                valid.join(", ")
+            ),
             Self::UnknownOp { op } => write!(f, "unknown edit op `{op}`"),
             Self::InvalidScript { message } => write!(f, "invalid edit script: {message}"),
             Self::Rollback { label, cause } => {

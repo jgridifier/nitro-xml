@@ -545,26 +545,6 @@ impl Handle {
         String::new()
     }
 
-    /// Visible sheet tabs (JSON array).
-    #[wasm_bindgen(js_name = sheets)]
-    pub fn sheets(&self) -> Result<String, JsValue> {
-        let xlsx = self
-            .xlsx
-            .as_ref()
-            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        Ok(nitro_xml_xlsx::stringify_json(&xlsx.sheets_json()))
-    }
-
-    /// Slide list + active index for pptx (JSON).
-    #[wasm_bindgen(js_name = slides)]
-    pub fn slides(&self) -> Result<String, JsValue> {
-        let pptx = self
-            .pptx
-            .as_ref()
-            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        Ok(pptx.slides_json().to_string())
-    }
-
     #[wasm_bindgen(js_name = cellText)]
     pub fn cell_text(&mut self, sheet_index: u32, range: &str) -> Result<String, JsValue> {
         let xlsx = self
@@ -1026,30 +1006,9 @@ impl Handle {
         self.bytes.as_ref().to_vec()
     }
 
-    /// Non-fatal warnings accumulated while opening or querying.
-    pub fn warnings(&self) -> Array {
-        let out = Array::new();
-        for w in &self.warnings {
-            out.push(&JsValue::from(w.clone()));
-        }
-        out
-    }
-
-    /// Warning count without crossing into a JS Array (usable from native tests).
-    #[wasm_bindgen(getter, js_name = warningCount)]
-    pub fn warning_count(&self) -> usize {
-        self.warnings.len()
-    }
-
     /// Resolve an interned string id, or `undefined` if unknown.
     pub fn resolve(&self, id: u32) -> Option<String> {
         self.strings.resolve(id).map(str::to_owned)
-    }
-
-    /// Number of interned strings (including id 0 = empty).
-    #[wasm_bindgen(getter, js_name = stringCount)]
-    pub fn string_count(&self) -> u32 {
-        self.strings.len()
     }
 
     /// Take the current frame's command bytes (loader applies them in one pass).
@@ -1058,31 +1017,10 @@ impl Handle {
         self.commands.take()
     }
 
-    /// Queue a text-measurement request for the next layout batch.
-    #[wasm_bindgen(js_name = pushMeasureReq)]
-    pub fn push_measure_req(&mut self, font_id: u32, size_px: f32, text_id: u32) {
-        self.measures.push(font_id, size_px, text_id);
-    }
-
     /// Number of pending (not yet taken) measure requests.
     #[wasm_bindgen(getter, js_name = measureCount)]
     pub fn measure_count(&self) -> usize {
         self.measures.len()
-    }
-
-    #[wasm_bindgen(js_name = measureFontPtr)]
-    pub fn measure_font_ptr(&self) -> *const u32 {
-        self.measures.font_id.as_ptr()
-    }
-
-    #[wasm_bindgen(js_name = measureSizePtr)]
-    pub fn measure_size_ptr(&self) -> *const f32 {
-        self.measures.size_px.as_ptr()
-    }
-
-    #[wasm_bindgen(js_name = measureTextPtr)]
-    pub fn measure_text_ptr(&self) -> *const u32 {
-        self.measures.text_id.as_ptr()
     }
 
     /// Take pending measure requests for the loader (clears the queue).
@@ -1269,12 +1207,6 @@ impl Handle {
     #[wasm_bindgen(js_name = takeFormulaChromeIfDirty)]
     pub fn take_formula_chrome_if_dirty(&mut self) -> Option<String> {
         self.pending_formula_chrome.take()
-    }
-
-    /// Drain pending events (engine tick). Returns how many were dropped.
-    #[wasm_bindgen(js_name = drainEvents)]
-    pub fn drain_events(&mut self) -> u32 {
-        self.events.drain() as u32
     }
 
     /// Save the open document. Unedited documents return the original bytes (#68).

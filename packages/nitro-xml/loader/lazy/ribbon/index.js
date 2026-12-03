@@ -45,9 +45,9 @@ export function setTheme(t) {
 
 /**
  * @param {{ container: HTMLElement, el: HTMLElement, format: 'xlsx'|'docx'|'pptx', chrome?: boolean,
- *   mode: 'full'|'embedded', links?: [string,string][], onMode: (m:string)=>void,
+ *   mode: 'full'|'embedded', links?: [string,string][], onMode?: (m:string)=>void (omit: no Full/Embedded switch),
  *   theme?: 'office'|'quiet'|'dark'|Record<string,string> (docs/theme.md; default: saved/system light|dark),
- *   onFile: (f:File)=>void, onSample: ()=>void, onClose?: ()=>void, edit?: boolean }} o
+ *   onFile: (f:File)=>void, onSample?: ()=>void (omit: no sample entries), onClose?: ()=>void, edit?: boolean }} o
  *   edit: the element is writable and the format's editor is wired to the handle (xlsx today).
  */
 export function mountOffice(o) {
@@ -92,7 +92,7 @@ export function mountOffice(o) {
   ${edit ? `<div class="qat" role="toolbar" aria-label="Quick access">${qat.map((x) => `<button type="button" class="ib" data-testid="${esc(testId(x))}" data-k="${x.k}" aria-label="${lbl(x)}" title="${esc(x.t)}">${svg(x.i)}</button>`).join("")}</div><span class="sep" aria-hidden="true"></span>` : ""}
   <div class="doc"><h1 data-doc>${esc(app.name)}</h1><i data-state aria-live="polite"></i></div>
   ${full ? `<span class="srch"><label class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden" for="ox-q">Search in document</label>${svg("find")}<input id="ox-q" type="search" autocomplete="off" placeholder="Search this ${app.noun}" aria-label="Search in document" /></span>` : `<span class="grow"></span>`}
-  <div class="seg" role="group" aria-label="Toolbar mode">${seg("full", "Full")}${seg("embedded", "Embedded")}</div>
+  ${o.onMode ? `<div class="seg" role="group" aria-label="Toolbar mode">${seg("full", "Full")}${seg("embedded", "Embedded")}</div>` : ""}
   <span class="lnks">${links}</span>
   <button type="button" class="ib" data-q="theme" aria-label="Toggle dark theme" title="Toggle light / dark theme">${svg("moon")}</button>
 </header>
@@ -104,9 +104,9 @@ ${
         .join("")}</div><span class="grow"></span><button type="button" class="col" aria-label="Collapse the ribbon" aria-expanded="true" title="Collapse the ribbon">${svg("chevUp")}</button></div>
 <div class="fm" role="menu" hidden aria-label="File">
   <button type="button" role="menuitem" data-f="open">${svg("open")}Open…<small>Browse for a ${app.ext.split(",")[0]} file on your device</small></button>
-  <button type="button" role="menuitem" data-f="sample">${svg("sample")}Open sample ${app.noun}<small>Load the built-in example ${app.noun}</small></button>
+  ${o.onSample ? `<button type="button" role="menuitem" data-f="sample">${svg("sample")}Open sample ${app.noun}<small>Load the built-in example ${app.noun}</small></button>` : ""}
   ${edit ? `<button type="button" role="menuitem" data-f="save">${svg("save")}Save a copy<small>Download a copy to your device</small></button>` : ""}
-  <button type="button" role="menuitem" data-f="close">${svg("close")}Close<small>Close this file</small></button>
+  ${o.onClose ? `<button type="button" role="menuitem" data-f="close">${svg("close")}Close<small>Close this file</small></button>` : ""}
 </div>
 <div class="dm" role="menu" hidden></div>
 <div class="rbn" id="ox-p" role="tabpanel" aria-labelledby="ox-t-Home"><div class="rbn-in" style="display:contents"></div></div></div>`
@@ -823,7 +823,7 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
 <h1>${kind === "drag" ? `Drop to open` : `Drop a ${ext} here or click to browse`}</h1>
 <p>The file is processed entirely in your browser. Nothing is uploaded.</p>
 <p class="err" role="alert"${kind === "error" ? "" : " hidden"}>${esc(text || "")}</p>
-<div class="row"><button type="button" class="btn pri" data-d="browse">Browse files</button><button type="button" class="btn" data-d="sample">Open the sample ${app.noun}</button></div></div>`;
+<div class="row"><button type="button" class="btn pri" data-d="browse">Browse files</button>${o.onSample ? `<button type="button" class="btn" data-d="sample">Open the sample ${app.noun}</button>` : ""}</div></div>`;
     kind === "error" && over.querySelector(".err").scrollIntoView?.({ block: "nearest" });
   }
   over.addEventListener("click", (e) => {

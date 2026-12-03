@@ -50,3 +50,11 @@ test("module is importable without DOM globals (SSR regression)", async () => {
     if (hadDocument) g.document = savedDocument; else delete g.document;
   }
 });
+
+test("NitroViewerProps declares theme and index re-exports NitroTheme (#530)", () => {
+  // Catches: <NitroViewer theme={{ accent }}/> failing TS2322 because the prop was missing.
+  const dts = readFileSync(TYPES_FILE, "utf8");
+  assert.ok(/theme\?: NitroTheme;/.test(dts), "NitroViewerProps must declare theme?: NitroTheme");
+  const idx = readFileSync(join(HERE, "../dist/index.d.ts"), "utf8");
+  assert.ok(/NitroTheme/.test(idx), "index must re-export the NitroTheme type");
+});

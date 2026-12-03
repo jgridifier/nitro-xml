@@ -10,7 +10,16 @@ import {
 
 type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
 
+/**
+ * `embedded` (default): the element's compact built-in toolbar.
+ * `full`: the Office-style frame (title bar, File menu, tabbed ribbon, status bar), mounted
+ * from a lazy chunk, so it costs nothing until used. Pair it with `editable` for the editing
+ * controls and give the wrapper a height (`style={{ height: 600 }}`).
+ */
 export type NitroViewerMode = "embedded" | "full";
+
+/** The `<nitro-xlsx|docx|pptx>` element behind a viewer, with its typed properties and methods. */
+export type NitroViewerElement = NitroXlsxElement | NitroDocxElement | NitroPptxElement;
 
 export type NitroViewerProps = {
   /** File bytes, Blob, File, or URL string. */
@@ -23,8 +32,8 @@ export type NitroViewerProps = {
   theme?: NitroTheme;
   mode?: NitroViewerMode;
   /** Fired after open + first paint attempt with the host element. */
-  onReady?: (el: HTMLElement) => void;
-  /** Fired when `nitro-save` / programmatic save produces bytes. */
+  onReady?: (el: NitroViewerElement) => void;
+  /** Fired with the bytes whenever a save completes: `ref.save()`, Ctrl+S, or the ribbon's Save. */
   onChange?: (bytes: Uint8Array) => void;
   /** Debounced `nitro-edit`: what changed (sheet+range, paragraph range or slide+shape). */
   onEdit?: (edit: NitroEditEvent) => void;
@@ -41,8 +50,8 @@ export type NitroViewerProps = {
 };
 
 export type NitroViewerHandle = {
-  /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
-  element: HTMLElement | null;
+  /** Underlying `<nitro-xlsx|docx|pptx>` element, or null before it is ready. */
+  element: NitroViewerElement | null;
   save: () => Promise<Uint8Array>;
   applyEdit: (spec: string | object) => Promise<string>;
   getSelection: () => Promise<NitroSelection | null>;
@@ -53,6 +62,8 @@ export type NitroViewerHandle = {
     opts?: { keepPosition?: boolean; name?: string },
   ) => Promise<void>;
 };
+
+import type { NitroXlsxElement, NitroDocxElement, NitroPptxElement } from "nitro-xml/loader";
 
 type NitroEl = HTMLElement & {
   save?: () => Promise<Uint8Array>;
@@ -116,6 +127,28 @@ async function bytesFromFile(
   return { bytes: copy.buffer, name };
 }
 
+/** Mounts the lazy Office-style frame (title bar, ribbon, status bar) around `el` inside `wrap`. */
+async function mountFull(
+  wrap: HTMLElement,
+  el: NitroViewerElement,
+  tag: "nitro-xlsx" | "nitro-docx" | "nitro-pptx",
+  edit: boolean,
+  theme: NitroTheme | undefined,
+  onFile: (f: File) => void,
+) {
+  const { mountOffice } = await import("nitro-xml/loader/lazy/ribbon/index.js");
+  return mountOffice({
+    container: wrap,
+    el,
+    format: tag.slice("nitro-".length) as "xlsx" | "docx" | "pptx",
+    mode: "full",
+    chrome: true,
+    edit,
+    theme,
+    onFile,
+  });
+}
+
 /**
  * SSR-safe React host for Nitro XML custom elements.
  * Module evaluate does not touch `window` / `document`; custom elements and
@@ -142,7 +175,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     ref,
   ): ReactElement {
     const wrapRef = useRef<HTMLDivElement | null>(null);
-    const elRef = useRef<HTMLElement | null>(null);
+    const elRef = useRef<NitroViewerElement | null>(null);
+    const frameRef = useRef<HTMLElement | null>(null);
     const onReadyRef = useRef(onReady);
     const onChangeRef = useRef(onChange);
     const onEditRef = useRef(onEdit);
@@ -181,7 +215,11 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         get element() {
           return elRef.current;
         },
-        save: () => call("save"),
+        async save() {
+          const bytes = await call("save");
+          onChangeRef.current?.(bytes);
+          return bytes;
+        },
         getSelection: () => call("getSelection"),
         getPosition: () => call("getPosition"),
         setPosition: (pos) => call("setPosition", pos),
@@ -205,13 +243,21 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     }, [editable]);
     useEffect(() => {
       const el = elRef.current as NitroEl | null;
-      if (el && theme !== undefined) el.theme = theme;
+      if (!el || theme === undefined) return;
+      el.theme = theme;
+      const frame = frameRef.current;
+      if (frame) {
+        import("nitro-xml/loader/lazy/theme.js")
+          .then(({ applyTheme }) => applyTheme(frame, theme))
+          .catch((err) => onErrorRef.current?.(err instanceof Error ? err : new Error(String(err))));
+      }
     }, [theme]);
 
     useEffect(() => {
       if (file == null) return undefined;
       let cancelled = false;
-      let el: HTMLElement | null = null;
+      let el: NitroViewerElement | null = null;
+      let ribbon: { destroy(): void } | null = null;
       const reported = new WeakSet<object>();
       const report = (error: Error) => {
         if (cancelled || reported.has(error)) return;
@@ -245,16 +291,40 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         const tag = tagForName(name);
         if (!tag) throw new Error(`unsupported format: ${name}`);
 
-        el = document.createElement(tag);
-        el.setAttribute("mode", mode === "full" ? "full" : "embedded");
-        el.setAttribute("readonly", editableRef.current ? "false" : "true");
-        if (themeRef.current !== undefined) (el as NitroEl).theme = themeRef.current;
+        const node = document.createElement(tag) as NitroViewerElement;
+        el = node;
+        node.setAttribute("mode", mode === "full" ? "full" : "embedded");
+        node.setAttribute("readonly", editableRef.current ? "false" : "true");
+        if (themeRef.current !== undefined) node.theme = themeRef.current;
         // Keep the element's own :host display (flex column for the editors);
         // forcing block collapses the .v viewport to height 0 (#598).
-        el.style.height = "100%";
-        el.style.minHeight = "320px";
-        wrap.replaceChildren(el);
-        elRef.current = el;
+        node.style.height = "100%";
+        node.style.minHeight = "320px";
+        elRef.current = node;
+        let ui: Awaited<ReturnType<typeof mountFull>> | null = null;
+        const open = async (buf: ArrayBuffer, n: string) => {
+          await node.loadBuffer(buf.slice(0), n); // loadBuffer transfers its argument; the thumbnail pane needs the original
+          await node.document?.tick();
+          ui?.ready();
+          ui?.doc(n, editableRef.current ? "" : "Read-only");
+          ui?.opened(buf, n);
+        };
+        if (mode === "full") {
+          ui = await mountFull(wrap, node, tag, editableRef.current, themeRef.current, async (f) => {
+            try {
+              await open(await f.arrayBuffer(), f.name);
+            } catch (err) {
+              ui?.error(`Couldn\u2019t open ${f.name}: ${(err as Error).message}`);
+              report(err as Error);
+            }
+          });
+          if (cancelled) {
+            ui.destroy();
+            return;
+          }
+          ribbon = ui;
+          frameRef.current = ui.root;
+        } else wrap.replaceChildren(node);
 
         onSave = (ev: Event) => {
           const detail = (ev as CustomEvent<Uint8Array>).detail;
@@ -267,14 +337,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.addEventListener("nitro-hyperlink", onLink);
         el.addEventListener("nitro-mode", onMode);
 
-        const viewer = el as HTMLElement & {
-          loadBuffer: (b: ArrayBuffer, n: string) => Promise<void>;
-          document?: { tick?: () => Promise<unknown> };
-        };
-        await viewer.loadBuffer(bytes, name);
-        if (cancelled) return;
-        await viewer.document?.tick?.();
-        if (!cancelled) onReadyRef.current?.(el);
+        await open(bytes, name);
+        if (!cancelled) onReadyRef.current?.(node);
       })().catch((err) => {
         report(err instanceof Error ? err : Object.assign(new Error(String(err?.message || err)), { cause: err }, err));
         if (!cancelled) console.error("NitroViewer:", err);
@@ -291,15 +355,18 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           el.removeEventListener("nitro-mode", onMode);
         }
         if (el && onSave) el.removeEventListener("nitro-save", onSave);
+        ribbon?.destroy();
         try {
           el?.remove();
         } catch {
           /* ignore */
         }
         elRef.current = null;
+        frameRef.current = null;
         if (wrapRef.current) wrapRef.current.replaceChildren();
       };
-    }, [file, fileName, mode]);
+    // `editable` toggles live on the bare element; the Office frame is built around it, so it remounts.
+    }, [file, fileName, mode, mode === "full" ? editable : null]);
 
     return <div className={className} style={style} ref={wrapRef} />;
   },

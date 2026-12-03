@@ -53,11 +53,11 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
 | `fileName` | `string` | Required for raw bytes (format from extension) |
 | `editable` | `boolean` | Default `false`; toggles live without reopening |
-| `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
+| `mode` | `"embedded" \| "full"` | `embedded` (default) is the compact toolbar; `full` mounts the Office-style frame (title bar, File menu, tabbed ribbon, status bar) from a lazy chunk. Give the wrapper a height and pair with `editable` |
 | `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
-| `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
+| `onChange` | `(bytes: Uint8Array) => void` | Every completed save: `ref.save()`, Ctrl+S, or the ribbon's Save; not every keystroke |
 | `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
@@ -67,7 +67,7 @@ Ref handle (`NitroViewerHandle`):
 
 | Member | Type | Notes |
 |--------|------|--------|
-| `element` | `HTMLElement \| null` | Underlying custom element (getter) |
+| `element` | `NitroXlsxElement \| NitroDocxElement \| NitroPptxElement \| null` | Underlying custom element (getter), typed from `nitro-xml/loader`; `dirty`, `theme`, `readonly` need no casts |
 | `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
 | `applyEdit` | `(spec: string \| object) => Promise<string>` |  |
 | `getSelection` | `() => Promise<NitroSelection \| null>` |  |

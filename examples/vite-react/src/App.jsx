@@ -13,6 +13,8 @@ export function App() {
   const [ready, setReady] = useState(false);
   const [savedBytes, setSavedBytes] = useState(0);
   const [status, setStatus] = useState("idle");
+  const [changes, setChanges] = useState(0);
+  const [mode, setMode] = useState("embedded");
   const viewerRef = useRef(null);
 
   const entry = useMemo(
@@ -26,6 +28,7 @@ export function App() {
   }, []);
 
   const onChange = useCallback((bytes) => {
+    setChanges((n) => n + 1);
     setSavedBytes(bytes.byteLength);
     setStatus(`saved:${bytes.byteLength}`);
   }, []);
@@ -107,6 +110,17 @@ export function App() {
         ))}
         <button
           type="button"
+          data-testid="toggle-mode"
+          onClick={() => {
+            setReady(false);
+            setStatus("loading");
+            setMode((m) => (m === "full" ? "embedded" : "full"));
+          }}
+        >
+          mode: {mode}
+        </button>
+        <button
+          type="button"
           data-testid="edit-save"
           disabled={!ready}
           onClick={() => void runEditAndSave()}
@@ -122,17 +136,17 @@ export function App() {
           Save (no edit)
         </button>
       </div>
-      <div data-testid="status">
-        {status} · savedBytes={savedBytes} · ready={ready ? "yes" : "no"}
+      <div data-testid="app-status">
+        {status} · savedBytes={savedBytes} · changes={changes} · ready={ready ? "yes" : "no"}
       </div>
       <div style={{ height: 520, border: "1px solid #ccc", marginTop: 12 }}>
         <NitroViewer
-          key={format}
+          key={`${format}-${mode}`}
           ref={viewerRef}
           file={entry.url}
           fileName={entry.name}
           editable
-          mode="embedded"
+          mode={mode}
           onReady={onReady}
           onChange={onChange}
           onError={onError}

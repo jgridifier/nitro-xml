@@ -4,6 +4,7 @@ export {
   type NitroViewerProps,
   type NitroViewerHandle,
   type NitroViewerMode,
+  type NitroViewerElement,
   type NitroTheme,
   type NitroSelection,
   type NitroPosition,

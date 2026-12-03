@@ -54,7 +54,7 @@ Malformed batches return `OoxmlError` (`event_batch_*`); they never panic. The e
 
 ## Interned string table
 
-Per document. `intern(str) → u32`, `resolve(id) → string`. Id `0` is always `""`. Cell text, font names, DOM tag/attr names in the command buffer, and event text ids all use this table so bulk SoA traffic stays numeric.
+Per document. `resolve(id) → string` is the JS-side read; `intern(str) → u32` is Rust-side only (no JS caller — the loader only resolves ids). Id `0` is always `""`. Cell text, font names, DOM tag/attr names in the command buffer, and event text ids all use this table so bulk SoA traffic stays numeric.
 
 ## Per-frame command buffer
 

@@ -296,14 +296,14 @@ fn arg_section(args: &Value, host: &DocxHost, caret_block: usize) -> usize {
 fn arg_slot(args: &Value) -> HeaderFooterSlot {
     args.get("slot")
         .and_then(|v| v.as_str())
-        .and_then(HeaderFooterSlot::from_str)
+        .and_then(HeaderFooterSlot::parse)
         .unwrap_or(HeaderFooterSlot::Default)
 }
 
 fn arg_story_kind(args: &Value) -> Result<HeaderFooterKind, EditError> {
     args.get("kind")
         .and_then(|v| v.as_str())
-        .and_then(HeaderFooterKind::from_str)
+        .and_then(HeaderFooterKind::parse)
         .ok_or_else(|| EditError::Other {
             message: "missing or invalid story kind".into(),
         })
@@ -1240,7 +1240,9 @@ impl DocxCommandSurface {
                     "story.joinParagraph",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
-                    move |h| h.edit_story_blocks(section, kind, slot, |sh| join_paragraph(sh, block)),
+                    move |h| {
+                        h.edit_story_blocks(section, kind, slot, |sh| join_paragraph(sh, block))
+                    },
                 )?;
                 schedule_relayout(print_edit);
                 Ok(())
@@ -1661,7 +1663,15 @@ mod tests {
         )
         .unwrap();
         surface
-            .dispatch_with_story("bold", &Value::Null, &mut print, &mut session, 0, 0, Some(story))
+            .dispatch_with_story(
+                "bold",
+                &Value::Null,
+                &mut print,
+                &mut session,
+                0,
+                0,
+                Some(story),
+            )
             .expect("bold");
         surface
             .dispatch_with_story(

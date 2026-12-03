@@ -189,7 +189,11 @@ impl DocxState {
         self.sync_editor_story();
     }
 
-    pub(crate) fn set_story_caret_from_view(&mut self, para_idx: usize, char_offset: usize) -> bool {
+    pub(crate) fn set_story_caret_from_view(
+        &mut self,
+        para_idx: usize,
+        char_offset: usize,
+    ) -> bool {
         let Some(mut s) = self.story else {
             return false;
         };
@@ -197,15 +201,22 @@ impl DocxState {
             return false;
         };
         let blocks = header_footer_blocks(&edit.session.host, s.section, s.kind, s.slot);
-        let bi = if blocks
-            .get(para_idx)
-            .is_some_and(|b| b.get("type").and_then(|t| t.as_str()).unwrap_or("paragraph") == "paragraph")
-        {
+        let bi = if blocks.get(para_idx).is_some_and(|b| {
+            b.get("type")
+                .and_then(|t| t.as_str())
+                .unwrap_or("paragraph")
+                == "paragraph"
+        }) {
             para_idx
         } else {
             blocks
                 .iter()
-                .position(|b| b.get("type").and_then(|t| t.as_str()).unwrap_or("paragraph") == "paragraph")
+                .position(|b| {
+                    b.get("type")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("paragraph")
+                        == "paragraph"
+                })
                 .unwrap_or(0)
         };
         let text = blocks.get(bi).map(story_plain_text).unwrap_or_default();
@@ -319,56 +330,94 @@ impl DocxState {
             .as_ref()
             .map(|e| header_footer_blocks(&e.session.host, s.section, s.kind, s.slot))
             .unwrap_or_default();
-        let text = blocks.get(s.block).map(story_plain_text).unwrap_or_default();
+        let text = blocks
+            .get(s.block)
+            .map(story_plain_text)
+            .unwrap_or_default();
         let mut off = s.offset.min(text.len());
         while off > 0 && !text.is_char_boundary(off) {
             off -= 1;
         }
         let is_para = |i: usize| {
-            blocks
-                .get(i)
-                .is_some_and(|b| b.get("type").and_then(|t| t.as_str()).unwrap_or("paragraph") == "paragraph")
+            blocks.get(i).is_some_and(|b| {
+                b.get("type")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("paragraph")
+                    == "paragraph"
+            })
         };
 
-        let (kind, spec, next_block, next_off): (&str, Option<serde_json::Value>, usize, usize) = match key {
-            "ArrowLeft" => {
-                let to = if off > 0 {
-                    (s.block, prev_boundary(&text, off))
-                } else if s.block > 0 && is_para(s.block - 1) {
-                    (s.block - 1, story_plain_text(&blocks[s.block - 1]).len())
-                } else {
-                    (s.block, 0)
-                };
-                ("", None, to.0, to.1)
-            }
-            "ArrowRight" => {
-                let to = if off < text.len() {
-                    (s.block, next_boundary(&text, off))
-                } else if is_para(s.block + 1) {
-                    (s.block + 1, 0)
-                } else {
-                    (s.block, text.len())
-                };
-                ("", None, to.0, to.1)
-            }
-            "Home" => ("", None, s.block, 0),
-            "End" => ("", None, s.block, text.len()),
-            "Enter" => (
-                "",
-                Some(serde_json::json!({
-                    "command": "story.splitParagraph",
-                    "kind": s.kind.as_str(),
-                    "section": s.section,
-                    "slot": s.slot.as_str(),
-                    "block": s.block,
-                    "offset": off,
-                })),
-                s.block + 1,
-                0,
-            ),
-            "Backspace" if off > 0 => {
-                let start = prev_boundary(&text, off);
-                (
+        let (kind, spec, next_block, next_off): (&str, Option<serde_json::Value>, usize, usize) =
+            match key {
+                "ArrowLeft" => {
+                    let to = if off > 0 {
+                        (s.block, prev_boundary(&text, off))
+                    } else if s.block > 0 && is_para(s.block - 1) {
+                        (s.block - 1, story_plain_text(&blocks[s.block - 1]).len())
+                    } else {
+                        (s.block, 0)
+                    };
+                    ("", None, to.0, to.1)
+                }
+                "ArrowRight" => {
+                    let to = if off < text.len() {
+                        (s.block, next_boundary(&text, off))
+                    } else if is_para(s.block + 1) {
+                        (s.block + 1, 0)
+                    } else {
+                        (s.block, text.len())
+                    };
+                    ("", None, to.0, to.1)
+                }
+                "Home" => ("", None, s.block, 0),
+                "End" => ("", None, s.block, text.len()),
+                "Enter" => (
+                    "",
+                    Some(serde_json::json!({
+                        "command": "story.splitParagraph",
+                        "kind": s.kind.as_str(),
+                        "section": s.section,
+                        "slot": s.slot.as_str(),
+                        "block": s.block,
+                        "offset": off,
+                    })),
+                    s.block + 1,
+                    0,
+                ),
+                "Backspace" if off > 0 => {
+                    let start = prev_boundary(&text, off);
+                    (
+                        "story-del",
+                        Some(serde_json::json!({
+                            "command": "story.deleteText",
+                            "kind": s.kind.as_str(),
+                            "section": s.section,
+                            "slot": s.slot.as_str(),
+                            "block": s.block,
+                            "start": start,
+                            "end": off,
+                        })),
+                        s.block,
+                        start,
+                    )
+                }
+                "Backspace" if s.block > 0 && is_para(s.block - 1) => {
+                    let prev_len = story_plain_text(&blocks[s.block - 1]).len();
+                    (
+                        "",
+                        Some(serde_json::json!({
+                            "command": "story.joinParagraph",
+                            "kind": s.kind.as_str(),
+                            "section": s.section,
+                            "slot": s.slot.as_str(),
+                            "block": s.block - 1,
+                        })),
+                        s.block - 1,
+                        prev_len,
+                    )
+                }
+                "Backspace" => return Ok(KeyOutcome::Moved),
+                "Delete" if off < text.len() => (
                     "story-del",
                     Some(serde_json::json!({
                         "command": "story.deleteText",
@@ -376,71 +425,40 @@ impl DocxState {
                         "section": s.section,
                         "slot": s.slot.as_str(),
                         "block": s.block,
-                        "start": start,
-                        "end": off,
+                        "start": off,
+                        "end": next_boundary(&text, off),
                     })),
                     s.block,
-                    start,
-                )
-            }
-            "Backspace" if s.block > 0 && is_para(s.block - 1) => {
-                let prev_len = story_plain_text(&blocks[s.block - 1]).len();
-                (
+                    off,
+                ),
+                "Delete" if is_para(s.block + 1) => (
                     "",
                     Some(serde_json::json!({
                         "command": "story.joinParagraph",
                         "kind": s.kind.as_str(),
                         "section": s.section,
                         "slot": s.slot.as_str(),
-                        "block": s.block - 1,
+                        "block": s.block,
                     })),
-                    s.block - 1,
-                    prev_len,
-                )
-            }
-            "Backspace" => return Ok(KeyOutcome::Moved),
-            "Delete" if off < text.len() => (
-                "story-del",
-                Some(serde_json::json!({
-                    "command": "story.deleteText",
-                    "kind": s.kind.as_str(),
-                    "section": s.section,
-                    "slot": s.slot.as_str(),
-                    "block": s.block,
-                    "start": off,
-                    "end": next_boundary(&text, off),
-                })),
-                s.block,
-                off,
-            ),
-            "Delete" if is_para(s.block + 1) => (
-                "",
-                Some(serde_json::json!({
-                    "command": "story.joinParagraph",
-                    "kind": s.kind.as_str(),
-                    "section": s.section,
-                    "slot": s.slot.as_str(),
-                    "block": s.block,
-                })),
-                s.block,
-                off,
-            ),
-            "Delete" => return Ok(KeyOutcome::Moved),
-            _ => (
-                "story-ins",
-                Some(serde_json::json!({
-                    "command": "story.insertText",
-                    "kind": s.kind.as_str(),
-                    "section": s.section,
-                    "slot": s.slot.as_str(),
-                    "block": s.block,
-                    "offset": off,
-                    "text": key,
-                })),
-                s.block,
-                off + key.len(),
-            ),
-        };
+                    s.block,
+                    off,
+                ),
+                "Delete" => return Ok(KeyOutcome::Moved),
+                _ => (
+                    "story-ins",
+                    Some(serde_json::json!({
+                        "command": "story.insertText",
+                        "kind": s.kind.as_str(),
+                        "section": s.section,
+                        "slot": s.slot.as_str(),
+                        "block": s.block,
+                        "offset": off,
+                        "text": key,
+                    })),
+                    s.block,
+                    off + key.len(),
+                ),
+            };
         let Some(spec) = spec else {
             self.typing = None;
             s.block = next_block;

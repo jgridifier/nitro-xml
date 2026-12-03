@@ -23,7 +23,7 @@ impl HeaderFooterKind {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "header" => Some(Self::Header),
             "footer" => Some(Self::Footer),
@@ -48,7 +48,7 @@ impl HeaderFooterSlot {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "default" => Some(Self::Default),
             "even" => Some(Self::Even),
@@ -324,16 +324,20 @@ pub fn story_target_run(blocks: &[Value], block_index: usize) -> usize {
 
 /// Index of the first paragraph in `blocks` (creating one if none exists).
 fn ensure_paragraph_at(blocks: &mut Vec<Value>, preferred: usize) -> usize {
-    if blocks
-        .get(preferred)
-        .is_some_and(|b| b.get("type").and_then(|t| t.as_str()).unwrap_or("paragraph") == "paragraph")
-    {
+    if blocks.get(preferred).is_some_and(|b| {
+        b.get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or("paragraph")
+            == "paragraph"
+    }) {
         return preferred;
     }
-    if let Some(at) = blocks
-        .iter()
-        .position(|b| b.get("type").and_then(|t| t.as_str()).unwrap_or("paragraph") == "paragraph")
-    {
+    if let Some(at) = blocks.iter().position(|b| {
+        b.get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or("paragraph")
+            == "paragraph"
+    }) {
         return at;
     }
     blocks.insert(0, story_paragraph("hf0", None, vec![json!({ "text": "" })]));
@@ -567,12 +571,8 @@ mod tests {
             1,
         )
         .unwrap();
-        let blocks = header_footer_blocks(
-            &host,
-            0,
-            HeaderFooterKind::Header,
-            HeaderFooterSlot::First,
-        );
+        let blocks =
+            header_footer_blocks(&host, 0, HeaderFooterKind::Header, HeaderFooterSlot::First);
         assert_eq!(blocks[0]["runs"][0]["text"], "itle!");
         assert_eq!(blocks[0]["runs"][0]["bold"], true);
         assert_eq!(blocks[0]["runs"][1]["field"]["instr"], "PAGE");

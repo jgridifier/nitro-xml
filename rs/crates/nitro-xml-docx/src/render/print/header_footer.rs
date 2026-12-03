@@ -173,11 +173,7 @@ fn section_page_counts(pages: &[LayoutPageBox]) -> HashMap<usize, usize> {
     counts
 }
 
-fn slot_for_page(
-    model: &DocumentModel,
-    page: &LayoutPageBox,
-    page_number: i32,
-) -> &'static str {
+fn slot_for_page(model: &DocumentModel, page: &LayoutPageBox, page_number: i32) -> &'static str {
     let title = model
         .sections
         .as_ref()

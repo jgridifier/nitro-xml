@@ -1765,11 +1765,14 @@ impl Handle {
         }
         let mut parts = arg.splitn(3, ':');
         let kind_str = parts.next().unwrap_or("");
-        let Some(kind) = nitro_xml_docx::edit::header_footer::HeaderFooterKind::from_str(kind_str)
+        let Some(kind) = nitro_xml_docx::edit::header_footer::HeaderFooterKind::parse(kind_str)
         else {
             return Ok("{}".into());
         };
-        let page_index = parts.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+        let page_index = parts
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
         let char_offset = parts.next().and_then(|v| v.parse::<usize>().ok());
         docx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
@@ -1825,8 +1828,14 @@ impl Handle {
             return Ok("{}".into());
         }
         let mut parts = arg.splitn(2, ':');
-        let para = parts.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
-        let off = parts.next().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+        let para = parts
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        let off = parts
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
         docx.set_story_caret_from_view(para, off);
         Ok(serde_json::json!({ "k": docx.caret_json() }).to_string())
     }

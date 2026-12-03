@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { Component } from "svelte";
-import type { NitroTheme, NitroEditEvent, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";
+import type { NitroTheme, NitroSpellchecker, NitroEditEvent, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";
 
 export type NitroViewerMode = "embedded" | "full";
 export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
@@ -14,6 +14,10 @@ export type NitroViewerProps = {
   editable?: boolean;
   /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
   theme?: NitroTheme;
+  /** Word editor squiggles; `false` disables them and never loads the dictionary. Default `true`. */
+  spellcheck?: boolean;
+  /** Host `check(words, lang)` replacing the built-in en-US dictionary. */
+  spellchecker?: NitroSpellchecker;
   mode?: NitroViewerMode;
   onReady?: (el: HTMLElement) => void;
   onChange?: (bytes: Uint8Array) => void;
@@ -21,6 +25,7 @@ export type NitroViewerProps = {
   onError?: (error: NitroViewerError) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onHyperlink?: (link: { href: string; text: string }) => void;
+  onSpellAdd?: (add: { word: string; words: string[] }) => void;
   onModeChange?: (mode: { readonly: boolean }) => void;
   class?: string;
   style?: string;

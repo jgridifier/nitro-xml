@@ -8,6 +8,8 @@
     fileName,
     editable = false,
     theme,
+    spellcheck = true,
+    spellchecker,
     mode = "embedded",
     onReady,
     onChange,
@@ -15,6 +17,7 @@
     onError,
     onDirtyChange,
     onHyperlink,
+    onSpellAdd,
     onModeChange,
     class: className,
     style,
@@ -93,6 +96,20 @@
   });
 
   $effect(() => {
+    const on = spellcheck;
+    if (!element) return;
+    if (on === false) element.setAttribute("spellcheck", "false");
+    else element.removeAttribute("spellcheck");
+    element._spellRefresh?.();
+  });
+  $effect(() => {
+    const checker = spellchecker;
+    if (!element) return;
+    element.spellchecker = checker;
+    element._spellRefresh?.();
+  });
+
+  $effect(() => {
     const src = file;
     const hint = fileName;
     const m = mode;
@@ -113,6 +130,7 @@
     const onEditEv = (ev) => onEdit?.(ev.detail);
     const onDirty = (ev) => onDirtyChange?.(ev.detail.dirty);
     const onLink = (ev) => onHyperlink?.(ev.detail);
+    const onSpell = (ev) => onSpellAdd?.(ev.detail);
     const onMode = (ev) => onModeChange?.(ev.detail);
 
     (async () => {
@@ -131,6 +149,8 @@
       el.setAttribute("mode", m === "full" ? "full" : "embedded");
       el.setAttribute("readonly", editable ? "false" : "true");
       if (theme !== undefined) el.theme = theme;
+      if (spellcheck === false) el.setAttribute("spellcheck", "false");
+      if (spellchecker) el.spellchecker = spellchecker;
       // Keep the element's own :host display; forcing block collapses the viewport (#598).
       el.style.height = "100%";
       el.style.minHeight = "320px";
@@ -141,6 +161,7 @@
       el.addEventListener("error", onFailure);
       el.addEventListener("nitro-change", onDirty);
       el.addEventListener("nitro-hyperlink", onLink);
+      el.addEventListener("nitro-spell-add", onSpell);
       el.addEventListener("nitro-mode", onMode);
 
       await el.loadBuffer(bytes, name);
@@ -160,6 +181,7 @@
         el.removeEventListener("error", onFailure);
         el.removeEventListener("nitro-change", onDirty);
         el.removeEventListener("nitro-hyperlink", onLink);
+        el.removeEventListener("nitro-spell-add", onSpell);
         el.removeEventListener("nitro-mode", onMode);
         el.remove();
       }

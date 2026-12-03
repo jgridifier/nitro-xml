@@ -6,4 +6,4 @@ export type {
   NitroViewerMode,
   NitroViewerError,
 } from "./NitroViewer.svelte";
-export type { NitroTheme, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";
+export type { NitroTheme, NitroSpellchecker, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";

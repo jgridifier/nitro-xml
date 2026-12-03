@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: MIT
 """Guard stable selectors across all formats/modes and chrome replacement."""
 import json
+import os
 import sys
 sys.dont_write_bytecode = True
 from pathlib import Path
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
-from common import CHROME, server, ready
+from common import CHROME as BOX_CHROME, server, ready
+
+# HOST_API_CHROME wins; the box-local shell is used only when present; else Playwright's own Chromium.
+CHROME = os.environ.get('HOST_API_CHROME') or (BOX_CHROME if os.path.exists(BOX_CHROME) else None)
 
 CONTRACT = json.loads(Path(__file__).with_suffix('.json').read_text())
 
@@ -48,7 +52,7 @@ def check(browser, base, fmt, mode):
 def main():
     failures = []
     with server() as base, sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=CHROME, args=['--no-sandbox', '--disable-dev-shm-usage'])
+        browser = p.chromium.launch(**({'executable_path': CHROME} if CHROME else {}), args=['--no-sandbox', '--disable-dev-shm-usage'])
         try:
             for fmt in ('docx', 'xlsx', 'pptx'):
                 for mode in ('full', 'embedded'):

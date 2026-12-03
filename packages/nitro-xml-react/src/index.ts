@@ -7,6 +7,7 @@ export {
   type NitroRibbonConfig,
   type NitroRibbonAddEntry,
   type NitroTheme,
+  type NitroSpellchecker,
   type NitroSelection,
   type NitroPosition,
   type NitroPositionInput,

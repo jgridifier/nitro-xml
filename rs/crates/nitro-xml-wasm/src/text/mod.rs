@@ -17,6 +17,7 @@ pub mod mobile;
 pub mod rich;
 pub mod selection;
 pub mod spell;
+pub mod spell_check;
 
 #[allow(unused_imports)]
 pub use a11y::{announce, field_a11y, textbox_attrs, AnnounceKind, FieldA11y, FieldA11yOpts};

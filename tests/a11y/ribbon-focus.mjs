@@ -136,6 +136,8 @@ export async function runRibbonFocusChecks() {
 						await page.goto(`${server.url}/xlsx-full.html?theme=${theme}`, { waitUntil: 'domcontentloaded' });
 						await page.waitForSelector('.ox .tabs [role=tab]', { timeout: 60_000 });
 						await page.waitForFunction(() => document.querySelector('nitro-xlsx')?.document, null, { timeout: 60_000 });
+						// The lazy text-input proxy is what receives Ctrl+S; wait for it so the check is not a race against its attach.
+						await page.waitForFunction(() => document.querySelector('nitro-xlsx')?._nxpTa, null, { timeout: 60_000 });
 						return { ctx, page };
 					};
 					// Each check gets a pristine page so one cannot leave focus somewhere lucky for the other.

@@ -33,7 +33,9 @@ for (const entry of manifest.npm) {
   assert.equal(pkg.name, entry.name, `${dir} package name`);
   const allowed = entry.kind === 'core'
     ? /^(?:package\.json|index\.(?:js|d\.ts)|README\.md|LICENSE(?:-THIRD-PARTY)?|NOTICE|pkg\/nitro_xml_wasm(?:_bg\.wasm)?\.(?:js|d\.ts)|pkg\/nitro_xml_wasm_bg\.wasm|loader\/(?:[\w/-]+\.(?:js|d\.ts)|(?:lazy\/)?README\.md)|styles\/xlsx-grid(?:-css\.(?:js|d\.ts)|\.css))$/
-    : /^(?:package\.json|README\.md|LICENSE|dist\/[\w\/-]+\.(?:m?js|cjs|d\.ts|css))$/;
+    : dir === 'nitro-xml-node'
+      ? /^(?:package\.json|index\.(?:js|d\.ts)|README\.md|LICENSE(?:-THIRD-PARTY)?|NOTICE|pkg\/(?:nitro_xml_wasm\.(?:js|d\.ts)|nitro_xml_wasm_bg\.wasm|package\.json))$/
+      : /^(?:package\.json|README\.md|LICENSE|dist\/[\w\/-]+\.(?:m?js|cjs|d\.ts|css))$/;
   for (const file of files) {
     assert.ok(allowed.test(file), `Unexpected package file: ${file}`);
     assert.ok(!/(^|\/)(test|tests|fixtures|src|node_modules)(\/|$)|\.map$|\.env|\.pem$|\.key$/i.test(file), file);
@@ -62,6 +64,9 @@ for (const entry of manifest.npm) {
   if (entry.kind === 'core') {
     for (const file of ['NOTICE', 'LICENSE-THIRD-PARTY', 'pkg/nitro_xml_wasm_bg.wasm']) assert.ok(files.has(file), file);
     assert.ok(pack.unpackedSize < 15 * 1024 * 1024, 'Unexpected package growth (pack sanity check, not loader budget)');
+  } else if (dir === 'nitro-xml-node') {
+    for (const file of ['index.js', 'index.d.ts', 'pkg/nitro_xml_wasm.js', 'pkg/nitro_xml_wasm_bg.wasm', 'pkg/package.json']) assert.ok(files.has(file), file);
+    assert.ok(pack.unpackedSize < 15 * 1024 * 1024, 'Unexpected node package growth');
   } else {
     for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies'])
       for (const [dep, range] of Object.entries(pkg[field] || {}))

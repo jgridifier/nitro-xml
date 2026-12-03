@@ -1,0 +1,33 @@
+{
+  "name": "@nitro-xml/node",
+  "version": "0.3.0",
+  "description": "Server-side Nitro XML: open documents from a filesystem or EFS path with positional reads, no DOM.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md",
+    "pkg/nitro_xml_wasm.js",
+    "pkg/nitro_xml_wasm.d.ts",
+    "pkg/nitro_xml_wasm_bg.wasm",
+    "pkg/package.json",
+    "LICENSE",
+    "LICENSE-THIRD-PARTY",
+    "NOTICE"
+  ],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

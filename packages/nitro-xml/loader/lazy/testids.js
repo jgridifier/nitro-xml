@@ -7,7 +7,10 @@ export function attachTestIds(root, format) {
     for (const [selector, id] of Object.entries(fixed)) for (const node of root.querySelectorAll(selector)) put(node, id);
     for (const node of root.querySelectorAll('[data-a], [data-k], [data-t], [data-f], [data-z], [data-q], .nx-b, [role="tab"]')) {
       const d = node.dataset;
-      if (d.k && d.testid) continue;
+      // Never clobber an explicit testid (#618: the CF dialog's cf-* ids were
+      // rewritten to file-*/shell-* the moment it mounted, so getByTestId('cf-ok')
+      // could never resolve). Elements without one still get their stable id below.
+      if (d.testid) continue;
       let id;
       if (d.f) id = `file-${d.f}`;
       else if (d.t || (node.matches('[role="tab"]') && d.a !== 'sheet' && d.g === undefined && d.tab === undefined)) id = `ribbon-tab-${(d.t || node.textContent.trim()).toLowerCase()}`;
@@ -20,7 +23,10 @@ export function attachTestIds(root, format) {
       else if (node.matches('.nx-b')) id = `embedded-${node.getAttribute('aria-label').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
       if (id) put(node, id);
     }
-    for (const node of root.querySelectorAll('[data-r]')) put(node, `status-${node.dataset.r}`);
+    for (const node of root.querySelectorAll('[data-r]')) {
+      if (node.dataset.testid) continue;
+      put(node, `status-${node.dataset.r}`);
+    }
     for (const node of root.querySelectorAll('.pl [data-g]')) put(node, `slide-thumb-${node.dataset.g}`);
     for (const node of root.querySelectorAll('.zr input')) put(node, 'zoom-input');
   };

@@ -1,15 +1,45 @@
 # SPDX-License-Identifier: MIT
 """Guard stable selectors across all formats/modes and chrome replacement."""
+import glob
 import json
 import os
+import re
 import sys
 sys.dont_write_bytecode = True
 from pathlib import Path
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
 from common import CHROME as BOX_CHROME, server, ready
 
-# HOST_API_CHROME wins; the box-local shell is used only when present; else Playwright's own Chromium.
-CHROME = os.environ.get('HOST_API_CHROME') or (BOX_CHROME if os.path.exists(BOX_CHROME) else None)
+
+def _resolve_chrome():
+    """Resolve Chromium: HOST_API_CHROME, box shell, installed Playwright shell, else None."""
+    env = os.environ.get('HOST_API_CHROME')
+    if env:
+        return env
+    if os.path.exists(BOX_CHROME):
+        return BOX_CHROME
+    roots = [
+        os.environ.get('PLAYWRIGHT_BROWSERS_PATH'),
+        '/home/box/.cache/ms-playwright',
+        os.path.expanduser('~/.cache/ms-playwright'),
+    ]
+    for root in roots:
+        if not root:
+            continue
+        for pattern in (
+            f'{root}/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell',
+            f'{root}/chromium-*/chrome-linux64/chrome',
+        ):
+            hits = sorted(
+                glob.glob(pattern),
+                key=lambda p: int(m.group(1)) if (m := re.search(r'-(\d+)/', p)) else 0,
+            )
+            if hits:
+                return hits[-1]
+    return None
+
+
+CHROME = _resolve_chrome()
 
 CONTRACT = json.loads(Path(__file__).with_suffix('.json').read_text())
 

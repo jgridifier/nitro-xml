@@ -22,7 +22,13 @@ export async function loadUrl(el, u, opts) {
     if (!ws()) throw ube();
     const n = u.split("?")[0].split("#")[0].split("/").pop() || "";
     if (!el._ok(n)) throw Object.assign(new Error(UF), { code: "unsupported_format" });
-    const r = await fetch(u, { signal: sg });
+    // #622 M1, opt-in: read-only xlsx previews fetch only the directory and the first sheet by Range.
+    let r;
+    if (opts && opts.range && el._readonly !== false && /\.(xlsx|xlsm|xltx|xltm)$/i.test(n)) {
+      const o = await (await import("./range-zip.js")).openByRange(u, { signal: sg });
+      if (o.kind === "range") return await el.loadBuffer(o.bytes, n, opts);
+      r = o.response;
+    } else r = await fetch(u, { signal: sg });
     if (!r.ok) throw new Error("fetch failed: " + r.status);
     checkInputSize(Number(r.headers.get("content-length")));
     const b = await r.arrayBuffer();

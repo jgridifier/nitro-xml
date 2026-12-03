@@ -39,6 +39,8 @@ const EDITOR_CARET: u32 = 70_002;
 const EDITOR_AFTER: u32 = 70_003;
 const EDITOR_LIST: u32 = 70_010;
 const EDITOR_ITEM_BASE: u32 = 70_011;
+const EDITOR_TIP: u32 = 70_100;
+const EDITOR_TIP_PART_BASE: u32 = 70_101;
 
 /// CSS / attr keys interned once per `paint()` frame (#30 encode cut).
 struct PaintKeys {
@@ -847,6 +849,7 @@ fn paint_edit_overlay_body<I: StringIntern>(
     buf.create_element(EDITOR_AFTER, span, EDITOR_BOX);
     buf.set_text(EDITOR_AFTER, intern.intern(after));
     if edit.suggestions.is_empty() {
+        paint_arg_tip(buf, intern, keys, edit, (left, top, h));
         return;
     }
     // Function-name list (Tab accepts), hung under the cell like Excel's.
@@ -908,6 +911,81 @@ fn paint_edit_overlay_body<I: StringIntern>(
             set_style_v(buf, intern, id, keys.color, "var(--xve-on-accent, #fff)");
         }
         buf.set_text(id, intern.intern(name));
+    }
+    paint_arg_tip(buf, intern, keys, edit, (left, top, h));
+}
+
+/// Signature hint (`SUM(number1, [number2], ...)`) with the current argument bold. It sits above
+/// the cell when there is room, so it never covers the function list hung below.
+fn paint_arg_tip<I: StringIntern>(
+    buf: &mut CommandBuffer,
+    intern: &mut I,
+    keys: &PaintKeys,
+    edit: &super::EditOverlay,
+    (left, top, h): (i32, i32, i32),
+) {
+    let Some((name, params, current)) = &edit.tooltip else {
+        return;
+    };
+    const TIP_H: i32 = 20;
+    let (div, span) = (intern.intern("div"), intern.intern("span"));
+    let tip_top = if top >= TIP_H { top - TIP_H } else { top + h };
+    buf.create_element(EDITOR_TIP, div, OVERLAY_ID);
+    set_attr_v(buf, intern, EDITOR_TIP, keys.class, "xg-edit-tip");
+    set_style_v(buf, intern, EDITOR_TIP, keys.position, "absolute");
+    buf.set_style(EDITOR_TIP, keys.left, intern_px(intern, left));
+    buf.set_style(EDITOR_TIP, keys.top, intern_px(intern, tip_top));
+    buf.set_style(EDITOR_TIP, keys.height, intern_px(intern, TIP_H));
+    set_style_v(
+        buf,
+        intern,
+        EDITOR_TIP,
+        keys.background,
+        "var(--xve-sheet-bg, #fff)",
+    );
+    set_style_v(buf, intern, EDITOR_TIP, keys.color, "var(--xve-text, #111)");
+    set_style_v(
+        buf,
+        intern,
+        EDITOR_TIP,
+        keys.border,
+        "1px solid var(--xve-border, #8a8a8a)",
+    );
+    set_style_v(buf, intern, EDITOR_TIP, keys.box_sizing, "border-box");
+    set_style_v(buf, intern, EDITOR_TIP, keys.z_index, "7");
+    set_style_v(buf, intern, EDITOR_TIP, keys.white_space, "pre");
+    set_style_v(
+        buf,
+        intern,
+        EDITOR_TIP,
+        keys.font,
+        "12px Calibri,Carlito,sans-serif",
+    );
+    set_style_v(buf, intern, EDITOR_TIP, keys.padding, "1px 6px");
+    let weight = intern.intern("font-weight");
+    let bold = intern.intern("bold");
+    let mut parts: Vec<(String, &str, bool)> = vec![(format!("{name}("), "xg-edit-fn", false)];
+    for (i, p) in params.iter().enumerate() {
+        if i > 0 {
+            parts.push((", ".to_owned(), "xg-edit-sep", false));
+        }
+        let cur = *current == Some(i);
+        let class = if cur {
+            "xg-edit-arg xg-edit-arg-cur"
+        } else {
+            "xg-edit-arg"
+        };
+        parts.push((p.clone(), class, cur));
+    }
+    parts.push((")".to_owned(), "xg-edit-fn", false));
+    for (i, (text, class, is_cur)) in parts.iter().enumerate() {
+        let id = EDITOR_TIP_PART_BASE + i as u32;
+        buf.create_element(id, span, EDITOR_TIP);
+        set_attr_v(buf, intern, id, keys.class, class);
+        if *is_cur {
+            buf.set_style(id, weight, bold);
+        }
+        buf.set_text(id, intern.intern(text));
     }
 }
 

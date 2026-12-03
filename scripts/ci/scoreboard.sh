@@ -1,10 +1,34 @@
 #!/usr/bin/env bash
-# Public scoreboard races (parse, render-to-first-paint, open-edit-save) vs TS and pinned competitors, with equivalence checks; published on Pages (job: scoreboard)
-# Stub: exits 0 so CI stays green until the implementing issue fills it in.
-# Definition of done for that issue: delete the NOT IMPLEMENTED line below and
-# ask Jared (or the Chief of Staff's gh login) to add the job to the
-# branch-protection required checks. Agents never edit .github/workflows/.
+# SPDX-License-Identifier: MIT
+# Public scoreboard races vs the upstream TS engine and pinned competitors, with equivalence checks
+# (job: scoreboard; method: docs/scoreboard-method.md; harness: perf/scoreboard/).
+# Builds the competitor shims and bundles, runs the parse race into a temp file (the committed
+# docs/scoreboard/data/ is only refreshed by a deliberate local run), prints every win and loss to the
+# job summary, and fails if Nitro XML or the upstream reference errors, or Nitro XML's output differs from upstream's.
+# Speed itself is gated by perf.sh / perf_beats_ts.sh, not here.
+# Agents never edit .github/workflows/. Branch protection: ask Jared to require `scoreboard`.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-msg="NOT IMPLEMENTED — see #39"; echo "$msg"; if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "$msg" >> "$GITHUB_STEP_SUMMARY"; fi
-exit 0
+ROOT=$PWD
+
+# shellcheck source=versions.env
+. scripts/ci/versions.env
+export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
+
+OUT="${SCOREBOARD_OUT:-/tmp/scoreboard-$(git rev-parse --short HEAD)}"
+mkdir -p "$OUT"
+SUMMARY="${GITHUB_STEP_SUMMARY:-$OUT/summary.md}"
+
+git submodule update --init upstream
+if ! command -v bun >/dev/null 2>&1; then
+  curl -fsSL https://bun.sh/install | bash
+  export PATH="$HOME/.bun/bin:$PATH"
+fi
+(cd upstream && bun install && bun run build)
+
+cd perf/scoreboard
+npm ci
+bash adapters/rust/build.sh
+node build.mjs
+node run.mjs --runs="${SCOREBOARD_RUNS:-7}" --warmup="${SCOREBOARD_WARMUP:-2}" --out="$OUT/parse.json"
+node check.mjs "$OUT/parse.json" "$SUMMARY"

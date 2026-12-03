@@ -51,6 +51,8 @@ pub const INPUT_KEYS: &[&str] = &[
     "A",
     "PageUp",
     "PageDown",
+    "Home",
+    "End",
 ];
 
 /// Intern [`INPUT_KEYS`] so their ids are `1..INPUT_KEYS.len()`.

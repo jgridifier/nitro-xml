@@ -749,13 +749,18 @@ fn rewrite_formulas(host: &mut XlsxHost, spec: &ShiftSpec) {
                 let next = shift_formula(formula, name, spec);
                 if next != *formula {
                     cell.formula = Some(next);
+                    host.dirty_sheets.insert(index as u32);
                 }
             }
         }
         for link in &mut sheet.hyperlinks {
             if let Some(location) = &link.location {
                 if location_is_formula(location) {
-                    link.location = Some(shift_formula(location, name, spec));
+                    let next = shift_formula(location, name, spec);
+                    if next != *location {
+                        link.location = Some(next);
+                        host.dirty_sheets.insert(index as u32);
+                    }
                 }
             }
         }
@@ -766,7 +771,11 @@ fn rewrite_formulas(host: &mut XlsxHost, spec: &ShiftSpec) {
             .and_then(|idx| sheet_names.get(idx as usize))
             .map(|s| s.as_str())
             .unwrap_or("");
-        defined.formula = shift_formula(&defined.formula, formula_sheet, spec);
+        let next = shift_formula(&defined.formula, formula_sheet, spec);
+        if next != defined.formula {
+            defined.formula = next;
+            host.workbook_dirty = true;
+        }
     }
 }
 
@@ -860,6 +869,8 @@ fn apply_axis_shift(
             inherit_formats(sheet, shift.axis, shift.at, shift.count as u32);
         }
     }
+    // The writer only regenerates dirty sheets, including when this is the first edit.
+    host.dirty_sheets.insert(sheet_index);
     host.axis_shifts.push(AxisShiftRecord {
         sheet: sheet_index,
         row: shift.axis == Axis::Row,

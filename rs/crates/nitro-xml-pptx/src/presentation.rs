@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use nitro_xml_opc::opc::{rel_types, resolve_part_path, OpcError, Package, Relationship};
 use nitro_xml_opc::xml::{ns, parse_xml_str, Document, Element};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::inheritance::{attr, child_local, child_path, children_local};
@@ -400,6 +401,31 @@ pub struct SlideMasterLayout {
     pub type_: Option<String>,
 }
 
+/// Template for a PowerPoint-style New Slide (#528): the deck's Title and
+/// Content layout plus the title/body placeholder boxes cloned from it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewSlideTemplate {
+    /// Relative relationship target, e.g. `../slideLayouts/slideLayout2.xml`.
+    pub layout_target: String,
+    pub placeholders: Vec<NewSlidePlaceholder>,
+}
+
+/// One layout placeholder materialized onto a new slide (#528).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewSlidePlaceholder {
+    /// Placeholder type as written to `p:ph/@type` (`title`, `ctrTitle`, `body`).
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idx: Option<String>,
+    /// Layout shape's `p:cNvPr/@name` (`Title 1`, `Content Placeholder 2`).
+    pub name: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
 pub struct MasterPlaceholder {
     pub type_: String,
     pub idx: Option<String>,
@@ -586,12 +612,7 @@ impl<'a> Presentation<'a> {
                         .layouts
                         .iter()
                         .map(|l| {
-                            let mut o = json!({ "path": l.path, "name": l.name });
-                            if let Some(t) = &l.type_ {
-                                o.as_object_mut()
-                                    .unwrap()
-                                    .insert("type".to_owned(), json!(t));
-                            }
+                            let o = json!({ "path": l.path, "name": l.name });
                             o
                         })
                         .collect::<Vec<_>>()),
@@ -785,11 +806,110 @@ impl<'a> Presentation<'a> {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let type_ = attr(sld_layout, "type")
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         Ok(Some(SlideMasterLayout {
             path: layout_path.to_owned(),
             name,
-            type_: None,
+            type_,
         }))
+    }
+
+    /// Template for a PowerPoint-style New Slide (#528): the Title and
+    /// Content layout plus its title/body placeholders, or `None` when no
+    /// layout has a resolvable title/body placeholder. Layout placeholders
+    /// carry no `a:xfrm` in the python-pptx template, so geometry falls back
+    /// to the owning master's placeholder of the same type/idx.
+    pub fn new_slide_template(&self) -> Option<NewSlideTemplate> {
+        let mut candidates: Vec<(&SlideMasterInfo, &SlideMasterLayout)> = Vec::new();
+        for master in &self.slide_masters {
+            for layout in &master.layouts {
+                candidates.push((master, layout));
+            }
+        }
+        // Title and Content layouts (`p:sldLayout/@type="obj"`) first, the
+        // rest in `sldLayoutIdLst` order.
+        candidates.sort_by_key(|(_, l)| i32::from(l.type_.as_deref() != Some("obj")));
+        for (master, layout) in candidates {
+            let placeholders = self.layout_placeholders(layout, master);
+            if placeholders.is_empty() {
+                continue;
+            }
+            let file = layout.path.rsplit('/').next()?;
+            return Some(NewSlideTemplate {
+                layout_target: format!("../slideLayouts/{file}"),
+                placeholders,
+            });
+        }
+        None
+    }
+
+    /// Title/body placeholders of `layout` with resolved geometry (#528).
+    /// Date/footer/slide-number placeholders are layout decorations, not
+    /// slide content, so PowerPoint does not materialize them onto a new slide.
+    fn layout_placeholders(
+        &self,
+        layout: &SlideMasterLayout,
+        master: &SlideMasterInfo,
+    ) -> Vec<NewSlidePlaceholder> {
+        let Some(doc) = self.layout_xml.get(&layout.path) else {
+            return Vec::new();
+        };
+        let Some(sld_layout) = part_root(&doc.root, "sldLayout") else {
+            return Vec::new();
+        };
+        let Some(c_sld) = child_local(sld_layout, "cSld", ns::P) else {
+            return Vec::new();
+        };
+        let Some(sp_tree) = child_local(c_sld, "spTree", ns::P) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for sp in children_local(sp_tree, "sp", ns::P) {
+            let Some(ph) = child_path(sp, &[("nvSpPr", ns::P), ("nvPr", ns::P)])
+                .and_then(|nv| child_local(nv, "ph", ns::P))
+            else {
+                continue;
+            };
+            let type_ = attr(ph, "type")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| "body".to_owned());
+            if !matches!(type_.as_str(), "title" | "ctrTitle" | "body") {
+                continue;
+            }
+            let idx = attr(ph, "idx").map(str::to_owned);
+            let Some((x, y, width, height)) =
+                layout_placeholder_geom(sp, master, &type_, idx.as_deref())
+            else {
+                continue;
+            };
+            let name = child_path(sp, &[("nvSpPr", ns::P), ("cNvPr", ns::P)])
+                .and_then(|c| attr(c, "name"))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if type_ == "body" {
+                        "Content Placeholder 2".to_owned()
+                    } else {
+                        "Title 1".to_owned()
+                    }
+                });
+            out.push(NewSlidePlaceholder {
+                type_,
+                idx,
+                name,
+                x,
+                y,
+                width,
+                height,
+            });
+        }
+        out
     }
 
     fn load_slide_paths(&mut self, pres_root: &Element) -> Result<Vec<String>, Error> {
@@ -1574,6 +1694,40 @@ fn extract_master_placeholders(sp_tree: &Element) -> Vec<MasterPlaceholder> {
 
 fn emu_to_px_f64(emu: i64) -> f64 {
     (emu as f64) / (EMU_PER_PX as f64)
+}
+
+/// Geometry of a layout placeholder shape: its own `a:xfrm`, else the owning
+/// master's placeholder of the same type/idx (#528).
+fn layout_placeholder_geom(
+    sp: &Element,
+    master: &SlideMasterInfo,
+    type_: &str,
+    idx: Option<&str>,
+) -> Option<(f64, f64, f64, f64)> {
+    if let Some(xfrm) = child_path(sp, &[("spPr", ns::P), ("xfrm", ns::A)]) {
+        let off = child_local(xfrm, "off", ns::A);
+        let ext = child_local(xfrm, "ext", ns::A);
+        let x = parse_i64_attr(off.and_then(|o| attr(o, "x")));
+        let y = parse_i64_attr(off.and_then(|o| attr(o, "y")));
+        let w = parse_i64_attr(ext.and_then(|e| attr(e, "cx")));
+        let h = parse_i64_attr(ext.and_then(|e| attr(e, "cy")));
+        if w > 0 && h > 0 {
+            return Some((
+                emu_to_px_f64(x),
+                emu_to_px_f64(y),
+                emu_to_px_f64(w),
+                emu_to_px_f64(h),
+            ));
+        }
+    }
+    master
+        .placeholders
+        .iter()
+        .find(|m| m.type_ == type_ && m.idx.as_deref() == idx)
+        .and_then(|m| match (m.x, m.y, m.width, m.height) {
+            (Some(x), Some(y), Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some((x, y, w, h)),
+            _ => None,
+        })
 }
 
 fn resolve_slide_layout_order(

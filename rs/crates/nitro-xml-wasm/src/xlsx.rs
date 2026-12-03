@@ -15,14 +15,14 @@ use nitro_xml_xlsx::render::{
 use nitro_xml_xlsx::render::{EditOverlay, EditorPaintHints};
 use nitro_xml_xlsx::tab_color::read_tab_colors;
 use nitro_xml_xlsx::view::metrics::{create_grid_metrics, GridMetrics, GridMetricsOptions};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use nitro_xml_xlsx::{
-    cell_values_json, clipped_dims, hyperlink_at, hyperlinks_in_sheet, load_workbook_meta,
-    open_first_view_arc, paint_grid_frame, paint_grid_frame_host, parse_all_worksheets,
-    parse_range, parse_worksheet_at, search_workbook, visible_cell_text_tsv,
-    visible_cell_text_tsv_dense, visible_sheets_json, FirstView, GridPaintViewport, SearchOptions,
-    ViewportRect, WorkbookSlice,
+    cell_values_json, clipped_dims, hyperlink_at, load_workbook_meta, open_first_view_arc,
+    paint_grid_frame, paint_grid_frame_host, parse_all_worksheets, parse_range, parse_worksheet_at,
+    search_workbook, visible_cell_text_tsv, visible_cell_text_tsv_dense, visible_sheets_json,
+    FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
 };
 use serde_json::Value;
 const DEFAULT_W: i32 = 800;
@@ -554,6 +554,13 @@ impl XlsxState {
                     .map(str::to_owned)
                     .collect(),
                 suggestion: edit.cell().suggestion_index(),
+                tooltip: edit.cell().arg_tooltip().map(|t| {
+                    (
+                        t.name,
+                        t.params.into_iter().map(str::to_owned).collect(),
+                        t.current,
+                    )
+                }),
             })
         } else {
             None
@@ -1208,13 +1215,6 @@ impl XlsxState {
             .ok_or("sheet not parsed")?;
         let (values, truncated) = cell_values_json(sheet, range, cap)?;
         Ok(serde_json::json!({ "values": values, "truncated": truncated }))
-    }
-
-    pub fn hyperlinks(&mut self, bytes: &[u8], sheet_index: usize) -> Result<Value, String> {
-        self.ensure_sheet_parsed(bytes, sheet_index)?;
-        let workbook = &self.workbook;
-        let sheet = self.sheets[sheet_index].as_ref().expect("parsed");
-        Ok(hyperlinks_in_sheet(workbook, sheet, sheet_index))
     }
 
     pub fn hyperlink_at(

@@ -232,6 +232,32 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .sn:disabled{opacity:.35;cursor:default}
 .sn:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 .sn svg{width:14px;height:14px}
+.sa{all:unset;box-sizing:border-box;flex:none;display:grid;place-items:center;width:28px;cursor:pointer;color:var(--fg)}
+.sa:hover{background:var(--hov)}
+.sa:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.sa svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.shbar{position:relative}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.sheets button[data-drag]{opacity:.55}
+.sheets button[data-ins=before]{box-shadow:inset 3px 0 0 var(--acc)}
+.sheets button[data-ins=after]{box-shadow:inset -3px 0 0 var(--acc)}
+.shn{position:absolute;bottom:3px;box-sizing:border-box;height:24px;padding:0 8px;font:inherit;font-size:12.5px;color:var(--fg);background:var(--bg);border:1px solid var(--acc);border-radius:3px;outline:none}
+.shn[aria-invalid=true]{border-color:#c42b1c}
+.shn-err{position:absolute;bottom:32px;left:8px;max-width:320px;padding:4px 8px;font-size:12px;color:#fff;background:#c42b1c;border-radius:3px}
+.shm{position:absolute;z-index:30;min-width:150px;display:flex;flex-direction:column;padding:4px;background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.25)}
+.shm button{all:unset;box-sizing:border-box;padding:6px 10px;font-size:12.5px;cursor:pointer;border-radius:3px}
+.shm button:hover:not(:disabled),.shm button:focus-visible{background:var(--hov);outline:none}
+.shm button:disabled{opacity:.4;cursor:default}
+.shc{position:absolute;z-index:40;left:50%;bottom:48px;transform:translateX(-50%);width:min(340px,90%);display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;padding:12px 14px;background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.shc p{flex:1 1 100%;margin:0 0 4px;font-size:13px}
+.shc button{all:unset;box-sizing:border-box;padding:6px 14px;font-size:12.5px;cursor:pointer;border:1px solid var(--bd);border-radius:4px}
+.shc button:hover,.shc button:focus-visible{background:var(--hov);outline:2px solid var(--acc);outline-offset:-2px}
+.shc select{flex:1 1 100%;font:inherit;font-size:12.5px;padding:4px;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:4px}
+.shc label{flex:1 1 100%;font-size:12.5px}
+.shc .shc-ok{background:#c42b1c;border-color:#c42b1c;color:#fff}
+.shm-c{flex-flow:row wrap;width:160px;gap:4px}
+.shm-c .sw{width:22px;height:22px;padding:0;border:1px solid var(--bd)}
+.shm-c button:last-child{flex:1 1 100%}
 /* status bar */
 .sb{display:flex;align-items:center;gap:12px;height:26px;padding:0 10px;background:var(--st);border-top:1px solid var(--bd);color:var(--mut);font-size:12px}
 .sb .grow{flex:1}

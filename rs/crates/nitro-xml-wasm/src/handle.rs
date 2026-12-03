@@ -375,6 +375,7 @@ impl Handle {
             state.active as u32,
         );
         self.shell.set_tab_colors(state.tab_colors_by_index());
+        self.shell.set_hidden_tabs(state.hidden_sheets());
         // Seed shell zoom from sheet zoomScale (upstream grid-view.ts).
         self.shell.set_zoom(state.active_view_zoom());
         state.set_zoom_pct(self.shell.zoom_pct);
@@ -1590,7 +1591,9 @@ impl Handle {
             })
             .unwrap_or_default();
         let active = xlsx.active as u32;
+        let hidden = xlsx.hidden_sheets();
         self.shell.set_tab_colors(colors);
+        self.shell.set_hidden_tabs(hidden);
         self.shell.set_tabs(tabs, active);
     }
 
@@ -1951,6 +1954,13 @@ impl Handle {
                     Err(e) if id.starts_with("home.cf-") => {
                         return Err(JsValue::from(OoxmlError::with_code(
                             "cf_failed",
+                            e.to_string(),
+                        )));
+                    }
+                    // A rename the name rules refuse, a hide of the last sheet: the tab bar shows why.
+                    Err(e) if id.starts_with("sheet.do:") => {
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "sheet_failed",
                             e.to_string(),
                         )));
                     }

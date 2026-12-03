@@ -8,6 +8,7 @@ WORK=$(mktemp -d /tmp/nitro-consumer.XXXXXX)
 trap 'rm -rf "$WORK"' EXIT
 export NITRO_CONSUMER_OUT="${NITRO_CONSUMER_OUT:-$ROOT/out/consumer-smoke}"
 mkdir -p "$NITRO_CONSUMER_OUT" "$WORK/app/public/fixtures" "$WORK/packs"
+bash scripts/ci/test_check_publish_names.sh
 node scripts/ci/npm_pack_check.mjs "$NITRO_CONSUMER_OUT"
 # @nitro-xml/node range handler (#741): traversal, authorize, 206/416, CORS expose headers.
 (cd packages/nitro-xml-node && node --test test/*.test.mjs)

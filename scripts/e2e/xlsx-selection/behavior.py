@@ -282,7 +282,7 @@ def check_all(browser, port, save_shots):
 
 
 def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 4603
+    port = next((int(a) for a in sys.argv[1:] if a.isdigit()), 4603)
     save_shots = "--screenshots" in sys.argv
     assert SITE.is_dir(), f"missing _site at {SITE}"
     handler = functools.partial(Handler, directory=str(SITE))

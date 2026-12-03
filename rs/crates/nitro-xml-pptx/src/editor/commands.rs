@@ -157,6 +157,20 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.move-slide-down", "Move Slide Down", None, true),
     pptx_cmd!("insert.move-slide-to", "Move Slide To", None, true),
     pptx_cmd!("home.delete-slide", "Delete Slide", None, true),
+    pptx_cmd!("home.format-painter", "Format Painter", None, false),
+    pptx_cmd!(
+        "home.format-copy",
+        "Copy Formatting",
+        Some("Ctrl+Shift+C"),
+        false
+    ),
+    pptx_cmd!(
+        "home.format-paste",
+        "Paste Formatting",
+        Some("Ctrl+Shift+V"),
+        true
+    ),
+    pptx_cmd!("home.clear-formats", "Clear All Formatting", None, true),
 ];
 
 /// Chrome + shape registry for one pptx editor session.
@@ -164,6 +178,8 @@ pub struct PptxCommandSurface {
     pub registry: CommandRegistry,
     meta: BTreeMap<String, CommandMeta>,
     pub last_command: Option<String>,
+    /// Text formatting captured by Format Painter, painted by `home.format-paste`.
+    pub painter: Option<crate::edit::text::TextFormat>,
     /// Slide size in pixels, for Align to Slide.
     canvas: Option<(f64, f64)>,
     /// Align / Distribute measure against the slide (`true`) or the selection (`false`).
@@ -185,6 +201,7 @@ impl PptxCommandSurface {
             registry,
             meta,
             last_command: None,
+            painter: None,
             canvas: None,
             align_to_slide: false,
         };
@@ -240,6 +257,46 @@ impl PptxCommandSurface {
             "edit.redo" => {
                 session.redo();
                 Ok(())
+            }
+            "home.format-painter" | "home.format-copy" => {
+                let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
+                    message: format!("{id} needs a selected shape"),
+                })?;
+                let copied = session
+                    .host
+                    .slide(selection.slide_index)
+                    .ok()
+                    .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
+                    .and_then(crate::edit::text::capture_text_format);
+                self.painter = Some(copied.ok_or_else(|| EditError::Other {
+                    message: "the selected shape has no text formatting to copy".into(),
+                })?);
+                Ok(())
+            }
+            "home.format-paste" | "home.clear-formats" => {
+                let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
+                    message: format!("{id} needs a selected shape"),
+                })?;
+                let format = if id == "home.format-paste" {
+                    match self.painter.clone() {
+                        Some(f) => Some(f),
+                        None => return Ok(()),
+                    }
+                } else {
+                    None
+                };
+                let slide = selection.slide_index;
+                let label = if format.is_some() {
+                    "Format Painter"
+                } else {
+                    "Clear All Formatting"
+                };
+                session
+                    .run(label, ChangeKind::Format, vec![EditScope::Workbook], |h| {
+                        h.paint_text_format(slide, Some(element_id), None, format.as_ref())
+                            .map_err(|message| EditError::Other { message })
+                    })
+                    .map(|_| ())
             }
             "home.select-all" => {
                 let slide = selection.slide_index;

@@ -290,6 +290,10 @@ fn apply_element(shape: &mut Element, el: &EditableElement) {
             el.stroke_dash.as_deref(),
         );
     }
+    if el.text_format_cleared {
+        strip_run_properties(shape);
+        strip_paragraph_formatting(shape);
+    }
     let authored = el.text_style.as_ref().is_some_and(style_authored);
     if el.text.is_some() || authored {
         update_text(shape, el.text.as_deref(), el.text_style.as_ref());
@@ -544,6 +548,46 @@ fn update_text(shape: &mut Element, text: Option<&str>, style: Option<&TextStyle
         }
     }
     false
+}
+
+/// Clear All Formatting: drop each run's `a:rPr` (a hyperlink survives) so the text inherits again.
+fn strip_run_properties(node: &mut Element) {
+    if node.local == "r" && node.ns.as_deref() == Some(ns::A) {
+        let link = child_ref(node, "rPr", ns::A)
+            .and_then(|rpr| child_ref(rpr, "hlinkClick", ns::A))
+            .cloned();
+        remove_children(node, ns::A, &["rPr"]);
+        if let Some(link) = link {
+            let mut rpr = elem(ns::A, "rPr");
+            rpr.children.push(Node::Element(link));
+            node.children.insert(0, Node::Element(rpr));
+        }
+        return;
+    }
+    for child in &mut node.children {
+        if let Node::Element(el) = child {
+            strip_run_properties(el);
+        }
+    }
+}
+
+/// Clear All Formatting also drops the first paragraph's direct alignment, indent and spacing.
+fn strip_paragraph_formatting(shape: &mut Element) {
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    for p in &mut tx.children {
+        let Node::Element(p) = p else { continue };
+        if p.local != "p" || p.ns.as_deref() != Some(ns::A) {
+            continue;
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            remove_attr(p_pr, "algn");
+            remove_attr(p_pr, "marL");
+            remove_attr(p_pr, "indent");
+            remove_children(p_pr, ns::A, &["lnSpc", "spcBef", "spcAft"]);
+        }
+    }
 }
 
 fn style_authored(style: &TextStyleSnap) -> bool {

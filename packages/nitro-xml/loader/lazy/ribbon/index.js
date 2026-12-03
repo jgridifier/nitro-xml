@@ -12,6 +12,7 @@ import { CANVAS_CSS, CSS, SHADOW_CSS } from "./style.js";
 import { CF_PRESETS, QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
+import { createPainter } from "./painter.js";
 import { attachThumbDrag } from "./thumb-drag.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
@@ -139,6 +140,7 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
 
   const host = () => o.el;
   const act = (op, arg) => host().shellAction && host().shellAction(op, arg || "");
+  const painter = edit && full ? createPainter({ el: o.el, act, sync: () => sync() }) : null;
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
   const place = (kind) => {
@@ -188,6 +190,7 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
         const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
         dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
+        if (it.c === "home.format-painter") on = !!painter && painter.armed;
       } else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
       else if (it.s) {
@@ -298,6 +301,7 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       if (it.s) return paneToggle();
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
+      if (it.c === "home.format-painter" && painter) return void (group(null), painter.press(e.detail));
       if (it.c) return void (group(null), act("cmd", it.c));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
     }

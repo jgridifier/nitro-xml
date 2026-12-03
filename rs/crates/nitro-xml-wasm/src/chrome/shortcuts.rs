@@ -102,6 +102,22 @@ pub const SHORTCUTS: &[Shortcut] = &[
         global: false,
     },
     Shortcut {
+        keys: &["Mod+Shift+C"],
+        label: "Copy Formatting",
+        command: Some("home.format-copy"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+V"],
+        label: "Paste Formatting",
+        command: Some("home.format-paste"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
         keys: &["Mod+1"],
         label: "Format Cells",
         command: Some("format.cells"),

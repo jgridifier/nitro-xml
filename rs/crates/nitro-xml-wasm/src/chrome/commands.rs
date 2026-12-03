@@ -45,6 +45,18 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("home.cut", "Cut", Some("Ctrl+X"), true),
     chrome_cmd!("home.copy", "Copy", Some("Ctrl+C"), false),
     chrome_cmd!("home.format-painter", "Format Painter", None, true),
+    chrome_cmd!(
+        "home.format-copy",
+        "Copy Formatting",
+        Some("Ctrl+Shift+C"),
+        true
+    ),
+    chrome_cmd!(
+        "home.format-paste",
+        "Paste Formatting",
+        Some("Ctrl+Shift+V"),
+        true
+    ),
     chrome_cmd!("home.font-name", "Font", None, true),
     chrome_cmd!("home.font-size", "Font Size", None, true),
     chrome_cmd!(

@@ -212,6 +212,13 @@ impl XlsxState {
                         sheet.view.selection = Some(sel);
                     }
                 }
+            } else if let Some(coords) = matches!(id, "home.format-paste" | "home.clear-formats")
+                .then(|| self.edit.as_ref().and_then(|e| e.last_style_range()))
+                .flatten()
+                .and_then(coords_for_style_range)
+            {
+                // Format Painter / Clear Formats restyle a whole range.
+                self.sync_cells_from_edit(target.sheet, &coords);
             } else if id.starts_with("home.cf-") {
                 self.sync_conditional_formats_from_edit(target.sheet);
             } else if matches!(

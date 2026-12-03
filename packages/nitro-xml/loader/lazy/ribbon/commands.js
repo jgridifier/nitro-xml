@@ -89,6 +89,7 @@ const editorClip = {
     it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"),
     it("home.copy", "copy", "Copy", "Copy (Ctrl+C)"),
     it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
+    it("home.format-painter", "formatPainter", "Format Painter", "Format Painter: click to paint once, double-click to keep painting, Esc to stop (Ctrl+Shift+C copies, Ctrl+Shift+V pastes formatting)", { p: 1 }),
   ],
 };
 
@@ -103,6 +104,7 @@ const wordFont = {
       it("home.font-size", "grow", "Font size", "Set the font size"),
       it("home.grow-font", "grow", "Grow font", "Increase the font size"),
       it("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
+      it("home.clear-formats", "clearFormats", "Clear all formatting", "Clear all formatting back to the style defaults"),
     ],
     [
       it("home.bold", "bold", "Bold", "Bold (Ctrl+B)"),
@@ -171,6 +173,7 @@ const pptxFont = {
       it("home.font-size", "grow", "Font size", "Set the font size"),
       it("home.grow-font", "grow", "Grow font", "Increase the font size"),
       it("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
+      it("home.clear-formats", "clearFormats", "Clear all formatting", "Clear all formatting back to the style defaults"),
     ],
     [
       it("home.bold", "bold", "Bold", "Bold (Ctrl+B)"),
@@ -329,12 +332,15 @@ export const CF_PRESETS = [
 ];
 
 const XLSX_HOME = [
-  { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")] },
+  {
+    g: "Clipboard",
+    big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"), it("home.format-painter", "formatPainter", "Format Painter", "Format Painter: click to paint once, double-click to keep painting, Esc to stop (Ctrl+Shift+C copies, Ctrl+Shift+V pastes formatting)", { p: 1 })],
+  },
   {
     g: "Font",
     rows: [
       [it("home.bold", "bold", "Bold", "Bold (Ctrl+B)"), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)"), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)"), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)")],
-      [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size")],
+      [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size"), it("home.clear-formats", "clearFormats", "Clear formats", "Clear formats from the selected cells")],
     ],
   },
   {

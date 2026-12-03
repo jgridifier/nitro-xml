@@ -47,6 +47,11 @@ pub enum MappedCommand {
     Unmapped,
 }
 
+/// Ids that capture the selection's cell styles for Format Painter (no edit).
+pub const FORMAT_COPY_IDS: &[&str] = &["home.format-painter", "home.format-copy"];
+/// Id that paints the captured styles over the selection.
+pub const FORMAT_PASTE_ID: &str = "home.format-paste";
+
 const FONT_SIZES: &[f64] = &[
     8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0, 72.0,
 ];
@@ -109,6 +114,14 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 }),
                 false,
                 "Clear Contents",
+            );
+        }
+        "home.clear-formats" => {
+            return op(
+                "setCellStyle",
+                json!({ "sheet": target.sheet, "range": style_range(target) }),
+                false,
+                "Clear Formats",
             );
         }
         "sheet.insert" => {
@@ -429,6 +442,29 @@ fn style_range(target: &SelectionTarget) -> String {
     } else {
         target.range.clone()
     }
+}
+
+/// Range a copied style tile covers when painted: the selection's size, or the tile's own size
+/// when only one cell is selected (Excel paints a copied block over the same shape).
+pub fn paint_range(target: &SelectionTarget, tile: &Value) -> String {
+    let single = parse_range(&target.range).is_none_or(|r| r.start == r.end);
+    let rows = tile.as_array().map_or(1, |t| t.len().max(1)) as u32;
+    let cols = tile
+        .get(0)
+        .and_then(|l| l.as_array())
+        .map_or(1, |l| l.len().max(1)) as u32;
+    if !single {
+        return style_range(target);
+    }
+    let start = CellAddress {
+        row: target.row,
+        col: target.col,
+    };
+    let end = CellAddress {
+        row: target.row + rows - 1,
+        col: target.col + cols - 1,
+    };
+    format!("{}:{}", format_address(&start), format_address(&end))
 }
 
 #[cfg(test)]

@@ -699,6 +699,106 @@ pub fn set_paragraph_align(
     Ok(())
 }
 
+/// Text formatting a shape carries, for Format Painter (#589).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct TextFormat {
+    pub style: TextStyleSnap,
+    pub align: Option<String>,
+    pub line_spacing_pct: Option<i32>,
+}
+
+/// The formatting of a shape's text, or `None` when it has none (no text, so nothing to copy).
+pub fn capture_text_format(el: &EditableElement) -> Option<TextFormat> {
+    if !has_text_properties(el) {
+        return None;
+    }
+    let first = el.text_segments.iter().find(|s| is_content_segment(s));
+    Some(TextFormat {
+        style: el.text_style.clone().unwrap_or_default(),
+        align: first.and_then(|s| s.align.clone()),
+        line_spacing_pct: first.and_then(|s| s.line_spacing_pct),
+    })
+}
+
+fn reset_segments(el: &mut EditableElement) {
+    for seg in &mut el.text_segments {
+        if seg.is_paragraph_break || seg.is_line_break {
+            continue;
+        }
+        seg.bold = false;
+        seg.italic = false;
+        seg.underline = false;
+        seg.strike = false;
+        seg.double_strike = false;
+        seg.small_caps = false;
+        seg.all_caps = false;
+        seg.font_size = None;
+        seg.color = None;
+        seg.baseline = None;
+        seg.typeface = None;
+        seg.align = None;
+        seg.line_spacing_pct = None;
+        seg.indent_left_emu = None;
+    }
+}
+
+/// Clear All Formatting: the text falls back to what its placeholder, layout and master say.
+/// Save strips every run's `a:rPr` (`text_format_cleared`).
+pub fn clear_text_format(el: &mut EditableElement) -> Result<(), String> {
+    if !has_text_properties(el) {
+        return Err("clear text format: element has no text".into());
+    }
+    let auto_fit = el
+        .text_style
+        .as_ref()
+        .map(|s| (s.auto_fit, s.auto_fit_mode.clone()));
+    let mut style = TextStyleSnap::default();
+    if let Some((fit, mode)) = auto_fit {
+        style.auto_fit = fit;
+        style.auto_fit_mode = mode;
+    }
+    el.text_style = Some(style);
+    reset_segments(el);
+    el.text_format_cleared = true;
+    Ok(())
+}
+
+/// Format Painter: replace the shape's text formatting with `format`.
+pub fn paint_text_format(el: &mut EditableElement, format: &TextFormat) -> Result<(), String> {
+    clear_text_format(el)?;
+    let mut style = format.style.clone();
+    let fit = el
+        .text_style
+        .as_ref()
+        .map(|s| (s.auto_fit, s.auto_fit_mode.clone()));
+    if let Some((auto_fit, mode)) = fit {
+        style.auto_fit = auto_fit;
+        style.auto_fit_mode = mode;
+    }
+    for seg in &mut el.text_segments {
+        if seg.is_paragraph_break || seg.is_line_break {
+            continue;
+        }
+        seg.bold = style.bold;
+        seg.italic = style.italic;
+        seg.underline = style.underline.unwrap_or(false);
+        seg.strike = style.strike.unwrap_or(false);
+        seg.double_strike = style.double_strike.unwrap_or(false);
+        seg.small_caps = style.small_caps.unwrap_or(false);
+        seg.all_caps = style.all_caps.unwrap_or(false);
+        seg.font_size = style.font_size;
+        seg.color = style.color.clone();
+        seg.baseline = style.baseline.filter(|n| *n != 0);
+        seg.typeface = style.typeface.clone();
+    }
+    if let Some(first) = el.text_segments.iter_mut().find(|s| is_content_segment(s)) {
+        first.align = format.align.clone();
+        first.line_spacing_pct = format.line_spacing_pct;
+    }
+    el.text_style = Some(style);
+    Ok(())
+}
+
 /// `autoFitModePatch`: `autoFit` is true for every mode except `none`.
 pub fn set_autofit(el: &mut EditableElement, mode: &str) -> Result<(), String> {
     if !matches!(mode, "none" | "normal" | "shrink") {
@@ -912,6 +1012,25 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// Format Painter / Clear All Formatting on one shape's text.
+    pub fn paint_text_format(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        format: Option<&TextFormat>,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let idx = Self::resolve_index(slide, element_id, element_index)?;
+            match format {
+                Some(f) => paint_text_format(&mut slide.elements[idx], f)?,
+                None => clear_text_format(&mut slide.elements[idx])?,
+            }
+        }
+        self.touch(slide_index)
+    }
+
     pub fn set_paragraph_align(
         &mut self,
         slide_index: u32,
@@ -990,5 +1109,52 @@ impl PptxHost {
             set_autofit(&mut slide.elements[idx], mode)?;
         }
         self.touch(slide_index)
+    }
+}
+
+#[cfg(test)]
+mod painter_tests {
+    use super::*;
+
+    fn text_box(bold: bool, size: Option<f64>) -> EditableElement {
+        let mut el = EditableElement::blank("t", "text");
+        el.text = Some("Hi".into());
+        el.text_style = Some(TextStyleSnap {
+            bold,
+            font_size: size,
+            color: size.map(|_| "C00000".into()),
+            ..TextStyleSnap::default()
+        });
+        el.text_segments = vec![TextSegmentSnap {
+            text: "Hi".into(),
+            bold,
+            align: size.map(|_| "center".into()),
+            ..TextSegmentSnap::default()
+        }];
+        el
+    }
+
+    #[test]
+    fn painting_replaces_the_target_text_format_and_clear_marks_the_save_strip() {
+        // Catches: Format Painter leaving the target's old size/colour in place, and Clear All
+        // Formatting not telling the writer to drop the run properties.
+        let source = text_box(true, Some(32.0));
+        let format = capture_text_format(&source).expect("format");
+        let mut target = text_box(false, None);
+        paint_text_format(&mut target, &format).expect("paint");
+        let style = target.text_style.as_ref().expect("style");
+        assert!(style.bold);
+        assert_eq!(style.font_size, Some(32.0));
+        assert_eq!(style.color.as_deref(), Some("C00000"));
+        assert_eq!(target.text_segments[0].align.as_deref(), Some("center"));
+        assert!(
+            target.text_format_cleared,
+            "writer strips old rPr before authoring"
+        );
+
+        clear_text_format(&mut target).expect("clear");
+        assert_eq!(target.text_style, Some(TextStyleSnap::default()));
+        assert!(target.text_segments[0].align.is_none());
+        assert_eq!(target.text.as_deref(), Some("Hi"), "text is untouched");
     }
 }

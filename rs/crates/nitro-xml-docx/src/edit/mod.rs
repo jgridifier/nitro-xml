@@ -10,6 +10,7 @@ pub mod format;
 pub mod header_footer;
 pub mod host;
 pub mod numbering;
+pub mod painter;
 pub mod restore_format;
 pub mod revisions;
 pub mod section;

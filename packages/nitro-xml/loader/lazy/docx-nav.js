@@ -2,7 +2,6 @@
 // Docx Navigation pane (#607): Headings, Pages, and Results tabs.
 // Loaded via dynamic import() from the Office ribbon frame; never on the eager budget.
 
-const esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
 const svgUp = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round"><path d="M18 15l-6-6-6 6"/></svg>';
 const svgDown = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round"><path d="M6 9l6 6 6-6"/></svg>';
 const svgClose = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" style="width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
@@ -72,6 +71,36 @@ export function mountNavPane(opts) {
     if (t) selectTab(tabs.indexOf(t), false);
   });
 
+  // Keyed reconcile: keep each item's <button> node across refreshes so a click that is
+  // in flight while the debounced refresh runs still lands on a live element.
+  // items: [{ key, cls, data, sig, fill, current }]; fill(b) rebuilds content when sig changes.
+  function syncList(panel, items) {
+    const old = new Map();
+    for (const c of Array.from(panel.children)) {
+      if (c.tagName === 'BUTTON' && !old.has(c.dataset.key)) old.set(c.dataset.key, c);
+      else c.remove();
+    }
+    let prev = null;
+    for (const it of items) {
+      let b = old.get(it.key);
+      if (b) old.delete(it.key);
+      else {
+        b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.key = it.key;
+      }
+      b.className = it.cls;
+      for (const k in it.data) b.dataset[k] = it.data[k];
+      if (b.dataset.sig !== it.sig) { b.dataset.sig = it.sig; it.fill(b); }
+      if (it.current === undefined) b.removeAttribute('aria-current');
+      else b.setAttribute('aria-current', it.current);
+      const want = prev ? prev.nextSibling : panel.firstChild;
+      if (want !== b) panel.insertBefore(b, want);
+      prev = b;
+    }
+    for (const b of old.values()) b.remove();
+  }
+
   // ---- Headings tab ----
   async function refreshHeadings() {
     if (activeTab !== 0) return;
@@ -86,10 +115,14 @@ export function mountNavPane(opts) {
       p.innerHTML = '<p class="nav-empty">No headings found in this document.</p>';
       return;
     }
-    p.innerHTML = headings.map((h) => {
-      const cur = h.id === currentBid ? ' aria-current="true"' : '';
-      return `<button type="button" class="nav-h-item" data-bid="${esc(h.id)}" data-lv="${h.level}"${cur}>${esc(h.text || '(empty heading)')}</button>`;
-    }).join('');
+    syncList(p, headings.map((h) => {
+      const text = h.text || '(empty heading)';
+      return {
+        key: h.id, cls: 'nav-h-item', data: { bid: h.id, lv: h.level },
+        sig: text, fill: (b) => { b.textContent = text; },
+        current: h.id === currentBid ? 'true' : undefined,
+      };
+    }));
   }
 
   panels[0].addEventListener('click', (e) => {
@@ -121,9 +154,20 @@ export function mountNavPane(opts) {
     if (activeTab !== 1) return;
     const r = await act('ui');
     const tabs = (r && r.ui && r.ui.tabs) || [];
-    panels[1].innerHTML = tabs.map((t, i) =>
-      `<button type="button" class="nav-pg-item" data-g="${t.index}"${t.active ? ' aria-current="true"' : ''}><span class="n">${i + 1}</span>${esc(t.name || `Page ${i + 1}`)}</button>`,
-    ).join('');
+    syncList(panels[1], tabs.map((t, i) => {
+      const name = t.name || `Page ${i + 1}`;
+      return {
+        key: String(t.index), cls: 'nav-pg-item', data: { g: t.index },
+        sig: `${i + 1}\u0000${name}`,
+        fill: (b) => {
+          const n = document.createElement('span');
+          n.className = 'n';
+          n.textContent = String(i + 1);
+          b.replaceChildren(n, document.createTextNode(name));
+        },
+        current: t.active ? 'true' : undefined,
+      };
+    }));
   }
 
   async function jumpToPage(g) {

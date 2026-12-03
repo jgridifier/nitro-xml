@@ -81,6 +81,10 @@ pub struct BodyViewOpts {
     /// Stop after this many hard page-break paragraphs (`w:br w:type="page"`).
     /// `None` parses the full body (same as [`read_package`]).
     pub max_hard_page_breaks: Option<usize>,
+    /// Stop after this many top-level blocks even when no hard page break was seen
+    /// (flowing documents such as reports and contracts). `None` leaves only the
+    /// page-break limit in force.
+    pub max_blocks: Option<usize>,
 }
 
 /// Counters for O(visible) body opens (mirrors xlsx `rows_visited`).
@@ -89,6 +93,8 @@ pub struct BodyParseStats {
     pub blocks_parsed: usize,
     pub hard_page_breaks_seen: usize,
     pub body_truncated: bool,
+    /// Truncation came from the block cap, so the last laid-out page may be partial.
+    pub truncated_by_block_cap: bool,
 }
 
 pub fn read_package(bytes: &[u8]) -> Result<LoadedDocument<'_>, OpcError> {
@@ -99,11 +105,13 @@ pub fn read_package(bytes: &[u8]) -> Result<LoadedDocument<'_>, OpcError> {
 pub fn read_package_first_view(
     bytes: &[u8],
     max_hard_page_breaks: usize,
+    max_blocks: Option<usize>,
 ) -> Result<(LoadedDocument<'_>, BodyParseStats), OpcError> {
     read_package_with_opts(
         bytes,
         BodyViewOpts {
             max_hard_page_breaks: Some(max_hard_page_breaks),
+            max_blocks,
         },
     )
 }
@@ -174,7 +182,8 @@ pub fn read_package_with_opts(
     let (blocks, parse_stats) = ParseState {
         context: Some(&drawings),
     }
-    .parse_container_consuming(body, opts.max_hard_page_breaks);
+    .parse_container_consuming(body, opts.max_hard_page_breaks, opts.max_blocks);
+    nitro_xml_opc::opc::cancel::checkpoint()?;
 
     let settings_xml = pkg.take_text("word/settings.xml")?;
 
@@ -522,6 +531,7 @@ impl<'a> ParseState<'a> {
                 .map(ParseNode::Borrowed),
             id_prefix,
             max_hard_page_breaks,
+            None,
             field_meta,
             total_story,
         )
@@ -531,6 +541,7 @@ impl<'a> ParseState<'a> {
         &self,
         container: &mut Element,
         max_hard_page_breaks: Option<usize>,
+        max_blocks: Option<usize>,
     ) -> (Vec<Value>, BodyParseStats) {
         // Metadata keys are addresses of existing run elements. No child buffer
         // is moved or grown during this pass, so unparsed run addresses stay valid.
@@ -544,7 +555,14 @@ impl<'a> ParseState<'a> {
             Node::Element(el) => Some(ParseNode::Consumed(el)),
             Node::Text(_) => None,
         });
-        self.parse_nodes_limited(nodes, "", max_hard_page_breaks, field_meta, total_story)
+        self.parse_nodes_limited(
+            nodes,
+            "",
+            max_hard_page_breaks,
+            max_blocks,
+            field_meta,
+            total_story,
+        )
     }
 
     fn parse_nodes_limited<'b>(
@@ -552,6 +570,7 @@ impl<'a> ParseState<'a> {
         nodes: impl Iterator<Item = ParseNode<'b>>,
         id_prefix: &str,
         max_hard_page_breaks: Option<usize>,
+        max_blocks: Option<usize>,
         field_meta: HashMap<usize, (Value, Option<Value>)>,
         total_story: usize,
     ) -> (Vec<Value>, BodyParseStats) {
@@ -561,7 +580,17 @@ impl<'a> ParseState<'a> {
         let mut index = 0;
         let mut hard_page_breaks_seen = 0usize;
         let mut truncated = false;
+        let mut capped = false;
         for node in nodes {
+            // Cooperative cancel: stop between blocks; the caller's checkpoint reports it.
+            if nitro_xml_opc::opc::cancel::checkpoint().is_err() {
+                break;
+            }
+            if max_blocks.is_some_and(|max| blocks.len() >= max) {
+                truncated = true;
+                capped = true;
+                break;
+            }
             if named_w(&node, "p") {
                 let is_page_break = paragraph_element_has_page_break(&node);
                 blocks.push(self.parse_paragraph(
@@ -592,11 +621,13 @@ impl<'a> ParseState<'a> {
         if truncated {
             // Confirm there is more body content beyond the stop point.
             truncated = blocks.len() < total_story;
+            capped = capped && truncated;
         }
         let stats = BodyParseStats {
             blocks_parsed: blocks.len(),
             hard_page_breaks_seen,
             body_truncated: truncated,
+            truncated_by_block_cap: capped,
         };
         (blocks, stats)
     }

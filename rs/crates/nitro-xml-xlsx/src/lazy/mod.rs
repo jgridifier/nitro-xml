@@ -15,9 +15,9 @@
 //! one buffer (no second retain). Scroll / sheet switches reopen the zip over that Arc without
 //! cloning the file.
 //!
-//! TODO: `ZipPackage` still needs the whole compressed blob to read the central directory. A
-//! remote byte-range backend would fetch the EOCD plus the local file ranges of touched parts;
-//! [`nitro_xml_opc::opc::Package::stream_part`] already stops inflate early.
+//! A random-access source ([`open_first_view_range`]) fetches only the end-of-central-directory
+//! record, the central directory and the local file ranges of the parts a view touches;
+//! [`nitro_xml_opc::opc::Package::stream_part`] stops inflate early.
 
 mod sheet;
 mod sst;
@@ -25,7 +25,8 @@ mod sst;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use nitro_xml_opc::opc::Package;
+use nitro_xml_opc::opc::{Package, PackageOpenOptions};
+use nitro_xml_opc::zip::RangeSource;
 
 use crate::formula::CalcEngine;
 use crate::model::{ActiveWorksheet, DumpCellValue, SheetState, WorkbookSlice};
@@ -46,8 +47,9 @@ pub struct ViewportRect {
 
 /// Workbook opened for a viewer first paint. Cells outside the active window are not stored.
 pub struct FirstView {
-    /// Shared with the viewer handle when opened via [`open_first_view_arc`].
-    bytes: Arc<[u8]>,
+    /// Shared with the viewer handle when opened via [`open_first_view_arc`], or a random-access
+    /// source when opened via [`open_first_view_range`].
+    source: PkgSource,
     workbook: WorkbookSlice,
     strings_part: Option<String>,
     sheet_is_worksheet: Vec<bool>,
@@ -96,7 +98,7 @@ pub fn open_first_view(bytes: &[u8], view: ViewportRect) -> Result<FirstView, St
     let active = shell.workbook.active_sheet as usize;
     let mut view_state = FirstView {
         // `Arc::from(&[u8])` copies once into the Arc; avoid `from(to_vec())` which peaks at 3×.
-        bytes: Arc::<[u8]>::from(bytes),
+        source: PkgSource::Bytes(Arc::<[u8]>::from(bytes)),
         strings_part: shell.strings_part,
         sheet_is_worksheet: shell.sheet_is_worksheet,
         dynamic_cells: shell.dynamic_cells,
@@ -130,7 +132,7 @@ pub fn open_first_view_arc(bytes: Arc<[u8]>, view: ViewportRect) -> Result<First
     let n = shell.workbook.sheets.len();
     let active = shell.workbook.active_sheet as usize;
     let mut view_state = FirstView {
-        bytes,
+        source: PkgSource::Bytes(bytes),
         strings_part: shell.strings_part,
         sheet_is_worksheet: shell.sheet_is_worksheet,
         dynamic_cells: shell.dynamic_cells,
@@ -153,6 +155,78 @@ pub fn open_first_view_arc(bytes: Arc<[u8]>, view: ViewportRect) -> Result<First
     }
     drop(pkg);
     drop(pkg_bytes);
+    Ok(view_state)
+}
+
+/// Where the package comes from: one in-memory buffer or a random-access source.
+#[derive(Clone)]
+enum PkgSource {
+    Bytes(Arc<[u8]>),
+    Range(Arc<dyn RangeSource + Send + Sync>),
+}
+
+impl PkgSource {
+    fn open(&self) -> Result<Package<'_>, String> {
+        match self {
+            Self::Bytes(bytes) => Package::open(bytes.as_ref()),
+            Self::Range(source) => {
+                Package::open_range(source.as_ref(), PackageOpenOptions::default())
+            }
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// Every byte of the package. In-memory sources share their buffer; a range source reads it
+    /// whole (callers that need this have already left the positional-read path).
+    fn whole_package(&self) -> Result<Arc<[u8]>, String> {
+        match self {
+            Self::Bytes(bytes) => Ok(Arc::clone(bytes)),
+            Self::Range(source) => {
+                let len = source.len().map_err(|e| e.to_string())?;
+                let len = u32::try_from(len)
+                    .map_err(|_| format!("package of {len} bytes exceeds a single range read"))?;
+                source
+                    .read_at(0, len)
+                    .map(Arc::from)
+                    .map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
+/// Like [`open_first_view`], but the package is read through positional reads of `source`
+/// (end-of-central-directory, central directory, then only the parts the view touches).
+pub fn open_first_view_range(
+    source: Arc<dyn RangeSource + Send + Sync>,
+    view: ViewportRect,
+) -> Result<FirstView, String> {
+    let source = PkgSource::Range(source);
+    let mut pkg = source.open()?;
+    let shell = load_workbook_shell(&mut pkg)?;
+    let n = shell.workbook.sheets.len();
+    let active = shell.workbook.active_sheet as usize;
+    let mut view_state = FirstView {
+        source: source.clone(),
+        strings_part: shell.strings_part,
+        sheet_is_worksheet: shell.sheet_is_worksheet,
+        dynamic_cells: shell.dynamic_cells,
+        workbook: shell.workbook,
+        sheets: vec![None; n],
+        windows: vec![None; n],
+        logical_views: vec![None; n],
+        rows_visited: vec![0; n],
+        touched: Vec::new(),
+        parts_read: Vec::new(),
+        resolved_sst: Default::default(),
+        truncated: vec![false; n],
+        tail_complete: vec![false; n],
+        open_calc: None,
+    };
+    view_state.merge_pkg(&pkg);
+    if active < n {
+        view_state.load_sheet(&mut pkg, active, view, true)?;
+        view_state.merge_pkg(&pkg);
+    }
     Ok(view_state)
 }
 
@@ -198,12 +272,12 @@ impl FirstView {
             )
         });
         let had_tail = self.tail_complete.get(sheet).copied().unwrap_or(false);
-        let pkg_bytes = Arc::clone(&self.bytes);
-        let mut pkg = Package::open(pkg_bytes.as_ref()).map_err(|e| e.to_string())?;
+        let pkg_source = self.source.clone();
+        let mut pkg = pkg_source.open()?;
         self.load_sheet(&mut pkg, sheet, view, true)?;
         self.merge_pkg(&pkg);
         drop(pkg);
-        drop(pkg_bytes);
+        drop(pkg_source);
         if had_tail {
             if let Some((merges, cf, hyperlinks, sel)) = preserved {
                 if let Some(Some(ws)) = self.sheets.get_mut(sheet) {
@@ -266,12 +340,12 @@ impl FirstView {
             .get(sheet)
             .and_then(|s| s.as_ref())
             .and_then(|s| s.view.selection.clone());
-        let pkg_bytes = Arc::clone(&self.bytes);
-        let mut pkg = Package::open(pkg_bytes.as_ref()).map_err(|e| e.to_string())?;
+        let pkg_source = self.source.clone();
+        let mut pkg = pkg_source.open()?;
         self.load_sheet(&mut pkg, sheet, view, false)?;
         self.merge_pkg(&pkg);
         drop(pkg);
-        drop(pkg_bytes);
+        drop(pkg_source);
         if let Some(sel) = kept_sel {
             if let Some(Some(ws)) = self.sheets.get_mut(sheet) {
                 ws.view.selection = Some(sel);
@@ -297,7 +371,12 @@ impl FirstView {
             return;
         }
         let mut values = HashMap::new();
-        if let Ok(mut engine) = CalcEngine::load(self.bytes.as_ref()) {
+        // The formula engine needs the whole package; a range source reads it here, explicitly.
+        let loaded = self
+            .source
+            .whole_package()
+            .and_then(|bytes| CalcEngine::load(bytes.as_ref()).map_err(|e| e.to_string()));
+        if let Ok(mut engine) = loaded {
             if full {
                 engine.recalculate_all();
             } else {
@@ -365,8 +444,8 @@ impl FirstView {
         &mut self,
     ) -> Result<(WorkbookSlice, Vec<ActiveWorksheet>), String> {
         let n = self.workbook.sheets.len();
-        let pkg_bytes = Arc::clone(&self.bytes);
-        let mut pkg = Package::open(pkg_bytes.as_ref()).map_err(|e| e.to_string())?;
+        let pkg_source = self.source.clone();
+        let mut pkg = pkg_source.open()?;
         let mut workbook = self.workbook.clone();
         workbook.active_worksheet = None;
         if let Some(part) = self.strings_part.clone() {
@@ -431,13 +510,16 @@ impl FirstView {
         }
         self.merge_pkg(&pkg);
         drop(pkg);
-        drop(pkg_bytes);
+        drop(pkg_source);
         Ok((workbook, sheets))
     }
 
     /// Package buffer shared with the caller when opened via [`open_first_view_arc`].
-    pub fn package_bytes(&self) -> &Arc<[u8]> {
-        &self.bytes
+    pub fn package_bytes(&self) -> Option<&Arc<[u8]>> {
+        match &self.source {
+            PkgSource::Bytes(bytes) => Some(bytes),
+            PkgSource::Range(_) => None,
+        }
     }
 
     pub fn sheet(&self, sheet: usize) -> Option<&ActiveWorksheet> {
@@ -814,13 +896,13 @@ mod tests {
         };
         let mut lazy = open_first_view_arc(Arc::clone(&bytes), top).expect("first view");
         assert!(
-            Arc::ptr_eq(&bytes, lazy.package_bytes()),
+            Arc::ptr_eq(&bytes, lazy.package_bytes().expect("bytes source")),
             "FirstView must retain the caller's Arc, not a fresh buffer"
         );
         assert_eq!(Arc::strong_count(&bytes), 2);
         assert!(lazy.ensure_viewport(0, scrolled).expect("scroll"));
         assert!(
-            Arc::ptr_eq(&bytes, lazy.package_bytes()),
+            Arc::ptr_eq(&bytes, lazy.package_bytes().expect("bytes source")),
             "scroll must reopen over the same Arc"
         );
         assert_eq!(

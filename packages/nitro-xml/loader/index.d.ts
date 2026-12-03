@@ -235,9 +235,6 @@ export interface NitroLoadEventMap {
   "nitro-error": CustomEvent<NitroErrorDetail>;
 }
 export interface NitroOpenOptions {
-  /** Abort the load: the call rejects with `AbortError`, the worker is freed, and the previous
-   * document and position stay on screen. No nitro-error is fired for an abort. */
-  signal?: AbortSignal;
   /** Applied before the requested frame; does not focus or emit nitro-change. */
   position?: NitroPositionInput;
   /** Opt-in: focus the editor after load. Same as the `autofocus` attribute. */

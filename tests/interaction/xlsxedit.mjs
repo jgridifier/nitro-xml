@@ -72,7 +72,7 @@ const CHECKS = [
 		// Catches: #636 grid sized before the element had a box (~767 px of a full-width element) until a window resize; the host never pushes a Resize event here.
 		fn: async (page) => {
 			const r = await page.evaluate(async () => {
-				const { GRID_CSS } = await import('./xlsx-grid-css.js');
+				const { GRID_CSS } = await import('./nitro-xml/styles/xlsx-grid-css.js');
 				const el = document.createElement('nitro-xlsx');
 				el.style.cssText = 'height:640px';
 				document.body.replaceChildren(el);

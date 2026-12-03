@@ -271,20 +271,11 @@ impl PptxState {
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
-        let v: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
-        let command = v
-            .get("command")
-            .and_then(|c| c.as_str())
-            .ok_or_else(|| "missing command".to_string())?
-            .to_owned();
+        let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
         if command == "file.save" {
             return Ok(OfficeEffect::Save);
         }
         self.ensure_shape_if_needed(&command);
-        let mut args = v;
-        if let Some(obj) = args.as_object_mut() {
-            obj.remove("command");
-        }
         let edit = self
             .edit
             .as_mut()

@@ -30,7 +30,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-CHROMIUM = (
+# Override with NITRO_CHROMIUM when the headless shell lives elsewhere (other users / revisions).
+CHROMIUM = os.environ.get("NITRO_CHROMIUM") or (
     "/home/box/.cache/ms-playwright/chromium_headless_shell-1254"
     "/chrome-headless-shell-linux64/chrome-headless-shell"
 )

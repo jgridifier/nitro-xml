@@ -71,6 +71,8 @@ pub struct XlsxState {
     lazy: Option<FirstView>,
     /// Live edit session when the document is not read-only (#69).
     pub edit: Option<EditorSession>,
+    /// Chunked soft-share materialise in flight (#737); installed into `edit` when it completes.
+    pub(crate) edit_parse: Option<nitro_xml_xlsx::lazy::EditMaterialize>,
     /// Re-apply `topLeftCell` after the host's first real `Resize` (open uses a default
     /// 800×600 until the visual/loader reports the stage size).
     pending_view_scroll: bool,
@@ -122,6 +124,7 @@ impl XlsxState {
                 fill: None,
                 lazy: Some(first),
                 edit: None,
+                edit_parse: None,
                 // Apply after the host Resize so reveal uses the real stage size.
                 pending_view_scroll: true,
                 pending_tail_complete: false,

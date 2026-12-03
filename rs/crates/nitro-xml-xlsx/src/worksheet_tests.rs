@@ -199,3 +199,48 @@ fn dumps_bidi_arabic_hebrew_shared_strings() {
         texts.iter().map(|s| s.as_str()).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn chunked_parse_matches_one_shot_and_yields_between_steps() {
+    // Catches: #737 chunked sheetData parse dropping, duplicating or reordering cells at a slice
+    // boundary (or never yielding), so the worker would either corrupt the grid or stay frozen.
+    use super::{parse_worksheet, WorksheetContext, WorksheetParseJob};
+    use nitro_xml_opc::opc::Package;
+    let bytes = include_bytes!("../../../../fixtures/generated/xlsx/cells_1k.xlsx");
+    let wb = crate::workbook::load_workbook_meta(bytes).expect("meta");
+    let stub = &wb.sheets[0];
+    let part = stub.part_name.clone().expect("part");
+    let ctx = || WorksheetContext {
+        shared_strings: wb.shared_strings.clone(),
+        xf_map: wb.xf_map.clone(),
+        date1904: wb.date1904,
+        palette: wb.palette.clone(),
+        dxfs: wb.dxfs.clone(),
+        dynamic_cells: Default::default(),
+        warnings: Vec::new(),
+    };
+    let mut one_ctx = ctx();
+    let mut pkg = Package::open(bytes).expect("open");
+    let one = parse_worksheet(&mut one_ctx, &mut pkg, &part, &stub.name, stub.sheet_id, stub.state);
+
+    let mut ch_ctx = ctx();
+    let mut pkg = Package::open(bytes).expect("open");
+    let mut job = WorksheetParseJob::begin(&mut ch_ctx, &mut pkg, &part, &stub.name, stub.sheet_id, stub.state);
+    let mut steps = 0;
+    while !job.step(&mut ch_ctx, 4096) {
+        steps += 1;
+        assert!(job.progress() > 0.0 && job.progress() < 1.0);
+    }
+    assert!(steps > 3, "a 4 KiB budget must take several steps, got {steps}");
+    let chunked = job.finish(&mut ch_ctx, &mut pkg);
+
+    let (a, b) = (one.cell_store.as_ref().unwrap(), chunked.cell_store.as_ref().unwrap());
+    assert_eq!(a.len(), b.len());
+    assert!(a.len() > 900);
+    assert_eq!(one.merges, chunked.merges);
+    assert_eq!(one.row_info.len(), chunked.row_info.len());
+    let (mut one, mut chunked) = (one, chunked);
+    one.ensure_dump_cells(&wb.shared_strings);
+    chunked.ensure_dump_cells(&wb.shared_strings);
+    assert_eq!(format!("{:?}", one.cells), format!("{:?}", chunked.cells));
+}

@@ -299,6 +299,19 @@ impl Handle {
         self.shell.touch_chrome_rest();
     }
 
+    /// Parse about `maxBytes` more of the chunked full parse that precedes edit mode (#737),
+    /// beginning it on the first call. `true` once every sheet is parsed, or at once when there is
+    /// nothing to chunk (not a lazy xlsx); `setReadOnly(false)` then finishes the step. The worker
+    /// yields between calls so paints and scrolls run.
+    #[wasm_bindgen(js_name = parseEdit)]
+    pub fn step_edit_parse(&mut self, max_bytes: u32) -> Result<bool, JsValue> {
+        let Some(xlsx) = self.xlsx.as_mut() else {
+            return Ok(true);
+        };
+        xlsx.step_chunked_edit(max_bytes as usize)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_parse_failed", e)))
+    }
+
     /// Lazy-load editor chrome: register command stubs and enable ribbon HTML.
     #[wasm_bindgen(js_name = loadEditorChrome)]
     pub fn load_editor_chrome(&mut self) {

@@ -752,7 +752,10 @@ impl Handle {
                 } else if self.pptx.is_some() {
                     self.copy_pptx_selection()?
                 } else if self.docx.is_some() {
-                    self.copy_docx_plain()
+                    match self.docx.as_mut().and_then(|d| d.selected_text()) {
+                        Some(selected) => selected,
+                        None => self.copy_docx_plain(),
+                    }
                 } else {
                     String::new()
                 };
@@ -1599,6 +1602,9 @@ impl Handle {
             if let Some(k) = docx.caret_json() {
                 obj.insert("k".into(), k);
             }
+            if let Some(sel) = docx.selection_json() {
+                obj.insert("s".into(), sel);
+            }
         }
         // Return pptx text-caret position so the JS overlay can advance (#561).
         if let (Some(pptx), Some(obj)) = (self.pptx.as_ref(), payload.as_object_mut()) {
@@ -1730,14 +1736,42 @@ impl Handle {
         }
         docx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-        let mut it = arg.rsplitn(3, ':');
-        let total = it.next().and_then(|v| v.parse::<usize>().ok());
-        let before = it.next().and_then(|v| v.parse::<usize>().ok());
-        if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
-            docx.set_caret_from_view(bid, before, total);
+        // `W|`/`P|`/`E|` prefix a pointer hit: select the word / paragraph there, or extend the selection to it.
+        // `X|L`, `X|R`, `X|WL`, `X|WR` are Shift(+Ctrl)+Arrow.
+        if let Some(dir) = arg.strip_prefix("X|") {
+            docx.extend_selection_by(dir);
+        } else if let Some((from, to)) = arg.strip_prefix("S|").and_then(|r| r.split_once('|')) {
+            // `S|anchor|caret` (each `bid:before:total`): mirror the loader's selection so
+            // format / copy / cut act on it. One paragraph only; a wider range collapses to the caret.
+            let hit = |h: &str| {
+                let mut it = h.rsplitn(3, ':');
+                let total = it.next()?.parse::<usize>().ok()?;
+                let before = it.next()?.parse::<usize>().ok()?;
+                Some((it.next()?.to_owned(), before, total))
+            };
+            if let (Some((ab, a0, at)), Some((cb, c0, ct))) = (hit(from), hit(to)) {
+                docx.set_caret_from_view(&ab, a0, at);
+                docx.extend_from_view(&cb, c0, ct);
+            }
+        } else {
+            let (mode, hit) = match arg.split_once('|') {
+                Some((m, rest)) => (m, rest),
+                None => ("", arg),
+            };
+            let mut it = hit.rsplitn(3, ':');
+            let total = it.next().and_then(|v| v.parse::<usize>().ok());
+            let before = it.next().and_then(|v| v.parse::<usize>().ok());
+            if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
+                match mode {
+                    "W" => docx.select_word_from_view(bid, before, total),
+                    "P" => docx.select_paragraph_from_view(bid, before, total),
+                    "E" => docx.extend_from_view(bid, before, total),
+                    _ => docx.set_caret_from_view(bid, before, total),
+                };
+            }
         }
         Ok(
-            serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() })
+            serde_json::json!({ "k": docx.caret_json(), "s": docx.selection_json(), "runs": docx.caret_runs_json() })
                 .to_string(),
         )
     }

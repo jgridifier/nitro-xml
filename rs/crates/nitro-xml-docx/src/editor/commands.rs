@@ -17,10 +17,10 @@ use crate::edit::format::{
     toggle_first_line_indent, toggle_hanging_indent, toggle_page_break_before,
     toggle_paragraph_bottom_border, toggle_paragraph_dashed_border, toggle_paragraph_dotted_border,
     toggle_paragraph_double_border, toggle_paragraph_left_border, toggle_paragraph_right_border,
-    toggle_paragraph_shading, toggle_paragraph_space, toggle_paragraph_top_border,
-    toggle_small_caps, toggle_vanish, CHAR_SPACING_LIMIT_TWIPS, CHAR_SPACING_STEP_TWIPS,
-    INDENT_STEP_TWIPS, LINE_DOUBLE, LINE_ONE_HALF, LINE_SINGLE, TEXT_SCALE_MAX_PERCENT,
-    TEXT_SCALE_MIN_PERCENT, TEXT_SCALE_STEP_PERCENT,
+    toggle_paragraph_shading, toggle_paragraph_space, toggle_paragraph_top_border, toggle_patch,
+    toggle_range_formatting, toggle_small_caps, toggle_vanish, CHAR_SPACING_LIMIT_TWIPS,
+    CHAR_SPACING_STEP_TWIPS, INDENT_STEP_TWIPS, LINE_DOUBLE, LINE_ONE_HALF, LINE_SINGLE,
+    TEXT_SCALE_MAX_PERCENT, TEXT_SCALE_MIN_PERCENT, TEXT_SCALE_STEP_PERCENT,
 };
 use crate::edit::host::DocxHost;
 use crate::edit::numbering::{toggle_bullet_list, toggle_list};
@@ -287,43 +287,39 @@ impl DocxCommandSurface {
                     "underline" => "underline",
                     _ => "strike",
                 };
-                let scopes = vec![EditScope::Workbook];
+                // A selection (or the word under the caret) arrives as byte offsets in the paragraph.
+                let range = args
+                    .get("start")
+                    .and_then(|v| v.as_u64())
+                    .zip(args.get("end").and_then(|v| v.as_u64()))
+                    .map(|(s, e)| (s as usize, e as usize));
                 session.run(
                     format!("toggle {toggle_key}"),
                     ChangeKind::Format,
-                    scopes,
+                    vec![EditScope::Workbook],
                     |h| {
+                        if let Some((start, end)) = range {
+                            toggle_range_formatting(h, caret_block, start, end, toggle_key)?;
+                            return Ok(());
+                        }
                         let block = h
                             .paragraph(caret_block)
                             .map_err(|e| EditError::Other { message: e })?;
-                        let runs =
-                            block
-                                .get("runs")
-                                .and_then(|r| r.as_array())
-                                .ok_or_else(|| EditError::Other {
-                                    message: "runs missing".into(),
-                                })?;
-                        let run = runs.get(caret_run).ok_or_else(|| EditError::Other {
-                            message: "run missing".into(),
-                        })?;
+                        let run = block
+                            .get("runs")
+                            .and_then(|r| r.as_array())
+                            .ok_or_else(|| EditError::Other {
+                                message: "runs missing".into(),
+                            })?
+                            .get(caret_run)
+                            .ok_or_else(|| EditError::Other {
+                                message: "run missing".into(),
+                            })?;
                         let current = run
                             .get(toggle_key)
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
-                        let mut patch = serde_json::Map::new();
-                        patch.insert(toggle_key.into(), json!(!current));
-                        if toggle_key == "underline" {
-                            patch.insert("underlineStyle".into(), json!(""));
-                        }
-                        if toggle_key == "strike" && !current {
-                            let doubled = run
-                                .get("doubleStrike")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false);
-                            if doubled {
-                                patch.insert("doubleStrike".into(), json!(false));
-                            }
-                        }
+                        let patch = toggle_patch(run, toggle_key, !current);
                         set_run_formatting(h, caret_block, caret_run, &patch)?;
                         Ok(())
                     },

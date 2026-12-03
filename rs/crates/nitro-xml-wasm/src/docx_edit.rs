@@ -53,6 +53,45 @@ fn next_boundary(text: &str, mut off: usize) -> usize {
     off.min(text.len())
 }
 
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Byte range of the word the caret touches (Word: the word it sits in or right after).
+fn word_range(text: &str, off: usize) -> Option<(usize, usize)> {
+    let at = text[off..].chars().next().filter(|&c| is_word_char(c));
+    let before = text[..off].chars().next_back().filter(|&c| is_word_char(c));
+    if at.is_none() && before.is_none() {
+        return None;
+    }
+    let start = text[..off]
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_word_char(c))
+        .last()
+        .map_or(off, |(i, _)| i);
+    let end = text[off..]
+        .char_indices()
+        .find(|&(_, c)| !is_word_char(c))
+        .map_or(text.len(), |(i, _)| off + i);
+    Some((start, end))
+}
+
+/// Ctrl+Left / Ctrl+Right target: the start of the previous word or the end of the next one.
+fn word_boundary(text: &str, off: usize, forward: bool) -> usize {
+    if forward {
+        let rest = &text[off..];
+        let skipped = rest.len() - rest.trim_start_matches(|c| !is_word_char(c)).len();
+        let word = &rest[skipped..];
+        off + skipped + (word.len() - word.trim_start_matches(is_word_char).len())
+    } else {
+        let head = &text[..off];
+        head.trim_end_matches(|c| !is_word_char(c))
+            .trim_end_matches(is_word_char)
+            .len()
+    }
+}
+
 impl DocxState {
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
@@ -87,11 +126,27 @@ impl DocxState {
         if matches!(id, "cut" | "copy" | "paste") {
             return self.clipboard_command(id);
         }
+        let mut args = Value::Null;
+        if matches!(id, "bold" | "italic" | "underline" | "strike") {
+            // Format the selection, else the word at the caret; never the whole paragraph's run.
+            match self.format_range() {
+                Some((start, end)) => args = serde_json::json!({ "start": start, "end": end }),
+                None if self
+                    .caret_paragraph()
+                    .is_some_and(|(_, _, t)| !t.is_empty()) =>
+                {
+                    return Ok(OfficeEffect::Applied)
+                }
+                None => {}
+            }
+        } else {
+            self.anchor = None;
+        }
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        edit.dispatch_command(id, &Value::Null)
+        edit.dispatch_command(id, &args)
             .map_err(|e| e.to_string())?;
         Ok(OfficeEffect::Applied)
     }
@@ -99,9 +154,36 @@ impl DocxState {
     /// Copy, cut, or paste the caret paragraph's plain text. Copy does not touch the package.
     /// Cut and paste are one history step each, so edit.undo restores the paragraph.
     fn clipboard_command(&mut self, id: &str) -> Result<OfficeEffect, String> {
-        let (bi, off, text) = self
+        let (bi, mut off, mut text) = self
             .caret_paragraph()
             .ok_or_else(|| "no paragraph".to_string())?;
+        let selection = self.selection();
+        if let Some((_, s, e)) = selection {
+            // A selection scopes all three commands; the caret paragraph is only the fallback.
+            if id == "copy" {
+                self.text_clip = text[s..e].to_owned();
+                return Ok(OfficeEffect::Clipboard {
+                    text: self.text_clip.clone(),
+                    changed: false,
+                });
+            }
+            if id == "cut" {
+                self.text_clip = text[s..e].to_owned();
+            }
+            let spec = serde_json::json!({
+                "command": "deleteText", "blockIndex": bi, "start": s, "end": e,
+            });
+            self.apply_edit_spec(&spec.to_string())?;
+            self.set_caret(bi, s);
+            if id == "cut" {
+                return Ok(OfficeEffect::Clipboard {
+                    text: self.text_clip.clone(),
+                    changed: true,
+                });
+            }
+            off = s;
+            text.replace_range(s..e, "");
+        }
         match id {
             "copy" => {
                 self.text_clip = text.clone();
@@ -136,7 +218,7 @@ impl DocxState {
                 if clip.is_empty() {
                     return Ok(OfficeEffect::Clipboard {
                         text: String::new(),
-                        changed: false,
+                        changed: selection.is_some(),
                     });
                 }
                 let spec = serde_json::json!({
@@ -200,6 +282,23 @@ impl DocxState {
             );
         if ctrl || meta || alt || !known {
             return Ok(KeyOutcome::Ignored);
+        }
+        let mut replaced = false;
+        if let Some((sbi, s, e)) = self.selection() {
+            self.typing = None;
+            if matches!(key, "ArrowLeft" | "ArrowRight") {
+                self.set_caret(sbi, if key == "ArrowLeft" { s } else { e });
+                return Ok(KeyOutcome::Moved);
+            }
+            let spec = serde_json::json!({
+                "command": "deleteText", "blockIndex": sbi, "start": s, "end": e,
+            });
+            self.apply_edit_spec(&spec.to_string())?;
+            self.set_caret(sbi, s);
+            if matches!(key, "Backspace" | "Delete") {
+                return Ok(KeyOutcome::Edited);
+            }
+            replaced = true;
         }
         let Some((bi, off, text)) = self.caret_paragraph() else {
             return Ok(KeyOutcome::Ignored);
@@ -317,7 +416,7 @@ impl DocxState {
                     && Some(t.done_len) == self.done_len()
             });
         self.apply_edit_spec(&spec.to_string())?;
-        if continues {
+        if continues || replaced {
             if let Some(edit) = self.edit.as_mut() {
                 edit.session.history.merge_last_into_previous();
             }
@@ -405,9 +504,123 @@ impl DocxState {
     }
 
     fn set_caret(&mut self, bi: usize, off: usize) {
+        self.anchor = None;
+        self.place_caret(bi, off);
+    }
+
+    fn place_caret(&mut self, bi: usize, off: usize) {
         if let Some(edit) = self.edit.as_mut() {
             edit.set_caret_block(bi, off);
         }
+    }
+
+    /// The non-collapsed selection as `(block index, start, end)` byte offsets in one paragraph.
+    fn selection(&mut self) -> Option<(usize, usize, usize)> {
+        let (bi, off, text) = self.caret_paragraph()?;
+        let (id, a) = self.anchor.clone()?;
+        if id != self.block_id(bi) {
+            return None;
+        }
+        let a = a.min(text.len());
+        (a != off).then(|| (bi, a.min(off), a.max(off)))
+    }
+
+    /// Selected text, or None when collapsed.
+    pub fn selected_text(&mut self) -> Option<String> {
+        let (_, s, e) = self.selection()?;
+        let (_, _, text) = self.caret_paragraph()?;
+        Some(text[s..e].to_owned())
+    }
+
+    /// The range a character-format toggle acts on: the selection, else the word at the caret.
+    fn format_range(&mut self) -> Option<(usize, usize)> {
+        if let Some((_, s, e)) = self.selection() {
+            return Some((s, e));
+        }
+        let (_, off, text) = self.caret_paragraph()?;
+        word_range(&text, off)
+    }
+
+    /// Double-click: select the word under the pointer (a caret when there is none).
+    pub fn select_word_from_view(&mut self, block_id: &str, before: usize, total: usize) -> bool {
+        if !self.set_caret_from_view(block_id, before, total) {
+            return false;
+        }
+        if let Some((bi, off, text)) = self.caret_paragraph() {
+            if let Some((s, e)) = word_range(&text, off) {
+                self.anchor = Some((self.block_id(bi), s));
+                self.place_caret(bi, e);
+            }
+        }
+        true
+    }
+
+    /// Triple-click: select the whole paragraph under the pointer.
+    pub fn select_paragraph_from_view(
+        &mut self,
+        block_id: &str,
+        before: usize,
+        total: usize,
+    ) -> bool {
+        if !self.set_caret_from_view(block_id, before, total) {
+            return false;
+        }
+        if let Some((bi, _, text)) = self.caret_paragraph() {
+            if !text.is_empty() {
+                self.anchor = Some((self.block_id(bi), 0));
+                self.place_caret(bi, text.len());
+            }
+        }
+        true
+    }
+
+    /// Shift-click / drag: keep the anchor (or start one at the caret) and move the caret to the hit.
+    pub fn extend_from_view(&mut self, block_id: &str, before: usize, total: usize) -> bool {
+        let Some((bi, off, _)) = self.caret_paragraph() else {
+            return false;
+        };
+        let anchor = self.anchor.clone().unwrap_or((self.block_id(bi), off));
+        if !self.set_caret_from_view(block_id, before, total) {
+            return false;
+        }
+        let same = self
+            .caret_paragraph()
+            .is_some_and(|(b, _, _)| self.block_id(b) == anchor.0);
+        if same {
+            self.anchor = Some(anchor);
+        }
+        true
+    }
+
+    /// Shift+Arrow: `dir` is `L`/`R` (one character) or `WL`/`WR` (one word). Stays in the paragraph.
+    pub fn extend_selection_by(&mut self, dir: &str) -> bool {
+        let Some((bi, off, text)) = self.caret_paragraph() else {
+            return false;
+        };
+        let to = match dir {
+            "L" => prev_boundary(&text, off),
+            "R" => next_boundary(&text, off),
+            "WL" => word_boundary(&text, off, false),
+            "WR" => word_boundary(&text, off, true),
+            _ => return false,
+        };
+        let anchor = self.anchor.clone().unwrap_or((self.block_id(bi), off));
+        self.typing = None;
+        self.place_caret(bi, to);
+        self.anchor = Some(anchor);
+        true
+    }
+
+    /// `[block id, start chars, end chars]` of the selection for the loader's highlight.
+    pub fn selection_json(&mut self) -> Option<serde_json::Value> {
+        let (bi, s, e) = self.selection()?;
+        let (_, _, text) = self.caret_paragraph()?;
+        Some(serde_json::json!([
+            self.view_block_id(bi),
+            text[..s].chars().count(),
+            text[..e].chars().count(),
+            text.chars().count()
+        ]))
     }
 
     /// View block id for host block `bi`. `refresh_view` re-opens the saved bytes,

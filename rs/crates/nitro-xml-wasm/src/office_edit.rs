@@ -2649,6 +2649,183 @@ mod tests {
         assert_eq!(h.save_document().expect("undone"), DOCX);
     }
 
+    /// Runs of block `bi` as `(text, bold, italic)`.
+    fn docx_runs(h: &Handle, bi: usize) -> Vec<(String, bool, bool)> {
+        h.docx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .blocks[bi]["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["text"].as_str().unwrap_or("").to_owned(),
+                    r["bold"].as_bool().unwrap_or(false),
+                    r["italic"].as_bool().unwrap_or(false),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn catches_docx_bold_italic_formatting_the_whole_paragraph_not_the_selection() {
+        // Catches: #523, Ctrl+B / Ctrl+I on a selected (or caret-adjacent) word styling run 0, i.e. the whole paragraph.
+        let mut h = open_editable(DOCX, "pages.docx");
+        let (bi, id, text) = {
+            let blocks = &h
+                .docx
+                .as_ref()
+                .unwrap()
+                .edit
+                .as_ref()
+                .unwrap()
+                .session
+                .host
+                .blocks;
+            blocks
+                .iter()
+                .enumerate()
+                .find_map(|(i, b)| {
+                    let runs = b.get("runs")?.as_array()?;
+                    let t: String = runs.iter().filter_map(|r| r["text"].as_str()).collect();
+                    (b["type"] == "paragraph" && runs.len() == 1 && t.split(' ').count() > 2)
+                        .then(|| (i, b["id"].as_str().unwrap().to_owned(), t))
+                })
+                .expect("multi-word single-run paragraph")
+        };
+        let first = text.split(' ').next().unwrap().chars().count();
+        let before = h.save_document().expect("before");
+        // Double-click inside the first word, then Ctrl+B.
+        let d = h.docx.as_mut().unwrap();
+        assert!(d.select_word_from_view(&id, first / 2, text.chars().count()));
+        h.shell_action("cmd", "home.bold").expect("bold");
+        let runs = docx_runs(&h, bi);
+        assert_eq!(
+            runs[0],
+            (text.split(' ').next().unwrap().to_owned(), true, false),
+            "{runs:?}"
+        );
+        assert!(
+            runs.len() >= 2 && runs[1..].iter().all(|r| !r.1),
+            "rest of paragraph bolded: {runs:?}"
+        );
+        // Bold again on the same selection turns it off (Word toggle).
+        h.shell_action("cmd", "home.bold").expect("unbold");
+        assert!(docx_runs(&h, bi).iter().all(|r| !r.1));
+        // Shift+Ctrl+Left from after the second word selects just that word; italic applies to it only.
+        let d = h.docx.as_mut().unwrap();
+        let second_end = text
+            .split(' ')
+            .take(2)
+            .map(|w| w.chars().count())
+            .sum::<usize>()
+            + 1;
+        assert!(d.set_caret_from_view(&id, second_end, text.chars().count()));
+        assert!(d.extend_selection_by("WL"));
+        h.shell_action("cmd", "home.italic").expect("italic");
+        let runs = docx_runs(&h, bi);
+        let italic: String = runs.iter().filter(|r| r.2).map(|r| r.0.as_str()).collect();
+        assert_eq!(italic, text.split(' ').nth(1).unwrap(), "{runs:?}");
+        // Typing replaces the selection; undo of the italic leaves the rest intact.
+        h.shell_action("cmd", "edit.undo").expect("undo italic");
+        h.shell_action("cmd", "edit.undo").expect("undo unbold");
+        h.shell_action("cmd", "edit.undo").expect("undo bold");
+        assert_eq!(h.save_document().expect("undone"), before);
+    }
+
+    #[test]
+    fn catches_docx_loader_selection_not_reaching_the_model_for_bold() {
+        // Catches: #523, the loader keeps the text selection itself, so Ctrl+B bolded the word at the caret (or run 0) instead of the selected range until it mirrors `S|anchor|caret` to the model.
+        let mut h = open_editable(DOCX, "pages.docx");
+        let (bi, id, text) = {
+            let blocks = &h
+                .docx
+                .as_ref()
+                .unwrap()
+                .edit
+                .as_ref()
+                .unwrap()
+                .session
+                .host
+                .blocks;
+            let i = blocks
+                .iter()
+                .position(|b| {
+                    b["type"] == "paragraph"
+                        && b["runs"].as_array().is_some_and(|r| r.len() == 1)
+                        && b["runs"][0]["text"]
+                            .as_str()
+                            .is_some_and(|t| t.split(' ').count() > 2)
+                })
+                .expect("multi-word single-run paragraph");
+            let text = blocks[i]["runs"][0]["text"].as_str().unwrap().to_owned();
+            (i, blocks[i]["id"].as_str().unwrap().to_owned(), text)
+        };
+        let n = text.chars().count();
+        // Select the first two characters through the wire the loader uses.
+        let mirrored = h
+            .shell_action("docx-caret", &format!("S|{id}:0:{n}|{id}:2:{n}"))
+            .expect("mirror");
+        assert!(
+            mirrored.contains("\"s\":[\"") && mirrored.contains(",0,2,"),
+            "{mirrored}"
+        );
+        h.shell_action("cmd", "home.bold").expect("bold");
+        let runs = docx_runs(&h, bi);
+        assert_eq!(runs[0].0.chars().count(), 2, "{runs:?}");
+        assert!(runs[0].1 && runs[1..].iter().all(|r| !r.1), "{runs:?}");
+    }
+
+    #[test]
+    fn catches_docx_range_bold_saving_split_runs_in_reverse_order() {
+        // Catches: write_paragraph inserting two or more new runs at one index, so a bolded middle word saved after the text that follows it ("no .upload").
+        let mut h = open_editable(DOCX, "pages.docx");
+        let (bi, id, text) = {
+            let blocks = &h
+                .docx
+                .as_ref()
+                .unwrap()
+                .edit
+                .as_ref()
+                .unwrap()
+                .session
+                .host
+                .blocks;
+            let i = blocks
+                .iter()
+                .position(|b| {
+                    b["type"] == "paragraph"
+                        && b["runs"].as_array().is_some_and(|r| r.len() == 1)
+                        && b["runs"][0]["text"]
+                            .as_str()
+                            .is_some_and(|t| t.split(' ').count() > 2)
+                })
+                .expect("multi-word single-run paragraph");
+            let text = blocks[i]["runs"][0]["text"].as_str().unwrap().to_owned();
+            (i, blocks[i]["id"].as_str().unwrap().to_owned(), text)
+        };
+        let first = text.split(' ').next().unwrap().chars().count();
+        let d = h.docx.as_mut().unwrap();
+        // Caret inside the second word: selection lands strictly inside the run (three pieces).
+        assert!(d.select_word_from_view(&id, first + 2, text.chars().count()));
+        h.shell_action("cmd", "home.bold").expect("bold");
+        let saved = h.save_document().expect("save");
+        let again = open_editable(&saved, "pages.docx");
+        let runs = docx_runs(&again, bi);
+        let joined: String = runs.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(joined, text, "saved runs reordered: {runs:?}");
+        assert!(
+            runs.iter().any(|r| r.1) && runs.iter().any(|r| !r.1),
+            "{runs:?}"
+        );
+    }
+
     #[test]
     fn catches_readonly_office_save_rewriting_or_edit_slipping_through() {
         // Catches: a read-only pptx/docx save rewriting the package, or a shell cmd applying an edit.

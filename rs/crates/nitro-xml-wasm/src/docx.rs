@@ -26,6 +26,8 @@ pub struct DocxState {
     pending_body_complete: bool,
     /// Last coalescible edit (typing / deleting), see `docx_edit`.
     pub(crate) typing: Option<crate::docx_edit::Typing>,
+    /// Selection anchor `(block id, byte offset)`; the caret is the other end. None = collapsed.
+    pub(crate) anchor: Option<(String, usize)>,
     /// Plain text captured by home.copy / home.cut for a later home.paste.
     pub(crate) text_clip: String,
 }
@@ -44,6 +46,7 @@ impl DocxState {
             edit: None,
             pending_body_complete,
             typing: None,
+            anchor: None,
             text_clip: String::new(),
         })
     }

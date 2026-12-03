@@ -184,7 +184,7 @@ this._ro.observe(this._v);
 }
 _fit() {
 if (!this._d || this._openingPosition) return;
-const d = window.devicePixelRatio || 1;
+const d = globalThis.devicePixelRatio || 1;
 const el = this._v === this ? this : this._v;
 const w = el.clientWidth;
 const h = el.clientHeight;

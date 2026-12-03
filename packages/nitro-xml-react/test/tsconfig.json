@@ -1,0 +1,1 @@
+{"compilerOptions":{"declaration":false,"noEmit":true,"rootDir":".."},"extends":"../tsconfig.json","include":["../src/**/*","host-api.types.tsx"]}

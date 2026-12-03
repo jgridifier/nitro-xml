@@ -129,6 +129,14 @@ impl CellEditor {
         autocomplete::suggest(&self.text, self.focus)
     }
 
+    /// Signature hint for the function call the caret is inside, while editing a formula.
+    pub fn arg_tooltip(&self) -> Option<super::signature::ArgTooltip> {
+        if !self.editing {
+            return None;
+        }
+        super::signature::tooltip(&self.text, self.focus)
+    }
+
     pub fn suggestion_index(&self) -> usize {
         self.suggest_sel
     }

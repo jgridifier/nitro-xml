@@ -820,6 +820,25 @@ export function attach(el) {
       }
       return r;
     }
+    // Copy / Cut act on the selected text, not the caret paragraph (#523).
+    const clipId = op === "copy" ? "copy" : op === "cmd" ? arg : "";
+    const isCopy = clipId === "copy" || clipId === "home.copy";
+    const isCut = (clipId === "cut" || clipId === "home.cut") && editable();
+    if (isCopy || isCut) {
+      const text = selText();
+      if (text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(() => {});
+        el.dispatchEvent(new CustomEvent("nitro-copy", { detail: text, bubbles: true }));
+        if (isCut) {
+          const sa = selArg();
+          const dr = sa && (await origAction("docx-sel-delete", sa));
+          anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
+          drawHighlights();
+          if (dr && dr.k) { caretK = dr.k; setFromK(dr.k, false); }
+        }
+        return { c: text };
+      }
+    }
     if (op === "cmd" && editable()) preReplaceState = null;
     // Character toggles format only the selected characters, and the selection stays (#523).
     if (op === "cmd" && editable() && CHAR_TOGGLES.has(arg)) {

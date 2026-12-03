@@ -3,7 +3,7 @@
  * DOCX character formatting honours the text selection on the built docx-full demo (Chromium), #523.
  * Run: node tests/interaction/docx-format-selection.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  *
- * Catches: Ctrl+B / Ctrl+I after selecting a single word formatting the whole paragraph
+ * Catches: Ctrl+C on a selected word copying nothing or the whole paragraph; Ctrl+B / Ctrl+I after selecting a single word formatting the whole paragraph
  * (the toggle ignored the selection and hit the caret's entire run).
  */
 import { createServer } from 'node:http';
@@ -86,6 +86,11 @@ try {
 	if (!word) throw new Error('no "sample" word in the first view');
 	await page.mouse.dblclick(word.x, word.y);
 	await page.waitForTimeout(350);
+	// Ctrl+C copies just the selected word, not the paragraph.
+	await page.keyboard.press('Control+c');
+	await page.waitForTimeout(300);
+	const copied = await page.evaluate(() => navigator.clipboard.readText());
+	check(copied === 'sample', `Ctrl+C on a selected word should copy "sample", got ${JSON.stringify(copied)}`);
 	await page.keyboard.press('Control+b');
 	await page.waitForTimeout(500);
 	// Runs of the paragraph: which text is bold.
@@ -115,4 +120,4 @@ if (failures.length) {
 	console.error('FAIL docx format selection:\n  ' + failures.join('\n  '));
 	process.exit(1);
 }
-console.log('ok docx format selection: Ctrl+B formats only the selected word');
+console.log('ok docx format selection: Ctrl+B formats and Ctrl+C copies only the selected word');

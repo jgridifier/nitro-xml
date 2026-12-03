@@ -7,6 +7,7 @@
 # Ask Jared (or the Chief of Staff's gh login) to keep `roundtrip` in the
 # branch-protection required checks. Agents never edit .github/workflows/.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/skip-if-docs-only.sh"
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 
@@ -17,7 +18,7 @@ export NITRO_TOOLS_DIR="${NITRO_TOOLS_DIR:-$HOME/.nitro-tools}"
 export NITRO_REQUIRE_VALIDATORS=1
 
 if ! command -v bun >/dev/null 2>&1; then
-  curl -fsSL https://bun.sh/install | bash
+  . "$(dirname "${BASH_SOURCE[0]}")/lib/install-bun.sh"
   export PATH="$HOME/.bun/bin:$PATH"
 fi
 

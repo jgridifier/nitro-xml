@@ -89,5 +89,6 @@ export const ICONS = {
   markupNone: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   markupOriginal: '<path d="M4 6h16M4 12h16M4 18h10"/><path class="a" d="M17 16l3 3M20 16l-3 3"/>',
   trackChanges: '<path d="M5 4h10l4 4v12H5z"/><path class="a" d="M8 14l5-5 2 2-5 5H8zM8 18h8"/>',
+  reviewPane: '<rect x="3" y="4" width="18" height="16" rx="2"/><path class="a" d="M15 4v16"/><path d="M6 9h6M6 12.5h6M6 16h4"/>',
   navPane: '<rect x="3" y="4" width="18" height="16" rx="2"/><path class="a" d="M3 9h8v11H3z" fill="none"/><path d="M14 12h4M14 15.5h4M14 8.5h4"/>',
 };

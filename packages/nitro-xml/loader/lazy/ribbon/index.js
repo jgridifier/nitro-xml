@@ -118,6 +118,7 @@ ${
   ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails" hidden><h2>Slides</h2><div class="pl" role="list"></div></aside>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div></div>
+  ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside>` : ""}
 </div>
 <div class="foot" role="region" aria-label="Status">
 ${o.format === "xlsx" && full ? `<div class="shbar" hidden><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div><button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
@@ -208,7 +209,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
         const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
         dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
-      } else if (it.tc) on = !!o.el._tc;
+      } else if (it.rp) on = !($(".rev-pane")?.hidden ?? true);
+      else if (it.tc) on = !!o.el._tc;
       else if (it.rv) on = it.rv === reviewView;
       else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
@@ -317,6 +319,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
+      if (it.rs) return void stepReview(it.rs);
+      if (it.rp) return void toggleReviewPane();
       if (it.tc) return void ((o.el.trackChanges = !o.el.trackChanges), sync());
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
@@ -416,6 +420,28 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     sync();
   }
   let navController = null;
+  let reviewPane = null;
+  async function toggleReviewPane() {
+    const rp = $(".rev-pane");
+    if (!rp) return;
+    rp.hidden = !rp.hidden;
+    if (!rp.hidden) {
+      if (!reviewPane) {
+        const { mountReviewPane } = await import("../docx-review.js");
+        reviewPane = mountReviewPane({ pane: rp, el: o.el, edit });
+      }
+      await reviewPane.refresh();
+    }
+    sync();
+  }
+  async function stepReview(delta) {
+    try {
+      const { stepChange } = await import("../docx-review.js");
+      await stepChange(o.el, delta);
+    } catch (e) {
+      o.el._emitError && o.el._emitError(e);
+    }
+  }
   async function navToggle(openToTab) {
     const np = $(".nav-pane");
     if (!np) return;

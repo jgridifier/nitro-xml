@@ -621,6 +621,33 @@ impl Handle {
                 .unwrap_or_else(|| serde_json::json!([]));
             return Ok(serde_json::json!({ "headings": headings }).to_string());
         }
+        // Tracked-change list for the Reviewing Pane and Previous/Next (#628); works read-only.
+        if op == "review-changes" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let mut completed = false;
+            if let Some(docx) = self.docx.as_mut() {
+                if docx.edit.is_none() && !docx.viewer_model_complete() {
+                    completed = docx
+                        .flush_pending_body(bytes.as_ref())
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    if docx.session.body_truncated {
+                        completed |= docx
+                            .session
+                            .ensure_body_complete(bytes.as_ref())
+                            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    }
+                }
+            }
+            if completed {
+                self.resync_docx_shell_diagnostics();
+            }
+            let changes = self
+                .docx
+                .as_ref()
+                .map(|d| d.review_changes_json())
+                .unwrap_or_else(|| serde_json::json!([]));
+            return Ok(serde_json::json!({ "changes": changes }).to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});

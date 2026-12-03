@@ -225,6 +225,31 @@ try {
 	await ro.waitForTimeout(600);
 	r = await roPainted();
 	check(r.struck.length > 0, 'read-only All Markup did not bring the redlines back');
+
+	// 6. Reviewing Pane (read-only): lists the changes with author and kind, no Accept / Reject.
+	await ro.locator('button.rb[aria-label="Show or hide the list of tracked changes"]').click();
+	await ro.waitForSelector('.rev-pane:not([hidden]) .rv-item', { timeout: 20_000 });
+	const roRows = await ro.locator('.rev-pane .rv-item').count();
+	check(roRows > 0, 'Reviewing Pane lists no changes');
+	check((await ro.locator('.rev-pane .rv-who').first().textContent()).includes('·'), 'Reviewing Pane row has no author / kind');
+	check(await ro.locator('.rev-pane .rv-actions').count() === 0, 'read-only Reviewing Pane offers Accept / Reject');
+	await ro.locator('button.rb[aria-label="Go to the next change"]').click();
+	await ro.locator('.rev-pane .rv-open').first().click();
+
+	// 7. Reviewing Pane (edit): per-item Accept resolves exactly that change, one undo step.
+	await page.evaluate(async () => {
+		const el = document.querySelector('nitro-docx');
+		await el.loadBuffer(await (await fetch('./fixtures/delins.docx')).arrayBuffer(), 'delins.docx');
+	});
+	await page.waitForTimeout(800);
+	await page.locator('.dve-print-line').first().click();
+	await page.locator('[role=tab][data-t="Review"]').click();
+	await page.locator('button.rb[aria-label="Show or hide the list of tracked changes"]').click();
+	await page.waitForSelector('.rev-pane:not([hidden]) .rv-item', { timeout: 20_000 });
+	const before = await page.locator('.rev-pane .rv-item').count();
+	await page.locator('.rev-pane .rv-actions button').first().click();
+	await page.waitForFunction((n) => document.querySelectorAll('.rev-pane .rv-item').length < n, before, { timeout: 20_000 });
+	check(await page.locator('.rev-pane .rv-item').count() < before, 'pane Accept did not resolve the change');
 } finally {
 	await browser.close();
 	server.close();

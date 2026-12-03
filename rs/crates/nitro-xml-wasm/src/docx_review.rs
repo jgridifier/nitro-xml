@@ -120,6 +120,55 @@ fn now_iso() -> String {
 }
 
 impl DocxState {
+    /// Tracked changes for the Reviewing Pane: one row per change with author, date, kind, the
+    /// affected text, the block to jump to and the reviewer colour.
+    pub(crate) fn review_changes_json(&self) -> Value {
+        let blocks: &[Value] = match &self.edit {
+            Some(e) => &e.session.host.blocks,
+            None => &self.session.model.blocks,
+        };
+        let authors = nitro_xml_docx::review_markup::revision_authors(blocks);
+        let mut rows: Vec<Value> = Vec::new();
+        for block in blocks {
+            let one = std::slice::from_ref(block);
+            let bid = block.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            for p in nitro_xml_docx::review_markup::paragraph_refs(one) {
+                let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or(bid);
+                for run in p
+                    .get("runs")
+                    .and_then(|r| r.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(rev) = run.get("revision") else {
+                        continue;
+                    };
+                    let id = rev.get("id").and_then(|v| v.as_str()).unwrap_or("0");
+                    let text = run.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                    if let Some(last) = rows.last_mut() {
+                        if last["id"] == id && last["pid"] == pid {
+                            let t = format!("{}{}", last["text"].as_str().unwrap_or(""), text);
+                            last["text"] = json!(t);
+                            continue;
+                        }
+                    }
+                    let author = rev.get("author").and_then(|v| v.as_str()).unwrap_or("");
+                    rows.push(json!({
+                        "id": id,
+                        "kind": rev.get("kind"),
+                        "author": author,
+                        "date": rev.get("date"),
+                        "text": text,
+                        "bid": bid,
+                        "pid": pid,
+                        "color": nitro_xml_docx::review_markup::author_color(&authors, author),
+                    }));
+                }
+            }
+        }
+        json!(rows)
+    }
+
     pub(crate) fn tracking_on(&self) -> bool {
         self.edit
             .as_ref()
@@ -189,6 +238,12 @@ impl DocxState {
             "review.reject-all" => self.resolve_all("rejectAllRevisions", false),
             "review.accept" => self.resolve_at_caret("acceptRevision"),
             "review.reject" => self.resolve_at_caret("rejectRevision"),
+            _ if id.starts_with("review.accept-id=") => {
+                self.resolve_id("acceptRevision", &id["review.accept-id=".len()..])
+            }
+            _ if id.starts_with("review.reject-id=") => {
+                self.resolve_id("rejectRevision", &id["review.reject-id=".len()..])
+            }
             "review.next" => self.step_change(true),
             "review.prev" => self.step_change(false),
             _ => return None,
@@ -270,6 +325,12 @@ impl DocxState {
             .current_change(&sites)
             .ok_or("no tracked change to resolve")?;
         let id = sites[i].id.clone();
+        self.resolve_id(command, &id)
+    }
+
+    /// Accept or reject one change by revision id (Reviewing Pane item).
+    fn resolve_id(&mut self, command: &str, id: &str) -> Result<OfficeEffect, String> {
+        let id = id.to_owned();
         let ids = {
             let edit = self.edit.as_ref().ok_or("no edit session")?;
             revisions::linked_revision_ids(&edit.session.host.blocks, &id)

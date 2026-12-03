@@ -394,6 +394,14 @@ export function tabsFor(format, unit, edit) {
           { i: "markupSimple", l: "Simple Markup", t: "Show the final text with a bar beside changed lines", o: "cmd", a: "review.view-simple", rv: "simple", p: 1 },
           { i: "markupNone", l: "No Markup", t: "Show the final text with every change applied", o: "cmd", a: "review.view-final", rv: "final", p: 1 },
           { i: "markupOriginal", l: "Original", t: "Show the text as it was before the changes", o: "cmd", a: "review.view-original", rv: "original", p: 1 },
+          { i: "reviewPane", l: "Reviewing Pane", t: "Show or hide the list of tracked changes", rp: 1, p: 1 },
+        ],
+      },
+      {
+        g: "Changes",
+        big: [
+          { i: "prevChange", l: "Previous", t: "Go to the previous change", rs: -1 },
+          { i: "nextChange", l: "Next", t: "Go to the next change", rs: 1 },
         ],
       },
     ];
@@ -483,6 +491,7 @@ export function tabsFor(format, unit, edit) {
                   g: "Tracking",
                   big: [
                     { i: "trackChanges", l: "Track Changes", t: "Record typing and deleting as tracked changes", tc: 1, p: 1 },
+                    { i: "reviewPane", l: "Reviewing Pane", t: "Show or hide the list of tracked changes", rp: 1, p: 1 },
                     it("review.view-all", "markupAll", "All Markup", "Show insertions and deletions in each reviewer's colour"),
                     it("review.view-simple", "markupSimple", "Simple Markup", "Show the final text with a bar beside changed lines"),
                     it("review.view-final", "markupNone", "No Markup", "Show the final text with every change applied"),
@@ -494,8 +503,8 @@ export function tabsFor(format, unit, edit) {
                   big: [
                     it("review.accept", "accept", "Accept", "Accept the change at the cursor, or the next one"),
                     it("review.reject", "reject", "Reject", "Reject the change at the cursor, or the next one"),
-                    it("review.prev", "prevChange", "Previous", "Go to the previous change"),
-                    it("review.next", "nextChange", "Next", "Go to the next change"),
+                    { i: "prevChange", l: "Previous", t: "Go to the previous change", rs: -1 },
+                    { i: "nextChange", l: "Next", t: "Go to the next change", rs: 1 },
                     it("review.accept-all", "acceptAll", "Accept All", "Accept every change in the document"),
                     it("review.reject-all", "rejectAll", "Reject All", "Reject every change in the document"),
                   ],

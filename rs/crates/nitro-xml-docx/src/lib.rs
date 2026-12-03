@@ -90,6 +90,7 @@ pub use theme::{diagram_color_theme, parse_color_scheme_mapping, parse_theme};
 
 pub mod render;
 pub use editor::DocxEditor;
+pub use layout::review_markup;
 pub use layout::{
     apply_uax9_result, create_fake_measurer, layout_document, layout_document_model,
     layout_document_model_cached, layout_until_measured, measure_font_css, relayout_incremental,

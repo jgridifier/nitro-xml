@@ -384,6 +384,20 @@ export function officeCommandHidden(format, chromeReady, present) {
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
+  // Word's read-only viewer: redlines are the point of an embedded view, so Review keeps the view modes.
+  if (format === "docx" && !edit) {
+    viewOnly.Review = [
+      {
+        g: "Tracking",
+        big: [
+          { i: "markupAll", l: "All Markup", t: "Show insertions and deletions in each reviewer's colour", o: "review-view", a: "all", rv: "all", p: 1 },
+          { i: "markupSimple", l: "Simple Markup", t: "Show the final text with a bar beside changed lines", o: "review-view", a: "simple", rv: "simple", p: 1 },
+          { i: "markupNone", l: "No Markup", t: "Show the final text with every change applied", o: "review-view", a: "final", rv: "final", p: 1 },
+          { i: "markupOriginal", l: "Original", t: "Show the text as it was before the changes", o: "review-view", a: "original", rv: "original", p: 1 },
+        ],
+      },
+    ];
+  }
   const tabs =
     format === "xlsx" && edit
       ? { Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]] }

@@ -148,6 +148,47 @@ try {
 	p = await painted();
 	check(p.struck.length === 0 && p.underlined.length < allUnderlined, 'markup still painted after Accept All');
 	await shot('accepted-all.png');
+
+	// 5. Read-only viewer: the Review tab keeps the view modes, with no Accept / Reject.
+	const ro = await context.newPage();
+	await ro.goto(`${base}/docx-full.html?readonly=1`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await ro.waitForFunction(() => {
+		const e = document.querySelector('nitro-docx');
+		return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('.dve-print-line');
+	}, null, { timeout: 60_000 });
+	await ro.evaluate(async () => {
+		const el = document.querySelector('nitro-docx');
+		await el.loadBuffer(await (await fetch('./fixtures/delins.docx')).arrayBuffer(), 'delins.docx');
+	});
+	await ro.waitForTimeout(800);
+	const roPainted = () =>
+		ro.evaluate(() => {
+			const sr = document.querySelector('nitro-docx').shadowRoot;
+			let struck = '';
+			let all = '';
+			for (const s of sr.querySelectorAll('.dve-print-line span')) {
+				all += s.textContent || '';
+				if (getComputedStyle(s).textDecorationLine.includes('line-through')) struck += s.textContent || '';
+			}
+			return { struck, all };
+		});
+	let r = await roPainted();
+	check(r.struck.length > 0, 'read-only viewer does not show deletions struck through');
+	await ro.locator('[role=tab][data-t="Review"]').click();
+	check(await ro.locator('button.rb[data-testid="ribbon-command-review.accept"]').count() === 0, 'read-only Review tab offers Accept');
+	await ro.locator('button.rb[aria-label="Show the final text with every change applied"]').click();
+	await ro.waitForTimeout(600);
+	r = await roPainted();
+	check(r.struck.length === 0, 'read-only No Markup still paints struck text');
+	const finalAll = r.all.length;
+	await ro.locator('button.rb[aria-label^="Show the text as it was"]').click();
+	await ro.waitForTimeout(600);
+	r = await roPainted();
+	check(r.all.length !== finalAll && r.struck.length === 0, 'read-only Original matches No Markup');
+	await ro.locator('button.rb[aria-label^="Show insertions and deletions"]').click();
+	await ro.waitForTimeout(600);
+	r = await roPainted();
+	check(r.struck.length > 0, 'read-only All Markup did not bring the redlines back');
 } finally {
 	await browser.close();
 	server.close();

@@ -138,7 +138,11 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
   stage.prepend(o.el);
 
   const host = () => o.el;
-  const act = (op, arg) => host().shellAction && host().shellAction(op, arg || "");
+  let reviewView = "all";
+  const act = (op, arg) => {
+    if (op === "review-view") reviewView = arg;
+    return host().shellAction && host().shellAction(op, arg || "");
+  };
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
   const place = (kind) => {
@@ -188,7 +192,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
         const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
         dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
-      } else if (it.x) on = findOpen;
+      } else if (it.rv) on = it.rv === reviewView;
+      else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
       else if (it.s) {
         on = !$(".pane").dataset.off && view !== "sorter";

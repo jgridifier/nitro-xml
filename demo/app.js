@@ -16,7 +16,9 @@ const SAMPLE = {
 const LOADER = "./nitro-xml/loader/";
 
 // Editing is on for every format whose editor is wired through the WASM handle.
-const EDITABLE = { xlsx: true, docx: true, pptx: true };
+// `?readonly` opens the viewer without the editor (embedding a read-only view of an agent's changes).
+const VIEWER_ONLY = new URLSearchParams(location.search).has("readonly");
+const EDITABLE = { xlsx: !VIEWER_ONLY, docx: !VIEWER_ONLY, pptx: !VIEWER_ONLY };
 
 export async function boot(opts) {
   const format = opts.format;

@@ -707,6 +707,19 @@ impl Handle {
             })) })
             .to_string());
         }
+        if op == "review-view" {
+            // Review display mode (#628): works on a read-only handle, no edit session needed.
+            let Some(docx) = self.docx.as_mut() else {
+                return Ok(self.chrome_payload(false));
+            };
+            docx.session.review_mode = nitro_xml_docx::ReviewDisplayMode::parse(arg);
+            docx.refresh_view(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("save_failed", e)))?;
+            self.sync_office_tabs();
+            process_frame(self);
+            self.shell.touch_chrome_rest();
+            return Ok(self.chrome_payload(false));
+        }
         if op == "docx-caret" {
             return self.docx_caret(arg);
         }

@@ -59,6 +59,7 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
 | `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
 | `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
+| `onCommand` | `(e: CustomEvent<{ id: string; format: string }>) => void` | Every command dispatch (ribbon, shortcut, `execCommand`); cancelable with `preventDefault()` |
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
@@ -75,7 +76,6 @@ Ref handle (`NitroViewerHandle`):
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
 | `reload` | `(bytes: ArrayBuffer \| Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` |  |
 
-Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).
 <!-- contract:end -->
 
 WASM and custom elements load only inside `useEffect` — safe to import from

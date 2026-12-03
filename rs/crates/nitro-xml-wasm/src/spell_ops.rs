@@ -65,6 +65,21 @@ impl Handle {
                     .collect();
                 Ok(json!({ "t": t, "loaded": self.spell.loaded() }).to_string())
             }
+            // arg: JSON array of paragraph block ids -> { d: document default language,
+            // p: per-paragraph `w:lang` of its first language-tagged run (or null) }.
+            "spell-lang" => {
+                let bids = parse_strings(arg)?;
+                if self.spell.default_lang.is_none() {
+                    self.spell.default_lang = Some(
+                        nitro_xml_docx::proofing_lang::default_proofing_language(&self.bytes),
+                    );
+                }
+                let p: Vec<Value> = bids
+                    .iter()
+                    .map(|b| json!(self.docx.as_ref().and_then(|d| d.paragraph_language(b))))
+                    .collect();
+                Ok(json!({ "d": self.spell.default_lang, "p": p }).to_string())
+            }
             "spell-suggest" => Ok(json!({ "s": self.spell.suggest(arg, 5) }).to_string()),
             "spell-ignore" => {
                 self.spell.ignore(arg);

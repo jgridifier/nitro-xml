@@ -54,9 +54,12 @@ export function attach(el) {
   let gen = 0;
   let marks = []; // [{ bid, start, end, word, rects:[{l,t,w,h}] , text }]
   let menu = null;
+  let order = []; // bids of the last checked paragraphs, document order
   const ignored = new Set(); // lower-cased, for the host-checker path
   const cache = new Map(); // paragraph text -> misspelled tokens
-  const lang = () => el.getAttribute("lang") || el.spellLang || "en-US";
+  /** Fallback proofing language when neither the run nor the document says: host `lang` attribute, else en-US. */
+  const fallbackLang = () => el.spellLang || el.getAttribute("lang") || "en-US";
+  const isEn = (l) => /^en(-|_|$)/i.test(l);
   const enabled = () => el.getAttribute("spellcheck") !== "false" && el.spellcheck !== false;
   const host = () => (el.spellchecker && typeof el.spellchecker.check === "function" ? el.spellchecker : null);
   /** Read-only worker query: bypasses the mut-frame wrapper (which strips payloads), never marks dirty. */
@@ -76,7 +79,6 @@ export function attach(el) {
 
   const ensureDict = async () => {
     if (dictState || host() || !enabled()) return;
-    if (!/^en(-|_|$)/i.test(lang())) return; // only en dictionaries ship; others rely on a host checker
     dictState = 1;
     try {
       const url = el.spellDictionaryUrl || new URL("./dict/en-US.txt", import.meta.url);
@@ -124,28 +126,47 @@ export function attach(el) {
     return [...byBid.values()].filter((p) => p.near && p.text.trim()).slice(0, MAX_PARAS_PER_PASS);
   };
 
+  const keyOf = (p) => p.lang + "\u0000" + p.text;
   const misspelled = async (paras) => {
-    const todo = paras.filter((p) => !cache.has(p.text));
+    const todo = paras.filter((p) => !cache.has(keyOf(p)));
     if (todo.length) {
       const h = host();
       if (h) {
         const r = await shell("spell-tokens", JSON.stringify(todo.map((p) => p.text)));
         const toks = r.t || [];
-        const words = [...new Set(toks.flat().map((t) => t[2]))].filter((w) => !ignored.has(w.toLowerCase()));
-        let bad = [];
-        try {
-          bad = (words.length && (await h.check(words, lang()))) || [];
-        } catch (e) {
-          el.dispatchEvent(new CustomEvent("nitro-error", { detail: { code: "spell_host", message: String(e && e.message || e) }, bubbles: true }));
+        const byLang = new Map(); // lang -> Set of words
+        todo.forEach((p, i) => {
+          let set = byLang.get(p.lang);
+          if (!set) byLang.set(p.lang, (set = new Set()));
+          for (const t of toks[i] || []) if (!ignored.has(t[2].toLowerCase())) set.add(t[2]);
+        });
+        const bad = new Map();
+        for (const [l, set] of byLang) {
+          let list = [];
+          try {
+            list = (set.size && (await h.check([...set], l))) || [];
+          } catch (e) {
+            el.dispatchEvent(new CustomEvent("nitro-error", { detail: { code: "spell_host", message: String((e && e.message) || e) }, bubbles: true }));
+          }
+          bad.set(l, new Set(list));
         }
-        const badSet = new Set(bad);
-        todo.forEach((p, i) => cache.set(p.text, (toks[i] || []).filter((t) => badSet.has(t[2]))));
+        todo.forEach((p, i) => cache.set(keyOf(p), (toks[i] || []).filter((t) => bad.get(p.lang).has(t[2]))));
       } else if (dictState === 2) {
-        const r = await shell("spell-check", JSON.stringify(todo.map((p) => p.text)));
-        todo.forEach((p, i) => cache.set(p.text, (r.t || [])[i] || []));
+        const en = todo.filter((p) => isEn(p.lang));
+        const r = en.length ? await shell("spell-check", JSON.stringify(en.map((p) => p.text))) : {};
+        todo.forEach((p) => cache.set(keyOf(p), []));
+        en.forEach((p, i) => cache.set(keyOf(p), (r.t || [])[i] || []));
       }
     }
-    return paras.map((p) => cache.get(p.text) || []);
+    return paras.map((p) => cache.get(keyOf(p)) || []);
+  };
+
+  /** Proofing language per paragraph: first run's `w:lang`, else the document default, else the host fallback. */
+  const assignLangs = async (paras) => {
+    const r = paras.length ? await shell("spell-lang", JSON.stringify(paras.map((p) => p.bid))) : {};
+    paras.forEach((p, i) => {
+      p.lang = (el.spellLang || (r.p && r.p[i]) || r.d || fallbackLang()).replace("_", "-");
+    });
   };
 
   const rangeRects = (p, start, end) => {
@@ -178,8 +199,14 @@ export function attach(el) {
       marks = [];
       return;
     }
-    if (!host() && dictState !== 2) return;
     const paras = visibleParas();
+    await assignLangs(paras);
+    if (mine !== gen) return;
+    if (!host() && dictState !== 2) {
+      // Fetch the dictionary only when some visible text is English (non-en docs rely on a host checker).
+      if (engaged && !dictState && paras.some((p) => isEn(p.lang))) void ensureDict();
+      return;
+    }
     const res = await misspelled(paras);
     if (mine !== gen) return;
     const vr = v.getBoundingClientRect();
@@ -189,7 +216,7 @@ export function attach(el) {
       for (const [s, e, word] of res[i]) {
         const rects = rangeRects(p, s, e);
         if (!rects.length) continue;
-        const m = { bid: p.bid, start: s, end: e, word, text: p.text, rects: [] };
+        const m = { bid: p.bid, lang: p.lang, start: s, end: e, word, text: p.text, rects: [] };
         for (const r of rects) {
           const q = { l: r.left - vr.left, t: r.bottom - vr.top - 3, w: r.width, h: 3, cl: r.left, ct: r.top, cr: r.right, cb: r.bottom };
           m.rects.push(q);
@@ -203,8 +230,10 @@ export function attach(el) {
         marks.push(m);
       }
     });
+    order = paras.map((p) => p.bid);
     el._nxSpell = marks.map((m) => ({ bid: m.bid, word: m.word, start: m.start, end: m.end }));
-    el.dispatchEvent(new CustomEvent("nitro-spell", { detail: { count: marks.length }, bubbles: true }));
+    const langs = new Set(paras.map((p) => p.lang));
+    el.dispatchEvent(new CustomEvent("nitro-spell", { detail: { count: marks.length, lang: langs.size === 1 ? [...langs][0] : paras.length ? [...langs][0] : fallbackLang() }, bubbles: true }));
   };
 
   function schedule(ms = IDLE_MS) {
@@ -221,11 +250,11 @@ export function attach(el) {
     menu = null;
   };
 
-  const suggestions = async (word) => {
+  const suggestions = async (word, langOf) => {
     const h = host();
     if (h) {
       try {
-        return (typeof h.suggest === "function" ? await h.suggest(word, lang()) : []) || [];
+        return (typeof h.suggest === "function" ? await h.suggest(word, langOf) : []) || [];
       } catch (_) {
         return [];
       }
@@ -259,7 +288,7 @@ export function attach(el) {
 
   const openMenu = async (m, x, y) => {
     closeMenu();
-    const sug = (await suggestions(m.word)).slice(0, 5);
+    const sug = (await suggestions(m.word, m.lang)).slice(0, 5);
     const d = document.createElement("div");
     d.className = "nxs-m";
     d.setAttribute("role", "menu");
@@ -313,10 +342,42 @@ export function attach(el) {
     }
   }, { capture: true });
 
+  /** F7: caret to the next flagged word after the caret (wrapping), scrolled into view, suggestions open. */
+  const nextIssue = async () => {
+    if (!enabled() || !marks.length) return false;
+    const r = await el.shellAction("docx-caret", "");
+    const k = r && r.k;
+    const ci = k ? order.indexOf(k[0]) : -1;
+    const cc = k ? k[1] | 0 : 0;
+    const after = (m) => {
+      const mi = order.indexOf(m.bid);
+      return ci < 0 || mi > ci || (mi === ci && cpLen(plain(m.text.slice(0, m.start))) >= cc);
+    };
+    const m = marks.find(after) || marks[0];
+    const total = cpLen(plain(m.text));
+    const end = cpLen(plain(m.text.slice(0, m.end)));
+    await el.shellAction("docx-caret", `${m.bid}:${end}:${total}`);
+    const q = m.rects[0];
+    const dr = dom.getBoundingClientRect();
+    if (q.ct < dr.top + 40 || q.cb > dr.bottom - 40) dom.scrollTop += q.ct - dr.top - dr.height / 3;
+    schedule(0);
+    const vq = (await new Promise((res) => requestAnimationFrame(() => res(m.rects[0])))) || q;
+    void openMenu(m, vq.cl, vq.cb + 4);
+    return true;
+  };
+  listen(el, "keydown", (ev) => {
+    if (ev.key !== "F7" || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    engage();
+    void nextIssue();
+  }, { capture: true });
+  el._spellNext = nextIssue;
+
   const engage = () => {
     if (engaged) return;
     engaged = true;
-    void ensureDict();
+    schedule(0);
   };
   for (const t of ["pointerdown", "keydown", "focusin"]) listen(el, t, engage, { capture: true });
 
@@ -329,7 +390,6 @@ export function attach(el) {
   el._spellParas = () => visibleParas().map((p) => [p.bid, p.text]);
   el._spellRefresh = () => {
     cache.clear();
-    if (engaged) void ensureDict();
     schedule(0);
   };
   el._detachSpell = () => {

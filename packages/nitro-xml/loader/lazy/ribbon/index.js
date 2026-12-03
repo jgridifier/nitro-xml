@@ -123,6 +123,7 @@ ${
   full
     ? `<div class="sb"><span data-pos></span><span data-find></span><span class="grow"></span>
 ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
+${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
 <input type="range" min="10" max="400" step="10" value="100" aria-label="Zoom" />
 <button type="button" class="ib" data-z="zoom-in" aria-label="Zoom in" title="Zoom in">${svg("zoomIn")}</button>
@@ -263,6 +264,26 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
 
   if (o.format === "xlsx" && full) {
     import("../xlsx-status-sum.js").then(({ mountSelStats }) => mountSelStats(o.el, $("[data-sel-stats]"), ch));
+  }
+
+  if (o.format === "docx" && full) {
+    const sp = $("[data-spell-status]");
+    if (sp) {
+      const name = (l) => {
+        try {
+          return new Intl.DisplayNames(["en"], { type: "language" }).of(l) || l;
+        } catch (_) {
+          return l;
+        }
+      };
+      o.el.addEventListener("nitro-spell", (ev) => {
+        const { count, lang } = ev.detail || {};
+        sp.hidden = false;
+        sp.textContent = `${name(lang || "en-US")} \u00b7 ${count ? `${count} spelling issue${count === 1 ? "" : "s"}` : "no spelling issues"}`;
+        sp.dataset.count = String(count | 0);
+      });
+      sp.addEventListener("click", () => o.el._spellNext && o.el._spellNext());
+    }
   }
 
   // ---- events ----

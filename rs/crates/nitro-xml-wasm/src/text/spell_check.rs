@@ -23,6 +23,8 @@ pub struct SpellChecker {
     /// Lower-cased words ignored for this session or added by the user.
     extra: HashSet<String>,
     user_added: Vec<String>,
+    /// Cached `docDefaults` language (outer None = not read yet).
+    pub default_lang: Option<Option<String>>,
 }
 
 fn is_word_char(c: char) -> bool {

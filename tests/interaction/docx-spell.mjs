@@ -154,6 +154,37 @@ try {
 		want((await page.evaluate(() => window.__asked.length)) > 0, 'host check never called');
 		await page.close();
 	});
+	await test('proofing language: host check gets the document language; a non-English language never loads the English dictionary', async () => {
+		const a = await open(ctx, base, () => {
+			window.__langs = [];
+			document.querySelector('nitro-docx').spellchecker = { check: (w, lang) => { window.__langs.push(lang); return []; } };
+		});
+		await typeAtEnd(a.page, ' reprot');
+		await a.page.waitForFunction(() => window.__langs.length > 0, null, { timeout: 20_000 });
+		const l1 = await a.page.evaluate(() => [...new Set(window.__langs)]);
+		want(l1.length === 1 && /^[a-z]{2,3}-[A-Z]{2}$/.test(l1[0]), `document lang ${l1}`);
+		await a.page.evaluate(() => { const el = document.querySelector('nitro-docx'); el.spellLang = 'de-DE'; window.__langs = []; el._spellRefresh(); });
+		await a.page.waitForFunction(() => window.__langs.length > 0, null, { timeout: 20_000 });
+		want((await a.page.evaluate(() => window.__langs[0])) === 'de-DE', 'spellLang override not passed to the host checker');
+		await a.page.close();
+		const b = await open(ctx, base, () => { document.querySelector('nitro-docx').spellLang = 'de-DE'; });
+		await typeAtEnd(b.page, ' reprot');
+		await b.page.waitForTimeout(2500);
+		want(b.dictReqs.length === 0 && (await sq(b.page)) === 0, `de-DE loaded the English dictionary or flagged (${b.dictReqs.length}, ${await sq(b.page)})`);
+		await b.page.close();
+	});
+	await test('status bar shows language and issue count; F7 jumps to the next issue and opens suggestions', async () => {
+		const { page } = await open(ctx, base);
+		await typeAtEnd(page, ' reprot');
+		await page.waitForFunction(() => (document.querySelector('nitro-docx')._nxSpell || []).length >= 1, null, { timeout: 20_000 });
+		const txt = await page.evaluate(() => document.querySelector('nitro-docx').closest('.ox')?.querySelector('[data-spell-status]')?.textContent || document.querySelector('[data-spell-status]')?.textContent);
+		want(/English/.test(txt || '') && /\d+ spelling issue/.test(txt || ''), `status text ${txt}`);
+		await page.keyboard.press('F7');
+		await page.waitForSelector('nitro-docx .nxs-m button', { timeout: 20_000 });
+		await page.keyboard.press('Escape');
+		await page.waitForFunction(() => !document.querySelector('nitro-docx').shadowRoot.querySelector('.nxs-m'), null, { timeout: 5000 });
+		await page.close();
+	});
 	await test('spellcheck=false draws nothing and never fetches the dictionary', async () => {
 		const { page, dictReqs } = await open(ctx, base, () => document.querySelector('nitro-docx').setAttribute('spellcheck', 'false'));
 		await typeAtEnd(page, ' reprot teh');

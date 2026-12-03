@@ -209,16 +209,19 @@ this._nodes,
 if (valuesHolder.values) {
 const values = valuesHolder.values;
 await this._request("layout-acked", () => {
-this._worker.postMessage({ type: "layout-results", values }, [values.buffer]);
+this._worker.postMessage({ type: "layout-results", values, gen: this._layoutGen }, [values.buffer]);
 });
 }
 return n;
 }
-_queueLayout(layoutReqs, layoutCount) {
+_queueLayout(layoutReqs, layoutCount, gen) {
 if (!layoutCount || !layoutReqs) {
 this._pendingLayoutReqs = null;
 return;
 }
+// Only the newest take is answerable.
+if (gen !== undefined && gen < (this._layoutGen | 0)) return;
+this._layoutGen = gen;
 this._pendingLayoutReqs = packLayoutReqs(
 layoutReqs.nodes,
 layoutReqs.kinds,

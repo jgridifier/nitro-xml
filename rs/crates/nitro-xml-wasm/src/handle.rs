@@ -60,9 +60,7 @@ fn process_frame(handle: &mut Handle) {
 }
 use js_sys::{Array, Function, JsString};
 use nitro_xml::opc::fonts::{resolve_webfont_plan, FontSource, FONT_SUBSTITUTION_CODE};
-use nitro_xml_render::{
-    CommandBuffer, LayoutReadBatch, LayoutReadKind, MeasureBatch, OutlineBatch,
-};
+use nitro_xml_render::{CommandBuffer, LayoutReadBatch, MeasureBatch, OutlineBatch};
 use wasm_bindgen::prelude::*;
 
 /// Most cells `getSelection()` reads for an xlsx range; the loader reports `truncated` past it.
@@ -554,33 +552,6 @@ impl Handle {
         Ok(nitro_xml_xlsx::stringify_json(&xlsx.sheets_json()))
     }
 
-    #[wasm_bindgen(js_name = setActiveSheet)]
-    pub fn set_active_sheet(&mut self, index: u32) -> Result<(), JsValue> {
-        if let Some(mut xlsx) = self.xlsx.take() {
-            xlsx.set_active_sheet(&self.bytes, index as usize)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_sheet", e)))?;
-            self.xlsx = Some(xlsx);
-            process_frame(self);
-            return Ok(());
-        }
-        if let Some(mut docx) = self.docx.take() {
-            docx.set_active_page(index as usize)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_page", e)))?;
-            self.docx = Some(docx);
-            process_frame(self);
-            return Ok(());
-        }
-        let mut pptx = self
-            .pptx
-            .take()
-            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        pptx.set_active_slide(index as usize)
-            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_slide", e)))?;
-        self.pptx = Some(pptx);
-        process_frame(self);
-        Ok(())
-    }
-
     /// Slide list + active index for pptx (JSON).
     #[wasm_bindgen(js_name = slides)]
     pub fn slides(&self) -> Result<String, JsValue> {
@@ -599,47 +570,6 @@ impl Handle {
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.cell_text(&self.bytes, sheet_index as usize, range)
             .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)))
-    }
-
-    #[wasm_bindgen(js_name = hyperlinks)]
-    pub fn hyperlinks(&mut self, sheet_index: u32) -> Result<String, JsValue> {
-        if let Some(xlsx) = self.xlsx.as_mut() {
-            let v = xlsx
-                .hyperlinks(&self.bytes, sheet_index as usize)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_sheet", e)))?;
-            return Ok(nitro_xml_xlsx::stringify_json(&v));
-        }
-        if let Some(docx) = self.docx.as_ref() {
-            let _ = sheet_index;
-            return Ok(serde_json::Value::Array(docx.hyperlinks_json()).to_string());
-        }
-        if self.pptx.is_some() {
-            // TODO(#27): a:hlinkClick is not stored on the slide model.
-            let _ = sheet_index;
-            return Ok("[]".into());
-        }
-        Err(JsValue::from(OoxmlError::with_code(
-            "no_document",
-            "not opened",
-        )))
-    }
-
-    #[wasm_bindgen(js_name = hyperlinkAt)]
-    pub fn hyperlink_at(
-        &mut self,
-        sheet_index: u32,
-        row: u32,
-        col: u32,
-    ) -> Result<JsValue, JsValue> {
-        let xlsx = self
-            .xlsx
-            .as_mut()
-            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        match xlsx.hyperlink_at(&self.bytes, sheet_index as usize, row, col) {
-            Ok(Some(v)) => Ok(JsValue::from_str(&nitro_xml_xlsx::stringify_json(&v))),
-            Ok(None) => Ok(JsValue::NULL),
-            Err(e) => Err(JsValue::from(OoxmlError::with_code("bad_sheet", e))),
-        }
     }
 
     #[wasm_bindgen(js_name = search)]
@@ -1105,17 +1035,6 @@ impl Handle {
         self.warnings.len()
     }
 
-    /// Append a warning (used by parsers).
-    #[wasm_bindgen(js_name = pushWarning)]
-    pub fn push_warning(&mut self, code: String, message: String, part: Option<String>) {
-        self.warnings.push(Warning::new(code, message, part));
-    }
-
-    /// Intern `s` into this document's string table; returns a stable id.
-    pub fn intern(&mut self, s: &str) -> u32 {
-        self.strings.intern(s)
-    }
-
     /// Resolve an interned string id, or `undefined` if unknown.
     pub fn resolve(&self, id: u32) -> Option<String> {
         self.strings.resolve(id).map(str::to_owned)
@@ -1259,27 +1178,6 @@ impl Handle {
             .map_err(|e| JsValue::from(OoxmlError::with_code("outline_len_mismatch", e)))
     }
 
-    /// Queue a post-apply layout read-back (answered on the next frame after apply).
-    ///
-    /// `kind` is [`LayoutReadKind`] as `u8`. `prop_id` is a string-table id used
-    /// only for [`LayoutReadKind::ComputedStyle`]; pass `0` for other kinds.
-    #[wasm_bindgen(js_name = pushLayoutReadReq)]
-    pub fn push_layout_read_req(
-        &mut self,
-        node_id: u32,
-        kind: u8,
-        prop_id: u32,
-    ) -> Result<(), JsValue> {
-        let kind = LayoutReadKind::from_u8(kind).ok_or_else(|| {
-            JsValue::from(OoxmlError::with_code(
-                "layout_read_kind",
-                format!("unknown layout read kind {kind}"),
-            ))
-        })?;
-        self.layout_reads.push(node_id, kind, prop_id);
-        Ok(())
-    }
-
     /// Pending layout requests not yet taken for a frame.
     #[wasm_bindgen(getter, js_name = layoutCount)]
     pub fn layout_count(&self) -> usize {
@@ -1336,12 +1234,6 @@ impl Handle {
             }
             Err(e) => Err(JsValue::from(e)),
         }
-    }
-
-    /// Number of events waiting for the engine to drain.
-    #[wasm_bindgen(getter, js_name = pendingEventCount)]
-    pub fn pending_event_count(&self) -> usize {
-        self.events.len()
     }
 
     /// Chrome HTML when the shell UI changed (formula bar follows the selection). `None` if clean.
@@ -1516,6 +1408,17 @@ enum ChromeDelta {
 }
 
 impl Handle {
+    /// Append a warning (used by parsers).
+    pub fn push_warning(&mut self, code: String, message: String, part: Option<String>) {
+        self.warnings.push(Warning::new(code, message, part));
+    }
+
+    /// Intern `s` into this document's string table; returns a stable id.
+    /// Rust-only: no JS caller needs it (the loader only resolves ids).
+    pub fn intern(&mut self, s: &str) -> u32 {
+        self.strings.intern(s)
+    }
+
     fn chrome_delta_from_ui(&mut self) -> ChromeDelta {
         let formula = self.editor.formula_html().to_owned();
         if let Some(rest) = self.last_chrome_rest.clone() {

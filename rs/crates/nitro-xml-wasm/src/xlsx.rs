@@ -21,9 +21,9 @@ use std::sync::Arc;
 
 use nitro_xml_xlsx::{
     cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims, hyperlink_at,
-    hyperlinks_in_sheet, load_workbook_meta, open_first_view_arc, paint_grid_frame,
-    paint_grid_frame_host, parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook,
-    visible_sheets_json, FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
+    load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
+    parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_sheets_json,
+    FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
 };
 use serde_json::Value;
 const DEFAULT_W: i32 = 800;
@@ -1170,13 +1170,6 @@ impl XlsxState {
             .ok_or("sheet not parsed")?;
         let (values, truncated) = cell_values_json(sheet, range, cap)?;
         Ok(serde_json::json!({ "values": values, "truncated": truncated }))
-    }
-
-    pub fn hyperlinks(&mut self, bytes: &[u8], sheet_index: usize) -> Result<Value, String> {
-        self.ensure_sheet_parsed(bytes, sheet_index)?;
-        let workbook = &self.workbook;
-        let sheet = self.sheets[sheet_index].as_ref().expect("parsed");
-        Ok(hyperlinks_in_sheet(workbook, sheet, sheet_index))
     }
 
     pub fn hyperlink_at(

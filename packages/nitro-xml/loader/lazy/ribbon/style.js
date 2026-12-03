@@ -61,6 +61,16 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .tabs .col svg{width:16px;height:16px}
 .fm{position:absolute;z-index:30;min-width:260px;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .fm[hidden]{display:none}
+.cfd{position:absolute;z-index:40;inset:0;display:grid;place-items:start center;padding-top:72px;background:rgba(0,0,0,.25)}
+.cfd-b{display:grid;gap:10px;width:min(420px,92vw);padding:16px;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh);color:var(--fg,inherit);font-size:13px}
+.cfd h2{margin:0;font-size:15px}
+.cfd label{display:grid;gap:4px}
+.cfd [hidden]{display:none}
+.cfd select,.cfd input:not([type=checkbox]){box-sizing:border-box;width:100%;padding:6px 8px;font:inherit}
+.cfd .cfd-chk{display:flex;align-items:center;gap:6px}
+.cfd-h{margin:0;color:var(--mut);font-size:11.5px}
+.cfd-a{display:flex;justify-content:flex-end;gap:8px}
+.cfd-a button{padding:6px 16px;font:inherit;cursor:pointer}
 .dm{position:absolute;z-index:30;min-width:176px;max-height:min(70vh,26rem);overflow-y:auto;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .dm[hidden]{display:none}
 .dm button{all:unset;box-sizing:border-box;display:block;width:100%;padding:6px 14px;font-size:12.5px;cursor:pointer}

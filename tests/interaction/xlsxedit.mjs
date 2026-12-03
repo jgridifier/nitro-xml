@@ -6,7 +6,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { openDemo, inEl, uiState, zipEntries } from './lib.mjs';
+import { openDemo, inEl, uiState, zipEntries, savedContains } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sleep = (page, ms) => page.waitForTimeout(ms);
@@ -132,6 +132,67 @@ const CHECKS = [
 			if ((await count('.xg-db')) === 0) return 'Undo removed the data bar as well as the icon set';
 			await pick('Clear Rules from Entire Sheet');
 			if (!(await until(page, async () => (await count('.xg-db')) === 0))) return 'Clear Rules from Entire Sheet left data bars';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.conditional-format-highlight-rules',
+		// Catches: a Highlight Cells rule that never asks for its value (or applies with none), paints nothing, needs
+		// several Undos, saves anything but a standard cellIs/containsText cfRule, or New Rule... being a dead stub.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			// Light Red Fill (FFC7CE) painted on grid cells.
+			const hot = () =>
+				inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-c')].filter((c) => getComputedStyle(c).backgroundColor === 'rgb(255, 199, 206)').length);
+			const pick = async (name) => {
+				await page.locator('button[aria-haspopup="menu"][aria-label^="Conditional Formatting"]').click();
+				await page.getByRole('menuitem', { name, exact: true }).click();
+			};
+			const dialog = page.getByTestId('cf-dialog');
+			const a = at(g, 1, 2), b = at(g, 2, 8);
+			await page.mouse.move(a.x, a.y);
+			await page.mouse.down();
+			await page.mouse.move(b.x, b.y, { steps: 4 });
+			await page.mouse.up();
+			await sleep(page, 200);
+			await pick('Clear Rules from Entire Sheet');
+			await sleep(page, 300);
+			if (await hot()) return 'Clear Rules from Entire Sheet left highlighted cells';
+			// Greater Than: the value is prompted; OK stays disabled until one is typed; Escape applies nothing.
+			await pick('Greater Than…');
+			if (!(await dialog.isVisible())) return 'Greater Than… opened no value dialog';
+			if (!(await page.getByTestId('cf-ok').isDisabled())) return 'OK enabled with no value typed';
+			await page.keyboard.press('Escape');
+			if (await dialog.count()) return 'Escape left the dialog open';
+			if (await hot()) return 'cancelled dialog still applied a rule';
+			await pick('Greater Than…');
+			await page.getByTestId('cf-value').fill('-1000000000');
+			await page.getByTestId('cf-ok').click();
+			if (!(await until(page, async () => (await hot()) > 0))) return 'Greater Than painted no highlighted cells';
+			const n = await hot();
+			await ribbon(page, 'Undo').click();
+			if (!(await until(page, async () => (await hot()) === 0))) return `one Undo left ${await hot()} of ${n} highlighted cells`;
+			await ribbon(page, 'Redo').click();
+			if (!(await until(page, async () => (await hot()) === n))) return 'Redo did not bring the rule back';
+			// Between takes two values.
+			await pick('Between…');
+			if (!(await page.getByTestId('cf-value2').isVisible())) return 'Between… shows no second value';
+			await page.getByTestId('cf-value').fill('-1000000000');
+			await page.getByTestId('cf-value2').fill('1000000000');
+			await page.getByTestId('cf-ok').click();
+			await until(page, async () => (await savedContains(page, 'xlsx', 'operator="between"')));
+			if (!(await savedContains(page, 'xlsx', 'operator="greaterThan"'))) return 'saved file has no standard cellIs greaterThan rule';
+			if (!(await savedContains(page, 'xlsx', '<formula>-1000000000</formula>'))) return 'saved cellIs formula is not the typed value';
+			if (!(await savedContains(page, 'xlsx', 'operator="between"'))) return 'saved file has no between rule';
+			// New Rule...: pick Specific text, saved as containsText.
+			await pick('New Rule…');
+			await page.getByTestId('cf-type').selectOption('text');
+			await page.getByTestId('cf-text').fill('e');
+			await page.getByTestId('cf-ok').click();
+			await until(page, async () => (await savedContains(page, 'xlsx', 'type="containsText"')));
+			if (!(await savedContains(page, 'xlsx', 'type="containsText"'))) return 'New Rule... text rule did not save as containsText';
+			await pick('Clear Rules from Entire Sheet');
+			if (!(await until(page, async () => (await hot()) === 0))) return 'Clear Rules left highlighted cells';
 			return null;
 		},
 	},

@@ -11,6 +11,7 @@ import { runAxeChecks } from './axe.mjs';
 import { runAxTreeChecks } from './ax-tree.mjs';
 import { runKeyboardChecks } from './keyboard.mjs';
 import { runEmbeddedChecks } from './embedded.mjs';
+import { runRibbonFocusChecks } from './ribbon-focus.mjs';
 import { spawnSync } from 'node:child_process';
 
 const OUT = join(dirname(fileURLToPath(import.meta.url)), 'out');
@@ -38,6 +39,8 @@ async function main() {
 	console.log(kb.summary);
 	const emb = await runEmbeddedChecks();
 	console.log(emb.summary);
+	const rf = await runRibbonFocusChecks();
+	console.log(rf.summary);
 
 	let editOk = true;
 	let editSummary = 'a11y-edit: skipped';
@@ -58,7 +61,7 @@ async function main() {
 	}
 
 	const deferred = A11Y_CASES.filter((c) => !c.ready).map((c) => `${c.id}: ${c.todo}`);
-	const ok = axe.ok && ax.ok && kb.ok && emb.ok && editOk;
+	const ok = axe.ok && ax.ok && kb.ok && emb.ok && rf.ok && editOk;
 
 	const formats = ['xlsx', 'pptx', 'docx'];
 	const formatLines = [];
@@ -85,6 +88,7 @@ async function main() {
 		ax.summary,
 		kb.summary,
 		emb.summary,
+		rf.summary,
 		editSummary,
 		...(deferred.length ? ['deferred cases:', ...deferred.map((d) => `  - ${d}`)] : []),
 	].join('\n');

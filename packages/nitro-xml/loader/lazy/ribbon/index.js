@@ -140,6 +140,10 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
   stage.prepend(o.el);
 
   const host = () => o.el;
+  // Ribbon buttons never take focus from a pointer press (pointerdown is cancelled below), which leaves it on
+  // <body> where Ctrl+S and friends go nowhere; hand it back to the document after a pointer click (#771, #611).
+  // Keyboard activation (detail 0) keeps focus on the control the user is driving.
+  const back = (e) => e.detail > 0 && (host()._v || host()).focus({ preventScroll: true });
   const act = (op, arg) => host().shellAction && host().shellAction(op, arg || "");
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
@@ -320,8 +324,8 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       if (it.s) return paneToggle();
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
-      if (it.c) return void (group(null), act("cmd", it.c));
-      return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
+      if (it.c) return void (group(null), act("cmd", it.c), back(e));
+      return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a), back(e));
     }
     if (t.closest(".pane, .sheets")) return void act("sheet", t.dataset.g);
     if (t.dataset.sc) {
@@ -331,8 +335,8 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     if (t.dataset.z) {
       return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
     }
-    if (t.dataset.t) return selectTab(t.dataset.t);
-    if (t.classList.contains("col")) return collapse();
+    if (t.dataset.t) return void (selectTab(t.dataset.t), back(e));
+    if (t.classList.contains("col")) return void (collapse(), back(e));
     if (t.classList.contains("file")) return menu(menuEl.hidden);
     if (t.dataset.f) {
       menu(false);

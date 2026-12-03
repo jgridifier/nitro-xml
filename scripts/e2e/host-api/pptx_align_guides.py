@@ -10,6 +10,7 @@ import http.server
 import io
 import os
 import re
+import shutil
 import sys
 import threading
 import zipfile
@@ -18,8 +19,10 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright, expect as pw_expect
 
 SITE = Path(__file__).resolve().parents[3] / "_site"
-CHROME = os.environ.get("HOST_API_CHROME") or None
-BODY = "pptxv-text"
+# Honour an explicit browser; otherwise use the installed system browser before
+# Playwright's managed download. Do not guess a versioned cache directory (#871).
+CHROME = (os.environ.get("HOST_API_CHROME") or shutil.which("chromium")
+          or shutil.which("chromium-browser") or shutil.which("google-chrome"))
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -111,7 +114,6 @@ def nudge(page, idx, key, times):
     for _ in range(times):
         page.keyboard.press(key)
         settle(page)
-    settle(page)
 
 
 def align_menu(page, label):
@@ -304,6 +306,7 @@ def main():
     with http.server.ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         with sync_playwright() as p:
+            print(f"Browser: {CHROME or 'Playwright-managed Chromium'}", flush=True)
             browser = p.chromium.launch(**({"executable_path": CHROME} if CHROME else {}), args=["--no-sandbox", "--disable-dev-shm-usage"])
             try:
                 for name, fn in [("align", check_align), ("distribute-vertical", check_distribute_vertical), ("mode-checks", check_mode_checks), ("gap-snap", check_gap_snap), ("snap", check_snap), ("save", lambda pg: check_save(pg, port))]:

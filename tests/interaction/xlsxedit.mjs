@@ -6,7 +6,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { openDemo, inEl, uiState, zipEntries, savedContains } from './lib.mjs';
+import { openDemo, inEl, uiState, zipEntries, savedContains, dirtyText } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sleep = (page, ms) => page.waitForTimeout(ms);
@@ -589,6 +589,9 @@ const CHECKS = [
 			// Guide and tip must be gone after release.
 			if (await page.evaluate(() => !!document.querySelector('[data-nitro-resize-guide]'))) return 'guide still present after drag release';
 
+			// The resize must flip the unsaved-changes state (nitro-change), like any other edit.
+			if (!(await until(page, () => inEl(page, 'xlsx', (el) => el.dirty === true), 3000))) return 'document not marked dirty after column resize';
+			if (!(await until(page, async () => (await dirtyText(page)) === 'dirty', 3000))) return 'status bar still reads No changes after column resize';
 			const hB2 = await colHdr(1);
 			if (!hB2 || hB2.width <= hB.width) return `col B width ${hB2?.width}px not wider than ${hB.width}px after drag`;
 
@@ -684,6 +687,38 @@ const CHECKS = [
 			await page.mouse.dblclick(newEdge.rightX - 2, newEdge.centerY);
 			if (!(await until(page, async () => { const h = await colHdr(2); return h && h.width < newEdge.width - 2; })))
 				return `after dblclick (AutoFit) col C width=${((await colHdr(2))?.width ?? '?')}px, want narrower than ${newEdge.width}px`;
+			const fitted = await colHdr(2);
+			if (fitted.width < 20) return `AutoFit collapsed col C to ${fitted.width}px; want a width that fits its numbers`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.header-row-autofit',
+		// Catches: double-click on a row header border doing nothing (row AutoFit was a no-op), leaving a dragged-tall row tall.
+		fn: async (page) => {
+			await settledGrid(page);
+			const rowHdr = () =>
+				inEl(page, 'xlsx', (el, sr) => {
+					const hbox = sr.querySelector('.xg-hbox-row');
+					const hboxR = hbox.getBoundingClientRect();
+					const hd = [...sr.querySelectorAll('.xg-hdr-row .xg-hd')].find((h) => +h.dataset.index === 0);
+					const r = hd.getBoundingClientRect();
+					return { bottomY: r.bottom, centerX: (hboxR.left + hboxR.right) / 2, height: r.height };
+				});
+			const h0 = await rowHdr();
+			await page.mouse.move(h0.centerX, h0.bottomY - 2);
+			await sleep(page, 150);
+			await page.mouse.down();
+			await page.mouse.move(h0.centerX, h0.bottomY + 28, { steps: 4 });
+			await page.mouse.up();
+			await sleep(page, 400);
+			const tall = await rowHdr();
+			if (tall.height <= h0.height + 10) return `drag did not grow row 1: ${tall.height}px vs ${h0.height}px`;
+			await page.mouse.move(tall.centerX, tall.bottomY - 2);
+			await sleep(page, 150);
+			await page.mouse.dblclick(tall.centerX, tall.bottomY - 2);
+			if (!(await until(page, async () => Math.abs((await rowHdr()).height - h0.height) <= 2)))
+				return `after dblclick row 1 height ${(await rowHdr()).height}px, want default ${h0.height}px`;
 			return null;
 		},
 	},

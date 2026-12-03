@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: MIT
 """Strict CSP, request allowlist, and real hyperlink-click checks. No soft passes."""
+import os
 import sys
 sys.dont_write_bytecode = True
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright
-from common import CHROME, server, ready
+from common import CHROME as BOX_CHROME, server, ready
+
+# HOST_API_CHROME wins; the box-local shell only when present; else Playwright's own Chromium.
+CHROME = os.environ.get('HOST_API_CHROME') or (BOX_CHROME if os.path.exists(BOX_CHROME) else None)
 
 def check(browser, base, fmt):
     # Catches: CSP violations, remote font traffic, or document links navigating the host.
@@ -51,7 +55,7 @@ def check(browser, base, fmt):
 def main():
     failures = []
     with server() as base, sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=CHROME, args=['--no-sandbox', '--disable-dev-shm-usage'])
+        browser = p.chromium.launch(**({'executable_path': CHROME} if CHROME else {}), args=['--no-sandbox', '--disable-dev-shm-usage'])
         try:
             for fmt in ('docx', 'xlsx', 'pptx'):
                 try: check(browser, base, fmt)

@@ -77,7 +77,8 @@ pkg.version = '0.0.0';
 pkg.dependencies = {};
 for (const dir of readdirSync(`${root}/packages`)) {
   const local = JSON.parse(readFileSync(`${root}/packages/${dir}/package.json`));
-  pkg.dependencies[local.name] = local.version;
+  // Private packages are excluded from the scan (--excludePrivatePackages), so only assert on published ones.
+  if (!local.private) pkg.dependencies[local.name] = local.version;
   // Hoisted production dependencies must also be explicit scan roots.
   for (const name of Object.keys(local.dependencies || {})) {
     const dep = JSON.parse(readFileSync(`${root}/node_modules/${name}/package.json`));

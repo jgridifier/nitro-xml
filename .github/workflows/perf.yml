@@ -3,6 +3,7 @@
 name: perf
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -15,10 +16,19 @@ concurrency:
   cancel-in-progress: true
 jobs:
   perf-gate:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rs/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rs/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
       - run: bash scripts/ci/perf.sh gate
   perf-record:
     if: github.event_name != 'pull_request'
@@ -31,6 +41,7 @@ jobs:
           fetch-depth: 0
       - run: bash scripts/ci/perf.sh record
   perf-beats-ts:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -38,11 +49,29 @@ jobs:
         format: [xlsx, docx, pptx]
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rs/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rs/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
       - run: bash scripts/ci/perf_beats_ts.sh ${{ matrix.format }}
   bundle-budget:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rs/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rs/Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
       - run: bash scripts/ci/bundle_budget.sh
   scoreboard:
     if: github.event_name != 'pull_request'

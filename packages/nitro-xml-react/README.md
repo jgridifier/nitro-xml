@@ -81,6 +81,46 @@ Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).
 WASM and custom elements load only inside `useEffect` — safe to import from
 RSC / SSR bundles (no `window` at module top level).
 
+## Theming
+
+The viewer chrome (ribbon, title bar, panes, status bar, formula bar, menus, dialogs, grid popups) is styled only
+through `--nx-*` CSS custom properties, so a host app restyles it without forking CSS. The painted document
+(slide, sheet cells, page) is never recoloured. Full reference: [docs/theme.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/theme.md).
+
+```tsx
+<NitroViewer file={url} theme="dark" />                          {/* 'office' | 'quiet' | 'dark' */}
+<NitroViewer file={url} theme={{ accent: "#0b6e4f" }} />          {/* any subset of tokens */}
+<NitroViewer file={url} theme={hostTokens} className="viewer" />  {/* custom map: see examples/vite-react/foreign-theme.html */}
+```
+
+`theme` updates live when it changes; drop it (or pass `undefined`) to clear. Keys may be `accent`, `--nx-accent` or
+camelCase (`fontSans`). **Use `theme`**: it styles the whole chrome, including the ribbon, formula bar and toolbars
+that the WASM core renders (the loader re-points the core's own variables at the tokens while a theme is set).
+`className` and `style` reach the wrapper `<div>`, and `--nx-*` custom properties set there inherit into the viewer
+(`style={{ "--nx-bg": "#1b2230" } as React.CSSProperties}`; the cast is needed for the type), but without `theme`
+they only reach the Excel grid's popups/headers and the embedded toolbar, not the core ribbon. Do not set the same
+token through both `theme` and `style`; `theme` wins.
+
+| Token | Role |
+| --- | --- |
+| `--nx-ink` | Primary text, icons |
+| `--nx-ink-muted` | Secondary text, group labels |
+| `--nx-bg` | Ribbon / panel / popup surface |
+| `--nx-bg-subtle` | Tab strip, status bar, embedded toolbar, formula bar, grid headers |
+| `--nx-border` | Hairlines |
+| `--nx-accent` | Active tab, File tab, focus ring, pressed state |
+| `--nx-accent-contrast` | Text on accent |
+| `--nx-sel` | Selected / open-menu background |
+| `--nx-font-sans` | Chrome typeface |
+| `--nx-radius` | Control corner radius (popups use +2 px) |
+| `--nx-titlebar`, `--nx-titlebar-ink` | Title bar fill and text (default: accent / accent-contrast) |
+| `--nx-canvas` | Backdrop behind pages and slides |
+| `--nx-shadow` | Popup shadow (optional) |
+
+The minimal custom theme is `accent`, `ink`, `bg` and `font-sans`; hover fills derive from them. Dialog and
+dropdown surfaces in the Excel grid read the same tokens (the grid's own `--xve-*` variables, listed in the
+`nitro-xml` README, still win when set).
+
 ## Peer deps
 
 `react`, `react-dom` (≥18). Runtime dependency: `nitro-xml ^0.2.0`.

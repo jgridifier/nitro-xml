@@ -5,6 +5,7 @@
 pub mod cells;
 pub mod fill;
 pub mod host;
+pub mod sheet_refs;
 pub mod shift;
 pub mod structure;
 pub mod style_patch;

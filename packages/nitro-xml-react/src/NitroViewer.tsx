@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import type { NitroEditEvent } from "nitro-xml/loader";
+import type { NitroEditCommand, NitroEditEvent } from "nitro-xml/loader";
 import {
   useEffect,
   useRef,
@@ -22,6 +22,10 @@ export type NitroViewerProps = {
   /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
   theme?: NitroTheme;
   mode?: NitroViewerMode;
+  /** Spelling squiggles in the Word editor. `false` turns them off and never loads the dictionary. Default on. */
+  spellcheck?: boolean;
+  /** Host checker (replaces the built-in en-US dictionary): `check(words, lang)` returns the misspelled words. */
+  spellchecker?: NitroSpellchecker;
   /** Fired after open + first paint attempt with the host element. */
   onReady?: (el: HTMLElement) => void;
   /** Fired when `nitro-save` / programmatic save produces bytes. */
@@ -34,6 +38,8 @@ export type NitroViewerProps = {
   onDirtyChange?: (dirty: boolean) => void;
   /** Host-controlled link click (`nitro-hyperlink`). */
   onHyperlink?: (link: { href: string; text: string }) => void;
+  /** User chose Add to Dictionary (`nitro-spell-add`); persist the word host-side. */
+  onSpellAdd?: (add: { word: string; words: string[] }) => void;
   /** After a live readonly transition finishes (`nitro-mode`). */
   onModeChange?: (mode: { readonly: boolean }) => void;
   className?: string;
@@ -44,7 +50,7 @@ export type NitroViewerHandle = {
   /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
   element: HTMLElement | null;
   save: () => Promise<Uint8Array>;
-  applyEdit: (spec: string | object) => Promise<string>;
+  applyEdit: (spec: NitroEditCommand | string | object) => Promise<string>;
   getSelection: () => Promise<NitroSelection | null>;
   getPosition: () => NitroPosition;
   setPosition: (pos: NitroPositionInput) => Promise<void>;
@@ -64,6 +70,7 @@ type NitroEl = HTMLElement & {
   reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
   theme?: NitroTheme | null;
   readonly?: boolean;
+  spellchecker?: NitroSpellchecker;
 };
 
 function notReady(): NitroViewerError {
@@ -72,6 +79,7 @@ function notReady(): NitroViewerError {
 
 type LoaderMod = typeof import("nitro-xml/loader");
 export type NitroTheme = import("nitro-xml/loader").NitroTheme;
+export type NitroSpellchecker = import("nitro-xml/loader").NitroSpellchecker;
 export type NitroSelection = import("nitro-xml/loader").NitroSelection;
 export type NitroPosition = import("nitro-xml/loader").NitroPosition;
 export type NitroPositionInput = import("nitro-xml/loader").NitroPositionInput;
@@ -131,12 +139,15 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       editable = false,
       theme,
       mode = "embedded",
+      spellcheck,
+      spellchecker,
       onReady,
       onChange,
       onEdit,
       onError,
       onDirtyChange,
       onHyperlink,
+      onSpellAdd,
       onModeChange,
       className,
       style,
@@ -153,6 +164,12 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const onDirtyChangeRef = useRef(onDirtyChange);
     const onHyperlinkRef = useRef(onHyperlink);
     const onModeChangeRef = useRef(onModeChange);
+    const onSpellAddRef = useRef(onSpellAdd);
+    const spellcheckRef = useRef(spellcheck);
+    const spellcheckerRef = useRef(spellchecker);
+    onSpellAddRef.current = onSpellAdd;
+    spellcheckRef.current = spellcheck;
+    spellcheckerRef.current = spellchecker;
     const editableRef = useRef(editable);
     const themeRef = useRef(theme);
     onDirtyChangeRef.current = onDirtyChange;
@@ -213,6 +230,19 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       const el = elRef.current as NitroEl | null;
       if (el && theme !== undefined) el.theme = theme;
     }, [theme]);
+    useEffect(() => {
+      const el = elRef.current as NitroEl | null;
+      if (!el) return;
+      if (spellcheck === false) el.setAttribute("spellcheck", "false");
+      else el.removeAttribute("spellcheck");
+      (el as NitroEl & { _spellRefresh?: () => void })._spellRefresh?.();
+    }, [spellcheck]);
+    useEffect(() => {
+      const el = elRef.current as (NitroEl & { _spellRefresh?: () => void }) | null;
+      if (!el) return;
+      el.spellchecker = spellchecker;
+      el._spellRefresh?.();
+    }, [spellchecker]);
 
     useEffect(() => {
       if (file == null) return undefined;
@@ -226,6 +256,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       };
       const onFailure = (ev: Event) => report((ev as CustomEvent<Error>).detail);
       let onSave: ((ev: Event) => void) | null = null;
+      let onSpell: ((ev: Event) => void) | null = null;
       const onEditEv = (ev: Event) => onEditRef.current?.((ev as CustomEvent<NitroEditEvent>).detail);
       const onDirty = (ev: Event) =>
         onDirtyChangeRef.current?.((ev as CustomEvent<{ dirty: boolean }>).detail.dirty);
@@ -255,6 +286,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.setAttribute("mode", mode === "full" ? "full" : "embedded");
         el.setAttribute("readonly", editableRef.current ? "false" : "true");
         if (themeRef.current !== undefined) (el as NitroEl).theme = themeRef.current;
+        if (spellcheckRef.current === false) el.setAttribute("spellcheck", "false");
+        if (spellcheckerRef.current) (el as NitroEl).spellchecker = spellcheckerRef.current;
         // Keep the element's own :host display (flex column for the editors);
         // forcing block collapses the .v viewport to height 0 (#598).
         el.style.height = "100%";
@@ -272,6 +305,10 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.addEventListener("nitro-change", onDirty);
         el.addEventListener("nitro-hyperlink", onLink);
         el.addEventListener("nitro-mode", onMode);
+        onSpell = (ev: Event) => {
+          onSpellAddRef.current?.((ev as CustomEvent<{ word: string; words: string[] }>).detail);
+        };
+        el.addEventListener("nitro-spell-add", onSpell);
 
         const viewer = el as HTMLElement & {
           loadBuffer: (b: ArrayBuffer, n: string) => Promise<void>;
@@ -295,6 +332,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           el.removeEventListener("nitro-change", onDirty);
           el.removeEventListener("nitro-hyperlink", onLink);
           el.removeEventListener("nitro-mode", onMode);
+          if (onSpell) el.removeEventListener("nitro-spell-add", onSpell);
         }
         if (el && onSave) el.removeEventListener("nitro-save", onSave);
         try {

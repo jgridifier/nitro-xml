@@ -6,7 +6,6 @@ use nitro_xml_xlsx::edit::XlsxHost;
 use nitro_xml_xlsx::editor::{ChromeEffect, EditorSession, SelectionTarget};
 use nitro_xml_xlsx::model::{CellAddress, SheetSelection};
 use nitro_xml_xlsx::render::{select_cell, selection_ref};
-use serde_json::Value;
 
 use crate::text::{apply_key, cut_plain, KeyAction, KeyEvent, TextField};
 use crate::xlsx::XlsxState;
@@ -48,7 +47,20 @@ impl XlsxState {
             self.edit = Some(EditorSession::open(bytes)?);
             self.sync_model_from_edit();
         }
+        self.seed_tab_color_base();
         Ok(())
+    }
+
+    /// Hand the file's tab colours to the edit host so Duplicate can inherit them.
+    fn seed_tab_color_base(&mut self) {
+        let base = self
+            .tab_colors_snapshot()
+            .into_iter()
+            .map(|(id, c)| (id, c.trim_start_matches('#').to_owned()))
+            .collect();
+        if let Some(edit) = self.edit.as_mut() {
+            edit.host_mut().tab_color_base = base;
+        }
     }
 
     /// Full host→viewer copy. Required after structure edits and on first `ensure_edit` from bytes (non-lazy).
@@ -229,18 +241,9 @@ impl XlsxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<ChromeEffect, String> {
-        let v: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
-        let command = v
-            .get("command")
-            .and_then(|c| c.as_str())
-            .ok_or_else(|| "missing command".to_string())?
-            .to_owned();
+        let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
         if is_chrome_id(&command) {
             return self.dispatch_chrome(&command);
-        }
-        let mut args = v;
-        if let Some(obj) = args.as_object_mut() {
-            obj.remove("command");
         }
         let edit = self
             .edit
@@ -248,7 +251,16 @@ impl XlsxState {
             .ok_or_else(|| "no edit session".to_string())?;
         edit.apply_raw(&command, args.clone())
             .map_err(|e| e.to_string())?;
-        let structure = matches!(command.as_str(), "addSheet" | "renameSheet" | "deleteSheet");
+        let structure = matches!(
+            command.as_str(),
+            "addSheet"
+                | "renameSheet"
+                | "deleteSheet"
+                | "moveSheet"
+                | "duplicateSheet"
+                | "setSheetState"
+                | "setTabColor"
+        );
         if structure
             || matches!(
                 command.as_str(),
@@ -463,6 +475,10 @@ impl XlsxState {
     }
 
     fn adopt_host_active_sheet(&mut self) {
+        // The first-view reader only knows the sheets of the opened file: after a sheet is added
+        // (or reordered) it would answer "sheet index N out of range" for the new tab. The host's
+        // full model has just been synced into `self.sheets`, so the reader is no longer needed.
+        self.drop_lazy_view();
         let Some(edit) = self.edit.as_ref() else {
             return;
         };

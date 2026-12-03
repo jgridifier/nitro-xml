@@ -132,6 +132,23 @@ pub fn save_xlsx_with_options(
             }
         }
     }
+    // Charts name their series by sheet: follow this session's renames.
+    let mut chart_rewrites: Vec<(String, String)> = Vec::new();
+    if !host.sheet_renames.is_empty() {
+        for sheet in &host.sheets {
+            for drawing in &sheet.drawings {
+                if let crate::model::DrawingObject::Chart { part_name, .. } = drawing {
+                    if let Some(text) = part_text(&mut package, Some(part_name))? {
+                        if let Some(next) =
+                            crate::edit::sheet_refs::rename_in_xml(&text, &host.sheet_renames)
+                        {
+                            chart_rewrites.push((part_name.clone(), next));
+                        }
+                    }
+                }
+            }
+        }
+    }
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -262,6 +279,11 @@ pub fn save_xlsx_with_options(
                     .get(&host.sheets[index].sheet_id)
                     .map_or(&[], Vec::as_slice),
                 cf_first_dxf: cf_first_dxf[index],
+                renames: &host.sheet_renames,
+                tab_color: host
+                    .tab_color_edits
+                    .get(&host.sheets[index].sheet_id)
+                    .map(Option::as_deref),
             },
         )
     };
@@ -457,6 +479,11 @@ pub fn save_xlsx_with_options(
             writer.remove(name);
             writer.remove(&relationships_part_for(name));
         }
+    }
+
+    for (part, xml) in chart_rewrites {
+        let ct = part_ct.get(&part).map(String::as_str);
+        writer.add_text(&part, xml, ct);
     }
 
     writer.finish().map_err(|e| e.to_string())

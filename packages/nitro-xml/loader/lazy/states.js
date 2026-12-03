@@ -73,7 +73,9 @@ function el_(tag, attrs, text) {
 
 export function render(host, kind, err) {
   // The load may have finished (or another state taken over) while this chunk was loading.
-  if (host._stk !== kind || !host._m || host._m.hidden) return;
+  if (host._stk !== kind) return;
+  host._surf();
+  host._m.hidden = false;
   const s = host._s;
   if (!s.querySelector("style[data-nx-states]")) {
     const st = el_("style", { "data-nx-states": "" }, CSS);

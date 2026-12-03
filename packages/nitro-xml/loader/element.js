@@ -53,8 +53,7 @@ if (n && !this._ok(n) && !ok(n)) {
 this._show(UF);
 throw Object.assign(new Error(UF), { code: "unsupported_format" });
 }
-this._rt = () => this.loadBuffer(b, n, opts);
-if (this._stk != "loading") { this._clr(); this._st("loading"); }
+this._stk != "loading" && this._st("loading");
 this._fn = n;
 this._surf();
 this._d && this._d.dispose();
@@ -235,14 +234,12 @@ this._r.style.display = "none";
 }
 _st(k, e) {
 this._stk = k;
-if (k == "loading") { this._surf(); this._m.hidden = !1; this._m.textContent = "Opening…"; }
-else this._show(k == "error" ? openMsg(e) : "Drop a file here or click to browse");
+if (k == "error") this._show(openMsg(e));
 import("./lazy/states.js").then((m) => m.render(this, k, e)).catch((x) => this._emitError(x));
 }
 _clr() {
 if (!this._m) return;
 this._stk = 0;
-this._m.className = "msg";
 this._m.hidden = !0;
 this._m.textContent = "";
 if (this._v !== this) this._v.style.display = "";

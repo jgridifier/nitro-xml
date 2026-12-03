@@ -13,6 +13,7 @@ mod formula_bar;
 mod input_text;
 mod session;
 mod session_calc;
+pub mod signature;
 mod stale_mark;
 
 pub use cell_editor::CellEditor;

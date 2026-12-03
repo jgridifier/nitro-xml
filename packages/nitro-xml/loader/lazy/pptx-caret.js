@@ -40,6 +40,10 @@ export function attach(el) {
   v.appendChild(hl);
 
   let caret = null; // { shapeId, offset } — code-point offset in shape flat text
+  // Text-editing mode: true once the user enters text edit (double/triple-click,
+  // Shift+click, or typing). A single click only selects the shape, so plain
+  // Arrow keys fall through to the wasm nudge instead of moving the caret (#619).
+  let editing = false;
   let anchor = null; // { shapeId, offset } — null = collapsed
   let caretK = null; // [shapeId, offset] from last Rust response
   let anchorK = null;
@@ -525,7 +529,7 @@ export function attach(el) {
     const detail = e.detail || clickCount;
 
     const hit = hitAt(e.clientX, e.clientY);
-    if (!hit) { clearSel(); caret = null; caretK = null; place(true); return; }
+    if (!hit) { clearSel(); caret = null; caretK = null; editing = false; place(true); return; }
 
     dragStarted = false; // reset for this new click/drag sequence
 
@@ -545,6 +549,7 @@ export function attach(el) {
       anchorK = null;
       caret = { shapeId: hit.shapeId, offset: total };
       caretK = null;
+      editing = true; // triple-click selects text: arrows move the caret
       v.setPointerCapture(e.pointerId);
       updateSel(); place(true); drawHighlights();
       void (async () => {
@@ -582,6 +587,7 @@ export function attach(el) {
       anchorK = null;
       caret = { shapeId: hit.shapeId, offset: end };
       caretK = null;
+      editing = true; // double-click selects a word: arrows move the caret
       v.setPointerCapture(e.pointerId);
       updateSel(); place(true); drawHighlights();
       void (async () => {
@@ -604,6 +610,7 @@ export function attach(el) {
       el._nxpTa?.focus({ preventScroll: true });
       if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
       caret = { shapeId: hit.shapeId, offset: hit.offset };
+      editing = true; // Shift+click extends a text selection: arrows move the caret
       updateSel(); drawHighlights(); place(true);
       void syncModel(hit).then(() => { drawHighlights(); updateSel(); });
       return;
@@ -615,6 +622,7 @@ export function attach(el) {
     anchorK = null;
     el._nxPptxSel = null;
     caret = { shapeId: hit.shapeId, offset: hit.offset };
+    editing = false; // single click selects the shape: plain arrows nudge it
     v.setPointerCapture(e.pointerId);
     place(true);
     const clickSeq = syncSeq + 1;
@@ -674,6 +682,7 @@ export function attach(el) {
       const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.length === 1;
       const isDelete = ev.key === "Backspace" || ev.key === "Delete";
       const isEnter = ev.key === "Enter";
+      if (isTyping || isDelete || isEnter) editing = true; // typing into a shape enters text edit
       const isUndo = !ev.shiftKey && (ev.ctrlKey || ev.metaKey) && (ev.key === "z" || ev.key === "Z");
 
       // Undo: restore pre-replace selection state if available (#561).
@@ -748,12 +757,18 @@ export function attach(el) {
     wrapDoc();
 
     // Handle caret navigation within a text box directly (pptx type_key treats
-    // Arrow keys as slide navigation and ignores Home/End).
+    // Arrow keys as slide navigation and ignores Home/End). Plain arrows move the
+    // caret only while editing text; a single click selects the shape, so plain
+    // arrows fall through to the wasm nudge instead. Shift+Arrow is always a
+    // text-selection gesture, so it moves the caret (and enters text edit) even
+    // from a single-click selection.
     if (!caret || e.metaKey || e.altKey) return;
     const isArrow = e.key === "ArrowLeft" || e.key === "ArrowRight";
     const isHomeEnd = e.key === "Home" || e.key === "End";
     if (!isArrow && !isHomeEnd) return;
     if (e.ctrlKey && isArrow) return; // word movement is not handled here
+    if (isArrow && !editing && !e.shiftKey) return;
+    if (isArrow && e.shiftKey) editing = true;
 
     e.preventDefault();
     e.stopImmediatePropagation(); // prevent slide navigation via editorKey

@@ -55,6 +55,8 @@ pub struct EditOverlay {
     /// Function names listed under the cell while a name is being typed, and the highlighted row.
     pub suggestions: Vec<String>,
     pub suggestion: usize,
+    /// Signature hint for the call the caret is in: `(name, argument labels, highlighted index)`.
+    pub tooltip: Option<(String, Vec<String>, Option<usize>)>,
 }
 
 /// Stale-formula marks and the in-cell editor for one paint (#69). Empty in the viewer.

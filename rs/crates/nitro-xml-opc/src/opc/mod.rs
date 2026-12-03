@@ -5,6 +5,7 @@
 //! relationship-types, safe-href, package helpers) and the `SourceIndex` reader from
 //! `src/core/xlsx/read/package.ts`.
 
+pub mod cancel;
 mod content_types;
 mod error;
 mod format;

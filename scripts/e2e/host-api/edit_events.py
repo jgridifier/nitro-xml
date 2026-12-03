@@ -3,8 +3,10 @@
 """nitro-edit host event (#755): real typing into B2, a docx paragraph and a pptx title.
 
 Assemble _site as described in scripts/ci/host_api_e2e.sh, then run with pw-venv Python.
-Optional positional port. No synthetic input or model edits.
+Optional positional preferred port (default: OS-assigned); if occupied, bind a fresh
+OS-assigned port. No synthetic input or model edits.
 """
+import errno
 import functools
 import http.server
 import json
@@ -74,11 +76,22 @@ def check(page, fmt):
     print(f'  PASS {fmt}: one nitro-edit with target {json.dumps(expected["target"])}; silent on load/select/navigate/reload', flush=True)
 
 
+def bind_server(port, handler):
+    try:
+        return http.server.ThreadingHTTPServer(('127.0.0.1', port), handler)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE or port == 0:
+            raise
+        print(f'edit_events: port {port} is occupied; binding an OS-assigned port',
+              file=sys.stderr, flush=True)
+        return http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+
+
 def main():
     failures = []
     handler = functools.partial(sd.Handler, directory=str(sd.SITE))
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 7894
-    with http.server.ThreadingHTTPServer(('127.0.0.1', port), handler) as server:
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    with bind_server(port, handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

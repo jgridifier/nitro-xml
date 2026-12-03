@@ -9,6 +9,7 @@ type Theme = import("nitro-xml/loader").NitroTheme;
 type Pos = import("nitro-xml/loader").NitroPosition;
 type PosIn = import("nitro-xml/loader").NitroPositionInput;
 type Sel = import("nitro-xml/loader").NitroSelection;
+export type NitroSpellchecker = import("nitro-xml/loader").NitroSpellchecker;
 
 export type NitroViewerHandle = {
   element: HTMLElement | null;
@@ -34,6 +35,8 @@ type NitroEl = HTMLElement & {
   loadUrl(url: string): Promise<void>;
   document?: { applyEdit?: (s: string) => Promise<string>; tick?: () => Promise<unknown> };
   theme?: Theme | null;
+  spellchecker?: NitroSpellchecker | null;
+  _spellRefresh?: () => void;
   readonly: boolean;
 };
 
@@ -64,9 +67,13 @@ export const NitroViewer = defineComponent({
     editable: { type: Boolean, default: false },
     mode: { type: String as PropType<NitroViewerMode>, default: "embedded" },
     theme: { type: [String, Object] as PropType<Theme>, default: undefined },
+    // Word editor squiggles; `false` disables them and never loads the dictionary.
+    spellcheck: { type: Boolean, default: true },
+    // Host checker replacing the built-in en-US dictionary.
+    spellchecker: { type: Object as PropType<NitroSpellchecker>, default: undefined },
   },
   emits: [
-    "ready", "error", "change", "edit", "dirty-change", "hyperlink", "mode-change",
+    "ready", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change",
     // Dormant until the element ships `nitro-command` (#590).
     "command",
   ],
@@ -116,6 +123,8 @@ export const NitroViewer = defineComponent({
         node.setAttribute("mode", props.mode === "full" ? "full" : "embedded");
         node.setAttribute("readonly", props.editable ? "false" : "true");
         if (props.theme !== undefined) node.theme = props.theme;
+        if (!props.spellcheck) node.setAttribute("spellcheck", "false");
+        if (props.spellchecker) node.spellchecker = props.spellchecker;
         node.style.height = "100%";
         node.style.minHeight = "320px";
         node.addEventListener("nitro-save", (ev) => emit("change", (ev as CustomEvent<Uint8Array>).detail));
@@ -123,6 +132,7 @@ export const NitroViewer = defineComponent({
         node.addEventListener("error", (ev) => report((ev as unknown as CustomEvent<Error>).detail));
         node.addEventListener("nitro-change", (ev) => emit("dirty-change", (ev as CustomEvent<{ dirty: boolean }>).detail.dirty));
         node.addEventListener("nitro-hyperlink", (ev) => emit("hyperlink", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-spell-add", (ev) => emit("spell-add", (ev as CustomEvent).detail));
         node.addEventListener("nitro-mode", (ev) => emit("mode-change", (ev as CustomEvent).detail));
         node.addEventListener("nitro-command", (ev) => emit("command", (ev as CustomEvent).detail));
         wrap.replaceChildren(node);
@@ -146,6 +156,18 @@ export const NitroViewer = defineComponent({
     });
     watch(() => props.theme, (v) => {
       if (el && v !== undefined) el.theme = v;
+    });
+
+    watch(() => props.spellcheck, (v) => {
+      if (!el) return;
+      if (v === false) el.setAttribute("spellcheck", "false");
+      else el.removeAttribute("spellcheck");
+      el._spellRefresh?.();
+    });
+    watch(() => props.spellchecker, (v) => {
+      if (!el) return;
+      el.spellchecker = v;
+      el._spellRefresh?.();
     });
 
     const handle: NitroViewerHandle = {

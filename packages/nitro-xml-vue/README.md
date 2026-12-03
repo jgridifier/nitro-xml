@@ -23,8 +23,10 @@ const viewer = ref(null); // template ref exposes the handle: viewer.value.save(
 | `editable` | Default `false`; toggles live without reopening |
 | `mode` | `"embedded"` (default) or `"full"` |
 | `theme` | Preset name or `--nx-*` token map; kept in sync on change |
+| `spellcheck` | Default `true`; `false` disables Word editor squiggles and never loads the dictionary |
+| `spellchecker` | Host `check(words, lang)` replacing the built-in en-US dictionary |
 
-Events: `ready(el)`, `error(NitroError)`, `change(bytes)` (save), `edit(NitroEditEvent)` (debounced `nitro-edit`), `dirty-change(dirty)`, `hyperlink({href,text})`, `mode-change({readonly})`, `command` (dormant until the element ships `nitro-command`, #590).
+Events: `ready(el)`, `error(NitroError)`, `change(bytes)` (save), `edit(NitroEditEvent)` (debounced `nitro-edit`), `dirty-change(dirty)`, `hyperlink({href,text})`, `spell-add({word,words})` (Add to Dictionary; persist host-side), `mode-change({readonly})`, `command` (dormant until the element ships `nitro-command`, #590).
 
 Handle (template ref): `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`. Calls before the document is open reject with `code: "NITRO_NOT_READY"`.
 

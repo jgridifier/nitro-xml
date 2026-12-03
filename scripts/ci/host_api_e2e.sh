@@ -69,8 +69,8 @@ echo "host-api-e2e: installing Playwright Chromium"
 # Prefer an explicit chrome, else a box-local headless shell if present, else
 # Playwright's installed chromium (CI / ubuntu-latest).
 if [[ -z "${HOST_API_CHROME:-}" ]]; then
-  box_chrome="/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell"
-  if [[ -x "$box_chrome" ]]; then
+  box_chrome=$(ls -d /home/box/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell 2>/dev/null | sort -V | tail -1 || true)
+  if [[ -n "$box_chrome" && -x "$box_chrome" ]]; then
     export HOST_API_CHROME="$box_chrome"
   else
     HOST_API_CHROME=$("$PY" - <<'PY'

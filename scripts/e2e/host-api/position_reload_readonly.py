@@ -46,8 +46,13 @@ def chrome_path():
     env = os.environ.get('HOST_API_CHROME')
     if env:
         return env
-    default = '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell'
-    return default if os.path.exists(default) else None
+    # Newest headless shell installed on the box (revision number varies).
+    import glob
+    shells = sorted(
+        glob.glob(os.path.expanduser("~/.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell")),
+        key=lambda p: int(p.split("chromium_headless_shell-")[1].split("/")[0]),
+    )
+    return shells[-1] if shells else None
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):

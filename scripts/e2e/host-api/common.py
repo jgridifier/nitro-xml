@@ -8,7 +8,15 @@ from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parents[3]
 SITE = ROOT / '_site'
-CHROME = '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell'
+def _chrome():
+    shells = sorted(
+        Path.home().glob('.cache/ms-playwright/chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'),
+        key=lambda p: int(p.parts[-3].split('-')[-1]),
+    )
+    return str(shells[-1]) if shells else None
+
+
+CHROME = _chrome()
 CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:"
 
 def assemble():

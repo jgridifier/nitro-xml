@@ -46,6 +46,28 @@ export const THEMES = {
   },
 };
 
+/**
+ * The core editor chrome (ribbon, formula bar, sheet tabs, menus, dialogs) is rendered by the WASM core with its
+ * own variables (`--surface`, `--ink`, ...) set inline. This sheet, adopted into the element's shadow root while a
+ * theme is set, re-points them at the documented tokens (`!important` beats the inline values). With no `--nx-*`
+ * token set each var falls back to the core's own default, so nothing changes. Chrome only: never the document.
+ */
+export const CORE_CHROME_CSS = `
+.xve-ribbon{--surface:var(--nx-bg,#ffffff)!important;--chrome:var(--nx-bg-subtle,#f5f5f5)!important;--ink:var(--nx-ink,#444444)!important;--muted:var(--nx-ink-muted,#666666)!important;--line:var(--nx-border,#e1e1e1)!important;--xl:var(--nx-accent,#217346)!important;--accent-soft:var(--nx-sel,rgb(33 115 70 / 0.12))!important}
+.chrome .b,.chrome .f,.chrome .t,.chrome .d,.chrome .oxe{border-bottom-color:var(--nx-border,#ddd);font-family:var(--nx-font-sans,system-ui,sans-serif);color:var(--nx-ink,currentcolor)}
+.chrome .b,.chrome .f,.chrome .t,.chrome .oxe{background:var(--nx-bg-subtle,transparent)}
+.chrome .d{background:var(--nx-bg-subtle,#f7f7f7)}
+.chrome .b button,.chrome .f button,.chrome .t button,.chrome .oxe button,.chrome .xfb-save{background:var(--nx-bg,ButtonFace);color:var(--nx-ink,ButtonText);border:1px solid var(--nx-border,ButtonBorder);border-radius:var(--nx-radius,3px)}
+.chrome .xve-ribbon [role=tab]{background:var(--nx-bg,ButtonFace);color:var(--nx-ink,ButtonText);border:1px solid var(--nx-border,ButtonBorder);border-radius:var(--nx-radius,3px)}
+.chrome .t button[aria-current=true]{color:var(--nx-accent,ButtonText);border-color:var(--nx-accent,ButtonBorder)}
+.chrome .f input,.chrome .xfb-field,.chrome .xfb-name{background:var(--nx-bg,#fff);color:var(--nx-ink,#252423);border-color:var(--nx-border,#c8c6c4)}
+.chrome .xfb-field{border-color:transparent}.chrome .xfb-field:focus{border-color:var(--nx-accent,#c8c6c4)}
+.chrome .xfb{background:var(--nx-bg,#fff);color:var(--nx-ink,#252423);border-bottom-color:var(--nx-border,#e1dfdd);font-family:var(--nx-font-sans,system-ui,sans-serif)}
+.chrome .xfb-actions{border-left-color:var(--nx-border,#e1dfdd)}
+.chrome .xfb-btn{background:transparent;border:0;color:inherit}
+.chrome .xfb-caret{background:var(--nx-ink,#252423)}
+`;
+
 const norm = (k) => (k.startsWith("--nx-") ? k.slice(5) : k.replace(/[A-Z]/g, (c) => "-" + c.toLowerCase()));
 
 /** Resolve `'office'|'quiet'|'dark'|object|JSON string` to `{ name, vars }` (vars keyed by token, no prefix). */
@@ -73,5 +95,15 @@ export function applyTheme(el, theme) {
   for (const [k, v] of Object.entries(vars)) el.style.setProperty("--nx-" + k, v);
   if (name) el.setAttribute("data-theme", name);
   else el.removeAttribute("data-theme");
+  const root = el.shadowRoot;
+  if (root) {
+    let st = root.querySelector("style[data-nitro-theme]");
+    if (name && !st) {
+      st = document.createElement("style");
+      st.dataset.nitroTheme = "";
+      st.textContent = CORE_CHROME_CSS;
+      root.append(st);
+    } else if (!name && st) st.remove();
+  }
   return vars;
 }

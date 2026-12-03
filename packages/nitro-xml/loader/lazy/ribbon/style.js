@@ -2,6 +2,8 @@
 // Office-style frame for a Nitro viewer element: title bar, tabs, ribbon, panes, status bar.
 // Chrome is themed by --nx-* tokens (docs/theme.md; presets in ../theme.js); every colour, font,
 // type scale step, spacing, radius and shadow below derives from them. Document/paint canvases are never recoloured.
+// Intentional constants: dirty/clean/error status colours (semantic, not brand), and `.th[data-live]` (a painted
+// slide thumbnail: document surface, so it stays white under any theme).
 export const CSS = `
 .ox{container:ox/inline-size;position:relative;min-width:0;overflow:hidden;--acc:var(--nx-accent,#185abd);--acf:var(--nx-accent-contrast,#fff);--tb:var(--nx-titlebar,var(--acc));--tbf:var(--nx-titlebar-ink,var(--acf));--bg:var(--nx-bg,#fff);--rbn:var(--nx-bg,#fafafa);--tabs:var(--nx-bg-subtle,#f3f2f1);--fg:var(--nx-ink,#242424);--mut:var(--nx-ink-muted,#605e5c);--bd:var(--nx-border,#e1dfdd);--hov:color-mix(in srgb,var(--fg) 8%,var(--bg));--sel:var(--nx-sel,color-mix(in srgb,var(--acc) 14%,var(--bg)));--canvas:var(--nx-canvas,#e6e6e6);--st:var(--tabs);--ico:var(--fg);--ok:var(--nx-ok,#9be4b4);--warn:var(--nx-warn,#ffd166);--err:var(--nx-danger,#d13438);--r:var(--nx-radius,4px);--r2:calc(var(--r) + 2px);--sp:var(--nx-space,8px);--sh:var(--nx-shadow,0 8px 24px rgba(0,0,0,.22));--fnt:var(--nx-font-sans,"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);--mono:var(--nx-font-mono,ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace);--t-xs:var(--nx-text-xs,11px);--t-sm:var(--nx-text-sm,12px);--t-md:var(--nx-text-md,13px);--t-lg:var(--nx-text-lg,18px);--ox-st:var(--st);--ox-bd:var(--bd);--ox-fg:var(--fg);--ox-bg:var(--bg);--ox-canvas:var(--canvas);--ox-font:var(--fnt);--ox-mono:var(--mono);--ox-t-xs:var(--t-xs);--ox-t-sm:var(--t-sm);--ox-t-md:var(--t-md);--ox-sp:var(--sp);--ox-radius:var(--r);
 display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:var(--bg);color:var(--fg);font:var(--t-sm)/1.35 var(--fnt)}
@@ -59,11 +61,22 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .tabs .col svg{width:16px;height:16px}
 .fm{position:absolute;z-index:30;min-width:260px;padding:calc(var(--sp) * 0.5) 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .fm[hidden]{display:none}
+.cfd{position:absolute;z-index:40;inset:0;display:grid;place-items:start center;padding-top:72px;background:rgba(0,0,0,.25)}
+.cfd-b{display:grid;gap:10px;width:min(420px,92vw);padding:16px;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh);color:var(--fg,inherit);font-size:13px}
+.cfd h2{margin:0;font-size:15px}
+.cfd label{display:grid;gap:4px}
+.cfd [hidden]{display:none}
+.cfd select,.cfd input:not([type=checkbox]){box-sizing:border-box;width:100%;padding:6px 8px;font:inherit}
+.cfd .cfd-chk{display:flex;align-items:center;gap:6px}
+.cfd-h{margin:0;color:var(--mut);font-size:11.5px}
+.cfd-a{display:flex;justify-content:flex-end;gap:8px}
+.cfd-a button{padding:6px 16px;font:inherit;cursor:pointer}
 .dm{position:absolute;z-index:30;min-width:176px;max-height:min(70vh,26rem);overflow-y:auto;padding:calc(var(--sp) * 0.5) 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .dm[hidden]{display:none}
 .dm button{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:var(--sp);width:100%;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.75);font-size:var(--t-sm);cursor:pointer}
 .dm button svg{width:16px;height:16px}
 .dm button:hover{background:var(--hov)}
+.dm button[aria-checked=true]::before{content:"\\2713";display:inline-block;width:1.2em;margin-left:-1.2em}
 .dm button:focus-visible{outline:0;background:var(--sel);box-shadow:inset 3px 0 0 var(--acc)}
 /* file-menu card items: icon + title on row 1, description on row 2 */
 .fm button{all:unset;box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;gap:2px calc(var(--sp) * 1.5);width:100%;padding:calc(var(--sp) * 1.125) calc(var(--sp) * 2);font-size:var(--t-md);cursor:pointer}
@@ -118,7 +131,8 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane button{all:unset;box-sizing:border-box;display:flex;align-items:flex-start;gap:var(--sp);width:100%;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.25);cursor:pointer}
 .pane button:hover{background:var(--hov)}
 .pane button .n{width:18px;text-align:right;color:var(--mut);padding-top:2px;font-variant-numeric:tabular-nums}
-.pane button .th{position:relative;flex:1;min-width:0;aspect-ratio:16/9;display:grid;place-items:center;background:#fff;color:#605e5c;border:1px solid var(--bd);border-radius:var(--r);font-size:var(--t-xs);overflow:hidden;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+.pane button .th{position:relative;flex:1;min-width:0;aspect-ratio:16/9;display:grid;place-items:center;background:var(--bg);color:var(--mut);border:1px solid var(--bd);border-radius:var(--r);font-size:var(--t-xs);overflow:hidden;white-space:nowrap;box-shadow:0 1px 2px color-mix(in srgb,var(--fg) 16%,transparent)}
+.pane button .th[data-live]{background:#fff}
 .pane button .ph{padding:0 calc(var(--sp) * 0.75);overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .pane .pl{user-select:none}.pane button[data-drag]{opacity:.55}.pane button[data-ins=before]{box-shadow:inset 0 3px 0 var(--acc)}.pane button[data-ins=after]{box-shadow:inset 0 -3px 0 var(--acc)}
 .pane button[aria-current=true]{background:color-mix(in srgb,var(--acc) 12%,transparent)}

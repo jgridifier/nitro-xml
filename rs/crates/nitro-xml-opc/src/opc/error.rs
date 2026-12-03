@@ -21,6 +21,8 @@ pub enum OpcError {
     },
     /// A required OPC part was missing or unreadable.
     MissingPart { name: String },
+    /// Cooperative cancel was requested (see [`super::cancel`]).
+    Aborted,
 }
 
 impl OpcError {
@@ -31,6 +33,7 @@ impl OpcError {
             Self::Xml(e) => e.kind(),
             Self::UnsupportedFormat { .. } => "unsupported_format",
             Self::MissingPart { .. } => "missing_part",
+            Self::Aborted => "aborted",
         }
     }
 
@@ -50,6 +53,7 @@ impl fmt::Display for OpcError {
                 write!(f, "unsupported format: {detected}")
             }
             Self::MissingPart { name } => write!(f, "missing package part: {name}"),
+            Self::Aborted => write!(f, "aborted: open cancelled"),
         }
     }
 }

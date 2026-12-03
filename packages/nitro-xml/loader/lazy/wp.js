@@ -34,6 +34,27 @@ function mutGen(doc) {
   return (doc._nxMutGen | 0) + f;
 }
 
+const HINT = "Still loading — read-only until the workbook finishes parsing.";
+
+function showHint(doc) {
+  const root = doc._root && doc._root.getRootNode && doc._root.getRootNode();
+  if (!root || !root.querySelector || root.querySelector('[data-testid="readonly-hint"]')) return;
+  const el = (root.ownerDocument || root).createElement("div");
+  el.setAttribute("data-testid", "readonly-hint");
+  el.setAttribute("role", "status");
+  el.style.cssText =
+    "position:absolute;top:8px;left:50%;transform:translateX(-50%);z-index:9;padding:6px 12px;" +
+    "border-radius:4px;background:#323130;color:#fff;font:13px system-ui,sans-serif;pointer-events:none";
+  el.textContent = HINT;
+  (doc._root.parentNode || doc._root).appendChild(el);
+}
+
+function hideHint(doc) {
+  const root = doc._root && doc._root.getRootNode && doc._root.getRootNode();
+  const el = root && root.querySelector && root.querySelector('[data-testid="readonly-hint"]');
+  if (el) el.remove();
+}
+
 export function patch(WorkerDocument) {
   if (WorkerDocument._nxPark) return;
   WorkerDocument._nxPark = 1;
@@ -48,6 +69,11 @@ export function patch(WorkerDocument) {
       if (this._eR) {
         this._eR();
         this._eR = null;
+        hideHint(this);
+        if (this._root)
+          this._root.dispatchEvent(
+            new CustomEvent("nitro-parse-complete", { bubbles: true, composed: true }),
+          );
       }
       return;
     }
@@ -135,6 +161,16 @@ export function patch(WorkerDocument) {
 
   WorkerDocument.prototype.applyEdit = function (spec) {
     const s = spec || "";
+    if (this._eR) {
+      // #737: parse still running — refuse (never drop) and tell the user why.
+      showHint(this);
+      return Promise.reject(
+        Object.assign(new Error("The workbook is still loading; editing unlocks when parsing finishes."), {
+          name: "NitroError",
+          code: "edit_not_ready",
+        }),
+      );
+    }
     return new Promise((resolve, reject) => {
       if (!this._eq) this._eq = [];
       let key = null;

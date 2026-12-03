@@ -3,6 +3,8 @@
 
 ## 0.3.0 — upcoming
 
+- **`nitro-edit`** event and React `onEdit`: debounced (350 ms) typed payload `{format, kind, target}` (xlsx sheet + range, docx paragraph range, pptx slide + shapeId); no values, silent on load/selection/`reload()` (#755).
+
 - **New packages** (not yet published; every package shares the 0.3.0 version
   and passes the same dry-run gates, `scripts/ci/npm_pack_check.mjs` and
   `scripts/ci/pypi_build_dry_run.sh`): `@nitro-xml/node`, `@nitro-xml/server`,

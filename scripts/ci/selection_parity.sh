@@ -146,6 +146,9 @@ if [ "$xlsx_grid_rc" -ne 0 ]; then
   exit 1
 fi
 
+echo "selection: docx Ctrl+B formats only the selected word (#523)"
+( cd tests/interaction && bun ./docx-format-selection.mjs ) || { echo "selection: docx format-selection FAIL" >&2; exit 1; }
+
 echo "selection: PASS"
 echo "Please add the \`selection-parity\` job to branch-protection required checks (Jared / Chief of Staff)."
 exit 0

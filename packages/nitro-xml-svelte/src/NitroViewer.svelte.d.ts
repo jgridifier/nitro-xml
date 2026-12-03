@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { Component } from "svelte";
-import type { NitroTheme, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";
+import type { NitroTheme, NitroEditEvent, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";
 
 export type NitroViewerMode = "embedded" | "full";
 export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
@@ -17,6 +17,7 @@ export type NitroViewerProps = {
   mode?: NitroViewerMode;
   onReady?: (el: HTMLElement) => void;
   onChange?: (bytes: Uint8Array) => void;
+  onEdit?: (edit: NitroEditEvent) => void;
   onError?: (error: NitroViewerError) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onHyperlink?: (link: { href: string; text: string }) => void;

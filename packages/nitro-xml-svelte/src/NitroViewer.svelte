@@ -11,6 +11,7 @@
     mode = "embedded",
     onReady,
     onChange,
+    onEdit,
     onError,
     onDirtyChange,
     onHyperlink,
@@ -109,6 +110,7 @@
     const onSave = (ev) => {
       if (ev.detail) onChange?.(ev.detail);
     };
+    const onEditEv = (ev) => onEdit?.(ev.detail);
     const onDirty = (ev) => onDirtyChange?.(ev.detail.dirty);
     const onLink = (ev) => onHyperlink?.(ev.detail);
     const onMode = (ev) => onModeChange?.(ev.detail);
@@ -135,6 +137,7 @@
       host.replaceChildren(el);
       element = el;
       el.addEventListener("nitro-save", onSave);
+      el.addEventListener("nitro-edit", onEditEv);
       el.addEventListener("error", onFailure);
       el.addEventListener("nitro-change", onDirty);
       el.addEventListener("nitro-hyperlink", onLink);
@@ -153,6 +156,7 @@
       cancelled = true;
       if (el) {
         el.removeEventListener("nitro-save", onSave);
+        el.removeEventListener("nitro-edit", onEditEv);
         el.removeEventListener("error", onFailure);
         el.removeEventListener("nitro-change", onDirty);
         el.removeEventListener("nitro-hyperlink", onLink);

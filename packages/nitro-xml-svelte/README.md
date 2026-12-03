@@ -33,6 +33,7 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
 | `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
+| `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |

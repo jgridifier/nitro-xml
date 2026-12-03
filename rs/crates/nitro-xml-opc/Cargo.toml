@@ -17,6 +17,7 @@ publish = true
 # present in real-world OOXML packages (#65 touch-rebuild carry).
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "unreserved"] }
 quick-xml = "0.41"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 memchr = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

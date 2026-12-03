@@ -11,6 +11,7 @@ pub mod cells;
 pub mod cf;
 mod clock;
 pub mod comments;
+pub mod csv_export;
 pub mod dates;
 pub mod display_text;
 pub mod drawing;

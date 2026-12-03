@@ -275,6 +275,7 @@ name = "nitro-xml-opc"
 version = "0.3.0"
 dependencies = [
  "crc32fast",
+ "flate2",
  "indexmap",
  "memchr",
  "quick-xml",
@@ -354,6 +355,7 @@ dependencies = [
  "regex",
  "ryu",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

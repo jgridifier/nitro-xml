@@ -58,3 +58,10 @@ path = "examples/xlsx_editor_recalc.rs"
 [[example]]
 name = "xlsx_paint_bench"
 path = "examples/xlsx_paint_bench.rs"
+
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[[example]]
+name = "xlsx_csv"
+path = "examples/xlsx_csv.rs"

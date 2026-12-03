@@ -464,6 +464,28 @@ export function tabsFor(format, unit, edit) {
                   ],
                 },
               ],
+              Review: [
+                {
+                  g: "Tracking",
+                  big: [
+                    it("review.view-all", "markupAll", "All Markup", "Show insertions and deletions in each reviewer's colour"),
+                    it("review.view-simple", "markupSimple", "Simple Markup", "Show the final text with a bar beside changed lines"),
+                    it("review.view-final", "markupNone", "No Markup", "Show the final text with every change applied"),
+                    it("review.view-original", "markupOriginal", "Original", "Show the text as it was before the changes"),
+                  ],
+                },
+                {
+                  g: "Changes",
+                  big: [
+                    it("review.accept", "accept", "Accept", "Accept the change at the cursor, or the next one"),
+                    it("review.reject", "reject", "Reject", "Reject the change at the cursor, or the next one"),
+                    it("review.prev", "prevChange", "Previous", "Go to the previous change"),
+                    it("review.next", "nextChange", "Next", "Go to the next change"),
+                    it("review.accept-all", "acceptAll", "Accept All", "Accept every change in the document"),
+                    it("review.reject-all", "rejectAll", "Reject All", "Reject every change in the document"),
+                  ],
+                },
+              ],
             }
           : viewOnly;
   tabs.View = view(format);

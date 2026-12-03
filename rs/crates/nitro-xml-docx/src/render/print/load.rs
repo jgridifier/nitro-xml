@@ -55,6 +55,8 @@ pub struct PrintSession {
     measure_cache: MeasureCache,
     measure_pending: Vec<PendingMeasure>,
     layout_input: Option<LayoutDocumentInput>,
+    /// Review display (All / Simple / Final / Original Markup); `All` paints redlines (#628).
+    pub review_mode: ReviewDisplayMode,
     layout_session: Option<LayoutSession>,
     pub layout_ready: bool,
     layout_complete: bool,
@@ -89,7 +91,8 @@ impl PrintSession {
         if !self.body_truncated {
             return Ok(false);
         }
-        let full = Self::open(bytes)?;
+        let mut full = Self::open(bytes)?;
+        full.review_mode = self.review_mode;
         *self = full;
         Ok(true)
     }
@@ -124,6 +127,7 @@ impl PrintSession {
             measure_cache: MeasureCache::new(),
             measure_pending: Vec::new(),
             layout_input: None,
+            review_mode: ReviewDisplayMode::All,
             layout_session: None,
             layout_ready: false,
             layout_complete: false,
@@ -186,7 +190,8 @@ impl PrintSession {
         }
 
         let options = LayoutReviewOptions {
-            review_display_mode: None,
+            review_display_mode: Some(self.review_mode),
+            markup: true,
         };
         if self.layout_input.is_none() {
             let (input, review_notes) = prepare_layout_document_input(&self.model, options.clone());
@@ -551,6 +556,7 @@ mod incremental_layout_tests {
             measure_cache: MeasureCache::new(),
             measure_pending: Vec::new(),
             layout_input: None,
+            review_mode: ReviewDisplayMode::All,
             layout_session: None,
             layout_ready: false,
             layout_complete: false,

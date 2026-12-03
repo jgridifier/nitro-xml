@@ -128,6 +128,12 @@ if [ "$zoom_rc" -ne 0 ]; then
   exit 1
 fi
 
+echo "selection: docx Review tab (tracked changes: markup, views, accept/reject)"
+( cd tests/interaction && bun ./docx-review.mjs ) || {
+  echo "selection: docx review FAIL" >&2
+  exit 1
+}
+
 echo "selection: PASS"
 echo "Please add the \`selection-parity\` job to branch-protection required checks (Jared / Chief of Staff)."
 exit 0

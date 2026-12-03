@@ -80,6 +80,9 @@ impl DocxState {
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
+        if let Some(r) = self.dispatch_review(id) {
+            return r;
+        }
         let id = canonical_command(id);
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
@@ -374,7 +377,7 @@ impl DocxState {
 
     /// The caret's paragraph (block index, clamped byte offset, plain text). Re-finds the block by
     /// id after undo/redo or structure edits, and falls back to the first paragraph.
-    fn caret_paragraph(&mut self) -> Option<(usize, usize, String)> {
+    pub(crate) fn caret_paragraph(&mut self) -> Option<(usize, usize, String)> {
         let edit = self.edit.as_mut()?;
         let blocks = &edit.session.host.blocks;
         let c = &edit.print.caret;
@@ -404,7 +407,7 @@ impl DocxState {
         Some((bi, off, text))
     }
 
-    fn set_caret(&mut self, bi: usize, off: usize) {
+    pub(crate) fn set_caret(&mut self, bi: usize, off: usize) {
         if let Some(edit) = self.edit.as_mut() {
             edit.set_caret_block(bi, off);
         }
@@ -618,6 +621,7 @@ impl DocxState {
         let bytes = self.save_bytes(original)?;
         let active = self.active;
         let zoom = self.zoom;
+        let review_mode = self.session.review_mode;
         let edit = self.edit.take();
         let typing = self.typing.take();
         let clip = self.text_clip.clone();
@@ -635,6 +639,7 @@ impl DocxState {
         // using the edited bytes so the deferred load never fires with wrong bytes.
         // flush_pending_body is a no-op when body_truncated is already false.
         let _ = next.flush_pending_body(&bytes);
+        next.session.review_mode = review_mode;
         next.edit = edit;
         next.typing = typing;
         next.text_clip = clip;
@@ -862,6 +867,56 @@ impl DocxState {
                 RibbonItem {
                     id: "home.page-legal",
                     label: "Legal",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.view-all",
+                    label: "All Markup",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.view-simple",
+                    label: "Simple Markup",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.view-final",
+                    label: "No Markup",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.view-original",
+                    label: "Original",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.accept",
+                    label: "Accept",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.reject",
+                    label: "Reject",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.prev",
+                    label: "Previous Change",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.next",
+                    label: "Next Change",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.accept-all",
+                    label: "Accept All",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.reject-all",
+                    label: "Reject All",
                     enabled: true,
                 },
                 RibbonItem {

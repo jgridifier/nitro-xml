@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: MIT
+/**
+ * Word Review tab on the built docx-full demo (Chromium), #628.
+ * Run: node tests/interaction/docx-review.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
+ *
+ * Catches: tracked deletions and insertions painting run together with no markup; the
+ * All Markup / No Markup / Original views showing both texts; Accept / Reject not resolving
+ * the change (or not being one undo step); Accept All leaving w:ins / w:del in the saved file.
+ */
+import { createServer } from 'node:http';
+import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
+import { dirname, extname, join, normalize } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { zipEntries } from './lib.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '../..');
+const SITE = join(HERE, 'out/docx-review-site');
+const SHOTS = process.env.DOCX_REVIEW_SHOTS || '';
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' };
+
+rmSync(SITE, { recursive: true, force: true });
+mkdirSync(join(SITE, 'fixtures'), { recursive: true });
+cpSync(join(ROOT, 'demo'), SITE, { recursive: true });
+rmSync(join(SITE, 'nitro-xml'), { recursive: true, force: true });
+cpSync(join(ROOT, 'packages/nitro-xml/loader'), join(SITE, 'nitro-xml/loader'), { recursive: true, filter: (s) => !s.split(/[/\\]/).includes('test') });
+cpSync(join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
+cpSync(join(ROOT, 'fixtures/real/docx/poi-delins.docx'), join(SITE, 'fixtures/delins.docx'));
+const server = createServer((req, rsp) => {
+	try {
+		const f = normalize(join(SITE, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/demo\/?/, '')));
+		if (!f.startsWith(SITE) || !statSync(f).isFile()) throw new Error('404');
+		rsp.writeHead(200, { 'content-type': MIME[extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' });
+		createReadStream(f).pipe(rsp);
+	} catch {
+		rsp.writeHead(404).end();
+	}
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}/demo`;
+
+const pw = await import(pathToFileURL(join(ROOT, 'parity/visual/node_modules/playwright/index.mjs')).href);
+const browser = await pw.chromium.launch();
+const failures = [];
+const check = (ok, msg) => ok || failures.push(msg);
+
+try {
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+	const page = await context.newPage();
+	await page.goto(`${base}/docx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await page.waitForFunction(() => {
+		const e = document.querySelector('nitro-docx');
+		return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('.dve-print-line');
+	}, null, { timeout: 60_000 });
+	await page.evaluate(async () => {
+		const el = document.querySelector('nitro-docx');
+		await el.loadBuffer(await (await fetch('./fixtures/delins.docx')).arrayBuffer(), 'delins.docx');
+	});
+	await page.waitForTimeout(800);
+
+	const shot = async (name) => {
+		if (!SHOTS) return;
+		mkdirSync(SHOTS, { recursive: true });
+		await page.screenshot({ path: join(SHOTS, name) });
+	};
+	const docXml = async () => {
+		const bytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
+		return zipEntries(bytes)['word/document.xml']().toString('utf8');
+	};
+	const marks = (xml) => (xml.match(/<w:(ins|del) /g) || []).length;
+	/** Text of painted spans by decoration. */
+	const painted = () =>
+		page.evaluate(() => {
+			const sr = document.querySelector('nitro-docx').shadowRoot;
+			const out = { struck: '', underlined: '', all: '' };
+			for (const s of sr.querySelectorAll('.dve-print-line span, .dve-print-line')) {
+				if (s.children.length && s.matches('.dve-print-line')) continue;
+				const cs = getComputedStyle(s);
+				const t = s.textContent || '';
+				out.all += t;
+				if (cs.textDecorationLine.includes('line-through')) out.struck += t;
+				if (cs.textDecorationLine.includes('underline')) out.underlined += t;
+			}
+			return out;
+		});
+	const tab = (name) => page.locator(`[role=tab][data-t="${name}"]`).click();
+	const cmd = async (id) => {
+		await page.locator(`button.rb[data-testid="ribbon-command-${id}"]`).click();
+		await page.waitForTimeout(500);
+	};
+
+	// Clicking into the page engages edit mode (the ribbon commands act on the edit session).
+	const point = await page.evaluate(() => {
+		const sr = document.querySelector('nitro-docx').shadowRoot;
+		const line = [...sr.querySelectorAll('.dve-print-line')].find((n) => (n.textContent || '').trim().length > 4);
+		const r = line.getBoundingClientRect();
+		return { x: r.x + 6, y: r.y + r.height / 2 };
+	});
+	await page.mouse.click(point.x, point.y);
+	await page.waitForTimeout(400);
+
+	const xml0 = await docXml();
+	const n0 = marks(xml0);
+	check(n0 > 0, 'fixture has no tracked changes');
+
+	// 1. All Markup paints both kinds, distinctly.
+	let p = await painted();
+	check(p.struck.length > 0, 'deleted text is not struck through in All Markup');
+	check(p.underlined.length > 0, 'inserted text is not underlined in All Markup');
+	const allUnderlined = p.underlined.length; // includes the document's own hyperlinks
+	await shot('all-markup.png');
+
+	// 2. Review tab + views.
+	await tab('Review');
+	await page.waitForTimeout(200);
+	check(await page.locator('button.rb[data-testid="ribbon-command-review.accept-all"]').count() > 0, 'Review tab has no Accept All');
+	await cmd('review.view-final');
+	p = await painted();
+	check(p.struck.length === 0 && p.underlined.length < allUnderlined, 'No Markup still paints markup');
+	const finalLen = p.all.length;
+	await shot('no-markup.png');
+	await cmd('review.view-original');
+	p = await painted();
+	const origLen = p.all.length;
+	check(origLen !== finalLen, 'Original and No Markup paint the same text');
+	await shot('original.png');
+	await cmd('review.view-all');
+	p = await painted();
+	check(p.all.length >= Math.max(finalLen, origLen), 'All Markup does not show both texts');
+
+	// 3. Accept one, undo, reject one.
+	await cmd('review.accept');
+	let xml = await docXml();
+	check(marks(xml) < n0, 'Accept did not resolve a change');
+	await page.locator('nitro-docx').focus();
+	await page.keyboard.press('Control+z');
+	await page.waitForTimeout(500);
+	xml = await docXml();
+	check(marks(xml) === n0, 'one Ctrl+Z did not undo Accept');
+	await cmd('review.reject');
+	xml = await docXml();
+	check(marks(xml) < n0, 'Reject did not resolve a change');
+
+	// 4. Accept All leaves no revisions and saves cleanly.
+	await cmd('review.accept-all');
+	xml = await docXml();
+	check(marks(xml) === 0, 'Accept All left w:ins / w:del in the saved file');
+	p = await painted();
+	check(p.struck.length === 0 && p.underlined.length < allUnderlined, 'markup still painted after Accept All');
+	await shot('accepted-all.png');
+} finally {
+	await browser.close();
+	server.close();
+}
+if (failures.length) {
+	console.error('FAIL docx review:\n  ' + failures.join('\n  '));
+	process.exit(1);
+}
+console.log('ok docx review: markup paints, views switch, accept/reject resolve, accept all clears');

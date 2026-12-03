@@ -42,6 +42,9 @@ pub struct DocxHost {
     pub comments_touched: bool,
     /// Block indices touched this session (for differential dumps).
     pub touched: BTreeSet<usize>,
+    /// Accept (true) / Reject (false) decisions by revision id, applied to the source XML at save
+    /// so Word's own `w:ins` / `w:del` markup is resolved in place (#628). Part of undo snapshots.
+    pub revision_ops: Vec<(String, bool)>,
 }
 
 impl DocxHost {
@@ -66,6 +69,7 @@ impl DocxHost {
             comments: None,
             comments_touched: false,
             touched: BTreeSet::new(),
+            revision_ops: Vec::new(),
         }
     }
 
@@ -116,6 +120,7 @@ impl DocxHost {
             comments: model.comments.clone(),
             comments_touched: false,
             touched: BTreeSet::new(),
+            revision_ops: Vec::new(),
         }
     }
 
@@ -142,6 +147,7 @@ impl DocxHost {
             comments: model.comments,
             comments_touched: false,
             touched: BTreeSet::new(),
+            revision_ops: Vec::new(),
         }
     }
 
@@ -182,7 +188,10 @@ impl DocxHost {
         } else {
             false
         };
-        blocks_dirty || self.page != self.base_page || self.sections != self.base_sections
+        blocks_dirty
+            || !self.revision_ops.is_empty()
+            || self.page != self.base_page
+            || self.sections != self.base_sections
     }
 
     pub fn mark_touched(&mut self, block: usize) {
@@ -299,6 +308,7 @@ impl DocxHost {
             "comments": self.comments,
             "commentsTouched": self.comments_touched,
             "touched": self.touched.iter().copied().collect::<Vec<_>>(),
+            "revisionOps": self.revision_ops,
         })
     }
 
@@ -343,6 +353,10 @@ impl DocxHost {
             .get("commentsTouched")
             .and_then(|x| x.as_bool())
             .unwrap_or(false);
+        self.revision_ops = v
+            .get("revisionOps")
+            .and_then(|x| serde_json::from_value(x.clone()).ok())
+            .unwrap_or_default();
         self.touched.clear();
         if let Some(arr) = v.get("touched").and_then(|x| x.as_array()) {
             for x in arr {

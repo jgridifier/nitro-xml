@@ -550,6 +550,39 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.ribbon-fill-font-merge',
+		// Catches: Fill Color / Font Color / Merge & Center ribbon buttons dead (no style written, no repaint),
+		// merge not collapsing to one painted cell, or Ctrl+Z not restoring fill and merge (#617).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const bg = (p) =>
+				inEl(page, 'xlsx', (el, sr, q) => {
+					const c = sr.elementsFromPoint(q.x, q.y).find((e) => e.classList.contains('xg-c'));
+					return c ? getComputedStyle(c).backgroundColor : null;
+				}, p);
+			const click = (id) => inEl(page, 'xlsx', (el, sr, i) => { sr.querySelector(`button[data-g="${i}"]`)?.click(); }, id);
+			const c1 = at(g, 3, 12), c2 = at(g, 4, 12); // below the fixture's conditional-format band
+			await page.mouse.click(c1.x, c1.y);
+			const before = await bg(c1);
+			await click('home.fill-color');
+			if (!(await until(page, async () => (await bg(c1)) === 'rgb(255, 255, 0)'))) return `fill colour: D13 background "${await bg(c1)}" (was "${before}"), want rgb(255, 255, 0)`;
+			if (!(await savedContains(page, 'xlsx', 'FFFFFF00'))) return 'saved styles.xml missing the yellow fill';
+			await page.keyboard.press('Control+z');
+			if (!(await until(page, async () => (await bg(c1)) === before))) return `undo fill: D13 background "${await bg(c1)}", want "${before}"`;
+			// Merge & Center D13:E13 then undo.
+			await page.mouse.move(c1.x, c1.y);
+			await page.mouse.down();
+			await page.mouse.move(c2.x, c2.y, { steps: 4 });
+			await page.mouse.up();
+			await click('home.merge-center');
+			if (!(await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"'))) return 'saved sheet XML missing <mergeCell ref="D13:E13">';
+			await page.keyboard.press('Control+z');
+			await sleep(page, 400);
+			if (await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"')) return 'undo did not remove the D13:E13 merge';
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.ctrl-home-end-arrow',
 		// Catches: Ctrl+Home / Ctrl+End doing nothing and Ctrl+Arrow stepping one cell instead of jumping to the data edge (#519).
 		fn: async (page) => {

@@ -59,14 +59,7 @@ def open_xlsx(browser, port, width, height):
     page.wait_for_function("typeof document.querySelector('#viewer').document.whenEditReady === 'function'")
     page.evaluate("document.querySelector('#viewer').document.whenEditReady()")
     page.locator('#viewer .nxp').wait_for(state='attached')
-    # The host owns the grid stylesheet; use the same GRID_CSS as the demo.
-    page.evaluate("""async () => {
-        const { GRID_CSS } = await import('/demo/xlsx-grid-css.js');
-        const style = document.createElement('style');
-        style.dataset.nitroGrid = '';
-        style.textContent = GRID_CSS;
-        document.querySelector('#viewer').shadowRoot.appendChild(style);
-    }""")
+    # <nitro-xlsx> adopts its own grid stylesheet (#635); nothing to inject.
     page.wait_for_timeout(600)
     return page
 

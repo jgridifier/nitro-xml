@@ -103,7 +103,10 @@ export function patch(WorkerDocument) {
   }
 
   async function flushEditQueue(doc) {
-    if (doc._eR) await doc._eP;
+    // #737: a spreadsheet tick must not wait for edit-ready. The parse runs in slices and the
+    // worker keeps serving scroll frames meanwhile; edits are refused until `er` (applyEdit), so
+    // nothing is queued to protect, and mutFrame still waits before sending a queued edit.
+    if (doc._eR && !isSpreadsheet(doc)) await doc._eP;
     // Host rAF ticks (element._tick) often overlap mut-frame. Waiting here stops
     // a concurrent take-frame/prepareFrame that rebuilds CellIndex over cells_1m.
     if (doc._ef) {

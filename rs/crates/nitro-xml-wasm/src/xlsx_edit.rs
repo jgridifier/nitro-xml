@@ -30,25 +30,73 @@ impl XlsxState {
         if self.lazy_first_view_mut().is_some() {
             // Soft-share reloads every sheet via parse_worksheet (full part + merges/CF).
             // Skip ensure_sheet_complete SeekTail — it re-streams sheetData only to be discarded.
+            // A chunked parse still in flight is abandoned: this blocking path finishes the job.
+            self.edit_parse = None;
             self.clear_pending_tail_complete();
             let (workbook, sheets) = self
                 .lazy_first_view_mut()
                 .expect("lazy first view")
                 .materialize_worksheets_for_edit()?;
-            let host = XlsxHost::from_parts(workbook, sheets)?;
-            self.edit = Some(EditorSession::from_host(host));
-            self.workbook = self.edit.as_ref().expect("edit").host().workbook.clone();
-            self.sheets = vec![None; self.workbook.sheets.len()];
-            self.grid_in_host = true;
-            let active_sheet = self.workbook.active_sheet as usize;
-            if self.active >= self.sheets.len() {
-                self.active = active_sheet.min(self.sheets.len().saturating_sub(1));
-            }
+            self.install_materialized(workbook, sheets)?;
         } else {
             self.edit = Some(EditorSession::open(bytes)?);
             self.sync_model_from_edit();
         }
         Ok(())
+    }
+
+    fn install_materialized(
+        &mut self,
+        workbook: nitro_xml_xlsx::model::WorkbookSlice,
+        sheets: Vec<nitro_xml_xlsx::model::ActiveWorksheet>,
+    ) -> Result<(), String> {
+        let host = XlsxHost::from_parts(workbook, sheets)?;
+        self.edit = Some(EditorSession::from_host(host));
+        self.workbook = self.edit.as_ref().expect("edit").host().workbook.clone();
+        self.sheets = vec![None; self.workbook.sheets.len()];
+        self.grid_in_host = true;
+        let active_sheet = self.workbook.active_sheet as usize;
+        if self.active >= self.sheets.len() {
+            self.active = active_sheet.min(self.sheets.len().saturating_sub(1));
+        }
+        Ok(())
+    }
+
+    /// Start the chunked equivalent of [`Self::ensure_edit`] (#737). Returns `false` when there is
+    /// nothing to chunk (edit already live, or no lazy first view: that open path is not slow).
+    pub fn begin_chunked_edit(&mut self) -> Result<bool, String> {
+        if self.edit.is_some() || self.edit_parse.is_some() {
+            return Ok(false);
+        }
+        let Some(lazy) = self.lazy_first_view_mut() else {
+            return Ok(false);
+        };
+        let job = lazy.begin_materialize()?;
+        self.edit_parse = Some(job);
+        Ok(true)
+    }
+
+    /// Parse about `max_bytes` more of the chunked edit materialise. `Ok(true)` when the edit
+    /// session is live. The viewer keeps painting from the lazy first view between calls.
+    pub fn step_chunked_edit(&mut self, max_bytes: usize) -> Result<bool, String> {
+        let Some(mut job) = self.edit_parse.take() else {
+            return Ok(self.edit.is_some());
+        };
+        let done = self
+            .lazy_first_view_mut()
+            .ok_or_else(|| "lazy first view dropped during chunked edit parse".to_owned())?
+            .step_materialize(&mut job, max_bytes)?;
+        if !done {
+            self.edit_parse = Some(job);
+            return Ok(false);
+        }
+        self.clear_pending_tail_complete();
+        let (workbook, sheets) = self
+            .lazy_first_view_mut()
+            .ok_or_else(|| "lazy first view dropped during chunked edit parse".to_owned())?
+            .finish_materialize(job)?;
+        self.install_materialized(workbook, sheets)?;
+        Ok(true)
     }
 
     /// Full host→viewer copy. Required after structure edits and on first `ensure_edit` from bytes (non-lazy).
@@ -652,6 +700,39 @@ mod tests {
         assert_eq!(viewer.cells.len(), open_count);
         assert!(viewer.cells.len() > viewport_cells);
         assert_eq!(viewer.cells.len(), host.sheets[0].cells.len());
+    }
+
+    #[test]
+    fn catches_chunked_edit_parse_blocking_or_diverging_from_ensure_edit() {
+        // Catches: #737 chunked edit parse that finishes in one step (worker stays frozen) or
+        // lands a different grid than the blocking ensure_edit path.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes.clone());
+        h.open_document("cells_1k.xlsx").expect("open");
+        assert!(h.xlsx.as_ref().unwrap().edit.is_none());
+        assert!(h.begin_edit_parse().expect("begin"));
+        let mut steps = 1;
+        while !h.step_edit_parse(4096).expect("step") {
+            assert!(
+                h.xlsx.as_ref().unwrap().edit.is_none(),
+                "edit live before parse done"
+            );
+            steps += 1;
+        }
+        assert!(steps > 3, "expected several steps, got {steps}");
+        let chunked = h.xlsx.as_ref().unwrap().sheet_ref(0).map(|s| s.cells.len());
+        let mut b = Handle::new(bytes);
+        b.open_document("cells_1k.xlsx").expect("open");
+        b.xlsx.as_mut().unwrap().ensure_edit(&[]).expect("blocking");
+        let blocking = b.xlsx.as_ref().unwrap().sheet_ref(0).map(|s| s.cells.len());
+        assert_eq!(chunked, blocking);
+        assert!(chunked.unwrap_or(0) > 900);
+        assert!(
+            !h.begin_edit_parse().expect("begin again"),
+            "edit already live"
+        );
     }
 
     #[test]

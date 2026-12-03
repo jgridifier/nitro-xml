@@ -4,6 +4,9 @@
  * Used by take-frame and mut-frame (edit+paint in one round-trip).
  */
 
+// sheetData bytes parsed per worker turn.
+const EDIT_PARSE_STEP_BYTES = 256 * 1024;
+
 /**
  * Shrink mut-frame apply JSON so the host does not retain a second copy of the
  * chrome HTML alongside the command buffer (xlsx S heap regression). Keep the
@@ -156,10 +159,34 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   if (pendingChrome) {
     workerSelf._pendingEditorChrome = 0;
     await new Promise((r) => setTimeout(r, 0));
-    try {
-      handle.setReadOnly(false);
-      handle.loadEditorChrome();
-    } catch (error) { throw error; }
+    // #737: a workbook with a lazy first view parses in row-aligned slices. The slices run
+    // outside the worker's message chain (a handler that awaited them would queue every scroll
+    // behind the whole parse), so scrolls and paints keep being served from the lazy first view
+    // between slices. The edit session goes live, and `er` posts, only after the last slice.
+    if (handle.beginEditParse()) {
+      finishEditParse(handle, workerSelf);
+      return;
+    }
+    handle.setReadOnly(false);
+    handle.loadEditorChrome();
     workerSelf.postMessage({ type: "er" });
   }
+}
+
+async function finishEditParse(handle, workerSelf) {
+  try {
+    while (!handle.stepEditParse(EDIT_PARSE_STEP_BYTES))
+      await new Promise((r) => setTimeout(r, 0));
+    handle.setReadOnly(false);
+    handle.loadEditorChrome();
+  } catch (e) {
+    // Same shape as the worker message chain's catch: the host rejects whenEditReady with it.
+    workerSelf.postMessage({
+      type: "error",
+      code: e && e.code,
+      message: (e && e.message) || String(e),
+    });
+    return;
+  }
+  workerSelf.postMessage({ type: "er" });
 }

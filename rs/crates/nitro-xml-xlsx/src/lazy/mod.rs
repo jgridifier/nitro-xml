@@ -32,7 +32,7 @@ use crate::formula::CalcEngine;
 use crate::model::{ActiveWorksheet, DumpCellValue, SheetState, WorkbookSlice};
 use crate::shared_strings::parse_shared_strings;
 use crate::workbook::{load_workbook_shell, stub_worksheet};
-use crate::worksheet::{parse_worksheet, WorksheetContext};
+use crate::worksheet::{WorksheetContext, WorksheetParseJob};
 
 use sheet::{COL_SLOP, ROW_SLOP};
 
@@ -46,6 +46,14 @@ pub struct ViewportRect {
 }
 
 /// Workbook opened for a viewer first paint. Cells outside the active window are not stored.
+/// In-flight chunked materialise started by [`FirstView::begin_materialize`] (#737).
+pub struct EditMaterialize {
+    source: PkgSource,
+    workbook: WorkbookSlice,
+    sheets: Vec<ActiveWorksheet>,
+    current: Option<(WorksheetContext, WorksheetParseJob)>,
+}
+
 pub struct FirstView {
     /// Shared with the viewer handle when opened via [`open_first_view_arc`], or a random-access
     /// source when opened via [`open_first_view_range`].
@@ -436,16 +444,26 @@ impl FirstView {
     /// Materialise every worksheet for the edit host (full sheetData, no viewport filter).
     ///
     /// Reopens the shared package [`Arc`] once, resolves the full shared-string table, and
-    /// parses each worksheet with [`parse_worksheet`] (same living-store path as
+    /// parses each worksheet with [`crate::worksheet::parse_worksheet`] (same living-store path as
     /// [`crate::workbook::parse_all_worksheets`] / `XlsxHost::open`). That avoids the lazy
     /// keep-all → SST rewrite → second sheetData parse the old soft-share stream used.
     /// Viewer selection on already-loaded sheets is preserved when present.
+    ///
+    /// One-shot form of [`Self::begin_materialize`] / [`Self::step_materialize`] /
+    /// [`Self::finish_materialize`].
     pub fn materialize_worksheets_for_edit(
         &mut self,
     ) -> Result<(WorkbookSlice, Vec<ActiveWorksheet>), String> {
-        let n = self.workbook.sheets.len();
-        let pkg_source = self.source.clone();
-        let mut pkg = pkg_source.open()?;
+        let mut job = self.begin_materialize()?;
+        while !self.step_materialize(&mut job, usize::MAX)? {}
+        self.finish_materialize(job)
+    }
+
+    /// Start a resumable full materialise (#737). The viewer keeps serving windows from this
+    /// first view until [`Self::finish_materialize`] swaps the parsed sheets in.
+    pub fn begin_materialize(&mut self) -> Result<EditMaterialize, String> {
+        let source = self.source.clone();
+        let mut pkg = source.open()?;
         let mut workbook = self.workbook.clone();
         workbook.active_worksheet = None;
         if let Some(part) = self.strings_part.clone() {
@@ -456,48 +474,115 @@ impl FirstView {
             workbook.shared_strings =
                 parse_shared_strings(strings_xml.as_deref(), workbook.palette.as_deref());
         }
-        let mut sheets = Vec::with_capacity(n);
+        self.merge_pkg(&pkg);
+        drop(pkg);
+        Ok(EditMaterialize {
+            source,
+            sheets: Vec::with_capacity(workbook.sheets.len()),
+            workbook,
+            current: None,
+        })
+    }
+
+    /// Parse about `max_bytes` of `<sheetData>` (extended to a row end). `Ok(true)` once every
+    /// sheet is parsed; call [`Self::finish_materialize`] next.
+    pub fn step_materialize(
+        &mut self,
+        m: &mut EditMaterialize,
+        max_bytes: usize,
+    ) -> Result<bool, String> {
+        let n = self.workbook.sheets.len();
+        loop {
+            if m.current.is_none() {
+                let sheet = m.sheets.len();
+                if sheet >= n {
+                    return Ok(true);
+                }
+                let is_ws = self.sheet_is_worksheet.get(sheet).copied().unwrap_or(false);
+                let stub = &self.workbook.sheets[sheet];
+                let Some(part) = stub.part_name.clone().filter(|_| is_ws) else {
+                    m.sheets.push(stub_worksheet(stub));
+                    continue;
+                };
+                let mut ctx = WorksheetContext {
+                    shared_strings: m.workbook.shared_strings.clone(),
+                    xf_map: m.workbook.xf_map.clone(),
+                    date1904: m.workbook.date1904,
+                    palette: m.workbook.palette.clone(),
+                    dxfs: m.workbook.dxfs.clone(),
+                    dynamic_cells: self.dynamic_cells.clone(),
+                    warnings: Vec::new(),
+                };
+                // A package borrows its source, so it cannot live across steps: open one per
+                // phase (central directory only) and fold its bookkeeping into this view.
+                let mut pkg = m.source.open()?;
+                let job = WorksheetParseJob::begin(
+                    &mut ctx,
+                    &mut pkg,
+                    &part,
+                    &stub.name,
+                    stub.sheet_id,
+                    stub.state,
+                );
+                self.merge_pkg(&pkg);
+                m.current = Some((ctx, job));
+            }
+            let Some((ctx, job)) = m.current.as_mut() else {
+                continue;
+            };
+            if !job.step(ctx, max_bytes) {
+                return Ok(false);
+            }
+            let Some((mut ctx, job)) = m.current.take() else {
+                continue;
+            };
+            let mut pkg = m.source.open()?;
+            let mut ws = job.finish(&mut ctx, &mut pkg);
+            self.merge_pkg(&pkg);
+            for w in ctx.warnings {
+                if !m.workbook.warnings.contains(&w) {
+                    m.workbook.warnings.push(w);
+                }
+            }
+            // Dump / edit / paint read `.cells`; match parse_all_worksheets.
+            ws.ensure_dump_cells(&m.workbook.shared_strings);
+            m.sheets.push(ws);
+            return Ok(m.sheets.len() >= n);
+        }
+    }
+
+    /// Fraction of the current sheet's `<sheetData>` read, and the sheet index being parsed.
+    pub fn materialize_progress(&self, m: &EditMaterialize) -> (usize, f64) {
+        match &m.current {
+            Some((_, job)) => (m.sheets.len(), job.progress()),
+            None => (m.sheets.len(), 1.0),
+        }
+    }
+
+    /// Swap the parsed sheets in. Selection the viewer set while parsing is carried over; the lazy
+    /// windows of materialised sheets are dropped because the host now owns the full grid.
+    pub fn finish_materialize(
+        &mut self,
+        mut m: EditMaterialize,
+    ) -> Result<(WorkbookSlice, Vec<ActiveWorksheet>), String> {
+        let n = self.workbook.sheets.len();
+        if m.current.is_some() || m.sheets.len() != n {
+            return Err("xlsx materialize finished before every sheet was parsed".to_owned());
+        }
         for sheet in 0..n {
             let kept_sel = self
                 .sheets
                 .get(sheet)
                 .and_then(|s| s.as_ref())
                 .and_then(|s| s.view.selection.clone());
-            let is_ws = self.sheet_is_worksheet.get(sheet).copied().unwrap_or(false);
-            let stub = &self.workbook.sheets[sheet];
-            if !is_ws || stub.part_name.is_none() {
-                sheets.push(stub_worksheet(stub));
+            if let Some(sel) = kept_sel {
+                m.sheets[sheet].view.selection = Some(sel);
+            }
+            let parsed = self.sheet_is_worksheet.get(sheet).copied().unwrap_or(false)
+                && self.workbook.sheets[sheet].part_name.is_some();
+            if !parsed {
                 continue;
             }
-            let part = stub.part_name.clone().unwrap_or_default();
-            let mut ws_ctx = WorksheetContext {
-                shared_strings: workbook.shared_strings.clone(),
-                xf_map: workbook.xf_map.clone(),
-                date1904: workbook.date1904,
-                palette: workbook.palette.clone(),
-                dxfs: workbook.dxfs.clone(),
-                dynamic_cells: self.dynamic_cells.clone(),
-                warnings: Vec::new(),
-            };
-            let mut ws = parse_worksheet(
-                &mut ws_ctx,
-                &mut pkg,
-                &part,
-                &stub.name,
-                stub.sheet_id,
-                stub.state,
-            );
-            for w in ws_ctx.warnings {
-                if !workbook.warnings.contains(&w) {
-                    workbook.warnings.push(w);
-                }
-            }
-            if let Some(sel) = kept_sel {
-                ws.view.selection = Some(sel);
-            }
-            // Dump / edit / paint read `.cells`; match parse_all_worksheets.
-            ws.ensure_dump_cells(&workbook.shared_strings);
-            sheets.push(ws);
             self.windows[sheet] = None;
             self.logical_views[sheet] = None;
             // parse_worksheet always reads the full part (no dimension early-stop).
@@ -508,10 +593,7 @@ impl FirstView {
                 *slot = true;
             }
         }
-        self.merge_pkg(&pkg);
-        drop(pkg);
-        drop(pkg_source);
-        Ok((workbook, sheets))
+        Ok((m.workbook, m.sheets))
     }
 
     /// Package buffer shared with the caller when opened via [`open_first_view_arc`].

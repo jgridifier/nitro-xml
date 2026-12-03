@@ -12,6 +12,7 @@
  * regresses under mut-frame (#341 / re-check after #344/#345).
  */
 
+import { syncPlaceholderBand } from "./placeholder-band.js";
 import { extensionOf } from "../formats.js";
 
 function isSpreadsheet(doc) {
@@ -70,6 +71,7 @@ export function patch(WorkerDocument) {
         this._eR();
         this._eR = null;
         hideHint(this);
+        syncPlaceholderBand(this);
         if (this._root)
           this._root.dispatchEvent(
             new CustomEvent("nitro-parse-complete", { bubbles: true, composed: true }),
@@ -103,7 +105,10 @@ export function patch(WorkerDocument) {
   }
 
   async function flushEditQueue(doc) {
-    if (doc._eR) await doc._eP;
+    // #737: a spreadsheet tick must not wait for edit-ready. The parse runs in slices and the
+    // worker keeps serving scroll frames meanwhile; edits are refused until `er` (applyEdit), so
+    // nothing is queued to protect, and mutFrame still waits before sending a queued edit.
+    if (doc._eR && !isSpreadsheet(doc)) await doc._eP;
     // Host rAF ticks (element._tick) often overlap mut-frame. Waiting here stops
     // a concurrent take-frame/prepareFrame that rebuilds CellIndex over cells_1m.
     if (doc._ef) {

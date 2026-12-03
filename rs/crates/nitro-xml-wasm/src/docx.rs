@@ -249,6 +249,21 @@ impl DocxState {
         serde_json::json!({ "runs": paragraph_run_lens(block) })
     }
 
+    /// `w:lang` of the first run of paragraph `bid` that sets one (spelling proofing language, #685).
+    pub(crate) fn paragraph_language(&self, bid: &str) -> Option<String> {
+        let block = find_paragraph_by_id(&self.session.model.blocks, bid).or_else(|| {
+            self.edit
+                .as_ref()
+                .and_then(|e| find_paragraph_by_id(&e.session.host.blocks, bid))
+        })?;
+        block
+            .get("runs")?
+            .as_array()?
+            .iter()
+            .find_map(|r| r.get("language").and_then(|l| l.as_str()))
+            .map(str::to_string)
+    }
+
     pub(crate) fn hyperlink_block_at(&self, block: &str, run: u32) -> Option<DocxHyperlinkHit> {
         let paras = body_paragraphs(&self.session.model.blocks);
         let row = paras.iter().find(|p| p.block_id == block)?.ordinal;

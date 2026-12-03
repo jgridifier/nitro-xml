@@ -276,6 +276,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .sb .pct{min-width:40px;text-align:right;color:var(--fg);font-variant-numeric:tabular-nums}
 .sb .zl{all:unset;cursor:pointer;min-width:36px;text-align:right;color:var(--fg);font-variant-numeric:tabular-nums;padding:2px 4px;border-radius:3px;font-size:12px}
 .sb .zl:hover{background:var(--hov)}
+.sb .spst{all:unset;cursor:pointer;color:var(--fg);padding:2px 6px;border-radius:3px;font-size:12px}
+.sb .spst:hover{background:var(--hov)}
+.sb .spst[hidden]{display:none}
 .sb .zr{display:flex;align-items:center;gap:4px}
 [data-sel-stats]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rgc{display:none}

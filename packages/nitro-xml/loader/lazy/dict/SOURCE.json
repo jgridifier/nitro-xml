@@ -1,0 +1,8 @@
+{
+  "file": "en-US.txt",
+  "description": "en_US spelling word list for the lazy squiggle checker (#685): the SCOWL en_US Hunspell dictionary expanded to one word per line by scripts/dict/build_en_us.py.",
+  "source": "https://github.com/wooorm/dictionaries/tree/main/dictionaries/en (index.dic + index.aff, version 2020.12.07, derived from SCOWL http://wordlist.sourceforge.net)",
+  "licence": "SCOWL permissive licence (MIT-style, plus public-domain components); full text in en-US.LICENSE.txt, to be kept with every redistribution",
+  "words": 120782,
+  "loaded": "lazily, by loader/lazy/spell.js after the first edit; never in the first-load bundle"
+}

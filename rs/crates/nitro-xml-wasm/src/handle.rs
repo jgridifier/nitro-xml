@@ -60,9 +60,7 @@ fn process_frame(handle: &mut Handle) {
 }
 use js_sys::{Array, Function, JsString};
 use nitro_xml::opc::fonts::{resolve_webfont_plan, FontSource, FONT_SUBSTITUTION_CODE};
-use nitro_xml_render::{
-    CommandBuffer, LayoutReadBatch, LayoutReadKind, MeasureBatch, OutlineBatch,
-};
+use nitro_xml_render::{CommandBuffer, LayoutReadBatch, MeasureBatch, OutlineBatch};
 use wasm_bindgen::prelude::*;
 
 /// Most cells `getSelection()` reads for an xlsx range; the loader reports `truncated` past it.
@@ -148,6 +146,8 @@ pub(crate) fn classify_open_error(message: &str) -> &'static str {
         "compression_ratio"
     } else if m.contains("does not inflate to its declared size") {
         "size_mismatch"
+    } else if m.starts_with("aborted") {
+        "aborted"
     } else if m.starts_with("unsupported format") {
         "unsupported_format"
     } else if m.starts_with("missing package part") {
@@ -385,6 +385,7 @@ impl Handle {
         self.pptx = None;
         self.docx = None;
         self.shell.diagnostics.parse_ms = now_ms() - t0;
+        nitro_xml::opc::cancel::checkpoint().map_err(|e| js_open_err(e.to_string()))?;
         let t1 = now_ms();
         process_frame(self);
         self.shell.diagnostics.paint_ms = now_ms() - t1;
@@ -426,6 +427,7 @@ impl Handle {
         self.xlsx = None;
         self.docx = None;
         self.shell.diagnostics.parse_ms = now_ms() - t0;
+        nitro_xml::opc::cancel::checkpoint().map_err(|e| js_open_err(e.to_string()))?;
         let t1 = now_ms();
         process_frame(self);
         self.shell.diagnostics.paint_ms = now_ms() - t1;
@@ -450,6 +452,7 @@ impl Handle {
         self.xlsx = None;
         self.pptx = None;
         self.shell.diagnostics.parse_ms = now_ms() - t0;
+        nitro_xml::opc::cancel::checkpoint().map_err(|e| js_open_err(e.to_string()))?;
         let t1 = now_ms();
         process_frame(self);
         self.shell.diagnostics.paint_ms = now_ms() - t1;
@@ -460,6 +463,7 @@ impl Handle {
     /// Open a supported OOXML document (extension hint). Xlsx viewer path loads workbook + first paint.
     #[wasm_bindgen(js_name = openDocument)]
     pub fn open_document(&mut self, name: &str) -> Result<(), JsValue> {
+        nitro_xml::opc::cancel::clear();
         nitro_xml::opc::zip::ZipPackage::check_viewer_limits(&self.bytes).map_err(|e| {
             let mut error = OoxmlError::with_code(e.kind(), e.to_string());
             if let Some((limit, actual)) = e.sizes() {
@@ -486,6 +490,13 @@ impl Handle {
             "unsupported_format",
             format!("viewer open not implemented for {}", name),
         )))
+    }
+
+    /// Request cooperative cancel of an open. The flag is checked at part-read, inflate-chunk
+    /// and body-block boundaries. A single-threaded `openDocument` call cannot observe it
+    /// raised from JS mid-call; that needs the chunked open driver (#736/#737).
+    pub fn cancel(&self) {
+        nitro_xml::opc::cancel::request();
     }
 
     /// Engine tick: apply input, repaint into the pending command buffer.
@@ -541,33 +552,6 @@ impl Handle {
         Ok(nitro_xml_xlsx::stringify_json(&xlsx.sheets_json()))
     }
 
-    #[wasm_bindgen(js_name = setActiveSheet)]
-    pub fn set_active_sheet(&mut self, index: u32) -> Result<(), JsValue> {
-        if let Some(mut xlsx) = self.xlsx.take() {
-            xlsx.set_active_sheet(&self.bytes, index as usize)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_sheet", e)))?;
-            self.xlsx = Some(xlsx);
-            process_frame(self);
-            return Ok(());
-        }
-        if let Some(mut docx) = self.docx.take() {
-            docx.set_active_page(index as usize)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_page", e)))?;
-            self.docx = Some(docx);
-            process_frame(self);
-            return Ok(());
-        }
-        let mut pptx = self
-            .pptx
-            .take()
-            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        pptx.set_active_slide(index as usize)
-            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_slide", e)))?;
-        self.pptx = Some(pptx);
-        process_frame(self);
-        Ok(())
-    }
-
     /// Slide list + active index for pptx (JSON).
     #[wasm_bindgen(js_name = slides)]
     pub fn slides(&self) -> Result<String, JsValue> {
@@ -586,47 +570,6 @@ impl Handle {
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.cell_text(&self.bytes, sheet_index as usize, range)
             .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)))
-    }
-
-    #[wasm_bindgen(js_name = hyperlinks)]
-    pub fn hyperlinks(&mut self, sheet_index: u32) -> Result<String, JsValue> {
-        if let Some(xlsx) = self.xlsx.as_mut() {
-            let v = xlsx
-                .hyperlinks(&self.bytes, sheet_index as usize)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_sheet", e)))?;
-            return Ok(nitro_xml_xlsx::stringify_json(&v));
-        }
-        if let Some(docx) = self.docx.as_ref() {
-            let _ = sheet_index;
-            return Ok(serde_json::Value::Array(docx.hyperlinks_json()).to_string());
-        }
-        if self.pptx.is_some() {
-            // TODO(#27): a:hlinkClick is not stored on the slide model.
-            let _ = sheet_index;
-            return Ok("[]".into());
-        }
-        Err(JsValue::from(OoxmlError::with_code(
-            "no_document",
-            "not opened",
-        )))
-    }
-
-    #[wasm_bindgen(js_name = hyperlinkAt)]
-    pub fn hyperlink_at(
-        &mut self,
-        sheet_index: u32,
-        row: u32,
-        col: u32,
-    ) -> Result<JsValue, JsValue> {
-        let xlsx = self
-            .xlsx
-            .as_mut()
-            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        match xlsx.hyperlink_at(&self.bytes, sheet_index as usize, row, col) {
-            Ok(Some(v)) => Ok(JsValue::from_str(&nitro_xml_xlsx::stringify_json(&v))),
-            Ok(None) => Ok(JsValue::NULL),
-            Err(e) => Err(JsValue::from(OoxmlError::with_code("bad_sheet", e))),
-        }
     }
 
     #[wasm_bindgen(js_name = search)]
@@ -1095,17 +1038,6 @@ impl Handle {
         self.warnings.len()
     }
 
-    /// Append a warning (used by parsers).
-    #[wasm_bindgen(js_name = pushWarning)]
-    pub fn push_warning(&mut self, code: String, message: String, part: Option<String>) {
-        self.warnings.push(Warning::new(code, message, part));
-    }
-
-    /// Intern `s` into this document's string table; returns a stable id.
-    pub fn intern(&mut self, s: &str) -> u32 {
-        self.strings.intern(s)
-    }
-
     /// Resolve an interned string id, or `undefined` if unknown.
     pub fn resolve(&self, id: u32) -> Option<String> {
         self.strings.resolve(id).map(str::to_owned)
@@ -1115,12 +1047,6 @@ impl Handle {
     #[wasm_bindgen(getter, js_name = stringCount)]
     pub fn string_count(&self) -> u32 {
         self.strings.len()
-    }
-
-    /// Start a new frame's command buffer (discards any unflushed ops).
-    #[wasm_bindgen(js_name = beginFrame)]
-    pub fn begin_frame(&mut self) {
-        self.commands.begin();
     }
 
     /// Take the current frame's command bytes (loader applies them in one pass).
@@ -1255,27 +1181,6 @@ impl Handle {
             .map_err(|e| JsValue::from(OoxmlError::with_code("outline_len_mismatch", e)))
     }
 
-    /// Queue a post-apply layout read-back (answered on the next frame after apply).
-    ///
-    /// `kind` is [`LayoutReadKind`] as `u8`. `prop_id` is a string-table id used
-    /// only for [`LayoutReadKind::ComputedStyle`]; pass `0` for other kinds.
-    #[wasm_bindgen(js_name = pushLayoutReadReq)]
-    pub fn push_layout_read_req(
-        &mut self,
-        node_id: u32,
-        kind: u8,
-        prop_id: u32,
-    ) -> Result<(), JsValue> {
-        let kind = LayoutReadKind::from_u8(kind).ok_or_else(|| {
-            JsValue::from(OoxmlError::with_code(
-                "layout_read_kind",
-                format!("unknown layout read kind {kind}"),
-            ))
-        })?;
-        self.layout_reads.push(node_id, kind, prop_id);
-        Ok(())
-    }
-
     /// Pending layout requests not yet taken for a frame.
     #[wasm_bindgen(getter, js_name = layoutCount)]
     pub fn layout_count(&self) -> usize {
@@ -1332,12 +1237,6 @@ impl Handle {
             }
             Err(e) => Err(JsValue::from(e)),
         }
-    }
-
-    /// Number of events waiting for the engine to drain.
-    #[wasm_bindgen(getter, js_name = pendingEventCount)]
-    pub fn pending_event_count(&self) -> usize {
-        self.events.len()
     }
 
     /// Chrome HTML when the shell UI changed (formula bar follows the selection). `None` if clean.
@@ -1512,6 +1411,17 @@ enum ChromeDelta {
 }
 
 impl Handle {
+    /// Append a warning (used by parsers).
+    pub fn push_warning(&mut self, code: String, message: String, part: Option<String>) {
+        self.warnings.push(Warning::new(code, message, part));
+    }
+
+    /// Intern `s` into this document's string table; returns a stable id.
+    /// Rust-only: no JS caller needs it (the loader only resolves ids).
+    pub fn intern(&mut self, s: &str) -> u32 {
+        self.strings.intern(s)
+    }
+
     fn chrome_delta_from_ui(&mut self) -> ChromeDelta {
         let formula = self.editor.formula_html().to_owned();
         if let Some(rest) = self.last_chrome_rest.clone() {
@@ -2734,6 +2644,120 @@ mod tests {
         assert_eq!(
             pr["paragraphs"].as_array().expect("paragraphs")[2],
             serde_json::json!([4, 1, 6, 1, 9, 1, 11, 1, 9])
+        );
+    }
+
+    /// Open one format's state without the Handle. The Handle openers surface errors as
+    /// `JsValue`, which cannot be constructed on a native target — a cancelled native
+    /// open would abort inside `JsValue::from` instead of returning `Err`. The state
+    /// openers return `Result<_, String>`, so the abort is observable natively.
+    fn open_state(bytes: &[u8], name: &str) -> Result<(), String> {
+        match name.rsplit('.').next() {
+            Some("xlsx") => {
+                crate::xlsx::XlsxState::open(std::sync::Arc::<[u8]>::from(bytes)).map(|_| ())
+            }
+            Some("pptx") => {
+                crate::pptx::PptxState::open(std::sync::Arc::<[u8]>::from(bytes)).map(|_| ())
+            }
+            _ => crate::docx::DocxState::open(bytes).map(|_| ()),
+        }
+    }
+
+    /// Full-run checkpoint count, then a run cancelled after `n`; returns (full, cancelled).
+    /// Note: the state openers are driven directly (see `open_state`), because the Handle
+    /// openers' `JsValue` errors are unrepresentable natively. The per-format early-stop
+    /// claim lives in the state openers (docx body blocks, xlsx inflate chunks, pptx part
+    /// loads); the `JsValue` surfacing is pinned by
+    /// `catches_aborted_message_classified_as_generic_open_failure` and by the browser run
+    /// of this suite (wasm.sh).
+    fn checkpoints_full_vs_cancelled(bytes: &[u8], name: &str, n: u32) -> (u32, u32) {
+        use nitro_xml::opc::cancel;
+        cancel::clear();
+        open_state(bytes, name).expect("uncancelled open");
+        let full = cancel::checkpoints_seen();
+        cancel::clear();
+        cancel::request_after(n);
+        let r = open_state(bytes, name);
+        assert!(
+            r.is_err(),
+            "{name} must fail when cancelled after {n} checkpoints"
+        );
+        (full, cancel::checkpoints_seen())
+    }
+
+    #[test]
+    fn catches_docx_cancel_mid_parse_still_walking_every_block() {
+        // Catches: a cancel raised mid-parse being ignored so docx keeps parsing every body block.
+        let bytes = include_bytes!("../../../../fixtures/generated/docx/pages_100.docx");
+        let (full, cancelled) = checkpoints_full_vs_cancelled(bytes, "p.docx", 12);
+        assert!(cancelled < full, "cancelled {cancelled} vs full {full}");
+    }
+
+    #[test]
+    fn catches_xlsx_cancel_mid_stream_still_inflating_every_chunk() {
+        // Catches: a cancel raised during the sheet stream being ignored so xlsx inflates every chunk.
+        let bytes = include_bytes!("../../../../fixtures/generated/xlsx/cells_100k.xlsx");
+        let (full, cancelled) = checkpoints_full_vs_cancelled(bytes, "c.xlsx", 4);
+        assert!(cancelled < full, "cancelled {cancelled} vs full {full}");
+    }
+
+    #[test]
+    fn catches_pptx_cancel_mid_open_still_loading_every_part() {
+        // Catches: a cancel raised mid-open being ignored so pptx keeps loading slide and theme parts.
+        let bytes = include_bytes!("../../../../fixtures/generated/pptx/slides_50.pptx");
+        let (full, cancelled) = checkpoints_full_vs_cancelled(bytes, "s.pptx", 3);
+        assert!(cancelled < full, "cancelled {cancelled} vs full {full}");
+    }
+
+    #[test]
+    fn catches_cancel_before_open_starts_not_reported_per_format() {
+        // Catches: a flag raised before open being ignored (or cleared too late) for any format.
+        for (bytes, name) in [
+            (
+                &include_bytes!("../../../../fixtures/generated/docx/pages_10.docx")[..],
+                "a.docx",
+            ),
+            (
+                &include_bytes!("../../../../demo/samples/sample.xlsx")[..],
+                "a.xlsx",
+            ),
+            (
+                &include_bytes!("../../../../demo/samples/deck.pptx")[..],
+                "a.pptx",
+            ),
+        ] {
+            nitro_xml::opc::cancel::clear();
+            nitro_xml::opc::cancel::request();
+            let r = open_state(bytes, name);
+            // The "aborted" code for this exact failure is proven by
+            // catches_aborted_message_classified_as_generic_open_failure.
+            assert!(r.is_err(), "{name} must fail when cancelled before open");
+        }
+        nitro_xml::opc::cancel::clear();
+    }
+
+    #[test]
+    fn catches_open_document_not_clearing_a_stale_cancel() {
+        // Catches: a cancel from a previous open making every later open fail as aborted.
+        nitro_xml::opc::cancel::request();
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/generated/docx/pages_10.docx").to_vec(),
+        );
+        h.open_document("a.docx")
+            .expect("stale flag must be cleared");
+    }
+
+    #[test]
+    fn catches_aborted_message_classified_as_generic_open_failure() {
+        // Catches: classify_open_error mapping the aborted message to open_failed.
+        assert_eq!(classify_open_error("aborted: open cancelled"), "aborted");
+        // Same check on the exact string the cancel checkpoint produces, so the
+        // Handle-level tests above (which can only assert failure, not the code,
+        // because a JsValue error cannot be unwrapped in a native test) still pin
+        // the "aborted" code end to end.
+        assert_eq!(
+            classify_open_error(&nitro_xml::opc::opc::OpcError::Aborted.to_string()),
+            "aborted"
         );
     }
 }

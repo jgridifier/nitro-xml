@@ -2,6 +2,7 @@
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
 use nitro_xml_docx::edit::host::DocxHost;
+use nitro_xml_docx::edit::range_format::{format_text_range, range_all_have};
 use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
 use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
@@ -581,6 +582,67 @@ impl DocxState {
         self.caret_json()
     }
 
+    /// Toggle bold/italic/underline/strike on exactly the selected characters as one undo step
+    /// (#523). Positions are `(block_id, shown_before, shown_total)`. Returns the caret JSON, or
+    /// None when `cmd` is not a character toggle or the range is empty.
+    pub fn format_range(
+        &mut self,
+        cmd: &str,
+        start: (&str, usize, usize),
+        end: (&str, usize, usize),
+    ) -> Option<serde_json::Value> {
+        let key = match canonical_command(cmd) {
+            "bold" => "bold",
+            "italic" => "italic",
+            "underline" => "underline",
+            "strike" => "strike",
+            _ => return None,
+        };
+        let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
+        let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
+        let (bi_from, off_from, bi_to, off_to) = if bi1 < bi2 || (bi1 == bi2 && off1 <= off2) {
+            (bi1, off1, bi2, off2)
+        } else {
+            (bi2, off2, bi1, off1)
+        };
+        if bi_from == bi_to && off_from == off_to {
+            return None;
+        }
+        self.typing = None;
+        let edit = self.edit.as_mut()?;
+        edit.session
+            .batch(format!("toggle {key}"), |host: &mut DocxHost| {
+                // Slice of each paragraph inside the selection (non-paragraphs are skipped).
+                let mut slices = Vec::new();
+                for bi in bi_from..=bi_to.min(host.blocks.len().saturating_sub(1)) {
+                    if host.blocks[bi].get("type").and_then(|t| t.as_str()) != Some("paragraph") {
+                        continue;
+                    }
+                    let len = paragraph_text(&host.blocks[bi]).len();
+                    let a = if bi == bi_from { off_from.min(len) } else { 0 };
+                    let b = if bi == bi_to { off_to.min(len) } else { len };
+                    if a < b {
+                        slices.push((bi, a, b));
+                    }
+                }
+                // Word: if the whole selection already has it, turn it off; otherwise on.
+                let on = !slices
+                    .iter()
+                    .all(|&(bi, a, b)| range_all_have(host, bi, a, b, key));
+                let mut patch = serde_json::Map::new();
+                patch.insert(key.into(), serde_json::json!(on));
+                if key == "underline" {
+                    patch.insert("underlineStyle".into(), serde_json::json!(""));
+                }
+                for (bi, a, b) in slices {
+                    format_text_range(host, bi, a, b, &patch)?;
+                }
+                Ok(())
+            })
+            .ok()?;
+        self.caret_json()
+    }
+
     /// Delete the selected range and insert `key`, atomically as a single undo step (#561).
     /// Returns the new caret JSON, or None on failure.
     pub fn delete_range_and_type(
@@ -1140,6 +1202,50 @@ mod tests {
 
     fn can_undo(state: &DocxState) -> bool {
         state.edit.as_ref().expect("edit").session.can_undo()
+    }
+
+    #[test]
+    fn catches_ctrl_b_on_a_selected_word_formatting_the_whole_paragraph() {
+        // Catches: a docx bold/italic toggle applied to the whole run instead of just the
+        // selected characters, and taking more than one undo step (#523).
+        let mut state = doc_state();
+        let bid = state.edit.as_ref().unwrap().session.host.blocks[0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let n = para_texts(&state)[0].chars().count();
+        // "Page 1 seed=4": select "seed" (chars 7..11).
+        let (a, b) = ((bid.as_str(), 7, n), (bid.as_str(), 11, n));
+        assert!(state.format_range("home.bold", a, b).is_some());
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        let bold: Vec<(&str, bool)> = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["text"].as_str().unwrap(),
+                    r["bold"].as_bool().unwrap_or(false),
+                )
+            })
+            .collect();
+        assert_eq!(bold, [("Page 1 ", false), ("seed", true), ("=4", false)]);
+        assert_eq!(done_len(&state), 1);
+        // Toggling again on the all-bold selection turns it off.
+        assert!(state.format_range("home.bold", a, b).is_some());
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        assert!(runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| !r["bold"].as_bool().unwrap_or(false)));
+        state.dispatch_chrome("edit.undo").expect("undo");
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        assert!(runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["bold"].as_bool() == Some(true)));
     }
 
     #[test]

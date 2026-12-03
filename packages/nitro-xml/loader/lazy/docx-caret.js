@@ -16,6 +16,12 @@ const STYLE =
   ".nxh{position:absolute;z-index:4;pointer-events:none;top:0;left:0;width:100%;height:100%;overflow:hidden}" +
   ".nxh-r{position:absolute;background:rgba(0,120,215,.35)}";
 
+/** Ribbon/shortcut ids that toggle a character format and so honour a text selection. */
+const CHAR_TOGGLES = new Set([
+  "home.bold", "home.italic", "home.underline", "home.strikethrough",
+  "bold", "italic", "underline", "strike",
+]);
+
 export function attach(el) {
   if (el._nxc) return;
   const sr = el.shadowRoot;
@@ -815,6 +821,14 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
+    // Character toggles format only the selected characters, and the selection stays (#523).
+    if (op === "cmd" && editable() && CHAR_TOGGLES.has(arg)) {
+      const sa = selArg();
+      if (sa) {
+        const fr = await origAction("docx-sel-format", `${arg}|${sa}`);
+        if (fr && fr.k) { drawHighlights(); return fr; }
+      }
+    }
     const r = await origAction(op, arg);
     if (op === "cmd" && editable()) {
       anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;

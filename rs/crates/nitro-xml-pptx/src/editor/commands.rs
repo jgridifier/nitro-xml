@@ -224,7 +224,7 @@ impl PptxCommandSurface {
         session: &mut EditSession<PptxHost, EditHistory>,
     ) -> Result<(), EditError> {
         if !self.registry.is_enabled(id) {
-            return Err(EditError::unsupported(id));
+            return Err(self.registry.unsupported_error(id));
         }
         self.last_command = Some(id.to_string());
 
@@ -993,7 +993,7 @@ impl PptxCommandSurface {
         session: &mut EditSession<PptxHost, EditHistory>,
     ) -> Result<(), EditError> {
         if !self.registry.is_enabled(id) {
-            return Err(EditError::unsupported(id));
+            return Err(self.registry.unsupported_error(id));
         }
         let kind = kind_for_op(id);
         let scopes = vec![EditScope::Workbook];

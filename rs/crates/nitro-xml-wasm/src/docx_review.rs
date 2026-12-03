@@ -827,18 +827,110 @@ mod tracked_tests {
         );
     }
 
+    fn mark_of(state: &DocxState, bi: usize) -> (String, String) {
+        let b = &state.edit.as_ref().unwrap().session.host.blocks[bi];
+        (
+            b["markRevision"]["kind"].as_str().unwrap_or("").to_owned(),
+            b["markRevision"]["author"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned(),
+        )
+    }
+
+    fn reopened(saved: &[u8]) -> DocxState {
+        let mut st = DocxState::open(saved).expect("reopen");
+        st.ensure_edit(saved).expect("edit");
+        st
+    }
+
     #[test]
-    fn catches_enter_under_track_changes_splitting_silently_untracked() {
-        // Catches: Enter in Track Changes mode silently splitting the paragraph without a tracked mark, or half-applying.
-        let (mut state, _) = fixture("generated/docx/review_two_reviewers.docx");
+    fn catches_tracked_enter_not_writing_an_inserted_paragraph_mark() {
+        // Catches: Enter under Track Changes splitting untracked (or refusing) instead of writing a w:ins paragraph mark that Reject can merge back.
+        let (mut state, bytes) = fixture("generated/docx/review_two_reviewers.docx");
+        state.dispatch_chrome("review.author=Carol").unwrap();
         state.dispatch_chrome("review.track-on").unwrap();
         let blocks = state.edit.as_ref().unwrap().session.host.blocks.len();
-        state.set_caret(0, 4);
-        let err = state.type_key("Enter", false, false, false, false);
-        assert!(err.is_err_and(|e| e.contains("not tracked")));
+        state.set_caret(1, 7);
+        state.type_key("Enter", false, false, false, false).unwrap();
+        assert_eq!(
+            state.edit.as_ref().unwrap().session.host.blocks.len(),
+            blocks + 1
+        );
+        assert_eq!(mark_of(&state, 1), ("insert".into(), "Carol".into()));
+        let saved = state.save_bytes(&bytes).expect("tracked Enter must save");
+        let mut st = reopened(&saved);
+        assert_eq!(
+            st.edit.as_ref().unwrap().session.host.blocks.len(),
+            blocks + 1
+        );
+        assert_eq!(mark_of(&st, 1), ("insert".into(), "Carol".into()));
+        // Reject merges the two halves back into the original paragraph text.
+        st.dispatch_chrome("review.author=Carol").unwrap();
+        let id = st.edit.as_ref().unwrap().session.host.blocks[1]["markRevision"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        st.dispatch_chrome(&format!("review.reject-id={id}"))
+            .unwrap();
+        let again = st.save_bytes(&saved).expect("save after reject");
+        let st2 = reopened(&again);
+        assert_eq!(st2.edit.as_ref().unwrap().session.host.blocks.len(), blocks);
+        assert_eq!(mark_of(&st2, 1), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn catches_tracked_join_not_marking_the_paragraph_mark_deleted() {
+        // Catches: Backspace at a paragraph start under Track Changes merging text untracked instead of striking the paragraph mark.
+        let (mut state, bytes) = fixture("generated/docx/review_two_reviewers.docx");
+        state.dispatch_chrome("review.author=Carol").unwrap();
+        state.dispatch_chrome("review.track-on").unwrap();
+        let blocks = state.edit.as_ref().unwrap().session.host.blocks.len();
+        state.set_caret(1, 0);
+        state
+            .type_key("Backspace", false, false, false, false)
+            .unwrap();
+        assert_eq!(
+            state.edit.as_ref().unwrap().session.host.blocks.len(),
+            blocks,
+            "text stays"
+        );
+        assert_eq!(mark_of(&state, 0), ("delete".into(), "Carol".into()));
+        let saved = state.save_bytes(&bytes).expect("tracked join must save");
+        let st = reopened(&saved);
+        assert_eq!(mark_of(&st, 0), ("delete".into(), "Carol".into()));
+        // Accept merges the paragraphs.
+        let mut st = st;
+        let id = st.edit.as_ref().unwrap().session.host.blocks[0]["markRevision"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        st.dispatch_chrome(&format!("review.accept-id={id}"))
+            .unwrap();
+        let again = st.save_bytes(&saved).expect("save after accept");
+        let st2 = reopened(&again);
+        assert_eq!(
+            st2.edit.as_ref().unwrap().session.host.blocks.len(),
+            blocks - 1
+        );
+    }
+
+    #[test]
+    fn catches_enter_then_backspace_under_tracking_leaving_a_stray_mark() {
+        // Catches: undoing your own tracked Enter with Backspace leaving a w:ins mark or a split paragraph behind.
+        let (mut state, _) = fixture("generated/docx/review_two_reviewers.docx");
+        state.dispatch_chrome("review.author=Carol").unwrap();
+        state.dispatch_chrome("review.track-on").unwrap();
+        let blocks = state.edit.as_ref().unwrap().session.host.blocks.len();
+        state.set_caret(1, 7);
+        state.type_key("Enter", false, false, false, false).unwrap();
+        state
+            .type_key("Backspace", false, false, false, false)
+            .unwrap();
         assert_eq!(
             state.edit.as_ref().unwrap().session.host.blocks.len(),
             blocks
         );
+        assert_eq!(mark_of(&state, 1), (String::new(), String::new()));
     }
 }

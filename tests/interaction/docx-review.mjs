@@ -319,6 +319,16 @@ try {
 	check(/w:author="Carol"/.test(xml), 'tracked typing in a redlined paragraph did not save as Carol');
 	check((xml.match(/w:author="Alice Reviewer"/g) || []).length >= 3, 'Alice\'s redlines were lost or merged on save');
 	check(/w:ins [^>]*w:author="Alice Reviewer"[^>]*>(?:(?!<\/w:ins>).)*<\/w:ins><w:ins [^>]*w:author="Carol"/.test(xml), 'Alice\'s insertion was not split around Carol\'s');
+
+	// 11. Tracked Enter writes an inserted paragraph mark; a tracked join strikes the mark.
+	await page.keyboard.press('Enter');
+	await page.waitForTimeout(500);
+	xml = await docXml();
+	check(/<w:pPr><w:rPr><w:ins [^>]*w:author="Carol"/.test(xml), 'tracked Enter did not write an inserted paragraph mark');
+	await page.keyboard.press('Backspace');
+	await page.waitForTimeout(500);
+	xml = await docXml();
+	check(!/<w:pPr><w:rPr><w:ins [^>]*w:author="Carol"/.test(xml), 'Backspace over your own tracked Enter left the mark behind');
 } finally {
 	await browser.close();
 	server.close();

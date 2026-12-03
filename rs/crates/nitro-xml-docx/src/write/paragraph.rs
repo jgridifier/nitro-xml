@@ -117,6 +117,13 @@ pub fn write_paragraph(
     }
 
     sync_num_pr(&mut out, paragraph);
+    if paragraph.get("markRevision").filter(|m| !m.is_null())
+        != base
+            .and_then(|b| b.get("markRevision"))
+            .filter(|m| !m.is_null())
+    {
+        sync_mark_revision(&mut out, paragraph);
+    }
     if let Some(p_pr) = first_w_mut(&mut out, "pPr") {
         if p_pr.children.is_empty() {
             out.children
@@ -410,6 +417,53 @@ fn sync_num_pr(out: &mut Element, paragraph: &Value) {
     num_pr.children.push(Node::Element(ilvl));
     num_pr.children.push(Node::Element(num_id_el));
     p_pr.children.insert(0, Node::Element(num_pr));
+}
+
+/// Paragraph-mark revision (`w:pPr/w:rPr/w:ins|w:del`): Enter and joins under Track Changes.
+fn sync_mark_revision(out: &mut Element, paragraph: &Value) {
+    let mark = paragraph.get("markRevision").filter(|m| !m.is_null());
+    let kind = mark.and_then(|m| m.get("kind")).and_then(|k| k.as_str());
+    let wrapper = match kind {
+        Some("insert") => Some("ins"),
+        Some("delete") => Some("del"),
+        _ => None,
+    };
+    if wrapper.is_none()
+        && first_w_mut(out, "pPr")
+            .and_then(|p| first_w_mut(p, "rPr"))
+            .is_none()
+    {
+        return;
+    }
+    if first_w_mut(out, "pPr").is_none() {
+        out.children.insert(0, Node::Element(make_w("pPr")));
+    }
+    let p_pr = first_w_mut(out, "pPr").expect("pPr");
+    if first_w_mut(p_pr, "rPr").is_none() {
+        let at = p_pr
+            .children
+            .iter()
+            .position(
+                |n| matches!(n, Node::Element(e) if e.local == "sectPr" || e.local == "pPrChange"),
+            )
+            .unwrap_or(p_pr.children.len());
+        p_pr.children.insert(at, Node::Element(make_w("rPr")));
+    }
+    let r_pr = first_w_mut(p_pr, "rPr").expect("rPr");
+    remove_w_children(r_pr, "ins");
+    remove_w_children(r_pr, "del");
+    if let (Some(wrapper), Some(mark)) = (wrapper, mark) {
+        let mut el = make_w(wrapper);
+        for (attr, key) in [("id", "id"), ("author", "author"), ("date", "date")] {
+            if let Some(v) = mark.get(key).and_then(|v| v.as_str()) {
+                set_w_attr(&mut el, attr, v);
+            }
+        }
+        r_pr.children.insert(0, Node::Element(el));
+    }
+    if r_pr.children.is_empty() {
+        remove_w_children(p_pr, "rPr");
+    }
 }
 
 pub fn create_paragraph(paragraph: &Value) -> Result<Element, String> {

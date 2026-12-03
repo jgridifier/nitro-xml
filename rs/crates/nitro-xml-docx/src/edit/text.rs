@@ -122,10 +122,62 @@ pub fn split_paragraph(
 
 /// Join paragraph `block_index + 1` into `block_index` (top-level paragraphs only).
 pub fn join_paragraph(host: &mut DocxHost, block_index: usize) -> Result<(), EditError> {
+    ensure_rewritable(host, block_index)?;
     if host.tracking.is_some() {
-        return Err(EditError::Other {
-            message: "Splitting or joining paragraphs is not tracked yet: turn Track Changes off for this edit".into(),
-        });
+        host.ensure_base_blocks();
+        let author = host
+            .tracking
+            .as_ref()
+            .map(|t| t.author.clone())
+            .unwrap_or_default();
+        let mark = host
+            .blocks
+            .get(block_index)
+            .and_then(|b| b.get("markRevision"))
+            .filter(|m| !m.is_null())
+            .cloned();
+        let kind = mark
+            .as_ref()
+            .and_then(|m| m.get("kind"))
+            .and_then(|k| k.as_str());
+        let who = mark
+            .as_ref()
+            .and_then(|m| m.get("author"))
+            .and_then(|a| a.as_str());
+        let two_paras = host.blocks.get(block_index + 1).is_some()
+            && [block_index, block_index + 1]
+                .iter()
+                .all(|i| host.blocks[*i].get("type").and_then(|t| t.as_str()) == Some("paragraph"));
+        if !two_paras {
+            return Err(EditError::Other {
+                message: "join requires adjacent paragraphs".into(),
+            });
+        }
+        match (kind, who) {
+            // Joining over a mark you inserted yourself undoes your own Enter outright.
+            (Some("insert"), Some(w))
+                if w == author
+                    && host.blocks[block_index + 1]
+                        .get("markRevision")
+                        .is_none_or(|m| m.is_null()) =>
+            {
+                host.blocks[block_index]
+                    .as_object_mut()
+                    .map(|o| o.remove("markRevision"));
+            }
+            (None, _) => {
+                let rev = revision_json(host, "delete");
+                host.blocks[block_index]["markRevision"] = rev;
+                host.mark_touched(block_index);
+                return Ok(());
+            }
+            (Some("delete"), _) => return Ok(()),
+            _ => {
+                return Err(EditError::Other {
+                    message: "The paragraph mark was inserted by another reviewer: accept or reject that change first".into(),
+                })
+            }
+        }
     }
     host.ensure_base_blocks();
     if block_index + 1 >= host.blocks.len() {
@@ -534,11 +586,12 @@ pub fn split_paragraph_runs(
     block_index: usize,
     offset: usize,
 ) -> Result<(), EditError> {
-    if host.tracking.is_some() {
-        return Err(EditError::Other {
-            message: "Splitting or joining paragraphs is not tracked yet: turn Track Changes off for this edit".into(),
-        });
-    }
+    ensure_rewritable(host, block_index)?;
+    let tracked_mark = if host.tracking.is_some() {
+        Some(revision_json(host, "insert"))
+    } else {
+        None
+    };
     host.ensure_base_blocks();
     let block = host
         .paragraph(block_index)
@@ -601,6 +654,10 @@ pub fn split_paragraph_runs(
     right_para["id"] = json!(new_id);
     right_para["runs"] = json!(right);
     host.blocks[block_index]["runs"] = json!(left);
+    if let Some(mark) = tracked_mark {
+        // The new paragraph mark ends the left half; the right half keeps the original mark.
+        host.blocks[block_index]["markRevision"] = mark;
+    }
     host.blocks.insert(block_index + 1, right_para);
     host.mark_touched(block_index);
     host.mark_touched(block_index + 1);

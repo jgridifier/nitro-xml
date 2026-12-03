@@ -7,72 +7,92 @@ export type Consumer = { engine: Handle; viewer: NitroViewerHandle; props: Nitro
 import { GRID_CSS } from 'nitro-xml/xlsx-grid-css.js';
 export const gridCss: string = GRID_CSS;
 
-// #681 / #750: global HTMLElementTagNameMap and HTMLElementEventMap entries for
-// all nitro-* elements and events must compile under strict TS with no casts.
+// #681: the README "CSP and host-controlled hyperlinks" example must compile
+// under strict TS with no casts — querySelector returns the typed element
+// class and nitro-* listeners receive their typed CustomEvent detail.
 import {
   initCore,
   defineNitroDocx,
-  defineNitroXlsx,
-  defineNitroPptx,
-  defineNitroXml,
   type NitroDocxElement,
   type NitroXlsxElement,
   type NitroPptxElement,
   type NitroXmlElement,
-  type NitroSelection,
+  type NitroHyperlinkDetail,
+  type NitroChangeDetail,
+  type NitroModeDetail,
+  type NitroFindDetail,
 } from 'nitro-xml/loader';
 
-export async function vanillaElementsAndEvents(): Promise<void> {
+export async function hyperlinkHostExample(): Promise<void> {
   await initCore({ fontSource: false });
-  defineNitroXlsx();
   defineNitroDocx();
-  defineNitroPptx();
-  defineNitroXml();
+  const viewer = document.querySelector('nitro-docx');
+  viewer?.addEventListener('nitro-hyperlink', (event) => {
+    const { href, text } = event.detail;
+    const preview = document.querySelector('#link-preview');
+    if (preview) preview.textContent = `${text}: ${href}`;
+  });
+  await viewer?.loadUrl('/documents/report.docx');
+}
 
-  const selectionPromise: Promise<NitroSelection | null> = document.createElement('nitro-xlsx').getSelection();
-  const xlsxEl: NitroXlsxElement = document.createElement('nitro-xlsx');
-  xlsxEl.addEventListener('nitro-hyperlink', (e) => {
-    const href: string = e.detail.href;
-    const text: string = e.detail.text;
+export const typedElements: {
+  docx: NitroDocxElement | null;
+  xlsx: NitroXlsxElement | null;
+  pptx: NitroPptxElement | null;
+  xml: NitroXmlElement | null;
+  created: NitroXlsxElement;
+} = {
+  docx: document.querySelector('nitro-docx'),
+  xlsx: document.querySelector('nitro-xlsx'),
+  pptx: document.querySelector('nitro-pptx'),
+  xml: document.querySelector('nitro-xml'),
+  created: document.createElement('nitro-xlsx'),
+};
+
+export function nitroEventListeners(el: NitroDocxElement): void {
+  el.addEventListener('nitro-hyperlink', (e) => {
+    const detail: NitroHyperlinkDetail = e.detail;
+    const href: string = detail.href;
+    const text: string = detail.text;
     void href;
     void text;
   });
-  xlsxEl.addEventListener('nitro-change', (e) => {
-    const dirty: boolean = e.detail.dirty;
+  el.addEventListener('nitro-change', (e) => {
+    const detail: NitroChangeDetail = e.detail;
+    const dirty: boolean = detail.dirty;
     void dirty;
   });
-  xlsxEl.addEventListener('nitro-mode', (e) => {
-    const readonly: boolean = e.detail.readonly;
+  el.addEventListener('nitro-mode', (e) => {
+    const detail: NitroModeDetail = e.detail;
+    const readonly: boolean = detail.readonly;
     void readonly;
   });
-  xlsxEl.addEventListener('nitro-save', (e) => {
+  el.addEventListener('nitro-save', (e) => {
     const bytes: Uint8Array = e.detail;
     void bytes;
   });
-  xlsxEl.addEventListener('nitro-copy', (e) => {
-    const copied: string = e.detail;
-    void copied;
+  el.addEventListener('nitro-copy', (e) => {
+    const text: string = e.detail;
+    void text;
   });
-  xlsxEl.addEventListener('nitro-find', (e) => {
-    const count: number = e.detail.count;
-    const query: string = e.detail.query;
-    const row: number | undefined = e.detail.current?.row;
+  el.addEventListener('nitro-find', (e) => {
+    const detail: NitroFindDetail = e.detail;
+    const count: number = detail.count;
+    const query: string = detail.query;
+    if (detail.current) {
+      const row: number = detail.current.row;
+      void row;
+    }
     void count;
     void query;
-    void row;
   });
-
-  const docxEl: NitroDocxElement | null = document.querySelector('nitro-docx');
-  const pptxEl: NitroPptxElement | null = document.querySelector('nitro-pptx');
-  const xmlEl: NitroXmlElement | null = document.querySelector('nitro-xml');
-  const createdDocx: NitroDocxElement = document.createElement('nitro-docx');
-  const createdPptx: NitroPptxElement = document.createElement('nitro-pptx');
-  const createdXml: NitroXmlElement = document.createElement('nitro-xml');
-  void selectionPromise;
-  void docxEl;
-  void pptxEl;
-  void xmlEl;
-  void createdDocx;
-  void createdPptx;
-  void createdXml;
 }
+
+// #681: <NitroViewer> exposes onHyperlink with the typed detail.
+export const viewerProps: NitroViewerProps = {
+  file: null,
+  onHyperlink: (detail: NitroHyperlinkDetail) => {
+    const href: string = detail.href;
+    void href;
+  },
+};

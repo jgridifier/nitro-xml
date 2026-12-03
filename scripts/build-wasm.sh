@@ -22,12 +22,8 @@ done
 WP="$NITRO_TOOLS_DIR/wasm-pack-$WASM_PACK_VERSION/wasm-pack"
 if [ ! -x "$WP" ]; then
   mkdir -p "$(dirname "$WP")"
-  if ! curl -fsSL "https://github.com/wasm-bindgen/wasm-pack/releases/download/v$WASM_PACK_VERSION/wasm-pack-v$WASM_PACK_VERSION-x86_64-unknown-linux-musl.tar.gz" \
-    | tar -xz -C "$(dirname "$WP")" --strip-components=1; then
-    echo "prebuilt wasm-pack $WASM_PACK_VERSION unavailable; building the pinned version from source" >&2
-    cargo install --locked --root "$(dirname "$WP").cargo" wasm-pack --version "=$WASM_PACK_VERSION"
-    cp "$(dirname "$WP").cargo/bin/wasm-pack" "$WP"
-  fi
+  curl -fsSL "https://github.com/wasm-bindgen/wasm-pack/releases/download/v$WASM_PACK_VERSION/wasm-pack-v$WASM_PACK_VERSION-x86_64-unknown-linux-musl.tar.gz" \
+    | tar -xz -C "$(dirname "$WP")" --strip-components=1
 fi
 PKG="$ROOT/packages/nitro-xml"
 EXTRA=()

@@ -79,6 +79,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
     handle.documentFormat() === "xlsx";
   if ((handle.measureCount | 0) > 0) {
     const t = handle.takeMeasureReqs();
+    workerSelf._measureGen = (workerSelf._measureGen | 0) + 1;
     if (!skipXlsxMutMeasures) {
       measureReqs = { fonts: t[0], sizes: t[1], texts: t[2] };
       measureCount = measureReqs.fonts.length;
@@ -100,6 +101,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
     const taken = handle.takeLayoutReqs();
     layoutReqs = { nodes: taken[0], kinds: taken[1], props: taken[2] };
     layoutCount = layoutReqs.nodes.length;
+    workerSelf._layoutGen = (workerSelf._layoutGen | 0) + 1;
     for (let i = 0; i < layoutCount; i++) {
       const p = layoutReqs.props[i];
       if (p && strings[p] === undefined) strings[p] = handle.resolve(p) || "";
@@ -138,10 +140,12 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
       commands,
       measureReqs,
       measureCount,
+      measureGen: workerSelf._measureGen | 0,
       outlineReqs,
       outlineCount,
       layoutReqs,
       layoutCount,
+      layoutGen: workerSelf._layoutGen | 0,
       strings,
       t: handle.t !== false,
     },

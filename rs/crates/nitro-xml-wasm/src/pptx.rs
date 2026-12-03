@@ -369,30 +369,6 @@ impl PptxState {
         }
         Ok(set.into_iter().collect())
     }
-
-    pub fn slides_json(&self) -> Value {
-        let slides: Vec<Value> = self
-            .pres
-            .slide_paths()
-            .iter()
-            .enumerate()
-            .map(|(i, path)| {
-                json!({
-                    "index": i,
-                    "path": path,
-                    "active": i == self.active,
-                })
-            })
-            .collect();
-        let (w, h) = self.pres.canvas_size();
-        json!({
-            "slideCount": slides.len(),
-            "activeSlide": self.active,
-            "width": w,
-            "height": h,
-            "slides": slides,
-        })
-    }
 }
 
 pub fn is_pptx_extension(name: &str) -> bool {

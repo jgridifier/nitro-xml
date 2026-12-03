@@ -49,7 +49,7 @@ fn process_frame_docx(handle: &mut Handle) {
     }
 }
 
-fn process_frame(handle: &mut Handle) {
+pub(crate) fn process_frame(handle: &mut Handle) {
     if handle.xlsx.is_some() {
         process_frame_xlsx(handle);
     } else if handle.pptx.is_some() {
@@ -230,6 +230,8 @@ pub struct Handle {
     pub(crate) docx: Option<DocxState>,
     pub(crate) shell: ShellState,
     pub(crate) editor: EditorChrome,
+    /// Lazy dictionary checker behind the squiggle overlay (#685).
+    pub(crate) spell: crate::text::spell_check::SpellChecker,
     /// Last chrome HTML sent to the host via `h` (editorKey / chrome_payload).
     /// Omit unchanged `h` so the loader skips a 50KB+ `.chrome` innerHTML swap
     /// (audit theme 8 / S3-2).
@@ -273,6 +275,7 @@ impl Handle {
             docx: None,
             shell: ShellState::default(),
             editor: EditorChrome::new(),
+            spell: Default::default(),
             last_chrome_html: None,
             last_chrome_rest: None,
             last_formula_html: None,
@@ -375,6 +378,7 @@ impl Handle {
             state.active as u32,
         );
         self.shell.set_tab_colors(state.tab_colors_by_index());
+        self.shell.set_hidden_tabs(state.hidden_sheets());
         // Seed shell zoom from sheet zoomScale (upstream grid-view.ts).
         self.shell.set_zoom(state.active_view_zoom());
         state.set_zoom_pct(self.shell.zoom_pct);
@@ -550,26 +554,6 @@ impl Handle {
         String::new()
     }
 
-    /// Visible sheet tabs (JSON array).
-    #[wasm_bindgen(js_name = sheets)]
-    pub fn sheets(&self) -> Result<String, JsValue> {
-        let xlsx = self
-            .xlsx
-            .as_ref()
-            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        Ok(nitro_xml_xlsx::stringify_json(&xlsx.sheets_json()))
-    }
-
-    /// Slide list + active index for pptx (JSON).
-    #[wasm_bindgen(js_name = slides)]
-    pub fn slides(&self) -> Result<String, JsValue> {
-        let pptx = self
-            .pptx
-            .as_ref()
-            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        Ok(pptx.slides_json().to_string())
-    }
-
     #[wasm_bindgen(js_name = cellText)]
     pub fn cell_text(&mut self, sheet_index: u32, range: &str) -> Result<String, JsValue> {
         let xlsx = self
@@ -715,11 +699,17 @@ impl Handle {
             })) })
             .to_string());
         }
+        if let Some(r) = self.spell_op(op, arg) {
+            return r;
+        }
         if op == "docx-caret" {
             return self.docx_caret(arg);
         }
         if op == "docx-sel-delete" {
             return self.docx_sel_delete(arg);
+        }
+        if op == "docx-sel-format" {
+            return self.docx_sel_format(arg);
         }
         if op == "pptx-caret" {
             return self.pptx_caret_op(arg);
@@ -1028,30 +1018,9 @@ impl Handle {
         self.bytes.as_ref().to_vec()
     }
 
-    /// Non-fatal warnings accumulated while opening or querying.
-    pub fn warnings(&self) -> Array {
-        let out = Array::new();
-        for w in &self.warnings {
-            out.push(&JsValue::from(w.clone()));
-        }
-        out
-    }
-
-    /// Warning count without crossing into a JS Array (usable from native tests).
-    #[wasm_bindgen(getter, js_name = warningCount)]
-    pub fn warning_count(&self) -> usize {
-        self.warnings.len()
-    }
-
     /// Resolve an interned string id, or `undefined` if unknown.
     pub fn resolve(&self, id: u32) -> Option<String> {
         self.strings.resolve(id).map(str::to_owned)
-    }
-
-    /// Number of interned strings (including id 0 = empty).
-    #[wasm_bindgen(getter, js_name = stringCount)]
-    pub fn string_count(&self) -> u32 {
-        self.strings.len()
     }
 
     /// Take the current frame's command bytes (loader applies them in one pass).
@@ -1060,31 +1029,10 @@ impl Handle {
         self.commands.take()
     }
 
-    /// Queue a text-measurement request for the next layout batch.
-    #[wasm_bindgen(js_name = pushMeasureReq)]
-    pub fn push_measure_req(&mut self, font_id: u32, size_px: f32, text_id: u32) {
-        self.measures.push(font_id, size_px, text_id);
-    }
-
     /// Number of pending (not yet taken) measure requests.
     #[wasm_bindgen(getter, js_name = measureCount)]
     pub fn measure_count(&self) -> usize {
         self.measures.len()
-    }
-
-    #[wasm_bindgen(js_name = measureFontPtr)]
-    pub fn measure_font_ptr(&self) -> *const u32 {
-        self.measures.font_id.as_ptr()
-    }
-
-    #[wasm_bindgen(js_name = measureSizePtr)]
-    pub fn measure_size_ptr(&self) -> *const f32 {
-        self.measures.size_px.as_ptr()
-    }
-
-    #[wasm_bindgen(js_name = measureTextPtr)]
-    pub fn measure_text_ptr(&self) -> *const u32 {
-        self.measures.text_id.as_ptr()
     }
 
     /// Take pending measure requests for the loader (clears the queue).
@@ -1271,12 +1219,6 @@ impl Handle {
     #[wasm_bindgen(js_name = takeFormulaChromeIfDirty)]
     pub fn take_formula_chrome_if_dirty(&mut self) -> Option<String> {
         self.pending_formula_chrome.take()
-    }
-
-    /// Drain pending events (engine tick). Returns how many were dropped.
-    #[wasm_bindgen(js_name = drainEvents)]
-    pub fn drain_events(&mut self) -> u32 {
-        self.events.drain() as u32
     }
 
     /// Save the open document. Unedited documents return the original bytes (#68).
@@ -1499,7 +1441,7 @@ impl Handle {
         self.editor.set_office_ribbon(html);
     }
 
-    fn sync_office_tabs(&mut self) {
+    pub(crate) fn sync_office_tabs(&mut self) {
         if let Some(pptx) = self.pptx.as_ref() {
             let n = pptx.pres.slide_count();
             let tabs: Vec<(u32, String)> = (0..n)
@@ -1518,7 +1460,7 @@ impl Handle {
         }
     }
 
-    fn refresh_office_view(&mut self) -> Result<(), JsValue> {
+    pub(crate) fn refresh_office_view(&mut self) -> Result<(), JsValue> {
         if let Some(pptx) = self.pptx.as_mut() {
             pptx.refresh_view(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("save_failed", e)))?;
@@ -1663,11 +1605,13 @@ impl Handle {
             })
             .unwrap_or_default();
         let active = xlsx.active as u32;
+        let hidden = xlsx.hidden_sheets();
         self.shell.set_tab_colors(colors);
+        self.shell.set_hidden_tabs(hidden);
         self.shell.set_tabs(tabs, active);
     }
 
-    fn chrome_payload(&mut self, save: bool) -> String {
+    pub(crate) fn chrome_payload(&mut self, save: bool) -> String {
         self.build_chrome_payload(save, true)
     }
 
@@ -1748,6 +1692,53 @@ impl Handle {
             serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() })
                 .to_string(),
         )
+    }
+
+    /// Toggle a character format on the selected range and repaint (#523).
+    /// arg: `command|bid1:shown1:total1:bid2:shown2:total2`. Returns `{}` when nothing changed.
+    fn docx_sel_format(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.docx.is_none() || self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let Some((cmd, sel)) = arg.split_once('|') else {
+            return Ok("{}".into());
+        };
+        let parts: Vec<&str> = sel.splitn(6, ':').collect();
+        let nums: Vec<usize> = parts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % 3 != 0)
+            .filter_map(|(_, p)| p.parse().ok())
+            .collect();
+        if parts.len() < 6 || nums.len() < 4 {
+            return Ok("{}".into());
+        }
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        docx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        let k = docx.format_range(
+            cmd,
+            (parts[0], nums[0], nums[1]),
+            (parts[3], nums[2], nums[3]),
+        );
+        if k.is_none() {
+            return Ok("{}".into());
+        }
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let (Some(k_val), Some(obj)) = (k, payload.as_object_mut()) {
+            obj.insert("k".into(), k_val);
+        }
+        Ok(payload.to_string())
     }
 
     /// Delete the selected range (anchor..focus) as a single undo step and repaint (#561).
@@ -1977,6 +1968,13 @@ impl Handle {
                     Err(e) if id.starts_with("home.cf-") => {
                         return Err(JsValue::from(OoxmlError::with_code(
                             "cf_failed",
+                            e.to_string(),
+                        )));
+                    }
+                    // A rename the name rules refuse, a hide of the last sheet: the tab bar shows why.
+                    Err(e) if id.starts_with("sheet.do:") => {
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "sheet_failed",
                             e.to_string(),
                         )));
                     }

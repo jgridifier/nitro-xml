@@ -26,6 +26,7 @@ this._surf();
 this._bind();
 const s = this.getAttribute("src");
 if (s) this.loadUrl(s).catch(() => {});
+else this._st("empty");
 }
 disconnectedCallback() {
 if (this._raf) cancelAnimationFrame(this._raf);
@@ -194,8 +195,14 @@ this._c.style.display = "none";
 this._r.style.display = "none";
 }
 }
+_st(k, e) {
+this._stk = k;
+if (k == "error") this._show(openMsg(e));
+import("./lazy/states.js").then((m) => m.render(this, k, e)).catch((x) => this._emitError(x));
+}
 _clr() {
 if (!this._m) return;
+this._stk = 0;
 this._m.hidden = !0;
 this._m.textContent = "";
 if (this._v !== this) this._v.style.display = "";
@@ -244,7 +251,7 @@ return (await import("./lazy/recovery.js")).recoverElement.call(this, true);
 }
 _showViewerError(e) {
 this._emitError(e);
-this._show(openMsg(e));
+this._st("error", e);
 }
 }
 export class ShellViewerElement extends ViewerElement {

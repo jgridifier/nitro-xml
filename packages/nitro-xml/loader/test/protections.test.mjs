@@ -56,6 +56,7 @@ test('failed URL reads reject and notify the element host', async () => {
   // Catches: failures before loadBuffer bypassing the host error event.
   const el = new ViewerElement();
   el._show = () => {};
+  el._st = () => {}; // no DOM here for the loading skeleton
   const error = new Error('offline');
   const original = globalThis.fetch;
   globalThis.fetch = async () => { throw error; };

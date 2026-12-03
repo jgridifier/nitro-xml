@@ -33,6 +33,7 @@ class El extends ViewerElement {
   _surf() { this._c = { style: {} }; this._r = { style: {} }; this._m = { hidden: true, style: {} }; this._v = this; this.style = {}; }
   _tick() {}
   _show() {}
+  _st() {} // no DOM here for the loading skeleton
 }
 const bytes = () => new Uint8Array([1, 2, 3]);
 

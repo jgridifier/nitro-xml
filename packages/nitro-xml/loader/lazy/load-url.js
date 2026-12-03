@@ -120,7 +120,8 @@ const bail = (el, signal, e, ev) => {
   return e;
 };
 const guard = (signal) => { if (signal?.aborted) throw abortError(signal); };
-async function readBody(r, total, ev, signal) {
+/** Read the body, reporting progress to the load events and the loading skeleton (`el._pg`, set by states.js). */
+async function readBody(el, r, total, ev, signal) {
   if (!r.body) return r.arrayBuffer();
   const reader = r.body.getReader();
   const onAbort = () => reader.cancel(abortError(signal));
@@ -141,6 +142,7 @@ async function readBody(r, total, ev, signal) {
       buf.set(value, n);
       n += value.length;
       ev.progress({ phase: "download", loaded: n, total });
+      el._pg && el._pg(n, total);
     }
   } finally { signal?.removeEventListener("abort", onAbort); }
   return n === buf.length ? buf.buffer : buf.slice(0, n).buffer;
@@ -152,8 +154,10 @@ export async function loadFile(el, f, n, opts = {}) {
     checkInputSize(f.size);
     n = n || f.name || "";
     if (!el._ok(n)) throw Object.assign(new Error(UF), { code: "unsupported_format" });
+    el._st("loading");
     await el.loadBuffer(await f.arrayBuffer(), n, opts);
   } catch (e) { throw bail(el, signal, e); }
+  finally { el._rt = () => el.loadFile(f, n, opts); }
 }
 export async function loadUrl(el, u, opts = {}) {
   const { signal } = opts;
@@ -163,16 +167,18 @@ export async function loadUrl(el, u, opts = {}) {
     if (!ws()) throw ube();
     const n = u.split("?")[0].split("#")[0].split("/").pop() || "";
     if (!el._ok(n)) throw Object.assign(new Error(UF), { code: "unsupported_format" });
+    el._st("loading");
     const r = await fetch(u, { signal });
-    if (!r.ok) throw new Error("fetch failed: " + r.status);
+    if (!r.ok) throw Object.assign(new Error("fetch failed: " + r.status), { code: "fetch_failed", status: r.status });
     const total = Number(r.headers.get("content-length")) || 0;
     checkInputSize(total);
     ev.start(n, total);
-    const bytes = await readBody(r, total, ev, signal);
+    const bytes = await readBody(el, r, total, ev, signal);
     await ev.flush(signal);
     guard(signal);
     await loadBuffer(el, bytes, n, { ...opts, [EV]: ev });
   } catch (e) { throw bail(el, signal, e, ev); }
+  finally { el._rt = () => el.loadUrl(u, opts); }
 }
 export async function loadBuffer(el, b, n = "", opts = {}) {
   const { signal } = opts;
@@ -194,7 +200,7 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
     // With a signal the previous document stays live until the new one has opened.
     const prev = el._d;
     if (!signal) {
-      el._clr();
+      el._stk != "loading" && el._st("loading");
       prev && prev.dispose();
       el._d = null;
     }
@@ -225,6 +231,7 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       if (opts.position && el.setPosition) await el.setPosition(opts.position);
     } finally { el._openingPosition = false; }
     el._tick();
+    el._clr();
     if (opts.focus || el.autofocus) el._v?.focus();
     // Milestones follow the first paint; loadBuffer itself resolves as soon as the document is open.
     void ready(el, d, ev)

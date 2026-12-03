@@ -1,6 +1,6 @@
 {
   "name": "@nitro-xml/react",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "SSR-safe React <NitroViewer> for Nitro XML (xlsx/docx/pptx).",
   "license": "MIT",
   "author": "Nitro XML contributors",
@@ -56,11 +56,12 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "npm run build && node --test test/*.mjs",
+    "test": "npm run build && npm run test:types && node --test test/*.mjs",
+    "test:types": "tsc -p test/tsconfig.json",
     "prepublishOnly": "npm run build",
     "prepack": "npm run build"
   },
   "dependencies": {
-    "nitro-xml": "^0.2.0"
+    "nitro-xml": "^0.3.0"
   }
 }

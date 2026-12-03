@@ -11,9 +11,11 @@ docx (the selected pages), one file per slide or sheet otherwise.
 """
 import argparse
 import functools
+import glob
 import http.server
 import os
 import re
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -96,6 +98,47 @@ def _fit(page, fmt, width, height):
     page.wait_for_timeout(300)
 
 
+def _find_chrome(chromium, explicit=None):
+    """Return explicit/env Chromium path, Playwright's matched shell (None), or a cached/system binary."""
+    exe = explicit or os.environ.get('NITRO_RENDER_CHROME') or os.environ.get('HOST_API_CHROME')
+    if exe:
+        return exe
+    default = getattr(chromium, 'executable_path', None)
+    if default and len(Path(default).parents) >= 3:
+        m = re.search(r'chromium-(\d+)', default)
+        if m:
+            cache = Path(default).parents[2]
+            if any(p.is_file() and p.name in ('chrome-headless-shell', 'chrome-headless-shell.exe')
+                   for p in cache.glob(f'chromium_headless_shell-{m[1]}/chrome-headless-shell*/chrome-headless-shell*')):
+                return None
+    roots = []
+    for candidate in (
+        os.environ.get('PLAYWRIGHT_BROWSERS_PATH'),
+        str(Path(default).parents[2]) if default and len(Path(default).parents) >= 3 else None,
+        '/home/box/.cache/ms-playwright',
+        os.path.expanduser('~/.cache/ms-playwright'),
+    ):
+        if candidate and candidate != '0' and candidate not in roots and os.path.isdir(candidate):
+            roots.append(candidate)
+    hits = []
+    for root in roots:
+        for pattern in (
+            'chromium_headless_shell-*/chrome-headless-shell*/chrome-headless-shell*',
+            'chromium-*/chrome-*/chrome',
+        ):
+            for path in glob.glob(os.path.join(root, pattern)):
+                p = Path(path)
+                if p.is_file() and p.name in ('chrome-headless-shell', 'chrome-headless-shell.exe', 'chrome', 'chrome.exe') and os.access(p, os.X_OK):
+                    rev_match = re.search(r'chromium(?:_headless_shell)?-(\d+)', path)
+                    rev = int(rev_match[1]) if rev_match else 0
+                    prefer_shell = 1 if 'chromium_headless_shell-' in path else 0
+                    hits.append((prefer_shell, rev, path))
+    if hits:
+        hits.sort()
+        return hits[-1][2]
+    return shutil.which('google-chrome') or shutil.which('chromium') or shutil.which('chromium-browser')
+
+
 def render(path, out_dir, formats=('png',), unit_range=None, scale=1, viewport=(1280, 800), chrome=None):
     """Render `path` into `out_dir`. Returns the list of files written."""
     from playwright.sync_api import sync_playwright
@@ -118,7 +161,7 @@ def render(path, out_dir, formats=('png',), unit_range=None, scale=1, viewport=(
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
         with sync_playwright() as p:
-            exe = chrome or os.environ.get('NITRO_RENDER_CHROME') or os.environ.get('HOST_API_CHROME')
+            exe = _find_chrome(p.chromium, chrome)
             browser = p.chromium.launch(executable_path=exe, args=['--no-sandbox', '--disable-dev-shm-usage'])
             try:
                 ctx = browser.new_context(viewport={'width': viewport[0], 'height': viewport[1]}, device_scale_factor=scale)

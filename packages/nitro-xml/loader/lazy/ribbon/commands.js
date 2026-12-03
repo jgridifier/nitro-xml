@@ -278,7 +278,17 @@ export const QAT = [
 ];
 
 /** Conditional Formatting presets (`home.cf-*`): each writes a real `cfRule` over the selection. */
-const CF_PRESETS = [
+export const CF_PRESETS = [
+  // Highlight Cells Rules that prompt for their value. These are loader-handled
+  // dialog openers, not engine commands: they carry `o` (like Find's `find-open`)
+  // instead of `c`, so ribbon-edit.test.mjs correctly skips them in its
+  // "every bound id is mapped in the engine" check; the click opens the dialog,
+  // which then sends a mapped `home.cf-rule:<json>` id (Part of #618).
+  { i: "condFormat", l: "Greater Than…", t: "Greater Than…", o: "cf-gt", cf: "greaterThan" },
+  { i: "condFormat", l: "Less Than…", t: "Less Than…", o: "cf-lt", cf: "lessThan" },
+  { i: "condFormat", l: "Between…", t: "Between…", o: "cf-between", cf: "between" },
+  { i: "condFormat", l: "Equal To…", t: "Equal To…", o: "cf-eq", cf: "equal" },
+  { i: "condFormat", l: "Text That Contains…", t: "Text That Contains…", o: "cf-text", cf: "containsText" },
   it("home.cf-top10-items", "condFormat", "Top 10 Items"),
   it("home.cf-top10-percent", "condFormat", "Top 10 %"),
   it("home.cf-bottom10-items", "condFormat", "Bottom 10 Items"),
@@ -313,6 +323,7 @@ const CF_PRESETS = [
   it("home.cf-icons-5arrows", "condFormat", "Icon Set: 5 Arrows"),
   it("home.cf-icons-5rating", "condFormat", "Icon Set: 5 Ratings"),
   it("home.cf-icons-5quarters", "condFormat", "Icon Set: 5 Quarters"),
+  { i: "condFormat", l: "New Rule…", t: "New Rule…", o: "cf-new-rule", cf: "new" },
   it("home.cf-clear-selection", "condFormat", "Clear Rules from Selected Cells"),
   it("home.cf-clear-sheet", "condFormat", "Clear Rules from Entire Sheet"),
 ];

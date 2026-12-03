@@ -348,7 +348,7 @@ impl DocxState {
                 (bi, 0),
             ),
             "Enter" => (
-                "",
+                "ins",
                 Some(serde_json::json!({
                     "command": "splitParagraph", "blockIndex": bi, "offset": off,
                 })),
@@ -1295,5 +1295,126 @@ fn canonical_command(id: &str) -> &str {
         "home.shrink-font" => "shrink-font",
         "home.font-color" => "font-color",
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn doc_state() -> DocxState {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/pages_10.docx");
+        let bytes = std::fs::read(&path).expect("pages_10.docx fixture");
+        let mut state = DocxState::open(&bytes).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        // Caret mid-paragraph: the first paragraph is "Page 1 seed=4".
+        state.set_caret(0, 7);
+        state
+    }
+
+    fn type_keys(state: &mut DocxState, keys: &[&str]) {
+        for k in keys {
+            assert_eq!(
+                state
+                    .type_key(k, false, false, false, false)
+                    .expect("type_key"),
+                KeyOutcome::Edited,
+                "key {k} should edit"
+            );
+        }
+    }
+
+    fn done_len(state: &DocxState) -> usize {
+        state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .history
+            .done()
+            .len()
+    }
+
+    fn para_texts(state: &DocxState) -> Vec<String> {
+        state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("paragraph"))
+            .map(paragraph_text)
+            .collect()
+    }
+
+    fn can_undo(state: &DocxState) -> bool {
+        state.edit.as_ref().expect("edit").session.can_undo()
+    }
+
+    #[test]
+    fn catches_paste_across_enter_splitting_undo_into_three_steps() {
+        // Catches: pasting `hello\nworld` into a docx recording 3 undo steps (insert
+        // "hello", splitParagraph, insert "world") instead of one, so one Ctrl+Z
+        // removes only "world" (#714).
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        type_keys(
+            &mut state,
+            &["h", "e", "l", "l", "o", "Enter", "w", "o", "r", "l", "d"],
+        );
+        assert_eq!(done_len(&state), 1);
+        let after = para_texts(&state);
+        assert_eq!(after[0], "Page 1 hello");
+        assert_eq!(after[1], "worldseed=4");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
+    }
+
+    #[test]
+    fn catches_paste_with_two_breaks_splitting_undo() {
+        // Catches: pasting `a\nb\nc` (two paragraph breaks) recording 5 undo steps
+        // instead of one, so one Ctrl+Z removes only "c" (#714).
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        type_keys(&mut state, &["a", "Enter", "b", "Enter", "c"]);
+        assert_eq!(done_len(&state), 1);
+        let pasted = para_texts(&state);
+        assert_eq!(&pasted[..3], ["Page 1 a", "b", "cseed=4"]);
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
+        state.dispatch_chrome("edit.redo").expect("redo");
+        assert_eq!(&para_texts(&state)[..3], ["Page 1 a", "b", "cseed=4"]);
+        assert_eq!(done_len(&state), 1);
+    }
+
+    #[test]
+    fn catches_lone_enter_undoing_as_more_than_one_step() {
+        // Catches: a single Enter keypress recording anything other than one undo
+        // step, and Enter at a paragraph boundary splitting the typing run (#714).
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        type_keys(&mut state, &["Enter"]);
+        assert_eq!(done_len(&state), 1);
+        assert_eq!(para_texts(&state)[0], "Page 1 ");
+        assert_eq!(para_texts(&state)[1], "seed=4");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
+
+        // Enter at the start of the paragraph: still one step, undo restores.
+        state.set_caret(0, 0);
+        type_keys(&mut state, &["Enter"]);
+        assert_eq!(done_len(&state), 1);
+        assert_eq!(para_texts(&state)[0], "");
+        assert_eq!(para_texts(&state)[1], "Page 1 seed=4");
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert!(!can_undo(&state));
     }
 }

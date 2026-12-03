@@ -65,7 +65,7 @@ echo "out=$OUT_DIR"
 # --- toolchain (thin perf.yml has no setup-* actions; install in-script like other gates) ---
 if ! command -v bun >/dev/null 2>&1; then
   echo "perf_beats_ts.sh: installing bun"
-  curl -fsSL https://bun.sh/install | bash
+  . "$(dirname "${BASH_SOURCE[0]}")/lib/install-bun.sh"
   export PATH="$HOME/.bun/bin:$PATH"
 fi
 if ! command -v rustup >/dev/null 2>&1; then

@@ -116,6 +116,240 @@ pub fn read_package_first_view(
     )
 }
 
+/// Top-level body children kept per block of the first-view cap. Non-block children (bookmark
+/// markers, proofing marks) are rare; this keeps the cap, not the cut, the limit that stops parsing.
+const PREFIX_CHILDREN_PER_BLOCK: usize = 3;
+const PREFIX_CHILDREN_SLACK: usize = 16;
+/// The trailing `w:sectPr` of any real document is far smaller than this.
+const PREFIX_TAIL_MAX: usize = 64 * 1024;
+/// Stop looking for `w:body` after this many head bytes (a namespace prefix we do not handle).
+const PREFIX_HEAD_PROBE_MAX: usize = 256 * 1024;
+
+#[derive(Debug, PartialEq, Eq)]
+enum CutScan {
+    NeedMore,
+    Cut(usize),
+    Unsupported,
+}
+
+/// Incremental scanner that finds the byte offset just after the `keep`-th direct child of
+/// `w:body`. Resumes where it stopped, so each head byte is scanned once.
+struct BodyCutScanner {
+    keep: usize,
+    pos: usize,
+    depth: usize,
+    body_depth: Option<usize>,
+    children: usize,
+}
+
+impl BodyCutScanner {
+    fn new(keep: usize) -> Self {
+        Self {
+            keep,
+            pos: 0,
+            depth: 0,
+            body_depth: None,
+            children: 0,
+        }
+    }
+
+    fn advance(&mut self, buf: &[u8]) -> CutScan {
+        loop {
+            let Some(rel) = buf[self.pos..].iter().position(|&b| b == b'<') else {
+                self.pos = buf.len();
+                return CutScan::NeedMore;
+            };
+            let lt = self.pos + rel;
+            let rest = &buf[lt..];
+            if rest.len() < 4 {
+                self.pos = lt;
+                return CutScan::NeedMore;
+            }
+            // Comments, CDATA and DOCTYPE would need their own end-of-token rules.
+            if rest[1] == b'!' {
+                return CutScan::Unsupported;
+            }
+            // End of the tag: the first `>` outside a quoted attribute value.
+            let mut quote = 0u8;
+            let mut end = None;
+            for (i, &b) in rest.iter().enumerate().skip(1) {
+                if quote != 0 {
+                    if b == quote {
+                        quote = 0;
+                    }
+                } else if b == b'"' || b == b'\'' {
+                    quote = b;
+                } else if b == b'>' {
+                    end = Some(i);
+                    break;
+                }
+            }
+            let Some(end) = end else {
+                self.pos = lt;
+                return CutScan::NeedMore;
+            };
+            let tag_end = lt + end + 1;
+            let tag = &rest[..=end];
+            self.pos = tag_end;
+            if tag[1] == b'?' {
+                continue;
+            }
+            if tag[1] == b'/' {
+                if self.depth == 0 {
+                    return CutScan::Unsupported;
+                }
+                self.depth -= 1;
+                match self.body_depth {
+                    Some(b) if self.depth == b => {
+                        self.children += 1;
+                        if self.children >= self.keep {
+                            return CutScan::Cut(tag_end);
+                        }
+                    }
+                    Some(b) if self.depth < b => return CutScan::Unsupported,
+                    _ => {}
+                }
+                continue;
+            }
+            let name_end = tag[1..]
+                .iter()
+                .position(|&b| {
+                    b == b' ' || b == b'>' || b == b'/' || b == b'\t' || b == b'\n' || b == b'\r'
+                })
+                .map_or(tag.len(), |i| i + 1);
+            let name = &tag[1..name_end];
+            let self_closing = tag[tag.len() - 2] == b'/';
+            if self.body_depth.is_none() {
+                if name == b"w:body" {
+                    if self_closing {
+                        return CutScan::Unsupported;
+                    }
+                    self.depth += 1;
+                    self.body_depth = Some(self.depth);
+                } else if !self_closing {
+                    self.depth += 1;
+                }
+                continue;
+            }
+            if self_closing {
+                if Some(self.depth) == self.body_depth {
+                    self.children += 1;
+                    if self.children >= self.keep {
+                        return CutScan::Cut(tag_end);
+                    }
+                }
+            } else {
+                self.depth += 1;
+            }
+        }
+    }
+}
+
+fn count_needle(buf: &[u8], needle: &[u8]) -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while let Some(rel) = buf[i..].iter().position(|&b| b == needle[0]) {
+        let at = i + rel;
+        if buf[at..].starts_with(needle) {
+            n += 1;
+        }
+        i = at + 1;
+    }
+    n
+}
+
+/// Head of `word/document.xml` (through the `keep`-th body child) joined to its trailing body
+/// `w:sectPr`, as a well-formed document. Streams the inflate and discards the middle, so memory
+/// and parse work follow the prefix. `Ok(None)` when the document does not qualify, in which case
+/// the caller takes the full path; a prefix is only valid when:
+/// - the body continues past the cut and the head holds no comment, CDATA or DOCTYPE,
+/// - the body's only `w:sectPr` is the last child (no mid-document sections whose properties
+///   would belong to pages we cut off),
+/// - complex fields are balanced inside the head (field results are resolved from the story).
+fn first_view_prefix(pkg: &mut Package, keep: usize) -> Result<Option<String>, OpcError> {
+    let mut head: Vec<u8> = Vec::new();
+    let mut tail: Vec<u8> = Vec::new();
+    let mut scanner = BodyCutScanner::new(keep);
+    let mut cut: Option<usize> = None;
+    let mut unsupported = false;
+    // Needles can straddle chunk boundaries: scan `carry + chunk`.
+    let mut carry: Vec<u8> = Vec::new();
+    let mut sect_pr = 0usize;
+    let mut total = 0usize;
+    const SECT: &[u8] = b"<w:sectPr";
+    let streamed = pkg.stream_part("word/document.xml", |chunk| {
+        total += chunk.len();
+        let mut window = std::mem::take(&mut carry);
+        window.extend_from_slice(chunk);
+        sect_pr += count_needle(&window, SECT);
+        let keep_from = window.len().saturating_sub(SECT.len() - 1);
+        carry = window[keep_from..].to_vec();
+        tail.extend_from_slice(chunk);
+        if tail.len() > PREFIX_TAIL_MAX * 2 {
+            tail.drain(..tail.len() - PREFIX_TAIL_MAX);
+        }
+        if cut.is_none() {
+            head.extend_from_slice(chunk);
+            match scanner.advance(&head) {
+                CutScan::Cut(at) => cut = Some(at),
+                CutScan::Unsupported => unsupported = true,
+                CutScan::NeedMore => {
+                    if scanner.body_depth.is_none() && head.len() > PREFIX_HEAD_PROBE_MAX {
+                        unsupported = true;
+                    }
+                }
+            }
+        }
+        !unsupported
+    })?;
+    let (Some(_), Some(cut), false) = (streamed, cut, unsupported) else {
+        return Ok(None);
+    };
+    // A sectPr in the cut-off body or in the head means section breaks: not a prefix candidate.
+    if sect_pr != 1 {
+        return Ok(None);
+    }
+    head.truncate(cut);
+    let begin = count_needle(&head, b"w:fldCharType=\"begin\"");
+    let end = count_needle(&head, b"w:fldCharType=\"end\"");
+    if begin != end {
+        return Ok(None);
+    }
+    let Some(sect_at) = tail.windows(SECT.len()).rposition(|w| w == SECT) else {
+        return Ok(None);
+    };
+    // The sectPr must lie after the cut, or the head already contains it.
+    if total - tail.len() + sect_at < cut {
+        return Ok(None);
+    }
+    let Ok(tail_xml) = std::str::from_utf8(&tail[sect_at..]) else {
+        return Ok(None);
+    };
+    let after_sect = if let Some(open_end) = tail_xml.find('>') {
+        if tail_xml.as_bytes()[open_end - 1] == b'/' {
+            &tail_xml[open_end + 1..]
+        } else if let Some(close) = tail_xml.find("</w:sectPr>") {
+            &tail_xml[close + "</w:sectPr>".len()..]
+        } else {
+            return Ok(None);
+        }
+    } else {
+        return Ok(None);
+    };
+    let closers: String = after_sect.split_whitespace().collect();
+    if closers != "</w:body></w:document>" {
+        return Ok(None);
+    }
+    let Ok(head_xml) = std::str::from_utf8(&head) else {
+        return Ok(None);
+    };
+    let head_xml = head_xml.strip_prefix('\u{feff}').unwrap_or(head_xml);
+    let mut xml = String::with_capacity(head_xml.len() + tail_xml.len());
+    xml.push_str(head_xml);
+    xml.push_str(tail_xml);
+    Ok(Some(xml))
+}
+
 #[inline(never)]
 pub fn read_package_with_opts(
     bytes: &[u8],
@@ -143,12 +377,39 @@ pub fn read_package_with_opts(
         }
     }
     .to_string();
-    let doc_xml = pkg
-        .take_text("word/document.xml")?
-        .ok_or_else(|| OpcError::MissingPart {
-            name: "word/document.xml".into(),
-        })?;
-    let mut document = parse_xml_str(&doc_xml)?;
+    // First view (a block cap is set): stream-inflate document.xml without building a DOM for the
+    // whole body and parse only the head plus the closing sectPr (O(prefix) parse, not O(document)).
+    // `None` means the document does not qualify (see `first_view_prefix`); it takes the full path.
+    let prefix = match opts.max_blocks {
+        Some(cap) => first_view_prefix(
+            &mut pkg,
+            cap.saturating_mul(PREFIX_CHILDREN_PER_BLOCK) + PREFIX_CHILDREN_SLACK,
+        )?,
+        None => None,
+    };
+    let mut prefix_mode = false;
+    let mut doc_xml = String::new();
+    let mut document = None;
+    if let Some(prefix_xml) = prefix {
+        // A malformed prefix is not an error of the document: the full path below re-reads the
+        // whole part and reports any real parse failure itself.
+        if let Ok(parsed) = parse_xml_str(&prefix_xml) {
+            prefix_mode = true;
+            doc_xml = prefix_xml;
+            document = Some(parsed);
+        }
+    }
+    let mut document = match document {
+        Some(d) => d,
+        None => {
+            doc_xml = pkg
+                .take_text("word/document.xml")?
+                .ok_or_else(|| OpcError::MissingPart {
+                    name: "word/document.xml".into(),
+                })?;
+            parse_xml_str(&doc_xml)?
+        }
+    };
     let mut warnings = warnings_for(&document);
     let has_numbering = !by_name_w(&document.root, "numPr").is_empty();
     let body = first_body_mut(&mut document.root).ok_or_else(|| OpcError::MissingPart {
@@ -184,6 +445,12 @@ pub fn read_package_with_opts(
     }
     .parse_container_consuming(body, opts.max_hard_page_breaks, opts.max_blocks);
     nitro_xml_opc::opc::cancel::checkpoint()?;
+    let mut parse_stats = parse_stats;
+    if prefix_mode && !parse_stats.body_truncated {
+        // The prefix ran out before the cap; the real body continues past the cut.
+        parse_stats.body_truncated = true;
+        parse_stats.truncated_by_block_cap = true;
+    }
 
     let settings_xml = pkg.take_text("word/settings.xml")?;
 
@@ -376,7 +643,8 @@ pub fn read_package_with_opts(
         track_formatting,
         track_moves,
         media_part_names: image_part_names.into_iter().collect(),
-        source_document_xml: Some(doc_xml),
+        // A prefix is not the document: the editor re-reads the part when it needs the source.
+        source_document_xml: if prefix_mode { None } else { Some(doc_xml) },
     };
 
     // Layout labels need title / undrawn family; full chartSpace parse is #28.
@@ -1046,5 +1314,142 @@ mod tests {
         )
         .expect("host without zip bytes when xml cached");
         assert_eq!(host.source_document_xml, xml);
+    }
+
+    fn scan_all(xml: &str, keep: usize, step: usize) -> CutScan {
+        // Feed the scanner `step` bytes at a time, like inflate chunks.
+        let bytes = xml.as_bytes();
+        let mut scanner = BodyCutScanner::new(keep);
+        let mut end = 0;
+        loop {
+            end = (end + step).min(bytes.len());
+            match scanner.advance(&bytes[..end]) {
+                CutScan::NeedMore if end < bytes.len() => {}
+                other => return other,
+            }
+        }
+    }
+
+    #[test]
+    fn body_cut_scanner_cuts_after_the_nth_child_whatever_the_chunking() {
+        // Catches: a first-view prefix cut inside a paragraph (a '>' in an attribute value, a
+        // self-closing child, or a tag split across inflate chunks miscounted as a child boundary).
+        let xml = concat!(
+            r#"<?xml version="1.0"?><w:document xmlns:w="w"><w:body>"#,
+            r#"<w:p w:rsidR="a>b"><w:r><w:t>one</w:t></w:r></w:p>"#,
+            r#"<w:bookmarkStart w:id="0" w:name="x"/>"#,
+            r#"<w:p><w:pPr/><w:r><w:t>three</w:t></w:r></w:p>"#,
+            r#"<w:p><w:r><w:t>four</w:t></w:r></w:p>"#,
+            r#"<w:sectPr/></w:body></w:document>"#,
+        );
+        let third_end =
+            xml.find("three</w:t></w:r></w:p>").unwrap() + "three</w:t></w:r></w:p>".len();
+        for step in [1, 3, 7, 64, xml.len()] {
+            assert_eq!(
+                scan_all(xml, 3, step),
+                CutScan::Cut(third_end),
+                "step {step}"
+            );
+        }
+        // Fewer children than asked for: the body ends first, so there is nothing to cut.
+        assert_eq!(scan_all(xml, 9, 5), CutScan::Unsupported);
+        // Comments need their own end-of-token rules: refuse rather than guess.
+        let commented = xml.replace("<w:bookmarkStart", "<!-- c --><w:bookmarkStart");
+        assert_eq!(scan_all(&commented, 3, 11), CutScan::Unsupported);
+    }
+
+    #[test]
+    fn first_view_prefix_parses_the_same_head_as_the_full_body() {
+        // Catches: the O(prefix) first-view open diverging from a full-DOM open, i.e. different
+        // blocks, ids, page geometry or sections on the first screenful, or a document with
+        // mid-body section breaks wrongly taking the prefix path.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
+        let mut prefix_used = 0;
+        let mut fallback_used = 0;
+        for dir in ["real/docx", "generated/docx"] {
+            let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+                continue;
+            };
+            let mut paths: Vec<_> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "docx"))
+                .collect();
+            paths.sort();
+            for path in paths {
+                let bytes = std::fs::read(&path).expect("fixture");
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let Ok((full, _)) = read_package_with_opts(&bytes, BodyViewOpts::default()) else {
+                    continue;
+                };
+                let (first, stats) = read_package_first_view(&bytes, usize::MAX, Some(10))
+                    .unwrap_or_else(|e| panic!("{name}: first view failed: {e}"));
+                let parsed = stats.blocks_parsed.min(first.model.blocks.len());
+                assert_eq!(
+                    first.model.blocks[..parsed],
+                    full.model.blocks[..parsed],
+                    "{name}: first-view blocks"
+                );
+                assert_eq!(first.model.page, full.model.page, "{name}: page geometry");
+                // `endsAtBlockId` is the last parsed block, which differs for any truncated open.
+                let strip = |sections: &Option<Vec<Value>>| {
+                    let mut v = sections.clone();
+                    for s in v.iter_mut().flatten() {
+                        if let Some(o) = s.as_object_mut() {
+                            o.remove("endsAtBlockId");
+                        }
+                    }
+                    v
+                };
+                // Sections are derived positionally from parsed blocks (parse_raw_sections
+                // only emits a section whose paragraph was parsed), so a truncated first
+                // view can only know the sections covering the parsed head plus the trailing
+                // one. Compare exactly those: the full sections whose end block was parsed,
+                // plus the trailing section (same sectPr element in both models). Sections
+                // past the cut arrive with flush_pending_body; final equality is guarded by
+                // block_capped_first_view_converges_to_full_model.
+                let parsed_ids: std::collections::HashSet<&str> = first.model.blocks[..parsed]
+                    .iter()
+                    .filter_map(|b| b.get("id").and_then(|v| v.as_str()))
+                    .collect();
+                let mut expected: Vec<Value> = full
+                    .model
+                    .sections
+                    .clone()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|s| {
+                        s.get("endsAtBlockId")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|id| parsed_ids.contains(id))
+                    })
+                    .collect();
+                if let Some(last) = full.model.sections.clone().unwrap_or_default().last() {
+                    // The trailing section only exists in the first view when at least one
+                    // block was parsed to anchor it (parse_raw_sections needs blocks.last()).
+                    if !first.model.blocks.is_empty() && !expected.iter().any(|s| s == last) {
+                        expected.push(last.clone());
+                    }
+                }
+                assert_eq!(
+                    strip(&first.model.sections),
+                    strip(&Some(expected)),
+                    "{name}: sections"
+                );
+                if full.model.blocks.len() > parsed {
+                    assert!(stats.body_truncated, "{name}: truncation not reported");
+                }
+                if first.model.source_document_xml.is_none() {
+                    prefix_used += 1;
+                } else {
+                    fallback_used += 1;
+                }
+            }
+        }
+        assert!(prefix_used > 0, "no fixture exercised the prefix path");
+        assert!(
+            fallback_used > 0,
+            "no fixture exercised the full-DOM fallback"
+        );
     }
 }

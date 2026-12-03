@@ -24,7 +24,7 @@ const viewer = ref(null); // template ref exposes the handle: viewer.value.save(
 | `mode` | `"embedded"` (default) or `"full"` |
 | `theme` | Preset name or `--nx-*` token map; kept in sync on change |
 
-Events: `ready(el)`, `error(NitroError)`, `change(bytes)` (save), `dirty-change(dirty)`, `hyperlink({href,text})`, `mode-change({readonly})`, `command` (dormant until the element ships `nitro-command`, #590).
+Events: `ready(el)`, `error(NitroError)`, `change(bytes)` (save), `edit(NitroEditEvent)` (debounced `nitro-edit`), `dirty-change(dirty)`, `hyperlink({href,text})`, `mode-change({readonly})`, `command` (dormant until the element ships `nitro-command`, #590).
 
 Handle (template ref): `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`. Calls before the document is open reject with `code: "NITRO_NOT_READY"`.
 

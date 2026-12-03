@@ -66,7 +66,7 @@ export const NitroViewer = defineComponent({
     theme: { type: [String, Object] as PropType<Theme>, default: undefined },
   },
   emits: [
-    "ready", "error", "change", "dirty-change", "hyperlink", "mode-change",
+    "ready", "error", "change", "edit", "dirty-change", "hyperlink", "mode-change",
     // Dormant until the element ships `nitro-command` (#590).
     "command",
   ],
@@ -119,6 +119,7 @@ export const NitroViewer = defineComponent({
         node.style.height = "100%";
         node.style.minHeight = "320px";
         node.addEventListener("nitro-save", (ev) => emit("change", (ev as CustomEvent<Uint8Array>).detail));
+        node.addEventListener("nitro-edit", (ev) => emit("edit", (ev as CustomEvent).detail));
         node.addEventListener("error", (ev) => report((ev as unknown as CustomEvent<Error>).detail));
         node.addEventListener("nitro-change", (ev) => emit("dirty-change", (ev as CustomEvent<{ dirty: boolean }>).detail.dirty));
         node.addEventListener("nitro-hyperlink", (ev) => emit("hyperlink", (ev as CustomEvent).detail));

@@ -260,6 +260,7 @@ mod tests {
                 source_slide_id: None,
                 layout_target: None,
             }],
+            new_slide_template: None,
             dirty_parts: Default::default(),
             structure_dirty: false,
         };
@@ -286,6 +287,36 @@ mod tests {
         assert!(editor.handle_shortcut(&ev, false));
         assert_eq!(editor.session.host.slides[0].elements.len(), 1);
         assert_eq!(editor.session.host.slides[0].elements[0].id, "el-a");
+    }
+
+    #[test]
+    fn catches_ctrl_m_new_slide_and_ctrl_d_duplicate_via_shortcut() {
+        // Catches: Ctrl+M / Ctrl+D mapped in the shortcut table but never reaching
+        // dispatch (insert.slide / home.duplicate) through the editor API (#527).
+        let mut editor = stub_editor();
+        let new_slide = KeyEvent {
+            key: "m".into(),
+            code: Some("KeyM".into()),
+            ctrl: true,
+            meta: false,
+            shift: false,
+            alt: false,
+        };
+        assert!(editor.handle_shortcut(&new_slide, false));
+        assert_eq!(editor.slide_count(), 2);
+        assert_eq!(editor.selection.slide_index, 1);
+        editor.set_slide(0).expect("back to slide 1");
+        editor.select_elements(vec!["el-a".into()]);
+        let dup = KeyEvent {
+            key: "d".into(),
+            code: Some("KeyD".into()),
+            ctrl: true,
+            meta: false,
+            shift: false,
+            alt: false,
+        };
+        assert!(editor.handle_shortcut(&dup, false));
+        assert_eq!(editor.session.host.slides[0].elements.len(), 2);
     }
 
     #[test]

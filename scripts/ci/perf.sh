@@ -41,7 +41,7 @@ echo "out=$OUT_DIR"
 # Install bun once so the first format doesn't pay install under set -e races.
 if ! command -v bun >/dev/null 2>&1; then
   echo "perf.sh: installing bun"
-  curl -fsSL https://bun.sh/install | bash
+  . "$(dirname "${BASH_SOURCE[0]}")/lib/install-bun.sh"
   export PATH="$HOME/.bun/bin:$PATH"
 fi
 if ! command -v rustup >/dev/null 2>&1; then

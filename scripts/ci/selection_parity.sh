@@ -19,7 +19,7 @@ export SELECTION_BROWSERS="${SELECTION_BROWSERS:-chromium,webkit,firefox}"
 export PATH="$HOME/.cargo/bin:$HOME/.bun/bin:$PATH"
 
 if ! command -v bun >/dev/null 2>&1; then
-  curl -fsSL https://bun.sh/install | bash
+  . "$(dirname "${BASH_SOURCE[0]}")/lib/install-bun.sh"
   export PATH="$HOME/.bun/bin:$PATH"
 fi
 

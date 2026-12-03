@@ -9,11 +9,11 @@
 // paragraph space before and after, paragraph shading, paragraph bottom, top, left, and right borders, double, dashed, and dotted bottom borders, page break before,
 // hanging indent, first-line indent, double underline, all caps, hidden text, script, font name,
 // Word bullets, insert shape, duplicate,
-// delete, z-order (one step and all the way), shape fill, outline, dashed outline, and slide layout are listed
+// delete, align and distribute, z-order (one step and all the way), shape fill, outline, dashed outline, and slide layout are listed
 // only after they change the saved package.
 //   i icon · l label · t tooltip · o op · a op arg · x op sent while pressed · p toggle · n tab step
 //   c editor cmd id · d diagnostics toggle · s slide-pane toggle (host) · v slide view (host: normal | sorter) · m dropdown entries · r readout
-//   g group caption · big: large buttons · rows: stacked small buttons · sm: small button style
+//   g group caption · big: large buttons · rows: stacked small buttons · sm: small button style · gal: named style-gallery tile (label shown, previewed in that style)
 const it = (c, i, l, t, extra) => ({ c, i, l, t: t || l, ...extra });
 
 const nav = (unit) => ({
@@ -57,17 +57,29 @@ const arrange = {
       it("home.send-backward", "back", "Send Backward"),
       it("home.bring-to-front", "front", "Bring to Front"),
       it("home.send-to-back", "toBack", "Send to Back"),
+      menu("alignLeft", "Align", [
+        it("arrange.align-left", "alignLeft", "Align Left", "Align the selected shapes to the left edge"),
+        it("arrange.align-center", "alignCenter", "Align Center", "Align the selected shapes to their horizontal centre"),
+        it("arrange.align-right", "alignRight", "Align Right", "Align the selected shapes to the right edge"),
+        it("arrange.align-top", "alignTop", "Align Top", "Align the selected shapes to the top edge"),
+        it("arrange.align-middle", "alignMiddle", "Align Middle", "Align the selected shapes to their vertical middle"),
+        it("arrange.align-bottom", "alignBottom", "Align Bottom", "Align the selected shapes to the bottom edge"),
+        it("arrange.distribute-horizontal", "distributeH", "Distribute Horizontally", "Space the selected shapes evenly across"),
+        it("arrange.distribute-vertical", "distributeV", "Distribute Vertically", "Space the selected shapes evenly down"),
+        it("arrange.align-to-slide", "slide", "Align to Slide", "Align and distribute relative to the slide"),
+        it("arrange.align-to-selection", "alignSel", "Align Selected Objects", "Align and distribute relative to the selection"),
+      ], "Align and distribute shapes"),
     ],
   ],
 };
 const wordStyles = {
   g: "Styles",
   rows: [[
-    it("home.style-normal", "style", "Normal"),
-    it("home.style-title", "style", "Title"),
-    it("home.style-heading-1", "style", "Heading 1"),
-    it("home.style-heading-2", "style", "Heading 2"),
-    it("home.style-heading-3", "style", "Heading 3"),
+    it("home.style-normal", "style", "Normal", "Normal", { gal: "normal" }),
+    it("home.style-title", "style", "Title", "Title", { gal: "title" }),
+    it("home.style-heading-1", "style", "Heading 1", "Heading 1", { gal: "h1" }),
+    it("home.style-heading-2", "style", "Heading 2", "Heading 2", { gal: "h2" }),
+    it("home.style-heading-3", "style", "Heading 3", "Heading 3", { gal: "h3" }),
   ]],
 };
 const copy = { i: "copy", l: "Copy", t: "Copy (Ctrl+C)", o: "copy" };
@@ -237,6 +249,7 @@ const view = (format) => [
   {
     g: "Show",
     big: [
+      ...(format === "docx" ? [{ i: "navPane", l: "Navigation", t: "Show or hide the Navigation pane (Ctrl+F)", p: 1, nv: 1 }] : []),
       ...(format === "pptx" ? [{ i: "slides", l: "Slide pane", t: "Show or hide the slide pane", s: 1, p: 1 }] : []),
       { i: "diag", l: "Diagnostics", t: "Show or hide load diagnostics", o: "diagnostics-toggle", p: 1, d: 1 },
     ],
@@ -277,7 +290,17 @@ const XLSX_INSERT = [
 ];
 
 /** Conditional Formatting presets (`home.cf-*`): each writes a real `cfRule` over the selection. */
-const CF_PRESETS = [
+export const CF_PRESETS = [
+  // Highlight Cells Rules that prompt for their value. These are loader-handled
+  // dialog openers, not engine commands: they carry `o` (like Find's `find-open`)
+  // instead of `c`, so ribbon-edit.test.mjs correctly skips them in its
+  // "every bound id is mapped in the engine" check; the click opens the dialog,
+  // which then sends a mapped `home.cf-rule:<json>` id (Part of #618).
+  { i: "condFormat", l: "Greater Than…", t: "Greater Than…", o: "cf-gt", cf: "greaterThan" },
+  { i: "condFormat", l: "Less Than…", t: "Less Than…", o: "cf-lt", cf: "lessThan" },
+  { i: "condFormat", l: "Between…", t: "Between…", o: "cf-between", cf: "between" },
+  { i: "condFormat", l: "Equal To…", t: "Equal To…", o: "cf-eq", cf: "equal" },
+  { i: "condFormat", l: "Text That Contains…", t: "Text That Contains…", o: "cf-text", cf: "containsText" },
   it("home.cf-top10-items", "condFormat", "Top 10 Items"),
   it("home.cf-top10-percent", "condFormat", "Top 10 %"),
   it("home.cf-bottom10-items", "condFormat", "Bottom 10 Items"),
@@ -312,6 +335,7 @@ const CF_PRESETS = [
   it("home.cf-icons-5arrows", "condFormat", "Icon Set: 5 Arrows"),
   it("home.cf-icons-5rating", "condFormat", "Icon Set: 5 Ratings"),
   it("home.cf-icons-5quarters", "condFormat", "Icon Set: 5 Quarters"),
+  { i: "condFormat", l: "New Rule…", t: "New Rule…", o: "cf-new-rule", cf: "new" },
   it("home.cf-clear-selection", "condFormat", "Clear Rules from Selected Cells"),
   it("home.cf-clear-sheet", "condFormat", "Clear Rules from Entire Sheet"),
 ];

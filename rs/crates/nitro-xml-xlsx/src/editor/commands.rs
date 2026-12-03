@@ -153,6 +153,19 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         _ => {}
     }
 
+    // `home.cf-rule:<json>`: a value-based highlight rule from the dialog (kind, values, style).
+    if let Some(rule) = id.strip_prefix("home.cf-rule:") {
+        return match serde_json::from_str::<Value>(rule) {
+            Ok(rule) => op(
+                "addConditionalFormat",
+                json!({ "sheet": target.sheet, "range": cf_range(target), "rule": rule }),
+                false,
+                "Conditional Formatting",
+            ),
+            Err(_) => MappedCommand::Unmapped,
+        };
+    }
+
     match id {
         "home.cf-clear-selection" => {
             return op(

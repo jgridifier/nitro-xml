@@ -56,6 +56,13 @@ pub struct XlsxHost {
     pub cf_base: BTreeMap<u32, Vec<crate::model::ConditionalFormat>>,
     /// Authored conditional-format edits per sheet id, applied over `cf_base` and at save.
     pub cf_ops: BTreeMap<u32, Vec<CfOp>>,
+    /// Tab colours set this session, by sheet id: `Some("RRGGBB")` sets, `None` clears (#684).
+    pub tab_color_edits: BTreeMap<u32, Option<String>>,
+    /// Sheet renames this session `(old, new)`, in order. Chart parts and carried hyperlinks are
+    /// rewritten from the source at save; the list is part of the undo snapshot (#684).
+    pub sheet_renames: Vec<(String, String)>,
+    /// Tab colours as read from the file (`RRGGBB`, by sheet id): Duplicate inherits them.
+    pub tab_color_base: BTreeMap<u32, String>,
     /// Parsed references per formula text, for the stale scan.
     ref_cache: crate::write::RefCache,
 }
@@ -117,6 +124,9 @@ impl XlsxHost {
             axis_shifts: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
+            tab_color_edits: BTreeMap::new(),
+            sheet_renames: Vec::new(),
+            tab_color_base: BTreeMap::new(),
             ref_cache: Default::default(),
         })
     }
@@ -144,6 +154,9 @@ impl XlsxHost {
             axis_shifts: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
+            tab_color_edits: BTreeMap::new(),
+            sheet_renames: Vec::new(),
+            tab_color_base: BTreeMap::new(),
             ref_cache: Default::default(),
         })
     }
@@ -682,6 +695,8 @@ impl XlsxHost {
             "cfOps": self.cf_ops_json(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
+            "sheetRenames": self.sheet_renames.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
+            "tabColors": self.tab_color_edits.iter().map(|(id, c)| (id.to_string(), json!(c))).collect::<Map<_, _>>(),
             "definedNames": self.workbook.defined_names.iter().map(|n| n.to_json()).collect::<Vec<_>>(),
             "sheets": self.sheets.iter().map(|sh| {
                 json!({
@@ -734,6 +749,29 @@ impl XlsxHost {
         if let Some(a) = v.get("activeSheet").and_then(|x| x.as_u64()) {
             self.workbook.active_sheet = a as u32;
         }
+        self.sheet_renames = v
+            .get("sheetRenames")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| {
+                        Some((
+                            p.get(0)?.as_str()?.to_owned(),
+                            p.get(1)?.as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.tab_color_edits = v
+            .get("tabColors")
+            .and_then(|x| x.as_object())
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, c)| Some((k.parse().ok()?, c.as_str().map(str::to_owned))))
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(names) = v.get("definedNames").and_then(|x| x.as_array()) {
             self.workbook.defined_names = names
                 .iter()

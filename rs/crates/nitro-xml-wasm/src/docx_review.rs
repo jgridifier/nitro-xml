@@ -106,7 +106,50 @@ pub(crate) fn change_sites(blocks: &[Value]) -> Vec<ChangeSite> {
     out
 }
 
+/// ISO 8601 UTC without milliseconds, as Word writes `w:date`.
+fn now_iso() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let s: String = js_sys::Date::new_0().to_iso_string().into();
+        format!("{}Z", &s[..19.min(s.len())])
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        "2026-01-01T00:00:00Z".to_owned()
+    }
+}
+
 impl DocxState {
+    pub(crate) fn tracking_on(&self) -> bool {
+        self.edit
+            .as_ref()
+            .is_some_and(|e| e.session.host.tracking.is_some())
+    }
+
+    /// Re-stamp the tracked-edit date before an edit (the core has no clock).
+    pub(crate) fn stamp_track_date(&mut self) {
+        if let Some(t) = self
+            .edit
+            .as_mut()
+            .and_then(|e| e.session.host.tracking.as_mut())
+        {
+            t.date = now_iso();
+        }
+    }
+
+    fn set_tracking(&mut self, on: bool) -> Result<OfficeEffect, String> {
+        let author = if self.review_author.is_empty() {
+            "Author".to_owned()
+        } else {
+            self.review_author.clone()
+        };
+        let edit = self.edit.as_mut().ok_or("no edit session")?;
+        edit.session.host.tracking = on.then(|| nitro_xml_docx::edit::host::Tracking {
+            author,
+            date: now_iso(),
+        });
+        Ok(OfficeEffect::Applied)
+    }
     /// `review.*` chrome commands. `None` when `id` is not a review command.
     pub(crate) fn dispatch_review(&mut self, id: &str) -> Option<Result<OfficeEffect, String>> {
         let mode = match id {
@@ -120,6 +163,26 @@ impl DocxState {
             self.session.review_mode = mode;
             self.session.review_markup = true;
             return Some(Ok(OfficeEffect::Applied));
+        }
+        if let Some(name) = id.strip_prefix("review.author=") {
+            self.review_author = name.to_owned();
+            if let Some(t) = self
+                .edit
+                .as_mut()
+                .and_then(|e| e.session.host.tracking.as_mut())
+            {
+                t.author = name.to_owned();
+            }
+            return Some(Ok(OfficeEffect::Applied));
+        }
+        let track = match id {
+            "review.track-on" => Some(true),
+            "review.track-off" => Some(false),
+            "review.track-toggle" => Some(!self.tracking_on()),
+            _ => None,
+        };
+        if let Some(on) = track {
+            return Some(self.set_tracking(on));
         }
         Some(match id {
             "review.accept-all" => self.resolve_all("acceptAllRevisions", true),
@@ -378,5 +441,77 @@ mod tests {
             .dispatch_chrome("review.accept-all")
             .expect("accept all");
         assert!(state.sites().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tracked_tests {
+    use super::*;
+    use std::path::Path;
+
+    fn flat_doc() -> (DocxState, Vec<u8>) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/pages_10.docx");
+        let bytes = std::fs::read(path).expect("pages_10.docx");
+        let mut state = DocxState::open(&bytes).expect("open");
+        state.ensure_edit(&bytes).expect("edit");
+        (state, bytes)
+    }
+
+    #[test]
+    fn catches_tracked_typing_and_delete_not_writing_ins_del_that_reopen_as_changes() {
+        // Catches: Track Changes typing/deleting rewriting the text silently instead of writing w:ins / w:del that Word shows as redlines.
+        let (mut state, bytes) = flat_doc();
+        state.dispatch_chrome("review.author=Ada").unwrap();
+        state.dispatch_chrome("review.track-on").unwrap();
+        state.set_caret(0, 4);
+        for k in ["X", "Y"] {
+            state.type_key(k, false, false, false, false).unwrap();
+        }
+        state
+            .type_key("Backspace", false, false, false, false)
+            .unwrap();
+        state
+            .type_key("Delete", false, false, false, false)
+            .unwrap();
+        let sites = state.sites();
+        assert!(sites.len() >= 2, "an insertion and a deletion: {sites:?}");
+        let saved = state.save_bytes(&bytes).expect("tracked edits must save");
+        let reopened = DocxState::open(&saved).expect("reopen");
+        let revs = change_sites(&reopened.session.model.blocks);
+        assert!(!revs.is_empty(), "saved file carries w:ins / w:del");
+        let p0 = &reopened.session.model.blocks[0];
+        let kinds: Vec<_> = p0["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["revision"]["kind"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            kinds.contains(&"insert".to_string()) && kinds.contains(&"delete".to_string()),
+            "{kinds:?}"
+        );
+        assert_eq!(
+            p0["runs"][1]["revision"]["author"]
+                .as_str()
+                .or(p0["runs"][0]["revision"]["author"].as_str()),
+            Some("Ada")
+        );
+    }
+
+    #[test]
+    fn catches_tracked_edit_taking_more_than_one_undo_step_per_keystroke_group() {
+        // Catches: undoing a tracked typing burst leaving part of the insertion behind.
+        let (mut state, _) = flat_doc();
+        state.dispatch_chrome("review.track-on").unwrap();
+        state.set_caret(0, 4);
+        for k in ["a", "b", "c"] {
+            state.type_key(k, false, false, false, false).unwrap();
+        }
+        state.dispatch_chrome("edit.undo").unwrap();
+        assert!(
+            state.sites().is_empty(),
+            "one undo removes the whole typed burst"
+        );
     }
 }

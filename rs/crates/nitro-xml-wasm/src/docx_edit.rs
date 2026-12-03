@@ -80,6 +80,7 @@ impl DocxState {
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
+        self.stamp_track_date();
         if let Some(r) = self.dispatch_review(id) {
             return r;
         }
@@ -162,6 +163,7 @@ impl DocxState {
     }
 
     fn apply_edit_spec(&mut self, spec: &str) -> Result<OfficeEffect, String> {
+        self.stamp_track_date();
         let v: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
         let command = v
             .get("command")
@@ -195,6 +197,7 @@ impl DocxState {
         alt: bool,
         shift: bool,
     ) -> Result<KeyOutcome, String> {
+        self.stamp_track_date();
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
         let known = printable
             || matches!(
@@ -288,7 +291,15 @@ impl DocxState {
                     "command": "deleteText", "blockIndex": bi,
                     "start": off, "end": next_boundary(&text, off),
                 })),
-                (bi, off),
+                // Tracked: the text stays (struck through), so the caret steps over it.
+                (
+                    bi,
+                    if self.tracking_on() {
+                        next_boundary(&text, off)
+                    } else {
+                        off
+                    },
+                ),
             ),
             "Delete" => match next_para(self) {
                 Some(_) => (
@@ -526,6 +537,7 @@ impl DocxState {
         start: (&str, usize, usize),
         end: (&str, usize, usize),
     ) -> Option<serde_json::Value> {
+        self.stamp_track_date();
         let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
         let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
         // Normalise direction: from < to
@@ -626,6 +638,7 @@ impl DocxState {
         let edit = self.edit.take();
         let typing = self.typing.take();
         let clip = self.text_clip.clone();
+        let author = self.review_author.clone();
         let opened = Self::open(&bytes);
         let mut next = match opened {
             Ok(state) => state,
@@ -645,6 +658,7 @@ impl DocxState {
         next.edit = edit;
         next.typing = typing;
         next.text_clip = clip;
+        next.review_author = author;
         next.zoom = zoom;
         let n = next.page_count();
         if n > 0 {

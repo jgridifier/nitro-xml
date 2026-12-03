@@ -71,31 +71,40 @@ pub fn write_paragraph(
             .get(i)
             .and_then(|s| s.element.as_ref())
             .or_else(|| slots.first().and_then(|s| s.element.as_ref()));
-        new_runs.push(create_run(run, base_run, old));
+        let created = create_run(run, base_run, old);
+        new_runs.push(
+            match (
+                run.get("revision"),
+                base_run.and_then(|b| b.get("revision")),
+            ) {
+                (Some(now), prior) if prior != Some(now) => {
+                    super::run::wrap_tracked_run(run, created)
+                }
+                _ => created,
+            },
+        );
     }
 
     let indices = replaceable_inline_indices(&out);
-    for (child_idx, run_el) in indices.iter().zip(new_runs.iter()) {
-        if *child_idx < out.children.len() {
+    if new_runs.len() == indices.len() {
+        for (child_idx, run_el) in indices.iter().zip(new_runs.iter()) {
             out.children[*child_idx] = Node::Element(run_el.clone());
         }
-    }
-    if new_runs.len() > indices.len() {
-        let insert_at = out
-            .children
-            .iter()
-            .position(|n| matches!(n, Node::Element(e) if e.local == "pPr"))
-            .map(|i| i + 1)
-            .unwrap_or(0)
-            + indices.len();
-        for run in new_runs.iter().skip(indices.len()) {
-            out.children.insert(insert_at, Node::Element(run.clone()));
+    } else {
+        // The run count changed (split by typing, or a tracked edit): lay the new runs out in
+        // order where the first old run sat, after `pPr` when there was none.
+        let at = indices.first().copied().unwrap_or_else(|| {
+            out.children
+                .iter()
+                .position(|n| matches!(n, Node::Element(e) if e.local == "pPr"))
+                .map(|i| i + 1)
+                .unwrap_or(0)
+        });
+        for idx in indices.iter().rev() {
+            out.children.remove(*idx);
         }
-    } else if new_runs.len() < indices.len() {
-        for extra in indices.iter().skip(new_runs.len()) {
-            if *extra < out.children.len() {
-                out.children.remove(*extra);
-            }
+        for (k, run_el) in new_runs.iter().enumerate() {
+            out.children.insert(at + k, Node::Element(run_el.clone()));
         }
     }
 

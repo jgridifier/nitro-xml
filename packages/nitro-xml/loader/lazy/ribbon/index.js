@@ -123,7 +123,7 @@ ${
 ${o.format === "xlsx" && full ? `<div class="shbar" hidden><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div><button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
 ${
   full
-    ? `<div class="sb"><span data-pos></span><span data-find></span><span class="grow"></span>
+    ? `<div class="sb"><span data-pos></span><span data-find></span><span data-track></span><span class="grow"></span>
 ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
 <input type="range" min="10" max="400" step="10" value="100" aria-label="Zoom" />
@@ -175,7 +175,10 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       // A document swapped under the call is re-armed by its own signal; anything else is real.
       if (!/disposed/.test(String(e && e.message))) o.el._emitError && o.el._emitError(e);
     });
-  if (o.format === "docx" && edit) o.el.addEventListener("nitro-parse-complete", showRedlines);
+  if (o.format === "docx" && edit) {
+    o.el.addEventListener("nitro-parse-complete", showRedlines);
+    o.el.addEventListener("nitro-track-changes", () => sync());
+  }
   function sync() {
     // Read-only viewers are ready once a page has painted; editors unlock on `nitro-parse-complete`.
     if (o.format === "docx" && !edit && o.el._d && o.el._d !== reviewDoc && o.el.shadowRoot?.querySelector(".dve-print-line")) {
@@ -205,7 +208,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
         const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
         dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
-      } else if (it.rv) on = it.rv === reviewView;
+      } else if (it.tc) on = !!o.el._tc;
+      else if (it.rv) on = it.rv === reviewView;
       else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
       else if (it.s) {
@@ -222,6 +226,7 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     }
     for (const g of $$(".rg")) g.hidden = !g.querySelector(".rb:not([hidden]), .rd:not([hidden])");
     $("[data-pos]").textContent = tb.length ? `${app.unit} ${at + 1} of ${tb.length}` : "";
+    $("[data-track]").textContent = o.el._tc ? "Track Changes: On" : "";
     $("[data-find]").textContent = findOpen ? (q(".fs") || {}).textContent || "" : "";
     $(".sb input").value = zoom;
     $(".sb .zl").textContent = zoomTxt;
@@ -312,6 +317,7 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
+      if (it.tc) return void ((o.el.trackChanges = !o.el.trackChanges), sync());
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
       if (it.v) return setView(it.v);

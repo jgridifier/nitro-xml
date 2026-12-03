@@ -482,6 +482,7 @@ export function tabsFor(format, unit, edit) {
                 {
                   g: "Tracking",
                   big: [
+                    { i: "trackChanges", l: "Track Changes", t: "Record typing and deleting as tracked changes", tc: 1, p: 1 },
                     it("review.view-all", "markupAll", "All Markup", "Show insertions and deletions in each reviewer's colour"),
                     it("review.view-simple", "markupSimple", "Simple Markup", "Show the final text with a bar beside changed lines"),
                     it("review.view-final", "markupNone", "No Markup", "Show the final text with every change applied"),

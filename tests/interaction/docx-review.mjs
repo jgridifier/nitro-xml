@@ -26,6 +26,7 @@ rmSync(join(SITE, 'nitro-xml'), { recursive: true, force: true });
 cpSync(join(ROOT, 'packages/nitro-xml/loader'), join(SITE, 'nitro-xml/loader'), { recursive: true, filter: (s) => !s.split(/[/\\]/).includes('test') });
 cpSync(join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
 cpSync(join(ROOT, 'fixtures/real/docx/poi-delins.docx'), join(SITE, 'fixtures/delins.docx'));
+cpSync(join(ROOT, 'fixtures/generated/docx/pages_10.docx'), join(SITE, 'fixtures/flat.docx'));
 const server = createServer((req, rsp) => {
 	try {
 		const f = normalize(join(SITE, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/demo\/?/, '')));
@@ -148,6 +149,41 @@ try {
 	p = await painted();
 	check(p.struck.length === 0 && p.underlined.length < allUnderlined, 'markup still painted after Accept All');
 	await shot('accepted-all.png');
+
+	// 4b. Track Changes: typing and deleting write w:ins / w:del for the host-set author.
+	await page.evaluate(async () => {
+		const el = document.querySelector('nitro-docx');
+		await el.loadBuffer(await (await fetch('./fixtures/flat.docx')).arrayBuffer(), 'flat.docx');
+	});
+	await page.waitForTimeout(1000);
+	await page.evaluate(() => {
+		const el = document.querySelector('nitro-docx');
+		el.reviewAuthor = 'Ada Reviewer';
+		el.trackChanges = true;
+	});
+	await page.waitForTimeout(600);
+	const status = await page.evaluate(() => document.querySelector('[data-track]')?.textContent || '');
+	check(status.includes('Track Changes: On'), 'status bar does not say Track Changes: On');
+	const p2 = await page.evaluate(() => {
+		const sr = document.querySelector('nitro-docx').shadowRoot;
+		const line = [...sr.querySelectorAll('.dve-print-line')].find((n) => (n.textContent || '').trim().length > 4);
+		const r = line.getBoundingClientRect();
+		return { x: r.x + 30, y: r.y + r.height / 2 };
+	});
+	await page.mouse.click(p2.x, p2.y);
+	await page.waitForTimeout(300);
+	await page.keyboard.type('QQ');
+	await page.keyboard.press('Backspace');
+	await page.waitForTimeout(500);
+	xml = await docXml();
+	check(/<w:ins [^>]*w:author="Ada Reviewer"/.test(xml), 'tracked typing did not write w:ins for the host author');
+	check(/<w:del [^>]*w:author="Ada Reviewer"/.test(xml) || !/QQ/.test(xml) || /<w:ins[^>]*>.*Q<\/w:t>/.test(xml), 'tracked backspace lost the author');
+	await shot('tracked-typing.png');
+	await page.keyboard.press('Control+z');
+	await page.keyboard.press('Control+z');
+	await page.waitForTimeout(500);
+	xml = await docXml();
+	check(!/<w:ins /.test(xml), 'undo did not remove the tracked insertion');
 
 	// 5. Read-only viewer: the Review tab keeps the view modes, with no Accept / Reject.
 	const ro = await context.newPage();

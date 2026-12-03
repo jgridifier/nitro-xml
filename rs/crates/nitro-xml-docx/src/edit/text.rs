@@ -179,6 +179,9 @@ pub fn insert_text(
     offset: usize,
     text: &str,
 ) -> Result<(), EditError> {
+    if host.tracking.is_some() {
+        return insert_text_tracked(host, block_index, offset, text);
+    }
     let block = host
         .paragraph_mut(block_index)
         .map_err(|e| EditError::Other { message: e })?;
@@ -234,6 +237,9 @@ pub fn delete_text(
     start: usize,
     end: usize,
 ) -> Result<(), EditError> {
+    if host.tracking.is_some() {
+        return delete_text_tracked(host, block_index, start, end);
+    }
     let block = host
         .paragraph_mut(block_index)
         .map_err(|e| EditError::Other { message: e })?;
@@ -266,6 +272,184 @@ pub fn delete_text(
     }
     for i in emptied.into_iter().rev() {
         runs.remove(i);
+    }
+    host.mark_touched(block_index);
+    Ok(())
+}
+
+fn revision_json(host: &DocxHost, kind: &str) -> Value {
+    let t = host.tracking.as_ref().expect("tracking on");
+    json!({ "kind": kind, "author": t.author, "date": t.date, "id": host.next_revision_id() })
+}
+
+fn tracked_by(run: &Value, kind: &str, author: &str) -> bool {
+    run.get("revision").is_some_and(|r| {
+        r.get("kind").and_then(|k| k.as_str()) == Some(kind)
+            && r.get("author").and_then(|a| a.as_str()) == Some(author)
+    })
+}
+
+/// Split the text run `i` at byte `at` into two runs with the same formatting.
+fn split_run(runs: &mut Vec<Value>, i: usize, at: usize) -> Result<(), EditError> {
+    let t = run_text(&runs[i]).unwrap_or("").to_owned();
+    if !t.is_char_boundary(at) {
+        return Err(EditError::Other {
+            message: "offset not on char boundary".into(),
+        });
+    }
+    let mut right = runs[i].clone();
+    runs[i]["text"] = json!(t[..at]);
+    right["text"] = json!(t[at..]);
+    runs.insert(i + 1, right);
+    Ok(())
+}
+
+/// Tracked typing: new text becomes its own `insert` run (extending the author's own insertion
+/// when the caret is inside one), keeping the surrounding formatting.
+fn insert_text_tracked(
+    host: &mut DocxHost,
+    block_index: usize,
+    offset: usize,
+    text: &str,
+) -> Result<(), EditError> {
+    let author = host
+        .tracking
+        .as_ref()
+        .map(|t| t.author.clone())
+        .unwrap_or_default();
+    let rev = revision_json(host, "insert");
+    let block = host
+        .paragraph_mut(block_index)
+        .map_err(|e| EditError::Other { message: e })?;
+    if block.get("runs").and_then(|r| r.as_array()).is_none() {
+        if let Some(obj) = block.as_object_mut() {
+            obj.insert("runs".into(), json!([]));
+        }
+    }
+    let runs = runs_mut(block)?;
+    // Locate the run holding `offset` (the run before the caret wins at a boundary).
+    let mut pos = 0usize;
+    let mut hit: Option<(usize, usize)> = None;
+    for (i, run) in runs.iter().enumerate() {
+        let Some(t) = run_text(run) else { continue };
+        if offset > pos && offset <= pos + t.len() {
+            hit = Some((i, offset - pos));
+            break;
+        }
+        if offset <= pos {
+            hit = Some((i, 0));
+            break;
+        }
+        hit = Some((i, t.len()));
+        pos += t.len();
+    }
+    let Some((i, at)) = hit else {
+        let mut run = json!({ "text": text });
+        run["revision"] = rev;
+        runs.push(run);
+        host.mark_touched(block_index);
+        return Ok(());
+    };
+    if tracked_by(&runs[i], "insert", &author) {
+        let t = run_text(&runs[i]).unwrap_or("").to_owned();
+        if !t.is_char_boundary(at) {
+            return Err(EditError::Other {
+                message: "insert offset not on char boundary".into(),
+            });
+        }
+        runs[i]["text"] = json!(format!("{}{}{}", &t[..at], text, &t[at..]));
+    } else {
+        let len = run_text(&runs[i]).map_or(0, str::len);
+        if at > 0 && at < len {
+            split_run(runs, i, at)?;
+        }
+        let place = if at == 0 { i } else { i + 1 };
+        // Formatting follows the character before the caret (or the run itself at the start).
+        let mut fresh = runs[i].clone();
+        if let Some(obj) = fresh.as_object_mut() {
+            for k in [
+                "revision",
+                "formatRevision",
+                "commentIds",
+                "image",
+                "break",
+                "field",
+                "fieldChar",
+                "fieldCode",
+                "noteReference",
+                "equation",
+            ] {
+                obj.remove(k);
+            }
+        }
+        fresh["text"] = json!(text);
+        fresh["revision"] = rev;
+        runs.insert(place, fresh);
+    }
+    host.mark_touched(block_index);
+    Ok(())
+}
+
+/// Tracked delete: text stays in the paragraph, marked `delete` (Word strikes it through). The
+/// author's own tracked insertions are removed outright, as Word does.
+fn delete_text_tracked(
+    host: &mut DocxHost,
+    block_index: usize,
+    start: usize,
+    end: usize,
+) -> Result<(), EditError> {
+    let author = host
+        .tracking
+        .as_ref()
+        .map(|t| t.author.clone())
+        .unwrap_or_default();
+    let base_rev = revision_json(host, "delete");
+    let base_id: u64 = base_rev["id"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(9001);
+    let block = host
+        .paragraph_mut(block_index)
+        .map_err(|e| EditError::Other { message: e })?;
+    let runs = runs_mut(block)?;
+    let mut pos = 0usize;
+    let mut i = 0usize;
+    let mut n = 0u64;
+    while i < runs.len() {
+        let Some(t) = run_text(&runs[i]).map(str::to_owned) else {
+            i += 1;
+            continue;
+        };
+        let (rs, re) = (pos, pos + t.len());
+        pos = re;
+        let (a, b) = (start.max(rs), end.min(re));
+        if a >= b {
+            i += 1;
+            continue;
+        }
+        // Isolate the covered piece as run `i`.
+        if b < re {
+            split_run(runs, i, b - rs)?;
+        }
+        let mut piece = i;
+        if a > rs {
+            split_run(runs, i, a - rs)?;
+            piece = i + 1;
+        }
+        if tracked_by(&runs[piece], "insert", &author) {
+            runs.remove(piece);
+            i = piece;
+        } else {
+            if runs[piece].get("revision").is_none() {
+                let mut rev = base_rev.clone();
+                rev["id"] = json!((base_id + n).to_string());
+                n += 1;
+                runs[piece]["revision"] = rev;
+            }
+            i = piece + 1;
+        }
+        // `pos` is in original text offsets: the rest of a split run re-enters at `b`.
+        pos = b;
     }
     host.mark_touched(block_index);
     Ok(())

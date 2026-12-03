@@ -45,6 +45,16 @@ pub struct DocxHost {
     /// Accept (true) / Reject (false) decisions by revision id, applied to the source XML at save
     /// so Word's own `w:ins` / `w:del` markup is resolved in place (#628). Part of undo snapshots.
     pub revision_ops: Vec<(String, bool)>,
+    /// Track Changes: when set, typing and deleting write `w:ins` / `w:del` for this author (#628).
+    /// A UI mode, not document state, so it is not part of undo snapshots.
+    pub tracking: Option<Tracking>,
+}
+
+/// Who is making tracked edits, and when (the host stamps `date` before each edit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tracking {
+    pub author: String,
+    pub date: String,
 }
 
 impl DocxHost {
@@ -70,6 +80,7 @@ impl DocxHost {
             comments_touched: false,
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
+            tracking: None,
         }
     }
 
@@ -121,6 +132,7 @@ impl DocxHost {
             comments_touched: false,
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
+            tracking: None,
         }
     }
 
@@ -148,6 +160,7 @@ impl DocxHost {
             comments_touched: false,
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
+            tracking: None,
         }
     }
 
@@ -192,6 +205,16 @@ impl DocxHost {
             || !self.revision_ops.is_empty()
             || self.page != self.base_page
             || self.sections != self.base_sections
+    }
+
+    /// Next unused revision id (above every `w:id` the model already carries).
+    pub fn next_revision_id(&self) -> String {
+        let max = super::revisions::all_revision_ids(&self.blocks)
+            .iter()
+            .filter_map(|i| i.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        (max.max(9000) + 1).to_string()
     }
 
     pub fn mark_touched(&mut self, block: usize) {

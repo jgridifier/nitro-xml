@@ -242,7 +242,7 @@ export function attach(el) {
       for (const [s, e, word] of res[i]) {
         const rects = rangeRects(p, s, e);
         if (!rects.length) continue;
-        const m = { bid: p.bid, lang: p.lang, start: s, end: e, word, text: p.text, rects: [] };
+        const m = { r0: layer.children.length, bid: p.bid, lang: p.lang, start: s, end: e, word, text: p.text, rects: [] };
         for (const r of rects) {
           const q = { l: r.left - vr.left, t: r.bottom - vr.top - 3, w: r.width, h: 3, cl: r.left, ct: r.top, cr: r.right, cb: r.bottom };
           m.rects.push(q);
@@ -257,7 +257,7 @@ export function attach(el) {
       }
     });
     order = paras.map((p) => p.bid);
-    el._nxSpell = marks.map((m) => ({ bid: m.bid, word: m.word, start: m.start, end: m.end }));
+    el._nxSpell = marks.map((m) => ({ r0: m.r0, bid: m.bid, word: m.word, start: m.start, end: m.end }));
     const langs = new Set(paras.map((p) => p.lang));
     el.dispatchEvent(new CustomEvent("nitro-spell", { detail: { count: marks.length, lang: langs.size === 1 ? [...langs][0] : paras.length ? [...langs][0] : fallbackLang() }, bubbles: true }));
   };

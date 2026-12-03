@@ -111,12 +111,14 @@ try {
 		const { page } = await open(ctx, base);
 		await typeAtEnd(page, ' reprot zzqx');
 		await page.waitForFunction(() => (document.querySelector('nitro-docx')._nxSpell || []).some((m) => m.word.startsWith('zzqx')), null, { timeout: 20_000 });
-		const pos = await page.evaluate(() => {
+		const pos = await (await page.waitForFunction(() => {
 			const el = document.querySelector('nitro-docx');
-			const i = el._nxSpell.findIndex((x) => x.word === 'reprot');
-			const r = [...el.shadowRoot.querySelectorAll('.nxs-r')][i].getBoundingClientRect();
+			const m = (el._nxSpell || []).find((x) => x.word === 'reprot');
+			const rect = m && el.shadowRoot.querySelectorAll('.nxs-r')[m.r0];
+			if (!rect) return null;
+			const r = rect.getBoundingClientRect();
 			return { x: r.x + r.width / 2, y: r.y - 4 };
-		});
+		}, null, { timeout: 20_000 })).jsonValue();
 		await page.mouse.click(pos.x, pos.y, { button: 'right' });
 		await page.waitForSelector('nitro-docx .nxs-m button', { timeout: 20_000 });
 		const items = await page.$$eval('nitro-docx .nxs-m button', (b) => b.map((x) => x.textContent));
@@ -130,12 +132,14 @@ try {
 		await page.waitForFunction(() => document.querySelector('nitro-docx').shadowRoot.querySelector('.dom').textContent.includes('reprot'), null, { timeout: 20_000 });
 		// Ignore All on the remaining flagged word
 		await page.waitForFunction(() => (document.querySelector('nitro-docx')._nxSpell || []).some((m) => m.word.startsWith('zzqx')), null, { timeout: 20_000 });
-		const p2 = await page.evaluate(() => {
+		const p2 = await (await page.waitForFunction(() => {
 			const el = document.querySelector('nitro-docx');
-			const m = el._nxSpell.findIndex((x) => x.word.startsWith('zzqx'));
-			const r = [...el.shadowRoot.querySelectorAll('.nxs-r')][m].getBoundingClientRect();
+			const m = (el._nxSpell || []).find((x) => x.word.startsWith('zzqx'));
+			const rect = m && el.shadowRoot.querySelectorAll('.nxs-r')[m.r0];
+			if (!rect) return null;
+			const r = rect.getBoundingClientRect();
 			return { x: r.x + r.width / 2, y: r.y - 4 };
-		});
+		}, null, { timeout: 20_000 })).jsonValue();
 		await page.mouse.click(p2.x, p2.y, { button: 'right' });
 		await page.click('nitro-docx .nxs-m button:has-text("Ignore All")');
 		await page.waitForFunction(() => !(document.querySelector('nitro-docx')._nxSpell || []).some((m) => m.word.startsWith('zzqx')), null, { timeout: 20_000 });
@@ -198,17 +202,17 @@ try {
 		});
 		for (let i = 0; i < 3; i++) {
 			await page.mouse.dblclick(pt.x, pt.y);
-			const ok = await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.activeElement?.tagName === 'TEXTAREA', null, { timeout: 4000 }).then(() => true, () => false);
+			const ok = await page.waitForFunction(() => { const sr = document.querySelector('nitro-pptx').shadowRoot; return sr.querySelectorAll('.nxph-r').length > 0 && sr.activeElement?.tagName === 'TEXTAREA'; }, null, { timeout: 4000 }).then(() => true, () => false);
 			if (ok) break;
 		}
 		await page.keyboard.type('xqzt reprot', { delay: 40 });
 		await page.waitForFunction(() => (document.querySelector('nitro-pptx')._nxSpell || []).some((m) => m.word === 'reprot'), null, { timeout: 30_000 });
 		const ws = await page.evaluate(() => document.querySelector('nitro-pptx')._nxSpell.map((m) => m.word));
-		want(ws.includes('reprot'), `flagged ${ws}`);
+		want(ws.includes('reprot') && ws.includes('xqzt'), `flagged ${ws}`);
 		const pos = await page.evaluate(() => {
 			const el = document.querySelector('nitro-pptx');
-			const i = el._nxSpell.findIndex((x) => x.word === 'reprot');
-			const r = [...el.shadowRoot.querySelectorAll('.nxs-r')][i].getBoundingClientRect();
+			const m = el._nxSpell.find((x) => x.word === 'reprot');
+			const r = el.shadowRoot.querySelectorAll('.nxs-r')[m.r0].getBoundingClientRect();
 			return { x: r.x + r.width / 2, y: r.y - 4 };
 		});
 		await page.mouse.click(pos.x, pos.y, { button: 'right' });

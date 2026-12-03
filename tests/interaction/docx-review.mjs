@@ -26,6 +26,7 @@ rmSync(join(SITE, 'nitro-xml'), { recursive: true, force: true });
 cpSync(join(ROOT, 'packages/nitro-xml/loader'), join(SITE, 'nitro-xml/loader'), { recursive: true, filter: (s) => !s.split(/[/\\]/).includes('test') });
 cpSync(join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
 cpSync(join(ROOT, 'fixtures/real/docx/poi-delins.docx'), join(SITE, 'fixtures/delins.docx'));
+cpSync(join(ROOT, 'fixtures/generated/docx/review_two_reviewers.docx'), join(SITE, 'fixtures/two.docx'));
 cpSync(join(ROOT, 'fixtures/generated/docx/pages_10.docx'), join(SITE, 'fixtures/flat.docx'));
 const server = createServer((req, rsp) => {
 	try {
@@ -250,6 +251,29 @@ try {
 	await page.locator('.rev-pane .rv-actions button').first().click();
 	await page.waitForFunction((n) => document.querySelectorAll('.rev-pane .rv-item').length < n, before, { timeout: 20_000 });
 	check(await page.locator('.rev-pane .rv-item').count() < before, 'pane Accept did not resolve the change');
+
+	// 8. Two reviewers: each author's changes get their own colour, the same author keeps one colour.
+	await ro.evaluate(async () => {
+		const el = document.querySelector('nitro-docx');
+		await el.loadBuffer(await (await fetch('./fixtures/two.docx')).arrayBuffer(), 'two.docx');
+	});
+	await ro.waitForTimeout(1000);
+	const colours = await ro.evaluate(() => {
+		const sr = document.querySelector('nitro-docx').shadowRoot;
+		const out = {};
+		for (const s of sr.querySelectorAll('.dve-print-line span')) {
+			const cs = getComputedStyle(s);
+			if (cs.textDecorationLine.includes('line-through') || cs.textDecorationLine.includes('underline')) {
+				out[(s.textContent || '').trim()] = cs.color;
+			}
+		}
+		return out;
+	});
+	const aliceColour = colours['late'];
+	const bobColour = colours['are'];
+	check(!!aliceColour && !!bobColour && aliceColour !== bobColour, `two reviewers share a markup colour: ${JSON.stringify(colours)}`);
+	check(colours['on'] === aliceColour, 'one author uses two colours (Alice insert vs delete)');
+	check(colours['(revised)'] === bobColour, 'one author uses two colours (Bob insert vs delete)');
 } finally {
 	await browser.close();
 	server.close();

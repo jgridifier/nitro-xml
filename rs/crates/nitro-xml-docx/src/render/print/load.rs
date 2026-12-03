@@ -871,6 +871,7 @@ mod incremental_layout_tests {
                 &session.model,
                 LayoutReviewOptions {
                     review_display_mode: None,
+                    ..Default::default()
                 },
             );
             let measurer = CachedMeasurer::new(&session.measure_cache);

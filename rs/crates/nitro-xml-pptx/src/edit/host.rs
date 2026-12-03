@@ -29,7 +29,7 @@ fn js_opt(n: Option<f64>) -> Value {
     }
 }
 
-use crate::presentation::Presentation;
+use crate::presentation::{NewSlideTemplate, Presentation};
 use crate::slide::DumpElement;
 
 use super::shapes::{self, BulletInfoSnap, TextSegmentSnap, TextStyleSnap};
@@ -144,6 +144,12 @@ pub struct EditableElement {
     pub children: Vec<EditableElement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape_type: Option<String>,
+    /// Layout placeholder this element materializes (`p:ph` on save, #528).
+    /// `None` for ordinary shapes and for placeholders loaded from a slide
+    /// part (their source node already carries `p:ph`). Omitted from
+    /// snapshots when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<PlaceholderSnap>,
     /// Index of this shape among the slide part's spTree children at open.
     /// `None` for shapes created in this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -168,6 +174,19 @@ pub struct EditableElement {
     /// and are rewritten from their source `p:pic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_png: Option<Vec<u8>>,
+}
+
+/// Layout placeholder a fresh element materializes on save (#528).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlaceholderSnap {
+    /// Placeholder type as written to `p:ph/@type` (`title`, `ctrTitle`, `body`).
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idx: Option<String>,
+    /// `p:cNvPr/@name` from the layout shape (`Title 1`, `Content Placeholder 2`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl EditableElement {
@@ -195,6 +214,7 @@ impl EditableElement {
             stroke_dash: None,
             children: Vec::new(),
             shape_type: None,
+            placeholder: None,
             source_sp_index: None,
             xml_share_of: None,
             clone_xml: false,
@@ -249,6 +269,11 @@ impl EditableElement {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PptxHost {
     pub slides: Vec<EditableSlide>,
+    /// Template for `add_slide` (Title and Content layout + placeholders,
+    /// #528). `None` keeps the old blank slide. Omitted from snapshots when
+    /// unset so unedited hosts stay the same shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_slide_template: Option<NewSlideTemplate>,
     /// OPC part names mutated since open (or since the restored snapshot).
     #[serde(default)]
     pub dirty_parts: BTreeSet<String>,
@@ -299,6 +324,7 @@ impl PptxHost {
         }
         Ok(Self {
             slides,
+            new_slide_template: pres.new_slide_template(),
             dirty_parts: BTreeSet::new(),
             structure_dirty: false,
         })
@@ -457,6 +483,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             .map(|kids| kids.iter().map(editable_from_dump).collect())
             .unwrap_or_default(),
         shape_type: el.shape_type.clone(),
+        placeholder: None,
         source_sp_index: None,
         xml_share_of: None,
         clone_xml: false,
@@ -996,20 +1023,46 @@ impl PptxHost {
         Ok(())
     }
 
-    /// Insert a blank slide at `at` (append when `at` is `None`). Returns the new index.
+    /// Insert a slide at `at` (append when `at` is `None`). Returns the new index.
+    /// Like PowerPoint's New Slide, the slide uses the deck's Title and
+    /// Content layout with its title/body placeholders materialized as empty
+    /// editable shapes (#528); a deck with no such layout keeps a blank slide.
     pub fn add_slide(&mut self, at: Option<u32>) -> Result<u32, String> {
         let len = self.slides.len();
         let index = at.map(|a| (a as usize).min(len)).unwrap_or(len);
         let id = format!("added-slide-{len}");
+        let (elements, layout_target) = match &self.new_slide_template {
+            Some(template) => (
+                template
+                    .placeholders
+                    .iter()
+                    .map(|ph| {
+                        let mut el = EditableElement::blank(
+                            format!("added-slide-{len}-{}", ph.type_),
+                            "text",
+                        );
+                        el.set_box(ph.x, ph.y, ph.width, ph.height, 0.0);
+                        el.placeholder = Some(PlaceholderSnap {
+                            type_: ph.type_.clone(),
+                            idx: ph.idx.clone(),
+                            name: Some(ph.name.clone()),
+                        });
+                        el
+                    })
+                    .collect(),
+                Some(template.layout_target.clone()),
+            ),
+            None => (Vec::new(), None),
+        };
         self.slides.insert(
             index,
             EditableSlide {
                 id: id.clone(),
                 path: id,
                 notes: None,
-                elements: Vec::new(),
+                elements,
                 source_slide_id: None,
-                layout_target: None,
+                layout_target,
             },
         );
         self.structure_dirty = true;

@@ -31,6 +31,25 @@ pub fn quote_sheet(name: &str) -> String {
 
 /// `formula` with every `old!` / `'old'!` qualifier renamed to `new`; `None` when nothing matched.
 pub fn rename_sheet_in_formula(formula: &str, old: &str, new: &str) -> Option<String> {
+    rewrite_qualifier(formula, old, Some(new))
+}
+
+/// `formula` with every reference into the deleted sheet `old` (`Old!A1:B2`) replaced by `#REF!`.
+pub fn delete_sheet_in_formula(formula: &str, old: &str) -> Option<String> {
+    rewrite_qualifier(formula, old, None)
+}
+
+/// Skip the reference that follows a qualifier (`A1`, `$A$1:$B$2`, `A:A`, `1:3`).
+fn ref_end(chars: &[char], mut i: usize) -> usize {
+    while i < chars.len()
+        && (chars[i].is_ascii_alphanumeric() || chars[i] == '$' || chars[i] == ':')
+    {
+        i += 1;
+    }
+    i
+}
+
+fn rewrite_qualifier(formula: &str, old: &str, new: Option<&str>) -> Option<String> {
     let chars: Vec<char> = formula.chars().collect();
     let eq = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
     let mut out = String::with_capacity(formula.len() + 8);
@@ -73,8 +92,15 @@ pub fn rename_sheet_in_formula(formula: &str, old: &str, new: &str) -> Option<St
                 j += 1;
             }
             if j < chars.len() && chars.get(j + 1) == Some(&'!') && eq(&name, old) {
-                out.push_str(&quote_sheet(new));
                 changed = true;
+                match new {
+                    Some(new) => out.push_str(&quote_sheet(new)),
+                    None => {
+                        out.push_str("#REF!");
+                        i = ref_end(&chars, j + 2);
+                        continue;
+                    }
+                }
             } else {
                 out.extend(&chars[i..=j.min(chars.len() - 1)]);
             }
@@ -94,8 +120,15 @@ pub fn rename_sheet_in_formula(formula: &str, old: &str, new: &str) -> Option<St
             }
             let word: String = chars[i..j].iter().collect();
             if chars.get(j) == Some(&'!') && eq(&word, old) {
-                out.push_str(&quote_sheet(new));
                 changed = true;
+                match new {
+                    Some(new) => out.push_str(&quote_sheet(new)),
+                    None => {
+                        out.push_str("#REF!");
+                        i = ref_end(&chars, j + 1);
+                        continue;
+                    }
+                }
             } else {
                 out.push_str(&word);
             }
@@ -105,6 +138,68 @@ pub fn rename_sheet_in_formula(formula: &str, old: &str, new: &str) -> Option<St
         out.push(c);
         i += 1;
     }
+    changed.then_some(out)
+}
+
+fn unescape(t: &str) -> String {
+    t.replace("&apos;", "'")
+        .replace("&quot;", "\"")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+fn escape(t: &str) -> String {
+    t.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn rename_chain(text: &str, renames: &[(String, String)]) -> Option<String> {
+    let mut cur = unescape(text);
+    let mut changed = false;
+    for (old, new) in renames {
+        if let Some(next) = rename_sheet_in_formula(&cur, old, new) {
+            cur = next;
+            changed = true;
+        }
+    }
+    changed.then(|| escape(&cur))
+}
+
+/// Apply the session's renames, in order, to the formulas inside a chart part (`<c:f>…</c:f>`) or to
+/// a worksheet's carried `<hyperlinks>` (`location="…"`). `None` when nothing referenced a renamed sheet.
+pub fn rename_in_xml(xml: &str, renames: &[(String, String)]) -> Option<String> {
+    if renames.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    let mut changed = false;
+    while !rest.is_empty() {
+        // Next target: an element text `<c:f>` or an attribute `location="`.
+        let f = rest.find("<c:f>").map(|i| (i, "<c:f>", "</c:f>"));
+        let l = rest.find(" location=\"").map(|i| (i, " location=\"", "\""));
+        let Some((at, open, close)) = [f, l].into_iter().flatten().min_by_key(|t| t.0) else {
+            break;
+        };
+        let body_start = at + open.len();
+        let Some(len) = rest[body_start..].find(close) else {
+            break;
+        };
+        out.push_str(&rest[..body_start]);
+        let body = &rest[body_start..body_start + len];
+        match rename_chain(body, renames) {
+            Some(next) => {
+                out.push_str(&next);
+                changed = true;
+            }
+            None => out.push_str(body),
+        }
+        rest = &rest[body_start + len..];
+    }
+    out.push_str(rest);
     changed.then_some(out)
 }
 
@@ -128,6 +223,34 @@ mod tests {
             rename_sheet_in_formula("'it''s'!A1", "it's", "plain").as_deref(),
             Some("plain!A1")
         );
+    }
+
+    #[test]
+    fn deleting_a_sheet_turns_its_references_into_ref_errors() {
+        // Catches: formulas pointing at a deleted sheet silently reading another sheet or a stale value instead of #REF!.
+        assert_eq!(
+            delete_sheet_in_formula("SUM(Data!A1:B2)+'Data'!$C$3+Other!A1", "Data").as_deref(),
+            Some("SUM(#REF!)+#REF!+Other!A1")
+        );
+        assert_eq!(delete_sheet_in_formula("Other!A1", "Data"), None);
+    }
+
+    #[test]
+    fn rewrites_chart_formulas_and_hyperlink_locations() {
+        // Catches: a renamed sheet leaving chart series and internal hyperlinks pointing at the old name.
+        let renames = [("Sheet1".to_owned(), "My Data".to_owned())];
+        let chart =
+            "<c:ser><c:val><c:numRef><c:f>Sheet1!$B$2:$B$5</c:f></c:numRef></c:val></c:ser>";
+        assert_eq!(
+            rename_in_xml(chart, &renames).unwrap(),
+            "<c:ser><c:val><c:numRef><c:f>'My Data'!$B$2:$B$5</c:f></c:numRef></c:val></c:ser>"
+        );
+        let links = "<hyperlinks><hyperlink ref=\"A1\" location=\"&apos;Sheet1&apos;!B2\" display=\"x\"/></hyperlinks>";
+        assert_eq!(
+            rename_in_xml(links, &renames).unwrap(),
+            "<hyperlinks><hyperlink ref=\"A1\" location=\"'My Data'!B2\" display=\"x\"/></hyperlinks>"
+        );
+        assert!(rename_in_xml("<c:f>Other!A1</c:f>", &renames).is_none());
     }
 
     #[test]

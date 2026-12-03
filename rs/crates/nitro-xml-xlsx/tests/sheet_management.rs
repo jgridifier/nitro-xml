@@ -149,3 +149,79 @@ fn duplicate_copies_cells_and_the_last_visible_sheet_cannot_hide() {
         .is_err());
     assert_eq!(s.host().workbook.active_sheet, 3);
 }
+
+#[test]
+fn ribbon_insert_sheet_goes_before_the_active_sheet() {
+    // Catches: Insert Sheet landing after the active tab (Excel inserts to its left).
+    let mut s = EditorSession::open(FIXTURE).unwrap();
+    s.dispatch_chrome("sheet.insert", &SelectionTarget::cell(1, 0, 0))
+        .unwrap();
+    assert_eq!(s.host().sheets.len(), 4);
+    assert_eq!(s.host().sheets[0].name, "Sheet1");
+    assert_eq!(s.host().sheets[2].name, "References");
+    assert_eq!(s.host().workbook.active_sheet, 1);
+}
+
+#[test]
+fn delete_turns_references_into_ref_errors_and_undo_restores_them() {
+    // Catches: deleting a sheet leaving formulas that name it (they must read #REF!, and Undo must bring them back).
+    let mut s = EditorSession::open(FIXTURE).unwrap();
+    s.apply_raw("addSheet", json!({"name": "Calc"})).unwrap();
+    s.apply_raw(
+        "setCellInput",
+        json!({"sheet": 3, "row": 0, "col": 0, "text": "=SUM(Sheet1!A1:A3)"}),
+    )
+    .unwrap();
+    s.apply_raw("deleteSheet", json!({"index": 0})).unwrap();
+    assert_eq!(names(&s)[2], "Calc");
+    assert_eq!(
+        s.host().sheets[2].cells[0].formula.as_deref(),
+        Some("SUM(#REF!)")
+    );
+    s.dispatch_chrome("edit.undo", &SelectionTarget::cell(0, 0, 0))
+        .unwrap();
+    assert_eq!(
+        s.host().sheets[3].cells[0].formula.as_deref(),
+        Some("SUM(Sheet1!A1:A3)")
+    );
+}
+
+#[test]
+fn duplicate_inherits_a_tab_colour_read_from_the_file() {
+    // Catches: Duplicate dropping the source tab's colour when that colour came from the opened file.
+    let mut s = EditorSession::open(FIXTURE).unwrap();
+    let id = s.host().sheets[0].sheet_id;
+    s.host_mut().tab_color_base.insert(id, "00B050".into());
+    s.apply_raw("duplicateSheet", json!({"index": 0})).unwrap();
+    let copy_id = s.host().sheets[1].sheet_id;
+    assert_eq!(
+        s.host().tab_color_edits.get(&copy_id),
+        Some(&Some("00B050".to_owned()))
+    );
+}
+
+#[test]
+fn rename_rewrites_chart_series_references_on_save() {
+    // Catches: a renamed sheet leaving the saved chart's series pointing at the old name (Excel shows an empty chart).
+    const CHART_BOOK: &[u8] =
+        include_bytes!("../../../../fixtures/real/xlsx/poi-DataTableCities.xlsx");
+    let mut s = EditorSession::open(CHART_BOOK).unwrap();
+    let table = names(&s)
+        .iter()
+        .position(|n| n == "Table")
+        .expect("Table sheet");
+    s.apply_raw(
+        "renameSheet",
+        json!({"index": table, "name": "Cities Data"}),
+    )
+    .unwrap();
+    let saved = s.save(CHART_BOOK).unwrap();
+    let mut pkg = nitro_xml_opc::opc::Package::open(&saved).unwrap();
+    let chart = String::from_utf8(pkg.read("xl/charts/chart1.xml").unwrap().unwrap()).unwrap();
+    assert!(
+        chart.contains("<c:f>'Cities Data'!$C$1</c:f>"),
+        "{}",
+        &chart[..chart.len().min(600)]
+    );
+    assert!(!chart.contains("<c:f>Table!"));
+}

@@ -248,6 +248,13 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .shm button{all:unset;box-sizing:border-box;padding:6px 10px;font-size:12.5px;cursor:pointer;border-radius:3px}
 .shm button:hover:not(:disabled),.shm button:focus-visible{background:var(--hov);outline:none}
 .shm button:disabled{opacity:.4;cursor:default}
+.shc{position:absolute;z-index:40;left:50%;bottom:48px;transform:translateX(-50%);width:min(340px,90%);display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;padding:12px 14px;background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.shc p{flex:1 1 100%;margin:0 0 4px;font-size:13px}
+.shc button{all:unset;box-sizing:border-box;padding:6px 14px;font-size:12.5px;cursor:pointer;border:1px solid var(--bd);border-radius:4px}
+.shc button:hover,.shc button:focus-visible{background:var(--hov);outline:2px solid var(--acc);outline-offset:-2px}
+.shc select{flex:1 1 100%;font:inherit;font-size:12.5px;padding:4px;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:4px}
+.shc label{flex:1 1 100%;font-size:12.5px}
+.shc .shc-ok{background:#c42b1c;border-color:#c42b1c;color:#fff}
 .shm-c{flex-flow:row wrap;width:160px;gap:4px}
 .shm-c .sw{width:22px;height:22px;padding:0;border:1px solid var(--bd)}
 .shm-c button:last-child{flex:1 1 100%}

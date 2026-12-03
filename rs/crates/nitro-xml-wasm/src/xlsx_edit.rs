@@ -48,7 +48,20 @@ impl XlsxState {
             self.edit = Some(EditorSession::open(bytes)?);
             self.sync_model_from_edit();
         }
+        self.seed_tab_color_base();
         Ok(())
+    }
+
+    /// Hand the file's tab colours to the edit host so Duplicate can inherit them.
+    fn seed_tab_color_base(&mut self) {
+        let base = self
+            .tab_colors_snapshot()
+            .into_iter()
+            .map(|(id, c)| (id, c.trim_start_matches('#').to_owned()))
+            .collect();
+        if let Some(edit) = self.edit.as_mut() {
+            edit.host_mut().tab_color_base = base;
+        }
     }
 
     /// Full host→viewer copy. Required after structure edits and on first `ensure_edit` from bytes (non-lazy).

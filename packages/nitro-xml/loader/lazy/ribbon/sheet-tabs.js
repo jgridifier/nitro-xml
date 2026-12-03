@@ -23,7 +23,9 @@ export function attachSheetTabs({ root, o, act, chrome, onChange }) {
   const note = (m) => live && (live.textContent = m);
 
   // ---- + button and Shift+F11 ----
-  root.querySelector(".shbar [data-sa=add]")?.addEventListener("click", () => writable() && run({ op: "addSheet" }).catch(fail));
+  // Excel: + inserts after the active sheet; Shift+F11 (and the ribbon's Insert Sheet) insert before it.
+  const active = () => Number(strip.querySelector("[aria-current=true]")?.dataset.g ?? tabs().length - 1);
+  root.querySelector(".shbar [data-sa=add]")?.addEventListener("click", () => writable() && run({ op: "addSheet", at: active() + 1 }).catch(fail));
   // On the document: the grid's keyboard focus may sit outside the ribbon frame (or nowhere).
   document.addEventListener(
     "keydown",
@@ -32,7 +34,22 @@ export function attachSheetTabs({ root, o, act, chrome, onChange }) {
       const t = e.composedPath()[0];
       if (t && t.matches && t.matches("input, textarea, select, [contenteditable]") && !root.contains(t)) return;
       e.preventDefault();
-      run({ op: "addSheet" }).catch(fail);
+      run({ op: "addSheet", at: active() }).catch(fail);
+    },
+    true,
+  );
+
+  // Ctrl+PageUp / Ctrl+PageDown: previous / next sheet (the grid would otherwise scroll).
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (!root.isConnected || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || (e.key !== "PageUp" && e.key !== "PageDown")) return;
+      const l = tabs();
+      const at = l.findIndex((t) => t.getAttribute("aria-current") === "true");
+      const to = l[at + (e.key === "PageUp" ? -1 : 1)];
+      e.preventDefault();
+      e.stopPropagation();
+      to && act("sheet", to.dataset.g);
     },
     true,
   );
@@ -171,6 +188,7 @@ export function attachSheetTabs({ root, o, act, chrome, onChange }) {
       ["Insert", () => run({ op: "addSheet", at: index })],
       ["Delete", () => confirmDelete(tab, index), only],
       ["Rename", () => rename(tab)],
+      ["Move or Copy…", () => moveCopy(tab, index)],
       ["Duplicate", () => run({ op: "duplicateSheet", index })],
       ["Tab Color", () => colors(tab, index)],
       ["Hide", () => run({ op: "setSheetState", index, state: "hidden" }), only],
@@ -205,11 +223,75 @@ export function attachSheetTabs({ root, o, act, chrome, onChange }) {
       else if (e.key === "Escape") (e.preventDefault(), closeMenu(), tab?.focus());
     });
   }
-  const confirmDelete = (tab, index) => {
+  // Move or Copy: pick the sheet to go before (or the end); "Create a copy" duplicates instead of moving.
+  function moveCopy(tab, index) {
+    const dlg = document.createElement("div");
+    dlg.className = "shc shc-mc";
+    dlg.setAttribute("role", "dialog");
+    dlg.setAttribute("aria-label", "Move or Copy");
+    const msg = document.createElement("p");
+    msg.textContent = `Move or copy “${tab ? tab.textContent : "sheet"}” before:`;
+    const sel = document.createElement("select");
+    sel.setAttribute("aria-label", "Before sheet");
+    for (const t of tabs()) sel.add(new Option(t.textContent, t.dataset.g));
+    const total = tabs().length + hiddenSheets().length;
+    sel.add(new Option("(move to end)", String(total)));
+    const lab = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    lab.append(cb, " Create a copy");
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.textContent = "OK";
+    const no = document.createElement("button");
+    no.type = "button";
+    no.textContent = "Cancel";
+    const close = () => (dlg.remove(), tab?.focus());
+    ok.addEventListener("click", () => {
+      const before = Number(sel.value);
+      close();
+      const job = cb.checked
+        ? run({ op: "duplicateSheet", index, at: before })
+        : run({ op: "moveSheet", from: index, to: before > index ? before - 1 : before });
+      job.catch(fail);
+    });
+    no.addEventListener("click", close);
+    dlg.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") (e.preventDefault(), close());
+    });
+    dlg.append(msg, sel, lab, ok, no);
+    root.append(dlg);
+    sel.focus();
+  }
+  // A small in-frame confirm (not window.confirm): Delete is destructive, though one Undo brings it back.
+  function confirmDelete(tab, index) {
     const name = tab ? tab.textContent : "this sheet";
-    if (!window.confirm(`Delete “${name}”? Its data is removed from the workbook (you can undo).`)) return;
-    return run({ op: "deleteSheet", index });
-  };
+    const dlg = document.createElement("div");
+    dlg.className = "shc";
+    dlg.setAttribute("role", "alertdialog");
+    dlg.setAttribute("aria-label", "Delete sheet");
+    const msg = document.createElement("p");
+    msg.textContent = `Delete “${name}”? Its data is removed from the workbook. You can undo this.`;
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "shc-ok";
+    ok.textContent = "Delete";
+    const no = document.createElement("button");
+    no.type = "button";
+    no.textContent = "Cancel";
+    const close = () => (dlg.remove(), tab?.focus());
+    ok.addEventListener("click", () => (close(), run({ op: "deleteSheet", index }).catch(fail)));
+    no.addEventListener("click", close);
+    dlg.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") (e.preventDefault(), close());
+      else if (e.key === "Tab") (e.preventDefault(), (document.activeElement === ok ? no : ok).focus());
+    });
+    dlg.append(msg, ok, no);
+    root.append(dlg);
+    no.focus();
+  }
   function colors(tab, index) {
     closeMenu();
     menu = document.createElement("div");

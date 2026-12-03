@@ -1044,6 +1044,10 @@ impl XlsxState {
             .collect()
     }
 
+    pub(crate) fn tab_colors_snapshot(&self) -> HashMap<u32, String> {
+        self.tab_colors.clone()
+    }
+
     /// Tab colour of a sheet: this session's edit wins over the colour read at open.
     fn tab_color_of(&self, sheet_id: u32) -> Option<String> {
         match self

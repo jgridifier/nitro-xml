@@ -116,7 +116,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "sheet.insert" => {
             return op(
                 "addSheet",
-                json!({ "at": target.sheet.saturating_add(1) }),
+                json!({ "at": target.sheet }),
                 true,
                 "Insert Sheet",
             );

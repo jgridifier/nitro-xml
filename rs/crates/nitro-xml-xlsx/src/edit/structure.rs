@@ -268,7 +268,11 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
     copy.state = SheetState::Visible;
     // Selection and scroll belong to the original.
     copy.view = crate::sheet_props::default_sheet_view();
-    let color = host.tab_color_edits.get(&src_id).cloned();
+    let color = host
+        .tab_color_edits
+        .get(&src_id)
+        .cloned()
+        .or_else(|| host.tab_color_base.get(&src_id).cloned().map(Some));
     let at = at
         .map_or(index as usize + 1, |a| a as usize)
         .min(host.sheets.len());
@@ -346,7 +350,7 @@ pub fn set_tab_color(
 
 /// Deletes a sheet. Sheet-scoped names go with it.
 ///
-/// TODO: rewrite formulas referencing the deleted sheet to `#REF!` once formula transform lands.
+/// Formulas that referenced it read `#REF!` (lexical rewrite; charts and hyperlinks are carried verbatim).
 pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
     assert_unlocked(host)?;
     let idx = index as usize;
@@ -358,8 +362,35 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
             message: "A workbook must contain at least one visible sheet.".into(),
         });
     }
-    host.sheets.remove(idx);
+    let removed = host.sheets.remove(idx);
     sync_workbook_stubs(host);
+    let mut ref_dirty: Vec<u32> = Vec::new();
+    {
+        use super::sheet_refs::delete_sheet_in_formula;
+        for name in &mut host.workbook.defined_names {
+            if let Some(next) = delete_sheet_in_formula(&name.formula, &removed.name) {
+                name.formula = next;
+            }
+        }
+        let dirty = &mut ref_dirty;
+        for (si, sheet) in host.sheets.iter_mut().enumerate() {
+            let mut any = false;
+            for cell in &mut sheet.cells {
+                if let Some(next) = cell
+                    .formula
+                    .as_deref()
+                    .and_then(|f| delete_sheet_in_formula(f, &removed.name))
+                {
+                    cell.formula = Some(next);
+                    any = true;
+                }
+            }
+            if any {
+                dirty.push(si as u32);
+            }
+        }
+        host.all_formulas_stale = true;
+    }
     remap_defined_names(host, |i| {
         let i = i as usize;
         if i == idx {
@@ -396,6 +427,7 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
             Some(i as u32)
         }
     });
+    host.dirty_sheets.extend(ref_dirty);
     host.mark_structure_dirty();
     let active = host.workbook.active_sheet as usize;
     if active > idx {
@@ -426,6 +458,7 @@ pub fn rename_sheet(host: &mut XlsxHost, index: u32, name: &str) -> Result<(), E
     let old = std::mem::replace(&mut host.sheets[idx].name, name.to_owned());
     sync_workbook_stubs(host);
     rewrite_formula_refs(host, &old, name);
+    host.sheet_renames.push((old, name.to_owned()));
     host.mark_structure_dirty();
     Ok(())
 }
@@ -456,6 +489,15 @@ fn rewrite_formula_refs(host: &mut XlsxHost, old: &str, new: &str) {
         }
     }
     host.dirty_sheets.extend(touched);
+    // Sheets with internal hyperlinks re-render so the carried `<hyperlinks>` can follow the rename.
+    let linked: Vec<u32> = host
+        .sheets
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.hyperlinks.iter().any(|h| h.location.is_some()))
+        .map(|(i, _)| i as u32)
+        .collect();
+    host.dirty_sheets.extend(linked);
 }
 
 /// Moves the sheet at `from` so it ends up at index `to`.

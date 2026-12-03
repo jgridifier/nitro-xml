@@ -84,6 +84,8 @@ pub struct SheetWriteExtra<'a> {
     pub cf_first_dxf: usize,
     /// Tab colour edited this session: `Some(Some("RRGGBB"))` sets, `Some(None)` clears (#684).
     pub tab_color: Option<Option<&'a str>>,
+    /// Sheet renames this session: carried `<hyperlinks>` locations follow them.
+    pub renames: &'a [(String, String)],
 }
 
 pub fn worksheet_xml(
@@ -129,6 +131,15 @@ pub fn worksheet_xml(
         let carried = grouped.remove("sheetPr").unwrap_or_default();
         if let Some(xml) = rewrite_sheet_pr(carried.first().map(String::as_str), color) {
             grouped.insert("sheetPr".to_owned(), vec![xml]);
+        }
+    }
+    if !extra.renames.is_empty() {
+        if let Some(chunks) = grouped.get_mut("hyperlinks") {
+            for chunk in chunks {
+                if let Some(next) = crate::edit::sheet_refs::rename_in_xml(chunk, extra.renames) {
+                    *chunk = next;
+                }
+            }
         }
     }
     let mut body = String::new();

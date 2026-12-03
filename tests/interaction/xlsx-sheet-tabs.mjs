@@ -72,10 +72,14 @@ const CHECKS = [
 			await sleep(page, 500);
 			if (await gridError(page)) return 'grid shows "out of range" after + ';
 			if (!/Sheet 2 of 2/.test((await pos(page)) || '')) return `status bar says "${await pos(page)}"`;
-			// Shift+F11 adds another.
+			// Excel positions: + inserted after the active sheet (Sheet1 -> end); Shift+F11 inserts before the active one.
+			if (!sameList(n, ['Sheet1', 'Sheet2'])) return `+ order ${n}`;
 			await page.keyboard.press('Shift+F11');
-			if (!(await until(page, async () => (await names(page)).length === n0 + 2))) return 'Shift+F11 did not add a sheet';
+			if (!(await waitNames(page, ['Sheet1', 'Sheet3', 'Sheet2']))) return `Shift+F11 should insert before the active sheet: ${await names(page)}`;
+			if ((await tabs(page))[1].cur !== true) return 'Shift+F11 did not select the new sheet';
+			await tab(page, 'Sheet1').click();
 			await page.click('.shbar [data-sa=add]');
+			if (!(await waitNames(page, ['Sheet1', 'Sheet4', 'Sheet3', 'Sheet2']))) return `+ should insert after the active sheet: ${await names(page)}`;
 			return null;
 		},
 	},
@@ -146,12 +150,67 @@ const CHECKS = [
 			await menuItem(page, 'Unhide').click();
 			await page.locator('.shm [role=menuitem]', { hasText: dup }).click();
 			if (!(await waitNames(page, [first, dup]))) return `unhide failed: ${await names(page)}`;
-			page.once('dialog', (d) => d.accept());
 			await tab(page, dup).click({ button: 'right' });
 			await menuItem(page, 'Delete').click();
+			await page.locator('.shc .shc-ok').click();
 			if (!(await waitNames(page, [first]))) return `delete failed: ${await names(page)}`;
 			await undo(page);
 			if (!(await waitNames(page, [first, dup]))) return `undo delete failed: ${await names(page)}`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.sheet-tabs.ctrl-pgup-pgdn-switch-sheets',
+		// Catches: Ctrl+PageUp/PageDown not switching sheets from the grid (Excel's tab-switch shortcuts).
+		fn: async (page) => {
+			await addSheet(page);
+			await page.mouse.click(400, 300);
+			await page.keyboard.press('Control+PageUp');
+			if (!(await until(page, async () => (await tabs(page))[0].cur))) return 'Ctrl+PageUp did not select the previous sheet';
+			await page.keyboard.press('Control+PageDown');
+			if (!(await until(page, async () => (await tabs(page))[1].cur))) return 'Ctrl+PageDown did not select the next sheet';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.sheet-tabs.file-with-coloured-and-hidden-tabs-opens-as-saved',
+		// Catches: a file that arrives with a coloured tab and a hidden sheet opening plain or with the hidden sheet shown.
+		fn: async (page) => {
+			await addSheet(page);
+			await tab(page, 'Sheet2').click({ button: 'right' });
+			await menuItem(page, 'Tab Color').click();
+			await page.locator('.shm .sw').nth(4).click();
+			await addSheet(page);
+			await tab(page, 'Sheet3').click({ button: 'right' });
+			await menuItem(page, 'Hide').click();
+			if (!(await waitNames(page, ['Sheet1', 'Sheet2']))) return `setup: ${await names(page)}`;
+			const arr = await page.evaluate(async () => Array.from(await document.querySelector('nitro-xlsx').save()));
+			await page.locator('input[type=file]').first().setInputFiles({ name: 'tabs.xlsx', mimeType: 'application/octet-stream', buffer: Buffer.from(arr) });
+			if (!(await until(page, async () => (await tabs(page))[1]?.color, 8000))) return `reopened file lost the tab colour: ${JSON.stringify(await tabs(page))}`;
+			if (!sameList(await names(page), ['Sheet1', 'Sheet2'])) return `hidden sheet shown after reopen: ${await names(page)}`;
+			await sleep(page, 800);
+			await tab(page, 'Sheet2').click({ button: 'right' });
+			if (!(await until(page, () => menuItem(page, 'Unhide').count()))) return `no context menu after reopen: ${await page.evaluate(() => document.querySelectorAll('.shm').length)}`;
+			if (!(await menuItem(page, 'Unhide').isEnabled())) return 'Unhide is not offered for the hidden sheet';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.sheet-tabs.move-or-copy-dialog',
+		// Catches: Move or Copy missing, or "Create a copy" moving instead of copying.
+		fn: async (page) => {
+			await addSheet(page);
+			await tab(page, 'Sheet1').click({ button: 'right' });
+			await menuItem(page, 'Move or Copy').click();
+			await page.locator('.shc select').selectOption({ label: '(move to end)' });
+			await page.locator('.shc button', { hasText: 'OK' }).click();
+			if (!(await waitNames(page, ['Sheet2', 'Sheet1']))) return `move to end: ${await names(page)}`;
+			await tab(page, 'Sheet2').click({ button: 'right' });
+			await menuItem(page, 'Move or Copy').click();
+			await page.locator('.shc select').selectOption({ label: 'Sheet2' });
+			await page.locator('.shc input[type=checkbox]').check();
+			await page.locator('.shc button', { hasText: 'OK' }).click();
+			if (!(await waitNames(page, ['Sheet2 (2)', 'Sheet2', 'Sheet1']))) return `copy before: ${await names(page)}`;
 			return null;
 		},
 	},

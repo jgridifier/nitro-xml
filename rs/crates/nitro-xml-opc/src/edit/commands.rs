@@ -109,14 +109,50 @@ impl CommandRegistry {
         }
     }
 
+    /// Error for a command that is not usable: an id missing from the registry lists every valid id
+    /// (so a guessed name like `cell.set-input` points at `setCellInput`); a known-but-disabled or
+    /// stub id stays a plain [`EditError::Unsupported`].
+    pub fn unsupported_error(&self, id: &str) -> EditError {
+        if self.commands.contains_key(id) {
+            EditError::unsupported(id)
+        } else {
+            EditError::UnknownCommand {
+                op: id.to_owned(),
+                valid: self.commands.keys().cloned().collect(),
+            }
+        }
+    }
+
     /// Missing command or stub without runner → [`EditError::Unsupported`] (never a silent pass).
     pub fn run(&self, id: &str, host: &mut dyn Any, arg: &Value) -> Result<ChangeSet, EditError> {
         let Some(cmd) = self.commands.get(id) else {
-            return Err(EditError::unsupported(id));
+            return Err(self.unsupported_error(id));
         };
         if cmd.editing && self.read_only {
             return Err(EditError::unsupported(id));
         }
         cmd.run(host, arg)
+    }
+}
+
+#[cfg(test)]
+mod unknown_command_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_command_error_lists_valid_ops() {
+        // Catches: a guessed op name (`cell.set-input`) failed with a bare "unsupported edit op" and no list of valid ops (#531).
+        let mut reg = CommandRegistry::new();
+        reg.register(Command::stub("setCellInput", "x"));
+        let msg = reg.unsupported_error("cell.set-input").to_string();
+        assert!(
+            msg.contains("`cell.set-input`") && msg.contains("setCellInput"),
+            "{msg}"
+        );
+        // A registered stub keeps the plain message.
+        assert_eq!(
+            reg.unsupported_error("setCellInput").to_string(),
+            "unsupported edit op `setCellInput`"
+        );
     }
 }

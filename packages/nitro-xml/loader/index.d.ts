@@ -69,6 +69,93 @@ export function flushLayoutReadBatch(...args: unknown[]): unknown;
 export function readLayoutReqsFromMemory(...args: unknown[]): unknown;
 export function packLayoutReqs(...args: unknown[]): unknown;
 
+/**
+ * Typed `applyEdit` commands. The `command` names are the op ids of `edits/schema.json`
+ * (the same vocabulary the edit corpus replays). Indexes are 0-based. Pass an object (or its
+ * `JSON.stringify`) to `applyEdit`; an unknown `command` rejects with a message listing the
+ * valid ids for the open document's format.
+ */
+export interface XlsxCellInputEdit { command: "setCellInput"; sheet: number; row: number; col: number; /** Typed as in the formula bar: `=SUM(A1:A3)`, `42`, `hello`. */ text: string }
+export interface XlsxCellValueEdit { command: "setCellValue"; sheet: number; row: number; col: number; value: string | number | boolean | null }
+export interface XlsxApplyStyleEdit { command: "applyStyle"; sheet: number; /** A1 range, e.g. `A1:C3`. */ range: string; /** Style patch, e.g. `{ bold: true }`. */ patch: Record<string, unknown> }
+export interface XlsxApplyCellStyleEdit { command: "applyCellStyle"; sheet: number; range: string; /** Named cell style. */ name: string }
+export interface XlsxAddSheetEdit { command: "addSheet"; name?: string; at?: number }
+export interface XlsxRenameSheetEdit { command: "renameSheet"; index: number; name: string }
+export interface XlsxDeleteSheetEdit { command: "deleteSheet"; index: number }
+export interface XlsxRowColEdit { command: "insertRows" | "deleteRows" | "insertColumns" | "deleteColumns"; sheet: number; at: number; count: number }
+export type XlsxEditCommand =
+  | XlsxCellInputEdit | XlsxCellValueEdit | XlsxApplyStyleEdit | XlsxApplyCellStyleEdit
+  | XlsxAddSheetEdit | XlsxRenameSheetEdit | XlsxDeleteSheetEdit | XlsxRowColEdit;
+
+export interface DocxParagraphTextEdit { command: "setParagraphText"; blockIndex: number; text: string; bold?: boolean; italic?: boolean; fontSize?: number; color?: string }
+export interface DocxRunFormattingEdit { command: "setRunFormatting"; blockIndex: number; runIndex?: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string }
+export interface DocxParagraphAlignEdit { command: "setParagraphAlign"; blockIndex: number; align: "left" | "center" | "right" | "justify" | (string & {}) }
+export interface DocxTableCellTextEdit { command: "setTableCellText"; blockIndex: number; row: number; col: number; text: string }
+export interface DocxTableStructureEdit { command: "insertTableRow" | "deleteTableRow" | "insertTableColumn" | "deleteTableColumn"; blockIndex: number; at: number }
+export interface DocxRevisionEdit { command: "acceptRevision" | "rejectRevision"; id: string }
+export interface DocxAllRevisionsEdit { command: "acceptAllRevisions" | "rejectAllRevisions" }
+export interface DocxAddCommentEdit { command: "addComment"; blockIndex: number; runIndex?: number; author: string; text: string; id?: string }
+export interface DocxReplyCommentEdit { command: "replyToComment"; parentId: string; author: string; text: string; id?: string }
+export interface DocxResolveCommentEdit { command: "resolveComment"; id: string; resolved?: boolean }
+export interface DocxDeleteCommentEdit { command: "deleteComment"; id: string }
+export type DocxEditCommand =
+  | DocxParagraphTextEdit | DocxRunFormattingEdit | DocxParagraphAlignEdit | DocxTableCellTextEdit
+  | DocxTableStructureEdit | DocxRevisionEdit | DocxAllRevisionsEdit | DocxAddCommentEdit
+  | DocxReplyCommentEdit | DocxResolveCommentEdit | DocxDeleteCommentEdit;
+
+/** Shape target on a slide: `elementIndex` or `elementId` (id wins when both are given). */
+export interface PptxShapeTarget { slideIndex: number; elementIndex?: number; elementId?: string }
+export interface PptxSetShapeTextEdit extends PptxShapeTarget { command: "setShapeText"; text: string }
+export interface PptxPatchGeometryEdit extends PptxShapeTarget { command: "patchShapeGeometry"; x?: number; y?: number; width?: number; height?: number; rotation?: number }
+export interface PptxShapeTextStyleEdit extends PptxShapeTarget { command: "setShapeTextStyle"; bold?: boolean; italic?: boolean; fontSize?: number; color?: string }
+export interface PptxAddShapeEdit { command: "addShape"; slideIndex: number; shapeType: string; x: number; y: number; width: number; height: number; id?: string }
+export interface PptxShapeSimpleEdit extends PptxShapeTarget { command: "deleteShape" | "bringForward" | "sendBackward" | "bringToFront" | "sendToBack" }
+export interface PptxDuplicateShapeEdit extends PptxShapeTarget { command: "duplicateShape"; newId?: string }
+export interface PptxGroupShapesEdit { command: "groupShapes"; slideIndex: number; elementIds: string[]; groupId: string }
+export interface PptxUngroupShapesEdit { command: "ungroupShapes"; slideIndex: number; groupId?: string; elementId?: string; childIds?: string[] }
+export interface PptxShapeFillEdit extends PptxShapeTarget { command: "setShapeFill"; fillColor?: string | null; fillMode?: string }
+export interface PptxShapeLineEdit extends PptxShapeTarget { command: "setShapeLine"; strokeColor?: string | null; strokeWidth?: number }
+export interface PptxAddSlideEdit { command: "addSlide"; at?: number }
+export interface PptxSlideIndexEdit { command: "deleteSlide" | "duplicateSlide"; index: number }
+export interface PptxReorderSlideEdit { command: "reorderSlide"; from: number; to: number }
+export interface PptxNotesTextEdit { command: "setNotesText"; slideIndex: number; text: string }
+export interface PptxShapeRunStyleEdit extends PptxShapeTarget { command: "setShapeRunStyle"; paragraphIndex: number; runIndex: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string }
+export interface PptxShapeParagraphAlignEdit extends PptxShapeTarget { command: "setShapeParagraphAlign"; paragraphIndex: number; align: string }
+export interface PptxShapeBulletsEdit extends PptxShapeTarget { command: "setShapeBullets"; kind: string; startParagraph?: number; endParagraph?: number }
+export interface PptxShapeAutofitEdit extends PptxShapeTarget { command: "setShapeAutofit"; mode: string }
+export interface PptxSlideCellTextEdit extends PptxShapeTarget { command: "setSlideCellText"; row: number; col: number; text: string }
+export interface PptxSlideTableRowEdit extends PptxShapeTarget { command: "insertSlideTableRow" | "deleteSlideTableRow"; row: number; position?: "above" | "below" | (string & {}) }
+export interface PptxSlideTableColumnEdit extends PptxShapeTarget { command: "insertSlideTableColumn" | "deleteSlideTableColumn"; col: number; position?: "left" | "right" | (string & {}) }
+export type PptxEditCommand =
+  | PptxSetShapeTextEdit | PptxPatchGeometryEdit | PptxShapeTextStyleEdit | PptxAddShapeEdit
+  | PptxShapeSimpleEdit | PptxDuplicateShapeEdit | PptxGroupShapesEdit | PptxUngroupShapesEdit
+  | PptxShapeFillEdit | PptxShapeLineEdit | PptxAddSlideEdit | PptxSlideIndexEdit
+  | PptxReorderSlideEdit | PptxNotesTextEdit | PptxShapeRunStyleEdit | PptxShapeParagraphAlignEdit
+  | PptxShapeBulletsEdit | PptxShapeAutofitEdit | PptxSlideCellTextEdit | PptxSlideTableRowEdit
+  | PptxSlideTableColumnEdit;
+
+/** Editor-chrome command ids (ribbon/shortcut ids such as `home.bold`, `edit.undo`, `file.save`); extra keys are command arguments. */
+export interface NitroChromeEditCommand { command: `${"home" | "insert" | "edit" | "file" | "view" | "review" | "layout"}.${string}`; [arg: string]: unknown }
+
+/** Every typed `applyEdit` object. Which family applies depends on the open document's format. */
+export type NitroEditCommand = XlsxEditCommand | DocxEditCommand | PptxEditCommand | NitroChromeEditCommand;
+
+/**
+ * Parsed result of `applyEdit` (it resolves to this object serialised as a JSON string, so use
+ * `JSON.parse(result) as NitroEditResult`). Every field is optional beyond `save`/`ribbonAction`
+ * because the chrome delta keys (`c`, `p`, `h`, `hf`, ...) are only present when the toolbar or
+ * formula bar changed.
+ */
+export interface NitroEditResult {
+  /** `true` when the command was `file.save` (call `save()` to get the bytes). */
+  save: boolean;
+  /** Last ribbon command id that ran, or `null`. */
+  ribbonAction: string | null;
+  /** Chrome state for the host UI; shape is internal and may grow. */
+  ui?: unknown;
+  [chromeKey: string]: unknown;
+}
+
 export function openDocument(
   bytes: ArrayBuffer | Uint8Array,
   opts?: { name?: string; fontSource?: unknown },
@@ -77,7 +164,7 @@ export class DocumentSession {
   dispose(): void;
   tick(): Promise<unknown>;
   save(): Promise<Uint8Array>;
-  applyEdit(spec: string): Promise<string>;
+  applyEdit(spec: NitroEditCommand | string | object): Promise<string>;
   editorKey(ev: unknown, mac?: boolean): Promise<string>;
 }
 
@@ -110,7 +197,7 @@ export class WorkerDocument {
   dispose(): void;
   tick(): Promise<unknown>;
   save(): Promise<Uint8Array>;
-  applyEdit(spec: string): Promise<string>;
+  applyEdit(spec: NitroEditCommand | string | object): Promise<string>;
   editorKey(ev: unknown, mac?: boolean): Promise<string>;
   /**
    * Resolves only after the full parse completes (no-op when read-only). Until then

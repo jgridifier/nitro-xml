@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import type { NitroEditEvent } from "nitro-xml/loader";
+import type { NitroEditCommand, NitroEditEvent } from "nitro-xml/loader";
 import {
   useEffect,
   useRef,
@@ -60,7 +60,7 @@ export type NitroViewerHandle = {
   /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
   element: HTMLElement | null;
   save: () => Promise<Uint8Array>;
-  applyEdit: (spec: string | object) => Promise<string>;
+  applyEdit: (spec: NitroEditCommand | string | object) => Promise<string>;
   setHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
   addHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
   removeHighlight: (id: string) => Promise<boolean>;

@@ -22,7 +22,7 @@
   "methods": [
     { "name": "element", "type": "HTMLElement | null", "notes": "Underlying custom element (getter)" },
     { "name": "save", "type": "() => Promise<Uint8Array>", "element": "save", "notes": "Rejects when not ready or readonly" },
-    { "name": "applyEdit", "type": "(spec: string | object) => Promise<string>", "element": "document.applyEdit" },
+    { "name": "applyEdit", "type": "(spec: NitroEditCommand | string | object) => Promise<string>", "element": "document.applyEdit" },
     { "name": "setHighlights", "type": "(list: NitroHighlight[]) => Promise<NitroHighlightsResult>", "element": "setHighlights" },
     { "name": "addHighlights", "type": "(list: NitroHighlight[]) => Promise<NitroHighlightsResult>", "element": "addHighlights" },
     { "name": "removeHighlight", "type": "(id: string) => Promise<boolean>", "element": "removeHighlight" },

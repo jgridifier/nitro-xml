@@ -6,7 +6,9 @@ use nitro_xml_pptx::editor::PptxEditor;
 use nitro_xml_pptx::save_pptx;
 use serde_json::Value;
 
-use crate::office_edit::{command_ribbon, edit_plain, is_text_key, OfficeEffect, RibbonItem};
+use crate::office_edit::{
+    command_ribbon_pressed, edit_plain, is_text_key, OfficeEffect, RibbonItem,
+};
 use crate::pptx::PptxState;
 
 const SHAPE_COMMANDS: &[&str] = &[
@@ -57,6 +59,17 @@ const SHAPE_COMMANDS: &[&str] = &[
     "arrange.distribute-horizontal",
     "arrange.distribute-vertical",
 ];
+
+/// The last coalescible pptx edit, mirroring the docx `Typing` tracker: consecutive
+/// typing / deleting in one shape folds into a single undo step (#527). Pastes arrive
+/// from the loader as one `editorKey` per code point, so the same run folds a whole
+/// paste — including its Enter paragraph breaks — into one undo step.
+pub(crate) struct PptxTyping {
+    kind: &'static str,
+    shape_id: String,
+    offset: usize,
+    done_len: usize,
+}
 
 impl PptxState {
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -138,6 +151,7 @@ impl PptxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        self.typing = None;
         self.ensure_shape_if_needed(id);
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
@@ -260,6 +274,7 @@ impl PptxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
+        self.typing = None;
         let v: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
         let command = v
             .get("command")
@@ -305,12 +320,14 @@ impl PptxState {
         let clip = self.text_clip.clone();
         let shape_clip = self.shape_clip.clone();
         let text_caret = self.text_caret.take();
+        let typing = self.typing.take();
         let opened = Self::open(std::sync::Arc::<[u8]>::from(bytes));
         let mut next = match opened {
             Ok(state) => state,
             Err(e) => {
                 self.edit = edit;
                 self.text_caret = text_caret;
+                self.typing = typing;
                 return Err(e);
             }
         };
@@ -326,6 +343,7 @@ impl PptxState {
             next.active = active.min(n - 1);
         }
         next.selected_ids = selected;
+        next.typing = typing;
         next.text_caret = text_caret.and_then(|mut tc| {
             let slide = next.active as u32;
             let len = next
@@ -366,7 +384,11 @@ impl PptxState {
             }
             return Ok(true);
         }
-        if ctrl || meta || alt || !is_text_key(key) {
+        // Enter inserts a paragraph break (`\n` in the flat shape text, #527): the caret
+        // wrapper already treats it as typing, but `edit_plain` drops it, so pasting two
+        // paragraphs used to concatenate them — and undo them one character at a time.
+        let is_enter = key == "Enter";
+        if ctrl || meta || alt || (!is_text_key(key) && !is_enter) {
             return Ok(false);
         }
         self.ensure_shape_target();
@@ -403,14 +425,36 @@ impl PptxState {
             .nth(caret_cp)
             .map(|(i, _)| i)
             .unwrap_or(text.len());
-        let Some(next) = edit_plain(&text, byte_off, key) else {
-            return Ok(false);
+        let (kind, next) = if is_enter {
+            let mut s = text.clone();
+            s.insert(byte_off, '\n');
+            ("ins", s)
+        } else {
+            let Some(next) = edit_plain(&text, byte_off, key) else {
+                return Ok(false);
+            };
+            (
+                if matches!(key, "Backspace" | "Delete") {
+                    "del"
+                } else {
+                    "ins"
+                },
+                next,
+            )
         };
         let new_cp = match key {
             "Backspace" => caret_cp.saturating_sub(1),
             "Delete" => caret_cp.min(next.chars().count()),
             _ => caret_cp + 1,
         };
+        // Consecutive typing / deleting in the same shape at the adjacent caret folds
+        // into one undo step, mirroring the docx `Typing` tracker (#527).
+        let continues = self.typing.as_ref().is_some_and(|t| {
+            t.kind == kind
+                && t.shape_id == id
+                && t.offset == caret_cp
+                && Some(t.done_len) == self.done_len()
+        });
         let id_for_caret = id.clone();
         let spec = serde_json::json!({
             "command": "setShapeText",
@@ -419,11 +463,26 @@ impl PptxState {
             "text": next,
         });
         self.apply_raw_edit(&spec.to_string())?;
+        if continues {
+            if let Some(edit) = self.edit.as_mut() {
+                edit.session.history.merge_last_into_previous();
+            }
+        }
         self.text_caret = Some(crate::pptx::PptxTextCaret {
             shape_id: id_for_caret,
             offset: new_cp,
         });
+        self.typing = Some(PptxTyping {
+            kind,
+            shape_id: id,
+            offset: new_cp,
+            done_len: self.done_len().unwrap_or(0),
+        });
         Ok(true)
+    }
+
+    fn done_len(&self) -> Option<usize> {
+        self.edit.as_ref().map(|e| e.session.history.done().len())
     }
 
     /// Replace the range [min(off1,off2), max(off1,off2)) in a shape's text with `ch`,
@@ -471,7 +530,8 @@ impl PptxState {
         let Some(edit) = &self.edit else {
             return String::new();
         };
-        command_ribbon(
+        let to_slide = edit.commands.align_to_slide();
+        command_ribbon_pressed(
             "Presentation",
             &[
                 RibbonItem {
@@ -820,6 +880,10 @@ impl PptxState {
                     enabled: true,
                 },
             ],
+            &[
+                ("arrange.align-to-slide", to_slide),
+                ("arrange.align-to-selection", !to_slide),
+            ],
         )
     }
 }
@@ -927,6 +991,143 @@ mod tests {
             refs_after_open + 1,
             "ensure_edit must retain one more Arc ref on the package, not a duplicate Vec"
         );
+    }
+
+    fn deck_state() -> (PptxState, &'static str) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("deck.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let shape_id = "ppt/slides/slide1.xml-shape-0";
+        state.selected_ids = vec![shape_id.to_owned()];
+        // Slide 1 title is "Nitro XML" (9 chars); caret at the end.
+        state.set_text_caret(shape_id, 9);
+        (state, shape_id)
+    }
+
+    fn type_str(state: &mut PptxState, keys: &[&str]) {
+        for k in keys {
+            assert!(
+                state.type_key(k, false, false, false).expect("type"),
+                "key {k} handled"
+            );
+        }
+    }
+
+    fn done_len(state: &PptxState) -> usize {
+        state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .history
+            .done()
+            .len()
+    }
+
+    #[test]
+    fn catches_typing_run_undoing_as_one_step() {
+        // Catches: typing " Rocks" into a pptx title recording one undo step per
+        // character, so Ctrl+Z removes only "s" instead of the whole run (#527).
+        let (mut state, shape_id) = deck_state();
+        type_str(&mut state, &[" ", "R", "o", "c", "k", "s"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML Rocks")
+        );
+        assert_eq!(done_len(&state), 1);
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML")
+        );
+        assert!(!state.edit.as_ref().expect("edit").can_undo());
+    }
+
+    #[test]
+    fn catches_paste_of_two_paragraphs_undoing_as_one_step() {
+        // Catches: pasting two paragraphs into a pptx title recording one undo step
+        // per character — and Enter dropping the paragraph break — so one Ctrl+Z
+        // removes only the last character instead of the whole paste (#527).
+        let (mut state, shape_id) = deck_state();
+        type_str(
+            &mut state,
+            &["P", "a", "r", "a", "1", "Enter", "P", "a", "r", "a", "2"],
+        );
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XMLPara1\nPara2")
+        );
+        assert_eq!(done_len(&state), 1);
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML")
+        );
+        assert!(!state.edit.as_ref().expect("edit").can_undo());
+    }
+
+    #[test]
+    fn catches_backspace_run_undoing_separately_from_typing_run() {
+        // Catches: a backspace run merging into the preceding typing run, so one
+        // Ctrl+Z removes the typed text instead of restoring it first (#527).
+        let (mut state, shape_id) = deck_state();
+        type_str(&mut state, &["a", "b"]);
+        assert_eq!(done_len(&state), 1);
+        type_str(&mut state, &["Backspace", "Backspace"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML")
+        );
+        assert_eq!(done_len(&state), 2);
+        state.dispatch_chrome("edit.undo").expect("undo del run");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XMLab")
+        );
+        state.dispatch_chrome("edit.undo").expect("undo ins run");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML")
+        );
+    }
+
+    #[test]
+    fn catches_ribbon_command_breaking_typing_run() {
+        // Catches: typing after a ribbon command folding into the earlier run, so one
+        // Ctrl+Z removes text typed on both sides of the command (#527).
+        let (mut state, shape_id) = deck_state();
+        type_str(&mut state, &["a"]);
+        state.dispatch_chrome("home.bold").expect("bold");
+        type_str(&mut state, &["b"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XMLab")
+        );
+        assert_eq!(done_len(&state), 3);
+        state.dispatch_chrome("edit.undo").expect("undo b");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XMLa")
+        );
+        assert_eq!(done_len(&state), 2);
+    }
+
+    #[test]
+    fn catches_refresh_view_breaking_typing_run() {
+        // Catches: refresh_view (run after every handled key) dropping the typing
+        // tracker, so the second character of a run starts a new undo step (#527).
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("deck.pptx"));
+        let (mut state, shape_id) = deck_state();
+        type_str(&mut state, &["R"]);
+        state.refresh_view(&bytes).expect("refresh_view");
+        type_str(&mut state, &["o"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XMLRo")
+        );
+        assert_eq!(done_len(&state), 1);
     }
 
     #[test]

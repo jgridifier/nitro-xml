@@ -6,7 +6,6 @@ use nitro_xml_xlsx::edit::XlsxHost;
 use nitro_xml_xlsx::editor::{ChromeEffect, EditorSession, SelectionTarget};
 use nitro_xml_xlsx::model::{CellAddress, SheetSelection};
 use nitro_xml_xlsx::render::{select_cell, selection_ref};
-use serde_json::Value;
 
 use crate::text::{apply_key, cut_plain, KeyAction, KeyEvent, TextField};
 use crate::xlsx::XlsxState;
@@ -282,18 +281,9 @@ impl XlsxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<ChromeEffect, String> {
-        let v: Value = serde_json::from_str(spec).map_err(|e| e.to_string())?;
-        let command = v
-            .get("command")
-            .and_then(|c| c.as_str())
-            .ok_or_else(|| "missing command".to_string())?
-            .to_owned();
+        let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
         if is_chrome_id(&command) {
             return self.dispatch_chrome(&command);
-        }
-        let mut args = v;
-        if let Some(obj) = args.as_object_mut() {
-            obj.remove("command");
         }
         let edit = self
             .edit

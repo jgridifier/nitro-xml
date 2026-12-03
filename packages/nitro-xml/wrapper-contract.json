@@ -21,7 +21,7 @@
   "methods": [
     { "name": "element", "type": "HTMLElement | null", "notes": "Underlying custom element (getter)" },
     { "name": "save", "type": "() => Promise<Uint8Array>", "element": "save", "notes": "Rejects when not ready or readonly" },
-    { "name": "applyEdit", "type": "(spec: string | object) => Promise<string>", "element": "document.applyEdit" },
+    { "name": "applyEdit", "type": "(spec: NitroEditCommand | string | object) => Promise<string>", "element": "document.applyEdit" },
     { "name": "getSelection", "type": "() => Promise<NitroSelection | null>", "element": "getSelection" },
     { "name": "getPosition", "type": "() => NitroPosition", "element": "getPosition" },
     { "name": "setPosition", "type": "(pos: NitroPositionInput) => Promise<void>", "element": "setPosition" },

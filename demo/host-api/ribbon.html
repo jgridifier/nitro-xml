@@ -76,13 +76,6 @@
       loader[info.define]();
       const bytes = await fetch(info.sample).then(r => r.arrayBuffer());
       await el.loadBuffer(bytes, info.sample.split('/').pop());
-      if (fmt === "xlsx" && el.shadowRoot && !el.shadowRoot.querySelector('style[data-demo="grid"]')) {
-        const { GRID_CSS } = await import("../xlsx-grid-css.js");
-        const style = document.createElement("style");
-        style.dataset.demo = "grid";
-        style.textContent = GRID_CSS;
-        el.shadowRoot.appendChild(style);
-      }
       const d = el.document;
       if (d) {
         const dpr = window.devicePixelRatio || 1;

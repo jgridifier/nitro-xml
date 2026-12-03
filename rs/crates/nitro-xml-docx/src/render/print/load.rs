@@ -31,6 +31,12 @@ use crate::review_formatting_display::ReviewDisplayMode;
 /// page in the 500-page corpus fixture); the full body is parsed right after first paint.
 pub const FIRST_VIEW_BLOCK_CAP: usize = 96;
 
+/// Pages laid out per `tick_measure` call once page 1 is paintable (background layout).
+const BACKGROUND_PAGE_SLICE: usize = 32;
+/// Distinct unmeasured probes collected over a background pass before the pass is cut short and
+/// the batch is sent to the host (bounds the message; the next pass resumes with a warm cache).
+const DISCOVERY_FLUSH: usize = 20_000;
+
 /// MeasureBatch sizePx sentinels (loader `fillMeasureWidths`; createCanvasMeasurer).
 const SIZE_LINE_HEIGHT: f32 = -1.0;
 const SIZE_ASCENT: f32 = -2.0;
@@ -54,6 +60,11 @@ pub struct PrintSession {
     pub blocks_parsed: usize,
     measure_cache: MeasureCache,
     measure_pending: Vec<PendingMeasure>,
+    /// Background pass: probes the cache missed so far in this pass (deduped by `discovered_keys`).
+    /// The pass keeps going on stand-in widths to find every probe it needs, then asks the host for
+    /// all of them at once instead of restarting layout from page 1 for each batch.
+    discovered: Vec<PendingMeasure>,
+    discovered_keys: HashSet<(&'static str, String)>,
     layout_input: Option<LayoutDocumentInput>,
     layout_session: Option<LayoutSession>,
     pub layout_ready: bool,
@@ -90,7 +101,10 @@ impl PrintSession {
             return Ok(false);
         }
         let full = Self::open(bytes)?;
+        // Widths are keyed by font and text, not by body: the first view's probes stay valid.
+        let cache = std::mem::replace(&mut self.measure_cache, MeasureCache::new());
         *self = full;
+        self.measure_cache = cache;
         Ok(true)
     }
 
@@ -123,6 +137,8 @@ impl PrintSession {
             blocks_parsed,
             measure_cache: MeasureCache::new(),
             measure_pending: Vec::new(),
+            discovered: Vec::new(),
+            discovered_keys: HashSet::new(),
             layout_input: None,
             layout_session: None,
             layout_ready: false,
@@ -200,40 +216,61 @@ impl PrintSession {
 
         if self.layout_session.is_none() {
             let mut session = LayoutSession::new(self.layout_input.clone().unwrap());
-            session.set_priority(0, 1);
+            // Page 1 first; once it is paintable the budget alone sets each slice.
+            session.set_priority(0, if self.result.pages.is_empty() { 1 } else { 0 });
             session.set_uax9(false);
             self.layout_session = Some(session);
         }
 
         // Match upstream Print Layout: no UAX #9 reorder on the paint path.
+        let first_page_phase = self.result.pages.is_empty();
+        let budget = if first_page_phase {
+            1
+        } else {
+            BACKGROUND_PAGE_SLICE
+        };
         let measurer = CachedMeasurer::new(&self.measure_cache);
         let status = self
             .layout_session
             .as_mut()
             .expect("layout session")
-            .tick(&measurer, 1);
+            .tick(&measurer, budget);
         let pending = measurer.take_pending();
         if !pending.is_empty() {
-            self.layout_session = None;
-            self.queue_pending(&pending, measures, intern);
-            self.measure_pending = pending;
-            return self.layout_ready;
+            if first_page_phase {
+                // Page 1 needs these widths to be right: ask now and restart.
+                self.layout_session = None;
+                self.queue_pending(&pending, measures, intern);
+                self.measure_pending = pending;
+                return self.layout_ready;
+            }
+            self.discover(pending);
+            if self.discovered.len() >= DISCOVERY_FLUSH {
+                return self.flush_discovered(measures, intern);
+            }
         }
 
-        let partial = self
-            .layout_session
-            .as_ref()
-            .expect("layout session")
-            .committed_layout_result();
-        self.merge_layout_result(&partial);
-        if !partial.pages.is_empty() {
-            self.layout_ready = true;
-            if chart_measure_specs(&self.result).is_empty() {
-                self.charts_measured = true;
+        // Pages committed before this pass's first miss used only measured widths, so they are
+        // final; anything laid out after a miss used stand-in widths and is never shown.
+        if self.discovered.is_empty() {
+            let partial = self
+                .layout_session
+                .as_ref()
+                .expect("layout session")
+                .committed_layout_result();
+            self.merge_layout_result(&partial);
+            if !partial.pages.is_empty() {
+                self.layout_ready = true;
+                if chart_measure_specs(&self.result).is_empty() {
+                    self.charts_measured = true;
+                }
             }
         }
 
         if status.complete {
+            if !self.discovered.is_empty() {
+                return self.flush_discovered(measures, intern);
+            }
             if let Some(result) = self
                 .layout_session
                 .as_ref()
@@ -256,6 +293,31 @@ impl PrintSession {
             self.tick_chart_measures(measures);
         }
 
+        self.layout_ready
+    }
+
+    fn discover(&mut self, pending: Vec<PendingMeasure>) {
+        for probe in pending {
+            if self
+                .discovered_keys
+                .insert((probe.kind.as_str(), probe.key.cache_key()))
+            {
+                self.discovered.push(probe);
+            }
+        }
+    }
+
+    /// Send every probe found in this pass and restart the pass once the host has answered.
+    fn flush_discovered<I: StringIntern>(
+        &mut self,
+        measures: &mut MeasureBatch,
+        intern: &mut I,
+    ) -> bool {
+        let batch = std::mem::take(&mut self.discovered);
+        self.discovered_keys.clear();
+        self.layout_session = None;
+        self.queue_pending(&batch, measures, intern);
+        self.measure_pending = batch;
         self.layout_ready
     }
 
@@ -550,6 +612,8 @@ mod incremental_layout_tests {
             blocks_parsed,
             measure_cache: MeasureCache::new(),
             measure_pending: Vec::new(),
+            discovered: Vec::new(),
+            discovered_keys: HashSet::new(),
             layout_input: None,
             layout_session: None,
             layout_ready: false,
@@ -683,6 +747,170 @@ mod incremental_layout_tests {
             serde_json::to_string(&first.model.blocks).unwrap(),
             serde_json::to_string(&full.model.blocks).unwrap(),
             "deferred full parse must give the same model, so the same pagination, as a full open"
+        );
+    }
+
+    /// Answer queued probes with a deterministic width: text length x size (line height and
+    /// ascent sentinels get fixed values). Returns the number of probes answered.
+    fn answer_probes(measures: &mut MeasureBatch, intern: &TestIntern) -> usize {
+        if measures.is_empty() {
+            return 0;
+        }
+        let by_id: std::collections::HashMap<u32, &str> =
+            intern.map.iter().map(|(t, id)| (*id, t.as_str())).collect();
+        let (fonts, sizes, texts) = measures.take_requests();
+        let widths: Vec<f64> = sizes
+            .iter()
+            .zip(&texts)
+            .map(|(&size, text)| {
+                if size == SIZE_LINE_HEIGHT {
+                    18.0
+                } else if size == SIZE_ASCENT {
+                    14.0
+                } else {
+                    by_id[text].chars().count() as f64 * f64::from(size) * 0.5
+                }
+            })
+            .collect();
+        measures.set_results(&widths).expect("widths");
+        fonts.len()
+    }
+
+    struct Drive {
+        frames: usize,
+        rounds: usize,
+        /// Page count after each frame (valid pages only), for count-up checks.
+        counts: Vec<usize>,
+    }
+
+    /// One `tick_measure` per frame, like the WASM `process_frame` loop, until `stop` is true.
+    fn drive(session: &mut PrintSession, stop: impl Fn(&PrintSession) -> bool) -> Drive {
+        let mut measures = MeasureBatch::new();
+        let mut intern = TestIntern::new();
+        let mut out = Drive {
+            frames: 0,
+            rounds: 0,
+            counts: Vec::new(),
+        };
+        while !stop(session) {
+            out.frames += 1;
+            assert!(out.frames < 20_000, "layout did not settle");
+            session.tick_measure(&mut measures, &mut intern);
+            out.counts.push(session.result.pages.len());
+            if answer_probes(&mut measures, &intern) > 0 {
+                out.rounds += 1;
+            }
+        }
+        out
+    }
+
+    fn docx_fixtures() -> Vec<std::path::PathBuf> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures");
+        let mut out = Vec::new();
+        for dir in ["real/docx", "generated/docx"] {
+            let Ok(entries) = std::fs::read_dir(root.join(dir)) else {
+                continue;
+            };
+            for e in entries.flatten() {
+                let path = e.path();
+                if path.extension().is_some_and(|x| x == "docx") {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn background_layout_ends_with_the_eager_layout_on_every_docx_fixture() {
+        // Catches: first-page-first / batched-probe background layout finishing with a different
+        // page count or different page contents than a full layout of the same document.
+        let fixtures = docx_fixtures();
+        assert!(
+            fixtures.len() >= 30,
+            "fixture corpus missing: {}",
+            fixtures.len()
+        );
+        let mut checked = 0;
+        for path in fixtures {
+            let bytes = std::fs::read(&path).expect("fixture");
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let Ok(mut session) =
+                PrintSession::open_first_view(&bytes, 1, Some(FIRST_VIEW_BLOCK_CAP))
+            else {
+                continue;
+            };
+            let first = drive(&mut session, |s| s.layout_ready || s.layout_complete);
+            assert!(
+                !session.result.pages.is_empty(),
+                "{name}: no paintable page after {} frames",
+                first.frames
+            );
+            session.ensure_body_complete(&bytes).expect("ensure body");
+            let run = drive(&mut session, |s| s.layout_complete);
+            assert!(
+                run.counts.windows(2).all(|w| w[0] <= w[1]),
+                "{name}: page count went backwards while laying out: {:?}",
+                run.counts
+            );
+
+            let (input, _) = prepare_layout_document_input(
+                &session.model,
+                LayoutReviewOptions {
+                    review_display_mode: None,
+                },
+            );
+            let measurer = CachedMeasurer::new(&session.measure_cache);
+            let eager = crate::layout::layout_document(&input, &measurer);
+            assert!(
+                measurer.take_pending().is_empty(),
+                "{name}: eager layout still needs widths the session never measured"
+            );
+            assert_eq!(
+                session.result.pages.len(),
+                eager.pages.len(),
+                "{name}: page count"
+            );
+            assert_eq!(
+                serde_json::to_value(&session.result.pages).unwrap(),
+                serde_json::to_value(&eager.pages).unwrap(),
+                "{name}: pages differ from the eager layout"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 30, "only {checked} fixtures checked");
+    }
+
+    #[test]
+    fn background_layout_asks_the_host_a_bounded_number_of_times() {
+        // Catches: restarting layout from page 1 for every measured batch (one host round trip and
+        // one full replay per page), which made a 100-page document take thousands of frames.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/pages_100.docx");
+        let bytes = std::fs::read(&path).expect("pages_100 fixture");
+        let mut session = PrintSession::open(&bytes).expect("open");
+        let run = drive(&mut session, |s| s.layout_complete);
+        assert_eq!(session.result.pages.len(), 100);
+        assert!(
+            run.rounds <= 8,
+            "{} host round trips for 100 pages",
+            run.rounds
+        );
+        assert!(
+            run.frames <= 120,
+            "{} frames to lay out 100 pages",
+            run.frames
+        );
+        assert!(
+            run.counts.windows(2).all(|w| w[0] <= w[1]),
+            "page count must only grow: {:?}",
+            run.counts
+        );
+        assert!(
+            run.counts.iter().filter(|&&n| n > 1).count() > 1,
+            "count must grow over several frames, not jump to the end: {:?}",
+            run.counts
         );
     }
 }

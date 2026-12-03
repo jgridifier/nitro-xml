@@ -22,8 +22,9 @@ async function peek(el) {
 }
 
 /** @returns {{ rebase(silent?: boolean): Promise<void>, pause(): void, force(): void, touch(): void, saved(bytes: Uint8Array): void, destroy(): void }} */
-export function trackDirty(el, onChange) {
+export function trackDirty(el, onChange, onEdit) {
   let base = null;
+  let seen = null;
   let dirty = false;
   let timer = 0;
   let live = true;
@@ -36,7 +37,10 @@ export function trackDirty(el, onChange) {
     const current = generation;
     const now = await peek(el);
     if (current !== generation || !live || forced || now == null || base == null) return;
+    const edited = seen != null && now !== seen;
+    seen = now;
     set(now !== base);
+    if (onEdit) onEdit(edited);
   }
   const touch = () => {
     clearTimeout(timer);
@@ -49,7 +53,7 @@ export function trackDirty(el, onChange) {
     pause() {
       clearTimeout(timer);
       generation++;
-      base = null;
+      base = seen = null;
     },
     async rebase(silent = false) {
       clearTimeout(timer);
@@ -57,7 +61,7 @@ export function trackDirty(el, onChange) {
       forced = false;
       const next = await peek(el);
       if (!live || current !== generation) return;
-      base = next;
+      base = seen = next;
       if (silent) dirty = false;
       else set(false);
     },
@@ -68,7 +72,7 @@ export function trackDirty(el, onChange) {
     touch,
     saved(bytes) {
       forced = false;
-      base = fnv(new Uint8Array(bytes));
+      base = seen = fnv(new Uint8Array(bytes));
       set(false);
     },
     destroy() {

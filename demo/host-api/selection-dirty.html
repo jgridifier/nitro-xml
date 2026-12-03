@@ -81,6 +81,8 @@
       logLine("nitro-change dirty=" + d);
     });
 
+    el.addEventListener("nitro-edit", (e) => logLine("nitro-edit " + JSON.stringify(e.detail)));
+
     el.addEventListener("error", (e) => logLine("error: " + (e.detail && e.detail.message)));
 
     logLine("loading " + fmt + "…");

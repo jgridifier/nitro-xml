@@ -55,7 +55,7 @@ export async function paintFrame(doc, frame) {
           images: doc._images,
           nodes: doc._nodes,
         });
-    doc._queueLayout(layoutReqs, layoutCount || 0);
+    doc._queueLayout(layoutReqs, layoutCount || 0, frame.layoutGen);
     const needRefine =
       (measureCount > 0 && measureReqs) || (outlineCount > 0 && outlineReqs);
     if (needRefine) {
@@ -71,7 +71,7 @@ export async function paintFrame(doc, frame) {
               (i) => (strings && strings[measureReqs.texts[i]]) || "",
             );
             await doc._request("measure-acked", () => {
-              doc._worker.postMessage({ type: "measure-results", widths }, [
+              doc._worker.postMessage({ type: "measure-results", widths, gen: frame.measureGen }, [
                 widths.buffer,
               ]);
             });

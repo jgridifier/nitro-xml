@@ -710,6 +710,15 @@ impl Handle {
         if op == "docx-caret" {
             return self.docx_caret(arg);
         }
+        if op == "docx-story-enter" {
+            return self.docx_story_enter(arg);
+        }
+        if op == "docx-story-exit" {
+            return self.docx_story_exit(arg);
+        }
+        if op == "docx-story-caret" {
+            return self.docx_story_caret(arg);
+        }
         if op == "docx-sel-delete" {
             return self.docx_sel_delete(arg);
         }
@@ -1554,6 +1563,7 @@ impl Handle {
         shift: bool,
     ) -> Result<String, JsValue> {
         let mut moved = false;
+        let story_before = self.docx.as_ref().and_then(|d| d.story);
         let handled = if let Some(pptx) = self.pptx.as_mut() {
             pptx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
@@ -1582,12 +1592,15 @@ impl Handle {
         if !handled {
             return Ok(editor_key_json(EditorKeyEffect::Ignored, None));
         }
+        let story_changed = self.docx.as_ref().and_then(|d| d.story) != story_before;
         let mut payload: serde_json::Value =
             serde_json::from_str(&editor_key_json(EditorKeyEffect::Handled, None))
                 .unwrap_or(serde_json::json!({}));
-        if !moved {
-            self.refresh_office_view()?;
-            self.sync_office_tabs();
+        if !moved || story_changed {
+            if !moved {
+                self.refresh_office_view()?;
+                self.sync_office_tabs();
+            }
             process_frame(self);
             self.refresh_formula_bar();
             self.shell.touch_chrome_rest();
@@ -1740,6 +1753,91 @@ impl Handle {
             serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() })
                 .to_string(),
         )
+    }
+
+    /// Enter header/footer editing from a margin double-click (`header:<page>` or `footer:<page>`).
+    fn docx_story_enter(&mut self, arg: &str) -> Result<String, JsValue> {
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let mut parts = arg.splitn(3, ':');
+        let kind_str = parts.next().unwrap_or("");
+        let Some(kind) = nitro_xml_docx::edit::header_footer::HeaderFooterKind::parse(kind_str)
+        else {
+            return Ok("{}".into());
+        };
+        let page_index = parts
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        let char_offset = parts.next().and_then(|v| v.parse::<usize>().ok());
+        docx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        docx.enter_story(kind, page_index, char_offset)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload: serde_json::Value =
+            serde_json::from_str(&self.chrome_payload(false)).unwrap_or(serde_json::json!({}));
+        if let (Some(docx), Some(obj)) = (self.docx.as_mut(), payload.as_object_mut()) {
+            obj.insert("k".into(), serde_json::json!(docx.caret_json()));
+        }
+        Ok(payload.to_string())
+    }
+
+    /// Exit header/footer editing (body double-click); optional `bid:before:total` moves body caret.
+    fn docx_story_exit(&mut self, arg: &str) -> Result<String, JsValue> {
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        docx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        docx.exit_story();
+        if !arg.is_empty() {
+            let mut it = arg.rsplitn(3, ':');
+            let total = it.next().and_then(|v| v.parse::<usize>().ok());
+            let before = it.next().and_then(|v| v.parse::<usize>().ok());
+            if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
+                docx.set_caret_from_view(bid, before, total);
+            }
+        }
+        process_frame(self);
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        Ok(
+            serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() })
+                .to_string(),
+        )
+    }
+
+    /// Move the caret inside the active header/footer story (`<paraIdx>:<charOffset>`).
+    fn docx_story_caret(&mut self, arg: &str) -> Result<String, JsValue> {
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let mut parts = arg.splitn(2, ':');
+        let para = parts
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        let off = parts
+            .next()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        docx.set_story_caret_from_view(para, off);
+        Ok(serde_json::json!({ "k": docx.caret_json() }).to_string())
     }
 
     /// Delete the selected range (anchor..focus) as a single undo step and repaint (#561).

@@ -58,6 +58,34 @@ const PRINT_CSS: &str = r#"
 }
 .dve-print-header p, .dve-print-footer p { margin: 0; }
 .dve-print-header table, .dve-print-footer table { width: 100%; border-collapse: collapse; }
+.dve-print-page[data-editing-story] .dve-print-column { opacity: 0.55; }
+.dve-print-header[data-story-active="1"], .dve-print-footer[data-story-active="1"] {
+	outline: 1px dashed var(--nx-accent, #185abd);
+	outline-offset: 2px;
+	pointer-events: auto;
+	cursor: text;
+}
+.dve-print-header[data-story-active="1"] p, .dve-print-footer[data-story-active="1"] p {
+	min-height: 1.2em;
+}
+.dve-print-story-divider {
+	position: absolute;
+	left: 0;
+	right: 0;
+	border-top: 1px dashed var(--nx-accent, #185abd);
+	pointer-events: none;
+	z-index: 3;
+}
+.dve-print-story-label {
+	position: absolute;
+	padding: 1px 8px;
+	font: 600 11px/1.4 var(--nx-font-sans, 'Segoe UI', Arial, sans-serif);
+	background: var(--nx-accent, #185abd);
+	color: var(--nx-accent-contrast, #fff);
+	border-radius: 2px;
+	pointer-events: none;
+	z-index: 3;
+}
 .dve-print-footnotes { position: absolute; z-index: 1; }
 .dve-print-footnote-separator {
 	position: absolute;

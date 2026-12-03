@@ -298,7 +298,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       if (it.s) return paneToggle();
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
-      if (it.c) return void (group(null), act("cmd", it.c));
+      // Header and Footer open an in-page edit surface: typing goes there, so the viewer takes focus.
+      if (it.c) return void (group(null), Promise.resolve(act("cmd", it.c)).then(() => /^insert\.(header|footer)$/.test(it.c) && host()._nxpTa?.focus({ preventScroll: true })));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
     }
     if (t.closest(".pane, .sheets")) return void act("sheet", t.dataset.g);

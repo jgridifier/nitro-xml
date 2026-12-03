@@ -5,7 +5,7 @@ use nitro_xml_render::CommandBuffer;
 
 use super::blocks::parse_block;
 use super::dom::{js_num, Dom, StringIntern};
-use super::header_footer::decorate_pages;
+use super::header_footer::decorate_pages_with_story;
 use super::line_numbers::{paint_line_number_labels, LineCounter};
 use super::options::PrintLayoutOptions;
 use super::page_borders::paint_page_border_box;
@@ -26,6 +26,17 @@ pub fn paint_print_layout<I: StringIntern>(
     intern: &mut I,
     result: &LayoutResult,
     options: &PrintLayoutOptions<'_>,
+) {
+    paint_print_layout_with_story(buf, intern, result, options, None);
+}
+
+/// Paint one Print Layout frame with an optional active header/footer editing overlay (`kind`, `section`, `slot`).
+pub fn paint_print_layout_with_story<I: StringIntern>(
+    buf: &mut CommandBuffer,
+    intern: &mut I,
+    result: &LayoutResult,
+    options: &PrintLayoutOptions<'_>,
+    editing_story: Option<(&str, usize, &str)>,
 ) {
     buf.begin();
     let mut dom = Dom::new(buf, intern);
@@ -150,7 +161,7 @@ pub fn paint_print_layout<I: StringIntern>(
             }
         }
     }
-    decorate_pages(&mut dom, &sheets, &result.pages, options);
+    decorate_pages_with_story(&mut dom, &sheets, &result.pages, options, editing_story);
 }
 
 fn paint_column_rule<I: StringIntern>(

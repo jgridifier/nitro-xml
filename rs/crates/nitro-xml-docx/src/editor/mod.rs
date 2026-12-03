@@ -7,7 +7,9 @@ mod ribbon;
 mod search;
 mod shortcuts;
 
-pub use commands::{CommandMeta, DocxCommandSurface, SearchPanelFocus, DOCX_EDITOR_COMMANDS};
+pub use commands::{
+    CommandMeta, DocxCommandSurface, SearchPanelFocus, StoryTarget, DOCX_EDITOR_COMMANDS,
+};
 pub use print_edit::{
     consume_relayout_pending, schedule_relayout, CaretPosition, DocxViewMode, PrintEditState,
 };
@@ -26,6 +28,7 @@ pub struct DocxEditor {
     pub session: EditSession<DocxHost, EditHistory>,
     pub commands: DocxCommandSurface,
     pub print: PrintEditState,
+    pub active_story: Option<StoryTarget>,
     active_tab: String,
     read_only: bool,
     caret_run: usize,
@@ -41,6 +44,7 @@ impl DocxEditor {
             session: EditSession::new(host, EditHistory::new()),
             commands: DocxCommandSurface::new(false),
             print: PrintEditState::default(),
+            active_story: None,
             active_tab: "home".to_string(),
             read_only: false,
             caret_run: 0,
@@ -96,8 +100,15 @@ impl DocxEditor {
     pub fn dispatch_command(&mut self, id: &str, args: &Value) -> Result<(), EditError> {
         let block = self.print.caret.block_index;
         let run = self.caret_run;
-        self.commands
-            .dispatch(id, args, &mut self.print, &mut self.session, block, run)
+        self.commands.dispatch_with_story(
+            id,
+            args,
+            &mut self.print,
+            &mut self.session,
+            block,
+            run,
+            self.active_story,
+        )
     }
 
     pub fn match_shortcut(&self, event: &KeyEvent, mac: bool) -> Option<ShortcutMatch> {
@@ -199,6 +210,7 @@ mod tests {
             ),
             commands: DocxCommandSurface::new(false),
             print: PrintEditState::default(),
+            active_story: None,
             active_tab: "home".into(),
             read_only: false,
             caret_run: 0,

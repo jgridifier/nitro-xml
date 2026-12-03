@@ -310,8 +310,95 @@ export function attach(el) {
     return best;
   };
 
+  const storyRectOf = (bid, shown) => {
+    const [, kind, paraStr] = bid.split(":");
+    const storyEl =
+      dom.querySelector(`.dve-print-page[data-nitro-current="1"] .dve-print-${kind}[data-story-active="1"]`) ||
+      dom.querySelector(`.dve-print-${kind}[data-story-active="1"]`);
+    if (!storyEl) return null;
+    const p = storyEl.querySelector(`[data-story-para="${paraStr}"]`) || storyEl.querySelector("p");
+    if (!p) return null;
+    const spans = Array.from(p.children).filter((c) => c.tagName === "SPAN" && !c.hasAttribute("data-field") && spanText(c));
+    if (!spans.length) {
+      const r = p.getBoundingClientRect();
+      if (!r.height) return null;
+      const align = getComputedStyle(p).textAlign;
+      const x = align === "center" ? (r.left + r.right) / 2 : align === "right" ? r.right : r.left;
+      return { x, top: r.top, h: r.height };
+    }
+    let acc = 0;
+    const list = spans.map((s) => {
+      const n = cpLen(spanText(s));
+      const entry = { s, start: acc, n };
+      acc += n;
+      return entry;
+    });
+    const t = Math.min(shown, acc);
+    let k = list.length - 1;
+    for (let i = 0; i < list.length; i++) {
+      if (t === 0 || (t > list[i].start && t <= list[i].start + list[i].n)) { k = i; break; }
+    }
+    const e = list[k];
+    return boundaryRect(e.s, Math.max(0, Math.min(e.n, t - e.start)));
+  };
+
+  const pageMarginHit = (x, y) => {
+    for (const page of dom.querySelectorAll(".dve-print-page")) {
+      const pr = page.getBoundingClientRect();
+      if (x < pr.left || x > pr.right || y < pr.top || y > pr.bottom) continue;
+      const pageIndex = Number(page.dataset.pageIndex || 0);
+      const col = page.querySelector(".dve-print-column");
+      if (col) {
+        const cr = col.getBoundingClientRect();
+        if (y < cr.top) return { kind: "header", pageIndex, page };
+        if (y > cr.bottom) return { kind: "footer", pageIndex, page };
+        return null;
+      }
+      const hdr = page.querySelector(".dve-print-header");
+      if (hdr && y <= hdr.getBoundingClientRect().bottom + 12) return { kind: "header", pageIndex, page };
+      const ftr = page.querySelector(".dve-print-footer");
+      if (ftr && y >= ftr.getBoundingClientRect().top - 12) return { kind: "footer", pageIndex, page };
+      if (y < pr.top + 96) return { kind: "header", pageIndex, page };
+      if (y > pr.bottom - 96) return { kind: "footer", pageIndex, page };
+      return null;
+    }
+    return null;
+  };
+
+  const storyHitOffset = (storyEl, x, y) => {
+    const paras = Array.from(storyEl.querySelectorAll("p[data-story-para]"));
+    if (!paras.length) return { para: 0, offset: 0 };
+    let pickP = paras[0];
+    let bestD = Infinity;
+    for (const p of paras) {
+      const r = p.getBoundingClientRect();
+      const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      if (d < bestD) { bestD = d; pickP = p; }
+    }
+    const para = Number(pickP.dataset.storyPara || 0);
+    const spans = Array.from(pickP.children).filter((c) => c.tagName === "SPAN" && !c.hasAttribute("data-field") && spanText(c));
+    let acc = 0;
+    for (const s of spans) {
+      const n = cpLen(spanText(s));
+      const r = s.getBoundingClientRect();
+      if (x < r.left) return { para, offset: acc };
+      if (x <= r.right) {
+        const cps = Array.from(spanText(s));
+        for (let k = 0; k < cps.length; k++) {
+          const b = boundaryRect(s, k);
+          const nb = k + 1 < cps.length ? boundaryRect(s, k + 1).x : r.right;
+          if (x < b.x + (nb - b.x) / 2) return { para, offset: acc + k };
+        }
+        return { para, offset: acc + n };
+      }
+      acc += n;
+    }
+    return { para, offset: acc };
+  };
+
   const rectOf = () => {
     if (!caret) return null;
+    if (caret.bid && caret.bid.startsWith("__story:")) return storyRectOf(caret.bid, caret.shown);
     const { list, total } = shownIndex(caret.bid);
     if (!list.length) {
       const b = dom.querySelector(sel(caret.bid));
@@ -483,6 +570,41 @@ export function attach(el) {
       if (el.document) el.document._nxCaretK = null;
       const d = dom.getBoundingClientRect();
       if (e.clientX - d.left > dom.clientWidth || e.clientY - d.top > dom.clientHeight) return;
+
+      const activeStory = dom.querySelector("[data-editing-story]")?.dataset.editingStory || null;
+      const mh = pageMarginHit(e.clientX, e.clientY);
+      if (!activeStory && mh) {
+        e.preventDefault();
+        if (detail === 2) {
+          void el.shellAction("docx-story-enter", `${mh.kind}:${mh.pageIndex}`).then((r) => {
+            if (r && r.h != null && el._ch) el._ch.innerHTML = r.h;
+            if (r && r.k) setFromK(r.k, false, r.runs);
+          });
+        }
+        return;
+      }
+      if (activeStory) {
+        if (detail === 2 && !mh) {
+          e.preventDefault();
+          const line = lineAt(e.clientX, e.clientY);
+          const hit = line ? hitLine(line, e.clientX) : null;
+          const arg = hit ? `${hit.bid}:${hit.shown}:${hit.total}` : "";
+          void el.shellAction("docx-story-exit", arg).then((r) => {
+            if (r && r.k) setFromK(r.k, false, r.runs);
+          });
+          return;
+        }
+        if (mh && mh.kind === activeStory) {
+          const storyEl = mh.page.querySelector(`.dve-print-${activeStory}[data-story-active="1"]`);
+          const pos = storyEl ? storyHitOffset(storyEl, e.clientX, e.clientY) : { para: 0, offset: 0 };
+          void el.shellAction("docx-story-caret", `${pos.para}:${pos.offset}`).then((r) => {
+            if (r && r.k) setFromK(r.k, false, r.runs);
+          });
+          return;
+        }
+        return;
+      }
+
       const line = lineAt(e.clientX, e.clientY);
       if (!line) return;
       goalX = null;
@@ -727,6 +849,7 @@ export function attach(el) {
       wrapDoc();
       const nav = ["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key);
       if (!nav || e.shiftKey || e.altKey || !caret) return;
+      if (caret.bid && caret.bid.startsWith("__story:")) return;
       const cmd = e.ctrlKey || e.metaKey;
       if (cmd && (e.key === "ArrowUp" || e.key === "ArrowDown")) return;
       const lines = linesOf();

@@ -16,6 +16,17 @@ impl PrintStringIntern for StringTable {
     }
 }
 
+use nitro_xml_docx::edit::header_footer::{HeaderFooterKind, HeaderFooterSlot};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StoryEditState {
+    pub kind: HeaderFooterKind,
+    pub section: usize,
+    pub slot: HeaderFooterSlot,
+    pub block: usize,
+    pub offset: usize,
+}
+
 pub struct DocxState {
     pub session: PrintSession,
     pub active: usize,
@@ -26,6 +37,8 @@ pub struct DocxState {
     pending_body_complete: bool,
     /// Last coalescible edit (typing / deleting), see `docx_edit`.
     pub(crate) typing: Option<crate::docx_edit::Typing>,
+    /// Header or footer being edited in place (#579).
+    pub(crate) story: Option<StoryEditState>,
     /// Plain text captured by home.copy / home.cut for a later home.paste.
     pub(crate) text_clip: String,
 }
@@ -44,6 +57,7 @@ impl DocxState {
             edit: None,
             pending_body_complete,
             typing: None,
+            story: None,
             text_clip: String::new(),
         })
     }
@@ -93,8 +107,17 @@ impl DocxState {
         strings: &mut StringTable,
         commands: &mut nitro_xml_render::CommandBuffer,
     ) {
-        self.session
-            .paint(commands, strings, self.zoom, Some(self.active), print_now());
+        let editing_story = self
+            .story
+            .map(|s| (s.kind.as_str(), s.section, s.slot.as_str()));
+        self.session.paint_with_story(
+            commands,
+            strings,
+            self.zoom,
+            Some(self.active),
+            print_now(),
+            editing_story,
+        );
     }
 
     pub fn process_events(&mut self, events: &[Event], strings: &StringTable) {

@@ -41,18 +41,24 @@ pub fn inline_drawing(image: &Value) -> Option<Element> {
 }
 
 /// Replace embed tokens in `document_xml` and add the media parts plus the image relationship.
+/// `base_rels` seeds the relationship map (story relationships already added). Returns whether
+/// the relationships part was written.
 pub fn write_inline_pictures(
     writer: &mut PackageWriter<'_>,
     original: &[u8],
     host: &DocxHost,
     document_xml: &mut String,
-) -> Result<(), String> {
+    base_rels: Option<IndexMap<String, Relationship>>,
+) -> Result<bool, String> {
     let jobs = jobs_from_host(host);
     if jobs.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
-    let existing = pkg.rels(DOCUMENT_PART).map_err(|e| e.to_string())?.clone();
+    let existing = match base_rels {
+        Some(rels) => rels,
+        None => pkg.rels(DOCUMENT_PART).map_err(|e| e.to_string())?.clone(),
+    };
     let mut next = 1u32;
     for id in existing.keys() {
         if let Some(n) = id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()) {
@@ -97,7 +103,7 @@ pub fn write_inline_pictures(
     } else {
         writer.add_text(&rels_part, rels_xml(&map), Some(CT_RELS));
     }
-    Ok(())
+    Ok(true)
 }
 
 fn jobs_from_host(host: &DocxHost) -> Vec<PictureJob> {
@@ -254,7 +260,7 @@ fn set_bare(element: &mut Element, local: &str, value: &str) {
     });
 }
 
-fn rels_xml(rels: &IndexMap<String, Relationship>) -> String {
+pub(super) fn rels_xml(rels: &IndexMap<String, Relationship>) -> String {
     let mut out = String::from(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
     );

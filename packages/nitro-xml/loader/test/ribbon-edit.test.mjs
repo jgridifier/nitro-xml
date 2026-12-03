@@ -170,6 +170,14 @@ describe("Office ribbon manifests", () => {
     // Catches: Word advertising a slide command, or omitting the table insert that writes w:tbl.
     const bound = [...ids(tabsFor("docx", "Page", true)), ...QAT.map((x) => x.c)];
     const allowed = new Set([
+      "insert.header",
+      "insert.footer",
+      "insert.page-number.bottom-left",
+      "insert.page-number.bottom-center",
+      "insert.page-number.bottom-right",
+      "insert.page-number.top-left",
+      "insert.page-number.top-center",
+      "insert.page-number.top-right",
       "file.save",
       "edit.undo",
       "edit.redo",

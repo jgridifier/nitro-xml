@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
+use nitro_xml_docx::edit::header_footer::{
+    header_footer_blocks, story_plain_text, HeaderFooterKind, HeaderFooterSlot,
+};
 use nitro_xml_docx::edit::host::DocxHost;
 use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
-use nitro_xml_docx::{save_docx, DocxEditor};
+use nitro_xml_docx::{page_number_values, save_docx, DocxEditor, StoryTarget};
 use serde_json::Value;
 
-use crate::docx::DocxState;
+use crate::docx::{DocxState, StoryEditState};
 use crate::office_edit::{command_ribbon, is_text_key, OfficeEffect, RibbonItem};
 
 /// What a key did at the caret: nothing, moved it (no relayout), or changed the document.
@@ -78,6 +81,158 @@ impl DocxState {
         }
     }
 
+    fn sync_editor_story(&mut self) {
+        let target = self.story.map(|s| StoryTarget {
+            kind: s.kind,
+            section: s.section,
+            slot: s.slot,
+            block: s.block,
+        });
+        if let Some(edit) = self.edit.as_mut() {
+            edit.active_story = target;
+        }
+    }
+
+    pub(crate) fn story_slot_for_page(&self, page_index: usize) -> (usize, HeaderFooterSlot) {
+        let pages = &self.session.result.pages;
+        let Some(page) = pages.get(page_index).or_else(|| pages.first()) else {
+            return (0, HeaderFooterSlot::Default);
+        };
+        let section = page.section_index;
+        let title_page = self
+            .session
+            .model
+            .sections
+            .as_ref()
+            .and_then(|s| s.get(section))
+            .and_then(|s| s.get("titlePage"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if page.page_in_section == 0 && title_page {
+            return (section, HeaderFooterSlot::First);
+        }
+        if self.session.model.even_and_odd_headers {
+            let numeric = page_number_values(&self.session.model, pages);
+            let page_num = numeric
+                .get(page_index)
+                .copied()
+                .unwrap_or(page_index as i32 + 1);
+            if page_num % 2 == 0 {
+                return (section, HeaderFooterSlot::Even);
+            }
+        }
+        (section, HeaderFooterSlot::Default)
+    }
+
+    fn story_paragraph_text(
+        &self,
+        kind: HeaderFooterKind,
+        section: usize,
+        slot: HeaderFooterSlot,
+        block: usize,
+    ) -> String {
+        let Some(edit) = self.edit.as_ref() else {
+            return String::new();
+        };
+        header_footer_blocks(&edit.session.host, section, kind, slot)
+            .get(block)
+            .map(story_plain_text)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn enter_story(
+        &mut self,
+        kind: HeaderFooterKind,
+        page_index: usize,
+        char_offset: Option<usize>,
+    ) -> Result<(), String> {
+        let (section, slot) = self.story_slot_for_page(page_index);
+        let cmd = match kind {
+            HeaderFooterKind::Header => "insert.header",
+            HeaderFooterKind::Footer => "insert.footer",
+        };
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        if header_footer_blocks(&edit.session.host, section, kind, slot).is_empty() {
+            edit.dispatch_command(
+                cmd,
+                &serde_json::json!({ "section": section, "slot": slot.as_str() }),
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let text = self.story_paragraph_text(kind, section, slot, 0);
+        let offset = match char_offset {
+            Some(chars) => text
+                .char_indices()
+                .nth(chars)
+                .map(|(i, _)| i)
+                .unwrap_or(text.len()),
+            None => text.len(),
+        };
+        self.typing = None;
+        self.story = Some(StoryEditState {
+            kind,
+            section,
+            slot,
+            block: 0,
+            offset,
+        });
+        self.sync_editor_story();
+        Ok(())
+    }
+
+    pub(crate) fn exit_story(&mut self) {
+        self.story = None;
+        self.typing = None;
+        self.sync_editor_story();
+    }
+
+    pub(crate) fn set_story_caret_from_view(
+        &mut self,
+        para_idx: usize,
+        char_offset: usize,
+    ) -> bool {
+        let Some(mut s) = self.story else {
+            return false;
+        };
+        let Some(edit) = self.edit.as_ref() else {
+            return false;
+        };
+        let blocks = header_footer_blocks(&edit.session.host, s.section, s.kind, s.slot);
+        let bi = if blocks.get(para_idx).is_some_and(|b| {
+            b.get("type")
+                .and_then(|t| t.as_str())
+                .unwrap_or("paragraph")
+                == "paragraph"
+        }) {
+            para_idx
+        } else {
+            blocks
+                .iter()
+                .position(|b| {
+                    b.get("type")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("paragraph")
+                        == "paragraph"
+                })
+                .unwrap_or(0)
+        };
+        let text = blocks.get(bi).map(story_plain_text).unwrap_or_default();
+        let off = text
+            .char_indices()
+            .nth(char_offset)
+            .map(|(i, _)| i)
+            .unwrap_or(text.len());
+        s.block = bi;
+        s.offset = off;
+        self.typing = None;
+        self.story = Some(s);
+        self.sync_editor_story();
+        true
+    }
+
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
         let id = canonical_command(id);
@@ -87,13 +242,256 @@ impl DocxState {
         if matches!(id, "cut" | "copy" | "paste") {
             return self.clipboard_command(id);
         }
+        self.sync_editor_story();
+        let (active_section, active_slot) = self.story_slot_for_page(self.active);
+        let entered = match id {
+            "insert.header" => Some(HeaderFooterKind::Header),
+            "insert.footer" => Some(HeaderFooterKind::Footer),
+            _ => None,
+        };
+        let args = if entered.is_some() {
+            serde_json::json!({ "section": active_section, "slot": active_slot.as_str() })
+        } else if id.starts_with("insert.page-number.") {
+            let (sec, sl) = self
+                .story
+                .map(|s| (s.section, s.slot))
+                .unwrap_or((active_section, active_slot));
+            serde_json::json!({ "section": sec, "slot": sl.as_str() })
+        } else {
+            Value::Null
+        };
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        edit.dispatch_command(id, &Value::Null)
+        edit.dispatch_command(id, &args)
             .map_err(|e| e.to_string())?;
+        if let Some(kind) = entered {
+            let text = self.story_paragraph_text(kind, active_section, active_slot, 0);
+            self.story = Some(StoryEditState {
+                kind,
+                section: active_section,
+                slot: active_slot,
+                block: 0,
+                offset: text.len(),
+            });
+            self.sync_editor_story();
+        } else if matches!(id, "edit.undo" | "edit.redo") {
+            if let Some(mut s) = self.story {
+                let blocks = self
+                    .edit
+                    .as_ref()
+                    .map(|e| header_footer_blocks(&e.session.host, s.section, s.kind, s.slot))
+                    .unwrap_or_default();
+                if blocks.is_empty() {
+                    self.exit_story();
+                } else {
+                    s.block = s.block.min(blocks.len() - 1);
+                    let len = story_plain_text(&blocks[s.block]).len();
+                    s.offset = s.offset.min(len);
+                    self.story = Some(s);
+                    self.sync_editor_story();
+                }
+            }
+        } else if id.starts_with("insert.page-number.") {
+            if let Some(mut s) = self.story {
+                let text = self.story_paragraph_text(s.kind, s.section, s.slot, s.block);
+                s.offset = s.offset.min(text.len());
+                self.story = Some(s);
+                self.sync_editor_story();
+            }
+        }
         Ok(OfficeEffect::Applied)
+    }
+
+    /// Keys while a header or footer is open: typing, Backspace/Delete, Enter, and horizontal
+    /// navigation edit the story at `story.offset`; Esc leaves. One run of typing folds into one undo step.
+    fn story_key(
+        &mut self,
+        mut s: StoryEditState,
+        key: &str,
+        modified: bool,
+    ) -> Result<KeyOutcome, String> {
+        if key == "Escape" {
+            self.exit_story();
+            return Ok(KeyOutcome::Moved);
+        }
+        let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
+        let known = printable
+            || matches!(
+                key,
+                "Backspace" | "Delete" | "Enter" | "ArrowLeft" | "ArrowRight" | "Home" | "End"
+            );
+        if modified || !known {
+            return Ok(KeyOutcome::Ignored);
+        }
+        let blocks = self
+            .edit
+            .as_ref()
+            .map(|e| header_footer_blocks(&e.session.host, s.section, s.kind, s.slot))
+            .unwrap_or_default();
+        let text = blocks
+            .get(s.block)
+            .map(story_plain_text)
+            .unwrap_or_default();
+        let mut off = s.offset.min(text.len());
+        while off > 0 && !text.is_char_boundary(off) {
+            off -= 1;
+        }
+        let is_para = |i: usize| {
+            blocks.get(i).is_some_and(|b| {
+                b.get("type")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("paragraph")
+                    == "paragraph"
+            })
+        };
+
+        let (kind, spec, next_block, next_off): (&str, Option<serde_json::Value>, usize, usize) =
+            match key {
+                "ArrowLeft" => {
+                    let to = if off > 0 {
+                        (s.block, prev_boundary(&text, off))
+                    } else if s.block > 0 && is_para(s.block - 1) {
+                        (s.block - 1, story_plain_text(&blocks[s.block - 1]).len())
+                    } else {
+                        (s.block, 0)
+                    };
+                    ("", None, to.0, to.1)
+                }
+                "ArrowRight" => {
+                    let to = if off < text.len() {
+                        (s.block, next_boundary(&text, off))
+                    } else if is_para(s.block + 1) {
+                        (s.block + 1, 0)
+                    } else {
+                        (s.block, text.len())
+                    };
+                    ("", None, to.0, to.1)
+                }
+                "Home" => ("", None, s.block, 0),
+                "End" => ("", None, s.block, text.len()),
+                "Enter" => (
+                    "",
+                    Some(serde_json::json!({
+                        "command": "story.splitParagraph",
+                        "kind": s.kind.as_str(),
+                        "section": s.section,
+                        "slot": s.slot.as_str(),
+                        "block": s.block,
+                        "offset": off,
+                    })),
+                    s.block + 1,
+                    0,
+                ),
+                "Backspace" if off > 0 => {
+                    let start = prev_boundary(&text, off);
+                    (
+                        "story-del",
+                        Some(serde_json::json!({
+                            "command": "story.deleteText",
+                            "kind": s.kind.as_str(),
+                            "section": s.section,
+                            "slot": s.slot.as_str(),
+                            "block": s.block,
+                            "start": start,
+                            "end": off,
+                        })),
+                        s.block,
+                        start,
+                    )
+                }
+                "Backspace" if s.block > 0 && is_para(s.block - 1) => {
+                    let prev_len = story_plain_text(&blocks[s.block - 1]).len();
+                    (
+                        "",
+                        Some(serde_json::json!({
+                            "command": "story.joinParagraph",
+                            "kind": s.kind.as_str(),
+                            "section": s.section,
+                            "slot": s.slot.as_str(),
+                            "block": s.block - 1,
+                        })),
+                        s.block - 1,
+                        prev_len,
+                    )
+                }
+                "Backspace" => return Ok(KeyOutcome::Moved),
+                "Delete" if off < text.len() => (
+                    "story-del",
+                    Some(serde_json::json!({
+                        "command": "story.deleteText",
+                        "kind": s.kind.as_str(),
+                        "section": s.section,
+                        "slot": s.slot.as_str(),
+                        "block": s.block,
+                        "start": off,
+                        "end": next_boundary(&text, off),
+                    })),
+                    s.block,
+                    off,
+                ),
+                "Delete" if is_para(s.block + 1) => (
+                    "",
+                    Some(serde_json::json!({
+                        "command": "story.joinParagraph",
+                        "kind": s.kind.as_str(),
+                        "section": s.section,
+                        "slot": s.slot.as_str(),
+                        "block": s.block,
+                    })),
+                    s.block,
+                    off,
+                ),
+                "Delete" => return Ok(KeyOutcome::Moved),
+                _ => (
+                    "story-ins",
+                    Some(serde_json::json!({
+                        "command": "story.insertText",
+                        "kind": s.kind.as_str(),
+                        "section": s.section,
+                        "slot": s.slot.as_str(),
+                        "block": s.block,
+                        "offset": off,
+                        "text": key,
+                    })),
+                    s.block,
+                    off + key.len(),
+                ),
+            };
+        let Some(spec) = spec else {
+            self.typing = None;
+            s.block = next_block;
+            s.offset = next_off;
+            self.story = Some(s);
+            self.sync_editor_story();
+            return Ok(KeyOutcome::Moved);
+        };
+        let story_id = format!("{}:{}:{}", s.kind.as_str(), s.section, s.block);
+        let continues = !kind.is_empty()
+            && self.typing.as_ref().is_some_and(|t| {
+                t.kind == kind
+                    && t.block_id == story_id
+                    && t.offset == off
+                    && Some(t.done_len) == self.done_len()
+            });
+        self.apply_edit_spec(&spec.to_string())?;
+        if continues {
+            if let Some(edit) = self.edit.as_mut() {
+                edit.session.history.merge_last_into_previous();
+            }
+        }
+        s.block = next_block;
+        s.offset = next_off;
+        self.story = Some(s);
+        self.sync_editor_story();
+        self.typing = (!kind.is_empty()).then(|| Typing {
+            kind,
+            block_id: format!("{}:{}:{}", s.kind.as_str(), s.section, s.block),
+            offset: next_off,
+            done_len: self.done_len().unwrap_or(0),
+        });
+        Ok(KeyOutcome::Edited)
     }
 
     /// Copy, cut, or paste the caret paragraph's plain text. Copy does not touch the package.
@@ -192,6 +590,9 @@ impl DocxState {
         alt: bool,
         shift: bool,
     ) -> Result<KeyOutcome, String> {
+        if let Some(story) = self.story {
+            return self.story_key(story, key, ctrl || meta || alt);
+        }
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
         let known = printable
             || matches!(
@@ -454,7 +855,20 @@ impl DocxState {
     }
 
     /// `[block id, chars before the caret, chars in the paragraph]` for the loader's caret overlay.
+    /// When a header or footer story is open, returns `["__story:<kind>:<block>", chars, total]`.
     pub fn caret_json(&mut self) -> Option<serde_json::Value> {
+        if let Some(s) = self.story {
+            let text = self.story_paragraph_text(s.kind, s.section, s.slot, s.block);
+            let mut off = s.offset.min(text.len());
+            while off > 0 && !text.is_char_boundary(off) {
+                off -= 1;
+            }
+            return Some(serde_json::json!([
+                format!("__story:{}:{}", s.kind.as_str(), s.block),
+                text[..off].chars().count(),
+                text.chars().count()
+            ]));
+        }
         let (bi, off, text) = self.caret_paragraph()?;
         Some(serde_json::json!([
             self.view_block_id(bi),
@@ -496,7 +910,7 @@ impl DocxState {
             .nth(chars)
             .map(|(i, _)| i)
             .unwrap_or(text.len());
-        self.typing = None;
+        self.exit_story();
         self.set_caret(bi, off);
         true
     }
@@ -620,6 +1034,7 @@ impl DocxState {
         let zoom = self.zoom;
         let edit = self.edit.take();
         let typing = self.typing.take();
+        let story = self.story.take();
         let clip = self.text_clip.clone();
         let opened = Self::open(&bytes);
         let mut next = match opened {
@@ -627,6 +1042,7 @@ impl DocxState {
             Err(e) => {
                 self.edit = edit;
                 self.typing = typing;
+                self.story = story;
                 return Err(e);
             }
         };
@@ -637,6 +1053,8 @@ impl DocxState {
         let _ = next.flush_pending_body(&bytes);
         next.edit = edit;
         next.typing = typing;
+        next.story = story;
+        next.sync_editor_story();
         next.text_clip = clip;
         next.zoom = zoom;
         let n = next.page_count();
@@ -1002,6 +1420,46 @@ impl DocxState {
                 RibbonItem {
                     id: "insert.page-break",
                     label: "Page Break",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.header",
+                    label: "Header",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.footer",
+                    label: "Footer",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.bottom-left",
+                    label: "Page Number: Bottom Left",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.bottom-center",
+                    label: "Page Number: Bottom Center",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.bottom-right",
+                    label: "Page Number: Bottom Right",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.top-left",
+                    label: "Page Number: Top Left",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.top-center",
+                    label: "Page Number: Top Center",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "insert.page-number.top-right",
+                    label: "Page Number: Top Right",
                     enabled: true,
                 },
                 RibbonItem {

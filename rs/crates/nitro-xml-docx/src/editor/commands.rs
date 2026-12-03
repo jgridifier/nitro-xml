@@ -36,6 +36,12 @@ use crate::edit::table::{
 
 /// Plain text written into the first cell by `table.cell-text`.
 const CELL_TEXT: &str = "Nitro cell";
+use crate::edit::header_footer::{
+    delete_story_text_at, ensure_story_slot, header_footer_blocks, insert_page_number_slot,
+    insert_story_text_at, section_for_block, set_story_text_slot, story_target_run,
+    HeaderFooterKind, HeaderFooterSlot,
+};
+use crate::edit::text::{join_paragraph, split_paragraph};
 use crate::editor::print_edit::schedule_relayout;
 use crate::editor::search::SearchController;
 
@@ -123,6 +129,46 @@ pub const DOCX_EDITOR_COMMANDS: &[CommandMeta] = &[
     word_cmd!("insert.page-break", "Page Break", None, true),
     word_cmd!("insert.table", "Table", None, true),
     word_cmd!("insert.picture", "Picture", None, true),
+    word_cmd!("insert.header", "Header", None, true),
+    word_cmd!("insert.footer", "Footer", None, true),
+    word_cmd!("header.text", "Header Text", None, true),
+    word_cmd!("footer.text", "Footer Text", None, true),
+    word_cmd!(
+        "insert.page-number.top-left",
+        "Page Number: Top Left",
+        None,
+        true
+    ),
+    word_cmd!(
+        "insert.page-number.top-center",
+        "Page Number: Top Center",
+        None,
+        true
+    ),
+    word_cmd!(
+        "insert.page-number.top-right",
+        "Page Number: Top Right",
+        None,
+        true
+    ),
+    word_cmd!(
+        "insert.page-number.bottom-left",
+        "Page Number: Bottom Left",
+        None,
+        true
+    ),
+    word_cmd!(
+        "insert.page-number.bottom-center",
+        "Page Number: Bottom Center",
+        None,
+        true
+    ),
+    word_cmd!(
+        "insert.page-number.bottom-right",
+        "Page Number: Bottom Right",
+        None,
+        true
+    ),
     word_cmd!("font-size", "Font Size", None, true),
     word_cmd!("grow-font", "Grow Font", None, true),
     word_cmd!("shrink-font", "Shrink Font", None, true),
@@ -139,6 +185,129 @@ pub const DOCX_EDITOR_COMMANDS: &[CommandMeta] = &[
     word_cmd!("cut", "Cut", Some("Ctrl+X"), true),
     word_cmd!("copy", "Copy", Some("Ctrl+C"), false),
 ];
+
+/// Active header or footer story target for formatting commands (#579).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoryTarget {
+    pub kind: HeaderFooterKind,
+    pub section: usize,
+    pub slot: HeaderFooterSlot,
+    pub block: usize,
+}
+
+fn is_story_format_command(id: &str) -> bool {
+    matches!(
+        id,
+        "bold"
+            | "italic"
+            | "underline"
+            | "strike"
+            | "highlight"
+            | "align-left"
+            | "align-center"
+            | "align-right"
+            | "align-justify"
+            | "numbering"
+            | "bullets"
+            | "indent"
+            | "outdent"
+            | "indent-right"
+            | "outdent-right"
+            | "line-spacing"
+            | "line-spacing-single"
+            | "line-spacing-1-5"
+            | "line-spacing-double"
+            | "shading"
+            | "border-bottom"
+            | "border-top"
+            | "border-left"
+            | "border-right"
+            | "border-double"
+            | "border-dash"
+            | "border-dot"
+            | "space-before"
+            | "space-after"
+            | "hanging-indent"
+            | "first-line"
+            | "double-underline"
+            | "caps"
+            | "double-strike"
+            | "small-caps"
+            | "hidden"
+            | "subscript"
+            | "superscript"
+            | "font-name"
+            | "font-size"
+            | "grow-font"
+            | "shrink-font"
+            | "font-color"
+            | "expand-spacing"
+            | "condense-spacing"
+            | "scale-up"
+            | "scale-down"
+            | "style-normal"
+            | "style-title"
+            | "style-heading-1"
+            | "style-heading-2"
+            | "style-heading-3"
+    )
+}
+
+fn run_target<F>(
+    session: &mut nitro_xml_opc::edit::EditSession<DocxHost, EditHistory>,
+    label: impl Into<String>,
+    kind: ChangeKind,
+    story: Option<StoryTarget>,
+    mut f: F,
+) -> Result<(), EditError>
+where
+    F: FnMut(&mut DocxHost) -> Result<(), EditError>,
+{
+    session
+        .run(label, kind, vec![EditScope::Workbook], move |h| {
+            if let Some(st) = story {
+                h.edit_story_blocks(st.section, st.kind, st.slot, &mut f)
+            } else {
+                f(h)
+            }
+        })
+        .map(|_| ())
+}
+
+fn read_target<R>(
+    host: &mut DocxHost,
+    story: Option<StoryTarget>,
+    f: impl FnOnce(&DocxHost) -> R,
+) -> R {
+    if let Some(st) = story {
+        host.read_story_blocks(st.section, st.kind, st.slot, f)
+    } else {
+        f(host)
+    }
+}
+
+fn arg_section(args: &Value, host: &DocxHost, caret_block: usize) -> usize {
+    args.get("section")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or_else(|| section_for_block(host, caret_block))
+}
+
+fn arg_slot(args: &Value) -> HeaderFooterSlot {
+    args.get("slot")
+        .and_then(|v| v.as_str())
+        .and_then(HeaderFooterSlot::parse)
+        .unwrap_or(HeaderFooterSlot::Default)
+}
+
+fn arg_story_kind(args: &Value) -> Result<HeaderFooterKind, EditError> {
+    args.get("kind")
+        .and_then(|v| v.as_str())
+        .and_then(HeaderFooterKind::parse)
+        .ok_or_else(|| EditError::Other {
+            message: "missing or invalid story kind".into(),
+        })
+}
 
 /// Chrome + script registry for one docx editor session.
 pub struct DocxCommandSurface {
@@ -201,10 +370,32 @@ impl DocxCommandSurface {
         caret_block: usize,
         caret_run: usize,
     ) -> Result<(), EditError> {
+        self.dispatch_with_story(id, args, print_edit, session, caret_block, caret_run, None)
+    }
+
+    pub fn dispatch_with_story(
+        &mut self,
+        id: &str,
+        args: &Value,
+        print_edit: &mut crate::editor::print_edit::PrintEditState,
+        session: &mut nitro_xml_opc::edit::EditSession<DocxHost, EditHistory>,
+        caret_block: usize,
+        caret_run: usize,
+        story: Option<StoryTarget>,
+    ) -> Result<(), EditError> {
         if !self.registry.is_enabled(id) {
             return Err(EditError::unsupported(id));
         }
         self.last_command = Some(id.to_string());
+        let story_target = story.filter(|_| is_story_format_command(id));
+        let (caret_block, caret_run) = if let Some(st) = story_target {
+            let run = read_target(&mut session.host, Some(st), |h| {
+                story_target_run(&h.blocks, st.block)
+            });
+            (st.block, run)
+        } else {
+            (caret_block, caret_run)
+        };
 
         match id {
             // TODO(#80): `save_docx` when the writer lands on main.
@@ -287,11 +478,11 @@ impl DocxCommandSurface {
                     "underline" => "underline",
                     _ => "strike",
                 };
-                let scopes = vec![EditScope::Workbook];
-                session.run(
+                run_target(
+                    session,
                     format!("toggle {toggle_key}"),
                     ChangeKind::Format,
-                    scopes,
+                    story_target,
                     |h| {
                         let block = h
                             .paragraph(caret_block)
@@ -332,10 +523,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "highlight" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("highlight"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         let block = h
                             .paragraph(caret_block)
@@ -373,10 +565,11 @@ impl DocxCommandSurface {
                     "align-right" => "right",
                     _ => "justify",
                 };
-                session.run(
+                run_target(
+                    session,
                     format!("align {align}"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         set_paragraph_align(h, caret_block, align)?;
                         Ok(())
@@ -386,10 +579,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "numbering" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("numbering"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_list(h, caret_block, "decimal")?;
                         Ok(())
@@ -399,10 +593,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "bullets" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("bullets"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_bullet_list(h, caret_block)?;
                         Ok(())
@@ -417,13 +612,15 @@ impl DocxCommandSurface {
                 } else {
                     -INDENT_STEP_TWIPS
                 };
-                let current = session
-                    .host
-                    .paragraph(caret_block)
-                    .map_err(|e| EditError::Other { message: e })?
-                    .get("indentLeftTwips")
-                    .and_then(|n| n.as_i64())
-                    .unwrap_or(0);
+                let current = read_target(&mut session.host, story_target, |h| {
+                    h.paragraph(caret_block)
+                        .map_err(|e| EditError::Other { message: e })
+                        .map(|p| {
+                            p.get("indentLeftTwips")
+                                .and_then(|n| n.as_i64())
+                                .unwrap_or(0)
+                        })
+                })?;
                 let next = if delta < 0 {
                     current.saturating_sub(delta.unsigned_abs() as i64).max(0)
                 } else {
@@ -432,7 +629,7 @@ impl DocxCommandSurface {
                 if next == current {
                     return Ok(());
                 }
-                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |h| {
+                run_target(session, id, ChangeKind::Format, story_target, |h| {
                     adjust_left_indent(h, caret_block, delta)?;
                     Ok(())
                 })?;
@@ -445,13 +642,15 @@ impl DocxCommandSurface {
                 } else {
                     -INDENT_STEP_TWIPS
                 };
-                let current = session
-                    .host
-                    .paragraph(caret_block)
-                    .map_err(|e| EditError::Other { message: e })?
-                    .get("indentRightTwips")
-                    .and_then(|n| n.as_i64())
-                    .unwrap_or(0);
+                let current = read_target(&mut session.host, story_target, |h| {
+                    h.paragraph(caret_block)
+                        .map_err(|e| EditError::Other { message: e })
+                        .map(|p| {
+                            p.get("indentRightTwips")
+                                .and_then(|n| n.as_i64())
+                                .unwrap_or(0)
+                        })
+                })?;
                 let next = if delta < 0 {
                     current.saturating_sub(delta.unsigned_abs() as i64).max(0)
                 } else {
@@ -460,7 +659,7 @@ impl DocxCommandSurface {
                 if next == current {
                     return Ok(());
                 }
-                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |h| {
+                run_target(session, id, ChangeKind::Format, story_target, |h| {
                     adjust_right_indent(h, caret_block, delta)?;
                     Ok(())
                 })?;
@@ -468,10 +667,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "line-spacing" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("line-spacing"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         cycle_line_spacing(h, caret_block)?;
                         Ok(())
@@ -486,10 +686,11 @@ impl DocxCommandSurface {
                     "line-spacing-1-5" => LINE_ONE_HALF,
                     _ => LINE_DOUBLE,
                 };
-                session.run(
+                run_target(
+                    session,
                     id.to_string(),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         set_line_spacing(h, caret_block, twips)?;
                         Ok(())
@@ -499,10 +700,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "shading" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("shading"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_paragraph_shading(h, caret_block)?;
                         Ok(())
@@ -512,10 +714,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "border-bottom" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("border-bottom"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_paragraph_bottom_border(h, caret_block)?;
                         Ok(())
@@ -525,10 +728,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "border-top" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("border-top"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_paragraph_top_border(h, caret_block)?;
                         Ok(())
@@ -538,10 +742,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "border-left" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("border-left"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_paragraph_left_border(h, caret_block)?;
                         Ok(())
@@ -551,10 +756,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "border-right" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("border-right"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_paragraph_right_border(h, caret_block)?;
                         Ok(())
@@ -564,10 +770,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "border-double" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("border-double"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_paragraph_double_border(h, caret_block)?;
                         Ok(())
@@ -577,10 +784,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "border-dash" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("border-dash"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_paragraph_dashed_border(h, caret_block)?;
                         Ok(())
@@ -590,10 +798,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "border-dot" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("border-dot"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_paragraph_dotted_border(h, caret_block)?;
                         Ok(())
@@ -699,7 +908,7 @@ impl DocxCommandSurface {
                 } else {
                     "spacingAfterTwips"
                 };
-                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |h| {
+                run_target(session, id, ChangeKind::Format, story_target, |h| {
                     toggle_paragraph_space(h, caret_block, key)?;
                     Ok(())
                 })?;
@@ -707,10 +916,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "hanging-indent" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("hanging-indent"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_hanging_indent(h, caret_block)?;
                         Ok(())
@@ -720,10 +930,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "double-underline" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("double-underline"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_double_underline(h, caret_block, caret_run)?;
                         Ok(())
@@ -733,10 +944,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "caps" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("caps"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_caps(h, caret_block, caret_run)?;
                         Ok(())
@@ -746,10 +958,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "double-strike" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("double-strike"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_double_strike(h, caret_block, caret_run)?;
                         Ok(())
@@ -759,10 +972,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "small-caps" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("small-caps"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_small_caps(h, caret_block, caret_run)?;
                         Ok(())
@@ -772,10 +986,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "hidden" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("hidden"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_vanish(h, caret_block, caret_run)?;
                         Ok(())
@@ -785,10 +1000,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "first-line" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("first-line"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         toggle_first_line_indent(h, caret_block)?;
                         Ok(())
@@ -803,7 +1019,7 @@ impl DocxCommandSurface {
                 } else {
                     "superscript"
                 };
-                session.run(id, ChangeKind::Format, vec![EditScope::Workbook], |h| {
+                run_target(session, id, ChangeKind::Format, story_target, |h| {
                     let block = h
                         .paragraph(caret_block)
                         .map_err(|e| EditError::Other { message: e })?;
@@ -836,10 +1052,11 @@ impl DocxCommandSurface {
                 Ok(())
             }
             "font-name" => {
-                session.run(
+                run_target(
+                    session,
                     String::from("font-name"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| {
                         let block = h
                             .paragraph(caret_block)
@@ -892,19 +1109,20 @@ impl DocxCommandSurface {
                     "style-heading-2" => "Heading2",
                     _ => "Heading3",
                 };
-                let current = session
-                    .host
-                    .paragraph(caret_block)
-                    .ok()
-                    .and_then(|block| block.get("style").and_then(|v| v.as_str()))
-                    .map(str::to_owned);
+                let current = read_target(&mut session.host, story_target, |h| {
+                    h.paragraph(caret_block)
+                        .ok()
+                        .and_then(|block| block.get("style").and_then(|v| v.as_str()))
+                        .map(str::to_owned)
+                });
                 if current.as_deref() == Some(style_id) {
                     return Ok(());
                 }
-                session.run(
+                run_target(
+                    session,
                     format!("style {style_id}"),
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     |h| set_paragraph_style(h, caret_block, style_id),
                 )?;
                 schedule_relayout(print_edit);
@@ -917,6 +1135,137 @@ impl DocxCommandSurface {
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |h| insert_page_break(h, at),
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            "insert.header" | "insert.footer" => {
+                let kind = story_kind(id);
+                let section = arg_section(args, &session.host, caret_block);
+                let slot = arg_slot(args);
+                if header_footer_blocks(&session.host, section, kind, slot).is_empty() {
+                    session.run(
+                        id.to_string(),
+                        ChangeKind::Structure,
+                        vec![EditScope::Workbook],
+                        move |h| ensure_story_slot(h, section, kind, slot),
+                    )?;
+                    schedule_relayout(print_edit);
+                }
+                Ok(())
+            }
+            "header.text" | "footer.text" => {
+                let kind = story_kind(id);
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| EditError::Other {
+                        message: format!("{id} needs a text argument"),
+                    })?
+                    .to_owned();
+                let section = arg_section(args, &session.host, caret_block);
+                let slot = arg_slot(args);
+                session.run(
+                    id.to_string(),
+                    ChangeKind::Other,
+                    vec![EditScope::Workbook],
+                    move |h| set_story_text_slot(h, section, kind, slot, &text),
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            "story.insertText" => {
+                let kind = arg_story_kind(args)?;
+                let section = arg_section(args, &session.host, caret_block);
+                let slot = arg_slot(args);
+                let block = args.get("block").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let text = args
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| EditError::Other {
+                        message: "story.insertText needs text".into(),
+                    })?
+                    .to_owned();
+                session.run(
+                    "story.insertText",
+                    ChangeKind::Other,
+                    vec![EditScope::Workbook],
+                    move |h| insert_story_text_at(h, section, kind, slot, block, offset, &text),
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            "story.deleteText" => {
+                let kind = arg_story_kind(args)?;
+                let section = arg_section(args, &session.host, caret_block);
+                let slot = arg_slot(args);
+                let block = args.get("block").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let start = args.get("start").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let end = args.get("end").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                session.run(
+                    "story.deleteText",
+                    ChangeKind::Other,
+                    vec![EditScope::Workbook],
+                    move |h| delete_story_text_at(h, section, kind, slot, block, start, end),
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            "story.splitParagraph" => {
+                let kind = arg_story_kind(args)?;
+                let section = arg_section(args, &session.host, caret_block);
+                let slot = arg_slot(args);
+                let block = args.get("block").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                session.run(
+                    "story.splitParagraph",
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    move |h| {
+                        h.edit_story_blocks(section, kind, slot, |sh| {
+                            split_paragraph(sh, block, offset)
+                        })
+                    },
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            "story.joinParagraph" => {
+                let kind = arg_story_kind(args)?;
+                let section = arg_section(args, &session.host, caret_block);
+                let slot = arg_slot(args);
+                let block = args.get("block").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                session.run(
+                    "story.joinParagraph",
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    move |h| {
+                        h.edit_story_blocks(section, kind, slot, |sh| join_paragraph(sh, block))
+                    },
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            _ if id.starts_with("insert.page-number.") => {
+                let (placement, align) = id["insert.page-number.".len()..]
+                    .split_once('-')
+                    .ok_or_else(|| EditError::unsupported(id))?;
+                let kind = match placement {
+                    "top" => HeaderFooterKind::Header,
+                    "bottom" => HeaderFooterKind::Footer,
+                    _ => return Err(EditError::unsupported(id)),
+                };
+                if !matches!(align, "left" | "center" | "right") {
+                    return Err(EditError::unsupported(id));
+                }
+                let section = arg_section(args, &session.host, caret_block);
+                let slot = arg_slot(args);
+                session.run(
+                    id.to_string(),
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    move |h| insert_page_number_slot(h, section, kind, slot, align),
                 )?;
                 schedule_relayout(print_edit);
                 Ok(())
@@ -940,22 +1289,18 @@ impl DocxCommandSurface {
                 } else {
                     -CHAR_SPACING_STEP_TWIPS
                 };
-                let current =
-                    effective_character_spacing_twips(&session.host, caret_block, caret_run);
+                let current = read_target(&mut session.host, story_target, |h| {
+                    effective_character_spacing_twips(h, caret_block, caret_run)
+                });
                 let next =
                     (current + delta).clamp(-CHAR_SPACING_LIMIT_TWIPS, CHAR_SPACING_LIMIT_TWIPS);
                 if next == current {
                     return Ok(());
                 }
-                session.run(
-                    id,
-                    ChangeKind::Format,
-                    vec![EditScope::Workbook],
-                    move |h| {
-                        set_character_spacing(h, caret_block, caret_run, next)?;
-                        Ok(())
-                    },
-                )?;
+                run_target(session, id, ChangeKind::Format, story_target, move |h| {
+                    set_character_spacing(h, caret_block, caret_run, next)?;
+                    Ok(())
+                })?;
                 schedule_relayout(print_edit);
                 Ok(())
             }
@@ -965,41 +1310,35 @@ impl DocxCommandSurface {
                 } else {
                     -TEXT_SCALE_STEP_PERCENT
                 };
-                let current = effective_text_scale_percent(&session.host, caret_block, caret_run);
+                let current = read_target(&mut session.host, story_target, |h| {
+                    effective_text_scale_percent(h, caret_block, caret_run)
+                });
                 let next = (current + delta).clamp(TEXT_SCALE_MIN_PERCENT, TEXT_SCALE_MAX_PERCENT);
                 if next == current {
                     return Ok(());
                 }
-                session.run(
-                    id,
-                    ChangeKind::Format,
-                    vec![EditScope::Workbook],
-                    move |h| {
-                        set_text_scale(h, caret_block, caret_run, next)?;
-                        Ok(())
-                    },
-                )?;
+                run_target(session, id, ChangeKind::Format, story_target, move |h| {
+                    set_text_scale(h, caret_block, caret_run, next)?;
+                    Ok(())
+                })?;
                 schedule_relayout(print_edit);
                 Ok(())
             }
             "grow-font" | "shrink-font" => {
                 let grow = id == "grow-font";
-                let current = effective_run_font_pt(&session.host, caret_block, caret_run);
+                let current = read_target(&mut session.host, story_target, |h| {
+                    effective_run_font_pt(h, caret_block, caret_run)
+                });
                 let next = step_office_font_pt(current, grow);
                 if (next - current).abs() < f64::EPSILON {
                     return Ok(());
                 }
-                session.run(
-                    id,
-                    ChangeKind::Format,
-                    vec![EditScope::Workbook],
-                    move |h| {
-                        let mut patch = serde_json::Map::new();
-                        patch.insert("fontSize".into(), json!(next));
-                        set_run_formatting(h, caret_block, caret_run, &patch)?;
-                        Ok(())
-                    },
-                )?;
+                run_target(session, id, ChangeKind::Format, story_target, move |h| {
+                    let mut patch = serde_json::Map::new();
+                    patch.insert("fontSize".into(), json!(next));
+                    set_run_formatting(h, caret_block, caret_run, &patch)?;
+                    Ok(())
+                })?;
                 schedule_relayout(print_edit);
                 Ok(())
             }
@@ -1012,10 +1351,11 @@ impl DocxCommandSurface {
                     patch.insert("color".into(), json!("C00000"));
                     "font-color"
                 };
-                session.run(
+                run_target(
+                    session,
                     label,
                     ChangeKind::Format,
-                    vec![EditScope::Workbook],
+                    story_target,
                     move |h| -> Result<(), EditError> {
                         set_run_formatting(h, caret_block, caret_run, &patch)?;
                         Ok(())
@@ -1123,8 +1463,24 @@ pub fn register_editor_commands(registry: &mut CommandRegistry) {
         "search.findPrevious",
         "search.replaceOne",
         "search.replaceAll",
+        "story.insertText",
+        "story.deleteText",
+        "story.splitParagraph",
+        "story.joinParagraph",
     ] {
-        registry.register(Command::stub(id, id));
+        let mut cmd = Command::stub(id, id);
+        if id.starts_with("story.") {
+            cmd.editing = true;
+        }
+        registry.register(cmd);
+    }
+}
+
+fn story_kind(id: &str) -> HeaderFooterKind {
+    if id.starts_with("footer") || id == "insert.footer" {
+        HeaderFooterKind::Footer
+    } else {
+        HeaderFooterKind::Header
     }
 }
 
@@ -1282,5 +1638,73 @@ mod tests {
                 .all(|b| b.get("type").and_then(|t| t.as_str()) != Some("table")),
             "undo left the table in the document"
         );
+    }
+
+    #[test]
+    fn catches_header_formatting_hitting_body_instead_of_story() {
+        // Catches: bold / align-center / font-size mutating the body while editing a header story (#579).
+        let mut surface = DocxCommandSurface::new(false);
+        let (mut session, _) = session_host();
+        let mut print = PrintEditState::default();
+        let story = StoryTarget {
+            kind: HeaderFooterKind::Header,
+            section: 0,
+            slot: HeaderFooterSlot::Default,
+            block: 0,
+        };
+        insert_story_text_at(
+            &mut session.host,
+            0,
+            HeaderFooterKind::Header,
+            HeaderFooterSlot::Default,
+            0,
+            0,
+            "Hdr",
+        )
+        .unwrap();
+        surface
+            .dispatch_with_story(
+                "bold",
+                &Value::Null,
+                &mut print,
+                &mut session,
+                0,
+                0,
+                Some(story),
+            )
+            .expect("bold");
+        surface
+            .dispatch_with_story(
+                "align-center",
+                &Value::Null,
+                &mut print,
+                &mut session,
+                0,
+                0,
+                Some(story),
+            )
+            .expect("align");
+        let hdr = header_footer_blocks(
+            &session.host,
+            0,
+            HeaderFooterKind::Header,
+            HeaderFooterSlot::Default,
+        );
+        assert_eq!(hdr[0]["runs"][0]["bold"], true);
+        assert_eq!(hdr[0]["align"], "center");
+        assert_eq!(session.host.blocks[0]["runs"][0]["bold"], false);
+        assert!(session.host.blocks[0].get("align").is_none());
+
+        surface
+            .dispatch("edit.undo", &Value::Null, &mut print, &mut session, 0, 0)
+            .expect("undo align");
+        let hdr = header_footer_blocks(
+            &session.host,
+            0,
+            HeaderFooterKind::Header,
+            HeaderFooterSlot::Default,
+        );
+        assert!(hdr[0].get("align").is_none());
+        assert_eq!(hdr[0]["runs"][0]["bold"], true);
     }
 }

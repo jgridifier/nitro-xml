@@ -22,6 +22,7 @@ coverage/
 test-results/
 playwright-report/
 perf/out/
+/out/
 _site/
 # Fixtures that must not be committed (unknown licence)
 fixtures/private/

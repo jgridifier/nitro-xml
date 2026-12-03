@@ -248,7 +248,16 @@ impl XlsxState {
             .ok_or_else(|| "no edit session".to_string())?;
         edit.apply_raw(&command, args.clone())
             .map_err(|e| e.to_string())?;
-        let structure = matches!(command.as_str(), "addSheet" | "renameSheet" | "deleteSheet");
+        let structure = matches!(
+            command.as_str(),
+            "addSheet"
+                | "renameSheet"
+                | "deleteSheet"
+                | "moveSheet"
+                | "duplicateSheet"
+                | "setSheetState"
+                | "setTabColor"
+        );
         if structure
             || matches!(
                 command.as_str(),
@@ -463,6 +472,10 @@ impl XlsxState {
     }
 
     fn adopt_host_active_sheet(&mut self) {
+        // The first-view reader only knows the sheets of the opened file: after a sheet is added
+        // (or reordered) it would answer "sheet index N out of range" for the new tab. The host's
+        // full model has just been synced into `self.sheets`, so the reader is no longer needed.
+        self.drop_lazy_view();
         let Some(edit) = self.edit.as_ref() else {
             return;
         };

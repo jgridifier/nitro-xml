@@ -262,6 +262,10 @@ pub fn save_xlsx_with_options(
                     .get(&host.sheets[index].sheet_id)
                     .map_or(&[], Vec::as_slice),
                 cf_first_dxf: cf_first_dxf[index],
+                tab_color: host
+                    .tab_color_edits
+                    .get(&host.sheets[index].sheet_id)
+                    .map(Option::as_deref),
             },
         )
     };

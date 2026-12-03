@@ -56,6 +56,8 @@ pub struct XlsxHost {
     pub cf_base: BTreeMap<u32, Vec<crate::model::ConditionalFormat>>,
     /// Authored conditional-format edits per sheet id, applied over `cf_base` and at save.
     pub cf_ops: BTreeMap<u32, Vec<CfOp>>,
+    /// Tab colours set this session, by sheet id: `Some("RRGGBB")` sets, `None` clears (#684).
+    pub tab_color_edits: BTreeMap<u32, Option<String>>,
     /// Parsed references per formula text, for the stale scan.
     ref_cache: crate::write::RefCache,
 }
@@ -117,6 +119,7 @@ impl XlsxHost {
             axis_shifts: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
+            tab_color_edits: BTreeMap::new(),
             ref_cache: Default::default(),
         })
     }
@@ -144,6 +147,7 @@ impl XlsxHost {
             axis_shifts: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
+            tab_color_edits: BTreeMap::new(),
             ref_cache: Default::default(),
         })
     }
@@ -682,6 +686,7 @@ impl XlsxHost {
             "cfOps": self.cf_ops_json(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
+            "tabColors": self.tab_color_edits.iter().map(|(id, c)| (id.to_string(), json!(c))).collect::<Map<_, _>>(),
             "definedNames": self.workbook.defined_names.iter().map(|n| n.to_json()).collect::<Vec<_>>(),
             "sheets": self.sheets.iter().map(|sh| {
                 json!({
@@ -734,6 +739,15 @@ impl XlsxHost {
         if let Some(a) = v.get("activeSheet").and_then(|x| x.as_u64()) {
             self.workbook.active_sheet = a as u32;
         }
+        self.tab_color_edits = v
+            .get("tabColors")
+            .and_then(|x| x.as_object())
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, c)| Some((k.parse().ok()?, c.as_str().map(str::to_owned))))
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(names) = v.get("definedNames").and_then(|x| x.as_array()) {
             self.workbook.defined_names = names
                 .iter()

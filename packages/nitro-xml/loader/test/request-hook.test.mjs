@@ -35,7 +35,7 @@ describe("request hook (#754)", () => {
   it("hook throw rejects loadUrl with the thrown error as cause, without leaking the token", async () => {
     // Catches: swallowed hook errors or credentials echoed into messages.
     const boom = new Error("token refresh failed");
-    const el = { _ok: () => true, _fail() {}, loadBuffer() { throw new Error("must not open"); } };
+    const el = { _ok: () => true, _st() {}, _fail() {}, loadBuffer() { throw new Error("must not open"); } };
     globalThis.WebAssembly ??= {};
     let err;
     try {

@@ -614,12 +614,7 @@ const CHECKS = [
 			return null;
 		},
 	},
-];
-
-export async function runXlsxEditChecks(browserNames) {
-	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
-	const server = await startServer();
-	const rows = [	{
+	{
 		id: 'xlsx.format-repaints-first-edit',
 		// Catches: Bold / Center / Percent style (first edits in a fresh workbook) saved but never repainted (#724): the viewer's style table was not synced while the edit host held the grid.
 		fn: async (page) => {
@@ -650,6 +645,11 @@ export async function runXlsxEditChecks(browserNames) {
 		},
 	},
 ];
+
+export async function runXlsxEditChecks(browserNames) {
+	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
+	const server = await startServer();
+	const rows = [];
 	const only = process.env.XLSXEDIT_ONLY || '';
 	try {
 		for (const name of browserNames) {

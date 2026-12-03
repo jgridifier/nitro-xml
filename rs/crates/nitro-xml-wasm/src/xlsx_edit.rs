@@ -913,8 +913,18 @@ mod tests {
             .expect("select");
         h.shell_action("cmd", "home.bold").expect("bold");
         let xlsx = h.xlsx.as_mut().expect("xlsx");
-        assert!(xlsx.grid_in_host, "precondition: grid lives in the edit host");
-        let host = xlsx.edit.as_ref().expect("edit").host().workbook.styles.clone();
+        assert!(
+            xlsx.grid_in_host,
+            "precondition: grid lives in the edit host"
+        );
+        let host = xlsx
+            .edit
+            .as_ref()
+            .expect("edit")
+            .host()
+            .workbook
+            .styles
+            .clone();
         assert_eq!(
             format!("{:?}", xlsx.workbook.styles),
             format!("{host:?}"),

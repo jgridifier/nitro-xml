@@ -693,6 +693,9 @@ impl Handle {
         if op == "docx-sel-delete" {
             return self.docx_sel_delete(arg);
         }
+        if op == "docx-sel-format" {
+            return self.docx_sel_format(arg);
+        }
         if op == "pptx-caret" {
             return self.pptx_caret_op(arg);
         }
@@ -1672,6 +1675,53 @@ impl Handle {
             serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() })
                 .to_string(),
         )
+    }
+
+    /// Toggle a character format on the selected range and repaint (#523).
+    /// arg: `command|bid1:shown1:total1:bid2:shown2:total2`. Returns `{}` when nothing changed.
+    fn docx_sel_format(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.docx.is_none() || self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let Some((cmd, sel)) = arg.split_once('|') else {
+            return Ok("{}".into());
+        };
+        let parts: Vec<&str> = sel.splitn(6, ':').collect();
+        let nums: Vec<usize> = parts
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % 3 != 0)
+            .filter_map(|(_, p)| p.parse().ok())
+            .collect();
+        if parts.len() < 6 || nums.len() < 4 {
+            return Ok("{}".into());
+        }
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        docx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        let k = docx.format_range(
+            cmd,
+            (parts[0], nums[0], nums[1]),
+            (parts[3], nums[2], nums[3]),
+        );
+        if k.is_none() {
+            return Ok("{}".into());
+        }
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let (Some(k_val), Some(obj)) = (k, payload.as_object_mut()) {
+            obj.insert("k".into(), k_val);
+        }
+        Ok(payload.to_string())
     }
 
     /// Delete the selected range (anchor..focus) as a single undo step and repaint (#561).

@@ -58,6 +58,8 @@ pub struct PptxState {
     pub(crate) guides: Vec<nitro_xml_pptx::render::Guide>,
     /// Character-level text caret within a shape text box (#561).
     pub(crate) text_caret: Option<PptxTextCaret>,
+    /// Last coalescible edit (typing / deleting), see `pptx_edit`.
+    pub(crate) typing: Option<crate::pptx_edit::PptxTyping>,
 }
 
 impl PptxState {
@@ -95,6 +97,7 @@ impl PptxState {
             pending_edits: Vec::new(),
             guides: Vec::new(),
             text_caret: None,
+            typing: None,
         })
     }
 
@@ -105,6 +108,7 @@ impl PptxState {
         if self.active != index {
             self.selected_ids.clear();
             self.text_caret = None;
+            self.typing = None;
         }
         self.active = index;
         Ok(())

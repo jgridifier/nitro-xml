@@ -48,7 +48,7 @@ defineNitroPptx();
   free except `loader/element.js` / `loader/index.js` when you call `define*`).
 - Importing `"nitro-xml"` or `"nitro-xml/loader"` in TypeScript also registers
   global `HTMLElementTagNameMap` and `HTMLElementEventMap` entries for all
-  `nitro-*` tags and events (`nitro-hyperlink`, `nitro-change`, `nitro-mode`,
+  `nitro-*` tags and events (`nitro-hyperlink`, `nitro-change`, `nitro-mode`, `nitro-spell-add`,
   `nitro-save`, `nitro-copy`, `nitro-find`).
 - WASM bytes load only when `initCore` / `WorkerDocument.open` run — not at
   module evaluate time.
@@ -64,8 +64,8 @@ with `<script type="importmap">` and no build step (see
 <script type="importmap">
 {
   "imports": {
-    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.2.0/loader/index.js",
-    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.2.0/styles/xlsx-grid-css.js"
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.3.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.3.0/styles/xlsx-grid-css.js"
   }
 }
 </script>

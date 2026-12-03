@@ -32,6 +32,35 @@ cp -R "$ROOT/packages/nitro-xml/pkg/." "_site/demo/nitro-xml/pkg/"
 # Build stamp shown in the demo footer.
 printf '{"sha":"%s","date":"%s"}\n' "$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo dev)" "$(date -u +%F)" > _site/demo/build.json
 
+# Rolling preview: if a `demo-next` branch exists (main + ready, green PRs merged
+# by the lead agent), publish it at /next/demo/ so unmerged UI work is visible
+# the next day. Best effort: a failure here must not break the main site.
+if git -C "$ROOT" fetch -q origin demo-next 2>/dev/null; then
+  NEXT="$ROOT/.next-wt"
+  rm -rf "$NEXT"; git -C "$ROOT" worktree prune
+  git -C "$ROOT" worktree add -f -q "$NEXT" FETCH_HEAD
+  if ( cd "$NEXT" && bash scripts/build-wasm.sh ); then
+    mkdir -p _site/next/demo/nitro-xml/loader _site/next/demo/nitro-xml/pkg
+    cp -R "$NEXT/demo/." _site/next/demo/
+    rm -rf _site/next/demo/nitro-xml
+    mkdir -p _site/next/demo/nitro-xml/loader _site/next/demo/nitro-xml/pkg
+    cp -R "$NEXT/packages/nitro-xml/loader/." _site/next/demo/nitro-xml/loader/
+    rm -rf _site/next/demo/nitro-xml/loader/test
+    cp -R "$NEXT/packages/nitro-xml/pkg/." _site/next/demo/nitro-xml/pkg/
+    python3 - "$ROOT" "$NEXT" > _site/next/demo/build.json <<'PY'
+import json, subprocess, sys, datetime
+root, nxt = sys.argv[1:3]
+sha = subprocess.check_output(["git", "-C", nxt, "rev-parse", "--short", "HEAD"], text=True).strip()
+log = subprocess.run(["git", "-C", nxt, "log", "--format=%s", "origin/main..HEAD"], capture_output=True, text=True).stdout.splitlines()
+print(json.dumps({"sha": sha, "date": datetime.date.today().isoformat(), "branch": "demo-next", "ahead_of_main": log}))
+PY
+    echo "pages: demo-next preview written to _site/next/demo/"
+  else
+    echo "pages: demo-next failed to build; skipping preview" >&2
+  fi
+  git -C "$ROOT" worktree remove --force "$NEXT" || true
+fi
+
 # Sanity: sample fixtures + wasm present
 test -f _site/demo/samples/sample.xlsx
 test -f _site/demo/samples/sample.docx

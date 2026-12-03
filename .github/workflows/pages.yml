@@ -5,7 +5,7 @@
 name: pages
 on:
   push:
-    branches: [main]
+    branches: [main, demo-next]
   workflow_run:
     workflows: [perf]
     types: [completed]
@@ -22,6 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
       - run: bash scripts/ci/pages.sh
       - if: vars.PAGES_DEPLOY == 'actions'

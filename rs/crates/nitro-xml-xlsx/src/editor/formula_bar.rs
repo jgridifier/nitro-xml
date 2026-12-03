@@ -29,8 +29,8 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
     format!(
         r##"<div class="xfb{editing}{expanded}" part="formula-bar" role="group" aria-label="Formula Bar"><style>
 .xfb{{position:relative;display:flex;align-items:stretch;gap:0;min-height:26px;padding:3px 6px;box-sizing:border-box;background:#fff;border-bottom:1px solid #e1dfdd;font:12px/1.4 system-ui,sans-serif;color:#252423}}
-.xfb-name{{display:flex;align-items:center;width:110px;flex:none;border:1px solid #c8c6c4;border-radius:2px;padding:0 6px;height:22px;box-sizing:border-box;overflow:hidden;white-space:nowrap}}
-.xfb-actions{{display:flex;align-items:center;flex:none;padding:0 4px;margin-left:4px;border-left:1px solid #e1dfdd}}
+.xfb-name{{display:flex;align-items:center;width:110px;flex:none;border:1px solid var(--nx-border,#c8c6c4);border-radius:2px;padding:0 6px;height:22px;box-sizing:border-box;overflow:hidden;white-space:nowrap}}
+.xfb-actions{{display:flex;align-items:center;flex:none;padding:0 4px;margin-left:4px;border-left:1px solid var(--nx-border,#e1dfdd)}}
 .xfb-btn{{border:0;background:transparent;color:inherit;width:24px;height:22px;padding:0;cursor:pointer}}
 .xfb-cancel,.xfb-enter{{display:none}}
 .xfb-editing .xfb-cancel,.xfb-editing .xfb-enter{{display:inline-flex;align-items:center;justify-content:center}}

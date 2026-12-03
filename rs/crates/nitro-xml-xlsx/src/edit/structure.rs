@@ -201,6 +201,12 @@ pub fn add_sheet(
         at.min(len)
     };
     let ws = empty_worksheet(sheet_name, next_sheet_id(host));
+    insert_sheet_at(host, index, ws);
+    Ok(index as u32)
+}
+
+/// Insert `ws` at `index`, shifting sheet-indexed bookkeeping, and make it the active sheet.
+fn insert_sheet_at(host: &mut XlsxHost, index: usize, ws: ActiveWorksheet) {
     host.sheets.insert(index, ws);
     sync_workbook_stubs(host);
     remap_defined_names(host, |i| {
@@ -225,12 +231,126 @@ pub fn add_sheet(
     host.mark_structure_dirty();
     host.dirty_sheets.insert(index as u32);
     host.workbook.active_sheet = index as u32;
-    Ok(index as u32)
+}
+
+/// Copies the sheet at `index` to just after it (`Name (2)`), makes the copy active.
+///
+/// The copy is written as a fresh part from the model: drawings, comments and tables of the
+/// source stay with the source (TODO(#684)).
+pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Result<u32, EditError> {
+    assert_unlocked(host)?;
+    let src = host
+        .sheets
+        .get(index as usize)
+        .ok_or_else(|| EditError::Other {
+            message: format!("No sheet at index {index}"),
+        })?
+        .clone();
+    let mut n = 2;
+    let name = loop {
+        let suffix = format!(" ({n})");
+        let base: String = src
+            .name
+            .chars()
+            .take(31usize.saturating_sub(suffix.chars().count()))
+            .collect();
+        let candidate = format!("{base}{suffix}");
+        if validate_sheet_name(host, &candidate, None).is_none() {
+            break candidate;
+        }
+        n += 1;
+    };
+    let src_id = src.sheet_id;
+    let mut copy = src;
+    copy.name = name;
+    copy.sheet_id = next_sheet_id(host);
+    copy.part_name = None;
+    copy.state = SheetState::Visible;
+    // Selection and scroll belong to the original.
+    copy.view = crate::sheet_props::default_sheet_view();
+    let color = host
+        .tab_color_edits
+        .get(&src_id)
+        .cloned()
+        .or_else(|| host.tab_color_base.get(&src_id).cloned().map(Some));
+    let at = at
+        .map_or(index as usize + 1, |a| a as usize)
+        .min(host.sheets.len());
+    insert_sheet_at(host, at, copy);
+    if let Some(color) = color {
+        let id = host.sheets[at].sheet_id;
+        host.tab_color_edits.insert(id, color);
+    }
+    Ok(at as u32)
+}
+
+/// Hide or unhide the sheet at `index`. The last visible sheet cannot be hidden.
+pub fn set_sheet_state(
+    host: &mut XlsxHost,
+    index: u32,
+    state: SheetState,
+) -> Result<(), EditError> {
+    assert_unlocked(host)?;
+    let idx = index as usize;
+    let cur = host
+        .sheets
+        .get(idx)
+        .ok_or_else(|| EditError::Other {
+            message: format!("No sheet at index {index}"),
+        })?
+        .state;
+    if cur == state {
+        return Ok(());
+    }
+    if state != SheetState::Visible && cur == SheetState::Visible && visible_count(host) <= 1 {
+        return Err(EditError::Other {
+            message: "A workbook must contain at least one visible sheet.".into(),
+        });
+    }
+    host.sheets[idx].state = state;
+    sync_workbook_stubs(host);
+    host.mark_structure_dirty();
+    if state == SheetState::Visible {
+        host.workbook.active_sheet = index;
+    } else if host.workbook.active_sheet as usize == idx {
+        host.workbook.active_sheet = nearest_visible(host, idx);
+    }
+    Ok(())
+}
+
+/// Set (`#RRGGBB` / `RRGGBB`) or clear (`None`) the tab colour of the sheet at `index`.
+pub fn set_tab_color(
+    host: &mut XlsxHost,
+    index: u32,
+    color: Option<&str>,
+) -> Result<(), EditError> {
+    let sheet_id = host
+        .sheets
+        .get(index as usize)
+        .ok_or_else(|| EditError::Other {
+            message: format!("No sheet at index {index}"),
+        })?
+        .sheet_id;
+    let color = match color {
+        None => None,
+        Some(c) => {
+            let hex = c.trim_start_matches('#').to_ascii_uppercase();
+            if hex.len() != 6 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(EditError::Other {
+                    message: format!("Tab colour must be #RRGGBB, got {c}"),
+                });
+            }
+            Some(hex)
+        }
+    };
+    host.tab_color_edits.insert(sheet_id, color);
+    host.dirty_sheets.insert(index);
+    Ok(())
 }
 
 /// Deletes a sheet. Sheet-scoped names go with it.
 ///
-/// TODO: rewrite formulas referencing the deleted sheet to `#REF!` once formula transform lands.
+/// Formulas that referenced it read `#REF!` (lexical rewrite; charts and hyperlinks are carried verbatim).
 pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
     assert_unlocked(host)?;
     let idx = index as usize;
@@ -242,8 +362,35 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
             message: "A workbook must contain at least one visible sheet.".into(),
         });
     }
-    host.sheets.remove(idx);
+    let removed = host.sheets.remove(idx);
     sync_workbook_stubs(host);
+    let mut ref_dirty: Vec<u32> = Vec::new();
+    {
+        use super::sheet_refs::delete_sheet_in_formula;
+        for name in &mut host.workbook.defined_names {
+            if let Some(next) = delete_sheet_in_formula(&name.formula, &removed.name) {
+                name.formula = next;
+            }
+        }
+        let dirty = &mut ref_dirty;
+        for (si, sheet) in host.sheets.iter_mut().enumerate() {
+            let mut any = false;
+            for cell in &mut sheet.cells {
+                if let Some(next) = cell
+                    .formula
+                    .as_deref()
+                    .and_then(|f| delete_sheet_in_formula(f, &removed.name))
+                {
+                    cell.formula = Some(next);
+                    any = true;
+                }
+            }
+            if any {
+                dirty.push(si as u32);
+            }
+        }
+        host.all_formulas_stale = true;
+    }
     remap_defined_names(host, |i| {
         let i = i as usize;
         if i == idx {
@@ -280,6 +427,7 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
             Some(i as u32)
         }
     });
+    host.dirty_sheets.extend(ref_dirty);
     host.mark_structure_dirty();
     let active = host.workbook.active_sheet as usize;
     if active > idx {
@@ -293,7 +441,8 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
 
 /// Renames a sheet.
 ///
-/// TODO: rewrite formula / chart / hyperlink sheet refs once formula transform lands.
+/// Formulas and defined names follow the new name; chart and hyperlink refs are still carried
+/// verbatim (TODO(#684)).
 pub fn rename_sheet(host: &mut XlsxHost, index: u32, name: &str) -> Result<(), EditError> {
     assert_unlocked(host)?;
     let idx = index as usize;
@@ -306,10 +455,49 @@ pub fn rename_sheet(host: &mut XlsxHost, index: u32, name: &str) -> Result<(), E
     if let Some(problem) = validate_sheet_name(host, name, Some(idx)) {
         return Err(EditError::Other { message: problem });
     }
-    host.sheets[idx].name = name.to_owned();
+    let old = std::mem::replace(&mut host.sheets[idx].name, name.to_owned());
     sync_workbook_stubs(host);
+    rewrite_formula_refs(host, &old, name);
+    host.sheet_renames.push((old, name.to_owned()));
     host.mark_structure_dirty();
     Ok(())
+}
+
+/// Point every formula and defined name that names sheet `old` at `new`.
+fn rewrite_formula_refs(host: &mut XlsxHost, old: &str, new: &str) {
+    use super::sheet_refs::rename_sheet_in_formula;
+    for name in &mut host.workbook.defined_names {
+        if let Some(next) = rename_sheet_in_formula(&name.formula, old, new) {
+            name.formula = next;
+        }
+    }
+    let mut touched = Vec::new();
+    for (si, sheet) in host.sheets.iter_mut().enumerate() {
+        let mut any = false;
+        for cell in &mut sheet.cells {
+            if let Some(next) = cell
+                .formula
+                .as_deref()
+                .and_then(|f| rename_sheet_in_formula(f, old, new))
+            {
+                cell.formula = Some(next);
+                any = true;
+            }
+        }
+        if any {
+            touched.push(si as u32);
+        }
+    }
+    host.dirty_sheets.extend(touched);
+    // Sheets with internal hyperlinks re-render so the carried `<hyperlinks>` can follow the rename.
+    let linked: Vec<u32> = host
+        .sheets
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.hyperlinks.iter().any(|h| h.location.is_some()))
+        .map(|(i, _)| i as u32)
+        .collect();
+    host.dirty_sheets.extend(linked);
 }
 
 /// Moves the sheet at `from` so it ends up at index `to`.
@@ -610,6 +798,49 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
                     })?;
             rename_sheet(h, index, name)?;
             Ok(ChangeSet::new(ChangeKind::Sheets, "renameSheet").with_sheet(index))
+        }),
+    );
+    registry.register(
+        Command::stub("moveSheet", "moveSheet").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let (from, to) = (arg_u32(args, "from")?, arg_u32(args, "to")?);
+            move_sheet(h, from, to)?;
+            Ok(ChangeSet::new(ChangeKind::Sheets, "moveSheet").with_sheet(to))
+        }),
+    );
+    registry.register(
+        Command::stub("duplicateSheet", "duplicateSheet").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let at = args.get("at").and_then(|v| v.as_u64()).map(|n| n as u32);
+            let at = duplicate_sheet(h, arg_u32(args, "index")?, at)?;
+            Ok(ChangeSet::new(ChangeKind::Sheets, "duplicateSheet").with_sheet(at))
+        }),
+    );
+    registry.register(
+        Command::stub("setSheetState", "setSheetState").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let index = arg_u32(args, "index")?;
+            let state = match args.get("state").and_then(|v| v.as_str()) {
+                Some("visible") => SheetState::Visible,
+                Some("hidden") => SheetState::Hidden,
+                other => {
+                    return Err(EditError::Other {
+                        message: format!(
+                            "setSheetState state must be visible|hidden, got {other:?}"
+                        ),
+                    })
+                }
+            };
+            set_sheet_state(h, index, state)?;
+            Ok(ChangeSet::new(ChangeKind::Sheets, "setSheetState").with_sheet(index))
+        }),
+    );
+    registry.register(
+        Command::stub("setTabColor", "setTabColor").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let index = arg_u32(args, "index")?;
+            set_tab_color(h, index, args.get("color").and_then(|v| v.as_str()))?;
+            Ok(ChangeSet::new(ChangeKind::Sheets, "setTabColor").with_sheet(index))
         }),
     );
     registry.register(

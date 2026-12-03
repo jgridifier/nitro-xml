@@ -47,7 +47,7 @@
     el.addEventListener("nitro-change", (e) => logLine("nitro-change dirty=" + e.detail.dirty));
     el.addEventListener("error", (e) => logLine("error: " + (e.detail && e.detail.message)));
 
-    // paged-overflow.docx: overflow-based two-page fixture (#593).
+    // paged.docx holds an explicit page break; this demo keeps the overflow fixture (see #627).
     // paged.docx (explicit page break) only renders one page — see issue #627.
     logLine("loading paged-overflow.docx…");
     const resp = await fetch("../samples/paged-overflow.docx");

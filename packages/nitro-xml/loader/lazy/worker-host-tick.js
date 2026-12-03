@@ -7,6 +7,7 @@
 import { applyCommandBuffer } from "../apply.js";
 import { fillMeasureWidths } from "../measure.js";
 import { applyChromePatch } from "./chrome-patch.js";
+import { syncPlaceholderBand, watchScroll } from "./placeholder-band.js";
 
 export async function tickBody(doc) {
   if (!doc.constructor._nxPark) {
@@ -64,6 +65,13 @@ export async function tickBody(doc) {
     doc._root.dispatchEvent(
       new CustomEvent("nitro-first-paint", { bubbles: true, composed: true }),
     );
+  }
+  if (doc._fp) {
+    if (doc._fp === 1) {
+      doc._fp = 2;
+      watchScroll(doc);
+    }
+    syncPlaceholderBand(doc);
   }
   // Refine measures/outlines after apply without blocking first-paint: waitFirstPaint
   // only observes DOM between ticks, so awaiting measure-acked here kept ~0.6s on

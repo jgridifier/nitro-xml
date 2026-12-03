@@ -40,6 +40,10 @@ Ships as **0.3.0** (breaking; not a patch release).
 
 ### Added
 
+- DOCX `scrollToText(text, opts)` reveals a match without taking focus (#568).
+- PPTX appended text inherits existing run and placeholder/layout/master styles (#569).
+- Element `save()` drains pending typing and active IME composition before serialization (#572).
+
 - **Excel grid stylesheet export** (`nitro-xml/xlsx-grid.css` and
   `import { GRID_CSS } from "nitro-xml/xlsx-grid-css.js"`). Same rules as the
   visual-gate `GRID_CSS` string. Not imported by the eager loader, so the

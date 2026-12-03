@@ -167,7 +167,7 @@ Failed imperative saves reject as well as notifying `onError`. Element `loadBuff
 ## Host API
 
 See the [Nitro XML Host API](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/README.md#host-api) for element
-signatures, event details, examples, and current selection limitations,
-including position, reload and live readonly APIs.
+signatures, event details, examples, save semantics, DOCX text navigation,
+position, reload, live readonly APIs, and current selection limitations.
 
 See the shared [Host API contract](https://github.com/jgridifier/nitro-xml/blob/main/packages/nitro-xml/README.md#host-api) for CSP, `nitro-hyperlink` event details, font options, examples and stable `data-testid` selectors.

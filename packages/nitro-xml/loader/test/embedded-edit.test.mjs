@@ -27,6 +27,15 @@ describe("embedded pptx and docx toolbars", () => {
     }
   });
 
+  it("lists the shape Align and Distribute commands with the mode toggles pressed-aware", () => {
+    // Catches: the embedded PowerPoint toolbar dropping Align/Distribute, or mode buttons that cannot show the active mode.
+    const items = MANIFEST.pptx.groups.flatMap((g) => g.items);
+    for (const id of ["left", "center", "right", "top", "middle", "bottom"]) assert.ok(cmds("pptx").includes(`arrange.align-${id}`), id);
+    for (const id of ["horizontal", "vertical"]) assert.ok(cmds("pptx").includes(`arrange.distribute-${id}`), id);
+    for (const id of ["arrange.align-to-slide", "arrange.align-to-selection"]) assert.ok(items.find((it) => it.c === id)?.p, `${id} lacks a pressed state`);
+    assert.ok(!cmds("docx").some((c) => c.startsWith("arrange.")));
+  });
+
   it("shows only commands the Word editor ribbon emits", () => {
     // Catches: an embedded Word button for a slide command, or a table command the editor does not write.
     const bound = cmds("docx");

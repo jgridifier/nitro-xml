@@ -30,7 +30,6 @@
   </div>
   <script type="module">
     import { initCore, defineNitroXlsx, defineNitroDocx, defineNitroPptx } from "../nitro-xml/loader/index.js";
-    import { GRID_CSS } from "../xlsx-grid-css.js";
 
     const FORMATS = {
       xlsx: { tag: "nitro-xlsx", sample: "../samples/sample.xlsx" },
@@ -62,21 +61,8 @@
     document.getElementById("mount").appendChild(el);
     window.el = el;
 
-    if (fmt === "xlsx" && el.shadowRoot) {
-      const style = document.createElement("style");
-      style.dataset.demo = "grid";
-      style.textContent = GRID_CSS;
-      el.shadowRoot.appendChild(style);
-    }
-
     const bytes = new Uint8Array(await (await fetch(info.sample)).arrayBuffer());
     await el.loadBuffer(bytes, info.sample.split("/").pop());
-    if (fmt === "xlsx" && el.shadowRoot && !el.shadowRoot.querySelector("style[data-demo='grid']")) {
-      const style = document.createElement("style");
-      style.dataset.demo = "grid";
-      style.textContent = GRID_CSS;
-      el.shadowRoot.appendChild(style);
-    }
     await el.document?.whenEditReady?.();
     await el.document?.tick?.();
     document.getElementById("status").textContent = "loaded";

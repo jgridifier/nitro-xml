@@ -69,7 +69,7 @@ Ref handle (`NitroViewerHandle`):
 |--------|------|--------|
 | `element` | `HTMLElement \| null` | Underlying custom element (getter) |
 | `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
-| `applyEdit` | `(spec: string \| object) => Promise<string>` |  |
+| `applyEdit` | `(spec: NitroEditCommand \| string \| object) => Promise<string>` |  |
 | `getSelection` | `() => Promise<NitroSelection \| null>` |  |
 | `getPosition` | `() => NitroPosition` |  |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
@@ -124,6 +124,38 @@ dropdown surfaces in the Excel grid read the same tokens (the grid's own `--xve-
 ## Peer deps
 
 `react`, `react-dom` (≥18). Runtime dependency: `nitro-xml ^0.2.0`.
+
+## Editing with `ref.current.applyEdit`
+
+`applyEdit(spec)` runs one edit command headlessly (the same path the ribbon uses, so it is undoable
+and marks the document dirty). `spec` is an object (or its JSON string) with a `command` id plus that
+command's arguments. All indexes are 0-based. Types: `NitroEditCommand` (`nitro-xml/loader`, re-exported types via `NitroViewerHandle`).
+
+```ts
+// xlsx
+await ref.current!.applyEdit({ command: "setCellInput", sheet: 0, row: 0, col: 0, text: "=SUM(B1:B3)" });
+// docx
+await ref.current!.applyEdit({ command: "setRunFormatting", blockIndex: 2, runIndex: 0, bold: true });
+// pptx
+await ref.current!.applyEdit({ command: "setShapeText", slideIndex: 0, elementIndex: 1, text: "Q4 results" });
+```
+
+It resolves to a JSON string; parse it as `NitroEditResult`:
+`{"save":false,"ribbonAction":null,...}` (`save` is `true` only for `file.save`; further keys are
+chrome updates for host UIs and may grow). Failures reject; a failed command is rolled back whole.
+
+| Format | Command ids (`command`) |
+|--------|-------------------------|
+| xlsx | `setCellInput`, `setCellValue`, `applyStyle`, `applyCellStyle`, `addSheet`, `renameSheet`, `deleteSheet`, `insertRows`, `deleteRows`, `insertColumns`, `deleteColumns` |
+| docx | `setParagraphText`, `setRunFormatting`, `setParagraphAlign`, `setTableCellText`, `insertTableRow`, `deleteTableRow`, `insertTableColumn`, `deleteTableColumn`, `acceptRevision`, `rejectRevision`, `acceptAllRevisions`, `rejectAllRevisions`, `addComment`, `replyToComment`, `resolveComment`, `deleteComment` |
+| pptx | `setShapeText`, `patchShapeGeometry`, `setShapeTextStyle`, `setShapeRunStyle`, `setShapeParagraphAlign`, `setShapeBullets`, `setShapeAutofit`, `addShape`, `deleteShape`, `duplicateShape`, `bringForward`, `sendBackward`, `bringToFront`, `sendToBack`, `groupShapes`, `ungroupShapes`, `setShapeFill`, `setShapeLine`, `addSlide`, `deleteSlide`, `duplicateSlide`, `reorderSlide`, `setNotesText`, `setSlideCellText`, `insertSlideTableRow`, `deleteSlideTableRow`, `insertSlideTableColumn`, `deleteSlideTableColumn` |
+
+Ribbon ids such as `home.bold`, `edit.undo` and `file.save` also work; some differ from the corpus ops
+(for example `insert.move-slide-to`). Required and optional arguments per command are in
+[`edits/schema.json`](https://github.com/jgridifier/nitro-xml/blob/main/edits/schema.json) and the
+`*EditCommand` types. An unknown `command` rejects with
+`unsupported edit op \`x\`; valid ops for this document: ...`, and a spec that is not valid JSON rejects with
+`applyEdit: spec is not valid JSON: ...`.
 
 ## Example
 

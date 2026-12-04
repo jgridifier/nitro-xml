@@ -54,6 +54,7 @@ export type NitroViewerHandle = {
   /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
   element: HTMLElement | null;
   save: () => Promise<Uint8Array>;
+  saveAs: () => Promise<import("nitro-xml/loader").NitroSaveResult>;
   applyEdit: (spec: NitroEditCommand | string | object) => Promise<string>;
   getSelection: () => Promise<NitroSelection | null>;
   getPosition: () => NitroPosition;
@@ -66,6 +67,7 @@ export type NitroViewerHandle = {
 
 type NitroEl = HTMLElement & {
   save?: () => Promise<Uint8Array>;
+  saveAs?: () => Promise<import("nitro-xml/loader").NitroSaveResult>;
   getSelection?: () => Promise<NitroSelection | null>;
   getPosition?: () => NitroPosition;
   setPosition?: (pos: NitroPositionInput) => Promise<void>;
@@ -199,7 +201,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         }
         return fn as NonNullable<NitroEl[K]>;
       };
-      const call = <K extends "save" | "getSelection" | "getPosition" | "setPosition" | "reload">(
+      const call = <K extends "save" | "saveAs" | "getSelection" | "getPosition" | "setPosition" | "reload">(
         name: K,
         ...args: Parameters<NonNullable<NitroEl[K]>>
       ) =>
@@ -209,6 +211,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           return elRef.current;
         },
         save: () => call("save"),
+        saveAs: () => call("saveAs"),
         getSelection: () => call("getSelection"),
         getPosition: () => call("getPosition"),
         setPosition: (pos) => call("setPosition", pos),

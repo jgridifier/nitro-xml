@@ -511,3 +511,18 @@ and ribbon commands by format/tab. `testids.py` guards all three formats in full
 and embedded modes, including chrome replacement. The sample host is
 `demo/host-api/csp.html`; its external scripts also drive the generated-fixture
 round trips. `agent_fixtures.py` and `csp.py` exit non-zero on any failed check.
+
+### Named Blob saves
+
+`await element.saveAs()` returns `{ blob, name, type }` without starting a download.
+`name` is the opened filename and `type` is its OOXML MIME type, including template
+and macro-enabled variants. The built-in Save uses the same metadata. React's
+`NitroViewerHandle.saveAs()` forwards this API; the existing `save()` byte API is unchanged.
+
+```js
+const { blob, name, type } = await viewer.saveAs();
+```
+
+Readonly or unopened viewers reject with a `NitroError` code (`read_only` or
+`no_document`). Pending input currently follows `save()` semantics: callers must
+finish active edits before saving until #572 lands. This API does not execute VBA.

@@ -185,7 +185,7 @@ body.site > main { flex: 1; }
 .preview .stage { position: relative; aspect-ratio: 16 / 10; background: #fff; overflow: hidden; }
 .preview .stage img, .preview .stage iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
 .preview .stage img { object-fit: cover; object-position: top left; }
-.preview .stage iframe { background: #fff; opacity: 0; transition: opacity .25s; }
+.preview .stage iframe { top: -40px; height: calc(100% + 40px); background: #fff; opacity: 0; transition: opacity .25s; }
 .preview .stage.live iframe { opacity: 1; }
 .preview .stage .open { position: absolute; inset: auto 12px 12px auto; }
 .preview .stage .shield { position: absolute; inset: 0; border: 0; background: transparent; cursor: pointer; }
@@ -210,9 +210,11 @@ body.site > main { flex: 1; }
 .feat .ic svg { width: 20px; height: 20px; }
 .feat h3 { margin: 0 0 4px; font-size: var(--t-md); }
 .feat p { margin: 0; color: var(--mut); font-size: var(--t-sm); }
+.embed > * { min-width: 0; }
 .embed { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 32px; align-items: start; }
 @media (max-width: 960px) { .embed { grid-template-columns: 1fr; } }
-.code { overflow: hidden; }
+.code { overflow: hidden; max-width: 100%; }
+.code pre { white-space: pre; overflow-x: auto; max-width: 100%; }
 .code .bar { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .code .bar .copy { margin-left: auto; }
 .code pre { border-radius: 0; background: var(--surface); min-height: 15.5em; }

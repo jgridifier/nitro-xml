@@ -830,6 +830,16 @@ impl Handle {
                     self.shell.pending_hyperlink = None;
                 }
             }
+            ShellAction::Present(on) => {
+                let Some(pptx) = self.pptx.as_mut() else {
+                    return Err(JsValue::from(OoxmlError::with_code(
+                        "bad_shell_action",
+                        "present is a pptx action",
+                    )));
+                };
+                pptx.set_presenting(*on);
+                result.reopen_paint = true;
+            }
             ShellAction::Sheet(_)
             | ShellAction::NavNext
             | ShellAction::NavPrev

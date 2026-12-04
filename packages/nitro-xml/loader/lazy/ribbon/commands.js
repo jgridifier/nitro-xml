@@ -378,6 +378,13 @@ const XLSX_HOME = [
   },
 ];
 
+const slideShow = {
+  g: "Start Slide Show",
+  big: [
+    { i: "slideShowStart", l: "From Beginning", t: "Start the slide show from the first slide (F5)", ss: "begin" },
+    { i: "slideShowCurrent", l: "From Current Slide", t: "Start the slide show from the current slide (Shift+F5)", ss: "current" },
+  ],
+};
 /**
  * @param {'xlsx'|'docx'|'pptx'} format
  * @param {string} unit  Sheet | Page | Slide
@@ -525,6 +532,7 @@ export function tabsFor(format, unit, edit) {
               ],
             }
           : viewOnly;
+  if (format === "pptx") tabs["Slide Show"] = [slideShow];
   tabs.View = view(format);
   // Give every control a stable key; groups normalise to { big, rows } lists.
   let n = 0;

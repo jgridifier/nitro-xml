@@ -147,6 +147,12 @@ async function loadFixture(page, bytes = fixture()) {
 	}
 	return geom(page);
 }
+/** Resolves once the ▾ sits on the row of the cell just selected (the previous cell's arrow is not it). */
+const arrowOnRow = (page, p) =>
+	until(page, async () => {
+		const b = await btn(page).boundingBox();
+		return b && b.y >= p.top - 1 && b.y + b.height <= p.top + p.h + 1 && b.x + b.width <= p.right + 1 && b.x + b.width >= p.right - 6;
+	});
 const select = async (page, g, c, r) => {
 	const p = at(g, c, r);
 	await page.mouse.click(p.x, p.y);
@@ -188,7 +194,7 @@ const CHECKS = [
 		fn: async (page) => {
 			const g = await loadFixture(page);
 			const p = await select(page, g, 1, 1);
-			await until(page, () => btn(page).isVisible());
+			if (!(await arrowOnRow(page, p))) return '▾ did not appear on B2';
 			await page.keyboard.press('Alt+ArrowDown');
 			if (!(await until(page, () => list(page).isVisible()))) return 'Alt+Down did not open the list';
 			const items = await options(page);
@@ -205,7 +211,7 @@ const CHECKS = [
 			await page.keyboard.press('Control+z');
 			if (!(await until(page, async () => (await cellText(page, p)) === 'Open'))) return `one Ctrl+Z should undo the pick: ${await cellText(page, p)}`;
 			const p3 = await select(page, g, 1, 2);
-			await until(page, () => btn(page).isVisible());
+			if (!(await arrowOnRow(page, p3))) return '▾ did not move to B3';
 			await page.keyboard.press('Alt+ArrowDown');
 			await until(page, () => list(page).isVisible());
 			const cross = await options(page);

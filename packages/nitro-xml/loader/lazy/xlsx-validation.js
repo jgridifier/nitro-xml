@@ -147,7 +147,9 @@ export function attach(el) {
     }
   };
 
-  const refresh = async () => {
+  let inflight = Promise.resolve();
+  const refresh = () => (inflight = refreshNow());
+  const refreshNow = async () => {
     if (!editable()) return hideAll();
     const box = activeBox();
     if (!box) return hideAll();
@@ -165,6 +167,10 @@ export function attach(el) {
       return;
     }
     if (mine !== seq) return;
+    // A late answer for the cell whose list is open must not pull the list away: Enter would then
+    // fall on the grid. Only a different cell closes it.
+    const same = cell && r && cell.sheet === r.sheet && cell.row === r.row && cell.col === r.col;
+    if (open && same) return place();
     cell = r;
     if (open) closeList(false);
     place();
@@ -273,7 +279,8 @@ export function attach(el) {
       if (!cell || !cell.info || !cell.info.arrow) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      openList();
+      // Settle any in-flight rule query first so the list is built for the cell now active.
+      void inflight.then(openList);
     },
     { capture: true },
   );

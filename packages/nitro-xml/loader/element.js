@@ -142,16 +142,23 @@ this._tick();
 { passive: !this._wp },
 );
 if (typeof ResizeObserver !== "undefined") {
-// A size change that lands while the document opens is replayed by the loader once it has opened.
-this._rs = () => {
-if (!this._d) return;
-if (this._openingPosition) return void (this._rz = 1);
-const d = window.devicePixelRatio || 1;
+this._ro = new ResizeObserver(() => this._fit());
+this._ro.observe(this._v);
+}
+}
+/** Report the surface size to the engine; `f` pushes it even when the canvas size is unchanged (a newly opened document). */
+_fit(f) {
+if (!this._d || this._openingPosition) return;
+const d = globalThis.devicePixelRatio || 1;
 const el = this._v === this ? this : this._v;
 const w = el.clientWidth;
 const h = el.clientHeight;
-this._c.width = Math.max(1, (w * d) | 0);
-this._c.height = Math.max(1, (h * d) | 0);
+if (!w || !h) return;
+const cw = Math.max(1, (w * d) | 0);
+const ch = Math.max(1, (h * d) | 0);
+if (!f && this._c.width === cw && this._c.height === ch) return;
+this._c.width = cw;
+this._c.height = ch;
 this._d.pushEvent({
 kind: EK.Resize,
 time_ms: performance.now(),
@@ -160,10 +167,6 @@ height: h,
 dpr: d,
 });
 this._tick();
-};
-this._ro = new ResizeObserver(this._rs);
-this._ro.observe(this._v);
-}
 }
 /** Box that pointer coordinates are measured from (the canvas; pptx overrides it with the slide). */
 _pr() {
@@ -297,12 +300,9 @@ _tm(v) {
 this._th = v;
 import("./lazy/theme.js").then((m) => m.applyTheme(this, v));
 }
-async _em(o) {
-const e = this.mode == "embedded";
-const w = this.mode == "view";
-if (w || this._vw) (await import("./lazy/view/index.js").catch((x) => this._emitError(x)))?.setView(this, w);
-if (o) await this._vo?.();
-if (e || this._emb) (await import("./lazy/embedded/index.js")).setMode(this, e);
+async _em() {
+const e = this.mode;
+if (e != "full" || this._emb) (await import("./lazy/embedded/index.js")).setMode(this, e);
 }
 connectedCallback() {
 this._readonly = this.getAttribute("readonly") != "false";
@@ -320,14 +320,13 @@ async reload(bytes, opts) { return (await import("./lazy/host-position.js")).rel
 async _ao() {
 await this._boundShell;
 if (this._d && this._ch) this._d._chromeEl = this._ch;
-this.mode=="view"&&await this._em(1);
 await this.shellAction("ui");
 const z=this.getAttribute("zoom");if(z)await this.shellAction("zoom-set",z);
-void this._em();
+await this._em();
 await (await import("./lazy/ha.js")).attach(this);
 }
 _css() {
-return ":host{display:flex;flex-direction:column;min-height:12rem;background:#fff}.v{position:relative;flex:1;min-height:0;outline:none;background:#fff}canvas,.dom{position:absolute;inset:0;width:100%;height:100%}canvas{background:#fff}.msg{padding:1rem;font:14px/1.4 system-ui,sans-serif}:host([mode=view]) .chrome{height:40px;overflow:hidden}";
+return ":host{display:flex;flex-direction:column;min-height:12rem;background:#fff}.v{position:relative;flex:1;min-height:0;outline:none;background:#fff}canvas,.dom{position:absolute;inset:0;width:100%;height:100%}canvas{background:#fff}.msg{padding:1rem;font:14px/1.4 system-ui,sans-serif}:host([mode=view]) .v{margin:40px 0 0;order:-1;}";
 }
 _body() {
 return '<div class="chrome"></div><div class="v"><canvas part="canvas"></canvas><div class="dom" part="dom"></div></div><div class="msg" hidden part="message"></div>';

@@ -8,14 +8,14 @@ export const CSS = `
 :host([mode=view]){--vw-bg:var(--nx-view-bar-bg,var(--nx-bg,var(--vwl-bg)));--vw-ink:var(--nx-view-fg,var(--nx-view-ink,var(--nx-ink,var(--vwl-ink))));--vw-muted:var(--nx-view-muted,var(--nx-ink-muted,var(--vwl-muted)));--vw-line:var(--nx-view-border,var(--nx-view-line,var(--nx-border,var(--vwl-line))));--vw-s2:var(--nx-view-surface-2,var(--nx-bg-subtle,var(--vwl-s2)));--vw-desk:var(--nx-view-desk,var(--nx-canvas,var(--vwl-desk)));--vw-skel:var(--nx-view-skeleton,var(--vwl-skel));--vw-acc:var(--nx-view-accent,var(--nx-accent,var(--vwl-acc)))}
 :host([mode=view]){--vw-h:clamp(32px,var(--nx-view-bar-height,40px),48px);--vw-r:var(--nx-view-radius,6px);display:flex;flex-direction:column;width:100%;height:100%;min-width:0;overflow:hidden}
 :host([mode=view][view-density=compact]){--vw-h:clamp(32px,var(--nx-view-bar-height,32px),48px)}
-:host([mode=view]) .chrome{height:var(--vw-h)!important}
-:host([mode=view]) .chrome>*{display:none}
+:host([mode=view]) .chrome{display:none}
+:host([mode=view]) .v{margin-top:var(--vw-h)!important}
 :host([mode=view][data-vw-ol]:not([data-vw-sheet])) .v{margin-left:240px}
 ::highlight(nx-find){background-color:color-mix(in srgb,var(--vw-acc) 26%,transparent);color:inherit}
 ::highlight(nx-find-cur){background-color:color-mix(in srgb,var(--vw-acc) 62%,transparent);color:inherit}
 [data-nx-find]{outline:2px solid var(--vw-acc);outline-offset:3px;border-radius:2px}
 :host([mode=view][data-slideshow]) .vw,:host([mode=view][data-slideshow]) .vw-foot,:host([mode=view][data-slideshow]) .vw-rail{display:none!important}
-:host([mode=view][data-slideshow]) .chrome{height:0!important}
+:host([mode=view][data-slideshow]) .v{margin-top:0!important}
 :host([mode=view][data-nx-view=docx]) .v,:host([mode=view][data-nx-view=docx]) canvas,:host([mode=view][data-nx-view=pptx]) .v,:host([mode=view][data-nx-view=pptx]) canvas{background:var(--vw-desk)}
 :host([mode=view][data-nx-view=docx]) .dve-print-pages{gap:calc(24px / var(--dve-zoom,1));padding:calc(24px / var(--dve-zoom,1)) 0}
 :host([mode=view][data-nx-view=docx]) .dve-print-page{box-shadow:0 0 0 1px var(--vw-line),0 1px 4px color-mix(in srgb,var(--vw-ink) 8%,transparent)}

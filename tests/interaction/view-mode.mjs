@@ -112,8 +112,20 @@ const FIXTURE = {
 const PAINT = '.dve-print-line, .xg-c, [aria-roledescription=slide]';
 
 /** Fresh page on the bare view demo. `fx` serves the fixture through a route so the demo server stays untouched. */
-async function open(browser, base, fmt, { size = [1100, 720], query = '', fx = FIXTURE[fmt], ext = fx.split('.').pop(), name = `f.${ext}`, body = null, ctx = {} } = {}) {
+async function open(browser, base, fmt, { size = [1100, 720], query = '', fx = FIXTURE[fmt], ext = fx.split('.').pop(), name = `f.${ext}`, body = null, ctx = {}, attrs = null, style = '' } = {}) {
 	const context = await browser.newContext({ viewport: { width: size[0], height: size[1] }, ...ctx });
+	// Attributes / inline style the host would put on the element in its markup, set the moment it is created.
+	await context.addInitScript(([attrs, style]) => {
+		if (!attrs && !style) return;
+		new MutationObserver((muts) => {
+			for (const m of muts)
+				for (const n of m.addedNodes) {
+					if (!n.localName || !n.localName.startsWith('nitro-')) continue;
+					for (const k in attrs || {}) n.setAttribute(k, attrs[k]);
+					if (style) n.style.cssText += ';' + style;
+				}
+		}).observe(document, { childList: true, subtree: true });
+	}, [attrs, style]);
 	await context.addInitScript(() => {
 		window.__cls = 0;
 		window.__edit = 0;
@@ -650,10 +662,23 @@ async function names(browser, base) {
 
 async function theming(browser, base) {
 	console.log('\n== density and tokens ==');
+	// The bar CSS is lazy, the space for it is reserved eagerly at 40px: a host that asks for another height must not see the page jump.
+	for (const fmt of ['docx', 'xlsx', 'pptx']) {
+		for (const [label, opts, bar] of [['view-density=compact', { attrs: { 'view-density': 'compact' } }, 32], ['--nx-view-bar-height:48px', { style: '--nx-view-bar-height:48px' }, 48]]) {
+			const page = await openReady(browser, base, fmt, opts);
+			try {
+				const cls = await page.evaluate(() => window.__cls);
+				const h = await inEl(page, fmt, (el, sr, bar) => bar.getBoundingClientRect().height);
+				check(h === bar && cls < 0.01, `${fmt}: ${label} opens with a ${bar}px bar and CLS ${cls.toFixed(4)} < 0.01 (bar ${h}px)`);
+			} finally {
+				await page.context().close();
+			}
+		}
+	}
 	for (const fmt of ['docx', 'xlsx', 'pptx']) {
 		const page = await openReady(browser, base, fmt, {});
 		try {
-			const m = () => inEl(page, fmt, (el, sr, bar) => ({ bar: bar.getBoundingClientRect().height, chrome: sr.querySelector('.chrome').getBoundingClientRect().height, btn: bar.querySelector('.vw-b:not([hidden])').getBoundingClientRect().height, msg: parseFloat(getComputedStyle(sr.querySelector('.vw-msg')).top) }));
+			const m = () => inEl(page, fmt, (el, sr, bar) => ({ bar: bar.getBoundingClientRect().height, chrome: sr.querySelector('.v').getBoundingClientRect().top - el.getBoundingClientRect().top, btn: bar.querySelector('.vw-b:not([hidden])').getBoundingClientRect().height, msg: parseFloat(getComputedStyle(sr.querySelector('.vw-msg')).top) }));
 			let v = await m();
 			check(v.bar === 40 && v.btn === 32, `${fmt}: comfortable is a 40px bar with 32px targets (${v.bar}, ${v.btn})`);
 			await inEl(page, fmt, (el) => el.setAttribute('view-density', 'compact'));

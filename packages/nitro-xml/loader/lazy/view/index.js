@@ -5,7 +5,6 @@
 // chrome stays mounted but hidden (see `:host([mode=view]) .chrome` in element.js), so state still flows
 // through it: sheet/slide tabs are read from the hidden `.t` strip and the zoom readout from `.z`.
 import { svg } from "./icons.js";
-import { EventKind } from "../../events.js";
 import { ensureStyle } from "./style.js";
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
@@ -16,12 +15,16 @@ const ACTIONS = {
   edit: ["edit", "Open in editor"],
 };
 
-/** Mount (on=true) or remove (on=false) the view bar on a shell host element. */
-export function setView(host, on) {
-  const cur = host._vw;
-  if (!on) return cur && cur.destroy();
-  if (cur || !host._ch || !host.shadowRoot) return;
-  host._vw = build(host);
+/**
+ * Mount the view bar on a shell host element (removal goes through embedded/index.js `setMode`, which calls
+ * `destroy()` on `host._emb`). Called again once a document is open: that runs the open-time fit.
+ */
+export function setView(host) {
+  const cur = host._emb;
+  if (cur) return cur.k === "view" && cur.open();
+  if (!host._ch || !host.shadowRoot) return;
+  host._emb = build(host);
+  return host._emb.open();
 }
 
 /** `view-actions` -> the overflow items this build can run. Print has no path in the loader yet, so it is omitted. */
@@ -84,7 +87,7 @@ function build(host) {
 
   // ---- file name, overflow items (attributes may change at any time) ----
   // No `file-name` attribute: the name the document was opened from (src URL's last segment, or the File's name).
-  let opened = null; // null until a load starts; then the decoded name ("" when the load had none)
+  let srcName = null; // null until a load starts; then the decoded name ("" when the load had none)
   const dec = (n) => {
     try {
       return decodeURIComponent(n);
@@ -93,7 +96,7 @@ function build(host) {
     }
   };
   function autoName() {
-    if (opened !== null) return opened;
+    if (srcName !== null) return srcName;
     const src = host.getAttribute("src");
     return src ? dec(src.split("#")[0].split("?")[0].split("/").pop()) : "";
   }
@@ -226,16 +229,14 @@ function build(host) {
       if (z !== applied) setZoom(z);
     });
   }
-  // Runs inside the element's open, before the first paint, so the page opens already fitted (no shift).
-  host._vo = async () => {
+  // Runs from the element's open (`_ao` awaits `_em`), before the first paint, so the page opens already fitted.
+  let opened = null;
+  const open = async () => {
+    const d = doc();
+    if (!d || d === opened) return;
+    opened = d;
     pageBox = LETTER;
     fitted = true;
-    // The chrome is hidden, so nothing resizes the surface after the open: tell the engine its real size now.
-    const dpr = window.devicePixelRatio || 1;
-    const [w, h] = [host._v.clientWidth, host._v.clientHeight];
-    host._c.width = Math.max(1, (w * dpr) | 0);
-    host._c.height = Math.max(1, (h * dpr) | 0);
-    doc().pushEvent({ kind: EventKind.Resize, time_ms: performance.now(), width: w, height: h, dpr });
     if (fmt === "docx") {
       fitMode = host.hasAttribute("zoom") ? "manual" : "width";
       if (fitMode === "width") await setZoom(fitZoom("width"));
@@ -245,13 +246,7 @@ function build(host) {
     bar.removeAttribute("data-err");
     if (fmt === "docx") {
       // The real page box (A4, Legal, ...) is only known once pages exist: refit if it differs from Letter.
-      const moved = readPageBox();
-      if (!fitted) {
-        // This chunk landed after the open: fit now (one shift) rather than not at all.
-        fitted = true;
-        fitMode = host.hasAttribute("zoom") ? "manual" : "width";
-        if (fitMode === "width") setZoom(fitZoom("width"));
-      } else if (moved && fitMode !== "manual") setZoom(fitZoom(fitMode));
+      if (readPageBox() && fitMode !== "manual") setZoom(fitZoom(fitMode));
     }
     sync();
   };
@@ -584,7 +579,7 @@ function build(host) {
   ro && ro.observe(bar);
   ro && ro.observe(host._v);
   const lo = (e) => {
-    opened = dec(((e && e.detail && e.detail.name) || "").toString());
+    srcName = dec(((e && e.detail && e.detail.name) || "").toString());
     attrs();
     finding() && closeFind(false);
     outline && outline.reset();
@@ -603,6 +598,8 @@ function build(host) {
   doc() && onReady();
 
   return {
+    k: "view",
+    open,
     destroy() {
       mo.disconnect();
       po && po.disconnect();
@@ -628,8 +625,7 @@ function build(host) {
       bar.remove();
       root.querySelector("style[data-nx-view]")?.remove();
       host.removeAttribute("data-nx-view");
-      host._vo = null;
-      host._vw = null;
+      host._emb = null;
     },
   };
 }

@@ -450,7 +450,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       .map((m) => {
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
-        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${esc(m.l)}</button>`;
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : ""}>${m.pl ? svg(m.i) : ""}${esc(m.l)}</button>`;
       })
       .join("");
     dm.setAttribute("aria-label", it.l);

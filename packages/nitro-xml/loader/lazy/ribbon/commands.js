@@ -26,14 +26,24 @@ const nav = (unit) => ({
 });
 const find = { g: "Editing", big: [{ i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", x: "find-close", p: 1 }] };
 const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
-/** Shapes the painter and writer round-trip as `a:prstGeom`; `pl` is the preset placed through `c` (`insert.shape`). */
+/** Presets `insert.shape` accepts (`INSERTABLE_SHAPE_PRESETS` in the pptx core); `pl` is the `a:prstGeom` preset placed through `c`. */
 export const SHAPE_GALLERY = [
-  { c: "insert.shape", pl: "rect", i: "shape", l: "Rectangle" },
-  { c: "insert.shape", pl: "roundRect", i: "shape", l: "Rounded Rectangle" },
-  { c: "insert.shape", pl: "ellipse", i: "shape", l: "Oval" },
-  { c: "insert.shape", pl: "triangle", i: "shape", l: "Triangle" },
-  { c: "insert.shape", pl: "diamond", i: "shape", l: "Diamond" },
-  { c: "insert.shape", pl: "rightArrow", i: "shape", l: "Right Arrow" },
+  { c: "insert.shape", pl: "rect", i: "shapeRect", l: "Rectangle" },
+  { c: "insert.shape", pl: "roundRect", i: "shapeRoundRect", l: "Rounded Rectangle" },
+  { c: "insert.shape", pl: "ellipse", i: "shapeEllipse", l: "Oval" },
+  { c: "insert.shape", pl: "triangle", i: "shapeTriangle", l: "Triangle" },
+  { c: "insert.shape", pl: "rtTriangle", i: "shapeRtTriangle", l: "Right Triangle" },
+  { c: "insert.shape", pl: "diamond", i: "shapeDiamond", l: "Diamond" },
+  { c: "insert.shape", pl: "pentagon", i: "shapePentagon", l: "Pentagon" },
+  { c: "insert.shape", pl: "hexagon", i: "shapeHexagon", l: "Hexagon" },
+  { c: "insert.shape", pl: "rightArrow", i: "shapeRightArrow", l: "Right Arrow" },
+  { c: "insert.shape", pl: "leftArrow", i: "shapeLeftArrow", l: "Left Arrow" },
+  { c: "insert.shape", pl: "upArrow", i: "shapeUpArrow", l: "Up Arrow" },
+  { c: "insert.shape", pl: "downArrow", i: "shapeDownArrow", l: "Down Arrow" },
+  { c: "insert.shape", pl: "star5", i: "shapeStar5", l: "Star" },
+  { c: "insert.shape", pl: "line", i: "shapeLine", l: "Line" },
+  { c: "insert.shape", pl: "chevron", i: "shapeChevron", l: "Chevron" },
+  { c: "insert.shape", pl: "wedgeRectCallout", i: "shapeCallout", l: "Rectangular Callout" },
 ];
 const drawing = {
   g: "Drawing",
@@ -328,12 +338,36 @@ export const CF_PRESETS = [
   it("home.cf-clear-sheet", "condFormat", "Clear Rules from Entire Sheet"),
 ];
 
+/** Home > Borders: the face button repeats the last preset (Excel starts at Bottom Border); the caret lists the presets and the pen colour. */
+export const BORDER_MENU = [
+  it("home.border-bottom", "borderBottom", "Bottom Border"),
+  it("home.border-top", "borderTop", "Top Border"),
+  it("home.border-left", "borderLeft", "Left Border"),
+  it("home.border-right", "borderRight", "Right Border"),
+  it("home.border-none", "borderNone", "No Border"),
+  it("home.border-all", "borderAll", "All Borders"),
+  it("home.border-outside", "borderOutside", "Outside Borders"),
+  it("home.border-thick-outside", "borderThick", "Thick Outside Borders"),
+  it("home.border-bottom-double", "borderDouble", "Bottom Double Border"),
+  ...[
+    ["auto", "Automatic"],
+    ["FF0000", "Red"],
+    ["ED7D31", "Orange"],
+    ["FFC000", "Gold"],
+    ["00B050", "Green"],
+    ["0070C0", "Blue"],
+    ["7030A0", "Purple"],
+  ].map(([hex, name]) => it("home.border-color:" + hex, "borderAll", "Border colour: " + name)),
+];
+
+const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, none, colour", m: BORDER_MENU }];
+
 const XLSX_HOME = [
   { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")] },
   {
     g: "Font",
     rows: [
-      [it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 })],
+      [it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }), ...BORDERS],
       [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size"), it("home.fill-color", "fillColor", "Fill color", "Fill color"), it("home.font-color", "fontColor", "Font color", "Font color")],
     ],
   },

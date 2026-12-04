@@ -468,6 +468,14 @@ impl Handle {
     #[wasm_bindgen(js_name = openDocument)]
     pub fn open_document(&mut self, name: &str) -> Result<(), JsValue> {
         nitro_xml::opc::cancel::clear();
+        // Encrypted, legacy and text containers are not zips: name them (`encrypted`, `doc`, `csv`, ...)
+        // instead of reporting a corrupt archive.
+        if let Some(detected) = nitro_xml::opc::opc::sniff_unsupported_container(&self.bytes) {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "unsupported_format",
+                detected,
+            )));
+        }
         nitro_xml::opc::zip::ZipPackage::check_viewer_limits(&self.bytes).map_err(|e| {
             let mut error = OoxmlError::with_code(e.kind(), e.to_string());
             if let Some((limit, actual)) = e.sizes() {
@@ -604,6 +612,33 @@ impl Handle {
                 .map(|d| d.nav_headings_json())
                 .unwrap_or_else(|| serde_json::json!([]));
             return Ok(serde_json::json!({ "headings": headings }).to_string());
+        }
+        // Tracked-change list for the Reviewing Pane and Previous/Next (#628); works read-only.
+        if op == "review-changes" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let mut completed = false;
+            if let Some(docx) = self.docx.as_mut() {
+                if docx.edit.is_none() && !docx.viewer_model_complete() {
+                    completed = docx
+                        .flush_pending_body(bytes.as_ref())
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    if docx.session.body_truncated {
+                        completed |= docx
+                            .session
+                            .ensure_body_complete(bytes.as_ref())
+                            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    }
+                }
+            }
+            if completed {
+                self.resync_docx_shell_diagnostics();
+            }
+            let changes = self
+                .docx
+                .as_ref()
+                .map(|d| d.review_changes_json())
+                .unwrap_or_else(|| serde_json::json!([]));
+            return Ok(serde_json::json!({ "changes": changes }).to_string());
         }
         if op == "host-position" {
             let mut p =
@@ -1419,6 +1454,12 @@ impl Handle {
             .unwrap_or_default();
         self.editor.set_formula_html(html);
         self.refresh_office_ribbon();
+        if let Some(xlsx) = self.xlsx.as_ref() {
+            let on = xlsx.pressed_commands().into_iter().map(String::from);
+            if self.editor.commands.set_checked(on) {
+                self.shell.touch_chrome_rest();
+            }
+        }
     }
 
     /// Pptx/docx command strip. Xlsx leaves it empty so the Home ribbon is unchanged.
@@ -1430,6 +1471,9 @@ impl Handle {
         } else {
             String::new()
         };
+        if html != self.editor.office_ribbon() {
+            self.shell.touch_chrome_rest();
+        }
         self.editor.set_office_ribbon(html);
     }
 
@@ -1677,13 +1721,23 @@ impl Handle {
         let mut it = arg.rsplitn(3, ':');
         let total = it.next().and_then(|v| v.parse::<usize>().ok());
         let before = it.next().and_then(|v| v.parse::<usize>().ok());
-        if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
+        let moved = if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
             docx.set_caret_from_view(bid, before, total);
+            true
+        } else {
+            false
+        };
+        let mut out = serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() });
+        if moved {
+            // The caret run decides which Home toggles read as pressed; hand the strip back
+            // so the ribbon follows the caret without another round trip.
+            self.refresh_office_ribbon();
+            let delta = self.chrome_delta_from_ui();
+            if let Some(map) = out.as_object_mut() {
+                Self::insert_chrome_delta(map, delta);
+            }
         }
-        Ok(
-            serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() })
-                .to_string(),
-        )
+        Ok(out.to_string())
     }
 
     /// Toggle a character format on the selected range and repaint (#523).
@@ -1946,6 +2000,15 @@ impl Handle {
         let mut structure = false;
         let mut office_applied = false;
         let mut copied: Option<String> = None;
+        if self.editor.read_only() {
+            // Review display modes (#628) need no edit session: a read-only embed still shows redlines.
+            if let (Some(docx), Some(mode)) = (self.docx.as_mut(), id.strip_prefix("review.view-"))
+            {
+                docx.session.review_mode = nitro_xml_docx::ReviewDisplayMode::parse(mode);
+                docx.session.review_markup = true;
+                office_applied = true;
+            }
+        }
         if !self.editor.read_only() {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)

@@ -66,6 +66,11 @@ pub struct PrintSession {
     discovered: Vec<PendingMeasure>,
     discovered_keys: HashSet<(&'static str, String)>,
     layout_input: Option<LayoutDocumentInput>,
+    /// Review display (All / Simple / Final / Original Markup); `All` paints redlines (#628).
+    pub review_mode: ReviewDisplayMode,
+    /// Paint redlines in All mode. Off until the host asks (`review.view-*`), so default and
+    /// parity renders match upstream.
+    pub review_markup: bool,
     layout_session: Option<LayoutSession>,
     pub layout_ready: bool,
     layout_complete: bool,
@@ -100,7 +105,9 @@ impl PrintSession {
         if !self.body_truncated {
             return Ok(false);
         }
-        let full = Self::open(bytes)?;
+        let mut full = Self::open(bytes)?;
+        full.review_mode = self.review_mode;
+        full.review_markup = self.review_markup;
         // Widths are keyed by font and text, not by body: the first view's probes stay valid.
         let cache = std::mem::replace(&mut self.measure_cache, MeasureCache::new());
         *self = full;
@@ -140,6 +147,8 @@ impl PrintSession {
             discovered: Vec::new(),
             discovered_keys: HashSet::new(),
             layout_input: None,
+            review_mode: ReviewDisplayMode::All,
+            review_markup: false,
             layout_session: None,
             layout_ready: false,
             layout_complete: false,
@@ -202,7 +211,8 @@ impl PrintSession {
         }
 
         let options = LayoutReviewOptions {
-            review_display_mode: None,
+            review_display_mode: Some(self.review_mode),
+            markup: self.review_markup,
         };
         if self.layout_input.is_none() {
             let (input, review_notes) = prepare_layout_document_input(&self.model, options.clone());
@@ -378,7 +388,17 @@ impl PrintSession {
         current_page: Option<usize>,
         now: PrintNow,
     ) {
+        let bars = if self.review_markup
+            && matches!(
+                self.review_mode,
+                ReviewDisplayMode::All | ReviewDisplayMode::Simple
+            ) {
+            super::change_bars::changed_paragraphs(&self.model.blocks)
+        } else {
+            HashMap::new()
+        };
         let options = PrintLayoutOptions {
+            change_bars: &bars,
             line_numbers: &self.line_numbers,
             page_borders: &self.page_borders,
             suppressed_line_number_paragraphs: &self.suppressed,
@@ -615,6 +635,8 @@ mod incremental_layout_tests {
             discovered: Vec::new(),
             discovered_keys: HashSet::new(),
             layout_input: None,
+            review_mode: ReviewDisplayMode::All,
+            review_markup: false,
             layout_session: None,
             layout_ready: false,
             layout_complete: false,
@@ -859,6 +881,7 @@ mod incremental_layout_tests {
                 &session.model,
                 LayoutReviewOptions {
                     review_display_mode: None,
+                    ..Default::default()
                 },
             );
             let measurer = CachedMeasurer::new(&session.measure_cache);

@@ -11,7 +11,7 @@ let glue = null;
 let chain = Promise.resolve();
 let _isDirty = false;
 function unlockChrome(op) {
-if (/^(ui|zoom-set|sheet|nav-next|nav-prev|nav-headings|host-.*)$/.test(op)) return;
+if (/^(ui|zoom-set|sheet|nav-next|nav-prev|nav-headings|select|host-.*)$/.test(op)) return;
 _isDirty = true;
 if (!self._pendingEditorChrome) return;
 self._pendingEditorChrome = 0;
@@ -36,6 +36,7 @@ case "open": {
 if (msg.name && !isSupportedExtension(msg.name)) {
 throw unsupportedFormatError();
 }
+self.postMessage({ type: "progress", phase: "init", loaded: 0, total: 4 });
 const core = await initCore();
 glue = core.glue;
 if (handle) {
@@ -49,6 +50,7 @@ _isDirty = false;
 let bytes =
 msg.bytes instanceof Uint8Array ? msg.bytes : new Uint8Array(msg.bytes);
 msg.bytes = null;
+self.postMessage({ type: "progress", phase: "parse", loaded: 1, total: 4 });
 handle = new glue.Handle(bytes);
 bytes = null;
 }
@@ -57,8 +59,10 @@ applyFontSourceToHandle(handle, msg.fontSource);
 } else {
 applyFontSourceToHandle(handle, undefined);
 }
+self.postMessage({ type: "progress", phase: "fonts", loaded: 2, total: 4 });
 await(await import("./lazy/load-fonts.js")).wof(msg);
 self._openFrameApplied = false;
+self.postMessage({ type: "progress", phase: "layout", loaded: 3, total: 4 });
 if (msg.name) {
 try {
 handle.openDocument(msg.name);

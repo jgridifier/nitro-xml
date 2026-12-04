@@ -14,13 +14,16 @@
   ],
   "events": [
     { "name": "onReady", "type": "(el: HTMLElement) => void", "element": null, "notes": "After open + first tick" },
+    { "name": "onProgress", "type": "(detail: { phase: \"download\" | \"init\" | \"parse\" | \"fonts\" | \"layout\"; loaded: number; total: number }) => void", "element": "nitro-progress", "detail": "{ phase: \"download\" | \"init\" | \"parse\" | \"fonts\" | \"layout\"; loaded: number; total: number }", "notes": "Load progress, at most once per animation frame" },
+    { "name": "onLoad", "type": "(el: HTMLElement) => void", "element": "nitro-load", "detail": "{}", "notes": "Everything is loaded (`onReady` fires earlier on first paint)" },
     { "name": "onError", "type": "(error: NitroError) => void", "element": "error", "detail": "NitroError", "notes": "Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available" },
     { "name": "onChange", "type": "(bytes: Uint8Array) => void", "element": "nitro-save", "detail": "Uint8Array", "notes": "Save path; not every keystroke" },
     { "name": "onEdit", "type": "(edit: NitroEditEvent) => void", "element": "nitro-edit", "detail": "NitroEditEvent", "notes": "Debounced `nitro-edit`: which range/paragraph/shape changed" },
     { "name": "onDirtyChange", "type": "(dirty: boolean) => void", "element": "nitro-change", "detail": "{ dirty: boolean }", "notes": "Fires only when dirty flips" },
     { "name": "onHyperlink", "type": "(link: { href: string; text: string }) => void", "element": "nitro-hyperlink", "detail": "{ href: string; text: string }", "notes": "Host-controlled link clicks" },
     { "name": "onSpellAdd", "type": "(add: { word: string; words: string[] }) => void", "element": "nitro-spell-add", "detail": "{ word: string; words: string[] }", "notes": "Add to Dictionary chosen; session-only in core, persist host-side" },
-    { "name": "onModeChange", "type": "(mode: { readonly: boolean }) => void", "element": "nitro-mode", "detail": "{ readonly: boolean }", "notes": "After a live readonly transition finishes" }
+    { "name": "onModeChange", "type": "(mode: { readonly: boolean }) => void", "element": "nitro-mode", "detail": "{ readonly: boolean }", "notes": "After a live readonly transition finishes" },
+    { "name": "onSlideShow", "type": "(detail: NitroSlideShowDetail) => void", "element": "nitro-slideshow", "detail": "NitroSlideShowDetail", "notes": "pptx only: fires when a slide show starts and ends" }
   ],
   "methods": [
     { "name": "element", "type": "HTMLElement | null", "notes": "Underlying custom element (getter)" },
@@ -29,7 +32,10 @@
     { "name": "getSelection", "type": "() => Promise<NitroSelection | null>", "element": "getSelection" },
     { "name": "getPosition", "type": "() => NitroPosition", "element": "getPosition" },
     { "name": "setPosition", "type": "(pos: NitroPositionInput) => Promise<void>", "element": "setPosition" },
-    { "name": "reload", "type": "(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>", "element": "reload" }
+    { "name": "reload", "type": "(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>", "element": "reload" },
+    { "name": "isDirty", "type": "() => boolean", "element": "dirty", "notes": "True when the document has unsaved edits; false before load or in read-only mode. Pair with `onDirtyChange`" },
+    { "name": "startSlideShow", "type": "(opts?: { from?: number }) => Promise<void>", "element": "startSlideShow", "notes": "pptx only; rejects with NitroError on other formats" },
+    { "name": "endSlideShow", "type": "() => Promise<void>", "element": "endSlideShow", "notes": "pptx only; rejects with NitroError on other formats" }
   ],
   "deferred": [
     { "name": "onCommand", "element": "nitro-command", "blockedBy": "#590", "notes": "The element has no `nitro-command` event or `execCommand` on main; add it to `events` when the host-ribbon API lands." }

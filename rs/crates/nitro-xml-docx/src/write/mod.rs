@@ -8,6 +8,7 @@ mod inline;
 mod numbering_part;
 mod paragraph;
 mod picture;
+pub mod revisions;
 mod run;
 mod table;
 mod xml_escape;
@@ -24,6 +25,11 @@ use self::document_xml::build_document_xml;
 use self::numbering_part::write_numbering;
 use self::picture::write_inline_pictures;
 use self::xml_escape::XML_HEADER;
+
+#[cfg(test)]
+pub(crate) fn build_document_xml_for_tests(root: &nitro_xml_opc::xml::Element) -> String {
+    build_document_xml(root)
+}
 
 const CT_DOCUMENT: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
@@ -60,6 +66,11 @@ pub fn save_docx_with_options(
     }
 
     let mut doc = parse_xml_str(&host.source_document_xml).map_err(|e| e.to_string())?;
+    if !host.revision_ops.is_empty() {
+        let ops: std::collections::HashMap<String, bool> =
+            host.revision_ops.iter().cloned().collect();
+        revisions::apply_revision_ops(&mut doc.root, &ops)?;
+    }
     apply_model(&mut doc, host)?;
     let mut xml = format!("{}{}", XML_HEADER, build_document_xml(&doc.root));
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -114,6 +125,55 @@ fn ensure_gallery_styles(
         writer.replace("word/styles.xml", xml.into_bytes());
     }
     Ok(())
+}
+
+/// Can the writer rewrite this paragraph's runs in place? False for paragraphs holding fields,
+/// drawings or other content the run writer does not model. Used to refuse an edit *before*
+/// the model changes, so nothing is left half-applied (#628).
+pub fn paragraph_rewritable(host: &crate::edit::host::DocxHost, block_index: usize) -> bool {
+    use nitro_xml_opc::xml::{ns, Element, Node};
+    fn body(e: &Element) -> Option<&Element> {
+        if e.local == "body" && e.ns.as_deref() == Some(ns::W) {
+            return Some(e);
+        }
+        e.children.iter().find_map(|n| match n {
+            Node::Element(c) => body(c),
+            _ => None,
+        })
+    }
+    let Some(id) = host
+        .blocks
+        .get(block_index)
+        .and_then(|b| b.get("id"))
+        .and_then(|v| v.as_str())
+    else {
+        return true;
+    };
+    let Some(base_at) = host
+        .base_blocks
+        .iter()
+        .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(id))
+    else {
+        return true; // a new paragraph is written from the model
+    };
+    let Ok(doc) = nitro_xml_opc::xml::parse_xml_str(&host.source_document_xml) else {
+        return true;
+    };
+    let Some(body) = body(&doc.root) else {
+        return true;
+    };
+    let node = body
+        .children
+        .iter()
+        .filter_map(|n| match n {
+            Node::Element(e) if element::is_body_block(e) => Some(e),
+            _ => None,
+        })
+        .nth(base_at);
+    match node {
+        Some(n) if n.local == "p" => inline::collect_inline_slots(n).is_some(),
+        _ => true,
+    }
 }
 
 #[cfg(test)]

@@ -59,6 +59,8 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `gridlines` | `"show" \| "hide"` | Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
 | `spellchecker` | `NitroSpellchecker` | Host `check(words, lang)` replaces the built-in en-US dictionary |
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
+| `onProgress` | `(detail: { phase: "download" \| "init" \| "parse" \| "fonts" \| "layout"; loaded: number; total: number }) => void` | Load progress, at most once per animation frame |
+| `onLoad` | `(el: HTMLElement) => void` | Everything is loaded (`onReady` fires earlier on first paint) |
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
 | `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
 | `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
@@ -66,6 +68,7 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
 | `onSpellAdd` | `(add: { word: string; words: string[] }) => void` | Add to Dictionary chosen; session-only in core, persist host-side |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
+| `onSlideShow` | `(detail: NitroSlideShowDetail) => void` | pptx only: fires when a slide show starts and ends |
 
 Ref handle (`NitroViewerHandle`):
 
@@ -78,6 +81,9 @@ Ref handle (`NitroViewerHandle`):
 | `getPosition` | `() => NitroPosition` |  |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
 | `reload` | `(bytes: ArrayBuffer \| Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` |  |
+| `isDirty` | `() => boolean` | True when the document has unsaved edits; false before load or in read-only mode. Pair with `onDirtyChange` |
+| `startSlideShow` | `(opts?: { from?: number }) => Promise<void>` | pptx only; rejects with NitroError on other formats |
+| `endSlideShow` | `() => Promise<void>` | pptx only; rejects with NitroError on other formats |
 
 Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).
 <!-- contract:end -->

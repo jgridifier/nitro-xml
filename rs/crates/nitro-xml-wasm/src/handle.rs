@@ -468,6 +468,14 @@ impl Handle {
     #[wasm_bindgen(js_name = openDocument)]
     pub fn open_document(&mut self, name: &str) -> Result<(), JsValue> {
         nitro_xml::opc::cancel::clear();
+        // Encrypted, legacy and text containers are not zips: name them (`encrypted`, `doc`, `csv`, ...)
+        // instead of reporting a corrupt archive.
+        if let Some(detected) = nitro_xml::opc::opc::sniff_unsupported_container(&self.bytes) {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "unsupported_format",
+                detected,
+            )));
+        }
         nitro_xml::opc::zip::ZipPackage::check_viewer_limits(&self.bytes).map_err(|e| {
             let mut error = OoxmlError::with_code(e.kind(), e.to_string());
             if let Some((limit, actual)) = e.sizes() {
@@ -605,6 +613,33 @@ impl Handle {
                 .unwrap_or_else(|| serde_json::json!([]));
             return Ok(serde_json::json!({ "headings": headings }).to_string());
         }
+        // Tracked-change list for the Reviewing Pane and Previous/Next (#628); works read-only.
+        if op == "review-changes" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let mut completed = false;
+            if let Some(docx) = self.docx.as_mut() {
+                if docx.edit.is_none() && !docx.viewer_model_complete() {
+                    completed = docx
+                        .flush_pending_body(bytes.as_ref())
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    if docx.session.body_truncated {
+                        completed |= docx
+                            .session
+                            .ensure_body_complete(bytes.as_ref())
+                            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    }
+                }
+            }
+            if completed {
+                self.resync_docx_shell_diagnostics();
+            }
+            let changes = self
+                .docx
+                .as_ref()
+                .map(|d| d.review_changes_json())
+                .unwrap_or_else(|| serde_json::json!([]));
+            return Ok(serde_json::json!({ "changes": changes }).to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
@@ -692,6 +727,9 @@ impl Handle {
         }
         if op == "cmd" {
             return self.dispatch_chrome_command(arg);
+        }
+        if op == "fill-color" || op == "font-color" {
+            return self.dispatch_color_pick(op, arg);
         }
         if op == "hyperlink-block" {
             let hit = arg.rsplit_once(',').and_then(|(block, run)| {
@@ -801,6 +839,16 @@ impl Handle {
                     let _ = (sheet, row, col);
                     self.shell.pending_hyperlink = None;
                 }
+            }
+            ShellAction::Present(on) => {
+                let Some(pptx) = self.pptx.as_mut() else {
+                    return Err(JsValue::from(OoxmlError::with_code(
+                        "bad_shell_action",
+                        "present is a pptx action",
+                    )));
+                };
+                pptx.set_presenting(*on);
+                result.reopen_paint = true;
             }
             ShellAction::Sheet(_)
             | ShellAction::NavNext
@@ -1977,11 +2025,47 @@ impl Handle {
         }
     }
 
+    /// Palette pick from the Fill/Font Color popover (#588). `color` is 6-char hex, "none" or "auto".
+    fn dispatch_color_pick(&mut self, op: &str, color: &str) -> Result<String, JsValue> {
+        let cmd_id = if op == "fill-color" {
+            "home.fill-color"
+        } else {
+            "home.font-color"
+        };
+        if !self.editor.read_only() {
+            if let Some(xlsx) = self.xlsx.as_mut() {
+                xlsx.ensure_edit(&self.bytes)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                xlsx.apply_color_command(cmd_id, Some(color))
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("color_failed", e)))?;
+                if op == "fill-color" {
+                    xlsx.last_fill_color = color.to_string();
+                    self.editor.last_fill_color = color.to_string();
+                } else {
+                    xlsx.last_font_color = color.to_string();
+                    self.editor.last_font_color = color.to_string();
+                }
+            }
+        }
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        Ok(self.chrome_payload(false))
+    }
+
     fn dispatch_chrome_command(&mut self, id: &str) -> Result<String, JsValue> {
         let mut save = false;
         let mut structure = false;
         let mut office_applied = false;
         let mut copied: Option<String> = None;
+        if self.editor.read_only() {
+            // Review display modes (#628) need no edit session: a read-only embed still shows redlines.
+            if let (Some(docx), Some(mode)) = (self.docx.as_mut(), id.strip_prefix("review.view-"))
+            {
+                docx.session.review_mode = nitro_xml_docx::ReviewDisplayMode::parse(mode);
+                docx.session.review_markup = true;
+                office_applied = true;
+            }
+        }
         if !self.editor.read_only() {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)

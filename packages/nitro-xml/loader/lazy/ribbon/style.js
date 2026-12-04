@@ -140,6 +140,21 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane button[aria-current=true] .n{color:var(--acc);font-weight:600}
 .nav-pane{flex:none;width:230px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-right:1px solid var(--bd);overflow:hidden}
 .nav-pane[hidden]{display:none}
+.rev-pane{flex:none;width:260px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-left:1px solid var(--bd);overflow:hidden}
+.rev-pane[hidden]{display:none}
+.rv-head{display:flex;justify-content:space-between;align-items:baseline;padding:10px 12px;border-bottom:1px solid var(--bd);font-size:13px}
+.rv-count{color:var(--mut,#667);font-size:12px}
+.rv-list{flex:1;min-height:0;overflow-y:auto}
+.rv-empty{padding:16px 12px;color:var(--mut,#667);font-size:13px;margin:0}
+.rv-item{border-bottom:1px solid var(--bd)}
+.rv-open{all:unset;display:block;box-sizing:border-box;width:100%;padding:8px 12px 6px;border-left:3px solid var(--rv,#999);cursor:pointer;font-size:12.5px;line-height:1.35}
+.rv-open:hover,.rv-open:focus-visible{background:rgba(127,127,127,.12)}
+.rv-who{display:block;font-weight:600}
+.rv-when{display:block;color:var(--mut,#667);font-size:11.5px}
+.rv-text{display:block;margin-top:2px;word-break:break-word}
+.rv-actions{display:flex;gap:6px;padding:0 12px 8px 15px}
+.rv-actions button{font:inherit;font-size:12px;padding:2px 10px;border:1px solid var(--bd);border-radius:4px;background:transparent;color:inherit;cursor:pointer}
+.rv-actions button:hover{background:rgba(127,127,127,.15)}
 .nav-tabs{display:flex;flex:none;border-bottom:1px solid var(--bd)}
 .nav-tab{all:unset;box-sizing:border-box;flex:1;padding:8px 4px;text-align:center;font-size:12px;cursor:pointer;color:var(--mut);white-space:nowrap;border-bottom:2px solid transparent;margin-bottom:-1px}
 .nav-tab:hover{color:var(--fg)}
@@ -182,8 +197,12 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .nav-res-item[aria-current=true]{background:color-mix(in srgb,var(--acc) 10%,transparent)}
 .nav-res-item:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 .nav-res-item mark{background:color-mix(in srgb,var(--acc) 20%,transparent);color:inherit;border-radius:2px}
-@container ox (max-width:560px){.nav-pane{display:none}}
+@container ox (max-width:560px){.nav-pane,.rev-pane{display:none}}
 .pane .tt{display:none}
+.pane button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.prs{flex:none;width:5px;margin-left:-3px;z-index:2;cursor:col-resize;touch-action:none;background:transparent}
+.prs:hover,.prs:focus-visible,.prs:active{background:var(--acc)}
+.prs[hidden],.ox[data-view=sorter] .prs{display:none}
 /* Slide Sorter: the thumbnail list becomes a wrapping grid over the whole canvas. */
 .ox[data-view=sorter] .stage{visibility:hidden}
 .ox[data-view=sorter] .pane{position:absolute;inset:0;z-index:3;display:block;width:auto;padding:16px 20px;background:var(--canvas);border:0;outline:0}

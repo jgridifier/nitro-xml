@@ -198,6 +198,11 @@ pub fn parse_paragraph_style_catalog(xml: &str) -> Value {
             "semiHidden",
             on_off_element(first_w(Some(element), "semiHidden")),
         );
+        insert_bool(
+            &mut style,
+            "unhideWhenUsed",
+            on_off_element(first_w(Some(element), "unhideWhenUsed")),
+        );
         insert_i64(
             &mut style,
             "uiPriority",
@@ -343,18 +348,65 @@ pub fn paragraph_style_defined(catalog: Option<&Value>, id: &str) -> bool {
         .is_some()
 }
 
-/// Word's Styles gallery (#928): paragraph styles marked `w:qFormat` and not hidden or
-/// semi-hidden, ordered by `w:uiPriority` (absent sorts last, as Word does), then name.
+/// Paragraph style ids used by paragraphs in `blocks`, including table cells and nested tables.
+pub fn used_paragraph_style_ids(blocks: &[Value]) -> std::collections::HashSet<String> {
+    let mut used = std::collections::HashSet::new();
+    collect_used_styles(blocks, &mut used);
+    used
+}
+
+fn collect_used_styles(blocks: &[Value], used: &mut std::collections::HashSet<String>) {
+    for block in blocks {
+        match block.get("type").and_then(|v| v.as_str()) {
+            Some("paragraph") => {
+                if let Some(id) = block.get("style").and_then(|v| v.as_str()) {
+                    used.insert(id.to_owned());
+                }
+            }
+            Some("table") => {
+                for row in block
+                    .get("rows")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    for cell in row.as_array().into_iter().flatten() {
+                        for key in ["paragraphs", "nestedTables"] {
+                            if let Some(inner) = cell.get(key).and_then(|v| v.as_array()) {
+                                collect_used_styles(inner, used);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Word's Styles gallery (#928): paragraph styles marked `w:qFormat` and not hidden, ordered by
+/// `w:uiPriority` (absent sorts last, as Word does), then name. A `w:semiHidden` style shows only
+/// when it carries `w:unhideWhenUsed` and is used, or is `Heading N+1` while `Heading N` is used
+/// (Word reveals the next heading level). `used` holds the ids of paragraphs in the document.
 /// Preview fields come from the first style in the `basedOn` chain that sets them.
-pub fn quick_paragraph_styles(catalog: &Value) -> Vec<Value> {
+pub fn quick_paragraph_styles(
+    catalog: &Value,
+    used: &std::collections::HashSet<String>,
+) -> Vec<Value> {
     let Some(styles) = catalog.get("styles").and_then(|s| s.as_object()) else {
         return Vec::new();
     };
     let mut rows: Vec<(i64, String, String, Value)> = Vec::new();
     for (id, style) in styles {
         let flag = |key: &str| style.get(key).and_then(|v| v.as_bool()) == Some(true);
-        if !flag("quickStyle") || flag("hidden") || flag("semiHidden") {
+        if !flag("quickStyle") || flag("hidden") {
             continue;
+        }
+        if flag("semiHidden") {
+            let revealed = used.contains(id) || next_heading_revealed(id, used);
+            if !flag("unhideWhenUsed") || !revealed {
+                continue;
+            }
         }
         let name = style
             .get("name")
@@ -386,6 +438,17 @@ pub fn quick_paragraph_styles(catalog: &Value) -> Vec<Value> {
     }
     rows.sort_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
     rows.into_iter().map(|r| r.3).collect()
+}
+
+/// `Heading N+1` is revealed while `Heading N` is used (N >= 1).
+fn next_heading_revealed(id: &str, used: &std::collections::HashSet<String>) -> bool {
+    let Some(level) = id
+        .strip_prefix("Heading")
+        .and_then(|n| n.parse::<u32>().ok())
+    else {
+        return false;
+    };
+    level >= 2 && used.contains(&format!("Heading{}", level - 1))
 }
 
 fn inherited_run_value<'a>(

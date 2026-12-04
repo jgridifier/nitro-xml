@@ -1442,13 +1442,16 @@ mod tests {
     fn quick_styles_follow_ui_priority_and_skip_hidden_styles() {
         // Catches: the Styles gallery listing semi-hidden or non-quick styles, or sorting by
         // name instead of w:uiPriority (Heading 4-9 and Caption/TOC Heading are semiHidden).
-        let (_, state) = paged_state();
-        let ids: Vec<String> = state
-            .quick_styles_json()
-            .expect("catalog")
-            .iter()
-            .map(|s| s["id"].as_str().unwrap().to_owned())
-            .collect();
+        let (_, mut state) = paged_state();
+        let ids_of = |state: &DocxState| -> Vec<String> {
+            state
+                .quick_styles_json()
+                .expect("catalog")
+                .iter()
+                .map(|s| s["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let ids = ids_of(&state);
         assert_eq!(
             ids,
             [
@@ -1464,6 +1467,13 @@ mod tests {
                 "Normal",
             ]
         );
+        // Heading 4 (semiHidden, unhideWhenUsed) appears once Heading 3 is in use, and Heading 5 stays hidden.
+        state
+            .dispatch_chrome("home.style-apply=Heading3")
+            .expect("apply Heading 3");
+        let ids = ids_of(&state);
+        assert!(ids.contains(&"Heading4".to_owned()), "{ids:?}");
+        assert!(!ids.contains(&"Heading5".to_owned()), "{ids:?}");
     }
 
     #[test]

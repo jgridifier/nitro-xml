@@ -316,13 +316,20 @@ impl DocxState {
     }
 
     /// Styles gallery list (#928): the document's quick paragraph styles from the catalog
-    /// parsed with styles.xml. `None` when the document has no paragraph style catalog.
+    /// parsed with styles.xml, read against the paragraphs in use. `None` when there is no catalog.
     pub(crate) fn quick_styles_json(&self) -> Option<Vec<serde_json::Value>> {
-        let catalog = match &self.edit {
-            Some(edit) => edit.session.host.paragraph_styles.as_ref(),
-            None => self.session.model.paragraph_styles.as_ref(),
-        }?;
-        Some(nitro_xml_docx::quick_paragraph_styles(catalog))
+        let (catalog, blocks) = match &self.edit {
+            Some(edit) => (
+                edit.session.host.paragraph_styles.as_ref(),
+                edit.session.host.blocks.as_slice(),
+            ),
+            None => (
+                self.session.model.paragraph_styles.as_ref(),
+                self.session.model.blocks.as_slice(),
+            ),
+        };
+        let used = nitro_xml_docx::used_paragraph_style_ids(blocks);
+        Some(nitro_xml_docx::quick_paragraph_styles(catalog?, &used))
     }
 
     pub(crate) fn hyperlinks_json(&self) -> Vec<serde_json::Value> {

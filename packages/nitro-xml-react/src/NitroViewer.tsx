@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import type { NitroEditCommand, NitroEditEvent } from "nitro-xml/loader";
+import type { NitroEditCommand, NitroEditEvent, NitroSlideShowDetail } from "nitro-xml/loader";
 import {
   useEffect,
   useRef,
@@ -22,6 +22,10 @@ export type NitroViewerProps = {
   /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
   theme?: NitroTheme;
   mode?: NitroViewerMode;
+  /** URL `file` only: headers for every request (or a per-request function). Changing it does not reopen. */
+  headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
+  /** URL `file` only: replaces `fetch` for every request. A throwing hook rejects with `code: "request_hook_failed"` and `cause`. */
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
   /** Spelling squiggles in the Word editor. `false` turns them off and never loads the dictionary. Default on. */
   spellcheck?: boolean;
   /** Host checker (replaces the built-in en-US dictionary): `check(words, lang)` returns the misspelled words. */
@@ -46,6 +50,8 @@ export type NitroViewerProps = {
   onSpellAdd?: (add: { word: string; words: string[] }) => void;
   /** After a live readonly transition finishes (`nitro-mode`). */
   onModeChange?: (mode: { readonly: boolean }) => void;
+  /** Slide show started or ended (`nitro-slideshow`, pptx only). */
+  onSlideShow?: (detail: NitroSlideShowDetail) => void;
   className?: string;
   style?: React.CSSProperties;
 };
@@ -63,6 +69,12 @@ export type NitroViewerHandle = {
     bytes: ArrayBuffer | Uint8Array,
     opts?: { keepPosition?: boolean; name?: string },
   ) => Promise<void>;
+  /** True when the document has unsaved edits; false before load or in read-only mode. */
+  isDirty: () => boolean;
+  /** Present the deck full-screen (pptx only). Rejects with `code: "unsupported_format"` on other formats. */
+  startSlideShow: (opts?: { from?: number }) => Promise<void>;
+  /** End the running slide show (pptx only). Rejects with `code: "unsupported_format"` on other formats. */
+  endSlideShow: () => Promise<void>;
 };
 
 type NitroEl = HTMLElement & {
@@ -75,10 +87,19 @@ type NitroEl = HTMLElement & {
   theme?: NitroTheme | null;
   readonly?: boolean;
   spellchecker?: NitroSpellchecker;
+  startSlideShow?: (opts?: { from?: number }) => Promise<void>;
+  endSlideShow?: () => Promise<void>;
 };
 
 function notReady(): NitroViewerError {
   return Object.assign(new Error("NitroViewer: not ready"), { code: "NITRO_NOT_READY" });
+}
+
+// Only `<nitro-pptx>` has slide show methods; other formats reject rather than no-op.
+function notPptx(method: string): NitroViewerError {
+  return Object.assign(new Error(`NitroViewer: ${method} needs a .pptx presentation`), {
+    code: "unsupported_format",
+  });
 }
 
 type LoaderMod = typeof import("nitro-xml/loader");
@@ -105,9 +126,10 @@ async function bytesFromFile(
   file: NonNullable<NitroViewerProps["file"]>,
   fileName: string | undefined,
   checkSize: (size: number) => void,
+  request?: (url: string, init?: RequestInit) => Promise<Response>,
 ): Promise<{ bytes: ArrayBuffer; name: string }> {
   if (typeof file === "string") {
-    const res = await fetch(file);
+    const res = await (request ?? fetch)(file);
     if (!res.ok) throw new Error(`fetch failed: ${res.status}`);
     checkSize(Number(res.headers.get("content-length")));
     const name =
@@ -143,6 +165,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       editable = false,
       theme,
       mode = "embedded",
+      headers,
+      fetch: fetchHook,
       spellcheck,
       spellchecker,
       onReady,
@@ -155,6 +179,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       onHyperlink,
       onSpellAdd,
       onModeChange,
+      onSlideShow,
       className,
       style,
     },
@@ -168,10 +193,13 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const onChangeRef = useRef(onChange);
     const onEditRef = useRef(onEdit);
     const onErrorRef = useRef(onError);
+    const hookRef = useRef({ headers, fetch: fetchHook });
+    hookRef.current = { headers, fetch: fetchHook };
     onEditRef.current = onEdit;
     const onDirtyChangeRef = useRef(onDirtyChange);
     const onHyperlinkRef = useRef(onHyperlink);
     const onModeChangeRef = useRef(onModeChange);
+    const onSlideShowRef = useRef(onSlideShow);
     const onSpellAddRef = useRef(onSpellAdd);
     const spellcheckRef = useRef(spellcheck);
     const spellcheckerRef = useRef(spellchecker);
@@ -183,6 +211,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     onDirtyChangeRef.current = onDirtyChange;
     onHyperlinkRef.current = onHyperlink;
     onModeChangeRef.current = onModeChange;
+    onSlideShowRef.current = onSlideShow;
     editableRef.current = editable;
     themeRef.current = theme;
     onReadyRef.current = onReady;
@@ -206,16 +235,37 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         ...args: Parameters<NonNullable<NitroEl[K]>>
       ) =>
         (live(name) as (...a: unknown[]) => ReturnType<NonNullable<NitroEl[K]>>).apply(elRef.current, args);
+      // Element-level rejections (`no_document`, ...) pass through unchanged.
+      const slideShow = (name: "startSlideShow" | "endSlideShow", opts?: { from?: number }): Promise<void> => {
+        const el = elRef.current as NitroEl | null;
+        if (!el) {
+          const error = notReady();
+          onErrorRef.current?.(error);
+          return Promise.reject(error);
+        }
+        if (name === "startSlideShow") {
+          if (!el.startSlideShow) return Promise.reject(notPptx(name));
+          return el.startSlideShow(opts);
+        }
+        if (!el.endSlideShow) return Promise.reject(notPptx(name));
+        return el.endSlideShow();
+      };
       return {
         get element() {
           return elRef.current;
         },
-        save: () => call("save"),
-        saveAs: () => call("saveAs"),
+        save: async () => call("save"),
+        saveAs: async () => call("saveAs"),
         getSelection: () => call("getSelection"),
         getPosition: () => call("getPosition"),
         setPosition: (pos) => call("setPosition", pos),
         reload: (bytes, opts) => call("reload", bytes, opts),
+        isDirty() {
+          const el = elRef.current as (HTMLElement & { dirty?: boolean }) | null;
+          return el?.dirty ?? false;
+        },
+        startSlideShow: (opts) => slideShow("startSlideShow", opts),
+        endSlideShow: () => slideShow("endSlideShow"),
         async applyEdit(spec) {
           const el = elRef.current as HTMLElement & {
             document?: { applyEdit?: (s: string) => Promise<string> };
@@ -277,6 +327,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         onHyperlinkRef.current?.((ev as CustomEvent<{ href: string; text: string }>).detail);
       const onMode = (ev: Event) =>
         onModeChangeRef.current?.((ev as CustomEvent<{ readonly: boolean }>).detail);
+      const onSlide = (ev: Event) =>
+        onSlideShowRef.current?.((ev as CustomEvent<NitroSlideShowDetail>).detail);
 
       (async () => {
         const wrap = wrapRef.current;
@@ -289,7 +341,12 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         loader.defineNitroDocx();
         loader.defineNitroPptx();
 
-        const { bytes, name } = await bytesFromFile(file, fileName, loader.checkInputSize);
+        let request: ((url: string, init?: RequestInit) => Promise<Response>) | undefined;
+        if (typeof file === "string" && (hookRef.current.headers || hookRef.current.fetch)) {
+          const { makeRequest } = await import("nitro-xml/loader/lazy/request.js");
+          request = makeRequest(hookRef.current);
+        }
+        const { bytes, name } = await bytesFromFile(file, fileName, loader.checkInputSize, request);
         if (cancelled) return;
 
         const tag = tagForName(name);
@@ -318,6 +375,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.addEventListener("nitro-change", onDirty);
         el.addEventListener("nitro-hyperlink", onLink);
         el.addEventListener("nitro-mode", onMode);
+        el.addEventListener("nitro-slideshow", onSlide);
         el.addEventListener("nitro-progress", onProgressEv);
         el.addEventListener("nitro-load", onLoadEv);
         onSpell = (ev: Event) => {
@@ -347,6 +405,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           el.removeEventListener("nitro-change", onDirty);
           el.removeEventListener("nitro-hyperlink", onLink);
           el.removeEventListener("nitro-mode", onMode);
+          el.removeEventListener("nitro-slideshow", onSlide);
           el.removeEventListener("nitro-progress", onProgressEv);
           el.removeEventListener("nitro-load", onLoadEv);
           if (onSpell) el.removeEventListener("nitro-spell-add", onSpell);

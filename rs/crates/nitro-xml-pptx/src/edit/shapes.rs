@@ -22,6 +22,26 @@ pub const DUPLICATE_OFFSET_PX: f64 = 20.0;
 /// Default solid fill from `createShapeElement` (`ElementFactory`).
 pub const DEFAULT_SHAPE_FILL: &str = "#4472C4";
 
+/// `a:prstGeom/@prst` values `addShape` (Insert > Shape) accepts. Anything else is rejected.
+pub const INSERTABLE_SHAPE_PRESETS: [&str; 16] = [
+    "rect",
+    "roundRect",
+    "ellipse",
+    "triangle",
+    "rtTriangle",
+    "diamond",
+    "pentagon",
+    "hexagon",
+    "rightArrow",
+    "leftArrow",
+    "upArrow",
+    "downArrow",
+    "star5",
+    "line",
+    "chevron",
+    "wedgeRectCallout",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZOrder {
     BringForward,
@@ -668,7 +688,13 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
         Command::stub("addShape", "addShape").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;
-            let shape_type = arg_str(args, "shapeType")?;
+            let requested = arg_str(args, "shapeType")?;
+            // Write the table spelling so "HEART" is saved as a:prstGeom/@prst="heart".
+            let shape_type = crate::render::canonical_preset(requested).ok_or_else(|| {
+                EditError::InvalidScript {
+                    message: format!("addShape unknown shapeType \"{requested}\""),
+                }
+            })?;
             let x = arg_f64_opt(args, "x").ok_or_else(|| EditError::Other {
                 message: "addShape missing x".into(),
             })?;

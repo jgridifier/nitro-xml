@@ -312,6 +312,16 @@ editor.setAttribute('readonly', 'true');
 // Spreadsheet example: await sheetEditor.setPosition({ sheet: 'Budget' });
 ```
 
+### PowerPoint Slide Show (`<nitro-pptx>`) — #921
+
+- F5 starts the show from the first slide and Shift+F5 from the current slide while the viewer (or its Office-style
+  frame) has focus; elsewhere F5 stays the browser's reload. The Slide Show ribbon tab has From Beginning / From Current Slide.
+- `await el.startSlideShow({ from?: number })` (zero-based slide, clamped; omitted = the slide showing in the editor)
+  and `await el.endSlideShow()`. The show is the editor's own slide paint scaled to the viewport, full-screen via the
+  Fullscreen API with a full-viewport overlay fallback when the browser refuses (`data-slideshow="fullscreen" | "overlay"`).
+- Keys: Right/Down/Space/PageDown/click next; Left/Up/PageUp back; Home/End; number then Enter; Esc exits on the slide shown.
+- `nitro-slideshow: CustomEvent<{ state: "start" | "end"; slide: number; mode?; fullscreenError? }>` bubbles and is composed.
+
 ### Font supply without Google Fonts (`fonts`, `fontSource`) — #566
 
 By default Nitro may request webfont stylesheets from `fonts.googleapis.com`.
@@ -427,6 +437,25 @@ ordinary text clicks or selection. `href` is the target (or `#bookmark` for an
 internal link); `text` is the clicked rendered text. Programmatic shell actions
 without rendered text return `text: ""`. Hosts must choose whether/how to navigate.
 The former `{target, open, ...}` detail is replaced by `{href, text}`.
+
+
+### Authenticated document URLs
+
+`loadUrl(url, { headers })` adds headers to every request; `headers` may be a function
+called per request. `loadUrl(url, { fetch: (url, init) => Response })` replaces `fetch`
+(the hook receives the `init` Nitro built, including any `Range` header). In React pass
+`headers` / `fetch` props next to a URL `file` (changing them does not reopen).
+A throwing hook rejects the open with `code: "request_hook_failed"` and the thrown error
+as `cause`; credentials are never logged or placed in Nitro error messages. Token
+refresh is the host's job.
+
+Cross-origin document URLs (an API host, S3 or a range-capable CDN) need that origin in
+`connect-src` (otherwise `default-src 'self'` blocks the fetch), and the server must
+answer CORS preflight for the `Authorization`/`Range` headers you send:
+
+```http
+Content-Security-Policy: ...; connect-src 'self' https://docs.example.com
+```
 
 ### Stable `data-testid` contract
 

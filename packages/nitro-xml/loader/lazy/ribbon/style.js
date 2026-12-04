@@ -73,6 +73,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .dm[hidden]{display:none}
 .dm button{all:unset;box-sizing:border-box;display:block;width:100%;padding:6px 14px;font-size:12.5px;cursor:pointer}
 .dm button:hover{background:var(--hov)}
+.dm button.sg{display:flex;align-items:center;gap:8px}
+.dm button.sg svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dm button.sg svg .a{stroke:var(--acc)}
 .dm button[aria-checked=true]::before{content:"\\2713";display:inline-block;width:1.2em;margin-left:-1.2em}
 .dm button:focus-visible{outline:0;background:var(--sel);box-shadow:inset 3px 0 0 var(--acc)}
 /* file-menu card items: icon + title on row 1, description on row 2 */
@@ -103,6 +106,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.g-h2 span{font-size:13px;font-weight:700}
 .rb.g-h3 span{font-size:12px;font-weight:700;font-style:italic}
 .rb.dd svg:last-child{width:12px;height:12px;stroke-width:2}
+.rb.dd[data-testid="ribbon-command-borders-menu"]>svg:first-child{display:none}
 .rb.sm.dd{padding:0 4px 0 5px;gap:2px;min-width:auto}
 .rb.sm.dd>span{font-size:11px}
 .rb.dd[aria-expanded=true]{background:var(--sel);border-color:var(--acc)}
@@ -196,6 +200,10 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .nav-res-item mark{background:color-mix(in srgb,var(--acc) 20%,transparent);color:inherit;border-radius:2px}
 @container ox (max-width:560px){.nav-pane,.rev-pane{display:none}}
 .pane .tt{display:none}
+.pane button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.prs{flex:none;width:5px;margin-left:-3px;z-index:2;cursor:col-resize;touch-action:none;background:transparent}
+.prs:hover,.prs:focus-visible,.prs:active{background:var(--acc)}
+.prs[hidden],.ox[data-view=sorter] .prs{display:none}
 /* Slide Sorter: the thumbnail list becomes a wrapping grid over the whole canvas. */
 .ox[data-view=sorter] .stage{visibility:hidden}
 .ox[data-view=sorter] .pane{position:absolute;inset:0;z-index:3;display:block;width:auto;padding:16px 20px;background:var(--canvas);border:0;outline:0}

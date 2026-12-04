@@ -73,9 +73,109 @@ async function settledGrid(page) {
 	}
 	return geom(page);
 }
+/** Selects cols c0..c1 x rows r0..r1 by dragging, like a user. */
+async function dragSelect(page, g, [c0, r0], [c1, r1]) {
+	const a = at(g, c0, r0), b = at(g, c1, r1);
+	await page.mouse.move(a.x, a.y);
+	await page.mouse.down();
+	await page.mouse.move(b.x, b.y, { steps: 6 });
+	await page.mouse.up();
+	await sleep(page, 200);
+}
+/** Home > Borders caret, then a menu entry by name. */
+async function pickBorder(page, name) {
+	await page.getByTestId('ribbon-command-borders-menu').click();
+	await page.getByRole('menuitem', { name, exact: true }).click();
+	await sleep(page, 300);
+}
+/** The saved `<border>` element behind a cell (cell -> cellXfs xf -> borderId -> borders), '' when the cell has no style. */
+async function savedBorder(page, ref) {
+	const arr = await inEl(page, 'xlsx', async (el) => Array.from(await el.save()));
+	const z = zipEntries(Buffer.from(arr));
+	const styles = z['xl/styles.xml']().toString('utf8');
+	const sheet = Object.entries(z).find(([n]) => /^xl\/worksheets\/sheet1\.xml$/.test(n))[1]().toString('utf8');
+	const m = new RegExp(`<c r="${ref}"[^>]*?\\bs="(\\d+)"`).exec(sheet);
+	if (!m) return '';
+	const xfs = /<cellXfs[^>]*>([\s\S]*?)<\/cellXfs>/.exec(styles)[1].match(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g);
+	const bid = /borderId="(\d+)"/.exec(xfs[Number(m[1])])?.[1];
+	const borders = /<borders[^>]*>([\s\S]*?)<\/borders>/.exec(styles)[1].match(/<border\b[^>]*?(?:\/>|>[\s\S]*?<\/border>)/g);
+	return bid === undefined ? '' : borders[Number(bid)];
+}
+/** Sides of a saved `<border>` that carry a line: e.g. "left top". */
+const lines = (xml) => ['left', 'right', 'top', 'bottom'].filter((k) => new RegExp(`<${k}\\b[^>]*style="`).test(xml)).join(' ');
+const SHOTS = process.env.BORDER_SHOTS || '';
+const shot = async (page, name) => {
+	if (!SHOTS) return false;
+	await sleep(page, 700);
+	await page.mouse.click(900, 650);
+	await sleep(page, 300);
+	await page.screenshot({ path: join(SHOTS, name) });
+	return true;
+};
 const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).first();
 
 const CHECKS = [
+	{
+		id: 'xlsx.ribbon-borders-all-outside-none-undo',
+		// Catches: the Home > Borders menu missing or dead, Outside Borders drawing the inner grid, All Borders only touching the active cell,
+		// No Border leaving lines behind, a border that never reaches styles.xml (borders + cellXfs), or one Undo not reverting a whole preset.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			await dragSelect(page, g, [1, 11], [3, 13]); // B12:D14 (below the sample's colour-scale block)
+			if ((await selection(page)) !== 'B12:D14') return `selection ${await selection(page)}, want B12:D14`;
+			await pickBorder(page, 'All Borders');
+			if (await shot(page, '01-all-borders.png')) await dragSelect(page, g, [1, 11], [3, 13]);
+			for (const ref of ['B12', 'C13', 'D14']) {
+				const got = lines(await savedBorder(page, ref));
+				if (got !== 'left right top bottom') return `All Borders: saved ${ref} has lines "${got}", want all four`;
+			}
+			if (await savedBorder(page, 'E12') !== '' && lines(await savedBorder(page, 'E12'))) return 'All Borders leaked outside the selection (E12)';
+			await ribbon(page, 'Undo').click();
+			await sleep(page, 300);
+			if (lines(await savedBorder(page, 'C13')) || lines(await savedBorder(page, 'B12'))) return 'one Undo should remove every border All Borders drew';
+			await pickBorder(page, 'Outside Borders');
+			if (await shot(page, '02-outside-borders.png')) await dragSelect(page, g, [1, 11], [3, 13]);
+			const want = { B12: 'left top', C12: 'top', D12: 'right top', B13: 'left', C13: '', D13: 'right', B14: 'left bottom', C14: 'bottom', D14: 'right bottom' };
+			for (const [ref, w] of Object.entries(want)) {
+				const got = lines(await savedBorder(page, ref));
+				if (got !== w) return `Outside Borders: saved ${ref} has lines "${got}", want "${w}"`;
+			}
+			await pickBorder(page, 'All Borders');
+			await pickBorder(page, 'No Border');
+			if (await shot(page, '03-no-border.png')) await dragSelect(page, g, [1, 11], [3, 13]);
+			for (const ref of Object.keys(want)) {
+				const got = lines(await savedBorder(page, ref));
+				if (got) return `No Border: saved ${ref} still has lines "${got}"`;
+			}
+			await ribbon(page, 'Undo').click();
+			await sleep(page, 300);
+			if (lines(await savedBorder(page, 'C13')) !== 'left right top bottom') return 'Undo of No Border should bring the All Borders grid back';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.autosum-alt-equals-and-menu',
+		// Catches: Alt+= and the AutoSum menu doing nothing, summing past a blank, or needing two undos (issue #613).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const click = async (c, r) => { const p = at(g, c, r); await page.mouse.click(p.x, p.y); await sleep(page, 150); };
+			const put = async (c, r, v) => { await click(c, r); await page.keyboard.type(v); await page.keyboard.press('Enter'); };
+			// Column B (overwritten): 5, text stops the run, then 10, 20, 30.
+			await put(1, 1, '5'); await put(1, 2, 'stop');
+			await put(1, 3, '10'); await put(1, 4, '20'); await put(1, 5, '30');
+			await click(1, 6);
+			await page.keyboard.press('Alt+=');
+			const sum = at(g, 1, 6);
+			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank)`;
+			await page.keyboard.press('Control+z');
+			if (!(await until(page, async () => !(await text(page, sum)).includes('60')))) return 'one Ctrl+Z did not remove the AutoSum total';
+			await click(1, 6);
+			await ribbon(page, 'AutoSum').click();
+			await page.getByRole('menuitem', { name: 'Average', exact: true }).click();
+			if (!(await until(page, async () => (await text(page, sum)).includes('20')))) return `AutoSum > Average gave "${await text(page, sum)}", want 20`;
+			return null;
+		},
+	},
 	{
 		id: 'xlsx.ribbon-insert-delete-rows-columns',
 		// Catches: Insert/Delete rows and columns missing from the Excel ribbon (or dead), or acting on one line when several are selected.
@@ -562,6 +662,40 @@ const CHECKS = [
 			await ribbon(page, 'Undo').click();
 			if (!(await until(page, async () => (await text(page, c(12))) === o12 && (await text(page, c(13))) === o13))) return `one Undo left filled cells: "${await text(page, c(12))}","${await text(page, c(13))}", want "${o12}","${o13}"`;
 			if ((await text(page, c(11))) !== '3') return 'undo removed the source cells too';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.ribbon-fill-font-merge',
+		// Catches: Fill Color / Font Color / Merge & Center ribbon buttons dead (no style written, no repaint),
+		// merge not collapsing to one painted cell, or Ctrl+Z not restoring fill and merge (#617).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const bg = (p) =>
+				inEl(page, 'xlsx', (el, sr, q) => {
+					const c = sr.elementsFromPoint(q.x, q.y).find((e) => e.classList.contains('xg-c'));
+					return c ? getComputedStyle(c).backgroundColor : null;
+				}, p);
+			// The visible ribbon buttons (the demo's own Home tab), driven by real clicks.
+			const click = (name) => ribbon(page, name).click();
+			const c1 = at(g, 3, 12), c2 = at(g, 4, 12); // below the fixture's conditional-format band
+			await page.mouse.click(c1.x, c1.y);
+			const before = await bg(c1);
+			await click('Fill color');
+			if (!(await until(page, async () => (await bg(c1)) === 'rgb(255, 255, 0)'))) return `fill colour: D13 background "${await bg(c1)}" (was "${before}"), want rgb(255, 255, 0)`;
+			if (!(await savedContains(page, 'xlsx', 'FFFFFF00'))) return 'saved styles.xml missing the yellow fill';
+			await page.keyboard.press('Control+z');
+			if (!(await until(page, async () => (await bg(c1)) === before))) return `undo fill: D13 background "${await bg(c1)}", want "${before}"`;
+			// Merge & Center D13:E13 then undo.
+			await page.mouse.move(c1.x, c1.y);
+			await page.mouse.down();
+			await page.mouse.move(c2.x, c2.y, { steps: 4 });
+			await page.mouse.up();
+			await click('Merge & Center');
+			if (!(await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"'))) return 'saved sheet XML missing <mergeCell ref="D13:E13">';
+			await page.keyboard.press('Control+z');
+			await sleep(page, 400);
+			if (await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"')) return 'undo did not remove the D13:E13 merge';
 			return null;
 		},
 	},

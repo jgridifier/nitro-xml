@@ -89,6 +89,35 @@ const CF_PRESET_COMMANDS: &[&str] = &[
     "home.cf-icons-5quarters",
 ];
 
+/// Borders menu ids: `home.border-<preset>` draws that preset (see `edit::borders`).
+pub const BORDER_COMMANDS: &[&str] = &[
+    "home.border-all",
+    "home.border-outside",
+    "home.border-thick-outside",
+    // The Rust chrome menu's name for Thick Outside Borders.
+    "home.border-thick-box",
+    "home.border-bottom",
+    "home.border-top",
+    "home.border-left",
+    "home.border-right",
+    "home.border-bottom-double",
+    "home.border-none",
+];
+
+/// The Borders button itself: repeats the last preset used.
+pub const BORDERS_BUTTON: &str = "home.borders";
+
+/// Border colour entries: they set the pen the presets draw with and edit nothing themselves.
+pub const BORDER_COLOR_COMMANDS: &[&str] = &[
+    "home.border-color:auto",
+    "home.border-color:FF0000",
+    "home.border-color:ED7D31",
+    "home.border-color:FFC000",
+    "home.border-color:00B050",
+    "home.border-color:0070C0",
+    "home.border-color:7030A0",
+];
+
 /// Ribbon / shortcut ids that correspond to cell, style, or sheet ops.
 pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
     match id {
@@ -138,6 +167,13 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left" => {
             return fill_op(id, target);
         }
+        "home.autosum"
+        | "home.autosum-average"
+        | "home.autosum-count"
+        | "home.autosum-max"
+        | "home.autosum-min" => {
+            return super::autosum::autosum_op(id, target, host);
+        }
         _ => {}
     }
 
@@ -181,6 +217,79 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 }),
                 false,
                 "Conditional Formatting",
+            );
+        }
+        _ => {}
+    }
+
+    // `home.border-<preset>`: Excel's Borders menu. The session adds the pen colour (`color`).
+    if let (true, Some(preset)) = (
+        BORDER_COMMANDS.contains(&id),
+        id.strip_prefix("home.border-"),
+    ) {
+        let preset = if preset == "thick-box" {
+            "thick-outside"
+        } else {
+            preset
+        };
+        return op(
+            "applyBorders",
+            json!({
+                "sheet": target.sheet,
+                "range": style_range(target),
+                "preset": preset,
+            }),
+            false,
+            "Borders",
+        );
+    }
+
+    match id {
+        "home.merge-center" => {
+            return op(
+                "mergeCells",
+                json!({
+                    "sheet": target.sheet,
+                    "range": style_range(target),
+                    "mode": "merge-center",
+                }),
+                true,
+                "Merge & Center",
+            );
+        }
+        "home.merge-across" => {
+            return op(
+                "mergeCells",
+                json!({
+                    "sheet": target.sheet,
+                    "range": style_range(target),
+                    "mode": "merge-across",
+                }),
+                true,
+                "Merge Across",
+            );
+        }
+        "home.merge-cells" => {
+            return op(
+                "mergeCells",
+                json!({
+                    "sheet": target.sheet,
+                    "range": style_range(target),
+                    "mode": "merge",
+                }),
+                true,
+                "Merge Cells",
+            );
+        }
+        "home.unmerge" => {
+            return op(
+                "unmerge",
+                json!({
+                    "sheet": target.sheet,
+                    "range": style_range(target),
+                }),
+                true,
+                "Unmerge Cells",
             );
         }
         _ => {}
@@ -414,6 +523,45 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
         "home.format-scientific" => Some(num_fmt("0.00E+00")),
         "home.format-date" => Some(num_fmt("d-mmm-yy")),
         "home.format-time" => Some(num_fmt("h:mm AM/PM")),
+        "home.border-bottom" => Some(json!({
+            "border": { "bottom": { "style": "thin" } }
+        })),
+        "home.border-top" => Some(json!({
+            "border": { "top": { "style": "thin" } }
+        })),
+        "home.border-left" => Some(json!({
+            "border": { "left": { "style": "thin" } }
+        })),
+        "home.border-right" => Some(json!({
+            "border": { "right": { "style": "thin" } }
+        })),
+        "home.border-none" => Some(json!({
+            "border": { "top": null, "bottom": null, "left": null, "right": null }
+        })),
+        "home.border-all" => Some(json!({
+            "border": {
+                "top": { "style": "thin" },
+                "bottom": { "style": "thin" },
+                "left": { "style": "thin" },
+                "right": { "style": "thin" }
+            }
+        })),
+        "home.border-outside" => Some(json!({
+            "border": {
+                "top": { "style": "thin" },
+                "bottom": { "style": "thin" },
+                "left": { "style": "thin" },
+                "right": { "style": "thin" }
+            }
+        })),
+        "home.border-thick-box" => Some(json!({
+            "border": {
+                "top": { "style": "thick" },
+                "bottom": { "style": "thick" },
+                "left": { "style": "thick" },
+                "right": { "style": "thick" }
+            }
+        })),
         _ => None,
     }
 }

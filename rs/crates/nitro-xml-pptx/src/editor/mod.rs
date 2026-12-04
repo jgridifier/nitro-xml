@@ -454,14 +454,18 @@ mod tests {
 
     #[test]
     fn catches_unknown_insert_shape_preset_written_as_a_rect() {
-        // Catches: an unknown Insert > Shape preset silently written as a rect instead of failing.
+        // Catches: an unknown Insert > Shape preset silently written as a rect instead of failing,
+        // or a valid non-gallery OOXML preset (heart) rejected by addShape.
         let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
         let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        editor
+            .dispatch_command("insert.shape", &json!({ "shapeType": "heart" }))
+            .expect("heart is a valid OOXML preset outside the gallery");
         let before = editor.session.host.slides[0].elements.len();
         let err = editor
-            .dispatch_command("insert.shape", &json!({ "shapeType": "cloud9" }))
+            .dispatch_command("insert.shape", &json!({ "shapeType": "notAShape" }))
             .expect_err("unknown preset must fail");
-        assert!(err.to_string().contains("cloud9"), "{err}");
+        assert!(err.to_string().contains("notAShape"), "{err}");
         assert_eq!(editor.session.host.slides[0].elements.len(), before);
     }
 }

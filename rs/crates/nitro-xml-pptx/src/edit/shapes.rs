@@ -689,7 +689,7 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;
             let shape_type = arg_str(args, "shapeType")?;
-            if !INSERTABLE_SHAPE_PRESETS.contains(&shape_type) {
+            if !crate::render::is_known_preset(shape_type) {
                 return Err(EditError::InvalidScript {
                     message: format!("addShape unknown shapeType \"{shape_type}\""),
                 });

@@ -138,6 +138,13 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left" => {
             return fill_op(id, target);
         }
+        "home.autosum"
+        | "home.autosum-average"
+        | "home.autosum-count"
+        | "home.autosum-max"
+        | "home.autosum-min" => {
+            return super::autosum::autosum_op(id, target, host);
+        }
         _ => {}
     }
 

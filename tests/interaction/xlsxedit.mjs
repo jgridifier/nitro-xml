@@ -77,6 +77,29 @@ const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).f
 
 const CHECKS = [
 	{
+		id: 'xlsx.autosum-alt-equals-and-menu',
+		// Catches: Alt+= and the AutoSum menu doing nothing, summing past a blank, or needing two undos (issue #613).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const click = async (c, r) => { const p = at(g, c, r); await page.mouse.click(p.x, p.y); await sleep(page, 150); };
+			const put = async (c, r, v) => { await click(c, r); await page.keyboard.type(v); await page.keyboard.press('Enter'); };
+			// Column B (overwritten): 5, text stops the run, then 10, 20, 30.
+			await put(1, 1, '5'); await put(1, 2, 'stop');
+			await put(1, 3, '10'); await put(1, 4, '20'); await put(1, 5, '30');
+			await click(1, 6);
+			await page.keyboard.press('Alt+=');
+			const sum = at(g, 1, 6);
+			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank)`;
+			await page.keyboard.press('Control+z');
+			if (!(await until(page, async () => !(await text(page, sum)).includes('60')))) return 'one Ctrl+Z did not remove the AutoSum total';
+			await click(1, 6);
+			await ribbon(page, 'AutoSum').click();
+			await page.getByRole('menuitem', { name: 'Average', exact: true }).click();
+			if (!(await until(page, async () => (await text(page, sum)).includes('20')))) return `AutoSum > Average gave "${await text(page, sum)}", want 20`;
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.ribbon-insert-delete-rows-columns',
 		// Catches: Insert/Delete rows and columns missing from the Excel ribbon (or dead), or acting on one line when several are selected.
 		fn: async (page) => {

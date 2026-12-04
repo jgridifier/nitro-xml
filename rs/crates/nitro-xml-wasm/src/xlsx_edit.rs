@@ -235,7 +235,15 @@ impl XlsxState {
                 self.sync_conditional_formats_from_edit(target.sheet);
             } else if matches!(
                 id,
-                "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left"
+                "home.fill-down"
+                    | "home.fill-up"
+                    | "home.fill-right"
+                    | "home.fill-left"
+                    | "home.autosum"
+                    | "home.autosum-average"
+                    | "home.autosum-count"
+                    | "home.autosum-max"
+                    | "home.autosum-min"
             ) {
                 // Fill writes every selected cell (and, for a one-line selection, the line it copies).
                 self.sync_model_from_edit();

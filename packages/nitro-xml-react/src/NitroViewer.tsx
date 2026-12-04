@@ -28,6 +28,10 @@ export type NitroViewerProps = {
   spellchecker?: NitroSpellchecker;
   /** Fired after open + first paint attempt with the host element. */
   onReady?: (el: HTMLElement) => void;
+  /** Load progress (`nitro-progress`), at most once per animation frame. */
+  onProgress?: (detail: { phase: "download" | "init" | "parse" | "fonts" | "layout"; loaded: number; total: number }) => void;
+  /** Everything is loaded (`nitro-load`); `onReady` fires earlier, once the first page/sheet/slide is painted. */
+  onLoad?: (el: HTMLElement) => void;
   /** Fired when `nitro-save` / programmatic save produces bytes. */
   onChange?: (bytes: Uint8Array) => void;
   /** Debounced `nitro-edit`: what changed (sheet+range, paragraph range or slide+shape). */
@@ -140,6 +144,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       spellcheck,
       spellchecker,
       onReady,
+      onProgress,
+      onLoad,
       onChange,
       onEdit,
       onError,
@@ -155,6 +161,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const wrapRef = useRef<HTMLDivElement | null>(null);
     const elRef = useRef<HTMLElement | null>(null);
     const onReadyRef = useRef(onReady);
+    const onProgressRef = useRef(onProgress);
+    const onLoadRef = useRef(onLoad);
     const onChangeRef = useRef(onChange);
     const onEditRef = useRef(onEdit);
     const onErrorRef = useRef(onError);
@@ -176,6 +184,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     editableRef.current = editable;
     themeRef.current = theme;
     onReadyRef.current = onReady;
+    onProgressRef.current = onProgress;
+    onLoadRef.current = onLoad;
     onChangeRef.current = onChange;
     onErrorRef.current = onError;
 
@@ -249,6 +259,12 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         onErrorRef.current?.(error);
       };
       const onFailure = (ev: Event) => report((ev as CustomEvent<Error>).detail);
+      const onProgressEv = (ev: Event) => {
+        if (!cancelled) onProgressRef.current?.((ev as CustomEvent).detail);
+      };
+      const onLoadEv = () => {
+        if (!cancelled && el) onLoadRef.current?.(el);
+      };
       let onSave: ((ev: Event) => void) | null = null;
       let onSpell: ((ev: Event) => void) | null = null;
       const onEditEv = (ev: Event) => onEditRef.current?.((ev as CustomEvent<NitroEditEvent>).detail);
@@ -296,6 +312,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.addEventListener("nitro-save", onSave);
         el.addEventListener("nitro-edit", onEditEv);
         el.addEventListener("error", onFailure);
+        el.addEventListener("nitro-progress", onProgressEv);
+        el.addEventListener("nitro-load", onLoadEv);
         el.addEventListener("nitro-change", onDirty);
         el.addEventListener("nitro-hyperlink", onLink);
         el.addEventListener("nitro-mode", onMode);
@@ -323,6 +341,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         if (el) el.removeEventListener("nitro-edit", onEditEv);
         if (el) {
           el.removeEventListener("error", onFailure);
+          el.removeEventListener("nitro-progress", onProgressEv);
+          el.removeEventListener("nitro-load", onLoadEv);
           el.removeEventListener("nitro-change", onDirty);
           el.removeEventListener("nitro-hyperlink", onLink);
           el.removeEventListener("nitro-mode", onMode);

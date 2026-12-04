@@ -175,6 +175,9 @@
       stage.appendChild(el);
       el.style.width = '100%';
       el.style.height = '100%';
+      // Hide .chrome before loadUrl so loadBuffer's _fit() measures the full 800x480 stage
+      // rather than a chrome-shortened box (otherwise pending_view_scroll uses the wrong height).
+      hideShellChrome(el.shadowRoot);
       await el.loadUrl(fixture);
       const shadow = el.shadowRoot;
       hideShellChrome(shadow);

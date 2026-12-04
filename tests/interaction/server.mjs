@@ -19,6 +19,7 @@ function resolve(urlPath) {
 	const maps = [
 		['/demo/nitro-xml/loader/', join(ROOT, 'packages/nitro-xml/loader/')],
 		['/demo/nitro-xml/pkg/', join(ROOT, 'packages/nitro-xml/pkg/')],
+		['/demo/nitro-xml/styles/', join(ROOT, 'packages/nitro-xml/styles/')],
 		['/demo/', join(ROOT, 'demo/')],
 	];
 	for (const [prefix, dir] of maps) if (p.startsWith(prefix)) return join(dir, p.slice(prefix.length));

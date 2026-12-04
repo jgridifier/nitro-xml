@@ -70,6 +70,7 @@ pub fn visible_cells_for_host(
         frozen_rows: viewport.frozen_rows,
         frozen_cols: viewport.frozen_cols,
         zoom_pct: viewport.zoom_pct,
+        gridlines: viewport.gridlines,
     };
     visible_cells(metrics, &vp)
 }

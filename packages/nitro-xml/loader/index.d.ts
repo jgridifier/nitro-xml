@@ -346,6 +346,8 @@ export type NitroFindEvent = CustomEvent<NitroFindDetail>;
 export class ShellViewerElement extends ViewerElement {
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
+  /** Excel sheets (`gridlines="hide" | "show"` attribute): paint no gridlines, or force them on. View-only, never saved; the ribbon's Gridlines checkbox supersedes it. */
+  gridlines?: "show" | "hide";
   /** Word editor spelling: use this checker instead of the built-in dictionary. `spellcheck="false"` (attribute or `spellcheck = false`) disables squiggles and never loads the dictionary. */
   spellchecker?: NitroSpellchecker | null;
   /** Override the location of the lazily fetched en-US word list. */

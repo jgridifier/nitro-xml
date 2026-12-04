@@ -79,6 +79,8 @@ pub struct XlsxState {
     pending_tail_complete: bool,
     /// Edit host owns the full grid; viewer `sheets` slots stay empty until a structure sync.
     pub(crate) grid_in_host: bool,
+    /// Host `gridlines` option (`Some(false)` = hide): paint-only, never saved.
+    pub gridlines: Option<bool>,
     /// `sheetPr/tabColor` by sheet id, read once at open (#765).
     tab_colors: HashMap<u32, String>,
     /// `(origin col, row, col)` of the last Tab move. Enter returns to the origin column while
@@ -126,6 +128,7 @@ impl XlsxState {
                 pending_view_scroll: true,
                 pending_tail_complete: false,
                 grid_in_host: false,
+                gridlines: None,
                 tab_colors,
                 tab_trail: None,
             },
@@ -465,6 +468,7 @@ impl XlsxState {
             frozen_rows,
             frozen_cols,
             zoom_pct: self.zoom_pct,
+            gridlines: self.gridlines,
         }
     }
 
@@ -1028,6 +1032,17 @@ impl XlsxState {
         let text = selection_ref(&next);
         sheet.view.selection = Some(next);
         Some(text)
+    }
+
+    /// Whether the active sheet currently shows `(gridlines, headings)`; the host `gridlines`
+    /// option wins over the sheet's own flag, as it does at paint time.
+    pub fn active_view_flags(&self) -> (bool, bool) {
+        let view = self.active_sheet().map(|s| &s.view);
+        (
+            self.gridlines
+                .unwrap_or_else(|| view.is_none_or(|v| v.show_grid_lines)),
+            view.is_none_or(|v| v.show_headers),
+        )
     }
 
     fn active_sheet(&self) -> Option<&ActiveWorksheet> {

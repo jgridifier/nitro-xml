@@ -9,6 +9,7 @@
     { "name": "mode", "type": "\"embedded\" | \"full\"", "element": "mode attribute", "notes": "Maps to the web component `mode` attribute" },
     { "name": "theme", "type": "NitroTheme", "element": "theme property", "notes": "Preset name or `--nx-*` token map; kept in sync on change" },
     { "name": "spellcheck", "type": "boolean", "element": "spellcheck attribute", "notes": "Word editor squiggles; `false` disables them and never loads the dictionary" },
+    { "name": "gridlines", "type": "\"show\" | \"hide\"", "element": "gridlines attribute", "notes": "Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live" },
     { "name": "spellchecker", "type": "NitroSpellchecker", "element": "spellchecker property", "notes": "Host `check(words, lang)` replaces the built-in en-US dictionary" }
   ],
   "events": [

@@ -116,6 +116,44 @@ impl XlsxState {
         }
     }
 
+    /// An explicit gridlines edit supersedes the host `gridlines` option: the sheet's state
+    /// becomes what is on screen, so the toggle flips what the user sees.
+    fn adopt_gridlines_override(&mut self, sheet: u32) {
+        let Some(shown) = self.gridlines.take() else {
+            return;
+        };
+        if let Some(host_sh) = self
+            .edit
+            .as_mut()
+            .and_then(|e| e.host_mut().sheets.get_mut(sheet as usize))
+        {
+            host_sh.view.show_grid_lines = shown;
+        }
+    }
+
+    /// Copy one sheet's gridlines / headings flags host → viewer (View > Show) without touching
+    /// the viewer's selection or scroll, so the next paint reflects the toggle.
+    fn sync_view_flags_from_edit(&mut self, sheet: u32) {
+        if self.grid_in_host {
+            return;
+        }
+        let Some(edit) = self.edit.as_ref() else {
+            return;
+        };
+        let Some(host_sh) = edit.host().sheets.get(sheet as usize) else {
+            self.sync_model_from_edit();
+            return;
+        };
+        let (grid, headers) = (host_sh.view.show_grid_lines, host_sh.view.show_headers);
+        match self.sheets.get_mut(sheet as usize) {
+            Some(Some(sh)) => {
+                sh.view.show_grid_lines = grid;
+                sh.view.show_headers = headers;
+            }
+            _ => self.sync_model_from_edit(),
+        }
+    }
+
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
     fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
         if self.grid_in_host {
@@ -206,6 +244,9 @@ impl XlsxState {
                     .and_then(|s| s.view.selection.clone())
             })
             .flatten();
+        if id == "view.gridlines" {
+            self.adopt_gridlines_override(target.sheet);
+        }
         let edit = self
             .edit
             .as_mut()
@@ -224,6 +265,8 @@ impl XlsxState {
                         sheet.view.selection = Some(sel);
                     }
                 }
+            } else if matches!(id, "view.gridlines" | "view.headings") {
+                self.sync_view_flags_from_edit(target.sheet);
             } else if id.starts_with("home.cf-") {
                 self.sync_conditional_formats_from_edit(target.sheet);
             } else if matches!(
@@ -244,6 +287,10 @@ impl XlsxState {
         let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
         if is_chrome_id(&command) {
             return self.dispatch_chrome(&command);
+        }
+        if command == "setSheetView" && args.get("showGridLines").is_some() {
+            let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            self.adopt_gridlines_override(sheet);
         }
         let edit = self
             .edit
@@ -271,6 +318,9 @@ impl XlsxState {
             if structure {
                 self.adopt_host_active_sheet();
             }
+        } else if command == "setSheetView" {
+            let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            self.sync_view_flags_from_edit(sheet);
         } else if matches!(command.as_str(), "setCellInput" | "setCellValue") {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let row = args.get("row").and_then(|x| x.as_u64()).unwrap_or(0) as u32;

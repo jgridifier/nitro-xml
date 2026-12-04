@@ -225,7 +225,7 @@ const pptxSlides = {
 };
 
 
-const view = (format) => [
+const view = (format, edit) => [
   ...(format === "pptx"
     ? [
         {
@@ -253,6 +253,16 @@ const view = (format) => [
       ...(format === "pptx" ? [{ i: "slides", l: "Slide pane", t: "Show or hide the slide pane", s: 1, p: 1 }] : []),
       { i: "diag", l: "Diagnostics", t: "Show or hide load diagnostics", o: "diagnostics-toggle", p: 1, d: 1 },
     ],
+    // Excel's View > Show checkboxes: per-sheet `showGridLines` / `showRowColHeaders` (cb: checkbox,
+    // vw: the data-* flag the engine's active tab carries when the box is cleared).
+    ...(format === "xlsx" && edit
+      ? {
+          rows: [
+            [it("view.gridlines", "", "Gridlines", "Show or hide the gridlines on this sheet", { cb: 1, vw: "vg" })],
+            [it("view.headings", "", "Headings", "Show or hide the row and column headings on this sheet", { cb: 1, vw: "vh" })],
+          ],
+        }
+      : {}),
   },
   ...(format === "docx" ? [nav("Page")] : format === "pptx" ? [nav("Slide")] : []),
 ];
@@ -466,7 +476,7 @@ export function tabsFor(format, unit, edit) {
               ],
             }
           : viewOnly;
-  tabs.View = view(format);
+  tabs.View = view(format, edit);
   // Give every control a stable key; groups normalise to { big, rows } lists.
   let n = 0;
   for (const [tab, groups] of Object.entries(tabs)) {

@@ -22,7 +22,7 @@ pub fn paint<I: StringIntern>(
     metrics: &GridMetrics,
     viewport: &GridPaintViewport,
 ) {
-    if !sheet.view.show_grid_lines {
+    if !viewport.gridlines.unwrap_or(sheet.view.show_grid_lines) {
         return;
     }
     let sizes = header_sizes(sheet, metrics, metrics.last_row);

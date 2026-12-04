@@ -40,6 +40,12 @@ Ships as **0.3.0** (breaking; not a patch release).
 
 ### Added
 
+- Excel: View > Show **Gridlines** and **Headings** checkboxes (per sheet, saved as
+  `showGridLines` / `showRowColHeaders`, undoable), and a host `gridlines="hide" | "show"`
+  attribute on `<nitro-xlsx>` (React: `gridlines` prop) that is view-only and never saved.
+  Rewriting a sheet now also keeps its `view`, `colorId`, `defaultGridColor`,
+  `showOutlineSymbols`, `showRuler` and related `sheetView` attributes.
+
 - **Excel grid stylesheet export** (`nitro-xml/xlsx-grid.css` and
   `import { GRID_CSS } from "nitro-xml/xlsx-grid-css.js"`). Same rules as the
   visual-gate `GRID_CSS` string. Not imported by the eager loader, so the

@@ -116,13 +116,23 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool) -> String {
         } else {
             ""
         };
+        let view = if *index == state.nav_index {
+            let (grid, heads) = state.view_hidden;
+            format!(
+                "{}{}",
+                if grid { " data-vg=\"0\"" } else { "" },
+                if heads { " data-vh=\"0\"" } else { "" }
+            )
+        } else {
+            String::new()
+        };
         let color = state
             .tab_colors
             .get(index)
             .map(|c| format!(" data-tc=\"{}\"", esc(c)))
             .unwrap_or_default();
         tabs.push_str(&format!(
-            "<button type=\"button\" role=\"tab\" data-a=\"sheet\" data-g=\"{index}\"{cur}{color}>{}</button>",
+            "<button type=\"button\" role=\"tab\" data-a=\"sheet\" data-g=\"{index}\"{cur}{color}{view}>{}</button>",
             esc(name)
         ));
     }

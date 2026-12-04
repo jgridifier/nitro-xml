@@ -89,6 +89,9 @@ pub struct ShellState {
     pub hidden_tabs: Vec<(u32, String)>,
     /// `#RRGGBB` tab colours by tab index (xlsx `sheetPr/tabColor`).
     pub tab_colors: std::collections::HashMap<u32, String>,
+    /// xlsx View > Show: `(gridlines hidden, headings hidden)` for the active sheet. Only the
+    /// hidden state reaches the chrome HTML, so the default (both shown) leaves it unchanged.
+    pub view_hidden: (bool, bool),
     /// Selection anchor for copy (xlsx A1-style; empty = A1).
     pub selection_ref: String,
     pub pending_hyperlink: Option<PendingHyperlink>,
@@ -111,6 +114,7 @@ impl Default for ShellState {
             tabs: Vec::new(),
             hidden_tabs: Vec::new(),
             tab_colors: std::collections::HashMap::new(),
+            view_hidden: (false, false),
             selection_ref: "A1".into(),
             pending_hyperlink: None,
             last_copy: String::new(),
@@ -267,6 +271,13 @@ impl ShellState {
     pub fn set_hidden_tabs(&mut self, hidden: Vec<(u32, String)>) {
         self.hidden_tabs = hidden;
         self.touch_chrome_rest();
+    }
+
+    pub fn set_view_hidden(&mut self, hidden: (bool, bool)) {
+        if self.view_hidden != hidden {
+            self.view_hidden = hidden;
+            self.touch_chrome_rest();
+        }
     }
 
     pub fn set_tab_colors(&mut self, colors: std::collections::HashMap<u32, String>) {

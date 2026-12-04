@@ -348,6 +348,30 @@ pub fn set_tab_color(
     Ok(())
 }
 
+/// Show or hide gridlines / row and column headings of the sheet at `index` (View > Show).
+/// `None` leaves a flag as it is. Only the sheet's `sheetView` attributes change.
+pub fn set_sheet_view(
+    host: &mut XlsxHost,
+    index: u32,
+    show_grid_lines: Option<bool>,
+    show_headers: Option<bool>,
+) -> Result<(), EditError> {
+    let sheet = host
+        .sheets
+        .get_mut(index as usize)
+        .ok_or_else(|| EditError::Other {
+            message: format!("No sheet at index {index}"),
+        })?;
+    if let Some(v) = show_grid_lines {
+        sheet.view.show_grid_lines = v;
+    }
+    if let Some(v) = show_headers {
+        sheet.view.show_headers = v;
+    }
+    host.dirty_sheets.insert(index);
+    Ok(())
+}
+
 /// Deletes a sheet. Sheet-scoped names go with it.
 ///
 /// Formulas that referenced it read `#REF!` (lexical rewrite; charts and hyperlinks are carried verbatim).
@@ -841,6 +865,15 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
             let index = arg_u32(args, "index")?;
             set_tab_color(h, index, args.get("color").and_then(|v| v.as_str()))?;
             Ok(ChangeSet::new(ChangeKind::Sheets, "setTabColor").with_sheet(index))
+        }),
+    );
+    registry.register(
+        Command::stub("setSheetView", "setSheetView").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let index = arg_u32(args, "sheet")?;
+            let flag = |k: &str| args.get(k).and_then(|v| v.as_bool());
+            set_sheet_view(h, index, flag("showGridLines"), flag("showHeaders"))?;
+            Ok(ChangeSet::new(ChangeKind::Meta, "setSheetView").with_sheet(index))
         }),
     );
     registry.register(

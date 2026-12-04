@@ -15,7 +15,7 @@ use super::fragments::direct_child_xml;
 use super::shared_strings::SharedStringTable;
 use super::sheet_data::sheet_data_xml;
 use super::sheet_props::{
-    cols_xml, dimension_xml, merge_cells_xml, sheet_format_xml, sheet_views_xml,
+    carry_view_attrs, cols_xml, dimension_xml, merge_cells_xml, sheet_format_xml, sheet_views_xml,
 };
 use super::xml_out::XML_HEADER;
 
@@ -120,6 +120,10 @@ pub fn worksheet_xml(
     let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
     for (name, xml) in source {
         grouped.entry(name).or_default().push(xml);
+    }
+    if let Some(src_views) = grouped.get("sheetViews").and_then(|v| v.first()) {
+        let views = generated.remove("sheetViews").unwrap_or_default();
+        generated.insert("sheetViews", carry_view_attrs(views, src_views));
     }
     if !extra.cf_ops.is_empty() {
         let carried = grouped.remove("conditionalFormatting").unwrap_or_default();

@@ -425,6 +425,16 @@ internal link); `text` is the clicked rendered text. Programmatic shell actions
 without rendered text return `text: ""`. Hosts must choose whether/how to navigate.
 The former `{target, open, ...}` detail is replaced by `{href, text}`.
 
+### Excel gridlines
+
+`<nitro-xlsx gridlines="hide">` paints no gridlines and `gridlines="show"` forces them on;
+without the attribute each sheet follows its own View setting. It is a view default, not an
+edit: it never marks the document dirty and is never written to the file. The ribbon's
+View > Show > Gridlines checkbox (editable viewers) supersedes it and, as in Excel, saves the
+per-sheet `showGridLines` / `showRowColHeaders` flags and goes through Undo. In React use
+`<NitroViewer gridlines="hide" />`; `applyEdit({ command: "setSheetView", sheet: 0, showGridLines: false, showHeaders: false })`
+sets the saved flags from code.
+
 ### Stable `data-testid` contract
 
 These attributes add no visible UI. Additions are compatible; renames/removals

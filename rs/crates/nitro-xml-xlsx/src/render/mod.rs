@@ -43,6 +43,9 @@ pub struct GridPaintViewport {
     pub frozen_cols: u32,
     /// Zoom percent \[10, 400\]; `None` uses the sheet's stored zoom (#29 shell).
     pub zoom_pct: Option<f64>,
+    /// Host `gridlines` option: `Some(v)` paints (or hides) gridlines whatever the sheet's own
+    /// `showGridLines` says; `None` follows the sheet. Never saved.
+    pub gridlines: Option<bool>,
 }
 
 /// In-cell editor overlay drawn on top of the active cell (#69).

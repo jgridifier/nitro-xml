@@ -70,6 +70,53 @@ pub fn sheet_views_xml(sheet: &ActiveWorksheet, tab_selected: bool) -> String {
     format!("<sheetViews>{view_el}</sheetViews>")
 }
 
+/// `sheetView` attributes the model does not carry. A rewritten sheet keeps them from the source
+/// part (a Page Break Preview sheet stays one when only its gridlines were toggled).
+const CARRIED_VIEW_ATTRS: &[&str] = &[
+    "view",
+    "colorId",
+    "defaultGridColor",
+    "showOutlineSymbols",
+    "showRuler",
+    "showWhiteSpace",
+    "windowProtection",
+    "zoomScaleSheetLayoutView",
+    "zoomScalePageLayoutView",
+];
+
+/// Copy [`CARRIED_VIEW_ATTRS`] from the first `<sheetView>` of `source` (the carried `<sheetViews>`
+/// element) onto the one in `generated`.
+pub fn carry_view_attrs(generated: String, source: &str) -> String {
+    let Some(src_at) = source.find("<sheetView ") else {
+        return generated;
+    };
+    let Some(src_len) = source[src_at..].find('>') else {
+        return generated;
+    };
+    let src_tag = &source[src_at..src_at + src_len];
+    let mut carried = String::new();
+    for name in CARRIED_VIEW_ATTRS {
+        let needle = format!(" {name}=\"");
+        let Some(at) = src_tag.find(&needle) else {
+            continue;
+        };
+        let start = at + needle.len();
+        let Some(len) = src_tag[start..].find('"') else {
+            continue;
+        };
+        carried.push_str(&format!(" {name}=\"{}\"", &src_tag[start..start + len]));
+    }
+    if carried.is_empty() {
+        return generated;
+    }
+    let Some(at) = generated.find("<sheetView ") else {
+        return generated;
+    };
+    let mut out = generated;
+    out.insert_str(at + "<sheetView".len(), &carried);
+    out
+}
+
 fn zoom_attrs(zoom: f64) -> String {
     if (zoom - 100.0).abs() < f64::EPSILON {
         String::new()

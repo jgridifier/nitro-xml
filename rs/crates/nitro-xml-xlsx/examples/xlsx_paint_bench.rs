@@ -36,6 +36,7 @@ fn main() {
         frozen_rows: 0,
         frozen_cols: 0,
         zoom_pct: None,
+        gridlines: None,
     };
 
     for _ in 0..8 {

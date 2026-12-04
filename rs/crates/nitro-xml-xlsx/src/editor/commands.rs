@@ -121,6 +121,29 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "Insert Sheet",
             );
         }
+        // View > Show: flip the active sheet's gridlines / headings flag.
+        "view.gridlines" | "view.headings" => {
+            let view = host.sheet(target.sheet).ok().map(|s| &s.view);
+            let (key, now, label) = if id == "view.gridlines" {
+                (
+                    "showGridLines",
+                    view.is_none_or(|v| v.show_grid_lines),
+                    "Gridlines",
+                )
+            } else {
+                (
+                    "showHeaders",
+                    view.is_none_or(|v| v.show_headers),
+                    "Headings",
+                )
+            };
+            return op(
+                "setSheetView",
+                json!({ "sheet": target.sheet, key: !now }),
+                false,
+                label,
+            );
+        }
         "sheet.delete" => {
             return op(
                 "deleteSheet",

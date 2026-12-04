@@ -652,6 +652,19 @@ impl Handle {
             }
             return Ok("{}".into());
         }
+        if op == "gridlines" {
+            // Host `gridlines="hide|show"` option: paint-only, not an edit, never saved.
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            x.gridlines = match arg {
+                "hide" => Some(false),
+                "show" => Some(true),
+                _ => None,
+            };
+            process_frame(self);
+            return self.shell_action("ui", "");
+        }
         if op == "host-scroll" {
             let p: serde_json::Value =
                 serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -1362,6 +1375,10 @@ impl Handle {
     }
 
     fn chrome_delta_from_ui(&mut self) -> ChromeDelta {
+        if let Some(xlsx) = self.xlsx.as_ref() {
+            let (grid, heads) = xlsx.active_view_flags();
+            self.shell.set_view_hidden((!grid, !heads));
+        }
         let formula = self.editor.formula_html().to_owned();
         if let Some(rest) = self.last_chrome_rest.clone() {
             if !self.shell.dirty_chrome_rest {

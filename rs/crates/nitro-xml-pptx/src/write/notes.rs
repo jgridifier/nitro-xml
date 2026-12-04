@@ -472,29 +472,249 @@ fn replace_shape_text(sp: &str, text: &str) -> Result<String, String> {
     ))
 }
 
+/// Start of the next `<name ...>` or `<name/>` at or after `from` (tag name must end at `>`, `/` or space).
+fn tag_start(s: &str, name: &str, from: usize) -> Option<usize> {
+    let open = format!("<{name}");
+    let mut at = from;
+    loop {
+        let i = at + s.get(at..)?.find(&open)?;
+        match s.as_bytes().get(i + open.len()) {
+            Some(b'>') | Some(b'/') | Some(b' ') | Some(b'\n') | Some(b'\t') => return Some(i),
+            _ => at = i + open.len(),
+        }
+    }
+}
+
+/// `(start, end)` of the first element `name` in `s`, self-closing or with a close tag.
+fn element_span(s: &str, name: &str) -> Option<(usize, usize)> {
+    let at = tag_start(s, name, 0)?;
+    let end = element_end(&s[at..], name)? + at;
+    Some((at, end))
+}
+
+fn unescape(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    while let Some(i) = rest.find('&') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let Some(semi) = rest.find(';') else { break };
+        let ent = &rest[1..semi];
+        let ch = match ent {
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "amp" => Some('&'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => ent
+                .strip_prefix("#x")
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .or_else(|| ent.strip_prefix('#').and_then(|d| d.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match ch {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Paragraph text the way the reader sees it: run/field text, then one `\n` per `a:br`.
+fn para_text(p: &str) -> String {
+    let mut out = String::new();
+    let mut from = 0;
+    while let Some(i) = tag_start(p, "a:t", from) {
+        let gt = i + p[i..].find('>').unwrap_or(0);
+        from = gt + 1;
+        if p.as_bytes().get(gt.wrapping_sub(1)) == Some(&b'/') {
+            continue;
+        }
+        let Some(close) = p[from..].find("</a:t>") else {
+            break;
+        };
+        out.push_str(&unescape(&p[from..from + close]));
+        from += close;
+    }
+    let mut from = 0;
+    while let Some(i) = tag_start(p, "a:br", from) {
+        out.push('\n');
+        from = i + 5;
+    }
+    out
+}
+
+/// `(a:pPr xml, rPr xml)` a replacement paragraph inherits from `p`: its `a:pPr` and its
+/// first run's `a:rPr` (or its `a:endParaRPr` when it has no run).
+fn para_format(p: &str) -> (String, Option<String>) {
+    let ppr = element_span(p, "a:pPr")
+        .map(|(s, e)| p[s..e].to_owned())
+        .unwrap_or_default();
+    let run_rpr = tag_start(p, "a:r", 0).and_then(|r| {
+        let end = p[r..].find("</a:r>").map_or(p.len(), |e| r + e);
+        element_span(&p[r..end], "a:rPr").map(|(s, e)| p[r + s..r + e].to_owned())
+    });
+    let rpr = run_rpr.or_else(|| {
+        element_span(p, "a:endParaRPr").map(|(s, e)| {
+            p[s..e]
+                .replacen("<a:endParaRPr", "<a:rPr", 1)
+                .replace("</a:endParaRPr>", "</a:rPr>")
+        })
+    });
+    (ppr, rpr)
+}
+
+fn para_xml(line: &str, fmt: &(String, Option<String>)) -> String {
+    let (ppr, rpr) = fmt;
+    if line.is_empty() {
+        let end = match rpr {
+            Some(r) => r
+                .replacen("<a:rPr", "<a:endParaRPr", 1)
+                .replace("</a:rPr>", "</a:endParaRPr>"),
+            None => "<a:endParaRPr lang=\"en-US\"/>".to_owned(),
+        };
+        return format!("<a:p>{ppr}{end}</a:p>");
+    }
+    let rpr = rpr
+        .clone()
+        .unwrap_or_else(|| "<a:rPr lang=\"en-US\" dirty=\"0\"/>".to_owned());
+    format!(
+        "<a:p>{ppr}<a:r>{rpr}<a:t>{}</a:t></a:r></a:p>",
+        xml_escape(line)
+    )
+}
+
+struct Para {
+    shape: usize,
+    s: usize,
+    e: usize,
+    lines: Vec<String>,
+    fmt: (String, Option<String>),
+}
+
+/// Byte ranges of the `a:p` children of the text body of `xml[sp.0..sp.1]` (absolute offsets).
+fn para_ranges(xml: &str, sp: (usize, usize)) -> Vec<(usize, usize)> {
+    let body = &xml[sp.0..sp.1];
+    let Some(tx_at) = body.find("<p:txBody") else {
+        return Vec::new();
+    };
+    let tx_end = body.rfind("</p:txBody>").unwrap_or(body.len());
+    let mut from = tx_at;
+    let head_end = body[tx_at..tx_end]
+        .find('>')
+        .map_or(tx_at, |i| tx_at + i + 1);
+    let inner = &body[head_end..tx_end];
+    let keep = element_end(inner, "a:lstStyle")
+        .or_else(|| element_end(inner, "a:bodyPr"))
+        .unwrap_or(0);
+    from = from.max(head_end + keep);
+    let mut out = Vec::new();
+    while let Some(i) = tag_start(&body[..tx_end], "a:p", from) {
+        let Some(gt) = body[i..].find('>') else { break };
+        let end = if body.as_bytes()[i + gt - 1] == b'/' {
+            i + gt + 1
+        } else {
+            match body[i..].find("</a:p>") {
+                Some(c) => i + c + "</a:p>".len(),
+                None => break,
+            }
+        };
+        out.push((sp.0 + i, sp.0 + end));
+        from = end;
+    }
+    out
+}
+
+/// Longest-common-subsequence match of `old` to `new` lines (compared trimmed):
+/// `m[i] = Some(j)` when old line `i` is kept as new line `j`.
+fn match_lines(old: &[String], new: &[String]) -> Result<Vec<Option<usize>>, String> {
+    let eq = |a: &String, b: &String| a.trim() == b.trim();
+    let mut m = vec![None; old.len()];
+    let mut lo = 0;
+    while lo < old.len() && lo < new.len() && eq(&old[lo], &new[lo]) {
+        m[lo] = Some(lo);
+        lo += 1;
+    }
+    let (mut oh, mut nh) = (old.len(), new.len());
+    while oh > lo && nh > lo && eq(&old[oh - 1], &new[nh - 1]) {
+        m[oh - 1] = Some(nh - 1);
+        oh -= 1;
+        nh -= 1;
+    }
+    let (n, k) = (oh - lo, nh - lo);
+    if n == 0 || k == 0 {
+        return Ok(m);
+    }
+    if n.saturating_mul(k) > 4_000_000 {
+        return Err("notes too long to edit paragraph by paragraph".into());
+    }
+    let w = k + 1;
+    let mut t = vec![0u32; (n + 1) * w];
+    for i in (0..n).rev() {
+        for j in (0..k).rev() {
+            t[i * w + j] = if eq(&old[lo + i], &new[lo + j]) {
+                t[(i + 1) * w + j + 1] + 1
+            } else {
+                t[(i + 1) * w + j].max(t[i * w + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < k {
+        if eq(&old[lo + i], &new[lo + j]) {
+            m[lo + i] = Some(lo + j);
+            i += 1;
+            j += 1;
+        } else if t[(i + 1) * w + j] >= t[i * w + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    Ok(m)
+}
+
 /// Rewrite the speaker-notes body of an existing `p:notes` part.
 ///
-/// Mirrors the reader (`speaker_notes_text`): body placeholders, else other
-/// non-field shapes. The first such shape takes `text`; any further ones are
-/// emptied because the reader merged them into the text the user edited.
+/// Only body placeholders (`p:ph type="body"`) are touched; every other shape is
+/// kept byte for byte. The reader merges the text of all body shapes, so the
+/// edit is diffed against that merged text line by line and mapped back: a
+/// paragraph whose lines are unchanged keeps its XML, a changed paragraph is
+/// rewritten with the `a:pPr` and first-run `a:rPr` of the paragraph it replaces,
+/// and a shape never ends up without a paragraph. A page with no body placeholder
+/// edits the plain text shapes the reader falls back to; one with neither gets a new
+/// body placeholder.
+#[allow(unused_assignments)]
 fn rewrite_notes_xml(xml: &str, text: &str) -> Result<String, String> {
     if !xml.contains("<p:cSld") || !xml.contains("</p:spTree>") {
         return Err("notes slide uses unexpected markup (no p:cSld/p:spTree)".into());
     }
     let ranges = shape_ranges(xml);
+    // The shapes the reader shows as the notes: body placeholders, else (a page with none)
+    // its plain text shapes. Nothing else is ever touched.
     let roles: Vec<Role> = ranges
         .iter()
         .map(|&(s, e)| shape_role(&xml[s..e]))
         .collect();
-    let chosen_role = if roles.contains(&Role::Body) {
+    let want = if roles.contains(&Role::Body) {
         Role::Body
     } else {
         Role::Other
     };
-    let chosen: Vec<usize> = (0..ranges.len())
-        .filter(|&i| roles[i] == chosen_role)
+    let bodies: Vec<(usize, usize)> = ranges
+        .iter()
+        .zip(&roles)
+        .filter(|(_, r)| **r == want)
+        .map(|(range, _)| *range)
         .collect();
-    if chosen.is_empty() {
+    if bodies.is_empty() {
         let at = xml
             .rfind("</p:spTree>")
             .ok_or("notes slide has no spTree")?;
@@ -513,16 +733,174 @@ fn rewrite_notes_xml(xml: &str, text: &str) -> Result<String, String> {
             &xml[at..]
         ));
     }
+
+    // Paragraphs the reader sees: per shape, from the first to the last non-blank one.
+    let mut paras: Vec<Para> = Vec::new();
+    for (si, &sp) in bodies.iter().enumerate() {
+        let all: Vec<Para> = para_ranges(xml, sp)
+            .into_iter()
+            .map(|(s, e)| Para {
+                shape: si,
+                s,
+                e,
+                lines: para_text(&xml[s..e])
+                    .split('\n')
+                    .map(str::to_owned)
+                    .collect(),
+                fmt: para_format(&xml[s..e]),
+            })
+            .collect();
+        let blank = |p: &Para| p.lines.iter().all(|l| l.trim().is_empty());
+        let Some(first) = all.iter().position(|p| !blank(p)) else {
+            continue;
+        };
+        let last = all.iter().rposition(|p| !blank(p)).unwrap_or(first);
+        paras.extend(all.into_iter().skip(first).take(last - first + 1));
+    }
+    let trimmed = text.trim();
+    let new_lines: Vec<String> = if trimmed.is_empty() {
+        Vec::new()
+    } else {
+        trimmed.split('\n').map(str::to_owned).collect()
+    };
+    if paras.is_empty() {
+        // Every body shape is blank: the first one takes the text, the rest are untouched.
+        let (s, e) = bodies[0];
+        return Ok(format!(
+            "{}{}{}",
+            &xml[..s],
+            replace_shape_text(&xml[s..e], text)?,
+            &xml[e..]
+        ));
+    }
+    let mut old: Vec<String> = Vec::new();
+    let mut owner: Vec<usize> = Vec::new();
+    for (pi, p) in paras.iter().enumerate() {
+        for l in &p.lines {
+            old.push(l.clone());
+            owner.push(pi);
+        }
+    }
+    let m = match_lines(&old, &new_lines)?;
+    if old.len() == new_lines.len() && m.iter().enumerate().all(|(i, j)| *j == Some(i)) {
+        return Ok(xml.to_owned());
+    }
+    // A paragraph is kept as is only when all its lines match, in order and adjacent.
+    let clean: Vec<bool> = (0..paras.len())
+        .map(|pi| {
+            let idx: Vec<usize> = (0..old.len()).filter(|&i| owner[i] == pi).collect();
+            idx.iter().all(|&i| m[i].is_some())
+                && idx
+                    .windows(2)
+                    .all(|w| m[w[1]].unwrap_or(0) == m[w[0]].unwrap_or(0) + 1)
+        })
+        .collect();
+
+    let mut repl: Vec<Option<String>> = vec![None; paras.len()];
+    let mut after: Vec<String> = vec![String::new(); paras.len()];
+    let mut before_first = String::new();
+    let mut g_old: Vec<usize> = Vec::new();
+    let mut g_new: Vec<String> = Vec::new();
+    let mut last: Option<usize> = None;
+    let mut kept_emitted = vec![false; paras.len()];
+
+    macro_rules! flush {
+        () => {
+            if !g_old.is_empty() {
+                let n = g_old.len();
+                let mut pieces: Vec<String> = vec![String::new(); n];
+                for (i, line) in g_new.iter().enumerate() {
+                    pieces[i.min(n - 1)].push_str(&para_xml(line, &paras[g_old[i.min(n - 1)]].fmt));
+                }
+                for (i, &p) in g_old.iter().enumerate() {
+                    repl[p] = Some(std::mem::take(&mut pieces[i]));
+                }
+                last = g_old.last().copied();
+            } else if !g_new.is_empty() {
+                match last {
+                    Some(p) => {
+                        for line in &g_new {
+                            after[p].push_str(&para_xml(line, &paras[p].fmt));
+                        }
+                    }
+                    None => {
+                        for line in &g_new {
+                            before_first.push_str(&para_xml(line, &paras[0].fmt));
+                        }
+                    }
+                }
+            }
+            g_old.clear();
+            g_new.clear();
+        };
+    }
+    let add_old = |g: &mut Vec<usize>, p: usize| {
+        if g.last() != Some(&p) {
+            g.push(p);
+        }
+    };
+    let mut j = 0;
+    for i in 0..old.len() {
+        match m[i] {
+            Some(nj) => {
+                while j < nj {
+                    g_new.push(new_lines[j].clone());
+                    j += 1;
+                }
+                let p = owner[i];
+                if clean[p] {
+                    if !kept_emitted[p] {
+                        flush!();
+                        kept_emitted[p] = true;
+                        last = Some(p);
+                    }
+                } else {
+                    add_old(&mut g_old, p);
+                    g_new.push(new_lines[nj].clone());
+                }
+                j = nj + 1;
+            }
+            None => add_old(&mut g_old, owner[i]),
+        }
+    }
+    while j < new_lines.len() {
+        g_new.push(new_lines[j].clone());
+        j += 1;
+    }
+    flush!();
+
+    // A shape never loses its last paragraph.
+    for (si, &sp) in bodies.iter().enumerate() {
+        let mine: Vec<usize> = (0..paras.len()).filter(|&p| paras[p].shape == si).collect();
+        let Some(&first) = mine.first() else { continue };
+        let all_gone = mine
+            .iter()
+            .all(|&p| matches!(&repl[p], Some(r) if r.is_empty()) && after[p].is_empty());
+        let has_outside = para_ranges(xml, sp).len() > mine.len();
+        if all_gone
+            && !has_outside
+            && !(paras[first].shape == paras[0].shape && !before_first.is_empty())
+        {
+            repl[first] = Some(para_xml("", &paras[first].fmt));
+        }
+    }
+
     let mut out = String::with_capacity(xml.len() + text.len());
     let mut cursor = 0;
-    for (n, &i) in chosen.iter().enumerate() {
-        let (s, e) = ranges[i];
-        out.push_str(&xml[cursor..s]);
-        out.push_str(&replace_shape_text(
-            &xml[s..e],
-            if n == 0 { text } else { "" },
-        )?);
-        cursor = e;
+    for (pi, p) in paras.iter().enumerate() {
+        if repl[pi].is_none() && after[pi].is_empty() && !(pi == 0 && !before_first.is_empty()) {
+            continue;
+        }
+        out.push_str(&xml[cursor..p.s]);
+        if pi == 0 {
+            out.push_str(&before_first);
+        }
+        match &repl[pi] {
+            Some(r) => out.push_str(r),
+            None => out.push_str(&xml[p.s..p.e]),
+        }
+        out.push_str(&after[pi]);
+        cursor = p.e;
     }
     out.push_str(&xml[cursor..]);
     Ok(out)
@@ -894,5 +1272,97 @@ mod tests {
             pres.slide(0).expect("slide").notes_text.as_deref(),
             Some("Opening remarks")
         );
+    }
+
+    fn notes_page(shapes: &str) -> String {
+        format!(
+            "<p:notes><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"i\"/><p:nvPr><p:ph type=\"sldImg\"/></p:nvPr></p:nvSpPr></p:sp>{shapes}</p:spTree></p:cSld></p:notes>"
+        )
+    }
+
+    fn body_sp(id: u32, idx: u32, paras: &str) -> String {
+        format!(
+            "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"n{id}\"/><p:nvPr><p:ph type=\"body\" idx=\"{idx}\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>{paras}</p:txBody></p:sp>"
+        )
+    }
+
+    #[test]
+    fn catches_second_body_shape_emptied_on_notes_edit() {
+        // Catches: editing merged multi-shape notes emptying or rewriting a body shape whose text did not change.
+        let second = body_sp(
+            4,
+            2,
+            "<a:p><a:pPr algn=\"r\"/><a:r><a:rPr b=\"1\" lang=\"fr-FR\"/><a:t>beta</a:t></a:r></a:p>",
+        );
+        let first = body_sp(3, 1, "<a:p><a:r><a:t>alpha</a:t></a:r></a:p>");
+        let xml = notes_page(&format!("{first}{second}"));
+        let out = rewrite_notes_xml(&xml, "alpha fixed\nbeta").expect("rewrite");
+        assert!(
+            out.contains(&second),
+            "second shape not byte-identical: {out}"
+        );
+        assert!(
+            out.contains("alpha fixed") && !out.contains(">alpha<"),
+            "{out}"
+        );
+        // Edit that lands in the second shape leaves the first one alone.
+        let out = rewrite_notes_xml(&xml, "alpha\nbeta!").expect("rewrite");
+        assert!(
+            out.contains(&first),
+            "first shape not byte-identical: {out}"
+        );
+        assert!(
+            out.contains("<a:pPr algn=\"r\"/><a:r><a:rPr b=\"1\" lang=\"fr-FR\"/><a:t>beta!</a:t>"),
+            "{out}"
+        );
+        // Clearing the notes never leaves a shape without a paragraph.
+        let out = rewrite_notes_xml(&xml, "").expect("rewrite");
+        for sp in out.split("<p:sp>").skip(2) {
+            assert!(sp.contains("<a:p>"), "shape lost its paragraph: {sp}");
+            assert!(!sp.contains("<a:t>"), "{sp}");
+        }
+    }
+
+    #[test]
+    fn catches_formatted_unedited_paragraph_rewritten() {
+        // Catches: a typo fix in one paragraph flattening the bold run of an untouched neighbour.
+        let bold = "<a:p><a:pPr marL=\"171450\" indent=\"-171450\"/><a:r><a:rPr lang=\"en-US\" b=\"1\"><a:solidFill><a:srgbClr val=\"C00000\"/></a:solidFill></a:rPr><a:t>Key point</a:t></a:r><a:r><a:rPr lang=\"en-US\"/><a:t> and more</a:t></a:r></a:p>";
+        let xml = notes_page(&body_sp(
+            3,
+            1,
+            &format!("{bold}<a:p><a:r><a:t>teh word</a:t></a:r></a:p>"),
+        ));
+        let out = rewrite_notes_xml(&xml, "Key point and more\nthe word").expect("rewrite");
+        assert!(out.contains(bold), "unedited bold paragraph changed: {out}");
+        assert!(
+            out.contains("<a:t>the word</a:t>") && !out.contains("teh"),
+            "{out}"
+        );
+        // Inserting a paragraph between two kept ones leaves both byte-identical.
+        let two = format!("{bold}<a:p><a:r><a:rPr b=\"1\"/><a:t>tail</a:t></a:r></a:p>");
+        let xml = notes_page(&body_sp(3, 1, &two));
+        let out = rewrite_notes_xml(&xml, "Key point and more\nmiddle\ntail").expect("rewrite");
+        assert!(out.contains(&format!("{bold}<a:p>")), "{out}");
+        assert!(
+            out.contains("<a:p><a:r><a:rPr b=\"1\"/><a:t>tail</a:t></a:r></a:p>"),
+            "{out}"
+        );
+        assert!(out.contains("<a:t>middle</a:t>"), "{out}");
+    }
+
+    #[test]
+    fn catches_edited_paragraph_losing_first_run_format() {
+        // Catches: an edited paragraph falling back to default formatting instead of the first run's rPr and the pPr.
+        let xml = notes_page(&body_sp(
+            3,
+            1,
+            "<a:p><a:pPr lvl=\"1\"/><a:r><a:rPr lang=\"en-GB\" i=\"1\"/><a:t>old</a:t></a:r><a:r><a:rPr b=\"1\"/><a:t> tail</a:t></a:r></a:p>",
+        ));
+        let out = rewrite_notes_xml(&xml, "new & improved").expect("rewrite");
+        assert!(
+            out.contains("<a:p><a:pPr lvl=\"1\"/><a:r><a:rPr lang=\"en-GB\" i=\"1\"/><a:t>new &amp; improved</a:t></a:r></a:p>"),
+            "{out}"
+        );
+        assert!(!out.contains("tail"), "{out}");
     }
 }

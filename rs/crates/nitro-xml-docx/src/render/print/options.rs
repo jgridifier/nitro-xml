@@ -43,6 +43,8 @@ pub struct PrintLayoutOptions<'a> {
     pub chart_color_palettes: &'a HashMap<String, i32>,
     pub model: Option<&'a DocumentModel>,
     pub review_mode: ReviewDisplayMode,
+    /// Paragraph id -> margin change-bar colour (empty unless review markup is on).
+    pub change_bars: &'a HashMap<String, String>,
     pub now: PrintNow,
     pub page_color: Option<&'a str>,
     /// CSS `zoom` on the page stack (1 = 100%).

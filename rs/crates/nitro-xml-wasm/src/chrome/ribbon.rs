@@ -764,8 +764,10 @@ fn render_control(chrome: &EditorChrome, c: &Control, out: &mut String) {
                 };
                 // Upstream uses <div class="ribbon-split">; large caption lives on the caret.
                 out.push_str(&format!("<div class=\"{}\">", split_cls));
-                // Only toggles carry aria-pressed; split mains (Paste/Borders/…) omit it.
-                out.push_str(&cmd_button(chrome, id, None, large, false));
+                // Only toggles carry aria-pressed; split mains (Paste/Borders/…) omit it,
+                // except Underline, whose main button is a plain on/off toggle.
+                let pressed = (id == "home.underline").then(|| chrome.is_checked(id));
+                out.push_str(&cmd_button(chrome, id, pressed, large, false));
                 let label = chrome.commands.label(id).unwrap_or(id);
                 let caret_path = icon_path("caret").unwrap_or("M7 10l5 5 5-5");
                 if large {

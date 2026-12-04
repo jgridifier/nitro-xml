@@ -73,7 +73,7 @@ export const NitroViewer = defineComponent({
     spellchecker: { type: Object as PropType<NitroSpellchecker>, default: undefined },
   },
   emits: [
-    "ready", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change",
+    "ready", "progress", "load", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change",
     // Dormant until the element ships `nitro-command` (#590).
     "command",
   ],
@@ -127,6 +127,8 @@ export const NitroViewer = defineComponent({
         if (props.spellchecker) node.spellchecker = props.spellchecker;
         node.style.height = "100%";
         node.style.minHeight = "320px";
+        node.addEventListener("nitro-progress", (ev) => emit("progress", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-load", () => emit("load", node));
         node.addEventListener("nitro-save", (ev) => emit("change", (ev as CustomEvent<Uint8Array>).detail));
         node.addEventListener("nitro-edit", (ev) => emit("edit", (ev as CustomEvent).detail));
         node.addEventListener("error", (ev) => report((ev as unknown as CustomEvent<Error>).detail));

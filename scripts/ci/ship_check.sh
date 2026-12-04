@@ -15,3 +15,4 @@ n=$(python3 scripts/ci/ship_check.py scripts/ci/ship_check_fixtures/bad-package 
 python3 scripts/ci/ship_check.py packages/*/
 bash scripts/ci/test_release_publish.sh
 NITRO_CRATES_PACKAGE_SKIP_DRY_RUN=1 bash scripts/ci/test_crates_package_dry_run.sh
+node --test scripts/docs/gen_commands.test.mjs

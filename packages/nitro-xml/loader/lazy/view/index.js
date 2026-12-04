@@ -109,7 +109,8 @@ function build(host) {
     const cw = Math.min(dom.clientWidth, dom.offsetWidth - 15);
     let z = (cw - 2 * gutter) / pageBox[0];
     if (kind === "page") z = Math.min(z, (host._v.clientHeight - 2 * gutter) / pageBox[1]);
-    return Math.max(10, Math.min(400, Math.floor(z * 100)));
+    // Never above 100%: a pane wider than the page just centres it on the desk.
+    return Math.max(10, Math.min(100, Math.floor(z * 100)));
   }
   const setZoom = (z) => {
     applied = z;
@@ -129,7 +130,7 @@ function build(host) {
     if (fmt !== "docx") return;
     const list = pages();
     const total = Math.max(list.length, tabs().length);
-    if (!list.length || !total) {
+    if (!list.length || total < 2) {
       pos.textContent = "";
       return;
     }
@@ -147,7 +148,8 @@ function build(host) {
     const t = tabs();
     const at = t.findIndex((x) => x.cur);
     if (fmt === "pptx") {
-      pos.textContent = t.length ? `${at + 1} / ${t.length}` : "";
+      pos.textContent = t.length > 1 ? `${at + 1} / ${t.length}` : "";
+      for (const b of bar.querySelectorAll('[data-a="prev"],[data-a="next"]')) b.hidden = t.length < 2;
       $('[data-a="prev"]').disabled = at <= 0;
       $('[data-a="next"]').disabled = at < 0 || at >= t.length - 1;
       if (rail) for (const b of rail.children) +b.dataset.g === at ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current");
@@ -175,8 +177,9 @@ function build(host) {
   // xlsx: a segmented control while the tabs fit beside the right-hand controls, a native select otherwise.
   function fitTabs() {
     if (fmt !== "xlsx") return;
-    seg.hidden = false;
+    seg.hidden = seg.children.length < 2;
     sel.hidden = true;
+    if (seg.hidden) return;
     const r = bar.querySelector(".vw-r");
     const room = bar.clientWidth - 2 * r.offsetWidth - 32;
     if (seg.scrollWidth > room) {

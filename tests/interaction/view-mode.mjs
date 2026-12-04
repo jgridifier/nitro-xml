@@ -180,6 +180,24 @@ async function common(browser, base, fmt) {
 	}
 }
 
+/** One sheet, one slide, one page: nothing to navigate, so the bar shows no navigation. */
+async function single(browser, base) {
+	console.log('\n== single-item documents ==');
+	const cases = {
+		docx: [join(ROOT, 'demo/samples/notes.docx'), (b) => !b.querySelector('[data-pos]').textContent],
+		xlsx: [join(ROOT, 'demo/samples/sample.xlsx'), (b) => [...b.querySelectorAll('.vw-seg, .vw-sel')].every((e) => !e.getClientRects().length)],
+		pptx: [join(ROOT, 'demo/samples/4x3.pptx'), (b) => [...b.querySelectorAll('[data-pos], [data-a=prev], [data-a=next]')].every((e) => !e.getClientRects().length)],
+	};
+	for (const [fmt, [fx, none]] of Object.entries(cases)) {
+		const page = await openReady(browser, base, fmt, { fx });
+		try {
+			check(await inEl(page, fmt, (el, sr, bar, f) => new Function('b', `return (${f})(b)`)(bar), none.toString()), `${fmt}: no navigation for a single page, sheet or slide`);
+		} finally {
+			await page.context().close();
+		}
+	}
+}
+
 async function defaults(browser, base) {
 	const page = await openReady(browser, base, 'docx', {});
 	try {
@@ -200,6 +218,7 @@ async function docx(page, fmt = 'docx') {
 		return { w: p.width, l: p.left - d.left, r: d.right - p.right, gap: sr.querySelectorAll('.dve-print-page')[1].getBoundingClientRect().top - p.bottom };
 	});
 	check(z0.l >= 20 && Math.abs(z0.l - z0.r) <= 16 + 2, `pages open fitted to width (${z0.l.toFixed(0)}px / ${z0.r.toFixed(0)}px desk either side)`);
+	check(z0.w <= 816.5, `fit-width is capped at 100%: a wide pane centres the page (${z0.w.toFixed(0)}px)`);
 	check(Math.abs(z0.gap - 24) <= 1, `24px between pages (${z0.gap.toFixed(1)}px)`);
 	await inEl(page, fmt, (el, sr) => { const d = sr.querySelector('.dom'); d.scrollTop = d.scrollHeight; });
 	check(await until(async () => (await text(page, fmt, '[data-pos]')) === 'Page 2 of 2'), 'counter follows the scroll to page 2');
@@ -401,6 +420,7 @@ try {
 		await phone(browser, url, fmt);
 	}
 	await xlsxNarrow(browser, url);
+	await single(browser, url);
 	await defaults(browser, url);
 	await states(browser, url);
 } finally {

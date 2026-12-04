@@ -42,6 +42,22 @@ pub struct DocxHost {
     pub comments_touched: bool,
     /// Block indices touched this session (for differential dumps).
     pub touched: BTreeSet<usize>,
+    /// Accept (true) / Reject (false) decisions by revision id, applied to the source XML at save
+    /// so Word's own `w:ins` / `w:del` markup is resolved in place (#628). Part of undo snapshots.
+    pub revision_ops: Vec<(String, bool)>,
+    /// Track Changes: when set, typing and deleting write `w:ins` / `w:del` for this author (#628).
+    /// A UI mode, not document state, so it is not part of undo snapshots.
+    pub tracking: Option<Tracking>,
+    /// Editor UI: refuse edits to redlined paragraphs the writer could not save (set by the
+    /// interactive shell; the differential suites leave it off).
+    pub guard_redlines: bool,
+}
+
+/// Who is making tracked edits, and when (the host stamps `date` before each edit).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tracking {
+    pub author: String,
+    pub date: String,
 }
 
 impl DocxHost {
@@ -66,6 +82,9 @@ impl DocxHost {
             comments: None,
             comments_touched: false,
             touched: BTreeSet::new(),
+            revision_ops: Vec::new(),
+            tracking: None,
+            guard_redlines: false,
         }
     }
 
@@ -116,6 +135,9 @@ impl DocxHost {
             comments: model.comments.clone(),
             comments_touched: false,
             touched: BTreeSet::new(),
+            revision_ops: Vec::new(),
+            tracking: None,
+            guard_redlines: false,
         }
     }
 
@@ -142,6 +164,9 @@ impl DocxHost {
             comments: model.comments,
             comments_touched: false,
             touched: BTreeSet::new(),
+            revision_ops: Vec::new(),
+            tracking: None,
+            guard_redlines: false,
         }
     }
 
@@ -182,7 +207,20 @@ impl DocxHost {
         } else {
             false
         };
-        blocks_dirty || self.page != self.base_page || self.sections != self.base_sections
+        blocks_dirty
+            || !self.revision_ops.is_empty()
+            || self.page != self.base_page
+            || self.sections != self.base_sections
+    }
+
+    /// Next unused revision id (above every `w:id` the model already carries).
+    pub fn next_revision_id(&self) -> String {
+        let max = super::revisions::all_revision_ids(&self.blocks)
+            .iter()
+            .filter_map(|i| i.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        (max.max(9000) + 1).to_string()
     }
 
     pub fn mark_touched(&mut self, block: usize) {
@@ -299,6 +337,7 @@ impl DocxHost {
             "comments": self.comments,
             "commentsTouched": self.comments_touched,
             "touched": self.touched.iter().copied().collect::<Vec<_>>(),
+            "revisionOps": self.revision_ops,
         })
     }
 
@@ -343,6 +382,10 @@ impl DocxHost {
             .get("commentsTouched")
             .and_then(|x| x.as_bool())
             .unwrap_or(false);
+        self.revision_ops = v
+            .get("revisionOps")
+            .and_then(|x| serde_json::from_value(x.clone()).ok())
+            .unwrap_or_default();
         self.touched.clear();
         if let Some(arr) = v.get("touched").and_then(|x| x.as_array()) {
             for x in arr {

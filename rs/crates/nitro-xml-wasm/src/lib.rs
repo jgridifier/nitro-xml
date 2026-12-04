@@ -20,6 +20,7 @@ mod bench;
 mod chrome;
 mod docx;
 mod docx_edit;
+mod docx_review;
 mod edit;
 mod edit_spec;
 mod events;

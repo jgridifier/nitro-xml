@@ -433,7 +433,12 @@ export class NitroXlsxElement extends ShellViewerElement {}
 export function defineNitroPptx(): void;
 export class NitroPptxElement extends ShellViewerElement {}
 export function defineNitroDocx(): void;
-export class NitroDocxElement extends ShellViewerElement {}
+export class NitroDocxElement extends ShellViewerElement {
+  /** Track Changes: while on, typing and deleting write `w:ins` / `w:del` for `reviewAuthor`. Emits `nitro-track-changes`. */
+  trackChanges: boolean;
+  /** Author name written on tracked changes. Defaults to "Author". */
+  reviewAuthor: string;
+}
 
 export function applyFontSourceToHandle(...args: unknown[]): unknown;
 export function setDefaultFontSource(...args: unknown[]): void;

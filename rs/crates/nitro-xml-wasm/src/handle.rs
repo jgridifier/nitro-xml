@@ -613,6 +613,33 @@ impl Handle {
                 .unwrap_or_else(|| serde_json::json!([]));
             return Ok(serde_json::json!({ "headings": headings }).to_string());
         }
+        // Tracked-change list for the Reviewing Pane and Previous/Next (#628); works read-only.
+        if op == "review-changes" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let mut completed = false;
+            if let Some(docx) = self.docx.as_mut() {
+                if docx.edit.is_none() && !docx.viewer_model_complete() {
+                    completed = docx
+                        .flush_pending_body(bytes.as_ref())
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    if docx.session.body_truncated {
+                        completed |= docx
+                            .session
+                            .ensure_body_complete(bytes.as_ref())
+                            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    }
+                }
+            }
+            if completed {
+                self.resync_docx_shell_diagnostics();
+            }
+            let changes = self
+                .docx
+                .as_ref()
+                .map(|d| d.review_changes_json())
+                .unwrap_or_else(|| serde_json::json!([]));
+            return Ok(serde_json::json!({ "changes": changes }).to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
@@ -1973,6 +2000,15 @@ impl Handle {
         let mut structure = false;
         let mut office_applied = false;
         let mut copied: Option<String> = None;
+        if self.editor.read_only() {
+            // Review display modes (#628) need no edit session: a read-only embed still shows redlines.
+            if let (Some(docx), Some(mode)) = (self.docx.as_mut(), id.strip_prefix("review.view-"))
+            {
+                docx.session.review_mode = nitro_xml_docx::ReviewDisplayMode::parse(mode);
+                docx.session.review_markup = true;
+                office_applied = true;
+            }
+        }
         if !self.editor.read_only() {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)

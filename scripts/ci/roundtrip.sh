@@ -45,6 +45,7 @@ node --test \
   "$ROOT/packages/nitro-xml/loader/test/save-noop.test.mjs" \
   "$ROOT/packages/nitro-xml/loader/test/save-gaps.test.mjs"
 ( cd packages/nitro-xml-react && npm ci --no-fund --no-audit && npm run build )
+( cd packages/nitro-xml-node && npm ci --no-fund --no-audit && npm run build )
 node --test \
   "$ROOT/packages/nitro-xml-react/test/on-error.mjs" \
   "$ROOT/packages/nitro-xml-react/test/errors.mjs" \

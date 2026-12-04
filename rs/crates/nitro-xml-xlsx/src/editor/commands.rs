@@ -111,10 +111,12 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "Clear Contents",
             );
         }
+        // Tab-bar operations carry their arguments: `sheet.do:{"op":"moveSheet","from":0,"to":2}`.
+        _ if id.starts_with("sheet.do:") => return sheet_do(&id["sheet.do:".len()..]),
         "sheet.insert" => {
             return op(
                 "addSheet",
-                json!({ "at": target.sheet.saturating_add(1) }),
+                json!({ "at": target.sheet }),
                 true,
                 "Insert Sheet",
             );
@@ -277,6 +279,25 @@ fn shift_op(id: &str, target: &SelectionTarget) -> MappedCommand {
         true,
         label,
     )
+}
+
+/// Sheet-bar ops by name: the add, rename, move, duplicate, hide/unhide, colour and delete edits.
+fn sheet_do(spec: &str) -> MappedCommand {
+    let Ok(Value::Object(mut args)) = serde_json::from_str::<Value>(spec) else {
+        return MappedCommand::Unmapped;
+    };
+    let name = args.remove("op");
+    let (id, label) = match name.as_ref().and_then(Value::as_str) {
+        Some("addSheet") => ("addSheet", "Insert Sheet"),
+        Some("renameSheet") => ("renameSheet", "Rename Sheet"),
+        Some("moveSheet") => ("moveSheet", "Move Sheet"),
+        Some("duplicateSheet") => ("duplicateSheet", "Duplicate Sheet"),
+        Some("setSheetState") => ("setSheetState", "Hide or Unhide Sheet"),
+        Some("setTabColor") => ("setTabColor", "Tab Color"),
+        Some("deleteSheet") => ("deleteSheet", "Delete Sheet"),
+        _ => return MappedCommand::Unmapped,
+    };
+    op(id, Value::Object(args), true, label)
 }
 
 fn op(id: &'static str, args: Value, structure: bool, label: &'static str) -> MappedCommand {

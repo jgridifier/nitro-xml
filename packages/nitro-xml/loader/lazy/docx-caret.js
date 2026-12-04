@@ -857,8 +857,12 @@ export function attach(el) {
     return r;
   };
 
+  // Spelling squiggles (#685) ride the editable surface; lazy, so no eager bytes.
+  void import("./spell.js").then((m) => m.attach(el)).catch((e) => el._emitError && el._emitError(e));
+
   el._detachCaret = () => {
     listeners.abort(); mo.disconnect(); resize?.disconnect(); restoreKey?.();
+    el._detachSpell && el._detachSpell();
     st.remove(); bar.remove(); hl.remove(); el.shellAction = originalAction; el._nxc = 0;
     el._nxSel = null;
   };

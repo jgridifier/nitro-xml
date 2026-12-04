@@ -10,6 +10,10 @@ export type NitroViewerProps = {
     /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
     theme?: NitroTheme;
     mode?: NitroViewerMode;
+    /** URL `file` only: headers for every request (or a per-request function). Changing it does not reopen. */
+    headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
+    /** URL `file` only: replaces `fetch` for every request. A throwing hook rejects with `code: "request_hook_failed"` and `cause`. */
+    fetch?: (url: string, init: RequestInit) => Promise<Response>;
     /** Spelling squiggles in the Word editor. `false` turns them off and never loads the dictionary. Default on. */
     spellcheck?: boolean;
     /** Host checker (replaces the built-in en-US dictionary): `check(words, lang)` returns the misspelled words. */

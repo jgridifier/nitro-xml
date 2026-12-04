@@ -17,9 +17,9 @@ function tagForName(name) {
         return "nitro-pptx";
     return null;
 }
-async function bytesFromFile(file, fileName, checkSize) {
+async function bytesFromFile(file, fileName, checkSize, request) {
     if (typeof file === "string") {
-        const res = await fetch(file);
+        const res = await (request ?? fetch)(file);
         if (!res.ok)
             throw new Error(`fetch failed: ${res.status}`);
         checkSize(Number(res.headers.get("content-length")));
@@ -46,13 +46,15 @@ async function bytesFromFile(file, fileName, checkSize) {
  * Module evaluate does not touch `window` / `document`; custom elements and
  * WASM load only inside `useEffect` on the client.
  */
-export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, editable = false, theme, mode = "embedded", spellcheck, spellchecker, onReady, onChange, onEdit, onError, onDirtyChange, onHyperlink, onSpellAdd, onModeChange, className, style, }, ref) {
+export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, editable = false, theme, mode = "embedded", headers, fetch: fetchHook, spellcheck, spellchecker, onReady, onChange, onEdit, onError, onDirtyChange, onHyperlink, onSpellAdd, onModeChange, className, style, }, ref) {
     const wrapRef = useRef(null);
     const elRef = useRef(null);
     const onReadyRef = useRef(onReady);
     const onChangeRef = useRef(onChange);
     const onEditRef = useRef(onEdit);
     const onErrorRef = useRef(onError);
+    const hookRef = useRef({ headers, fetch: fetchHook });
+    hookRef.current = { headers, fetch: fetchHook };
     onEditRef.current = onEdit;
     const onDirtyChangeRef = useRef(onDirtyChange);
     const onHyperlinkRef = useRef(onHyperlink);
@@ -160,7 +162,12 @@ export const NitroViewer = forwardRef(function NitroViewer({ file, fileName, edi
             loader.defineNitroXlsx();
             loader.defineNitroDocx();
             loader.defineNitroPptx();
-            const { bytes, name } = await bytesFromFile(file, fileName, loader.checkInputSize);
+            let request;
+            if (typeof file === "string" && (hookRef.current.headers || hookRef.current.fetch)) {
+                const { makeRequest } = await import("nitro-xml/loader/lazy/request.js");
+                request = makeRequest(hookRef.current);
+            }
+            const { bytes, name } = await bytesFromFile(file, fileName, loader.checkInputSize, request);
             if (cancelled)
                 return;
             const tag = tagForName(name);

@@ -1326,6 +1326,7 @@ fn validation_to_snap(rule: &DataValidation) -> Value {
         }
     }
     for (key, on) in [
+        ("fromExt", rule.from_ext),
         ("allowBlank", rule.allow_blank),
         ("showInputMessage", rule.show_input_message),
         ("showErrorMessage", rule.show_error_message),
@@ -1371,6 +1372,7 @@ fn validation_from_snap(v: &Value) -> Result<DataValidation, String> {
         prompt: str_field(obj, "prompt"),
         formula1: str_field(obj, "formula1"),
         formula2: str_field(obj, "formula2"),
+        from_ext: obj.get("fromExt").and_then(|x| x.as_bool()) == Some(true),
     })
 }
 

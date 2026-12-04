@@ -69,6 +69,7 @@ pub fn read_data_validations(node: Option<&Element>) -> Vec<DataValidation> {
             prompt: att(Some(dv), "prompt").map(str::to_owned),
             formula1: text("formula1"),
             formula2: text("formula2"),
+            from_ext: false,
         });
     }
     out
@@ -112,6 +113,7 @@ pub fn read_x14_data_validations(ext_lst: &Element) -> Vec<DataValidation> {
             prompt: att(Some(dv), "prompt").map(str::to_owned),
             formula1: formula("formula1"),
             formula2: formula("formula2"),
+            from_ext: true,
         });
     }
     out

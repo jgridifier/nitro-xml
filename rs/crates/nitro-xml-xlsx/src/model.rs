@@ -1048,6 +1048,9 @@ pub struct DataValidation {
     pub prompt: Option<String>,
     pub formula1: Option<String>,
     pub formula2: Option<String>,
+    /// Read from `extLst` (x14). Upstream's view model ignores these, so the view IR must too;
+    /// only the validation ops use them.
+    pub from_ext: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

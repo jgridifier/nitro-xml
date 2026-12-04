@@ -42,6 +42,7 @@ mod notes;
 mod numbering;
 mod paragraph_alignment;
 mod paragraph_scan;
+pub mod proofing_lang;
 mod resolve_table;
 mod review_document_formatting;
 mod review_formatting_display;

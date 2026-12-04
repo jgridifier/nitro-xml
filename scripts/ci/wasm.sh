@@ -4,6 +4,7 @@
 # .cargo/config.toml), then wasm-bindgen-test for every workspace crate in headless Chrome.
 # Tools are installed into $NITRO_TOOLS_DIR by this script, never by workflow YAML.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/skip-if-docs-only.sh"
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 # shellcheck source=versions.env

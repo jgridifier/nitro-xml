@@ -85,6 +85,8 @@ pub struct ShellState {
     pub nav_index: u32,
     /// Visible tab labels for the chrome (xlsx sheets; later pages/slides).
     pub tabs: Vec<(u32, String)>,
+    /// Hidden xlsx sheets `(workbook index, name)`; not tabs, listed for the Unhide menu (#684).
+    pub hidden_tabs: Vec<(u32, String)>,
     /// `#RRGGBB` tab colours by tab index (xlsx `sheetPr/tabColor`).
     pub tab_colors: std::collections::HashMap<u32, String>,
     /// Selection anchor for copy (xlsx A1-style; empty = A1).
@@ -107,6 +109,7 @@ impl Default for ShellState {
             diagnostics_open: false,
             nav_index: 0,
             tabs: Vec::new(),
+            hidden_tabs: Vec::new(),
             tab_colors: std::collections::HashMap::new(),
             selection_ref: "A1".into(),
             pending_hyperlink: None,
@@ -264,6 +267,11 @@ impl ShellState {
     pub fn set_tabs(&mut self, tabs: Vec<(u32, String)>, active: u32) {
         self.tabs = tabs;
         self.nav_index = active;
+        self.touch_chrome_rest();
+    }
+
+    pub fn set_hidden_tabs(&mut self, hidden: Vec<(u32, String)>) {
+        self.hidden_tabs = hidden;
         self.touch_chrome_rest();
     }
 

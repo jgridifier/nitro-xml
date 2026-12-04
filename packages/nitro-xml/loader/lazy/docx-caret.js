@@ -11,7 +11,7 @@
  * assemble the getSelection() payload without re-reading the DOM.
  */
 const STYLE =
-  ".nxc{position:absolute;z-index:5;pointer-events:none;width:1.5px;margin-left:-.75px;background:#000;" +
+  ".nxc{position:absolute;z-index:5;pointer-events:none;width:1.5px;margin-left:-.75px;background:var(--nx-caret,#000);" +
   "animation:nxcb 1.06s steps(1) infinite;display:none}@keyframes nxcb{50%{opacity:0}}" +
   ".nxh{position:absolute;z-index:4;pointer-events:none;top:0;left:0;width:100%;height:100%;overflow:hidden}" +
   ".nxh-r{position:absolute;background:rgba(0,120,215,.35)}";

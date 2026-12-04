@@ -34,9 +34,9 @@ from playwright.sync_api import sync_playwright
 
 CHROME = os.environ.get("HOST_API_CHROME")
 COLOUR_TOKENS = ["ink", "ink-muted", "bg", "bg-subtle", "border", "accent", "accent-contrast", "sel",
-                 "titlebar", "titlebar-ink", "canvas", "ok", "warn", "danger"]
+                 "titlebar", "titlebar-ink", "canvas", "ok", "warn", "danger", "caret"]
 SENTINELS = ["#ff0001", "#00ff02", "#0003ff", "#ff04ff", "#05ffff", "#ffff06", "#07a000", "#0800a0",
-             "#a009a0", "#0a0aa1", "#b0b0b2", "#c0c0c3", "#d0d0d4", "#e0e0e5"]
+             "#a009a0", "#0a0aa1", "#b0b0b2", "#c0c0c3", "#d0d0d4", "#e0e0e5", "#f0f0f6"]
 
 SNAPSHOT = """
 () => {

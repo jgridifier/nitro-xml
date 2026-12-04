@@ -29,6 +29,19 @@ pub(crate) struct PptxTextCaret {
     pub offset: usize,
 }
 
+/// Largest scale at which the whole slide fits the viewport, upscaling past 100% (Slide Show).
+pub(crate) fn present_fit_scale(
+    canvas_w: f64,
+    canvas_h: f64,
+    viewport_w: i32,
+    viewport_h: i32,
+) -> f64 {
+    if viewport_w <= 0 || viewport_h <= 0 {
+        return 1.0;
+    }
+    (f64::from(viewport_w) / canvas_w.max(1.0)).min(f64::from(viewport_h) / canvas_h.max(1.0))
+}
+
 pub struct PptxState {
     /// Keeps the package buffer alive for [`Presentation`]'s `Package` borrow.
     #[allow(dead_code)]
@@ -63,6 +76,9 @@ pub struct PptxState {
     /// Last `setNotesText` edit `(slide, history length after it)`, so a typing burst in the
     /// notes pane folds into one undo step (#541).
     pub(crate) notes_run: Option<(u32, usize)>,
+    /// Slide Show (#921): the slide fills the viewport (upscaled past 100%), with no selection
+    /// chrome, and pointer and key events no longer edit. Same painter as the editor view.
+    pub(crate) presenting: bool,
 }
 
 impl PptxState {
@@ -102,7 +118,21 @@ impl PptxState {
             text_caret: None,
             typing: None,
             notes_run: None,
+            presenting: false,
         })
+    }
+
+    /// Enter or leave Slide Show. Entering drops the selection, caret, typing run and any drag.
+    pub fn set_presenting(&mut self, on: bool) {
+        if on {
+            self.selected_ids.clear();
+            self.text_caret = None;
+            self.typing = None;
+            self.drag = None;
+            self.live.clear();
+            self.guides.clear();
+        }
+        self.presenting = on;
     }
 
     pub fn set_active_slide(&mut self, index: usize) -> Result<(), String> {
@@ -207,7 +237,7 @@ impl PptxState {
             selected_ids: self.selected_ids.clone(),
             live: self.live.clone(),
             guides: self.guides.clone(),
-            handles: self.interactive,
+            handles: self.interactive && !self.presenting,
         }
     }
 
@@ -248,6 +278,10 @@ impl PptxState {
     }
 
     fn apply_event(&mut self, ev: &Event, strings: &StringTable) -> bool {
+        // Slide Show only follows the viewport size; clicks and keys are the host overlay's.
+        if self.presenting && !matches!(ev, Event::Resize { .. }) {
+            return false;
+        }
         match ev {
             Event::Resize { width, height, .. } => {
                 self.viewport_w = (*width).max(1.0) as i32;
@@ -310,6 +344,11 @@ impl PptxState {
     /// Shell zoom multiplies the fit-to-viewport scale (100% is fit).
     pub fn apply_shell_zoom(&mut self, zoom_pct: f64) {
         let (w, h) = self.pres.canvas_size();
+        if self.presenting {
+            // Slide Show fills the viewport (the editor fit stops at 100%); zoom does not apply.
+            self.scale = present_fit_scale(w, h, self.viewport_w, self.viewport_h);
+            return;
+        }
         let fit = fit_slide_scale(w, h, self.viewport_w, self.viewport_h);
         let factor = (zoom_pct / 100.0).clamp(0.1, 4.0);
         self.scale = fit * factor;
@@ -449,5 +488,46 @@ mod tests {
         );
         drop(state);
         assert_eq!(Arc::strong_count(&bytes), before);
+    }
+
+    #[test]
+    fn slide_show_upscales_and_drops_selection_chrome() {
+        // Catches: Slide Show reusing the editor fit (capped at 100%), so a 1080p screen shows a
+        // 1280x720 slide in one corner; and selection handles drawn over a presented slide.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/pptx/slides_10.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("fixture"));
+        let mut state = PptxState::open(bytes).expect("open");
+        state.interactive = true;
+        state.viewport_w = 3840;
+        state.viewport_h = 2160;
+        state.apply_shell_zoom(100.0);
+        assert!(
+            state.scale <= 1.0,
+            "editor fit never upscales, got {}",
+            state.scale
+        );
+        let id = state.first_text_element_id().expect("text shape");
+        assert!(state.select_element_id(&id));
+        assert!(state.viewport().handles && !state.viewport().selected_ids.is_empty());
+
+        state.set_presenting(true);
+        state.apply_shell_zoom(400.0);
+        let (w, h) = state.pres.canvas_size();
+        let want = (3840.0 / w).min(2160.0 / h);
+        assert!(
+            want > 1.0 && (state.scale - want).abs() < 1e-9,
+            "scale {} want {want}",
+            state.scale
+        );
+        let vp = state.viewport();
+        assert!(
+            !vp.handles && vp.selected_ids.is_empty(),
+            "selection chrome must be gone"
+        );
+
+        state.set_presenting(false);
+        state.apply_shell_zoom(100.0);
+        assert!(state.scale <= 1.0);
     }
 }

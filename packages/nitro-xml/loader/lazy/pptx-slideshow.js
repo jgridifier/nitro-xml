@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: MIT
+/**
+ * PowerPoint Slide Show (#921), thin UI only. Lazy: imported by `<nitro-pptx>` at first use.
+ *
+ * The show is the element's own slide paint (same Rust painter, same DOM and canvas as the editor), so
+ * presenting renders identically to the editor view. The element goes full-viewport (Fullscreen API, or a
+ * fixed full-viewport fallback when the browser refuses) with its ribbon chrome hidden. Rust owns the
+ * document logic: the current slide (`sheet` shell action; `ui.tabs[].active` reads it back) and the
+ * presenting mode (`present` shell action: slide fills the viewport past 100%, no selection chrome, no
+ * editing input). This module owns only the overlay, the letterbox box, the keys and the focus.
+ */
+const STYLE =
+  ":host([data-slideshow]){background:#000!important}" +
+  ":host([data-slideshow]) .chrome{display:none!important}" +
+  // Editor-only layers: spell squiggles, text-selection highlight, text caret.
+  ":host([data-slideshow]) :is(.nxs,.nxph,.nxpc){display:none!important}" +
+  ":host([data-slideshow]) .v,:host([data-slideshow]) canvas{background:#000!important}" +
+  ":host([data-slideshow]) .v{flex:1}" +
+  ".nxss{position:absolute;inset:0;z-index:2147483000;outline:none;cursor:default;background:transparent}" +
+  ".nxss-n{position:absolute;right:12px;bottom:10px;padding:2px 8px;border-radius:4px;background:rgba(0,0,0,.55);" +
+  "color:#fff;font:12px/1.4 system-ui,sans-serif;opacity:0;transition:opacity .2s;pointer-events:none}" +
+  ".nxss[data-peek] .nxss-n{opacity:1}";
+
+/** Pptx elements with a live show. */
+const shows = new WeakMap();
+
+const err = (code, message) => Object.assign(new Error(message), { code });
+
+/** Slide list and the active slide index from Rust (`ui.tabs`). */
+async function slides(el) {
+  const r = await el.shellAction("ui");
+  const tabs = (r && r.ui && r.ui.tabs) || [];
+  const active = tabs.find((t) => t.active);
+  return { count: tabs.length, at: active ? active.index : 0 };
+}
+
+function emit(el, state, slide, extra) {
+  el.dispatchEvent(new CustomEvent("nitro-slideshow", { detail: { state, slide, ...extra }, bubbles: true, composed: true }));
+}
+
+/**
+ * Registers F5 / Shift+F5 for one pptx element. The browser keeps F5 (reload) unless focus is in this viewer
+ * or in the Office-style frame around it (ribbon, slide rail).
+ */
+export function attach(el) {
+  if (el._nxss) return;
+  el._nxss = 1;
+  const onKey = (e) => {
+    if (!el.isConnected) {
+      document.removeEventListener("keydown", onKey, true);
+      el._nxss = 0;
+      return;
+    }
+    if (shows.has(el) || e.key !== "F5" || e.ctrlKey || e.metaKey || e.altKey) return;
+    const path = e.composedPath();
+    const frame = el.closest(".ox");
+    if (!path.includes(el) && !(frame && path.includes(frame))) return;
+    e.preventDefault();
+    e.stopPropagation();
+    start(el, e.shiftKey ? {} : { from: 0 }).catch((x) => el._emitError(x));
+  };
+  document.addEventListener("keydown", onKey, true);
+}
+
+/**
+ * Start the show. `from` is a zero-based slide index (clamped, like `setPosition({ slide })`);
+ * omitted means the slide currently shown in the editor.
+ */
+export async function start(el, opts = {}) {
+  if (!el.document) throw err("no_document", "Slide show needs a loaded presentation");
+  if (shows.has(el)) return;
+  const sr = el.shadowRoot;
+  const { count, at } = await slides(el);
+  if (!count) throw err("no_slides", "The presentation has no slides");
+  if (shows.has(el)) return;
+  const from = opts && opts.from != null ? opts.from : at;
+  if (!Number.isFinite(from)) throw new TypeError("startSlideShow: from must be a finite slide index");
+  const slide = sr.querySelector("[aria-roledescription=slide]");
+  const sb = slide && slide.getBoundingClientRect();
+  if (!sb || !sb.width || !sb.height) throw err("slide_not_painted", "Slide show needs the first slide painted");
+  const show = { aspect: sb.width / sb.height, at: Math.max(0, Math.min(count - 1, Math.trunc(from))), count, num: "", chain: Promise.resolve(), peek: 0 };
+  shows.set(el, show);
+
+  const style = document.createElement("style");
+  style.textContent = STYLE;
+  sr.appendChild(style);
+  const ov = document.createElement("div");
+  ov.className = "nxss";
+  ov.setAttribute("data-nitro-slideshow", "");
+  ov.setAttribute("role", "dialog");
+  ov.setAttribute("aria-modal", "true");
+  ov.setAttribute("aria-roledescription", "slide show");
+  ov.setAttribute("aria-label", "Slide show");
+  ov.tabIndex = -1;
+  const live = document.createElement("div");
+  live.className = "nxss-n";
+  live.setAttribute("aria-live", "polite");
+  live.setAttribute("aria-atomic", "true");
+  ov.appendChild(live);
+  sr.appendChild(ov);
+  Object.assign(show, { style, ov, live, prevFocus: sr.activeElement || document.activeElement });
+
+  // Fullscreen when the browser allows it, otherwise a fixed full-viewport element (the overlay fallback).
+  let mode = "fullscreen";
+  let fullscreenError = null;
+  try {
+    if (!el.requestFullscreen) throw err("fullscreen_unsupported", "Fullscreen API unavailable");
+    await el.requestFullscreen({ navigationUI: "hide" });
+  } catch (x) {
+    // Refused (no user activation, iframe without allow=fullscreen, policy): present in the fixed overlay and say so.
+    mode = "overlay";
+    fullscreenError = { code: (x && x.code) || (x && x.name) || "fullscreen_refused", message: (x && x.message) || String(x) };
+    show.styled = ["position", "inset", "width", "height", "margin", "z-index"];
+    el.style.cssText += ";position:fixed;inset:0;width:100vw;height:100vh;margin:0;z-index:2147483000";
+  }
+  show.mode = mode;
+  el.setAttribute("data-slideshow", mode);
+
+  const keys = (e) => key(el, show, e);
+  const swallow = (e) => {
+    e.stopPropagation();
+  };
+  document.addEventListener("keydown", keys, true);
+  const onFs = () => {
+    // The browser left fullscreen itself (Esc, F11, tab switch): the show ends where it stands.
+    if (show.mode === "fullscreen" && document.fullscreenElement !== el && shows.get(el) === show) void end(el);
+  };
+  document.addEventListener("fullscreenchange", onFs);
+  ov.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (e.button === 0) go(el, show, show.at + 1);
+  });
+  ov.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    go(el, show, show.at - 1);
+  });
+  for (const t of ["pointerdown", "pointerup", "dblclick", "wheel"]) ov.addEventListener(t, swallow);
+  show.off = () => {
+    document.removeEventListener("keydown", keys, true);
+    document.removeEventListener("fullscreenchange", onFs);
+  };
+
+  announce(show);
+  ov.focus({ preventScroll: true });
+  // Rust presents the slide (fills the viewport, no selection chrome) and shows the starting slide; the box
+  // below letterboxes it at the slide's aspect, so the Resize it causes re-fits the paint exactly.
+  await el.shellAction("present", "1");
+  await goto(el, show, show.at);
+  show.ro = new ResizeObserver(() => letterbox(el, show));
+  show.ro.observe(el);
+  letterbox(el, show);
+  emit(el, "start", show.at, { mode, fullscreenError });
+}
+
+/** Centre the viewer in the full-viewport host at the slide's aspect ratio (black bars, like PowerPoint). */
+function letterbox(el, show) {
+  const v = el._v;
+  const W = el.clientWidth;
+  const H = el.clientHeight;
+  if (!v || !W || !H) return;
+  const w = Math.min(W, H * show.aspect);
+  const h = w / show.aspect;
+  const box = { position: "absolute", flex: "none", left: `${(W - w) / 2}px`, top: `${(H - h) / 2}px`, width: `${w}px`, height: `${h}px` };
+  for (const k in box) v.style.setProperty(k, box[k]);
+}
+
+function announce(show) {
+  show.live.textContent = `Slide ${show.at + 1} of ${show.count}` + (show.num ? ` (go to ${show.num})` : "");
+  show.ov.setAttribute("data-peek", "");
+  clearTimeout(show.peek);
+  show.peek = setTimeout(() => show.ov.removeAttribute("data-peek"), 1600);
+}
+
+/** Queue a slide change in order; the counter updates at once, the paint follows the worker. */
+function go(el, show, to) {
+  const next = Math.max(0, Math.min(show.count - 1, to));
+  if (next === show.at) return;
+  show.at = next;
+  announce(show);
+  show.chain = show.chain.then(() => goto(el, show, next)).catch((x) => el._emitError(x));
+}
+
+async function goto(el, show, index) {
+  if (!shows.has(el)) return;
+  await el.shellAction("sheet", String(index));
+}
+
+function key(el, show, e) {
+  if (shows.get(el) !== show) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    void end(el);
+    return;
+  }
+  // Browser and OS chords (Ctrl+R, Alt+Tab, ...) keep their meaning.
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key;
+  let to = null;
+  let own = true; // the key is the show's: no browser default (F5 reload, Tab, Space scroll)
+  if (k === "ArrowRight" || k === "ArrowDown" || k === " " || k === "Spacebar" || k === "PageDown") to = show.at + 1;
+  else if (k === "ArrowLeft" || k === "ArrowUp" || k === "PageUp") to = show.at - 1;
+  else if (k === "Home") to = 0;
+  else if (k === "End") to = show.count - 1;
+  else if (/^[0-9]$/.test(k)) {
+    show.num = (show.num + k).slice(0, 4);
+    announce(show);
+  } else if (k === "Backspace") {
+    show.num = show.num.slice(0, -1);
+    announce(show);
+  } else if (k === "Enter") {
+    to = show.num ? Number(show.num) - 1 : show.at + 1;
+    show.num = "";
+  } else own = k === "F5" || k === "Tab";
+  // Whatever the key, the ribbon and the editor underneath never see it.
+  e.stopImmediatePropagation();
+  if (own) e.preventDefault();
+  if (to !== null) go(el, show, to);
+}
+
+/** End the show; the editor stays on the slide that was showing. */
+export async function end(el) {
+  const show = shows.get(el);
+  if (!show) return;
+  shows.delete(el);
+  show.off();
+  show.ro && show.ro.disconnect();
+  clearTimeout(show.peek);
+  show.ov.remove();
+  show.style.remove();
+  el.removeAttribute("data-slideshow");
+  if (el._v) for (const k of ["position", "flex", "left", "top", "width", "height"]) el._v.style.removeProperty(k);
+  if (show.styled) for (const p of show.styled) el.style.removeProperty(p);
+  let fsError = null;
+  if (show.mode === "fullscreen" && document.fullscreenElement === el) {
+    try {
+      await document.exitFullscreen();
+    } catch (x) {
+      fsError = x;
+    }
+  }
+  await show.chain;
+  // Back to the editor paint: selection chrome and the 100% fit return, sized to the restored viewport.
+  await el.shellAction("present", "0");
+  const prev = show.prevFocus;
+  if (prev && prev.isConnected && prev.focus) prev.focus({ preventScroll: true });
+  else el._v && el._v.focus({ preventScroll: true });
+  emit(el, "end", show.at);
+  if (fsError) throw fsError;
+}

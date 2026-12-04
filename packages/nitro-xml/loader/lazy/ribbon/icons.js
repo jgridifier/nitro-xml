@@ -44,6 +44,8 @@ export const ICONS = {
   numFmt: '<path d="M5 17l3-10h2M11 17l3-10h2" /><path class="a" d="M4 10h16M3 14h16"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path class="a" d="M12 11v5M12 7.8v.1"/>',
   full: '<rect x="3" y="4" width="18" height="16" rx="2"/><path class="a" d="M3 8h18M3 11.5h18"/>',
+  slideShowStart: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path class="a" d="M10.5 7.5v5l4-2.5z"/><path d="M12 16v4M8 20h8"/>',
+  slideShowCurrent: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path class="a" d="M9 7.5v5l4-2.5zM15.5 7.5v5"/><path d="M12 16v4M8 20h8"/>',
   slide: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path class="a" d="M9 20h6"/>',
   duplicate: '<rect x="8" y="7" width="12" height="13" rx="1.5"/><path class="a" d="M4 16V5a1.5 1.5 0 0 1 1.5-1.5H15"/>',
   text: '<path d="M5 6h14M12 6v12M9 18h6"/><path class="a" d="M5 6h14"/>',

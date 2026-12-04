@@ -146,6 +146,10 @@ Jared has not answered every open question in the plan, so these are the plan's 
 | D11 | Crate layout | `nitro-xml-opc` holds zip, XML, OPC and DrawingML model; `nitro-xml-render` holds the command buffer, shared primitives, S1/S2; format crates on top; `nitro-xml-wasm` is the only wasm-bindgen crate |
 | D12 | Threads | None by default: single-threaded wasm plus one worker per document, no COOP/COEP needed by embedders |
 
+## Command and shortcut reference
+
+Every ribbon and `execCommand` command id per app, with its label and whether it is allowed in read-only mode: **[docs/COMMANDS.md](docs/COMMANDS.md)**. Every keyboard shortcut and the command it runs: **[docs/SHORTCUTS.md](docs/SHORTCUTS.md)**. Both are generated from the code by `scripts/docs/gen_commands.mjs`, and `node --test scripts/docs/gen_commands.test.mjs` fails when they drift.
+
 ## How to contribute
 
 Work is split into agent-sized issues so Cursor, Claude Code and Codex agents (and human Developers; OpenCode after evaluation, Grok Build as last-resort overflow) can run in parallel. The contract is **[AGENTS.md](AGENTS.md)**:

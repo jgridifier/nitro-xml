@@ -22,6 +22,10 @@ export type NitroViewerHandle = {
     bytes: ArrayBuffer | Uint8Array,
     opts?: { keepPosition?: boolean; name?: string },
   ) => Promise<void>;
+  isDirty: () => boolean;
+  // Pptx only; other formats reject with `unsupported_format`.
+  startSlideShow: (opts?: { from?: number }) => Promise<void>;
+  endSlideShow: () => Promise<void>;
 };
 
 type NitroEl = HTMLElement & {
@@ -38,6 +42,9 @@ type NitroEl = HTMLElement & {
   spellchecker?: NitroSpellchecker | null;
   _spellRefresh?: () => void;
   readonly: boolean;
+  dirty?: boolean;
+  startSlideShow?: (opts?: { from?: number }) => Promise<void>;
+  endSlideShow?: () => Promise<void>;
 };
 
 const TAGS: Record<string, string> = {
@@ -73,7 +80,7 @@ export const NitroViewer = defineComponent({
     spellchecker: { type: Object as PropType<NitroSpellchecker>, default: undefined },
   },
   emits: [
-    "ready", "progress", "load", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change",
+    "ready", "progress", "load", "slide-show", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change",
     // Dormant until the element ships `nitro-command` (#590).
     "command",
   ],
@@ -129,6 +136,7 @@ export const NitroViewer = defineComponent({
         node.style.minHeight = "320px";
         node.addEventListener("nitro-progress", (ev) => emit("progress", (ev as CustomEvent).detail));
         node.addEventListener("nitro-load", () => emit("load", node));
+        node.addEventListener("nitro-slideshow", (ev) => emit("slide-show", (ev as CustomEvent).detail));
         node.addEventListener("nitro-save", (ev) => emit("change", (ev as CustomEvent<Uint8Array>).detail));
         node.addEventListener("nitro-edit", (ev) => emit("edit", (ev as CustomEvent).detail));
         node.addEventListener("error", (ev) => report((ev as unknown as CustomEvent<Error>).detail));
@@ -186,6 +194,17 @@ export const NitroViewer = defineComponent({
       getPosition: () => live().getPosition(),
       setPosition: (pos) => live().setPosition(pos),
       reload: (bytes, opts) => live().reload(bytes, opts),
+      isDirty: () => el?.dirty ?? false,
+      startSlideShow: async (opts) => {
+        const node = live();
+        if (!node.startSlideShow) throw fail("unsupported_format", "startSlideShow needs a .pptx presentation");
+        return node.startSlideShow(opts);
+      },
+      endSlideShow: async () => {
+        const node = live();
+        if (!node.endSlideShow) throw fail("unsupported_format", "endSlideShow needs a .pptx presentation");
+        return node.endSlideShow();
+      },
     };
     expose(handle);
 

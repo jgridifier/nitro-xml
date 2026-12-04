@@ -110,6 +110,8 @@ export function mountOffice(o) {
   const app = APPS[o.format];
   const full = o.chrome !== false;
   const edit = !!o.edit;
+  let reviewView = "all";
+  let reviewDoc = null;
   const tabsSpec = tabsFor(o.format, app.unit, edit);
   const qat = edit && full ? QAT.map((x, i) => ({ ...x, k: "q:" + i })) : [];
   /** @type {Map<string, any>} control by key */
@@ -172,12 +174,13 @@ ${
   ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails" hidden><h2>Slides</h2><div class="pl" role="list"></div></aside>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div>${o.format === "pptx" && full ? '<div class="sv"></div>' : ""}</div>
+  ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside>` : ""}
 </div>
 <div class="foot" role="region" aria-label="Status">
 ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role="status" data-sheet-live></span><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div>${edit ? `<button type="button" class="sa" data-sa="add" aria-label="New sheet" title="New sheet (Shift+F11)">${svg("plus")}</button>` : ""}<button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
 ${
   full
-    ? `<div class="sb"><span data-pos></span><span data-find></span><span class="grow"></span>
+    ? `<div class="sb"><span data-pos></span>${o.format === "docx" ? `<button type="button" class="wc" data-wc hidden aria-label="Word count"></button>` : ""}<span data-find></span><span data-track></span><span class="grow"></span>
 ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
 ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
@@ -219,12 +222,21 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
   }
   applySlideSize();
 
+  if (o.format === "docx" && full) {
+    import("../docx-word-count.js")
+      .then((m) => m.attach(o.el, root))
+      .catch((e) => console.error("nitro-xml: word count failed to load", e));
+  }
+
   const host = () => o.el;
   // Ribbon buttons never take focus from a pointer press (pointerdown is cancelled below), which leaves it on
   // <body> where Ctrl+S and friends go nowhere; hand it back to the document after a pointer click (#771, #611).
   // Keyboard activation (detail 0) keeps focus on the control the user is driving.
   const back = (e) => e.detail > 0 && (host()._v || host()).focus({ preventScroll: true });
-  const act = (op, arg) => host().shellAction && host().shellAction(op, arg || "");
+  const act = (op, arg) => {
+    if (op === "cmd" && /^review\.view-/.test(arg)) reviewView = arg.slice(12);
+    return host().shellAction && host().shellAction(op, arg || "");
+  };
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
   const place = (kind) => {
@@ -250,7 +262,22 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
   const ch = () => o.el._ch;
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
+  // Redlines are opt-in in the engine (parity renders stay as upstream); the Office frame turns them on per document.
+  const showRedlines = () =>
+    Promise.resolve(act("cmd", "review.view-" + reviewView)).catch((e) => {
+      // A document swapped under the call is re-armed by its own signal; anything else is real.
+      if (!/disposed/.test(String(e && e.message))) o.el._emitError && o.el._emitError(e);
+    });
+  if (o.format === "docx" && edit) {
+    o.el.addEventListener("nitro-parse-complete", showRedlines);
+    o.el.addEventListener("nitro-track-changes", () => sync());
+  }
   function sync() {
+    // Read-only viewers are ready once a page has painted; editors unlock on `nitro-parse-complete`.
+    if (o.format === "docx" && !edit && o.el._d && o.el._d !== reviewDoc && o.el.shadowRoot?.querySelector(".dve-print-line")) {
+      reviewDoc = o.el._d;
+      showRedlines();
+    }
     skin();
     if (!full) return;
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
@@ -275,7 +302,11 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
         const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
         dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
-      } else if (it.x) on = findOpen;
+        on = !!m && m.getAttribute("aria-pressed") === "true";
+      } else if (it.rp) on = !($(".rev-pane")?.hidden ?? true);
+      else if (it.tc) on = !!o.el._tc;
+      else if (it.rv) on = it.rv === reviewView;
+      else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
       else if (it.s) {
         on = !$(".pane").dataset.off && view !== "sorter";
@@ -291,6 +322,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     }
     for (const g of $$(".rg")) g.hidden = !g.querySelector(".rb:not([hidden]), .rd:not([hidden])");
     $("[data-pos]").textContent = tb.length ? `${app.unit} ${at + 1} of ${tb.length}` : "";
+    $("[data-track]").textContent = o.el._tc ? "Track Changes: On" : "";
     $("[data-find]").textContent = findOpen ? (q(".fs") || {}).textContent || "" : "";
     $(".sb input").value = zoom;
     $(".sb .zl").textContent = zoomTxt;
@@ -311,9 +343,24 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     const sheets = $(".sheets");
     if (sheets) {
       const left = sheets.scrollLeft;
-      sheets.innerHTML = tb.map((b, i) => `<button type="button" role="tab" data-g="${b.dataset.g}" aria-selected="${i === at}"${i === at ? ' aria-current="true"' : ""}>${esc(b.textContent)}</button>`).join("");
-      // Tab colours come from the file (`sheetPr/tabColor`); set through CSSOM so a strict CSP holds.
-      tb.forEach((b, i) => b.dataset.tc && sheets.children[i].style.setProperty("--tc", b.dataset.tc));
+      // Patch the tab buttons in place when the sheet list is unchanged: this runs on every sync, and replacing the
+      // buttons between a click and its dblclick (a switch re-renders) loses the dblclick's target, so
+      // double-click rename never opened (Firefox dispatches it to the strip, not the tab).
+      const kids = [...sheets.children];
+      if (kids.length === tb.length && kids.every((k, i) => k.dataset.g === tb[i].dataset.g)) {
+        kids.forEach((k, i) => {
+          if (k.textContent !== tb[i].textContent) k.textContent = tb[i].textContent;
+          k.setAttribute("aria-selected", String(i === at));
+          if (i === at) k.setAttribute("aria-current", "true");
+          else k.removeAttribute("aria-current");
+          if (tb[i].dataset.tc) k.style.setProperty("--tc", tb[i].dataset.tc);
+          else k.style.removeProperty("--tc");
+        });
+      } else {
+        sheets.innerHTML = tb.map((b, i) => `<button type="button" role="tab" data-g="${b.dataset.g}" aria-selected="${i === at}"${i === at ? ' aria-current="true"' : ""}>${esc(b.textContent)}</button>`).join("");
+        // Tab colours come from the file (`sheetPr/tabColor`); set through CSSOM so a strict CSP holds.
+        tb.forEach((b, i) => b.dataset.tc && sheets.children[i].style.setProperty("--tc", b.dataset.tc));
+      }
       sheets.parentElement.hidden = !tb.length;
       sheets.scrollLeft = left;
       sheetOverflow(); // buttons narrow the strip: settle that before scrolling the active tab in
@@ -401,6 +448,9 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
+      if (it.rs) return void stepReview(it.rs);
+      if (it.rp) return void toggleReviewPane();
+      if (it.tc) return void ((o.el.trackChanges = !o.el.trackChanges), sync());
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
       if (it.v) return setView(it.v);
@@ -499,6 +549,28 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     sync();
   }
   let navController = null;
+  let reviewPane = null;
+  async function toggleReviewPane() {
+    const rp = $(".rev-pane");
+    if (!rp) return;
+    rp.hidden = !rp.hidden;
+    if (!rp.hidden) {
+      if (!reviewPane) {
+        const { mountReviewPane } = await import("../docx-review.js");
+        reviewPane = mountReviewPane({ pane: rp, el: o.el, edit });
+      }
+      await reviewPane.refresh();
+    }
+    sync();
+  }
+  async function stepReview(delta) {
+    try {
+      const { stepChange } = await import("../docx-review.js");
+      await stepChange(o.el, delta);
+    } catch (e) {
+      o.el._emitError && o.el._emitError(e);
+    }
+  }
   async function navToggle(openToTab) {
     const np = $(".nav-pane");
     if (!np) return;
@@ -996,6 +1068,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       navController && navController.destroy();
       mo.disconnect();
       rv.disconnect();
+      o.el._nxWcDetach && o.el._nxWcDetach();
       root.remove();
       style.remove();
     },

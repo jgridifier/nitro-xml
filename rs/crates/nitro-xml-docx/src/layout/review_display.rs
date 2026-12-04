@@ -9,6 +9,9 @@ use crate::review_formatting_display::{is_run_hidden_for_review, ReviewDisplayMo
 #[derive(Clone, Default)]
 pub struct LayoutReviewOptions {
     pub review_display_mode: Option<ReviewDisplayMode>,
+    /// Paint insertions/deletions in author colours (All Markup in the viewer). Off for the
+    /// parity layout dump, which matches upstream's unmarked output.
+    pub markup: bool,
 }
 
 pub fn review_source_length(run: &Value) -> usize {
@@ -37,7 +40,7 @@ pub fn visible_review_model(model: &DocumentModel, mode: ReviewDisplayMode) -> D
     out
 }
 
-fn clone_model(model: &DocumentModel) -> DocumentModel {
+pub(crate) fn clone_model(model: &DocumentModel) -> DocumentModel {
     DocumentModel {
         format: model.format.clone(),
         blocks: model.blocks.clone(),

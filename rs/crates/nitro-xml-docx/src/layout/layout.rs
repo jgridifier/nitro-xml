@@ -68,7 +68,12 @@ pub fn prepare_layout_document_input(
         crate::review_formatting_display::ReviewDisplayMode::Final => "final",
         crate::review_formatting_display::ReviewDisplayMode::Original => "original",
     };
-    let projected = review_document_formatting(model, mode);
+    let mut projected = review_document_formatting(model, mode);
+    if options.markup && mode == "all" {
+        if let Some(marked) = super::review_markup::apply_review_markup(&projected.model) {
+            projected.model = marked;
+        }
+    }
     let mut approximations: Vec<String> = projected
         .diagnostics
         .iter()

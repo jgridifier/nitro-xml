@@ -109,5 +109,14 @@ fi
 echo "roundtrip: running React embed save gate (react_e2e.sh)"
 bash scripts/ci/react_e2e.sh
 
+echo "roundtrip: named Blob host save (#756)"
+bash scripts/build-wasm.sh
+SAVE_PY="${HOST_API_PYTHON:-python3}"
+if ! "$SAVE_PY" -c 'import playwright' >/dev/null 2>&1; then
+  "$SAVE_PY" -m pip install playwright
+fi
+"$SAVE_PY" -m playwright install chromium
+"$SAVE_PY" scripts/e2e/host-api/save_as.py 4568
+
 echo "roundtrip: PASS"
 exit 0

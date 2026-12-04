@@ -49,7 +49,7 @@ fn process_frame_docx(handle: &mut Handle) {
     }
 }
 
-fn process_frame(handle: &mut Handle) {
+pub(crate) fn process_frame(handle: &mut Handle) {
     if handle.xlsx.is_some() {
         process_frame_xlsx(handle);
     } else if handle.pptx.is_some() {
@@ -230,6 +230,8 @@ pub struct Handle {
     pub(crate) docx: Option<DocxState>,
     pub(crate) shell: ShellState,
     pub(crate) editor: EditorChrome,
+    /// Lazy dictionary checker behind the squiggle overlay (#685).
+    pub(crate) spell: crate::text::spell_check::SpellChecker,
     /// Last chrome HTML sent to the host via `h` (editorKey / chrome_payload).
     /// Omit unchanged `h` so the loader skips a 50KB+ `.chrome` innerHTML swap
     /// (audit theme 8 / S3-2).
@@ -273,6 +275,7 @@ impl Handle {
             docx: None,
             shell: ShellState::default(),
             editor: EditorChrome::new(),
+            spell: Default::default(),
             last_chrome_html: None,
             last_chrome_rest: None,
             last_formula_html: None,
@@ -375,6 +378,7 @@ impl Handle {
             state.active as u32,
         );
         self.shell.set_tab_colors(state.tab_colors_by_index());
+        self.shell.set_hidden_tabs(state.hidden_sheets());
         // Seed shell zoom from sheet zoomScale (upstream grid-view.ts).
         self.shell.set_zoom(state.active_view_zoom());
         state.set_zoom_pct(self.shell.zoom_pct);
@@ -686,6 +690,9 @@ impl Handle {
                 "target": h.pending.target, "location": h.pending.location
             })) })
             .to_string());
+        }
+        if let Some(r) = self.spell_op(op, arg) {
+            return r;
         }
         if op == "docx-caret" {
             return self.docx_caret(arg);
@@ -1412,6 +1419,12 @@ impl Handle {
             .unwrap_or_default();
         self.editor.set_formula_html(html);
         self.refresh_office_ribbon();
+        if let Some(xlsx) = self.xlsx.as_ref() {
+            let on = xlsx.pressed_commands().into_iter().map(String::from);
+            if self.editor.commands.set_checked(on) {
+                self.shell.touch_chrome_rest();
+            }
+        }
     }
 
     /// Pptx/docx command strip. Xlsx leaves it empty so the Home ribbon is unchanged.
@@ -1423,10 +1436,13 @@ impl Handle {
         } else {
             String::new()
         };
+        if html != self.editor.office_ribbon() {
+            self.shell.touch_chrome_rest();
+        }
         self.editor.set_office_ribbon(html);
     }
 
-    fn sync_office_tabs(&mut self) {
+    pub(crate) fn sync_office_tabs(&mut self) {
         if let Some(pptx) = self.pptx.as_ref() {
             let n = pptx.pres.slide_count();
             let tabs: Vec<(u32, String)> = (0..n)
@@ -1445,7 +1461,7 @@ impl Handle {
         }
     }
 
-    fn refresh_office_view(&mut self) -> Result<(), JsValue> {
+    pub(crate) fn refresh_office_view(&mut self) -> Result<(), JsValue> {
         if let Some(pptx) = self.pptx.as_mut() {
             pptx.refresh_view(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("save_failed", e)))?;
@@ -1590,11 +1606,13 @@ impl Handle {
             })
             .unwrap_or_default();
         let active = xlsx.active as u32;
+        let hidden = xlsx.hidden_sheets();
         self.shell.set_tab_colors(colors);
+        self.shell.set_hidden_tabs(hidden);
         self.shell.set_tabs(tabs, active);
     }
 
-    fn chrome_payload(&mut self, save: bool) -> String {
+    pub(crate) fn chrome_payload(&mut self, save: bool) -> String {
         self.build_chrome_payload(save, true)
     }
 
@@ -1668,13 +1686,23 @@ impl Handle {
         let mut it = arg.rsplitn(3, ':');
         let total = it.next().and_then(|v| v.parse::<usize>().ok());
         let before = it.next().and_then(|v| v.parse::<usize>().ok());
-        if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
+        let moved = if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
             docx.set_caret_from_view(bid, before, total);
+            true
+        } else {
+            false
+        };
+        let mut out = serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() });
+        if moved {
+            // The caret run decides which Home toggles read as pressed; hand the strip back
+            // so the ribbon follows the caret without another round trip.
+            self.refresh_office_ribbon();
+            let delta = self.chrome_delta_from_ui();
+            if let Some(map) = out.as_object_mut() {
+                Self::insert_chrome_delta(map, delta);
+            }
         }
-        Ok(
-            serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() })
-                .to_string(),
-        )
+        Ok(out.to_string())
     }
 
     /// Toggle a character format on the selected range and repaint (#523).
@@ -1951,6 +1979,13 @@ impl Handle {
                     Err(e) if id.starts_with("home.cf-") => {
                         return Err(JsValue::from(OoxmlError::with_code(
                             "cf_failed",
+                            e.to_string(),
+                        )));
+                    }
+                    // A rename the name rules refuse, a hide of the last sheet: the tab bar shows why.
+                    Err(e) if id.starts_with("sheet.do:") => {
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "sheet_failed",
                             e.to_string(),
                         )));
                     }

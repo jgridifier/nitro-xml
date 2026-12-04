@@ -7,7 +7,9 @@
     { "name": "fileName", "type": "string", "element": "loadBuffer(name)", "notes": "Required for raw bytes (format from extension)" },
     { "name": "editable", "type": "boolean", "element": "readonly (inverted)", "notes": "Default `false`; toggles live without reopening" },
     { "name": "mode", "type": "\"embedded\" | \"full\"", "element": "mode attribute", "notes": "Maps to the web component `mode` attribute" },
-    { "name": "theme", "type": "NitroTheme", "element": "theme property", "notes": "Preset name or `--nx-*` token map; kept in sync on change" }
+    { "name": "theme", "type": "NitroTheme", "element": "theme property", "notes": "Preset name or `--nx-*` token map; kept in sync on change" },
+    { "name": "spellcheck", "type": "boolean", "element": "spellcheck attribute", "notes": "Word editor squiggles; `false` disables them and never loads the dictionary" },
+    { "name": "spellchecker", "type": "NitroSpellchecker", "element": "spellchecker property", "notes": "Host `check(words, lang)` replaces the built-in en-US dictionary" }
   ],
   "events": [
     { "name": "onReady", "type": "(el: HTMLElement) => void", "element": null, "notes": "After open + first tick" },
@@ -17,6 +19,7 @@
     { "name": "onHighlightClick", "type": "(detail: NitroHighlightClickDetail) => void", "element": "nitro-highlight-click", "detail": "NitroHighlightClickDetail", "notes": "A painted host highlight was clicked (`{ id, range }`)" },
     { "name": "onDirtyChange", "type": "(dirty: boolean) => void", "element": "nitro-change", "detail": "{ dirty: boolean }", "notes": "Fires only when dirty flips" },
     { "name": "onHyperlink", "type": "(link: { href: string; text: string }) => void", "element": "nitro-hyperlink", "detail": "{ href: string; text: string }", "notes": "Host-controlled link clicks" },
+    { "name": "onSpellAdd", "type": "(add: { word: string; words: string[] }) => void", "element": "nitro-spell-add", "detail": "{ word: string; words: string[] }", "notes": "Add to Dictionary chosen; session-only in core, persist host-side" },
     { "name": "onModeChange", "type": "(mode: { readonly: boolean }) => void", "element": "nitro-mode", "detail": "{ readonly: boolean }", "notes": "After a live readonly transition finishes" }
   ],
   "methods": [

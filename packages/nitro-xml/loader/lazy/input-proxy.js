@@ -133,6 +133,9 @@ export function attach(el) {
   // Mobile keyboards only open from a gesture end (click), not from pointerdown.
   listen(v, "click", (e) => focus(e.pointerType === "touch"));
   listen(v, "focus", () => focus(false));
+  // The proxy attaches lazily: a ribbon click that handed focus back to the viewer before then left it on `.v`,
+  // which never sees Ctrl+S / clipboard keys; move it to the proxy now (#771).
+  if (sr.activeElement === v) focus(false);
 
   // Excel: double-clicking a cell edits it in place with the caret after the existing text (the second
   // click only re-selects the cell, so it must not replace the content). Same path as F2.

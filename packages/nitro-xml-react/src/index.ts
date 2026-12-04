@@ -9,6 +9,7 @@ export {
   type NitroHighlightDrop,
   type NitroHighlightsResult,
   type NitroTheme,
+  type NitroSpellchecker,
   type NitroSelection,
   type NitroPosition,
   type NitroPositionInput,

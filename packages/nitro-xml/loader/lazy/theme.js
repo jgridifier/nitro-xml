@@ -6,7 +6,7 @@
 /** Documented token names (without the `--nx-` prefix). See docs/theme.md. */
 export const TOKENS = [
   "ink", "ink-muted", "bg", "bg-subtle", "border", "accent", "accent-contrast", "sel",
-  "highlight", "font-sans", "radius", "space", "titlebar", "titlebar-ink", "canvas",
+  "highlight", "font-sans", "radius", "space", "titlebar", "titlebar-ink", "canvas", "ok", "warn", "danger",
 ];
 
 const SANS = 'Inter,"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif';
@@ -18,16 +18,19 @@ export const THEMES = {
     "accent-contrast": "#ffffff", sel: "color-mix(in srgb,var(--acc,#185abd) 14%,#fff)", highlight: "#d97706",
     "font-sans": '"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif',
     radius: "4px", space: "8px", canvas: "#e6e6e6",
+    ok: "#9be4b4", warn: "#ffd166", danger: "#d13438",
   },
   quiet: {
     ink: "#121212", "ink-muted": "#5d6068", bg: "#ffffff", "bg-subtle": "#f7f7fa", border: "#dcdee3",
     accent: "#121212", "accent-contrast": "#ffffff", sel: "#e6e7eb", highlight: "#d97706", "font-sans": SANS,
     radius: "2px", space: "8px", titlebar: "#ffffff", "titlebar-ink": "#121212", canvas: "#eceef2",
+    ok: "#2e8b57", warn: "#b86e00", danger: "#c4262b",
   },
   dark: {
     ink: "#f2f2f5", "ink-muted": "#a4a7af", bg: "#161618", "bg-subtle": "#0b0b0c", border: "#2e2e31",
     accent: "#bd8c00", "accent-contrast": "#121212", sel: "#2a2a2e", highlight: "#f59e0b", "font-sans": SANS,
     radius: "2px", space: "8px", titlebar: "#161618", "titlebar-ink": "#f2f2f5", canvas: "#0b0b0c",
+    ok: "#6fcf97", warn: "#f2c94c", danger: "#ff6b6b",
   },
 };
 

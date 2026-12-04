@@ -220,6 +220,12 @@ export type NitroDocxSelection = {
   /** `true` when no text is selected (caret only). */
   collapsed: boolean;
 };
+export type NitroXlsxSelectionRange = {
+  range: string;
+  anchor: string | null;
+  values: (string | number | boolean | null)[][];
+  truncated: boolean;
+};
 export type NitroXlsxSelection = {
   format: "xlsx";
   sheet: string;
@@ -228,6 +234,8 @@ export type NitroXlsxSelection = {
   anchor: string | null;
   values: (string | number | boolean | null)[][];
   truncated: boolean;
+  /** All selected ranges in order (single-range and Ctrl/Cmd+click multi-range). */
+  ranges: NitroXlsxSelectionRange[];
 };
 export type NitroPptxSelection = {
   format: "pptx";
@@ -274,6 +282,18 @@ export class ViewerElement extends HTMLElement {
   readonly: boolean;
 }
 /** Chrome theme: a built-in name, or `--nx-*` tokens (`"--nx-accent"` or short `accent`). See docs/theme.md. */
+/** Host spelling service for the Word editor (#685). Replaces the built-in en-US dictionary. */
+export interface NitroSpellchecker {
+  /** Candidate words (skip rules applied: no ALL-CAPS, digits or URLs) and the proofing language; return the misspelled ones. */
+  check(words: string[], lang: string): string[] | Promise<string[]>;
+  /** Optional suggestions for the right-click menu (at most five are shown). */
+  suggest?(word: string, lang: string): string[] | Promise<string[]>;
+  /** Set to `false` to hide Add to Dictionary. */
+  addWord?: boolean;
+}
+/** `nitro-spell-add`: the user chose Add to Dictionary. The core keeps it for the session only; persist it host-side. */
+export interface NitroSpellAddDetail { word: string; words: string[]; }
+export type NitroSpellAddEvent = CustomEvent<NitroSpellAddDetail>;
 export type NitroTheme = "office" | "quiet" | "dark" | Record<string, string>;
 /** Position indices are zero-based; zoom is percent and scroll offsets are CSS pixels. */
 export interface NitroPosition {
@@ -356,6 +376,10 @@ export type NitroFindEvent = CustomEvent<NitroFindDetail>;
 export class ShellViewerElement extends ViewerElement {
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
+  /** Word editor spelling: use this checker instead of the built-in dictionary. `spellcheck="false"` (attribute or `spellcheck = false`) disables squiggles and never loads the dictionary. */
+  spellchecker?: NitroSpellchecker | null;
+  /** Override the location of the lazily fetched en-US word list. */
+  spellDictionaryUrl?: string;
   /**
    * True when the loaded document has unsaved edits; false in read-only mode.
    * Flips emit a bubbling, composed `nitro-change` CustomEvent `{ detail: { dirty: boolean } }`.
@@ -438,6 +462,7 @@ declare global {
   }
   interface HTMLElementEventMap {
     "nitro-hyperlink": NitroHyperlinkEvent;
+    "nitro-spell-add": NitroSpellAddEvent;
     "nitro-change": NitroChangeEvent;
     "nitro-mode": NitroModeEvent;
     "nitro-save": NitroSaveEvent;

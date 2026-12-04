@@ -55,6 +55,8 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `editable` | `boolean` | Default `false`; toggles live without reopening |
 | `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
 | `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
+| `spellcheck` | `boolean` | Word editor squiggles; `false` disables them and never loads the dictionary |
+| `spellchecker` | `NitroSpellchecker` | Host `check(words, lang)` replaces the built-in en-US dictionary |
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
 | `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
@@ -62,6 +64,7 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `onHighlightClick` | `(detail: NitroHighlightClickDetail) => void` | A painted host highlight was clicked (`{ id, range }`) |
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
+| `onSpellAdd` | `(add: { word: string; words: string[] }) => void` | Add to Dictionary chosen; session-only in core, persist host-side |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
 
 Ref handle (`NitroViewerHandle`):

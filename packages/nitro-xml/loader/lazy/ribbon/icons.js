@@ -29,6 +29,7 @@ export const ICONS = {
   slides: '<rect x="3" y="5" width="14" height="10" rx="1.5"/><path class="a" d="M7 19h14V9"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path class="a" d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M5 5l1.8 1.8M17.2 17.2L19 19M19 5l-1.8 1.8M6.8 17.2L5 19"/>',
   moon: '<path class="a" d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   chevL: '<path d="M15 6l-6 6 6 6"/>',
   chevR: '<path d="M9 6l6 6-6 6"/>',
   chevUp: '<path d="M6 15l6-6 6 6"/>',

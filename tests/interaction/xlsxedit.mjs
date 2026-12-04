@@ -49,6 +49,15 @@ const until = async (page, fn, ms = 3000) => {
 	return v;
 };
 
+/** Text of the in-cell editor(s), '' while no cell is being edited. */
+const editorText = (page) => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit')].map((e) => e.textContent).join('|'));
+/**
+ * Resolves once the in-cell editor shows `want`: the engine has processed the double-click's F2 and loaded the
+ * cell's existing text. The loader sends F2 to the worker asynchronously, so a key typed right after
+ * dblclick() can otherwise reach the engine first and start a replace-edit.
+ */
+const waitEditing = (page, want) => until(page, async () => (await editorText(page)) === want, 5000);
+
 /** The first keystroke mounts the formula bar and shifts the grid; prime it, then return the settled geometry. */
 async function settledGrid(page) {
 	const g0 = await geom(page);
@@ -363,7 +372,7 @@ const CHECKS = [
 			const c = at(g, 0, 1);
 			const orig = (await text(page, c)).split('|')[0];
 			await page.mouse.dblclick(c.x, c.y);
-			await sleep(page, 300);
+			if (!(await waitEditing(page, orig))) return `double-click did not open the in-cell editor on "${orig}": editor shows "${await editorText(page)}"`;
 			await page.keyboard.type('Z');
 			await page.keyboard.press('Enter');
 			if (!(await until(page, async () => (await text(page, c)).includes(orig + 'Z')))) return `"${orig}" -> "${await text(page, c)}", want "${orig}Z"`;
@@ -371,10 +380,11 @@ const CHECKS = [
 			const d = at(g, 0, 2);
 			const origD = await text(page, d);
 			await page.mouse.dblclick(d.x, d.y);
-			await sleep(page, 300);
+			if (!(await waitEditing(page, origD.split('|')[0]))) return `double-click did not open the in-cell editor on "${origD}": editor shows "${await editorText(page)}"`;
 			await page.keyboard.type('QQ');
+			if (!(await waitEditing(page, origD.split('|')[0] + 'QQ'))) return `typed QQ not shown in the editor: "${await editorText(page)}"`;
 			await page.keyboard.press('Escape');
-			await sleep(page, 400);
+			if (!(await until(page, async () => (await editorText(page)) === ''))) return `Escape left the in-cell editor open: "${await editorText(page)}"`;
 			return (await text(page, d)) === origD ? null : `Escape after dblclick-edit changed "${origD}" to "${await text(page, d)}"`;
 		},
 	},
@@ -451,8 +461,14 @@ const CHECKS = [
 			await page.mouse.click(target.x, target.y);
 			await sleep(page, 200);
 			await page.keyboard.type('=su');
-			const names = await until(page, async () => { const l = await list(); return l.length ? l : null; });
-			if (!names || !['SUM', 'SUMIF', 'SUMPRODUCT'].every((n) => names.includes(n))) return `list for =su is ${JSON.stringify(names)}, want SUM, SUMIF, SUMPRODUCT`;
+			// Keys reach the engine one at a time, so the list is first drawn for "=s" (SCAN, SEARCH, ...) and only
+			// later for "=su": wait for the list that belongs to the full prefix, not for any non-empty list.
+			const names = await until(page, async () => {
+				if ((await editing()) !== '=su') return null;
+				const l = await list();
+				return ['SUM', 'SUMIF', 'SUMPRODUCT'].every((n) => l.includes(n)) ? l : null;
+			});
+			if (!names) return `editor shows "${await editing()}", list for =su is ${JSON.stringify(await list())}, want SUM, SUMIF, SUMPRODUCT`;
 			await page.keyboard.press('ArrowDown');
 			const selected = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit-sel')].map((e) => e.textContent).join('|'));
 			const sel = await until(page, async () => (await selected()) === names[1] && names[1]) || await selected();
@@ -546,6 +562,34 @@ const CHECKS = [
 			await ribbon(page, 'Undo').click();
 			if (!(await until(page, async () => (await text(page, c(12))) === o12 && (await text(page, c(13))) === o13))) return `one Undo left filled cells: "${await text(page, c(12))}","${await text(page, c(13))}", want "${o12}","${o13}"`;
 			if ((await text(page, c(11))) !== '3') return 'undo removed the source cells too';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.range-drag-ctrl-multi-header',
+		// Catches: range drag lagging behind the pointer (selection stuck at the anchor or an earlier cell),
+		// Ctrl+click replacing instead of adding a range, and column/row header clicks not selecting whole lines (#612).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const a = at(g, 1, 11), b = at(g, 4, 18);
+			await page.mouse.move(a.x, a.y);
+			await page.mouse.down();
+			await page.mouse.move(b.x, b.y, { steps: 3 });
+			// Still held: the live selection must already follow the pointer.
+			if (!(await until(page, async () => (await nameBox(page)) === 'B12:E19', 1500))) return `mid-drag name box=${await nameBox(page)}, want B12:E19`;
+			await page.mouse.up();
+			if (!(await until(page, async () => (await selection(page)) === 'B12:E19'))) return `after release selection=${await selection(page)}, want B12:E19`;
+			// Ctrl+click adds a second range instead of replacing.
+			const c = at(g, 7, 2);
+			await page.keyboard.down('Control');
+			await page.mouse.click(c.x, c.y);
+			await page.keyboard.up('Control');
+			const hostRange = () => inEl(page, 'xlsx', async (el) => (await el.getSelection()).range);
+			if (!(await until(page, async () => (await hostRange()) === 'B12:E19,H3'))) return `Ctrl+click getSelection().range=${await hostRange()}, want B12:E19,H3`;
+			// Column header click selects the whole column.
+			const hd = await inEl(page, 'xlsx', (el, sr) => { const r = sr.querySelectorAll('.xg-hdr-col .xg-hd')[2].getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+			await page.mouse.click(hd.x, hd.y);
+			if (!(await until(page, async () => (await hostRange()) === 'C:C'))) return `column header click getSelection().range=${await hostRange()}, want C:C`;
 			return null;
 		},
 	},

@@ -57,6 +57,7 @@
     "pkg/nitro_xml_wasm_bg.wasm",
     "pkg/nitro_xml_wasm_bg.wasm.d.ts",
     "loader/**/*.js",
+    "loader/lazy/dict/*",
     "loader/**/*.d.ts",
     "loader/README.md",
     "styles/xlsx-grid.css",

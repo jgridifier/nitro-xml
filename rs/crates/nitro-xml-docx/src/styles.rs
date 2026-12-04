@@ -384,8 +384,9 @@ fn collect_used_styles(blocks: &[Value], used: &mut std::collections::HashSet<St
     }
 }
 
-/// Word's Styles gallery (#928): paragraph styles marked `w:qFormat` and not hidden, ordered by
-/// `w:uiPriority` (absent sorts last, as Word does), then name. A `w:semiHidden` style shows only
+/// Word's Styles gallery (#928): paragraph styles marked `w:qFormat` and not hidden. The default
+/// paragraph style (Normal) comes first; the rest are ordered by `w:uiPriority` (absent sorts last,
+/// as Word does), then name. Names are Word's UI names (see `word_ui_style_name`). A `w:semiHidden` style shows only
 /// when it carries `w:unhideWhenUsed` and is used, or is `Heading N+1` while `Heading N` is used
 /// (Word reveals the next heading level). `used` holds the ids of paragraphs in the document.
 /// Preview fields come from the first style in the `basedOn` chain that sets them.
@@ -396,7 +397,7 @@ pub fn quick_paragraph_styles(
     let Some(styles) = catalog.get("styles").and_then(|s| s.as_object()) else {
         return Vec::new();
     };
-    let mut rows: Vec<(i64, String, String, Value)> = Vec::new();
+    let mut rows: Vec<(u8, i64, String, String, Value)> = Vec::new();
     for (id, style) in styles {
         let flag = |key: &str| style.get(key).and_then(|v| v.as_bool()) == Some(true);
         if !flag("quickStyle") || flag("hidden") {
@@ -408,15 +409,17 @@ pub fn quick_paragraph_styles(
                 continue;
             }
         }
-        let name = style
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or(id)
-            .to_owned();
+        let name = word_ui_style_name(style.get("name").and_then(|v| v.as_str()).unwrap_or(id));
         let priority = style
             .get("uiPriority")
             .and_then(|v| v.as_i64())
             .unwrap_or(99);
+        // Word lists the default paragraph style (Normal) first, whatever its uiPriority.
+        let default_rank = if flag("isDefault") || id == "Normal" {
+            0
+        } else {
+            1
+        };
         let mut row = Map::new();
         row.insert("id".into(), json!(id));
         row.insert("name".into(), json!(name));
@@ -430,14 +433,70 @@ pub fn quick_paragraph_styles(
             row.insert("bold".into(), json!(true));
         }
         rows.push((
+            default_rank,
             priority,
             name.to_lowercase(),
             id.clone(),
             Value::Object(row),
         ));
     }
-    rows.sort_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
-    rows.into_iter().map(|r| r.3).collect()
+    rows.sort_by(|a, b| (a.0, a.1, &a.2, &a.3).cmp(&(b.0, b.1, &b.2, &b.3)));
+    rows.into_iter().map(|r| r.4).collect()
+}
+
+/// Built-in names that take a level suffix (`heading 1`, `toc 2`): the suffix is kept.
+const LEVELLED_UI_NAMES: &[(&str, &str)] = &[
+    ("heading", "Heading"),
+    ("toc", "TOC"),
+    ("index", "Index"),
+    ("list", "List"),
+    ("list bullet", "List Bullet"),
+    ("list number", "List Number"),
+    ("list continue", "List Continue"),
+    ("body text", "Body Text"),
+];
+
+/// Built-in style names without a level suffix. styles.xml stores them in lowercase; Word shows these.
+const WORD_UI_NAMES: &[(&str, &str)] = &[
+    ("normal", "Normal"),
+    ("caption", "Caption"),
+    ("header", "Header"),
+    ("footer", "Footer"),
+    ("macro", "Macro Text"),
+    ("footnote text", "Footnote Text"),
+    ("endnote text", "Endnote Text"),
+    ("toc heading", "TOC Heading"),
+    ("list", "List"),
+    ("body text", "Body Text"),
+    ("block text", "Block Text"),
+    ("plain text", "Plain Text"),
+    ("message header", "Message Header"),
+    ("note heading", "Note Heading"),
+    ("salutation", "Salutation"),
+    ("closing", "Closing"),
+    ("signature", "Signature"),
+    ("date", "Date"),
+    ("envelope address", "Envelope Address"),
+    ("envelope return", "Envelope Return"),
+    ("index heading", "Index Heading"),
+    ("table of figures", "Table of Figures"),
+];
+
+/// Word's UI name for a style. Built-in names stored in lowercase in styles.xml (`heading 1`,
+/// `caption`) show in Word's capitalisation; any other name passes through unchanged.
+pub fn word_ui_style_name(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    if let Some((base, level)) = lower.rsplit_once(' ') {
+        if !level.is_empty() && level.chars().all(|c| c.is_ascii_digit()) {
+            if let Some((_, shown)) = LEVELLED_UI_NAMES.iter().find(|(k, _)| *k == base) {
+                return format!("{shown} {level}");
+            }
+        }
+    }
+    match WORD_UI_NAMES.iter().find(|(k, _)| *k == lower) {
+        Some((_, shown)) => (*shown).to_owned(),
+        None => name.to_owned(),
+    }
 }
 
 /// `Heading N+1` is revealed while `Heading N` is used (N >= 1).
@@ -599,4 +658,21 @@ pub fn default_style_catalogs() -> (Value, Value, Value) {
     let character = parse_run_style_catalog(&xml);
     let table = crate::table_styles::parse_table_style_catalog(&xml);
     (paragraph, character, table)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_style_names_use_word_ui_casing() {
+        // Catches: the Styles gallery listing styles.xml's lowercase built-in names (`heading 1`,
+        // `caption`, `toc 2`) instead of Word's UI names, or renaming a custom style.
+        assert_eq!(word_ui_style_name("heading 1"), "Heading 1");
+        assert_eq!(word_ui_style_name("toc 2"), "TOC 2");
+        assert_eq!(word_ui_style_name("caption"), "Caption");
+        assert_eq!(word_ui_style_name("list bullet 2"), "List Bullet 2");
+        assert_eq!(word_ui_style_name("macro"), "Macro Text");
+        assert_eq!(word_ui_style_name("My Custom Style"), "My Custom Style");
+    }
 }

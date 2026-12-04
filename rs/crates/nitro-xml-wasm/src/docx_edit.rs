@@ -1455,6 +1455,7 @@ mod tests {
         assert_eq!(
             ids,
             [
+                "Normal",
                 "NoSpacing",
                 "Heading1",
                 "Heading2",
@@ -1464,7 +1465,6 @@ mod tests {
                 "Quote",
                 "IntenseQuote",
                 "ListParagraph",
-                "Normal",
             ]
         );
         // Heading 4 (semiHidden, unhideWhenUsed) appears once Heading 3 is in use, and Heading 5 stays hidden.

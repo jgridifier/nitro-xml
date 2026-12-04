@@ -59,6 +59,7 @@ Inline values from `theme` win over page CSS on the same element; set one or the
 | `--nx-radius` | Control corner radius (popups use +2 px) | `4px` | `2px` | `2px` |
 | `--nx-titlebar`, `--nx-titlebar-ink` | Title bar fill and text (default: accent / accent-contrast) | accent | `#fff` / `#121212` | `#161618` / `#f2f2f5` |
 | `--nx-canvas` | Backdrop behind pages and slides | `#e6e6e6` | `#eceef2` | `#0b0b0c` |
+| `--nx-ok`, `--nx-warn`, `--nx-danger` | Status colours: saved dot, unsaved dot / pending, error banner | `#9be4b4` / `#ffd166` / `#d13438` | `#2e8b57` / `#b86e00` / `#c4262b` | `#6fcf97` / `#f2c94c` / `#ff6b6b` |
 | `--nx-shadow` | Popup shadow (optional) | soft | soft | soft |
 
 Excel grid popups, tooltips, dropdown buttons and row/column headers read the same tokens (`--nx-bg`, `--nx-ink`, `--nx-border`, `--nx-bg-subtle`, `--nx-ink-muted`, `--nx-sel`); a host-set `--xve-*` variable still wins. The sheet surface, grid lines, selection outline, charts and cell paint are document and are never themed. Status colours (dirty/clean dot, error) and the live slide thumbnail's white page are intentional constants. The WASM core renders the ribbon, formula bar, find/status bars and the pptx/docx edit ribbon with its own hard-coded styles; while a `theme` is set the loader adopts a small sheet (`CORE_CHROME_CSS` in `loader/lazy/theme.js`) that re-points them at these tokens. Tokens set only from page CSS or React's `style` prop inherit into the viewer but do not reach that core chrome: `theme` is the supported path.
@@ -70,6 +71,7 @@ Hover fills derive from `--nx-ink` and `--nx-bg` with `color-mix()`, so the mini
 1. No literal chrome colours, fonts or radii in `loader/lazy/ribbon/style.js` or `embedded/style.js`; read a `--nx-*` token (with a fallback equal to the Office look).
 2. Never theme the document paint. Chrome tokens must not reach canvas content.
 3. A new token is added to `loader/lazy/theme.js` (`TOKENS`, presets), this table and the theme test.
-4. UI PRs attach a screenshot under the default and one non-default theme.
+4. `scripts/e2e/host-api/theme_audit.py` walks every shadow root in the dark theme and fails on any chrome element whose computed colour is not one of the resolved `--nx-*` token values (or a `color-mix()` derivation). Painted document content (`canvas`, slide thumbnails `.th`, `.dve-print-pages`) is the only allow-list.
+5. UI PRs attach a screenshot under the default and one non-default theme.
 
 See also [embedded-mode.md](embedded-mode.md) (toolbar parts: `::part(embedded-toolbar|embedded-group|embedded-button)`) and [ux-revision.md](ux-revision.md).

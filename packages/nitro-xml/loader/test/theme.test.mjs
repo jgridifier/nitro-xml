@@ -51,7 +51,7 @@ describe("chrome theme tokens", () => {
 
   it("ribbon and embedded styles read every core token (no hard-coded chrome palette)", () => {
     // Catches: a restyle that re-hardcodes chrome colours so hosts can no longer theme without forking.
-    for (const t of ["ink", "ink-muted", "bg", "bg-subtle", "border", "accent", "accent-contrast", "sel", "font-sans", "radius"])
+    for (const t of ["ink", "ink-muted", "bg", "bg-subtle", "border", "accent", "accent-contrast", "sel", "font-sans", "radius", "ok", "warn", "danger"])
       assert.ok(RIBBON.includes(`--nx-${t}`), `ribbon CSS does not read --nx-${t}`);
     for (const t of ["ink", "bg-subtle", "border", "accent", "font-sans", "radius"])
       assert.ok(EMBEDDED.includes(`--nx-${t}`), `embedded CSS does not read --nx-${t}`);

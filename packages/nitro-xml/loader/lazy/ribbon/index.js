@@ -161,6 +161,11 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     const sc = el.localName === "nitro-docx" && op.startsWith("zoom-") ? el._r : null;
     const frac = sc && sc.scrollHeight > 0 ? (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight : null;
     if (op === "cmd" && /^review\.view-/.test(arg)) reviewView = arg.slice(12);
+    // Fit needs the surface size; a document opened after the last resize event may not have it yet.
+    if (sc && op.startsWith("zoom-fit") && el._d && el._v) {
+      el._d.pushEvent({ kind: 6, time_ms: performance.now(), width: el._v.clientWidth, height: el._v.clientHeight, dpr: window.devicePixelRatio || 1 });
+      await el._d.tick();
+    }
     const r = await el.shellAction(op, arg || "");
     if (frac != null) {
       await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));

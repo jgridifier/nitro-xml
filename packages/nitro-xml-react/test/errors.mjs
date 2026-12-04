@@ -99,5 +99,6 @@ test('React saveAs preserves the element Blob and metadata', async () => {
   const result = await mount({ saveResult: saved });
   assert.equal(await result.handle.saveAs(), saved);
   result.cleanup();
-  await assert.rejects(result.handle.saveAs(), { name: 'NitroError', code: 'no_document' });
+  // After unmount the handle has no element, so it reports the wrapper's not-ready error like save().
+  await assert.rejects(result.handle.saveAs(), { code: 'NITRO_NOT_READY' });
 });

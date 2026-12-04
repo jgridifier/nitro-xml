@@ -767,7 +767,8 @@ export function attach(el) {
     if (e.button !== 0 || !el.document) return;
     wrapDoc(el.document);
     if (isEditing()) return;
-    if (e.target && e.target.closest && e.target.closest(".xg-obj")) return;
+    // Drawing objects and overlay widgets (the validation ▾ and its list) take their own clicks.
+    if (e.target && e.target.closest && e.target.closest(".xg-obj,[data-nx-ui]")) return;
     readGridMetrics();
     const h = hitTestClient(e.clientX, e.clientY);
     if (!h) return;
@@ -992,7 +993,7 @@ export function attach(el) {
     if (isEditing()) return;
     if (e.target && e.target.classList && e.target.classList.contains("q")) return;
     // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement).
-    if (e.composedPath().some((n) => n === el._ch || (n.classList && n.classList.contains("nx")) || n.tagName === "BUTTON")) return;
+    if (e.composedPath().some((n) => n === el._ch || (n.classList && n.classList.contains("nx")) || n.tagName === "BUTTON" || (n.dataset && n.dataset.nxUi !== undefined))) return;
     wrapDoc(el.document);
     if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();

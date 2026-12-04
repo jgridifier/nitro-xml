@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 export function v(handle, msg) {
   if (msg.type === "cell-text") {
+    // Read-only xlsx validation ops (#777) ride this channel: it neither dirties nor repaints.
+    if (msg.va) return { type: "cell-text", result: handle.shellAction(msg.va, msg.arg || "") };
     return { type: "cell-text", result: handle.cellText(msg.sheet | 0, msg.range || "") };
   }
   if (msg.type === "editor-key") {

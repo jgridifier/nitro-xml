@@ -51,10 +51,10 @@ function build(host) {
         ? `<div class="vw-seg" role="tablist" aria-label="Sheets"></div><select class="vw-sel" aria-label="Sheet" hidden></select>`
         : `<span class="vw-pos" data-pos></span>`;
   bar.innerHTML =
-    `<div class="vw-l"><span class="vw-name" tabindex="0" hidden></span>${fmt === "pptx" ? btn("rail", "Show slide thumbnails", svg("slides"), "vw-rb", ' aria-pressed="false" aria-expanded="false"') : ""}</div>` +
+    `<div class="vw-l">${fmt === "docx" ? btn("outline", "Contents", svg("list") + '<span class="vw-ot">Contents</span>', "vw-ob", ' hidden aria-pressed="false" aria-expanded="false" aria-controls="vw-ol"') : ""}<span class="vw-name" tabindex="0" hidden></span>${fmt === "pptx" ? btn("rail", "Show slide thumbnails", svg("slides"), "vw-rb", ' aria-pressed="false" aria-expanded="false"') : ""}</div>` +
     `<div class="vw-c">${centre}</div>` +
     `<div class="vw-r"><span class="vw-zoom">${btn("zoom-out", "Zoom out", svg("zoomOut"))}<button type="button" class="vw-b vw-fit" data-a="fit" aria-label="Fit" title="Fit">Fit</button>${btn("zoom-in", "Zoom in", svg("zoomIn"))}</span>` +
-    `<span class="vw-find"><span class="vw-qw" hidden><input class="vw-q" type="text" role="searchbox" placeholder="Find" aria-label="Find in document" autocomplete="off" spellcheck="false"><span class="vw-fs" aria-hidden="true"></span></span>${btn("find", "Find", svg("find"), "vw-fb", ' aria-expanded="false"')}</span>` +
+    `<span class="vw-find"><span class="vw-qw" hidden><input class="vw-q" type="text" role="searchbox" placeholder="Find" aria-label="Find in document" autocomplete="off" spellcheck="false"><span class="vw-fs" role="status" aria-live="polite"></span></span><span class="vw-fn" hidden>${btn("find-prev", "Previous match", svg("chevUp"), "", " disabled")}${btn("find-next", "Next match", svg("chevDown"), "", " disabled")}</span>${btn("find", "Find", svg("find"), "vw-fb", ' aria-expanded="false"')}</span>` +
     `<div class="vw-more"><button type="button" class="vw-b vw-mb" aria-haspopup="menu" aria-expanded="false" aria-label="More actions" title="More actions">${svg("more")}</button><div class="vw-menu" role="menu" aria-label="More actions"></div></div></div>`;
   root.insertBefore(bar, chrome);
 
@@ -64,6 +64,8 @@ function build(host) {
   const fitBtn = $(".vw-fit");
   const findBtn = $(".vw-fb");
   const qw = $(".vw-qw");
+  const fn = $(".vw-fn");
+  const ob = $(".vw-ob");
   const q = $(".vw-q");
   const fs = $(".vw-fs");
   const moreBtn = $(".vw-mb");
@@ -81,8 +83,27 @@ function build(host) {
   const go = (g) => sa("sheet", String(g));
 
   // ---- file name, overflow items (attributes may change at any time) ----
+  // No `file-name` attribute: the name the document was opened from (src URL's last segment, or the File's name).
+  let opened = null; // null until a load starts; then the decoded name ("" when the load had none)
+  const dec = (n) => {
+    try {
+      return decodeURIComponent(n);
+    } catch {
+      return n; // a stray "%" in a real file name: show it as written
+    }
+  };
+  function autoName() {
+    if (opened !== null) return opened;
+    const src = host.getAttribute("src");
+    return src ? dec(src.split("#")[0].split("?")[0].split("/").pop()) : "";
+  }
+  /** The name the bar shows and Download uses: the attribute wins; `file-name=""` hides it. */
+  const shownName = () => {
+    const a = host.getAttribute("file-name");
+    return a == null ? autoName() : a;
+  };
   function attrs() {
-    const n = host.getAttribute("file-name");
+    const n = shownName();
     nameEl.hidden = !n;
     nameEl.textContent = n || "";
     nameEl.title = n || "";
@@ -168,8 +189,6 @@ function build(host) {
       if (fitted && z && z !== applied && fitMode !== "manual") fitMode = "manual";
       lab(fitBtn, fitMode === "width" ? "Fit page" : "Fit width");
     } else lab(fitBtn, "Fit");
-    const st = (qc(".fs") || {}).textContent || "";
-    fs.textContent = st.trim();
     const live = !!doc();
     bar.toggleAttribute("data-err", !live && host._stk === "error");
     for (const b of menu.querySelectorAll('[data-a="download"]')) b.disabled = !live;
@@ -199,6 +218,7 @@ function build(host) {
   let resizeRaf = 0;
   function onResize() {
     fitTabs();
+    outline && outline.layout();
     if (fmt !== "docx" || fitMode === "manual" || !doc() || resizeRaf) return;
     resizeRaf = requestAnimationFrame(() => {
       resizeRaf = 0;
@@ -236,24 +256,74 @@ function build(host) {
     sync();
   };
 
-  // ---- find ----
+  // ---- docx: Contents drawer (lib in ./outline.js) ----
+  let outline = null;
+  let dead = false;
+  if (fmt === "docx") {
+    import("./outline.js")
+      .then(({ createOutline }) => {
+        if (dead) return;
+        outline = createOutline(host, { toggle: ob, mount: (el) => root.insertBefore(el, chrome), report: (e) => host._emitError(e) });
+        outline.layout();
+        doc() && outline.load();
+      })
+      .catch((e) => host._emitError(e));
+  }
+
+  // ---- find (lib in ./find.js, loaded on first use) ----
+  let finder = null;
+  let findP = null;
+  let debounce = 0;
+  const finding = () => !qw.hidden;
+  const getFinder = () =>
+    (findP ||= import("./find.js").then(({ createFind }) => {
+      finder = createFind(host, fmt, {
+        sa,
+        tabs,
+        go,
+        changed(text, n) {
+          fs.textContent = text;
+          for (const b of fn.children) b.disabled = !n;
+          qw.toggleAttribute("data-none", !n && !!text);
+        },
+        selected: () => touch(),
+      });
+      return finder;
+    }));
   function openFind() {
     qw.hidden = false;
+    fn.hidden = false;
     bar.setAttribute("data-find", "");
     findBtn.setAttribute("aria-expanded", "true");
+    lab(findBtn, "Close find");
     sa("find-open");
     q.focus();
     q.select();
+    q.value && runFind(q.value);
   }
   function closeFind(focus) {
+    clearTimeout(debounce);
+    debounce = 0;
     qw.hidden = true;
+    fn.hidden = true;
     bar.removeAttribute("data-find");
     findBtn.setAttribute("aria-expanded", "false");
+    lab(findBtn, "Find");
     q.value = "";
     fs.textContent = "";
+    finder && finder.clear();
     sa("find-close");
     focus && findBtn.focus();
   }
+  const runFind = (v) => getFinder().then((f) => f.run(v)).catch((e) => host._emitError(e));
+  const stepFind = (d) => getFinder().then((f) => f.step(d)).catch((e) => host._emitError(e));
+  q.addEventListener("input", () => {
+    clearTimeout(debounce);
+    debounce = setTimeout(() => {
+      debounce = 0;
+      runFind(q.value);
+    }, 120);
+  });
 
   // ---- overflow menu ----
   const items = () => [...menu.querySelectorAll('[role=menuitem]')].filter((b) => !b.disabled && b.offsetParent !== null);
@@ -271,7 +341,7 @@ function build(host) {
   async function download() {
     try {
       if (!doc()) return;
-      const name = host.getAttribute("file-name") || undefined;
+      const name = shownName() || autoName() || undefined;
       // A read-only view has no edit session to save: hand back the bytes the file was opened from.
       if (host.readonly) await host._downloadBytes(await doc()._ensureOriginalBytes(), name);
       else await host.download(name);
@@ -290,6 +360,9 @@ function build(host) {
     edit: () => host.dispatchEvent(new CustomEvent("nitro-request-edit", { bubbles: true, composed: true })),
     rail: () => toggleRail(),
     find: () => (qw.hidden ? openFind() : closeFind(true)),
+    "find-prev": () => stepFind(-1),
+    "find-next": () => stepFind(1),
+    outline: () => outline && outline.toggle(),
   };
   function step(d) {
     const t = tabs();
@@ -310,7 +383,6 @@ function build(host) {
     if (tab) go(tab.dataset.g);
   });
   sel && sel.addEventListener("change", () => go(sel.value));
-  q.addEventListener("input", () => sa("find-query", q.value));
   bar.addEventListener("keydown", (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     // Keep keys typed in the bar out of the document's own handlers (arrows page-navigate, Escape closes find).
@@ -318,11 +390,20 @@ function build(host) {
     if (e.target === q) {
       if (e.key === "Enter") {
         e.preventDefault();
-        sa(e.shiftKey ? "find-prev" : "find-next");
+        // Typed and Enter inside the debounce: search now, showing the first match, rather than stepping past it.
+        if (debounce) {
+          clearTimeout(debounce);
+          debounce = 0;
+          runFind(q.value);
+        } else stepFind(e.shiftKey ? -1 : 1);
       } else if (e.key === "Escape") closeFind(true);
       return;
     }
-    if (e.key === "Escape" && menu.hasAttribute("data-open")) return closeMenu(true);
+    if (e.key === "Escape") {
+      if (menu.hasAttribute("data-open")) return closeMenu(true);
+      if (finding()) return closeFind(true);
+      if (outline && outline.close()) return ob.focus();
+    }
     if (menu.contains(e.target)) {
       const list = items();
       const i = list.indexOf(root.activeElement);
@@ -408,7 +489,7 @@ function build(host) {
     try {
       const { createThumbs } = await import("../ribbon/thumbs.js");
       thumbs = createThumbs();
-      thumbs.start(await doc()._ensureOriginalBytes(), host.getAttribute("file-name") || "deck.pptx");
+      thumbs.start(await doc()._ensureOriginalBytes(), shownName() || "deck.pptx");
       io = new IntersectionObserver(
         (hits) => {
           for (const h of hits) {
@@ -502,7 +583,11 @@ function build(host) {
   const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
   ro && ro.observe(bar);
   ro && ro.observe(host._v);
-  const lo = () => {
+  const lo = (e) => {
+    opened = dec(((e && e.detail && e.detail.name) || "").toString());
+    attrs();
+    finding() && closeFind(false);
+    outline && outline.reset();
     fitted = false;
     dropRail();
     footKey = "";
@@ -511,6 +596,8 @@ function build(host) {
   };
   host.addEventListener("nitro-ready", onReady);
   host.addEventListener("nitro-loadstart", lo);
+  const loaded = () => outline && outline.load();
+  host.addEventListener("nitro-load", loaded);
   host.addEventListener("nitro-error", sync);
   attrs();
   doc() && onReady();
@@ -524,6 +611,11 @@ function build(host) {
       document.removeEventListener("pointerdown", outside);
       host.removeEventListener("nitro-ready", onReady);
       host.removeEventListener("nitro-loadstart", lo);
+      host.removeEventListener("nitro-load", loaded);
+      dead = true;
+      outline && outline.destroy();
+      clearTimeout(debounce);
+      finder && finder.clear();
       host.removeEventListener("nitro-error", sync);
       host.removeEventListener("keydown", keys);
       host._v.removeEventListener("pointerdown", down);

@@ -1,0 +1,155 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nitro XML · view mode theming</title>
+  <style>
+    :root { color-scheme: light; --pg: #f6f7f9; --pg-fg: #1f2328; --pg-muted: #5b636d; --pg-line: #d8dce2; --pg-acc: #2563eb; }
+    * { box-sizing: border-box; }
+    body { margin: 0; height: 100vh; display: grid; grid-template-columns: 300px minmax(0, 1fr); background: var(--pg); color: var(--pg-fg); font: 14px/1.4 system-ui, sans-serif; }
+    aside { overflow: auto; padding: 20px 18px; background: #fff; border-right: 1px solid var(--pg-line); display: flex; flex-direction: column; gap: 18px; }
+    h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    p { margin: 4px 0 0; color: var(--pg-muted); font-size: 13px; }
+    h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--pg-muted); }
+    .presets { display: flex; gap: 6px; }
+    button, select { font: inherit; color: inherit; }
+    button { height: 32px; padding: 0 12px; border: 1px solid var(--pg-line); border-radius: 6px; background: #fff; cursor: pointer; }
+    button:hover { background: var(--pg); }
+    button[aria-pressed="true"] { border-color: var(--pg-acc); box-shadow: 0 0 0 1px var(--pg-acc) inset; }
+    :focus-visible { outline: 2px solid var(--pg-acc); outline-offset: 2px; }
+    .row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; min-height: 32px; }
+    .row label { color: var(--pg-fg); }
+    .row code { display: block; font-size: 11px; color: var(--pg-muted); }
+    input[type="color"] { width: 40px; height: 28px; padding: 2px; border: 1px solid var(--pg-line); border-radius: 6px; background: #fff; }
+    input[type="range"] { width: 120px; }
+    select { height: 30px; border: 1px solid var(--pg-line); border-radius: 6px; background: #fff; padding: 0 6px; max-width: 150px; }
+    .out { display: flex; flex-direction: column; gap: 8px; }
+    .out button { align-self: flex-start; background: var(--pg-acc); border-color: var(--pg-acc); color: #fff; }
+    .out button:hover { filter: brightness(.95); background: var(--pg-acc); }
+    pre { margin: 0; padding: 10px; max-height: 190px; overflow: auto; background: var(--pg); border: 1px solid var(--pg-line); border-radius: 6px; font: 11.5px/1.5 ui-monospace, monospace; }
+    main { min-width: 0; min-height: 0; padding: 20px; display: flex; }
+    nitro-docx { flex: 1; min-width: 0; border: 1px solid var(--pg-line); border-radius: 10px; overflow: hidden; resize: both; max-width: 100%; }
+    @media (max-width: 760px) {
+      body { grid-template-columns: 1fr; grid-template-rows: auto minmax(60vh, 1fr); height: auto; min-height: 100vh; }
+      aside { border-right: 0; border-bottom: 1px solid var(--pg-line); }
+      main { padding: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <aside>
+    <div>
+      <h1>View mode theming</h1>
+      <p>Set a few <code>--nx-view-*</code> tokens on the element or on <code>:root</code>. Nothing else is needed. <a href="https://github.com/jgridifier/nitro-xml/blob/main/docs/view-mode.md">Docs</a></p>
+    </div>
+    <section aria-labelledby="h-presets">
+      <h2 id="h-presets">Presets</h2>
+      <div class="presets" id="presets"></div>
+    </section>
+    <section aria-labelledby="h-tokens">
+      <h2 id="h-tokens">Tokens</h2>
+      <div id="controls"></div>
+    </section>
+    <section class="out" aria-labelledby="h-css">
+      <h2 id="h-css">CSS</h2>
+      <pre id="css" aria-live="polite"></pre>
+      <button type="button" id="copy">Copy CSS</button>
+    </section>
+  </aside>
+  <main>
+    <nitro-docx id="v" mode="view" src="./samples/notes.docx"></nitro-docx>
+  </main>
+  <script type="module">
+    import { initCore, defineNitroDocx } from "./nitro-xml/loader/index.js";
+
+    const PRESETS = {
+      Neutral: { font: "system-ui, sans-serif", "bar-bg": "#ffffff", fg: "#1f2328", muted: "#656d76", border: "#d8dce2", desk: "#eceef1", accent: "#2563eb", radius: 6, "bar-height": 40 },
+      Warm: { font: "Georgia, 'Times New Roman', serif", "bar-bg": "#fbf7f1", fg: "#3a2e25", muted: "#8a7565", border: "#e6dccf", desk: "#f1e9de", accent: "#b4541a", radius: 10, "bar-height": 44 },
+      Midnight: { font: "system-ui, sans-serif", "bar-bg": "#14181f", fg: "#e6e9ef", muted: "#96a0b0", border: "#2a313c", desk: "#0b0e13", accent: "#7aa7ff", radius: 6, "bar-height": 40 },
+    };
+    const FONTS = { "System UI": "system-ui, sans-serif", Serif: "Georgia, 'Times New Roman', serif", Mono: "ui-monospace, Menlo, Consolas, monospace" };
+    const COLOURS = [["bar-bg", "Bar background"], ["fg", "Text and icons"], ["muted", "Muted text"], ["border", "Borders"], ["desk", "Desk"], ["accent", "Accent"]];
+
+    const view = document.getElementById("v");
+    const controls = document.getElementById("controls");
+    const css = document.getElementById("css");
+    const state = { ...PRESETS.Neutral };
+    const inputs = {};
+
+    const row = (label, token, input) => {
+      const r = document.createElement("div");
+      r.className = "row";
+      const l = document.createElement("label");
+      l.textContent = label;
+      l.htmlFor = input.id = "t-" + token;
+      const code = document.createElement("code");
+      code.textContent = "--nx-view-" + token;
+      l.append(code);
+      r.append(l, input);
+      controls.append(r);
+      inputs[token] = input;
+      return input;
+    };
+    const font = Object.assign(document.createElement("select"), { innerHTML: Object.entries(FONTS).map(([n, v]) => `<option value="${v.replace(/"/g, "&quot;")}">${n}</option>`).join("") });
+    row("Font", "font", font).addEventListener("input", () => set("font", font.value));
+    for (const [token, label] of COLOURS) {
+      const c = Object.assign(document.createElement("input"), { type: "color" });
+      row(label, token, c).addEventListener("input", () => set(token, c.value));
+    }
+    for (const [token, label, min, max, step] of [["radius", "Corner radius", 0, 16, 1], ["bar-height", "Bar height", 32, 48, 2]]) {
+      const r = Object.assign(document.createElement("input"), { type: "range", min, max, step });
+      row(label, token, r).addEventListener("input", () => set(token, +r.value));
+    }
+    const dens = Object.assign(document.createElement("select"), { innerHTML: '<option value="comfortable">Comfortable</option><option value="compact">Compact</option>' });
+    const dr = document.createElement("div");
+    dr.className = "row";
+    dr.innerHTML = '<label for="density">Density<code>view-density</code></label>';
+    dens.id = "density";
+    dr.append(dens);
+    controls.append(dr);
+    dens.addEventListener("input", () => view.setAttribute("view-density", dens.value));
+
+    const px = (t, v) => (t === "radius" || t === "bar-height" ? v + "px" : v);
+    const block = () => ":root {\n" + Object.entries(state).map(([t, v]) => `  --nx-view-${t}: ${px(t, v)};`).join("\n") + "\n}";
+    function paint() {
+      for (const [t, v] of Object.entries(state)) view.style.setProperty("--nx-view-" + t, px(t, v));
+      for (const [t, i] of Object.entries(inputs)) i.value = state[t];
+      css.textContent = block();
+    }
+    function set(t, v) {
+      state[t] = v;
+      for (const b of presets.children) b.setAttribute("aria-pressed", "false");
+      paint();
+    }
+    const presets = document.getElementById("presets");
+    for (const name of Object.keys(PRESETS)) {
+      const b = Object.assign(document.createElement("button"), { type: "button", textContent: name });
+      b.setAttribute("aria-pressed", String(name === "Neutral"));
+      b.addEventListener("click", () => {
+        Object.assign(state, PRESETS[name]);
+        for (const x of presets.children) x.setAttribute("aria-pressed", String(x === b));
+        paint();
+      });
+      presets.append(b);
+    }
+    const copy = document.getElementById("copy");
+    copy.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(block());
+        copy.textContent = "Copied";
+      } catch {
+        // Clipboard access can be denied (insecure context, iframe): select the text so Ctrl+C works.
+        getSelection().selectAllChildren(css);
+        copy.textContent = "Select and copy";
+      }
+      setTimeout(() => (copy.textContent = "Copy CSS"), 1600);
+    });
+
+    paint();
+    await initCore({ fontSource: false });
+    defineNitroDocx();
+  </script>
+</body>
+</html>

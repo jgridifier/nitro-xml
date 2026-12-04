@@ -181,6 +181,31 @@ pub fn parse_paragraph_style_catalog(xml: &str) -> Value {
             "formatting".into(),
             parse_formatting(first_w(Some(element), "pPr")),
         );
+        // Quick-style gallery fields (#928): `w:qFormat`, `w:uiPriority`, hidden flags, and the
+        // run formatting that previews the style in the gallery.
+        insert_bool(
+            &mut style,
+            "quickStyle",
+            on_off_element(first_w(Some(element), "qFormat")),
+        );
+        insert_bool(
+            &mut style,
+            "hidden",
+            on_off_element(first_w(Some(element), "hidden")),
+        );
+        insert_bool(
+            &mut style,
+            "semiHidden",
+            on_off_element(first_w(Some(element), "semiHidden")),
+        );
+        insert_i64(
+            &mut style,
+            "uiPriority",
+            parse_integer(get_w(first_w(Some(element), "uiPriority"), "val").as_deref()),
+        );
+        if let Some(r_pr) = first_w(Some(element), "rPr") {
+            style.insert("runFormatting".into(), parse_run_properties(Some(r_pr)));
+        }
         styles.insert(id, Value::Object(style));
     }
     let warnings = paragraph_style_warnings(&styles);
@@ -308,6 +333,84 @@ fn dedupe(mut warnings: Vec<String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     warnings.retain(|w| seen.insert(w.clone()));
     warnings
+}
+
+/// Whether the paragraph style catalog defines `id` (`style-apply` refuses anything else).
+pub fn paragraph_style_defined(catalog: Option<&Value>, id: &str) -> bool {
+    catalog
+        .and_then(|c| c.get("styles"))
+        .and_then(|s| s.get(id))
+        .is_some()
+}
+
+/// Word's Styles gallery (#928): paragraph styles marked `w:qFormat` and not hidden or
+/// semi-hidden, ordered by `w:uiPriority` (absent sorts last, as Word does), then name.
+/// Preview fields come from the first style in the `basedOn` chain that sets them.
+pub fn quick_paragraph_styles(catalog: &Value) -> Vec<Value> {
+    let Some(styles) = catalog.get("styles").and_then(|s| s.as_object()) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(i64, String, String, Value)> = Vec::new();
+    for (id, style) in styles {
+        let flag = |key: &str| style.get(key).and_then(|v| v.as_bool()) == Some(true);
+        if !flag("quickStyle") || flag("hidden") || flag("semiHidden") {
+            continue;
+        }
+        let name = style
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(id)
+            .to_owned();
+        let priority = style
+            .get("uiPriority")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(99);
+        let mut row = Map::new();
+        row.insert("id".into(), json!(id));
+        row.insert("name".into(), json!(name));
+        if let Some(family) = inherited_run_value(id, styles, "fontFamily") {
+            row.insert("previewFontFamily".into(), family.clone());
+        }
+        if let Some(size) = inherited_run_value(id, styles, "fontSize") {
+            row.insert("previewSizePt".into(), size.clone());
+        }
+        if inherited_run_value(id, styles, "bold").and_then(|v| v.as_bool()) == Some(true) {
+            row.insert("bold".into(), json!(true));
+        }
+        rows.push((
+            priority,
+            name.to_lowercase(),
+            id.clone(),
+            Value::Object(row),
+        ));
+    }
+    rows.sort_by(|a, b| (a.0, &a.1, &a.2).cmp(&(b.0, &b.1, &b.2)));
+    rows.into_iter().map(|r| r.3).collect()
+}
+
+fn inherited_run_value<'a>(
+    id: &str,
+    styles: &'a Map<String, Value>,
+    key: &str,
+) -> Option<&'a Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut current = Some(id.to_owned());
+    while let Some(cur) = current.take() {
+        if !seen.insert(cur.clone()) {
+            break;
+        }
+        let Some(style) = styles.get(&cur) else {
+            break;
+        };
+        if let Some(v) = style.get("runFormatting").and_then(|r| r.get(key)) {
+            return Some(v);
+        }
+        current = style
+            .get("basedOn")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+    }
+    None
 }
 
 pub struct ParagraphProps {

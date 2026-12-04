@@ -315,6 +315,16 @@ impl DocxState {
         serde_json::json!(out)
     }
 
+    /// Styles gallery list (#928): the document's quick paragraph styles from the catalog
+    /// parsed with styles.xml. `None` when the document has no paragraph style catalog.
+    pub(crate) fn quick_styles_json(&self) -> Option<Vec<serde_json::Value>> {
+        let catalog = match &self.edit {
+            Some(edit) => edit.session.host.paragraph_styles.as_ref(),
+            None => self.session.model.paragraph_styles.as_ref(),
+        }?;
+        Some(nitro_xml_docx::quick_paragraph_styles(catalog))
+    }
+
     pub(crate) fn hyperlinks_json(&self) -> Vec<serde_json::Value> {
         let paras = body_paragraphs(&self.session.model.blocks);
         let mut out = Vec::new();

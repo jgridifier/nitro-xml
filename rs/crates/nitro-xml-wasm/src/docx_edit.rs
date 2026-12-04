@@ -87,6 +87,17 @@ impl DocxState {
         if let Some(r) = self.dispatch_review(id) {
             return r;
         }
+        // Quick-style gallery (#928): `home.style-apply=<styleId>` carries the style as `{styleId}`.
+        if let Some(style_id) = id.strip_prefix("home.style-apply=") {
+            let args = serde_json::json!({ "styleId": style_id });
+            let edit = self
+                .edit
+                .as_mut()
+                .ok_or_else(|| "no edit session".to_string())?;
+            edit.dispatch_command("style-apply", &args)
+                .map_err(|e| e.to_string())?;
+            return Ok(OfficeEffect::Applied);
+        }
         let id = canonical_command(id);
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
@@ -1416,5 +1427,75 @@ mod tests {
         state.dispatch_chrome("edit.undo").expect("undo");
         assert_eq!(para_texts(&state), before);
         assert!(!can_undo(&state));
+    }
+
+    fn paged_state() -> (Vec<u8>, DocxState) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/paged.docx");
+        let bytes = std::fs::read(&path).expect("paged.docx sample");
+        let mut state = DocxState::open(&bytes).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state.set_caret(0, 0);
+        (bytes, state)
+    }
+
+    #[test]
+    fn quick_styles_follow_ui_priority_and_skip_hidden_styles() {
+        // Catches: the Styles gallery listing semi-hidden or non-quick styles, or sorting by
+        // name instead of w:uiPriority (Heading 4-9 and Caption/TOC Heading are semiHidden).
+        let (_, state) = paged_state();
+        let ids: Vec<String> = state
+            .quick_styles_json()
+            .expect("catalog")
+            .iter()
+            .map(|s| s["id"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "NoSpacing",
+                "Heading1",
+                "Heading2",
+                "Heading3",
+                "Title",
+                "Subtitle",
+                "Quote",
+                "IntenseQuote",
+                "ListParagraph",
+                "Normal",
+            ]
+        );
+    }
+
+    #[test]
+    fn style_apply_sets_pstyle_through_save_and_undo_and_refuses_unknown_ids() {
+        // Catches: style-apply writing w:pStyle only in memory (lost on save/reopen), leaving
+        // undo unable to restore the paragraph, or accepting a styleId the document does not define.
+        let (bytes, mut state) = paged_state();
+        let err = match state.dispatch_chrome("home.style-apply=NoSuchStyle") {
+            Err(e) => e,
+            Ok(_) => panic!("unknown styleId was applied"),
+        };
+        assert!(err.contains("NoSuchStyle"), "{err}");
+        assert_eq!(done_len(&state), 0);
+
+        state
+            .dispatch_chrome("home.style-apply=Quote")
+            .expect("apply Quote");
+        let saved = state.save_bytes(&bytes).expect("save");
+        let mut reopened = DocxState::open(&saved).expect("reopen");
+        reopened.ensure_edit(&saved).expect("ensure_edit");
+        assert_eq!(
+            reopened.edit.as_ref().unwrap().session.host.blocks[0]["style"],
+            "Quote"
+        );
+
+        state.dispatch_chrome("edit.undo").expect("undo");
+        let undone = state.save_bytes(&bytes).expect("save undone");
+        let mut again = DocxState::open(&undone).expect("reopen undone");
+        again.ensure_edit(&undone).expect("ensure_edit");
+        assert_ne!(
+            again.edit.as_ref().unwrap().session.host.blocks[0]["style"],
+            "Quote"
+        );
     }
 }

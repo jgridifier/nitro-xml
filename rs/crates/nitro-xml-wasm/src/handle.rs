@@ -640,6 +640,16 @@ impl Handle {
                 .unwrap_or_else(|| serde_json::json!([]));
             return Ok(serde_json::json!({ "changes": changes }).to_string());
         }
+        // Styles gallery (#928): quick paragraph styles from the catalog; `styles` is null when
+        // there is no document or no catalog, so the loader keeps its static gallery items.
+        if op == "quick-styles" {
+            let styles = self
+                .docx
+                .as_ref()
+                .and_then(|d| d.quick_styles_json())
+                .map_or(serde_json::Value::Null, serde_json::Value::Array);
+            return Ok(serde_json::json!({ "styles": styles }).to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});

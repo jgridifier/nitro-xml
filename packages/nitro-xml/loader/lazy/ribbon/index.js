@@ -16,6 +16,7 @@ import { attachThumbDrag } from "./thumb-drag.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
+import { previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -72,7 +73,7 @@ export function mountOffice(o) {
   const style = document.createElement("style");
   style.textContent = CSS;
 
-  const testId = (x) => "ribbon-command-" + (x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
+  const testId = (x) => "ribbon-command-" + (x.tid || x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
   const btn = (x, size) =>
     `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.gal ? " gal g-" + x.gal : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
@@ -527,11 +528,23 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     const p = $("#ox-p");
     p.setAttribute("aria-labelledby", "ox-t-" + name);
     $(".rbn-in").innerHTML = panel(name) + (edit || name !== "Home" ? "" : `<div class="rn" role="note">${svg("info")}<span><b>View only.</b> ${app.name} editing isn’t connected to the browser engine yet. <a href="./xlsx-full.html">Try the Excel demo</a> to edit.</span></div>`);
+    previewStyles($(".rbn-in"), byKey);
     p.hidden = false;
     $(".col").setAttribute("aria-expanded", "true");
     rove();
     sync();
   }
+  // Word's Styles gallery lists the document's quick styles from the engine (#928). The built-in
+  // tiles stay until the engine answers with a list; a failed read is reported on the element.
+  const styleGroup = o.format === "docx" && full ? tabsSpec.Home?.find((g) => g.g === "Styles") ?? null : null;
+  const staticStyleRows = styleGroup ? styleGroup.rows : null;
+  async function refreshStyleGallery() {
+    const list = await readQuickStyles(o.el);
+    styleGroup.rows = list && list.length ? quickStyleRows(list) : staticStyleRows;
+    for (const x of styleGroup.rows.flat()) byKey.set(x.k, x);
+    if ($("[role=tab][data-t][aria-selected=true]")?.dataset.t === "Home") selectTab("Home");
+  }
+  if (styleGroup) o.el.addEventListener("nitro-parse-complete", () => void refreshStyleGallery().catch((e) => o.el._emitError(e)));
   function collapse() {
     const p = $("#ox-p");
     p.hidden = !p.hidden;

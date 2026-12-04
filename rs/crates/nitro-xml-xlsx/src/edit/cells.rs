@@ -46,7 +46,7 @@ fn find_cell_index(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<usize>
     sheet.find_cell_pos(row, col)
 }
 
-fn get_cell(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<&DumpCell> {
+pub(super) fn get_cell(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<&DumpCell> {
     find_cell_index(sheet, row, col).map(|i| &sheet.cells[i])
 }
 
@@ -258,7 +258,7 @@ pub fn write_value(
     Ok(())
 }
 
-fn set_style_id(cell: &mut DumpCell, id: u32) {
+pub(super) fn set_style_id(cell: &mut DumpCell, id: u32) {
     if id != 0 {
         cell.style_id = Some(id);
     } else {
@@ -319,7 +319,7 @@ pub fn patch_range(
     Ok(())
 }
 
-fn arg_u32(args: &Value, key: &str) -> Result<u32, EditError> {
+pub(super) fn arg_u32(args: &Value, key: &str) -> Result<u32, EditError> {
     args.get(key)
         .and_then(|v| v.as_u64())
         .map(|n| n as u32)

@@ -144,7 +144,13 @@ export function attach(el) {
       if (!editable() || e.button !== 0) return;
       // Cells sit under the pointer-transparent grid layer, so hit-test by point (headers are not cells).
       const onCell = sr.elementsFromPoint(e.clientX, e.clientY).some((n) => n.classList.contains("xg-c") || n.classList.contains("xg-tx"));
-      if (onCell) void enqueue(() => key("F2").then(() => el._tick()));
+      // F2 edits the engine's active cell, and the pointer selection reaches the engine asynchronously: wait for it,
+      // or F2 can overtake the select and open the previously selected cell (an empty editor in WebKit).
+      if (onCell) void enqueue(async () => {
+        if (el._nxSel) await el._nxSel.settled();
+        await key("F2");
+        el._tick();
+      });
     });
   }
 

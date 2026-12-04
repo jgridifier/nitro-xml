@@ -8,7 +8,8 @@ export class NitroPptxElement extends ShellViewerElement {
   _ok(n) {
     return !!n && P.test(n);
   }
-  // The fit and the centring need the surface size as soon as a deck has painted (see lazy/load-url.js).
+  // The fit and the centring need the surface size from the first frame: `_fit` is forced after open
+  // (see lazy/load-url.js) because a deck opened into an unchanged canvas would get no resize.
   get _rzo() {
     return true;
   }

@@ -12,6 +12,23 @@ export class NitroDocxElement extends ShellViewerElement {
     if (!this._readonly) (await import("./lazy/docx-caret.js")).attach(this);
     await super._ao();
   }
+  get trackChanges() {
+    return !!this._tc;
+  }
+  set trackChanges(v) {
+    this._tc = !!v;
+    this._tk();
+  }
+  get reviewAuthor() {
+    return this._ra || "Author";
+  }
+  set reviewAuthor(v) {
+    this._ra = "" + (v ?? "");
+    this._tk();
+  }
+  _tk() {
+    import("./lazy/docx-track.js").then((m) => m.apply(this), (e) => this._emitError(e));
+  }
   _css() {
     return super._css() + ".dom{overflow:auto}";
   }

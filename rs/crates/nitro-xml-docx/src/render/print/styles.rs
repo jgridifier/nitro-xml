@@ -47,6 +47,7 @@ const PRINT_CSS: &str = r#"
 	cursor: text;
 }
 .dve-print-line span { position: absolute; top: 0; }
+.dve-print-change-bar { position: absolute; width: 2px; pointer-events: none; }
 .dve-print-row { position: absolute; left: 0; width: 100%; }
 .dve-print-cell { position: absolute; top: 0; box-sizing: border-box; overflow: hidden; }
 .dve-print-cell-content { position: absolute; bottom: 0; }

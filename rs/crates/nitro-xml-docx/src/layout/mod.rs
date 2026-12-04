@@ -28,6 +28,7 @@ mod paragraph_layout;
 mod paragraph_tokens;
 mod result;
 mod review_display;
+pub mod review_markup;
 mod section_flow;
 mod session;
 mod tab_stops;

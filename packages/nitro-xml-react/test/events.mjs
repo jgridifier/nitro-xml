@@ -49,15 +49,25 @@ async function mount(props) {
 
 test('element events reach the React callbacks with their detail', async () => {
   const seen = [];
-  const { listeners } = await mount({
+  const { el, listeners } = await mount({
+    onProgress: p => seen.push(['progress', p]),
+    onLoad: target => seen.push(['load', target]),
     onDirtyChange: d => seen.push(['dirty', d]),
     onHyperlink: l => seen.push(['link', l]),
     onModeChange: m => seen.push(['mode', m]),
   });
+  listeners.get('nitro-progress')({ detail: { phase: 'parse', loaded: 1, total: 4 } });
+  listeners.get('nitro-load')({ detail: {} });
   listeners.get('nitro-change')({ detail: { dirty: true } });
   listeners.get('nitro-hyperlink')({ detail: { href: 'https://x.test', text: 'x' } });
   listeners.get('nitro-mode')({ detail: { readonly: false } });
-  assert.deepEqual(seen, [['dirty', true], ['link', { href: 'https://x.test', text: 'x' }], ['mode', { readonly: false }]]);
+  assert.deepEqual(seen, [
+    ['progress', { phase: 'parse', loaded: 1, total: 4 }],
+    ['load', el],
+    ['dirty', true],
+    ['link', { href: 'https://x.test', text: 'x' }],
+    ['mode', { readonly: false }],
+  ]);
 });
 
 test('theme is forwarded and handle methods delegate to the element', async () => {

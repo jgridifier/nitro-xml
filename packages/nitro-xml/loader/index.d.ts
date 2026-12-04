@@ -171,6 +171,12 @@ export class DocumentSession {
 export function createJournal(...args: unknown[]): unknown;
 /** Size errors retain existing codes; limits are bytes, entry counts, or compression ratios.
  * NITRO_TIMEOUT uses milliseconds. */
+export interface NitroSaveResult {
+  blob: Blob;
+  name: string;
+  type: string;
+}
+
 export interface NitroError extends Error {
   code?: string;
   limit?: number;
@@ -189,6 +195,8 @@ export class WorkerDocument {
   });
   onChrome: ((html: string) => void) | null;
   onError?: (error: NitroError) => void;
+  /** Open-phase progress from the worker (internal; hosts use `nitro-progress`). */
+  onProgress?: ((m: { phase: string; loaded: number; total: number }) => void) | null;
   open(
     bytes: ArrayBuffer | Uint8Array,
     name?: string,
@@ -269,6 +277,9 @@ export function defineTag(tag: string, ctor: CustomElementConstructor): void;
 /** Emits bubbling, composed `error` CustomEvents with NitroError in detail.
  * Failed load/save calls also reject with that error. */
 export class ViewerElement extends HTMLElement {
+  addEventListener<K extends keyof NitroLoadEventMap>(type: K, listener: (this: ViewerElement, ev: NitroLoadEventMap[K]) => unknown, options?: boolean | AddEventListenerOptions): void;
+  addEventListener<K extends keyof HTMLElementEventMap>(type: K, listener: (this: ViewerElement, ev: HTMLElementEventMap[K]) => unknown, options?: boolean | AddEventListenerOptions): void;
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void;
   /** Open a file, optionally at position. Does not steal focus unless `{ focus: true }` or `autofocus`. */
   loadFile(file: Blob, name?: string, opts?: NitroOpenOptions): Promise<void>;
   /** Fetch and open a URL, optionally at position. Does not steal focus unless `{ focus: true }` or `autofocus`. */
@@ -306,18 +317,49 @@ export interface NitroPosition {
   zoom?: number;
 }
 export type NitroPositionInput = Omit<Partial<NitroPosition>, "sheet"> & { sheet?: number | string };
+/** Detail of `nitro-loadstart`. `bytes` is the package size (0 when a URL response has no content-length). */
+export interface NitroLoadStartDetail {
+  name: string;
+  bytes: number;
+}
+/** Detail of `nitro-progress`, at most once per animation frame.
+ * `phase` "download" (loadUrl only) counts bytes; "init", "parse", "fonts" and "layout" count open steps (`total` is 4). */
+export interface NitroProgressDetail {
+  phase: "download" | "init" | "parse" | "fonts" | "layout";
+  loaded: number;
+  total: number;
+}
+/** Stable host-facing failure codes. Other loader codes (e.g. `unsupported_format`, `worker_crashed`) pass through unchanged. */
+export type NitroLoadErrorCode = "password_protected" | "corrupt" | "over_limit" | (string & {});
+/** Detail of `nitro-error`. */
+export interface NitroErrorDetail {
+  code: NitroLoadErrorCode;
+  message: string;
+}
+/** Bubbling, composed events fired by every viewer element for loadUrl / loadFile / loadBuffer.
+ * Never fired by reload(); never mark the document dirty or move focus. */
+export interface NitroLoadEventMap {
+  /** A load began. */
+  "nitro-loadstart": CustomEvent<NitroLoadStartDetail>;
+  "nitro-progress": CustomEvent<NitroProgressDetail>;
+  /** The first page/sheet/slide is painted and usable; the rest may still be loading. */
+  "nitro-ready": CustomEvent<Record<string, never>>;
+  /** Everything is loaded. */
+  "nitro-load": CustomEvent<Record<string, never>>;
+  "nitro-error": CustomEvent<NitroErrorDetail>;
+}
 export interface NitroOpenOptions {
+  /**
+   * Cancel the open. `loadUrl` aborts the fetch and body read; every loader aborts the worker
+   * parse by terminating the worker (replaced for the next open). The promise rejects with
+   * `name === "AbortError"` (`code: "aborted"`), the previous document and position stay on
+   * screen, and no `error` / `nitro-error` event fires: a user abort is not an error.
+   */
+  signal?: AbortSignal;
   /** Applied before the requested frame; does not focus or emit nitro-change. */
   position?: NitroPositionInput;
   /** Opt-in: focus the editor after load. Same as the `autofocus` attribute. */
   focus?: boolean;
-  /**
-   * Cancel the open. `loadUrl` aborts the fetch and body read; every loader aborts the worker
-   * parse by terminating the worker (replaced for the next open). The promise rejects with
-   * `name === "AbortError"` (`code: "aborted"`), the element stays empty and reusable, and no
-   * `error` event fires: a user abort is not an error.
-   */
-  signal?: AbortSignal;
 }
 /** Host-controlled link activation. Clicks include rendered text; shell-only actions may use "". */
 export interface NitroHyperlinkDetail { href: string; text: string; }
@@ -352,6 +394,8 @@ export type NitroFindEvent = CustomEvent<NitroFindDetail>;
 /** Emits nitro-hyperlink with NitroHyperlinkDetail. Stable data-testid selectors are
  * documented in the package README Host API section; renames/removals are breaking. */
 export class ShellViewerElement extends ViewerElement {
+  /** Save using the opened filename and OOXML MIME type. Pending-input semantics match save(). */
+  saveAs(): Promise<NitroSaveResult>;
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
   /** Excel sheets (`gridlines="hide" | "show"` attribute): paint no gridlines, or force them on. View-only, never saved; the ribbon's Gridlines checkbox supersedes it. */
@@ -401,7 +445,12 @@ export class NitroXlsxElement extends ShellViewerElement {}
 export function defineNitroPptx(): void;
 export class NitroPptxElement extends ShellViewerElement {}
 export function defineNitroDocx(): void;
-export class NitroDocxElement extends ShellViewerElement {}
+export class NitroDocxElement extends ShellViewerElement {
+  /** Track Changes: while on, typing and deleting write `w:ins` / `w:del` for `reviewAuthor`. Emits `nitro-track-changes`. */
+  trackChanges: boolean;
+  /** Author name written on tracked changes. Defaults to "Author". */
+  reviewAuthor: string;
+}
 
 export function applyFontSourceToHandle(...args: unknown[]): unknown;
 export function setDefaultFontSource(...args: unknown[]): void;

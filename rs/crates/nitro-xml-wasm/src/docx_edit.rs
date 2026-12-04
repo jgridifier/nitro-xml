@@ -65,6 +65,8 @@ impl DocxState {
         } else {
             DocxHost::open(bytes)?
         };
+        let mut host = host;
+        host.guard_redlines = true;
         let mut edit = DocxEditor::from_host(host);
         edit.set_read_only(false);
         self.edit = Some(edit);
@@ -81,6 +83,10 @@ impl DocxState {
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
+        self.stamp_track_date();
+        if let Some(r) = self.dispatch_review(id) {
+            return r;
+        }
         let id = canonical_command(id);
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
@@ -160,6 +166,7 @@ impl DocxState {
     }
 
     fn apply_edit_spec(&mut self, spec: &str) -> Result<OfficeEffect, String> {
+        self.stamp_track_date();
         let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
         let command = canonical_command(&command).to_owned();
         if command == "file.save" {
@@ -184,6 +191,7 @@ impl DocxState {
         alt: bool,
         shift: bool,
     ) -> Result<KeyOutcome, String> {
+        self.stamp_track_date();
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
         let known = printable
             || matches!(
@@ -253,6 +261,21 @@ impl DocxState {
                 Some(serde_json::json!({ "command": "removeList", "blockIndex": bi })),
                 (bi, 0),
             ),
+            // Tracked: Backspace over text that is already struck just steps over it.
+            "Backspace"
+                if off > 0 && self.tracking_on() && self.struck_span(bi, off, true).is_some() =>
+            {
+                let (start, _) = self.struck_span(bi, off, true).unwrap_or((off, off));
+                ("", None, (bi, start))
+            }
+            "Delete"
+                if off < text.len()
+                    && self.tracking_on()
+                    && self.struck_span(bi, off, false).is_some() =>
+            {
+                let (_, end) = self.struck_span(bi, off, false).unwrap_or((off, off));
+                ("", None, (bi, end))
+            }
             "Backspace" if off > 0 => {
                 let start = prev_boundary(&text, off);
                 (
@@ -277,7 +300,15 @@ impl DocxState {
                     "command": "deleteText", "blockIndex": bi,
                     "start": off, "end": next_boundary(&text, off),
                 })),
-                (bi, off),
+                // Tracked: the text stays (struck through), so the caret steps over it.
+                (
+                    bi,
+                    if self.tracking_on() {
+                        next_boundary(&text, off)
+                    } else {
+                        off
+                    },
+                ),
             ),
             "Delete" => match next_para(self) {
                 Some(_) => (
@@ -366,7 +397,7 @@ impl DocxState {
 
     /// The caret's paragraph (block index, clamped byte offset, plain text). Re-finds the block by
     /// id after undo/redo or structure edits, and falls back to the first paragraph.
-    fn caret_paragraph(&mut self) -> Option<(usize, usize, String)> {
+    pub(crate) fn caret_paragraph(&mut self) -> Option<(usize, usize, String)> {
         let edit = self.edit.as_mut()?;
         let blocks = &edit.session.host.blocks;
         let c = &edit.print.caret;
@@ -396,7 +427,7 @@ impl DocxState {
         Some((bi, off, text))
     }
 
-    fn set_caret(&mut self, bi: usize, off: usize) {
+    pub(crate) fn set_caret(&mut self, bi: usize, off: usize) {
         if let Some(edit) = self.edit.as_mut() {
             edit.set_caret_block(bi, off);
         }
@@ -515,6 +546,7 @@ impl DocxState {
         start: (&str, usize, usize),
         end: (&str, usize, usize),
     ) -> Option<serde_json::Value> {
+        self.stamp_track_date();
         let (bi1, off1) = self.view_to_block(start.0, start.1, start.2)?;
         let (bi2, off2) = self.view_to_block(end.0, end.1, end.2)?;
         // Normalise direction: from < to
@@ -697,9 +729,12 @@ impl DocxState {
         let bytes = self.save_bytes(original)?;
         let active = self.active;
         let zoom = self.zoom;
+        let review_mode = self.session.review_mode;
+        let review_markup = self.session.review_markup;
         let edit = self.edit.take();
         let typing = self.typing.take();
         let clip = self.text_clip.clone();
+        let author = self.review_author.clone();
         let opened = Self::open(&bytes);
         let mut next = match opened {
             Ok(state) => state,
@@ -714,9 +749,12 @@ impl DocxState {
         // using the edited bytes so the deferred load never fires with wrong bytes.
         // flush_pending_body is a no-op when body_truncated is already false.
         let _ = next.flush_pending_body(&bytes);
+        next.session.review_mode = review_mode;
+        next.session.review_markup = review_markup;
         next.edit = edit;
         next.typing = typing;
         next.text_clip = clip;
+        next.review_author = author;
         next.zoom = zoom;
         let n = next.page_count();
         if n > 0 {
@@ -942,6 +980,56 @@ impl DocxState {
                 RibbonItem {
                     id: "home.page-legal",
                     label: "Legal",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.view-all",
+                    label: "All Markup",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.view-simple",
+                    label: "Simple Markup",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.view-final",
+                    label: "No Markup",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.view-original",
+                    label: "Original",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.accept",
+                    label: "Accept",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.reject",
+                    label: "Reject",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.prev",
+                    label: "Previous Change",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.next",
+                    label: "Next Change",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.accept-all",
+                    label: "Accept All",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "review.reject-all",
+                    label: "Reject All",
                     enabled: true,
                 },
                 RibbonItem {

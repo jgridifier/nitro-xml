@@ -262,9 +262,24 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     const sheets = $(".sheets");
     if (sheets) {
       const left = sheets.scrollLeft;
-      sheets.innerHTML = tb.map((b, i) => `<button type="button" role="tab" data-g="${b.dataset.g}" aria-selected="${i === at}"${i === at ? ' aria-current="true"' : ""}>${esc(b.textContent)}</button>`).join("");
-      // Tab colours come from the file (`sheetPr/tabColor`); set through CSSOM so a strict CSP holds.
-      tb.forEach((b, i) => b.dataset.tc && sheets.children[i].style.setProperty("--tc", b.dataset.tc));
+      // Patch the tab buttons in place when the sheet list is unchanged: this runs on every sync, and replacing the
+      // buttons between a click and its dblclick (a switch re-renders) loses the dblclick's target, so
+      // double-click rename never opened (Firefox dispatches it to the strip, not the tab).
+      const kids = [...sheets.children];
+      if (kids.length === tb.length && kids.every((k, i) => k.dataset.g === tb[i].dataset.g)) {
+        kids.forEach((k, i) => {
+          if (k.textContent !== tb[i].textContent) k.textContent = tb[i].textContent;
+          k.setAttribute("aria-selected", String(i === at));
+          if (i === at) k.setAttribute("aria-current", "true");
+          else k.removeAttribute("aria-current");
+          if (tb[i].dataset.tc) k.style.setProperty("--tc", tb[i].dataset.tc);
+          else k.style.removeProperty("--tc");
+        });
+      } else {
+        sheets.innerHTML = tb.map((b, i) => `<button type="button" role="tab" data-g="${b.dataset.g}" aria-selected="${i === at}"${i === at ? ' aria-current="true"' : ""}>${esc(b.textContent)}</button>`).join("");
+        // Tab colours come from the file (`sheetPr/tabColor`); set through CSSOM so a strict CSP holds.
+        tb.forEach((b, i) => b.dataset.tc && sheets.children[i].style.setProperty("--tc", b.dataset.tc));
+      }
       sheets.parentElement.hidden = !tb.length;
       sheets.scrollLeft = left;
       sheetOverflow(); // buttons narrow the strip: settle that before scrolling the active tab in

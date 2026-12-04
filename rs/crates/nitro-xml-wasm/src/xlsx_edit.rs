@@ -118,15 +118,17 @@ impl XlsxState {
 
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
     fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
-        if self.grid_in_host {
-            return;
-        }
         let Some(edit) = self.edit.as_ref() else {
             return;
         };
         let host = edit.host();
-        // Styles stay small; SST / sheet grids must not be cloned per keystroke.
+        // Styles stay small; SST / sheet grids must not be cloned per keystroke. With the grid in
+        // the host the cells are already current, but a style interned by the edit (a new border,
+        // say) must still reach the painter's table or the cell paints with the default style.
         self.workbook.styles = host.workbook.styles.clone();
+        if self.grid_in_host {
+            return;
+        }
         self.workbook.active_sheet = host.workbook.active_sheet;
         let Some(host_sh) = host.sheets.get(sheet as usize) else {
             self.sync_model_from_edit();
@@ -239,6 +241,11 @@ impl XlsxState {
             ) {
                 // Fill writes every selected cell (and, for a one-line selection, the line it copies).
                 self.sync_model_from_edit();
+            } else if id.starts_with("home.border") {
+                // Borders draw on every cell of the selection (the engine caps it like other formats).
+                let coords = coords_for_style_range(&target.range)
+                    .unwrap_or_else(|| vec![(target.row, target.col)]);
+                self.sync_cells_from_edit(target.sheet, &coords);
             } else {
                 // Bold / number-format etc.: sync the active cell (selection), not the grid.
                 self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
@@ -300,7 +307,10 @@ impl XlsxState {
             } else {
                 self.sync_model_from_edit();
             }
-        } else if matches!(command.as_str(), "applyStyle" | "applyCellStyle") {
+        } else if matches!(
+            command.as_str(),
+            "applyStyle" | "applyCellStyle" | "applyBorders"
+        ) {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let range = args.get("range").and_then(|x| x.as_str()).unwrap_or("");
             if let Some(coords) = coords_for_style_range(range) {
@@ -911,6 +921,33 @@ mod tests {
             Some("G8"),
             "shell selection_ref must follow host nudge after commit"
         );
+    }
+
+    #[test]
+    fn catches_border_style_missing_from_the_painter_table_when_the_grid_is_in_the_host() {
+        // Catches: Home > Borders saving a border into the file but painting nothing, because the
+        // host-grid path never copied the freshly interned style to the viewer's style table.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes);
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        assert!(xlsx.grid_in_host, "precondition: grid lives in the host");
+        xlsx.apply_selection_ref("C3:D4").expect("C3:D4");
+        xlsx.dispatch_chrome("home.border-all").expect("borders");
+        let id = xlsx.edit.as_ref().expect("edit").host().sheets[0]
+            .cells
+            .iter()
+            .find(|c| c.row == 3 && c.col == 3)
+            .and_then(|c| c.style_id)
+            .expect("D4 styled");
+        let style = nitro_xml_xlsx::styles::style_at(&xlsx.workbook.styles, Some(id));
+        assert!(style.border.left.is_some() && style.border.bottom.is_some());
     }
 
     #[test]

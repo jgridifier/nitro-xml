@@ -89,6 +89,33 @@ const CF_PRESET_COMMANDS: &[&str] = &[
     "home.cf-icons-5quarters",
 ];
 
+/// Borders menu ids: `home.border-<preset>` draws that preset (see `edit::borders`).
+pub const BORDER_COMMANDS: &[&str] = &[
+    "home.border-all",
+    "home.border-outside",
+    "home.border-thick-outside",
+    "home.border-bottom",
+    "home.border-top",
+    "home.border-left",
+    "home.border-right",
+    "home.border-bottom-double",
+    "home.border-none",
+];
+
+/// The Borders button itself: repeats the last preset used.
+pub const BORDERS_BUTTON: &str = "home.borders";
+
+/// Border colour entries: they set the pen the presets draw with and edit nothing themselves.
+pub const BORDER_COLOR_COMMANDS: &[&str] = &[
+    "home.border-color:auto",
+    "home.border-color:FF0000",
+    "home.border-color:ED7D31",
+    "home.border-color:FFC000",
+    "home.border-color:00B050",
+    "home.border-color:0070C0",
+    "home.border-color:7030A0",
+];
+
 /// Ribbon / shortcut ids that correspond to cell, style, or sheet ops.
 pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
     match id {
@@ -184,6 +211,23 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             );
         }
         _ => {}
+    }
+
+    // `home.border-<preset>`: Excel's Borders menu. The session adds the pen colour (`color`).
+    if let (true, Some(preset)) = (
+        BORDER_COMMANDS.contains(&id),
+        id.strip_prefix("home.border-"),
+    ) {
+        return op(
+            "applyBorders",
+            json!({
+                "sheet": target.sheet,
+                "range": style_range(target),
+                "preset": preset,
+            }),
+            false,
+            "Borders",
+        );
     }
 
     let Some(patch) = style_patch(id, target, host) else {

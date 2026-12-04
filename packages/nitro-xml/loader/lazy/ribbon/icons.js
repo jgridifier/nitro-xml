@@ -5,6 +5,10 @@ import { ICONS as BASE } from "../embedded/icons.js";
 
 export const ICONS = {
   ...BASE,
+  borderAll: '<path d="M5 5h14v14H5z"/><path class="a" d="M12 5v14M5 12h14"/>',
+  borderNone: '<path d="M5 5h14v14H5z" stroke-dasharray="1.5 2.5"/>',
+  borderOutside: '<path class="a" d="M5 5h14v14H5z"/><path d="M12 8v8M8 12h8" stroke-dasharray="1.5 2"/>',
+  borderThick: '<path class="a" d="M5 5h14v14H5z" stroke-width="3"/>',
   alignLeft: '<path d="M4 4v16"/><path class="a" d="M7 7h12v4H7zM7 14h7v4H7z"/>',
   alignCenter: '<path d="M12 4v16"/><path class="a" d="M6 7h12v4H6zM8.5 14h7v4h-7z"/>',
   alignRight: '<path d="M20 4v16"/><path class="a" d="M5 7h12v4H5zM10 14h7v4h-7z"/>',

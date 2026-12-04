@@ -103,6 +103,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.g-h2 span{font-size:13px;font-weight:700}
 .rb.g-h3 span{font-size:12px;font-weight:700;font-style:italic}
 .rb.dd svg:last-child{width:12px;height:12px;stroke-width:2}
+.rb.dd[data-testid="ribbon-command-borders-menu"]>svg:first-child{display:none}
 .rb.sm.dd{padding:0 4px 0 5px;gap:2px;min-width:auto}
 .rb.sm.dd>span{font-size:11px}
 .rb.dd[aria-expanded=true]{background:var(--sel);border-color:var(--acc)}

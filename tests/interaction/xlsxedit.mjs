@@ -73,9 +73,86 @@ async function settledGrid(page) {
 	}
 	return geom(page);
 }
+/** Selects cols c0..c1 x rows r0..r1 by dragging, like a user. */
+async function dragSelect(page, g, [c0, r0], [c1, r1]) {
+	const a = at(g, c0, r0), b = at(g, c1, r1);
+	await page.mouse.move(a.x, a.y);
+	await page.mouse.down();
+	await page.mouse.move(b.x, b.y, { steps: 6 });
+	await page.mouse.up();
+	await sleep(page, 200);
+}
+/** Home > Borders caret, then a menu entry by name. */
+async function pickBorder(page, name) {
+	await page.getByTestId('ribbon-command-borders-menu').click();
+	await page.getByRole('menuitem', { name, exact: true }).click();
+	await sleep(page, 300);
+}
+/** The saved `<border>` element behind a cell (cell -> cellXfs xf -> borderId -> borders), '' when the cell has no style. */
+async function savedBorder(page, ref) {
+	const arr = await inEl(page, 'xlsx', async (el) => Array.from(await el.save()));
+	const z = zipEntries(Buffer.from(arr));
+	const styles = z['xl/styles.xml']().toString('utf8');
+	const sheet = Object.entries(z).find(([n]) => /^xl\/worksheets\/sheet1\.xml$/.test(n))[1]().toString('utf8');
+	const m = new RegExp(`<c r="${ref}"[^>]*?\\bs="(\\d+)"`).exec(sheet);
+	if (!m) return '';
+	const xfs = /<cellXfs[^>]*>([\s\S]*?)<\/cellXfs>/.exec(styles)[1].match(/<xf\b[^>]*?(?:\/>|>[\s\S]*?<\/xf>)/g);
+	const bid = /borderId="(\d+)"/.exec(xfs[Number(m[1])])?.[1];
+	const borders = /<borders[^>]*>([\s\S]*?)<\/borders>/.exec(styles)[1].match(/<border\b[^>]*?(?:\/>|>[\s\S]*?<\/border>)/g);
+	return bid === undefined ? '' : borders[Number(bid)];
+}
+/** Sides of a saved `<border>` that carry a line: e.g. "left top". */
+const lines = (xml) => ['left', 'right', 'top', 'bottom'].filter((k) => new RegExp(`<${k}\\b[^>]*style="`).test(xml)).join(' ');
+const SHOTS = process.env.BORDER_SHOTS || '';
+const shot = async (page, name) => {
+	if (!SHOTS) return false;
+	await sleep(page, 700);
+	await page.mouse.click(900, 650);
+	await sleep(page, 300);
+	await page.screenshot({ path: join(SHOTS, name) });
+	return true;
+};
 const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).first();
 
 const CHECKS = [
+	{
+		id: 'xlsx.ribbon-borders-all-outside-none-undo',
+		// Catches: the Home > Borders menu missing or dead, Outside Borders drawing the inner grid, All Borders only touching the active cell,
+		// No Border leaving lines behind, a border that never reaches styles.xml (borders + cellXfs), or one Undo not reverting a whole preset.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			await dragSelect(page, g, [1, 11], [3, 13]); // B12:D14 (below the sample's colour-scale block)
+			if ((await selection(page)) !== 'B12:D14') return `selection ${await selection(page)}, want B12:D14`;
+			await pickBorder(page, 'All Borders');
+			if (await shot(page, '01-all-borders.png')) await dragSelect(page, g, [1, 11], [3, 13]);
+			for (const ref of ['B12', 'C13', 'D14']) {
+				const got = lines(await savedBorder(page, ref));
+				if (got !== 'left right top bottom') return `All Borders: saved ${ref} has lines "${got}", want all four`;
+			}
+			if (await savedBorder(page, 'E12') !== '' && lines(await savedBorder(page, 'E12'))) return 'All Borders leaked outside the selection (E12)';
+			await ribbon(page, 'Undo').click();
+			await sleep(page, 300);
+			if (lines(await savedBorder(page, 'C13')) || lines(await savedBorder(page, 'B12'))) return 'one Undo should remove every border All Borders drew';
+			await pickBorder(page, 'Outside Borders');
+			if (await shot(page, '02-outside-borders.png')) await dragSelect(page, g, [1, 11], [3, 13]);
+			const want = { B12: 'left top', C12: 'top', D12: 'right top', B13: 'left', C13: '', D13: 'right', B14: 'left bottom', C14: 'bottom', D14: 'right bottom' };
+			for (const [ref, w] of Object.entries(want)) {
+				const got = lines(await savedBorder(page, ref));
+				if (got !== w) return `Outside Borders: saved ${ref} has lines "${got}", want "${w}"`;
+			}
+			await pickBorder(page, 'All Borders');
+			await pickBorder(page, 'No Border');
+			if (await shot(page, '03-no-border.png')) await dragSelect(page, g, [1, 11], [3, 13]);
+			for (const ref of Object.keys(want)) {
+				const got = lines(await savedBorder(page, ref));
+				if (got) return `No Border: saved ${ref} still has lines "${got}"`;
+			}
+			await ribbon(page, 'Undo').click();
+			await sleep(page, 300);
+			if (lines(await savedBorder(page, 'C13')) !== 'left right top bottom') return 'Undo of No Border should bring the All Borders grid back';
+			return null;
+		},
+	},
 	{
 		id: 'xlsx.ribbon-insert-delete-rows-columns',
 		// Catches: Insert/Delete rows and columns missing from the Excel ribbon (or dead), or acting on one line when several are selected.

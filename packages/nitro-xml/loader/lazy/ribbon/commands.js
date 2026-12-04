@@ -328,12 +328,36 @@ export const CF_PRESETS = [
   it("home.cf-clear-sheet", "condFormat", "Clear Rules from Entire Sheet"),
 ];
 
+/** Home > Borders: the face button repeats the last preset (Excel starts at Bottom Border); the caret lists the presets and the pen colour. */
+export const BORDER_MENU = [
+  it("home.border-bottom", "borderBottom", "Bottom Border"),
+  it("home.border-top", "borderTop", "Top Border"),
+  it("home.border-left", "borderLeft", "Left Border"),
+  it("home.border-right", "borderRight", "Right Border"),
+  it("home.border-none", "borderNone", "No Border"),
+  it("home.border-all", "borderAll", "All Borders"),
+  it("home.border-outside", "borderOutside", "Outside Borders"),
+  it("home.border-thick-outside", "borderThick", "Thick Outside Borders"),
+  it("home.border-bottom-double", "borderDouble", "Bottom Double Border"),
+  ...[
+    ["auto", "Automatic"],
+    ["FF0000", "Red"],
+    ["ED7D31", "Orange"],
+    ["FFC000", "Gold"],
+    ["00B050", "Green"],
+    ["0070C0", "Blue"],
+    ["7030A0", "Purple"],
+  ].map(([hex, name]) => it("home.border-color:" + hex, "borderAll", "Border colour: " + name)),
+];
+
+const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, none, colour", m: BORDER_MENU }];
+
 const XLSX_HOME = [
   { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")] },
   {
     g: "Font",
     rows: [
-      [it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 })],
+      [it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }), ...BORDERS],
       [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size")],
     ],
   },

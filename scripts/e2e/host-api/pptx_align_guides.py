@@ -64,7 +64,10 @@ def settle(page):
             return false;
         }
         const texts = root.querySelectorAll('.pptxv-text');
-        if (texts.length !== 7) return false;
+        if (texts.length !== 7) {
+            window.__alignStable = null;
+            return false;
+        }
         const rects = [...root.querySelectorAll('.pptxv-text, .pptx-sel, .pptx-guide, .pptx-gap')]
             .map(e => { const b = e.getBoundingClientRect();
                 return [b.x, b.y, b.width, b.height]; });

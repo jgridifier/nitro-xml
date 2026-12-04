@@ -1046,7 +1046,34 @@ impl XlsxState {
             .sheets
             .iter()
             .enumerate()
-            .filter_map(|(i, s)| Some((i as u32, self.tab_colors.get(&s.sheet_id)?.clone())))
+            .filter_map(|(i, s)| Some((i as u32, self.tab_color_of(s.sheet_id)?)))
+            .collect()
+    }
+
+    pub(crate) fn tab_colors_snapshot(&self) -> HashMap<u32, String> {
+        self.tab_colors.clone()
+    }
+
+    /// Tab colour of a sheet: this session's edit wins over the colour read at open.
+    fn tab_color_of(&self, sheet_id: u32) -> Option<String> {
+        match self
+            .edit
+            .as_ref()
+            .and_then(|e| e.host().tab_color_edits.get(&sheet_id))
+        {
+            Some(edited) => edited.as_ref().map(|c| format!("#{c}")),
+            None => self.tab_colors.get(&sheet_id).cloned(),
+        }
+    }
+
+    /// Hidden sheets `(workbook index, name)` for the tab bar's Unhide list.
+    pub fn hidden_sheets(&self) -> Vec<(u32, String)> {
+        self.workbook
+            .sheets
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.state != nitro_xml_xlsx::model::SheetState::Visible)
+            .map(|(i, s)| (i as u32, s.name.clone()))
             .collect()
     }
 
@@ -1057,9 +1084,9 @@ impl XlsxState {
                 let color = sheet
                     .get("sheetId")
                     .and_then(Value::as_u64)
-                    .and_then(|id| self.tab_colors.get(&(id as u32)));
+                    .and_then(|id| self.tab_color_of(id as u32));
                 if let Some(color) = color {
-                    sheet["tabColor"] = Value::String(color.clone());
+                    sheet["tabColor"] = Value::String(color);
                 }
             }
         }

@@ -8,7 +8,9 @@ import { MANIFEST } from "../lazy/embedded/manifest.js";
 import { trackDirty } from "../lazy/ribbon/dirty.js";
 
 const enginePath = fileURLToPath(new URL("../../../../rs/crates/nitro-xml-xlsx/src/editor/commands.rs", import.meta.url));
-const engine = readFileSync(enginePath, "utf8");
+// Fill / font colour apply the last-used colour in the wasm xlsx dispatcher, not in the shared command map.
+const wasmPath = fileURLToPath(new URL("../../../../rs/crates/nitro-xml-wasm/src/xlsx_edit.rs", import.meta.url));
+const engine = readFileSync(enginePath, "utf8") + readFileSync(wasmPath, "utf8");
 const ids = (tabs) =>
   Object.values(tabs)
     .flat()

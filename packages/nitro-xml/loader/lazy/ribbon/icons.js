@@ -5,6 +5,9 @@ import { ICONS as BASE } from "../embedded/icons.js";
 
 export const ICONS = {
   ...BASE,
+  fillColor: '<path d="M6 11l6-6 6 6-6 6z"/><path class="a" d="M4 20h16"/>',
+  fontColor: '<path d="M8 16l4-10 4 10M9.5 12h5"/><path class="a" d="M5 20h14"/>',
+  mergeCenter: '<path d="M4 6h16v12H4z"/><path class="a" d="M8 12h8M10 10l-2 2 2 2M14 10l2 2-2 2"/>',
   alignLeft: '<path d="M4 4v16"/><path class="a" d="M7 7h12v4H7zM7 14h7v4H7z"/>',
   alignCenter: '<path d="M12 4v16"/><path class="a" d="M6 7h12v4H6zM8.5 14h7v4h-7z"/>',
   alignRight: '<path d="M20 4v16"/><path class="a" d="M5 7h12v4H5zM10 14h7v4h-7z"/>',
@@ -29,6 +32,7 @@ export const ICONS = {
   slides: '<rect x="3" y="5" width="14" height="10" rx="1.5"/><path class="a" d="M7 19h14V9"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path class="a" d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M5 5l1.8 1.8M17.2 17.2L19 19M19 5l-1.8 1.8M6.8 17.2L5 19"/>',
   moon: '<path class="a" d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
   chevL: '<path d="M15 6l-6 6 6 6"/>',
   chevR: '<path d="M9 6l6 6-6 6"/>',
   chevUp: '<path d="M6 15l6-6 6 6"/>',

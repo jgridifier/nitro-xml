@@ -49,6 +49,15 @@ const until = async (page, fn, ms = 3000) => {
 	return v;
 };
 
+/** Text of the in-cell editor(s), '' while no cell is being edited. */
+const editorText = (page) => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit')].map((e) => e.textContent).join('|'));
+/**
+ * Resolves once the in-cell editor shows `want`: the engine has processed the double-click's F2 and loaded the
+ * cell's existing text. The loader sends F2 to the worker asynchronously, so a key typed right after
+ * dblclick() can otherwise reach the engine first and start a replace-edit.
+ */
+const waitEditing = (page, want) => until(page, async () => (await editorText(page)) === want, 5000);
+
 /** The first keystroke mounts the formula bar and shifts the grid; prime it, then return the settled geometry. */
 async function settledGrid(page) {
 	const g0 = await geom(page);
@@ -363,7 +372,7 @@ const CHECKS = [
 			const c = at(g, 0, 1);
 			const orig = (await text(page, c)).split('|')[0];
 			await page.mouse.dblclick(c.x, c.y);
-			await sleep(page, 300);
+			if (!(await waitEditing(page, orig))) return `double-click did not open the in-cell editor on "${orig}": editor shows "${await editorText(page)}"`;
 			await page.keyboard.type('Z');
 			await page.keyboard.press('Enter');
 			if (!(await until(page, async () => (await text(page, c)).includes(orig + 'Z')))) return `"${orig}" -> "${await text(page, c)}", want "${orig}Z"`;
@@ -371,10 +380,11 @@ const CHECKS = [
 			const d = at(g, 0, 2);
 			const origD = await text(page, d);
 			await page.mouse.dblclick(d.x, d.y);
-			await sleep(page, 300);
+			if (!(await waitEditing(page, origD.split('|')[0]))) return `double-click did not open the in-cell editor on "${origD}": editor shows "${await editorText(page)}"`;
 			await page.keyboard.type('QQ');
+			if (!(await waitEditing(page, origD.split('|')[0] + 'QQ'))) return `typed QQ not shown in the editor: "${await editorText(page)}"`;
 			await page.keyboard.press('Escape');
-			await sleep(page, 400);
+			if (!(await until(page, async () => (await editorText(page)) === ''))) return `Escape left the in-cell editor open: "${await editorText(page)}"`;
 			return (await text(page, d)) === origD ? null : `Escape after dblclick-edit changed "${origD}" to "${await text(page, d)}"`;
 		},
 	},
@@ -451,8 +461,14 @@ const CHECKS = [
 			await page.mouse.click(target.x, target.y);
 			await sleep(page, 200);
 			await page.keyboard.type('=su');
-			const names = await until(page, async () => { const l = await list(); return l.length ? l : null; });
-			if (!names || !['SUM', 'SUMIF', 'SUMPRODUCT'].every((n) => names.includes(n))) return `list for =su is ${JSON.stringify(names)}, want SUM, SUMIF, SUMPRODUCT`;
+			// Keys reach the engine one at a time, so the list is first drawn for "=s" (SCAN, SEARCH, ...) and only
+			// later for "=su": wait for the list that belongs to the full prefix, not for any non-empty list.
+			const names = await until(page, async () => {
+				if ((await editing()) !== '=su') return null;
+				const l = await list();
+				return ['SUM', 'SUMIF', 'SUMPRODUCT'].every((n) => l.includes(n)) ? l : null;
+			});
+			if (!names) return `editor shows "${await editing()}", list for =su is ${JSON.stringify(await list())}, want SUM, SUMIF, SUMPRODUCT`;
 			await page.keyboard.press('ArrowDown');
 			const selected = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit-sel')].map((e) => e.textContent).join('|'));
 			const sel = await until(page, async () => (await selected()) === names[1] && names[1]) || await selected();
@@ -560,11 +576,12 @@ const CHECKS = [
 					const c = sr.elementsFromPoint(q.x, q.y).find((e) => e.classList.contains('xg-c'));
 					return c ? getComputedStyle(c).backgroundColor : null;
 				}, p);
-			const click = (id) => inEl(page, 'xlsx', (el, sr, i) => { sr.querySelector(`button[data-g="${i}"]`)?.click(); }, id);
+			// The visible ribbon buttons (the demo's own Home tab), driven by real clicks.
+			const click = (name) => ribbon(page, name).click();
 			const c1 = at(g, 3, 12), c2 = at(g, 4, 12); // below the fixture's conditional-format band
 			await page.mouse.click(c1.x, c1.y);
 			const before = await bg(c1);
-			await click('home.fill-color');
+			await click('Fill color');
 			if (!(await until(page, async () => (await bg(c1)) === 'rgb(255, 255, 0)'))) return `fill colour: D13 background "${await bg(c1)}" (was "${before}"), want rgb(255, 255, 0)`;
 			if (!(await savedContains(page, 'xlsx', 'FFFFFF00'))) return 'saved styles.xml missing the yellow fill';
 			await page.keyboard.press('Control+z');
@@ -574,7 +591,7 @@ const CHECKS = [
 			await page.mouse.down();
 			await page.mouse.move(c2.x, c2.y, { steps: 4 });
 			await page.mouse.up();
-			await click('home.merge-center');
+			await click('Merge & Center');
 			if (!(await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"'))) return 'saved sheet XML missing <mergeCell ref="D13:E13">';
 			await page.keyboard.press('Control+z');
 			await sleep(page, 400);

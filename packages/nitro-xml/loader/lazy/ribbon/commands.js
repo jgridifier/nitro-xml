@@ -357,14 +357,14 @@ const XLSX_HOME = [
     g: "Font",
     rows: [
       [it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 })],
-      [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size")],
+      [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size"), it("home.fill-color", "fillColor", "Fill color", "Fill color"), it("home.font-color", "fontColor", "Font color", "Font color")],
     ],
   },
   {
     g: "Alignment",
     rows: [
       [it("home.align-top", "top", "Top align"), it("home.align-middle", "middle", "Middle align"), it("home.align-bottom", "bottom", "Bottom align"), it("home.wrap-text", "wrap", "Wrap text")],
-      [it("home.align-left", "left", "Align left"), it("home.align-center", "center", "Center"), it("home.align-right", "right", "Align right")],
+      [it("home.align-left", "left", "Align left"), it("home.align-center", "center", "Center"), it("home.align-right", "right", "Align right"), it("home.merge-center", "mergeCenter", "Merge & Center", "Merge & Center")],
     ],
   },
   {
@@ -385,9 +385,29 @@ const XLSX_HOME = [
     ],
   },
   { g: "Sheets", big: [it("sheet.insert", "sheetAdd", "Insert sheet"), it("sheet.delete", "sheetDel", "Delete sheet")] },
-  { g: "Editing", big: [it("home.clear-contents", "clear", "Clear", "Clear contents"), find.big[0]] },
+  {
+    g: "Editing",
+    big: [
+      menu("sum", "AutoSum", [
+        it("home.autosum", "sum", "Sum", "Sum (Alt+=)"),
+        it("home.autosum-average", "sum", "Average"),
+        it("home.autosum-count", "sum", "Count Numbers"),
+        it("home.autosum-max", "sum", "Max"),
+        it("home.autosum-min", "sum", "Min"),
+      ], "AutoSum (Alt+=)"),
+      it("home.clear-contents", "clear", "Clear", "Clear contents"),
+      find.big[0],
+    ],
+  },
 ];
 
+const slideShow = {
+  g: "Start Slide Show",
+  big: [
+    { i: "slideShowStart", l: "From Beginning", t: "Start the slide show from the first slide (F5)", ss: "begin" },
+    { i: "slideShowCurrent", l: "From Current Slide", t: "Start the slide show from the current slide (Shift+F5)", ss: "current" },
+  ],
+};
 /**
  * @param {'xlsx'|'docx'|'pptx'} format
  * @param {string} unit  Sheet | Page | Slide
@@ -535,6 +555,7 @@ export function tabsFor(format, unit, edit) {
               ],
             }
           : viewOnly;
+  if (format === "pptx") tabs["Slide Show"] = [slideShow];
   tabs.View = view(format, edit);
   // Give every control a stable key; groups normalise to { big, rows } lists.
   let n = 0;

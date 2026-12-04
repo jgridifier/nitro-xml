@@ -83,6 +83,29 @@ const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).f
 
 const CHECKS = [
 	{
+		id: 'xlsx.autosum-alt-equals-and-menu',
+		// Catches: Alt+= and the AutoSum menu doing nothing, summing past a blank, or needing two undos (issue #613).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const click = async (c, r) => { const p = at(g, c, r); await page.mouse.click(p.x, p.y); await sleep(page, 150); };
+			const put = async (c, r, v) => { await click(c, r); await page.keyboard.type(v); await page.keyboard.press('Enter'); };
+			// Column B (overwritten): 5, text stops the run, then 10, 20, 30.
+			await put(1, 1, '5'); await put(1, 2, 'stop');
+			await put(1, 3, '10'); await put(1, 4, '20'); await put(1, 5, '30');
+			await click(1, 6);
+			await page.keyboard.press('Alt+=');
+			const sum = at(g, 1, 6);
+			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank)`;
+			await page.keyboard.press('Control+z');
+			if (!(await until(page, async () => !(await text(page, sum)).includes('60')))) return 'one Ctrl+Z did not remove the AutoSum total';
+			await click(1, 6);
+			await ribbon(page, 'AutoSum').click();
+			await page.getByRole('menuitem', { name: 'Average', exact: true }).click();
+			if (!(await until(page, async () => (await text(page, sum)).includes('20')))) return `AutoSum > Average gave "${await text(page, sum)}", want 20`;
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.ribbon-insert-delete-rows-columns',
 		// Catches: Insert/Delete rows and columns missing from the Excel ribbon (or dead), or acting on one line when several are selected.
 		fn: async (page) => {
@@ -568,6 +591,40 @@ const CHECKS = [
 			await ribbon(page, 'Undo').click();
 			if (!(await until(page, async () => (await text(page, c(12))) === o12 && (await text(page, c(13))) === o13))) return `one Undo left filled cells: "${await text(page, c(12))}","${await text(page, c(13))}", want "${o12}","${o13}"`;
 			if ((await text(page, c(11))) !== '3') return 'undo removed the source cells too';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.ribbon-fill-font-merge',
+		// Catches: Fill Color / Font Color / Merge & Center ribbon buttons dead (no style written, no repaint),
+		// merge not collapsing to one painted cell, or Ctrl+Z not restoring fill and merge (#617).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const bg = (p) =>
+				inEl(page, 'xlsx', (el, sr, q) => {
+					const c = sr.elementsFromPoint(q.x, q.y).find((e) => e.classList.contains('xg-c'));
+					return c ? getComputedStyle(c).backgroundColor : null;
+				}, p);
+			// The visible ribbon buttons (the demo's own Home tab), driven by real clicks.
+			const click = (name) => ribbon(page, name).click();
+			const c1 = at(g, 3, 12), c2 = at(g, 4, 12); // below the fixture's conditional-format band
+			await page.mouse.click(c1.x, c1.y);
+			const before = await bg(c1);
+			await click('Fill color');
+			if (!(await until(page, async () => (await bg(c1)) === 'rgb(255, 255, 0)'))) return `fill colour: D13 background "${await bg(c1)}" (was "${before}"), want rgb(255, 255, 0)`;
+			if (!(await savedContains(page, 'xlsx', 'FFFFFF00'))) return 'saved styles.xml missing the yellow fill';
+			await page.keyboard.press('Control+z');
+			if (!(await until(page, async () => (await bg(c1)) === before))) return `undo fill: D13 background "${await bg(c1)}", want "${before}"`;
+			// Merge & Center D13:E13 then undo.
+			await page.mouse.move(c1.x, c1.y);
+			await page.mouse.down();
+			await page.mouse.move(c2.x, c2.y, { steps: 4 });
+			await page.mouse.up();
+			await click('Merge & Center');
+			if (!(await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"'))) return 'saved sheet XML missing <mergeCell ref="D13:E13">';
+			await page.keyboard.press('Control+z');
+			await sleep(page, 400);
+			if (await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"')) return 'undo did not remove the D13:E13 merge';
 			return null;
 		},
 	},

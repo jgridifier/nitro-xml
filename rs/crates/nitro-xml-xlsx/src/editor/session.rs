@@ -12,8 +12,8 @@ use std::sync::Mutex;
 
 use crate::address::{format_address, format_range};
 use crate::edit::{
-    fill_area, register_cell_commands, register_fill_commands, register_shift_commands,
-    register_structure_commands, XlsxHost,
+    fill_area, register_cell_commands, register_fill_commands, register_merge_commands,
+    register_shift_commands, register_structure_commands, XlsxHost,
 };
 use crate::model::CellAddress;
 use crate::write::save_xlsx;
@@ -62,6 +62,7 @@ impl EditorSession {
         register_fill_commands(&mut registry);
         register_structure_commands(&mut registry);
         register_shift_commands(&mut registry);
+        register_merge_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -203,6 +204,8 @@ impl EditorSession {
                 | "deleteRows"
                 | "insertColumns"
                 | "deleteColumns"
+                | "mergeCells"
+                | "unmerge"
         );
         self.apply_op(id, args, id, structure)
     }
@@ -781,6 +784,43 @@ mod tests {
         session.dispatch_chrome("edit.undo", &target).unwrap();
         assert_eq!(text(&session, 6, 21), "");
         assert_eq!(text(&session, 5, 21), "42");
+    }
+
+    #[test]
+    fn autosum_guesses_the_run_above_then_left_stops_at_blank_and_text_and_undoes_in_one_step() {
+        // Catches: AutoSum summing past a blank or a text header, ignoring the left fallback, or
+        // needing several undo steps for a block of column totals.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let set = |s: &mut EditorSession, r: u32, c: u32, t: &str| {
+            s.apply_raw("setCellInput", json!({"sheet":0,"row":r,"col":c,"text":t}))
+                .unwrap();
+        };
+        // Column X (23): header, 1, 2, blank, 3, 4, 5 then the target row 20.
+        set(&mut session, 10, 23, "Header");
+        for (i, v) in ["1", "2", "", "3", "4", "5"].iter().enumerate() {
+            set(&mut session, 11 + i as u32, 23, v);
+        }
+        let t = SelectionTarget::cell(0, 17, 23);
+        session.dispatch_chrome("home.autosum", &t).unwrap();
+        assert_eq!(session.input_text(0, 17, 23), "=SUM(X15:X17)");
+        // Left fallback: nothing above Y1 (row 0), numbers to its left.
+        set(&mut session, 40, 24, "7");
+        set(&mut session, 40, 25, "9");
+        let t = SelectionTarget::cell(0, 40, 26);
+        session.dispatch_chrome("home.autosum-max", &t).unwrap();
+        assert_eq!(session.input_text(0, 40, 26), "=MAX(Y41:Z41)");
+        // Block: totals in the row below for every column, one undo step.
+        let mut block = SelectionTarget::cell(0, 11, 23);
+        block.range = "X12:Y17".into();
+        session
+            .dispatch_chrome("home.autosum-count", &block)
+            .unwrap();
+        assert_eq!(session.input_text(0, 17, 23), "=COUNT(X12:X17)");
+        assert_eq!(session.input_text(0, 17, 24), "=COUNT(Y12:Y17)");
+        session.dispatch_chrome("edit.undo", &block).unwrap();
+        assert_eq!(session.input_text(0, 17, 24), "");
+        assert_eq!(session.input_text(0, 17, 23), "=SUM(X15:X17)");
     }
 
     #[test]

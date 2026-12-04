@@ -688,12 +688,13 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
         Command::stub("addShape", "addShape").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;
-            let shape_type = arg_str(args, "shapeType")?;
-            if !crate::render::is_known_preset(shape_type) {
-                return Err(EditError::InvalidScript {
-                    message: format!("addShape unknown shapeType \"{shape_type}\""),
-                });
-            }
+            let requested = arg_str(args, "shapeType")?;
+            // Write the table spelling so "HEART" is saved as a:prstGeom/@prst="heart".
+            let shape_type = crate::render::canonical_preset(requested).ok_or_else(|| {
+                EditError::InvalidScript {
+                    message: format!("addShape unknown shapeType \"{requested}\""),
+                }
+            })?;
             let x = arg_f64_opt(args, "x").ok_or_else(|| EditError::Other {
                 message: "addShape missing x".into(),
             })?;

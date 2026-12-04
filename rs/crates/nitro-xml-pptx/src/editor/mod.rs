@@ -430,10 +430,14 @@ mod tests {
     #[test]
     fn catches_insert_shape_preset_lost_on_save_and_reopen() {
         // Catches: an Insert > Shape preset (rtTriangle, wedgeRectCallout, star5...) written to the slide
-        // but not carried through save and reopen as its a:prstGeom/@prst.
+        // but not carried through save and reopen as its a:prstGeom/@prst, or a non-canonical
+        // spelling ("HEART") saved verbatim instead of as the table name "heart".
         use crate::edit::shapes::INSERTABLE_SHAPE_PRESETS;
         let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
         let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        editor
+            .dispatch_command("insert.shape", &json!({ "shapeType": "HEART" }))
+            .expect("HEART");
         for preset in INSERTABLE_SHAPE_PRESETS {
             editor
                 .dispatch_command("insert.shape", &json!({ "shapeType": preset }))
@@ -450,6 +454,10 @@ mod tests {
         for (got, want) in tail.iter().zip(INSERTABLE_SHAPE_PRESETS) {
             assert_eq!(*got, Some(want));
         }
+        assert_eq!(
+            types[types.len() - INSERTABLE_SHAPE_PRESETS.len() - 1],
+            Some("heart")
+        );
     }
 
     #[test]

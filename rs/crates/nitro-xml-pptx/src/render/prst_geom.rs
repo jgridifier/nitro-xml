@@ -3,7 +3,7 @@
 // src/core/pptx/core/geometry/shape-geometry.ts, src/core/geometry/preset-clip-paths-core.ts;
 // changes listed in PROVENANCE.md.
 
-use nitro_xml_opc::drawingml::{evaluate_preset_shape, lookup_preset_shape};
+use nitro_xml_opc::drawingml::{canonical_preset_name, evaluate_preset_shape};
 
 use super::context::{PaintContext, StringIntern};
 use super::dom::set_style;
@@ -11,10 +11,10 @@ use super::dom::set_style;
 /// OOXML default `roundRect` adjustment (16667 / 50000).
 const ROUND_RECT_DEFAULT_ADJ: f64 = 16667.0 / 50000.0;
 
-/// True when `name` is a preset `evaluate_preset_shape` can draw. Uses the same table lookup,
-/// so a name accepted here always has renderer geometry.
-pub fn is_known_preset(name: &str) -> bool {
-    lookup_preset_shape(name).is_some()
+/// Canonical OOXML preset name (table spelling) for `name`, or `None` if `evaluate_preset_shape`
+/// has no geometry for it. Same lookup as the renderer, so the result always has geometry.
+pub fn canonical_preset(name: &str) -> Option<&'static str> {
+    canonical_preset_name(name)
 }
 
 const MIN_ROUND_RECT_RADIUS_PX: f64 = 0.01;

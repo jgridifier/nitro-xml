@@ -29,7 +29,7 @@ mod picture;
 mod placeholder;
 mod print;
 mod prst_geom;
-pub(crate) use prst_geom::is_known_preset;
+pub(crate) use prst_geom::canonical_preset;
 mod raster_export;
 mod selection;
 mod shape;

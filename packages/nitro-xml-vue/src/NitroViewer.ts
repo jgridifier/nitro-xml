@@ -2,7 +2,7 @@
 // Thin Vue 3 adapter: maps props/events onto <nitro-xlsx|docx|pptx>. No document logic.
 import { defineComponent, h, onBeforeUnmount, onMounted, ref, watch, type PropType } from "vue";
 
-export type NitroViewerMode = "embedded" | "full";
+export type NitroViewerMode = "embedded" | "full" | "view";
 export type NitroViewerSrc = ArrayBuffer | Uint8Array | Blob | File | string;
 type NitroError = Error & { code?: string; limit?: number; actual?: number; part?: string };
 type Theme = import("nitro-xml/loader").NitroTheme;
@@ -53,6 +53,10 @@ const TAGS: Record<string, string> = {
   pptx: "nitro-pptx", pptm: "nitro-pptx", potx: "nitro-pptx", potm: "nitro-pptx",
 };
 
+// `view-actions` is a comma list; an array from the caller is joined with `,`.
+const viewActionsAttr = (actions: string | string[]): string =>
+  typeof actions === "string" ? actions : actions.join(",");
+
 const nameOf = (src: NitroViewerSrc, fileName?: string): string =>
   fileName ||
   (typeof src === "string" ? src.split(/[?#]/)[0]!.split("/").pop() : (src as File).name) ||
@@ -70,8 +74,11 @@ export const NitroViewer = defineComponent({
   name: "NitroViewer",
   props: {
     src: { type: [String, Object] as PropType<NitroViewerSrc | null>, default: null },
+    // Also the `file-name` attribute shown in `mode="view"`.
     fileName: { type: String, default: undefined },
     editable: { type: Boolean, default: false },
+    // `mode="view"` only: overflow menu actions; arrays are joined with `,`.
+    viewActions: { type: [String, Array] as PropType<string | string[]>, default: undefined },
     mode: { type: String as PropType<NitroViewerMode>, default: "embedded" },
     theme: { type: [String, Object] as PropType<Theme>, default: undefined },
     // Word editor squiggles; `false` disables them and never loads the dictionary.
@@ -81,6 +88,8 @@ export const NitroViewer = defineComponent({
   },
   emits: [
     "ready", "progress", "load", "slide-show", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change",
+    // `mode="view"`: "Open in editor" was chosen.
+    "request-edit",
     // Dormant until the element ships `nitro-command` (#590).
     "command",
   ],
@@ -127,8 +136,10 @@ export const NitroViewer = defineComponent({
         const tag = TAGS[name.slice(name.lastIndexOf(".") + 1).toLowerCase()];
         if (!tag) throw fail("NITRO_UNSUPPORTED_FORMAT", `unsupported format: ${name || "(no name)"}`);
         const node = document.createElement(tag) as NitroEl;
-        node.setAttribute("mode", props.mode === "full" ? "full" : "embedded");
+        node.setAttribute("mode", props.mode === "full" || props.mode === "view" ? props.mode : "embedded");
         node.setAttribute("readonly", props.editable ? "false" : "true");
+        if (props.fileName) node.setAttribute("file-name", props.fileName);
+        if (props.viewActions !== undefined) node.setAttribute("view-actions", viewActionsAttr(props.viewActions));
         if (props.theme !== undefined) node.theme = props.theme;
         if (!props.spellcheck) node.setAttribute("spellcheck", "false");
         if (props.spellchecker) node.spellchecker = props.spellchecker;
@@ -145,6 +156,7 @@ export const NitroViewer = defineComponent({
         node.addEventListener("nitro-spell-add", (ev) => emit("spell-add", (ev as CustomEvent).detail));
         node.addEventListener("nitro-mode", (ev) => emit("mode-change", (ev as CustomEvent).detail));
         node.addEventListener("nitro-command", (ev) => emit("command", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-request-edit", () => emit("request-edit", node));
         wrap.replaceChildren(node);
         el = node;
         if (typeof src === "string") await node.loadUrl(src);
@@ -166,6 +178,11 @@ export const NitroViewer = defineComponent({
     });
     watch(() => props.theme, (v) => {
       if (el && v !== undefined) el.theme = v;
+    });
+    watch(() => props.viewActions, (v) => {
+      if (!el) return;
+      if (v === undefined) el.removeAttribute("view-actions");
+      else el.setAttribute("view-actions", viewActionsAttr(v));
     });
 
     watch(() => props.spellcheck, (v) => {

@@ -2,7 +2,7 @@
 import { attachHyperlinks } from "./hyperlink.js";
 import { attachTestIds } from "./testids.js";
 const RESIZE = 6; // EventKind.Resize
-export function attach(el) {
+export async function attach(el) {
   // The element's ResizeObserver ignores sizes seen before `_d` exists, so docx fit-width/-page
   // would not know the surface size of a freshly opened document until the next real resize.
   if (el.localName === "nitro-docx" && el._d && el._v) {
@@ -11,6 +11,7 @@ export function attach(el) {
   attachHyperlinks(el);
   el._testIdsOff?.();
   el._testIdsOff = attachTestIds(el.shadowRoot, el.localName.slice(6));
-  import("./s.js").then((m) => m.attach(el)).catch(() => {});
-  if (!el._readonly) import("./input-proxy.js").then((m) => m.attach(el)).catch(() => {});
+  await (await import("./s.js")).attach(el);
+  if (el.localName === "nitro-xlsx") await (await import("./xlsx-selection.js")).attach(el);
+  if (!el._readonly) await (await import("./input-proxy.js")).attach(el);
 }

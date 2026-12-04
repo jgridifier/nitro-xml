@@ -36,6 +36,8 @@ pub struct DocxState {
     pub(crate) typing: Option<crate::docx_edit::Typing>,
     /// Plain text captured by home.copy / home.cut for a later home.paste.
     pub(crate) text_clip: String,
+    /// Author for tracked changes (host-settable, #628).
+    pub(crate) review_author: String,
     /// What the last frame painted; lets a viewer skip repainting an unchanged, still-growing layout.
     painted: Option<PaintStamp>,
     /// The full body replaced the first-view model: shell diagnostics still need a resync.
@@ -71,6 +73,7 @@ impl DocxState {
             pending_body_complete,
             typing: None,
             text_clip: String::new(),
+            review_author: String::new(),
             painted: None,
             pending_resync: false,
         })

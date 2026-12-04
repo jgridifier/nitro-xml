@@ -448,6 +448,24 @@ per-sheet `showGridLines` / `showRowColHeaders` flags and goes through Undo. In 
 `<NitroViewer gridlines="hide" />`; `applyEdit({ command: "setSheetView", sheet: 0, showGridLines: false, showHeaders: false })`
 sets the saved flags from code.
 
+### Authenticated document URLs
+
+`loadUrl(url, { headers })` adds headers to every request; `headers` may be a function
+called per request. `loadUrl(url, { fetch: (url, init) => Response })` replaces `fetch`
+(the hook receives the `init` Nitro built, including any `Range` header). In React pass
+`headers` / `fetch` props next to a URL `file` (changing them does not reopen).
+A throwing hook rejects the open with `code: "request_hook_failed"` and the thrown error
+as `cause`; credentials are never logged or placed in Nitro error messages. Token
+refresh is the host's job.
+
+Cross-origin document URLs (an API host, S3 or a range-capable CDN) need that origin in
+`connect-src` (otherwise `default-src 'self'` blocks the fetch), and the server must
+answer CORS preflight for the `Authorization`/`Range` headers you send:
+
+```http
+Content-Security-Policy: ...; connect-src 'self' https://docs.example.com
+```
+
 ### Stable `data-testid` contract
 
 These attributes add no visible UI. Additions are compatible; renames/removals

@@ -22,6 +22,10 @@ export type NitroViewerProps = {
   /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
   theme?: NitroTheme;
   mode?: NitroViewerMode;
+  /** URL `file` only: headers for every request (or a per-request function). Changing it does not reopen. */
+  headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
+  /** URL `file` only: replaces `fetch` for every request. A throwing hook rejects with `code: "request_hook_failed"` and `cause`. */
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
   /** Spelling squiggles in the Word editor. `false` turns them off and never loads the dictionary. Default on. */
   spellcheck?: boolean;
   /** Excel sheets: `"hide"` paints no gridlines, `"show"` forces them on; unset follows each sheet's View setting. View-only (never saved); toggles live. */
@@ -124,9 +128,10 @@ async function bytesFromFile(
   file: NonNullable<NitroViewerProps["file"]>,
   fileName: string | undefined,
   checkSize: (size: number) => void,
+  request?: (url: string, init?: RequestInit) => Promise<Response>,
 ): Promise<{ bytes: ArrayBuffer; name: string }> {
   if (typeof file === "string") {
-    const res = await fetch(file);
+    const res = await (request ?? fetch)(file);
     if (!res.ok) throw new Error(`fetch failed: ${res.status}`);
     checkSize(Number(res.headers.get("content-length")));
     const name =
@@ -162,6 +167,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       editable = false,
       theme,
       mode = "embedded",
+      headers,
+      fetch: fetchHook,
       spellcheck,
       spellchecker,
       gridlines,
@@ -189,6 +196,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const onChangeRef = useRef(onChange);
     const onEditRef = useRef(onEdit);
     const onErrorRef = useRef(onError);
+    const hookRef = useRef({ headers, fetch: fetchHook });
+    hookRef.current = { headers, fetch: fetchHook };
     onEditRef.current = onEdit;
     const onDirtyChangeRef = useRef(onDirtyChange);
     const onHyperlinkRef = useRef(onHyperlink);
@@ -250,8 +259,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         get element() {
           return elRef.current;
         },
-        save: () => call("save"),
-        saveAs: () => call("saveAs"),
+        save: async () => call("save"),
+        saveAs: async () => call("saveAs"),
         getSelection: () => call("getSelection"),
         getPosition: () => call("getPosition"),
         setPosition: (pos) => call("setPosition", pos),
@@ -343,7 +352,12 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         loader.defineNitroDocx();
         loader.defineNitroPptx();
 
-        const { bytes, name } = await bytesFromFile(file, fileName, loader.checkInputSize);
+        let request: ((url: string, init?: RequestInit) => Promise<Response>) | undefined;
+        if (typeof file === "string" && (hookRef.current.headers || hookRef.current.fetch)) {
+          const { makeRequest } = await import("nitro-xml/loader/lazy/request.js");
+          request = makeRequest(hookRef.current);
+        }
+        const { bytes, name } = await bytesFromFile(file, fileName, loader.checkInputSize, request);
         if (cancelled) return;
 
         const tag = tagForName(name);

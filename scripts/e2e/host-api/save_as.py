@@ -95,8 +95,24 @@ def run():
                         page.wait_for_function(
                             "() => { const r = document.querySelector('#viewer')._r?.querySelector('.xg-root')?.getBoundingClientRect(); return !!r && r.width > 200 && r.height > 100; }",
                             timeout=15000)
-                        point = page.locator('#viewer .xg-root').bounding_box()
-                        page.mouse.click(point['x'] + 129, point['y'] + 50)
+                        # Every painted frame rebuilds the grid DOM, so a click can land on a node that is
+                        # being replaced. Click until the editor input has focus, then type.
+                        focus_js = "() => { const el = document.querySelector('#viewer'); return document.activeElement === el && !!el.shadowRoot.activeElement?.matches('.nxp'); }"
+                        for _ in range(5):
+                            point = page.evaluate("""() => {
+                                const r = document.querySelector('#viewer').shadowRoot.querySelector('.xg-root')?.getBoundingClientRect();
+                                return r && r.width > 0 && r.height > 0 ? {x: r.x, y: r.y} : null;
+                            }""")
+                            if not point:
+                                page.wait_for_timeout(200)
+                                continue
+                            page.mouse.click(point['x'] + 129, point['y'] + 50)
+                            try:
+                                page.wait_for_function(focus_js, timeout=2000)
+                                break
+                            except Exception:
+                                pass
+                        assert page.evaluate(focus_js), 'click never focused the cell editor input'
                         page.keyboard.type('SaveAsPending756')
                         page.wait_for_timeout(500)
                         def saved_xml():
@@ -112,7 +128,8 @@ def run():
                         # current behaviour without making its omission a permanent requirement.
                         print(f'Pending-input characterization (#572): committed before Enter={pending}', flush=True)
                         page.keyboard.press('Enter')
-                        page.wait_for_timeout(500)
+                        # Observable commit signal: the document turns dirty (nitro-change) once the edit lands.
+                        page.wait_for_function("document.querySelector('#viewer').dirty === true", timeout=10000)
                         assert b'SaveAsPending756' in saved_xml(), 'Committed edit missing from saveAs Blob'
                 print('PASS: XLSX/PPTX Blob metadata and committed cell edit', flush=True)
                 browser.close()

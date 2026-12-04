@@ -77,6 +77,8 @@ async function settledGrid(page) {
 /** Painted gridline lines and column/row heading cells in the grid. */
 const counts = (page) =>
 	inEl(page, 'xlsx', (el, sr) => ({ gl: sr.querySelectorAll('.xg-gl').length, hd: sr.querySelectorAll('.xg-hdr-col .xg-hd, .xg-hdr-row .xg-hd').length }));
+/** True once the grid paints enough header cells to click around (a reloaded document paints late). */
+const gridReady = async (page) => { const g = await geom(page); return g.cols.length > 12 && g.rows.length > 10; };
 const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).first();
 
 const CHECKS = [
@@ -671,7 +673,7 @@ const CHECKS = [
 			// Three sheets: the toggle must be per sheet.
 			const bytes = Array.from(readFileSync(join(HERE, '../../fixtures/generated/xlsx/structure_first_edit.xlsx')));
 			await inEl(page, 'xlsx', async (el, sr, b) => { await el.loadBuffer(new Uint8Array(b), 'multi.xlsx'); }, bytes);
-			await until(page, async () => (await counts(page)).gl > 0, 8000);
+			await until(page, async () => (await counts(page)).gl > 0 && (await gridReady(page)), 8000);
 			await settledGrid(page);
 			const box = (name) => page.getByRole('checkbox', { name, exact: true });
 			const grid = box('Show or hide the gridlines on this sheet');
@@ -752,6 +754,69 @@ const CHECKS = [
 			if (!(await until(page, async () => (await counts(page)).gl === 0))) return 'applyEdit setSheetView did not hide the gridlines';
 			if (!(await until(page, async () => (await dirtyText(page)) === 'dirty', 4000))) return 'applyEdit setSheetView did not mark the document dirty';
 			if (!(await savedContains(page, 'xlsx', 'showGridLines="0"'))) return 'applyEdit setSheetView not saved';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.view-formulas-gridcolor-zoom-headings-attr',
+		// Catches: Show Formulas still painting values, the Gridline color menu not repainting or not reaching the saved
+		// colorId, ribbon zoom lost on a sheet switch or never saved as zoomScale, and the host `headings="hide"` option
+		// dirtying the document or being saved.
+		fn: async (page) => {
+			const bytes = Array.from(readFileSync(join(HERE, '../../fixtures/generated/xlsx/structure_first_edit.xlsx')));
+			await inEl(page, 'xlsx', async (el, sr, b) => { await el.loadBuffer(new Uint8Array(b), 'multi.xlsx'); }, bytes);
+			await until(page, async () => (await counts(page)).gl > 0 && (await gridReady(page)), 8000);
+			await settledGrid(page);
+			await page.getByRole('tab', { name: 'View', exact: true }).click();
+			const cellTexts = () => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-c')].map((e) => e.textContent));
+			const formulas = page.getByRole('checkbox', { name: 'Show formulas in cells instead of their values on this sheet', exact: true });
+			await inEl(page, 'xlsx', (el) => el.document.applyEdit(JSON.stringify({ command: 'setCellInput', sheet: 0, row: 0, col: 0, text: '=SUM(B1:C1)' })));
+			if (!(await until(page, async () => (await cellTexts()).includes('5')))) return `formula cell shows ${(await cellTexts()).slice(0, 3)}, want its value 5`;
+			await formulas.click();
+			if (!(await until(page, async () => (await cellTexts()).includes('=SUM(B1:C1)')))) return 'Show Formulas painted no formula text';
+			if ((await formulas.getAttribute('aria-checked')) !== 'true') return 'Formulas checkbox not checked';
+			if (!(await savedContains(page, 'xlsx', 'showFormulas="1"'))) return 'saved sheet has no showFormulas="1"';
+			await formulas.click();
+			if (!(await until(page, async () => !(await cellTexts()).includes('=SUM(B1:C1)')))) return 'Show Formulas did not turn off';
+			// Gridline colour.
+			await page.getByRole('button', { name: 'Gridline color of this sheet', exact: true }).click();
+			await page.locator('.dm button', { hasText: 'Red' }).first().click();
+			const lineBg = () => inEl(page, 'xlsx', (el, sr) => { const e = sr.querySelector('.xg-gl'); return e ? getComputedStyle(e).backgroundColor : null; });
+			if (!(await until(page, async () => (await lineBg()) === 'rgb(255, 0, 0)'))) return `gridlines are ${await lineBg()}, want red`;
+			if (!(await savedContains(page, 'xlsx', 'colorId="10"'))) return 'saved sheet has no colorId="10"';
+			await page.getByRole('tab', { name: 'References', exact: true }).click();
+			if (!(await until(page, async () => (await lineBg()) !== null && (await lineBg()) !== 'rgb(255, 0, 0)'))) return 'gridline colour leaked to the second sheet';
+			await page.getByRole('tab', { name: 'Sheet1', exact: true }).click();
+			if (!(await until(page, async () => (await lineBg()) === 'rgb(255, 0, 0)'))) return 'first sheet lost its gridline colour';
+			// Zoom is per sheet and saved.
+			const zoomText = () => page.locator('.sb .zl').textContent();
+			await page.locator('.rb[aria-label="Zoom in"]').click();
+			const z = await until(page, async () => { const t = await zoomText(); return t !== '100%' ? t : null; });
+			if (!z) return 'zoom in did not change the zoom';
+			const zoomNum = parseInt(z, 10);
+			if (!(await savedContains(page, 'xlsx', `zoomScale="${zoomNum}"`))) return `saved sheet has no zoomScale="${zoomNum}"`;
+			await page.getByRole('tab', { name: 'References', exact: true }).click();
+			if (!(await until(page, async () => (await zoomText()) === '100%'))) return `second sheet shows ${await zoomText()}, want 100%`;
+			await page.getByRole('tab', { name: 'Sheet1', exact: true }).click();
+			if (!(await until(page, async () => (await zoomText()) === z))) return `first sheet zoom came back as ${await zoomText()}, want ${z}`;
+			// Host headings option.
+			await inEl(page, 'xlsx', (el) => el.setAttribute('headings', 'hide'));
+			if (!(await until(page, async () => (await counts(page)).hd === 0))) return 'headings="hide" did not hide the headings';
+			await inEl(page, 'xlsx', (el) => el.removeAttribute('headings'));
+			if (!(await until(page, async () => (await counts(page)).hd > 0))) return 'removing headings did not restore them';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.host-headings-attribute',
+		// Catches: the host `headings="hide"` option dirtying the document or being saved on an untouched workbook.
+		fn: async (page) => {
+			await settledGrid(page);
+			await inEl(page, 'xlsx', (el) => el.setAttribute('headings', 'hide'));
+			if (!(await until(page, async () => (await counts(page)).hd === 0))) return 'headings="hide" did not hide the headings';
+			await sleep(page, 700);
+			if ((await dirtyText(page)) !== 'clean') return 'headings="hide" marked the document dirty';
+			if (await savedContains(page, 'xlsx', 'showRowColHeaders')) return 'headings="hide" was written into the saved sheet';
 			return null;
 		},
 	},

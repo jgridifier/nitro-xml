@@ -40,6 +40,9 @@ Ships as **0.3.0** (breaking; not a patch release).
 
 ### Added
 
+- Excel View tab: Show Formulas, per-sheet Gridline color (`colorId`), per-sheet saved zoom
+  (`zoomScale`) from the ribbon / status bar, and a `headings="hide" | "show"` host attribute
+  (React `headings` prop) matching `gridlines`.
 - Excel: View > Show **Gridlines** and **Headings** checkboxes (per sheet, saved as
   `showGridLines` / `showRowColHeaders`, undoable), and a host `gridlines="hide" | "show"`
   attribute on `<nitro-xlsx>` (React: `gridlines` prop) that is view-only and never saved.

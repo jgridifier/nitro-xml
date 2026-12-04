@@ -19,6 +19,7 @@ export const ICONS = {
   find: '<circle class="a" cx="10.5" cy="10.5" r="6"/><path d="M15 15l6 6"/>',
   zoomIn: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6M10.5 7.5v6"/>',
   zoomOut: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6"/>',
+  gridColor: '<path d="M4 4h16v16H4zM4 12h16M12 4v16"/>',
   zoom100: '<rect x="3" y="5" width="18" height="14" rx="2"/><path class="a" d="M8 15V9l-1.5 1.2M12 9.5h3M12 14.5h3"/>',
   diag: '<rect x="4" y="4" width="16" height="16" rx="2"/><path class="a" d="M7.5 13l2.5-3 2.5 4 2-2.5 1.5 1.5"/>',
   open: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path class="a" d="M3 11h18"/>',

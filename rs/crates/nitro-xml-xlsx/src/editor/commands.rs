@@ -89,6 +89,17 @@ const CF_PRESET_COMMANDS: &[&str] = &[
     "home.cf-icons-5quarters",
 ];
 
+/// Gridline colours the View ribbon offers: `view.gridcolor:<indexed colorId>` or `:auto`.
+const VIEW_GRID_COLORS: &[&str] = &[
+    "view.gridcolor:auto",
+    "view.gridcolor:8",
+    "view.gridcolor:23",
+    "view.gridcolor:10",
+    "view.gridcolor:17",
+    "view.gridcolor:12",
+    "view.gridcolor:20",
+];
+
 /// Ribbon / shortcut ids that correspond to cell, style, or sheet ops.
 pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
     match id {
@@ -121,27 +132,47 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "Insert Sheet",
             );
         }
-        // View > Show: flip the active sheet's gridlines / headings flag.
-        "view.gridlines" | "view.headings" => {
+        // View > Show: flip the active sheet's gridlines / headings / formulas flag.
+        "view.gridlines" | "view.headings" | "view.formulas" => {
             let view = host.sheet(target.sheet).ok().map(|s| &s.view);
-            let (key, now, label) = if id == "view.gridlines" {
-                (
+            let (key, now, label) = match id {
+                "view.gridlines" => (
                     "showGridLines",
                     view.is_none_or(|v| v.show_grid_lines),
                     "Gridlines",
-                )
-            } else {
-                (
+                ),
+                "view.headings" => (
                     "showHeaders",
                     view.is_none_or(|v| v.show_headers),
                     "Headings",
-                )
+                ),
+                _ => (
+                    "showFormulas",
+                    view.is_some_and(|v| v.show_formulas == Some(true)),
+                    "Show Formulas",
+                ),
             };
             return op(
                 "setSheetView",
                 json!({ "sheet": target.sheet, key: !now }),
                 false,
                 label,
+            );
+        }
+        // View > Show > Gridline Color: `view.gridcolor:<indexed colorId>` or `view.gridcolor:auto`.
+        _ if VIEW_GRID_COLORS.contains(&id) => {
+            let color = match &id["view.gridcolor:".len()..] {
+                "auto" => Value::Null,
+                n => match n.parse::<u32>() {
+                    Ok(n) => json!(n),
+                    Err(_) => return MappedCommand::Unmapped,
+                },
+            };
+            return op(
+                "setSheetView",
+                json!({ "sheet": target.sheet, "gridColorId": color }),
+                false,
+                "Gridline Color",
             );
         }
         "sheet.delete" => {

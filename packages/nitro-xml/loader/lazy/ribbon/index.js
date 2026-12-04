@@ -150,7 +150,11 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
   // <body> where Ctrl+S and friends go nowhere; hand it back to the document after a pointer click (#771, #611).
   // Keyboard activation (detail 0) keeps focus on the control the user is driving.
   const back = (e) => e.detail > 0 && (host()._v || host()).focus({ preventScroll: true });
-  const act = (op, arg) => host().shellAction && host().shellAction(op, arg || "");
+  const act = (op, arg) => {
+    const r = host().shellAction && host().shellAction(op, arg || "");
+    // xlsx: keep a ribbon / status-bar zoom as that sheet's zoomScale (saved when editable).
+    return o.format === "xlsx" && /^zoom-(in|out|set)$/.test(op) && r?.then ? r.then(() => host().shellAction("zoom-save", "")) : r;
+  };
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
   const place = (kind) => {
@@ -210,7 +214,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       else if (it.v) on = it.v === view;
       b.disabled = dis;
       if (it.p) b.setAttribute("aria-pressed", String(on));
-      if (it.cb) b.setAttribute("aria-checked", String(at < 0 || tb[at].dataset[it.vw] !== "0"));
+      if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
     for (const r of $$(".rd")) {
       r.textContent = r.dataset.r === "zoom" ? zoomTxt : tb.length > 1 ? `${at + 1} of ${tb.length}` : "";

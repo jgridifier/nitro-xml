@@ -445,6 +445,7 @@ mod tests {
             frozen_cols: 0,
             zoom_pct: None,
             gridlines: None,
+            headings: None,
         };
         let hints = EditorPaintHints {
             stale: stale.clone(),

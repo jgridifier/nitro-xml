@@ -25,6 +25,20 @@ pub fn paint<I: StringIntern>(
     if !viewport.gridlines.unwrap_or(sheet.view.show_grid_lines) {
         return;
     }
+    // Custom gridline colour (`colorId`): a CSS variable on the line containers, so the line
+    // elements and the default-colour path stay as they were.
+    if let Some(hex) = sheet
+        .view
+        .grid_color_id
+        .and_then(|id| crate::view::colors::INDEXED_COLORS.get(id as usize))
+    {
+        let prop = intern.intern("--xve-grid-line");
+        let val = intern.intern(&format!("#{hex}"));
+        buf.set_style(LINES_ID, prop, val);
+        if viewport.frozen_rows > 0 {
+            buf.set_style(LINES_TOP_ID, prop, val);
+        }
+    }
     let sizes = header_sizes(sheet, metrics, metrics.last_row);
     let vis = visible_cells_for_host(metrics, viewport, sizes.w, sizes.h);
     let div = intern.intern("div");

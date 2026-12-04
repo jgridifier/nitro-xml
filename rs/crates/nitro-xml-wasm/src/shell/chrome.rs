@@ -118,10 +118,13 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool) -> String {
         };
         let view = if *index == state.nav_index {
             let (grid, heads) = state.view_hidden;
+            let (formulas, color) = state.view_extra;
             format!(
-                "{}{}",
+                "{}{}{}{}",
                 if grid { " data-vg=\"0\"" } else { "" },
-                if heads { " data-vh=\"0\"" } else { "" }
+                if heads { " data-vh=\"0\"" } else { "" },
+                if formulas { " data-vf=\"1\"" } else { "" },
+                color.map_or(String::new(), |c| format!(" data-vc=\"{c}\""))
             )
         } else {
             String::new()

@@ -27,7 +27,7 @@ pub fn header_sizes(
     metrics: &GridMetrics,
     extent_row: u32,
 ) -> HeaderSizes {
-    if !sheet.view.show_headers {
+    if !metrics.headers.unwrap_or(sheet.view.show_headers) {
         return HeaderSizes { w: 0, h: 0 };
     }
     HeaderSizes {

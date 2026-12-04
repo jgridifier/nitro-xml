@@ -225,6 +225,17 @@ const pptxSlides = {
 };
 
 
+/** Indexed `colorId`s Excel's gridline colour picker writes (`view.gridcolor:<id>`). */
+export const GRID_COLORS = [
+  it("view.gridcolor:auto", "gridColor", "Automatic"),
+  it("view.gridcolor:8", "gridColor", "Black"),
+  it("view.gridcolor:23", "gridColor", "Gray"),
+  it("view.gridcolor:10", "gridColor", "Red"),
+  it("view.gridcolor:17", "gridColor", "Green"),
+  it("view.gridcolor:12", "gridColor", "Blue"),
+  it("view.gridcolor:20", "gridColor", "Purple"),
+];
+
 const view = (format, edit) => [
   ...(format === "pptx"
     ? [
@@ -260,6 +271,8 @@ const view = (format, edit) => [
           rows: [
             [it("view.gridlines", "", "Gridlines", "Show or hide the gridlines on this sheet", { cb: 1, vw: "vg" })],
             [it("view.headings", "", "Headings", "Show or hide the row and column headings on this sheet", { cb: 1, vw: "vh" })],
+            [it("view.formulas", "", "Formulas", "Show formulas in cells instead of their values on this sheet", { cb: 1, vw: "vf", on1: 1 })],
+            [menu("gridColor", "Gridline color", GRID_COLORS, "Gridline color of this sheet")],
           ],
         }
       : {}),

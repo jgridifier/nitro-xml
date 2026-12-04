@@ -348,13 +348,22 @@ pub fn set_tab_color(
     Ok(())
 }
 
-/// Show or hide gridlines / row and column headings of the sheet at `index` (View > Show).
-/// `None` leaves a flag as it is. Only the sheet's `sheetView` attributes change.
+/// View settings one `setSheetView` edit changes; `None` leaves a field as it is.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct SheetViewPatch {
+    pub show_grid_lines: Option<bool>,
+    pub show_headers: Option<bool>,
+    pub show_formulas: Option<bool>,
+    /// `Some(None)` restores the automatic gridline colour.
+    pub grid_color_id: Option<Option<u32>>,
+    pub zoom: Option<f64>,
+}
+
+/// View > Show / Zoom for the sheet at `index`: only that sheet's `sheetView` attributes change.
 pub fn set_sheet_view(
     host: &mut XlsxHost,
     index: u32,
-    show_grid_lines: Option<bool>,
-    show_headers: Option<bool>,
+    patch: &SheetViewPatch,
 ) -> Result<(), EditError> {
     let sheet = host
         .sheets
@@ -362,11 +371,35 @@ pub fn set_sheet_view(
         .ok_or_else(|| EditError::Other {
             message: format!("No sheet at index {index}"),
         })?;
-    if let Some(v) = show_grid_lines {
+    if let Some(id) = patch.grid_color_id.flatten() {
+        if crate::view::colors::INDEXED_COLORS
+            .get(id as usize)
+            .is_none()
+        {
+            return Err(EditError::Other {
+                message: format!("gridColorId {id} is not an indexed colour"),
+            });
+        }
+    }
+    if let Some(z) = patch.zoom {
+        if !(10.0..=400.0).contains(&z) {
+            return Err(EditError::Other {
+                message: format!("zoom must be 10..400, got {z}"),
+            });
+        }
+        sheet.view.zoom = z;
+    }
+    if let Some(v) = patch.show_grid_lines {
         sheet.view.show_grid_lines = v;
     }
-    if let Some(v) = show_headers {
+    if let Some(v) = patch.show_headers {
         sheet.view.show_headers = v;
+    }
+    if let Some(v) = patch.show_formulas {
+        sheet.view.show_formulas = v.then_some(true);
+    }
+    if let Some(c) = patch.grid_color_id {
+        sheet.view.grid_color_id = c;
     }
     host.dirty_sheets.insert(index);
     Ok(())
@@ -872,7 +905,17 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
             let h = host_mut(host)?;
             let index = arg_u32(args, "sheet")?;
             let flag = |k: &str| args.get(k).and_then(|v| v.as_bool());
-            set_sheet_view(h, index, flag("showGridLines"), flag("showHeaders"))?;
+            let patch = SheetViewPatch {
+                show_grid_lines: flag("showGridLines"),
+                show_headers: flag("showHeaders"),
+                show_formulas: flag("showFormulas"),
+                // `null` (or a missing id) restores the automatic colour.
+                grid_color_id: args
+                    .get("gridColorId")
+                    .map(|v| v.as_u64().map(|n| n as u32)),
+                zoom: args.get("zoom").and_then(|v| v.as_f64()),
+            };
+            set_sheet_view(h, index, &patch)?;
             Ok(ChangeSet::new(ChangeKind::Meta, "setSheetView").with_sheet(index))
         }),
     );

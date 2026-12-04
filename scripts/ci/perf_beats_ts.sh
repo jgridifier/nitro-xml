@@ -25,6 +25,7 @@
 # sets it in the workflow env) and asks Jared / Chief of Staff to keep `perf-beats-ts`
 # in branch-protection required checks. Agents never edit .github/workflows/.
 set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/skip-if-docs-only.sh"
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 
@@ -65,7 +66,7 @@ echo "out=$OUT_DIR"
 # --- toolchain (thin perf.yml has no setup-* actions; install in-script like other gates) ---
 if ! command -v bun >/dev/null 2>&1; then
   echo "perf_beats_ts.sh: installing bun"
-  curl -fsSL https://bun.sh/install | bash
+  . "$(dirname "${BASH_SOURCE[0]}")/lib/install-bun.sh"
   export PATH="$HOME/.bun/bin:$PATH"
 fi
 if ! command -v rustup >/dev/null 2>&1; then

@@ -35,14 +35,14 @@ export const THEMES = {
     accent: "#121212", "accent-contrast": "#ffffff", sel: "#e6e7eb", "font-sans": SANS,
     ...TYPE_SCALE,
     radius: "2px", space: "8px", titlebar: "#ffffff", "titlebar-ink": "#121212", canvas: "#eceef2",
-    ok: "#107c41", warn: "#9a6700", danger: "#d13438",
+    ok: "#2e8b57", warn: "#b86e00", danger: "#c4262b",
   },
   dark: {
     ink: "#f2f2f5", "ink-muted": "#a4a7af", bg: "#161618", "bg-subtle": "#0b0b0c", border: "#2e2e31",
     accent: "#bd8c00", "accent-contrast": "#121212", sel: "#2a2a2e", "font-sans": SANS,
     ...TYPE_SCALE,
     radius: "2px", space: "8px", titlebar: "#161618", "titlebar-ink": "#f2f2f5", canvas: "#0b0b0c",
-    ok: "#5cc98a", warn: "#ffd166", danger: "#f07a7d",
+    ok: "#6fcf97", warn: "#f2c94c", danger: "#ff6b6b",
   },
 };
 

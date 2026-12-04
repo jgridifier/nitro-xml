@@ -29,7 +29,7 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
     format!(
         r##"<div class="xfb{editing}{expanded}" part="formula-bar" role="group" aria-label="Formula Bar"><style>
 .xfb{{position:relative;display:flex;align-items:stretch;gap:0;min-height:26px;padding:calc(var(--nx-space,8px)*0.375) calc(var(--nx-space,8px)*0.75);box-sizing:border-box;background:var(--nx-bg,#fff);border-bottom:1px solid var(--nx-border,#e1dfdd);font:var(--nx-text-sm,12px)/1.35 var(--nx-font-sans,"Segoe UI",system-ui,sans-serif);color:var(--nx-ink,#242424)}}
-.xfb-name{{display:flex;align-items:center;width:110px;flex:none;border:1px solid var(--nx-border,#e1dfdd);border-radius:var(--nx-radius,2px);padding:0 calc(var(--nx-space,8px)*0.75);height:22px;box-sizing:border-box;overflow:hidden;white-space:nowrap}}
+.xfb-name{{display:flex;align-items:center;width:110px;flex:none;border:1px solid var(--nx-border,#c8c6c4);border-radius:var(--nx-radius,2px);padding:0 calc(var(--nx-space,8px)*0.75);height:22px;box-sizing:border-box;overflow:hidden;white-space:nowrap}}
 .xfb-actions{{display:flex;align-items:center;flex:none;padding:0 calc(var(--nx-space,8px)*0.5);margin-left:calc(var(--nx-space,8px)*0.5);border-left:1px solid var(--nx-border,#e1dfdd)}}
 .xfb-btn{{border:0;background:transparent;color:inherit;width:24px;height:22px;padding:0;cursor:pointer}}
 .xfb-cancel,.xfb-enter{{display:none}}

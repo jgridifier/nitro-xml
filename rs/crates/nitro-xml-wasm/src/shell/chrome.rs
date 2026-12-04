@@ -126,6 +126,12 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool) -> String {
             esc(name)
         ));
     }
+    for (index, name) in &state.hidden_tabs {
+        tabs.push_str(&format!(
+            "<span data-hid=\"{index}\" hidden>{}</span>",
+            esc(name)
+        ));
+    }
     let diag_hidden = if state.diagnostics_open {
         ""
     } else {

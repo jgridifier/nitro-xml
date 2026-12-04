@@ -5,15 +5,13 @@
 // Intentional constants: dirty/clean/error status colours (semantic, not brand), and `.th[data-live]` (a painted
 // slide thumbnail: document surface, so it stays white under any theme).
 export const CSS = `
-.ox{container:ox/inline-size;position:relative;min-width:0;overflow:hidden;--acc:var(--nx-accent,#185abd);--acf:var(--nx-accent-contrast,#fff);--tb:var(--nx-titlebar,var(--acc));--tbf:var(--nx-titlebar-ink,var(--acf));--bg:var(--nx-bg,#fff);--rbn:var(--nx-bg,#fafafa);--tabs:var(--nx-bg-subtle,#f3f2f1);--fg:var(--nx-ink,#242424);--mut:var(--nx-ink-muted,#605e5c);--bd:var(--nx-border,#e1dfdd);--hov:color-mix(in srgb,var(--fg) 8%,var(--bg));--sel:var(--nx-sel,color-mix(in srgb,var(--acc) 14%,var(--bg)));--canvas:var(--nx-canvas,#e6e6e6);--st:var(--tabs);--ico:var(--fg);--ok:var(--nx-ok,#9be4b4);--warn:var(--nx-warn,#ffd166);--err:var(--nx-danger,#d13438);--r:var(--nx-radius,4px);--r2:calc(var(--r) + 2px);--sp:var(--nx-space,8px);--sh:var(--nx-shadow,0 8px 24px rgba(0,0,0,.22));--fnt:var(--nx-font-sans,"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);--mono:var(--nx-font-mono,ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace);--t-xs:var(--nx-text-xs,11px);--t-sm:var(--nx-text-sm,12px);--t-md:var(--nx-text-md,13px);--t-lg:var(--nx-text-lg,18px);--ox-st:var(--st);--ox-bd:var(--bd);--ox-fg:var(--fg);--ox-bg:var(--bg);--ox-canvas:var(--canvas);--ox-font:var(--fnt);--ox-mono:var(--mono);--ox-t-xs:var(--t-xs);--ox-t-sm:var(--t-sm);--ox-t-md:var(--t-md);--ox-sp:var(--sp);--ox-radius:var(--r);
+.ox{container:ox/inline-size;position:relative;min-width:0;overflow:hidden;--acc:var(--nx-accent,#185abd);--acf:var(--nx-accent-contrast,#fff);--tb:var(--nx-titlebar,var(--acc));--tbf:var(--nx-titlebar-ink,var(--acf));--bg:var(--nx-bg,#fff);--rbn:var(--nx-bg,#fafafa);--tabs:var(--nx-bg-subtle,#f3f2f1);--fg:var(--nx-ink,#242424);--mut:var(--nx-ink-muted,#605e5c);--bd:var(--nx-border,#e1dfdd);--hov:color-mix(in srgb,var(--fg) 8%,var(--bg));--sel:var(--nx-sel,color-mix(in srgb,var(--acc) 14%,var(--bg)));--canvas:var(--nx-canvas,#e6e6e6);--xve-header-bg:var(--tabs);--xve-header-fg:var(--mut);--xve-header-line:var(--bd);--xve-header-active-bg:var(--sel);--xve-header-full-bg:color-mix(in srgb,var(--acc) 22%,var(--tabs));--xve-selection-border:var(--acc);--xve-selection:color-mix(in srgb,var(--acc) 14%,transparent);--dng:var(--nx-danger,#d13438);--shd:color-mix(in srgb,var(--fg) 18%,transparent);scrollbar-color:color-mix(in srgb,var(--fg) 35%,var(--bg)) transparent;--st:var(--tabs);--ico:var(--fg);--ok:var(--nx-ok,#9be4b4);--warn:var(--nx-warn,#ffd166);--err:var(--nx-danger,#d13438);--r:var(--nx-radius,4px);--r2:calc(var(--r) + 2px);--sp:var(--nx-space,8px);--sh:var(--nx-shadow,0 8px 24px rgba(0,0,0,.22));--fnt:var(--nx-font-sans,"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);--mono:var(--nx-font-mono,ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace);--t-xs:var(--nx-text-xs,11px);--t-sm:var(--nx-text-sm,12px);--t-md:var(--nx-text-md,13px);--t-lg:var(--nx-text-lg,18px);--ox-st:var(--st);--ox-bd:var(--bd);--ox-fg:var(--fg);--ox-bg:var(--bg);--ox-canvas:var(--canvas);--ox-font:var(--fnt);--ox-mono:var(--mono);--ox-t-xs:var(--t-xs);--ox-t-sm:var(--t-sm);--ox-t-md:var(--t-md);--ox-sp:var(--sp);--ox-radius:var(--r);
 display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:var(--bg);color:var(--fg);font:var(--t-sm)/1.35 var(--fnt)}
 .ox[data-app=pptx]{--acc:var(--nx-accent,#c43e1c)}.ox[data-app=xlsx]{--acc:var(--nx-accent,#107c41)}
 .ox button{font:inherit;color:inherit}
 .ox svg{width:20px;height:20px;fill:none;stroke:var(--ico);stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .ox svg *{vector-effect:non-scaling-stroke}
 .ox svg .a{stroke:var(--acc)}
-.ox :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
-.ox .tb :focus-visible{outline-color:var(--tbf)}
 /* title bar */
 .tb{display:flex;align-items:center;gap:calc(var(--sp) * 0.75);height:40px;padding:0 var(--sp) 0 calc(var(--sp) * 1.25);background:var(--tb);color:var(--tbf)}
 .tb .ib svg,.tb .ib svg .a{stroke:var(--tbf)}
@@ -233,6 +231,32 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .sn:disabled{opacity:.35;cursor:default}
 .sn:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 .sn svg{width:16px;height:16px}
+.sa{all:unset;box-sizing:border-box;flex:none;display:grid;place-items:center;width:28px;cursor:pointer;color:var(--fg)}
+.sa:hover{background:var(--hov)}
+.sa:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.sa svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+.shbar{position:relative}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.sheets button[data-drag]{opacity:.55}
+.sheets button[data-ins=before]{box-shadow:inset 3px 0 0 var(--acc)}
+.sheets button[data-ins=after]{box-shadow:inset -3px 0 0 var(--acc)}
+.shn{position:absolute;bottom:3px;box-sizing:border-box;height:24px;padding:0 8px;font:inherit;font-size:var(--t-sm);color:var(--fg);background:var(--bg);border:1px solid var(--acc);border-radius:3px;outline:none}
+.shn[aria-invalid=true]{border-color:#c42b1c}
+.shn-err{position:absolute;bottom:32px;left:8px;max-width:320px;padding:4px 8px;font-size:var(--t-sm);color:#fff;background:#c42b1c;border-radius:3px}
+.shm{position:absolute;z-index:30;min-width:150px;display:flex;flex-direction:column;padding:4px;background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.25)}
+.shm button{all:unset;box-sizing:border-box;padding:6px 10px;font-size:var(--t-sm);cursor:pointer;border-radius:3px}
+.shm button:hover:not(:disabled),.shm button:focus-visible{background:var(--hov);outline:none}
+.shm button:disabled{opacity:.4;cursor:default}
+.shc{position:absolute;z-index:40;left:50%;bottom:48px;transform:translateX(-50%);width:min(340px,90%);display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;padding:12px 14px;background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.shc p{flex:1 1 100%;margin:0 0 4px;font-size:var(--t-md)}
+.shc button{all:unset;box-sizing:border-box;padding:6px 14px;font-size:var(--t-sm);cursor:pointer;border:1px solid var(--bd);border-radius:4px}
+.shc button:hover,.shc button:focus-visible{background:var(--hov);outline:2px solid var(--acc);outline-offset:-2px}
+.shc select{flex:1 1 100%;font:inherit;font-size:var(--t-sm);padding:4px;color:var(--fg);background:var(--bg);border:1px solid var(--bd);border-radius:4px}
+.shc label{flex:1 1 100%;font-size:var(--t-sm)}
+.shc .shc-ok{background:#c42b1c;border-color:#c42b1c;color:#fff}
+.shm-c{flex-flow:row wrap;width:160px;gap:4px}
+.shm-c .sw{width:22px;height:22px;padding:0;border:1px solid var(--bd)}
+.shm-c button:last-child{flex:1 1 100%}
 /* status bar */
 .sb{display:flex;align-items:center;gap:calc(var(--sp) * 1.5);height:26px;padding:0 calc(var(--sp) * 1.25);background:var(--st);border-top:1px solid var(--bd);color:var(--mut);font-size:var(--t-sm)}
 .sb .grow{flex:1}
@@ -244,13 +268,16 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .sb input[type=range]:focus{outline:none}
 .sb input[type=range]:focus-visible{outline:2px solid var(--acc);outline-offset:3px;border-radius:var(--r)}
 .sb input[type=range]::-webkit-slider-runnable-track{height:3px;border-radius:2px;background:color-mix(in srgb,var(--fg) 22%,transparent)}
-.sb input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;margin-top:-4.5px;background:var(--fg);box-shadow:0 0 0 1.5px var(--st),0 1px 3px rgba(0,0,0,.18)}
+.sb input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;margin-top:-4.5px;background:var(--fg);box-shadow:0 0 0 1.5px var(--st),0 1px 3px var(--shd)}
 .sb input[type=range]::-moz-range-track{height:3px;border-radius:2px;background:color-mix(in srgb,var(--fg) 22%,transparent);border:none}
-.sb input[type=range]::-moz-range-thumb{width:12px;height:12px;border:none;border-radius:50%;background:var(--fg);box-shadow:0 0 0 1.5px var(--st),0 1px 3px rgba(0,0,0,.18)}
+.sb input[type=range]::-moz-range-thumb{width:12px;height:12px;border:none;border-radius:50%;background:var(--fg);box-shadow:0 0 0 1.5px var(--st),0 1px 3px var(--shd)}
 @media(pointer:coarse){.sb input[type=range]{height:24px}.sb input[type=range]::-webkit-slider-thumb{width:20px;height:20px;margin-top:-8.5px}.sb input[type=range]::-moz-range-thumb{width:20px;height:20px}}
 .sb .pct{min-width:40px;text-align:right;color:var(--fg);font-variant-numeric:tabular-nums}
 .sb .zl{all:unset;cursor:pointer;min-width:36px;text-align:right;color:var(--fg);font-variant-numeric:tabular-nums;padding:2px calc(var(--sp) * 0.5);border-radius:var(--r);font-size:var(--t-sm)}
 .sb .zl:hover{background:var(--hov)}
+.sb .spst{all:unset;cursor:pointer;color:var(--fg);padding:2px 6px;border-radius:3px;font-size:var(--t-sm)}
+.sb .spst:hover{background:var(--hov)}
+.sb .spst[hidden]{display:none}
 .sb .zr{display:flex;align-items:center;gap:calc(var(--sp) * 0.5)}
 [data-sel-stats]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rgc{display:none}
@@ -273,6 +300,13 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 @media(max-height:500px){.rbn{flex-wrap:nowrap;overflow-x:auto}}
 @container ox (max-width:900px){.tb .lnks{display:none}}
 @container ox (max-width:560px){.pane{display:none}.tb .seg button{padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75)}.tb .tile,.tb .sep{display:none}.tb .doc h1{max-width:30vw}.tb{gap:2px;padding:0 calc(var(--sp) * 0.5)}}
+/* Focus rings (#771, WCAG 2.4.7/2.4.11/2.4.13): last in the sheet so they win the cascade against the
+   all:unset control resets above (same specificity), 2px and >=3:1 against the fill they sit on. */
+.ox :focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
+.ox .tb :focus-visible,.ox .tabs .file:focus-visible{outline-color:var(--tbf)}
+.ox .tabs .file:focus-visible{outline-color:var(--acf);outline-offset:-4px}
+.ox .tb .seg button:focus-visible{outline:2px solid var(--tbf);outline-offset:-2px}
+.ox .tb .seg button[aria-pressed=true]:focus-visible{outline-color:var(--tb)}
 @media(pointer:coarse){
 .tb{height:52px}
 .tb .ib,.tb .qat .ib{width:44px;height:44px}

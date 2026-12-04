@@ -96,6 +96,10 @@ async function openViewer(format, openFn) {
       setStatus("error", `error: ${msg}`);
     });
     // Load lifecycle: nitro-progress (phase, loaded, total) then nitro-load (everything loaded).
+    // pptx only: fires when a slide show starts and ends (el.startSlideShow() / el.endSlideShow()).
+    el.addEventListener("nitro-slideshow", (ev) => {
+      statusEl.dataset.slideshow = ev.detail.state === "start" ? "running" : "ended";
+    });
     el.addEventListener("nitro-progress", (ev) => {
       statusEl.dataset.phase = ev.detail.phase;
     });

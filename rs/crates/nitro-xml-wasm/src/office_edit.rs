@@ -166,7 +166,7 @@ mod tests {
             include_bytes!("../../../../fixtures/generated/pptx/painter_notes_print.pptx");
         let mut h = open_editable(NOTES, "notes.pptx");
         let read = |h: &mut Handle| -> serde_json::Value {
-            serde_json::from_str(&h.shell_action("notes-get", "").expect("notes-get")).unwrap()
+            serde_json::from_str(&h.shell_action("host-notes", "").expect("host-notes")).unwrap()
         };
         assert_eq!(read(&mut h)["notes"], "Speaker notes");
         for (i, text) in ["Speaker notes H", "Speaker notes Hi", "Speaker notes Hi!"]

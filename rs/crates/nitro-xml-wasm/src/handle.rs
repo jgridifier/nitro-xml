@@ -687,7 +687,7 @@ impl Handle {
             }
             return Ok("{}".into());
         }
-        if op == "notes-get" {
+        if op == "host-notes" {
             // Speaker notes of the active slide for the notes pane (#541): `{slide, notes, edit}`.
             // Read-only snapshot; never edits or changes the selection.
             let Some(p) = self.pptx.as_mut() else {

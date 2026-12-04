@@ -876,4 +876,23 @@ mod tests {
             .part_names()
             .any(|n| n.contains("notes")));
     }
+
+    #[test]
+    fn catches_real_deck_notes_not_found_on_reopen() {
+        // Catches: notes written into a real PowerPoint-authored deck that the reader cannot find again.
+        const DECK: &[u8] = include_bytes!("../../../../../demo/samples/deck.pptx");
+        let mut host = PptxHost::open(DECK).expect("open");
+        host.set_notes_text(0, "Opening remarks").expect("set");
+        host.set_notes_text(1, "Second slide").expect("set");
+        let saved = save_pptx(&host, DECK).expect("save");
+        assert_package_valid(&saved);
+        let notes = notes_after_reopen(&saved);
+        assert_eq!(notes[0].as_deref(), Some("Opening remarks"));
+        assert_eq!(notes[1].as_deref(), Some("Second slide"));
+        let mut pres = Presentation::open(&saved).expect("presentation");
+        assert_eq!(
+            pres.slide(0).expect("slide").notes_text.as_deref(),
+            Some("Opening remarks")
+        );
+    }
 }

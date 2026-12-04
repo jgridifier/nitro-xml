@@ -95,6 +95,13 @@ async function openViewer(format, openFn) {
       const msg = detail?.message || "Viewer error";
       setStatus("error", `error: ${msg}`);
     });
+    // Load lifecycle: nitro-progress (phase, loaded, total) then nitro-load (everything loaded).
+    el.addEventListener("nitro-progress", (ev) => {
+      statusEl.dataset.phase = ev.detail.phase;
+    });
+    el.addEventListener("nitro-load", () => {
+      statusEl.dataset.phase = "loaded";
+    });
     el.addEventListener("nitro-hyperlink", (ev) => {
       linkPreviewEl.textContent = `${ev.detail.text || "link"}: ${ev.detail.href}`;
     });

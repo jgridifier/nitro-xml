@@ -72,7 +72,7 @@ try {
 await this._ao();
 if (opts.position && this.setPosition) await this.setPosition(opts.position);
 } finally { this._openingPosition = false; }
-this._fit();
+(globalThis.requestAnimationFrame || setTimeout)(() => this._fit());
 this._tick();
 this._clr();
 if (opts.focus || this.autofocus) this._v?.focus();
@@ -191,8 +191,11 @@ const el = this._v === this ? this : this._v;
 const w = el.clientWidth;
 const h = el.clientHeight;
 if (!w || !h) return;
-this._c.width = Math.max(1, (w * d) | 0);
-this._c.height = Math.max(1, (h * d) | 0);
+const cw = Math.max(1, (w * d) | 0);
+const ch = Math.max(1, (h * d) | 0);
+if (this._c.width === cw && this._c.height === ch) return;
+this._c.width = cw;
+this._c.height = ch;
 this._d.pushEvent({
 kind: EK.Resize,
 time_ms: performance.now(),

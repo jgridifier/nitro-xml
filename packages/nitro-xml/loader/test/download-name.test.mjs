@@ -1,25 +1,36 @@
 // SPDX-License-Identifier: MIT
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { downloadName } from "../lazy/download.js";
+import { readFileSync } from "node:fs";
+import { initSync, saveMetadata } from "../../pkg/nitro_xml_wasm.js";
+initSync({ module: readFileSync(new URL("../../pkg/nitro_xml_wasm_bg.wasm", import.meta.url)) });
+const metadata = (name, tag) => JSON.parse(saveMetadata(name, tag));
 
-const el = (ext, { src = "", fn = "" } = {}) => ({
-  _fn: fn,
-  getAttribute: (k) => (k === "src" ? src : null),
-  _ok: (n) => n.toLowerCase().endsWith("." + ext),
-});
-
-describe("Save download name (#600)", () => {
-  it("falls back to document.<ext> per element type", () => {
-    // Catches: every format downloading as workbook.xlsx when the file was not opened via src.
-    assert.equal(downloadName(el("docx")), "document.docx");
-    assert.equal(downloadName(el("pptx")), "document.pptx");
-    assert.equal(downloadName(el("xlsx")), "document.xlsx");
+describe("Save metadata (#600, #756)", () => {
+  it("retains names and format-specific defaults", () => {
+    // Catches: unnamed Word/PowerPoint downloads being named workbook.xlsx.
+    for (const ext of ["docx", "xlsx", "pptx"]) {
+      assert.equal(metadata("", "nitro-" + ext).name, "document." + ext);
+      assert.equal(metadata("report." + ext, "nitro-" + ext).name, "report." + ext);
+    }
   });
-  it("keeps the opened file name, then src basename; explicit name wins", () => {
-    // Catches: opened file name (notes.docx / sample.xlsx) being replaced on Save.
-    assert.equal(downloadName(el("docx", { fn: "notes.docx", src: "a/b.docx" })), "notes.docx");
-    assert.equal(downloadName(el("pptx", { src: "x/deck.pptx?v=1" })), "deck.pptx");
-    assert.equal(downloadName(el("docx", { fn: "notes.docx" }), "out.docx"), "out.docx");
+  it("preserves macro and template MIME types independently of download override names", () => {
+    // Catches: macro/template files being labelled as ordinary documents or generic bytes.
+    const types = {
+      docm: "application/vnd.ms-word.document.macroEnabled.12",
+      dotm: "application/vnd.ms-word.template.macroEnabled.12",
+      dotx: "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+      xlsm: "application/vnd.ms-excel.sheet.macroEnabled.12",
+      xltm: "application/vnd.ms-excel.template.macroEnabled.12",
+      xltx: "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+      pptm: "application/vnd.ms-powerpoint.presentation.macroEnabled.12",
+      potm: "application/vnd.ms-powerpoint.template.macroEnabled.12",
+      potx: "application/vnd.openxmlformats-officedocument.presentationml.template",
+    };
+    for (const [ext, type] of Object.entries(types)) {
+      const name = "Résumé." + ext.toUpperCase();
+      assert.deepEqual(metadata(name, ""), { name, type });
+    }
+    assert.throws(() => metadata("unknown.zip", ""), e => e.code === "unsupported_format");
   });
 });

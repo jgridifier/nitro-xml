@@ -508,18 +508,81 @@ fn resolve_linked(
     Ok(())
 }
 
-pub fn accept_revision(host: &mut DocxHost, id: &str) -> Result<(), EditError> {
-    resolve_linked(&mut host.blocks, id, accept_one)
-        .map_err(|e| EditError::Other { message: e })?;
+/// Top-level block indices that hold a paragraph (or table cell paragraph) carrying revision `id`.
+fn blocks_with_revisions(blocks: &[Value], ids: &[String]) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (bi, block) in blocks.iter().enumerate() {
+        let one = std::slice::from_ref(block);
+        if list_revisions(one).iter().any(|e| ids.contains(&e.id)) {
+            out.push(bi);
+        }
+    }
+    out
+}
+
+fn block_id_of(block: &Value) -> Option<&str> {
+    block.get("id").and_then(|v| v.as_str())
+}
+
+/// Are the blocks of `blocks` at `affected` identical to the baseline block with the same id?
+fn affected_clean(host: &DocxHost, affected: &[usize]) -> bool {
+    affected.iter().all(|&bi| {
+        let Some(block) = host.blocks.get(bi) else {
+            return true;
+        };
+        let base = block_id_of(block)
+            .and_then(|id| host.base_blocks.iter().find(|b| block_id_of(b) == Some(id)));
+        base == Some(block)
+    })
+}
+
+/// Why resolving `ids` cannot be saved faithfully, if it cannot: a pending edit in an affected
+/// paragraph, or markup the XML resolver rejects (a deleted mark on the last paragraph). The core
+/// commands stay permissive for the differential parity suites; the editor UI asks first.
+pub fn resolution_blocker(host: &mut DocxHost, ids: &[String], accept: bool) -> Option<String> {
+    host.ensure_base_blocks();
+    let affected = blocks_with_revisions(&host.blocks, ids);
+    if !affected_clean(host, &affected) {
+        return Some("This paragraph has unsaved edits. Resolve its changes first.".into());
+    }
+    let mut ops: Vec<(String, bool)> = host.revision_ops.clone();
+    ops.extend(ids.iter().map(|id| (id.clone(), accept)));
+    let map: std::collections::HashMap<String, bool> = ops.into_iter().collect();
+    let mut doc = nitro_xml_opc::xml::parse_xml_str(&host.source_document_xml).ok()?;
+    crate::write::revisions::apply_revision_ops(&mut doc.root, &map).err()
+}
+
+fn resolve_and_record(
+    host: &mut DocxHost,
+    id: &str,
+    accept: bool,
+    resolve: fn(&mut Vec<Value>, &str) -> Result<(), String>,
+) -> Result<(), EditError> {
+    let ids = linked_revision_ids(&host.blocks, id);
+    host.ensure_base_blocks();
+    let affected = blocks_with_revisions(&host.blocks, &ids);
+    let clean = affected_clean(host, &affected);
+    // Clean paragraphs: the baseline gets the same resolution as the live model (including a
+    // paragraph merge), so the writer sees "no change" and copies the XML resolved at save.
+    if clean && find_revision(&host.base_blocks, id).is_some() {
+        resolve_linked(&mut host.base_blocks, id, resolve)
+            .map_err(|e| EditError::Other { message: e })?;
+    }
+    resolve_linked(&mut host.blocks, id, resolve).map_err(|e| EditError::Other { message: e })?;
+    for rid in &ids {
+        host.revision_ops.retain(|(i, _)| i != rid);
+        host.revision_ops.push((rid.clone(), accept));
+    }
     host.mark_all_blocks_touched();
     Ok(())
 }
 
+pub fn accept_revision(host: &mut DocxHost, id: &str) -> Result<(), EditError> {
+    resolve_and_record(host, id, true, accept_one)
+}
+
 pub fn reject_revision(host: &mut DocxHost, id: &str) -> Result<(), EditError> {
-    resolve_linked(&mut host.blocks, id, reject_one)
-        .map_err(|e| EditError::Other { message: e })?;
-    host.mark_all_blocks_touched();
-    Ok(())
+    resolve_and_record(host, id, false, reject_one)
 }
 
 fn apply_all(
@@ -536,11 +599,30 @@ fn apply_all(
 }
 
 pub fn accept_all_revisions(host: &mut DocxHost) -> Result<(), EditError> {
-    apply_all(host, accept_revision)
+    apply_all(host, accept_revision)?;
+    record_all(host, true);
+    Ok(())
 }
 
 pub fn reject_all_revisions(host: &mut DocxHost) -> Result<(), EditError> {
-    apply_all(host, reject_revision)
+    apply_all(host, reject_revision)?;
+    record_all(host, false);
+    Ok(())
+}
+
+/// Accept / Reject All also resolve markup the model does not list (see `ALL_REVISIONS`).
+fn record_all(host: &mut DocxHost, accept: bool) {
+    let all = crate::write::revisions::ALL_REVISIONS;
+    host.revision_ops.retain(|(i, _)| i != all);
+    host.revision_ops.push((all.to_owned(), accept));
+}
+
+/// Every revision id in the document (for Accept All / Reject All pre-checks).
+pub fn all_revision_ids(blocks: &[Value]) -> Vec<String> {
+    let mut ids: Vec<String> = list_revisions(blocks).into_iter().map(|e| e.id).collect();
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 pub fn register_revision_commands(registry: &mut CommandRegistry) {

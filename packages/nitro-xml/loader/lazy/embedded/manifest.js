@@ -3,7 +3,7 @@
 //   i icon · l label · t tooltip · o shellAction op · a op arg · c ribbon command id (xlsx cmd)
 //   p toggle (aria-pressed) · x op sent instead of `o` while pressed · r readout key · u no ribbon control to mirror
 //   v view-only shell control, hidden once the editor emits home.copy
-// xlsx toggles carry no `p`: the Rust chrome has no live cell-style state yet (is_checked is a stub), so a pressed look would lie.
+// Bold/Italic/Underline/Strikethrough carry `p` and mirror the Rust ribbon control's aria-pressed (live selection state).
 // Items with `c` are shown only while the Rust ribbon has that command (editable session);
 // mirrored ones also follow that control's enabled state. Do not list an id the editor does not emit.
 const cmd = (c, i, l, t, p, u) => ({ c, i, l, t: t || l, p, u });
@@ -245,10 +245,10 @@ export const MANIFEST = {
       {
         id: "Font",
         items: [
-          cmd("home.bold", "bold", "Bold", "Bold (Ctrl+B)"),
-          cmd("home.italic", "italic", "Italic", "Italic (Ctrl+I)"),
-          cmd("home.underline", "underline", "Underline", "Underline (Ctrl+U)"),
-          cmd("home.strikethrough", "strike", "Strike", "Strikethrough (Ctrl+5)"),
+          cmd("home.bold", "bold", "Bold", "Bold (Ctrl+B)", 1),
+          cmd("home.italic", "italic", "Italic", "Italic (Ctrl+I)", 1),
+          cmd("home.underline", "underline", "Underline", "Underline (Ctrl+U)", 1),
+          cmd("home.strikethrough", "strike", "Strike", "Strikethrough (Ctrl+5)", 1),
           cmd("home.grow-font", "grow", "Larger", "Larger font"),
           cmd("home.shrink-font", "shrink", "Smaller", "Smaller font"),
         ],

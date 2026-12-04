@@ -138,6 +138,21 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane button[aria-current=true] .n{color:var(--acc);font-weight:600}
 .nav-pane{flex:none;width:230px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-right:1px solid var(--bd);overflow:hidden}
 .nav-pane[hidden]{display:none}
+.rev-pane{flex:none;width:260px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-left:1px solid var(--bd);overflow:hidden}
+.rev-pane[hidden]{display:none}
+.rv-head{display:flex;justify-content:space-between;align-items:baseline;padding:10px 12px;border-bottom:1px solid var(--bd);font-size:13px}
+.rv-count{color:var(--mut,#667);font-size:12px}
+.rv-list{flex:1;min-height:0;overflow-y:auto}
+.rv-empty{padding:16px 12px;color:var(--mut,#667);font-size:13px;margin:0}
+.rv-item{border-bottom:1px solid var(--bd)}
+.rv-open{all:unset;display:block;box-sizing:border-box;width:100%;padding:8px 12px 6px;border-left:3px solid var(--rv,#999);cursor:pointer;font-size:var(--t-sm);line-height:1.35}
+.rv-open:hover,.rv-open:focus-visible{background:rgba(127,127,127,.12)}
+.rv-who{display:block;font-weight:600}
+.rv-when{display:block;color:var(--mut,#667);font-size:var(--t-xs)}
+.rv-text{display:block;margin-top:2px;word-break:break-word}
+.rv-actions{display:flex;gap:6px;padding:0 12px 8px 15px}
+.rv-actions button{font:inherit;font-size:12px;padding:2px 10px;border:1px solid var(--bd);border-radius:4px;background:transparent;color:inherit;cursor:pointer}
+.rv-actions button:hover{background:rgba(127,127,127,.15)}
 .nav-tabs{display:flex;flex:none;border-bottom:1px solid var(--bd)}
 .nav-tab{all:unset;box-sizing:border-box;flex:1;padding:8px 4px;text-align:center;font-size:12px;cursor:pointer;color:var(--mut);white-space:nowrap;border-bottom:2px solid transparent;margin-bottom:-1px}
 .nav-tab:hover{color:var(--fg)}
@@ -180,7 +195,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .nav-res-item[aria-current=true]{background:color-mix(in srgb,var(--acc) 10%,transparent)}
 .nav-res-item:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
 .nav-res-item mark{background:color-mix(in srgb,var(--acc) 20%,transparent);color:inherit;border-radius:2px}
-@container ox (max-width:560px){.nav-pane{display:none}}
+@container ox (max-width:560px){.nav-pane,.rev-pane{display:none}}
 .pane .tt{display:none}
 /* Slide Sorter: the thumbnail list becomes a wrapping grid over the whole canvas. */
 .ox[data-view=sorter] .stage{visibility:hidden}
@@ -279,6 +294,22 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .sb .spst:hover{background:var(--hov)}
 .sb .spst[hidden]{display:none}
 .sb .zr{display:flex;align-items:center;gap:calc(var(--sp) * 0.5)}
+/* word count button (docx only) */
+.sb .wc{all:unset;box-sizing:border-box;cursor:pointer;padding:2px calc(var(--sp) * 0.75);border-radius:var(--r);font-variant-numeric:tabular-nums;color:var(--mut)}
+.sb .wc:hover{background:var(--hov);color:var(--fg)}
+.sb .wc:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+/* Word Count dialog */
+.wcd-trap{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.35)}
+.wcd{background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh);padding:20px 24px;min-width:300px;max-width:380px}
+.wcd-h{margin:0 0 14px;font-size:var(--t-md);font-weight:600}
+.wcd-rows{display:flex;flex-direction:column;gap:4px;margin-bottom:16px}
+.wcd-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+.wcd-lbl{color:var(--mut);font-size:var(--t-sm)}
+.wcd-val{font-variant-numeric:tabular-nums;font-size:var(--t-sm);font-weight:500;min-width:60px;text-align:right;color:var(--fg)}
+.wcd-foot{display:flex;justify-content:flex-end}
+.wcd .wcd-close{all:unset;box-sizing:border-box;cursor:pointer;padding:5px 20px;background:var(--acc);color:var(--acf);border-radius:var(--r);font-size:var(--t-md);font-weight:500}
+.wcd .wcd-close:hover{background:color-mix(in srgb,var(--acc) 85%,#000)}
+.wcd .wcd-close:focus-visible{outline:2px solid var(--acf);outline-offset:-2px}
 [data-sel-stats]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rgc{display:none}
 @media(max-width:820px){.tb .srch,.tb .doc i,.tb .lnks{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}

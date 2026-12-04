@@ -70,7 +70,9 @@ for (const e of contract.events.filter((e: any) => e.element && e.element !== "e
     const got = seen[outputName(e.name)];
     assert.equal(got.length, 1);
     assert.equal(got[0].inZone, true, "output must emit inside NgZone");
-    assert.deepEqual(got[0].detail, e.name === "onDirtyChange" ? true : detail);
+    // onLoad carries the element itself (like onReady), not the event detail.
+    assert.equal(got[0].detail === el ? "el" : "", e.name === "onLoad" ? "el" : "");
+    if (e.name !== "onLoad") assert.deepEqual(got[0].detail, e.name === "onDirtyChange" ? true : detail);
   });
 }
 

@@ -115,6 +115,10 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
 
   /** After open + first tick, with the host element. */
   @Output() nitroReady = new EventEmitter<HTMLElement>();
+  /** Load progress (`nitro-progress`), at most once per animation frame. */
+  @Output() nitroProgress = new EventEmitter<{ phase: "download" | "init" | "parse" | "fonts" | "layout"; loaded: number; total: number }>();
+  /** Everything is loaded (`nitro-load`); `nitroReady` fires earlier, on first paint. */
+  @Output() nitroLoad = new EventEmitter<HTMLElement>();
   /** Open, paint, and save failures, including typed security limits. */
   @Output() nitroError = new EventEmitter<NitroViewerError>();
   /** Fired when `nitro-save` produces bytes. */
@@ -260,6 +264,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       this.wrap.nativeElement.replaceChildren(el);
       this.el = el;
 
+      listen<{ phase: "download" | "init" | "parse" | "fonts" | "layout"; loaded: number; total: number }>("nitro-progress", (d) => this.nitroProgress.emit(d));
+      listen<unknown>("nitro-load", () => this.nitroLoad.emit(el!));
       listen<Uint8Array>("nitro-save", (d) => d && this.nitroChange.emit(d));
       listen<NitroEditEvent>("nitro-edit", (d) => this.nitroEdit.emit(d));
       listen<NitroViewerError>("error", report);

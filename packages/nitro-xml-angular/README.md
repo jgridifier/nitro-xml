@@ -34,6 +34,8 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | `spellcheck` | `[spellcheck]` | Default `true`; `false` disables Word editor squiggles and never loads the dictionary |
 | `spellchecker` | `[spellchecker]` | Host `check(words, lang)` replaces the built-in en-US dictionary |
 | `onReady` | `nitroReady` — `(nitroReady)` | After open + first tick |
+| `onProgress` | `nitroProgress` — `(nitroProgress)` | `{ phase, loaded, total }`, at most once per animation frame |
+| `onLoad` | `nitroLoad` — `(nitroLoad)` | Everything loaded (`nitroReady` fires earlier, on first paint) |
 | `onError` | `nitroError` — `(nitroError)` | `NitroError` with `code` |
 | `onChange` | `nitroChange` — `(nitroChange)` | Saved bytes |
 | `onEdit` | `nitroEdit` — `(nitroEdit)` | Debounced `nitro-edit`: which range/paragraph/shape changed |

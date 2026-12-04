@@ -114,6 +114,9 @@
       el.style.height = '100%';
       stage.appendChild(el);
       await el.loadUrl(fixture);
+      // Parity measures slide rendering, not the Normal-view desk: fill #stage exactly (no margin,
+      // hairline or shadow) on a white backdrop, as before the desk existed.
+      await el.shellAction('slide-margin', '0');
       await waitFonts();
       const shadow = el.shadowRoot;
       // Hide Stage-6 shell chrome so the shot is the slide surface only.
@@ -131,7 +134,8 @@
         shadow,
         await (await fetch('/fonts/visual-fonts.css')).text() +
           `\n:host,.dom{font-family:"Liberation Sans",Arial,sans-serif;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}` +
-          `\n.dom [data-pptx-element]{font-family:"Liberation Sans",Arial,sans-serif}`,
+          `\n.dom [data-pptx-element]{font-family:"Liberation Sans",Arial,sans-serif}` +
+          `\n.v{background:#fff}`,
         'font-pin',
       );
       await waitFonts();

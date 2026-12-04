@@ -79,6 +79,8 @@ pub struct PptxState {
     /// Slide Show (#921): the slide fills the viewport (upscaled past 100%), with no selection
     /// chrome, and pointer and key events no longer edit. Same painter as the editor view.
     pub(crate) presenting: bool,
+    /// Desk margin around the slide in the Normal view (CSS px).
+    desk_margin: f64,
 }
 
 impl PptxState {
@@ -118,6 +120,7 @@ impl PptxState {
             text_caret: None,
             typing: None,
             presenting: false,
+            desk_margin: VIEW_MARGIN_PX,
         })
     }
 
@@ -220,8 +223,13 @@ impl PptxState {
         if self.presenting {
             0.0
         } else {
-            VIEW_MARGIN_PX
+            self.desk_margin
         }
+    }
+
+    /// Host override of the Normal-view desk margin (0 makes the slide fill the viewport exactly).
+    pub fn set_desk_margin(&mut self, px: f64) {
+        self.desk_margin = px.max(0.0);
     }
 
     pub(crate) fn hit_id(&mut self, x: f32, y: f32) -> Option<String> {
@@ -568,5 +576,28 @@ mod tests {
             0.0,
             "Slide Show fills the viewport"
         );
+    }
+
+    #[test]
+    fn zero_desk_margin_restores_the_edge_to_edge_fit() {
+        // Catches: the visual-parity host (and any embedder) being unable to opt out of the desk
+        // margin, so the slide no longer fills a viewer sized to it.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/pptx/slides_10.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("fixture"));
+        let mut state = PptxState::open(bytes).expect("open");
+        let (w, h) = state.pres.canvas_size();
+        state.viewport_w = (w * 0.5) as i32;
+        state.viewport_h = (h * 0.5) as i32;
+        state.set_desk_margin(0.0);
+        state.apply_shell_zoom(100.0);
+        let previous =
+            nitro_xml_pptx::render::fit_slide_scale(w, h, state.viewport_w, state.viewport_h);
+        assert!(
+            (state.scale - previous).abs() < 1e-12,
+            "scale {} want {previous}",
+            state.scale
+        );
+        assert_eq!(state.viewport().margin, 0.0);
     }
 }

@@ -837,6 +837,16 @@ impl Handle {
                 pptx.set_presenting(*on);
                 result.reopen_paint = true;
             }
+            ShellAction::SlideMargin(m) => {
+                let Some(pptx) = self.pptx.as_mut() else {
+                    return Err(JsValue::from(OoxmlError::with_code(
+                        "bad_shell_action",
+                        "slide-margin is a pptx action",
+                    )));
+                };
+                pptx.set_desk_margin(*m);
+                result.reopen_paint = true;
+            }
             ShellAction::Sheet(_)
             | ShellAction::NavNext
             | ShellAction::NavPrev

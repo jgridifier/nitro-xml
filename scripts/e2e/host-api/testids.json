@@ -102,6 +102,8 @@
         "ribbon-command-zoom-out",
         "ribbon-command-zoom-in",
         "ribbon-command-zoom-set",
+        "ribbon-command-zoom-fit-width",
+        "ribbon-command-zoom-fit-page",
         "ribbon-command-diagnostics-toggle",
         "ribbon-command-nav-prev",
         "ribbon-command-nav-next"

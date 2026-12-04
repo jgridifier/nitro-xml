@@ -28,6 +28,8 @@ export const ICONS = {
   zoomIn: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6M10.5 7.5v6"/>',
   zoomOut: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6"/>',
   zoom100: '<rect x="3" y="5" width="18" height="14" rx="2"/><path class="a" d="M8 15V9l-1.5 1.2M12 9.5h3M12 14.5h3"/>',
+  fitWidth: '<rect x="7" y="3" width="10" height="18" rx="1.5"/><path class="a" d="M3 12h4M17 12h4M5 10l-2 2 2 2M19 10l2 2-2 2"/>',
+  fitPage: '<rect x="7" y="5" width="10" height="14" rx="1.5"/><path class="a" d="M3 8V4h4M17 4h4v4M21 16v4h-4M7 20H3v-4"/>',
   diag: '<rect x="4" y="4" width="16" height="16" rx="2"/><path class="a" d="M7.5 13l2.5-3 2.5 4 2-2.5 1.5 1.5"/>',
   open: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path class="a" d="M3 11h18"/>',
   sample: '<path d="M6 3h8l4 4v14H6z"/><path class="a" d="M14 3v4h4M9 12h6M9 16h6"/>',

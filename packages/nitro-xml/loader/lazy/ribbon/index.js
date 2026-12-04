@@ -153,9 +153,25 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
   // <body> where Ctrl+S and friends go nowhere; hand it back to the document after a pointer click (#771, #611).
   // Keyboard activation (detail 0) keeps focus on the control the user is driving.
   const back = (e) => e.detail > 0 && (host()._v || host()).focus({ preventScroll: true });
-  const act = (op, arg) => {
+  const act = async (op, arg) => {
+    const el = host();
+    if (!el.shellAction) return;
+    // Docx zoom keeps the viewport centre fixed: content height scales with zoom, so the
+    // centre's fractional position in the scroll height survives the repaint.
+    const sc = el.localName === "nitro-docx" && op.startsWith("zoom-") ? el._r : null;
+    const frac = sc && sc.scrollHeight > 0 ? (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight : null;
     if (op === "cmd" && /^review\.view-/.test(arg)) reviewView = arg.slice(12);
-    return host().shellAction && host().shellAction(op, arg || "");
+    // Fit needs the surface size; a document opened after the last resize event may not have it yet.
+    if (sc && op.startsWith("zoom-fit") && el._d && el._v) {
+      el._d.pushEvent({ kind: 6, time_ms: performance.now(), width: el._v.clientWidth, height: el._v.clientHeight, dpr: window.devicePixelRatio || 1 });
+      await el._d.tick();
+    }
+    const r = await el.shellAction(op, arg || "");
+    if (frac != null) {
+      await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+      sc.scrollTop = Math.max(0, frac * sc.scrollHeight - sc.clientHeight / 2);
+    }
+    return r;
   };
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;

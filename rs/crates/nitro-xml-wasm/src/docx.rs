@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::events::Event;
-use crate::shell::{push_text_hits, FindMatch, PendingHyperlink};
+use crate::shell::{push_text_hits, FindMatch, PendingHyperlink, ZoomFit};
 use crate::transport::StringTable;
 use nitro_xml::opc::opc::hyperlink_policy;
 use nitro_xml_docx::{PrintNow, PrintSession, PrintStringIntern, FIRST_VIEW_BLOCK_CAP};
@@ -16,10 +16,18 @@ impl PrintStringIntern for StringTable {
     }
 }
 
+/// Breathing room kept on each side of the page by fit-width / fit-page (matches the page gap).
+pub(crate) const FIT_MARGIN_PX: f64 = 24.0;
+
 pub struct DocxState {
     pub session: PrintSession,
     pub active: usize,
     pub zoom: f64,
+    /// Viewport (`.v`) client size from the last Resize event; `0` until one arrives.
+    viewport_w: f64,
+    viewport_h: f64,
+    /// Sticky fit mode: re-applied on every viewport resize until an explicit zoom.
+    pub(crate) fit: Option<ZoomFit>,
     /// Live editor session when the document is not read-only.
     pub edit: Option<nitro_xml_docx::DocxEditor>,
     /// Defer full-body parse until after first paint (xlsx SeekTail analogue).
@@ -58,6 +66,9 @@ impl DocxState {
             session,
             active: 0,
             zoom: 1.0,
+            viewport_w: 0.0,
+            viewport_h: 0.0,
+            fit: None,
             edit: None,
             pending_body_complete,
             typing: None,
@@ -137,6 +148,35 @@ impl DocxState {
         self.zoom = (zoom_pct / 100.0).clamp(0.1, 4.0);
     }
 
+    /// Zoom percent that fits `mode` into the viewport minus `FIT_MARGIN_PX` per side.
+    /// Width fits the widest page (no page overflows horizontally); Page fits the
+    /// active page entirely. Errors until the host has reported a viewport size.
+    pub fn fit_zoom_pct(&self, mode: ZoomFit) -> Result<f64, String> {
+        if self.viewport_w <= 0.0 || self.viewport_h <= 0.0 {
+            return Err("viewport size unknown: no resize event received yet".into());
+        }
+        let pages = &self.session.result.pages;
+        let avail_w = (self.viewport_w - 2.0 * FIT_MARGIN_PX).max(1.0);
+        let avail_h = (self.viewport_h - 2.0 * FIT_MARGIN_PX).max(1.0);
+        let ratio = match mode {
+            ZoomFit::Width => {
+                let widest = pages.iter().map(|p| p.width_px).fold(0.0, f64::max);
+                if widest <= 0.0 {
+                    return Err("document has no laid-out pages".into());
+                }
+                avail_w / widest
+            }
+            ZoomFit::Page => {
+                let page = pages
+                    .get(self.active)
+                    .filter(|p| p.width_px > 0.0 && p.height_px > 0.0)
+                    .ok_or_else(|| "document has no laid-out pages".to_string())?;
+                (avail_w / page.width_px).min(avail_h / page.height_px)
+            }
+        };
+        Ok((ratio * 100.0).clamp(10.0, 400.0))
+    }
+
     pub fn paint(
         &mut self,
         strings: &mut StringTable,
@@ -150,6 +190,10 @@ impl DocxState {
     pub fn process_events(&mut self, events: &[Event], strings: &StringTable) {
         let n = self.page_count();
         for ev in events {
+            if let Event::Resize { width, height, .. } = ev {
+                self.viewport_w = f64::from(*width);
+                self.viewport_h = f64::from(*height);
+            }
             if let Event::Keyboard { type_, key_id, .. } = ev {
                 if *type_ != 0 || n == 0 {
                     continue;
@@ -642,8 +686,14 @@ fn print_now() -> PrintNow {
 pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
     let events: Vec<Event> = handle.events.pending_snapshot();
     if let Some(ref mut docx) = handle.docx {
-        docx.set_zoom(handle.shell.zoom_pct);
         docx.process_events(&events, &handle.strings);
+        if let Some(mode) = docx.fit {
+            // A resize (or first viewport report) re-fits; no viewport yet keeps the old zoom.
+            if let Ok(pct) = docx.fit_zoom_pct(mode) {
+                handle.shell.set_zoom_exact(pct);
+            }
+        }
+        docx.set_zoom(handle.shell.zoom_pct);
     }
     handle.events.drain();
 

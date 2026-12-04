@@ -12,6 +12,14 @@ pub enum OfficeEffect {
     Clipboard { text: String, changed: bool },
 }
 
+/// Toggle commands whose pressed state the strip reports.
+pub(crate) const PRESSABLE: &[&str] = &[
+    "home.bold",
+    "home.italic",
+    "home.underline",
+    "home.strikethrough",
+];
+
 pub struct RibbonItem {
     pub id: &'static str,
     pub label: &'static str,
@@ -20,8 +28,15 @@ pub struct RibbonItem {
 
 /// Compact command strip. Buttons use `data-a="cmd"` so the loader and embedded
 /// toolbar dispatch them through `shellAction("cmd", id)` with no eager-JS change.
-pub fn command_ribbon(aria: &str, items: &[RibbonItem]) -> String {
-    command_ribbon_pressed(aria, items, &[])
+///
+/// Commands in [`PRESSABLE`] carry `aria-pressed`, `true` when `pressed` lists them, so the
+/// shell ribbon can mirror what the current selection already has on.
+pub fn command_ribbon(aria: &str, items: &[RibbonItem], pressed: &[&str]) -> String {
+    let toggles: Vec<(&str, bool)> = PRESSABLE
+        .iter()
+        .map(|id| (*id, pressed.contains(id)))
+        .collect();
+    command_ribbon_pressed(aria, items, &toggles)
 }
 
 /// Like [`command_ribbon`], and any item id listed in `pressed` carries

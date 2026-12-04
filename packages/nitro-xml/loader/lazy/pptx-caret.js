@@ -626,7 +626,7 @@ export function attach(el) {
     if (!d || d._nxpc) return;
     d._nxpc = 1;
     const orig = d.editorKey.bind(d);
-    d.editorKey = async (ev, mac) => {
+    const inner = async (ev, mac) => {
       const hasSelection = anchor && caret && anchor.shapeId === caret.shapeId &&
         anchor.offset !== caret.offset;
       const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.length === 1;
@@ -699,6 +699,14 @@ export function attach(el) {
         if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
       }
       return r;
+    };
+    // Serialize keys: the selection-replace path awaits the worker before it clears the selection, so a
+    // second keystroke arriving in that window used to replace the already-replaced text and drop characters.
+    let keyChain = Promise.resolve();
+    d.editorKey = (ev, mac) => {
+      const run = keyChain.then(() => inner(ev, mac));
+      keyChain = run.catch(() => {});
+      return run;
     };
   };
 
@@ -799,9 +807,13 @@ export function attach(el) {
     return r;
   };
 
+  // Spelling squiggles (#685) ride the editable surface; lazy, so no eager bytes.
+  void import("./spell.js").then((m) => m.attach(el)).catch((e) => el._emitError && el._emitError(e));
+
   // ---- Detach ----
 
   el._detachPptxCaret = () => {
+    el._detachSpell && el._detachSpell();
     listeners.abort(); mo.disconnect(); resize?.disconnect();
     st.remove(); bar.remove(); hl.remove();
     el.shellAction = originalAction;

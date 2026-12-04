@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: MIT
+// Excel sheet-tab bar editing (#684): + button, double-click rename, drag reorder, right-click menu.
+// Thin shell: every change is one `sheet.do:<json>` chrome command, so the Rust core owns the rules
+// (name validation, formula refs, hide, colour), the undo step and the save. Loaded lazily with the ribbon.
+const SLOP = 5;
+const COLORS = ["#C00000", "#FF8C00", "#FFC000", "#92D050", "#00B050", "#00B0F0", "#0070C0", "#7030A0", "#7F7F7F", "#000000"];
+
+/**
+ * @param {{ root: HTMLElement, o: any, act: Function, chrome: () => HTMLElement | null, onChange: () => void }} k
+ */
+export function attachSheetTabs({ root, o, act, chrome, onChange }) {
+  const bar = root.querySelector(".shbar");
+  const strip = root.querySelector(".sheets");
+  if (!bar || !strip) return;
+  const writable = () => !!o.edit && !!o.el._d;
+  const tabs = () => [...strip.children];
+  const run = async (spec) => {
+    await act("cmd", "sheet.do:" + JSON.stringify(spec));
+    onChange();
+  };
+  const fail = (e) => (note(e && e.message ? e.message : String(e)), false);
+  const live = root.querySelector("[data-sheet-live]");
+  const note = (m) => live && (live.textContent = m);
+
+  // ---- + button and Shift+F11 ----
+  // Excel: + inserts after the active sheet; Shift+F11 (and the ribbon's Insert Sheet) insert before it.
+  const active = () => Number(strip.querySelector("[aria-current=true]")?.dataset.g ?? tabs().length - 1);
+  root.querySelector(".shbar [data-sa=add]")?.addEventListener("click", () => writable() && run({ op: "addSheet", at: active() + 1 }).catch(fail));
+  // On the document: the grid's keyboard focus may sit outside the ribbon frame (or nowhere).
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (!root.isConnected || !writable() || !e.shiftKey || e.key !== "F11" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.composedPath()[0];
+      if (t && t.matches && t.matches("input, textarea, select, [contenteditable]") && !root.contains(t)) return;
+      e.preventDefault();
+      run({ op: "addSheet", at: active() }).catch(fail);
+    },
+    true,
+  );
+
+  // Ctrl+PageUp / Ctrl+PageDown: previous / next sheet (the grid would otherwise scroll).
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (!root.isConnected || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || (e.key !== "PageUp" && e.key !== "PageDown")) return;
+      const l = tabs();
+      const at = l.findIndex((t) => t.getAttribute("aria-current") === "true");
+      const to = l[at + (e.key === "PageUp" ? -1 : 1)];
+      e.preventDefault();
+      e.stopPropagation();
+      to && act("sheet", to.dataset.g);
+    },
+    true,
+  );
+
+  // ---- inline rename ----
+  let editing = null;
+  function rename(tab) {
+    if (!writable() || !tab || editing) return;
+    const index = Number(tab.dataset.g);
+    const before = tab.textContent;
+    const input = document.createElement("input");
+    input.className = "shn";
+    input.value = before;
+    input.maxLength = 64;
+    input.setAttribute("aria-label", "Sheet name");
+    const r = tab.getBoundingClientRect();
+    const b = bar.getBoundingClientRect();
+    input.style.setProperty("left", r.left - b.left + "px");
+    input.style.setProperty("width", Math.max(r.width, 90) + "px");
+    const err = document.createElement("div");
+    err.className = "shn-err";
+    err.setAttribute("role", "alert");
+    err.hidden = true;
+    bar.append(input, err);
+    editing = input;
+    input.focus();
+    input.select();
+    let done = false;
+    const close = () => {
+      if (done) return;
+      done = true;
+      editing = null;
+      input.remove();
+      err.remove();
+    };
+    const commit = async () => {
+      const name = input.value;
+      if (name === before) return close();
+      try {
+        await run({ op: "renameSheet", index, name });
+        close();
+      } catch (e) {
+        // Keep the box open with the engine's reason (Excel's name rules live in Rust).
+        err.textContent = e && e.message ? e.message : String(e);
+        err.hidden = false;
+        input.setAttribute("aria-invalid", "true");
+        input.focus();
+      }
+    };
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commit();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        close();
+      }
+    });
+    input.addEventListener("blur", () => !done && (err.hidden ? commit() : close()));
+  }
+  strip.addEventListener("dblclick", (e) => rename(e.target.closest("[role=tab]")));
+
+  // ---- drag to reorder (pointer-driven so it behaves the same in every engine) ----
+  let d = null;
+  const clear = () => tabs().forEach((t) => (delete t.dataset.ins, delete t.dataset.drag));
+  const slotAt = (x) => {
+    const l = tabs();
+    for (let i = 0; i < l.length; i++) {
+      const r = l[i].getBoundingClientRect();
+      if (x < r.left + r.width / 2) return i;
+    }
+    return l.length;
+  };
+  strip.addEventListener("pointerdown", (e) => {
+    const t = e.target.closest && e.target.closest("[role=tab]");
+    if (e.button !== 0 || e.pointerType === "touch" || !t || !writable()) return;
+    d = { t, from: tabs().indexOf(t), x: e.clientX, y: e.clientY, on: false, slot: -1, id: e.pointerId };
+  });
+  strip.addEventListener("pointermove", (e) => {
+    if (!d) return;
+    if (!(e.buttons & 1)) return (d = null), clear();
+    if (!d.on) {
+      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < SLOP) return;
+      d.on = true;
+      try {
+        strip.setPointerCapture(d.id);
+      } catch {
+        /* capture is optional */
+      }
+    }
+    d.slot = slotAt(e.clientX);
+    clear();
+    d.t.dataset.drag = "1";
+    const l = tabs();
+    if (d.slot < l.length) l[d.slot].dataset.ins = "before";
+    else if (l.length) l[l.length - 1].dataset.ins = "after";
+  });
+  const end = (e) => {
+    const g = d;
+    d = null;
+    clear();
+    if (!g || !g.on) return;
+    const eat = (c) => (c.stopPropagation(), c.preventDefault());
+    strip.addEventListener("click", eat, { capture: true, once: true });
+    setTimeout(() => strip.removeEventListener("click", eat, true), 0);
+    if (e.type === "pointercancel" || g.slot < 0) return;
+    // Tab buttons carry workbook sheet indexes (hidden sheets leave gaps), so map slots to those.
+    const idx = tabs().map((t) => Number(t.dataset.g));
+    const slot = g.slot > g.from ? g.slot - 1 : g.slot;
+    if (slot === g.from) return;
+    if (e.ctrlKey || e.altKey) return void run({ op: "duplicateSheet", index: idx[g.from], at: idx[Math.min(slot, idx.length - 1)] }).catch(fail);
+    run({ op: "moveSheet", from: idx[g.from], to: idx[slot] }).catch(fail);
+  };
+  strip.addEventListener("pointerup", end);
+  strip.addEventListener("pointercancel", end);
+
+  // ---- right-click menu ----
+  let menu = null;
+  const closeMenu = () => {
+    if (!menu) return;
+    menu.remove();
+    menu = null;
+  };
+  strip.addEventListener("contextmenu", (e) => {
+    if (!writable()) return;
+    e.preventDefault();
+    const tab = e.target.closest("[role=tab]");
+    openMenu(e.clientX, e.clientY, tab);
+  });
+  function openMenu(x, y, tab) {
+    closeMenu();
+    const index = tab ? Number(tab.dataset.g) : 0;
+    const only = tabs().length < 2;
+    const items = [
+      ["Insert", () => run({ op: "addSheet", at: index })],
+      ["Delete", () => confirmDelete(tab, index), only],
+      ["Rename", () => rename(tab)],
+      ["Move or Copy…", () => moveCopy(tab, index)],
+      ["Duplicate", () => run({ op: "duplicateSheet", index })],
+      ["Tab Color", () => colors(tab, index)],
+      ["Hide", () => run({ op: "setSheetState", index, state: "hidden" }), only],
+      ["Unhide…", () => unhide(), !hiddenSheets().length],
+    ];
+    menu = document.createElement("div");
+    menu.className = "shm";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Sheet");
+    for (const [label, fn, off] of items) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("role", "menuitem");
+      b.textContent = label;
+      b.disabled = !!off;
+      b.addEventListener("click", () => {
+        closeMenu();
+        Promise.resolve(fn()).catch(fail);
+      });
+      menu.append(b);
+    }
+    const rb = root.getBoundingClientRect();
+    menu.style.setProperty("left", Math.min(x - rb.left, rb.width - 170) + "px");
+    menu.style.setProperty("bottom", rb.bottom - bar.getBoundingClientRect().top + "px");
+    root.append(menu);
+    menu.querySelector("button:not(:disabled)")?.focus();
+    menu.addEventListener("keydown", (e) => {
+      const bs = [...menu.querySelectorAll("button:not(:disabled)")];
+      const i = bs.indexOf(e.target);
+      if (e.key === "ArrowDown") (e.preventDefault(), bs[(i + 1) % bs.length].focus());
+      else if (e.key === "ArrowUp") (e.preventDefault(), bs[(i - 1 + bs.length) % bs.length].focus());
+      else if (e.key === "Escape") (e.preventDefault(), closeMenu(), tab?.focus());
+    });
+  }
+  // Move or Copy: pick the sheet to go before (or the end); "Create a copy" duplicates instead of moving.
+  function moveCopy(tab, index) {
+    const dlg = document.createElement("div");
+    dlg.className = "shc shc-mc";
+    dlg.setAttribute("role", "dialog");
+    dlg.setAttribute("aria-label", "Move or Copy");
+    const msg = document.createElement("p");
+    msg.textContent = `Move or copy “${tab ? tab.textContent : "sheet"}” before:`;
+    const sel = document.createElement("select");
+    sel.setAttribute("aria-label", "Before sheet");
+    for (const t of tabs()) sel.add(new Option(t.textContent, t.dataset.g));
+    const total = tabs().length + hiddenSheets().length;
+    sel.add(new Option("(move to end)", String(total)));
+    const lab = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    lab.append(cb, " Create a copy");
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.textContent = "OK";
+    const no = document.createElement("button");
+    no.type = "button";
+    no.textContent = "Cancel";
+    const close = () => (dlg.remove(), tab?.focus());
+    ok.addEventListener("click", () => {
+      const before = Number(sel.value);
+      close();
+      const job = cb.checked
+        ? run({ op: "duplicateSheet", index, at: before })
+        : run({ op: "moveSheet", from: index, to: before > index ? before - 1 : before });
+      job.catch(fail);
+    });
+    no.addEventListener("click", close);
+    dlg.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") (e.preventDefault(), close());
+    });
+    dlg.append(msg, sel, lab, ok, no);
+    root.append(dlg);
+    sel.focus();
+  }
+  // A small in-frame confirm (not window.confirm): Delete is destructive, though one Undo brings it back.
+  function confirmDelete(tab, index) {
+    const name = tab ? tab.textContent : "this sheet";
+    const dlg = document.createElement("div");
+    dlg.className = "shc";
+    dlg.setAttribute("role", "alertdialog");
+    dlg.setAttribute("aria-label", "Delete sheet");
+    const msg = document.createElement("p");
+    msg.textContent = `Delete “${name}”? Its data is removed from the workbook. You can undo this.`;
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "shc-ok";
+    ok.textContent = "Delete";
+    const no = document.createElement("button");
+    no.type = "button";
+    no.textContent = "Cancel";
+    const close = () => (dlg.remove(), tab?.focus());
+    ok.addEventListener("click", () => (close(), run({ op: "deleteSheet", index }).catch(fail)));
+    no.addEventListener("click", close);
+    dlg.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.key === "Escape") (e.preventDefault(), close());
+      else if (e.key === "Tab") (e.preventDefault(), (document.activeElement === ok ? no : ok).focus());
+    });
+    dlg.append(msg, ok, no);
+    root.append(dlg);
+    no.focus();
+  }
+  function colors(tab, index) {
+    closeMenu();
+    menu = document.createElement("div");
+    menu.className = "shm shm-c";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Tab Color");
+    const pick = (c) => {
+      closeMenu();
+      run({ op: "setTabColor", index, color: c }).catch(fail);
+    };
+    for (const c of COLORS) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("role", "menuitem");
+      b.setAttribute("aria-label", c);
+      b.className = "sw";
+      b.style.setProperty("background", c);
+      b.addEventListener("click", () => pick(c));
+      menu.append(b);
+    }
+    const none = document.createElement("button");
+    none.type = "button";
+    none.setAttribute("role", "menuitem");
+    none.textContent = "No Color";
+    none.addEventListener("click", () => pick(null));
+    menu.append(none);
+    const rb = root.getBoundingClientRect();
+    const tr = (tab || strip).getBoundingClientRect();
+    menu.style.setProperty("left", Math.max(0, tr.left - rb.left) + "px");
+    menu.style.setProperty("bottom", rb.bottom - bar.getBoundingClientRect().top + "px");
+    root.append(menu);
+    menu.querySelector("button")?.focus();
+    menu.addEventListener("keydown", (e) => e.key === "Escape" && (e.preventDefault(), closeMenu(), tab?.focus()));
+  }
+  // Hidden sheets are not tabs: the chrome lists them as `[data-hid]` for this menu.
+  const hiddenSheets = () => [...(chrome()?.querySelectorAll(".t [data-hid]") || [])].map((n) => ({ index: Number(n.dataset.hid), name: n.textContent }));
+  function unhide() {
+    closeMenu();
+    menu = document.createElement("div");
+    menu.className = "shm";
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", "Unhide");
+    for (const s of hiddenSheets()) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("role", "menuitem");
+      b.textContent = s.name;
+      b.addEventListener("click", () => (closeMenu(), run({ op: "setSheetState", index: s.index, state: "visible" }).catch(fail)));
+      menu.append(b);
+    }
+    const rb = root.getBoundingClientRect();
+    menu.style.setProperty("left", "12px");
+    menu.style.setProperty("bottom", rb.bottom - bar.getBoundingClientRect().top + "px");
+    root.append(menu);
+    menu.querySelector("button")?.focus();
+    menu.addEventListener("keydown", (e) => e.key === "Escape" && (e.preventDefault(), closeMenu()));
+  }
+  document.addEventListener("pointerdown", (e) => menu && !e.composedPath().includes(menu) && closeMenu(), true);
+}

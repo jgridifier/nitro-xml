@@ -15,6 +15,7 @@ import { createThumbs } from "./thumbs.js";
 import { attachThumbDrag } from "./thumb-drag.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
+import { attachSheetTabs } from "./sheet-tabs.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -118,11 +119,12 @@ ${
   <div class="stage"><div class="over" hidden></div></div>
 </div>
 <div class="foot" role="region" aria-label="Status">
-${o.format === "xlsx" && full ? `<div class="shbar" hidden><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div><button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
+${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role="status" data-sheet-live></span><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div>${edit ? `<button type="button" class="sa" data-sa="add" aria-label="New sheet" title="New sheet (Shift+F11)">${svg("plus")}</button>` : ""}<button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
 ${
   full
-    ? `<div class="sb"><span data-pos></span><span data-find></span><span class="grow"></span>
+    ? `<div class="sb"><span data-pos></span>${o.format === "docx" ? `<button type="button" class="wc" data-wc hidden aria-label="Word count"></button>` : ""}<span data-find></span><span class="grow"></span>
 ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
+${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
 <input type="range" min="10" max="400" step="10" value="100" aria-label="Zoom" />
 <button type="button" class="ib" data-z="zoom-in" aria-label="Zoom in" title="Zoom in">${svg("zoomIn")}</button>
@@ -137,7 +139,17 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
   const stage = $(".stage");
   stage.prepend(o.el);
 
+  if (o.format === "docx" && full) {
+    import("../docx-word-count.js")
+      .then((m) => m.attach(o.el, root))
+      .catch((e) => console.error("nitro-xml: word count failed to load", e));
+  }
+
   const host = () => o.el;
+  // Ribbon buttons never take focus from a pointer press (pointerdown is cancelled below), which leaves it on
+  // <body> where Ctrl+S and friends go nowhere; hand it back to the document after a pointer click (#771, #611).
+  // Keyboard activation (detail 0) keeps focus on the control the user is driving.
+  const back = (e) => e.detail > 0 && (host()._v || host()).focus({ preventScroll: true });
   const act = (op, arg) => host().shellAction && host().shellAction(op, arg || "");
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
@@ -188,6 +200,7 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
         const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
         dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
+        on = !!m && m.getAttribute("aria-pressed") === "true";
       } else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
       else if (it.s) {
@@ -265,6 +278,26 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     import("../xlsx-status-sum.js").then(({ mountSelStats }) => mountSelStats(o.el, $("[data-sel-stats]"), ch));
   }
 
+  if (o.format === "docx" && full) {
+    const sp = $("[data-spell-status]");
+    if (sp) {
+      const name = (l) => {
+        try {
+          return new Intl.DisplayNames(["en"], { type: "language" }).of(l) || l;
+        } catch (_) {
+          return l;
+        }
+      };
+      o.el.addEventListener("nitro-spell", (ev) => {
+        const { count, lang } = ev.detail || {};
+        sp.hidden = false;
+        sp.textContent = `${name(lang || "en-US")} \u00b7 ${count ? `${count} spelling issue${count === 1 ? "" : "s"}` : "no spelling issues"}`;
+        sp.dataset.count = String(count | 0);
+      });
+      sp.addEventListener("click", () => o.el._spellNext && o.el._spellNext());
+    }
+  }
+
   // ---- events ----
   root.addEventListener("click", (e) => {
     const t = e.target.closest("button");
@@ -298,8 +331,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       if (it.s) return paneToggle();
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
-      if (it.c) return void (group(null), act("cmd", it.c));
-      return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a));
+      if (it.c) return void (group(null), act("cmd", it.c), back(e));
+      return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a), back(e));
     }
     if (t.closest(".pane, .sheets")) return void act("sheet", t.dataset.g);
     if (t.dataset.sc) {
@@ -309,8 +342,8 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     if (t.dataset.z) {
       return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
     }
-    if (t.dataset.t) return selectTab(t.dataset.t);
-    if (t.classList.contains("col")) return collapse();
+    if (t.dataset.t) return void (selectTab(t.dataset.t), back(e));
+    if (t.classList.contains("col")) return void (collapse(), back(e));
     if (t.classList.contains("file")) return menu(menuEl.hidden);
     if (t.dataset.f) {
       menu(false);
@@ -511,10 +544,11 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
     for (const b of $$(".rbn .rb")) b.tabIndex = b === cur ? 0 : -1;
   }
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
-  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .sn, [role=tab][data-t]") && e.preventDefault());
+  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .sn, .sa, [role=tab][data-t]") && e.preventDefault());
   const rv = new MutationObserver(rove);
   typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow())).observe(root);
   $(".sheets")?.addEventListener("scroll", sheetOverflow, { passive: true });
+  edit && full && o.format === "xlsx" && attachSheetTabs({ root, o, act, chrome: ch, onChange: () => (track && track.touch(), sync()) });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
 
   // search box → the same find-open / find-query / find-next ops the Rust bar uses
@@ -881,6 +915,7 @@ ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
       navController && navController.destroy();
       mo.disconnect();
       rv.disconnect();
+      o.el._nxWcDetach && o.el._nxWcDetach();
       root.remove();
       style.remove();
     },

@@ -29,6 +29,7 @@ this._surf();
 this._bind();
 const s = this.getAttribute("src");
 if (s) this.loadUrl(s).catch(() => {});
+else this._st("empty");
 }
 disconnectedCallback() {
 if (this._raf) cancelAnimationFrame(this._raf);
@@ -52,7 +53,7 @@ if (n && !this._ok(n) && !ok(n)) {
 this._show(UF);
 throw Object.assign(new Error(UF), { code: "unsupported_format" });
 }
-this._clr();
+this._stk != "loading" && this._st("loading");
 this._fn = n;
 this._surf();
 this._d && this._d.dispose();
@@ -71,7 +72,9 @@ try {
 await this._ao();
 if (opts.position && this.setPosition) await this.setPosition(opts.position);
 } finally { this._openingPosition = false; }
-this._rz();
+(globalThis.requestAnimationFrame || setTimeout)(() => this._fit());
+this._tick();
+this._clr();
 if (opts.focus || this.autofocus) this._v?.focus();
 } catch (e) { if (!(opts.signal?.aborted && e?.name === "AbortError")) this._fail(e); throw e; }
 }
@@ -177,19 +180,22 @@ this._tick();
 { passive: !this._wp },
 );
 if (typeof ResizeObserver !== "undefined") {
-this._ro = new ResizeObserver(() => this._rz());
+this._ro = new ResizeObserver(() => this._fit());
 this._ro.observe(this._v);
 }
 }
-_rz() {
-if (!this._d) return;
-if (this._openingPosition) return;
+_fit() {
+if (!this._d || this._openingPosition) return;
 const d = globalThis.devicePixelRatio || 1;
 const el = this._v === this ? this : this._v;
 const w = el.clientWidth;
 const h = el.clientHeight;
-this._c.width = Math.max(1, (w * d) | 0);
-this._c.height = Math.max(1, (h * d) | 0);
+if (!w || !h) return;
+const cw = Math.max(1, (w * d) | 0);
+const ch = Math.max(1, (h * d) | 0);
+if (this._c.width === cw && this._c.height === ch) return;
+this._c.width = cw;
+this._c.height = ch;
 this._d.pushEvent({
 kind: EK.Resize,
 time_ms: performance.now(),
@@ -231,8 +237,14 @@ this._c.style.display = "none";
 this._r.style.display = "none";
 }
 }
+_st(k, e) {
+this._stk = k;
+if (k == "error") this._show(openMsg(e));
+import("./lazy/states.js").then((m) => m.render(this, k, e)).catch((x) => this._emitError(x));
+}
 _clr() {
 if (!this._m) return;
+this._stk = 0;
 this._m.hidden = !0;
 this._m.textContent = "";
 if (this._v !== this) this._v.style.display = "";
@@ -280,7 +292,7 @@ return (await import("./lazy/recovery.js")).recoverElement.call(this, true);
 }
 _showViewerError(e) {
 this._emitError(e);
-this._show(openMsg(e));
+this._st("error", e);
 }
 }
 export class ShellViewerElement extends ViewerElement {

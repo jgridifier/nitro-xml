@@ -6,6 +6,7 @@ import {
   UNSUPPORTED_BROWSER_MESSAGE as UB,
   UNSUPPORTED_FORMAT_MESSAGE as UF,
 } from "../formats.js";
+import { makeRequest } from "./request.js";
 import { wasmSupported as ws, unsupportedBrowserError as ube } from "../bootstrap.js";
 import { WorkerDocument as WD } from "../worker-host.js";
 // Host-facing load events (nitro-loadstart / -progress / -ready / -load / -error). Lazy: never in the eager loader.
@@ -168,7 +169,7 @@ export async function loadUrl(el, u, opts = {}) {
     const n = u.split("?")[0].split("#")[0].split("/").pop() || "";
     if (!el._ok(n)) throw Object.assign(new Error(UF), { code: "unsupported_format" });
     el._st("loading");
-    const r = await fetch(u, { signal });
+    const r = await makeRequest(opts)(u, { signal });
     if (!r.ok) throw Object.assign(new Error("fetch failed: " + r.status), { code: "fetch_failed", status: r.status });
     const total = Number(r.headers.get("content-length")) || 0;
     checkInputSize(total);
@@ -232,6 +233,7 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       await el._ao();
       if (opts.position && el.setPosition) await el.setPosition(opts.position);
     } finally { el._openingPosition = false; }
+    (globalThis.requestAnimationFrame || setTimeout)(() => el._fit());
     el._tick();
     el._clr();
     if (opts.focus || el.autofocus) el._v?.focus();
@@ -240,7 +242,7 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       .then((current) => {
         // A size change that landed while the document opened, or a surface size the fit needs (pptx), is
         // reported once the first paint is out: a newly opened document starts without the viewer's size.
-        if (current && (el._rz || el._rzo)) { el._rz = 0; el._rs(); }
+        if (current && (el._rz || el._rzo)) { el._rz = 0; el._fit(); }
         return current && loaded(el, d, ev);
       })
       .catch((e) => { if (d === el._d) el._fail(e); });

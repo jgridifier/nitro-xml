@@ -643,11 +643,14 @@ impl Handle {
         // Styles gallery (#928): quick paragraph styles from the catalog; `styles` is null when
         // there is no document or no catalog, so the loader keeps its static gallery items.
         if op == "quick-styles" {
-            let styles = self
-                .docx
-                .as_ref()
-                .and_then(|d| d.quick_styles_json())
-                .map_or(serde_json::Value::Null, serde_json::Value::Array);
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let styles = match self.docx.as_ref() {
+                Some(d) => d
+                    .quick_styles_json(bytes.as_ref())
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("quick_styles_failed", e)))?,
+                None => None,
+            };
+            let styles = styles.map_or(serde_json::Value::Null, serde_json::Value::Array);
             return Ok(serde_json::json!({ "styles": styles }).to_string());
         }
         if op == "host-position" {

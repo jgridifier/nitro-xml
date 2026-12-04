@@ -181,36 +181,6 @@ pub fn parse_paragraph_style_catalog(xml: &str) -> Value {
             "formatting".into(),
             parse_formatting(first_w(Some(element), "pPr")),
         );
-        // Quick-style gallery fields (#928): `w:qFormat`, `w:uiPriority`, hidden flags, and the
-        // run formatting that previews the style in the gallery.
-        insert_bool(
-            &mut style,
-            "quickStyle",
-            on_off_element(first_w(Some(element), "qFormat")),
-        );
-        insert_bool(
-            &mut style,
-            "hidden",
-            on_off_element(first_w(Some(element), "hidden")),
-        );
-        insert_bool(
-            &mut style,
-            "semiHidden",
-            on_off_element(first_w(Some(element), "semiHidden")),
-        );
-        insert_bool(
-            &mut style,
-            "unhideWhenUsed",
-            on_off_element(first_w(Some(element), "unhideWhenUsed")),
-        );
-        insert_i64(
-            &mut style,
-            "uiPriority",
-            parse_integer(get_w(first_w(Some(element), "uiPriority"), "val").as_deref()),
-        );
-        if let Some(r_pr) = first_w(Some(element), "rPr") {
-            style.insert("runFormatting".into(), parse_run_properties(Some(r_pr)));
-        }
         styles.insert(id, Value::Object(style));
     }
     let warnings = paragraph_style_warnings(&styles);
@@ -346,6 +316,78 @@ pub fn paragraph_style_defined(catalog: Option<&Value>, id: &str) -> bool {
         .and_then(|c| c.get("styles"))
         .and_then(|s| s.get(id))
         .is_some()
+}
+
+/// Quick-style metadata per paragraph style (#928). Kept apart from `parse_paragraph_style_catalog`,
+/// whose shape is compared against upstream; only the Styles gallery reads this.
+pub fn parse_quick_style_catalog(xml: &str) -> Result<Value, String> {
+    let document = parse_xml_str(xml).map_err(|e| e.to_string())?;
+    let mut styles = Map::new();
+    for element in paragraph_style_elements(&document) {
+        let Some(id) = get_w(Some(element), "styleId") else {
+            continue;
+        };
+        let mut style = Map::new();
+        insert_str(
+            &mut style,
+            "name",
+            get_w(first_w(Some(element), "name"), "val"),
+        );
+        insert_str(
+            &mut style,
+            "basedOn",
+            get_w(first_w(Some(element), "basedOn"), "val"),
+        );
+        insert_bool(
+            &mut style,
+            "isDefault",
+            parse_on_off(get_w(Some(element), "default").as_deref()),
+        );
+        insert_bool(
+            &mut style,
+            "quickStyle",
+            on_off_element(first_w(Some(element), "qFormat")),
+        );
+        insert_bool(
+            &mut style,
+            "hidden",
+            on_off_element(first_w(Some(element), "hidden")),
+        );
+        insert_bool(
+            &mut style,
+            "semiHidden",
+            on_off_element(first_w(Some(element), "semiHidden")),
+        );
+        insert_bool(
+            &mut style,
+            "unhideWhenUsed",
+            on_off_element(first_w(Some(element), "unhideWhenUsed")),
+        );
+        insert_i64(
+            &mut style,
+            "uiPriority",
+            parse_integer(get_w(first_w(Some(element), "uiPriority"), "val").as_deref()),
+        );
+        if let Some(r_pr) = first_w(Some(element), "rPr") {
+            style.insert("runFormatting".into(), parse_run_properties(Some(r_pr)));
+        }
+        styles.insert(id, Value::Object(style));
+    }
+    Ok(json!({ "styles": styles }))
+}
+
+/// The quick-style catalog of a package: its `word/styles.xml`, or the built-in styles when the
+/// package has no styles part (the same fallback as the paragraph catalog).
+pub fn quick_style_catalog_from_package(bytes: &[u8]) -> Result<Value, String> {
+    let mut pkg = nitro_xml_opc::opc::Package::open(bytes).map_err(|e| e.to_string())?;
+    let xml = match pkg
+        .take_text("word/styles.xml")
+        .map_err(|e| e.to_string())?
+    {
+        Some(xml) => xml,
+        None => crate::default_styles::default_styles_xml(),
+    };
+    parse_quick_style_catalog(&xml)
 }
 
 /// Paragraph style ids used by paragraphs in `blocks`, including table cells and nested tables.

@@ -1442,10 +1442,11 @@ mod tests {
     fn quick_styles_follow_ui_priority_and_skip_hidden_styles() {
         // Catches: the Styles gallery listing semi-hidden or non-quick styles, or sorting by
         // name instead of w:uiPriority (Heading 4-9 and Caption/TOC Heading are semiHidden).
-        let (_, mut state) = paged_state();
+        let (bytes, mut state) = paged_state();
         let ids_of = |state: &DocxState| -> Vec<String> {
             state
-                .quick_styles_json()
+                .quick_styles_json(&bytes)
+                .expect("quick styles")
                 .expect("catalog")
                 .iter()
                 .map(|s| s["id"].as_str().unwrap().to_owned())

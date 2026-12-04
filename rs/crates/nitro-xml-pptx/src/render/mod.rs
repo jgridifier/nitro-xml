@@ -87,6 +87,8 @@ pub struct SlidePaintViewport {
     pub guides: Vec<Guide>,
     /// Draw resize / rotate handles (editable decks only).
     pub handles: bool,
+    /// Desk margin in CSS px kept clear on every side of the slide at fit (0 for Slide Show).
+    pub margin: f64,
 }
 
 impl Default for SlidePaintViewport {
@@ -100,17 +102,29 @@ impl Default for SlidePaintViewport {
             live: Vec::new(),
             guides: Vec::new(),
             handles: false,
+            margin: 0.0,
         }
     }
 }
 
 /// Scale that fits the slide into the viewport (same rule as paint when `scale` is 0).
 pub fn fit_slide_scale(canvas_w: f64, canvas_h: f64, viewport_w: i32, viewport_h: i32) -> f64 {
+    fit_slide_scale_in(canvas_w, canvas_h, viewport_w, viewport_h, 0.0)
+}
+
+/// [`fit_slide_scale`] leaving `margin` CSS px clear on every side of the slide.
+pub fn fit_slide_scale_in(
+    canvas_w: f64,
+    canvas_h: f64,
+    viewport_w: i32,
+    viewport_h: i32,
+    margin: f64,
+) -> f64 {
     if viewport_w <= 0 || viewport_h <= 0 {
         return 1.0;
     }
-    let sx = viewport_w as f64 / canvas_w.max(1.0);
-    let sy = viewport_h as f64 / canvas_h.max(1.0);
+    let sx = (f64::from(viewport_w) - 2.0 * margin).max(1.0) / canvas_w.max(1.0);
+    let sy = (f64::from(viewport_h) - 2.0 * margin).max(1.0) / canvas_h.max(1.0);
     sx.min(sy).min(1.0)
 }
 
@@ -130,7 +144,13 @@ pub fn paint_slide_frame<I: StringIntern>(
     let scale = if viewport.scale > 0.0 {
         viewport.scale
     } else {
-        fit_slide_scale(canvas_w, canvas_h, viewport.viewport_w, viewport.viewport_h)
+        fit_slide_scale_in(
+            canvas_w,
+            canvas_h,
+            viewport.viewport_w,
+            viewport.viewport_h,
+            viewport.margin,
+        )
     };
     let slide_index = viewport.slide_index;
     if layout_reads.awaiting() == 0 && !layout_reads.values.is_empty() {
@@ -164,6 +184,7 @@ pub fn paint_slide_frame<I: StringIntern>(
             field_ctx,
             slide_autofit,
         );
+        ctx.view_margin = viewport.margin;
         stage::paint_slide_stage(
             &mut ctx,
             slide,

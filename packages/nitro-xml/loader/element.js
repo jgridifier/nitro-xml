@@ -73,7 +73,7 @@ metaKey: !!e.metaKey,
 });
 const p = (t) => (e) => {
 if (!this._d) return;
-const r = this._c.getBoundingClientRect();
+const r = this._pr();
 this._d.pushEvent({
 kind: EK.Pointer,
 time_ms: performance.now(),
@@ -128,7 +128,7 @@ t.addEventListener(
 (e) => {
 if (!this._d) return;
 this._wp && e.preventDefault();
-const r = this._c.getBoundingClientRect();
+const r = this._pr();
 this._d.pushEvent({
 kind: EK.Wheel,
 time_ms: performance.now(),
@@ -142,9 +142,10 @@ this._tick();
 { passive: !this._wp },
 );
 if (typeof ResizeObserver !== "undefined") {
-this._ro = new ResizeObserver(() => {
+// A size change that lands while the document opens is replayed by the loader once it has opened.
+this._rs = () => {
 if (!this._d) return;
-if (this._openingPosition) return;
+if (this._openingPosition) return void (this._rz = 1);
 const d = window.devicePixelRatio || 1;
 const el = this._v === this ? this : this._v;
 const w = el.clientWidth;
@@ -159,9 +160,14 @@ height: h,
 dpr: d,
 });
 this._tick();
-});
+};
+this._ro = new ResizeObserver(this._rs);
 this._ro.observe(this._v);
 }
+}
+/** Box that pointer coordinates are measured from (the canvas; pptx overrides it with the slide). */
+_pr() {
+return this._c.getBoundingClientRect();
 }
 _tick() {
 if (this._openingPosition) return;

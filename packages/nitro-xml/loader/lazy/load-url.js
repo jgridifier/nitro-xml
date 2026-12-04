@@ -224,6 +224,8 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       prev && prev.dispose();
     }
     el._d = d;
+    // A paint still awaiting the replaced document can never finish; drop its claim so the new one paints.
+    el._raf = el._rr = el._rd = 0;
     committed = true;
     el._openingPosition = true;
     try {
@@ -235,7 +237,12 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
     if (opts.focus || el.autofocus) el._v?.focus();
     // Milestones follow the first paint; loadBuffer itself resolves as soon as the document is open.
     void ready(el, d, ev)
-      .then((current) => current && loaded(el, d, ev))
+      .then((current) => {
+        // A size change that landed while the document opened, or a surface size the fit needs (pptx), is
+        // reported once the first paint is out: a newly opened document starts without the viewer's size.
+        if (current && (el._rz || el._rzo)) { el._rz = 0; el._rs(); }
+        return current && loaded(el, d, ev);
+      })
       .catch((e) => { if (d === el._d) el._fail(e); });
   } catch (e) { throw bail(el, committed ? undefined : signal, e, ev); }
 }

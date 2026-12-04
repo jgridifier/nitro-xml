@@ -2279,6 +2279,7 @@ mod tests {
                 live: Vec::new(),
                 guides: Vec::new(),
                 handles: false,
+                margin: 0.0,
             },
         )
         .unwrap();
@@ -2433,6 +2434,7 @@ mod tests {
                 live: Vec::new(),
                 guides: Vec::new(),
                 handles: false,
+                margin: 0.0,
             },
         )
         .unwrap();
@@ -2591,6 +2593,7 @@ mod tests {
                 live: Vec::new(),
                 guides: Vec::new(),
                 handles: false,
+                margin: 0.0,
             },
         )
         .unwrap();

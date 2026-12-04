@@ -8,7 +8,7 @@
 import { attachTestIds } from "../testids.js";
 import { applyTheme } from "../theme.js";
 import { ICONS } from "./icons.js";
-import { CANVAS_CSS, CSS, SHADOW_CSS } from "./style.js";
+import { CANVAS_CSS, CSS, DESK_CSS, SHADOW_CSS } from "./style.js";
 import { CF_PRESETS, QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
@@ -170,7 +170,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     const sr = o.el.shadowRoot;
     if (!sr || !full || shadowStyle?.isConnected) return;
     shadowStyle = document.createElement("style");
-    shadowStyle.textContent = SHADOW_CSS + (o.format === "docx" ? CANVAS_CSS : "");
+    shadowStyle.textContent = SHADOW_CSS + (o.format === "docx" ? CANVAS_CSS : o.format === "pptx" ? DESK_CSS : "");
     sr.appendChild(shadowStyle);
   }
 

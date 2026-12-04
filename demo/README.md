@@ -2,7 +2,7 @@
 # Nitro XML live demos
 
 Static GitHub Pages demos for `<nitro-xlsx>`, `<nitro-docx>` and `<nitro-pptx>` in
-**full** (normal) and **embedded** modes (`docs/embedded-mode.md`).
+**full** (normal) and **embedded** (`docs/embedded-mode.md`) and **view** (`docs/view-mode.md`) modes.
 
 ## Local preview
 

@@ -23,7 +23,7 @@ const EDITABLE = { xlsx: true, docx: true, pptx: true };
 
 export async function boot(opts) {
   const format = opts.format;
-  let mode = opts.mode === "embedded" ? "embedded" : "full";
+  let mode = ["embedded", "view"].includes(opts.mode) ? opts.mode : "full";
   const app = document.getElementById("app");
   const [loader, office] = await Promise.all([
     import(LOADER + "index.js"),
@@ -37,10 +37,13 @@ export async function boot(opts) {
   loader[DEFINE[format]]();
 
   const tag = TAG[format];
+  if (new URLSearchParams(location.search).has("bare")) return bare(tag, mode, format, asked);
   const makeEl = () => {
     const e = document.createElement(tag);
     // `readonly="false"` opens the editor; the bare attribute keeps the viewer read-only.
-    e.setAttribute("readonly", EDITABLE[format] && !VIEWER_ONLY ? "false" : "");
+    // mode="view" is read-only unless the host sets readonly="false" (`?edit` on the view demo).
+    const editable = EDITABLE[format] && !VIEWER_ONLY && (mode !== "view" || new URLSearchParams(location.search).has("edit"));
+    e.setAttribute("readonly", editable ? "false" : "");
     e.setAttribute("mode", mode);
     // Ctrl+S and the Save button download through the element; name the file after the opened one.
     e._fileName = () => lastName;
@@ -144,7 +147,7 @@ export async function boot(opts) {
 
   function mount() {
     ui?.destroy();
-    document.title = `Nitro XML · ${office.APP_INFO[format].name} · ${mode === "embedded" ? "simplified" : "full"} toolbar`;
+    document.title = `Nitro XML · ${office.APP_INFO[format].name} · ${{ embedded: "simplified", view: "view", full: "full" }[mode]} toolbar`;
     ui = office.mountOffice({
       container: app,
       el: makeEl(),
@@ -152,7 +155,7 @@ export async function boot(opts) {
       mode,
       theme,
       chrome: mode === "full",
-      edit: EDITABLE[format] && !VIEWER_ONLY,
+      edit: EDITABLE[format] && !VIEWER_ONLY && mode !== "view",
       links: [
         ["./index.html", "All demos"],
         [`?theme=${theme === "quiet" ? "office" : "quiet"}`, theme === "quiet" ? "Office look" : "Quiet look"],
@@ -164,7 +167,7 @@ export async function boot(opts) {
         const carry = ui?.dirty ? await ui.snapshot() : null;
         if (carry) lastBytes = carry.buffer.slice(carry.byteOffset, carry.byteOffset + carry.byteLength);
         mode = m;
-        history.replaceState(null, "", `./${format}-${m === "embedded" ? "embedded" : "full"}.html${location.search}`);
+        history.replaceState(null, "", `./${format}-${m}.html${location.search}`);
         mount();
         if (lastBytes) {
           await openBytes(lastBytes, lastName);
@@ -193,4 +196,22 @@ export async function boot(opts) {
 export function shell(format, mode) {
   document.body.innerHTML = '<div id="app" class="demo-root"></div>';
   return boot({ format, mode });
+}
+
+/** `?bare`: the element alone, filling the page, as a host app would embed it (no demo header). */
+function bare(tag, mode, format, asked) {
+  const p = new URLSearchParams(location.search);
+  const el = document.createElement(tag);
+  el.setAttribute("mode", mode);
+  if (p.has("readonly")) el.setAttribute("readonly", p.get("readonly"));
+  if (p.has("view-actions")) el.setAttribute("view-actions", p.get("view-actions"));
+  if (p.has("file-name")) el.setAttribute("file-name", p.get("file-name"));
+  el.style.cssText = "display:flex;flex-direction:column;height:100vh;width:100vw";
+  // Only an explicit `?theme=` is applied; otherwise the element follows the page and prefers-color-scheme.
+  if (asked) el.setAttribute("theme", asked);
+  document.documentElement.style.colorScheme = asked === "dark" ? "dark" : "";
+  document.body.style.margin = "0";
+  el.setAttribute("src", p.get("src") || new URL(SAMPLE[format], import.meta.url).href);
+  window.addEventListener("nitro-request-edit", (e) => document.body.setAttribute("data-edit-requested", e.type));
+  document.getElementById("app").replaceChildren(el);
 }

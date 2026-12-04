@@ -13,7 +13,7 @@ export function attachTestIds(root, format) {
       if (d.testid) continue;
       let id;
       if (d.f) id = `file-${d.f}`;
-      else if (d.t || (node.matches('[role="tab"]') && d.a !== 'sheet' && d.g === undefined && d.tab === undefined)) id = `ribbon-tab-${(d.t || node.textContent.trim()).toLowerCase()}`;
+      else if (d.t || (node.matches('[role="tab"]') && d.a !== 'sheet' && d.g === undefined && d.tab === undefined)) id = `ribbon-tab-${(d.t || node.textContent.trim()).toLowerCase().replace(/\s+/g, "-")}`;
       else if (d.a === 'sheet' || node.closest('.sheets')) id = `${format === 'xlsx' ? 'sheet-tab' : format === 'pptx' ? 'slide-thumb' : 'page-tab'}-${d.g}`;
       else if (d.k) id = `ribbon-command-${d.k}`;
       else if (d.a === 'cmd') id = `ribbon-command-${d.g || node.getAttribute('aria-label')}`;

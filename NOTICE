@@ -2,6 +2,8 @@ Nitro XML
 Copyright (c) 2026 Jared (jgridifier) and Nitro XML contributors.
 Licensed under the MIT License (see LICENSE).
 
+Nitro XML originated as a Rust port of ChristopherVR/ooxml (Apache-2.0).
+
 This product includes software derived from ooxml
 (https://github.com/ChristopherVR/ooxml), Copyright ChristopherVR,
 licensed under the Apache License, Version 2.0 (see LICENSE-THIRD-PARTY).

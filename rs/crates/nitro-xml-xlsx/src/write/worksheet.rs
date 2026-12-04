@@ -82,6 +82,10 @@ pub struct SheetWriteExtra<'a> {
     /// Authored conditional-format edits for this sheet, with the `dxfId` of the first styled one.
     pub cf_ops: &'a [CfOp],
     pub cf_first_dxf: usize,
+    /// Tab colour edited this session: `Some(Some("RRGGBB"))` sets, `Some(None)` clears (#684).
+    pub tab_color: Option<Option<&'a str>>,
+    /// Sheet renames this session: carried `<hyperlinks>` locations follow them.
+    pub renames: &'a [(String, String)],
 }
 
 pub fn worksheet_xml(
@@ -123,6 +127,21 @@ pub fn worksheet_xml(
         let blocks = rewrite_blocks(carried, extra.cf_ops, extra.cf_first_dxf, base_priority)?;
         grouped.insert("conditionalFormatting".to_owned(), blocks);
     }
+    if let Some(color) = extra.tab_color {
+        let carried = grouped.remove("sheetPr").unwrap_or_default();
+        if let Some(xml) = rewrite_sheet_pr(carried.first().map(String::as_str), color) {
+            grouped.insert("sheetPr".to_owned(), vec![xml]);
+        }
+    }
+    if !extra.renames.is_empty() {
+        if let Some(chunks) = grouped.get_mut("hyperlinks") {
+            for chunk in chunks {
+                if let Some(next) = crate::edit::sheet_refs::rename_in_xml(chunk, extra.renames) {
+                    *chunk = next;
+                }
+            }
+        }
+    }
     let mut body = String::new();
     for name in ORDER {
         if OWNED.contains(name) {
@@ -149,4 +168,36 @@ pub fn worksheet_xml(
         ns::X14AC,
         ns::XR,
     ))
+}
+
+/// `sheetPr` with its `tabColor` replaced (or dropped for `None`); other children stay as carried.
+/// `None` back means the part needs no `sheetPr` at all.
+fn rewrite_sheet_pr(carried: Option<&str>, color: Option<&str>) -> Option<String> {
+    let tab = color.map(|c| format!("<tabColor rgb=\"FF{}\"/>", c.trim_start_matches('#')));
+    let Some(xml) = carried else {
+        return tab.map(|t| format!("<sheetPr>{t}</sheetPr>"));
+    };
+    // Drop any carried `<tabColor …/>` (it is always self-closing).
+    let mut kept = xml.to_owned();
+    if let Some(at) = kept.find("<tabColor") {
+        if let Some(len) = kept[at..].find("/>") {
+            kept.replace_range(at..at + len + 2, "");
+        }
+    }
+    let Some(tab) = tab else {
+        return if kept.trim_end_matches("/>").trim() == "<sheetPr" || kept == "<sheetPr></sheetPr>"
+        {
+            None
+        } else {
+            Some(kept)
+        };
+    };
+    if let Some(head) = kept.strip_suffix("/>") {
+        // `<sheetPr a="b"/>` → open it up around the new child.
+        return Some(format!("{head}>{tab}</sheetPr>"));
+    }
+    // `tabColor` is the first child of `sheetPr`.
+    let open_end = kept.find('>')? + 1;
+    kept.insert_str(open_end, &tab);
+    Some(kept)
 }

@@ -21,7 +21,7 @@ SUMMARY="${GITHUB_STEP_SUMMARY:-$OUT/summary.md}"
 
 git submodule update --init upstream
 if ! command -v bun >/dev/null 2>&1; then
-  curl -fsSL https://bun.sh/install | bash
+  . "$(dirname "${BASH_SOURCE[0]}")/lib/install-bun.sh"
   export PATH="$HOME/.bun/bin:$PATH"
 fi
 (cd upstream && bun install && bun run build)

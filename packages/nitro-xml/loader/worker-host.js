@@ -196,6 +196,10 @@ for (const spec of msg.commits) this._journal.append({ spec });
 }
 return;
 }
+if (msg.type === "progress") {
+this.onProgress?.(msg);
+return;
+}
 if (msg.type === "error") {
 const error = Object.assign(new Error(msg.message), { code: msg.code, limit: msg.limit, actual: msg.actual, part: msg.part });
 if (!this._pending.size) this.onError?.(error);

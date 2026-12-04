@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Nitro XML · Named Blob save</title>
+<style>
+body { font: 14px system-ui, sans-serif; margin: 16px; }
+header { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+h1 { font-size: 18px; }
+#viewer { height: calc(100vh - 150px); }
+output { display: block; margin: 12px 0; }
+</style>
+<header><h1>Host API · Named Blob save</h1><button id="blob">Save to Blob</button><button id="download">Download</button><label>Host chat <textarea aria-label="Host chat"></textarea></label></header>
+<output id="status">Opening report.docx…</output>
+<div id="mount"></div>
+<script type="module" src="./save-as.js"></script>
+</html>

@@ -111,7 +111,14 @@ export function attachSheetTabs({ root, o, act, chrome, onChange }) {
     });
     input.addEventListener("blur", () => !done && (err.hidden ? commit() : close()));
   }
-  strip.addEventListener("dblclick", (e) => rename(e.target.closest("[role=tab]")));
+  // The tab under the pointer, not e.target: when the strip re-renders between the two clicks the event is
+  // retargeted to the strip itself (Firefox), and the rename would silently not open.
+  strip.addEventListener("dblclick", (e) =>
+    rename((e.target.closest && e.target.closest("[role=tab]")) || tabs().find((t) => {
+      const r = t.getBoundingClientRect();
+      return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    })),
+  );
 
   // ---- drag to reorder (pointer-driven so it behaves the same in every engine) ----
   let d = null;

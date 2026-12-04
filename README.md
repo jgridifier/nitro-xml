@@ -1,6 +1,6 @@
 # Nitro XML
 
-**A Rust → WebAssembly engine that views and edits Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files entirely in the browser.** Bytes never leave the page. Nitro XML began as a Rust port of [ChristopherVR/ooxml](https://github.com/ChristopherVR/ooxml) (Apache-2.0) and is now its own Rust/WebAssembly engine; its goal is to be the fastest, most efficient, highest-quality OOXML renderer and editor available, beating the original TypeScript engine on every format, at every file size.
+**A Rust → WebAssembly engine that views and edits Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files entirely in the browser.** Bytes never leave the page. Its goal is to be the fastest, most efficient, highest-quality OOXML renderer and editor available, on every format, at every file size.
 
 **Status: 0.1.0 E1 release candidate.** Browser viewing/editing is implemented; publication awaits Head of Product PASS. See [release notes](docs/releases/0.1.0.md) for supported edits, remaining UX limits and known performance losses.
 
@@ -13,8 +13,7 @@
 
 - **Full Rust/WASM.** Package (zip), XML streaming, OPC, the document models, layout, rendering, the editing surface (text input, selection, caret, ribbons), commands, undo/redo and the lossless writer are all Rust compiled to WebAssembly.
 - **Nothing in TypeScript ships.** The only JavaScript is a tiny loader (WASM bootstrap and browser event forwarding) with its own size budget and gate.
-- **The upstream TS engine stays in the test and bench harness only**, pinned at commit `e66aaec`, as the correctness reference (parity oracle) and the speed baseline.
-- **Upstream pin:** the `upstream/` git submodule is ChristopherVR/ooxml at `e66aaec24adc0b68472eae1fc42aa4598e09c352` (test and bench only; never shipped).
+- **A reference TypeScript engine lives in the test and bench harness only** (the `upstream/` submodule, never shipped) as the correctness oracle and speed baseline. Its origin and pinned commit are recorded in [PROVENANCE.md](PROVENANCE.md).
 - One npm package (`nitro-xml`) and Rust crates `nitro-xml-opc`, `nitro-xml-render`, `nitro-xml-xlsx`, `nitro-xml-docx`, `nitro-xml-pptx`, `nitro-xml-wasm` and the umbrella `nitro-xml`.
 - **Python (PyPI, in progress):** maturin/PyO3 bindings under [`python/`](python/) — see [`python/README.md`](python/README.md). Not published to PyPI yet; local build via `scripts/ci/pypi_build_dry_run.sh`.
 
@@ -162,7 +161,7 @@ PyPI setup: [docs/RELEASING.md](docs/RELEASING.md).
 
 - Any format other than **.docx, .xlsx and .pptx plus their macro-enabled and template variants** (.docm/.xlsm/.pptm, .dotx/.xltx/.potx, .dotm/.xltm/.potm; macros never execute, `vbaProject.bin` round-trips byte for byte): legacy .doc/.xls/.ppt, password-protected or encrypted files, CSV, Visio and every other upstream format show an "unsupported format" message.
 - Running macros (never). `vbaProject.bin` and other unknown parts are preserved byte for byte on save.
-- Teams and MCP from upstream.
+- Teams and MCP integrations.
 - A TypeScript runtime fallback. If WASM cannot run (old browser, CSP blocks wasm, init failure), the component shows an "unsupported browser" message.
 - Framework bindings beyond React, the web component and the headless API (for now).
 - Real-time collaboration and PDF/image export (open questions, default out).
@@ -179,15 +178,15 @@ Jared has not answered every open question in the plan, so these are the plan's 
 
 | # | Decision | Current call |
 |---|---|---|
-| D1 | Repo shape | New repo, not a fork. Upstream pinned at `e66aaec24adc0b68472eae1fc42aa4598e09c352` as the parity oracle and algorithm source |
-| D2 | Licence | MIT; files ported or derived from ooxml stay Apache-2.0 (see below) |
+| D1 | Repo shape | Independent repo. A reference TS engine is pinned (see PROVENANCE.md) as the parity oracle |
+| D2 | Licence | MIT; third-party-derived files keep their own licence (see NOTICE and PROVENANCE.md) |
 | D3 | TS engine | Test and bench harness only (reference and baseline). No runtime TS, no fallback |
 | D4 | Scope | Full editor suite, viewer first (Jared) |
 | D5 | Format order | xlsx, then docx, then pptx |
 | D6 | Perf browser | Measured in Chromium; WebKit and Firefox get functional smoke tests |
 | D7 | Perf CI cadence | A small perf corpus on every PR; the full corpus nightly and on demand. Every commit posts its numbers |
 | D8 | Formats | **.docx, .xlsx and .pptx plus their macro-enabled and template variants** (.docm/.xlsm/.pptm, .dotx/.xltx/.potx, .dotm/.xltm/.potm; macros never execute, `vbaProject.bin` round-trips byte for byte). Legacy .doc/.xls/.ppt, password-protected or encrypted files, CSV and every other format show an "unsupported format" message |
-| D9 | Renderer approach | **Decided by Jared:** renderers are straight one-to-one Rust ports of the upstream painters (same drawing approach, structure and output; fonts and text measurement follow upstream). The only deviation: each frame's draw/DOM calls cross the WASM boundary as one batched handoff. R0 ([#33](https://github.com/jgridifier/nitro-xml/issues/33), signed off by Head Of Product; Jared can reclaim it) records the painter inventory, module mapping, worker split and loader budget. DOM-vs-canvas, in-wasm shaping and open fonts move to the **Post-port redesign (Jared)** milestone (#92 to #94, not claimable) |
+| D9 | Renderer approach | **Decided by Jared:** renderers follow the reference painters' drawing approach, structure and output (the parity oracle enforces it). The only deviation: each frame's draw/DOM calls cross the WASM boundary as one batched handoff. R0 ([#33](https://github.com/jgridifier/nitro-xml/issues/33), signed off by Head Of Product; Jared can reclaim it) records the painter inventory, module mapping, worker split and loader budget. DOM-vs-canvas, in-wasm shaping and open fonts move to the **Post-port redesign (Jared)** milestone (#92 to #94, not claimable) |
 | D10 | Viewer edits | [#29](https://github.com/jgridifier/nitro-xml/issues/29) is a placeholder awaiting Jared's list |
 | D11 | Crate layout | `nitro-xml-opc` holds zip, XML, OPC and DrawingML model; `nitro-xml-render` holds the command buffer, shared primitives, S1/S2; format crates on top; `nitro-xml-wasm` is the only wasm-bindgen crate |
 | D12 | Threads | None by default: single-threaded wasm plus one worker per document, no COOP/COEP needed by embedders |
@@ -207,4 +206,4 @@ See also [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Licence
 
-Nitro XML is MIT-licensed. Files ported or derived from ooxml remain under Apache-2.0 (see [NOTICE](NOTICE), [LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY) and [PROVENANCE.md](PROVENANCE.md)).
+Nitro XML is MIT-licensed. Some files derive from third-party Apache-2.0 work and keep that licence; attribution is in [NOTICE](NOTICE), [LICENSE-THIRD-PARTY](LICENSE-THIRD-PARTY) and [PROVENANCE.md](PROVENANCE.md).

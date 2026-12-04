@@ -65,7 +65,8 @@ fn paint_stage_frame<I: StringIntern>(ctx: &mut PaintContext<'_, I>) {
         ("position", "relative".to_owned()),
         ("flex", "none".to_owned()),
         ("box-sizing", "content-box".to_owned()),
-        ("margin", "auto".to_owned()),
+        // No desk (margin 0: Slide Show, parity hosts) keeps the slide flush at the top-left as before.
+        ("margin", if margin > 0.0 { "auto" } else { "0" }.to_owned()),
         ("width", format!("{w}px")),
         ("height", format!("{h}px")),
         ("padding", format!("{margin}px")),

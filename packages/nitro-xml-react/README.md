@@ -79,6 +79,7 @@ Ref handle (`NitroViewerHandle`):
 | `getPosition` | `() => NitroPosition` |  |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
 | `reload` | `(bytes: ArrayBuffer \| Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` |  |
+| `isDirty` | `() => boolean` | True when the document has unsaved edits; false before load or in read-only mode. Pair with `onDirtyChange` |
 
 Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).
 <!-- contract:end -->

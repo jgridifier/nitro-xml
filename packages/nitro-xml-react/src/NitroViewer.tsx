@@ -63,6 +63,8 @@ export type NitroViewerHandle = {
     bytes: ArrayBuffer | Uint8Array,
     opts?: { keepPosition?: boolean; name?: string },
   ) => Promise<void>;
+  /** True when the document has unsaved edits; false before load or in read-only mode. */
+  isDirty: () => boolean;
 };
 
 type NitroEl = HTMLElement & {
@@ -216,6 +218,10 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         getPosition: () => call("getPosition"),
         setPosition: (pos) => call("setPosition", pos),
         reload: (bytes, opts) => call("reload", bytes, opts),
+        isDirty() {
+          const el = elRef.current as (HTMLElement & { dirty?: boolean }) | null;
+          return el?.dirty ?? false;
+        },
         async applyEdit(spec) {
           const el = elRef.current as HTMLElement & {
             document?: { applyEdit?: (s: string) => Promise<string> };

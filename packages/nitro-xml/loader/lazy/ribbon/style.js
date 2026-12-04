@@ -54,9 +54,13 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .tabs .file{font-weight:600;color:var(--acf);background:var(--acc);margin-right:8px;padding:0 16px;border-radius:0;align-self:stretch}
 .tabs .file[aria-expanded=true]{background:color-mix(in srgb,var(--acc) 80%,#000)}
 .tabs .grow{flex:1}
-.tabs .col{all:unset;display:grid;place-items:center;width:30px;cursor:pointer;border-radius:var(--r);align-self:center;height:28px}
-.tabs .col:hover{background:var(--hov)}
-.tabs .col svg{width:16px;height:16px}
+/* The collapse button follows the panel in DOM (Tab goes tabs -> panel -> collapse) but is painted over the tab row. */
+.rib{display:grid;grid-template-columns:minmax(0,1fr)}
+.rib>.tabs,.rib>.col{grid-area:1/1}
+.rib>.rbn{grid-area:2/1}
+.rib>.col{all:unset;display:grid;place-items:center;width:30px;cursor:pointer;border-radius:var(--r);justify-self:end;margin-right:8px;align-self:center;height:28px}
+.rib>.col:hover{background:var(--hov)}
+.rib>.col svg{width:16px;height:16px}
 .fm{position:absolute;z-index:30;min-width:260px;padding:4px 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .fm[hidden]{display:none}
 .cfd{position:absolute;z-index:40;inset:0;display:grid;place-items:start center;padding-top:72px;background:rgba(0,0,0,.25)}
@@ -352,7 +356,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .tb a{padding:12px 10px}
 .tabs{height:44px}
 .tabs [role=tab],.tabs .file{padding:0 14px}
-.tabs .col{width:44px;height:44px}
+.rib>.col{width:44px;height:44px}
 .rb.sm{min-width:44px;height:44px}
 .rb.lg{min-width:56px;height:72px}
 .rb.sm.wide{min-width:132px}

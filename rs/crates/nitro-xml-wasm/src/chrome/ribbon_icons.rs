@@ -26,6 +26,13 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
             Some("M3 17h14M3 3h.1M7 3h.1M11 3h.1M15 3h.1M3 7h.1M3 11h.1M17 7h.1M17 11h.1M17 3h.1")
         }
         "borderMore" => Some("M3 3h14v14H3zM3 10h14M10 3v14M13 13l4 4"),
+        "borderTop" => Some("M3 3h14M3 7h.1M3 11h.1M3 17h.1M7 17h.1M11 17h.1M15 17h.1M17 7h.1M17 11h.1M17 17h.1"),
+        "borderLeft" => Some("M3 3v14M7 3h.1M11 3h.1M15 3h.1M7 17h.1M11 17h.1M15 17h.1M17 3h.1M17 7h.1M17 11h.1M17 17h.1"),
+        "borderRight" => Some("M17 3v14M3 3h.1M7 3h.1M11 3h.1M15 3h.1M3 7h.1M3 11h.1M3 17h.1M7 17h.1M11 17h.1M15 17h.1"),
+        "borderNone" => Some("M3 3h.1M7 3h.1M11 3h.1M15 3h.1M17 3h.1M3 7h.1M17 7h.1M3 11h.1M17 11h.1M3 17h.1M7 17h.1M11 17h.1M15 17h.1M17 17h.1"),
+        "borderAll" => Some("M3 3h14v14H3zM3 10h14M10 3v14"),
+        "borderOutside" => Some("M3 3h14v14H3zM10 7h.1M10 10h.1M10 13h.1M7 10h.1M13 10h.1"),
+        "borderThickBox" => Some("M3 3h14v14H3zM5 5h10v10H5z"),
         "alignTop" => Some("M3 3h14M7 6h6M7 9h6M10 9v6"),
         "alignMiddle" => Some("M3 10h14M7 5h6M7 15h6M10 2v4M10 14v4"),
         "alignBottom" => Some("M3 17h14M7 14h6M7 11h6M10 11V5"),
@@ -111,6 +118,14 @@ pub fn command_icon(command: &str) -> Option<&'static str> {
         "home.strikethrough" => icon_path("strike"),
         "home.borders" => icon_path("borderBottom"),
         "home.borders-more" => icon_path("borderMore"),
+        "home.border-bottom" => icon_path("borderBottom"),
+        "home.border-top" => icon_path("borderTop"),
+        "home.border-left" => icon_path("borderLeft"),
+        "home.border-right" => icon_path("borderRight"),
+        "home.border-none" => icon_path("borderNone"),
+        "home.border-all" => icon_path("borderAll"),
+        "home.border-outside" => icon_path("borderOutside"),
+        "home.border-thick-box" => icon_path("borderThickBox"),
         "home.fill-color" => icon_path("fillColor"),
         "home.font-color" => icon_path("fontColor"),
         "home.font-settings" | "home.alignment-settings" | "home.number-settings" => {

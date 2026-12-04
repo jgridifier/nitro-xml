@@ -87,3 +87,9 @@ test("package pins the matching engine release", () => {
   assert.equal(pkg.version, core.version);
   assert.equal(pkg.dependencies["nitro-xml"], `^${core.version}`);
 });
+
+test("slide show methods reject with unsupported_format instead of reporting not-ready on non-pptx", () => {
+  // Catches: startSlideShow on an xlsx/docx element surfacing NITRO_NOT_READY or a TypeError instead of unsupported_format.
+  assert.match(source, /unsupported_format/);
+  assert.match(source, /typeof element\[name\] !== "function"/);
+});

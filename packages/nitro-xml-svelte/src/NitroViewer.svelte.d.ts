@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { Component } from "svelte";
-import type { NitroTheme, NitroSpellchecker, NitroEditEvent, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";
+import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";
 
 export type NitroViewerMode = "embedded" | "full";
 export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
@@ -28,6 +28,8 @@ export type NitroViewerProps = {
   onEdit?: (edit: NitroEditEvent) => void;
   onError?: (error: NitroViewerError) => void;
   onDirtyChange?: (dirty: boolean) => void;
+  /** Slide show started or ended (`nitro-slideshow`, pptx only). */
+  onSlideShow?: (detail: NitroSlideShowDetail) => void;
   onHyperlink?: (link: { href: string; text: string }) => void;
   onSpellAdd?: (add: { word: string; words: string[] }) => void;
   onModeChange?: (mode: { readonly: boolean }) => void;
@@ -47,6 +49,12 @@ export type NitroViewerHandle = {
     bytes: ArrayBuffer | Uint8Array,
     opts?: { keepPosition?: boolean; name?: string },
   ) => Promise<void>;
+  /** True when the document has unsaved edits; false before load or in read-only mode. */
+  isDirty: () => boolean;
+  /** pptx only; rejects with `code: "unsupported_format"` on other formats. */
+  startSlideShow: (opts?: { from?: number }) => Promise<void>;
+  /** pptx only; rejects with `code: "unsupported_format"` on other formats. */
+  endSlideShow: () => Promise<void>;
 };
 
 declare const NitroViewer: Component<NitroViewerProps, NitroViewerHandle>;

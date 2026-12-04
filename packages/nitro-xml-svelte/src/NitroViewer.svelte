@@ -19,6 +19,7 @@
     onError,
     onDirtyChange,
     onHyperlink,
+    onSlideShow,
     onSpellAdd,
     onModeChange,
     class: className,
@@ -49,6 +50,22 @@
   export const getPosition = () => live("getPosition")();
   export const setPosition = (pos) => live("setPosition")(pos);
   export const reload = (bytes, opts) => live("reload")(bytes, opts);
+  /** True when the document has unsaved edits; false before load or in read-only mode. */
+  export const isDirty = () => element?.dirty ?? false;
+  // Only `<nitro-pptx>` has slide show methods; other formats reject rather than no-op.
+  async function slideShow(name, ...args) {
+    if (!element) {
+      const error = notReady();
+      onError?.(error);
+      throw error;
+    }
+    if (typeof element[name] !== "function") {
+      throw Object.assign(new Error(`NitroViewer: ${name} needs a .pptx presentation`), { code: "unsupported_format" });
+    }
+    return element[name](...args);
+  }
+  export const startSlideShow = (opts) => slideShow("startSlideShow", opts);
+  export const endSlideShow = () => slideShow("endSlideShow");
   export async function applyEdit(spec) {
     const d = element?.document;
     if (!d?.applyEdit) throw notReady();
@@ -136,6 +153,7 @@
     const onLoadEv = () => {
       if (el) onLoad?.(el);
     };
+    const onSlide = (ev) => onSlideShow?.(ev.detail);
     const onSpell = (ev) => onSpellAdd?.(ev.detail);
     const onMode = (ev) => onModeChange?.(ev.detail);
 
@@ -168,6 +186,7 @@
       el.addEventListener("nitro-change", onDirty);
       el.addEventListener("nitro-hyperlink", onLink);
       el.addEventListener("nitro-spell-add", onSpell);
+      el.addEventListener("nitro-slideshow", onSlide);
       el.addEventListener("nitro-progress", onProgressEv);
       el.addEventListener("nitro-load", onLoadEv);
       el.addEventListener("nitro-mode", onMode);
@@ -190,6 +209,7 @@
         el.removeEventListener("nitro-change", onDirty);
         el.removeEventListener("nitro-hyperlink", onLink);
         el.removeEventListener("nitro-spell-add", onSpell);
+        el.removeEventListener("nitro-slideshow", onSlide);
         el.removeEventListener("nitro-progress", onProgressEv);
         el.removeEventListener("nitro-load", onLoadEv);
         el.removeEventListener("nitro-mode", onMode);

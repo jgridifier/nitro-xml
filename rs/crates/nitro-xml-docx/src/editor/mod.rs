@@ -21,6 +21,28 @@ use serde_json::Value;
 use crate::edit::host::DocxHost;
 use crate::layout::{create_fake_measurer, layout_document_model, LayoutReviewOptions};
 
+/// Index of the run holding the character before byte `offset` (the first run at offset 0),
+/// so a caret at the end of a bold word reads as bold, as in Word.
+fn run_at_offset(block: &Value, offset: usize) -> usize {
+    let Some(runs) = block.get("runs").and_then(|r| r.as_array()) else {
+        return 0;
+    };
+    let mut end = 0;
+    let mut last = 0;
+    for (i, run) in runs.iter().enumerate() {
+        let len = run.get("text").and_then(|t| t.as_str()).map_or(0, str::len);
+        if len == 0 {
+            continue;
+        }
+        end += len;
+        last = i;
+        if offset <= end {
+            return i;
+        }
+    }
+    last
+}
+
 /// Editable Word document shell: edit session + chrome command surface.
 pub struct DocxEditor {
     pub session: EditSession<DocxHost, EditHistory>,
@@ -69,6 +91,12 @@ impl DocxEditor {
     }
 
     pub fn set_caret_block(&mut self, block_index: usize, offset: usize) {
+        self.caret_run = self
+            .session
+            .host
+            .blocks
+            .get(block_index)
+            .map_or(0, |b| run_at_offset(b, offset));
         let block_id = self
             .session
             .host
@@ -83,6 +111,31 @@ impl DocxEditor {
             block_id,
             offset,
         });
+    }
+
+    /// Home toggles on for the run the caret sits in (the run the toggles flip).
+    pub fn pressed_commands(&self) -> Vec<&'static str> {
+        let run = self
+            .session
+            .host
+            .blocks
+            .get(self.print.caret.block_index)
+            .and_then(|b| b.get("runs"))
+            .and_then(|r| r.as_array())
+            .and_then(|r| r.get(self.caret_run));
+        let Some(run) = run else {
+            return Vec::new();
+        };
+        [
+            ("bold", "home.bold"),
+            ("italic", "home.italic"),
+            ("underline", "home.underline"),
+            ("strike", "home.strikethrough"),
+        ]
+        .into_iter()
+        .filter(|(key, _)| run.get(*key).and_then(|v| v.as_bool()) == Some(true))
+        .map(|(_, id)| id)
+        .collect()
     }
 
     pub fn ribbon_html(&self) -> String {
@@ -214,5 +267,23 @@ mod tests {
         assert!(editor.handle_shortcut(&ev, false));
         assert!(editor.commands.search_panel_open);
         assert!(editor.ribbon_html().contains("Find and replace"));
+    }
+
+    #[test]
+    fn caret_run_follows_the_character_before_the_caret() {
+        // Catches: Bold toggled and read run 0 whatever the caret was in, so a caret at the
+        // end of a bold word reported plain text (#762).
+        let mut editor = DocxEditor::from_host(DocxHost::stub(vec![json!({
+            "type": "paragraph", "id": "p",
+            "runs": [{ "text": "ab" }, { "text": "cd", "bold": true }, { "text": "ef" }]
+        })]));
+        for (offset, bold) in [(0, false), (2, false), (3, true), (4, true), (5, false)] {
+            editor.set_caret_block(0, offset);
+            assert_eq!(
+                editor.pressed_commands().contains(&"home.bold"),
+                bold,
+                "offset {offset}"
+            );
+        }
     }
 }

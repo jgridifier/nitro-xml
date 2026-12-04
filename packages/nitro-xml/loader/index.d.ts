@@ -220,6 +220,12 @@ export type NitroDocxSelection = {
   /** `true` when no text is selected (caret only). */
   collapsed: boolean;
 };
+export type NitroXlsxSelectionRange = {
+  range: string;
+  anchor: string | null;
+  values: (string | number | boolean | null)[][];
+  truncated: boolean;
+};
 export type NitroXlsxSelection = {
   format: "xlsx";
   sheet: string;
@@ -228,6 +234,8 @@ export type NitroXlsxSelection = {
   anchor: string | null;
   values: (string | number | boolean | null)[][];
   truncated: boolean;
+  /** All selected ranges in order (single-range and Ctrl/Cmd+click multi-range). */
+  ranges: NitroXlsxSelectionRange[];
 };
 export type NitroPptxSelection = {
   format: "pptx";

@@ -570,6 +570,34 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.range-drag-ctrl-multi-header',
+		// Catches: range drag lagging behind the pointer (selection stuck at the anchor or an earlier cell),
+		// Ctrl+click replacing instead of adding a range, and column/row header clicks not selecting whole lines (#612).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const a = at(g, 1, 11), b = at(g, 4, 18);
+			await page.mouse.move(a.x, a.y);
+			await page.mouse.down();
+			await page.mouse.move(b.x, b.y, { steps: 3 });
+			// Still held: the live selection must already follow the pointer.
+			if (!(await until(page, async () => (await nameBox(page)) === 'B12:E19', 1500))) return `mid-drag name box=${await nameBox(page)}, want B12:E19`;
+			await page.mouse.up();
+			if (!(await until(page, async () => (await selection(page)) === 'B12:E19'))) return `after release selection=${await selection(page)}, want B12:E19`;
+			// Ctrl+click adds a second range instead of replacing.
+			const c = at(g, 7, 2);
+			await page.keyboard.down('Control');
+			await page.mouse.click(c.x, c.y);
+			await page.keyboard.up('Control');
+			const hostRange = () => inEl(page, 'xlsx', async (el) => (await el.getSelection()).range);
+			if (!(await until(page, async () => (await hostRange()) === 'B12:E19,H3'))) return `Ctrl+click getSelection().range=${await hostRange()}, want B12:E19,H3`;
+			// Column header click selects the whole column.
+			const hd = await inEl(page, 'xlsx', (el, sr) => { const r = sr.querySelectorAll('.xg-hdr-col .xg-hd')[2].getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+			await page.mouse.click(hd.x, hd.y);
+			if (!(await until(page, async () => (await hostRange()) === 'C:C'))) return `column header click getSelection().range=${await hostRange()}, want C:C`;
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.ctrl-home-end-arrow',
 		// Catches: Ctrl+Home / Ctrl+End doing nothing and Ctrl+Arrow stepping one cell instead of jumping to the data edge (#519).
 		fn: async (page) => {

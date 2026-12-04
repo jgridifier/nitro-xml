@@ -7,7 +7,7 @@ use nitro_xml_pptx::save_pptx;
 use serde_json::Value;
 
 use crate::office_edit::{
-    command_ribbon_pressed, edit_plain, is_text_key, OfficeEffect, RibbonItem,
+    command_ribbon_pressed, edit_plain, is_text_key, OfficeEffect, RibbonItem, PRESSABLE,
 };
 use crate::pptx::PptxState;
 
@@ -529,7 +529,19 @@ impl PptxState {
         let Some(edit) = &self.edit else {
             return String::new();
         };
+        // The viewer's selection is the source of truth; the editor only mirrors it when a command runs.
+        let pressed = nitro_xml_pptx::editor::pressed_commands(
+            &edit.session,
+            self.active as u32,
+            self.selected_ids.first().map(String::as_str),
+        );
         let to_slide = edit.commands.align_to_slide();
+        let mut toggles: Vec<(&str, bool)> = PRESSABLE
+            .iter()
+            .map(|id| (*id, pressed.contains(id)))
+            .collect();
+        toggles.push(("arrange.align-to-slide", to_slide));
+        toggles.push(("arrange.align-to-selection", !to_slide));
         command_ribbon_pressed(
             "Presentation",
             &[
@@ -864,10 +876,7 @@ impl PptxState {
                     enabled: true,
                 },
             ],
-            &[
-                ("arrange.align-to-slide", to_slide),
-                ("arrange.align-to-selection", !to_slide),
-            ],
+            &toggles,
         )
     }
 }

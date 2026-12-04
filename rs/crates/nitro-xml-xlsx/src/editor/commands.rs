@@ -325,6 +325,55 @@ fn op(id: &'static str, args: Value, structure: bool, label: &'static str) -> Ma
     }
 }
 
+/// Home toggles that read as pressed for the active cell, from the same style the
+/// commands in [`style_patch`] flip, so a pressed button always means a second click clears it.
+pub fn pressed_commands(target: &SelectionTarget, host: &XlsxHost) -> Vec<&'static str> {
+    let style_id = host.sheet(target.sheet).ok().and_then(|sheet| {
+        sheet
+            .cells
+            .iter()
+            .find(|c| c.row == target.row && c.col == target.col)
+            .and_then(|c| c.style_id)
+    });
+    let style = style_at(&host.workbook.styles, style_id);
+    let font = &style.font;
+    let align = style.alignment.as_ref();
+    let horizontal = align.and_then(|a| a.horizontal.as_deref());
+    // Excel's default vertical alignment is bottom.
+    let vertical = align
+        .and_then(|a| a.vertical.as_deref())
+        .unwrap_or("bottom");
+    let mut on = Vec::new();
+    if font.bold == Some(true) {
+        on.push("home.bold");
+    }
+    if font.italic == Some(true) {
+        on.push("home.italic");
+    }
+    if font.underline.as_deref() == Some("single") {
+        on.push("home.underline");
+    }
+    if font.strike == Some(true) {
+        on.push("home.strikethrough");
+    }
+    match horizontal {
+        Some("left") => on.push("home.align-left"),
+        Some("center") => on.push("home.align-center"),
+        Some("right") => on.push("home.align-right"),
+        _ => {}
+    }
+    match vertical {
+        "top" => on.push("home.align-top"),
+        "center" => on.push("home.align-middle"),
+        "bottom" => on.push("home.align-bottom"),
+        _ => {}
+    }
+    if align.and_then(|a| a.wrap_text) == Some(true) {
+        on.push("home.wrap-text");
+    }
+    on
+}
+
 fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Value> {
     let style_id = host.sheet(target.sheet).ok().and_then(|sheet| {
         sheet

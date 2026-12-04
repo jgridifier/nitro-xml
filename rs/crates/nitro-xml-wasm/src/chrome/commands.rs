@@ -4,7 +4,7 @@
 //! Runners stay stubs until #66+; ribbon and shortcuts share ids with upstream.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use nitro_xml::opc::edit::{Command, CommandRegistry, EditError};
 use serde_json::Value;
@@ -240,6 +240,8 @@ pub struct ChromeCommands {
     registry: CommandRegistry,
     meta: BTreeMap<String, CommandMeta>,
     read_only: bool,
+    /// Toggle commands that read as pressed for the current selection.
+    checked: BTreeSet<String>,
     pub last_ribbon_action: Option<String>,
 }
 
@@ -255,6 +257,8 @@ impl ChromeCommands {
             registry: CommandRegistry::new(),
             meta: BTreeMap::new(),
             read_only: true,
+            // Excel's default vertical alignment is bottom, so a fresh chrome presses Bottom Align.
+            checked: BTreeSet::from(["home.align-bottom".to_string()]),
             last_ribbon_action: None,
         }
     }
@@ -307,9 +311,18 @@ impl ChromeCommands {
     }
 
     pub fn is_checked(&self, id: &str) -> bool {
-        // Catches: Excel default vertical align is bottom — open chrome must press
-        // Bottom Align (poi-45544 edit-chrome) until #66 wires live cell state.
-        id == "home.align-bottom"
+        self.checked.contains(id)
+    }
+
+    /// Replace the pressed set with the toggles the current selection has on.
+    /// Returns whether it changed, so the caller only rebuilds the strip when needed.
+    pub fn set_checked<I: IntoIterator<Item = String>>(&mut self, ids: I) -> bool {
+        let next: BTreeSet<String> = ids.into_iter().collect();
+        if next == self.checked {
+            return false;
+        }
+        self.checked = next;
+        true
     }
 
     pub fn dispatch(&mut self, id: &str, host: &mut dyn Any) -> Result<(), EditError> {

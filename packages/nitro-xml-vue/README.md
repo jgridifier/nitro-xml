@@ -1,0 +1,33 @@
+<!-- SPDX-License-Identifier: MIT -->
+# @nitro-xml/vue
+
+Thin Vue 3 adapter for Nitro XML. It maps props and events onto `<nitro-xlsx|docx|pptx>` and holds no document logic. SSR-safe: nothing touches `window` at import or during server render, and the loader and WASM load in `onMounted`.
+
+```vue
+<script setup>
+import { ref } from "vue";
+import { NitroViewer } from "@nitro-xml/vue";
+const viewer = ref(null); // template ref exposes the handle: viewer.value.save()
+</script>
+
+<template>
+  <NitroViewer ref="viewer" src="/q3.xlsx" editable mode="embedded"
+    @ready="..." @dirty-change="..." @hyperlink="..." @change="..." @error="..." />
+</template>
+```
+
+| Prop | Notes |
+|------|-------|
+| `src` | URL string, `ArrayBuffer`, `Uint8Array`, `Blob` or `File` (the contract's `file`) |
+| `file-name` | Required for raw bytes (format comes from the extension) |
+| `editable` | Default `false`; toggles live without reopening |
+| `mode` | `"embedded"` (default) or `"full"` |
+| `theme` | Preset name or `--nx-*` token map; kept in sync on change |
+| `spellcheck` | Default `true`; `false` disables Word editor squiggles and never loads the dictionary |
+| `spellchecker` | Host `check(words, lang)` replacing the built-in en-US dictionary |
+
+Events: `ready(el)`, `error(NitroError)`, `change(bytes)` (save), `edit(NitroEditEvent)` (debounced `nitro-edit`), `dirty-change(dirty)`, `hyperlink({href,text})`, `spell-add({word,words})` (Add to Dictionary; persist host-side), `mode-change({readonly})`, `command` (dormant until the element ships `nitro-command`, #590).
+
+Handle (template ref): `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`. Calls before the document is open reject with `code: "NITRO_NOT_READY"`.
+
+The names follow `packages/nitro-xml/wrapper-contract.json` (see `docs/wrapper-contract.md`); `test/parity.test.mjs` fails for any contract entry the component lacks. Vue 2 and a Nuxt module are out of scope.

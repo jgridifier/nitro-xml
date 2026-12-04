@@ -189,6 +189,18 @@ mod tests {
         );
     }
 
+    // Catches: an Insert > Shape preset with no evaluator geometry, so it paints as an empty path.
+    #[test]
+    fn every_insertable_preset_has_a_non_empty_path() {
+        use crate::edit::shapes::INSERTABLE_SHAPE_PRESETS;
+        use nitro_xml_opc::drawingml::evaluate_preset_shape;
+        for name in INSERTABLE_SHAPE_PRESETS {
+            let eval = evaluate_preset_shape(name, 200.0, 120.0, None)
+                .unwrap_or_else(|| panic!("no preset geometry for {name}"));
+            assert!(!eval.svg_path.is_empty(), "empty path for {name}");
+        }
+    }
+
     // Catches: be4aaa pie/star5/decision/actionHome fill as axis-aligned rects (no CSS clip).
     #[test]
     fn be4aaa_presets_have_clip_polygons() {

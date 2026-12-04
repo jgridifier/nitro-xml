@@ -426,4 +426,42 @@ mod tests {
         assert_eq!(style.strike, Some(true));
         assert_eq!(style.double_strike, Some(false));
     }
+
+    #[test]
+    fn catches_insert_shape_preset_lost_on_save_and_reopen() {
+        // Catches: an Insert > Shape preset (rtTriangle, wedgeRectCallout, star5...) written to the slide
+        // but not carried through save and reopen as its a:prstGeom/@prst.
+        use crate::edit::shapes::INSERTABLE_SHAPE_PRESETS;
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        for preset in INSERTABLE_SHAPE_PRESETS {
+            editor
+                .dispatch_command("insert.shape", &json!({ "shapeType": preset }))
+                .expect(preset);
+        }
+        let saved = editor.save().expect("save");
+        let reopened = crate::edit::host::PptxHost::open(&saved).expect("reopen");
+        let types: Vec<Option<&str>> = reopened.slides[0]
+            .elements
+            .iter()
+            .map(|el| el.shape_type.as_deref())
+            .collect();
+        let tail = &types[types.len() - INSERTABLE_SHAPE_PRESETS.len()..];
+        for (got, want) in tail.iter().zip(INSERTABLE_SHAPE_PRESETS) {
+            assert_eq!(*got, Some(want));
+        }
+    }
+
+    #[test]
+    fn catches_unknown_insert_shape_preset_written_as_a_rect() {
+        // Catches: an unknown Insert > Shape preset silently written as a rect instead of failing.
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        let before = editor.session.host.slides[0].elements.len();
+        let err = editor
+            .dispatch_command("insert.shape", &json!({ "shapeType": "cloud9" }))
+            .expect_err("unknown preset must fail");
+        assert!(err.to_string().contains("cloud9"), "{err}");
+        assert_eq!(editor.session.host.slides[0].elements.len(), before);
+    }
 }

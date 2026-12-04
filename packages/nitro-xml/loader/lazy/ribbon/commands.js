@@ -26,14 +26,24 @@ const nav = (unit) => ({
 });
 const find = { g: "Editing", big: [{ i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", x: "find-close", p: 1 }] };
 const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
-/** Shapes the painter and writer round-trip as `a:prstGeom`; `pl` is the preset placed through `c` (`insert.shape`). */
+/** Presets `insert.shape` accepts (`INSERTABLE_SHAPE_PRESETS` in the pptx core); `pl` is the `a:prstGeom` preset placed through `c`. */
 export const SHAPE_GALLERY = [
-  { c: "insert.shape", pl: "rect", i: "shape", l: "Rectangle" },
-  { c: "insert.shape", pl: "roundRect", i: "shape", l: "Rounded Rectangle" },
-  { c: "insert.shape", pl: "ellipse", i: "shape", l: "Oval" },
-  { c: "insert.shape", pl: "triangle", i: "shape", l: "Triangle" },
-  { c: "insert.shape", pl: "diamond", i: "shape", l: "Diamond" },
-  { c: "insert.shape", pl: "rightArrow", i: "shape", l: "Right Arrow" },
+  { c: "insert.shape", pl: "rect", i: "shapeRect", l: "Rectangle" },
+  { c: "insert.shape", pl: "roundRect", i: "shapeRoundRect", l: "Rounded Rectangle" },
+  { c: "insert.shape", pl: "ellipse", i: "shapeEllipse", l: "Oval" },
+  { c: "insert.shape", pl: "triangle", i: "shapeTriangle", l: "Triangle" },
+  { c: "insert.shape", pl: "rtTriangle", i: "shapeRtTriangle", l: "Right Triangle" },
+  { c: "insert.shape", pl: "diamond", i: "shapeDiamond", l: "Diamond" },
+  { c: "insert.shape", pl: "pentagon", i: "shapePentagon", l: "Pentagon" },
+  { c: "insert.shape", pl: "hexagon", i: "shapeHexagon", l: "Hexagon" },
+  { c: "insert.shape", pl: "rightArrow", i: "shapeRightArrow", l: "Right Arrow" },
+  { c: "insert.shape", pl: "leftArrow", i: "shapeLeftArrow", l: "Left Arrow" },
+  { c: "insert.shape", pl: "upArrow", i: "shapeUpArrow", l: "Up Arrow" },
+  { c: "insert.shape", pl: "downArrow", i: "shapeDownArrow", l: "Down Arrow" },
+  { c: "insert.shape", pl: "star5", i: "shapeStar5", l: "Star" },
+  { c: "insert.shape", pl: "line", i: "shapeLine", l: "Line" },
+  { c: "insert.shape", pl: "chevron", i: "shapeChevron", l: "Chevron" },
+  { c: "insert.shape", pl: "wedgeRectCallout", i: "shapeCallout", l: "Rectangular Callout" },
 ];
 const drawing = {
   g: "Drawing",

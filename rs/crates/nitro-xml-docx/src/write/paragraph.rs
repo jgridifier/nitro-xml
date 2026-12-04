@@ -9,6 +9,7 @@ use super::element::{first_w_mut, make_w, remove_w_children, set_w_attr};
 use super::inline::{collect_inline_slots, replaceable_inline_indices};
 use super::run::create_run;
 use crate::paragraph_alignment::paragraph_justification_for_write;
+use crate::xml_util::ElementExt;
 pub fn write_paragraph(
     paragraph: &Value,
     node: &Element,
@@ -71,31 +72,36 @@ pub fn write_paragraph(
             .get(i)
             .and_then(|s| s.element.as_ref())
             .or_else(|| slots.first().and_then(|s| s.element.as_ref()));
-        new_runs.push(create_run(run, base_run, old));
+        let created = create_run(run, base_run, old);
+        // Runs inside revision wrappers are regenerated with the model's id / author / date.
+        new_runs.push(super::run::wrap_tracked_run(run, created));
     }
 
     let indices = replaceable_inline_indices(&out);
-    for (child_idx, run_el) in indices.iter().zip(new_runs.iter()) {
-        if *child_idx < out.children.len() {
+    let single_runs = indices.iter().all(|i| match &out.children[*i] {
+        Node::Element(e) if e.local == "r" => true,
+        Node::Element(e) => e.element_children().len() == 1,
+        _ => false,
+    });
+    if new_runs.len() == indices.len() && single_runs {
+        for (child_idx, run_el) in indices.iter().zip(new_runs.iter()) {
             out.children[*child_idx] = Node::Element(run_el.clone());
         }
-    }
-    if new_runs.len() > indices.len() {
-        let insert_at = out
-            .children
-            .iter()
-            .position(|n| matches!(n, Node::Element(e) if e.local == "pPr"))
-            .map(|i| i + 1)
-            .unwrap_or(0)
-            + indices.len();
-        for run in new_runs.iter().skip(indices.len()) {
-            out.children.insert(insert_at, Node::Element(run.clone()));
+    } else {
+        // The run count changed (split by typing, or a tracked edit): lay the new runs out in
+        // order where the first old run sat, after `pPr` when there was none.
+        let at = indices.first().copied().unwrap_or_else(|| {
+            out.children
+                .iter()
+                .position(|n| matches!(n, Node::Element(e) if e.local == "pPr"))
+                .map(|i| i + 1)
+                .unwrap_or(0)
+        });
+        for idx in indices.iter().rev() {
+            out.children.remove(*idx);
         }
-    } else if new_runs.len() < indices.len() {
-        for extra in indices.iter().skip(new_runs.len()) {
-            if *extra < out.children.len() {
-                out.children.remove(*extra);
-            }
+        for (k, run_el) in new_runs.iter().enumerate() {
+            out.children.insert(at + k, Node::Element(run_el.clone()));
         }
     }
 
@@ -111,6 +117,13 @@ pub fn write_paragraph(
     }
 
     sync_num_pr(&mut out, paragraph);
+    if paragraph.get("markRevision").filter(|m| !m.is_null())
+        != base
+            .and_then(|b| b.get("markRevision"))
+            .filter(|m| !m.is_null())
+    {
+        sync_mark_revision(&mut out, paragraph);
+    }
     if let Some(p_pr) = first_w_mut(&mut out, "pPr") {
         if p_pr.children.is_empty() {
             out.children
@@ -404,6 +417,53 @@ fn sync_num_pr(out: &mut Element, paragraph: &Value) {
     num_pr.children.push(Node::Element(ilvl));
     num_pr.children.push(Node::Element(num_id_el));
     p_pr.children.insert(0, Node::Element(num_pr));
+}
+
+/// Paragraph-mark revision (`w:pPr/w:rPr/w:ins|w:del`): Enter and joins under Track Changes.
+fn sync_mark_revision(out: &mut Element, paragraph: &Value) {
+    let mark = paragraph.get("markRevision").filter(|m| !m.is_null());
+    let kind = mark.and_then(|m| m.get("kind")).and_then(|k| k.as_str());
+    let wrapper = match kind {
+        Some("insert") => Some("ins"),
+        Some("delete") => Some("del"),
+        _ => None,
+    };
+    if wrapper.is_none()
+        && first_w_mut(out, "pPr")
+            .and_then(|p| first_w_mut(p, "rPr"))
+            .is_none()
+    {
+        return;
+    }
+    if first_w_mut(out, "pPr").is_none() {
+        out.children.insert(0, Node::Element(make_w("pPr")));
+    }
+    let p_pr = first_w_mut(out, "pPr").expect("pPr");
+    if first_w_mut(p_pr, "rPr").is_none() {
+        let at = p_pr
+            .children
+            .iter()
+            .position(
+                |n| matches!(n, Node::Element(e) if e.local == "sectPr" || e.local == "pPrChange"),
+            )
+            .unwrap_or(p_pr.children.len());
+        p_pr.children.insert(at, Node::Element(make_w("rPr")));
+    }
+    let r_pr = first_w_mut(p_pr, "rPr").expect("rPr");
+    remove_w_children(r_pr, "ins");
+    remove_w_children(r_pr, "del");
+    if let (Some(wrapper), Some(mark)) = (wrapper, mark) {
+        let mut el = make_w(wrapper);
+        for (attr, key) in [("id", "id"), ("author", "author"), ("date", "date")] {
+            if let Some(v) = mark.get(key).and_then(|v| v.as_str()) {
+                set_w_attr(&mut el, attr, v);
+            }
+        }
+        r_pr.children.insert(0, Node::Element(el));
+    }
+    if r_pr.children.is_empty() {
+        remove_w_children(p_pr, "rPr");
+    }
 }
 
 pub fn create_paragraph(paragraph: &Value) -> Result<Element, String> {

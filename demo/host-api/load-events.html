@@ -1,0 +1,26 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html><meta charset="utf-8"><title>Nitro host load events</title>
+<style>body{font:14px system-ui;margin:20px}nitro-docx,nitro-xlsx,nitro-pptx{height:520px;border:1px solid #bbb}textarea{width:95%;height:40px}progress{width:300px}pre{white-space:pre-wrap;max-height:120px;overflow:auto}</style>
+<textarea id="chat" placeholder="Host chat: loading must leave focus here"></textarea>
+<div><progress id="bar" max="1" value="0"></progress> <span id="phase"></span> <button id="cancel" hidden>Cancel</button></div>
+<div id="mount"></div><pre id="log"></pre>
+<script type="module">
+import {defineNitroDocx,defineNitroXlsx,defineNitroPptx} from '../nitro-xml/loader/index.js';
+defineNitroDocx();defineNitroXlsx();defineNitroPptx();
+const f=new URLSearchParams(location.search).get('f')||'xlsx';
+window.el=document.createElement('nitro-'+f);el.mode='embedded';mount.append(el);
+// Every event the host can see, with the animation frame it arrived in (progress must be once per frame).
+window.events=[];window.frame=0;
+(function tick(){window.frame++;requestAnimationFrame(tick)})();
+for(const t of ['nitro-loadstart','nitro-progress','nitro-ready','nitro-load','nitro-error','nitro-change','error'])
+  el.addEventListener(t,e=>{window.events.push({type:t,detail:t==='error'?{code:e.detail?.code}:e.detail,frame:window.frame});log.textContent=t+' '+JSON.stringify(e.detail?.code??e.detail??'')+'\n'+log.textContent});
+// A host progress bar and Cancel button, as in the README example.
+let ac=null;
+el.addEventListener('nitro-loadstart',()=>{bar.value=0;cancel.hidden=false});
+el.addEventListener('nitro-progress',e=>{bar.value=e.detail.total?e.detail.loaded/e.detail.total:0;phase.textContent=e.detail.phase});
+el.addEventListener('nitro-load',()=>cancel.hidden=true);
+cancel.onclick=()=>ac?.abort();
+window.startUrl=(u,opts={})=>{ac=new AbortController();return el.loadUrl(u,{...opts,signal:ac.signal})};
+window.abort=()=>ac.abort();
+chat.focus();
+</script>

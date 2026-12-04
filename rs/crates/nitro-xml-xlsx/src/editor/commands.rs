@@ -94,6 +94,8 @@ pub const BORDER_COMMANDS: &[&str] = &[
     "home.border-all",
     "home.border-outside",
     "home.border-thick-outside",
+    // The Rust chrome menu's name for Thick Outside Borders.
+    "home.border-thick-box",
     "home.border-bottom",
     "home.border-top",
     "home.border-left",
@@ -165,6 +167,13 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left" => {
             return fill_op(id, target);
         }
+        "home.autosum"
+        | "home.autosum-average"
+        | "home.autosum-count"
+        | "home.autosum-max"
+        | "home.autosum-min" => {
+            return super::autosum::autosum_op(id, target, host);
+        }
         _ => {}
     }
 
@@ -218,6 +227,11 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         BORDER_COMMANDS.contains(&id),
         id.strip_prefix("home.border-"),
     ) {
+        let preset = if preset == "thick-box" {
+            "thick-outside"
+        } else {
+            preset
+        };
         return op(
             "applyBorders",
             json!({
@@ -228,6 +242,57 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             false,
             "Borders",
         );
+    }
+
+    match id {
+        "home.merge-center" => {
+            return op(
+                "mergeCells",
+                json!({
+                    "sheet": target.sheet,
+                    "range": style_range(target),
+                    "mode": "merge-center",
+                }),
+                true,
+                "Merge & Center",
+            );
+        }
+        "home.merge-across" => {
+            return op(
+                "mergeCells",
+                json!({
+                    "sheet": target.sheet,
+                    "range": style_range(target),
+                    "mode": "merge-across",
+                }),
+                true,
+                "Merge Across",
+            );
+        }
+        "home.merge-cells" => {
+            return op(
+                "mergeCells",
+                json!({
+                    "sheet": target.sheet,
+                    "range": style_range(target),
+                    "mode": "merge",
+                }),
+                true,
+                "Merge Cells",
+            );
+        }
+        "home.unmerge" => {
+            return op(
+                "unmerge",
+                json!({
+                    "sheet": target.sheet,
+                    "range": style_range(target),
+                }),
+                true,
+                "Unmerge Cells",
+            );
+        }
+        _ => {}
     }
 
     let Some(patch) = style_patch(id, target, host) else {
@@ -458,6 +523,45 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
         "home.format-scientific" => Some(num_fmt("0.00E+00")),
         "home.format-date" => Some(num_fmt("d-mmm-yy")),
         "home.format-time" => Some(num_fmt("h:mm AM/PM")),
+        "home.border-bottom" => Some(json!({
+            "border": { "bottom": { "style": "thin" } }
+        })),
+        "home.border-top" => Some(json!({
+            "border": { "top": { "style": "thin" } }
+        })),
+        "home.border-left" => Some(json!({
+            "border": { "left": { "style": "thin" } }
+        })),
+        "home.border-right" => Some(json!({
+            "border": { "right": { "style": "thin" } }
+        })),
+        "home.border-none" => Some(json!({
+            "border": { "top": null, "bottom": null, "left": null, "right": null }
+        })),
+        "home.border-all" => Some(json!({
+            "border": {
+                "top": { "style": "thin" },
+                "bottom": { "style": "thin" },
+                "left": { "style": "thin" },
+                "right": { "style": "thin" }
+            }
+        })),
+        "home.border-outside" => Some(json!({
+            "border": {
+                "top": { "style": "thin" },
+                "bottom": { "style": "thin" },
+                "left": { "style": "thin" },
+                "right": { "style": "thin" }
+            }
+        })),
+        "home.border-thick-box" => Some(json!({
+            "border": {
+                "top": { "style": "thick" },
+                "bottom": { "style": "thick" },
+                "left": { "style": "thick" },
+                "right": { "style": "thick" }
+            }
+        })),
         _ => None,
     }
 }

@@ -6,9 +6,9 @@ export const CSS = `
 @media (prefers-color-scheme:dark){:host([mode=view]:not([data-theme])){--vwl-bg:#16181b;--vwl-ink:#e6e8eb;--vwl-muted:#9aa1ab;--vwl-line:#2b2f35;--vwl-s2:#23272c;--vwl-desk:#0e1012;--vwl-skel:#23272c;--vwl-acc:#6ea8fe}}
 :host([mode=view][data-theme=dark]){--vwl-bg:#16181b;--vwl-ink:#e6e8eb;--vwl-muted:#9aa1ab;--vwl-line:#2b2f35;--vwl-s2:#23272c;--vwl-desk:#0e1012;--vwl-skel:#23272c;--vwl-acc:#6ea8fe}
 :host([mode=view]){--vw-bg:var(--nx-view-bar-bg,var(--nx-bg,var(--vwl-bg)));--vw-ink:var(--nx-view-ink,var(--nx-ink,var(--vwl-ink)));--vw-muted:var(--nx-view-muted,var(--nx-ink-muted,var(--vwl-muted)));--vw-line:var(--nx-view-line,var(--nx-border,var(--vwl-line)));--vw-s2:var(--nx-view-surface-2,var(--nx-bg-subtle,var(--vwl-s2)));--vw-desk:var(--nx-view-desk,var(--nx-canvas,var(--vwl-desk)));--vw-skel:var(--nx-view-skeleton,var(--vwl-skel));--vw-acc:var(--nx-view-accent,var(--nx-accent,var(--vwl-acc)))}
-:host([mode=view]) .chrome>*{display:none}
+:host([mode=view]) .chrome{display:none}
 :host([mode=view][data-slideshow]) .vw,:host([mode=view][data-slideshow]) .vw-foot,:host([mode=view][data-slideshow]) .vw-rail{display:none!important}
-:host([mode=view][data-slideshow]) .chrome{height:0!important}
+:host([mode=view][data-slideshow]) .v{margin-top:0!important}
 :host([mode=view][data-nx-view=docx]) .v,:host([mode=view][data-nx-view=docx]) canvas,:host([mode=view][data-nx-view=pptx]) .v,:host([mode=view][data-nx-view=pptx]) canvas{background:var(--vw-desk)}
 :host([mode=view][data-nx-view=docx]) .dve-print-pages{gap:calc(24px / var(--dve-zoom,1));padding:calc(24px / var(--dve-zoom,1)) 0}
 :host([mode=view][data-nx-view=docx]) .dve-print-page{box-shadow:0 0 0 1px var(--vw-line),0 1px 4px color-mix(in srgb,var(--vw-ink) 8%,transparent)}

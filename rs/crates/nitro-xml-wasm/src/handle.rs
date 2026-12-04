@@ -1419,6 +1419,12 @@ impl Handle {
             .unwrap_or_default();
         self.editor.set_formula_html(html);
         self.refresh_office_ribbon();
+        if let Some(xlsx) = self.xlsx.as_ref() {
+            let on = xlsx.pressed_commands().into_iter().map(String::from);
+            if self.editor.commands.set_checked(on) {
+                self.shell.touch_chrome_rest();
+            }
+        }
     }
 
     /// Pptx/docx command strip. Xlsx leaves it empty so the Home ribbon is unchanged.
@@ -1430,6 +1436,9 @@ impl Handle {
         } else {
             String::new()
         };
+        if html != self.editor.office_ribbon() {
+            self.shell.touch_chrome_rest();
+        }
         self.editor.set_office_ribbon(html);
     }
 
@@ -1677,13 +1686,23 @@ impl Handle {
         let mut it = arg.rsplitn(3, ':');
         let total = it.next().and_then(|v| v.parse::<usize>().ok());
         let before = it.next().and_then(|v| v.parse::<usize>().ok());
-        if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
+        let moved = if let (Some(total), Some(before), Some(bid)) = (total, before, it.next()) {
             docx.set_caret_from_view(bid, before, total);
+            true
+        } else {
+            false
+        };
+        let mut out = serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() });
+        if moved {
+            // The caret run decides which Home toggles read as pressed; hand the strip back
+            // so the ribbon follows the caret without another round trip.
+            self.refresh_office_ribbon();
+            let delta = self.chrome_delta_from_ui();
+            if let Some(map) = out.as_object_mut() {
+                Self::insert_chrome_delta(map, delta);
+            }
         }
-        Ok(
-            serde_json::json!({ "k": docx.caret_json(), "runs": docx.caret_runs_json() })
-                .to_string(),
-        )
+        Ok(out.to_string())
     }
 
     /// Toggle a character format on the selected range and repaint (#523).

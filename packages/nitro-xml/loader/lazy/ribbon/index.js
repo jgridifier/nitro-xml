@@ -122,7 +122,7 @@ ${
 ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role="status" data-sheet-live></span><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div>${edit ? `<button type="button" class="sa" data-sa="add" aria-label="New sheet" title="New sheet (Shift+F11)">${svg("plus")}</button>` : ""}<button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
 ${
   full
-    ? `<div class="sb"><span data-pos></span><span data-find></span><span class="grow"></span>
+    ? `<div class="sb"><span data-pos></span>${o.format === "docx" ? `<button type="button" class="wc" data-wc hidden aria-label="Word count"></button>` : ""}<span data-find></span><span class="grow"></span>
 ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
 ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
@@ -138,6 +138,12 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
   const $$ = (s) => [...root.querySelectorAll(s)];
   const stage = $(".stage");
   stage.prepend(o.el);
+
+  if (o.format === "docx" && full) {
+    import("../docx-word-count.js")
+      .then((m) => m.attach(o.el, root))
+      .catch((e) => console.error("nitro-xml: word count failed to load", e));
+  }
 
   const host = () => o.el;
   // Ribbon buttons never take focus from a pointer press (pointerdown is cancelled below), which leaves it on
@@ -194,6 +200,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
         const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
         dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
+        on = !!m && m.getAttribute("aria-pressed") === "true";
       } else if (it.x) on = findOpen;
       else if (it.d) on = diagOpen;
       else if (it.s) {
@@ -908,6 +915,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       navController && navController.destroy();
       mo.disconnect();
       rv.disconnect();
+      o.el._nxWcDetach && o.el._nxWcDetach();
       root.remove();
       style.remove();
     },

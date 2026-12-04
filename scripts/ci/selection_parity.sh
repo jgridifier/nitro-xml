@@ -147,6 +147,16 @@ if [ "$xlsx_grid_rc" -ne 0 ]; then
   exit 1
 fi
 
+
+echo "selection: docx word count (#546, chromium)"
+set +e
+( cd tests/interaction && bun ./docx-word-count.mjs )
+wc_rc=$?
+set -e
+if [ "$wc_rc" -ne 0 ]; then
+  echo "selection: docx word count FAIL" >&2
+  exit 1
+fi
 echo "selection: docx Ctrl+B formats only the selected word (#523)"
 ( cd tests/interaction && bun ./docx-format-selection.mjs ) || { echo "selection: docx format-selection FAIL" >&2; exit 1; }
 

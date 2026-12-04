@@ -105,10 +105,10 @@ const wordFont = {
       it("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
     ],
     [
-      it("home.bold", "bold", "Bold", "Bold (Ctrl+B)"),
-      it("home.italic", "italic", "Italic", "Italic (Ctrl+I)"),
-      it("home.underline", "underline", "Underline", "Underline (Ctrl+U)"),
-      it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)"),
+      it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }),
+      it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }),
+      it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }),
+      it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }),
       it("home.subscript", "subscript", "Subscript"),
       it("home.superscript", "superscript", "Superscript"),
       it("home.font-color", "color", "Font color", "Set the font color"),
@@ -173,10 +173,10 @@ const pptxFont = {
       it("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
     ],
     [
-      it("home.bold", "bold", "Bold", "Bold (Ctrl+B)"),
-      it("home.italic", "italic", "Italic", "Italic (Ctrl+I)"),
-      it("home.underline", "underline", "Underline", "Underline (Ctrl+U)"),
-      it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)"),
+      it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }),
+      it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }),
+      it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }),
+      it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }),
       it("home.subscript", "subscript", "Subscript"),
       it("home.superscript", "superscript", "Superscript"),
       it("home.font-color", "color", "Font color", "Set the font color"),
@@ -333,7 +333,7 @@ const XLSX_HOME = [
   {
     g: "Font",
     rows: [
-      [it("home.bold", "bold", "Bold", "Bold (Ctrl+B)"), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)"), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)"), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)")],
+      [it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 })],
       [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size")],
     ],
   },

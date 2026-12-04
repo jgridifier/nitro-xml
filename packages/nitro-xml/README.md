@@ -316,6 +316,16 @@ editor.setAttribute('readonly', 'true');
 // Spreadsheet example: await sheetEditor.setPosition({ sheet: 'Budget' });
 ```
 
+### PowerPoint Slide Show (`<nitro-pptx>`) — #921
+
+- F5 starts the show from the first slide and Shift+F5 from the current slide while the viewer (or its Office-style
+  frame) has focus; elsewhere F5 stays the browser's reload. The Slide Show ribbon tab has From Beginning / From Current Slide.
+- `await el.startSlideShow({ from?: number })` (zero-based slide, clamped; omitted = the slide showing in the editor)
+  and `await el.endSlideShow()`. The show is the editor's own slide paint scaled to the viewport, full-screen via the
+  Fullscreen API with a full-viewport overlay fallback when the browser refuses (`data-slideshow="fullscreen" | "overlay"`).
+- Keys: Right/Down/Space/PageDown/click next; Left/Up/PageUp back; Home/End; number then Enter; Esc exits on the slide shown.
+- `nitro-slideshow: CustomEvent<{ state: "start" | "end"; slide: number; mode?; fullscreenError? }>` bubbles and is composed.
+
 ### Font supply without Google Fonts (`fonts`, `fontSource`) — #566
 
 By default Nitro may request webfont stylesheets from `fonts.googleapis.com`.

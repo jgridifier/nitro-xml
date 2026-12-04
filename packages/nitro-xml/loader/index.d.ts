@@ -380,6 +380,17 @@ export type NitroChangeEvent = CustomEvent<NitroChangeDetail>;
 export interface NitroModeDetail { readonly: boolean; }
 /** Bubbles and is composed. Fires after a live mode transition finishes, not on initial open or a redundant assignment. */
 export type NitroModeEvent = CustomEvent<NitroModeDetail>;
+/** Detail of `nitro-slideshow` (pptx): fired when a show starts and when it ends. `slide` is the zero-based slide
+ * showing at that moment (the starting slide, or the slide the editor is left on). `mode` and `fullscreenError`
+ * are on `start` only: `"overlay"` plus the refusal reason when the Fullscreen API was refused. */
+export interface NitroSlideShowDetail {
+  state: "start" | "end";
+  slide: number;
+  mode?: "fullscreen" | "overlay";
+  fullscreenError?: { code: string; message: string } | null;
+}
+/** Bubbles and is composed. */
+export type NitroSlideShowEvent = CustomEvent<NitroSlideShowDetail>;
 /** `nitro-save` detail: the saved package bytes (same bytes `save()` / `download()` resolve with). */
 export type NitroSaveEvent = CustomEvent<Uint8Array>;
 /** `nitro-copy` detail: the copied text (also written to the clipboard when available). */
@@ -445,7 +456,19 @@ export class NitroXmlElement extends ShellViewerElement {}
 export function defineNitroXlsx(): void;
 export class NitroXlsxElement extends ShellViewerElement {}
 export function defineNitroPptx(): void;
-export class NitroPptxElement extends ShellViewerElement {}
+export class NitroPptxElement extends ShellViewerElement {
+  /**
+   * Present the deck full-screen, rendered by the same painter as the editor. `from` is a zero-based slide index
+   * (clamped, like `setPosition({ slide })`); omitted starts at the slide currently shown. Uses the Fullscreen API
+   * and falls back to a full-viewport overlay when the browser refuses (`data-slideshow="overlay"`).
+   * Keys: Right/Down/Space/PageDown/click next; Left/Up/PageUp back; Home/End; number + Enter; Esc exits on the
+   * slide being shown. F5 (from the beginning) and Shift+F5 (from the current slide) start it while the viewer
+   * has focus. Emits `nitro-slideshow` on start and end. Rejects with a `NitroError` (`no_document`, `no_slides`).
+   */
+  startSlideShow(opts?: { from?: number }): Promise<void>;
+  /** End the show started by `startSlideShow()` or F5; resolves when the editor is back. No-op when none is running. */
+  endSlideShow(): Promise<void>;
+}
 export function defineNitroDocx(): void;
 export class NitroDocxElement extends ShellViewerElement {
   /** Track Changes: while on, typing and deleting write `w:ins` / `w:del` for `reviewAuthor`. Emits `nitro-track-changes`. */
@@ -489,5 +512,6 @@ declare global {
     "nitro-save": NitroSaveEvent;
     "nitro-copy": NitroCopyEvent;
     "nitro-find": NitroFindEvent;
+    "nitro-slideshow": NitroSlideShowEvent;
   }
 }

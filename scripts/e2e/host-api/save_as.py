@@ -90,7 +90,11 @@ def run():
                     }""", fmt)
                     assert result == {'name': 'report.' + fmt, 'type': mime, 'exact': True}, result
                     if fmt == 'xlsx':
-                        page.locator('#viewer .xg-root').wait_for()
+                        # The grid root is rebuilt and fitted on a later frame after the edit-ready
+                        # promise resolves, so poll until it has a real box instead of reading it once.
+                        page.wait_for_function(
+                            "() => { const r = document.querySelector('#viewer')._r?.querySelector('.xg-root')?.getBoundingClientRect(); return !!r && r.width > 200 && r.height > 100; }",
+                            timeout=15000)
                         point = page.locator('#viewer .xg-root').bounding_box()
                         page.mouse.click(point['x'] + 129, point['y'] + 50)
                         page.keyboard.type('SaveAsPending756')

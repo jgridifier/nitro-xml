@@ -145,20 +145,23 @@ pub fn list_preset_names() -> Vec<String> {
     names
 }
 
-pub fn lookup_preset_shape(name: &str) -> Option<PresetShapeGeometryDefinition> {
+/// Canonical table name for a preset (exact match first, then case-insensitive).
+pub fn canonical_preset_name(name: &str) -> Option<&'static str> {
     if name.is_empty() {
         return None;
     }
-    if let Some(def) = PRESET_TABLE.get(name) {
-        return Some(def.clone());
+    if let Some((key, _)) = PRESET_TABLE.get_key_value(name) {
+        return Some(key.as_str());
     }
     let lower = name.to_lowercase();
-    for key in PRESET_TABLE.keys() {
-        if key.to_lowercase() == lower {
-            return PRESET_TABLE.get(key).cloned();
-        }
-    }
-    None
+    PRESET_TABLE
+        .keys()
+        .find(|key| key.to_lowercase() == lower)
+        .map(|key| key.as_str())
+}
+
+pub fn lookup_preset_shape(name: &str) -> Option<PresetShapeGeometryDefinition> {
+    canonical_preset_name(name).and_then(|key| PRESET_TABLE.get(key).cloned())
 }
 
 fn lookup_text_rect_override(name: &str) -> Option<PresetTextRectDefinition> {

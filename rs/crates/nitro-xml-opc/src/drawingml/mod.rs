@@ -38,8 +38,8 @@ pub use guide_eval::{
 pub use ooxml_arc::{ooxml_arc_to_svg, ArcToResult};
 pub use ordered_color_transforms::ordered_color_transforms;
 pub use preset::{
-    evaluate_preset_shape, list_preset_names, lookup_preset_shape, PresetShapeEvaluationResult,
-    PresetSubpathResult,
+    canonical_preset_name, evaluate_preset_shape, list_preset_names, lookup_preset_shape,
+    PresetShapeEvaluationResult, PresetSubpathResult,
 };
 pub use text::parse_drawing_text_body;
 pub use theme::{is_theme_color_slot, parse_theme, parse_theme_color_map, parse_theme_xml};

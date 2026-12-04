@@ -73,6 +73,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .dm[hidden]{display:none}
 .dm button{all:unset;box-sizing:border-box;display:block;width:100%;padding:6px 14px;font-size:12.5px;cursor:pointer}
 .dm button:hover{background:var(--hov)}
+.dm button.sg{display:flex;align-items:center;gap:8px}
+.dm button.sg svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.dm button.sg svg .a{stroke:var(--acc)}
 .dm button[aria-checked=true]::before{content:"\\2713";display:inline-block;width:1.2em;margin-left:-1.2em}
 .dm button:focus-visible{outline:0;background:var(--sel);box-shadow:inset 3px 0 0 var(--acc)}
 /* file-menu card items: icon + title on row 1, description on row 2 */
@@ -87,7 +90,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rg:last-child{border-right:0}
 .rg[hidden]{display:none}
 .rg .rr{display:flex;align-items:flex-start;gap:2px;flex:1;padding-top:2px}
-.rg .gl{text-align:center;color:var(--mut);font-size:11.5px;padding:3px 4px 4px;white-space:nowrap}
+.rg .gl{text-align:center;color:var(--mut);font-size:11.5px;line-height:15px;padding:3px 4px 4px;white-space:nowrap}
 .rg .col2{display:flex;flex-direction:column;align-self:stretch}
 .rb{all:unset;box-sizing:border-box;display:flex;align-items:center;border:1px solid transparent;border-radius:var(--r);cursor:pointer;color:var(--fg)}
 .rb.lg{flex-direction:column;justify-content:flex-start;gap:3px;min-width:54px;height:66px;padding:5px 6px 2px;text-align:center}
@@ -103,6 +106,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.g-h2 span{font-size:13px;font-weight:700}
 .rb.g-h3 span{font-size:12px;font-weight:700;font-style:italic}
 .rb.dd svg:last-child{width:12px;height:12px;stroke-width:2}
+.rb.dd[data-testid="ribbon-command-borders-menu"]>svg:first-child{display:none}
 .rb.sm.dd{padding:0 4px 0 5px;gap:2px;min-width:auto}
 .rb.sm.dd>span{font-size:11px}
 .rb.dd[aria-expanded=true]{background:var(--sel);border-color:var(--acc)}

@@ -12,15 +12,18 @@ use std::sync::Mutex;
 
 use crate::address::{format_address, format_range};
 use crate::edit::{
-    fill_area, register_cell_commands, register_fill_commands, register_merge_commands,
-    register_shift_commands, register_structure_commands, XlsxHost,
+    fill_area, register_border_commands, register_cell_commands, register_fill_commands,
+    register_merge_commands, register_shift_commands, register_structure_commands, XlsxHost,
 };
 use crate::model::CellAddress;
 use crate::validation::{self, Verdict};
 use crate::write::save_xlsx;
 
 use super::cell_editor::CellEditor;
-use super::commands::{map_chrome_command, MappedCommand, SelectionTarget};
+use super::commands::{
+    map_chrome_command, MappedCommand, SelectionTarget, BORDERS_BUTTON, BORDER_COLOR_COMMANDS,
+    BORDER_COMMANDS,
+};
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
 use super::session_calc::{needs_open_calc, SessionCalculator, StepMode};
@@ -40,6 +43,10 @@ pub struct EditorSession {
     cell: CellEditor,
     // Box keeps the unopened session small; Mutex preserves Sync for the Python host.
     calculator: Option<Box<Mutex<SessionCalculator>>>,
+    /// Pen colour (`RRGGBB`) the Borders presets draw with; `None` is automatic (Excel's "Border colour").
+    border_color: Option<String>,
+    /// Last Borders preset applied: what a click on the Borders button itself repeats.
+    last_border: Option<&'static str>,
 }
 
 impl EditorSession {
@@ -60,6 +67,7 @@ impl EditorSession {
         }
         let mut registry = CommandRegistry::new();
         register_cell_commands(&mut registry);
+        register_border_commands(&mut registry);
         register_fill_commands(&mut registry);
         register_structure_commands(&mut registry);
         register_shift_commands(&mut registry);
@@ -69,6 +77,8 @@ impl EditorSession {
             registry,
             cell: CellEditor::default(),
             calculator: None,
+            border_color: None,
+            last_border: None,
         }
     }
 
@@ -139,6 +149,21 @@ impl EditorSession {
         if self.cell.is_editing() && !matches!(id, "edit.undo" | "edit.redo" | "file.save") {
             self.commit_edit()?;
         }
+        // Border colour only sets the pen for later presets; it edits nothing and takes no undo step.
+        if BORDER_COLOR_COMMANDS.contains(&id) {
+            let color = &id["home.border-color:".len()..];
+            self.border_color = (color != "auto").then(|| color.to_owned());
+            return Ok(ChromeEffect::Unmapped);
+        }
+        // The Borders button itself repeats the last preset used (Excel starts at Bottom Border).
+        let id = if id == BORDERS_BUTTON {
+            self.last_border.unwrap_or("home.border-bottom")
+        } else {
+            id
+        };
+        if let Some(known) = BORDER_COMMANDS.iter().find(|c| **c == id) {
+            self.last_border = Some(known);
+        }
         match map_chrome_command(id, target, &self.session.host) {
             MappedCommand::Save => Ok(ChromeEffect::Save),
             MappedCommand::Undo => {
@@ -184,6 +209,12 @@ impl EditorSession {
                 structure,
                 label,
             } => {
+                let mut args = args;
+                if op == "applyBorders" {
+                    if let (Some(color), Some(obj)) = (&self.border_color, args.as_object_mut()) {
+                        obj.insert("color".into(), Value::String(color.clone()));
+                    }
+                }
                 self.apply_op(op, args, label, structure)?;
                 Ok(ChromeEffect::Applied { structure })
             }
@@ -352,7 +383,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             .unwrap_or_default();
         return (ChangeKind::Cells, vec![EditScope::Cells { sheet, ranges }]);
     }
-    let kind = if id == "applyStyle" {
+    let kind = if matches!(id, "applyStyle" | "applyBorders") {
         ChangeKind::Format
     } else {
         ChangeKind::Cells
@@ -362,7 +393,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     let num = |k: &str| args.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     let ranges = match id {
         "setCellInput" | "setCellValue" => vec![format!("R{}C{}", num("row"), num("col"))],
-        "applyStyle" | "applyCellStyle" => args
+        "applyStyle" | "applyCellStyle" | "applyBorders" => args
             .get("range")
             .and_then(|v| v.as_str())
             .map(|r| vec![r.to_owned()])

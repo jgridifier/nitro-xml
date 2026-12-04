@@ -1154,6 +1154,8 @@ export function attach(el) {
       return rg ? formatAddr(rg.r0, rg.c0) : null;
     },
     sync: () => syncSelectionToWorker(),
+    /** Resolves once every selection sync queued so far has reached the engine. */
+    settled: () => state.syncPending,
     onDocAttach: () => {
       if (el.document && el.document !== state.lastDoc) {
         state.lastDoc = el.document;

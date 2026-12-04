@@ -613,23 +613,23 @@ const CHECKS = [
 		fn: async (page) => {
 			const g = await settledGrid(page);
 			const c = (col, r) => at(g, col, r);
-			const [o11, o12] = [await text(page, c(19, 11)), await text(page, c(19, 12))];
+			const [o11, o12] = [await text(page, c(14, 11)), await text(page, c(14, 12))];
 			// Ctrl+D: 42 in the top cell of a three-cell selection fills the cells below.
-			await page.mouse.click(c(19, 10).x, c(19, 10).y);
+			await page.mouse.click(c(14, 10).x, c(14, 10).y);
 			await page.keyboard.type('42');
 			await page.keyboard.press('Enter');
 			await sleep(page, 200);
-			await page.mouse.click(c(19, 10).x, c(19, 10).y);
+			await page.mouse.click(c(14, 10).x, c(14, 10).y);
 			await page.keyboard.press('Shift+ArrowDown');
 			await page.keyboard.press('Shift+ArrowDown');
 			await sleep(page, 200); const selD = await selection(page);
 			await page.keyboard.press('Control+d');
-			if (!(await until(page, async () => (await text(page, c(19, 11))) === '42' && (await text(page, c(19, 12))) === '42'))) return `Ctrl+D (selection ${selD}): rows below = "${await text(page, c(19, 11))}","${await text(page, c(19, 12))}", want 42,42`;
+			if (!(await until(page, async () => (await text(page, c(14, 11))) === '42' && (await text(page, c(14, 12))) === '42'))) return `Ctrl+D (selection ${selD}): rows below = "${await text(page, c(14, 11))}","${await text(page, c(14, 12))}", want 42,42`;
 			// One undo reverts the whole fill.
 			await page.keyboard.press('Control+z');
-			if (!(await until(page, async () => (await text(page, c(19, 11))) === o11 && (await text(page, c(19, 12))) === o12))) return 'one Ctrl+Z should revert the whole Ctrl+D fill';
+			if (!(await until(page, async () => (await text(page, c(14, 11))) === o11 && (await text(page, c(14, 12))) === o12))) return 'one Ctrl+Z should revert the whole Ctrl+D fill';
 			// Ctrl+R: fill right across a row selection.
-			await page.mouse.click(c(19, 10).x, c(19, 10).y);
+			await page.mouse.click(c(14, 10).x, c(14, 10).y);
 			await page.keyboard.press('Shift+ArrowRight');
 			await page.keyboard.press('Shift+ArrowRight');
 			await page.keyboard.press('Control+r');

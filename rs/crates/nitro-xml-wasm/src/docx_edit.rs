@@ -666,6 +666,32 @@ impl DocxState {
         self.caret_json()
     }
 
+    /// Replace the range with `text` as one undo step (spelling suggestion, #685).
+    pub fn replace_range_text(
+        &mut self,
+        start: (&str, usize, usize),
+        end: (&str, usize, usize),
+        text: &str,
+    ) -> Option<serde_json::Value> {
+        let len_before = self.edit.as_ref()?.session.history.done().len();
+        self.delete_range(start, end)?;
+        let (bi, off, _) = self.caret_paragraph()?;
+        let spec = serde_json::json!({
+            "command": "insertText", "blockIndex": bi, "offset": off, "text": text,
+        });
+        self.apply_edit_spec(&spec.to_string()).ok()?;
+        self.set_caret(bi, off + text.len());
+        let len_after = self.edit.as_ref()?.session.history.done().len();
+        if len_after == len_before + 2 {
+            self.edit
+                .as_mut()?
+                .session
+                .history
+                .merge_last_into_previous();
+        }
+        self.caret_json()
+    }
+
     /// Re-layout the painted document from the bytes a save would produce.
     pub fn refresh_view(&mut self, original: &[u8]) -> Result<(), String> {
         let bytes = self.save_bytes(original)?;

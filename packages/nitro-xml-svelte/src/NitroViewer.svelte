@@ -12,6 +12,8 @@
     spellchecker,
     mode = "embedded",
     onReady,
+    onProgress,
+    onLoad,
     onChange,
     onEdit,
     onError,
@@ -130,6 +132,10 @@
     const onEditEv = (ev) => onEdit?.(ev.detail);
     const onDirty = (ev) => onDirtyChange?.(ev.detail.dirty);
     const onLink = (ev) => onHyperlink?.(ev.detail);
+    const onProgressEv = (ev) => onProgress?.(ev.detail);
+    const onLoadEv = () => {
+      if (el) onLoad?.(el);
+    };
     const onSpell = (ev) => onSpellAdd?.(ev.detail);
     const onMode = (ev) => onModeChange?.(ev.detail);
 
@@ -162,6 +168,8 @@
       el.addEventListener("nitro-change", onDirty);
       el.addEventListener("nitro-hyperlink", onLink);
       el.addEventListener("nitro-spell-add", onSpell);
+      el.addEventListener("nitro-progress", onProgressEv);
+      el.addEventListener("nitro-load", onLoadEv);
       el.addEventListener("nitro-mode", onMode);
 
       await el.loadBuffer(bytes, name);
@@ -182,6 +190,8 @@
         el.removeEventListener("nitro-change", onDirty);
         el.removeEventListener("nitro-hyperlink", onLink);
         el.removeEventListener("nitro-spell-add", onSpell);
+        el.removeEventListener("nitro-progress", onProgressEv);
+        el.removeEventListener("nitro-load", onLoadEv);
         el.removeEventListener("nitro-mode", onMode);
         el.remove();
       }

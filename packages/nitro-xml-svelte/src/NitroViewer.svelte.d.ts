@@ -20,6 +20,10 @@ export type NitroViewerProps = {
   spellchecker?: NitroSpellchecker;
   mode?: NitroViewerMode;
   onReady?: (el: HTMLElement) => void;
+  /** Load progress (`nitro-progress`), at most once per animation frame. */
+  onProgress?: (detail: { phase: "download" | "init" | "parse" | "fonts" | "layout"; loaded: number; total: number }) => void;
+  /** Everything is loaded (`nitro-load`); `onReady` fires earlier, on first paint. */
+  onLoad?: (el: HTMLElement) => void;
   onChange?: (bytes: Uint8Array) => void;
   onEdit?: (edit: NitroEditEvent) => void;
   onError?: (error: NitroViewerError) => void;

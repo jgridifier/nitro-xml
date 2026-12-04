@@ -104,7 +104,7 @@ ${
   full
     ? `<div role="region" aria-label="Ribbon"><div class="tabs"><button type="button" class="file" aria-haspopup="menu" aria-expanded="false">File</button>
 <div role="tablist" aria-label="Ribbon tabs" style="display:flex">${Object.keys(tabsSpec)
-        .map((n, i) => `<button type="button" role="tab" id="ox-t-${n}" aria-controls="ox-p" aria-selected="${i === 0}" tabindex="${i ? -1 : 0}" data-t="${n}">${n}</button>`)
+        .map((n, i) => `<button type="button" role="tab" id="ox-t-${n.replace(/\s+/g, "-")}" aria-controls="ox-p" aria-selected="${i === 0}" tabindex="${i ? -1 : 0}" data-t="${n}">${n}</button>`)
         .join("")}</div><span class="grow"></span><button type="button" class="col" aria-label="Collapse the ribbon" aria-expanded="true" title="Collapse the ribbon">${svg("chevUp")}</button></div>
 <div class="fm" role="menu" hidden aria-label="File">
   <button type="button" role="menuitem" data-f="open">${svg("open")}Open…<small>Browse for a ${app.ext.split(",")[0]} file on your device</small></button>
@@ -374,6 +374,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       if (it.tc) return void ((o.el.trackChanges = !o.el.trackChanges), sync());
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
+      if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : {}).catch((x) => o.el._emitError(x)));
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
       if (it.c) return void (group(null), act("cmd", it.c), back(e));
@@ -526,7 +527,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       if (on && focus) t.focus();
     }
     const p = $("#ox-p");
-    p.setAttribute("aria-labelledby", "ox-t-" + name);
+    p.setAttribute("aria-labelledby", "ox-t-" + name.replace(/\s+/g, "-"));
     $(".rbn-in").innerHTML = panel(name) + (edit || name !== "Home" ? "" : `<div class="rn" role="note">${svg("info")}<span><b>View only.</b> ${app.name} editing isn’t connected to the browser engine yet. <a href="./xlsx-full.html">Try the Excel demo</a> to edit.</span></div>`);
     previewStyles($(".rbn-in"), byKey);
     p.hidden = false;

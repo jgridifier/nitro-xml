@@ -1,0 +1,25 @@
+{
+  "name": "nitro-xml-node-efs-react-example",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "server": "node server.mjs",
+    "dev": "vite --host 127.0.0.1 --port 4581 --strictPort",
+    "test:e2e": "playwright test",
+    "test:e2e:install": "playwright install chromium"
+  },
+  "dependencies": {
+    "@nitro-xml/node": "file:../../packages/nitro-xml-node",
+    "@nitro-xml/react": "file:../../packages/nitro-xml-react",
+    "nitro-xml": "file:../../packages/nitro-xml",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "vite": "^5.4.11"
+  }
+}

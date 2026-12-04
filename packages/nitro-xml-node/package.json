@@ -1,0 +1,22 @@
+{
+  "name": "@nitro-xml/node",
+  "version": "0.2.0",
+  "description": "Server-side helpers for Nitro XML: HTTP range handler for filesystem/EFS-backed documents.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["src/*.js", "src/*.d.ts", "README.md"],
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

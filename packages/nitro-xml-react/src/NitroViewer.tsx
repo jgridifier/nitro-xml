@@ -210,8 +210,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         get element() {
           return elRef.current;
         },
-        save: () => call("save"),
-        saveAs: () => call("saveAs"),
+        save: async () => call("save"),
+        saveAs: async () => call("saveAs"),
         getSelection: () => call("getSelection"),
         getPosition: () => call("getPosition"),
         setPosition: (pos) => call("setPosition", pos),

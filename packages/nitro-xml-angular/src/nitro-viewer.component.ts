@@ -26,6 +26,7 @@ export type NitroTheme = import("nitro-xml/loader").NitroTheme;
 export type NitroSpellchecker = import("nitro-xml/loader").NitroSpellchecker;
 export type NitroSelection = import("nitro-xml/loader").NitroSelection;
 export type NitroEditEvent = import("nitro-xml/loader").NitroEditEvent;
+export type NitroSlideShowDetail = import("nitro-xml/loader").NitroSlideShowDetail;
 export type NitroPosition = import("nitro-xml/loader").NitroPosition;
 export type NitroPositionInput = import("nitro-xml/loader").NitroPositionInput;
 
@@ -43,6 +44,9 @@ type NitroEl = HTMLElement & {
   getPosition?: () => NitroPosition;
   setPosition?: (pos: NitroPositionInput) => Promise<void>;
   reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
+  dirty?: boolean;
+  startSlideShow?: (opts?: { from?: number }) => Promise<void>;
+  endSlideShow?: () => Promise<void>;
   theme?: NitroTheme | null;
   spellchecker?: NitroSpellchecker | null;
   _spellRefresh?: () => void;
@@ -51,6 +55,11 @@ type NitroEl = HTMLElement & {
 
 function notReady(): NitroViewerError {
   return Object.assign(new Error("NitroViewer: not ready"), { code: "NITRO_NOT_READY" });
+}
+
+// Only `<nitro-pptx>` has slide show methods; other formats reject rather than no-op.
+function notPptx(method: string): NitroViewerError {
+  return Object.assign(new Error(`NitroViewer: ${method} needs a .pptx presentation`), { code: "unsupported_format" });
 }
 
 const FORMATS: Record<string, "nitro-xlsx" | "nitro-docx" | "nitro-pptx"> = {
@@ -131,6 +140,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   @Output() nitroHyperlink = new EventEmitter<{ href: string; text: string }>();
   /** Add to Dictionary chosen (`nitro-spell-add`); persist the word host-side. */
   @Output() nitroSpellAdd = new EventEmitter<{ word: string; words: string[] }>();
+  /** Slide show started or ended (`nitro-slideshow`, pptx only). */
+  @Output() nitroSlideShow = new EventEmitter<NitroSlideShowDetail>();
   /** After a live readonly transition finishes (`nitro-mode`). */
   @Output() nitroModeChange = new EventEmitter<{ readonly: boolean }>();
 
@@ -185,6 +196,24 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   }
   reload(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }): Promise<void> {
     return this.call("reload", bytes, opts);
+  }
+  /** True when the document has unsaved edits; false before load or in read-only mode. */
+  isDirty(): boolean {
+    return this.el?.dirty ?? false;
+  }
+  /** Start the slide show (pptx only). Rejects with `code: "unsupported_format"` on other formats. */
+  async startSlideShow(opts?: { from?: number }): Promise<void> {
+    const el = this.el;
+    if (!el) throw this.fail(notReady());
+    if (!el.startSlideShow) throw this.fail(notPptx("startSlideShow"));
+    return el.startSlideShow(opts);
+  }
+  /** End the running slide show (pptx only). Rejects with `code: "unsupported_format"` on other formats. */
+  async endSlideShow(): Promise<void> {
+    const el = this.el;
+    if (!el) throw this.fail(notReady());
+    if (!el.endSlideShow) throw this.fail(notPptx("endSlideShow"));
+    return el.endSlideShow();
   }
   async applyEdit(spec: string | object): Promise<string> {
     const d = this.el?.document;
@@ -272,6 +301,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       listen<{ dirty: boolean }>("nitro-change", (d) => this.nitroDirtyChange.emit(d.dirty));
       listen<{ href: string; text: string }>("nitro-hyperlink", (d) => this.nitroHyperlink.emit(d));
       listen<{ word: string; words: string[] }>("nitro-spell-add", (d) => this.nitroSpellAdd.emit(d));
+      listen<NitroSlideShowDetail>("nitro-slideshow", (d) => this.nitroSlideShow.emit(d));
       listen<{ readonly: boolean }>("nitro-mode", (d) => this.nitroModeChange.emit(d));
 
       await el.loadBuffer(bytes, name);

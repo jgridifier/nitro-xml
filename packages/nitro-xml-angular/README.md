@@ -42,6 +42,7 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | `onDirtyChange` | `nitroDirtyChange` — `(nitroDirtyChange)` | Fires only when dirty flips |
 | `onHyperlink` | `nitroHyperlink` — `(nitroHyperlink)` | `{ href, text }` |
 | `onSpellAdd` | `nitroSpellAdd` — `(nitroSpellAdd)` | `{ word, words }`; Add to Dictionary chosen, persist host-side |
+| `onSlideShow` | `nitroSlideShow` — `(nitroSlideShow)` | pptx only: a slide show started or ended |
 | `onModeChange` | `nitroModeChange` — `(nitroModeChange)` | `{ readonly }` |
 
-Handle methods: `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`.
+Handle methods: `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`, `isDirty` (false before load or read-only), `startSlideShow` (`{ from? }`) and `endSlideShow` (pptx only; other formats reject with `code: "unsupported_format"`).

@@ -28,6 +28,7 @@ export function fakeLoader() {
     document = { tick: async () => {}, applyEdit: async (s: string) => `applied:${s}` };
     theme: unknown = null;
     readonly = true;
+    dirty = false;
     async loadBuffer(_b: ArrayBuffer, name: string) { calls.push(["loadBuffer", name]); }
     async save() { return new Uint8Array([80, 75]); }
     async getSelection() { return { format: "docx" }; }

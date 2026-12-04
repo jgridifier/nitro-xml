@@ -122,3 +122,31 @@ test("README documents every contract entry", () => {
   for (const e of contract.events) assert.ok(readme.includes(`\`${outputName(e.name)}\``), `README missing output ${outputName(e.name)}`);
   for (const m of contract.methods) assert.ok(readme.includes(`\`${m.name}\``), `README missing method ${m.name}`);
 });
+
+test("isDirty reads the element and is false before load", async () => {
+  // Catches: isDirty throwing or staying stale when the document flips dirty.
+  const { ref, el } = await mount();
+  assert.equal((ref.instance as any).isDirty(), false);
+  el.dirty = true;
+  assert.equal((ref.instance as any).isDirty(), true);
+  assert.equal((await mount({})).ref.instance.isDirty(), false);
+});
+
+test("slide show methods reject with unsupported_format on non-pptx and NOT_READY before load", async () => {
+  // Catches: a silent no-op (or TypeError) when startSlideShow is called on an xlsx/docx element.
+  const { ref } = await mount();
+  await assert.rejects((ref.instance as any).startSlideShow({ from: 1 }), { code: "unsupported_format" });
+  await assert.rejects((ref.instance as any).endSlideShow(), { code: "unsupported_format" });
+  const pre = await mount({});
+  await assert.rejects((pre.ref.instance as any).startSlideShow(), { code: "NITRO_NOT_READY" });
+});
+
+test("slide show methods delegate on a pptx element", async () => {
+  const { ref, el } = await mount({ file: new Uint8Array([1]), fileName: "a.pptx" });
+  const seen: unknown[] = [];
+  el.startSlideShow = async (o: unknown) => { seen.push(["start", o]); };
+  el.endSlideShow = async () => { seen.push(["end"]); };
+  await (ref.instance as any).startSlideShow({ from: 2 });
+  await (ref.instance as any).endSlideShow();
+  assert.deepEqual(seen, [["start", { from: 2 }], ["end"]]);
+});

@@ -17,20 +17,42 @@ fn run_is_safe(run: &Element) -> bool {
         .collect();
     if content.len() == 1 {
         let only = content[0];
-        if only.local == "t" || only.local == "tab" || only.local == "br" {
+        if only.local == "t" || only.local == "delText" || only.local == "tab" || only.local == "br"
+        {
             return true;
         }
     }
     content.is_empty()
 }
 
-/// Collect modeled `w:r` slots in document order; returns `None` when inline content is unsafe.
+/// Revision wrappers whose runs are modeled as ordinary runs carrying a `revision`.
+pub fn is_revision_wrapper(e: &Element) -> bool {
+    e.ns.as_deref() == Some(ns::W)
+        && matches!(e.local.as_str(), "ins" | "del" | "moveFrom" | "moveTo")
+}
+
+/// Non-run siblings that sit between runs and stay where they are.
+fn is_passthrough(local: &str) -> bool {
+    matches!(
+        local,
+        "pPr"
+            | "bookmarkStart"
+            | "bookmarkEnd"
+            | "moveFromRangeStart"
+            | "moveFromRangeEnd"
+            | "moveToRangeStart"
+            | "moveToRangeEnd"
+    )
+}
+
+/// Collect modeled `w:r` slots in document order (runs inside `w:ins` / `w:del` / `w:moveFrom` /
+/// `w:moveTo` included); returns `None` when inline content is unsafe.
 pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
     let mut slots = Vec::new();
     for child in &paragraph.children {
         match child {
             Node::Element(e) if e.ns.as_deref() == Some(ns::W) => {
-                if e.local == "pPr" || e.local == "bookmarkStart" || e.local == "bookmarkEnd" {
+                if is_passthrough(&e.local) {
                     continue;
                 }
                 if e.local == "r" {
@@ -40,6 +62,23 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                     slots.push(InlineSlot {
                         element: Some(e.clone()),
                     });
+                } else if is_revision_wrapper(e) {
+                    for inner in &e.children {
+                        match inner {
+                            Node::Element(r)
+                                if r.ns.as_deref() == Some(ns::W) && r.local == "r" =>
+                            {
+                                if !run_is_safe(r) {
+                                    return None;
+                                }
+                                slots.push(InlineSlot {
+                                    element: Some(r.clone()),
+                                });
+                            }
+                            Node::Text(t) if t.trim().is_empty() => {}
+                            _ => return None,
+                        }
+                    }
                 } else {
                     return None;
                 }
@@ -58,7 +97,7 @@ pub fn replaceable_inline_indices(paragraph: &Element) -> Vec<usize> {
         .enumerate()
         .filter_map(|(i, n)| {
             if let Node::Element(e) = n {
-                if e.ns.as_deref() == Some(ns::W) && e.local == "r" {
+                if e.ns.as_deref() == Some(ns::W) && (e.local == "r" || is_revision_wrapper(e)) {
                     Some(i)
                 } else {
                     None

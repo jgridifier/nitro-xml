@@ -100,6 +100,35 @@ def gen_docx_equation(path: Path) -> None:
     _write_simple_docx(path, "equation", document, ["painter:D10", "equation"])
 
 
+def gen_docx_two_reviewers(path: Path) -> None:
+    """Tracked changes by two authors (#628): per-author markup colours."""
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+
+    def ins(i: int, who: str, day: str, text: str) -> str:
+        return f'<w:ins w:id="{i}" w:author="{who}" w:date="2025-03-{day}T10:00:00Z"><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:ins>'
+
+    def dele(i: int, who: str, day: str, text: str) -> str:
+        return f'<w:del w:id="{i}" w:author="{who}" w:date="2025-03-{day}T10:00:00Z"><w:r><w:delText xml:space="preserve">{text}</w:delText></w:r></w:del>'
+
+    document = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f"<w:document {w}><w:body>"
+        '<w:p><w:r><w:t xml:space="preserve">The report was </w:t></w:r>'
+        + dele(1, "Alice Reviewer", "01", "late")
+        + ins(2, "Alice Reviewer", "01", "on time")
+        + '<w:r><w:t xml:space="preserve"> and complete.</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t xml:space="preserve">Budget </w:t></w:r>'
+        + ins(3, "Bob Editor", "02", "(revised) ")
+        + '<w:r><w:t xml:space="preserve">figures </w:t></w:r>'
+        + dele(4, "Bob Editor", "02", "are pending")
+        + '<w:r><w:t>follow.</w:t></w:r></w:p>'
+        "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>"
+        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>'
+        "</w:sectPr></w:body></w:document>"
+    ).encode("utf-8")
+    _write_simple_docx(path, "two-reviewers", document, ["tracked-changes"])
+
+
 def _write_simple_docx(path: Path, title: str, document: bytes, _features: list[str]) -> None:
     styles = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -373,6 +402,12 @@ def _write_one_slide_pptx(
 
 
 PAINTER_RECIPES: dict[str, dict] = {
+    "gen-docx-two-reviewers": {
+        "format": "docx",
+        "relpath": "docx/review_two_reviewers.docx",
+        "features": ["generated", "tracked-changes", "two-authors"],
+        "build": gen_docx_two_reviewers,
+    },
     "gen-docx-page-borders": {
         "format": "docx",
         "relpath": "docx/painter_page_borders.docx",

@@ -1,60 +1,242 @@
 // SPDX-License-Identifier: MIT
-import { checkInputSize, isSupportedExtension as ok, UNSUPPORTED_FORMAT_MESSAGE as UF } from "../formats.js";
+import {
+  checkInputSize,
+  isSupportedExtension as ok,
+  PACKAGE_LIMIT_CODES,
+  UNSUPPORTED_BROWSER_MESSAGE as UB,
+  UNSUPPORTED_FORMAT_MESSAGE as UF,
+} from "../formats.js";
 import { makeRequest } from "./request.js";
 import { wasmSupported as ws, unsupportedBrowserError as ube } from "../bootstrap.js";
-/** Read the body while reporting loaded/total to the loading skeleton (`el._pg`, set by states.js). */
-async function readBody(el, r, total) {
-  if (!r.body) return r.arrayBuffer();
-  const rd = r.body.getReader();
-  const parts = [];
-  let n = 0;
-  for (;;) {
-    const { done, value } = await rd.read();
-    if (done) break;
-    parts.push(value);
-    n += value.byteLength;
-    el._pg && el._pg(n, total);
-  }
-  const out = new Uint8Array(n);
-  let o = 0;
-  for (const p of parts) { out.set(p, o); o += p.byteLength; }
-  return out.buffer;
+import { WorkerDocument as WD } from "../worker-host.js";
+// Host-facing load events (nitro-loadstart / -progress / -ready / -load / -error). Lazy: never in the eager loader.
+const CORRUPT = ["invalid_archive", "size_mismatch", "missing_part", "parse"];
+const emit = (el, type, detail) => el.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
+/** Stable host-facing code: password_protected, corrupt, over_limit; anything else keeps its loader code. */
+export function errorCode(e) {
+  const c = e && e.code;
+  if (c === "unsupported_format" && e.message === "encrypted") return "password_protected";
+  if (PACKAGE_LIMIT_CODES.includes(c)) return "over_limit";
+  if (CORRUPT.includes(c)) return "corrupt";
+  return c || "unknown";
 }
-const quiet = (e, o) => o?.signal?.aborted && e?.name === "AbortError";
-export async function loadFile(el, f, n, opts) {
+export function nitroError(el, e) {
+  emit(el, "nitro-error", { code: errorCode(e), message: (e && e.message) || String(e) });
+}
+export function abortError(signal) {
+  const r = signal && signal.reason;
+  const e = r && r.name === "AbortError" ? r : new DOMException("The operation was aborted.", "AbortError");
+  if (!e.code || e.code === DOMException.ABORT_ERR) Object.defineProperty(e, "code", { value: "aborted", configurable: true });
+  return e;
+}
+const scheduleRaf = (fn) =>
+  typeof requestAnimationFrame === "function" ? requestAnimationFrame(fn) : setTimeout(fn, 0);
+const cancelRaf = (id) => {
+  if (!id) return;
+  if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+  else clearTimeout(id);
+};
+/** One load's event channel. Progress is coalesced to at most one event per animation frame. */
+function loadEvents(el) {
+  let pending = null, raf = 0, frameBusy = false, frameResetRaf = 0;
+  const markFrame = () => {
+    frameBusy = true;
+    cancelRaf(frameResetRaf);
+    frameResetRaf = scheduleRaf(() => { frameResetRaf = 0; frameBusy = false; });
+  };
+  const emitPending = () => {
+    cancelRaf(raf);
+    raf = 0;
+    const d = pending;
+    pending = null;
+    if (d) {
+      markFrame();
+      emit(el, "nitro-progress", d);
+    }
+  };
+  return {
+    started: false,
+    start(name, bytes) {
+      if (this.started) return;
+      this.started = true;
+      emit(el, "nitro-loadstart", { name, bytes });
+    },
+    progress(m) {
+      pending = { phase: m.phase, loaded: m.loaded, total: m.total };
+      raf ||= scheduleRaf(() => { raf = 0; emitPending(); });
+    },
+    async flush(signal) {
+      if (!pending) return;
+      if (frameBusy) {
+        await new Promise((r) => {
+          const onAbort = () => { cancelRaf(id); r(); };
+          const id = scheduleRaf(() => { signal?.removeEventListener("abort", onAbort); r(); });
+          signal?.addEventListener("abort", onAbort, { once: true });
+        });
+        if (signal?.aborted) return;
+      }
+      emitPending();
+    },
+    cancel() {
+      cancelRaf(raf);
+      cancelRaf(frameResetRaf);
+      raf = frameResetRaf = 0;
+      frameBusy = false;
+      pending = null;
+    },
+    emit: (type, detail) => emit(el, type, detail),
+  };
+}
+/** Paint the first page/sheet/slide, then report it. False when a newer load replaced `d`. */
+async function ready(el, d, ev) {
+  await d.tick();
+  if (d !== el._d) return false;
+  await ev.flush();
+  if (d !== el._d) return false;
+  ev.emit("nitro-ready", {});
+  return true;
+}
+/** Resolve once every sheet/page/slide has been materialized and measured, then report it. */
+async function loaded(el, d, ev) {
+  const deadline = performance.now() + 120000;
+  for (;;) {
+    await d.tick();
+    await d._refining;
+    if (d !== el._d) return;
+    if (d._t !== false && d._positionReady !== false && !d._measureCount && !d._outlineCount) break;
+    if (performance.now() > deadline) {
+      throw Object.assign(new Error("Document did not finish loading"), { code: "NITRO_TIMEOUT", limit: 120000 });
+    }
+    await new Promise((r) => scheduleRaf(r));
+  }
+  ev.emit("nitro-load", {});
+}
+// One load's event channel travels from loadUrl/loadFile into loadBuffer without widening the public options.
+const EV = Symbol("nitro-load-events");
+// An aborted load is the host's own doing: it rejects with AbortError and leaves the element as it was.
+const bail = (el, signal, e, ev) => {
+  ev?.cancel();
+  if (signal?.aborted) return abortError(signal);
+  el._fail(e);
+  return e;
+};
+const guard = (signal) => { if (signal?.aborted) throw abortError(signal); };
+/** Read the body, reporting progress to the load events and the loading skeleton (`el._pg`, set by states.js). */
+async function readBody(el, r, total, ev, signal) {
+  if (!r.body) return r.arrayBuffer();
+  const reader = r.body.getReader();
+  const onAbort = () => reader.cancel(abortError(signal));
+  signal?.addEventListener("abort", onAbort, { once: true });
+  let buf = new Uint8Array(total > 0 ? total : 1 << 20), n = 0;
   try {
-    const ab = opts?.signal && (await import("./abort.js"));
-    ab?.throwIfAborted(opts.signal);
+    for (;;) {
+      const { done, value } = await reader.read();
+      guard(signal);
+      if (done) break;
+      try { checkInputSize(n + value.length); }
+      catch (e) { await reader.cancel(); throw e; }
+      if (n + value.length > buf.length) {
+        const grown = new Uint8Array(Math.max(buf.length * 2, n + value.length));
+        grown.set(buf.subarray(0, n));
+        buf = grown;
+      }
+      buf.set(value, n);
+      n += value.length;
+      ev.progress({ phase: "download", loaded: n, total });
+      el._pg && el._pg(n, total);
+    }
+  } finally { signal?.removeEventListener("abort", onAbort); }
+  return n === buf.length ? buf.buffer : buf.slice(0, n).buffer;
+}
+export async function loadFile(el, f, n, opts = {}) {
+  const { signal } = opts;
+  try {
+    guard(signal);
     checkInputSize(f.size);
     n = n || f.name || "";
     if (!el._ok(n)) throw Object.assign(new Error(UF), { code: "unsupported_format" });
     el._st("loading");
-    const b = await f.arrayBuffer();
-    ab?.throwIfAborted(opts.signal);
-    await el.loadBuffer(b, n, opts);
-  } catch (e) { if (!quiet(e, opts)) el._fail(e); throw e; }
+    await el.loadBuffer(await f.arrayBuffer(), n, opts);
+  } catch (e) { throw bail(el, signal, e); }
   finally { el._rt = () => el.loadFile(f, n, opts); }
 }
-export async function loadUrl(el, u, opts) {
+export async function loadUrl(el, u, opts = {}) {
+  const { signal } = opts;
+  const ev = loadEvents(el);
   try {
-    const sg = opts?.signal;
-    const ab = sg && (await import("./abort.js"));
-    ab?.throwIfAborted(sg);
+    guard(signal);
     if (!ws()) throw ube();
     const n = u.split("?")[0].split("#")[0].split("/").pop() || "";
     if (!el._ok(n)) throw Object.assign(new Error(UF), { code: "unsupported_format" });
     el._st("loading");
-    const r = await makeRequest(opts)(u, { signal: sg });
+    const r = await makeRequest(opts)(u, { signal });
     if (!r.ok) throw Object.assign(new Error("fetch failed: " + r.status), { code: "fetch_failed", status: r.status });
-    const total = Number(r.headers.get("content-length"));
+    const total = Number(r.headers.get("content-length")) || 0;
     checkInputSize(total);
-    const b = await readBody(el, r, total);
-    ab?.throwIfAborted(sg);
-    await el.loadBuffer(b, n, opts);
-  } catch (e) {
-    if (opts?.signal?.aborted) e = (await import("./abort.js")).abortError();
-    if (!quiet(e, opts)) el._fail(e);
-    throw e;
-  }
+    ev.start(n, total);
+    const bytes = await readBody(el, r, total, ev, signal);
+    await ev.flush(signal);
+    guard(signal);
+    await loadBuffer(el, bytes, n, { ...opts, [EV]: ev });
+  } catch (e) { throw bail(el, signal, e, ev); }
   finally { el._rt = () => el.loadUrl(u, opts); }
+}
+export async function loadBuffer(el, b, n = "", opts = {}) {
+  const { signal } = opts;
+  const ev = opts[EV] || loadEvents(el);
+  // Once the new document is on screen an abort can no longer undo it, so it is no longer an abort.
+  let committed = false;
+  try {
+    guard(signal);
+    if (!ws()) {
+      el._show(UB);
+      throw ube();
+    }
+    if (n && !el._ok(n) && !ok(n)) {
+      el._show(UF);
+      throw Object.assign(new Error(UF), { code: "unsupported_format" });
+    }
+    ev.start(n, b.byteLength);
+    el._surf();
+    // With a signal the previous document stays live until the new one has opened.
+    const prev = el._d;
+    if (!signal) {
+      el._stk != "loading" && el._st("loading");
+      prev && prev.dispose();
+      el._d = null;
+    }
+    const d = new WD({ canvas: el._c, root: el._r, name: n, fonts: el.fonts });
+    d.onError = (e) => { if (d === el._d) el._fail(e); };
+    d.onChrome = (h) => {
+      if (el._ch && h) el._ch.innerHTML = h;
+    };
+    d.onProgress = (m) => ev.progress(m);
+    // With a signal, WorkerDocument.open terminates the worker on abort, even while it is busy parsing.
+    try {
+      await d.open(b, n, { readonly: el._readonly !== false, signal });
+      guard(signal);
+    } catch (e) {
+      d.dispose();
+      if (signal?.aborted) throw abortError(signal);
+      throw e;
+    } finally { d.onProgress = null; }
+    if (signal) {
+      el._clr();
+      prev && prev.dispose();
+    }
+    el._d = d;
+    committed = true;
+    el._openingPosition = true;
+    try {
+      await el._ao();
+      if (opts.position && el.setPosition) await el.setPosition(opts.position);
+    } finally { el._openingPosition = false; }
+    el._tick();
+    el._clr();
+    if (opts.focus || el.autofocus) el._v?.focus();
+    // Milestones follow the first paint; loadBuffer itself resolves as soon as the document is open.
+    void ready(el, d, ev)
+      .then((current) => current && loaded(el, d, ev))
+      .catch((e) => { if (d === el._d) el._fail(e); });
+  } catch (e) { throw bail(el, committed ? undefined : signal, e, ev); }
 }

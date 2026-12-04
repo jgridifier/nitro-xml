@@ -3,13 +3,19 @@
 // src/core/pptx/core/geometry/shape-geometry.ts, src/core/geometry/preset-clip-paths-core.ts;
 // changes listed in PROVENANCE.md.
 
-use nitro_xml_opc::drawingml::evaluate_preset_shape;
+use nitro_xml_opc::drawingml::{canonical_preset_name, evaluate_preset_shape};
 
 use super::context::{PaintContext, StringIntern};
 use super::dom::set_style;
 
 /// OOXML default `roundRect` adjustment (16667 / 50000).
 const ROUND_RECT_DEFAULT_ADJ: f64 = 16667.0 / 50000.0;
+
+/// Canonical OOXML preset name (table spelling) for `name`, or `None` if `evaluate_preset_shape`
+/// has no geometry for it. Same lookup as the renderer, so the result always has geometry.
+pub fn canonical_preset(name: &str) -> Option<&'static str> {
+    canonical_preset_name(name)
+}
 
 const MIN_ROUND_RECT_RADIUS_PX: f64 = 0.01;
 
@@ -187,6 +193,18 @@ mod tests {
             clip.starts_with("path('") && clip.ends_with("')"),
             "got {clip}"
         );
+    }
+
+    // Catches: an Insert > Shape preset with no evaluator geometry, so it paints as an empty path.
+    #[test]
+    fn every_insertable_preset_has_a_non_empty_path() {
+        use crate::edit::shapes::INSERTABLE_SHAPE_PRESETS;
+        use nitro_xml_opc::drawingml::evaluate_preset_shape;
+        for name in INSERTABLE_SHAPE_PRESETS {
+            let eval = evaluate_preset_shape(name, 200.0, 120.0, None)
+                .unwrap_or_else(|| panic!("no preset geometry for {name}"));
+            assert!(!eval.svg_path.is_empty(), "empty path for {name}");
+        }
     }
 
     // Catches: be4aaa pie/star5/decision/actionHome fill as axis-aligned rects (no CSS clip).

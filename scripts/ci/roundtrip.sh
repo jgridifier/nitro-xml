@@ -47,6 +47,7 @@ node --test \
 ( cd packages/nitro-xml-react && npm ci --no-fund --no-audit && npm run build )
 node --test \
   "$ROOT/packages/nitro-xml-react/test/on-error.mjs" \
+  "$ROOT/packages/nitro-xml-react/test/errors.mjs" \
   "$ROOT/packages/nitro-xml-react/test/parity.test.mjs"
 echo "roundtrip: Angular wrapper parity, SSR and zoneless specs (#752)"
 ( cd packages/nitro-xml-angular && npm install --no-fund --no-audit && npm run build && node --test test/*.spec.ts )

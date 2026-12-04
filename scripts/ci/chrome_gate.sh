@@ -19,6 +19,10 @@ echo "chrome_gate: rust negative control (readonly hide ribbon/dialog/menu)"
 if command -v bun >/dev/null 2>&1; then
   echo "chrome_gate: browser negative control"
   bun "$ROOT/tests/chrome/browser-negative.mjs"
+
+  echo "chrome_gate: empty/loading/error states (#769)"
+  (cd "$ROOT/parity/visual" && [ -d node_modules/playwright ] || bun install >/dev/null)
+  bun "$ROOT/tests/states/states.mjs"
 fi
 
 echo "chrome_gate: PASS"

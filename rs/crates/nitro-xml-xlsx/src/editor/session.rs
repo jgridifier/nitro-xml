@@ -195,6 +195,10 @@ impl EditorSession {
             "addSheet"
                 | "renameSheet"
                 | "deleteSheet"
+                | "moveSheet"
+                | "duplicateSheet"
+                | "setSheetState"
+                | "setTabColor"
                 | "insertRows"
                 | "deleteRows"
                 | "insertColumns"
@@ -290,7 +294,18 @@ impl EditorSession {
 
 fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScope>) {
     let sheet = args.get("sheet").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    if structure || matches!(id, "addSheet" | "renameSheet" | "deleteSheet") {
+    if structure
+        || matches!(
+            id,
+            "addSheet"
+                | "renameSheet"
+                | "deleteSheet"
+                | "moveSheet"
+                | "duplicateSheet"
+                | "setSheetState"
+                | "setTabColor"
+        )
+    {
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
     }
     // Column/row size edits: scope to the whole sheet so the snapshot includes column/row data.

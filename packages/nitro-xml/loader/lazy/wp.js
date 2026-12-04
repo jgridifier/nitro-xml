@@ -13,6 +13,7 @@
  */
 
 import { extensionOf } from "../formats.js";
+import { layoutMethods } from "./wd-layout.js";
 
 function isSpreadsheet(doc) {
   const ext = extensionOf(doc && doc._name);
@@ -58,6 +59,7 @@ function hideHint(doc) {
 export function patch(WorkerDocument) {
   if (WorkerDocument._nxPark) return;
   WorkerDocument._nxPark = 1;
+  Object.assign(WorkerDocument.prototype, layoutMethods);
   WorkerDocument.prototype.whenEditReady = function () {
     return this._eP || Promise.resolve();
   };

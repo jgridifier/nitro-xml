@@ -231,6 +231,7 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       await el._ao();
       if (opts.position && el.setPosition) await el.setPosition(opts.position);
     } finally { el._openingPosition = false; }
+    (globalThis.requestAnimationFrame || setTimeout)(() => el._fit());
     el._tick();
     el._clr();
     if (opts.focus || el.autofocus) el._v?.focus();

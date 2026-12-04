@@ -60,6 +60,9 @@ pub struct PptxState {
     pub(crate) text_caret: Option<PptxTextCaret>,
     /// Last coalescible edit (typing / deleting), see `pptx_edit`.
     pub(crate) typing: Option<crate::pptx_edit::PptxTyping>,
+    /// Last `setNotesText` edit `(slide, history length after it)`, so a typing burst in the
+    /// notes pane folds into one undo step (#541).
+    pub(crate) notes_run: Option<(u32, usize)>,
 }
 
 impl PptxState {
@@ -98,6 +101,7 @@ impl PptxState {
             guides: Vec::new(),
             text_caret: None,
             typing: None,
+            notes_run: None,
         })
     }
 

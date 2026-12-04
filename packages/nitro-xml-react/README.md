@@ -58,6 +58,8 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `spellcheck` | `boolean` | Word editor squiggles; `false` disables them and never loads the dictionary |
 | `spellchecker` | `NitroSpellchecker` | Host `check(words, lang)` replaces the built-in en-US dictionary |
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
+| `onProgress` | `(detail: { phase: "download" \| "init" \| "parse" \| "fonts" \| "layout"; loaded: number; total: number }) => void` | Load progress, at most once per animation frame |
+| `onLoad` | `(el: HTMLElement) => void` | Everything is loaded (`onReady` fires earlier on first paint) |
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
 | `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
 | `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |

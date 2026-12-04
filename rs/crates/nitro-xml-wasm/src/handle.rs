@@ -468,6 +468,14 @@ impl Handle {
     #[wasm_bindgen(js_name = openDocument)]
     pub fn open_document(&mut self, name: &str) -> Result<(), JsValue> {
         nitro_xml::opc::cancel::clear();
+        // Encrypted, legacy and text containers are not zips: name them (`encrypted`, `doc`, `csv`, ...)
+        // instead of reporting a corrupt archive.
+        if let Some(detected) = nitro_xml::opc::opc::sniff_unsupported_container(&self.bytes) {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "unsupported_format",
+                detected,
+            )));
+        }
         nitro_xml::opc::zip::ZipPackage::check_viewer_limits(&self.bytes).map_err(|e| {
             let mut error = OoxmlError::with_code(e.kind(), e.to_string());
             if let Some((limit, actual)) = e.sizes() {

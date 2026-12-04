@@ -4,6 +4,7 @@
 use nitro_xml_render::CommandBuffer;
 
 use super::blocks::parse_block;
+use super::change_bars::paint_change_bars;
 use super::dom::{js_num, Dom, StringIntern};
 use super::header_footer::decorate_pages;
 use super::line_numbers::{paint_line_number_labels, LineCounter};
@@ -95,6 +96,10 @@ pub fn paint_print_layout<I: StringIntern>(
             } else {
                 bands.push((index, vec![i]));
             }
+        }
+        if !options.change_bars.is_empty() {
+            let all: Vec<_> = page.columns.iter().collect();
+            paint_change_bars(&mut dom, sheet, page, &all, options.change_bars);
         }
         for (section_index, cols) in &bands {
             if let Some(numbering) = options
@@ -558,6 +563,7 @@ mod tests {
             chart_color_palettes: &palettes,
             model: None,
             review_mode: ReviewDisplayMode::All,
+            change_bars: &HashMap::new(),
             now: PrintNow::default(),
             page_color: None,
             zoom: 1.0,
@@ -640,6 +646,7 @@ mod tests {
             chart_color_palettes: &palettes,
             model: None,
             review_mode: ReviewDisplayMode::All,
+            change_bars: &HashMap::new(),
             now: PrintNow::default(),
             page_color: None,
             zoom: 1.0,
@@ -719,6 +726,7 @@ mod tests {
             chart_color_palettes: &palettes,
             model: None,
             review_mode: ReviewDisplayMode::All,
+            change_bars: &HashMap::new(),
             now: PrintNow::default(),
             page_color: None,
             zoom: 1.0,

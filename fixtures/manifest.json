@@ -6281,6 +6281,29 @@
       ],
       "redistributable": true,
       "on_demand": false
+    },
+    {
+      "id": "gen-docx-two-reviewers",
+      "format": "docx",
+      "path": "fixtures/generated/docx/review_two_reviewers.docx",
+      "sha256": "f1198a6f7444f241b120be4182e2aaf7ea861b0cc46ecafa9f11284895818a8a",
+      "bytes": 2499,
+      "tier": "S",
+      "source": "generated",
+      "licence": "MIT",
+      "features": [
+        "generated",
+        "painter-fixture",
+        "tracked-changes",
+        "two-authors"
+      ],
+      "redistributable": true,
+      "on_demand": false,
+      "generator": {
+        "tool": "fixtures/gen/generate.py",
+        "id": "gen-docx-two-reviewers",
+        "seed": 4
+      }
     }
   ]
 }

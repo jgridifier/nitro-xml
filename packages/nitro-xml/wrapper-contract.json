@@ -14,6 +14,8 @@
   ],
   "events": [
     { "name": "onReady", "type": "(el: HTMLElement) => void", "element": null, "notes": "After open + first tick" },
+    { "name": "onProgress", "type": "(detail: { phase: \"download\" | \"init\" | \"parse\" | \"fonts\" | \"layout\"; loaded: number; total: number }) => void", "element": "nitro-progress", "detail": "{ phase: \"download\" | \"init\" | \"parse\" | \"fonts\" | \"layout\"; loaded: number; total: number }", "notes": "Load progress, at most once per animation frame" },
+    { "name": "onLoad", "type": "(el: HTMLElement) => void", "element": "nitro-load", "detail": "{}", "notes": "Everything is loaded (`onReady` fires earlier on first paint)" },
     { "name": "onError", "type": "(error: NitroError) => void", "element": "error", "detail": "NitroError", "notes": "Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available" },
     { "name": "onChange", "type": "(bytes: Uint8Array) => void", "element": "nitro-save", "detail": "Uint8Array", "notes": "Save path; not every keystroke" },
     { "name": "onEdit", "type": "(edit: NitroEditEvent) => void", "element": "nitro-edit", "detail": "NitroEditEvent", "notes": "Debounced `nitro-edit`: which range/paragraph/shape changed" },

@@ -6,6 +6,7 @@ export async function attach(el) {
   el._testIdsOff?.();
   el._testIdsOff = attachTestIds(el.shadowRoot, el.localName.slice(6));
   await (await import("./s.js")).attach(el);
+  if (el.localName === "nitro-xlsx") await (await import("./xlsx-selection.js")).attach(el);
   if (!el._readonly) await (await import("./input-proxy.js")).attach(el);
   await (await import("./host-ribbon.js")).attachRibbon(el);
 }

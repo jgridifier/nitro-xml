@@ -8,7 +8,7 @@ import { checkInputSize } from '../../nitro-xml/loader/formats.js';
 const source = readFileSync(new URL('../src/NitroViewer.tsx', import.meta.url), 'utf8');
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText;
 
-async function mount({ openError, paintError, fetchError, file = new ArrayBuffer(0) } = {}) {
+async function mount({ openError, paintError, fetchError, saveResult, file = new ArrayBuffer(0) } = {}) {
   const errors = [];
   let ready = 0, handle, cleanup;
   const listeners = new Map();
@@ -20,6 +20,7 @@ async function mount({ openError, paintError, fetchError, file = new ArrayBuffer
       if (openError) { listeners.get('error')?.({ detail: openError }); throw openError; }
     },
     document: { tick: async () => { if (paintError) throw paintError; } },
+    saveAs: async () => saveResult,
     save: async () => {
       const error = new Error('save failed');
       listeners.get('error')?.({ detail: error });
@@ -89,4 +90,14 @@ test('React rejects oversized Blob before reading', async () => {
   assert.equal(result.errors[0].code, 'input_too_large');
   assert.equal(result.ready, 0);
   result.cleanup();
+});
+
+
+test('React saveAs preserves the element Blob and metadata', async () => {
+  // Catches: the React handle omitting saveAs or reconstructing its named Blob result.
+  const saved = { blob: new Blob(['zip']), name: 'report.docx', type: 'application/test' };
+  const result = await mount({ saveResult: saved });
+  assert.equal(await result.handle.saveAs(), saved);
+  result.cleanup();
+  await assert.rejects(result.handle.saveAs(), { name: 'NitroError', code: 'no_document' });
 });

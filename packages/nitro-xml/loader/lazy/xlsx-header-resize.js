@@ -186,7 +186,11 @@ export function attach(el) {
     }
   }, { capture: true });
 
+  // Re-test at the event's own coordinates: a stale hover must never swallow a press on a cell.
+  const hitAt = (e) => colBorderHit(sr, e.clientX, e.clientY) || rowBorderHit(sr, e.clientX, e.clientY);
+
   v.addEventListener('pointerdown', (e) => {
+    hover = hitAt(e);
     if (!hover || e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
@@ -238,6 +242,7 @@ export function attach(el) {
   }, { capture: true });
 
   v.addEventListener('dblclick', async (e) => {
+    hover = hitAt(e);
     if (!hover || e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();

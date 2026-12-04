@@ -5,6 +5,9 @@ import { ICONS as BASE } from "../embedded/icons.js";
 
 export const ICONS = {
   ...BASE,
+  fillColor: '<path d="M6 11l6-6 6 6-6 6z"/><path class="a" d="M4 20h16"/>',
+  fontColor: '<path d="M8 16l4-10 4 10M9.5 12h5"/><path class="a" d="M5 20h14"/>',
+  mergeCenter: '<path d="M4 6h16v12H4z"/><path class="a" d="M8 12h8M10 10l-2 2 2 2M14 10l2 2-2 2"/>',
   alignLeft: '<path d="M4 4v16"/><path class="a" d="M7 7h12v4H7zM7 14h7v4H7z"/>',
   alignCenter: '<path d="M12 4v16"/><path class="a" d="M6 7h12v4H6zM8.5 14h7v4h-7z"/>',
   alignRight: '<path d="M20 4v16"/><path class="a" d="M5 7h12v4H5zM10 14h7v4h-7z"/>',

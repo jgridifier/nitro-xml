@@ -715,6 +715,9 @@ impl Handle {
         if op == "cmd" {
             return self.dispatch_chrome_command(arg);
         }
+        if op == "fill-color" || op == "font-color" {
+            return self.dispatch_color_pick(op, arg);
+        }
         if op == "hyperlink-block" {
             let hit = arg.rsplit_once(',').and_then(|(block, run)| {
                 self.docx
@@ -1993,6 +1996,33 @@ impl Handle {
         } else {
             Ok("{}".into())
         }
+    }
+
+    /// Palette pick from the Fill/Font Color popover (#588). `color` is 6-char hex, "none" or "auto".
+    fn dispatch_color_pick(&mut self, op: &str, color: &str) -> Result<String, JsValue> {
+        let cmd_id = if op == "fill-color" {
+            "home.fill-color"
+        } else {
+            "home.font-color"
+        };
+        if !self.editor.read_only() {
+            if let Some(xlsx) = self.xlsx.as_mut() {
+                xlsx.ensure_edit(&self.bytes)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                xlsx.apply_color_command(cmd_id, Some(color))
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("color_failed", e)))?;
+                if op == "fill-color" {
+                    xlsx.last_fill_color = color.to_string();
+                    self.editor.last_fill_color = color.to_string();
+                } else {
+                    xlsx.last_font_color = color.to_string();
+                    self.editor.last_font_color = color.to_string();
+                }
+            }
+        }
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        Ok(self.chrome_payload(false))
     }
 
     fn dispatch_chrome_command(&mut self, id: &str) -> Result<String, JsValue> {

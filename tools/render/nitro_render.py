@@ -108,14 +108,15 @@ def _find_chrome(chromium, explicit=None):
         m = re.search(r'chromium-(\d+)', default)
         if m:
             cache = Path(default).parents[2]
-            if any(p.is_file() and p.name in ('chrome-headless-shell', 'chrome-headless-shell.exe')
+            if any(p.is_file() and os.access(p, os.X_OK) and p.name in ('chrome-headless-shell', 'chrome-headless-shell.exe')
                    for p in cache.glob(f'chromium_headless_shell-{m[1]}/chrome-headless-shell*/chrome-headless-shell*')):
                 return None
+    if default and Path(default).is_file() and os.access(default, os.X_OK):
+        return default
     roots = []
     for candidate in (
         os.environ.get('PLAYWRIGHT_BROWSERS_PATH'),
         str(Path(default).parents[2]) if default and len(Path(default).parents) >= 3 else None,
-        '/home/box/.cache/ms-playwright',
         os.path.expanduser('~/.cache/ms-playwright'),
     ):
         if candidate and candidate != '0' and candidate not in roots and os.path.isdir(candidate):

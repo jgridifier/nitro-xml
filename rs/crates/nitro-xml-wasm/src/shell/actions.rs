@@ -33,6 +33,8 @@ pub enum ShellAction {
     NavNext,
     NavPrev,
     Copy,
+    /// Slide Show on or off (pptx; #921): slide fills the viewport, no selection chrome.
+    Present(bool),
     DiagnosticsToggle,
     SelectRef(String),
     /// Activate a hyperlink. Xlsx uses sheet cell coordinates. Docx uses
@@ -80,6 +82,7 @@ impl ShellAction {
             "nav-next" => Some(Self::NavNext),
             "nav-prev" => Some(Self::NavPrev),
             "copy" => Some(Self::Copy),
+            "present" => Some(Self::Present(arg == "1")),
             "diagnostics-toggle" => Some(Self::DiagnosticsToggle),
             "select" => Some(Self::SelectRef(if arg.is_empty() {
                 "A1".into()
@@ -198,6 +201,9 @@ pub fn apply_action(state: &mut ShellState, action: &ShellAction) -> ShellAction
         ShellAction::Copy => {
             // Text filled by handle.
             state.touch_ui();
+        }
+        ShellAction::Present(_) => {
+            // Presenting state lives on the pptx view; handle applies it.
         }
         ShellAction::DiagnosticsToggle => state.toggle_diagnostics(),
         ShellAction::SelectRef(r) => {

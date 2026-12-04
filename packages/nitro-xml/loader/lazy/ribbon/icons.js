@@ -44,6 +44,8 @@ export const ICONS = {
   embed: '<rect x="3" y="5" width="18" height="14" rx="2"/><path class="a" d="M3 9.5h18"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path class="a" d="M12 11v5M12 7.8v.1"/>',
   full: '<rect x="3" y="4" width="18" height="16" rx="2"/><path class="a" d="M3 8h18M3 11.5h18"/>',
+  slideShowStart: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path class="a" d="M10.5 7.5v5l4-2.5z"/><path d="M12 16v4M8 20h8"/>',
+  slideShowCurrent: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path class="a" d="M9 7.5v5l4-2.5zM15.5 7.5v5"/><path d="M12 16v4M8 20h8"/>',
   more: '<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>',
   // Font & emphasis
   font: '<path d="M5 19L11 5h2l6 14M7.5 14h9"/><path class="a" d="M16 5h3"/>',

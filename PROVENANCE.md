@@ -2,6 +2,10 @@
 
 Nitro XML is MIT-licensed. **Files ported or derived from ooxml remain under Apache-2.0** (see NOTICE and LICENSE-THIRD-PARTY). This file states, for every such file, where it came from and what changed, following upstream's own `PROVENANCE.md` convention. It is required by Apache-2.0 §4(b) ("You must cause any modified files to carry prominent notices stating that You changed the files").
 
+## Origins and attribution
+
+Nitro XML began as a Rust port of [ChristopherVR/ooxml](https://github.com/ChristopherVR/ooxml) (Apache-2.0, Copyright ChristopherVR) and has since diverged into its own engine. The original work is credited here and in NOTICE; ported files keep their Apache-2.0 headers.
+
 ## Upstream
 
 | Item | Value |

@@ -16,7 +16,10 @@ const SAMPLE = {
 const LOADER = "./nitro-xml/loader/";
 
 // Editing is on for every format whose editor is wired through the WASM handle.
+// `?readonly` opens the viewer without the editor (embedding a read-only view of an agent's changes).
+const VIEWER_ONLY = new URLSearchParams(location.search).has("readonly");
 const EDITABLE = { xlsx: true, docx: true, pptx: true };
+// (the Read-only pill follows EDITABLE; `?readonly` only changes how the element opens)
 
 export async function boot(opts) {
   const format = opts.format;
@@ -37,7 +40,7 @@ export async function boot(opts) {
   const makeEl = () => {
     const e = document.createElement(tag);
     // `readonly="false"` opens the editor; the bare attribute keeps the viewer read-only.
-    e.setAttribute("readonly", EDITABLE[format] ? "false" : "");
+    e.setAttribute("readonly", EDITABLE[format] && !VIEWER_ONLY ? "false" : "");
     e.setAttribute("mode", mode);
     // Ctrl+S and the Save button download through the element; name the file after the opened one.
     e._fileName = () => lastName;
@@ -149,7 +152,7 @@ export async function boot(opts) {
       mode,
       theme,
       chrome: mode === "full",
-      edit: EDITABLE[format],
+      edit: EDITABLE[format] && !VIEWER_ONLY,
       links: [
         ["./index.html", "All demos"],
         [`?theme=${theme === "quiet" ? "office" : "quiet"}`, theme === "quiet" ? "Office look" : "Quiet look"],

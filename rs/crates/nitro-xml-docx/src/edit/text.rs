@@ -51,6 +51,11 @@ pub fn split_paragraph(
     block_index: usize,
     offset: usize,
 ) -> Result<(), EditError> {
+    if host.tracking.is_some() {
+        return Err(EditError::Other {
+            message: "Splitting or joining paragraphs is not tracked yet: turn Track Changes off for this edit".into(),
+        });
+    }
     host.ensure_base_blocks();
     let block = host
         .paragraph(block_index)
@@ -117,6 +122,63 @@ pub fn split_paragraph(
 
 /// Join paragraph `block_index + 1` into `block_index` (top-level paragraphs only).
 pub fn join_paragraph(host: &mut DocxHost, block_index: usize) -> Result<(), EditError> {
+    ensure_rewritable(host, block_index)?;
+    if host.tracking.is_some() {
+        host.ensure_base_blocks();
+        let author = host
+            .tracking
+            .as_ref()
+            .map(|t| t.author.clone())
+            .unwrap_or_default();
+        let mark = host
+            .blocks
+            .get(block_index)
+            .and_then(|b| b.get("markRevision"))
+            .filter(|m| !m.is_null())
+            .cloned();
+        let kind = mark
+            .as_ref()
+            .and_then(|m| m.get("kind"))
+            .and_then(|k| k.as_str());
+        let who = mark
+            .as_ref()
+            .and_then(|m| m.get("author"))
+            .and_then(|a| a.as_str());
+        let two_paras = host.blocks.get(block_index + 1).is_some()
+            && [block_index, block_index + 1]
+                .iter()
+                .all(|i| host.blocks[*i].get("type").and_then(|t| t.as_str()) == Some("paragraph"));
+        if !two_paras {
+            return Err(EditError::Other {
+                message: "join requires adjacent paragraphs".into(),
+            });
+        }
+        match (kind, who) {
+            // Joining over a mark you inserted yourself undoes your own Enter outright.
+            (Some("insert"), Some(w))
+                if w == author
+                    && host.blocks[block_index + 1]
+                        .get("markRevision")
+                        .is_none_or(|m| m.is_null()) =>
+            {
+                host.blocks[block_index]
+                    .as_object_mut()
+                    .map(|o| o.remove("markRevision"));
+            }
+            (None, _) => {
+                let rev = revision_json(host, "delete");
+                host.blocks[block_index]["markRevision"] = rev;
+                host.mark_touched(block_index);
+                return Ok(());
+            }
+            (Some("delete"), _) => return Ok(()),
+            _ => {
+                return Err(EditError::Other {
+                    message: "The paragraph mark was inserted by another reviewer: accept or reject that change first".into(),
+                })
+            }
+        }
+    }
     host.ensure_base_blocks();
     if block_index + 1 >= host.blocks.len() {
         return Err(EditError::Other {
@@ -173,12 +235,38 @@ fn runs_mut(block: &mut Value) -> Result<&mut Vec<Value>, EditError> {
 
 /// Insert `text` at a UTF-8 byte `offset` of the paragraph plain text, extending the run that
 /// holds the character before the caret so run formatting is kept (Word behaviour).
+/// Refuse an edit to a redlined (or tracked) paragraph the writer could not save, before
+/// anything changes.
+fn ensure_rewritable(host: &mut DocxHost, block_index: usize) -> Result<(), EditError> {
+    let redlined = host
+        .blocks
+        .get(block_index)
+        .and_then(|b| b.get("runs"))
+        .and_then(|r| r.as_array())
+        .is_some_and(|runs| runs.iter().any(|r| r.get("revision").is_some()));
+    if !(host.tracking.is_some() || (redlined && host.guard_redlines)) {
+        return Ok(());
+    }
+    host.ensure_base_blocks();
+    if crate::write::paragraph_rewritable(host, block_index) {
+        Ok(())
+    } else {
+        Err(EditError::Other {
+            message: "This paragraph contains fields or other content that cannot be edited here without losing it. Accept or reject its tracked changes first.".into(),
+        })
+    }
+}
+
 pub fn insert_text(
     host: &mut DocxHost,
     block_index: usize,
     offset: usize,
     text: &str,
 ) -> Result<(), EditError> {
+    ensure_rewritable(host, block_index)?;
+    if host.tracking.is_some() {
+        return insert_text_tracked(host, block_index, offset, text);
+    }
     let block = host
         .paragraph_mut(block_index)
         .map_err(|e| EditError::Other { message: e })?;
@@ -234,6 +322,10 @@ pub fn delete_text(
     start: usize,
     end: usize,
 ) -> Result<(), EditError> {
+    ensure_rewritable(host, block_index)?;
+    if host.tracking.is_some() {
+        return delete_text_tracked(host, block_index, start, end);
+    }
     let block = host
         .paragraph_mut(block_index)
         .map_err(|e| EditError::Other { message: e })?;
@@ -271,6 +363,206 @@ pub fn delete_text(
     Ok(())
 }
 
+fn revision_json(host: &DocxHost, kind: &str) -> Value {
+    let t = host.tracking.as_ref().expect("tracking on");
+    json!({ "kind": kind, "author": t.author, "date": t.date, "id": host.next_revision_id() })
+}
+
+fn tracked_by(run: &Value, kind: &str, author: &str) -> bool {
+    run.get("revision").is_some_and(|r| {
+        r.get("kind").and_then(|k| k.as_str()) == Some(kind)
+            && r.get("author").and_then(|a| a.as_str()) == Some(author)
+    })
+}
+
+/// Split the text run `i` at byte `at` into two runs with the same formatting.
+fn split_run(runs: &mut Vec<Value>, i: usize, at: usize) -> Result<(), EditError> {
+    let t = run_text(&runs[i]).unwrap_or("").to_owned();
+    if !t.is_char_boundary(at) {
+        return Err(EditError::Other {
+            message: "offset not on char boundary".into(),
+        });
+    }
+    let mut right = runs[i].clone();
+    runs[i]["text"] = json!(t[..at]);
+    right["text"] = json!(t[at..]);
+    runs.insert(i + 1, right);
+    Ok(())
+}
+
+/// Tracked typing: new text becomes its own `insert` run (extending the author's own insertion
+/// when the caret is inside one), keeping the surrounding formatting.
+fn insert_text_tracked(
+    host: &mut DocxHost,
+    block_index: usize,
+    offset: usize,
+    text: &str,
+) -> Result<(), EditError> {
+    let author = host
+        .tracking
+        .as_ref()
+        .map(|t| t.author.clone())
+        .unwrap_or_default();
+    let rev = revision_json(host, "insert");
+    let block = host
+        .paragraph_mut(block_index)
+        .map_err(|e| EditError::Other { message: e })?;
+    if block.get("runs").and_then(|r| r.as_array()).is_none() {
+        if let Some(obj) = block.as_object_mut() {
+            obj.insert("runs".into(), json!([]));
+        }
+    }
+    let runs = runs_mut(block)?;
+    // Locate the run holding `offset` (the run before the caret wins at a boundary).
+    let mut pos = 0usize;
+    let mut hit: Option<(usize, usize)> = None;
+    for (i, run) in runs.iter().enumerate() {
+        let Some(t) = run_text(run) else { continue };
+        if offset > pos && offset <= pos + t.len() {
+            hit = Some((i, offset - pos));
+            break;
+        }
+        if offset <= pos {
+            hit = Some((i, 0));
+            break;
+        }
+        hit = Some((i, t.len()));
+        pos += t.len();
+    }
+    let Some((i, at)) = hit else {
+        let mut run = json!({ "text": text });
+        run["revision"] = rev;
+        runs.push(run);
+        host.mark_touched(block_index);
+        return Ok(());
+    };
+    if tracked_by(&runs[i], "insert", &author) {
+        let t = run_text(&runs[i]).unwrap_or("").to_owned();
+        if !t.is_char_boundary(at) {
+            return Err(EditError::Other {
+                message: "insert offset not on char boundary".into(),
+            });
+        }
+        runs[i]["text"] = json!(format!("{}{}{}", &t[..at], text, &t[at..]));
+    } else {
+        let len = run_text(&runs[i]).map_or(0, str::len);
+        if at > 0 && at < len {
+            split_run(runs, i, at)?;
+        }
+        let place = if at == 0 { i } else { i + 1 };
+        // Formatting follows the character before the caret (or the run itself at the start).
+        let mut fresh = runs[i].clone();
+        if let Some(obj) = fresh.as_object_mut() {
+            for k in [
+                "revision",
+                "formatRevision",
+                "commentIds",
+                "image",
+                "break",
+                "field",
+                "fieldChar",
+                "fieldCode",
+                "noteReference",
+                "equation",
+            ] {
+                obj.remove(k);
+            }
+        }
+        fresh["text"] = json!(text);
+        fresh["revision"] = rev;
+        runs.insert(place, fresh);
+    }
+    host.mark_touched(block_index);
+    Ok(())
+}
+
+/// Tracked delete: text stays in the paragraph, marked `delete` (Word strikes it through). The
+/// author's own tracked insertions are removed outright, as Word does.
+fn delete_text_tracked(
+    host: &mut DocxHost,
+    block_index: usize,
+    start: usize,
+    end: usize,
+) -> Result<(), EditError> {
+    let author = host
+        .tracking
+        .as_ref()
+        .map(|t| t.author.clone())
+        .unwrap_or_default();
+    let base_rev = revision_json(host, "delete");
+    let base_id: u64 = base_rev["id"]
+        .as_str()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(9001);
+    let block = host
+        .paragraph_mut(block_index)
+        .map_err(|e| EditError::Other { message: e })?;
+    let runs = runs_mut(block)?;
+    // Refuse before touching anything: striking through another reviewer's insertion needs a
+    // delete nested inside their insert, which the model cannot hold yet.
+    let mut at = 0usize;
+    for run in runs.iter() {
+        let Some(t) = run_text(run) else { continue };
+        let (rs, re) = (at, at + t.len());
+        at = re;
+        if start.max(rs) >= end.min(re) {
+            continue;
+        }
+        let rev = run.get("revision");
+        let kind = rev.and_then(|r| r.get("kind")).and_then(|k| k.as_str());
+        let who = rev.and_then(|r| r.get("author")).and_then(|a| a.as_str());
+        if matches!(kind, Some("insert") | Some("moveTo")) && who != Some(author.as_str()) {
+            return Err(EditError::Other {
+                message: format!(
+                    "Cannot delete text inserted by {} while tracking changes: accept or reject that change first",
+                    who.filter(|w| !w.is_empty()).unwrap_or("another reviewer")
+                ),
+            });
+        }
+    }
+    let mut pos = 0usize;
+    let mut i = 0usize;
+    let mut n = 0u64;
+    while i < runs.len() {
+        let Some(t) = run_text(&runs[i]).map(str::to_owned) else {
+            i += 1;
+            continue;
+        };
+        let (rs, re) = (pos, pos + t.len());
+        pos = re;
+        let (a, b) = (start.max(rs), end.min(re));
+        if a >= b {
+            i += 1;
+            continue;
+        }
+        // Isolate the covered piece as run `i`.
+        if b < re {
+            split_run(runs, i, b - rs)?;
+        }
+        let mut piece = i;
+        if a > rs {
+            split_run(runs, i, a - rs)?;
+            piece = i + 1;
+        }
+        if tracked_by(&runs[piece], "insert", &author) {
+            runs.remove(piece);
+            i = piece;
+        } else {
+            if runs[piece].get("revision").is_none() {
+                let mut rev = base_rev.clone();
+                rev["id"] = json!((base_id + n).to_string());
+                n += 1;
+                runs[piece]["revision"] = rev;
+            }
+            i = piece + 1;
+        }
+        // `pos` is in original text offsets: the rest of a split run re-enters at `b`.
+        pos = b;
+    }
+    host.mark_touched(block_index);
+    Ok(())
+}
+
 fn unique_block_id(host: &DocxHost, base: &str) -> String {
     let taken = |id: &str| {
         host.blocks
@@ -294,6 +586,12 @@ pub fn split_paragraph_runs(
     block_index: usize,
     offset: usize,
 ) -> Result<(), EditError> {
+    ensure_rewritable(host, block_index)?;
+    let tracked_mark = if host.tracking.is_some() {
+        Some(revision_json(host, "insert"))
+    } else {
+        None
+    };
     host.ensure_base_blocks();
     let block = host
         .paragraph(block_index)
@@ -356,6 +654,10 @@ pub fn split_paragraph_runs(
     right_para["id"] = json!(new_id);
     right_para["runs"] = json!(right);
     host.blocks[block_index]["runs"] = json!(left);
+    if let Some(mark) = tracked_mark {
+        // The new paragraph mark ends the left half; the right half keeps the original mark.
+        host.blocks[block_index]["markRevision"] = mark;
+    }
     host.blocks.insert(block_index + 1, right_para);
     host.mark_touched(block_index);
     host.mark_touched(block_index + 1);

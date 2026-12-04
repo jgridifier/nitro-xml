@@ -341,6 +341,41 @@ fn set_toggle(props: &mut Element, local: &str, value: Option<bool>) {
     props.children.push(Node::Element(el));
 }
 
+/// Wrap a freshly tracked run in `w:ins` / `w:del` (author, date and id from the model run's
+/// `revision`). Deleted text moves to `w:delText`, as Word writes it. Runs without a tracked
+/// `insert` / `delete` revision are returned as they are.
+pub fn wrap_tracked_run(run: &Value, node: Element) -> Element {
+    let Some(rev) = run.get("revision") else {
+        return node;
+    };
+    let kind = rev.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+    let wrapper = match kind {
+        "insert" => "ins",
+        "delete" => "del",
+        "moveFrom" => "moveFrom",
+        "moveTo" => "moveTo",
+        _ => return node,
+    };
+    let mut node = node;
+    if wrapper == "del" || wrapper == "moveFrom" {
+        for child in &mut node.children {
+            if let Node::Element(e) = child {
+                if e.local == "t" && e.ns.as_deref() == Some(ns::W) {
+                    e.local = "delText".into();
+                }
+            }
+        }
+    }
+    let mut w = make_w(wrapper);
+    for (attr, key) in [("id", "id"), ("author", "author"), ("date", "date")] {
+        if let Some(v) = rev.get(key).and_then(|v| v.as_str()) {
+            set_w_attr(&mut w, attr, v);
+        }
+    }
+    w.children.push(Node::Element(node));
+    w
+}
+
 #[cfg(test)]
 mod tests {
     use super::create_run;

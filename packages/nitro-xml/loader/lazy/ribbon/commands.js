@@ -384,6 +384,28 @@ export function officeCommandHidden(format, chromeReady, present) {
 
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
+  // Word's read-only viewer: redlines are the point of an embedded view, so Review keeps the view modes.
+  if (format === "docx" && !edit) {
+    viewOnly.Review = [
+      {
+        g: "Tracking",
+        big: [
+          { i: "markupAll", l: "All Markup", t: "Show insertions and deletions in each reviewer's colour", o: "cmd", a: "review.view-all", rv: "all", p: 1 },
+          { i: "markupSimple", l: "Simple Markup", t: "Show the final text with a bar beside changed lines", o: "cmd", a: "review.view-simple", rv: "simple", p: 1 },
+          { i: "markupNone", l: "No Markup", t: "Show the final text with every change applied", o: "cmd", a: "review.view-final", rv: "final", p: 1 },
+          { i: "markupOriginal", l: "Original", t: "Show the text as it was before the changes", o: "cmd", a: "review.view-original", rv: "original", p: 1 },
+          { i: "reviewPane", l: "Reviewing Pane", t: "Show or hide the list of tracked changes", rp: 1, p: 1 },
+        ],
+      },
+      {
+        g: "Changes",
+        big: [
+          { i: "prevChange", l: "Previous", t: "Go to the previous change", rs: -1 },
+          { i: "nextChange", l: "Next", t: "Go to the next change", rs: 1 },
+        ],
+      },
+    ];
+  }
   const tabs =
     format === "xlsx" && edit
       ? { Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]] }
@@ -461,6 +483,30 @@ export function tabsFor(format, unit, edit) {
                   g: "Breaks",
                   big: [
                     it("home.page-break-before", "pageBreakBefore", "Page break before", "Start this paragraph on a new page"),
+                  ],
+                },
+              ],
+              Review: [
+                {
+                  g: "Tracking",
+                  big: [
+                    { i: "trackChanges", l: "Track Changes", t: "Record typing and deleting as tracked changes", tc: 1, p: 1 },
+                    { i: "reviewPane", l: "Reviewing Pane", t: "Show or hide the list of tracked changes", rp: 1, p: 1 },
+                    it("review.view-all", "markupAll", "All Markup", "Show insertions and deletions in each reviewer's colour"),
+                    it("review.view-simple", "markupSimple", "Simple Markup", "Show the final text with a bar beside changed lines"),
+                    it("review.view-final", "markupNone", "No Markup", "Show the final text with every change applied"),
+                    it("review.view-original", "markupOriginal", "Original", "Show the text as it was before the changes"),
+                  ],
+                },
+                {
+                  g: "Changes",
+                  big: [
+                    it("review.accept", "accept", "Accept", "Accept the change at the cursor, or the next one"),
+                    it("review.reject", "reject", "Reject", "Reject the change at the cursor, or the next one"),
+                    { i: "prevChange", l: "Previous", t: "Go to the previous change", rs: -1 },
+                    { i: "nextChange", l: "Next", t: "Go to the next change", rs: 1 },
+                    it("review.accept-all", "acceptAll", "Accept All", "Accept every change in the document"),
+                    it("review.reject-all", "rejectAll", "Reject All", "Reject every change in the document"),
                   ],
                 },
               ],

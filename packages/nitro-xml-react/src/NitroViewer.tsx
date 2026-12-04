@@ -42,6 +42,10 @@ export type NitroViewerProps = {
   spellchecker?: NitroSpellchecker;
   /** Fired after open + first paint attempt with the host element. */
   onReady?: (el: HTMLElement) => void;
+  /** Load progress (`nitro-progress`), at most once per animation frame. */
+  onProgress?: (detail: { phase: "download" | "init" | "parse" | "fonts" | "layout"; loaded: number; total: number }) => void;
+  /** Everything is loaded (`nitro-load`); `onReady` fires earlier, once the first page/sheet/slide is painted. */
+  onLoad?: (el: HTMLElement) => void;
   /** Fired when `nitro-save` / programmatic save produces bytes. */
   onChange?: (bytes: Uint8Array) => void;
   /** Fired when a painted host highlight is clicked (`{ id, range }`, `nitro-highlight-click`). */
@@ -66,6 +70,7 @@ export type NitroViewerHandle = {
   /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
   element: HTMLElement | null;
   save: () => Promise<Uint8Array>;
+  saveAs: () => Promise<import("nitro-xml/loader").NitroSaveResult>;
   applyEdit: (spec: NitroEditCommand | string | object) => Promise<string>;
   setHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
   addHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
@@ -84,6 +89,7 @@ export type NitroViewerHandle = {
 
 type NitroEl = HTMLElement & {
   save?: () => Promise<Uint8Array>;
+  saveAs?: () => Promise<import("nitro-xml/loader").NitroSaveResult>;
   getSelection?: () => Promise<NitroSelection | null>;
   getPosition?: () => NitroPosition;
   setPosition?: (pos: NitroPositionInput) => Promise<void>;
@@ -168,6 +174,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       spellcheck,
       spellchecker,
       onReady,
+      onProgress,
+      onLoad,
       onChange,
       onEdit,
       onHighlightClick,
@@ -184,6 +192,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const wrapRef = useRef<HTMLDivElement | null>(null);
     const elRef = useRef<HTMLElement | null>(null);
     const onReadyRef = useRef(onReady);
+    const onProgressRef = useRef(onProgress);
+    const onLoadRef = useRef(onLoad);
     const onChangeRef = useRef(onChange);
     const onEditRef = useRef(onEdit);
     const onHighlightClickRef = useRef(onHighlightClick);
@@ -207,6 +217,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     editableRef.current = editable;
     themeRef.current = theme;
     onReadyRef.current = onReady;
+    onProgressRef.current = onProgress;
+    onLoadRef.current = onLoad;
     onChangeRef.current = onChange;
     onErrorRef.current = onError;
 
@@ -222,6 +234,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       };
       const call = <K extends 
         | "save"
+        | "saveAs"
         | "getSelection"
         | "getPosition"
         | "setPosition"
@@ -240,6 +253,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           return elRef.current;
         },
         save: () => call("save"),
+        saveAs: () => call("saveAs"),
         getSelection: () => call("getSelection"),
         getPosition: () => call("getPosition"),
         setPosition: (pos) => call("setPosition", pos),
@@ -296,6 +310,12 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         onErrorRef.current?.(error);
       };
       const onFailure = (ev: Event) => report((ev as CustomEvent<Error>).detail);
+      const onProgressEv = (ev: Event) => {
+        if (!cancelled) onProgressRef.current?.((ev as CustomEvent).detail);
+      };
+      const onLoadEv = () => {
+        if (!cancelled && el) onLoadRef.current?.(el);
+      };
       let onSave: ((ev: Event) => void) | null = null;
       let onSpell: ((ev: Event) => void) | null = null;
       const onEditEv = (ev: Event) => onEditRef.current?.((ev as CustomEvent<NitroEditEvent>).detail);
@@ -351,6 +371,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.addEventListener("nitro-change", onDirty);
         el.addEventListener("nitro-hyperlink", onLink);
         el.addEventListener("nitro-mode", onMode);
+        el.addEventListener("nitro-progress", onProgressEv);
+        el.addEventListener("nitro-load", onLoadEv);
         onSpell = (ev: Event) => {
           onSpellAddRef.current?.((ev as CustomEvent<{ word: string; words: string[] }>).detail);
         };
@@ -379,6 +401,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           el.removeEventListener("nitro-change", onDirty);
           el.removeEventListener("nitro-hyperlink", onLink);
           el.removeEventListener("nitro-mode", onMode);
+          el.removeEventListener("nitro-progress", onProgressEv);
+          el.removeEventListener("nitro-load", onLoadEv);
           if (onSpell) el.removeEventListener("nitro-spell-add", onSpell);
         }
         if (el && onSave) el.removeEventListener("nitro-save", onSave);

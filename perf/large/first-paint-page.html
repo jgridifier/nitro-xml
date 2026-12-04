@@ -1,0 +1,56 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Page for perf/large/range-first-paint.mjs (#733). Served with packages/nitro-xml as root.
+     Query: ?src=<fixture url>. Test/bench only; never shipped. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>first-paint harness</title>
+  <style>nitro-xlsx { display: block; width: 1280px; height: 800px; }</style>
+</head>
+<body>
+<script type="module">
+  import { initCore, defineNitroXlsx } from "/loader/index.js";
+  import { getWasmMemory } from "/loader/bootstrap.js";
+
+  const src = new URLSearchParams(location.search).get("src");
+  window.__fp = { signal: null, error: null, ms: null, wasmBytes: 0 };
+  try {
+    await initCore({ fontSource: false }); // WASM fetch/compile excluded from the timed window
+    defineNitroXlsx();
+    const el = document.createElement("nitro-xlsx");
+    el.setAttribute("readonly", "");
+    document.body.appendChild(el);
+
+    let done = false;
+    const finish = (signal) => {
+      if (done) return;
+      done = true;
+      window.__fp.ms = performance.now() - t0;
+      window.__fp.signal = signal;
+      const mem = getWasmMemory();
+      window.__fp.wasmBytes = mem ? mem.buffer.byteLength : 0;
+      window.__nitroPaint(); // harness binding: snapshots bytes received and JS heap
+    };
+    // Prefer the explicit ready event (#614) when the loader emits it.
+    el.addEventListener("nitro-ready", () => finish("nitro-ready"));
+    el.addEventListener("error", (e) => {
+      window.__fp.error = String(e.detail && (e.detail.code || e.detail.message || e.detail));
+      finish("error");
+    });
+    const poll = () => {
+      if (done) return;
+      const sr = el.shadowRoot;
+      if (sr && sr.querySelector(".xg-root")) finish("grid-dom");
+      else requestAnimationFrame(poll);
+    };
+    const t0 = performance.now();
+    requestAnimationFrame(poll);
+    await el.loadUrl(src);
+  } catch (e) {
+    window.__fp.error = String((e && (e.code || e.message)) || e);
+    window.__nitroPaint();
+  }
+</script>
+</body>
+</html>

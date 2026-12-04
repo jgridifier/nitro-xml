@@ -26,8 +26,8 @@ const viewer = ref(null); // template ref exposes the handle: viewer.value.save(
 | `spellcheck` | Default `true`; `false` disables Word editor squiggles and never loads the dictionary |
 | `spellchecker` | Host `check(words, lang)` replacing the built-in en-US dictionary |
 
-Events: `ready(el)`, `error(NitroError)`, `change(bytes)` (save), `edit(NitroEditEvent)` (debounced `nitro-edit`), `dirty-change(dirty)`, `hyperlink({href,text})`, `spell-add({word,words})` (Add to Dictionary; persist host-side), `mode-change({readonly})`, `command` (dormant until the element ships `nitro-command`, #590).
+Events: `ready(el)` (first paint), `progress({phase,loaded,total})` (at most once per animation frame), `load(el)` (everything loaded, after `ready`), `slide-show(NitroSlideShowDetail)` (pptx: a show starts and ends), `error(NitroError)`, `change(bytes)` (save), `edit(NitroEditEvent)` (debounced `nitro-edit`), `dirty-change(dirty)`, `hyperlink({href,text})`, `spell-add({word,words})` (Add to Dictionary; persist host-side), `mode-change({readonly})`, `command` (dormant until the element ships `nitro-command`, #590).
 
-Handle (template ref): `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`. Calls before the document is open reject with `code: "NITRO_NOT_READY"`.
+Handle (template ref): `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`, `isDirty`, `startSlideShow({from?})` and `endSlideShow()` (pptx only; other formats reject with `code: "unsupported_format"`). Calls before the document is open reject with `code: "NITRO_NOT_READY"`.
 
 The names follow `packages/nitro-xml/wrapper-contract.json` (see `docs/wrapper-contract.md`); `test/parity.test.mjs` fails for any contract entry the component lacks. Vue 2 and a Nuxt module are out of scope.

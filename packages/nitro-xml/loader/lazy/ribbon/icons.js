@@ -5,6 +5,9 @@ import { ICONS as BASE } from "../embedded/icons.js";
 
 export const ICONS = {
   ...BASE,
+  fillColor: '<path d="M6 11l6-6 6 6-6 6z"/><path class="a" d="M4 20h16"/>',
+  fontColor: '<path d="M8 16l4-10 4 10M9.5 12h5"/><path class="a" d="M5 20h14"/>',
+  mergeCenter: '<path d="M4 6h16v12H4z"/><path class="a" d="M8 12h8M10 10l-2 2 2 2M14 10l2 2-2 2"/>',
   alignLeft: '<path d="M4 4v16"/><path class="a" d="M7 7h12v4H7zM7 14h7v4H7z"/>',
   alignCenter: '<path d="M12 4v16"/><path class="a" d="M6 7h12v4H6zM8.5 14h7v4h-7z"/>',
   alignRight: '<path d="M20 4v16"/><path class="a" d="M5 7h12v4H5zM10 14h7v4h-7z"/>',
@@ -16,6 +19,7 @@ export const ICONS = {
   alignSel: '<path d="M4 4h5v5H4zM15 15h5v5h-5z"/><path class="a" d="M12 4v16M4 12h16" stroke-dasharray="2 2"/>',
   paste: '<rect x="5" y="5" width="14" height="16" rx="2"/><path class="a" d="M9 5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1M9 5h6"/><path d="M8.5 11h7M8.5 14.5h7M8.5 18h4"/>',
   copy: '<rect x="8" y="8" width="12" height="13" rx="2"/><path class="a" d="M4 16V5a2 2 0 0 1 2-2h8"/>',
+  sum: '<path d="M18 5H6.5l6 7-6 7H18"/>',
   find: '<circle class="a" cx="10.5" cy="10.5" r="6"/><path d="M15 15l6 6"/>',
   zoomIn: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6M10.5 7.5v6"/>',
   zoomOut: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6"/>',
@@ -39,6 +43,8 @@ export const ICONS = {
   numFmt: '<path d="M5 17l3-10h2M11 17l3-10h2" /><path class="a" d="M4 10h16M3 14h16"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path class="a" d="M12 11v5M12 7.8v.1"/>',
   full: '<rect x="3" y="4" width="18" height="16" rx="2"/><path class="a" d="M3 8h18M3 11.5h18"/>',
+  slideShowStart: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path class="a" d="M10.5 7.5v5l4-2.5z"/><path d="M12 16v4M8 20h8"/>',
+  slideShowCurrent: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path class="a" d="M9 7.5v5l4-2.5zM15.5 7.5v5"/><path d="M12 16v4M8 20h8"/>',
   slide: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path class="a" d="M9 20h6"/>',
   duplicate: '<rect x="8" y="7" width="12" height="13" rx="1.5"/><path class="a" d="M4 16V5a1.5 1.5 0 0 1 1.5-1.5H15"/>',
   text: '<path d="M5 6h14M12 6v12M9 18h6"/><path class="a" d="M5 6h14"/>',

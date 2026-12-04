@@ -435,7 +435,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       .map((m) => {
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
-        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : ""}>${m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
       })
       .join("");
     dm.setAttribute("aria-label", it.l);

@@ -77,6 +77,8 @@ async function settledGrid(page) {
 /** Painted gridline lines and column/row heading cells in the grid. */
 const counts = (page) =>
 	inEl(page, 'xlsx', (el, sr) => ({ gl: sr.querySelectorAll('.xg-gl').length, hd: sr.querySelectorAll('.xg-hdr-col .xg-hd, .xg-hdr-row .xg-hd').length }));
+/** True once the grid paints enough header cells to click around (a reloaded document paints late). */
+const gridReady = async (page) => { const g = await geom(page); return g.cols.length > 12 && g.rows.length > 10; };
 const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).first();
 
 const CHECKS = [
@@ -728,7 +730,7 @@ const CHECKS = [
 			// Three sheets: the toggle must be per sheet.
 			const bytes = Array.from(readFileSync(join(HERE, '../../fixtures/generated/xlsx/structure_first_edit.xlsx')));
 			await inEl(page, 'xlsx', async (el, sr, b) => { await el.loadBuffer(new Uint8Array(b), 'multi.xlsx'); }, bytes);
-			await until(page, async () => (await counts(page)).gl > 0, 8000);
+			await until(page, async () => (await counts(page)).gl > 0 && (await gridReady(page)), 8000);
 			await settledGrid(page);
 			const box = (name) => page.getByRole('checkbox', { name, exact: true });
 			const grid = box('Show or hide the gridlines on this sheet');

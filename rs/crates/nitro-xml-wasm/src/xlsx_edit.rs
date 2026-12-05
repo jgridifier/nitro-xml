@@ -230,6 +230,47 @@ impl XlsxState {
         }
     }
 
+    /// Delete key / `chart.delete`: remove the selected chart, one undo step.
+    fn delete_selected_chart(&mut self) -> Result<ChromeEffect, String> {
+        let id = self
+            .selected_chart
+            .filter(|id| {
+                self.edit
+                    .as_ref()
+                    .is_some_and(|e| e.host().charts.iter().any(|c| c.id == *id))
+            })
+            .ok_or_else(|| "chart_not_selected: select a chart first".to_owned())?;
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.apply_raw("deleteChart", serde_json::json!({ "id": id }))
+            .map_err(|e| e.to_string())?;
+        self.selected_chart = None;
+        self.sync_drawings_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
+    /// Copy every sheet's drawings host → viewer (charts moved, inserted or deleted), without
+    /// touching cells, selection or scroll. Nothing to copy while the host's grid is painted directly.
+    pub(crate) fn sync_drawings_from_edit(&mut self) {
+        if self.grid_in_host {
+            return;
+        }
+        let Some(edit) = self.edit.as_ref() else {
+            return;
+        };
+        if self.sheets.len() != edit.host().sheets.len() {
+            self.sync_model_from_edit();
+            return;
+        }
+        for (view, source) in self.sheets.iter_mut().zip(&edit.host().sheets) {
+            if let Some(view) = view {
+                view.drawings = source.drawings.clone();
+            }
+        }
+    }
+
     /// Copy one sheet's conditional-format rules (and the dxf-resolved styles) host → viewer, so
     /// the painter shows a rule the moment it is authored without cloning the grid.
     fn sync_conditional_formats_from_edit(&mut self, sheet: u32) {
@@ -429,6 +470,9 @@ impl XlsxState {
         let target = self.selection_target();
         let id = whole_line_command(id, &target)?;
         let id = id.as_str();
+        if id == "chart.delete" {
+            return self.delete_selected_chart();
+        }
         // Ctrl+Space / Shift+Space arrive here as the shortcut table's commands.
         if let Some(lines) = match id {
             "edit.select-column" => Some((false, true)),
@@ -482,6 +526,13 @@ impl XlsxState {
                 self.sync_view_flags_from_edit(target.sheet);
             } else if id.starts_with("home.cf-") {
                 self.sync_conditional_formats_from_edit(target.sheet);
+            } else if id.starts_with("insert.chart-") {
+                self.sync_drawings_from_edit();
+                self.selected_chart = self
+                    .edit
+                    .as_ref()
+                    .and_then(|e| e.host().charts.last())
+                    .map(|c| c.id);
             } else if matches!(
                 id,
                 "home.fill-down"
@@ -589,6 +640,13 @@ impl XlsxState {
         }
         edit.apply_raw(&command, args.clone())
             .map_err(|e| e.to_string())?;
+        if matches!(
+            command.as_str(),
+            "insertChart" | "setChartBox" | "deleteChart"
+        ) {
+            self.sync_drawings_from_edit();
+            return Ok(ChromeEffect::Applied { structure: false });
+        }
         let structure = matches!(
             command.as_str(),
             "addSheet"
@@ -778,6 +836,12 @@ impl XlsxState {
         alt: bool,
         target: &SelectionTarget,
     ) -> Result<EditorKeyEffect, String> {
+        if !matches!(
+            key,
+            "Delete" | "Backspace" | "Shift" | "Control" | "Alt" | "Meta"
+        ) {
+            self.selected_chart = None;
+        }
         if (ctrl || meta) && !alt && !shift && key == "Home" {
             // Ctrl+Home: back to A1 with the view scrolled home.
             self.tab_trail = None;

@@ -683,6 +683,24 @@ impl Handle {
             }
             return Ok(p.to_string());
         }
+        if op == "host-column-text" {
+            // Header AutoFit (#629): `sheet<TAB>col` -> `{"texts":[...]}` of displayed cell text.
+            let Some(x) = self.xlsx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "host-column-text is xlsx only",
+                )));
+            };
+            let bad =
+                || JsValue::from(OoxmlError::with_code("bad_range", "expected sheet<TAB>col"));
+            let (sheet, col) = arg.split_once('\t').ok_or_else(bad)?;
+            let sheet = sheet.parse::<usize>().map_err(|_| bad())?;
+            let col = col.parse::<u32>().map_err(|_| bad())?;
+            return x
+                .column_texts(sheet, col)
+                .map(|t| serde_json::json!({ "texts": t }).to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)));
+        }
         if op == "host-selection" {
             // Read-only snapshot for getSelection() (#561): xlsx `sheet<TAB>range` -> typed
             // values; pptx element id -> name, text and run lengths; docx bid -> run lengths.

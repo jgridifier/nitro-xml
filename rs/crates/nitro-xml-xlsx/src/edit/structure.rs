@@ -704,18 +704,30 @@ pub fn set_column_width(
     cols: &[u32],
     width: Option<f64>,
 ) -> Result<(), EditError> {
+    let pairs: Vec<(u32, Option<f64>)> = cols.iter().map(|&c| (c, width)).collect();
+    set_column_widths(host, sheet, &pairs)
+}
+
+/// Sets each `(column, width)` pair in one edit (one undo step). `None` clears the override;
+/// a width of `0` hides the column (Excel's drag-to-zero).
+pub fn set_column_widths(
+    host: &mut XlsxHost,
+    sheet: u32,
+    pairs: &[(u32, Option<f64>)],
+) -> Result<(), EditError> {
     {
         let sh = host
             .sheet_mut(sheet)
             .map_err(|e| EditError::Other { message: e })?;
-        if cols.is_empty() {
+        if pairs.is_empty() {
             return Ok(());
         }
-        let widths: HashMap<u32, Option<f64>> = cols
+        let cols: Vec<u32> = pairs.iter().map(|p| p.0).collect();
+        let widths: HashMap<u32, Option<f64>> = pairs
             .iter()
-            .map(|&c| (c, width.map(|w| w.clamp(0.0, MAX_WIDTH))))
+            .map(|&(c, w)| (c, w.map(|w| w.clamp(0.0, MAX_WIDTH))))
             .collect();
-        edit_columns(sh, cols, |info| {
+        edit_columns(sh, &cols, |info| {
             let next = widths.get(&info.min).copied().flatten();
             match next {
                 None => {
@@ -832,7 +844,7 @@ pub fn set_hidden(
     Ok(())
 }
 
-/// Register `addSheet`, `renameSheet`, and `deleteSheet` runners.
+/// Register `addSheet`, `renameSheet`, `deleteSheet`, `setColumnWidth`, and `setRowHeight` runners.
 pub fn register_structure_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("addSheet", "addSheet").with_runner(|host, args| {
@@ -927,4 +939,113 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
             Ok(ChangeSet::new(ChangeKind::Sheets, "deleteSheet"))
         }),
     );
+    registry.register(
+        Command::stub("setColumnWidth", "setColumnWidth").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = arg_u32(args, "sheet")?;
+            let cols = index_list(args, "cols", "setColumnWidth")?;
+            match args.get("widths") {
+                // Per-column widths (multi-column AutoFit) in one undo step.
+                Some(w) => {
+                    let widths = w.as_array().ok_or_else(|| {
+                        size_err("setColumnWidth", "widths must be an array".into())
+                    })?;
+                    if widths.len() != cols.len() {
+                        return Err(size_err("setColumnWidth", "widths must match cols".into()));
+                    }
+                    let pairs = cols
+                        .iter()
+                        .copied()
+                        .zip(widths)
+                        .map(|(c, w)| Ok((c, optional_size(w, "setColumnWidth", "width")?)))
+                        .collect::<Result<Vec<_>, EditError>>()?;
+                    set_column_widths(h, sheet, &pairs)?;
+                }
+                None => {
+                    let width = match args.get("width") {
+                        None => None,
+                        Some(w) => optional_size(w, "setColumnWidth", "width")?,
+                    };
+                    set_column_width(h, sheet, &cols, width)?;
+                }
+            }
+            Ok(ChangeSet::new(ChangeKind::Structure, "setColumnWidth").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("setRowHeight", "setRowHeight").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = arg_u32(args, "sheet")?;
+            let rows = index_list(args, "rows", "setRowHeight")?;
+            let height = args
+                .get("height")
+                .map(|v| optional_size(v, "setRowHeight", "height"))
+                .transpose()?
+                .flatten()
+                .ok_or_else(|| size_err("setRowHeight", "missing height".into()))?;
+            set_row_height(h, sheet, &rows, height)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "setRowHeight").with_sheet(sheet))
+        }),
+    );
+}
+
+fn size_err(cmd: &str, what: String) -> EditError {
+    EditError::Other {
+        message: format!("{cmd}: {what}"),
+    }
+}
+
+/// A non-empty array of non-negative integers (`cols` / `rows`).
+fn index_list(args: &Value, key: &str, cmd: &str) -> Result<Vec<u32>, EditError> {
+    let arr = args
+        .get(key)
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| size_err(cmd, format!("{key} must be an array")))?;
+    if arr.is_empty() {
+        return Err(size_err(cmd, format!("{key} must not be empty")));
+    }
+    arr.iter()
+        .map(|x| {
+            x.as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| {
+                    size_err(cmd, format!("{key} entries must be non-negative integers"))
+                })
+        })
+        .collect()
+}
+
+/// `null` means "reset to default" (`None`); otherwise a finite number >= 0.
+fn optional_size(v: &Value, cmd: &str, what: &str) -> Result<Option<f64>, EditError> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    match v.as_f64() {
+        Some(n) if n.is_finite() && n >= 0.0 => Ok(Some(n)),
+        _ => Err(size_err(
+            cmd,
+            format!("{what} must be a finite number >= 0 (or null to reset)"),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nitro_xml_opc::edit::commands::CommandRegistry;
+
+    #[test]
+    fn catches_set_column_width_and_set_row_height_registered() {
+        // Catches: setColumnWidth / setRowHeight not registered in register_structure_commands
+        let mut registry = CommandRegistry::new();
+        register_structure_commands(&mut registry);
+        assert!(
+            registry.get("setColumnWidth").is_some(),
+            "setColumnWidth must be registered"
+        );
+        assert!(
+            registry.get("setRowHeight").is_some(),
+            "setRowHeight must be registered"
+        );
+    }
 }

@@ -700,6 +700,24 @@ impl Handle {
             }
             return Ok("{}".into());
         }
+        if op == "host-notes" {
+            // Speaker notes of the active slide for the notes pane (#541): `{slide, notes, edit}`.
+            // Read-only snapshot; never edits or changes the selection.
+            let Some(p) = self.pptx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "speaker notes exist only in presentations",
+                )));
+            };
+            let slide = p.active;
+            let notes = p
+                .notes_text(slide)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            return Ok(
+                serde_json::json!({ "slide": slide, "notes": notes.unwrap_or_default() })
+                    .to_string(),
+            );
+        }
         if op == "host-scroll" {
             let p: serde_json::Value =
                 serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?;

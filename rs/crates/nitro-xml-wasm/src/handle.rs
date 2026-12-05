@@ -758,6 +758,9 @@ impl Handle {
         {
             process_frame(self);
         }
+        if op.starts_with("validation-") {
+            return self.validation_shell_op(op, arg);
+        }
         if op == "cmd" {
             return self.dispatch_chrome_command(arg);
         }
@@ -1382,9 +1385,13 @@ impl Handle {
                 .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
             xlsx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            let effect = xlsx
-                .apply_raw_edit(spec)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+            let effect = xlsx.apply_raw_edit(spec).map_err(|e| {
+                if let Some(message) = e.strip_prefix(crate::xlsx_edit::VALIDATION_BLOCKED) {
+                    JsValue::from(OoxmlError::with_code("validation_blocked", message))
+                } else {
+                    JsValue::from(OoxmlError::with_code("edit_failed", e))
+                }
+            })?;
             if matches!(
                 effect,
                 nitro_xml_xlsx::editor::ChromeEffect::Applied { structure: true }
@@ -1442,6 +1449,9 @@ impl Handle {
         let mut payload: serde_json::Value =
             serde_json::from_str(&editor_key_json(effect, selection))
                 .unwrap_or(serde_json::json!({}));
+        if let Some(pending) = self.xlsx.as_ref().and_then(|x| x.pending_validation_json()) {
+            payload["validation"] = pending;
+        }
         if payload.get("handled").and_then(|v| v.as_bool()) == Some(true) {
             if let Some(obj) = payload.as_object_mut() {
                 Self::insert_chrome_delta(obj, self.chrome_delta_from_ui());
@@ -2491,6 +2501,24 @@ impl Handle {
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.cell_inputs(&self.bytes, sheet as usize, &range, Self::COPY_CELLS_CAP)
             .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)))
+    }
+
+    /// Data-validation queries and the alert answer (xlsx only, #777).
+    fn validation_shell_op(&mut self, op: &str, arg: &str) -> Result<String, JsValue> {
+        let xlsx = self
+            .xlsx
+            .as_mut()
+            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not an xlsx")))?;
+        if matches!(op, "validation-rule" | "validation-check") && xlsx.edit.is_none() {
+            if op == "validation-rule" && !xlsx.active_sheet_has_validations() {
+                return Ok(r#"{"v":{"info":null}}"#.to_owned());
+            }
+            xlsx.ensure_edit(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        }
+        xlsx.validation_op(op, arg)
+            .unwrap_or_else(|| Err(format!("unknown validation op {op}")))
+            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_validation", e)))
     }
 
     fn activate_hyperlink(&mut self, sheet: u32, row: u32, col: u32) -> Result<(), JsValue> {

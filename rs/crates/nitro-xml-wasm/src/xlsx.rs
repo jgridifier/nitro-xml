@@ -90,6 +90,10 @@ pub struct XlsxState {
     pub last_fill_color: String,
     /// Last font colour applied from the ribbon, as 6-char hex or "auto".
     pub last_font_color: String,
+    /// A commit the data-validation rules refused; the cell editor stays open until answered (#777).
+    pub(crate) pending_validation: Option<crate::xlsx_edit::PendingValidation>,
+    /// The user accepted a Warning/Information alert: the next commit skips the check.
+    pub(crate) validation_allow: bool,
 }
 
 impl XlsxState {
@@ -137,6 +141,8 @@ impl XlsxState {
                 tab_trail: None,
                 last_fill_color: "FFFF00".to_string(),
                 last_font_color: "FF0000".to_string(),
+                pending_validation: None,
+                validation_allow: false,
             },
             warnings,
         ))
@@ -658,6 +664,11 @@ impl XlsxState {
                         }
                     }
                     let _ = self.commit_live_edit();
+                    if self.pending_validation.is_some() {
+                        // The rules refused the edit: the click must not move off the cell.
+                        self.drag = None;
+                        return None;
+                    }
                 }
                 if let Some(src) = self.fill_handle_at(px, py) {
                     self.fill = Some(FillDrag { src, to: None });

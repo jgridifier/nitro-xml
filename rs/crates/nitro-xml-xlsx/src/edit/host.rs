@@ -1311,7 +1311,35 @@ fn validation_to_snap(rule: &DataValidation) -> Value {
     if let Some(show) = rule.show_drop_down {
         m.insert("showDropDown".into(), Value::Bool(show));
     }
+    for (key, v) in [
+        ("operator", &rule.operator),
+        ("errorStyle", &rule.error_style),
+        ("errorTitle", &rule.error_title),
+        ("error", &rule.error),
+        ("promptTitle", &rule.prompt_title),
+        ("prompt", &rule.prompt),
+        ("formula1", &rule.formula1),
+        ("formula2", &rule.formula2),
+    ] {
+        if let Some(text) = v {
+            m.insert(key.into(), Value::String(text.clone()));
+        }
+    }
+    for (key, on) in [
+        ("fromExt", rule.from_ext),
+        ("allowBlank", rule.allow_blank),
+        ("showInputMessage", rule.show_input_message),
+        ("showErrorMessage", rule.show_error_message),
+    ] {
+        if on {
+            m.insert(key.into(), Value::Bool(true));
+        }
+    }
     Value::Object(m)
+}
+
+fn str_field(obj: &Map<String, Value>, key: &str) -> Option<String> {
+    obj.get(key).and_then(|x| x.as_str()).map(str::to_owned)
 }
 
 fn validation_from_snap(v: &Value) -> Result<DataValidation, String> {
@@ -1333,6 +1361,18 @@ fn validation_from_snap(v: &Value) -> Result<DataValidation, String> {
             .unwrap_or("none")
             .to_owned(),
         show_drop_down: obj.get("showDropDown").and_then(|x| x.as_bool()),
+        operator: str_field(obj, "operator"),
+        allow_blank: obj.get("allowBlank").and_then(|x| x.as_bool()) == Some(true),
+        show_input_message: obj.get("showInputMessage").and_then(|x| x.as_bool()) == Some(true),
+        show_error_message: obj.get("showErrorMessage").and_then(|x| x.as_bool()) == Some(true),
+        error_style: str_field(obj, "errorStyle"),
+        error_title: str_field(obj, "errorTitle"),
+        error: str_field(obj, "error"),
+        prompt_title: str_field(obj, "promptTitle"),
+        prompt: str_field(obj, "prompt"),
+        formula1: str_field(obj, "formula1"),
+        formula2: str_field(obj, "formula2"),
+        from_ext: obj.get("fromExt").and_then(|x| x.as_bool()) == Some(true),
     })
 }
 

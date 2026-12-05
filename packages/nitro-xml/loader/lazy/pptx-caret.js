@@ -616,6 +616,27 @@ export function attach(el) {
     }
   }, true);
 
+  // Plain Home/End move the caret to the start/end of its paragraph and collapse any selection, as in
+  // PowerPoint. They used to fall through ignored, leaving a double-click word selection live, so the
+  // next typed character replaced it (Ctrl+Z then looked like it removed original text).
+  listen(v, "keydown", (e) => {
+    if (!editable() || !caret || !editing) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (e.key !== "Home" && e.key !== "End") return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    const cps = [...shapeTextOf(caret.shapeId)];
+    let off = Math.min(caret.offset, cps.length);
+    if (e.key === "Home") { while (off > 0 && cps[off - 1] !== "\n") off--; }
+    else { while (off < cps.length && cps[off] !== "\n") off++; }
+    if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
+    if (off !== caret.offset) {
+      caret = { shapeId: caret.shapeId, offset: off };
+      void syncModel(caret);
+    }
+    place(true);
+  }, true);
+
   // ---- Keyboard handling ----
 
   // Saved pre-replace state for single-step undo restoration (#561).

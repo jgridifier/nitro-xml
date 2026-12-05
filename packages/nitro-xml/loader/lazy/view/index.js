@@ -8,7 +8,6 @@ import { svg } from "./icons.js";
 import { ensureStyle } from "./style.js";
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
-const LETTER = [816, 1056]; // docx page box (CSS px) assumed until the first paint reports the real one
 const ACTIONS = {
   download: ["download", "Download"],
   print: ["print", "Print"],
@@ -122,32 +121,8 @@ function build(host) {
   }
 
   // ---- docx: page counter from the scroll position; fit-width / fit-page zoom ----
-  let pageBox = LETTER;
   let fitMode = "width"; // width | page | manual
-  let applied = 0;
-  let fitted = false; // the open-time fit ran (or the host pinned a zoom): later zoom changes we did not make are the user's
   const pages = () => [...(host._r ? host._r.querySelectorAll(".dve-print-page") : [])];
-  function fitZoom(kind) {
-    const dom = host._r;
-    const gutter = host._v.clientWidth < 520 ? 12 : 24;
-    const cw = Math.min(dom.clientWidth, dom.offsetWidth - 15);
-    let z = (cw - 2 * gutter) / pageBox[0];
-    if (kind === "page") z = Math.min(z, (host._v.clientHeight - 2 * gutter) / pageBox[1]);
-    // Never above 100%: a pane wider than the page just centres it on the desk.
-    return Math.max(10, Math.min(100, Math.floor(z * 100)));
-  }
-  const setZoom = (z) => {
-    applied = z;
-    return sa("zoom-set", String(z));
-  };
-  function readPageBox() {
-    const p = pages()[0];
-    if (!p) return false;
-    const b = [parseFloat(p.style.width), parseFloat(p.style.height)];
-    if (!(b[0] > 0 && b[1] > 0) || (b[0] === pageBox[0] && b[1] === pageBox[1])) return false;
-    pageBox = b;
-    return true;
-  }
   let raf = 0;
   function updatePage() {
     raf = 0;
@@ -187,11 +162,8 @@ function build(host) {
         schedFoot();
       }
     } else schedulePage();
-    const z = parseInt((qc(".z") || {}).textContent, 10);
-    if (fmt === "docx") {
-      if (fitted && z && z !== applied && fitMode !== "manual") fitMode = "manual";
-      lab(fitBtn, fitMode === "width" ? "Fit page" : "Fit width");
-    } else lab(fitBtn, "Fit");
+    if (fmt === "docx") lab(fitBtn, fitMode === "width" ? "Fit page" : "Fit width");
+    else lab(fitBtn, "Fit");
     const live = !!doc();
     bar.toggleAttribute("data-err", !live && host._stk === "error");
     for (const b of menu.querySelectorAll('[data-a="download"]')) b.disabled = !live;
@@ -211,10 +183,23 @@ function build(host) {
   }
 
   // ---- zoom / fit ----
+  // docx fit is the engine's (zoom-fit-width / zoom-fit-page, #802): one fit implementation. The engine does not
+  // cap at 100%, so the view caps the result (a pane wider than the page centres it on the desk). The engine keeps
+  // its fit until a zoom is set, so a resize refits here and recaps every time.
+  async function fitDocx() {
+    const d = doc();
+    if (!d) return;
+    // Fit needs the surface size; a document opened after the last resize event may not have it yet.
+    d.pushEvent({ kind: 6, time_ms: performance.now(), width: host._v.clientWidth, height: host._v.clientHeight, dpr: window.devicePixelRatio || 1 });
+    await d.tick();
+    await host.shellAction(fitMode === "page" ? "zoom-fit-page" : "zoom-fit-width", "").catch((e) => host._emitError(e));
+    // The chrome readout is refreshed with the action's result, so it shows the zoom the engine just fitted to.
+    if (parseInt((qc(".z") || {}).textContent, 10) > 100) await sa("zoom-set", "100");
+  }
   function fit() {
     if (fmt === "docx") {
       fitMode = fitMode === "width" ? "page" : "width";
-      return setZoom(fitZoom(fitMode));
+      return fitDocx();
     }
     return sa("zoom-set", "100");
   }
@@ -225,8 +210,7 @@ function build(host) {
     if (fmt !== "docx" || fitMode === "manual" || !doc() || resizeRaf) return;
     resizeRaf = requestAnimationFrame(() => {
       resizeRaf = 0;
-      const z = fitZoom(fitMode);
-      if (z !== applied) setZoom(z);
+      fitDocx();
     });
   }
   // Runs from the element's open (`_ao` awaits `_em`), before the first paint, so the page opens already fitted.
@@ -235,19 +219,15 @@ function build(host) {
     const d = doc();
     if (!d || d === opened) return;
     opened = d;
-    pageBox = LETTER;
-    fitted = true;
     if (fmt === "docx") {
       fitMode = host.hasAttribute("zoom") ? "manual" : "width";
-      if (fitMode === "width") await setZoom(fitZoom("width"));
+      if (fitMode === "width") await fitDocx();
     } else if (fmt === "pptx" && host._v.clientWidth < 520) await sa("slide-margin", "12");
   };
   const onReady = () => {
     bar.removeAttribute("data-err");
-    if (fmt === "docx") {
-      // The real page box (A4, Legal, ...) is only known once pages exist: refit if it differs from Letter.
-      if (readPageBox() && fitMode !== "manual") setZoom(fitZoom(fitMode));
-    }
+    // The open-time fit can run before the pages exist (A4, Legal, ... are only known then): fit again now.
+    if (fmt === "docx" && fitMode !== "manual") fitDocx();
     sync();
   };
 
@@ -583,7 +563,6 @@ function build(host) {
     attrs();
     finding() && closeFind(false);
     outline && outline.reset();
-    fitted = false;
     dropRail();
     footKey = "";
     foot && (foot.hidden = true);

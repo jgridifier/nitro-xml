@@ -4,6 +4,8 @@
 // Column widths are in Excel character units; row heights are in points.
 // Inverse formulas match rs/crates/nitro-xml-xlsx/src/view/units.rs.
 
+import { markEdited } from "./ribbon/dirty.js";
+
 const MDW = 7; // DEFAULT_MAX_DIGIT_WIDTH
 const HIT_PX = 4; // px from border to show resize cursor
 const MIN_PX = 0; // dragging to 0 hides the column/row, as in Excel
@@ -259,7 +261,7 @@ export function attach(el) {
       return;
     }
     el._tick?.();
-    el.dispatchEvent(new Event('pointerup')); // our capture-phase stopPropagation hides it from the dirty trackers
+    markEdited(el); // the host's and the frame's dirty trackers re-compare the workbook
   }
 
   v.addEventListener('pointerup', async (e) => {

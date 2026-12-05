@@ -18,7 +18,10 @@ use crate::metadata::parse_dynamic_array_metadata;
 use crate::model::{ActiveWorksheet, DifferentialStyle, SharedString};
 use crate::sheet_data::{read_sheet_data_element, read_sheet_data_xml, CellContext};
 use crate::sheet_data_source::sheet_data_bounds;
-use crate::sheet_props::{read_columns, read_data_validations, read_sheet_format, read_sheet_view};
+use crate::sheet_props::{
+    read_columns, read_data_validations, read_sheet_format, read_sheet_view,
+    read_x14_data_validations,
+};
 use crate::sparklines::{extract_ext_lst, read_sparkline_groups_from_ext};
 use crate::xml_util::{att, elements, x_children};
 
@@ -141,7 +144,10 @@ pub fn parse_worksheet(
         .get("extLst")
         .map(|e| read_sparkline_groups_from_ext(e))
         .unwrap_or_default();
-    let data_validations = read_data_validations(by_name.get("dataValidations").copied());
+    let mut data_validations = read_data_validations(by_name.get("dataValidations").copied());
+    if let Some(ext) = by_name.get("extLst") {
+        data_validations.extend(read_x14_data_validations(ext));
+    }
     let comment_addresses = load_comment_addresses(pkg, part_name);
     let hyperlinks = read_hyperlinks(pkg, part_name, by_name.get("hyperlinks").copied());
     let mut warn = |m: String| push_warn(&mut ctx.warnings, m);

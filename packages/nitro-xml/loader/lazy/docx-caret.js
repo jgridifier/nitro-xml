@@ -415,7 +415,6 @@ export function attach(el) {
 
   /** Select the word around the given hit position. */
   const selectWord = async (hit) => {
-    const mySeq = ++syncSeq;
     const { list, total } = shownIndex(hit.bid);
     const text = list.map((e) => spanText(e.s)).join("");
     const cps = Array.from(text);
@@ -433,6 +432,13 @@ export function attach(el) {
       while (end < cps.length && isW(cps[end])) end++;
     }
     if (start === end && start < cps.length) end = start + 1;
+    return selectSpan(hit.bid, start, end, total);
+  };
+
+  /** Select code points [start, end) of one paragraph: optimistic overlay first, then the model. */
+  const selectSpan = async (bid, start, end, total) => {
+    const hit = { bid };
+    const mySeq = ++syncSeq;
     anchor = { bid: hit.bid, shown: start };
     anchorK = null;
     anchorRuns = null;
@@ -860,10 +866,19 @@ export function attach(el) {
   // Spelling squiggles (#685) ride the editable surface; lazy, so no eager bytes.
   void import("./spell.js").then((m) => m.attach(el)).catch((e) => el._emitError && el._emitError(e));
 
+  /** Review Previous / Next (#628): select a tracked change's text. False when its paragraph is not painted. */
+  el._nxSelectRange = async (bid, start, end) => {
+    const { total } = shownIndex(bid);
+    if (!total) return false;
+    await selectSpan(bid, Math.min(start, total), Math.min(Math.max(end, start + 1), total), total);
+    return true;
+  };
+
   el._detachCaret = () => {
     listeners.abort(); mo.disconnect(); resize?.disconnect(); restoreKey?.();
     el._detachSpell && el._detachSpell();
     st.remove(); bar.remove(); hl.remove(); el.shellAction = originalAction; el._nxc = 0;
+    el._nxSelectRange = null;
     el._nxSel = null;
   };
 }

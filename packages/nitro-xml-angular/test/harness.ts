@@ -34,6 +34,12 @@ export function fakeLoader() {
     async getSelection() { return { format: "docx" }; }
     async getContent(o: unknown) { return { schema: 1, opts: o }; }
     async getRange(a: string, o: unknown) { return { range: a, opts: o }; }
+    rev: unknown[][] = [];
+    async getRevisions() { return { schema: 1, count: 0, revisions: [] }; }
+    async acceptRevision(id: string) { this.rev.push(["acceptRevision", id]); }
+    async rejectRevision(id: string) { this.rev.push(["rejectRevision", id]); }
+    async acceptAll() { this.rev.push(["acceptAll"]); }
+    async rejectAll() { this.rev.push(["rejectAll"]); }
     getPosition() { return { page: 2 }; }
     async setPosition(p: unknown) { calls.push(["setPosition", p]); }
     async reload(_b: unknown, o: unknown) { calls.push(["reload", o]); }

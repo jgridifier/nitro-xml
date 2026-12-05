@@ -15,6 +15,7 @@ export {
   type NitroSelection,
   type NitroContent,
   type NitroRange,
+  type NitroRevisions,
   type NitroPosition,
   type NitroPositionInput,
 } from "./NitroViewer.js";

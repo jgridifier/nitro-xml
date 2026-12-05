@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { Component } from "svelte";
-import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroContent, NitroContentOptions, NitroRange, NitroRangeOptions, NitroPosition, NitroPositionInput, NitroHighlight, NitroHighlightClickDetail, NitroHighlightsResult } from "nitro-xml/loader";
+import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroContent, NitroContentOptions, NitroRange, NitroRangeOptions, NitroRevisions, NitroPosition, NitroPositionInput, NitroHighlight, NitroHighlightClickDetail, NitroHighlightsResult } from "nitro-xml/loader";
 
 export type NitroViewerMode = "embedded" | "full" | "view";
 export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
@@ -59,6 +59,16 @@ export type NitroViewerHandle = {
   getContent: (opts?: NitroContentOptions) => Promise<NitroContent>;
   /** xlsx only: values, formulas and number formats of a range; rejects `bad_range`, `unsupported` on docx/pptx. */
   getRange: (address: string, opts?: NitroRangeOptions) => Promise<NitroRange>;
+  /** docx only (#628): tracked changes as `schema: 1` data, in document order; works read-only. Rejects `no_document`, `unsupported`. */
+  getRevisions: () => Promise<NitroRevisions>;
+  /** docx only: accept one change by its `getRevisions()` id, one undo step. Rejects `read_only`, `revision_not_found`, `revision_unresolvable`, `bad_argument`. */
+  acceptRevision: (id: string) => Promise<void>;
+  /** docx only: reject one change by id, one undo step; same rejections as `acceptRevision`. */
+  rejectRevision: (id: string) => Promise<void>;
+  /** docx only: accept every change, one undo step. Rejects `no_revisions` when there is none. */
+  acceptAll: () => Promise<void>;
+  /** docx only: reject every change, one undo step. Rejects `no_revisions` when there is none. */
+  rejectAll: () => Promise<void>;
   getPosition: () => NitroPosition;
   setPosition: (pos: NitroPositionInput) => Promise<void>;
   reload: (

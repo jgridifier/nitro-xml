@@ -14,13 +14,18 @@ async function mount(props) {
   const listeners = new Map();
   const calls = [];
   const el = {
-    style: {}, setAttribute() {}, remove() {},
+    rev: [], style: {}, setAttribute() {}, remove() {},
     addEventListener: (t, fn) => listeners.set(t, fn),
     removeEventListener: t => listeners.delete(t),
     loadBuffer: async () => {},
     getSelection: async () => ({ format: 'docx' }),
     getContent: async o => ({ schema: 1, opts: o }),
     getRange: async (a, o) => ({ range: a, opts: o }),
+    getRevisions: async () => ({ schema: 1, count: 0, revisions: [] }),
+    acceptRevision: async id => { el.rev.push(['acceptRevision', id]); },
+    rejectRevision: async id => { el.rev.push(['rejectRevision', id]); },
+    acceptAll: async () => { el.rev.push(['acceptAll']); },
+    rejectAll: async () => { el.rev.push(['rejectAll']); },
     getPosition: () => ({ page: 2, scrollTop: 0, scrollLeft: 0 }),
     setPosition: async p => { calls.push(['setPosition', p]); },
     reload: async (b, o) => { calls.push(['reload', o]); },
@@ -78,6 +83,12 @@ test('theme is forwarded and handle methods delegate to the element', async () =
   assert.deepEqual(await handle.getSelection(), { format: 'docx' });
   assert.deepEqual(await handle.getContent({ limit: 5 }), { schema: 1, opts: { limit: 5 } });
   assert.deepEqual(await handle.getRange('A1:B2', { formulas: true }), { range: 'A1:B2', opts: { formulas: true } });
+  assert.equal((await handle.getRevisions()).schema, 1);
+  await handle.acceptRevision('7');
+  await handle.rejectRevision('8');
+  await handle.acceptAll();
+  await handle.rejectAll();
+  assert.deepEqual(el.rev, [['acceptRevision', '7'], ['rejectRevision', '8'], ['acceptAll'], ['rejectAll']]);
   assert.equal(handle.getPosition().page, 2);
   await handle.setPosition({ page: 3 });
   await handle.reload(new Uint8Array(1), { keepPosition: false });

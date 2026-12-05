@@ -91,6 +91,11 @@ Ref handle (`NitroViewerHandle`):
 | `getSelection` | `() => Promise<NitroSelection \| null>` |  |
 | `getContent` | `(opts?: NitroContentOptions) => Promise<NitroContent>` | Document as `schema: 1` data (docx blocks and outline, pptx slides, xlsx sheet list); includes unsaved edits; read-only; rejects `no_document` |
 | `getRange` | `(address: string, opts?: NitroRangeOptions) => Promise<NitroRange>` | xlsx only: values, formulas and number formats of `Sheet!A1:F200`, at most 50,000 cells per call (`truncated`, `nextRange`); rejects `bad_range`, `unsupported` on docx/pptx |
+| `getRevisions` | `() => Promise<NitroRevisions>` | docx only: tracked changes (insertions, deletions, formatting, paragraph marks) as `schema: 1` JSON in document order; works read-only; rejects `no_document`, `unsupported` on xlsx/pptx |
+| `acceptRevision` | `(id: string) => Promise<void>` | docx only: accept one change by `getRevisions()` id, one undo step; rejects `read_only`, `revision_not_found`, `revision_unresolvable`, `bad_argument`, `no_document` |
+| `rejectRevision` | `(id: string) => Promise<void>` | docx only: reject one change by id, one undo step; same rejections as `acceptRevision` |
+| `acceptAll` | `() => Promise<void>` | docx only: accept every change, one undo step; rejects `no_revisions` when none, plus the `acceptRevision` codes |
+| `rejectAll` | `() => Promise<void>` | docx only: reject every change, one undo step; same rejections as `acceptAll` |
 | `getPosition` | `() => NitroPosition` |  |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
 | `reload` | `(bytes: ArrayBuffer \| Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` |  |

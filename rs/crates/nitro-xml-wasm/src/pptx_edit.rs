@@ -1253,6 +1253,144 @@ mod tests {
         assert!(!state.edit.as_ref().expect("edit").can_undo());
     }
 
+    /// Type `keys` with the caret at code-point `at`, then return the title text.
+    fn type_at(state: &mut PptxState, shape_id: &str, at: usize, keys: &[&str]) -> String {
+        state.set_text_caret(shape_id, at);
+        type_str(state, keys);
+        state.shape_text_on_slide(0, shape_id).expect("text")
+    }
+
+    fn undo_redo_roundtrip(state: &mut PptxState, shape_id: &str, typed: &str) {
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML"),
+            "one undo restores exactly the pre-typing text"
+        );
+        state.dispatch_chrome("edit.redo").expect("redo");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some(typed)
+        );
+        state.dispatch_chrome("edit.undo").expect("undo again");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML")
+        );
+    }
+
+    #[test]
+    fn catches_undo_of_typing_at_start_middle_end_losing_original_text() {
+        // Catches: the typing-run inverse restoring a range derived from the caret
+        // offset instead of the pre-edit snapshot, so undo (or redo) of a run typed at
+        // the start, middle or end of the title dropped original characters.
+        for (at, expect) in [(0, "abNitro XML"), (5, "Nitroab XML"), (9, "Nitro XMLab")] {
+            let (mut state, shape_id) = deck_state();
+            let typed = type_at(&mut state, shape_id, at, &["a", "b"]);
+            assert_eq!(typed, expect);
+            assert_eq!(done_len(&state), 1, "one step for the run at {at}");
+            undo_redo_roundtrip(&mut state, shape_id, expect);
+        }
+    }
+
+    #[test]
+    fn catches_undo_of_emoji_typing_using_byte_or_utf16_offsets() {
+        // Catches: caret offsets treated as bytes or UTF-16 units, so typing after a
+        // multi-byte character or an astral emoji split it (or panicked) and undo
+        // restored the wrong text.
+        let (mut state, shape_id) = deck_state();
+        let t = type_at(&mut state, shape_id, 9, &["é", "😀", "x"]);
+        assert_eq!(t, "Nitro XMLé😀x");
+        // Caret now sits after the emoji's code point (offset 11); insert before "x".
+        state.set_text_caret(shape_id, 11);
+        type_str(&mut state, &["z"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XMLé😀zx")
+        );
+        state.dispatch_chrome("edit.undo").expect("undo z");
+        state.dispatch_chrome("edit.undo").expect("undo run");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML")
+        );
+        // Typing in the middle of the 4-byte emoji's neighbours keeps the text intact.
+        let t = type_at(&mut state, shape_id, 4, &["😀"]);
+        assert_eq!(t, "Nitr😀o XML");
+        state.set_text_caret(shape_id, 5);
+        type_str(&mut state, &["!"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitr😀!o XML")
+        );
+    }
+
+    #[test]
+    fn catches_undo_after_typing_across_differently_formatted_runs() {
+        // Catches: undo of a run typed at a bold/plain run boundary restoring the text
+        // but flattening or merging the original runs, losing the title's formatting.
+        let (mut state, shape_id) = deck_state();
+        let before: Vec<(String, bool)> = {
+            let edit = state.edit.as_mut().expect("edit");
+            let slide = edit.session.host.slide_mut(0).expect("slide");
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == shape_id)
+                .expect("title");
+            let mut bold = el.text_segments[0].clone();
+            bold.text = "Nitro".into();
+            bold.bold = true;
+            let mut plain = bold.clone();
+            plain.text = " XML".into();
+            plain.bold = false;
+            el.text_segments = vec![bold, plain];
+            el.text = Some("Nitro XML".into());
+            el.text_segments
+                .iter()
+                .map(|s| (s.text.clone(), s.bold))
+                .collect()
+        };
+        // Type exactly on the boundary (offset 5), then undo and redo.
+        let typed = type_at(&mut state, shape_id, 5, &["a", "b"]);
+        assert_eq!(typed.chars().count(), 11);
+        state.dispatch_chrome("edit.undo").expect("undo");
+        let after: Vec<(String, bool)> = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.id == shape_id)
+            .expect("title")
+            .text_segments
+            .iter()
+            .map(|s| (s.text.clone(), s.bold))
+            .collect();
+        assert_eq!(after, before);
+        state.dispatch_chrome("edit.redo").expect("redo");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some(typed.as_str())
+        );
+    }
+
+    #[test]
+    fn catches_paste_undo_and_redo_not_round_tripping_whole_paste() {
+        // Catches: redo after undoing a multi-paragraph paste re-applying only its
+        // last character (the paste is folded into one step whose `after` is the whole
+        // pasted text).
+        let (mut state, shape_id) = deck_state();
+        let keys = ["P", "1", "Enter", "P", "2"];
+        let typed = type_at(&mut state, shape_id, 9, &keys);
+        assert_eq!(typed, "Nitro XMLP1\nP2");
+        undo_redo_roundtrip(&mut state, shape_id, &typed);
+    }
+
     #[test]
     fn catches_backspace_run_undoing_separately_from_typing_run() {
         // Catches: a backspace run merging into the preceding typing run, so one

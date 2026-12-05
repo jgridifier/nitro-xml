@@ -94,14 +94,12 @@ impl DocxEditor {
         self.caret_run = self
             .session
             .host
-            .blocks
-            .get(block_index)
+            .block_at(block_index)
             .map_or(0, |b| run_at_offset(b, offset));
         let block_id = self
             .session
             .host
-            .blocks
-            .get(block_index)
+            .block_at(block_index)
             .and_then(|b| b.get("id"))
             .and_then(|id| id.as_str())
             .unwrap_or("")

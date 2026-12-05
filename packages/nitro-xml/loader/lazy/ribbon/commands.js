@@ -465,6 +465,30 @@ export function officeCommandHidden(format, chromeReady, present) {
   return !present;
 }
 
+/** Word's Table Layout tab: rows and columns at the caret's cell. Ids are engine `tablelayout.*` commands. */
+const TABLE_LAYOUT = [
+  {
+    g: "Rows & Columns",
+    big: [
+      it("tablelayout.row-above", "rowAdd", "Insert Above", "Insert a row above the caret's row"),
+      it("tablelayout.row-below", "rowAdd", "Insert Below", "Insert a row below the caret's row"),
+      it("tablelayout.col-left", "colAdd", "Insert Left", "Insert a column to the left of the caret's column"),
+      it("tablelayout.col-right", "colAdd", "Insert Right", "Insert a column to the right of the caret's column"),
+    ],
+  },
+  {
+    g: "Delete",
+    big: [
+      it("tablelayout.delete-row", "rowDel", "Delete Row", "Delete the caret's row"),
+      it("tablelayout.delete-column", "colDel", "Delete Column", "Delete the caret's column"),
+      it("tablelayout.delete-table", "tableDel", "Delete Table", "Delete the whole table"),
+    ],
+  },
+];
+
+/** Tabs that exist only while a condition holds, keyed to the context that shows them. */
+export const CONTEXT_TABS = { "Table Layout": "table" };
+
 export function tabsFor(format, unit, edit) {
   const viewOnly = { Home: [{ g: "Clipboard", big: [copy] }, nav(unit), find] };
   // Word's read-only viewer: redlines are the point of an embedded view, so Review keeps the view modes.
@@ -597,6 +621,8 @@ export function tabsFor(format, unit, edit) {
           : viewOnly;
   if (format === "pptx") tabs["Slide Show"] = [slideShow];
   tabs.View = view(format, edit);
+  // Contextual: shown only while the caret is in a table (see CONTEXT_TABS).
+  if (format === "docx" && edit) tabs["Table Layout"] = TABLE_LAYOUT;
   // Give every control a stable key; groups normalise to { big, rows } lists.
   let n = 0;
   for (const [tab, groups] of Object.entries(tabs)) {

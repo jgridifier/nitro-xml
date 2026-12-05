@@ -9,7 +9,7 @@ use std::any::Any;
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::{json, Value};
 
-use super::host::{make_run, DocxHost};
+use super::host::{make_run, CellPath, DocxHost};
 
 fn host_mut(host: &mut dyn Any) -> Result<&mut DocxHost, EditError> {
     host.downcast_mut::<DocxHost>()
@@ -122,6 +122,9 @@ pub fn split_paragraph(
 
 /// Join paragraph `block_index + 1` into `block_index` (top-level paragraphs only).
 pub fn join_paragraph(host: &mut DocxHost, block_index: usize) -> Result<(), EditError> {
+    if let Some(path) = host.cell_path(block_index) {
+        return join_in_cell(host, path);
+    }
     ensure_rewritable(host, block_index)?;
     if host.tracking.is_some() {
         host.ensure_base_blocks();
@@ -219,6 +222,47 @@ pub fn join_paragraph(host: &mut DocxHost, block_index: usize) -> Result<(), Edi
     Ok(())
 }
 
+/// Join the next paragraph of the same table cell into this one (Backspace / Delete there).
+fn join_in_cell(host: &mut DocxHost, path: CellPath) -> Result<(), EditError> {
+    if host.tracking.is_some() {
+        return Err(EditError::Other {
+            message: "Splitting or joining paragraphs is not tracked yet: turn Track Changes off for this edit".into(),
+        });
+    }
+    host.ensure_base_blocks();
+    let next = CellPath {
+        para: path.para + 1,
+        ..path
+    };
+    if host.cell_index(next).is_none() {
+        return Err(EditError::Other {
+            message: "join requires adjacent paragraphs".into(),
+        });
+    }
+    refuse_unless_last_in_cell(host, next, "join")?;
+    let bi = host.cell_index(path).ok_or_else(|| {
+        EditError::refused(
+            "table_cell_not_found",
+            "the paragraph's table cell no longer exists",
+        )
+    })?;
+    let paras = cell_paragraphs_mut(host, path)?;
+    let right = paras.remove(next.para);
+    let right_runs = right
+        .get("runs")
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if let Some(runs) = paras[path.para]
+        .get_mut("runs")
+        .and_then(|r| r.as_array_mut())
+    {
+        runs.extend(right_runs);
+    }
+    host.mark_touched(bi);
+    Ok(())
+}
+
 fn run_text(run: &Value) -> Option<&str> {
     run.get("text").and_then(|t| t.as_str())
 }
@@ -239,8 +283,7 @@ fn runs_mut(block: &mut Value) -> Result<&mut Vec<Value>, EditError> {
 /// anything changes.
 fn ensure_rewritable(host: &mut DocxHost, block_index: usize) -> Result<(), EditError> {
     let redlined = host
-        .blocks
-        .get(block_index)
+        .block_at(block_index)
         .and_then(|b| b.get("runs"))
         .and_then(|r| r.as_array())
         .is_some_and(|runs| runs.iter().any(|r| r.get("revision").is_some()));
@@ -563,11 +606,51 @@ fn delete_text_tracked(
     Ok(())
 }
 
+/// Cell paragraphs are rewritten by position, so Enter / Backspace only add or remove the last
+/// paragraph of a cell; anywhere else would shift the properties of the ones after it.
+fn refuse_unless_last_in_cell(
+    host: &DocxHost,
+    path: CellPath,
+    what: &str,
+) -> Result<(), EditError> {
+    let count = host
+        .blocks
+        .get(path.block)
+        .and_then(|t| t.get("rows"))
+        .and_then(|r| r.get(path.row))
+        .and_then(|r| r.get(path.col))
+        .and_then(|c| c.get("paragraphs"))
+        .and_then(|p| p.as_array())
+        .map_or(0, Vec::len);
+    if path.para + 1 == count {
+        Ok(())
+    } else {
+        Err(EditError::refused(
+            "table_cell_paragraph_unsupported",
+            format!("Cannot {what} a paragraph that is not the last one in its table cell"),
+        ))
+    }
+}
+
+fn cell_paragraphs_mut(host: &mut DocxHost, path: CellPath) -> Result<&mut Vec<Value>, EditError> {
+    host.blocks
+        .get_mut(path.block)
+        .and_then(|t| t.get_mut("rows"))
+        .and_then(|r| r.get_mut(path.row))
+        .and_then(|r| r.get_mut(path.col))
+        .and_then(|c| c.get_mut("paragraphs"))
+        .and_then(|p| p.as_array_mut())
+        .ok_or_else(|| EditError::Other {
+            message: "table cell has no paragraphs".into(),
+        })
+}
+
 fn unique_block_id(host: &DocxHost, base: &str) -> String {
     let taken = |id: &str| {
         host.blocks
             .iter()
             .any(|b| b.get("id").and_then(|v| v.as_str()) == Some(id))
+            || host.find_cell_paragraph(id).is_some()
     };
     let mut n = 1usize;
     loop {
@@ -649,10 +732,24 @@ pub fn split_paragraph_runs(
         .and_then(|v| v.as_str())
         .unwrap_or("p")
         .to_owned();
+    let cell_path = host.cell_path(block_index);
+    if let Some(path) = cell_path {
+        refuse_unless_last_in_cell(host, path, "split")?;
+    }
     let new_id = unique_block_id(host, &id);
     let mut right_para = block;
     right_para["id"] = json!(new_id);
     right_para["runs"] = json!(right);
+    if let Some(path) = cell_path {
+        let paras = cell_paragraphs_mut(host, path)?;
+        paras[path.para]["runs"] = json!(left);
+        if let Some(mark) = tracked_mark {
+            paras[path.para]["markRevision"] = mark;
+        }
+        paras.insert(path.para + 1, right_para);
+        host.mark_touched(block_index);
+        return Ok(());
+    }
     host.blocks[block_index]["runs"] = json!(left);
     if let Some(mark) = tracked_mark {
         // The new paragraph mark ends the left half; the right half keeps the original mark.

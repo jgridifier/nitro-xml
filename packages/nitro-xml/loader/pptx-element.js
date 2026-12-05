@@ -19,7 +19,7 @@ export class NitroPptxElement extends ShellViewerElement {
     return (s || this._c).getBoundingClientRect();
   }
   _css() {
-    return super._css() + ".dom{display:flex;overflow:auto}.v{background:var(--nx-canvas,#e6e6e6)}canvas{background:transparent}";
+    return super._css() + ".dom{display:flex;overflow:auto}.v{background:var(--nx-canvas,#e6e6e6)}canvas{visibility:hidden}";
   }
   async _ao() {
     if (!this._readonly) (await import("./lazy/pptx-caret.js")).attach(this);

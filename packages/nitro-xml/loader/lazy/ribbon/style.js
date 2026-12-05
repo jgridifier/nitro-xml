@@ -398,5 +398,5 @@ export const SHADOW_CSS = `
 // Padding is divided by the CSS zoom so the desk margin stays 24px on screen at every zoom (fit-width relies on it).
 // Without it, the flex container stretches to 100% and auto margins have no effect.
 /** pptx: the slide is centred on the same gray desk (the Rust paint adds the margin and shadow). */
-export const DESK_CSS = ":host{background:var(--ox-canvas,#e6e6e6)}.v{background:var(--ox-canvas,#e6e6e6)}canvas{background:transparent!important}";
+export const DESK_CSS = ":host{background:var(--ox-canvas,#e6e6e6)}.v{background:var(--ox-canvas,#e6e6e6)}canvas{visibility:hidden}";
 export const CANVAS_CSS = ":host{background:var(--ox-canvas,#e6e6e6)}.v{background:var(--ox-canvas,#e6e6e6)}canvas{background:transparent!important}.dve-print-pages{width:fit-content;padding:calc(24px / var(--dve-zoom,1));box-sizing:content-box}.chrome .f{display:none!important}";

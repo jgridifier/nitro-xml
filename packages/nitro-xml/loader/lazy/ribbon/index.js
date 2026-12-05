@@ -845,11 +845,13 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     if (pl) pl.dataset.sig = "";
     sync();
   }
+  // Slides the viewer's chrome lists now (null while it lists none).
+  const slideCount = () => (ch() ? ch().querySelectorAll(".t button").length : 0) || null;
   // Reopen the thumbnail renderer on the current bytes (after a delete, duplicate, undo or redo).
   async function refreshThumbs() {
     const d = o.el._d;
     if (!thumbs || !d || !edit) return;
-    thumbs.start(await d.save(), docName);
+    thumbs.start(await d.save(), docName, slideCount());
     const pl = $(".pl");
     if (pl) pl.dataset.sig = "";
     sync();
@@ -1139,7 +1141,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     opened(bytes, name) {
       if (!thumbs) return;
       docName = name;
-      thumbs.start(bytes, name);
+      thumbs.start(bytes, name, slideCount());
       const pl = $(".pl");
       if (pl) {
         pl.dataset.sig = "";

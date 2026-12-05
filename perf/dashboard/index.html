@@ -1,46 +1,49 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: MIT -->
 <html lang="en"><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Nitro XML · Perf Scoreboard</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Perf scoreboard · Nitro XML</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/site.js"></script>
 <style>
-:root{--navy:#0b1f3a;--navy-70:#4a5b73;--navy-40:#9ea8b5;--navy-15:#d8dde3;--navy-06:#eceef1;--ink:#000;--paper:#fff}
-*{box-sizing:border-box}
-body{margin:0;font:15px/1.5 system-ui,sans-serif;color:var(--ink);background:var(--paper)}
-header{background:var(--navy);color:var(--paper);padding:1rem 1.25rem}
-header h1{margin:0;font-size:1.25rem}
-header nav{margin-top:.3rem;font-size:.88rem}
-header nav a{color:var(--paper);margin-right:1rem}
-main{max-width:1120px;margin:0 auto;padding:.75rem 1rem 3rem}
-h2{color:var(--navy);border-bottom:2px solid var(--navy);padding-bottom:.2rem;margin:1.6rem 0 .6rem;font-size:1.1rem}
-.filters{display:flex;flex-wrap:wrap;gap:.6rem 1rem;margin:.6rem 0}
-.filters label{display:flex;flex-direction:column;font-size:.8rem;color:var(--navy)}
-.filters select{font:inherit;min-width:8rem;max-width:100%;padding:.25rem;border:1px solid var(--navy);background:var(--paper);color:var(--ink)}
-.note{background:var(--navy-06);border-left:4px solid var(--navy);padding:8px 12px;margin:.6rem 0;font-size:.88rem}
-.err{border-left-color:var(--ink);background:var(--paper);border:2px solid var(--ink);font-weight:600}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:.9rem}
-figure{margin:0;border:1px solid var(--navy);padding:.4rem .5rem}
-figcaption{font-size:.85rem;font-weight:600;color:var(--navy)}
-figcaption small{font-weight:400;color:var(--navy-70)}
-svg{width:100%;height:auto;display:block}
-svg text{font:10px system-ui,sans-serif;fill:var(--navy-70)}
-.legend{font-size:.8rem;display:flex;gap:1rem;flex-wrap:wrap;margin:.3rem 0}
-.legend i{display:inline-block;width:1.4rem;height:0;border-top:2px solid;vertical-align:middle;margin-right:.3rem}
-table{border-collapse:collapse;width:100%;font-size:.82rem}
-th{background:var(--navy);color:var(--paper);padding:4px 8px;text-align:left}
-td{border-top:1px solid var(--navy-15);padding:4px 8px}
-td.r{text-align:right;font-variant-numeric:tabular-nums}
-.scroll{overflow-x:auto;border:1px solid var(--navy)}
-.muted{color:var(--navy-70)}
-.gen{font-size:.78rem;color:var(--navy-70);margin-top:2rem}
-@media(max-width:480px){main{padding:.5rem}.filters label{flex:1 1 40%}.grid{grid-template-columns:1fr}}
+.page figure{margin:0;border:1px solid var(--line);border-radius:var(--r);background:var(--surface);padding:12px 14px;box-shadow:var(--shadow)}
+.page figcaption{font-size:var(--t-sm);font-weight:600}
+.page figcaption small{font-weight:400;color:var(--mut)}
+.page svg{width:100%;height:auto;display:block}
+.page svg text{font:10px var(--font);fill:var(--mut)}
+/* chart colours are set as SVG attributes by dashboard.js; map them onto theme tokens */
+.page svg [stroke="#000"]{stroke:var(--fg)}
+.page svg [stroke="#0b1f3a"]{stroke:var(--accent)}
+.page svg [stroke="#d8dde3"]{stroke:var(--line)}
+.page svg [fill="#fff"]{fill:var(--surface)}
+.page svg [fill="#0b1f3a"]{fill:var(--accent)}
+.page svg path[fill="#d8dde3"]{fill:var(--mut)}
+.page svg path[fill="#9ea8b5"]{fill:var(--accent)}
+.page .l-ts{border-color:var(--fg);border-top-style:dashed}
+.page .l-wasm{border-color:var(--accent)}
+.page .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
+.page .err{border:2px solid var(--loss);font-weight:600}
+.page td.r{text-align:right;font-variant-numeric:tabular-nums}
+.page .tablinks{display:flex;flex-wrap:wrap;gap:6px 16px;margin:0 0 20px;font-size:var(--t-sm)}
+@media(max-width:480px){.page .filters label{flex:1 1 40%}.page .grid{grid-template-columns:1fr}}
 </style>
-</head><body>
-<header>
-  <h1>Nitro XML &middot; Perf Scoreboard</h1>
-  <nav><a href="../">Plan</a><a href="../scoreboard/">Competitor races</a><a href="table.html">Latest-values table</a><a href="../benchmarks/">Public benchmarks</a><a href="https://github.com/jgridifier/nitro-xml">Repo</a></nav>
-</header>
-<main>
+</head><body class="site">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-hd"><div class="wrap">
+  <a class="brand" href="../"><svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" style="fill:var(--accent)"/><path d="M9 20V8l10 12V8" fill="none" style="stroke:var(--accent-ink)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Nitro XML</a>
+  <nav aria-label="Site">
+    <a href="../demo/">Demos</a>
+    <a href="https://github.com/jgridifier/nitro-xml/tree/main/docs">Docs</a>
+    <a href="../benchmarks/">Benchmarks</a>
+    <a href="../plan/">Plan</a>
+    <a href="https://github.com/jgridifier/nitro-xml">GitHub</a>
+  </nav>
+    <button class="theme-btn" type="button" aria-label="Toggle dark theme" title="Toggle light / dark theme" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>
+</div></header>
+<main id="main" class="page">
+<h1>Perf scoreboard</h1>
+<p class="tablinks"><a href="../scoreboard/">Competitor races</a><a href="table.html">Latest-values table</a><a href="../benchmarks/">Public benchmarks</a></p>
 <div id="status" class="note">Loading history…</div>
 <div class="filters">
   <label>Format<select id="f-format"></select></label>
@@ -50,8 +53,8 @@ td.r{text-align:right;font-variant-numeric:tabular-nums}
   <label>Fixture<select id="f-fixture"></select></label>
 </div>
 <div class="legend">
-  <span><i style="border-color:#000;border-top-style:dashed"></i>TS (upstream oracle)</span>
-  <span><i style="border-color:#0b1f3a"></i>WASM (Nitro XML)</span>
+  <span><i class="l-ts"></i>TS (upstream oracle)</span>
+  <span><i class="l-wasm"></i>WASM (Nitro XML)</span>
   <span class="muted">Line = median per commit · shaded band = median to p95 · losses are shown the same as wins</span>
 </div>
 <div id="charts" class="grid"></div>
@@ -61,5 +64,12 @@ td.r{text-align:right;font-variant-numeric:tabular-nums}
 <p class="note">Competitor races (#39 to #41, #70) are published on the <a href="../scoreboard/">scoreboard page</a>. Entries that are not comparable are shown there but unranked. <!-- TODO(#39): inline race rows here once their results carry a shared schema --></p>
 <p class="gen" id="gen"></p>
 </main>
+<footer class="site-ft"><div class="wrap">
+  <span>Nitro XML</span>
+  <span data-stamp>Live build</span>
+  <span class="grow"></span>
+  <a href="https://github.com/jgridifier/nitro-xml/blob/main/LICENSE">MIT licence</a>
+  <a href="https://github.com/jgridifier/nitro-xml">Source on GitHub</a>
+</div></footer>
 <script src="dashboard.js"></script>
 </body></html>

@@ -14,11 +14,20 @@ pub struct ShellActionResult {
     pub reopen_paint: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomFit {
+    Width,
+    Page,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellAction {
     ZoomIn,
     ZoomOut,
     ZoomSet(f64),
+    /// Docx only: fit the widest page to the viewport width, or the active page
+    /// to the whole viewport. Resolved by the handle (needs the viewport size).
+    ZoomFit(ZoomFit),
     FindOpen,
     FindClose,
     FindQuery(String),
@@ -56,6 +65,8 @@ impl ShellAction {
             "zoom-in" => Some(Self::ZoomIn),
             "zoom-out" => Some(Self::ZoomOut),
             "zoom-set" => arg.parse().ok().map(Self::ZoomSet),
+            "zoom-fit-width" => Some(Self::ZoomFit(ZoomFit::Width)),
+            "zoom-fit-page" => Some(Self::ZoomFit(ZoomFit::Page)),
             "find-open" => Some(Self::FindOpen),
             "find-close" => Some(Self::FindClose),
             "find-query" => Some(Self::FindQuery(arg.to_owned())),
@@ -126,6 +137,7 @@ pub fn apply_action(state: &mut ShellState, action: &ShellAction) -> ShellAction
             state.set_zoom(*z);
             out.reopen_paint = true;
         }
+        ShellAction::ZoomFit(_) => out.reopen_paint = true,
         ShellAction::FindOpen => state.open_find(),
         ShellAction::FindClose => state.close_find(),
         ShellAction::FindQuery(q) => {

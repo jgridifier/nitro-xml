@@ -785,7 +785,13 @@ fn paint_edit_overlay_body<I: StringIntern>(
     buf.set_style(EDITOR_BOX, keys.width, intern_px(intern, w));
     buf.set_style(EDITOR_BOX, keys.height, intern_px(intern, h));
     set_style_v(buf, intern, EDITOR_BOX, keys.background, "#fff");
-    set_style_v(buf, intern, EDITOR_BOX, keys.border, "2px solid #217346");
+    set_style_v(
+        buf,
+        intern,
+        EDITOR_BOX,
+        keys.border,
+        "2px solid var(--nx-accent, #217346)",
+    );
     set_style_v(buf, intern, EDITOR_BOX, keys.box_sizing, "border-box");
     set_style_v(buf, intern, EDITOR_BOX, keys.z_index, "6");
     set_style_v(buf, intern, EDITOR_BOX, keys.overflow, "hidden");
@@ -831,21 +837,15 @@ fn paint_edit_overlay_body<I: StringIntern>(
         intern,
         EDITOR_LIST,
         keys.background,
-        "var(--xve-sheet-bg, #fff)",
+        "var(--nx-bg, #fff)",
     );
-    set_style_v(
-        buf,
-        intern,
-        EDITOR_LIST,
-        keys.color,
-        "var(--xve-text, #111)",
-    );
+    set_style_v(buf, intern, EDITOR_LIST, keys.color, "var(--nx-ink, #111)");
     set_style_v(
         buf,
         intern,
         EDITOR_LIST,
         keys.border,
-        "1px solid var(--xve-border, #8a8a8a)",
+        "1px solid var(--nx-border, #8a8a8a)",
     );
     set_style_v(buf, intern, EDITOR_LIST, keys.box_sizing, "border-box");
     set_style_v(buf, intern, EDITOR_LIST, keys.z_index, "7");
@@ -870,9 +870,15 @@ fn paint_edit_overlay_body<I: StringIntern>(
                 intern,
                 id,
                 keys.background,
-                "var(--xve-accent, #217346)",
+                "var(--nx-accent, #217346)",
             );
-            set_style_v(buf, intern, id, keys.color, "var(--xve-on-accent, #fff)");
+            set_style_v(
+                buf,
+                intern,
+                id,
+                keys.color,
+                "var(--nx-accent-contrast, #fff)",
+            );
         }
         buf.set_text(id, intern.intern(name));
     }

@@ -159,6 +159,7 @@ impl PptxEditor {
         let bytes = save_pptx(&self.session.host, self.original.as_ref())?;
         self.original = Arc::from(bytes.clone());
         self.session.host.dirty_parts.clear();
+        self.session.host.notes_dirty.clear();
         self.session.host.structure_dirty = false;
         for slide in &mut self.session.host.slides {
             slide.layout_target = None;
@@ -264,6 +265,7 @@ mod tests {
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),
+            notes_dirty: Default::default(),
             structure_dirty: false,
         };
         PptxEditor::from_host(host)

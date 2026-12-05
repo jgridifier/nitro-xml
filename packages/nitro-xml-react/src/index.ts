@@ -4,6 +4,8 @@ export {
   type NitroViewerProps,
   type NitroViewerHandle,
   type NitroViewerMode,
+  type NitroRibbonConfig,
+  type NitroRibbonAddEntry,
   type NitroTheme,
   type NitroSpellchecker,
   type NitroSelection,

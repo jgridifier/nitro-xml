@@ -1,0 +1,46 @@
+{
+  "name": "@nitro-xml/svelte",
+  "version": "0.3.0",
+  "description": "SSR-safe Svelte 5 <NitroViewer> for Nitro XML (xlsx/docx/pptx).",
+  "license": "MIT",
+  "author": "Nitro XML contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jgridifier/nitro-xml.git",
+    "directory": "packages/nitro-xml-svelte"
+  },
+  "homepage": "https://jgridifier.github.io/nitro-xml/",
+  "bugs": {
+    "url": "https://github.com/jgridifier/nitro-xml/issues"
+  },
+  "keywords": ["nitro-xml", "svelte", "sveltekit", "ooxml", "xlsx", "docx", "pptx", "wasm"],
+  "type": "module",
+  "svelte": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "svelte": "./src/index.js",
+      "default": "./src/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["src", "README.md", "LICENSE"],
+  "sideEffects": ["*.svelte"],
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "peerDependencies": {
+    "svelte": "^5.0.0"
+  },
+  "devDependencies": {
+    "svelte": "^5.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.mjs"
+  },
+  "dependencies": {
+    "nitro-xml": "^0.3.0"
+  }
+}

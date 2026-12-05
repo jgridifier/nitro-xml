@@ -1120,4 +1120,31 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn catches_chart_of_a_deleted_sheet_saved_or_dropped_silently() {
+        // Catches: deleting a sheet leaving its chart behind to be written against a missing sheet
+        // (or skipped on save without a word), and undo of the delete not bringing the chart back.
+        let (mut s, original) = session_with_table();
+        s.apply_raw("addSheet", json!({ "name": "Other" }))
+            .expect("add");
+        insert(&mut s, "AE51:AG53", "column");
+        s.apply_raw("addSheet", json!({ "name": "Third" }))
+            .expect("add");
+        s.apply_raw("deleteSheet", json!({ "index": 0 }))
+            .expect("delete the charted sheet");
+        assert!(s.host().charts.is_empty(), "the chart goes with its sheet");
+        let bytes = s.save(&original).expect("save after the delete");
+        assert!(Package::open(&bytes)
+            .expect("reopen")
+            .part_names()
+            .all(|n| !n.starts_with("xl/charts/")));
+        undo(&mut s);
+        assert_eq!(s.host().charts.len(), 1);
+        let bytes = s.save(&original).expect("save after undo");
+        assert!(Package::open(&bytes)
+            .expect("reopen")
+            .part_names()
+            .any(|n| n.starts_with("xl/charts/chart")));
+    }
 }

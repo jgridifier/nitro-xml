@@ -70,6 +70,16 @@ const selectRange = async (page, c0, r0, c1, r1, ref) => {
 	);
 };
 
+/** Select `ref` through the host `select` action and wait until the engine reports it. */
+const selectRef = async (page, ref) => {
+	await inEl(page, 'xlsx', (el, sr, r) => el.shellAction('select', r), ref);
+	await page.waitForFunction(
+		async (want) => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? '') === want,
+		ref,
+		{ timeout: TIMEOUT, polling: 'raf' },
+	);
+};
+
 const charts = (page) =>
 	inEl(page, 'xlsx', (el, sr) =>
 		[...sr.querySelectorAll('.xg-chart')].map((c) => {
@@ -224,14 +234,13 @@ const CHECKS = [
 		// Catches: Insert Chart on an empty selection or an all-text range charting nothing silently (no message, no coded
 		// `error` event), or inserting an empty chart object.
 		fn: async (page) => {
+			// The empty block sits off screen, so both refusals select through the host `select` action, never the mouse.
 			const cases = [
-				[[30, 30, 31, 31], 'AE31:AF32', 'chart_empty_selection'],
-				[[0, 1, 0, 4], 'A2:A5', 'chart_no_numeric_series'],
+				['AE31:AF32', 'chart_empty_selection'],
+				['A2:A5', 'chart_no_numeric_series'],
 			];
-			for (const [[c0, r0, c1, r1], ref, code] of cases) {
-				await selectRange(page, c0, r0, c1, r1, ref).catch(async () => {
-					await inEl(page, 'xlsx', (el, sr, r) => el.shellAction('select', r), ref);
-				});
+			for (const [ref, code] of cases) {
+				await selectRef(page, ref);
 				await insertChart(page, 'Column');
 				const err = await page.waitForFunction((want) => window.__errors.find((e) => e.code === want) || false, code, { timeout: TIMEOUT, polling: 'raf' }).then((h) => h.jsonValue());
 				if (!err.message) return `${code}: error has no message`;

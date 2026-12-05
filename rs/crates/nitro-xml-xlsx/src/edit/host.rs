@@ -549,8 +549,6 @@ impl XlsxHost {
             "allFormulasStale": self.all_formulas_stale,
             "dirtyPrecedents": self.dirty_precedents.iter().map(|(s, r, c)| json!([s, r, c])).collect::<Vec<_>>(),
             "stale": stale_map,
-            "charts": self.charts_json(),
-            "nextChartId": self.next_chart_id,
             "axisShifts": self.axis_shifts.iter().map(|rec| json!({
                 "sheet": rec.sheet,
                 "row": rec.row,
@@ -749,6 +747,8 @@ impl XlsxHost {
             "allFormulasStale": self.all_formulas_stale,
             "dirtyPrecedents": self.dirty_precedents.iter().map(|(s, r, c)| json!([s, r, c])).collect::<Vec<_>>(),
             "stale": stale_map,
+            "charts": self.charts_json(),
+            "nextChartId": self.next_chart_id,
             "axisShifts": self.axis_shifts.iter().map(|rec| json!({
                 "sheet": rec.sheet,
                 "row": rec.row,
@@ -1118,7 +1118,8 @@ impl EditHost for XlsxHost {
             } else if kind == Some("cells") {
                 let _ = self.apply_cells_scope_json(&v);
             } else {
-                let _ = self.apply_state_json(&v);
+                let r = self.apply_state_json(&v);
+                eprintln!("DBG restore {r:?}");
             }
         }
     }

@@ -34,18 +34,25 @@ pub(super) fn gather(
     sheet_sources: &HashMap<String, String>,
 ) -> Result<HashMap<usize, SheetSource>, String> {
     let mut out = HashMap::new();
-    for index in host
-        .charts
-        .iter()
-        .filter_map(|c| host.sheet_index_by_id(c.sheet_id))
-        .collect::<HashSet<_>>()
-    {
-        let Some(part) = host.sheets.get(index).and_then(|s| s.part_name.clone()) else {
+    let mut indexes = HashSet::new();
+    for chart in &host.charts {
+        // Deleting a sheet removes its charts, so a chart always has a sheet; never drop one silently.
+        let index = host.sheet_index_by_id(chart.sheet_id).ok_or_else(|| {
+            format!(
+                "chart {} belongs to a sheet that no longer exists",
+                chart.id
+            )
+        })?;
+        indexes.insert(index);
+    }
+    for index in indexes {
+        // A sheet added this session has no part in the source package, hence nothing to carry.
+        let Some(part) = host.sheets[index].part_name.clone() else {
             continue;
         };
-        let Some(xml) = sheet_sources.get(&part) else {
-            continue;
-        };
+        let xml = sheet_sources.get(&part).ok_or_else(|| {
+            format!("sheet part {part} is missing from the package; its charts cannot be saved")
+        })?;
         let sheet_rels = owned_rels(package, &part)?;
         let drawing = match drawing_rid(xml) {
             Some(rid) => {

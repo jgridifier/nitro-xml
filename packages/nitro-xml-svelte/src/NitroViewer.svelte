@@ -10,6 +10,7 @@
     theme,
     spellcheck = true,
     spellchecker,
+    gridlines,
     mode = "embedded",
     onReady,
     onProgress,
@@ -123,6 +124,12 @@
     element._spellRefresh?.();
   });
   $effect(() => {
+    const g = gridlines;
+    if (!element) return;
+    if (g === "show" || g === "hide") element.setAttribute("gridlines", g);
+    else element.removeAttribute("gridlines");
+  });
+  $effect(() => {
     const checker = spellchecker;
     if (!element) return;
     element.spellchecker = checker;
@@ -177,6 +184,7 @@
       if (theme !== undefined) el.theme = theme;
       if (spellcheck === false) el.setAttribute("spellcheck", "false");
       if (spellchecker) el.spellchecker = spellchecker;
+      if (gridlines === "show" || gridlines === "hide") el.setAttribute("gridlines", gridlines);
       // Keep the element's own :host display; forcing block collapses the viewport (#598).
       el.style.height = "100%";
       el.style.minHeight = "320px";

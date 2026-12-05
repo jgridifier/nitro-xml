@@ -76,7 +76,7 @@ export function mountOffice(o) {
   const testId = (x) => "ribbon-command-" + (x.tid || x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.gal ? " gal g-" + x.gal : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m || x.cb ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
   const panel = (name) =>
     tabsSpec[name]
       .map(
@@ -173,7 +173,8 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
       sc.scrollTop = Math.max(0, frac * sc.scrollHeight - sc.clientHeight / 2);
     }
-    return r;
+    // xlsx: keep a ribbon / status-bar zoom as that sheet's zoomScale (saved when editable).
+    return o.format === "xlsx" && /^zoom-(in|out|set)$/.test(op) ? (await el.shellAction("zoom-save", ""), r) : r;
   };
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
@@ -262,6 +263,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       else if (it.v) on = it.v === view;
       b.disabled = dis;
       if (it.p) b.setAttribute("aria-pressed", String(on));
+      if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
     // Word's Styles gallery follows the caret paragraph's style (#928); the Rust chrome carries it.
     if (full && o.format === "docx") markCurrentStyle(root, byKey, q("[data-pstyle]")?.dataset.pstyle ?? null);

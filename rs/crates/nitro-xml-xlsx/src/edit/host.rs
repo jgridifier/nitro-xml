@@ -1198,6 +1198,9 @@ fn view_to_snap(view: &SheetView) -> Value {
     if let Some(show) = view.show_formulas {
         m.insert("showFormulas".into(), Value::Bool(show));
     }
+    if let Some(id) = view.grid_color_id {
+        m.insert("gridColorId".into(), json!(id));
+    }
     Value::Object(m)
 }
 
@@ -1239,6 +1242,10 @@ fn view_from_snap(v: &Value) -> Result<SheetView, String> {
     if let Some(show) = obj.get("showFormulas").and_then(|x| x.as_bool()) {
         view.show_formulas = Some(show);
     }
+    view.grid_color_id = obj
+        .get("gridColorId")
+        .and_then(|x| x.as_u64())
+        .map(|n| n as u32);
     Ok(view)
 }
 

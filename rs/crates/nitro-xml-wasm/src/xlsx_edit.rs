@@ -242,6 +242,92 @@ impl XlsxState {
         }
     }
 
+    /// An explicit gridlines / headings edit supersedes the host `gridlines` / `headings`
+    /// options: the sheet's state becomes what is on screen, so the toggle flips what the user sees.
+    fn adopt_view_overrides(&mut self, sheet: u32) {
+        let (grid, heads) = (self.gridlines.take(), self.headings.take());
+        if let Some(host_sh) = self
+            .edit
+            .as_mut()
+            .and_then(|e| e.host_mut().sheets.get_mut(sheet as usize))
+        {
+            if let Some(v) = grid {
+                host_sh.view.show_grid_lines = v;
+            }
+            if let Some(v) = heads {
+                host_sh.view.show_headers = v;
+            }
+        }
+    }
+
+    /// Remember the shell zoom as the active sheet's `zoomScale`: kept per sheet for the session
+    /// and, in an editable viewer, saved (the sheet is rewritten with it). No history entry, as
+    /// in Excel where zoom is not an undo step.
+    pub fn persist_zoom(&mut self, bytes: &[u8], read_only: bool) -> Result<(), String> {
+        let Some(zoom) = self.zoom_pct else {
+            return Ok(());
+        };
+        let sheet = self.active as u32;
+        if read_only {
+            if let Some(sh) = self.sheet_mut(self.active) {
+                sh.view.zoom = zoom;
+            }
+            return Ok(());
+        }
+        if self
+            .sheet_ref(self.active)
+            .is_none_or(|s| s.view.zoom == zoom)
+        {
+            return Ok(());
+        }
+        self.ensure_edit(bytes)?;
+        if let Some(host_sh) = self
+            .edit
+            .as_mut()
+            .and_then(|e| e.host_mut().sheets.get_mut(sheet as usize))
+        {
+            host_sh.view.zoom = zoom;
+        }
+        if let Some(e) = self.edit.as_mut() {
+            e.host_mut().dirty_sheets.insert(sheet);
+        }
+        self.sync_view_flags_from_edit(sheet);
+        Ok(())
+    }
+
+    /// Copy one sheet's gridlines / headings flags host → viewer (View > Show) without touching
+    /// the viewer's selection or scroll, so the next paint reflects the toggle.
+    fn sync_view_flags_from_edit(&mut self, sheet: u32) {
+        if self.grid_in_host {
+            return;
+        }
+        let Some(edit) = self.edit.as_ref() else {
+            return;
+        };
+        let Some(host_sh) = edit.host().sheets.get(sheet as usize) else {
+            self.sync_model_from_edit();
+            return;
+        };
+        let v = &host_sh.view;
+        let (grid, headers, formulas, color, zoom) = (
+            v.show_grid_lines,
+            v.show_headers,
+            v.show_formulas,
+            v.grid_color_id,
+            v.zoom,
+        );
+        match self.sheets.get_mut(sheet as usize) {
+            Some(Some(sh)) => {
+                sh.view.show_grid_lines = grid;
+                sh.view.show_headers = headers;
+                sh.view.show_formulas = formulas;
+                sh.view.grid_color_id = color;
+                sh.view.zoom = zoom;
+            }
+            _ => self.sync_model_from_edit(),
+        }
+    }
+
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
     fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
         let Some(edit) = self.edit.as_ref() else {
@@ -345,6 +431,9 @@ impl XlsxState {
                     .and_then(|s| s.view.selection.clone())
             })
             .flatten();
+        if matches!(id, "view.gridlines" | "view.headings") {
+            self.adopt_view_overrides(target.sheet);
+        }
         let edit = self
             .edit
             .as_mut()
@@ -363,6 +452,8 @@ impl XlsxState {
                         sheet.view.selection = Some(sel);
                     }
                 }
+            } else if id.starts_with("view.") {
+                self.sync_view_flags_from_edit(target.sheet);
             } else if id.starts_with("home.cf-") {
                 self.sync_conditional_formats_from_edit(target.sheet);
             } else if matches!(
@@ -445,6 +536,10 @@ impl XlsxState {
         if is_chrome_id(&command) {
             return self.dispatch_chrome(&command);
         }
+        if command == "setSheetView" {
+            let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            self.adopt_view_overrides(sheet);
+        }
         let edit = self
             .edit
             .as_mut()
@@ -489,6 +584,9 @@ impl XlsxState {
             if structure {
                 self.adopt_host_active_sheet();
             }
+        } else if command == "setSheetView" {
+            let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            self.sync_view_flags_from_edit(sheet);
         } else if matches!(command.as_str(), "setCellInput" | "setCellValue") {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let row = args.get("row").and_then(|x| x.as_u64()).unwrap_or(0) as u32;

@@ -61,6 +61,10 @@ export type NitroViewerProps = {
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   /** Spelling squiggles in the Word editor. `false` turns them off and never loads the dictionary. Default on. */
   spellcheck?: boolean;
+  /** Excel sheets: `"hide"` paints no gridlines, `"show"` forces them on; unset follows each sheet's View setting. View-only (never saved); toggles live. */
+  gridlines?: "show" | "hide";
+  /** Excel sheets: `"hide"` paints no row/column headings, `"show"` forces them on; unset follows each sheet's View setting. View-only (never saved); toggles live. */
+  headings?: "show" | "hide";
   /** Host checker (replaces the built-in en-US dictionary): `check(words, lang)` returns the misspelled words. */
   spellchecker?: NitroSpellchecker;
   /** Fired after open + first paint attempt with the host element. */
@@ -222,6 +226,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       fetch: fetchHook,
       spellcheck,
       spellchecker,
+      gridlines,
+      headings,
       onReady,
       onProgress,
       onLoad,
@@ -261,6 +267,10 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const onSpellAddRef = useRef(onSpellAdd);
     const spellcheckRef = useRef(spellcheck);
     const spellcheckerRef = useRef(spellchecker);
+    const gridlinesRef = useRef(gridlines);
+    gridlinesRef.current = gridlines;
+    const headingsRef = useRef(headings);
+    headingsRef.current = headings;
     onSpellAddRef.current = onSpellAdd;
     spellcheckRef.current = spellcheck;
     spellcheckerRef.current = spellchecker;
@@ -371,6 +381,18 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       (el as NitroEl & { _spellRefresh?: () => void })._spellRefresh?.();
     }, [spellcheck]);
     useEffect(() => {
+      const el = elRef.current;
+      if (!el) return;
+      if (gridlines === "show" || gridlines === "hide") el.setAttribute("gridlines", gridlines);
+      else el.removeAttribute("gridlines");
+    }, [gridlines]);
+    useEffect(() => {
+      const el = elRef.current;
+      if (!el) return;
+      if (headings === "show" || headings === "hide") el.setAttribute("headings", headings);
+      else el.removeAttribute("headings");
+    }, [headings]);
+    useEffect(() => {
       const el = elRef.current as (NitroEl & { _spellRefresh?: () => void }) | null;
       if (!el) return;
       el.spellchecker = spellchecker;
@@ -438,6 +460,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.setAttribute("readonly", editableRef.current ? "false" : "true");
         if (themeRef.current !== undefined) (el as NitroEl).theme = themeRef.current;
         if (spellcheckRef.current === false) el.setAttribute("spellcheck", "false");
+        if (gridlinesRef.current === "show" || gridlinesRef.current === "hide") el.setAttribute("gridlines", gridlinesRef.current);
+        if (headingsRef.current === "show" || headingsRef.current === "hide") el.setAttribute("headings", headingsRef.current);
         if (spellcheckerRef.current) (el as NitroEl).spellchecker = spellcheckerRef.current;
         // Keep the element's own :host display (flex column for the editors);
         // forcing block collapses the .v viewport to height 0 (#598).

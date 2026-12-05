@@ -94,6 +94,10 @@ export const NitroViewer = defineComponent({
     spellcheck: { type: Boolean, default: true },
     // Host checker replacing the built-in en-US dictionary.
     spellchecker: { type: Object as PropType<NitroSpellchecker>, default: undefined },
+    // Excel sheets: "hide" paints no gridlines, "show" forces them on; unset follows each sheet's View setting. View-only.
+    gridlines: { type: String as PropType<"show" | "hide">, default: undefined },
+    // Excel sheets: "hide" paints no row/column headings, "show" forces them on; unset follows each sheet's View setting. View-only.
+    headings: { type: String as PropType<"show" | "hide">, default: undefined },
   },
   emits: [
     "ready", "progress", "load", "slide-show", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change", "highlight-click",
@@ -148,6 +152,8 @@ export const NitroViewer = defineComponent({
         if (props.theme !== undefined) node.theme = props.theme;
         if (!props.spellcheck) node.setAttribute("spellcheck", "false");
         if (props.spellchecker) node.spellchecker = props.spellchecker;
+        if (props.gridlines === "show" || props.gridlines === "hide") node.setAttribute("gridlines", props.gridlines);
+        if (props.headings === "show" || props.headings === "hide") node.setAttribute("headings", props.headings);
         node.style.height = "100%";
         node.style.minHeight = "320px";
         node.addEventListener("nitro-progress", (ev) => emit("progress", (ev as CustomEvent).detail));
@@ -190,6 +196,16 @@ export const NitroViewer = defineComponent({
       if (v === false) el.setAttribute("spellcheck", "false");
       else el.removeAttribute("spellcheck");
       el._spellRefresh?.();
+    });
+    watch(() => props.gridlines, (v) => {
+      if (!el) return;
+      if (v === "show" || v === "hide") el.setAttribute("gridlines", v);
+      else el.removeAttribute("gridlines");
+    });
+    watch(() => props.headings, (v) => {
+      if (!el) return;
+      if (v === "show" || v === "hide") el.setAttribute("headings", v);
+      else el.removeAttribute("headings");
     });
     watch(() => props.spellchecker, (v) => {
       if (!el) return;

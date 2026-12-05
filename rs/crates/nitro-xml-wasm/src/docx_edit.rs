@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Wasm glue for the docx editor session: open, chrome commands, headless edits, save.
 
-use nitro_xml_docx::edit::host::DocxHost;
+use nitro_xml_docx::edit::host::{cell_paragraph, find_cell_paragraph, CellPath, DocxHost};
 use nitro_xml_docx::edit::range_format::{format_text_range, range_all_have};
 use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
 use nitro_xml_docx::{save_docx, DocxEditor};
@@ -221,6 +221,7 @@ impl DocxState {
             .is_some_and(|e| paragraph_list(&e.session.host, bi).is_some());
         let prev_para = |s: &Self| s.paragraph_before(bi);
         let next_para = |s: &Self| s.paragraph_after(bi);
+
         let (kind, spec, caret): (&str, Option<serde_json::Value>, (usize, usize)) = match key {
             "ArrowLeft" => {
                 let to = if off > 0 {
@@ -373,7 +374,7 @@ impl DocxState {
     fn block_id(&self, bi: usize) -> String {
         self.edit
             .as_ref()
-            .and_then(|e| e.session.host.blocks.get(bi))
+            .and_then(|e| e.session.host.block_at(bi))
             .and_then(|b| b.get("id"))
             .and_then(|v| v.as_str())
             .unwrap_or("")
@@ -383,24 +384,39 @@ impl DocxState {
     fn is_paragraph(&self, bi: usize) -> bool {
         self.edit
             .as_ref()
-            .and_then(|e| e.session.host.blocks.get(bi))
+            .and_then(|e| e.session.host.block_at(bi))
             .and_then(|b| b.get("type"))
             .and_then(|t| t.as_str())
             == Some("paragraph")
     }
 
+    /// The paragraph before `bi` in the same story: the one above a top-level paragraph, the
+    /// previous paragraph of the same table cell. Never crosses a cell edge (Word's Backspace at
+    /// the start of a cell does nothing).
     fn paragraph_before(&self, bi: usize) -> Option<usize> {
+        let host = &self.edit.as_ref()?.session.host;
+        if let Some(path) = host.cell_path(bi) {
+            let prev = path.para.checked_sub(1)?;
+            return host.cell_index(CellPath { para: prev, ..path });
+        }
         (bi > 0 && self.is_paragraph(bi - 1)).then(|| bi - 1)
     }
 
     fn paragraph_after(&self, bi: usize) -> Option<usize> {
+        let host = &self.edit.as_ref()?.session.host;
+        if let Some(path) = host.cell_path(bi) {
+            return host.cell_index(CellPath {
+                para: path.para + 1,
+                ..path
+            });
+        }
         self.is_paragraph(bi + 1).then_some(bi + 1)
     }
 
     fn paragraph_len(&self, bi: usize) -> usize {
         self.edit
             .as_ref()
-            .and_then(|e| e.session.host.blocks.get(bi))
+            .and_then(|e| e.session.host.block_at(bi))
             .map(paragraph_text)
             .map(|t| t.len())
             .unwrap_or(0)
@@ -410,18 +426,21 @@ impl DocxState {
     /// id after undo/redo or structure edits, and falls back to the first paragraph.
     pub(crate) fn caret_paragraph(&mut self) -> Option<(usize, usize, String)> {
         let edit = self.edit.as_mut()?;
-        let blocks = &edit.session.host.blocks;
+        let host = &edit.session.host;
         let c = &edit.print.caret;
         let by_id = (!c.block_id.is_empty())
             .then(|| {
-                blocks
+                host.blocks
                     .iter()
                     .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(c.block_id.as_str()))
+                    .or_else(|| {
+                        host.find_cell_paragraph(&c.block_id)
+                            .and_then(|p| host.cell_index(p))
+                    })
             })
             .flatten();
         let is_para = |i: usize| {
-            blocks
-                .get(i)
+            host.block_at(i)
                 .and_then(|b| b.get("type"))
                 .and_then(|t| t.as_str())
                 == Some("paragraph")
@@ -429,8 +448,8 @@ impl DocxState {
         let bi = by_id
             .filter(|&i| is_para(i))
             .or_else(|| is_para(c.block_index).then_some(c.block_index))
-            .or_else(|| (0..blocks.len()).find(|&i| is_para(i)))?;
-        let text = paragraph_text(&blocks[bi]);
+            .or_else(|| (0..host.blocks.len()).find(|&i| is_para(i)))?;
+        let text = paragraph_text(host.block_at(bi)?);
         let mut off = c.offset.min(text.len());
         while !text.is_char_boundary(off) {
             off -= 1;
@@ -450,7 +469,19 @@ impl DocxState {
     fn view_block_id(&self, bi: usize) -> String {
         let edit_len = self.edit.as_ref().map(|e| e.session.host.blocks.len());
         if edit_len == Some(self.session.model.blocks.len()) {
-            if let Some(id) = self
+            if let Some(path) = self
+                .edit
+                .as_ref()
+                .and_then(|e| e.session.host.cell_path(bi))
+            {
+                // The view is re-read from the saved bytes, so it numbers cell paragraphs afresh.
+                if let Some(id) = cell_paragraph(&self.session.model.blocks, path)
+                    .and_then(|b| b.get("id"))
+                    .and_then(|v| v.as_str())
+                {
+                    return id.to_owned();
+                }
+            } else if let Some(id) = self
                 .session
                 .model
                 .blocks
@@ -466,8 +497,9 @@ impl DocxState {
 
     pub(crate) fn block_index_from_view(&self, bid: &str) -> Option<usize> {
         let edit = self.edit.as_ref()?;
+        let host = &edit.session.host;
         let is_para = |b: &Value| b.get("type").and_then(|t| t.as_str()) == Some("paragraph");
-        if self.session.model.blocks.len() == edit.session.host.blocks.len() {
+        if self.session.model.blocks.len() == host.blocks.len() {
             if let Some(bi) = self
                 .session
                 .model
@@ -475,16 +507,24 @@ impl DocxState {
                 .iter()
                 .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid) && is_para(b))
             {
-                if edit.session.host.blocks.get(bi).is_some_and(is_para) {
+                if host.blocks.get(bi).is_some_and(is_para) {
                     return Some(bi);
                 }
             }
+            // A cell paragraph: the view and the host agree on where it sits in the table.
+            if let Some(path) = find_cell_paragraph(&self.session.model.blocks, bid) {
+                if cell_paragraph(&host.blocks, path).is_some() {
+                    return host.cell_index(path);
+                }
+            }
         }
-        edit.session
-            .host
-            .blocks
+        host.blocks
             .iter()
             .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(bid) && is_para(b))
+            .or_else(|| {
+                host.find_cell_paragraph(bid)
+                    .and_then(|p| host.cell_index(p))
+            })
     }
 
     /// `[block id, chars before the caret, chars in the paragraph]` for the loader's caret overlay.
@@ -501,7 +541,7 @@ impl DocxState {
     pub fn caret_runs_json(&mut self) -> Option<Vec<usize>> {
         let (bi, _, _) = self.caret_paragraph()?;
         let edit = self.edit.as_ref()?;
-        let block = edit.session.host.blocks.get(bi)?;
+        let block = edit.session.host.block_at(bi)?;
         Some(crate::docx::paragraph_run_lens(block))
     }
 
@@ -520,7 +560,10 @@ impl DocxState {
         let Some(edit) = self.edit.as_ref() else {
             return false;
         };
-        let text = paragraph_text(&edit.session.host.blocks[bi]);
+        let Some(block) = edit.session.host.block_at(bi) else {
+            return false;
+        };
+        let text = paragraph_text(block);
         let n = text.chars().count();
         let chars = shown_before
             .saturating_sub(shown_total.saturating_sub(n))
@@ -539,7 +582,7 @@ impl DocxState {
     fn view_to_block(&self, bid: &str, shown: usize, total: usize) -> Option<(usize, usize)> {
         let bi = self.block_index_from_view(bid)?;
         let edit = self.edit.as_ref()?;
-        let text = paragraph_text(&edit.session.host.blocks[bi]);
+        let text = paragraph_text(edit.session.host.block_at(bi)?);
         let n = text.chars().count();
         let chars = shown.saturating_sub(total.saturating_sub(n)).min(n);
         let off = text
@@ -570,6 +613,12 @@ impl DocxState {
             return self.caret_json(); // collapsed — nothing to delete
         }
         self.typing = None;
+        let blocks = self.edit.as_ref()?.session.host.blocks.len();
+        if bi_from != bi_to && bi_to >= blocks {
+            // A selection that ends inside a table cell: joining across the cell edge is not
+            // modelled, so nothing is deleted rather than half of it.
+            return None;
+        }
         if bi_from == bi_to {
             // Single paragraph: one deleteText step.
             let spec = serde_json::json!({
@@ -644,15 +693,26 @@ impl DocxState {
         }
         self.typing = None;
         let edit = self.edit.as_mut()?;
+        if bi_from != bi_to && bi_to >= edit.session.host.blocks.len() {
+            return None; // a selection ending in a table cell: not modelled
+        }
         edit.session
             .batch(format!("toggle {key}"), |host: &mut DocxHost| {
                 // Slice of each paragraph inside the selection (non-paragraphs are skipped).
                 let mut slices = Vec::new();
-                for bi in bi_from..=bi_to.min(host.blocks.len().saturating_sub(1)) {
-                    if host.blocks[bi].get("type").and_then(|t| t.as_str()) != Some("paragraph") {
+                let last = if bi_from == bi_to {
+                    bi_to
+                } else {
+                    bi_to.min(host.blocks.len().saturating_sub(1))
+                };
+                for bi in bi_from..=last {
+                    let Some(block) = host.block_at(bi) else {
+                        continue;
+                    };
+                    if block.get("type").and_then(|t| t.as_str()) != Some("paragraph") {
                         continue;
                     }
-                    let len = paragraph_text(&host.blocks[bi]).len();
+                    let len = paragraph_text(block).len();
                     let a = if bi == bi_from { off_from.min(len) } else { 0 };
                     let b = if bi == bi_to { off_to.min(len) } else { len };
                     if a < b {
@@ -1326,6 +1386,73 @@ mod tests {
 
     fn can_undo(state: &DocxState) -> bool {
         state.edit.as_ref().expect("edit").session.can_undo()
+    }
+
+    /// First table block and the text of each of its cells (first paragraph).
+    fn table_cells(state: &DocxState) -> (usize, Vec<Vec<String>>) {
+        let blocks = &state.edit.as_ref().expect("edit").session.host.blocks;
+        let ti = blocks
+            .iter()
+            .position(|b| b["type"] == "table")
+            .expect("fixture has a table");
+        let rows = blocks[ti]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| paragraph_text(&c["paragraphs"][0]))
+                    .collect()
+            })
+            .collect();
+        (ti, rows)
+    }
+
+    fn cell_pid(state: &DocxState, row: usize, col: usize) -> String {
+        let (ti, _) = table_cells(state);
+        state.edit.as_ref().unwrap().session.host.blocks[ti]["rows"][row][col]["paragraphs"][0]
+            ["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn catches_cell_click_leaving_the_caret_in_the_previous_paragraph() {
+        // Catches: #522, a pointer hit on a table-cell paragraph found no block (only top-level
+        // paragraphs were searched), so the caret stayed put and typing went into the old paragraph.
+        let mut state = doc_state();
+        let (_, before) = table_cells(&state);
+        let pid = cell_pid(&state, 0, 1);
+        let n = before[0][1].chars().count();
+        assert!(
+            state.set_caret_from_view(&pid, n, n),
+            "hit on a cell paragraph must place the caret"
+        );
+        let k = state.caret_json().expect("caret");
+        assert_eq!(
+            k[0],
+            pid.as_str(),
+            "caret is reported in the cell paragraph"
+        );
+        type_keys(&mut state, &["Z", "Z"]);
+        let (_, after) = table_cells(&state);
+        assert_eq!(after[0][1], format!("{}ZZ", before[0][1]));
+        assert_eq!(after[0][0], before[0][0]);
+        assert_eq!(
+            para_texts(&state)[0],
+            "Page 1 seed=4",
+            "typing must not leak into body text"
+        );
+        assert_eq!(
+            done_len(&state),
+            1,
+            "typing in a cell coalesces into one undo step"
+        );
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(table_cells(&state).1, before);
     }
 
     #[test]

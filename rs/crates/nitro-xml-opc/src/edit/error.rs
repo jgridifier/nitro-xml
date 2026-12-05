@@ -16,9 +16,17 @@ pub enum EditError {
     /// Script JSON failed to parse or failed shape checks.
     InvalidScript { message: String },
     /// Transaction rolled back after a handler error.
-    Rollback { label: String, cause: String },
+    Rollback {
+        label: String,
+        cause: String,
+        /// Code of the refusal that caused the rollback, when it was one.
+        code: Option<&'static str>,
+    },
     /// Undo/redo requested while a transaction is open (upstream throws).
     NestedUndo,
+    /// The edit was understood but would be ambiguous or lossy, so nothing changed. `code` is the
+    /// stable machine-readable tag callers branch on (for example `table_merge_ambiguous`).
+    Refused { code: &'static str, message: String },
     /// Registry / host / internal failure.
     Other { message: String },
 }
@@ -30,9 +38,17 @@ impl EditError {
             Self::Unsupported { .. } | Self::UnknownCommand { .. } => "unsupported",
             Self::UnknownOp { .. } => "unknown_op",
             Self::InvalidScript { .. } => "invalid_edit_script",
-            Self::Rollback { .. } => "rollback",
+            Self::Rollback { code, .. } => code.unwrap_or("rollback"),
             Self::NestedUndo => "nested_undo",
+            Self::Refused { code, .. } => code,
             Self::Other { .. } => "edit_error",
+        }
+    }
+
+    pub fn refused(code: &'static str, message: impl Into<String>) -> Self {
+        Self::Refused {
+            code,
+            message: message.into(),
         }
     }
 
@@ -58,10 +74,11 @@ impl fmt::Display for EditError {
             ),
             Self::UnknownOp { op } => write!(f, "unknown edit op `{op}`"),
             Self::InvalidScript { message } => write!(f, "invalid edit script: {message}"),
-            Self::Rollback { label, cause } => {
+            Self::Rollback { label, cause, .. } => {
                 write!(f, "rolled back `{label}`: {cause}")
             }
             Self::NestedUndo => write!(f, "undo/redo while a transaction is open"),
+            Self::Refused { code, message } => write!(f, "{code}: {message}"),
             Self::Other { message } => write!(f, "{message}"),
         }
     }

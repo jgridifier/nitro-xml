@@ -280,7 +280,7 @@ impl DocxState {
     pub(crate) fn host_paragraph_runs(&self, bid: &str) -> Value {
         if let Some(edit) = self.edit.as_ref() {
             if let Some(bi) = self.block_index_from_view(bid) {
-                if let Some(block) = edit.session.host.blocks.get(bi) {
+                if let Some(block) = edit.session.host.block_at(bi) {
                     return serde_json::json!({ "runs": paragraph_run_lens(block) });
                 }
             }

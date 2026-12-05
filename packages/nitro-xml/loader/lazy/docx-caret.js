@@ -310,7 +310,10 @@ export function attach(el) {
     for (const l of linesOf()) {
       const r = l.getBoundingClientRect();
       if (!r.height) continue;
-      const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      // Vertical distance first; lines side by side (table cells) then go by horizontal distance.
+      const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+      const d = dy * 1000 + dx;
       if (d < bd) { bd = d; best = l; }
     }
     return best;

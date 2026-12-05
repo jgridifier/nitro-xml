@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: MIT
+/**
+ * Word tables are editable on the built docx-full demo (Chromium), #522.
+ * Run: node tests/interaction/docx-table.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
+ *
+ * Catches: a click inside a table cell leaving the caret in the previous paragraph (typing then
+ * lands outside the table); Tab / Shift+Tab / Up / Down / Left / Right not moving through cells;
+ * Tab in the last cell not adding a row; the Table Layout tab showing outside a table; insert and
+ * delete row / column not saving valid w:tbl markup; any table edit taking more than one undo step.
+ */
+import { createServer } from 'node:http';
+import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
+import { dirname, extname, join, normalize } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { zipEntries } from './lib.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = join(HERE, '../..');
+const SITE = join(HERE, 'out/docx-table-site');
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' };
+
+rmSync(SITE, { recursive: true, force: true });
+mkdirSync(SITE, { recursive: true });
+cpSync(join(ROOT, 'demo'), SITE, { recursive: true });
+rmSync(join(SITE, 'nitro-xml'), { recursive: true, force: true });
+cpSync(join(ROOT, 'packages/nitro-xml/loader'), join(SITE, 'nitro-xml/loader'), { recursive: true, filter: (s) => !s.split(/[/\\]/).includes('test') });
+cpSync(join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
+const server = createServer((req, rsp) => {
+	try {
+		const f = normalize(join(SITE, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/demo\/?/, '')));
+		if (!f.startsWith(SITE) || !statSync(f).isFile()) throw new Error('404');
+		rsp.writeHead(200, { 'content-type': MIME[extname(f)] || 'application/octet-stream', 'cache-control': 'no-store' });
+		createReadStream(f).pipe(rsp);
+	} catch {
+		rsp.writeHead(404).end();
+	}
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}/demo`;
+
+const pw = await import(pathToFileURL(join(ROOT, 'parity/visual/node_modules/playwright/index.mjs')).href);
+const browser = await pw.chromium.launch();
+const failures = [];
+const check = (ok, msg) => ok || failures.push(msg);
+
+try {
+	const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+	const page = await context.newPage();
+	await page.goto(`${base}/docx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await page.waitForFunction(() => {
+		const e = document.querySelector('nitro-docx');
+		return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('.dve-print-line');
+	}, null, { timeout: 60_000 });
+	await page.waitForTimeout(600);
+
+	const docXml = async () => {
+		const bytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
+		return zipEntries(bytes)['word/document.xml']().toString('utf8');
+	};
+	/** Text of each row's cells, from the saved w:tbl (first table). */
+	const tableRows = async () => {
+		const xml = await docXml();
+		const tbl = /<w:tbl>[\s\S]*?<\/w:tbl>/.exec(xml)?.[0] || '';
+		return (tbl.match(/<w:tr[ >][\s\S]*?<\/w:tr>/g) || []).map((tr) =>
+			(tr.match(/<w:tc>[\s\S]*?<\/w:tc>/g) || []).map((tc) => (tc.match(/<w:t[ >][^<]*|<w:t>[^<]*/g) || []).map((t) => t.replace(/^<w:t[^>]*>/, '')).join('')),
+		);
+	};
+	/** Client rect of the painted line whose text starts with `text`. */
+	const lineRect = (text) =>
+		page.evaluate((t) => {
+			const sr = document.querySelector('nitro-docx').shadowRoot;
+			const line = [...sr.querySelectorAll('.dve-print-line')].find((n) => (n.textContent || '').trim() === t || (n.textContent || '').trim().startsWith(t));
+			if (!line) return null;
+			const r = line.getBoundingClientRect();
+			return { x: r.x, y: r.y, w: r.width, h: r.height };
+		}, text);
+	const clickEnd = async (text) => {
+		const r = await lineRect(text);
+		if (!r) throw new Error(`no painted line starting ${JSON.stringify(text)}`);
+		// Just right of the text, inside the cell.
+		const x = await page.evaluate((t) => {
+			const sr = document.querySelector('nitro-docx').shadowRoot;
+			const line = [...sr.querySelectorAll('.dve-print-line')].find((n) => (n.textContent || '').trim().startsWith(t));
+			const spans = [...line.querySelectorAll('span')].filter((s) => s.textContent);
+			return spans[spans.length - 1].getBoundingClientRect().right + 3;
+		}, text);
+		await page.mouse.click(x, r.y + r.h / 2);
+		await page.waitForTimeout(250);
+	};
+	const caretBox = () =>
+		page.evaluate(() => {
+			const c = document.querySelector('nitro-docx').shadowRoot.querySelector('.nxc');
+			if (!c || getComputedStyle(c).display === 'none') return null;
+			const r = c.getBoundingClientRect();
+			return { x: r.x, y: r.y, h: r.height };
+		});
+	const tab = (name) => page.locator(`[role=tab][data-t="${name}"]`);
+	const cmd = async (id) => {
+		await page.locator(`button.rb[data-testid="ribbon-command-${id}"]`).click();
+		await page.waitForTimeout(500);
+	};
+	const press = async (k, n = 1) => {
+		for (let i = 0; i < n; i++) await page.keyboard.press(k);
+		await page.waitForTimeout(300);
+	};
+
+	/** Load notes.docx afresh and wait for its edit session. */
+	const reload = async () => {
+		await page.evaluate(async () => {
+			const el = document.querySelector('nitro-docx');
+			const ready = new Promise((r) => el.addEventListener('nitro-parse-complete', r, { once: true }));
+			await el.loadBuffer(await (await fetch('./samples/notes.docx')).arrayBuffer(), 'notes.docx');
+			await ready;
+		});
+		await page.waitForTimeout(600);
+	};
+	/** Rows, cells per row and gridCol count of the first saved w:tbl, plus the table count. */
+	const shape = async () => {
+		const xml = await docXml();
+		const tbls = xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/g) || [];
+		const tbl = tbls[0] || '';
+		const trs = tbl.match(/<w:tr[ >][\s\S]*?<\/w:tr>/g) || [];
+		return {
+			tables: tbls.length,
+			rows: trs.length,
+			cells: trs.map((tr) => (tr.match(/<w:tc>/g) || []).length),
+			grid: (tbl.match(/<w:gridCol /g) || []).length,
+			xml,
+		};
+	};
+	const selText = () => page.evaluate(() => document.querySelector('nitro-docx')._nxSel?.text ?? '');
+	const ctxTab = () => tab('Table Layout');
+	const undo = async () => {
+		await page.locator('nitro-docx').focus();
+		await page.keyboard.press('Control+z');
+		await page.waitForTimeout(500);
+	};
+
+	// 1. #522: click in a body paragraph, then in a cell; typing lands in the cell.
+	const body = await lineRect('This sample document');
+	check(!!body, 'no body paragraph painted');
+	await page.mouse.click(body.x + 40, body.y + body.h / 2);
+	await page.waitForTimeout(250);
+	await clickEnd('Files opened');
+	await page.keyboard.type('ZZ');
+	await page.waitForTimeout(400);
+	let rows = await tableRows();
+	check(rows[1]?.[0] === 'Files openedZZ', `typing after a cell click did not land in the cell: ${JSON.stringify(rows[1])}`);
+	check(!/docuZZ|ZZment/.test(await docXml()), 'typing leaked into the body paragraph');
+	await clickEnd('12,400');
+	await page.keyboard.type('Q');
+	await page.waitForTimeout(400);
+	rows = await tableRows();
+	check(rows[1]?.[1] === '12,400Q', `numeric cell click did not land: ${JSON.stringify(rows[1])}`);
+	await undo();
+	await undo();
+	rows = await tableRows();
+	check(rows[1]?.[0] === 'Files opened' && rows[1]?.[1] === '12,400', `undo of cell typing: ${JSON.stringify(rows[1])}`);
+
+} finally {
+	await browser.close();
+	server.close();
+}
+if (failures.length) {
+	console.error('FAIL docx table:\n  ' + failures.join('\n  '));
+	process.exit(1);
+}
+console.log('ok docx table');

@@ -158,9 +158,14 @@ impl<H: EditHost, Hist: HistoryHooks> EditSession<H, Hist> {
                 let step = self.open.take().expect("open step");
                 self.host.restore(&step.before);
                 self.history.on_rollback(&step.label);
+                let code = match &err {
+                    EditError::Refused { code, .. } => Some(*code),
+                    _ => None,
+                };
                 Err(EditError::Rollback {
                     label: step.label,
                     cause: err.to_string(),
+                    code,
                 })
             }
         }

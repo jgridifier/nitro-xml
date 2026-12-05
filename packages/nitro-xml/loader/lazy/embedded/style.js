@@ -13,6 +13,8 @@ export const CSS = `
 .nx-b svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .nx-b svg .a{stroke:var(--a)}
 .nx-l{display:none}
+.nx-b[data-hcmd]{white-space:nowrap}
+.nx-b[data-hcmd] .nx-l{display:inline}
 .nx-b:hover:not(:disabled){background:var(--hv)}
 .nx-b:active:not(:disabled){background:color-mix(in srgb,var(--fg) 16%,transparent)}
 .nx-b[aria-pressed=true]{background:color-mix(in srgb,var(--a) 16%,var(--bg));border-color:var(--a)}

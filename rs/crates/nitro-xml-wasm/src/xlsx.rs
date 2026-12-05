@@ -263,11 +263,8 @@ impl XlsxState {
 
     /// Scroll so `(row, col)` is fully visible (upstream `GridView.reveal` / `scrollToReveal`).
     pub fn scroll_to_cell(&mut self, row: u32, col: u32) {
-        let Some((metrics, header, frozen_rows, frozen_cols)) = self
-            .sheets
-            .get(self.active)
-            .and_then(|s| s.as_ref())
-            .map(|sheet| {
+        let Some((metrics, header, frozen_rows, frozen_cols)) =
+            self.sheet_ref(self.active).map(|sheet| {
                 let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
                 let header = header_sizes(sheet, &metrics, metrics.last_row);
                 let (frozen_rows, frozen_cols) = sheet
@@ -401,7 +398,7 @@ impl XlsxState {
     }
 
     fn current_cell_rect(&self) -> ViewportRect {
-        let Some(sheet) = self.sheets.get(self.active).and_then(|s| s.as_ref()) else {
+        let Some(sheet) = self.sheet_ref(self.active) else {
             return default_cell_rect();
         };
         let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
@@ -468,11 +465,8 @@ impl XlsxState {
     }
 
     pub fn viewport(&self) -> GridPaintViewport {
-        let sheet = self.sheets[self.active].as_ref();
-        let (frozen_rows, frozen_cols) = sheet
-            .and_then(|s| s.view.freeze.as_ref())
-            .map(|f| (f.rows, f.cols))
-            .unwrap_or((0, 0));
+        // The edit host owns the grid once it is open (`grid_in_host`), so ask for the live sheet.
+        let (frozen_rows, frozen_cols) = self.frozen_counts();
         GridPaintViewport {
             scroll_x: self.scroll_x,
             scroll_y: self.scroll_y,
@@ -959,10 +953,16 @@ impl XlsxState {
         }
         let active = self.active;
         let sheet = self.sheet_mut(active)?;
+        // Home is the first cell of the scrolling pane: below and right of the frozen band, as in Excel.
         let to = if end {
             last_used_cell(sheet)
         } else {
-            CellAddress { row: 0, col: 0 }
+            let (row, col) = sheet
+                .view
+                .freeze
+                .as_ref()
+                .map_or((0, 0), |f| (f.rows, f.cols));
+            CellAddress { row, col }
         };
         let next = if shift {
             let current = sheet
@@ -1070,6 +1070,20 @@ impl XlsxState {
         self.active_sheet().map_or((false, None), |s| {
             (s.view.show_formulas == Some(true), s.view.grid_color_id)
         })
+    }
+
+    /// Frozen `(rows, cols)` of the active sheet; `(0, 0)` when nothing is frozen.
+    pub fn frozen_counts(&self) -> (u32, u32) {
+        self.active_sheet()
+            .and_then(|s| s.view.freeze.as_ref())
+            .map_or((0, 0), |f| (f.rows, f.cols))
+    }
+
+    /// The active sheet has frozen rows or columns.
+    pub fn active_view_frozen(&self) -> bool {
+        self.active_sheet()
+            .and_then(|s| s.view.freeze.as_ref())
+            .is_some_and(|f| f.rows > 0 || f.cols > 0)
     }
 
     fn active_sheet(&self) -> Option<&ActiveWorksheet> {

@@ -41,6 +41,7 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
 | `onSpellAdd` | `(add: { word: string; words: string[] }) => void` | Add to Dictionary chosen; session-only in core, persist host-side |
+| `onCommand` | `(e: CustomEvent<{ id: string; format: string }>) => void` | Every command dispatch (ribbon, shortcut, `execCommand`); receives the event itself, cancelable with `preventDefault()` |
 | `onSlideShow` | `(detail: NitroSlideShowDetail) => void` | pptx only: a slide show started or ended |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
 | `class`, `style` | `string` | Applied to the host `<div>` |
@@ -60,4 +61,3 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `startSlideShow` | `(opts?: { from?: number }) => Promise<void>` | pptx only; other formats reject with `code: "unsupported_format"` |
 | `endSlideShow` | `() => Promise<void>` | pptx only; other formats reject with `code: "unsupported_format"` |
 
-Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).

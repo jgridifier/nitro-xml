@@ -42,6 +42,7 @@ pub mod style_parts;
 pub mod styles;
 pub mod tab_color;
 pub mod theme;
+pub mod validation;
 pub mod view;
 pub mod workbook;
 pub mod worksheet;

@@ -5,6 +5,7 @@
 pub mod borders;
 pub mod carried;
 pub mod cells;
+pub mod chart;
 pub mod fill;
 pub mod host;
 pub mod merge;
@@ -16,6 +17,7 @@ pub mod style_patch;
 
 pub use borders::register_border_commands;
 pub use cells::register_cell_commands;
+pub use chart::register_chart_commands;
 pub use fill::{fill_area, register_fill_commands};
 pub use host::XlsxHost;
 pub use merge::register_merge_commands;
@@ -135,6 +137,7 @@ fn open_xlsx_edit(
     register_shift_commands(&mut registry);
     register_shift_cells_commands(&mut registry);
     register_merge_commands(&mut registry);
+    register_chart_commands(&mut registry);
     Ok((EditSession::new(host, EditHistory::new()), registry, calc))
 }
 

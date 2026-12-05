@@ -320,6 +320,18 @@ export const QAT = [
   it("edit.redo", "redo", "Redo", "Redo (Ctrl+Y)"),
 ];
 
+/** Insert Chart gallery: clustered column and bar, line, pie over the selected range (#606). */
+export const CHART_TYPES = [
+  it("insert.chart-column", "chart", "Column", "Clustered column chart of the selected range"),
+  it("insert.chart-bar", "chart", "Bar", "Clustered bar chart of the selected range"),
+  it("insert.chart-line", "chart", "Line", "Line chart of the selected range"),
+  it("insert.chart-pie", "chart", "Pie", "Pie chart of the selected range"),
+];
+
+const XLSX_INSERT = [
+  { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: CHART_TYPES }] },
+];
+
 /** Conditional Formatting presets (`home.cf-*`): each writes a real `cfRule` over the selection. */
 export const CF_PRESETS = [
   // Highlight Cells Rules that prompt for their value. These are loader-handled
@@ -520,7 +532,7 @@ export function tabsFor(format, unit, edit) {
   }
   const tabs =
     format === "xlsx" && edit
-      ? { Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]] }
+      ? { Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]], Insert: XLSX_INSERT }
       : format === "pptx" && edit
         ? {
             Home: [editorClip, pptxSlides, pptxFont, pptxParagraph, drawing, arrange, find],

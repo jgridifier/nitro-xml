@@ -176,6 +176,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | cells.insert-columns | Insert Sheet Columns | — | no |
 | cells.insert-rows | Insert Sheet Rows | — | no |
 | cells.insert-split | Insert | — | no |
+| chart.delete | Delete Chart | — | no |
 | data.filter | Filter | — | no |
 | data.filter-clear | Clear | — | no |
 | data.filter-reapply | Reapply | — | no |
@@ -301,6 +302,10 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | home.underline-double | Double Underline | — | no |
 | home.unmerge | Unmerge Cells | — | no |
 | home.wrap-text | Wrap Text | — | no |
+| insert.chart-bar | Bar Chart | — | no |
+| insert.chart-column | Column Chart | — | no |
+| insert.chart-line | Line Chart | — | no |
+| insert.chart-pie | Pie Chart | — | no |
 | insert.link | Insert link | — | no |
 | insert.table | Create a table | — | no |
 | review.new-comment | New comment | — | no |

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Workbook writer (#68): dirty saves rebuild modeled parts; a clean host returns the original bytes.
 
+mod charts;
 mod dynamic_array;
 mod fragments;
 mod shared_strings;
@@ -12,7 +13,7 @@ mod styles;
 mod theme;
 mod workbook_part;
 mod worksheet;
-mod xml_out;
+pub(crate) mod xml_out;
 
 use std::collections::{HashMap, HashSet};
 
@@ -138,6 +139,10 @@ pub fn save_xlsx_with_options(
         for sheet in &host.sheets {
             for drawing in &sheet.drawings {
                 if let crate::model::DrawingObject::Chart { part_name, .. } = drawing {
+                    // Charts made this session have no part in the source package.
+                    if part_name.starts_with(crate::edit::chart::SESSION_PART_PREFIX) {
+                        continue;
+                    }
                     if let Some(text) = part_text(&mut package, Some(part_name))? {
                         if let Some(next) =
                             crate::edit::sheet_refs::rename_in_xml(&text, &host.sheet_renames)
@@ -149,6 +154,7 @@ pub fn save_xlsx_with_options(
             }
         }
     }
+    let chart_sources = charts::gather(&mut package, host, &sheet_sources)?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -249,6 +255,24 @@ pub fn save_xlsx_with_options(
         });
     }
 
+    let mut taken: HashSet<String> = source_parts.iter().cloned().collect();
+    taken.extend(claimed.iter().cloned());
+    taken.extend(plans.iter().map(|p| p.part.clone()));
+    let mut chart_plans: HashMap<usize, charts::SheetPlanCharts> = HashMap::new();
+    for chart in &host.charts {
+        let Some(index) = host.sheet_index_by_id(chart.sheet_id) else {
+            continue;
+        };
+        chart_plans.entry(index).or_insert_with(|| {
+            charts::plan(
+                chart_sources.get(&index),
+                &plans[index].part,
+                assigned[index].is_some(),
+                &mut taken,
+            )
+        });
+    }
+
     let render = |index: usize,
                   part: &str,
                   strings: &mut SharedStringTable,
@@ -274,6 +298,9 @@ pub fn save_xlsx_with_options(
                 shifts: &shifts,
                 dynamic_cm,
                 dynamic_used,
+                new_drawing_rid: chart_plans
+                    .get(&index)
+                    .and_then(|p| p.new_drawing_rid.as_deref()),
                 cf_ops: host
                     .cf_ops
                     .get(&host.sheets[index].sheet_id)
@@ -321,6 +348,21 @@ pub fn save_xlsx_with_options(
             state: states[index],
             rel_id,
         });
+    }
+
+    for (index, chart_plan) in chart_plans {
+        let sheet_charts: Vec<_> = host
+            .charts
+            .iter()
+            .filter(|c| host.sheet_index_by_id(c.sheet_id) == Some(index))
+            .collect();
+        charts::write(
+            &mut writer,
+            chart_plan,
+            &sheet_charts,
+            &host.sheets[index],
+            &mut taken,
+        )?;
     }
 
     let out_strings = strings_part

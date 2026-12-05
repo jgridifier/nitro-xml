@@ -10,7 +10,7 @@ metaKey: !!e.metaKey,
 });
 const p = (t) => (e) => {
 if (!el._d) return;
-const r = el._c.getBoundingClientRect();
+const r = el._pr();
 el._d.pushEvent({
 kind: EK.Pointer,
 time_ms: performance.now(),
@@ -65,7 +65,7 @@ t.addEventListener(
 (e) => {
 if (!el._d) return;
 el._wp && e.preventDefault();
-const r = el._c.getBoundingClientRect();
+const r = el._pr();
 el._d.pushEvent({
 kind: EK.Wheel,
 time_ms: performance.now(),

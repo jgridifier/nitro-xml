@@ -45,7 +45,7 @@ export function createThumbs(TAG = "nitro-pptx") {
       if (el.document) el.document.pushEvent({ kind: 6, time_ms: performance.now(), width: 640, height: 400, dpr: 1 });
       if (typeof el._tick === "function") el._tick();
       await tick(2);
-      const slide = el.shadowRoot && el.shadowRoot.querySelector(".dom > [aria-roledescription=slide]");
+      const slide = el.shadowRoot && el.shadowRoot.querySelector(".dom [aria-roledescription=slide]");
       if (slide && i >= 1) return slide;
     }
     return null;

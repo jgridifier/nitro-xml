@@ -1,0 +1,14 @@
+{
+  "name": "nitro-xml-vanilla-importmap-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "serve": "python3 -m http.server 4567 --bind 127.0.0.1 --directory ../..",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.48.0"
+  }
+}

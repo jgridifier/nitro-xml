@@ -14,6 +14,7 @@ import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { attachThumbDrag } from "./thumb-drag.js";
 import { armPlacement } from "./place.js";
+import { mountContextMenu } from "./ctxmenu.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
@@ -347,6 +348,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     sync();
   };
   const poll = setInterval(watch, 400);
+  const disposeCtx = edit && full ? mountContextMenu({ root, stage, el: o.el, format: o.format, act, ch, after: () => (track && track.touch(), sync()) }) : null;
   watch();
 
   if (o.format === "xlsx" && full) {
@@ -1080,6 +1082,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     ready: () => (over.hidden = true),
     destroy() {
       clearInterval(poll);
+      disposeCtx && disposeCtx();
       track && track.destroy();
       io && io.disconnect();
       thumbSize && thumbSize.disconnect();

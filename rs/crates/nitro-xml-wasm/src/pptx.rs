@@ -62,7 +62,11 @@ pub struct PptxState {
     /// Plain text captured by home.copy / home.cut for a later home.paste.
     pub(crate) text_clip: String,
     /// Shape or picture captured by home.copy. Paste inserts this, not just its text.
-    pub(crate) shape_clip: Option<nitro_xml_pptx::edit::host::EditableElement>,
+    pub(crate) shape_clip: Vec<nitro_xml_pptx::edit::host::EditableElement>,
+    /// How many 0.1in steps the next paste of `shape_clip` moves right and down (a cut starts at 0).
+    pub(crate) clip_nudge: u32,
+    /// The text box just placed by Insert > Text Box; it goes again if the user clicks away empty.
+    pub(crate) fresh_box: Option<String>,
     /// The deck is editable, so selections draw handles and drags commit.
     pub(crate) interactive: bool,
     pub(crate) drag: Option<crate::pptx_drag::Drag>,
@@ -114,7 +118,9 @@ impl PptxState {
             selected_ids: Vec::new(),
             edit: None,
             text_clip: String::new(),
-            shape_clip: None,
+            shape_clip: Vec::new(),
+            clip_nudge: 1,
+            fresh_box: None,
             interactive: false,
             drag: None,
             live: Vec::new(),

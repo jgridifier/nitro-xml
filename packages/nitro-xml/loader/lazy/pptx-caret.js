@@ -44,6 +44,9 @@ export function attach(el) {
   // Shift+click, or typing). A single click only selects the shape, so plain
   // Arrow keys fall through to the wasm nudge instead of moving the caret (#619).
   let editing = false;
+  // The viewer's input layer and the placement code ask this: true while keys act on text, false while a shape is selected.
+  el._nxPptxEditing = () => editing;
+  el._nxPptxEdit = (on) => { editing = !!on; };
   let anchor = null; // { shapeId, offset } — null = collapsed
   let caretK = null; // [shapeId, offset] from last Rust response
   let anchorK = null;
@@ -632,6 +635,17 @@ export function attach(el) {
       const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.length === 1;
       const isDelete = ev.key === "Backspace" || ev.key === "Delete";
       const isEnter = ev.key === "Enter";
+      // Delete / Backspace on a selected shape (not text editing) remove the shape, as the ribbon Delete does.
+      if (isDelete && !editing && !hasSelection && sr.querySelector(".pptx-sel")) {
+        preReplaceState = null;
+        try {
+          await el.shellAction("cmd", "home.delete");
+        } catch (err) {
+          el._fail && el._fail(err);
+          return { handled: false };
+        }
+        return { handled: true };
+      }
       if (isTyping || isDelete || isEnter) editing = true; // typing into a shape enters text edit
       const isUndo = !ev.shiftKey && (ev.ctrlKey || ev.metaKey) && (ev.key === "z" || ev.key === "Z");
 
@@ -713,6 +727,7 @@ export function attach(el) {
   listen(v, "keydown", (e) => {
     if (!editable()) return;
     wrapDoc();
+    if (e.key === "Escape") editing = false; // leave text editing: the shape stays selected
 
     // Handle arrow-key caret navigation within a text box directly (pptx type_key
     // treats Arrow keys as slide navigation, not text caret movement). Plain
@@ -752,6 +767,15 @@ export function attach(el) {
     }
   }, true);
 
+  // A fresh, still empty Insert > Text Box is taken back out when the user clicks elsewhere.
+  listen(v, "pointerup", () => {
+    if (!el._nxFreshBox || !editable()) return;
+    el.shellAction("pptx-discard-empty").then((r) => {
+      if (!r || !r.k) el._nxFreshBox = false;
+      if (r && r.d) { editing = false; caret = null; caretK = null; anchor = null; anchorK = null; place(true); }
+    }, (err) => el._fail && el._fail(err));
+  }, true);
+
   // ---- Observers ----
 
   const mo = new MutationObserver(() => { updateSel(); place(true); drawHighlights(); });
@@ -781,6 +805,16 @@ export function attach(el) {
 
   // ---- Shell action interception (undo selection restoration + caret sync) ----
 
+  /** Put copied shape text on the system clipboard; a refusal is reported (the shapes still paste from the engine). */
+  const clipOut = async (text) => {
+    el.dispatchEvent(new CustomEvent("nitro-copy", { detail: text, bubbles: true }));
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (err) {
+      (await import("./clipboard-denied.js")).report(el, err);
+    }
+  };
   const origAction = el.shellAction.bind(el);
   el.shellAction = async (op, arg) => {
     if (op === "cmd" && editable() && arg === "edit.undo" && preReplaceState) {
@@ -798,7 +832,11 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
-    const r = await origAction(op, arg);
+    // While text is edited, Cut / Copy / Paste act on the shape's text; otherwise on the shapes.
+    const textClip = op === "cmd" && editing && /^home\.(cut|copy|paste)$/.test(arg);
+    if (op === "cmd" && /^home\.(delete|cut|paste|duplicate)$/.test(arg)) editing = false;
+    const r = await origAction(op, textClip ? arg + "@text" : arg);
+    if (r && r.t != null) void clipOut(r.t); // shapes copied or cut: their text goes to the system clipboard
     if (op === "cmd" && editable()) {
       anchor = null; anchorK = null; el._nxPptxSel = null;
       const c = await origAction("pptx-caret", "");

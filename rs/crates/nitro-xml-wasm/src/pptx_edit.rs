@@ -11,6 +11,9 @@ use crate::office_edit::{
 };
 use crate::pptx::PptxState;
 
+/// 0.1in in slide px: how far each paste of the same clip moves, like PowerPoint.
+const PASTE_STEP_PX: f64 = 9.6;
+
 const SHAPE_COMMANDS: &[&str] = &[
     "home.bold",
     "home.italic",
@@ -94,14 +97,61 @@ impl PptxState {
     /// so Bold/Italic from the ribbon changes saved bytes without a prior click.
     pub fn sync_editor_selection(&mut self) {
         let slide = self.active as u32;
-        let selected = self.selected_ids.clone();
+        let selected = self.editor_ids(slide as usize, &self.selected_ids.clone(), true);
         let Some(edit) = self.edit.as_mut() else {
             return;
         };
         let _ = edit.set_slide(slide);
+        // An empty viewer selection leaves the editor's own (a shape just typed into, or the
+        // first-shape target); a click on empty slide clears both, see `pointer_down`.
         if !selected.is_empty() {
             edit.select_elements(selected);
         }
+    }
+
+    /// Ids of the active slide as the painted deck names them and as the edit session names them.
+    /// They agree for shapes that came from the file; a shape added in the session (paste, duplicate,
+    /// insert) gets a session id, while the painted deck re-reads it from the saved XML. Both lists
+    /// follow the same z-order, so the position carries a selection across.
+    fn id_spaces(&mut self, slide: usize) -> Option<(Vec<String>, Vec<String>)> {
+        let host: Vec<String> = self
+            .edit
+            .as_ref()?
+            .session
+            .host
+            .slide(slide as u32)
+            .ok()?
+            .elements
+            .iter()
+            .map(|e| e.id.clone())
+            .collect();
+        let painted: Vec<String> = self
+            .pres
+            .slide(slide)
+            .ok()?
+            .elements
+            .iter()
+            .map(|e| e.id.clone())
+            .collect();
+        (host.len() == painted.len()).then_some((host, painted))
+    }
+
+    /// Translate ids between the painted deck (`to_host == true` maps painted to session ids) and the session.
+    fn editor_ids(&mut self, slide: usize, ids: &[String], to_host: bool) -> Vec<String> {
+        let Some((host, painted)) = self.id_spaces(slide) else {
+            return ids.to_vec();
+        };
+        let (from, to) = if to_host {
+            (&painted, &host)
+        } else {
+            (&host, &painted)
+        };
+        ids.iter()
+            .map(|id| match from.iter().position(|f| f == id) {
+                Some(i) => to[i].clone(),
+                None => id.clone(),
+            })
+            .collect()
     }
 
     fn ensure_shape_target(&mut self) {
@@ -129,6 +179,7 @@ impl PptxState {
         let Some(edit) = self.edit.as_ref() else {
             return;
         };
+        // Session ids; `refresh_view` renames them for the repainted deck.
         self.selected_ids = edit.selection.element_ids.clone();
         let slide = edit.selection.slide_index as usize;
         if slide < self.pres.slide_count() {
@@ -148,12 +199,18 @@ impl PptxState {
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
+        // The viewer appends `@text` to a clipboard command while text is being edited: it then
+        // acts on the shape's text, otherwise on the selected shapes themselves.
+        let (id, text_mode) = match id.strip_suffix("@text") {
+            Some(base) => (base, true),
+            None => (id, false),
+        };
         self.ensure_shape_if_needed(id);
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
         }
         if matches!(id, "home.cut" | "home.copy" | "home.paste") {
-            return self.clipboard_command(id);
+            return self.clipboard_command(id, text_mode);
         }
         let edit = self
             .edit
@@ -162,16 +219,22 @@ impl PptxState {
         edit.dispatch_command(id, &Value::Null)
             .map_err(|e| e.to_string())?;
         self.pull_editor_selection();
+        self.note_fresh_box(id);
         Ok(OfficeEffect::Applied)
     }
 
-    /// Copy, cut, or paste the selected shape's plain text. Copy does not touch the package.
-    fn clipboard_command(&mut self, id: &str) -> Result<OfficeEffect, String> {
+    /// Copy, cut or paste. With shapes selected (the default) they are the clip: copy leaves the
+    /// package alone, cut is copy plus one delete step, paste inserts the copies in one step,
+    /// moving 0.1in further on each paste of the same clip. `text_mode` (text being edited)
+    /// acts on the shape's plain text instead.
+    fn clipboard_command(&mut self, id: &str, text_mode: bool) -> Result<OfficeEffect, String> {
+        if !text_mode {
+            return self.shape_clipboard_command(id);
+        }
         self.ensure_shape_target();
         let (slide, element_id, text) = self.shape_plain_target()?;
         match id {
             "home.copy" => {
-                self.remember_shape();
                 self.text_clip = text.clone();
                 Ok(OfficeEffect::Clipboard {
                     text,
@@ -193,15 +256,6 @@ impl PptxState {
                 })
             }
             "home.paste" => {
-                if let Some(snapshot) = self.shape_clip.clone() {
-                    let edit = self
-                        .edit
-                        .as_mut()
-                        .ok_or_else(|| "no edit session".to_string())?;
-                    edit.paste_clipboard_shape(&snapshot)
-                        .map_err(|e| e.to_string())?;
-                    return Ok(OfficeEffect::Applied);
-                }
                 let clip = self.text_clip.clone();
                 if clip.is_empty() {
                     return Ok(OfficeEffect::Clipboard {
@@ -216,6 +270,114 @@ impl PptxState {
             }
             _ => Err(format!("unknown clipboard command {id}")),
         }
+    }
+
+    /// Remember a text box that Insert > Text Box just placed (it is the selection).
+    fn note_fresh_box(&mut self, command: &str) {
+        if command == "insert.text-box" {
+            self.fresh_box = self.selected_ids.first().cloned();
+        }
+    }
+
+    fn shape_clipboard_command(&mut self, id: &str) -> Result<OfficeEffect, String> {
+        // Selection comes from the viewer (what is painted selected); a click on empty slide
+        // clears it, so cut and paste never act on a stale shape.
+        self.sync_editor_selection();
+        match id {
+            "home.copy" | "home.cut" => {
+                if id == "home.copy" {
+                    self.ensure_shape_target();
+                }
+                let (text, clip) = self.selection_clip()?;
+                if clip.is_empty() {
+                    return Err("no shape selected".to_string());
+                }
+                self.text_clip = text.clone();
+                self.shape_clip = clip;
+                if id == "home.cut" {
+                    // The cut shapes come back where they were on the first paste.
+                    self.clip_nudge = 0;
+                    self.dispatch_chrome("home.delete")?;
+                    return Ok(OfficeEffect::Clipboard {
+                        text,
+                        changed: true,
+                    });
+                }
+                self.clip_nudge = 1;
+                Ok(OfficeEffect::Clipboard {
+                    text,
+                    changed: false,
+                })
+            }
+            "home.paste" => {
+                if self.shape_clip.is_empty() {
+                    // Nothing copied from the deck: plain text goes into the selected shape.
+                    return self.clipboard_command("home.paste", true);
+                }
+                let clip = self.shape_clip.clone();
+                let nudge = f64::from(self.clip_nudge) * PASTE_STEP_PX;
+                let edit = self
+                    .edit
+                    .as_mut()
+                    .ok_or_else(|| "no edit session".to_string())?;
+                edit.paste_clipboard_shapes(&clip, nudge)
+                    .map_err(|e| e.to_string())?;
+                self.clip_nudge += 1;
+                self.pull_editor_selection();
+                Ok(OfficeEffect::Applied)
+            }
+            _ => Err(format!("unknown clipboard command {id}")),
+        }
+    }
+
+    /// Plain text and snapshots of the selected shapes, in slide order.
+    fn selection_clip(
+        &self,
+    ) -> Result<(String, Vec<nitro_xml_pptx::edit::host::EditableElement>), String> {
+        let edit = self
+            .edit
+            .as_ref()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let slide = edit
+            .session
+            .host
+            .slide(edit.selection.slide_index)
+            .map_err(|e| e.to_string())?;
+        let clip: Vec<_> = slide
+            .elements
+            .iter()
+            .filter(|el| edit.selection.element_ids.contains(&el.id))
+            .cloned()
+            .collect();
+        let text = clip
+            .iter()
+            .map(shape_plain)
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Ok((text, clip))
+    }
+
+    /// Insert > Text Box left the box empty and the user clicked elsewhere: take it back out.
+    /// Returns whether the box is still the selection (still being typed into).
+    pub fn discard_fresh_box(&mut self) -> Result<(bool, bool), String> {
+        let Some(id) = self.fresh_box.clone() else {
+            return Ok((false, false));
+        };
+        self.sync_editor_selection();
+        if self.selected_ids == [id.clone()] {
+            return Ok((false, true));
+        }
+        self.fresh_box = None;
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let gone = edit
+            .discard_empty_text_box(&id)
+            .map_err(|e| e.to_string())?;
+        self.pull_editor_selection();
+        Ok((gone, false))
     }
 
     fn shape_plain_target(&self) -> Result<(u32, String, String), String> {
@@ -238,24 +400,6 @@ impl PptxState {
             .map(shape_plain)
             .unwrap_or_default();
         Ok((slide, id, text))
-    }
-
-    fn remember_shape(&mut self) {
-        let snap = self.edit.as_ref().and_then(|edit| {
-            let id = edit.selection.primary_id()?.to_owned();
-            let slide = edit.selection.slide_index;
-            edit.session
-                .host
-                .slide(slide)
-                .ok()?
-                .elements
-                .iter()
-                .find(|el| el.id == id)
-                .cloned()
-        });
-        if snap.is_some() {
-            self.shape_clip = snap;
-        }
     }
 
     fn set_shape_text(&mut self, slide: u32, id: &str, text: &str) -> Result<(), String> {
@@ -308,6 +452,7 @@ impl PptxState {
             self.notes_run = None;
         }
         self.pull_editor_selection();
+        self.note_fresh_box(&command);
         Ok(OfficeEffect::Applied)
     }
 
@@ -347,6 +492,8 @@ impl PptxState {
         let interactive = self.interactive;
         let clip = self.text_clip.clone();
         let shape_clip = self.shape_clip.clone();
+        let clip_nudge = self.clip_nudge;
+        let fresh_box = self.fresh_box.take();
         let text_caret = self.text_caret.take();
         let typing = self.typing.take();
         let notes_run = self.notes_run.take();
@@ -364,6 +511,8 @@ impl PptxState {
         next.edit = edit;
         next.text_clip = clip;
         next.shape_clip = shape_clip;
+        next.clip_nudge = clip_nudge;
+        next.fresh_box = fresh_box;
         next.interactive = interactive;
         next.viewport_w = vw;
         next.viewport_h = vh;
@@ -372,7 +521,7 @@ impl PptxState {
         if n > 0 {
             next.active = active.min(n - 1);
         }
-        next.selected_ids = selected;
+        next.selected_ids = next.editor_ids(next.active, &selected, false);
         next.typing = typing;
         next.notes_run = notes_run;
         next.text_caret = text_caret.and_then(|mut tc| {

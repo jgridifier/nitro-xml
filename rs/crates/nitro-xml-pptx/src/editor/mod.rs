@@ -103,26 +103,73 @@ impl PptxEditor {
         self.selection.select(ids);
     }
 
-    /// One history step: insert `snapshot` on the active slide and select it.
-    pub fn paste_clipboard_shape(
+    /// One history step: insert every shape of a clip on the active slide, `nudge_px` right and
+    /// down of its source, and select the copies.
+    pub fn paste_clipboard_shapes(
         &mut self,
-        snapshot: &crate::edit::host::EditableElement,
+        snapshots: &[crate::edit::host::EditableElement],
+        nudge_px: f64,
     ) -> Result<(), EditError> {
         if self.read_only {
             return Err(EditError::unsupported("home.paste"));
         }
         let slide = self.selection.slide_index;
-        let (id, _) = self.session.run(
+        let (ids, _) = self.session.run(
             "home.paste",
             ChangeKind::Structure,
             vec![EditScope::Workbook],
-            |host| {
-                host.paste_shape(slide, snapshot)
-                    .map_err(|message| EditError::Other { message })
+            |host| -> Result<Vec<String>, EditError> {
+                snapshots
+                    .iter()
+                    .map(|snapshot| {
+                        host.paste_shape(slide, snapshot, nudge_px)
+                            .map_err(|message| EditError::Other { message })
+                    })
+                    .collect()
             },
         )?;
-        self.selection.select(std::iter::once(id));
+        self.selection.select(ids);
         Ok(())
+    }
+
+    /// Remove `id` when it is an empty text box (nothing typed into a fresh Insert > Text Box).
+    /// A box whose insert is the newest history step is undone and dropped from redo, so the
+    /// insert leaves no trace; otherwise the removal is its own undo step. Returns whether it went.
+    pub fn discard_empty_text_box(&mut self, id: &str) -> Result<bool, EditError> {
+        if self.read_only {
+            return Ok(false);
+        }
+        let slide = self.selection.slide_index;
+        let empty = self
+            .session
+            .host
+            .slide(slide)
+            .ok()
+            .and_then(|s| s.elements.iter().find(|e| e.id == id))
+            .is_some_and(|e| {
+                e.type_ == "text"
+                    && e.text.as_deref().is_none_or(str::is_empty)
+                    && e.text_segments.iter().all(|seg| seg.text.is_empty())
+            });
+        if !empty {
+            return Ok(false);
+        }
+        if self.session.history.undo_label() == Some("insert.text-box") {
+            self.session.undo();
+            self.session.history.drop_last_undone();
+        } else {
+            self.session.run(
+                "home.delete",
+                ChangeKind::Structure,
+                vec![EditScope::Workbook],
+                |host| {
+                    host.delete_shape(slide, Some(id), None)
+                        .map_err(|message| EditError::Other { message })
+                },
+            )?;
+        }
+        self.selection.clear();
+        Ok(true)
     }
 
     pub fn ribbon_html(&self) -> String {

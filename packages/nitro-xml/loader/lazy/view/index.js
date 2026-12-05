@@ -127,6 +127,9 @@ function build(host) {
   // (`fitting`) are the engine's own refit on the resize, which the view then re-does and recaps.
   let applied = 100; // the engine opens at 100%
   let laidOut = false; // the open fit ran for this load (pages existed)
+  // The current document is loaded and painted. Until then the pages in the DOM (and the engine's viewport) belong
+  // to the previous document or are not there yet, and a fit would be refused (which the host shows as an error).
+  let docReady = !!doc() && !host._stk;
   let fitting = 0;
   const readout = () => parseInt((qc(".z") || {}).textContent, 10);
   const pages = () => [...(host._r ? host._r.querySelectorAll(".dve-print-page") : [])];
@@ -230,7 +233,7 @@ function build(host) {
   async function fitOnce() {
     const d = doc();
     // Before the first layout there is nothing to fit (the engine would refuse): the pages observer fits then.
-    if (!d || !pages().length) return;
+    if (!d || !docReady || !pages().length) return;
     laidOut = true;
     fitting++;
     try {
@@ -239,8 +242,9 @@ function build(host) {
         await sa("zoom-set", "100");
       } else {
         // Fit needs the surface size; a document opened after the last resize event may not have it yet.
+        // (flushNow posts the event now, ahead of the fit; a full frame pump would cost a round trip of spill.)
         d.pushEvent({ kind: 6, time_ms: performance.now(), width: host._v.clientWidth, height: host._v.clientHeight, dpr: window.devicePixelRatio || 1 });
-        await d.tick();
+        d._events.flushNow();
         await host.shellAction(fitMode === "page" ? "zoom-fit-page" : "zoom-fit-width", "").catch((e) => host._emitError(e));
         // The chrome readout is refreshed with the action's result, so it shows the zoom the engine just fitted to.
         if (readout() > 100) await sa("zoom-set", "100");
@@ -295,6 +299,7 @@ function build(host) {
   };
   const onReady = () => {
     bar.removeAttribute("data-err");
+    docReady = true;
     // The open-time fit can run before the pages exist (A4, Legal, ... are only known then): fit again now.
     if (fmt === "docx" && fitMode !== "manual") fitDocx();
     sync();
@@ -641,6 +646,7 @@ function build(host) {
     finding() && closeFind(false);
     outline && outline.reset();
     laidOut = false;
+    docReady = false;
     dropRail();
     footKey = "";
     foot && (foot.hidden = true);

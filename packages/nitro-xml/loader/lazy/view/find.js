@@ -204,6 +204,9 @@ export function createFind(host, fmt, io) {
     }
     idx = items.length ? 0 : -1;
     count();
+    // docx: the highlights are drawn in the same task as the count. A frame later is too late: the count is text
+    // that a reader (or a check) sees at once, and the marks would still be missing then.
+    if (fmt === "docx") paint();
     watch();
     await reveal();
   }
@@ -220,7 +223,8 @@ export function createFind(host, fmt, io) {
   function watch() {
     if (mo || !root()) return;
     mo = new MutationObserver(() => {
-      // Re-count when a match's line was redrawn, or when lines were added (a late layout pass).
+      // Re-count when a match's line was redrawn, or when lines were added (a late layout pass). The marks follow
+      // a re-count in the same task, against the new lines; other redraws repaint on the next frame.
       if (fmt === "docx" && (items.some((x) => lost(x.r)) || units().length !== built)) {
         const at = idx;
         items = unitRanges(units()).map((r) => ({ r }));
@@ -228,6 +232,8 @@ export function createFind(host, fmt, io) {
         idx = Math.min(at, items.length - 1);
         count();
         want && centre();
+        paint();
+        return;
       }
       schedule();
     });

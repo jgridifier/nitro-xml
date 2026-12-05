@@ -834,8 +834,9 @@ async function zoomSurvivesResize(browser, base) {
 	}
 }
 
-// Catches: a second document opened into the same view (no resize in between) never fitted when its pages were
-// laid out after the ready event, because the first document's "already fitted" flag was never reset.
+// Catches: a second document opened into the same view (no resize in between) either shows an error (the view fit
+// the previous document's pages while the new one was still loading, and the engine refused the fit) or never fits
+// (its first-fit flag was not reset when its pages were laid out after the ready event).
 async function secondDocumentFits(browser, base) {
 	console.log('\n== a second document (A4) opened into the same view is fitted and kept in the pane ==');
 	const a4 = Array.from(new Uint8Array(await mkDocx([['Title', 'A4 report'], [null, LOREM], [null, LOREM]], [11906, 16838])));

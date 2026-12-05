@@ -13,11 +13,13 @@ use std::sync::Mutex;
 use crate::address::{format_address, format_range};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_fill_commands,
-    register_merge_commands, register_shift_cells_commands, register_shift_commands,
-    register_structure_commands, XlsxHost,
+    register_merge_commands, register_replace_commands, register_shift_cells_commands,
+    register_shift_commands, register_structure_commands, XlsxHost,
 };
+use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::model::CellAddress;
 use crate::validation::{self, Verdict};
+use crate::view::sheets_ref::AllSheetsRef;
 use crate::write::save_xlsx;
 
 use super::cell_editor::CellEditor;
@@ -28,6 +30,17 @@ use super::commands::{
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
 use super::session_calc::{needs_open_calc, SessionCalculator, StepMode};
+
+/// What a Replace did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplaceReport {
+    /// Occurrences replaced (a cell with two matches counts two).
+    pub replacements: usize,
+    /// Formula cells whose shown value matched but that Values mode leaves alone.
+    pub skipped_formulas: usize,
+    /// The cells written, as `(sheet, row, col)`.
+    pub changed: Vec<(u32, u32, u32)>,
+}
 
 /// Result of a ribbon, shortcut, or headless chrome command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,6 +87,7 @@ impl EditorSession {
         register_shift_commands(&mut registry);
         register_shift_cells_commands(&mut registry);
         register_merge_commands(&mut registry);
+        register_replace_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -221,6 +235,50 @@ impl EditorSession {
                 Ok(ChromeEffect::Applied { structure })
             }
         }
+    }
+
+    /// Find & Replace's write: replace the matches of `spec` (all of them, or only the one at `only`)
+    /// with `with`, as ONE undo step. Nothing changed means no undo step at all.
+    ///
+    /// In Values mode formula cells are found but not replaced (their displayed result is not
+    /// something to type over); in Formulas mode the formula text is edited and re-parsed.
+    pub fn replace_matches(
+        &mut self,
+        spec: &FindSpec,
+        with: &str,
+        only: Option<(u32, u32, u32)>,
+    ) -> Result<ReplaceReport, EditError> {
+        let host = &self.session.host;
+        let hits = find_cells(&host.workbook, AllSheetsRef::Dense(&host.sheets), spec);
+        let mut cells = Vec::new();
+        let mut report = ReplaceReport::default();
+        for hit in hits {
+            if only.is_some_and(|o| o != (hit.sheet, hit.row, hit.col)) {
+                continue;
+            }
+            if spec.look_in == LookIn::Values && hit.is_formula {
+                report.skipped_formulas += 1;
+                continue;
+            }
+            let Some((text, n)) = replace_text(&hit.text, spec, with) else {
+                continue;
+            };
+            report.replacements += n;
+            cells.push(serde_json::json!({
+                "sheet": hit.sheet, "row": hit.row, "col": hit.col, "text": text,
+            }));
+            report.changed.push((hit.sheet, hit.row, hit.col));
+        }
+        if cells.is_empty() {
+            return Ok(report);
+        }
+        self.apply_op(
+            "replaceCells",
+            serde_json::json!({ "cells": cells }),
+            "replaceCells",
+            false,
+        )?;
+        Ok(report)
     }
 
     /// Direct #66/#67 op (`setCellInput`, `applyStyle`, `addSheet`, …).
@@ -385,6 +443,36 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     }
     if id == "setSheetView" {
         return (ChangeKind::Meta, vec![EditScope::Workbook]);
+    }
+    if id == "replaceCells" {
+        let mut by_sheet: std::collections::BTreeMap<u32, Vec<String>> = Default::default();
+        let mut big = std::collections::BTreeSet::new();
+        for c in args
+            .get("cells")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let n = |k: &str| c.get(k).and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let list = by_sheet.entry(n("sheet")).or_default();
+            // Past a few thousand cells a per-cell scope costs more than snapshotting the sheet.
+            if list.len() >= 4_096 {
+                big.insert(n("sheet"));
+            } else {
+                list.push(format!("R{}C{}", n("row"), n("col")));
+            }
+        }
+        let scopes = by_sheet
+            .into_iter()
+            .map(|(sheet, ranges)| {
+                if big.contains(&sheet) {
+                    EditScope::Sheet { sheet }
+                } else {
+                    EditScope::Cells { sheet, ranges }
+                }
+            })
+            .collect();
+        return (ChangeKind::Cells, scopes);
     }
     if id == "fillRange" {
         let ranges = fill_area(args)

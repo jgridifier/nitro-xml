@@ -337,7 +337,7 @@ impl XlsxState {
     }
 
     /// Patch styles + the addressed cells only (keeps viewer sheet `cells` vec identity).
-    fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
+    pub(crate) fn sync_cells_from_edit(&mut self, sheet: u32, coords: &[(u32, u32)]) {
         let Some(edit) = self.edit.as_ref() else {
             return;
         };

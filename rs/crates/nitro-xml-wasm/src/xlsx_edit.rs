@@ -1423,6 +1423,77 @@ mod tests {
         );
     }
 
+    #[test]
+    fn catches_set_column_width_and_set_row_height_round_trip() {
+        // Catches: setColumnWidth / setRowHeight commands not registered so applyEdit rejects them,
+        // or sync_model_from_edit not propagating the new sizes so the grid metrics stay stale.
+        use nitro_xml_xlsx::editor::EditorSession;
+        use nitro_xml_xlsx::view::metrics::{create_grid_metrics, GridMetricsOptions};
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut session = EditorSession::open(&bytes).expect("open cells_1k");
+
+        fn col_width(session: &EditorSession, col: u32) -> i32 {
+            create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default())
+                .col_width(col)
+        }
+        fn row_height(session: &EditorSession, row: u32) -> i32 {
+            create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default())
+                .row_height(row)
+        }
+
+        let w_before = col_width(&session, 1);
+        session
+            .apply_raw(
+                "setColumnWidth",
+                serde_json::json!({"sheet": 0, "cols": [1], "width": 22.4}),
+            )
+            .expect("setColumnWidth must succeed");
+        let w_after = col_width(&session, 1);
+        assert!(
+            w_after > w_before,
+            "column B should be wider after setColumnWidth: before={w_before} after={w_after}"
+        );
+        // Edit host must carry customWidth=true.
+        let has_custom = session
+            .host()
+            .sheets
+            .first()
+            .map(|s| {
+                s.columns
+                    .iter()
+                    .any(|c| c.min <= 1 && c.max >= 1 && c.custom_width == Some(true))
+            })
+            .unwrap_or(false);
+        assert!(
+            has_custom,
+            "column B must have customWidth=true after setColumnWidth"
+        );
+        // Undo restores original width.
+        let target = nitro_xml_xlsx::editor::SelectionTarget::cell(0, 0, 0);
+        session.dispatch_chrome("edit.undo", &target).unwrap();
+        assert_eq!(
+            col_width(&session, 1),
+            w_before,
+            "undo must restore column B width"
+        );
+
+        // Set row 2 (index 1) to 40 points (~53 px at 96 dpi).
+        let h_before = row_height(&session, 1);
+        session
+            .apply_raw(
+                "setRowHeight",
+                serde_json::json!({"sheet": 0, "rows": [1], "height": 40.0}),
+            )
+            .expect("setRowHeight must succeed");
+        let h_after = row_height(&session, 1);
+        assert!(
+            h_after > h_before,
+            "row 2 should be taller after setRowHeight: before={h_before} after={h_after}"
+        );
+    }
+
     /// IRPPCalc!O3 of this real workbook carries a list rule `"1,0"` with the default Stop alert.
     fn validated_handle() -> Handle {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

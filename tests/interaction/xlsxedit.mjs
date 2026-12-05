@@ -506,6 +506,25 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.commit-clears-formula-editing',
+		// Catches: a keyboard commit or cancel (Enter, Escape, Tab) leaving the formula bar in editing state (.xfb-editing), which the selection code reads as still editing and so skips the select for the next pointer press.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const c = at(g, 2, 3);
+			const state = () => inEl(page, 'xlsx', (el, sr) => ({ gridEditing: sr.querySelectorAll('.xg-edit').length, xfbEditing: sr.querySelectorAll('.xfb-editing').length }));
+			for (const key of ['Enter', 'Escape', 'Tab']) {
+				// Select with a click, then start the edit by inserting text. insertText goes through the input proxy's beforeinput path, which applies the reply's formula-bar delta on every build (keydown typing and F2 do not), so the class is set before the commit key and no double-click timing is involved.
+				await page.mouse.click(c.x, c.y);
+				await sleep(page, 150);
+				await page.keyboard.insertText('Z');
+				if (!(await until(page, async () => { const s = await state(); return s.gridEditing > 0 && s.xfbEditing > 0; }))) return `typing before ${key}: editor or formula bar never entered editing state ${JSON.stringify(await state())}`;
+				await page.keyboard.press(key);
+				if (!(await until(page, async () => { const s = await state(); return s.gridEditing === 0 && s.xfbEditing === 0; }))) return `after ${key}: still in editing state ${JSON.stringify(await state())}`;
+			}
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.formula-point-mode',
 		// Catches: clicking a cell while typing a formula ending the edit and selecting that cell (formula lost) instead of inserting its reference (#601).
 		fn: async (page) => {
@@ -714,6 +733,179 @@ const CHECKS = [
 			await page.keyboard.press('Control+z');
 			await sleep(page, 400);
 			if (await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"')) return 'undo did not remove the D13:E13 merge';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.header-col-resize',
+		// Catches: setColumnWidth command not registered or its applyEdit runner not wired, so dragging a
+		// column header border silently does nothing; or undo/redo not restoring the original width.
+		fn: async (page) => {
+			await settledGrid(page);
+			const colHdr = (col) =>
+				inEl(page, 'xlsx', (el, sr, c) => {
+					const hbox = sr.querySelector('.xg-hbox-col');
+					if (!hbox) return null;
+					const hboxR = hbox.getBoundingClientRect();
+					const hd = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => +h.dataset.index === c);
+					if (!hd) return null;
+					const r = hd.getBoundingClientRect();
+					return { rightX: r.right, centerY: (hboxR.top + hboxR.bottom) / 2, width: r.width };
+				}, col);
+
+			const hB = await colHdr(1);
+			if (!hB) return 'column B header not found';
+
+			// Hover near right border of col B → cursor must be col-resize.
+			await page.mouse.move(hB.rightX - 2, hB.centerY);
+			await sleep(page, 150);
+			const cursor = await inEl(page, 'xlsx', (el, sr) => sr.querySelector('.v')?.style.cursor);
+			if (cursor !== 'col-resize') return `cursor="${cursor}", want col-resize`;
+
+			// Drag +60px.
+			await page.mouse.down();
+			// Guide and tip must appear while dragging.
+			const guideOn = await page.evaluate(() => !!document.querySelector('[data-nitro-resize-guide]'));
+			const tipOn = await page.evaluate(() => !!document.querySelector('[data-nitro-resize-tip]'));
+			if (!guideOn) return 'resize guide not present during drag';
+			if (!tipOn) return 'resize tip not present during drag';
+			await page.mouse.move(hB.rightX + 58, hB.centerY, { steps: 6 });
+			await page.mouse.up();
+			await sleep(page, 500);
+
+			// Guide and tip must be gone after release.
+			if (await page.evaluate(() => !!document.querySelector('[data-nitro-resize-guide]'))) return 'guide still present after drag release';
+
+			// The resize must flip the unsaved-changes state (nitro-change), like any other edit.
+			if (!(await until(page, () => inEl(page, 'xlsx', (el) => el.dirty === true), 3000))) return 'document not marked dirty after column resize';
+			if (!(await until(page, async () => (await dirtyText(page)) === 'dirty', 3000))) return 'status bar still reads No changes after column resize';
+			const hB2 = await colHdr(1);
+			if (!hB2 || hB2.width <= hB.width) return `col B width ${hB2?.width}px not wider than ${hB.width}px after drag`;
+
+			// Ctrl+Z reverts.
+			await page.keyboard.press('Control+z');
+			if (!(await until(page, async () => { const h = await colHdr(1); return h && Math.abs(h.width - hB.width) <= 2; })))
+				return `after undo col B width ${(await colHdr(1))?.width}px, want ~${hB.width}px`;
+
+			// Ctrl+Y redoes.
+			await page.keyboard.press('Control+y');
+			if (!(await until(page, async () => { const h = await colHdr(1); return h && Math.abs(h.width - hB2.width) <= 2; })))
+				return `after redo col B width ${(await colHdr(1))?.width}px, want ~${hB2.width}px`;
+
+			// Save → XML must carry customWidth="1".
+			if (!(await savedContains(page, 'xlsx', 'customWidth="1"'))) return 'saved XML missing customWidth="1"';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.header-row-resize',
+		// Catches: setRowHeight command not registered so dragging a row header border has no effect;
+		// or customHeight attribute not written on save.
+		fn: async (page) => {
+			await settledGrid(page);
+			const rowHdr = (row) =>
+				inEl(page, 'xlsx', (el, sr, r) => {
+					const hbox = sr.querySelector('.xg-hbox-row');
+					if (!hbox) return null;
+					const hboxR = hbox.getBoundingClientRect();
+					const hd = [...sr.querySelectorAll('.xg-hdr-row .xg-hd')].find((h) => +h.dataset.index === r);
+					if (!hd) return null;
+					const rect = hd.getBoundingClientRect();
+					return { bottomY: rect.bottom, centerX: (hboxR.left + hboxR.right) / 2, height: rect.height };
+				}, row);
+
+			const hR = await rowHdr(0);
+			if (!hR) return 'row 0 header not found';
+
+			// Hover near bottom border of row 0 → cursor must be row-resize.
+			await page.mouse.move(hR.centerX, hR.bottomY - 2);
+			await sleep(page, 150);
+			const cursor = await inEl(page, 'xlsx', (el, sr) => sr.querySelector('.v')?.style.cursor);
+			if (cursor !== 'row-resize') return `cursor="${cursor}", want row-resize`;
+
+			// Drag +20px.
+			await page.mouse.down();
+			await page.mouse.move(hR.centerX, hR.bottomY + 18, { steps: 4 });
+			await page.mouse.up();
+			await sleep(page, 500);
+
+			const hR2 = await rowHdr(0);
+			if (!hR2 || hR2.height <= hR.height) return `row 0 height ${hR2?.height}px not taller than ${hR.height}px after drag`;
+
+			// Save → XML must carry customHeight="1".
+			if (!(await savedContains(page, 'xlsx', 'customHeight="1"'))) return 'saved XML missing customHeight="1"';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.header-col-autofit',
+		// Catches: double-click on a column header border not clearing the custom width override
+		// (the WASM reverts to default when customWidth is cleared).
+		fn: async (page) => {
+			await settledGrid(page);
+			const colHdr = (col) =>
+				inEl(page, 'xlsx', (el, sr, c) => {
+					const hbox = sr.querySelector('.xg-hbox-col');
+					if (!hbox) return null;
+					const hboxR = hbox.getBoundingClientRect();
+					const hd = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => +h.dataset.index === c);
+					if (!hd) return null;
+					const r = hd.getBoundingClientRect();
+					return { rightX: r.right, centerY: (hboxR.top + hboxR.bottom) / 2, width: r.width };
+				}, col);
+
+			// First set a large custom width on column C (index 2) via drag.
+			const hC = await colHdr(2);
+			if (!hC) return 'column C header not found';
+			await page.mouse.move(hC.rightX - 2, hC.centerY);
+			await sleep(page, 100);
+			await page.mouse.down();
+			await page.mouse.move(hC.rightX + 60, hC.centerY, { steps: 4 });
+			await page.mouse.up();
+			await sleep(page, 500);
+			const hC2 = await colHdr(2);
+			if (!hC2 || hC2.width <= hC.width) return `drag did not widen col C: ${hC2?.width}px vs ${hC.width}px`;
+
+			// Now double-click the right border of the (now wider) col C → clears custom width → reverts to default.
+			const newEdge = await colHdr(2);
+			if (!newEdge) return 'col C header not found after drag';
+			await page.mouse.move(newEdge.rightX - 2, newEdge.centerY);
+			await sleep(page, 100);
+			await page.mouse.dblclick(newEdge.rightX - 2, newEdge.centerY);
+			if (!(await until(page, async () => { const h = await colHdr(2); return h && h.width < newEdge.width - 2; })))
+				return `after dblclick (AutoFit) col C width=${((await colHdr(2))?.width ?? '?')}px, want narrower than ${newEdge.width}px`;
+			const fitted = await colHdr(2);
+			if (fitted.width < 20) return `AutoFit collapsed col C to ${fitted.width}px; want a width that fits its numbers`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.header-row-autofit',
+		// Catches: double-click on a row header border doing nothing (row AutoFit was a no-op), leaving a dragged-tall row tall.
+		fn: async (page) => {
+			await settledGrid(page);
+			const rowHdr = () =>
+				inEl(page, 'xlsx', (el, sr) => {
+					const hbox = sr.querySelector('.xg-hbox-row');
+					const hboxR = hbox.getBoundingClientRect();
+					const hd = [...sr.querySelectorAll('.xg-hdr-row .xg-hd')].find((h) => +h.dataset.index === 0);
+					const r = hd.getBoundingClientRect();
+					return { bottomY: r.bottom, centerX: (hboxR.left + hboxR.right) / 2, height: r.height };
+				});
+			const h0 = await rowHdr();
+			await page.mouse.move(h0.centerX, h0.bottomY - 2);
+			await sleep(page, 150);
+			await page.mouse.down();
+			await page.mouse.move(h0.centerX, h0.bottomY + 28, { steps: 4 });
+			await page.mouse.up();
+			await sleep(page, 400);
+			const tall = await rowHdr();
+			if (tall.height <= h0.height + 10) return `drag did not grow row 1: ${tall.height}px vs ${h0.height}px`;
+			await page.mouse.move(tall.centerX, tall.bottomY - 2);
+			await sleep(page, 150);
+			await page.mouse.dblclick(tall.centerX, tall.bottomY - 2);
+			if (!(await until(page, async () => Math.abs((await rowHdr()).height - h0.height) <= 2)))
+				return `after dblclick row 1 height ${(await rowHdr()).height}px, want default ${h0.height}px`;
 			return null;
 		},
 	},

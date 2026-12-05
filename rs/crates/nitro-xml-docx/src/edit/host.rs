@@ -53,6 +53,69 @@ pub struct DocxHost {
     pub guard_redlines: bool,
 }
 
+/// A paragraph inside a table cell: table block index, row, cell, paragraph in the cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellPath {
+    pub block: usize,
+    pub row: usize,
+    pub col: usize,
+    pub para: usize,
+}
+
+/// `(row, cell, paragraph count)` for every cell of a table block (empty for other blocks).
+fn table_cells(block: &Value) -> Vec<(usize, usize, usize)> {
+    if block.get("type").and_then(|t| t.as_str()) != Some("table") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let rows = block.get("rows").and_then(|r| r.as_array());
+    for (ri, row) in rows.into_iter().flatten().enumerate() {
+        for (ci, cell) in row.as_array().into_iter().flatten().enumerate() {
+            let n = cell
+                .get("paragraphs")
+                .and_then(|p| p.as_array())
+                .map_or(0, Vec::len);
+            out.push((ri, ci, n));
+        }
+    }
+    out
+}
+
+/// The paragraph a [`CellPath`] names in `blocks`.
+pub fn cell_paragraph(blocks: &[Value], p: CellPath) -> Option<&Value> {
+    blocks
+        .get(p.block)?
+        .get("rows")?
+        .get(p.row)?
+        .get(p.col)?
+        .get("paragraphs")?
+        .get(p.para)
+}
+
+/// Locate the cell paragraph with `id` in `blocks`.
+pub fn find_cell_paragraph(blocks: &[Value], id: &str) -> Option<CellPath> {
+    for (block, b) in blocks.iter().enumerate() {
+        for (row, col, count) in table_cells(b) {
+            for para in 0..count {
+                let path = CellPath {
+                    block,
+                    row,
+                    col,
+                    para,
+                };
+                if cell_paragraph(blocks, path)
+                    .and_then(|p| p.get("id"))
+                    .and_then(|v| v.as_str())
+                    == Some(id)
+                {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Who is making tracked edits, and when (the host stamps `date` before each edit).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tracking {
@@ -224,6 +287,8 @@ impl DocxHost {
     }
 
     pub fn mark_touched(&mut self, block: usize) {
+        // A cell paragraph marks the table that owns it.
+        let block = self.cell_path(block).map_or(block, |p| p.block);
         self.touched.insert(block);
     }
 
@@ -233,12 +298,73 @@ impl DocxHost {
         }
     }
 
+    /// Where the table-cell paragraph addressed by `index` lives. Cell paragraphs are numbered
+    /// after the top-level blocks (`blocks.len() + n`, `n` counting every cell paragraph of every
+    /// table in document order), so a paragraph command can target them with the same `blockIndex`.
+    /// `None` for a real top-level block or an index past the last cell paragraph.
+    pub fn cell_path(&self, index: usize) -> Option<CellPath> {
+        let mut n = index.checked_sub(self.blocks.len())?;
+        for (block, b) in self.blocks.iter().enumerate() {
+            for (row, col, count) in table_cells(b) {
+                if n < count {
+                    return Some(CellPath {
+                        block,
+                        row,
+                        col,
+                        para: n,
+                    });
+                }
+                n -= count;
+            }
+        }
+        None
+    }
+
+    /// Paragraph index (see [`Self::cell_path`]) of a cell paragraph.
+    pub fn cell_index(&self, path: CellPath) -> Option<usize> {
+        let mut n = self.blocks.len();
+        for (block, b) in self.blocks.iter().enumerate() {
+            for (row, col, count) in table_cells(b) {
+                if (block, row, col) == (path.block, path.row, path.col) {
+                    return (path.para < count).then_some(n + path.para);
+                }
+                n += count;
+            }
+        }
+        None
+    }
+
+    /// The cell paragraph with this id, if any table holds one.
+    pub fn find_cell_paragraph(&self, id: &str) -> Option<CellPath> {
+        find_cell_paragraph(&self.blocks, id)
+    }
+
+    /// Top-level block or table-cell paragraph at `index` (see [`Self::cell_path`]).
+    pub fn block_at(&self, index: usize) -> Option<&Value> {
+        match self.blocks.get(index) {
+            Some(b) => Some(b),
+            None => {
+                let p = self.cell_path(index)?;
+                cell_paragraph(&self.blocks, p)
+            }
+        }
+    }
+
     pub fn paragraph_mut(&mut self, block_index: usize) -> Result<&mut Value, String> {
         self.ensure_base_blocks();
-        let block = self
-            .blocks
-            .get_mut(block_index)
-            .ok_or_else(|| format!("block {block_index} missing"))?;
+        let path = self.cell_path(block_index);
+        let block = match path {
+            Some(p) => self
+                .blocks
+                .get_mut(p.block)
+                .and_then(|t| t.get_mut("rows"))
+                .and_then(|r| r.get_mut(p.row))
+                .and_then(|r| r.get_mut(p.col))
+                .and_then(|c| c.get_mut("paragraphs"))
+                .and_then(|ps| ps.get_mut(p.para)),
+            None => self.blocks.get_mut(block_index),
+        }
+        .ok_or_else(|| format!("block {block_index} missing"))?;
         let ty = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
         if ty != "paragraph" {
             return Err(format!("block {block_index} is not a paragraph (got {ty})"));
@@ -248,8 +374,7 @@ impl DocxHost {
 
     pub fn paragraph(&self, block_index: usize) -> Result<&Value, String> {
         let block = self
-            .blocks
-            .get(block_index)
+            .block_at(block_index)
             .ok_or_else(|| format!("block {block_index} missing"))?;
         let ty = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
         if ty != "paragraph" {

@@ -315,12 +315,39 @@ fn is_st_jc_table(value: &str) -> bool {
 }
 
 pub fn can_edit_table_structure(table: &Element) -> bool {
+    structure_editable(table, false)
+}
+
+/// Like [`can_edit_table_structure`], but a `w:gridSpan` is allowed: a row's width is the sum of
+/// its cells' spans and must match `w:tblGrid`. Vertical merges, `hMerge`, `gridBefore/After`
+/// and nested content still make the structure uneditable. The Word table commands use this
+/// (a plain horizontal merge has an unambiguous grid); the open-time `structureEditable` flag
+/// keeps the upstream meaning.
+pub fn can_edit_table_structure_with_spans(table: &Element) -> bool {
+    structure_editable(table, true)
+}
+
+fn span_of(cell: &Element) -> usize {
+    first_w(first_w(Some(cell), "tcPr"), "gridSpan")
+        .and_then(|g| get_w(Some(g), "val"))
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|n| *n >= 1)
+        .unwrap_or(1)
+}
+
+fn structure_editable(table: &Element, spans: bool) -> bool {
     fn only(parent: &Element, allowed: &[&str]) -> bool {
         parent
             .element_children()
             .iter()
             .all(|node| allowed.iter().any(|name| named_w(node, name)))
     }
+    let row_width = |row: &Element| -> usize {
+        children_w(row, "tc")
+            .iter()
+            .map(|c| if spans { span_of(c) } else { 1 })
+            .sum()
+    };
     if !only(table, &["tblPr", "tblGrid", "tr"]) {
         return false;
     }
@@ -334,7 +361,7 @@ pub fn can_edit_table_structure(table: &Element) -> bool {
     if rows.is_empty() {
         return false;
     }
-    let width = children_w(rows[0], "tc").len();
+    let width = row_width(rows[0]);
     if width == 0 {
         return false;
     }
@@ -344,7 +371,7 @@ pub fn can_edit_table_structure(table: &Element) -> bool {
         }
     }
     for row in rows {
-        if !only(row, &["trPr", "tc"]) || children_w(row, "tc").len() != width {
+        if !only(row, &["trPr", "tc"]) || row_width(row) != width {
             return false;
         }
         let row_props = first_w(Some(row), "trPr");
@@ -361,7 +388,12 @@ pub fn can_edit_table_structure(table: &Element) -> bool {
             }
             let props = first_w(Some(cell), "tcPr");
             if let Some(p) = props {
-                for key in ["gridSpan", "vMerge", "hMerge", "tcPrChange"] {
+                let keys: &[&str] = if spans {
+                    &["vMerge", "hMerge", "tcPrChange"]
+                } else {
+                    &["gridSpan", "vMerge", "hMerge", "tcPrChange"]
+                };
+                for key in keys {
                     if first_w(Some(p), key).is_some() {
                         return false;
                     }

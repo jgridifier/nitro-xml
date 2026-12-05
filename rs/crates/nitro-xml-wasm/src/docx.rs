@@ -42,6 +42,9 @@ pub struct DocxState {
     painted: Option<PaintStamp>,
     /// The full body replaced the first-view model: shell diagnostics still need a resync.
     pending_resync: bool,
+    /// Selection start a key handler set for the loader (Tab selects the cell it enters); the
+    /// caret is the other end. Taken once by the next key response.
+    pub(crate) key_anchor: Option<Value>,
 }
 
 /// Smallest page-count growth that repaints a still-laying-out viewer.
@@ -72,6 +75,7 @@ impl DocxState {
             edit: None,
             pending_body_complete,
             typing: None,
+            key_anchor: None,
             text_clip: String::new(),
             review_author: String::new(),
             painted: None,
@@ -280,7 +284,7 @@ impl DocxState {
     pub(crate) fn host_paragraph_runs(&self, bid: &str) -> Value {
         if let Some(edit) = self.edit.as_ref() {
             if let Some(bi) = self.block_index_from_view(bid) {
-                if let Some(block) = edit.session.host.blocks.get(bi) {
+                if let Some(block) = edit.session.host.block_at(bi) {
                     return serde_json::json!({ "runs": paragraph_run_lens(block) });
                 }
             }

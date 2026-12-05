@@ -8,7 +8,7 @@
  * Shrink mut-frame apply JSON so the host does not retain a second copy of the
  * chrome HTML alongside the command buffer (xlsx S heap regression). Keep the
  * short keys the element shell path needs: copy text (`c`), hyperlink (`p`),
- * save / ribbon / key handled. Nested `ui` / `h` are dropped — chrome HTML is
+ * save / ribbon / key handled and its caret `k` / selection start `a`. Nested `ui` / `h` are dropped — chrome HTML is
  * delivered once via the frame's `h` field (see promote below).
  */
 export function lightMutResult(result) {
@@ -20,6 +20,7 @@ export function lightMutResult(result) {
       ribbonAction: o.ribbonAction ?? null,
       handled: o.handled,
       k: o.k,
+      a: o.a,
       c: o.c ?? o.copyText ?? null,
       p: o.p ?? o.pendingHyperlink ?? null,
     });

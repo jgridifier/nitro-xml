@@ -21,7 +21,10 @@ export function createOutline(host, io) {
   let cur = "";
   let raf = 0;
   let seq = 0;
-  let pin = ""; // the heading just jumped to, kept current while it sits where the jump put it
+  // The heading just jumped to stays at the top of the pane until the pane is scrolled away from it: a layout pass
+  // that moves it (pages still settling after open) is followed by re-aligning, not read as the reader leaving it.
+  let pin = "";
+  let aligned = 0; // the pane's scrollTop after our last alignment
   const GAP = 24;
 
   const open = () => host.hasAttribute("data-vw-ol");
@@ -60,9 +63,12 @@ export function createOutline(host, io) {
     const line = host._r.getBoundingClientRect().top + Math.min(host._r.clientHeight / 3, 96);
     let at = "";
     const pb = pin && block(pin);
-    if (pb && Math.abs(pb.getBoundingClientRect().top - host._r.getBoundingClientRect().top - GAP) < 6) at = pin;
-    else {
-      pin = "";
+    if (pb) {
+      const d = pb.getBoundingClientRect().top - host._r.getBoundingClientRect().top - GAP;
+      if (Math.abs(d) >= 1) host._r.scrollBy({ top: d, behavior: "instant" });
+      aligned = host._r.scrollTop;
+      at = pin;
+    } else {
       for (const h of heads) {
         const b = block(h.id);
         if (b && b.getBoundingClientRect().top <= line) at = h.id;
@@ -109,7 +115,13 @@ export function createOutline(host, io) {
     const b = e.target.closest(".vw-oi");
     b && jump(b.dataset.id);
   });
-  host._r && host._r.addEventListener("scroll", schedule, { passive: true });
+  // Scroll anchoring would move scrollTop when a layout pass lands above the pin, reading as a scroll: off here.
+  host._r && (host._r.style.overflowAnchor = "none");
+  const onScroll = () => {
+    if (pin && host._r && Math.abs(host._r.scrollTop - aligned) > 1) pin = "";
+    schedule();
+  };
+  host._r && host._r.addEventListener("scroll", onScroll, { passive: true });
   // A redraw (zoom, re-fit, late layout) moves the headings: re-mark.
   const mo = new MutationObserver(schedule);
   host._r && mo.observe(host._r, { childList: true });
@@ -131,7 +143,8 @@ export function createOutline(host, io) {
     destroy() {
       seq++;
       mo.disconnect();
-      host._r && host._r.removeEventListener("scroll", schedule);
+      host._r && host._r.removeEventListener("scroll", onScroll);
+      host._r && (host._r.style.overflowAnchor = "");
       host.removeAttribute("data-vw-ol");
       host.removeAttribute("data-vw-sheet");
       nav.remove();

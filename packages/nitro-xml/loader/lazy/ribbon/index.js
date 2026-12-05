@@ -10,7 +10,7 @@ import { applyTheme } from "../theme.js";
 import { ICONS } from "./icons.js";
 import { CANVAS_CSS, CSS, DESK_CSS, SHADOW_CSS } from "./style.js";
 import { COLLAPSE_CSS, getRibbonCollapsed, setRibbonCollapsed } from "./collapse.js";
-import { CF_PRESETS, QAT, officeCommandHidden, tabsFor } from "./commands.js";
+import { CF_PRESETS, CONTEXT_TABS, QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { attachThumbDrag } from "./thumb-drag.js";
@@ -77,6 +77,8 @@ export function mountOffice(o) {
 
   const testId = (x) => "ribbon-command-" + (x.tid || x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
+  const tabButton = (n, first) =>
+    `<button type="button" role="tab" id="ox-t-${n.replace(/\s+/g, "-")}" aria-controls="ox-p" aria-selected="${first}" tabindex="${first ? 0 : -1}" data-t="${n}"${CONTEXT_TABS[n] ? ` data-ctx="${CONTEXT_TABS[n]}"` : ""}>${n}</button>`;
   const btn = (x, size) =>
     `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m || x.cb ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
   const panel = (name) =>
@@ -106,7 +108,8 @@ ${
   full
     ? `<div role="region" aria-label="Ribbon" class="rib"><div class="tabs"><button type="button" class="file" aria-haspopup="menu" aria-expanded="false">File</button>
 <div role="tablist" aria-label="Ribbon tabs" style="display:flex">${Object.keys(tabsSpec)
-        .map((n, i) => `<button type="button" role="tab" id="ox-t-${n.replace(/\s+/g, "-")}" aria-controls="ox-p" aria-selected="${i === 0}" tabindex="${i ? -1 : 0}" data-t="${n}">${n}</button>`)
+        .filter((n) => !CONTEXT_TABS[n])
+        .map((n, i) => tabButton(n, i === 0))
         .join("")}</div><span class="grow"></span></div>
 <div class="fm" role="menu" hidden aria-label="File">
   <button type="button" role="menuitem" data-f="open">${svg("open")}Open…<small>Browse for a ${app.ext.split(",")[0]} file on your device</small></button>
@@ -249,6 +252,24 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
   if (o.format === "docx") {
     for (const ev of ["nitro-load", "nitro-parse-complete", "nitro-change", "nitro-track-changes"]) o.el.addEventListener(ev, () => void refreshReviewCount());
     void refreshReviewCount();
+  }
+  // Contextual tabs (Table Layout) show while the caret is in their context, and fall back to Home when it leaves.
+  // The tab button only exists while its context holds, so tab counts and arrow-key order see no hidden tab.
+  const setContext = (ctx, on) => {
+    const here = $$(`[role=tab][data-ctx="${ctx}"]`);
+    if (on && !here.length) {
+      for (const n of Object.keys(tabsSpec).filter((k) => CONTEXT_TABS[k] === ctx)) $("[role=tablist]").insertAdjacentHTML("beforeend", tabButton(n, false));
+    }
+    if (!on) {
+      for (const t of here) {
+        const was = t.getAttribute("aria-selected") === "true";
+        t.remove();
+        if (was) selectTab("Home");
+      }
+    }
+  };
+  if (o.format === "docx" && edit && full) {
+    o.el.addEventListener("nitro-table-context", (e) => setContext("table", !!e.detail.inTable));
   }
   if (o.format === "docx" && edit) {
     o.el.addEventListener("nitro-parse-complete", showRedlines);
@@ -723,7 +744,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       return;
     }
     if (t.matches("[role=tab][data-t]") && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
-      const l = $$("[role=tab][data-t]");
+      const l = $$("[role=tab][data-t]").filter((x) => !x.hidden);
       e.preventDefault();
       selectTab(l[(l.indexOf(t) + (e.key === "ArrowRight" ? 1 : -1) + l.length) % l.length].dataset.t, true);
     } else if (t.closest(".sheets") && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {

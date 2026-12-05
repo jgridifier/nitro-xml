@@ -15,6 +15,7 @@ pub mod restore_format;
 pub mod revisions;
 pub mod section;
 pub mod table;
+pub mod table_ops;
 pub mod text;
 
 pub use format::{register_format_commands, set_paragraph_align, set_run_formatting};
@@ -38,6 +39,7 @@ pub fn register_docx_command_registry(registry: &mut CommandRegistry) {
     numbering::register_numbering_commands(registry);
     register_format_commands(registry);
     register_table_commands(registry);
+    table_ops::register_table_op_commands(registry);
     revisions::register_revision_commands(registry);
     comments::register_comment_commands(registry);
 }

@@ -176,6 +176,55 @@ pub fn paragraph_rewritable(host: &crate::edit::host::DocxHost, block_index: usi
     }
 }
 
+/// Can the writer change this table's rows and columns without losing content? Looks at the
+/// table as it is in the open package; a table made this session is always editable. A
+/// horizontal merge (`gridSpan`) is fine, vertical merges and nested content are not.
+pub fn table_structure_editable(host: &crate::edit::host::DocxHost, block_index: usize) -> bool {
+    use nitro_xml_opc::xml::{ns, Element, Node};
+    fn body(e: &Element) -> Option<&Element> {
+        if e.local == "body" && e.ns.as_deref() == Some(ns::W) {
+            return Some(e);
+        }
+        e.children.iter().find_map(|n| match n {
+            Node::Element(c) => body(c),
+            _ => None,
+        })
+    }
+    let Some(id) = host
+        .blocks
+        .get(block_index)
+        .and_then(|b| b.get("id"))
+        .and_then(|v| v.as_str())
+    else {
+        return true;
+    };
+    let Some(base_at) = host
+        .base_blocks
+        .iter()
+        .position(|b| b.get("id").and_then(|v| v.as_str()) == Some(id))
+    else {
+        return true;
+    };
+    let Ok(doc) = nitro_xml_opc::xml::parse_xml_str(&host.source_document_xml) else {
+        return true;
+    };
+    let Some(body) = body(&doc.root) else {
+        return true;
+    };
+    let node = body
+        .children
+        .iter()
+        .filter_map(|n| match n {
+            Node::Element(e) if element::is_body_block(e) => Some(e),
+            _ => None,
+        })
+        .nth(base_at);
+    match node {
+        Some(n) if n.local == "tbl" => crate::table::can_edit_table_structure_with_spans(n),
+        _ => true,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

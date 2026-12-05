@@ -310,10 +310,55 @@ export function attach(el) {
     for (const l of linesOf()) {
       const r = l.getBoundingClientRect();
       if (!r.height) continue;
-      const d = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      // Vertical distance first; lines side by side (table cells) then go by horizontal distance.
+      const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+      const d = dy * 1000 + dx;
       if (d < bd) { bd = d; best = l; }
     }
     return best;
+  };
+
+  /**
+   * The line above (dir -1) or below (+1) line `idx` by position, not document order: the nearest row
+   * of lines clear of this one, and in that row the line closest to `x`. Cells side by side share a row,
+   * so Up/Down stay in the column instead of stepping into the neighbouring cell.
+   */
+  const lineBeside = (lines, idx, x, dir) => {
+    const cur = lines[idx].getBoundingClientRect();
+    const slack = Math.max(1, cur.height / 4);
+    let rowEdge = null;
+    const cands = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (i === idx) continue;
+      const b = lines[i].getBoundingClientRect();
+      if (!b.height) continue;
+      const gap = dir < 0 ? cur.top + slack - b.bottom : b.top - (cur.bottom - slack);
+      if (gap < 0) continue;
+      const edge = dir < 0 ? b.bottom : b.top;
+      if (rowEdge === null || (dir < 0 ? edge > rowEdge : edge < rowEdge)) rowEdge = edge;
+      cands.push({ l: lines[i], b, edge });
+    }
+    if (rowEdge === null) return lines[idx];
+    let best = null;
+    let bd = Infinity;
+    for (const c of cands) {
+      if (Math.abs(c.edge - rowEdge) > slack * 2) continue;
+      const dx = x < c.b.left ? c.b.left - x : x > c.b.right ? x - c.b.right : 0;
+      if (dx < bd) { bd = dx; best = c.l; }
+    }
+    return best || lines[idx];
+  };
+
+  /** Tell the ribbon whether the caret sits in a table (it shows the Table Layout tab while it does). */
+  let inTable = false;
+  const tableContext = () => {
+    const block = caret && dom.querySelector(sel(caret.bid));
+    const now = !!(block && block.closest(".dve-print-table"));
+    if (now === inTable) return;
+    inTable = now;
+    el._nxInTable = now;
+    el.dispatchEvent(new CustomEvent("nitro-table-context", { detail: { inTable: now } }));
   };
 
   const rectOf = () => {
@@ -349,6 +394,7 @@ export function attach(el) {
       return;
     }
     if (fresh) placeTries = 0;
+    tableContext();
     const r = rectOf();
     const d = dom.getBoundingClientRect();
     if (!r || !r.h) {
@@ -727,6 +773,21 @@ export function attach(el) {
         d._nxCaretTries = 0;
         setFromK(r.k, isShiftArrow && (ev.key === "ArrowUp" || ev.key === "ArrowDown"));
         if (bar.style.display === "block") d._nxCaretK = null;
+        // Tab into a table cell selects the cell's content: `a` is the start, the caret the end.
+        if (ev.key === "Tab") {
+          const a = r.a;
+          if (a) {
+            const { total } = shownIndex(a[0]);
+            anchor = { bid: a[0], shown: Math.max(0, total - a[2]) + a[1] };
+            anchorK = a;
+            anchorRuns = null;
+          } else {
+            anchor = null; anchorK = null; anchorRuns = null;
+          }
+          updateSel();
+          drawHighlights();
+          place(true);
+        }
       }
       return r;
     };
@@ -745,15 +806,18 @@ export function attach(el) {
       const r = rectOf();
       if (!r || !lines.length) return;
       const cy = r.top + r.h / 2;
-      let idx = lines.findIndex((l) => {
+      const atCy = (l) => {
         const b = l.getBoundingClientRect();
         return cy >= b.top && cy <= b.bottom;
-      });
+      };
+      // Side-by-side cells share a y: the caret's own paragraph decides which line is current.
+      let idx = lines.findIndex((l) => atCy(l) && l.closest("[data-bid]").dataset.bid === caret.bid);
+      if (idx < 0) idx = lines.findIndex(atCy);
       if (idx < 0) idx = 0;
       let target;
       let x = goalX == null ? r.x : goalX;
-      if (e.key === "ArrowUp") target = lines[Math.max(0, idx - 1)];
-      else if (e.key === "ArrowDown") target = lines[Math.min(lines.length - 1, idx + 1)];
+      if (e.key === "ArrowUp") target = lineBeside(lines, idx, x, -1);
+      else if (e.key === "ArrowDown") target = lineBeside(lines, idx, x, 1);
       else if (cmd) {
         target = e.key === "Home" ? lines[0] : lines[lines.length - 1];
         x = e.key === "Home" ? -Infinity : Infinity;

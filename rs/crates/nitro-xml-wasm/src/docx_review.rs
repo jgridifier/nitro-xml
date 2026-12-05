@@ -291,7 +291,7 @@ impl DocxState {
     /// The struck (tracked-deleted) text span the caret sits against: `back` looks at the text
     /// before `off` (Backspace), otherwise at the text after it (Delete).
     pub(crate) fn struck_span(&self, bi: usize, off: usize, back: bool) -> Option<(usize, usize)> {
-        let block = self.edit.as_ref()?.session.host.blocks.get(bi)?;
+        let block = self.edit.as_ref()?.session.host.block_at(bi)?;
         let mut pos = 0usize;
         for run in block.get("runs")?.as_array()? {
             let Some(t) = run.get("text").and_then(|t| t.as_str()) else {

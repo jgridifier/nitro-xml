@@ -7,9 +7,11 @@ use serde_json::Value;
 
 use nitro_xml_opc::xml::{Element, Node};
 
-use super::element::{children_w, first_w, make_w, replace_children_local, set_w_attr};
+use super::element::{
+    children_w, first_w, first_w_mut, make_w, remove_w_children, replace_children_local, set_w_attr,
+};
 use super::paragraph::{create_paragraph, write_paragraph};
-use crate::table::can_edit_table_structure;
+use crate::table::can_edit_table_structure_with_spans;
 
 fn table_layout(table: &Value) -> Vec<Vec<Vec<String>>> {
     let mut out = Vec::new();
@@ -68,7 +70,7 @@ pub fn write_table(table: &Value, node: &Element, base: Option<&Value>) -> Resul
         return Ok(node.clone());
     }
     let structural = base.is_some_and(|b| table_layout(table) != table_layout(b));
-    if structural && !can_edit_table_structure(node) {
+    if structural && !can_edit_table_structure_with_spans(node) {
         return Err("Cannot change the structure of a merged, nested, or complex table".into());
     }
 
@@ -154,9 +156,10 @@ pub fn write_table(table: &Value, node: &Element, base: Option<&Value>) -> Resul
             used_rows.insert(sr);
         }
 
-        let tr = source_row
-            .and_then(|sr| old_rows.get(sr).cloned())
-            .unwrap_or_else(|| make_w("tr"));
+        let tr = match source_row.and_then(|sr| old_rows.get(sr).cloned()) {
+            Some(tr) => tr,
+            None => new_row(cells, &source_by_id, &old_rows),
+        };
         let old_cells: Vec<Element> = children_w(&tr, "tc").into_iter().cloned().collect();
         let mut next_cells: Vec<Element> = Vec::new();
 
@@ -170,16 +173,19 @@ pub fn write_table(table: &Value, node: &Element, base: Option<&Value>) -> Resul
             }
             let para_id = paras[0].get("id").and_then(|v| v.as_str());
             let source = para_id.and_then(|id| source_by_id.get(id));
-            let tc = source
-                .map(|s| s.cell.clone())
-                .unwrap_or_else(|| make_w("tc"));
+            let tc = match source {
+                Some(s) => s.cell.clone(),
+                None => new_cell(cell, &source_by_id),
+            };
             let old_paragraphs: Vec<Element> = children_w(&tc, "p").into_iter().cloned().collect();
-            let base_cell = base.and_then(|b| {
-                b.get("rows")
+            // The cell this one was before the edit (a moved cell keeps its own baseline).
+            let base_cell = source.and_then(|s| {
+                base?
+                    .get("rows")
                     .and_then(|r| r.as_array())
-                    .and_then(|rows| rows.get(row_index))
+                    .and_then(|rows| rows.get(s.row))
                     .and_then(|r| r.as_array())
-                    .and_then(|row| row.get(ci))
+                    .and_then(|row| row.get(s.col))
             });
             if base_cell.is_some_and(|bc| bc == cell) {
                 next_cells.push(tc);
@@ -209,23 +215,32 @@ pub fn write_table(table: &Value, node: &Element, base: Option<&Value>) -> Resul
     replace_children_local(&mut out, "tr", old_row_count, &next_rows);
 
     if structural {
-        let width = rows
+        let width: usize = rows
             .first()
             .and_then(|r| r.as_array())
-            .map(|c| c.len())
+            .map(|cells| cells.iter().map(span_of).sum())
             .unwrap_or(0);
+        let widths: Option<Vec<u64>> = table
+            .get("grid")
+            .and_then(|g| g.as_array())
+            .filter(|g| g.len() == width)
+            .and_then(|g| g.iter().map(|w| w.as_u64()).collect());
         if let Some(grid) = first_w(&out, "tblGrid").cloned() {
             let old_cols: Vec<Element> =
                 children_w(&grid, "gridCol").into_iter().cloned().collect();
-            if width != old_cols.len() {
-                let mut next_cols: Vec<Element> = Vec::new();
-                for index in 0..width {
-                    let old = old_cols
-                        .get(index)
-                        .cloned()
-                        .or_else(|| old_cols.last().cloned());
-                    next_cols.push(old.unwrap_or_else(|| make_w("gridCol")));
+            let mut next_cols: Vec<Element> = Vec::new();
+            for index in 0..width {
+                let mut col = old_cols
+                    .get(index)
+                    .or_else(|| old_cols.last())
+                    .cloned()
+                    .unwrap_or_else(|| make_w("gridCol"));
+                if let Some(w) = widths.as_ref().map(|w| w[index]) {
+                    set_w_attr(&mut col, "w", &w.to_string());
                 }
+                next_cols.push(col);
+            }
+            if next_cols != old_cols {
                 let mut grid_mut = grid;
                 replace_children_local(&mut grid_mut, "gridCol", old_cols.len(), &next_cols);
                 for child in &mut out.children {
@@ -241,4 +256,78 @@ pub fn write_table(table: &Value, node: &Element, base: Option<&Value>) -> Resul
     }
 
     Ok(out)
+}
+
+fn span_of(cell: &Value) -> usize {
+    cell.get("gridSpan")
+        .and_then(|g| g.as_u64())
+        .filter(|n| *n >= 1)
+        .map_or(1, |n| n as usize)
+}
+
+/// A cell the package did not have: a bare `w:tc` carrying the properties of the cell it was
+/// cloned from (`tcFrom`, the first paragraph id of that cell), with the span and width of the
+/// model cell.
+fn new_cell(cell: &Value, source_by_id: &HashMap<String, SourceCell>) -> Element {
+    let mut tc = make_w("tc");
+    let template = cell
+        .get("tcFrom")
+        .and_then(|v| v.as_str())
+        .and_then(|id| source_by_id.get(id));
+    let mut props = template
+        .and_then(|t| first_w(&t.cell, "tcPr").cloned())
+        .unwrap_or_else(|| make_w("tcPr"));
+    remove_w_children(&mut props, "gridSpan");
+    remove_w_children(&mut props, "vMerge");
+    let span = span_of(cell);
+    if span > 1 {
+        let mut g = make_w("gridSpan");
+        set_w_attr(&mut g, "val", &span.to_string());
+        // tcW comes first, then gridSpan (CT_TcPrBase order).
+        let at = props
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Element(e) if e.local == "tcW"))
+            .map_or(0, |i| i + 1);
+        props.children.insert(at, Node::Element(g));
+    }
+    match cell.get("widthTwips").and_then(|w| w.as_u64()) {
+        Some(w) => {
+            if first_w(&props, "tcW").is_none() {
+                props.children.insert(0, Node::Element(make_w("tcW")));
+            }
+            if let Some(t) = first_w_mut(&mut props, "tcW") {
+                set_w_attr(t, "w", &w.to_string());
+                set_w_attr(t, "type", "dxa");
+            }
+        }
+        None => remove_w_children(&mut props, "tcW"),
+    }
+    if !props.children.is_empty() {
+        tc.children.push(Node::Element(props));
+    }
+    tc
+}
+
+/// A row the package did not have: a bare `w:tr` with the `w:trPr` of the row its first cell was
+/// cloned from, minus the repeat-as-header flag.
+fn new_row(
+    cells: &[Value],
+    source_by_id: &HashMap<String, SourceCell>,
+    old_rows: &[Element],
+) -> Element {
+    let mut tr = make_w("tr");
+    let template_row = cells
+        .first()
+        .and_then(|c| c.get("tcFrom"))
+        .and_then(|v| v.as_str())
+        .and_then(|id| source_by_id.get(id))
+        .and_then(|t| old_rows.get(t.row));
+    if let Some(mut props) = template_row.and_then(|r| first_w(r, "trPr").cloned()) {
+        remove_w_children(&mut props, "tblHeader");
+        if !props.children.is_empty() {
+            tr.children.push(Node::Element(props));
+        }
+    }
+    tr
 }

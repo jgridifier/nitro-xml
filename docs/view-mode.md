@@ -63,7 +63,7 @@ The element fills the box its host gives it (`width: 100%; height: 100%`, or wha
 Parts: `view-bar`, `view-footer`, `view-outline`.
 
 ## How it works
-`mode="view"` is read by the eager loader in a few bytes; everything else is the lazy chunk `loader/lazy/view/` (bar, states, icons, styles), loaded by `import()` only for this mode. The Rust chrome stays mounted but hidden and the bar drives it through `shellAction` (`zoom-set`, `zoom-in/out`, `sheet`, `select`, `find-*`, `slide-margin`; the Contents list is the `nav-headings` read). Find and Contents are their own lazy chunks (`view/find.js`, `view/outline.js`) loaded on first use. No Rust was added.
+`mode="view"` is read by the eager loader in a few bytes; everything else is the lazy chunk `loader/lazy/view/` (bar, states, icons, styles), loaded by `import()` only for this mode. The Rust chrome stays mounted but hidden and the bar drives it through `shellAction` (docx fit is the engine's `zoom-fit-width` / `zoom-fit-page`, the same action the full ribbon uses, with the view capping the result at 100%; `zoom-set`, `zoom-in/out`, `sheet`, `select`, `find-*`, `slide-margin`; the Contents list is the `nav-headings` read). Find and Contents are their own lazy chunks (`view/find.js`, `view/outline.js`) loaded on first use. No Rust was added.
 
 ## Evidence
 Test: `tests/interaction/view-mode.mjs` (it covers find in each format, the Contents drawer, the automatic file name, density and the size tokens, and sizing at 320x480, 768x1024 and 1440x900 plus a resized container) (stage `scripts/ci/selection_parity.d/87-view-mode.sh`). Screenshots are in `docs/pr-shots/view-mode/`: each format at 1100x720 and 390x780, light and dark, plus embedded vs view side by side.

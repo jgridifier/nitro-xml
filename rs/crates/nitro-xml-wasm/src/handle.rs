@@ -730,6 +730,24 @@ impl Handle {
             }
             return Ok(p.to_string());
         }
+        if op == "host-column-text" {
+            // Header AutoFit (#629): `sheet<TAB>col` -> `{"texts":[...]}` of displayed cell text.
+            let Some(x) = self.xlsx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "host-column-text is xlsx only",
+                )));
+            };
+            let bad =
+                || JsValue::from(OoxmlError::with_code("bad_range", "expected sheet<TAB>col"));
+            let (sheet, col) = arg.split_once('\t').ok_or_else(bad)?;
+            let sheet = sheet.parse::<usize>().map_err(|_| bad())?;
+            let col = col.parse::<u32>().map_err(|_| bad())?;
+            return x
+                .column_texts(sheet, col)
+                .map(|t| serde_json::json!({ "texts": t }).to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)));
+        }
         if op == "host-selection" {
             // Read-only snapshot for getSelection() (#561): xlsx `sheet<TAB>range` -> typed
             // values; pptx element id -> name, text and run lengths; docx bid -> run lengths.
@@ -1639,6 +1657,18 @@ impl Handle {
     }
 }
 
+/// A docx edit error for the loader: a table refusal (`table_merge_ambiguous: ...`) carries its own
+/// code, anything else is `edit_failed`.
+fn docx_edit_error(e: String) -> JsValue {
+    let code = nitro_xml_docx::edit::table_ops::TABLE_REFUSAL_CODES
+        .iter()
+        .find(|c| e.strip_prefix(**c).is_some_and(|r| r.starts_with(": ")));
+    match code {
+        Some(c) => JsValue::from(OoxmlError::with_code(c, e[c.len() + 2..].to_owned())),
+        None => JsValue::from(OoxmlError::with_code("edit_failed", e)),
+    }
+}
+
 enum ChromeDelta {
     None,
     Formula(String),
@@ -1787,9 +1817,7 @@ impl Handle {
         if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            return docx
-                .dispatch_chrome(id)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)));
+            return docx.dispatch_chrome(id).map_err(docx_edit_error);
         }
         Err(JsValue::from(OoxmlError::with_code(
             "no_document",
@@ -1816,7 +1844,7 @@ impl Handle {
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
             match docx
                 .type_key(key, ctrl, meta, alt, shift)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?
+                .map_err(docx_edit_error)?
             {
                 crate::docx_edit::KeyOutcome::Ignored => false,
                 crate::docx_edit::KeyOutcome::Moved => {
@@ -1851,6 +1879,10 @@ impl Handle {
             if let Some(k) = docx.caret_json() {
                 obj.insert("k".into(), k);
             }
+            // Tab into a table cell selects its content: the other end of the selection.
+            if let Some(a) = docx.key_anchor.take() {
+                obj.insert("a".into(), a);
+            }
         }
         // Return pptx text-caret position so the JS overlay can advance (#561).
         if let (Some(pptx), Some(obj)) = (self.pptx.as_ref(), payload.as_object_mut()) {
@@ -1870,8 +1902,7 @@ impl Handle {
         } else if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            docx.apply_raw_edit(spec)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?
+            docx.apply_raw_edit(spec).map_err(docx_edit_error)?
         } else {
             return Err(JsValue::from(OoxmlError::with_code(
                 "no_document",

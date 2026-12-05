@@ -10,10 +10,18 @@ import { CSS } from "./style.js";
 const svg = (i) => `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[i] || ""}</svg>`;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
 
-/** Mount (on=true) or remove (on=false) the embedded toolbar on a shell host element. */
-export function setMode(host, on) {
-  const cur = host._emb;
-  if (!on) return cur && cur.destroy();
+/**
+ * Apply the host's `mode` attribute: mount the embedded toolbar, mount the view bar (lazy/view/), or remove
+ * whichever is active. Whatever is mounted registers itself as `host._emb` with a `k` (its mode) and `destroy()`.
+ */
+export async function setMode(host, mode) {
+  if (typeof mode === "boolean") mode = mode ? "embedded" : "full";
+  let cur = host._emb;
+  if (cur && cur.k !== mode) cur.destroy();
+  if (mode === "view") return import("../view/index.js").then((m) => m.setView(host)).catch((e) => host._emitError(e));
+  cur = host._emb;
+  const on = mode === "embedded";
+  if (!on) return;
   if (cur) return;
   const spec = MANIFEST[host.localName.replace("nitro-", "")];
   if (!spec || !host._ch) return;
@@ -293,6 +301,7 @@ function build(host, spec) {
   sync();
 
   return {
+    k: "embedded",
     destroy() {
       mo.disconnect();
       ro && ro.disconnect();

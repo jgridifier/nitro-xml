@@ -27,6 +27,14 @@ Recommended registry names (checked read-only; **not registered yet**):
 | crates.io | `nitro-xml` (+ `nitro-xml-*` internals) |
 | PyPI | `nitro-xml` (`import nitro_xml`) |
 
+Viewer modes (`mode` attribute on `<nitro-docx|xlsx|pptx>`):
+
+| `mode` | What you get |
+|--------|--------------|
+| `full` (default) | Office-style ribbon and status bar |
+| `embedded` | One compact formatting toolbar ([docs/embedded-mode.md](docs/embedded-mode.md)) |
+| `view` | A calm, read-first viewer: one 40px bar, no editor chrome ([docs/view-mode.md](docs/view-mode.md)) |
+
 Full availability matrix, fallbacks and Jared’s one-time account steps:
 [docs/PUBLISHING_NAMES.md](docs/PUBLISHING_NAMES.md). Re-check with
 `bash scripts/ci/check_publish_names.sh` before the first publish.

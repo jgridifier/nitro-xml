@@ -53,7 +53,7 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
 | `fileName` | `string` | Required for raw bytes (format from extension) |
 | `editable` | `boolean` | Default `false`; toggles live without reopening |
-| `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
+| `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute. The element also accepts `"view"` (calm read-first viewer, docs/view-mode.md); the wrapper prop for it is a follow-up |
 | `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
 | `spellcheck` | `boolean` | Word editor squiggles; `false` disables them and never loads the dictionary |
 | `gridlines` | `"show" \| "hide"` | Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |

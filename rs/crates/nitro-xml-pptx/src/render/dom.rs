@@ -63,6 +63,8 @@ pub fn stage_root_styles<I: StringIntern>(
     buf: &mut CommandBuffer,
     intern: &mut I,
     root_id: u32,
+    parent: u32,
+    shadow: bool,
     w: f64,
     h: f64,
     scale: f64,
@@ -71,7 +73,7 @@ pub fn stage_root_styles<I: StringIntern>(
     background_image: Option<&str>,
 ) {
     let div = intern.intern("div");
-    buf.create_element(root_id, div, 0);
+    buf.create_element(root_id, div, parent);
     let mut set = |prop: &str, val: &str| {
         let p = intern.intern(prop);
         let v = intern.intern(val);
@@ -83,6 +85,13 @@ pub fn stage_root_styles<I: StringIntern>(
     set("transform", &format!("scale({})", format_scale(scale)));
     set("transform-origin", "top left");
     set("overflow", "hidden");
+    if shadow {
+        // A hairline plus a soft drop shadow lift the slide off the desk like PowerPoint's Normal view.
+        set(
+            "box-shadow",
+            "0 0 0 1px var(--nx-border,rgba(0,0,0,.2)),0 2px 10px rgba(0,0,0,.2)",
+        );
+    }
     // slide-background.ts: solid under the stage; image beats gradient as background-image.
     set("background-color", background_color.unwrap_or("#ffffff"));
     if let Some(image) = background_image {

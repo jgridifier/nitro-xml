@@ -21,6 +21,12 @@ SVELTE_TGZ=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.
 cp examples/consumer-smoke/* "$WORK/app/"
 node scripts/ci/consumer_cases.mjs "$WORK/app" "$NITRO_CONSUMER_OUT"
 (cd "$WORK/app" && npm install --no-fund --no-audit "$WORK/packs/$CORE_TGZ" "$WORK/packs/$REACT_TGZ" && npm run check:types && npm run build && npx playwright install chromium && npm test -- --max-failures=1)
+mkdir -p "$WORK/vanilla/packages/nitro-xml" "$WORK/vanilla/examples/vanilla-importmap" "$WORK/vanilla/demo/samples"
+tar -xzf "$WORK/packs/$CORE_TGZ" -C "$WORK/vanilla/packages/nitro-xml" --strip-components=1
+cp examples/vanilla-importmap/* "$WORK/vanilla/examples/vanilla-importmap/"
+cp demo/samples/notes.docx demo/samples/sample.xlsx demo/samples/deck.pptx "$WORK/vanilla/demo/samples/"
+ln -s "$WORK/app/node_modules" "$WORK/vanilla/examples/vanilla-importmap/node_modules"
+(cd "$WORK/vanilla/examples/vanilla-importmap" && ./node_modules/.bin/playwright test --max-failures=1)
 # SvelteKit (SSR on, production build) from the packed tarballs: #753.
 mkdir -p "$WORK/sveltekit"
 tar -C examples/sveltekit --exclude=node_modules --exclude=build --exclude=.svelte-kit --exclude=static/fixtures -cf - . | tar -C "$WORK/sveltekit" -xf -
@@ -29,4 +35,4 @@ cp fixtures/generated/xlsx/cells_1k.xlsx fixtures/generated/docx/pages_10.docx f
 (cd "$WORK/sveltekit" && npm install --no-fund --no-audit "$WORK/packs/$CORE_TGZ" "$WORK/packs/$SVELTE_TGZ" && npx playwright install chromium && npm run test:e2e -- --max-failures=1)
 ( cd parity/edit && bun install )
 bun scripts/ci/consumer_validate.mjs "$NITRO_CONSUMER_OUT"
-echo "consumer-smoke: PASS (packed packages, production Vite, real React save, SvelteKit SSR + save, Open XML SDK + LibreOffice)"
+echo "consumer-smoke: PASS (packed packages, production Vite + no-bundler importmap, real React save, SvelteKit SSR + save, Open XML SDK + LibreOffice)"

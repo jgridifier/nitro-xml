@@ -85,6 +85,17 @@ try {
 			}
 			return out;
 		});
+	/** Load a document into the edit page and wait for its edit session (`nitro-parse-complete`, posted on the worker's `er`); edits are refused until then. */
+	const loadEditable = (url, name) =>
+		page.evaluate(
+			async ([u, n]) => {
+				const el = document.querySelector('nitro-docx');
+				const ready = new Promise((r) => el.addEventListener('nitro-parse-complete', r, { once: true }));
+				await el.loadBuffer(await (await fetch(u)).arrayBuffer(), n);
+				await ready;
+			},
+			[url, name],
+		);
 	const tab = (name) => page.locator(`[role=tab][data-t="${name}"]`).click();
 	const cmd = async (id) => {
 		await page.locator(`button.rb[data-testid="ribbon-command-${id}"]`).click();
@@ -152,11 +163,7 @@ try {
 	await shot('accepted-all.png');
 
 	// 4b. Track Changes: typing and deleting write w:ins / w:del for the host-set author.
-	await page.evaluate(async () => {
-		const el = document.querySelector('nitro-docx');
-		await el.loadBuffer(await (await fetch('./fixtures/flat.docx')).arrayBuffer(), 'flat.docx');
-	});
-	await page.waitForTimeout(1000);
+	await loadEditable('./fixtures/flat.docx', 'flat.docx');
 	await page.evaluate(() => {
 		const el = document.querySelector('nitro-docx');
 		el.reviewAuthor = 'Ada Reviewer';
@@ -238,11 +245,7 @@ try {
 	await ro.locator('.rev-pane .rv-open').first().click();
 
 	// 7. Reviewing Pane (edit): per-item Accept resolves exactly that change, one undo step.
-	await page.evaluate(async () => {
-		const el = document.querySelector('nitro-docx');
-		await el.loadBuffer(await (await fetch('./fixtures/delins.docx')).arrayBuffer(), 'delins.docx');
-	});
-	await page.waitForTimeout(800);
+	await loadEditable('./fixtures/delins.docx', 'delins.docx');
 	await page.locator('.dve-print-line').first().click();
 	await page.locator('[role=tab][data-t="Review"]').click();
 	await page.locator('button.rb[aria-label="Show or hide the list of tracked changes"]').click();
@@ -292,11 +295,7 @@ try {
 	check((await bars()) === 0, 'Original draws change bars');
 
 	// 10. Tracked typing inside another reviewer's insertion splits their w:ins and saves.
-	await page.evaluate(async () => {
-		const el = document.querySelector('nitro-docx');
-		await el.loadBuffer(await (await fetch('./fixtures/two.docx')).arrayBuffer(), 'two.docx');
-	});
-	await page.waitForTimeout(1000);
+	await loadEditable('./fixtures/two.docx', 'two.docx');
 	await page.evaluate(() => {
 		const el = document.querySelector('nitro-docx');
 		el.reviewAuthor = 'Carol';

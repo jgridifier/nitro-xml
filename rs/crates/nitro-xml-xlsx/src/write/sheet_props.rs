@@ -308,3 +308,73 @@ pub fn merge_cells_xml(sheet: &ActiveWorksheet) -> String {
         sheet.merges.len()
     )
 }
+
+pub fn auto_filter_xml(sheet: &ActiveWorksheet) -> String {
+    let Some(af) = &sheet.auto_filter else {
+        return String::new();
+    };
+    let ref_attr = attr_str("ref", Some(&format_range(&af.range)));
+    let mut cols = String::new();
+    for fc in &af.filter_columns {
+        let mut fc_attrs = attr_u32("colId", Some(fc.col_id));
+        fc_attrs.push_str(&attr_bool("hiddenButton", fc.hidden_button));
+        fc_attrs.push_str(&attr_bool("showButton", fc.show_button));
+        let mut inner = String::new();
+        if let Some(fl) = &fc.filters {
+            let blank_attr = if fl.blank { " blank=\"1\"" } else { "" };
+            let items: String = fl
+                .values
+                .iter()
+                .map(|v| format!("<filter{}/>", attr_str("val", Some(v))))
+                .collect();
+            inner.push_str(&el("filters", blank_attr, &items));
+        }
+        if let Some(cf) = &fc.custom {
+            let items: String = cf
+                .items
+                .iter()
+                .map(|i| {
+                    let op = if i.operator == "equal" {
+                        String::new()
+                    } else {
+                        attr_str("operator", Some(&i.operator))
+                    };
+                    format!("<customFilter{op}{}/>", attr_str("val", Some(&i.val)))
+                })
+                .collect();
+            let and = if cf.and { " and=\"1\"" } else { "" };
+            inner.push_str(&el("customFilters", and, &items));
+        }
+        if let Some(raw) = &fc.raw_xml {
+            inner.push_str(raw);
+        }
+        cols.push_str(&el("filterColumn", &fc_attrs, &inner));
+    }
+    if let Some(ss) = &af.sort_state {
+        if let Some(raw) = &ss.raw_xml {
+            cols.push_str(raw);
+        } else if !ss.conditions.is_empty() {
+            let conds: String = ss
+                .conditions
+                .iter()
+                .map(|c| {
+                    let desc = if c.descending {
+                        " descending=\"1\""
+                    } else {
+                        ""
+                    };
+                    format!(
+                        "<sortCondition{desc}{}/>",
+                        attr_str("ref", Some(&format_range(&c.range)))
+                    )
+                })
+                .collect();
+            cols.push_str(&el(
+                "sortState",
+                &attr_str("ref", Some(&format_range(&ss.range))),
+                &conds,
+            ));
+        }
+    }
+    el("autoFilter", &ref_attr, &cols)
+}

@@ -99,6 +99,7 @@ mod tests {
             sparkline_groups: Vec::new(),
             drawings: Vec::new(),
             conditional_formats: Vec::new(),
+            auto_filter: None,
             dimension: None,
         }
     }

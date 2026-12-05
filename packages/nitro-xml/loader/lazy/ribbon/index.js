@@ -80,7 +80,7 @@ export function mountOffice(o) {
   const tabButton = (n, first) =>
     `<button type="button" role="tab" id="ox-t-${n.replace(/\s+/g, "-")}" aria-controls="ox-p" aria-selected="${first}" tabindex="${first ? 0 : -1}" data-t="${n}"${CONTEXT_TABS[n] ? ` data-ctx="${CONTEXT_TABS[n]}"` : ""}>${n}</button>`;
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m || x.cb ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}${x.lbl ? " lbl" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m || x.cb || x.lbl ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
   const panel = (name) =>
     tabsSpec[name]
       .map(
@@ -132,7 +132,7 @@ ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role
 ${
   full
     ? `<div class="sb"><span data-pos></span>${o.format === "docx" ? `<button type="button" class="wc" data-wc hidden aria-label="Word count"></button>` : ""}<span data-find></span><span data-track></span><span class="grow"></span>
-${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
+${o.format === "xlsx" ? `<span data-af-found role="status" hidden></span><span data-sel-stats hidden></span>` : ""}
 ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
 ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="status-notes" aria-pressed="false" disabled title="Show or hide the speaker notes pane">${svg("notes")}Notes</button>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
@@ -290,6 +290,16 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     const diagOpen = !!q(".d") && !q(".d").hidden;
     const zoomTxt = (q(".z") || {}).textContent || "100%";
     const zoom = parseInt(zoomTxt, 10) || 100;
+    const xg = o.el.shadowRoot?.querySelector(".xg-root");
+    const afOn = xg?.dataset.af === "1";
+    const afFiltered = xg?.dataset.afFiltered === "1";
+    // "N of M records found" while a filter hides rows (Excel's status bar).
+    const found = $("[data-af-found]");
+    if (found) {
+      const t = xg?.dataset.afFound || "";
+      if (found.textContent !== t) found.textContent = t;
+      found.hidden = !t;
+    }
     for (const b of [...$$(".rbn .rb"), ...$$(".qat .ib")]) {
       const it = byKey.get(b.dataset.k);
       let dis = !ch();
@@ -302,9 +312,14 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
         // PowerPoint and Word hide a button the strip does not emit, so a dead command
         // cannot stay clickable after the editor drops it.
         const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
-        dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
+        dis =
+          dis ||
+          !!(m && m.disabled) ||
+          (it.c === "sheet.delete" && tb.length < 2) ||
+          (it.c === "data.filter-clear" && !afFiltered) ||
+          (it.c === "data.filter-reapply" && !afOn);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
-        on = !!m && m.getAttribute("aria-pressed") === "true";
+        on = it.c === "data.filter" ? afOn : !!m && m.getAttribute("aria-pressed") === "true";
       } else if (it.rc) {
         const text = reviewCount === 1 ? "1 change" : `${reviewCount} changes`;
         const lab = b.querySelector("span");
@@ -399,15 +414,27 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       b.disabled = b.dataset.sc === "-1" ? sheets.scrollLeft <= 0 : sheets.scrollLeft >= max - 1;
     }
   }
-  const mo = new MutationObserver(sync);
   let watched = null;
+  let watchedDom = null;
+  let watchedXg = null;
   const watch = () => {
     if (ch() && watched !== ch()) {
       watched = ch();
       mo.observe(watched, { childList: true });
     }
+    const dom = o.el.shadowRoot?.querySelector(".dom");
+    if (dom && watchedDom !== dom) {
+      watchedDom = dom;
+      mo.observe(dom, { childList: true });
+    }
+    const xg = dom?.querySelector(".xg-root");
+    if (xg && watchedXg !== xg) {
+      watchedXg = xg;
+      mo.observe(xg, { attributes: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found"] });
+    }
     sync();
   };
+  const mo = new MutationObserver(watch);
   const poll = setInterval(watch, 400);
   watch();
 
@@ -530,13 +557,17 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       b && b.setAttribute("aria-expanded", "false");
       return void (focus && b && b.focus());
     }
+    const xg = o.el.shadowRoot?.querySelector(".xg-root");
+    const afOn = xg?.dataset.af === "1";
+    const afFiltered = xg?.dataset.afFiltered === "1";
     // A mode item whose Rust control carries aria-pressed is a radio: the active mode shows a check.
     const mode = (m) => (m.c && q(`[data-a="cmd"][data-g="${m.c}"]`)?.getAttribute("aria-pressed")) || null;
     dm.innerHTML = it.m
       .map((m) => {
+        const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn);
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
-        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : ""}>${m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : ""}${dis ? " disabled" : ""}>${m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
       })
       .join("");
     dm.setAttribute("aria-label", it.l);
@@ -1085,6 +1116,10 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;
     };
+    o.el.addEventListener("nitro-edit", () => {
+      track.touch();
+      sync();
+    });
   }
 
   // ---- file picker + drag and drop ----

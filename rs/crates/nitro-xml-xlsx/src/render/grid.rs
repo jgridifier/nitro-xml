@@ -67,6 +67,19 @@ pub fn paint_frame<I: StringIntern>(
     );
     buf.set_attr(ROOT_ID, keys.aria_multiselectable, intern.intern("true"));
     buf.set_attr(ROOT_ID, keys.aria_label, intern.intern("Spreadsheet grid"));
+    if sheet.auto_filter.is_some() {
+        let af_key = intern.intern("data-af");
+        let one = intern.intern("1");
+        buf.set_attr(ROOT_ID, af_key, one);
+        // "N of M records found" for the status bar, present only while a column filter is on.
+        if let Some((found, total)) = crate::edit::filter::record_counts(sheet) {
+            let filtered_key = intern.intern("data-af-filtered");
+            buf.set_attr(ROOT_ID, filtered_key, one);
+            let found_key = intern.intern("data-af-found");
+            let text = intern.intern(&format!("{found} of {total} records found"));
+            buf.set_attr(ROOT_ID, found_key, text);
+        }
+    }
     for (prop, val) in [
         (keys.position, "relative"),
         (keys.width, "100%"),

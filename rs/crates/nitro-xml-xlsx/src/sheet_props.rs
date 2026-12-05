@@ -8,7 +8,8 @@ use nitro_xml_opc::xml::Element;
 use crate::address::parse_address;
 use crate::address::parse_range;
 use crate::model::{
-    CellAddress, CellRange, ColumnInfo, FreezePane, RowInfo, SheetFormat, SheetView,
+    AutoFilter, AutoFilterValues, CellAddress, CellRange, ColumnInfo, CustomFilter, CustomFilters,
+    FilterColumn, FreezePane, RowInfo, SheetFormat, SheetView, SortCondition, SortState,
 };
 use crate::xml_util::{
     att, bool_attr, bool_attr_or, descendants, first_ns, num_attr, x_children, x_first, x_text,
@@ -301,4 +302,167 @@ pub fn read_row_info(row_el: &Element, xf_map: &[u32]) -> Option<RowInfo> {
     } else {
         Some(info)
     }
+}
+
+pub fn read_auto_filter(node: Option<&Element>) -> Option<AutoFilter> {
+    let node = node?;
+    let range = att(Some(node), "ref").and_then(parse_range)?;
+    let mut filter_columns = Vec::new();
+    for fc in x_children(node, "filterColumn") {
+        let Some(col_id) = num_attr(Some(fc), "colId").map(|v| v.max(0.0) as u32) else {
+            continue;
+        };
+        let hidden_button = bool_attr(Some(fc), "hiddenButton");
+        let show_button = bool_attr(Some(fc), "showButton");
+        let mut filters = None;
+        let mut custom = None;
+        let mut raw = String::new();
+        for child in &fc.children {
+            let nitro_xml_opc::xml::Node::Element(el) = child else {
+                continue;
+            };
+            match el.local.as_str() {
+                "filters" if filters.is_none() && is_plain_value_list(el) => {
+                    let blank = bool_attr_or(Some(el), "blank", false);
+                    let values = x_children(el, "filter")
+                        .into_iter()
+                        .filter_map(|f| att(Some(f), "val").map(str::to_owned))
+                        .collect();
+                    filters = Some(AutoFilterValues { blank, values });
+                }
+                "customFilters" if custom.is_none() => {
+                    let items: Vec<CustomFilter> = x_children(el, "customFilter")
+                        .into_iter()
+                        .map(|f| CustomFilter {
+                            operator: att(Some(f), "operator").unwrap_or("equal").to_owned(),
+                            val: att(Some(f), "val").unwrap_or("").to_owned(),
+                        })
+                        .collect();
+                    if items.is_empty() || items.len() > 2 || !items.iter().all(known_operator) {
+                        push_element_xml(el, &mut raw);
+                    } else {
+                        custom = Some(CustomFilters {
+                            and: bool_attr_or(Some(el), "and", false),
+                            items,
+                        });
+                    }
+                }
+                _ => push_element_xml(el, &mut raw),
+            }
+        }
+        filter_columns.push(FilterColumn {
+            col_id,
+            hidden_button,
+            show_button,
+            filters,
+            custom,
+            raw_xml: (!raw.is_empty()).then_some(raw),
+        });
+    }
+    let sort_state = x_first(Some(node), "sortState").and_then(read_sort_state);
+    Some(AutoFilter {
+        range,
+        filter_columns,
+        sort_state,
+    })
+}
+
+/// A `<filters>` list of plain `<filter val/>` items. Date groups (`dateGroupItem`) and calendar
+/// types are not evaluated here, so those lists stay raw.
+fn is_plain_value_list(el: &Element) -> bool {
+    el.attrs.iter().all(|a| matches!(a.local.as_str(), "blank"))
+        && el.children.iter().all(|c| match c {
+            nitro_xml_opc::xml::Node::Element(e) => {
+                e.local == "filter" && e.attrs.iter().all(|a| a.local == "val")
+            }
+            _ => true,
+        })
+}
+
+fn known_operator(f: &CustomFilter) -> bool {
+    matches!(
+        f.operator.as_str(),
+        "equal"
+            | "notEqual"
+            | "greaterThan"
+            | "greaterThanOrEqual"
+            | "lessThan"
+            | "lessThanOrEqual"
+    )
+}
+
+fn read_sort_state(el: &Element) -> Option<SortState> {
+    let range = att(Some(el), "ref").and_then(parse_range)?;
+    let plain = el.attrs.iter().all(|a| matches!(a.local.as_str(), "ref"))
+        && el.children.iter().all(|c| match c {
+            nitro_xml_opc::xml::Node::Element(e) => {
+                e.local == "sortCondition"
+                    && e.attrs
+                        .iter()
+                        .all(|a| matches!(a.local.as_str(), "ref" | "descending"))
+            }
+            _ => true,
+        });
+    let mut conditions = Vec::new();
+    if plain {
+        for c in x_children(el, "sortCondition") {
+            conditions.push(SortCondition {
+                range: att(Some(c), "ref").and_then(parse_range)?,
+                descending: bool_attr_or(Some(c), "descending", false),
+            });
+        }
+    }
+    let raw_xml = (!plain).then(|| {
+        let mut s = String::new();
+        push_element_xml(el, &mut s);
+        s
+    });
+    Some(SortState {
+        range,
+        conditions,
+        raw_xml,
+    })
+}
+
+fn push_element_xml(el: &Element, out: &mut String) {
+    out.push('<');
+    out.push_str(&el.local);
+    for a in &el.attrs {
+        out.push(' ');
+        out.push_str(&a.local);
+        out.push_str("=\"");
+        for ch in a.value.chars() {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                _ => out.push(ch),
+            }
+        }
+        out.push('"');
+    }
+    if el.children.is_empty() {
+        out.push_str("/>");
+        return;
+    }
+    out.push('>');
+    for child in &el.children {
+        match child {
+            nitro_xml_opc::xml::Node::Element(c) => push_element_xml(c, out),
+            nitro_xml_opc::xml::Node::Text(t) => {
+                for ch in t.chars() {
+                    match ch {
+                        '&' => out.push_str("&amp;"),
+                        '<' => out.push_str("&lt;"),
+                        '>' => out.push_str("&gt;"),
+                        _ => out.push(ch),
+                    }
+                }
+            }
+        }
+    }
+    out.push_str("</");
+    out.push_str(&el.local);
+    out.push('>');
 }

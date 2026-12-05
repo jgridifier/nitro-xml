@@ -321,6 +321,7 @@ mod tests {
             sparkline_groups: vec![],
             drawings: Vec::new(),
             conditional_formats: Vec::new(),
+            auto_filter: None,
             dimension: None,
         }
     }

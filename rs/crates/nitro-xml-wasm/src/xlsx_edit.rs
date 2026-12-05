@@ -440,7 +440,7 @@ impl XlsxState {
             .ok_or_else(|| "no edit session".to_string())?;
         let effect = edit
             .dispatch_chrome(id, &target)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| refusal_message(&e))?;
         if matches!(effect, ChromeEffect::Applied { .. }) {
             let structure = matches!(effect, ChromeEffect::Applied { structure: true });
             if structure {
@@ -451,6 +451,12 @@ impl XlsxState {
                     if let Some(sheet) = self.sheet_mut(active) {
                         sheet.view.selection = Some(sel);
                     }
+                }
+            } else if id.starts_with("data.") {
+                // Sort and filter rewrite rows and row visibility; with the grid in the host the
+                // painter already reads them.
+                if !self.grid_in_host {
+                    self.sync_model_from_edit();
                 }
             } else if id.starts_with("view.") {
                 self.sync_view_flags_from_edit(target.sheet);
@@ -583,6 +589,17 @@ impl XlsxState {
             self.sync_model_from_edit();
             if structure {
                 self.adopt_host_active_sheet();
+            }
+        } else if matches!(
+            command.as_str(),
+            "toggleAutoFilter"
+                | "applyColumnFilter"
+                | "clearAutoFilter"
+                | "reapplyAutoFilter"
+                | "sortRange"
+        ) {
+            if !self.grid_in_host {
+                self.sync_model_from_edit();
             }
         } else if command == "setSheetView" {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
@@ -952,6 +969,24 @@ fn is_printable(key: &str) -> bool {
     }
 }
 
+/// The sentence a refused edit shows a person: the refusal's own message, without the rollback
+/// wrapper or the stable code in front of it.
+fn refusal_message(e: &nitro_xml::opc::edit::EditError) -> String {
+    use nitro_xml::opc::edit::EditError;
+    match e {
+        EditError::Rollback {
+            cause,
+            code: Some(code),
+            ..
+        } => cause
+            .strip_prefix(&format!("{code}: "))
+            .unwrap_or(cause)
+            .to_owned(),
+        EditError::Refused { message, .. } => message.clone(),
+        other => other.to_string(),
+    }
+}
+
 fn is_chrome_id(id: &str) -> bool {
     id.starts_with("home.")
         || id.starts_with("sheet.")
@@ -959,6 +994,7 @@ fn is_chrome_id(id: &str) -> bool {
         || id.starts_with("file.")
         || id.starts_with("cells.")
         || id.starts_with("format.")
+        || id.starts_with("data.")
 }
 
 pub fn editor_key_json(effect: EditorKeyEffect, selection: Option<String>) -> String {
@@ -1420,6 +1456,69 @@ mod tests {
         assert!(
             !painted.is_empty(),
             "prepareFrame after applyEdit should emit paint commands"
+        );
+    }
+
+    #[test]
+    fn catches_a_read_only_viewer_filter_dirtying_the_file_or_a_refused_sort_losing_its_message() {
+        // Catches: a filter in a read-only viewer writing an edit session (the file would save
+        // changed), the rows not hiding, and a sort Excel refuses surfacing without its sentence.
+        use nitro_xml_xlsx::editor::{EditorSession, SelectionTarget};
+        let fixtures =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/generated/xlsx");
+        let plain = std::fs::read(fixtures.join("cells_1k.xlsx")).expect("cells_1k");
+        let mut s = EditorSession::open(&plain).expect("open");
+        s.dispatch_chrome("data.filter", &SelectionTarget::cell(0, 0, 0))
+            .expect("filter on");
+        let bytes = s.save(&plain).expect("save with autoFilter");
+
+        let mut h = Handle::new(bytes.clone());
+        h.open_document("f.xlsx").expect("open");
+        h.set_read_only(true);
+        h.shell_action(
+            "view-filter",
+            r#"{"colId":0,"blank":false,"values":["row-1","row-2"]}"#,
+        )
+        .expect("a read-only viewer filters");
+        let hidden = |h: &Handle| {
+            let x = h.xlsx.as_ref().unwrap();
+            (0..5u32)
+                .map(|r| {
+                    x.sheet_ref(0)
+                        .unwrap()
+                        .row_info
+                        .get(&r)
+                        .and_then(|i| i.hidden)
+                        == Some(true)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            hidden(&h),
+            [false, false, false, true, true],
+            "the header and rows 1-2 stay, the rest hide"
+        );
+        assert!(
+            h.xlsx.as_ref().unwrap().edit.is_none(),
+            "no edit session was opened"
+        );
+        assert_eq!(
+            h.save_document().expect("save"),
+            bytes,
+            "the file is not changed"
+        );
+
+        let merged = std::fs::read(fixtures.join("cells_1k_merges.xlsx")).unwrap();
+        let mut e = Handle::new(merged.clone());
+        e.open_document("m.xlsx").expect("open");
+        let x = e.xlsx.as_mut().unwrap();
+        x.ensure_edit(&merged).expect("edit session");
+        let err = x
+            .dispatch_chrome("data.sort-asc")
+            .expect_err("a sort across a merged cell is refused");
+        assert_eq!(
+            err,
+            "To sort, all the merged cells need to be the same size."
         );
     }
 

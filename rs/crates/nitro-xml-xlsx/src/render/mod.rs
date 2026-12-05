@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Xlsx painters: grid (X1–X6, #18) and chart adapter (#28).
 
+mod autofilter;
 mod cells;
 mod cond_format;
 mod drawings;
@@ -118,6 +119,7 @@ pub fn paint_grid_frame<I: StringIntern>(
     );
     drawings::paint(buf, intern, measures, workbook, sheet, &metrics);
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
+    autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
 }
@@ -164,6 +166,7 @@ pub fn paint_grid_frame_host<I: StringIntern>(
     );
     drawings::paint(buf, intern, measures, workbook, sheet, &metrics);
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
+    autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
 }

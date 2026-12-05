@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use crate::address::{column_label, format_range, MAX_COL, MAX_ROW};
 use crate::display_text::{display_text, Cell};
 use crate::model::{
-    ActiveWorksheet, CellAddress, CellRange, DumpCell, SheetSelection, WorkbookSlice,
+    ActiveWorksheet, CellAddress, CellRange, DumpCell, DumpCellValue, SheetSelection, WorkbookSlice,
 };
 use crate::render::navigate::Arrow;
 use crate::sheet_access::{dump_value_to_cell_value, used_range};
@@ -198,6 +198,16 @@ pub fn extend_selection(
 }
 
 fn displayed_nonempty(workbook: &WorkbookSlice, cell: &DumpCell) -> bool {
+    // Stored values need no number formatting to tell whether the cell has content (a region is
+    // the cells Excel considers filled); only a cell with no stored value is formatted.
+    match &cell.value {
+        DumpCellValue::String(s) => return !s.is_empty(),
+        DumpCellValue::Number(_)
+        | DumpCellValue::NumberRaw(_)
+        | DumpCellValue::Bool(_)
+        | DumpCellValue::Error(_) => return true,
+        DumpCellValue::Null => {}
+    }
     let view = Cell {
         value: dump_value_to_cell_value(&cell.value),
         style_id: cell.style_id,
@@ -426,6 +436,7 @@ mod tests {
             sparkline_groups: vec![],
             drawings: Vec::new(),
             conditional_formats: Vec::new(),
+            auto_filter: None,
             dimension: None,
         }
     }

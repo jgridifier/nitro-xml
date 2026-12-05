@@ -159,6 +159,50 @@ mod tests {
     }
 
     #[test]
+    fn catches_notes_pane_typing_burst_not_one_undo_step_or_lost_on_save() {
+        // Catches: notes-pane typing recording one undo step per keystroke, undo/redo not restoring
+        // the notes the pane reads, or the saved deck reopening without the typed notes (#541).
+        const NOTES: &[u8] =
+            include_bytes!("../../../../fixtures/generated/pptx/painter_notes_print.pptx");
+        let mut h = open_editable(NOTES, "notes.pptx");
+        let read = |h: &mut Handle| -> serde_json::Value {
+            serde_json::from_str(&h.shell_action("host-notes", "").expect("host-notes")).unwrap()
+        };
+        assert_eq!(read(&mut h)["notes"], "Speaker notes");
+        for (i, text) in ["Speaker notes H", "Speaker notes Hi", "Speaker notes Hi!"]
+            .iter()
+            .enumerate()
+        {
+            h.apply_edit(&format!(
+                r#"{{"command":"setNotesText","slideIndex":0,"text":"{text}","merge":{}}}"#,
+                i > 0
+            ))
+            .expect("notes edit");
+        }
+        assert_eq!(read(&mut h)["notes"], "Speaker notes Hi!");
+        let saved = h.save_document().expect("save");
+        assert_ne!(saved, NOTES);
+        let mut again = Handle::new(saved);
+        again.open_document("notes.pptx").expect("reopen");
+        assert_eq!(read(&mut again)["notes"], "Speaker notes Hi!");
+        h.apply_edit(r#"{"command":"edit.undo"}"#).expect("undo");
+        assert_eq!(
+            read(&mut h)["notes"],
+            "Speaker notes",
+            "one undo reverts the burst"
+        );
+        assert_eq!(h.save_document().expect("undo save"), NOTES);
+        h.apply_edit(r#"{"command":"edit.redo"}"#).expect("redo");
+        assert_eq!(read(&mut h)["notes"], "Speaker notes Hi!");
+        // A second burst after another command is its own undo step.
+        h.apply_edit(r#"{"command":"setNotesText","slideIndex":0,"text":"Two","merge":false}"#)
+            .expect("second burst");
+        h.apply_edit(r#"{"command":"edit.undo"}"#)
+            .expect("undo second");
+        assert_eq!(read(&mut h)["notes"], "Speaker notes Hi!");
+    }
+
+    #[test]
     fn catches_pptx_undo_save_keeping_the_edit() {
         // Catches: undo restoring the model but save still emitting the edited package.
         let mut h = open_editable(PPTX, "slides.pptx");

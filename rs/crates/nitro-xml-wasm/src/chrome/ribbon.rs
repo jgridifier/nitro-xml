@@ -618,9 +618,7 @@ fn render_group(chrome: &EditorChrome, group: &Group, out: &mut String) {
 
 fn icon_markup(command: &str, label: &str, large: bool) -> String {
     let size = if large { 28 } else { 16 };
-    let path = command_icon(command)
-        .or_else(|| menu_icon(label))
-        .or_else(|| icon_path("caret"));
+    let path = command_icon(command).or_else(|| menu_icon(label));
     path.map(|p| ribbon_icon_svg(p, size, command))
         .unwrap_or_default()
 }
@@ -937,6 +935,52 @@ pub fn ribbon_html(chrome: &EditorChrome) -> String {
         tab = tab,
         groups = groups,
     )
+}
+
+#[cfg(test)]
+pub(super) fn all_ribbon_command_ids() -> Vec<&'static str> {
+    let mut ids = Vec::new();
+    for g in HOME_GROUPS {
+        for c in g.controls {
+            if matches!(c.kind, ControlKind::Stack) {
+                for sc in STACK_CLIP {
+                    if let Some(id) = sc.command {
+                        ids.push(id);
+                    }
+                }
+            } else if !matches!(c.kind, ControlKind::Select) {
+                if let Some(id) = c.command {
+                    ids.push(id);
+                }
+            }
+            for entry in c.menu {
+                if let MenuEntry::Cmd(id) = entry {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids.extend_from_slice(&[
+        "home.font-settings",
+        "home.alignment-settings",
+        "home.number-settings",
+    ]);
+    ids
+}
+
+#[cfg(test)]
+pub(super) fn all_ribbon_menu_labels() -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    for g in HOME_GROUPS {
+        for c in g.controls {
+            if matches!(c.kind, ControlKind::Menu) {
+                if let Some(lbl) = c.label {
+                    labels.push(lbl);
+                }
+            }
+        }
+    }
+    labels
 }
 
 #[cfg(test)]

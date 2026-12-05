@@ -377,6 +377,9 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     {
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
     }
+    if id == "setSheetView" {
+        return (ChangeKind::Meta, vec![EditScope::Workbook]);
+    }
     if id == "fillRange" {
         let ranges = fill_area(args)
             .map(|r| vec![format_range(&r)])
@@ -510,6 +513,8 @@ mod tests {
             frozen_rows: 0,
             frozen_cols: 0,
             zoom_pct: None,
+            gridlines: None,
+            headings: None,
         };
         let hints = EditorPaintHints {
             stale: stale.clone(),

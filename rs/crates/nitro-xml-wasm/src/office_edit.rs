@@ -62,7 +62,7 @@ pub fn command_ribbon_pressed(
         ));
     }
     format!(
-        r#"<div class="xve-ribbon oxe" role="toolbar" aria-label="{aria}"><style>.oxe{{display:flex;flex-wrap:wrap;gap:.25rem;align-items:center;padding:.2rem .35rem;border-bottom:1px solid #ddd;font:12px/1.25 system-ui,sans-serif}}.oxe button{{font:inherit;padding:.12rem .4rem}}.oxe button:disabled{{opacity:.45}}</style>{buttons}</div>"#,
+        r#"<div class="xve-ribbon oxe" role="toolbar" aria-label="{aria}"><style>.oxe{{display:flex;flex-wrap:wrap;gap:calc(var(--nx-space,8px)*0.5);align-items:center;padding:calc(var(--nx-space,8px)*0.5) calc(var(--nx-space,8px)*0.75);border-bottom:1px solid var(--nx-border,#e1dfdd);background:var(--nx-bg-subtle,#f3f2f1);color:var(--nx-ink,#242424);font:var(--nx-text-sm,12px)/1.35 var(--nx-font-sans,"Segoe UI",system-ui,sans-serif)}}.oxe button{{font:inherit;padding:calc(var(--nx-space,8px)*0.25) calc(var(--nx-space,8px)*0.75)}}.oxe button:disabled{{opacity:.45}}</style>{buttons}</div>"#,
         aria = esc(aria),
         buttons = buttons,
     )

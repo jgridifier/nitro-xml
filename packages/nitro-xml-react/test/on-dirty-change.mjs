@@ -31,7 +31,7 @@ async function mount(props = {}) {
   const react = {
     forwardRef: (fn) => fn,
     useRef: (value) => ({ current: refCount++ === 0 ? { replaceChildren() {} } : value }),
-    useEffect: (fn) => { const c = fn(); if (c) cleanup = c; },
+    useEffect: (fn) => { const ret = fn(); if (typeof ret === "function") cleanup = ret; }, // later effects (ribbon sync) return nothing
     useImperativeHandle: (_, fn) => { handle = fn(); },
   };
   const loader = { checkInputSize, defineNitroXlsx() {}, defineNitroDocx() {}, defineNitroPptx() {} };

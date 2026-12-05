@@ -9,6 +9,9 @@ type Theme = import("nitro-xml/loader").NitroTheme;
 type Pos = import("nitro-xml/loader").NitroPosition;
 type PosIn = import("nitro-xml/loader").NitroPositionInput;
 type Sel = import("nitro-xml/loader").NitroSelection;
+export type NitroHighlight = import("nitro-xml/loader").NitroHighlight;
+export type NitroHighlightClickDetail = import("nitro-xml/loader").NitroHighlightClickDetail;
+export type NitroHighlightsResult = import("nitro-xml/loader").NitroHighlightsResult;
 export type NitroSpellchecker = import("nitro-xml/loader").NitroSpellchecker;
 
 export type NitroViewerHandle = {
@@ -26,6 +29,13 @@ export type NitroViewerHandle = {
   // Pptx only; other formats reject with `unsupported_format`.
   startSlideShow: (opts?: { from?: number }) => Promise<void>;
   endSlideShow: () => Promise<void>;
+  // Host highlights (xlsx). Reject with `NITRO_NOT_READY` before the element is ready.
+  setHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  addHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  removeHighlight: (id: string) => Promise<boolean>;
+  clearHighlights: () => Promise<void>;
+  getHighlights: () => NitroHighlight[];
+  revealHighlight: (id: string) => Promise<boolean>;
 };
 
 type NitroEl = HTMLElement & {
@@ -45,6 +55,12 @@ type NitroEl = HTMLElement & {
   dirty?: boolean;
   startSlideShow?: (opts?: { from?: number }) => Promise<void>;
   endSlideShow?: () => Promise<void>;
+  setHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  addHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  removeHighlight?: (id: string) => Promise<boolean>;
+  clearHighlights?: () => Promise<void>;
+  getHighlights?: () => NitroHighlight[];
+  revealHighlight?: (id: string) => Promise<boolean>;
 };
 
 const TAGS: Record<string, string> = {
@@ -85,9 +101,13 @@ export const NitroViewer = defineComponent({
     spellcheck: { type: Boolean, default: true },
     // Host checker replacing the built-in en-US dictionary.
     spellchecker: { type: Object as PropType<NitroSpellchecker>, default: undefined },
+    // Excel sheets: "hide" paints no gridlines, "show" forces them on; unset follows each sheet's View setting. View-only.
+    gridlines: { type: String as PropType<"show" | "hide">, default: undefined },
+    // Excel sheets: "hide" paints no row/column headings, "show" forces them on; unset follows each sheet's View setting. View-only.
+    headings: { type: String as PropType<"show" | "hide">, default: undefined },
   },
   emits: [
-    "ready", "progress", "load", "slide-show", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change",
+    "ready", "progress", "load", "slide-show", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change", "highlight-click",
     // `mode="view"`: "Open in editor" was chosen.
     "request-edit",
     // Dormant until the element ships `nitro-command` (#590).
@@ -143,6 +163,8 @@ export const NitroViewer = defineComponent({
         if (props.theme !== undefined) node.theme = props.theme;
         if (!props.spellcheck) node.setAttribute("spellcheck", "false");
         if (props.spellchecker) node.spellchecker = props.spellchecker;
+        if (props.gridlines === "show" || props.gridlines === "hide") node.setAttribute("gridlines", props.gridlines);
+        if (props.headings === "show" || props.headings === "hide") node.setAttribute("headings", props.headings);
         node.style.height = "100%";
         node.style.minHeight = "320px";
         node.addEventListener("nitro-progress", (ev) => emit("progress", (ev as CustomEvent).detail));
@@ -155,6 +177,7 @@ export const NitroViewer = defineComponent({
         node.addEventListener("nitro-hyperlink", (ev) => emit("hyperlink", (ev as CustomEvent).detail));
         node.addEventListener("nitro-spell-add", (ev) => emit("spell-add", (ev as CustomEvent).detail));
         node.addEventListener("nitro-mode", (ev) => emit("mode-change", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-highlight-click", (ev) => emit("highlight-click", (ev as CustomEvent).detail));
         node.addEventListener("nitro-command", (ev) => emit("command", (ev as CustomEvent).detail));
         node.addEventListener("nitro-request-edit", () => emit("request-edit", node));
         wrap.replaceChildren(node);
@@ -191,11 +214,34 @@ export const NitroViewer = defineComponent({
       else el.removeAttribute("spellcheck");
       el._spellRefresh?.();
     });
+    watch(() => props.gridlines, (v) => {
+      if (!el) return;
+      if (v === "show" || v === "hide") el.setAttribute("gridlines", v);
+      else el.removeAttribute("gridlines");
+    });
+    watch(() => props.headings, (v) => {
+      if (!el) return;
+      if (v === "show" || v === "hide") el.setAttribute("headings", v);
+      else el.removeAttribute("headings");
+    });
     watch(() => props.spellchecker, (v) => {
       if (!el) return;
       el.spellchecker = v;
       el._spellRefresh?.();
     });
+
+    // A host-highlight method the element lacks (not ready / not wired) rejects like React's `call`.
+    const hl = <K extends "setHighlights" | "addHighlights" | "removeHighlight" | "clearHighlights" | "revealHighlight">(
+      name: K,
+    ): NonNullable<NitroEl[K]> => {
+      const fn = live()[name];
+      if (!fn) {
+        const e = fail("NITRO_NOT_READY", "NitroViewer: not ready");
+        report(e);
+        throw e;
+      }
+      return (fn as (...a: never[]) => unknown).bind(el) as NonNullable<NitroEl[K]>;
+    };
 
     const handle: NitroViewerHandle = {
       get element() {
@@ -222,6 +268,12 @@ export const NitroViewer = defineComponent({
         if (!node.endSlideShow) throw fail("unsupported_format", "endSlideShow needs a .pptx presentation");
         return node.endSlideShow();
       },
+      setHighlights: async (list) => hl("setHighlights")(list),
+      addHighlights: async (list) => hl("addHighlights")(list),
+      removeHighlight: async (id) => hl("removeHighlight")(id),
+      clearHighlights: async () => hl("clearHighlights")(),
+      getHighlights: () => el?.getHighlights?.() ?? [],
+      revealHighlight: async (id) => hl("revealHighlight")(id),
     };
     expose(handle);
 

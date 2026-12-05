@@ -36,3 +36,8 @@ export async function downloadBytes(bytes, name) {
   URL.revokeObjectURL(url);
   return bytes;
 }
+export async function download(el, name) {
+  const bytes = await el.save();
+  el.dispatchEvent(new CustomEvent("nitro-save", { detail: bytes, bubbles: !0 }));
+  return el._downloadBytes(bytes, name);
+}

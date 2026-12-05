@@ -32,6 +32,8 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `viewActions` | `string[] \| string` | `mode="view"` overflow menu: comma list of `download`, `print`, `edit` (`edit` adds "Open in editor"). An array is joined with `,`; element default `download,print` |
 | `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
 | `spellcheck` | `boolean` | Word editor squiggles; `false` disables them and never loads the dictionary |
+| `gridlines` | `"show" \| "hide"` | Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
+| `headings` | `"show" \| "hide"` | Excel sheets: `hide` paints no row/column headings (default follows each sheet's own View setting); view-only, never saved; the ribbon's Headings checkbox supersedes it. Toggles live |
 | `spellchecker` | `NitroSpellchecker` | Host `check(words, lang)` replaces the built-in en-US dictionary |
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
 | `onProgress` | `(detail: { phase: "download" \| "init" \| "parse" \| "fonts" \| "layout"; loaded: number; total: number }) => void` | Load progress, at most once per animation frame |
@@ -43,6 +45,7 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
 | `onSpellAdd` | `(add: { word: string; words: string[] }) => void` | Add to Dictionary chosen; session-only in core, persist host-side |
 | `onCommand` | `(e: CustomEvent<{ id: string; format: string }>) => void` | Every command dispatch (ribbon, shortcut, `execCommand`); receives the event itself, cancelable with `preventDefault()` |
+| `onHighlightClick` | `(detail: NitroHighlightClickDetail) => void` | A painted host highlight was clicked (`{ id, range }`) |
 | `onSlideShow` | `(detail: NitroSlideShowDetail) => void` | pptx only: a slide show started or ended |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
 | `onRequestEdit` | `(el: HTMLElement) => void` | `mode="view"` only: "Open in editor" was chosen. The element does nothing else; the host decides what editing means |
@@ -62,4 +65,10 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `isDirty` | `() => boolean` | False before load or in read-only mode; pair with `onDirtyChange` |
 | `startSlideShow` | `(opts?: { from?: number }) => Promise<void>` | pptx only; other formats reject with `code: "unsupported_format"` |
 | `endSlideShow` | `() => Promise<void>` | pptx only; other formats reject with `code: "unsupported_format"` |
+| `setHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` | xlsx: replace active highlights; never dirties the document |
+| `addHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` | Add or update by `id` |
+| `removeHighlight` | `(id: string) => Promise<boolean>` | |
+| `clearHighlights` | `() => Promise<void>` | |
+| `getHighlights` | `() => NitroHighlight[]` | `[]` before load |
+| `revealHighlight` | `(id: string) => Promise<boolean>` | Switch sheet and scroll the highlight into view |
 

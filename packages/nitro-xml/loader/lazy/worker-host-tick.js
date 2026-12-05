@@ -57,6 +57,7 @@ export async function tickBody(doc) {
     images: doc._images,
     nodes: doc._nodes,
   });
+  if (typeof doc._hlPaint === "function") doc._hlPaint();
   doc._queueLayout(layoutReqs, layoutCount || 0, frame.layoutGen);
   // #737: first frame with grid content applied; parse-complete follows on `er`.
   if (!doc._fp && result.ops > 0 && doc._root) {

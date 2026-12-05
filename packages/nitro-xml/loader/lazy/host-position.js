@@ -80,6 +80,7 @@ export async function reload(el, bytes, {keepPosition = true, name} = {}) {
   el._dy = false;
   await el._ao();
   await setPosition(el, position);
+  if (el._hl && el._hl.length) await (await import('./host-highlights.js')).onReload(el);
 }
 export async function setReadonly(el) {
   const d = el.document;

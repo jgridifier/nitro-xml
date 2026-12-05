@@ -392,6 +392,31 @@ await el.loadBuffer(buf, "doc.docx", { focus: true });
 
 User clicks on the document always focus the editor regardless of these options.
 
+### Highlights (`setHighlights`, `revealHighlight`, `nitro-highlight-click`) — #620 (xlsx phase 1)
+
+Overlay ranges onto `<nitro-xlsx>` without mutating the workbook (`dirty` stays `false`, no `nitro-change`, `save()` bytes unchanged, excluded from undo). Calling the methods on `<nitro-docx>` or `<nitro-pptx>` in phase 1 returns every item as dropped with reason `"not supported yet (phase 2, #620)"`.
+
+- `setHighlights(list)` — replaces the current highlights. Each item is `{ id, range, color?, label? }` where `range` is `"B11:B20"` or `"Sheet2!E14:G14"` (quoted names like `'My Sheet'!A1` are supported). Returns `Promise<{ applied: string[], dropped: { id: string, reason: string }[] }>`; invalid addresses are dropped and reported, never thrown.
+- `addHighlights(list)` — adds or updates highlights by `id`.
+- `removeHighlight(id)` — removes one highlight by `id`.
+- `clearHighlights()` — removes all highlights.
+- `getHighlights()` — synchronously returns a copy of the active highlights.
+- `revealHighlight(id)` — switches sheet and scrolls so the highlight is visible without changing selection or focus.
+- `nitro-highlight-click` — bubbling, composed `CustomEvent<{ id: string, range: string }>` dispatched when clicking a painted highlight; plain clicks still select the cell underneath.
+
+```js
+const { applied, dropped } = await el.setHighlights([
+  { id: "rev", range: "B11:B20", label: "1" },
+  { id: "var", range: "Sheet2!E14:G14", color: "#0b6e4f", label: "Variance" },
+]);
+el.addEventListener("nitro-highlight-click", (e) => {
+  console.log(e.detail.id, e.detail.range);
+});
+await el.revealHighlight("var");
+```
+
+Default highlight colour comes from `--nx-highlight` (fallback `#d97706`). Highlights survive `reload(bytes)` when their sheet/address remains valid.
+
 ### Load progress, readiness, errors and cancel (#614)
 
 `loadUrl`, `loadFile` and `loadBuffer` fire bubbling, composed events on the element, all typed in `index.d.ts`

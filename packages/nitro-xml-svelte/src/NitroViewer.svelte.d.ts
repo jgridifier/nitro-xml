@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { Component } from "svelte";
-import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";
+import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroPosition, NitroPositionInput, NitroHighlight, NitroHighlightClickDetail, NitroHighlightsResult } from "nitro-xml/loader";
 
 export type NitroViewerMode = "embedded" | "full";
 export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
@@ -35,6 +35,8 @@ export type NitroViewerProps = {
   /** Slide show started or ended (`nitro-slideshow`, pptx only). */
   /** Every command dispatch (`nitro-command`: ribbon, shortcut, `execCommand`). Receives the event itself; cancelable with `preventDefault()`. */
   onCommand?: (e: CustomEvent<{ id: string; format: string }>) => void;
+  /** A painted host highlight was clicked (`nitro-highlight-click`, `{ id, range }`). */
+  onHighlightClick?: (detail: NitroHighlightClickDetail) => void;
   onSlideShow?: (detail: NitroSlideShowDetail) => void;
   onHyperlink?: (link: { href: string; text: string }) => void;
   onSpellAdd?: (add: { word: string; words: string[] }) => void;
@@ -61,6 +63,13 @@ export type NitroViewerHandle = {
   startSlideShow: (opts?: { from?: number }) => Promise<void>;
   /** pptx only; rejects with `code: "unsupported_format"` on other formats. */
   endSlideShow: () => Promise<void>;
+  /** Host highlights (xlsx). Reject with `NITRO_NOT_READY` before the element is ready. */
+  setHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  addHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  removeHighlight: (id: string) => Promise<boolean>;
+  clearHighlights: () => Promise<void>;
+  getHighlights: () => NitroHighlight[];
+  revealHighlight: (id: string) => Promise<boolean>;
 };
 
 declare const NitroViewer: Component<NitroViewerProps, NitroViewerHandle>;

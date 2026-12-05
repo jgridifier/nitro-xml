@@ -61,7 +61,8 @@ const waitEditing = (page, want) => until(page, async () => (await editorText(pa
 
 /** The first keystroke mounts the formula bar and shifts the grid; prime it, then return the settled geometry. */
 async function settledGrid(page) {
-	const g0 = await geom(page);
+	const g0 = await untilGeom(page, 13, 11);
+	if (!g0) throw new Error(`grid painted fewer than 13 columns x 11 rows of header cells (${JSON.stringify(await geomSize(page))})`);
 	const p = at(g0, 12, 10);
 	await page.mouse.click(p.x, p.y);
 	await page.keyboard.press('ArrowDown');
@@ -72,13 +73,23 @@ async function settledGrid(page) {
 		same = last === y ? same + 1 : 0;
 		last = y;
 	}
-	return geom(page);
+	const g = await untilGeom(page, 13, 11);
+	if (!g) throw new Error(`grid shrank below 13 columns x 11 rows after settling (${JSON.stringify(await geomSize(page))})`);
+	return g;
 }
 /** Painted gridline lines and column/row heading cells in the grid. */
 const counts = (page) =>
 	inEl(page, 'xlsx', (el, sr) => ({ gl: sr.querySelectorAll('.xg-gl').length, hd: sr.querySelectorAll('.xg-hdr-col .xg-hd, .xg-hdr-row .xg-hd').length }));
 /** True once the grid paints enough header cells to click around (a reloaded document paints late). */
 const gridReady = async (page) => { const g = await geom(page); return g.cols.length > 12 && g.rows.length > 10; };
+const geomSize = async (page) => { const g = await geom(page); return { cols: g.cols.length, rows: g.rows.length }; };
+/**
+ * Waits until one geom() read has at least `minCols` x `minRows` header cells and returns THAT read (null on timeout).
+ * Clicking with `at(g, c, r)` needs col c and row r in the very geometry it indexes, so never re-measure after the wait:
+ * the grid repaints after a heading, gridline or zoom toggle and a second read can be smaller than the first.
+ */
+const untilGeom = (page, minCols, minRows) =>
+	until(page, async () => { const g = await geom(page); return g.cols.length >= minCols && g.rows.length >= minRows ? g : null; });
 /** Selects cols c0..c1 x rows r0..r1 by dragging, like a user. */
 async function dragSelect(page, g, [c0, r0], [c1, r1]) {
 	const a = at(g, c0, r0), b = at(g, c1, r1);
@@ -850,8 +861,8 @@ const CHECKS = [
 			if (!(await until(page, async () => (await counts(page)).hd > 0))) return 'headings did not return';
 			// Undo (Ctrl+Z on the grid) brings the gridlines back and the saved attribute goes away.
 			// The headings come back before the whole grid has repainted: wait for the header cells the click needs.
-			if (!(await until(page, () => gridReady(page), 8000))) return 'grid did not repaint its header cells after the headings returned';
-			const g = await geom(page);
+			const g = await untilGeom(page, 4, 4);
+			if (!g) return `grid did not repaint its header cells after the headings returned (${JSON.stringify(await geomSize(page))})`;
 			const p = at(g, 3, 3);
 			await page.mouse.click(p.x, p.y);
 			// History is [Gridlines off, Headings off, Headings on]: three Undos walk it back one step each.

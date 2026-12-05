@@ -65,6 +65,7 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
 | `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
 | `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
+| `onHighlightClick` | `(detail: NitroHighlightClickDetail) => void` | A painted host highlight was clicked (`{ id, range }`) |
 | `onCommand` | `(e: CustomEvent<{ id: string; format: string }>) => void` | Every command dispatch (ribbon, shortcut, `execCommand`); cancelable with `preventDefault()` |
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
@@ -79,6 +80,12 @@ Ref handle (`NitroViewerHandle`):
 | `element` | `HTMLElement \| null` | Underlying custom element (getter) |
 | `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
 | `applyEdit` | `(spec: NitroEditCommand \| string \| object) => Promise<string>` |  |
+| `setHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` |  |
+| `addHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` |  |
+| `removeHighlight` | `(id: string) => Promise<boolean>` |  |
+| `clearHighlights` | `() => Promise<void>` |  |
+| `getHighlights` | `() => NitroHighlight[]` |  |
+| `revealHighlight` | `(id: string) => Promise<boolean>` |  |
 | `getSelection` | `() => Promise<NitroSelection \| null>` |  |
 | `getPosition` | `() => NitroPosition` |  |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |

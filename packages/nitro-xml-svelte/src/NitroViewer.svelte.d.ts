@@ -29,6 +29,8 @@ export type NitroViewerProps = {
   onError?: (error: NitroViewerError) => void;
   onDirtyChange?: (dirty: boolean) => void;
   /** Slide show started or ended (`nitro-slideshow`, pptx only). */
+  /** Every command dispatch (`nitro-command`: ribbon, shortcut, `execCommand`). Receives the event itself; cancelable with `preventDefault()`. */
+  onCommand?: (e: CustomEvent<{ id: string; format: string }>) => void;
   onSlideShow?: (detail: NitroSlideShowDetail) => void;
   onHyperlink?: (link: { href: string; text: string }) => void;
   onSpellAdd?: (add: { word: string; words: string[] }) => void;

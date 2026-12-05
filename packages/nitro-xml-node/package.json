@@ -1,0 +1,58 @@
+{
+  "name": "@nitro-xml/node",
+  "version": "0.3.0",
+  "description": "Server-side save receiver and signed webhook helper for Nitro XML (dependency-free, node:crypto).",
+  "license": "MIT",
+  "author": "Nitro XML contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jgridifier/nitro-xml.git",
+    "directory": "packages/nitro-xml-node"
+  },
+  "homepage": "https://jgridifier.github.io/nitro-xml/",
+  "bugs": {
+    "url": "https://github.com/jgridifier/nitro-xml/issues"
+  },
+  "keywords": [
+    "nitro-xml",
+    "node",
+    "save",
+    "webhook",
+    "hmac",
+    "ooxml"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/*.js",
+    "dist/*.d.ts",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.6.3"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test test/*.mjs",
+    "prepack": "npm run build"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

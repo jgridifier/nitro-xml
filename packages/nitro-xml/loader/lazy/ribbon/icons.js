@@ -24,6 +24,7 @@ export const ICONS = {
   find: '<circle class="a" cx="10.5" cy="10.5" r="6"/><path d="M15 15l6 6"/>',
   zoomIn: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6M10.5 7.5v6"/>',
   zoomOut: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6"/>',
+  gridColor: '<path d="M4 4h16v16H4zM4 12h16M12 4v16"/>',
   zoom100: '<rect x="3" y="5" width="18" height="14" rx="2"/><path class="a" d="M8 15V9l-1.5 1.2M12 9.5h3M12 14.5h3"/>',
   undo: '<path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>',
   redo: '<path d="M15 14l5-5-5-5M20 9H10a6 6 0 0 0 0 12h3"/>',

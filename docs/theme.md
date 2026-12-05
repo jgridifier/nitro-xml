@@ -55,6 +55,7 @@ Inline values from `theme` win over page CSS on the same element; set one or the
 | `--nx-accent` | Active tab, File tab, focus ring, pressed state | per app | `#121212` | `#bd8c00` |
 | `--nx-accent-contrast` | Text on accent | `#ffffff` | `#ffffff` | `#121212` |
 | `--nx-sel` | Selected / open-menu background | derived from accent | `#e6e7eb` | `#2a2a2e` |
+| `--nx-highlight` | Default host highlight overlay colour | `#d97706` | `#d97706` | `#f59e0b` |
 | `--nx-font-sans` | Chrome typeface | Segoe UI stack | Inter / system | Inter / system |
 | `--nx-font-mono` | Diagnostics / monospace readout stack | `ui-monospace` stack | `ui-monospace` stack | `ui-monospace` stack |
 | `--nx-text-xs` | Group captions, menu descriptions, pane eyebrows, diagnostics | `11px` | `11px` | `11px` |

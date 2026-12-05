@@ -44,6 +44,7 @@ export function chromeFromResult(result) {
 
 export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   const pendingChrome = workerSelf._pendingEditorChrome === 1;
+  const erOwed = workerSelf._erOwed === 1;
   if (handle.t !== false || workerSelf._openFrameApplied) handle.prepareFrame();
   else workerSelf._openFrameApplied = true;
   const commits = handle.takeGeometryCommits?.() || [];
@@ -153,13 +154,15 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   );
   // Paint first so embed waitFirstPaint excludes soft-share; then unlock + signal
   // edit-ready so timed edits never race ensure_edit materialise.
-  if (pendingChrome) {
+  if (pendingChrome || erOwed) {
     workerSelf._pendingEditorChrome = 0;
+    workerSelf._erOwed = 0;
     await new Promise((r) => setTimeout(r, 0));
-    try {
+    // When another op unlocked the chrome first the session already exists; `er` is still owed.
+    if (pendingChrome) {
       handle.setReadOnly(false);
       handle.loadEditorChrome();
-    } catch (error) { throw error; }
+    }
     workerSelf.postMessage({ type: "er" });
   }
 }

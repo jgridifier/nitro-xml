@@ -145,6 +145,7 @@ Source: `rs/crates/nitro-xml-docx/src/editor/commands.rs`. Args: the tables decl
 | space-after | Space After | — | no |
 | space-before | Space Before | — | no |
 | strike | Strikethrough | — | no |
+| style-apply | Apply Style | — | no |
 | style-heading-1 | Heading 1 | — | no |
 | style-heading-2 | Heading 2 | — | no |
 | style-heading-3 | Heading 3 | — | no |

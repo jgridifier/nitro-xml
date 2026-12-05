@@ -7,47 +7,6 @@ body { background: var(--bg); color: var(--fg); font: 14px/1.5 "Segoe UI", "Sego
 .demo-root { height: 100%; display: flex; }
 .demo-root > .ox { flex: 1; min-width: 0; }
 .stage nitro-xlsx, .stage nitro-docx, .stage nitro-pptx { display: flex; flex-direction: column; min-height: 0; }
-/* landing */
-.home { display: flex; flex-direction: column; min-height: 100%; height: auto; }
-.hd { display: flex; align-items: center; gap: 6px; padding: 10px 20px; }
-.hd .grow { flex: 1; }
-.hd a { color: var(--mut); text-decoration: none; padding: 6px 10px; border-radius: 6px; }
-.hd a:hover { background: var(--hov); color: var(--fg); }
-.hd .brand { display: flex; align-items: center; gap: 10px; color: var(--fg); font-weight: 600; font-size: 16px; padding-left: 0; }
-.hd .brand:hover { background: none; }
-.mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--fg); color: var(--bg); font-weight: 700; }
-.ico { all: unset; cursor: pointer; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 6px; color: var(--mut); font-size: 17px; }
-.ico:hover { background: var(--hov); }
-.ico:focus-visible, a:focus-visible, button:focus-visible { outline: 2px solid #0f6cbd; outline-offset: 2px; }
-.home main { flex: 1; width: min(980px, 100%); margin: 0 auto; padding: 48px 20px 32px; text-align: center; }
-.home h1 { margin: 0 0 10px; font-size: clamp(26px, 4vw, 38px); font-weight: 600; letter-spacing: -.01em; }
-.lead { max-width: 620px; margin: 0 auto 40px; color: var(--mut); font-size: 16px; }
-.apps { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 18px; text-align: left; }
-.app { display: flex; flex-direction: column; align-items: flex-start; padding: 24px; background: var(--card); border: 1px solid var(--bd); border-top: 4px solid var(--acc); border-radius: 10px; transition: box-shadow .15s, transform .15s; }
-.app:hover { box-shadow: 0 8px 24px rgba(0, 0, 0, .12); transform: translateY(-2px); }
-.app .tile { display: grid; place-items: center; width: 52px; height: 52px; border-radius: 10px; background: var(--acc); color: #fff; font-size: 28px; font-weight: 700; }
-.app h2 { margin: 16px 0 0; font-size: 20px; font-weight: 600; }
-.app .cap { margin: 2px 0 20px; color: var(--mut); }
-.go { display: flex; gap: 8px; flex-wrap: wrap; margin-top: auto; }
-.go a { padding: 7px 14px; border: 1px solid var(--bd); border-radius: 6px; text-decoration: none; color: var(--fg); font-size: 13px; }
-.go a:hover { background: var(--hov); }
-.go a.pri { background: var(--acc); border-color: var(--acc); color: #fff; }
-.go a.pri:hover { filter: brightness(.9); }
-.note { max-width: 680px; margin: 36px auto 0; color: var(--mut); font-size: 13px; }
-.note a { color: inherit; }
+/* The demo index page (index.html) is styled by ../assets/site.css; this file only styles the editor pages. */
+a:focus-visible, button:focus-visible { outline: 2px solid #0f6cbd; outline-offset: 2px; }
 code { font: 12px ui-monospace, Consolas, monospace; background: var(--hov); padding: 1px 5px; border-radius: 4px; }
-.ft { padding: 16px 20px; text-align: center; color: var(--mut); font-size: 12px; }
-@media (max-width: 560px) {
-  .hd { padding: 8px 12px; }
-  .home main { padding: 28px 16px 24px; }
-  .lead { margin-bottom: 28px; font-size: 15px; }
-  .app { padding: 18px; }
-  .apps { grid-template-columns: 1fr; gap: 14px; }
-}
-@media (max-height: 480px) and (orientation: landscape) { .home main { padding-top: 20px; } .lead { margin-bottom: 20px; } }
-@media (pointer: coarse) {
-  .hd a, .ico { min-height: 44px; min-width: 44px; display: inline-grid; place-items: center; }
-  .go a { min-height: 44px; display: inline-flex; align-items: center; padding: 0 18px; }
-  .note a { padding: 12px 0; }
-}
-@media (prefers-reduced-motion: reduce) { .app { transition: none; } }

@@ -2,6 +2,7 @@
 //! PPTX package writer (#87): identity shortcut for clean hosts; dirty saves
 //! rewrite only the slide parts marked by shape commands.
 
+mod notes;
 mod pictures;
 mod slide_xml;
 mod structure;
@@ -16,6 +17,7 @@ use nitro_xml_opc::write::PackageWriter;
 
 use crate::edit::host::PptxHost;
 
+use self::notes::NotesWriter;
 use self::pictures::{attach_pictures, plan_pictures, rels_xml, retarget_slide_layout};
 use self::slide_xml::{max_numeric_id, rewrite_slide_with_pics};
 
@@ -38,7 +40,8 @@ pub fn save_pptx(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, String> {
 /// `p:sldIdLst`, relationships and slide parts. Otherwise only
 /// `host.dirty_parts` slide XML is replaced. A layout override rewrites only
 /// that slide's `slideLayout` relationship, leaving other relationships in
-/// place. Notes parts are TODO(#86); rich
+/// place. Edited speaker notes rewrite the slide's `notesSlide` part, or create
+/// it (and a notes master) when the slide had none (#541). Rich
 /// runs and autofit are TODO(#85) / TODO(#86). List markers (`a:buChar`,
 /// `a:buAutoNum`, `a:buNone`), authored tables (`a:tbl`), and inserted
 /// pictures (`p:pic` plus `ppt/media`) are written inside the dirty slide.
@@ -62,35 +65,63 @@ pub fn save_pptx_with_options(
     let mut max_id = 0i64;
     let mut sources: HashMap<String, String> = HashMap::new();
     let mut pic_plans = HashMap::new();
+    // Slide relationships that must be written back: a layout override or a new notes slide.
     let mut layout_rels: HashMap<String, IndexMap<String, Relationship>> = HashMap::new();
+    let mut notes = if host.notes_dirty.is_empty() {
+        None
+    } else {
+        let pres_xml = pkg
+            .text("ppt/presentation.xml")
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "missing ppt/presentation.xml".to_string())?
+            .to_owned();
+        let pres_rels = pkg
+            .rels("ppt/presentation.xml")
+            .map_err(|e| e.to_string())?
+            .clone();
+        Some(NotesWriter::new(pres_xml, pres_rels, used_parts.clone()))
+    };
     for slide in &host.slides {
         let xml = {
             let text = pkg.text(&slide.path).map_err(|e| e.to_string())?;
             text.map(str::to_owned)
         };
         let content_dirty = host.dirty_parts.contains(&slide.path);
+        let notes_dirty = host.notes_dirty.contains(&slide.path);
         if let Some(xml) = xml.as_ref() {
             max_id = max_id.max(max_numeric_id(xml)?);
         }
-        if !content_dirty && slide.layout_target.is_none() {
+        if !content_dirty && slide.layout_target.is_none() && !notes_dirty {
             continue;
         }
         let Some(xml) = xml else {
-            if content_dirty {
+            if content_dirty || notes_dirty {
                 return Err(format!("missing part {}", slide.path));
             }
             continue;
         };
         let rels = pkg.rels(&slide.path).map_err(|e| e.to_string())?.clone();
+        let mut current = rels;
+        let mut rels_changed = false;
+        if let Some(target) = slide.layout_target.as_deref() {
+            if let Some(next) = retarget_slide_layout(&current, target) {
+                current = next;
+                rels_changed = true;
+            }
+        }
+        if notes_dirty {
+            if let Some(writer) = notes.as_mut() {
+                let text = slide.notes.clone().unwrap_or_default();
+                rels_changed |= writer.apply(&mut pkg, &slide.path, &mut current, &text)?;
+            }
+        }
         if content_dirty {
-            let (map, planned) = plan_pictures(slide, &rels, &mut used_parts);
-            pic_plans.insert(slide.path.clone(), (rels.clone(), map, planned));
+            let (map, planned) = plan_pictures(slide, &current, &mut used_parts);
+            pic_plans.insert(slide.path.clone(), (current.clone(), map, planned));
             sources.insert(slide.path.clone(), xml);
         }
-        if let Some(target) = slide.layout_target.as_deref() {
-            if let Some(next) = retarget_slide_layout(&rels, target) {
-                layout_rels.insert(slide.path.clone(), next);
-            }
+        if rels_changed {
+            layout_rels.insert(slide.path.clone(), current);
         }
     }
 
@@ -121,6 +152,17 @@ pub fn save_pptx_with_options(
             }
         } else if let Some(next) = layout_rels.get(&slide.path) {
             writer.add_text(relationships_part_for(&slide.path), rels_xml(next), None);
+        }
+    }
+    if let Some(mut notes) = notes {
+        notes.commit(&mut writer);
+        if notes.pres_changed() {
+            writer.replace("ppt/presentation.xml", notes.pres_xml().as_bytes().to_vec());
+            writer.add_text(
+                "ppt/_rels/presentation.xml.rels",
+                self::pictures::rels_xml(notes.pres_rels()),
+                None,
+            );
         }
     }
     writer.finish().map_err(|e| e.to_string())

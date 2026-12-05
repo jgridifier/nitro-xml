@@ -77,6 +77,12 @@ pub fn register_slide_commands(registry: &mut CommandRegistry) {
             Ok(change(ChangeKind::Structure, "reorderSlide"))
         }),
     );
+    register_notes_command(registry);
+}
+
+/// `setNotesText` alone (#541): the editor surface exposes it to `applyEdit` for the notes pane
+/// without the slide-list ops, which have their own `insert.*` / `home.*` commands.
+pub fn register_notes_command(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("setNotesText", "setNotesText").with_runner(|host, args| {
             let h = host_mut(host)?;

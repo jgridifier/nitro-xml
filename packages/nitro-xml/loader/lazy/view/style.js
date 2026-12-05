@@ -16,7 +16,8 @@ export const CSS = `
 [data-nx-find]{outline:2px solid var(--vw-acc);outline-offset:3px;border-radius:2px}
 :host([mode=view][data-slideshow]) .vw,:host([mode=view][data-slideshow]) .vw-foot,:host([mode=view][data-slideshow]) .vw-rail{display:none!important}
 :host([mode=view][data-slideshow]) .v{margin-top:0!important}
-:host([mode=view][data-nx-view=docx]) .v,:host([mode=view][data-nx-view=docx]) canvas,:host([mode=view][data-nx-view=pptx]) .v,:host([mode=view][data-nx-view=pptx]) canvas{background:var(--vw-desk)}
+:host([mode=view][data-nx-view=docx]) .v,:host([mode=view][data-nx-view=docx]) canvas,:host([mode=view][data-nx-view=pptx]) .v{background:var(--vw-desk)}
+:host([mode=view][data-nx-view=pptx]) canvas{visibility:hidden}
 :host([mode=view][data-nx-view=docx]) .dve-print-pages{gap:calc(24px / var(--dve-zoom,1));padding:calc(24px / var(--dve-zoom,1)) 0}
 :host([mode=view][data-nx-view=docx]) .dve-print-page{box-shadow:0 0 0 1px var(--vw-line),0 1px 4px color-mix(in srgb,var(--vw-ink) 8%,transparent)}
 .vw{position:absolute;z-index:4;top:0;left:0;right:0;box-sizing:border-box;height:var(--vw-h);display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center;gap:8px;padding:0 8px;background:var(--vw-bg);color:var(--vw-ink);border-bottom:1px solid var(--vw-line);font-size:13px;line-height:1.2;font-family:var(--nx-view-font,inherit);container:vw/inline-size;transition:opacity .15s}

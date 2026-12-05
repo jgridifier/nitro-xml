@@ -82,9 +82,10 @@ pub use settings::{
     parse_settings, read_page_setup, validate_page_setup, PageSetupValues, SectionProps,
 };
 pub use styles::{
-    default_style_catalogs, parse_formatting, parse_outline_level, parse_paragraph_style_catalog,
-    parse_run_style_catalog, resolve_paragraph_formatting, resolve_style_numbering, ParagraphProps,
-    PAGINATION_KEYS,
+    default_style_catalogs, paragraph_style_defined, parse_formatting, parse_outline_level,
+    parse_paragraph_style_catalog, parse_quick_style_catalog, parse_run_style_catalog,
+    quick_paragraph_styles, quick_style_catalog_from_package, resolve_paragraph_formatting,
+    resolve_style_numbering, used_paragraph_style_ids, ParagraphProps, PAGINATION_KEYS,
 };
 pub use table_styles::parse_table_style_catalog;
 pub use theme::{diagram_color_theme, parse_color_scheme_mapping, parse_theme};

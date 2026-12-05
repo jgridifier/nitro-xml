@@ -653,7 +653,8 @@ const CHECKS = [
 			await page.mouse.down();
 			await page.mouse.move(c(12).x, c(12).y, { steps: 4 });
 			await page.mouse.move(c(13).x, c(13).y, { steps: 4 });
-			const preview = await inEl(page, 'xlsx', (el, sr) => !!sr.querySelector('.xg-fill-preview'));
+			// The preview paints on a later frame than the last pointer move (slower on WebKit), so wait for it while the button is still down.
+			const preview = await until(page, () => inEl(page, 'xlsx', (el, sr) => !!sr.querySelector('.xg-fill-preview')));
 			await page.mouse.up();
 			if (!preview) return 'no dashed .xg-fill-preview while dragging';
 			if (!(await until(page, async () => (await text(page, c(13))) === '7'))) return `fill: rows 12..14 = "${await text(page, c(12))}","${await text(page, c(13))}", want 5,7`;

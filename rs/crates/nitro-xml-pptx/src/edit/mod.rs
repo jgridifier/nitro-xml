@@ -11,7 +11,7 @@ pub mod text;
 
 pub use host::PptxHost;
 pub use shapes::register_shape_commands;
-pub use slides::register_slide_commands;
+pub use slides::{register_notes_command, register_slide_commands};
 pub use table::register_table_commands;
 pub use text::register_text_commands;
 

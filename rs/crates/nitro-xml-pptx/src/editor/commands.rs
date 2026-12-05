@@ -174,6 +174,7 @@ impl PptxCommandSurface {
     pub fn new(read_only: bool) -> Self {
         let mut registry = CommandRegistry::new();
         register_shape_commands(&mut registry);
+        crate::edit::register_notes_command(&mut registry);
         register_text_commands(&mut registry);
         register_editor_commands(&mut registry);
         register_table_commands(&mut registry);
@@ -1333,6 +1334,7 @@ mod tests {
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),
+            notes_dirty: Default::default(),
             structure_dirty: false,
         };
         EditSession::new(host, EditHistory::new())

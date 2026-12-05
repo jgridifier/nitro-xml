@@ -76,6 +76,9 @@ pub struct PptxState {
     pub(crate) text_caret: Option<PptxTextCaret>,
     /// Last coalescible edit (typing / deleting), see `pptx_edit`.
     pub(crate) typing: Option<crate::pptx_edit::PptxTyping>,
+    /// Last `setNotesText` edit `(slide, history length after it)`, so a typing burst in the
+    /// notes pane folds into one undo step (#541).
+    pub(crate) notes_run: Option<(u32, usize)>,
     /// Slide Show (#921): the slide fills the viewport (upscaled past 100%), with no selection
     /// chrome, and pointer and key events no longer edit. Same painter as the editor view.
     pub(crate) presenting: bool,
@@ -119,6 +122,7 @@ impl PptxState {
             guides: Vec::new(),
             text_caret: None,
             typing: None,
+            notes_run: None,
             presenting: false,
             desk_margin: VIEW_MARGIN_PX,
         })

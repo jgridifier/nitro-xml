@@ -5,6 +5,7 @@ import { ICONS as BASE } from "../embedded/icons.js";
 
 export const ICONS = {
   ...BASE,
+  notes: '<path d="M5 4h14v16H5z"/><path class="a" d="M8 9h8M8 13h8M8 17h5"/>',
   borderAll: '<path d="M5 5h14v14H5z"/><path class="a" d="M12 5v14M5 12h14"/>',
   borderNone: '<path d="M5 5h14v14H5z" stroke-dasharray="1.5 2.5"/>',
   borderOutside: '<path class="a" d="M5 5h14v14H5z"/><path d="M12 8v8M8 12h8" stroke-dasharray="1.5 2"/>',

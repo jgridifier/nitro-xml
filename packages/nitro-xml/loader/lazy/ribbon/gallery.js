@@ -53,3 +53,16 @@ export function previewStyles(root, byKey) {
     if (x.b) span.style.fontWeight = "700";
   }
 }
+
+/**
+ * Marks the quick-style tile whose styleId is the caret paragraph's style (`aria-pressed`), so the
+ * gallery follows the caret like Word. `styleId` is null when the ribbon has no caret yet: every
+ * tile then reads unpressed. Runs from the ribbon's own state sync, never on a timer of its own.
+ */
+export function markCurrentStyle(root, byKey, styleId) {
+  for (const b of root.querySelectorAll(".rb.g-quick[data-k]")) {
+    const x = byKey.get(b.dataset.k);
+    const on = styleId != null && !!x && x.tid === "style-" + styleId;
+    b.setAttribute("aria-pressed", String(on));
+  }
+}

@@ -20,6 +20,7 @@
     onDirtyChange,
     onHyperlink,
     onSlideShow,
+    onCommand,
     onSpellAdd,
     onModeChange,
     class: className,
@@ -153,6 +154,7 @@
     const onLoadEv = () => {
       if (el) onLoad?.(el);
     };
+    const onCommandEv = (ev) => onCommand?.(ev);
     const onSlide = (ev) => onSlideShow?.(ev.detail);
     const onSpell = (ev) => onSpellAdd?.(ev.detail);
     const onMode = (ev) => onModeChange?.(ev.detail);
@@ -187,6 +189,7 @@
       el.addEventListener("nitro-hyperlink", onLink);
       el.addEventListener("nitro-spell-add", onSpell);
       el.addEventListener("nitro-slideshow", onSlide);
+      el.addEventListener("nitro-command", onCommandEv);
       el.addEventListener("nitro-progress", onProgressEv);
       el.addEventListener("nitro-load", onLoadEv);
       el.addEventListener("nitro-mode", onMode);
@@ -210,6 +213,7 @@
         el.removeEventListener("nitro-hyperlink", onLink);
         el.removeEventListener("nitro-spell-add", onSpell);
         el.removeEventListener("nitro-slideshow", onSlide);
+        el.removeEventListener("nitro-command", onCommandEv);
         el.removeEventListener("nitro-progress", onProgressEv);
         el.removeEventListener("nitro-load", onLoadEv);
         el.removeEventListener("nitro-mode", onMode);

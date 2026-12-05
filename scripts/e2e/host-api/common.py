@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 import functools
 import http.server
+import os
 from pathlib import Path
 import shutil
 import threading
@@ -8,7 +9,17 @@ from contextlib import contextmanager
 
 ROOT = Path(__file__).resolve().parents[3]
 SITE = ROOT / '_site'
-CHROME = '/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell'
+def _chrome_path():
+    # HOST_API_CHROME wins; otherwise the newest installed Playwright headless shell (revision changes on upgrade).
+    env = os.environ.get('HOST_API_CHROME')
+    if env: return env
+    browsers = Path(os.environ.get('PLAYWRIGHT_BROWSERS_PATH') or Path.home() / '.cache/ms-playwright')
+    found = sorted(browsers.glob('chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell'),
+                   key=lambda path: int(path.parts[-3].rsplit('-', 1)[1]))
+    if not found: raise FileNotFoundError(f'no chromium_headless_shell-* under {browsers}; set HOST_API_CHROME')
+    return str(found[-1])
+
+CHROME = _chrome_path()
 CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:"
 
 def assemble():

@@ -129,6 +129,42 @@ def gen_docx_two_reviewers(path: Path) -> None:
     _write_simple_docx(path, "two-reviewers", document, ["tracked-changes"])
 
 
+def gen_docx_review_kinds(path: Path) -> None:
+    """One of each tracked-change kind, adjacent and nested, by three authors (#628 accept / reject)."""
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+
+    def at(i: int, who: str) -> str:
+        return f'w:id="{i}" w:author="{who}" w:date="2025-04-0{i % 9 + 1}T09:30:00Z"'
+
+    def run(text: str) -> str:
+        return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+    document = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f"<w:document {w}><w:body>"
+        # 0: plain, ins (Ann), adjacent del (Ben) and ins (Ben), then plain.
+        "<w:p>" + run("Start ")
+        + f'<w:ins {at(1, "Ann")}>' + run("added ") + "</w:ins>"
+        + f'<w:del {at(2, "Ben")}><w:r><w:delText xml:space="preserve">removed </w:delText></w:r></w:del>'
+        + f'<w:ins {at(3, "Ben")}>' + run("swapped ") + "</w:ins>"
+        + run("end.") + "</w:p>"
+        # 1: Ann's insertion that Ben then deleted (nested w:ins > w:del), plus a formatting change by Cy.
+        "<w:p>" + run("Nested ")
+        + f'<w:ins {at(4, "Ann")}><w:del {at(5, "Ben")}><w:r><w:delText xml:space="preserve">gone </w:delText></w:r></w:del></w:ins>'
+        + f'<w:r><w:rPr><w:b/><w:rPrChange {at(6, "Cy")}><w:rPr/></w:rPrChange></w:rPr><w:t xml:space="preserve">bold</w:t></w:r>'
+        + "</w:p>"
+        # 2 + 3: an inserted paragraph mark (Ann) splits "Split one" from "Split two".
+        f'<w:p><w:pPr><w:rPr><w:ins {at(7, "Ann")}/></w:rPr></w:pPr>' + run("Split one") + "</w:p>"
+        "<w:p>" + run("Split two") + "</w:p>"
+        # 4: a paragraph formatting change (Cy).
+        f'<w:p><w:pPr><w:jc w:val="center"/><w:pPrChange {at(8, "Cy")}><w:pPr/></w:pPrChange></w:pPr>' + run("Centred") + "</w:p>"
+        "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>"
+        '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/>'
+        "</w:sectPr></w:body></w:document>"
+    ).encode("utf-8")
+    _write_simple_docx(path, "review-kinds", document, ["tracked-changes"])
+
+
 def _write_simple_docx(path: Path, title: str, document: bytes, _features: list[str]) -> None:
     styles = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -402,6 +438,12 @@ def _write_one_slide_pptx(
 
 
 PAINTER_RECIPES: dict[str, dict] = {
+    "gen-docx-review-kinds": {
+        "format": "docx",
+        "relpath": "docx/review_kinds.docx",
+        "features": ["generated", "tracked-changes", "three-authors", "nested-revisions"],
+        "build": gen_docx_review_kinds,
+    },
     "gen-docx-two-reviewers": {
         "format": "docx",
         "relpath": "docx/review_two_reviewers.docx",

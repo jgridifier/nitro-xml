@@ -10,6 +10,8 @@ import {
   defineNitroXlsx,
   defineNitroPptx,
   defineNitroXml,
+  type NitroRevisionKind,
+  type NitroRevisions,
   type NitroDocxElement,
   type NitroXlsxElement,
   type NitroPptxElement,
@@ -129,6 +131,23 @@ async function hostData(d: NitroDocxElement, p: NitroPptxElement, x: NitroXlsxEl
   void x.getContent({ limit: 1 });
   void [shapeId, used, cellValue, next];
 }
+// Tracked changes (#628): docx only, exact row type, void accept / reject.
+async function revisionApi(d: NitroDocxElement, p: NitroPptxElement): Promise<void> {
+  const r: NitroRevisions = await d.getRevisions();
+  const row = r.revisions[0];
+  const kind: NitroRevisionKind = row.kind;
+  const when: string | null = row.date;
+  await d.acceptRevision(row.id);
+  await d.rejectRevision(row.id);
+  await d.acceptAll();
+  await d.rejectAll();
+  // @ts-expect-error tracked changes are docx only
+  void p.getRevisions();
+  // @ts-expect-error ids are strings
+  void d.acceptRevision(3);
+  void [kind, when, r.schema === 1];
+}
+void revisionApi;
 void hostData;
 void elementApi;
 void listeners;

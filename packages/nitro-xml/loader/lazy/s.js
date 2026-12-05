@@ -215,11 +215,11 @@ export async function getSel(el, withValues = true) {
   return null;
 }
 
-const nitroError = (code, message, from) =>
+export const nitroError = (code, message, from) =>
   Object.assign(new Error(message), from, { name: "NitroError", code: (from && from.code) || code });
 
 /** A host read through the worker; engine failures reject as NitroError with the engine's code. */
-async function hostRead(el, op, arg) {
+export async function hostRead(el, op, arg) {
   try {
     return await hostAction(el, op, arg);
   } catch (e) {
@@ -256,5 +256,17 @@ export async function attach(el) {
   el.getSelection = () => getSel(el);
   el.getContent = (opts) => getContent(el, opts);
   el.getRange = (address, opts) => getRange(el, address, opts);
+  // Tracked changes (#628): docx only; the logic is the lazy docx-review chunk. Other formats reject.
+  const docx = el.localName === "nitro-docx";
+  const rv = () => import("./docx-review.js");
+  const revision = (name, run) => {
+    el[name] = (...a) =>
+      docx ? rv().then((m) => run(m, ...a)) : Promise.reject(nitroError("unsupported", `${name}() is only available on <nitro-docx>`));
+  };
+  revision("getRevisions", (m) => m.getRevisions(el));
+  revision("acceptRevision", (m, id) => m.resolveRevision(el, "accept", id));
+  revision("rejectRevision", (m, id) => m.resolveRevision(el, "reject", id));
+  revision("acceptAll", (m) => m.resolveRevision(el, "accept"));
+  revision("rejectAll", (m) => m.resolveRevision(el, "reject"));
   if (!el._readonly) await (await import("./dh.js")).attach(el);
 }

@@ -76,20 +76,35 @@ const PARAGRAPH_FORMAT_KEYS: &[&str] = &[
     "shadingFill",
 ];
 
+/// Parse a snapshot written by `serialize_element`, which prefixes `w`, `r`, `m` and `mc` but never
+/// declares them: wrap it so the prefixes resolve, then take the snapshot element back out.
+fn parse_snapshot(xml: &str, local: &str) -> Result<nitro_xml_opc::xml::Element, String> {
+    use nitro_xml_opc::xml::{ns, Node};
+    let wrapped = format!(
+        "<snapshot xmlns:w=\"{}\" xmlns:r=\"{}\" xmlns:m=\"{}\" xmlns:mc=\"{}\">{xml}</snapshot>",
+        ns::W,
+        ns::R,
+        ns::M,
+        ns::MC
+    );
+    let mut doc = parse_xml_str(&wrapped).map_err(|e| e.to_string())?;
+    let found = std::mem::take(&mut doc.root.children)
+        .into_iter()
+        .find_map(|n| match n {
+            Node::Element(e) if named_w(&e, local) => Some(e),
+            _ => None,
+        });
+    found.ok_or_else(|| {
+        format!("A formatting revision snapshot must contain Word {local} properties.")
+    })
+}
+
 fn parse_run_snapshot(xml: &str) -> Result<nitro_xml_opc::xml::Element, String> {
-    let doc = parse_xml_str(xml).map_err(|e| e.to_string())?;
-    if !named_w(&doc.root, "rPr") {
-        return Err("A formatting revision snapshot must contain Word rPr properties.".into());
-    }
-    Ok(doc.root)
+    parse_snapshot(xml, "rPr")
 }
 
 fn parse_paragraph_snapshot(xml: &str) -> Result<nitro_xml_opc::xml::Element, String> {
-    let doc = parse_xml_str(xml).map_err(|e| e.to_string())?;
-    if !named_w(&doc.root, "pPr") {
-        return Err("A formatting revision snapshot must contain Word pPr properties.".into());
-    }
-    Ok(doc.root)
+    parse_snapshot(xml, "pPr")
 }
 
 /// Restores modeled direct run properties without changing text or comment anchors.

@@ -13,6 +13,7 @@ type ContentOpts = import("nitro-xml/loader").NitroContentOptions;
 type RangeOpts = import("nitro-xml/loader").NitroRangeOptions;
 export type NitroContent = import("nitro-xml/loader").NitroContent;
 export type NitroRange = import("nitro-xml/loader").NitroRange;
+export type NitroRevisions = import("nitro-xml/loader").NitroRevisions;
 export type NitroHighlight = import("nitro-xml/loader").NitroHighlight;
 export type NitroHighlightClickDetail = import("nitro-xml/loader").NitroHighlightClickDetail;
 export type NitroHighlightsResult = import("nitro-xml/loader").NitroHighlightsResult;
@@ -27,6 +28,12 @@ export type NitroViewerHandle = {
   getContent: (opts?: ContentOpts) => Promise<NitroContent>;
   // xlsx only; rejects `bad_range`, or `unsupported` on docx/pptx.
   getRange: (address: string, opts?: RangeOpts) => Promise<NitroRange>;
+  // docx only (#628): tracked changes as `schema: 1` data; accept / reject one by id or all, one undo step each.
+  getRevisions: () => Promise<NitroRevisions>;
+  acceptRevision: (id: string) => Promise<void>;
+  rejectRevision: (id: string) => Promise<void>;
+  acceptAll: () => Promise<void>;
+  rejectAll: () => Promise<void>;
   getPosition: () => Pos;
   setPosition: (pos: PosIn) => Promise<void>;
   reload: (
@@ -51,6 +58,11 @@ type NitroEl = HTMLElement & {
   getSelection(): Promise<Sel | null>;
   getContent(opts?: ContentOpts): Promise<NitroContent>;
   getRange(address: string, opts?: RangeOpts): Promise<NitroRange>;
+  getRevisions(): Promise<NitroRevisions>;
+  acceptRevision(id: string): Promise<void>;
+  rejectRevision(id: string): Promise<void>;
+  acceptAll(): Promise<void>;
+  rejectAll(): Promise<void>;
   getPosition(): Pos;
   setPosition(pos: PosIn): Promise<void>;
   reload(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }): Promise<void>;
@@ -266,6 +278,11 @@ export const NitroViewer = defineComponent({
       getSelection: () => live().getSelection(),
       getContent: (opts) => live().getContent(opts),
       getRange: (address, opts) => live().getRange(address, opts),
+      getRevisions: () => live().getRevisions(),
+      acceptRevision: (id) => live().acceptRevision(id),
+      rejectRevision: (id) => live().rejectRevision(id),
+      acceptAll: () => live().acceptAll(),
+      rejectAll: () => live().rejectAll(),
       getPosition: () => live().getPosition(),
       setPosition: (pos) => live().setPosition(pos),
       reload: (bytes, opts) => live().reload(bytes, opts),

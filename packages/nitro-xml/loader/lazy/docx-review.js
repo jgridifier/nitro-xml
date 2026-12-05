@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
-// Docx Review (#628): Previous/Next change and the Reviewing Pane. Lazy; never on the eager budget.
+// Docx Review (#628): Previous/Next change, the Reviewing Pane and the host revision API
+// (getRevisions / acceptRevision / rejectRevision / acceptAll / rejectAll). Lazy; never on the eager budget.
+import { hostRead, nitroError } from "./s.js";
 
 /** Read-only worker query (never marks the document dirty). */
 async function read(el, op, arg = "") {
@@ -23,18 +25,68 @@ export function scrollToChange(el, change) {
   return true;
 }
 
-/** Previous (-1) / Next (+1) change, wrapping. Returns the change jumped to. */
+/** Previous (-1) / Next (+1) change, wrapping. Selects the change's text when the page is editable and
+ *  scrolls it into view either way. Returns the change jumped to. */
 export async function stepChange(el, delta) {
   const list = await listChanges(el);
   if (!list.length) return null;
   const at = Number.isInteger(el._rvAt) ? el._rvAt : delta > 0 ? -1 : list.length;
   const next = (((at + delta) % list.length) + list.length) % list.length;
   el._rvAt = next;
-  scrollToChange(el, list[next]);
-  return list[next];
+  const change = list[next];
+  el._rvSel = null;
+  scrollToChange(el, change);
+  if (el._nxSelectRange) {
+    const dom = el._r;
+    const bid = dom && dom.querySelector(`[data-bid="${CSS.escape(change.pid)}"]`) ? change.pid : change.bid;
+    if (await el._nxSelectRange(bid, change.start, change.end)) el._rvSel = { id: change.id, text: change.text };
+  }
+  return change;
 }
 
-const KIND = { insert: "Inserted", delete: "Deleted", moveTo: "Moved to", moveFrom: "Moved from" };
+/** `getRevisions()`: the document's tracked changes as `schema: 1` JSON, in document order. Works read-only. */
+export async function getRevisions(el) {
+  if (!el.document) throw nitroError("no_document", "getRevisions() needs a loaded document");
+  const r = await hostRead(el, "host-revisions", "");
+  return {
+    schema: 1,
+    format: "docx",
+    count: r.count,
+    revisions: r.revisions.map((x) => ({
+      id: x.id,
+      kind: x.kind,
+      author: x.author,
+      date: x.date ?? null,
+      text: x.text,
+      color: x.color,
+      paragraphMark: x.paragraphMark,
+      block: x.bid,
+    })),
+  };
+}
+
+/** `acceptRevision(id)` / `rejectRevision(id)` (with `id`) and `acceptAll()` / `rejectAll()` (without): one undo step.
+ *  Rejects with NitroError `no_document`, `bad_argument`, `unsupported`, `read_only`, `revision_not_found`,
+ *  `no_revisions`, `revision_unresolvable` (a paragraph-mark change that cannot be written faithfully). */
+export async function resolveRevision(el, action, ...rest) {
+  const all = rest.length === 0;
+  const verb = all ? `${action}All` : `${action}Revision`;
+  if (!el.document) throw nitroError("no_document", `${verb}() needs a loaded document`);
+  let id;
+  if (!all) {
+    id = rest[0];
+    if (typeof id === "number" && Number.isInteger(id)) id = String(id);
+    if (typeof id !== "string" || !id) throw nitroError("bad_argument", `${verb}: id must be a revision id from getRevisions()`);
+  }
+  const { cmd } = await hostRead(el, "host-review-check", JSON.stringify({ action, id }));
+  try {
+    await el.shellAction("cmd", cmd);
+  } catch (e) {
+    throw nitroError("edit_failed", e && e.message ? e.message : String(e), e);
+  }
+}
+
+const KIND = { insert: "Inserted", delete: "Deleted", moveTo: "Moved to", moveFrom: "Moved from", formatChange: "Formatted", paragraphChange: "Paragraph formatted" };
 
 /**
  * Mount the Reviewing Pane into an <aside>. `act(cmd)` runs a chrome command; `edit` shows
@@ -69,7 +121,7 @@ export function mountReviewPane({ pane, el, edit }) {
         head.style.setProperty("--rv", r.color);
         const who = document.createElement("span");
         who.className = "rv-who";
-        who.textContent = `${r.author || "Unknown"} · ${KIND[r.kind] || r.kind}`;
+        who.textContent = `${r.author || "Unknown"} · ${KIND[r.kind] || r.kind}${r.paragraphMark ? " paragraph mark" : ""}`;
         const when = document.createElement("span");
         when.className = "rv-when";
         when.textContent = r.date ? r.date.replace("T", " ").replace(/:\d\dZ$/, "") : "";

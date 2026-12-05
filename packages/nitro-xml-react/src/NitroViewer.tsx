@@ -124,6 +124,16 @@ export type NitroViewerHandle = {
     address: string,
     opts?: import("nitro-xml/loader").NitroRangeOptions,
   ) => Promise<NitroRange>;
+  /** docx only: tracked changes as `schema: 1` JSON in document order (#628); works read-only. Rejects `no_document`, or `unsupported` on xlsx/pptx. */
+  getRevisions: () => Promise<NitroRevisions>;
+  /** docx only: accept one change by its `getRevisions()` id, one undo step. Rejects `read_only`, `revision_not_found`, `revision_unresolvable`, `bad_argument`. */
+  acceptRevision: (id: string) => Promise<void>;
+  /** docx only: reject one change by id, one undo step; same rejections as `acceptRevision`. */
+  rejectRevision: (id: string) => Promise<void>;
+  /** docx only: accept every change, one undo step. Rejects `no_revisions` when there is none. */
+  acceptAll: () => Promise<void>;
+  /** docx only: reject every change, one undo step. Rejects `no_revisions` when there is none. */
+  rejectAll: () => Promise<void>;
   getPosition: () => NitroPosition;
   setPosition: (pos: NitroPositionInput) => Promise<void>;
   reload: (
@@ -144,6 +154,11 @@ type NitroEl = HTMLElement & {
   getSelection?: () => Promise<NitroSelection | null>;
   getContent?: NitroViewerHandle["getContent"];
   getRange?: NitroViewerHandle["getRange"];
+  getRevisions?: NitroViewerHandle["getRevisions"];
+  acceptRevision?: NitroViewerHandle["acceptRevision"];
+  rejectRevision?: NitroViewerHandle["rejectRevision"];
+  acceptAll?: NitroViewerHandle["acceptAll"];
+  rejectAll?: NitroViewerHandle["rejectAll"];
   getPosition?: () => NitroPosition;
   setPosition?: (pos: NitroPositionInput) => Promise<void>;
   reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
@@ -177,6 +192,7 @@ export type NitroSpellchecker = import("nitro-xml/loader").NitroSpellchecker;
 export type NitroSelection = import("nitro-xml/loader").NitroSelection;
 export type NitroContent = import("nitro-xml/loader").NitroContent;
 export type NitroRange = import("nitro-xml/loader").NitroRange;
+export type NitroRevisions = import("nitro-xml/loader").NitroRevisions;
 export type NitroPosition = import("nitro-xml/loader").NitroPosition;
 export type NitroPositionInput = import("nitro-xml/loader").NitroPositionInput;
 
@@ -331,6 +347,11 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         | "getSelection"
         | "getContent"
         | "getRange"
+        | "getRevisions"
+        | "acceptRevision"
+        | "rejectRevision"
+        | "acceptAll"
+        | "rejectAll"
         | "getPosition"
         | "setPosition"
         | "reload"
@@ -367,6 +388,11 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         getSelection: () => call("getSelection"),
         getContent: (opts) => call("getContent", opts),
         getRange: (address, opts) => call("getRange", address, opts),
+        getRevisions: () => call("getRevisions"),
+        acceptRevision: (id) => call("acceptRevision", id),
+        rejectRevision: (id) => call("rejectRevision", id),
+        acceptAll: () => call("acceptAll"),
+        rejectAll: () => call("rejectAll"),
         getPosition: () => call("getPosition"),
         setPosition: (pos) => call("setPosition", pos),
         reload: (bytes, opts) => call("reload", bytes, opts),

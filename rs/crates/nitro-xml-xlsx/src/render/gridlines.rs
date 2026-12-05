@@ -32,7 +32,7 @@ pub fn paint<I: StringIntern>(
         .grid_color_id
         .and_then(|id| crate::view::colors::INDEXED_COLORS.get(id as usize))
     {
-        let prop = intern.intern("--xve-grid-line");
+        let prop = intern.intern("--xg-grid-line");
         let val = intern.intern(&format!("#{hex}"));
         buf.set_style(LINES_ID, prop, val);
         if viewport.frozen_rows > 0 {

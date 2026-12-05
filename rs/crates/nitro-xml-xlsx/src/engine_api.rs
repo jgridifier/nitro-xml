@@ -114,6 +114,54 @@ pub fn column_display_texts(
         .collect()
 }
 
+/// One cell as a host JSON value: numbers stay numbers, booleans stay booleans, errors are their
+/// `#...` text and empty cells are `null`.
+fn cell_value_json(cell: Option<&crate::model::DumpCell>) -> Value {
+    use crate::model::DumpCellValue as V;
+    match cell.map(|c| &c.value) {
+        None | Some(V::Null) => Value::Null,
+        Some(V::Number(n)) => json!(n),
+        Some(V::NumberRaw(s)) => s.parse::<f64>().map(|n| json!(n)).unwrap_or(json!(s)),
+        Some(V::String(s)) | Some(V::Error(s)) => json!(s),
+        Some(V::Bool(b)) => json!(b),
+    }
+}
+
+/// The cells of the `rows` x `cols` window at `start`, row-major, without indexing the sheet:
+/// the sheet's maintained index when it is current, else one pass over `cells` that keeps only
+/// cells inside the window. Cost is bounded by the window, not by the sheet's occupied cells.
+fn window_cells(
+    sheet: &ActiveWorksheet,
+    start: crate::model::CellAddress,
+    rows: usize,
+    cols: usize,
+) -> Vec<Option<&crate::model::DumpCell>> {
+    let mut out = vec![None; rows * cols];
+    if sheet.cell_pos.synced_len() == sheet.cells.len() {
+        for r in 0..rows {
+            for c in 0..cols {
+                out[r * cols + c] =
+                    sheet
+                        .cell_pos
+                        .get(sheet, start.row + r as u32, start.col + c as u32);
+            }
+        }
+        return out;
+    }
+    for cell in &sheet.cells {
+        let (Some(r), Some(c)) = (
+            cell.row.checked_sub(start.row),
+            cell.col.checked_sub(start.col),
+        ) else {
+            continue;
+        };
+        if (r as usize) < rows && (c as usize) < cols {
+            out[r as usize * cols + c as usize] = Some(cell);
+        }
+    }
+    out
+}
+
 /// Stored cell values of `range` as JSON rows for a host selection snapshot (#561):
 /// numbers stay numbers, booleans stay booleans, errors are their `#...` text and empty cells are
 /// `null`. At most `cap` cells are read; whole rows are dropped past the cap (at least one row is
@@ -123,7 +171,6 @@ pub fn cell_values_json(
     range_ref: &str,
     cap: usize,
 ) -> Result<(Value, bool), String> {
-    use crate::model::DumpCellValue as V;
     let range = parse_range(range_ref).ok_or_else(|| format!("invalid range {}", range_ref))?;
     let (rows, cols) = clipped_dims(&range, cap);
     let full = (range.end.row - range.start.row) as u64 + 1;
@@ -140,17 +187,87 @@ pub fn cell_values_json(
                 range.start.row + r,
                 range.start.col + c,
             );
-            line.push(match cell.map(|c| &c.value) {
-                None | Some(V::Null) => Value::Null,
-                Some(V::Number(n)) => json!(n),
-                Some(V::NumberRaw(s)) => s.parse::<f64>().map(|n| json!(n)).unwrap_or(json!(s)),
-                Some(V::String(s)) | Some(V::Error(s)) => json!(s),
-                Some(V::Bool(b)) => json!(b),
-            });
+            line.push(cell_value_json(cell));
         }
         out.push(Value::Array(line));
     }
     Ok((Value::Array(out), truncated))
+}
+
+/// Host `getRange()` read (#630): values like [`cell_values_json`], plus per-cell formulas
+/// (`"=SUM(A1:A3)"`, `null` for constants) and number-format codes when asked.
+/// Returns `{ range, rows, cols, values, formulas?, formats?, truncated, nextRange? }`;
+/// `nextRange` is the unread remainder when whole rows were clipped by `cap`.
+pub fn cell_range_json(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    range_ref: &str,
+    cap: usize,
+    formulas: bool,
+    formats: bool,
+) -> Result<Value, String> {
+    let range = parse_range(range_ref).ok_or_else(|| format!("invalid range {}", range_ref))?;
+    let (rows, cols) = clipped_dims(&range, cap);
+    let full_rows = (range.end.row - range.start.row) as u64 + 1;
+    let full_cols = (range.end.col - range.start.col) as u64 + 1;
+    let truncated = rows as u64 != full_rows || cols as u64 != full_cols;
+    let read = crate::model::CellRange {
+        start: range.start,
+        end: crate::model::CellAddress {
+            row: range.start.row + rows as u32 - 1,
+            col: range.start.col + cols as u32 - 1,
+        },
+    };
+    let cells = window_cells(sheet, range.start, rows, cols);
+    let mut out = Map::new();
+    out.insert("range".into(), json!(crate::address::format_range(&read)));
+    out.insert("rows".into(), json!(rows));
+    out.insert("cols".into(), json!(cols));
+    let grid = |f: &dyn Fn(Option<&crate::model::DumpCell>) -> Value| {
+        Value::Array(
+            cells
+                .chunks(cols)
+                .map(|row| Value::Array(row.iter().map(|c| f(*c)).collect()))
+                .collect(),
+        )
+    };
+    out.insert("values".into(), grid(&cell_value_json));
+    if formulas {
+        out.insert(
+            "formulas".into(),
+            grid(&|cell| match cell.and_then(|c| c.formula.as_deref()) {
+                Some(f) if f.starts_with('=') => json!(f),
+                Some(f) => json!(format!("={f}")),
+                None => Value::Null,
+            }),
+        );
+    }
+    if formats {
+        out.insert(
+            "formats".into(),
+            grid(&|cell| {
+                json!(
+                    crate::styles::style_at(&workbook.styles, cell.and_then(|c| c.style_id))
+                        .num_fmt
+                )
+            }),
+        );
+    }
+    out.insert("truncated".into(), json!(truncated));
+    if truncated && cols as u32 == range.end.col - range.start.col + 1 {
+        let next = crate::model::CellRange {
+            start: crate::model::CellAddress {
+                row: read.end.row + 1,
+                col: range.start.col,
+            },
+            end: range.end,
+        };
+        out.insert(
+            "nextRange".into(),
+            json!(crate::address::format_range(&next)),
+        );
+    }
+    Ok(Value::Object(out))
 }
 
 /// Rows and columns of `range` that fit in `cap` cells (whole rows first).

@@ -25,6 +25,7 @@ mod edit;
 mod edit_spec;
 mod events;
 mod handle;
+mod host_content;
 mod office_edit;
 mod pptx;
 mod pptx_drag;

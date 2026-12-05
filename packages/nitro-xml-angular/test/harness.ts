@@ -32,6 +32,8 @@ export function fakeLoader() {
     async loadBuffer(_b: ArrayBuffer, name: string) { calls.push(["loadBuffer", name]); }
     async save() { return new Uint8Array([80, 75]); }
     async getSelection() { return { format: "docx" }; }
+    async getContent(o: unknown) { return { schema: 1, opts: o }; }
+    async getRange(a: string, o: unknown) { return { range: a, opts: o }; }
     getPosition() { return { page: 2 }; }
     async setPosition(p: unknown) { calls.push(["setPosition", p]); }
     async reload(_b: unknown, o: unknown) { calls.push(["reload", o]); }

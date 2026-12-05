@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { Component } from "svelte";
-import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroPosition, NitroPositionInput, NitroHighlight, NitroHighlightClickDetail, NitroHighlightsResult } from "nitro-xml/loader";
+import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroContent, NitroContentOptions, NitroRange, NitroRangeOptions, NitroPosition, NitroPositionInput, NitroHighlight, NitroHighlightClickDetail, NitroHighlightsResult } from "nitro-xml/loader";
 
 export type NitroViewerMode = "embedded" | "full" | "view";
 export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
@@ -55,6 +55,10 @@ export type NitroViewerHandle = {
   save: () => Promise<Uint8Array>;
   applyEdit: (spec: string | object) => Promise<string>;
   getSelection: () => Promise<NitroSelection | null>;
+  /** Document as `schema: 1` data, with unsaved edits; read-only. Rejects `no_document`. */
+  getContent: (opts?: NitroContentOptions) => Promise<NitroContent>;
+  /** xlsx only: values, formulas and number formats of a range; rejects `bad_range`, `unsupported` on docx/pptx. */
+  getRange: (address: string, opts?: NitroRangeOptions) => Promise<NitroRange>;
   getPosition: () => NitroPosition;
   setPosition: (pos: NitroPositionInput) => Promise<void>;
   reload: (

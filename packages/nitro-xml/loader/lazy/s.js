@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// getSelection() (#561). Lazy chunk: off the first-load budget.
+// getSelection() (#561), getContent() and getRange() (#630). Lazy chunk: off the first-load budget.
 // - xlsx: range from the shell UI, typed cell values from the engine ("host-selection").
 // - docx: caret or text range; pptx: clicked shape (collapsed) or text range in a text box.
 //   Text-range selection uses el._nxSel set by docx-caret.js / pptx-caret.js.
@@ -215,7 +215,46 @@ export async function getSel(el, withValues = true) {
   return null;
 }
 
+const nitroError = (code, message, from) =>
+  Object.assign(new Error(message), from, { name: "NitroError", code: (from && from.code) || code });
+
+/** A host read through the worker; engine failures reject as NitroError with the engine's code. */
+async function hostRead(el, op, arg) {
+  try {
+    return await hostAction(el, op, arg);
+  } catch (e) {
+    throw nitroError("open_failed", e && e.message ? e.message : String(e), e);
+  }
+}
+
+/** Whole-document read as `schema: 1` JSON (#630). `opts.offset` / `opts.limit` page the docx
+ *  blocks or pptx slides; a page past the limit reports `truncated` and `nextOffset`.
+ *  Rejects with NitroError `no_document` or `bad_argument`; never resolves empty. */
+async function getContent(el, opts) {
+  if (!el.document) throw nitroError("no_document", "getContent() needs a loaded document");
+  const o = opts || {};
+  for (const k of ["offset", "limit"]) {
+    if (o[k] !== undefined && !(Number.isInteger(o[k]) && o[k] >= 0)) {
+      throw nitroError("bad_argument", `getContent: ${k} must be a non-negative integer`);
+    }
+  }
+  return hostRead(el, "host-content", JSON.stringify({ offset: o.offset, limit: o.limit }));
+}
+
+/** Values (and optionally formulas and number formats) of any xlsx range, `Sheet!A1:F200` (#630).
+ *  Rejects with NitroError `unsupported`, `no_document` or `bad_range` (empty address, unknown
+ *  sheet, malformed range). */
+async function getRange(el, address, opts) {
+  if (el.localName !== "nitro-xlsx") throw nitroError("unsupported", "getRange() is only available on <nitro-xlsx>");
+  if (!el.document) throw nitroError("no_document", "getRange() needs a loaded document");
+  if (typeof address !== "string" || !address.trim()) throw nitroError("bad_range", "getRange: address must be a non-empty string");
+  const o = opts || {};
+  return hostRead(el, "host-range", JSON.stringify({ address, formulas: !!o.formulas, formats: !!o.formats }));
+}
+
 export async function attach(el) {
   el.getSelection = () => getSel(el);
+  el.getContent = (opts) => getContent(el, opts);
+  el.getRange = (address, opts) => getRange(el, address, opts);
   if (!el._readonly) await (await import("./dh.js")).attach(el);
 }

@@ -66,6 +66,9 @@ use wasm_bindgen::prelude::*;
 /// Most cells `getSelection()` reads for an xlsx range; the loader reports `truncated` past it.
 const HOST_SELECTION_CELL_CAP: usize = 10_000;
 
+/// Most cells one `getRange()` call reads; the reply carries `truncated` and `nextRange`.
+const HOST_RANGE_CELL_CAP: usize = 50_000;
+
 /// Typed engine error surfaced to JS. Stable `code` strings are the machine API;
 /// `message` is for humans; `part` names an OPC part when the failure is part-local.
 #[wasm_bindgen]
@@ -717,6 +720,103 @@ impl Handle {
                 return Ok(d.host_paragraph_runs(arg).to_string());
             }
             return Ok("{}".into());
+        }
+        if op == "host-range" {
+            // getRange() (#630): `{ address, formulas, formats }` -> values (and formulas, number
+            // formats) of any sheet range. Read-only, like host-selection.
+            let p: serde_json::Value =
+                serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "getRange() reads spreadsheets only",
+                )));
+            };
+            let Some(address) = p["address"].as_str().filter(|a| !a.trim().is_empty()) else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "bad_range",
+                    "getRange() needs an address such as \"Sheet1!A1:F200\"",
+                )));
+            };
+            return x
+                .host_range(
+                    &bytes,
+                    address,
+                    p["formulas"].as_bool().unwrap_or(false),
+                    p["formats"].as_bool().unwrap_or(false),
+                    HOST_RANGE_CELL_CAP,
+                )
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)));
+        }
+        if op == "host-content" {
+            // getContent() (#630): the parsed model as `schema: 1` JSON. `arg` is
+            // `{ offset, limit }`. Read-only: never edits, repaints or marks dirty.
+            let p: serde_json::Value = if arg.is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?
+            };
+            let offset = p["offset"].as_u64().unwrap_or(0) as usize;
+            let limit = p["limit"]
+                .as_u64()
+                .map_or(crate::host_content::DEFAULT_LIMIT, |n| n as usize);
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            if let Some(x) = self.xlsx.as_mut() {
+                return x
+                    .host_content(&bytes)
+                    .map(|v| v.to_string())
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
+            }
+            if let Some(pp) = self.pptx.as_mut() {
+                return crate::host_content::pptx_content(pp, offset, limit)
+                    .map(|v| v.to_string())
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
+            }
+            let mut completed = false;
+            if let Some(docx) = self.docx.as_mut() {
+                // The viewer opens only the first page's body; content needs the whole document.
+                if !docx.viewer_model_complete() {
+                    completed = docx
+                        .flush_pending_body(bytes.as_ref())
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    if docx.session.body_truncated {
+                        completed |= docx
+                            .session
+                            .ensure_body_complete(bytes.as_ref())
+                            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                    }
+                }
+            }
+            if completed {
+                self.resync_docx_shell_diagnostics();
+            }
+            return Ok(match self.docx.as_ref() {
+                // The view model, so ids match `getSelection()` and the DOM `data-bid`; edits
+                // refresh it, so typing and undo are visible.
+                Some(d) => {
+                    let styles = d
+                        .session
+                        .model
+                        .paragraph_styles
+                        .as_ref()
+                        .and_then(|s| s.get("styles"));
+                    crate::host_content::docx_content(
+                        &d.session.model.blocks,
+                        styles,
+                        offset,
+                        limit,
+                    )
+                    .to_string()
+                }
+                None => {
+                    return Err(JsValue::from(OoxmlError::with_code(
+                        "no_document",
+                        "no document is open",
+                    )))
+                }
+            });
         }
         if op == "headings" {
             let Some(x) = self.xlsx.as_mut() else {
@@ -2875,6 +2975,169 @@ mod tests {
         assert_eq!(
             pr["paragraphs"].as_array().expect("paragraphs")[2],
             serde_json::json!([4, 1, 6, 1, 9, 1, 11, 1, 9])
+        );
+    }
+
+    fn host_json(h: &mut Handle, op: &str, arg: &str) -> serde_json::Value {
+        serde_json::from_str(&h.shell_action(op, arg).expect(op)).expect("json")
+    }
+
+    #[test]
+    fn catches_host_content_docx_dropping_table_cells_list_level_or_image_alt() {
+        // Catches: docx getContent() omitting tables, list levels or images, or ids that differ from getSelection (#630).
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/agent-generated/python-docx.docx").to_vec(),
+        );
+        h.open_document("python-docx.docx").expect("open");
+        let v = host_json(&mut h, "host-content", "");
+        assert_eq!(v["schema"], 1);
+        assert_eq!(v["format"], "docx");
+        let blocks = v["blocks"].as_array().expect("blocks");
+        let table = blocks.iter().find(|b| b["type"] == "table").expect("table");
+        assert_eq!(table["rows"].as_array().expect("rows").len(), 2);
+        assert!(blocks.iter().any(|b| b["type"] == "image"));
+        assert!(blocks.iter().any(|b| b["listLevel"] == 0));
+        // Ids are the viewer paragraph ids host-selection resolves.
+        let para = blocks
+            .iter()
+            .find(|b| b["type"] == "paragraph")
+            .expect("para");
+        let runs = host_json(&mut h, "host-selection", para["id"].as_str().expect("id"));
+        assert!(runs["runs"].is_array(), "{runs}");
+    }
+
+    #[test]
+    fn catches_host_content_docx_outline_missing_headings_or_title() {
+        // Catches: docx getContent() outline empty or not pointing at block ids (#630).
+        let mut h = Handle::new(include_bytes!("../../../../demo/samples/notes.docx").to_vec());
+        h.open_document("notes.docx").expect("open");
+        let v = host_json(&mut h, "host-content", "");
+        let outline = v["outline"].as_array().expect("outline");
+        assert!(!outline.is_empty());
+        let blocks = v["blocks"].as_array().expect("blocks");
+        for o in outline {
+            let b = &blocks[o["block"].as_u64().expect("block") as usize];
+            assert_eq!(b["id"], o["id"]);
+        }
+        let paged = host_json(&mut h, "host-content", r#"{"offset":1,"limit":2}"#);
+        assert_eq!(paged["blocks"].as_array().expect("blocks").len(), 2);
+        assert_eq!(paged["truncated"], true);
+        assert_eq!(paged["nextOffset"], 3);
+    }
+
+    #[test]
+    fn catches_host_range_formulas_formats_or_other_sheet_missing() {
+        // Catches: getRange() limited to the selection, losing formulas, or number formats (#630).
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/agent-generated/openpyxl.xlsx").to_vec(),
+        );
+        h.open_document("openpyxl.xlsx").expect("open");
+        let arg = r#"{"address":"Summary!A1:B3","formulas":true,"formats":true}"#;
+        let v = host_json(&mut h, "host-range", arg);
+        assert_eq!(v["sheet"], "Summary");
+        assert_eq!(v["range"], "A1:B3");
+        assert_eq!(v["values"][2][1], 42.0);
+        assert_eq!(v["formulas"][2][1], "=SUM(B2:B2)");
+        assert_eq!(v["formulas"][0][0], serde_json::Value::Null);
+        assert_eq!(v["formats"].as_array().expect("formats").len(), 3);
+        assert_eq!(v["truncated"], false);
+        let bytes = h.bytes.clone();
+        let x = h.xlsx.as_mut().expect("xlsx");
+        assert!(x.host_range(&bytes, "Nope!A1", false, false, 10).is_err());
+        assert!(x
+            .host_range(&bytes, "Summary!not a range", false, false, 10)
+            .is_err());
+        let c = host_json(&mut h, "host-content", "");
+        assert_eq!(c["sheets"][0]["name"], "Summary");
+        assert!(c["sheets"][0]["usedRange"].is_string());
+    }
+
+    #[test]
+    fn catches_host_range_big_read_not_chunked() {
+        // Catches: a huge getRange() reading unbounded cells instead of truncating with nextRange (#630).
+        let mut h = Handle::new(include_bytes!("../../../../demo/samples/sample.xlsx").to_vec());
+        h.open_document("sample.xlsx").expect("open");
+        let v = host_json(&mut h, "host-range", r#"{"address":"A1:Z5000"}"#);
+        assert_eq!(v["truncated"], true);
+        assert_eq!(
+            v["nextRange"].as_str().expect("next"),
+            format!("A{}:Z5000", v["rows"].as_u64().expect("rows") + 1)
+        );
+    }
+
+    #[test]
+    fn catches_host_content_pptx_missing_title_shapes_or_notes() {
+        // Catches: pptx getContent() without slide title, shape ids or speaker notes (#630).
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/agent-generated/python-pptx.pptx").to_vec(),
+        );
+        h.open_document("python-pptx.pptx").expect("open");
+        let v = host_json(&mut h, "host-content", "");
+        assert_eq!(v["slides"][0]["title"], "Agent fixture");
+        let shapes = v["slides"][0]["shapes"].as_array().expect("shapes");
+        assert!(shapes.iter().any(|s| s["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("First bullet"))));
+        let id = shapes[0]["id"].as_str().expect("id");
+        let sel = host_json(&mut h, "host-selection", id);
+        assert_eq!(sel["shapeId"], id);
+    }
+
+    #[test]
+    fn catches_host_reads_missing_unsaved_edits_or_moving_selection() {
+        // Catches: getContent()/getRange() reading the opened bytes instead of the edited model, or a read moving the selection (#630).
+        let editable = |bytes: &[u8], name: &str| {
+            let mut h = Handle::new(bytes.to_vec());
+            h.open_document(name).expect("open");
+            h.load_editor_chrome();
+            h.set_read_only(false);
+            h
+        };
+        let mut x = editable(
+            include_bytes!("../../../../fixtures/agent-generated/openpyxl.xlsx"),
+            "openpyxl.xlsx",
+        );
+        x.apply_edit(
+            r#"{"command":"setCellInput","sheet":1,"row":0,"col":0,"text":"EDITED-CELL"}"#,
+        )
+        .expect("edit");
+        let selection = host_json(&mut x, "ui", "")["ui"]["selection"].clone();
+        let sheet = host_json(&mut x, "host-content", "")["sheets"][1]["name"]
+            .as_str()
+            .expect("sheet name")
+            .to_string();
+        let v = host_json(
+            &mut x,
+            "host-range",
+            &format!(r#"{{"address":"'{sheet}'!A1:A1"}}"#),
+        );
+        assert_eq!(v["values"][0][0], "EDITED-CELL");
+        assert_eq!(host_json(&mut x, "ui", "")["ui"]["selection"], selection);
+
+        let mut p = editable(
+            include_bytes!("../../../../fixtures/generated/pptx/slides_10.pptx"),
+            "slides.pptx",
+        );
+        p.apply_edit(
+            r#"{"command":"setShapeText","slideIndex":0,"elementIndex":0,"text":"EDITED-SHAPE"}"#,
+        )
+        .expect("edit");
+        let v = host_json(&mut p, "host-content", "");
+        assert!(v.to_string().contains("EDITED-SHAPE"), "{}", v["slides"][0]);
+
+        let mut d = editable(
+            include_bytes!("../../../../fixtures/generated/docx/pages_10.docx"),
+            "pages.docx",
+        );
+        d.apply_edit(r#"{"command":"insertText","blockIndex":0,"offset":0,"text":"EDITED-PARA "}"#)
+            .expect("edit");
+        let v = host_json(&mut d, "host-content", "");
+        assert!(
+            v["blocks"][0]["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("EDITED-PARA ")),
+            "{}",
+            v["blocks"][0]
         );
     }
 

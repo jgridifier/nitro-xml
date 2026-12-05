@@ -49,7 +49,8 @@ async function open(browser, base, mode, size, deck) {
 	}, null, { timeout: 60_000 });
 	await painted();
 	if (deck === '4x3') {
-		await page.locator('input[type=file]').setInputFiles(join(ROOT, 'demo/samples/4x3.pptx'));
+		// The demo's own file input comes first; the element's empty-state drop zone has a second one while it is mounted.
+		await page.locator('input[type=file]').first().setInputFiles(join(ROOT, 'demo/samples/4x3.pptx'));
 		await page.waitForFunction(() => {
 			const s = document.querySelector('nitro-pptx').shadowRoot.querySelector('.dom [aria-roledescription=slide]');
 			return parseFloat(s.style.width) === 960;

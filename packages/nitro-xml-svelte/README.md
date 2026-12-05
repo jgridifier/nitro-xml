@@ -67,6 +67,11 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `replyComment` | `(id: string, text: string) => Promise<NitroCommentReply>` | docx only, editable; rejects `comment_not_found`, `read_only` |
 | `resolveComment` | `(id: string, done?: boolean) => Promise<NitroComment>` | docx only, editable: resolve (default) or reopen; rejects `comment_not_found`, `read_only` |
 | `deleteComment` | `(id: string) => Promise<void>` | docx only, editable: removes the comment, its replies and anchors; rejects `comment_not_found`, `read_only` |
+| `getRevisions` | `() => Promise<NitroRevisions>` | docx only: tracked changes as `schema: 1` data, in document order; works read-only; rejects `no_document`, `unsupported` on xlsx/pptx |
+| `acceptRevision` | `(id: string) => Promise<void>` | docx only: accept one change by `getRevisions()` id, one undo step; rejects `read_only`, `revision_not_found`, `revision_unresolvable`, `bad_argument` |
+| `rejectRevision` | `(id: string) => Promise<void>` | docx only: reject one change by id, one undo step; same rejections |
+| `acceptAll` | `() => Promise<void>` | docx only: accept every change, one undo step; rejects `no_revisions` when none |
+| `rejectAll` | `() => Promise<void>` | docx only: reject every change, one undo step; rejects `no_revisions` when none |
 | `getPosition` | `() => NitroPosition` | |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` | |
 | `reload` | `(bytes, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` | |

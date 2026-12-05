@@ -235,6 +235,31 @@ export type NitroDocxContent = {
   truncated: boolean;
   nextOffset?: number;
 };
+/** One tracked change, as `getRevisions()` lists it. */
+export type NitroRevisionKind = "insert" | "delete" | "moveFrom" | "moveTo" | "formatChange" | "paragraphChange";
+export type NitroRevision = {
+  /** The `w:id` of the change; pass it to `acceptRevision` / `rejectRevision`. Stable across save and reopen. */
+  id: string;
+  kind: NitroRevisionKind;
+  author: string;
+  /** ISO 8601 `w:date`, or `null` when the file has none. */
+  date: string | null;
+  /** The affected text (at most 200 characters, then `…`); `¶` for a paragraph-mark change. */
+  text: string;
+  /** The author's markup colour (`#rrggbb`); one author keeps one colour. */
+  color: string;
+  /** True for an inserted or deleted paragraph mark (the break itself, not text). */
+  paragraphMark: boolean;
+  /** Viewer id of the block holding the change (the id `getContent()` and `getSelection()` use). */
+  block: string;
+};
+export type NitroRevisions = {
+  schema: 1;
+  format: "docx";
+  count: number;
+  /** In document order. */
+  revisions: NitroRevision[];
+};
 export type NitroPptxContent = {
   schema: 1;
   format: "pptx";
@@ -789,6 +814,25 @@ export class NitroDocxElement extends ShellViewerElement {
   resolveComment(id: string, done?: boolean): Promise<NitroComment>;
   /** Delete a comment, its replies and their anchors. Rejects with `comment_not_found`, `read_only`. Emits `delete`. */
   deleteComment(id: string): Promise<void>;
+  /**
+   * The document's tracked changes (`w:ins`, `w:del`, formatting and paragraph-mark changes) as
+   * `schema: 1` JSON, in document order, each with id, kind, author, date, text excerpt and colour.
+   * Works read-only and never marks the document dirty. Rejects with a `NitroError`: `no_document`.
+   */
+  getRevisions(): Promise<NitroRevisions>;
+  /**
+   * Accept the change `id` from `getRevisions()` (insertions keep their text, deletions go): one undo step.
+   * Rejects with a `NitroError`: `no_document`, `bad_argument` (id is not a string), `read_only`,
+   * `revision_not_found`, `revision_unresolvable` (a paragraph-mark change the file cannot hold, e.g. at
+   * a table boundary; nothing is changed).
+   */
+  acceptRevision(id: string): Promise<void>;
+  /** Reject the change `id` (insertions go, deletions come back as normal text): one undo step. Same rejections as `acceptRevision`. */
+  rejectRevision(id: string): Promise<void>;
+  /** Accept every change: one undo step. Rejects `no_revisions` when there is nothing to resolve, plus the `acceptRevision` codes. */
+  acceptAll(): Promise<void>;
+  /** Reject every change: one undo step. Same rejections as `acceptAll`. */
+  rejectAll(): Promise<void>;
   /** Track Changes: while on, typing and deleting write `w:ins` / `w:del` for `reviewAuthor`. Emits `nitro-track-changes`. */
   trackChanges: boolean;
   /** Author name written on tracked changes. Defaults to "Author". */

@@ -79,6 +79,16 @@
   export const resolveComment = (id, done) => comment("resolveComment", id, done);
   /** docx only, editable: delete a comment, its replies and anchors. Rejects `comment_not_found`, `read_only`. */
   export const deleteComment = (id) => comment("deleteComment", id);
+  /** docx only (#628): tracked changes as `schema: 1` data, in document order; works read-only. Rejects `no_document`, `unsupported`. */
+  export const getRevisions = () => live("getRevisions")();
+  /** docx only: accept one change by its `getRevisions()` id, one undo step. Rejects `read_only`, `revision_not_found`, `revision_unresolvable`, `bad_argument`. */
+  export const acceptRevision = (id) => live("acceptRevision")(id);
+  /** docx only: reject one change by id, one undo step; same rejections as `acceptRevision`. */
+  export const rejectRevision = (id) => live("rejectRevision")(id);
+  /** docx only: accept every change, one undo step. Rejects `no_revisions` when there is none. */
+  export const acceptAll = () => live("acceptAll")();
+  /** docx only: reject every change, one undo step. Rejects `no_revisions` when there is none. */
+  export const rejectAll = () => live("rejectAll")();
   export const getPosition = () => live("getPosition")();
   export const setPosition = (pos) => live("setPosition")(pos);
   export const reload = (bytes, opts) => live("reload")(bytes, opts);

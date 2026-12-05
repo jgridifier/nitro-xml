@@ -25,6 +25,10 @@ const nav = (unit) => ({
   ],
 });
 const find = { g: "Editing", big: [{ i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", x: "find-close", p: 1 }] };
+/** The chevron half of a split button: opens a menu of this-change / all-changes commands. */
+const splitMenu = (id, l, items) => ({ i: "chevDown", l: "", tid: `${id}-options`, o: `${id}-options`, t: `${l} options: this change or all changes`, m: items });
+/** Revision count; its label is refreshed from the engine (`rc`). Opens the Reviewing Pane. */
+const reviewCount = () => ({ i: "reviewPane", l: "0 changes", t: "Tracked changes: show the Reviewing Pane", rc: 1 });
 const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
 /** Presets `insert.shape` accepts (`INSERTABLE_SHAPE_PRESETS` in the pptx core); `pl` is the `a:prstGeom` preset placed through `c`. */
 export const SHAPE_GALLERY = [
@@ -517,6 +521,7 @@ export function tabsFor(format, unit, edit) {
         big: [
           { i: "prevChange", l: "Previous", t: "Go to the previous change", rs: -1 },
           { i: "nextChange", l: "Next", t: "Go to the next change", rs: 1 },
+          reviewCount(),
         ],
       },
     ];
@@ -625,12 +630,19 @@ export function tabsFor(format, unit, edit) {
                 {
                   g: "Changes",
                   big: [
-                    it("review.accept", "accept", "Accept", "Accept the change at the cursor, or the next one"),
-                    it("review.reject", "reject", "Reject", "Reject the change at the cursor, or the next one"),
                     { i: "prevChange", l: "Previous", t: "Go to the previous change", rs: -1 },
                     { i: "nextChange", l: "Next", t: "Go to the next change", rs: 1 },
-                    it("review.accept-all", "acceptAll", "Accept All", "Accept every change in the document"),
-                    it("review.reject-all", "rejectAll", "Reject All", "Reject every change in the document"),
+                    it("review.accept", "accept", "Accept", "Accept the change at the cursor, or the next one"),
+                    splitMenu("accept", "Accept", [
+                      it("review.accept", "accept", "Accept This Change", "Accept the change at the cursor, or the next one"),
+                      it("review.accept-all", "acceptAll", "Accept All Changes", "Accept every change in the document"),
+                    ]),
+                    it("review.reject", "reject", "Reject", "Reject the change at the cursor, or the next one"),
+                    splitMenu("reject", "Reject", [
+                      it("review.reject", "reject", "Reject This Change", "Reject the change at the cursor, or the next one"),
+                      it("review.reject-all", "rejectAll", "Reject All Changes", "Reject every change in the document"),
+                    ]),
+                    reviewCount(),
                   ],
                 },
               ],

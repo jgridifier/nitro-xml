@@ -82,30 +82,6 @@ pub fn paragraph_refs(blocks: &[Value]) -> Vec<&Value> {
     out
 }
 
-/// Distinct run-revision authors in document order.
-pub fn revision_authors(blocks: &[Value]) -> Vec<String> {
-    let mut authors: Vec<String> = Vec::new();
-    for p in paragraph_refs(blocks) {
-        for run in p
-            .get("runs")
-            .and_then(|r| r.as_array())
-            .into_iter()
-            .flatten()
-        {
-            if let Some(a) = run
-                .get("revision")
-                .and_then(|r| r.get("author"))
-                .and_then(|a| a.as_str())
-            {
-                if !authors.iter().any(|x| x == a) {
-                    authors.push(a.to_owned());
-                }
-            }
-        }
-    }
-    authors
-}
-
 fn has_run_revision(blocks: &[Value]) -> bool {
     paragraph_refs(blocks).into_iter().any(|p| {
         p.get("runs")

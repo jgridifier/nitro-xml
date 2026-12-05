@@ -264,6 +264,11 @@ fn resolve_paragraph_mark(
     ))
 }
 
+/// True when a revision (run, format or paragraph-mark) with this id exists in the blocks.
+pub fn has_revision(blocks: &[Value], id: &str) -> bool {
+    find_revision(blocks, id).is_some()
+}
+
 pub fn linked_revision_ids(blocks: &[Value], id: &str) -> Vec<String> {
     let entries = list_revisions(blocks);
     let move_name = entries

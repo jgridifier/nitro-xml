@@ -281,6 +281,29 @@ while (address) {
 
 The React `NitroViewer` handle exposes the same `getContent` and `getRange` methods.
 
+### Tracked changes: `getRevisions()`, `acceptRevision(id)`, `rejectRevision(id)`, `acceptAll()`, `rejectAll()` (`<nitro-docx>`)
+
+`getRevisions()` lists the document's tracked changes (insertions, deletions, formatting and
+paragraph-mark changes) as `schema: 1` JSON in document order. Each row has `id`, `kind`
+(`insert`, `delete`, `moveFrom`, `moveTo`, `formatChange`, `paragraphChange`), `author`, `date`
+(ISO 8601 or `null`), `text` (an excerpt of at most 200 characters; `¶` for a paragraph mark), `color`
+(one stable colour per author), `paragraphMark` and `block` (the viewer id `getContent()` uses). It
+works in read-only mode and never marks the document dirty.
+
+```js
+const { revisions } = await el.getRevisions();
+await el.acceptRevision(revisions[0].id);   // insertions keep their text, deletions go
+await el.rejectRevision(revisions[1].id);   // insertions go, deletions come back as normal text
+await el.acceptAll();                       // or el.rejectAll()
+```
+
+Each call is one undo step and writes the same OOXML Word does (untouched revisions stay as they
+were). Failures reject with a `NitroError` code, never silently: `no_document`, `unsupported`
+(xlsx / pptx), `read_only`, `bad_argument` (the id is not a string), `revision_not_found`,
+`no_revisions` (`acceptAll()` / `rejectAll()` with nothing to resolve) and `revision_unresolvable`
+(a paragraph-mark change that cannot be written back faithfully, such as one at a table boundary; the
+document is left unchanged). The React, Vue, Svelte and Angular handles expose the same methods.
+
 ### `dirty: boolean` (read-only getter)
 
 `true` when the loaded document has unsaved edits; `false` in read-only mode or

@@ -29,6 +29,7 @@ export type NitroContent = import("nitro-xml/loader").NitroContent;
 export type NitroContentOptions = import("nitro-xml/loader").NitroContentOptions;
 export type NitroRange = import("nitro-xml/loader").NitroRange;
 export type NitroRangeOptions = import("nitro-xml/loader").NitroRangeOptions;
+export type NitroRevisions = import("nitro-xml/loader").NitroRevisions;
 export type NitroEditEvent = import("nitro-xml/loader").NitroEditEvent;
 export type NitroSlideShowDetail = import("nitro-xml/loader").NitroSlideShowDetail;
 export type NitroHighlight = import("nitro-xml/loader").NitroHighlight;
@@ -60,6 +61,11 @@ type NitroEl = HTMLElement & {
   replyComment?: (id: string, text: string) => Promise<NitroCommentReply>;
   resolveComment?: (id: string, done?: boolean) => Promise<NitroComment>;
   deleteComment?: (id: string) => Promise<void>;
+  getRevisions?: () => Promise<NitroRevisions>;
+  acceptRevision?: (id: string) => Promise<void>;
+  rejectRevision?: (id: string) => Promise<void>;
+  acceptAll?: () => Promise<void>;
+  rejectAll?: () => Promise<void>;
   getPosition?: () => NitroPosition;
   setPosition?: (pos: NitroPositionInput) => Promise<void>;
   reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
@@ -252,6 +258,26 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   getRange(address: string, opts?: NitroRangeOptions): Promise<NitroRange> {
     return this.call("getRange", address, opts);
   }
+  /** docx only (#628): tracked changes as `schema: 1` data, in document order; works read-only. Rejects `no_document`, `unsupported`. */
+  getRevisions(): Promise<NitroRevisions> {
+    return this.call("getRevisions");
+  }
+  /** docx only: accept one change by its `getRevisions()` id, one undo step. Rejects `read_only`, `revision_not_found`, `revision_unresolvable`, `bad_argument`. */
+  acceptRevision(id: string): Promise<void> {
+    return this.call("acceptRevision", id);
+  }
+  /** docx only: reject one change by id, one undo step; same rejections as `acceptRevision`. */
+  rejectRevision(id: string): Promise<void> {
+    return this.call("rejectRevision", id);
+  }
+  /** docx only: accept every change, one undo step. Rejects `no_revisions` when there is none. */
+  acceptAll(): Promise<void> {
+    return this.call("acceptAll");
+  }
+  /** docx only: reject every change, one undo step. Rejects `no_revisions` when there is none. */
+  rejectAll(): Promise<void> {
+    return this.call("rejectAll");
+  }
   getPosition(): NitroPosition {
     return this.call("getPosition");
   }
@@ -349,7 +375,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
     return fn.apply(el, args);
   }
 
-  private call<K extends "save" | "getSelection" | "getContent" | "getRange" | "getPosition" | "setPosition" | "reload">(
+  private call<K extends "save" | "getSelection" | "getContent" | "getRange" | "getRevisions" | "acceptRevision" | "rejectRevision" | "acceptAll" | "rejectAll" | "getPosition" | "setPosition" | "reload">(
     name: K,
     ...args: Parameters<NonNullable<NitroEl[K]>>
   ): ReturnType<NonNullable<NitroEl[K]>> {

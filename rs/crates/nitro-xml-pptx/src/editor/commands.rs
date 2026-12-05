@@ -614,24 +614,74 @@ impl PptxCommandSurface {
                 self.run_shape_op("setShapeLine", &patch, session)
             }
             "home.duplicate" => {
-                let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
-                    message: "home.duplicate needs a selected shape".into(),
-                })?;
-                let args = json!({
-                    "slideIndex": selection.slide_index,
-                    "elementId": element_id,
-                });
-                self.run_shape_op("duplicateShape", &args, session)
+                if selection.element_ids.is_empty() {
+                    return Err(EditError::Other {
+                        message: "home.duplicate needs a selected shape".into(),
+                    });
+                }
+                if !self.registry.is_enabled("duplicateShape") {
+                    return Err(EditError::unsupported("home.duplicate"));
+                }
+                // Every selected shape is copied in one history step; the copies become the selection.
+                let slide = selection.slide_index;
+                let ids = selection.element_ids.clone();
+                let (copies, _) = session.run(
+                    "home.duplicate",
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<Vec<String>, EditError> {
+                        let mut copies = Vec::with_capacity(ids.len());
+                        for id in &ids {
+                            let new_id = {
+                                let slide_ref = host
+                                    .slide(slide)
+                                    .map_err(|message| EditError::Other { message })?;
+                                crate::edit::host::unused_element_id(
+                                    &slide_ref.elements,
+                                    &format!("dup-{id}"),
+                                )
+                            };
+                            host.duplicate_shape(slide, Some(id), None, Some(&new_id))
+                                .map_err(|message| EditError::Other { message })?;
+                            // The scripted `duplicateShape` op shares the source node (the upstream
+                            // quirk the differential pins); the editor's copy gets its own XML node,
+                            // or a saved copy would repeat the source's shape id.
+                            if let Some(copy) = host
+                                .slide_mut(slide)
+                                .ok()
+                                .and_then(|s| s.elements.iter_mut().find(|e| e.id == new_id))
+                            {
+                                copy.clone_xml = copy.xml_share_of.is_some();
+                            }
+                            copies.push(new_id);
+                        }
+                        Ok(copies)
+                    },
+                )?;
+                selection.select(copies);
+                Ok(())
             }
             "home.delete" => {
-                let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
-                    message: "home.delete needs a selected shape".into(),
-                })?;
-                let args = json!({
-                    "slideIndex": selection.slide_index,
-                    "elementId": element_id,
-                });
-                let result = self.run_shape_op("deleteShape", &args, session);
+                if selection.element_ids.is_empty() {
+                    return Err(EditError::Other {
+                        message: "home.delete needs a selected shape".into(),
+                    });
+                }
+                if !self.registry.is_enabled("deleteShape") {
+                    return Err(EditError::unsupported("home.delete"));
+                }
+                // Every selected shape goes in one history step.
+                let slide = selection.slide_index;
+                let ids = selection.element_ids.clone();
+                let result = session
+                    .batch("home.delete", |host| {
+                        for id in &ids {
+                            host.delete_shape(slide, Some(id), None)
+                                .map_err(|message| EditError::Other { message })?;
+                        }
+                        Ok(())
+                    })
+                    .map(|_| ());
                 if result.is_ok() {
                     selection.clear();
                 }

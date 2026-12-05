@@ -158,7 +158,13 @@ impl PptxState {
                     });
                 }
             }
-            None if !toggle => self.selected_ids.clear(),
+            None if !toggle => {
+                self.selected_ids.clear();
+                // The editor's selection follows, or Delete / Cut would act on the shape left behind.
+                if let Some(edit) = self.edit.as_mut() {
+                    edit.selection.clear();
+                }
+            }
             None => {}
         }
         true

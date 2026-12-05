@@ -15,6 +15,8 @@ pub fn parse_comments(comments_xml: &str, extended_xml: Option<&str>) -> Vec<Val
     let doc = parse_xml_str(comments_xml).expect("comments xml");
     let comment_elements = by_name_w(&doc.root, "comment");
     let mut para_id_to_comment_id = std::collections::HashMap::new();
+    // What the upstream parser maps (first paragraph only); see `upstreamGap` below.
+    let mut first_para_to_comment_id = std::collections::HashMap::new();
     let mut comments: Vec<Value> = comment_elements
         .iter()
         .map(|element| {
@@ -39,8 +41,11 @@ pub fn parse_comments(comments_xml: &str, extended_xml: Option<&str>) -> Vec<Val
             // `commentsExtended.xml` names a comment by the paraId of its last paragraph; map
             // every paragraph so multi-paragraph comments still link their replies and state.
             let paragraphs = by_name_w(element, "p");
-            for p in &paragraphs {
+            for (i, p) in paragraphs.iter().enumerate() {
                 if let Some(para_id) = attr_ns_any(p, W14_NS, "paraId") {
+                    if i == 0 {
+                        first_para_to_comment_id.insert(para_id.clone(), id.clone());
+                    }
                     para_id_to_comment_id.insert(para_id, id.clone());
                 }
             }
@@ -61,7 +66,8 @@ pub fn parse_comments(comments_xml: &str, extended_xml: Option<&str>) -> Vec<Val
         for entry in elements_by_ns_local(&extended.root, W15_NS, "commentEx") {
             let para_id = attr_ns_any(entry, W15_NS, "paraId");
             let comment = para_id
-                .and_then(|pid| para_id_to_comment_id.get(&pid))
+                .as_ref()
+                .and_then(|pid| para_id_to_comment_id.get(pid))
                 .and_then(|cid| {
                     comments
                         .iter_mut()
@@ -71,12 +77,28 @@ pub fn parse_comments(comments_xml: &str, extended_xml: Option<&str>) -> Vec<Val
                 if let Some(obj) = comment.as_object_mut() {
                     let done = attr_ns_any(entry, W15_NS, "done");
                     let resolved = done.as_deref() == Some("1") || done.as_deref() == Some("true");
+                    // Upstream only links a `commentEx` to the comment's first paragraph, so it
+                    // misses state and replies Word attaches via a later one. The model keeps them;
+                    // `upstreamGap` lists the keys the differential dump must leave out to match.
+                    let mut gap: Vec<&str> = Vec::new();
+                    let own_late = para_id
+                        .as_ref()
+                        .is_some_and(|pid| !first_para_to_comment_id.contains_key(pid));
+                    if own_late {
+                        gap.push("resolved");
+                    }
                     obj.insert("resolved".into(), json!(resolved));
                     let parent_para = attr_ns_any(entry, W15_NS, "paraIdParent");
                     if let Some(pp) = parent_para {
                         if let Some(parent_id) = para_id_to_comment_id.get(&pp) {
                             obj.insert("parentId".into(), json!(parent_id));
+                            if own_late || !first_para_to_comment_id.contains_key(&pp) {
+                                gap.push("parentId");
+                            }
                         }
+                    }
+                    if !gap.is_empty() {
+                        obj.insert("upstreamGap".into(), json!(gap));
                     }
                 }
             }

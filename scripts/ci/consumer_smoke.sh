@@ -14,10 +14,13 @@ node scripts/ci/npm_pack_check.mjs "$NITRO_CONSUMER_OUT"
 (cd packages/nitro-xml && npm pack --pack-destination "$WORK/packs" --json > "$WORK/core-pack.json")
 (cd packages/nitro-xml-react && npm pack --pack-destination "$WORK/packs" --json > "$WORK/react-pack.json")
 (cd packages/nitro-xml-angular && npm pack --pack-destination "$WORK/packs" --json > "$WORK/angular-pack.json")
+(cd packages/nitro-xml-svelte && npm install --no-fund --no-audit && npm test)
+(cd packages/nitro-xml-svelte && npm pack --pack-destination "$WORK/packs" --json > "$WORK/svelte-pack.json")
 # Tarball names come from npm pack's own JSON so they track the package version.
 CORE_TGZ=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1]))[0].filename)' "$WORK/core-pack.json")
 ANGULAR_TGZ=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1]))[0].filename)' "$WORK/angular-pack.json")
 REACT_TGZ=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1]))[0].filename)' "$WORK/react-pack.json")
+SVELTE_TGZ=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1]))[0].filename)' "$WORK/svelte-pack.json")
 cp examples/consumer-smoke/* "$WORK/app/"
 node scripts/ci/consumer_cases.mjs "$WORK/app" "$NITRO_CONSUMER_OUT"
 (cd "$WORK/app" && npm install --no-fund --no-audit "$WORK/packs/$CORE_TGZ" "$WORK/packs/$REACT_TGZ" && npm run check:types && npm run build && npx playwright install chromium && npm test -- --max-failures=1)
@@ -28,7 +31,13 @@ cp -r "$NITRO_CONSUMER_OUT/originals" "$NITRO_CONSUMER_OUT/cases.json" "$NG_OUT/
 cp -r examples/angular/. "$WORK/ng/"
 mkdir -p "$WORK/ng/public" && cp -r "$WORK/app/public/fixtures" "$WORK/ng/public/" && cp "$WORK/app/cases.json" "$WORK/ng/"
 (cd "$WORK/ng" && npm pkg delete dependencies.nitro-xml 'dependencies.@nitro-xml/angular' && npm install --no-fund --no-audit "$WORK/packs/$CORE_TGZ" "$WORK/packs/$ANGULAR_TGZ" && npm run build && npx playwright install chromium && NITRO_CONSUMER_OUT="$NG_OUT" npm test -- --max-failures=1)
+# SvelteKit (SSR on, production build) from the packed tarballs: #753.
+mkdir -p "$WORK/sveltekit"
+tar -C examples/sveltekit --exclude=node_modules --exclude=build --exclude=.svelte-kit --exclude=static/fixtures -cf - . | tar -C "$WORK/sveltekit" -xf -
+mkdir -p "$WORK/sveltekit/static/fixtures"
+cp fixtures/generated/xlsx/cells_1k.xlsx fixtures/generated/docx/pages_10.docx fixtures/generated/pptx/slides_10.pptx "$WORK/sveltekit/static/fixtures/"
+(cd "$WORK/sveltekit" && npm install --no-fund --no-audit "$WORK/packs/$CORE_TGZ" "$WORK/packs/$SVELTE_TGZ" && npx playwright install chromium && npm run test:e2e -- --max-failures=1)
 ( cd parity/edit && bun install )
 bun scripts/ci/consumer_validate.mjs "$NITRO_CONSUMER_OUT"
 bun scripts/ci/consumer_validate.mjs "$NG_OUT"
-echo "consumer-smoke: PASS (packed packages, production Vite + Angular builds, real React and Angular save, Open XML SDK + LibreOffice)"
+echo "consumer-smoke: PASS (packed packages, production Vite + Angular builds, real React and Angular save, SvelteKit SSR + save, Open XML SDK + LibreOffice)"

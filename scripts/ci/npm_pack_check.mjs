@@ -35,6 +35,8 @@ for (const entry of manifest.npm) {
     ? /^(?:package\.json|index\.(?:js|d\.ts)|README\.md|LICENSE(?:-THIRD-PARTY)?|NOTICE|pkg\/nitro_xml_wasm(?:_bg\.wasm)?\.(?:js|d\.ts)|pkg\/nitro_xml_wasm_bg\.wasm|loader\/(?:[\w/-]+\.(?:js|d\.ts)|(?:lazy\/)?README\.md|lazy\/dict\/(?:en-US(?:\.LICENSE)?\.txt|SOURCE\.json))|styles\/xlsx-grid(?:-css\.(?:js|d\.ts)|\.css))$/
     : /^(?:package\.json|README\.md|LICENSE|dist\/[\w.\/-]+\.(?:m?js|cjs|d\.ts|css))$/;
   for (const file of files) {
+    // A source-shipping wrapper (Svelte compiles in the consumer's bundler) may ship src/ components only.
+    if (entry.shipsSource && /^src\/[\w.-]+\.(?:svelte|js|d\.ts)$/.test(file)) continue;
     assert.ok(allowed.test(file), `Unexpected package file: ${file}`);
     assert.ok(!/(^|\/)(test|tests|fixtures|src|node_modules)(\/|$)|\.map$|\.env|\.pem$|\.key$/i.test(file), file);
   }

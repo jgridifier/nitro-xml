@@ -2,68 +2,83 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Nitro XML · live demos</title>
-  <link rel="stylesheet" href="./styles.css" />
-  <script>
-    (function () {
-      var t = null;
-      try { t = localStorage.getItem("nitro-theme"); } catch (e) {}
-      if (!t) t = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-      document.documentElement.dataset.theme = t;
-    })();
-  </script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live demos · Nitro XML</title>
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/site.js"></script>
 </head>
-<body class="home">
-  <header class="hd">
-    <a class="brand" href="../index.html"><span class="mark" aria-hidden="true">N</span>Nitro XML</a>
-    <span class="grow"></span>
-    <a href="../index.html">Plan</a>
+<body class="site">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-hd"><div class="wrap">
+  <a class="brand" href="../"><svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" style="fill:var(--accent)"/><path d="M9 20V8l10 12V8" fill="none" style="stroke:var(--accent-ink)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Nitro XML</a>
+  <nav aria-label="Site">
+    <a href="../demo/" aria-current="page">Demos</a>
+    <a href="https://github.com/jgridifier/nitro-xml/tree/main/docs">Docs</a>
+    <a href="../benchmarks/">Benchmarks</a>
+    <a href="../plan/">Plan</a>
     <a href="https://github.com/jgridifier/nitro-xml">GitHub</a>
-    <button type="button" id="theme" class="ico" aria-label="Toggle dark theme" title="Toggle light / dark theme">◐</button>
-  </header>
-  <main>
-    <h1>Open Office files in the browser</h1>
-    <p class="lead">
-      A Rust and WebAssembly viewer for Word, Excel and PowerPoint files. Every demo opens a
-      sample straight away, or drop in your own: the file is processed entirely in your browser and
-      never uploaded.
-    </p>
-    <div class="apps">
-      <section class="app" style="--acc:#185abd" aria-labelledby="w">
-        <span class="tile" aria-hidden="true">W</span>
-        <h2 id="w">Word</h2><p class="cap">.docx documents</p>
-        <div class="go"><a class="pri" href="./docx-full.html">Full ribbon</a><a href="./docx-embedded.html">Embedded</a></div>
-      </section>
-      <section class="app" style="--acc:#107c41" aria-labelledby="x">
-        <span class="tile" aria-hidden="true">X</span>
-        <h2 id="x">Excel</h2><p class="cap">.xlsx workbooks</p>
-        <div class="go"><a class="pri" href="./xlsx-full.html">Full ribbon</a><a href="./xlsx-embedded.html">Embedded</a></div>
-      </section>
-      <section class="app" style="--acc:#c43e1c" aria-labelledby="p">
-        <span class="tile" aria-hidden="true">P</span>
-        <h2 id="p">PowerPoint</h2><p class="cap">.pptx presentations</p>
-        <div class="go"><a class="pri" href="./pptx-full.html">Full ribbon</a><a href="./pptx-embedded.html">Embedded</a></div>
-      </section>
+  </nav>
+    <button class="theme-btn" type="button" aria-label="Toggle dark theme" title="Toggle light / dark theme" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>
+</div></header>
+<main id="main">
+  <div class="wrap">
+    <div class="demos-hd">
+      <h1>Live demos</h1>
+      <p>Every demo opens a sample straight away, or drop in your own. The file is processed entirely in your browser and never uploaded.</p>
     </div>
-    <p class="note">
+    <div class="demo-grid">
+    <section class="card demo-card" style="--acc:var(--word)" aria-labelledby="h-docx">
+      <a class="thumb" href="./docx-full.html" tabindex="-1" aria-hidden="true"><img src="../assets/thumb-docx.webp" width="600" height="375" alt="" loading="lazy" decoding="async"></a>
+      <div class="body">
+        <h2 id="h-docx"><span class="dot"></span>Word</h2>
+        <p class="cap">.docx documents</p>
+        <div class="modes">
+          <a class="btn primary sm" href="./docx-full.html">Full ribbon</a>
+          <a class="btn sm" href="./docx-embedded.html">Embedded</a>
+          <!-- TODO(#935): add the "View" mode button here, e.g. <a class="btn sm" href="./docx-view.html">View</a> -->
+        </div>
+      </div>
+    </section>
+    <section class="card demo-card" style="--acc:var(--excel)" aria-labelledby="h-xlsx">
+      <a class="thumb" href="./xlsx-full.html" tabindex="-1" aria-hidden="true"><img src="../assets/thumb-xlsx.webp" width="600" height="375" alt="" loading="lazy" decoding="async"></a>
+      <div class="body">
+        <h2 id="h-xlsx"><span class="dot"></span>Excel</h2>
+        <p class="cap">.xlsx workbooks</p>
+        <div class="modes">
+          <a class="btn primary sm" href="./xlsx-full.html">Full ribbon</a>
+          <a class="btn sm" href="./xlsx-embedded.html">Embedded</a>
+          <!-- TODO(#935): add the "View" mode button here, e.g. <a class="btn sm" href="./xlsx-view.html">View</a> -->
+        </div>
+      </div>
+    </section>
+    <section class="card demo-card" style="--acc:var(--ppt)" aria-labelledby="h-pptx">
+      <a class="thumb" href="./pptx-full.html" tabindex="-1" aria-hidden="true"><img src="../assets/thumb-pptx.webp" width="600" height="375" alt="" loading="lazy" decoding="async"></a>
+      <div class="body">
+        <h2 id="h-pptx"><span class="dot"></span>PowerPoint</h2>
+        <p class="cap">.pptx presentations</p>
+        <div class="modes">
+          <a class="btn primary sm" href="./pptx-full.html">Full ribbon</a>
+          <a class="btn sm" href="./pptx-embedded.html">Embedded</a>
+          <!-- TODO(#935): add the "View" mode button here, e.g. <a class="btn sm" href="./pptx-view.html">View</a> -->
+        </div>
+      </div>
+    </section>
+    </div>
+    <p class="demo-note">
       <b>Full</b> is the complete viewer frame: title bar, ribbon, panes and status bar.
       <b>Embedded</b> is the single-row toolbar a host app gets from
       <code>&lt;nitro-docx mode="embedded"&gt;</code>
       (<a href="../embedded-mode.md">design note</a>). You can switch between them on any demo page.
     </p>
-  </main>
-  <footer class="ft"><span id="stamp">Nitro XML demos</span></footer>
-  <script type="module">
-    const t = document.documentElement;
-    document.getElementById("theme").addEventListener("click", () => {
-      t.dataset.theme = t.dataset.theme === "dark" ? "light" : "dark";
-      try { localStorage.setItem("nitro-theme", t.dataset.theme); } catch (e) {}
-    });
-    fetch("./build.json").then((r) => r.ok && r.json()).then((b) => {
-      if (b) document.getElementById("stamp").textContent = `Nitro XML · build ${b.sha} · ${b.date}`;
-    }).catch(() => {});
-  </script>
+  </div>
+</main>
+<footer class="site-ft"><div class="wrap">
+  <span>Nitro XML</span>
+  <span data-stamp>Live build</span>
+  <span class="grow"></span>
+  <a href="https://github.com/jgridifier/nitro-xml/blob/main/LICENSE">MIT licence</a>
+  <a href="https://github.com/jgridifier/nitro-xml">Source on GitHub</a>
+</div></footer>
 </body>
 </html>

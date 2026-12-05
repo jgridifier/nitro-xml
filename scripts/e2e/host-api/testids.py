@@ -6,10 +6,11 @@ import sys
 sys.dont_write_bytecode = True
 from pathlib import Path
 from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
-from common import CHROME as BOX_CHROME, server, ready
+from common import server, ready
 
-# HOST_API_CHROME wins; the box-local shell is used only when present; else Playwright's own Chromium.
-CHROME = os.environ.get('HOST_API_CHROME') or (BOX_CHROME if os.path.exists(BOX_CHROME) else None)
+# Let Playwright select the Chromium revision matching its installed driver.
+# An explicit override is authoritative: a bad path must fail, not fall back.
+CHROME = os.environ.get('HOST_API_CHROME') or None
 
 CONTRACT = json.loads(Path(__file__).with_suffix('.json').read_text())
 

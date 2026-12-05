@@ -213,62 +213,40 @@ const nextClaim = hasWasm
   : 'No WASM run is recorded in the history yet, so every comparison cell is <em>not yet measured</em>.';
 
 const css = `
-:root{--navy:#0b1f3a;--navy-2:#16325c;--ink:#000;--paper:#fff;--muted:#555;--rule:#c9d3e3;--tint:#e8eef7;--win:#1a7f37;--loss:#b3261e;--tie:#7a5b00}
-*{box-sizing:border-box}
-body{margin:0;font:16px/1.6 system-ui,sans-serif;color:var(--ink);background:var(--paper)}
-header{background:var(--navy);color:#fff;padding:1.1rem 1.25rem}
-header h1{margin:0;font-size:1.35rem}
-header nav{margin-top:.4rem;font-size:.88rem}
-header nav a{color:#fff;margin-right:1rem}
-main{max-width:980px;margin:0 auto;padding:.75rem 1.25rem 3.5rem}
-h2{color:var(--navy);border-bottom:3px solid var(--navy);padding-bottom:.25rem;margin-top:2.2rem;font-size:1.2rem}
-h3{color:var(--navy);margin:1.4rem 0 .4rem;font-size:1.05rem}
-a{color:var(--navy)}
-.note{background:var(--tint);border-left:4px solid var(--navy);padding:10px 14px;margin:.8rem 0;font-size:.9rem}
-.na{color:var(--muted);font-style:italic}
-.na-block{color:var(--muted);font-style:italic;padding:1rem 0}
-.na-badge{display:inline-block;background:var(--tint);border:1px solid var(--rule);color:var(--navy);padding:4px 12px;border-radius:4px;font-weight:600}
-.chart-placeholder{border:2px dashed var(--rule);border-radius:6px;padding:1.2rem;margin:1rem 0;text-align:center;color:var(--muted)}
-svg{width:100%;height:auto;max-width:640px;display:block;margin:.6rem 0}
-svg .lbl{font:12px system-ui;fill:var(--ink)}
-svg .one{stroke:var(--navy);stroke-width:1.5;stroke-dasharray:4 3}
+/* Shared theme: ../assets/site.css (tokens, header, footer, .page typography). Only report-specific rules live here. */
+.page .na{color:var(--mut);font-style:italic}
+.page .na-block{color:var(--mut);font-style:italic;padding:1rem 0}
+.page .na-badge{display:inline-block;background:var(--sunken);border:1px solid var(--line);color:var(--fg);padding:4px 12px;border-radius:999px;font-weight:600}
+.page .chart-placeholder{border:2px dashed var(--line);border-radius:var(--r);padding:1.2rem;margin:1rem 0;text-align:center;color:var(--mut)}
+.page svg{width:100%;height:auto;max-width:640px;display:block;margin:.6rem 0}
+.page svg .lbl{font:12px var(--font);fill:var(--fg)}
+.page svg .one{stroke:var(--fg);stroke-width:1.5;stroke-dasharray:4 3}
 .bar-loss{fill:var(--loss)}.bar-win{fill:var(--win)}.bar-tie{fill:var(--tie)}
-.grid{list-style:none;margin:.6rem 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:.5rem}
-.cell{border:1px solid var(--rule);border-left:5px solid var(--rule);padding:.5rem .7rem;display:flex;flex-direction:column;font-size:.88rem}
-.cell.loss{border-left-color:var(--loss)}.cell.win{border-left-color:var(--win)}.cell.tie{border-left-color:var(--tie)}.cell.cross-host{border-left-color:var(--muted)}
-.cell span{color:var(--muted)}
-.scroll{overflow-x:auto;border:1px solid var(--navy);margin:.6rem 0}
-table{border-collapse:collapse;width:100%;font-size:.85rem}
-caption{text-align:left;padding:5px 8px;font-size:.82rem;color:var(--muted);background:var(--tint)}
-th{background:var(--navy);color:#fff;padding:5px 8px;text-align:left;white-space:nowrap}
-td{border-top:1px solid var(--rule);padding:5px 8px;vertical-align:middle}
+.page .grid{list-style:none;margin:.6rem 0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:.75rem}
+.page .cell{background:var(--surface);border:1px solid var(--line);border-left:4px solid var(--line);border-radius:var(--r-sm);padding:.6rem .8rem;display:flex;flex-direction:column;font-size:var(--t-sm)}
+.cell.loss{border-left-color:var(--loss)}.cell.win{border-left-color:var(--win)}.cell.tie{border-left-color:var(--tie)}.cell.cross-host{border-left-color:var(--mut)}
+.page .cell span{color:var(--mut)}
+.page caption{text-align:left;padding:8px 12px;font-size:var(--t-sm);color:var(--mut);background:var(--sunken)}
+.page td{vertical-align:middle}
 .r{text-align:right}.num{font-variant-numeric:tabular-nums}
-.win{color:var(--win);font-weight:600}.loss{color:var(--loss);font-weight:600}.tie{color:var(--tie);font-weight:600}.xhost{color:var(--muted);font-weight:600}
-.muted{color:var(--muted)}
-.gen{font-size:.78rem;color:var(--muted);margin-top:2rem}
-dl.method{display:grid;grid-template-columns:max-content 1fr;gap:.35rem 1rem;font-size:.9rem}
-dl.method dt{font-weight:600;white-space:nowrap}
-dl.method dd{margin:0}
-.links{display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;margin:1rem 0}
-.links a{display:inline-block;background:var(--navy);color:#fff;padding:7px 16px;border-radius:4px;text-decoration:none;font-size:.93rem}
-.links a:hover{background:var(--navy-2)}
-details{margin:.6rem 0}
+.win{color:var(--win);font-weight:600}.loss{color:var(--loss);font-weight:600}.tie{color:var(--tie);font-weight:600}.xhost{color:var(--mut);font-weight:600}
+.page dl.method{display:grid;grid-template-columns:max-content 1fr;gap:.5rem 1.25rem;font-size:var(--t-sm)}
+.page dl.method dt{font-weight:600;white-space:nowrap}
+.page dl.method dd{margin:0}
+.page .links{display:flex;flex-wrap:wrap;gap:.5rem 1rem;margin:1rem 0}
+.page .links a{display:inline-flex;align-items:center;min-height:40px;background:var(--accent);color:var(--accent-ink);padding:0 18px;border-radius:10px;text-decoration:none;font-weight:600}
+.page .links a:hover{filter:brightness(1.08)}
+.page details{margin:.6rem 0}
 @media(max-width:640px){
-  main{padding:.5rem .8rem 3rem}
-  dl.method{grid-template-columns:1fr}
-  dl.method dt{margin-top:.5rem}
-  .scroll{border:0}
+  .page dl.method{grid-template-columns:1fr}
+  .page dl.method dt{margin-top:.5rem}
+  .page .scroll{border:0;background:none}
+  .page table.stack{min-width:0}
   table.stack thead{position:absolute;left:-9999px}
-  table.stack tr{display:block;border:1px solid var(--navy);margin:.5rem 0}
-  table.stack td{display:flex;justify-content:space-between;gap:1rem;border-top:1px solid var(--rule);text-align:right}
-  table.stack td[data-label]::before{content:attr(data-label);font-weight:600;color:var(--navy);text-align:left}
-  caption{display:block}
-}
-@media(prefers-color-scheme:dark){
-  :root{--paper:#06101f;--ink:#e8eef7;--rule:#1e3050;--tint:#0d1e35;--muted:#9db6dc;--win:#4cc474;--loss:#ff8a80;--tie:#e6c35c}
-  a{color:#9db6dc}
-  .links a,header nav a{color:#fff}
-  .scroll{border-color:var(--rule)}
+  table.stack tr{display:block;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);margin:.5rem 0}
+  table.stack td{display:flex;justify-content:space-between;gap:1rem;border-top:1px solid var(--line);text-align:right}
+  table.stack td[data-label]::before{content:attr(data-label);font-weight:600;color:var(--fg);text-align:left}
+  .page caption{display:block}
 }`;
 
 const page = `<!doctype html>
@@ -276,6 +254,8 @@ const page = `<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="../assets/site.css">
+<script src="../assets/site.js"></script>
 <title>Nitro XML &mdash; Benchmarks</title>
 <meta name="description" content="Benchmarks for Nitro XML, a Rust/WebAssembly Office viewer/editor for Excel, Word and PowerPoint in the browser, against the upstream TypeScript engine: losses first, timeouts kept, method and host disclosed.">
 <meta property="og:type" content="website">
@@ -286,18 +266,22 @@ const page = `<!doctype html>
 <link rel="canonical" href="https://jgridifier.github.io/nitro-xml/benchmarks/">
 <style>${css}
 </style>
-</head><body>
-<header>
-  <h1>Nitro XML &mdash; Benchmarks</h1>
-  <nav>
-    <a href="../">Plan</a>
-    <a href="../demo/">Live demo</a>
-    <a href="../perf/">Perf dashboard</a>
-    <a href="../scoreboard/">Scoreboard vs alternatives</a>
-    <a href="https://github.com/jgridifier/nitro-xml">Repo</a>
+</head><body class="site">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-hd"><div class="wrap">
+  <a class="brand" href="../"><svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" style="fill:var(--accent)"/><path d="M9 20V8l10 12V8" fill="none" style="stroke:var(--accent-ink)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Nitro XML</a>
+  <nav aria-label="Site">
+    <a href="../demo/">Demos</a>
+    <a href="https://github.com/jgridifier/nitro-xml/tree/main/docs">Docs</a>
+    <a href="../benchmarks/" aria-current="page">Benchmarks</a>
+    <a href="../plan/">Plan</a>
+    <a href="https://github.com/jgridifier/nitro-xml">GitHub</a>
   </nav>
-</header>
-<main>
+    <button class="theme-btn" type="button" aria-label="Toggle dark theme" title="Toggle light / dark theme" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>
+</div></header>
+<main id="main" class="page">
+<h1>Benchmarks</h1>
+<p class="lede">Nitro XML against the upstream TypeScript engine on shared fixtures.</p>
 
 <div class="note">
   <strong>Data as of ${h(latestDate)} (commit <code>${h(latestCommit)}</code>).</strong>
@@ -355,6 +339,13 @@ ${failuresSection()}
 
 <p class="gen">Generated ${generatedAt} &middot; <code>scripts/ci/gen-benchmarks.mjs</code> via <code>scripts/ci/pages.sh</code></p>
 </main>
+<footer class="site-ft"><div class="wrap">
+  <span>Nitro XML</span>
+  <span data-stamp>Live build</span>
+  <span class="grow"></span>
+  <a href="https://github.com/jgridifier/nitro-xml/blob/main/LICENSE">MIT licence</a>
+  <a href="https://github.com/jgridifier/nitro-xml">Source on GitHub</a>
+</div></footer>
 </body></html>
 `;
 

@@ -310,6 +310,273 @@ fn dedupe(mut warnings: Vec<String>) -> Vec<String> {
     warnings
 }
 
+/// Whether the paragraph style catalog defines `id` (`style-apply` refuses anything else).
+pub fn paragraph_style_defined(catalog: Option<&Value>, id: &str) -> bool {
+    catalog
+        .and_then(|c| c.get("styles"))
+        .and_then(|s| s.get(id))
+        .is_some()
+}
+
+/// Quick-style metadata per paragraph style (#928). Kept apart from `parse_paragraph_style_catalog`,
+/// whose shape is compared against upstream; only the Styles gallery reads this.
+pub fn parse_quick_style_catalog(xml: &str) -> Result<Value, String> {
+    let document = parse_xml_str(xml).map_err(|e| e.to_string())?;
+    let mut styles = Map::new();
+    for element in paragraph_style_elements(&document) {
+        let Some(id) = get_w(Some(element), "styleId") else {
+            continue;
+        };
+        let mut style = Map::new();
+        insert_str(
+            &mut style,
+            "name",
+            get_w(first_w(Some(element), "name"), "val"),
+        );
+        insert_str(
+            &mut style,
+            "basedOn",
+            get_w(first_w(Some(element), "basedOn"), "val"),
+        );
+        insert_bool(
+            &mut style,
+            "isDefault",
+            parse_on_off(get_w(Some(element), "default").as_deref()),
+        );
+        insert_bool(
+            &mut style,
+            "quickStyle",
+            on_off_element(first_w(Some(element), "qFormat")),
+        );
+        insert_bool(
+            &mut style,
+            "hidden",
+            on_off_element(first_w(Some(element), "hidden")),
+        );
+        insert_bool(
+            &mut style,
+            "semiHidden",
+            on_off_element(first_w(Some(element), "semiHidden")),
+        );
+        insert_bool(
+            &mut style,
+            "unhideWhenUsed",
+            on_off_element(first_w(Some(element), "unhideWhenUsed")),
+        );
+        insert_i64(
+            &mut style,
+            "uiPriority",
+            parse_integer(get_w(first_w(Some(element), "uiPriority"), "val").as_deref()),
+        );
+        if let Some(r_pr) = first_w(Some(element), "rPr") {
+            style.insert("runFormatting".into(), parse_run_properties(Some(r_pr)));
+        }
+        styles.insert(id, Value::Object(style));
+    }
+    Ok(json!({ "styles": styles }))
+}
+
+/// The quick-style catalog of a package: its `word/styles.xml`, or the built-in styles when the
+/// package has no styles part (the same fallback as the paragraph catalog).
+pub fn quick_style_catalog_from_package(bytes: &[u8]) -> Result<Value, String> {
+    let mut pkg = nitro_xml_opc::opc::Package::open(bytes).map_err(|e| e.to_string())?;
+    let xml = match pkg
+        .take_text("word/styles.xml")
+        .map_err(|e| e.to_string())?
+    {
+        Some(xml) => xml,
+        None => crate::default_styles::default_styles_xml(),
+    };
+    parse_quick_style_catalog(&xml)
+}
+
+/// Paragraph style ids used by paragraphs in `blocks`, including table cells and nested tables.
+pub fn used_paragraph_style_ids(blocks: &[Value]) -> std::collections::HashSet<String> {
+    let mut used = std::collections::HashSet::new();
+    collect_used_styles(blocks, &mut used);
+    used
+}
+
+fn collect_used_styles(blocks: &[Value], used: &mut std::collections::HashSet<String>) {
+    for block in blocks {
+        match block.get("type").and_then(|v| v.as_str()) {
+            Some("paragraph") => {
+                if let Some(id) = block.get("style").and_then(|v| v.as_str()) {
+                    used.insert(id.to_owned());
+                }
+            }
+            Some("table") => {
+                for row in block
+                    .get("rows")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                {
+                    for cell in row.as_array().into_iter().flatten() {
+                        for key in ["paragraphs", "nestedTables"] {
+                            if let Some(inner) = cell.get(key).and_then(|v| v.as_array()) {
+                                collect_used_styles(inner, used);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Word's Styles gallery (#928): paragraph styles marked `w:qFormat` and not hidden. The default
+/// paragraph style (Normal) comes first; the rest are ordered by `w:uiPriority` (absent sorts last,
+/// as Word does), then name. Names are Word's UI names (see `word_ui_style_name`). A `w:semiHidden` style shows only
+/// when it carries `w:unhideWhenUsed` and is used, or is `Heading N+1` while `Heading N` is used
+/// (Word reveals the next heading level). `used` holds the ids of paragraphs in the document.
+/// Preview fields come from the first style in the `basedOn` chain that sets them.
+pub fn quick_paragraph_styles(
+    catalog: &Value,
+    used: &std::collections::HashSet<String>,
+) -> Vec<Value> {
+    let Some(styles) = catalog.get("styles").and_then(|s| s.as_object()) else {
+        return Vec::new();
+    };
+    let mut rows: Vec<(u8, i64, String, String, Value)> = Vec::new();
+    for (id, style) in styles {
+        let flag = |key: &str| style.get(key).and_then(|v| v.as_bool()) == Some(true);
+        if !flag("quickStyle") || flag("hidden") {
+            continue;
+        }
+        if flag("semiHidden") {
+            let revealed = used.contains(id) || next_heading_revealed(id, used);
+            if !flag("unhideWhenUsed") || !revealed {
+                continue;
+            }
+        }
+        let name = word_ui_style_name(style.get("name").and_then(|v| v.as_str()).unwrap_or(id));
+        let priority = style
+            .get("uiPriority")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(99);
+        // Word lists the default paragraph style (Normal) first, whatever its uiPriority.
+        let default_rank = if flag("isDefault") || id == "Normal" {
+            0
+        } else {
+            1
+        };
+        let mut row = Map::new();
+        row.insert("id".into(), json!(id));
+        row.insert("name".into(), json!(name));
+        if let Some(family) = inherited_run_value(id, styles, "fontFamily") {
+            row.insert("previewFontFamily".into(), family.clone());
+        }
+        if let Some(size) = inherited_run_value(id, styles, "fontSize") {
+            row.insert("previewSizePt".into(), size.clone());
+        }
+        if inherited_run_value(id, styles, "bold").and_then(|v| v.as_bool()) == Some(true) {
+            row.insert("bold".into(), json!(true));
+        }
+        rows.push((
+            default_rank,
+            priority,
+            name.to_lowercase(),
+            id.clone(),
+            Value::Object(row),
+        ));
+    }
+    rows.sort_by(|a, b| (a.0, a.1, &a.2, &a.3).cmp(&(b.0, b.1, &b.2, &b.3)));
+    rows.into_iter().map(|r| r.4).collect()
+}
+
+/// Built-in names that take a level suffix (`heading 1`, `toc 2`): the suffix is kept.
+const LEVELLED_UI_NAMES: &[(&str, &str)] = &[
+    ("heading", "Heading"),
+    ("toc", "TOC"),
+    ("index", "Index"),
+    ("list", "List"),
+    ("list bullet", "List Bullet"),
+    ("list number", "List Number"),
+    ("list continue", "List Continue"),
+    ("body text", "Body Text"),
+];
+
+/// Built-in style names without a level suffix. styles.xml stores them in lowercase; Word shows these.
+const WORD_UI_NAMES: &[(&str, &str)] = &[
+    ("normal", "Normal"),
+    ("caption", "Caption"),
+    ("header", "Header"),
+    ("footer", "Footer"),
+    ("macro", "Macro Text"),
+    ("footnote text", "Footnote Text"),
+    ("endnote text", "Endnote Text"),
+    ("toc heading", "TOC Heading"),
+    ("list", "List"),
+    ("body text", "Body Text"),
+    ("block text", "Block Text"),
+    ("plain text", "Plain Text"),
+    ("message header", "Message Header"),
+    ("note heading", "Note Heading"),
+    ("salutation", "Salutation"),
+    ("closing", "Closing"),
+    ("signature", "Signature"),
+    ("date", "Date"),
+    ("envelope address", "Envelope Address"),
+    ("envelope return", "Envelope Return"),
+    ("index heading", "Index Heading"),
+    ("table of figures", "Table of Figures"),
+];
+
+/// Word's UI name for a style. Built-in names stored in lowercase in styles.xml (`heading 1`,
+/// `caption`) show in Word's capitalisation; any other name passes through unchanged.
+pub fn word_ui_style_name(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    if let Some((base, level)) = lower.rsplit_once(' ') {
+        if !level.is_empty() && level.chars().all(|c| c.is_ascii_digit()) {
+            if let Some((_, shown)) = LEVELLED_UI_NAMES.iter().find(|(k, _)| *k == base) {
+                return format!("{shown} {level}");
+            }
+        }
+    }
+    match WORD_UI_NAMES.iter().find(|(k, _)| *k == lower) {
+        Some((_, shown)) => (*shown).to_owned(),
+        None => name.to_owned(),
+    }
+}
+
+/// `Heading N+1` is revealed while `Heading N` is used (N >= 1).
+fn next_heading_revealed(id: &str, used: &std::collections::HashSet<String>) -> bool {
+    let Some(level) = id
+        .strip_prefix("Heading")
+        .and_then(|n| n.parse::<u32>().ok())
+    else {
+        return false;
+    };
+    level >= 2 && used.contains(&format!("Heading{}", level - 1))
+}
+
+fn inherited_run_value<'a>(
+    id: &str,
+    styles: &'a Map<String, Value>,
+    key: &str,
+) -> Option<&'a Value> {
+    let mut seen = std::collections::HashSet::new();
+    let mut current = Some(id.to_owned());
+    while let Some(cur) = current.take() {
+        if !seen.insert(cur.clone()) {
+            break;
+        }
+        let Some(style) = styles.get(&cur) else {
+            break;
+        };
+        if let Some(v) = style.get("runFormatting").and_then(|r| r.get(key)) {
+            return Some(v);
+        }
+        current = style
+            .get("basedOn")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+    }
+    None
+}
+
 pub struct ParagraphProps {
     pub id: String,
     pub style: Option<String>,
@@ -433,4 +700,21 @@ pub fn default_style_catalogs() -> (Value, Value, Value) {
     let character = parse_run_style_catalog(&xml);
     let table = crate::table_styles::parse_table_style_catalog(&xml);
     (paragraph, character, table)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_style_names_use_word_ui_casing() {
+        // Catches: the Styles gallery listing styles.xml's lowercase built-in names (`heading 1`,
+        // `caption`, `toc 2`) instead of Word's UI names, or renaming a custom style.
+        assert_eq!(word_ui_style_name("heading 1"), "Heading 1");
+        assert_eq!(word_ui_style_name("toc 2"), "TOC 2");
+        assert_eq!(word_ui_style_name("caption"), "Caption");
+        assert_eq!(word_ui_style_name("list bullet 2"), "List Bullet 2");
+        assert_eq!(word_ui_style_name("macro"), "Macro Text");
+        assert_eq!(word_ui_style_name("My Custom Style"), "My Custom Style");
+    }
 }

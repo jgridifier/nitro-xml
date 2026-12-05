@@ -640,6 +640,19 @@ impl Handle {
                 .unwrap_or_else(|| serde_json::json!([]));
             return Ok(serde_json::json!({ "changes": changes }).to_string());
         }
+        // Styles gallery (#928): quick paragraph styles from the catalog; `styles` is null when
+        // there is no document or no catalog, so the loader keeps its static gallery items.
+        if op == "quick-styles" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let styles = match self.docx.as_ref() {
+                Some(d) => d
+                    .quick_styles_json(bytes.as_ref())
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("quick_styles_failed", e)))?,
+                None => None,
+            };
+            let styles = styles.map_or(serde_json::Value::Null, serde_json::Value::Array);
+            return Ok(serde_json::json!({ "styles": styles }).to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});

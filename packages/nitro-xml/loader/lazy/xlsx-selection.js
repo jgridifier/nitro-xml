@@ -18,6 +18,8 @@ const FORMAT_CMDS = new Set([
 ]);
 const STRUCT_CMDS = new Set([
   "cells.insert-rows", "cells.delete-rows", "cells.insert-columns", "cells.delete-columns",
+  "cells.insert", "cells.delete",
+  "cells.insert-shift-down", "cells.insert-shift-right", "cells.delete-shift-up", "cells.delete-shift-left",
 ]);
 
 const STYLE = `
@@ -995,6 +997,10 @@ export function attach(el) {
     // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement).
     if (e.composedPath().some((n) => n === el._ch || (n.classList && n.classList.contains("nx")) || n.tagName === "BUTTON" || (n.dataset && n.dataset.nxUi !== undefined))) return;
     wrapDoc(el.document);
+    // Ctrl+arrows, Ctrl+Home/End: the viewer moves the selection itself (after this handler), so read it back.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.startsWith("Arrow") || e.key === "Home" || e.key === "End")) {
+      setTimeout(() => void adoptEngineSelection(true).catch((error) => console.error("[nitro-xlsx] Failed to read the engine selection:", error)), 0);
+    }
     if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")) {
       e.preventDefault();
       e.stopPropagation();
@@ -1117,6 +1123,8 @@ export function attach(el) {
       el.document._nxPainted = 0;
       origElTick();
     }
+    // Select Row / Select Column move the engine's selection past this overlay.
+    if (op === "cmd" && /^edit\.select-(row|column)$/.test(arg)) await adoptEngineSelection(true);
     if (op === "sheet" || op === "zoom-in" || op === "zoom-out" || op === "zoom-set") {
       state.colMap.clear();
       state.rowMap.clear();
@@ -1140,8 +1148,41 @@ export function attach(el) {
   mo.observe(el._r, { childList: true });
 
   // Observe `.chrome` patches so Name Box keeps normalized header/multi-range refs
+  // Keys the viewer handles itself (Ctrl+Home, Ctrl+arrows, a commit that moves on, ...) change the engine's selection
+  // without this overlay's state: take the engine's answer, or the Name Box would be rewritten with the old cell (#729).
+  let engineSyncs = 0;
+  async function adoptEngineSelection(force) {
+    const doc = el.document;
+    if ((state.live && !force) || state.dragging || isEditing() || !doc || !doc._worker || !doc._request) return;
+    const mine = ++engineSyncs;
+    await state.syncPending;
+    if (doc._events && doc._events.flushNow) doc._events.flushNow();
+    const msg = await doc._request("sa", () => doc._worker.postMessage({ type: "sa", op: "ui", arg: "" }));
+    if (mine !== engineSyncs || (state.live && !force) || state.dragging || isEditing()) return;
+    const ref = (JSON.parse(msg.result || "{}").ui || {}).selection;
+    const next = parseSelectionString(ref);
+    const same = next.length === state.ranges.length && next.every((r, i) => ["r0", "c0", "r1", "c1"].every((k) => r[k] === state.ranges[i][k]));
+    if (next.length && !same) {
+      adoptSingleOrMultiRef(ref);
+      schedulePaint(true);
+    }
+    updateNameBox();
+  }
+  // A press on a cell while editing commits the edit and selects that cell inside the engine, past this overlay:
+  // once the editor is gone, take the engine's selection so the Name Box shows the cell the outline moved to.
+  sr.addEventListener("pointerdown", () => {
+    if (!isEditing()) return;
+    let tries = 0;
+    const settle = () => {
+      if (isEditing() && tries++ < 40) return void setTimeout(settle, 50);
+      void adoptEngineSelection(true).catch((error) => console.error("[nitro-xlsx] Failed to read the engine selection:", error));
+    };
+    setTimeout(settle, 50);
+  }, true);
   const chMo = new MutationObserver(() => {
-    if (!isEditing()) updateNameBox();
+    if (isEditing()) return;
+    updateNameBox();
+    void adoptEngineSelection().catch((error) => console.error("[nitro-xlsx] Failed to read the engine selection:", error));
   });
   if (el._ch) chMo.observe(el._ch, { childList: true, subtree: true });
 

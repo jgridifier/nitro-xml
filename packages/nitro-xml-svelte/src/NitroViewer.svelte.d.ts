@@ -20,6 +20,8 @@ export type NitroViewerProps = {
   spellchecker?: NitroSpellchecker;
   /** Excel sheets: `"hide"` paints no gridlines, `"show"` forces them on; unset follows each sheet's View setting. View-only (never saved); toggles live. */
   gridlines?: "show" | "hide";
+  /** Excel sheets: `"hide"` paints no row/column headings, `"show"` forces them on; unset follows each sheet's View setting. View-only (never saved); toggles live. */
+  headings?: "show" | "hide";
   mode?: NitroViewerMode;
   onReady?: (el: HTMLElement) => void;
   /** Load progress (`nitro-progress`), at most once per animation frame. */

@@ -25,6 +25,7 @@ const viewer = ref(null); // template ref exposes the handle: viewer.value.save(
 | `theme` | Preset name or `--nx-*` token map; kept in sync on change |
 | `spellcheck` | Default `true`; `false` disables Word editor squiggles and never loads the dictionary |
 | `gridlines` | `"show"` or `"hide"`: Excel sheets only; `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
+| `headings` | `"show"` or `"hide"`: Excel sheets only; `hide` paints no row/column headings (default follows each sheet's own View setting); view-only, never saved; the ribbon's Headings checkbox supersedes it. Toggles live |
 | `spellchecker` | Host `check(words, lang)` replacing the built-in en-US dictionary |
 
 Events: `ready(el)` (first paint), `progress({phase,loaded,total})` (at most once per animation frame), `load(el)` (everything loaded, after `ready`), `slide-show(NitroSlideShowDetail)` (pptx: a show starts and ends), `error(NitroError)`, `change(bytes)` (save), `edit(NitroEditEvent)` (debounced `nitro-edit`), `dirty-change(dirty)`, `hyperlink({href,text})`, `spell-add({word,words})` (Add to Dictionary; persist host-side), `mode-change({readonly})`, `command` (dormant until the element ships `nitro-command`, #590).

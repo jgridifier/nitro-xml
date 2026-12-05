@@ -11,6 +11,7 @@
     spellcheck = true,
     spellchecker,
     gridlines,
+    headings,
     mode = "embedded",
     onReady,
     onProgress,
@@ -130,6 +131,12 @@
     else element.removeAttribute("gridlines");
   });
   $effect(() => {
+    const h = headings;
+    if (!element) return;
+    if (h === "show" || h === "hide") element.setAttribute("headings", h);
+    else element.removeAttribute("headings");
+  });
+  $effect(() => {
     const checker = spellchecker;
     if (!element) return;
     element.spellchecker = checker;
@@ -185,6 +192,7 @@
       if (spellcheck === false) el.setAttribute("spellcheck", "false");
       if (spellchecker) el.spellchecker = spellchecker;
       if (gridlines === "show" || gridlines === "hide") el.setAttribute("gridlines", gridlines);
+      if (headings === "show" || headings === "hide") el.setAttribute("headings", headings);
       // Keep the element's own :host display; forcing block collapses the viewport (#598).
       el.style.height = "100%";
       el.style.minHeight = "320px";

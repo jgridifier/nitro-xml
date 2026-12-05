@@ -64,7 +64,12 @@ export function armPlacement(el, kind, touched) {
     el._tick();
     touched();
     // The new text box is the selection: put the caret where typing reaches it.
-    isBox && el._nxpTa && el._nxpTa.focus({ preventScroll: true });
+    if (isBox) {
+      // Typing starts at once: Backspace edits the box's text, and the box goes if left empty.
+      el._nxPptxEdit && el._nxPptxEdit(true);
+      el._nxFreshBox = true;
+      el._nxpTa && el._nxpTa.focus({ preventScroll: true });
+    }
   };
   const fail = (e) => console.error("insert placement", (e && e.message) || e);
 

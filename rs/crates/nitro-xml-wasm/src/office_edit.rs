@@ -337,7 +337,7 @@ mod tests {
         let seeded = h.save_document().expect("seeded");
         let copied = h.shell_action("cmd", "home.copy").expect("copy");
         assert!(
-            copied.contains("\"c\""),
+            copied.contains("\"t\""),
             "copy did not return shape text: {copied}"
         );
         assert_eq!(h.save_document().expect("copy save"), seeded);
@@ -349,6 +349,71 @@ mod tests {
         assert_ne!(h.save_document().expect("paste save"), seeded);
         h.shell_action("cmd", "edit.undo").expect("undo paste");
         assert_eq!(h.save_document().expect("paste undone"), seeded);
+    }
+
+    fn pptx_shape_count(h: &Handle) -> usize {
+        h.pptx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .slides[0]
+            .elements
+            .len()
+    }
+
+    #[test]
+    fn catches_pptx_selection_lost_on_a_pasted_or_duplicated_shape() {
+        // Catches: a pasted or duplicated shape not staying selected (the repainted deck names it
+        // differently from the edit session), so Ctrl+D / Ctrl+V twice acted on nothing, and a
+        // click on empty slide leaving the editor's old selection for Delete / Cut to hit.
+        let mut h = open_editable(PPTX, "slides.pptx");
+        let first = h
+            .pptx
+            .as_ref()
+            .unwrap()
+            .edit
+            .as_ref()
+            .unwrap()
+            .session
+            .host
+            .slides[0]
+            .elements[0]
+            .id
+            .clone();
+        assert!(h.pptx.as_mut().unwrap().select_element_id(&first));
+        h.shell_action("cmd", "home.duplicate").expect("duplicate");
+        let pptx = h.pptx.as_mut().unwrap();
+        assert_eq!(pptx.selected_ids.len(), 1, "the duplicate is selected");
+        let painted: Vec<String> = pptx
+            .pres
+            .slide(0)
+            .unwrap()
+            .elements
+            .iter()
+            .map(|e| e.id.clone())
+            .collect();
+        assert!(
+            painted.contains(&pptx.selected_ids[0]),
+            "selection {:?} is not a shape of the repainted slide {painted:?}",
+            pptx.selected_ids
+        );
+        h.shell_action("cmd", "home.duplicate")
+            .expect("duplicate the duplicate");
+        assert_eq!(pptx_shape_count(&h), 3);
+
+        // A press on the slide margin, where no shape is.
+        h.pptx.as_mut().unwrap().pointer_down(1.0, 1.0, 0);
+        assert!(h.pptx.as_ref().unwrap().selected_ids.is_empty());
+        let err = h.pptx.as_mut().unwrap().dispatch_chrome("home.cut");
+        assert!(
+            err.is_err(),
+            "cut with nothing selected must not take a shape"
+        );
+        assert_eq!(pptx_shape_count(&h), 3);
     }
 
     #[test]

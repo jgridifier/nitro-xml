@@ -21,6 +21,7 @@ pub mod fast_hash;
 pub mod formula;
 pub mod formula_text;
 pub mod formula_translate;
+pub mod headless;
 pub mod hyperlinks;
 pub mod intern;
 pub mod lazy;
@@ -56,6 +57,7 @@ pub use engine_api::{
     column_display_texts, hyperlink_at, hyperlinks_in_sheet, search_workbook, visible_sheets_json,
     SearchOptions,
 };
+pub use headless::{render_range, RenderError, RenderRangeOptions, RenderTarget, MAX_RENDER_CELLS};
 pub use lazy::{open_first_view, open_first_view_arc, FirstView, ViewportRect};
 pub use model::{stringify_json, WorkbookSlice};
 pub use render::{paint_grid_frame, paint_grid_frame_host, GridPaintViewport};

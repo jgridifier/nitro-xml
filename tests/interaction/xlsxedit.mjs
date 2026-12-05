@@ -511,14 +511,15 @@ const CHECKS = [
 		fn: async (page) => {
 			const g = await settledGrid(page);
 			const c = at(g, 2, 3);
-			const state = () => inEl(page, 'xlsx', (el, sr) => ({ xfbEditing: sr.querySelectorAll('.xfb-editing').length, isEditing: !!sr.querySelector('.xg-edit, .xfb-editing') }));
+			const state = () => inEl(page, 'xlsx', (el, sr) => ({ gridEditing: sr.querySelectorAll('.xg-edit').length, xfbEditing: sr.querySelectorAll('.xfb-editing').length }));
 			for (const key of ['Enter', 'Escape', 'Tab']) {
-				// Start the edit with a double-click: the pointer path applies the formula-bar delta on every build, so only the keyboard commit is under test.
-				await page.mouse.dblclick(c.x, c.y);
-				if (!(await until(page, async () => (await state()).xfbEditing > 0))) return `double-click before ${key}: formula bar never entered editing state`;
-				await page.keyboard.type('Z');
+				// Select with a click, then start the edit by inserting text. insertText goes through the input proxy's beforeinput path, which applies the reply's formula-bar delta on every build (keydown typing and F2 do not), so the class is set before the commit key and no double-click timing is involved.
+				await page.mouse.click(c.x, c.y);
+				await sleep(page, 150);
+				await page.keyboard.insertText('Z');
+				if (!(await until(page, async () => { const s = await state(); return s.gridEditing > 0 && s.xfbEditing > 0; }))) return `typing before ${key}: editor or formula bar never entered editing state ${JSON.stringify(await state())}`;
 				await page.keyboard.press(key);
-				if (!(await until(page, async () => !(await state()).isEditing))) return `after ${key}: still in editing state ${JSON.stringify(await state())}`;
+				if (!(await until(page, async () => { const s = await state(); return s.gridEditing === 0 && s.xfbEditing === 0; }))) return `after ${key}: still in editing state ${JSON.stringify(await state())}`;
 			}
 			return null;
 		},

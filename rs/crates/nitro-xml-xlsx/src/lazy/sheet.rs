@@ -27,6 +27,7 @@ use crate::model::{
 use crate::sheet_data::{read_sheet_data_xml, store_to_dump_cells_with_sst, CellContext};
 use crate::sheet_props::{
     read_columns, read_data_validations, read_row_info, read_sheet_format, read_sheet_view,
+    read_x14_data_validations,
 };
 use crate::sparklines::{extract_ext_lst, read_sparkline_groups_from_ext};
 use crate::xml_util::{att, elements, x_children};
@@ -352,7 +353,10 @@ fn worksheet_from_shell(
                 .collect()
         })
         .unwrap_or_default();
-    let data_validations = read_data_validations(by_name.get("dataValidations").copied());
+    let mut data_validations = read_data_validations(by_name.get("dataValidations").copied());
+    if let Some(ext) = by_name.get("extLst") {
+        data_validations.extend(read_x14_data_validations(ext));
+    }
     let ext_lst = extract_ext_lst(shell_xml);
     let sparkline_groups = by_name
         .get("extLst")

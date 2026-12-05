@@ -6,6 +6,7 @@ use nitro_xml_xlsx::edit::XlsxHost;
 use nitro_xml_xlsx::editor::{ChromeEffect, EditorSession, SelectionTarget};
 use nitro_xml_xlsx::model::{CellAddress, SheetSelection};
 use nitro_xml_xlsx::render::{select_cell, selection_ref};
+use nitro_xml_xlsx::validation::{AlertStyle, Verdict, Violation};
 
 use crate::text::{apply_key, cut_plain, KeyAction, KeyEvent, TextField};
 use crate::xlsx::XlsxState;
@@ -21,7 +22,132 @@ pub enum EditorKeyEffect {
     },
 }
 
+/// A commit the data-validation rules refused (#777). The cell editor stays open with the typed
+/// text; the loader shows the alert and answers with `validation-resolve`.
+#[derive(Debug, Clone)]
+pub struct PendingValidation {
+    pub violation: Violation,
+    pub sheet: u32,
+    pub row: u32,
+    pub col: u32,
+    pub text: String,
+    pub rule: Option<serde_json::Value>,
+}
+
+impl PendingValidation {
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut v = self.violation.to_json();
+        let obj = v.as_object_mut().expect("violation is an object");
+        obj.insert("sheet".into(), self.sheet.into());
+        obj.insert("row".into(), self.row.into());
+        obj.insert("col".into(), self.col.into());
+        obj.insert(
+            "cell".into(),
+            format_address(&CellAddress {
+                row: self.row,
+                col: self.col,
+            })
+            .into(),
+        );
+        obj.insert("text".into(), self.text.clone().into());
+        obj.insert("rule".into(), self.rule.clone().unwrap_or_default());
+        v
+    }
+}
+
+/// Prefix of the error `applyEdit` raises for a `setCellInput` a Stop rule refuses.
+pub const VALIDATION_BLOCKED: &str = "validation_blocked: ";
+
 impl XlsxState {
+    pub fn pending_validation_json(&self) -> Option<serde_json::Value> {
+        self.pending_validation
+            .as_ref()
+            .map(PendingValidation::to_json)
+    }
+
+    /// Read-only data-validation queries and the alert answer (#777). `None` for other ops.
+    ///
+    /// `validation-rule` (arg `{sheet,row,col}`, empty = active cell), `validation-check` (arg
+    /// `{sheet,row,col,text}`), `validation-pending`, `validation-resolve` (`retry` | `cancel` |
+    /// `allow`).
+    pub fn validation_op(&mut self, op: &str, arg: &str) -> Option<Result<String, String>> {
+        if !op.starts_with("validation-") {
+            return None;
+        }
+        Some(self.validation_op_inner(op, arg))
+    }
+
+    /// Whether the active sheet of the viewer model has any validation rule. Answers without
+    /// opening the edit session, so a workbook with no rules never pays for one.
+    pub fn active_sheet_has_validations(&self) -> bool {
+        self.sheet_ref(self.active)
+            .is_some_and(|s| !s.data_validations.is_empty())
+    }
+
+    fn validation_op_inner(&mut self, op: &str, arg: &str) -> Result<String, String> {
+        match op {
+            "validation-pending" => {
+                return Ok(serde_json::json!({ "v": self.pending_validation_json() }).to_string())
+            }
+            "validation-resolve" => {
+                match arg {
+                    "retry" => {}
+                    "cancel" => self.formula_cancel(),
+                    "allow" => self.validation_allow = self.pending_validation.is_some(),
+                    other => return Err(format!("unknown validation answer {other}")),
+                }
+                if arg != "allow" {
+                    self.validation_allow = false;
+                }
+                self.pending_validation = None;
+                return Ok(serde_json::json!({ "v": null }).to_string());
+            }
+            "validation-rule" | "validation-check" => {}
+            other => return Err(format!("unknown validation op {other}")),
+        }
+        let active = self.selection_target();
+        let edit = self
+            .edit
+            .as_ref()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let spec: serde_json::Value = if arg.trim_start().starts_with('{') {
+            serde_json::from_str(arg).map_err(|e| format!("bad validation argument: {e}"))?
+        } else {
+            serde_json::Value::Null
+        };
+        let coord = |key: &str, fallback: u32| {
+            spec.get(key)
+                .and_then(|v| v.as_u64())
+                .map_or(fallback, |v| v as u32)
+        };
+        let (sheet, row, col) = (
+            coord("sheet", active.sheet),
+            coord("row", active.row),
+            coord("col", active.col),
+        );
+        let out = if op == "validation-rule" {
+            serde_json::json!({ "v": {
+                "sheet": sheet, "row": row, "col": col,
+                "info": edit.validation_info(sheet, row, col),
+            }})
+        } else {
+            let text = spec
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("validation-check needs a text")?;
+            let v = match edit.validate_input(sheet, row, col, text) {
+                Verdict::Valid => serde_json::json!({ "valid": true }),
+                Verdict::Invalid(v) => {
+                    let mut j = v.to_json();
+                    j["valid"] = false.into();
+                    j
+                }
+            };
+            serde_json::json!({ "v": v })
+        };
+        Ok(out.to_string())
+    }
+
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
             return Ok(());
@@ -418,6 +544,19 @@ impl XlsxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
+        if command == "setCellInput" {
+            // A host write goes through the same rules as typing; Stop refuses it. Warning and
+            // Information cannot ask a person here, so they allow it.
+            let at = |k: &str| args.get(k).and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            let text = args.get("text").and_then(|x| x.as_str()).unwrap_or("");
+            if let Verdict::Invalid(v) =
+                edit.validate_input(at("sheet"), at("row"), at("col"), text)
+            {
+                if v.style == AlertStyle::Stop {
+                    return Err(format!("{VALIDATION_BLOCKED}{}", v.message));
+                }
+            }
+        }
         edit.apply_raw(&command, args.clone())
             .map_err(|e| e.to_string())?;
         let structure = matches!(
@@ -515,6 +654,9 @@ impl XlsxState {
         match effect {
             Surface::Commit => {
                 self.formula_commit()?;
+                if self.pending_validation.is_some() {
+                    return Ok(EditorKeyEffect::Handled);
+                }
                 let (row, col) = self.nav_for(key, shift, &target);
                 if row != 0 || col != 0 {
                     let _ = self.nudge_active(row, col);
@@ -531,6 +673,8 @@ impl XlsxState {
     }
 
     pub fn formula_cancel(&mut self) {
+        self.pending_validation = None;
+        self.validation_allow = false;
         if let Some(edit) = self.edit.as_mut() {
             edit.cancel_edit();
         }
@@ -538,9 +682,28 @@ impl XlsxState {
 
     pub fn formula_commit(&mut self) -> Result<bool, String> {
         let target = self.selection_target();
+        let allowed = std::mem::take(&mut self.validation_allow);
         let Some(edit) = self.edit.as_mut() else {
             return Ok(false);
         };
+        if !allowed {
+            // A refused value keeps the editor open; the loader asks the user what to do (#777).
+            if let Some(Verdict::Invalid(violation)) = edit.pending_edit_verdict() {
+                let cell = edit.cell();
+                let (sheet, row, col) = (cell.sheet(), cell.row(), cell.col());
+                let text = cell.text().to_owned();
+                self.pending_validation = Some(PendingValidation {
+                    violation,
+                    sheet,
+                    row,
+                    col,
+                    text,
+                    rule: edit.validation_rule_json(sheet, row, col),
+                });
+                return Ok(false);
+            }
+        }
+        self.pending_validation = None;
         let committed = edit.commit_edit().map_err(|e| e.to_string())?;
         if committed {
             self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
@@ -1258,5 +1421,156 @@ mod tests {
             !painted.is_empty(),
             "prepareFrame after applyEdit should emit paint commands"
         );
+    }
+
+    /// IRPPCalc!O3 of this real workbook carries a list rule `"1,0"` with the default Stop alert.
+    fn validated_handle() -> Handle {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/real/xlsx/poi-61652.xlsx");
+        let bytes = std::fs::read(&path).expect("poi-61652");
+        let mut h = Handle::new(bytes);
+        h.open_document("poi-61652.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        h
+    }
+
+    fn type_text(x: &mut crate::xlsx::XlsxState, text: &str) {
+        for ch in text.chars() {
+            x.editor_key(&ch.to_string(), false, false, false, false, false)
+                .expect("type");
+        }
+    }
+
+    fn cell_text(x: &mut crate::xlsx::XlsxState, bytes: &[u8], at: &str) -> String {
+        x.cell_text(bytes, 0, at).expect("cell text")
+    }
+
+    #[test]
+    fn catches_enter_committing_a_value_the_stop_rule_refuses() {
+        // Catches: Enter writing "5" into a cell whose list rule is Stop, and the alert never reaching the loader.
+        let mut h = validated_handle();
+        let bytes = h.bytes.clone();
+        let x = h.xlsx.as_mut().unwrap();
+        x.apply_selection_ref("O3").expect("O3");
+        type_text(x, "5");
+        let effect = x
+            .editor_key("Enter", false, false, false, false, false)
+            .expect("enter");
+        assert!(matches!(effect, EditorKeyEffect::Handled), "{effect:?}");
+        let pending = x.pending_validation_json().expect("alert raised");
+        assert_eq!(pending["style"], "stop");
+        assert_eq!(pending["cell"], "O3");
+        assert_eq!(pending["text"], "5");
+        assert!(
+            x.edit.as_ref().unwrap().cell().is_editing(),
+            "editor must stay open"
+        );
+        assert_eq!(
+            x.selection_ref_now().as_deref(),
+            Some("O3"),
+            "must not move off the cell"
+        );
+        assert_ne!(cell_text(x, &bytes, "O3"), "5");
+
+        // Cancel reverts and leaves nothing pending.
+        x.validation_op("validation-resolve", "cancel")
+            .unwrap()
+            .unwrap();
+        assert!(x.pending_validation_json().is_none());
+        assert!(!x.edit.as_ref().unwrap().cell().is_editing());
+        assert_ne!(cell_text(x, &bytes, "O3"), "5");
+    }
+
+    #[test]
+    fn catches_a_valid_value_or_an_accepted_warning_being_held_back() {
+        // Catches: valid entries raising the alert, and "allow" not letting the very same commit through.
+        let mut h = validated_handle();
+        let bytes = h.bytes.clone();
+        let x = h.xlsx.as_mut().unwrap();
+        x.apply_selection_ref("O3").expect("O3");
+        type_text(x, "1");
+        let effect = x
+            .editor_key("Enter", false, false, false, false, false)
+            .expect("enter");
+        assert!(
+            matches!(effect, EditorKeyEffect::Move { row: 1, col: 0 }),
+            "{effect:?}"
+        );
+        assert!(x.pending_validation_json().is_none());
+        assert_eq!(cell_text(x, &bytes, "O3"), "1");
+
+        x.apply_selection_ref("O3").expect("O3");
+        type_text(x, "7");
+        x.editor_key("Enter", false, false, false, false, false)
+            .expect("enter");
+        assert!(x.pending_validation_json().is_some());
+        x.validation_op("validation-resolve", "allow")
+            .unwrap()
+            .unwrap();
+        let effect = x
+            .editor_key("Enter", false, false, false, false, false)
+            .expect("replayed enter");
+        assert!(
+            matches!(effect, EditorKeyEffect::Move { row: 1, col: 0 }),
+            "{effect:?}"
+        );
+        assert_eq!(cell_text(x, &bytes, "O3"), "7");
+        // The allowance is one commit only.
+        x.apply_selection_ref("O3").expect("O3");
+        type_text(x, "8");
+        x.editor_key("Enter", false, false, false, false, false)
+            .expect("enter");
+        assert!(x.pending_validation_json().is_some());
+    }
+
+    #[test]
+    fn catches_apply_edit_bypassing_a_stop_rule() {
+        // Catches: a host's applyEdit setCellInput writing a value typing would be refused.
+        let mut h = validated_handle();
+        let x = h.xlsx.as_mut().unwrap();
+        let err = x
+            .apply_raw_edit(r#"{"command":"setCellInput","sheet":0,"row":2,"col":14,"text":"9"}"#)
+            .expect_err("Stop must refuse");
+        assert!(
+            err.starts_with(crate::xlsx_edit::VALIDATION_BLOCKED),
+            "{err}"
+        );
+        x.apply_raw_edit(r#"{"command":"setCellInput","sheet":0,"row":2,"col":14,"text":"0"}"#)
+            .expect("a listed value is accepted");
+        x.apply_raw_edit(r#"{"command":"setCellInput","sheet":0,"row":2,"col":13,"text":"free"}"#)
+            .expect("a cell without a rule is unaffected");
+    }
+
+    #[test]
+    fn catches_validation_queries_failing_on_plain_cells_or_reporting_a_refusal_as_valid() {
+        // Catches: the rule/check queries erroring on a plain cell, or reporting a refusal as valid (items come back in file order).
+        let mut h = validated_handle();
+        let x = h.xlsx.as_mut().unwrap();
+        x.apply_selection_ref("O3").expect("O3");
+        let rule: serde_json::Value =
+            serde_json::from_str(&x.validation_op("validation-rule", "").unwrap().unwrap())
+                .unwrap();
+        assert_eq!(rule["v"]["row"], 2);
+        assert_eq!(rule["v"]["info"]["items"], serde_json::json!(["1", "0"]));
+        let bad: serde_json::Value = serde_json::from_str(
+            &x.validation_op(
+                "validation-check",
+                r#"{"sheet":0,"row":2,"col":14,"text":"nope"}"#,
+            )
+            .unwrap()
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bad["v"]["valid"], false);
+        let plain: serde_json::Value = serde_json::from_str(
+            &x.validation_op("validation-rule", r#"{"sheet":0,"row":0,"col":0}"#)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(plain["v"]["info"].is_null());
     }
 }

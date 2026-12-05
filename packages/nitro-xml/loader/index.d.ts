@@ -511,6 +511,28 @@ export interface NitroFindDetail {
 }
 /** Fires after a `find-*` shell action updates the find state. */
 export type NitroFindEvent = CustomEvent<NitroFindDetail>;
+/** The rule a `nitro-validation` event is about (xlsx data validation, as read from the file). */
+export interface NitroValidationRule {
+  /** `list`, `whole`, `decimal`, `date`, `time`, `textLength` (or another OOXML type, which is never enforced). */
+  type: string;
+  /** `between` when the file omits it. */
+  operator: string;
+  formula1: string | null;
+  formula2: string | null;
+  allowBlank: boolean;
+  errorStyle: "stop" | "warning" | "information";
+}
+/** Detail of `nitro-validation` (Excel editor). `cell` is the A1 address on the active sheet and `value` the text that was entered.
+ * `blocked`: a Stop rule refused the entry and the alert was shown. `warned`: a Warning or Information rule raised its alert.
+ * `accepted`: the person confirmed a Warning or Information alert and the value was kept. */
+export interface NitroValidationDetail {
+  cell: string;
+  value: string;
+  rule: NitroValidationRule | null;
+  action: "blocked" | "warned" | "accepted";
+}
+/** Fires on the xlsx element, bubbling and composed, when an entry breaks a data-validation rule. */
+export type NitroValidationEvent = CustomEvent<NitroValidationDetail>;
 /** Emits nitro-hyperlink with NitroHyperlinkDetail. Stable data-testid selectors are
  * documented in the package README Host API section; renames/removals are breaking. */
 export class ShellViewerElement extends ViewerElement {
@@ -638,6 +660,7 @@ declare global {
     "nitro-save": NitroSaveEvent;
     "nitro-copy": NitroCopyEvent;
     "nitro-find": NitroFindEvent;
+    "nitro-validation": NitroValidationEvent;
     "nitro-slideshow": NitroSlideShowEvent;
   }
 }

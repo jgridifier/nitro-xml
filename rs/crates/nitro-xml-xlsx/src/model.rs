@@ -1031,12 +1031,29 @@ impl DrawingObject {
     }
 }
 
-/// List / custom validation rule ranges (view-IR only; not in Stage-16 worksheet JSON).
-#[derive(Debug, Clone, PartialEq)]
+/// One `<dataValidation>` rule (view-IR only; not in Stage-16 worksheet JSON). The part itself is
+/// carried verbatim on save, so these fields only drive the viewer/editor (#777).
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct DataValidation {
     pub ranges: Vec<CellRange>,
     pub validation_type: String,
     pub show_drop_down: Option<bool>,
+    /// `between` (the OOXML default) when absent.
+    pub operator: Option<String>,
+    pub allow_blank: bool,
+    pub show_input_message: bool,
+    pub show_error_message: bool,
+    /// `stop` (the OOXML default) when absent, else `warning` / `information`.
+    pub error_style: Option<String>,
+    pub error_title: Option<String>,
+    pub error: Option<String>,
+    pub prompt_title: Option<String>,
+    pub prompt: Option<String>,
+    pub formula1: Option<String>,
+    pub formula2: Option<String>,
+    /// Read from `extLst` (x14). Upstream's view model ignores these, so the view IR must too;
+    /// only the validation ops use them.
+    pub from_ext: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

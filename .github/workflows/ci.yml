@@ -135,7 +135,8 @@ jobs:
             cargo-${{ runner.os }}-
       - run: bash scripts/ci/a11y.sh
   ime:
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    # Not a required check: main pushes and opt-in PRs (`perf` or `full-ci` label) only.
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'perf') || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -165,7 +166,8 @@ jobs:
             cargo-${{ runner.os }}-
       - run: bash scripts/ci/bidi.sh
   spellcheck:
-    if: github.event_name != 'pull_request' || (github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    # Not a required check: main pushes and opt-in PRs (`perf` or `full-ci` label) only.
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'perf') || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

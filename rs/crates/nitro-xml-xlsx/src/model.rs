@@ -677,6 +677,9 @@ pub struct SheetView {
     pub top_left: Option<CellAddress>,
     pub selection: Option<SheetSelection>,
     pub show_formulas: Option<bool>,
+    /// `colorId` (indexed palette) of a custom gridline colour; `None` is the automatic colour.
+    /// Not part of the oracle JSON dump.
+    pub grid_color_id: Option<u32>,
 }
 
 impl SheetView {

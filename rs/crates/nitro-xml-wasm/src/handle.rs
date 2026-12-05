@@ -700,6 +700,40 @@ impl Handle {
             }
             return Ok("{}".into());
         }
+        if op == "headings" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            x.headings = match arg {
+                "hide" => Some(false),
+                "show" => Some(true),
+                _ => None,
+            };
+            process_frame(self);
+            return self.shell_action("ui", "");
+        }
+        if op == "zoom-save" {
+            // Ribbon / status-bar zoom: keep it as the sheet's zoomScale (see `persist_zoom`).
+            let read_only = self.editor.read_only();
+            if let Some(x) = self.xlsx.as_mut() {
+                x.persist_zoom(&self.bytes, read_only)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            }
+            return self.shell_action("ui", "");
+        }
+        if op == "gridlines" {
+            // Host `gridlines="hide|show"` option: paint-only, not an edit, never saved.
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            x.gridlines = match arg {
+                "hide" => Some(false),
+                "show" => Some(true),
+                _ => None,
+            };
+            process_frame(self);
+            return self.shell_action("ui", "");
+        }
         if op == "host-notes" {
             // Speaker notes of the active slide for the notes pane (#541): `{slide, notes, edit}`.
             // Read-only snapshot; never edits or changes the selection.
@@ -1477,6 +1511,11 @@ impl Handle {
     }
 
     fn chrome_delta_from_ui(&mut self) -> ChromeDelta {
+        if let Some(xlsx) = self.xlsx.as_ref() {
+            let (grid, heads) = xlsx.active_view_flags();
+            self.shell.set_view_hidden((!grid, !heads));
+            self.shell.set_view_extra(xlsx.active_view_extra());
+        }
         let formula = self.editor.formula_html().to_owned();
         if let Some(rest) = self.last_chrome_rest.clone() {
             if !self.shell.dirty_chrome_rest {

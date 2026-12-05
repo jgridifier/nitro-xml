@@ -25,6 +25,7 @@ pub fn default_sheet_view() -> SheetView {
         top_left: None,
         selection: None,
         show_formulas: None,
+        grid_color_id: None,
     }
 }
 
@@ -133,6 +134,9 @@ pub fn read_sheet_view(sheet_views: Option<&Element>) -> SheetView {
     let Some(node) = node else { return view };
     view.show_grid_lines = bool_attr_or(Some(node), "showGridLines", true);
     view.show_headers = bool_attr_or(Some(node), "showRowColHeaders", true);
+    if !bool_attr_or(Some(node), "defaultGridColor", true) {
+        view.grid_color_id = num_attr(Some(node), "colorId").map(|n| n as u32);
+    }
     view.show_zeros = bool_attr_or(Some(node), "showZeros", true);
     view.right_to_left = bool_attr_or(Some(node), "rightToLeft", false);
     view.zoom = num_attr(Some(node), "zoomScale").unwrap_or(100.0);

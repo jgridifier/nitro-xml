@@ -10,6 +10,8 @@
     theme,
     spellcheck = true,
     spellchecker,
+    gridlines,
+    headings,
     mode = "embedded",
     onReady,
     onProgress,
@@ -21,6 +23,7 @@
     onHyperlink,
     onSlideShow,
     onCommand,
+    onHighlightClick,
     onSpellAdd,
     onModeChange,
     class: className,
@@ -67,6 +70,13 @@
   }
   export const startSlideShow = (opts) => slideShow("startSlideShow", opts);
   export const endSlideShow = () => slideShow("endSlideShow");
+  // Host highlights (xlsx): a method the element lacks rejects like the other handle calls.
+  export const setHighlights = (list) => live("setHighlights")(list);
+  export const addHighlights = (list) => live("addHighlights")(list);
+  export const removeHighlight = (id) => live("removeHighlight")(id);
+  export const clearHighlights = () => live("clearHighlights")();
+  export const getHighlights = () => element?.getHighlights?.() ?? [];
+  export const revealHighlight = (id) => live("revealHighlight")(id);
   export async function applyEdit(spec) {
     const d = element?.document;
     if (!d?.applyEdit) throw notReady();
@@ -123,6 +133,18 @@
     element._spellRefresh?.();
   });
   $effect(() => {
+    const g = gridlines;
+    if (!element) return;
+    if (g === "show" || g === "hide") element.setAttribute("gridlines", g);
+    else element.removeAttribute("gridlines");
+  });
+  $effect(() => {
+    const h = headings;
+    if (!element) return;
+    if (h === "show" || h === "hide") element.setAttribute("headings", h);
+    else element.removeAttribute("headings");
+  });
+  $effect(() => {
     const checker = spellchecker;
     if (!element) return;
     element.spellchecker = checker;
@@ -155,6 +177,9 @@
       if (el) onLoad?.(el);
     };
     const onCommandEv = (ev) => onCommand?.(ev);
+    const onHlClick = (ev) => {
+      if (ev.detail) onHighlightClick?.(ev.detail);
+    };
     const onSlide = (ev) => onSlideShow?.(ev.detail);
     const onSpell = (ev) => onSpellAdd?.(ev.detail);
     const onMode = (ev) => onModeChange?.(ev.detail);
@@ -177,6 +202,8 @@
       if (theme !== undefined) el.theme = theme;
       if (spellcheck === false) el.setAttribute("spellcheck", "false");
       if (spellchecker) el.spellchecker = spellchecker;
+      if (gridlines === "show" || gridlines === "hide") el.setAttribute("gridlines", gridlines);
+      if (headings === "show" || headings === "hide") el.setAttribute("headings", headings);
       // Keep the element's own :host display; forcing block collapses the viewport (#598).
       el.style.height = "100%";
       el.style.minHeight = "320px";
@@ -190,6 +217,7 @@
       el.addEventListener("nitro-spell-add", onSpell);
       el.addEventListener("nitro-slideshow", onSlide);
       el.addEventListener("nitro-command", onCommandEv);
+      el.addEventListener("nitro-highlight-click", onHlClick);
       el.addEventListener("nitro-progress", onProgressEv);
       el.addEventListener("nitro-load", onLoadEv);
       el.addEventListener("nitro-mode", onMode);
@@ -214,6 +242,7 @@
         el.removeEventListener("nitro-spell-add", onSpell);
         el.removeEventListener("nitro-slideshow", onSlide);
         el.removeEventListener("nitro-command", onCommandEv);
+        el.removeEventListener("nitro-highlight-click", onHlClick);
         el.removeEventListener("nitro-progress", onProgressEv);
         el.removeEventListener("nitro-load", onLoadEv);
         el.removeEventListener("nitro-mode", onMode);

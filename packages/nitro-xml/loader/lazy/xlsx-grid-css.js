@@ -16,7 +16,7 @@ export const GRID_CSS = `
 .xg-q,.xg-hbox{position:absolute;overflow:hidden}
 .xg-plane{position:absolute;left:0;top:0;will-change:transform}
 .xg-cells,.xg-lines,.xg-overlay,.xg-drawings{position:absolute;left:0;top:0}
-.xg-gl{position:absolute;background:#e1e1e1}
+.xg-gl{position:absolute;background:var(--xg-grid-line,#e1e1e1)}
 .xg-c{position:absolute;box-sizing:border-box;overflow:visible}
 .xg-c[hidden],.xg-gl[hidden],.xg-hd[hidden]{display:none}
 .xg-c-over{z-index:1}

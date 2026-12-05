@@ -42,10 +42,11 @@ pub fn sheet_views_xml(sheet: &ActiveWorksheet, tab_selected: bool) -> String {
     let view = &sheet.view;
     let (inner, pane) = pane_and_selection(view);
     let attrs = format!(
-        "{}{}{}{}{}{}{}{}{}",
+        "{}{}{}{}{}{}{}{}{}{}",
         attr_bool("tabSelected", tab_selected.then_some(true)),
         attr_bool("showGridLines", (!view.show_grid_lines).then_some(false)),
         attr_bool("showRowColHeaders", (!view.show_headers).then_some(false)),
+        grid_color_attrs(view.grid_color_id),
         attr_bool("showZeros", (!view.show_zeros).then_some(false)),
         attr_bool("rightToLeft", view.right_to_left.then_some(true)),
         attr_str(
@@ -68,6 +69,58 @@ pub fn sheet_views_xml(sheet: &ActiveWorksheet, tab_selected: bool) -> String {
         format!("<sheetView{attrs}>{inner}</sheetView>")
     };
     format!("<sheetViews>{view_el}</sheetViews>")
+}
+
+/// `sheetView` attributes the model does not carry. A rewritten sheet keeps them from the source
+/// part (a Page Break Preview sheet stays one when only its gridlines were toggled).
+const CARRIED_VIEW_ATTRS: &[&str] = &[
+    "view",
+    "showOutlineSymbols",
+    "showRuler",
+    "showWhiteSpace",
+    "windowProtection",
+    "zoomScaleSheetLayoutView",
+    "zoomScalePageLayoutView",
+];
+
+/// Copy [`CARRIED_VIEW_ATTRS`] from the first `<sheetView>` of `source` (the carried `<sheetViews>`
+/// element) onto the one in `generated`.
+pub fn carry_view_attrs(generated: String, source: &str) -> String {
+    let Some(src_at) = source.find("<sheetView ") else {
+        return generated;
+    };
+    let Some(src_len) = source[src_at..].find('>') else {
+        return generated;
+    };
+    let src_tag = &source[src_at..src_at + src_len];
+    let mut carried = String::new();
+    for name in CARRIED_VIEW_ATTRS {
+        let needle = format!(" {name}=\"");
+        let Some(at) = src_tag.find(&needle) else {
+            continue;
+        };
+        let start = at + needle.len();
+        let Some(len) = src_tag[start..].find('"') else {
+            continue;
+        };
+        carried.push_str(&format!(" {name}=\"{}\"", &src_tag[start..start + len]));
+    }
+    if carried.is_empty() {
+        return generated;
+    }
+    let Some(at) = generated.find("<sheetView ") else {
+        return generated;
+    };
+    let mut out = generated;
+    out.insert_str(at + "<sheetView".len(), &carried);
+    out
+}
+
+fn grid_color_attrs(id: Option<u32>) -> String {
+    match id {
+        Some(id) => format!(" defaultGridColor=\"0\" colorId=\"{id}\""),
+        None => String::new(),
+    }
 }
 
 fn zoom_attrs(zoom: f64) -> String {

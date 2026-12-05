@@ -1,0 +1,149 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nitro XML · Vanilla Importmap Example</title>
+  <!--
+    Zero-build-step ESM importmap pointing at the local nitro-xml package.
+    For CDN usage, replace ../../packages/nitro-xml/... with e.g.
+    https://unpkg.com/nitro-xml@0.3.0/... (same subpath layout).
+  -->
+  <script type="importmap">
+  {
+    "imports": {
+      "nitro-xml": "../../packages/nitro-xml/index.js",
+      "nitro-xml/loader": "../../packages/nitro-xml/loader/index.js",
+      "nitro-xml/xlsx-grid-css.js": "../../packages/nitro-xml/styles/xlsx-grid-css.js"
+    }
+  }
+  </script>
+  <style>
+    :root {
+      --bg: #f4f6f8;
+      --surface: #ffffff;
+      --border: #d0d7de;
+      --ink: #1f2328;
+      --muted: #59636e;
+      --accent: #0f6cbd;
+      --accent-ink: #ffffff;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+    }
+    body {
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 8px 16px;
+      min-height: 48px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+    .title {
+      font-size: 14px;
+      font-weight: 600;
+      margin-right: 4px;
+    }
+    .tabs {
+      display: flex;
+      gap: 6px;
+    }
+    button.fmt {
+      padding: 5px 10px;
+      font-size: 13px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      cursor: pointer;
+    }
+    button.fmt[aria-pressed="true"] {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-ink);
+    }
+    .file-label {
+      font-size: 13px;
+      color: var(--muted);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .spacer { flex: 1; }
+    #link-preview {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    #status {
+      font-size: 12px;
+      font-weight: 600;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: #eaeef2;
+      color: var(--ink);
+    }
+    #status[data-state="ready"] {
+      background: #dafbe1;
+      color: #116329;
+    }
+    #status[data-state="error"] {
+      background: #ffebe9;
+      color: #cf222e;
+    }
+    main {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      padding: 12px;
+    }
+    #viewer-host {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    #viewer-host > * {
+      flex: 1;
+      min-height: 0;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="title">Nitro XML · Vanilla Importmap</span>
+    <div class="tabs" role="group" aria-label="Sample formats">
+      <button type="button" class="fmt" data-format="docx" aria-pressed="false">Word (.docx)</button>
+      <button type="button" class="fmt" data-format="xlsx" aria-pressed="false">Excel (.xlsx)</button>
+      <button type="button" class="fmt" data-format="pptx" aria-pressed="false">PowerPoint (.pptx)</button>
+    </div>
+    <label class="file-label">
+      Open local file:
+      <input id="file-input" type="file" />
+    </label>
+    <span class="spacer"></span>
+    <span id="link-preview" aria-live="polite"></span>
+    <output id="status" role="status" data-state="loading">loading</output>
+  </header>
+  <main>
+    <div id="viewer-host"></div>
+  </main>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>

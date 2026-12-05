@@ -44,8 +44,10 @@ echo "roundtrip: loader noop-save, error-surfacing, and save-gate gap tests (#30
 node --test \
   "$ROOT/packages/nitro-xml/loader/test/save-noop.test.mjs" \
   "$ROOT/packages/nitro-xml/loader/test/save-gaps.test.mjs"
-( cd packages/nitro-xml-react && npm ci --no-fund --no-audit && npm run build )
-( cd packages/nitro-xml-node && npm ci --no-fund --no-audit && npm run build )
+# One workspace install for both packages: a per-package `npm ci` replaces the shared root node_modules.
+npm ci -w packages/nitro-xml-react -w packages/nitro-xml-node --no-fund --no-audit
+( cd packages/nitro-xml-react && npm run build )
+( cd packages/nitro-xml-node && npm run build )
 node --test \
   "$ROOT/packages/nitro-xml-react/test/on-error.mjs" \
   "$ROOT/packages/nitro-xml-react/test/errors.mjs" \

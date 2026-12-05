@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-// Hover-resize cursor, drag-to-resize, and double-click AutoFit (column: widest value; row: default height) for xlsx column/row headers.
+// Hover-resize cursor, drag-to-resize (to 0 hides), multi-select resize, and double-click AutoFit (column: widest
+// displayed text; row: default height) for xlsx column/row headers. Attached for editable documents only.
 // Column widths are in Excel character units; row heights are in points.
 // Inverse formulas match rs/crates/nitro-xml-xlsx/src/view/units.rs.
 
 const MDW = 7; // DEFAULT_MAX_DIGIT_WIDTH
 const HIT_PX = 4; // px from border to show resize cursor
-const MIN_COL_PX = 2;
-const MIN_ROW_PX = 2;
+const MIN_PX = 0; // dragging to 0 hides the column/row, as in Excel
 const POINTER_KIND = 2; // EventKind.Pointer from events.js
 
 function pixelsToCharWidth(px) {
@@ -21,30 +21,54 @@ const DEFAULT_ROW_PT = 15;
 const CELL_PAD_PX = 8;
 const AUTOFIT_MAX_CHARS = 255;
 
-function colName(i) {
-  let n = i + 1, out = '';
-  while (n > 0) { const r = (n - 1) % 26; out = String.fromCharCode(65 + r) + out; n = Math.floor((n - 1) / 26); }
-  return out;
+function hostRead(el, op, arg) {
+  const d = el.document;
+  if (!d._worker || typeof d._request !== 'function') return d.shellAction(op, arg);
+  d._events?.flushNow?.();
+  return d._request('sa', () => d._worker.postMessage({ type: 'sa', op, arg: String(arg) })).then((m) => JSON.parse(m.result || '{}'));
 }
 
-// Width (Excel character units) that fits the widest value of a column; null width = default for empty columns.
-async function autoFitWidth(el, sheet, col) {
-  const label = colName(col);
-  const res = await el.document.shellAction('host-selection', `${sheet}\t${label}:${label}`);
+function textMeasurer(el) {
   const cell = el.shadowRoot.querySelector('.xg-c');
   const cs = cell ? getComputedStyle(cell) : null;
   const zoom = ((el.document._position && el.document._position.zoom) || 100) / 100;
   const px = cs ? parseFloat(cs.fontSize) / zoom : 14.67;
   const ctx = document.createElement('canvas').getContext('2d');
   ctx.font = `${px}px ${cs ? cs.fontFamily : 'sans-serif'}`;
+  return (t) => ctx.measureText(t).width;
+}
+
+// Width (Excel character units) that fits the widest displayed text of a column; null = default (empty column).
+async function autoFitWidth(el, sheet, col, measure) {
+  const res = await hostRead(el, 'host-column-text', `${sheet}\t${col}`);
   let max = 0;
-  for (const row of (res && res.values) || []) {
-    const v = row && row[0];
-    if (v === null || v === undefined || v === '') continue;
-    max = Math.max(max, ctx.measureText(String(v)).width);
-  }
+  for (const t of res.texts || []) for (const line of String(t).split('\n')) max = Math.max(max, measure(line));
   if (max === 0) return null;
   return Math.min(AUTOFIT_MAX_CHARS, pixelsToCharWidth(Math.ceil(max) + CELL_PAD_PX));
+}
+
+function colIndex(label) {
+  let n = 0;
+  for (const ch of label.toUpperCase()) n = n * 26 + ch.charCodeAt(0) - 64;
+  return n - 1;
+}
+
+// Excel resizes every selected whole column/row when the dragged one is part of the selection.
+function targetLines(el, kind, index) {
+  const refs = el._nxSel ? el._nxSel.getRangeRefs() : [];
+  const re = kind === 'col' ? /^([A-Za-z]+):([A-Za-z]+)$/ : /^(\d+):(\d+)$/;
+  const out = new Set();
+  let inside = false;
+  for (const ref of refs) {
+    const m = re.exec(ref);
+    if (!m) continue;
+    const a = kind === 'col' ? colIndex(m[1]) : +m[1] - 1;
+    const b = kind === 'col' ? colIndex(m[2]) : +m[2] - 1;
+    const lo = Math.min(a, b), hi = Math.max(a, b);
+    if (index >= lo && index <= hi) inside = true;
+    for (let i = lo; i <= hi; i++) out.add(i);
+  }
+  return inside ? [...out].sort((x, y) => x - y) : [index];
 }
 
 function colBorderHit(shadowRoot, cx, cy) {
@@ -146,6 +170,7 @@ export function attach(el) {
     if (!drag) return;
     const d = drag;
     drag = null;
+    if (hover) hover.lines = null; // the press reselected: re-snapshot on the next hover
     dropEl(d.guide);
     dropEl(d.tip);
     restorePtr();
@@ -160,7 +185,7 @@ export function attach(el) {
     if (drag) {
       e.stopPropagation();
       const delta = drag.kind === 'col' ? e.clientX - drag.startClient : e.clientY - drag.startClient;
-      const newPx = Math.max(drag.kind === 'col' ? MIN_COL_PX : MIN_ROW_PX, drag.startPx + delta);
+      const newPx = Math.max(MIN_PX, drag.startPx + delta);
       drag.curPx = newPx;
       if (drag.guide) {
         if (drag.kind === 'col') drag.guide.style.left = e.clientX + 'px';
@@ -178,6 +203,9 @@ export function attach(el) {
     const hit = colBorderHit(sr, e.clientX, e.clientY)
       || rowBorderHit(sr, e.clientX, e.clientY);
     if (hit) {
+      // Snapshot the lines to resize while hovering: the selection layer reselects on the press itself.
+      if (!hover || hover.kind !== hit.kind || hover.index !== hit.index || !hover.lines) hit.lines = targetLines(el, hit.kind, hit.index);
+      else hit.lines = hover.lines;
       hover = hit;
       v.style.cursor = hit.kind === 'col' ? 'col-resize' : 'row-resize';
     } else {
@@ -189,8 +217,15 @@ export function attach(el) {
   // Re-test at the event's own coordinates: a stale hover must never swallow a press on a cell.
   const hitAt = (e) => colBorderHit(sr, e.clientX, e.clientY) || rowBorderHit(sr, e.clientX, e.clientY);
 
+  // The border under the event, keeping the lines snapshotted while hovering it.
+  const pressHit = (e) => {
+    const hit = hitAt(e);
+    if (hit && hover && hover.lines && hover.kind === hit.kind && hover.index === hit.index) hit.lines = hover.lines;
+    return hit;
+  };
+
   v.addEventListener('pointerdown', (e) => {
-    hover = hitAt(e);
+    hover = pressHit(e);
     if (!hover || e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
@@ -204,6 +239,7 @@ export function attach(el) {
     drag = {
       kind: hover.kind,
       index: hover.index,
+      lines: hover.lines || targetLines(el, hover.kind, hover.index),
       startClient,
       startPx,
       curPx: startPx,
@@ -214,23 +250,29 @@ export function attach(el) {
     try { v.setPointerCapture(e.pointerId); } catch {}
   }, { capture: true });
 
+  async function commit(cmd) {
+    if (!el.document) return;
+    try {
+      await el.document.applyEdit(JSON.stringify(cmd));
+    } catch (err) {
+      el._emitError(err);
+      return;
+    }
+    el._tick?.();
+    el.dispatchEvent(new Event('pointerup')); // our capture-phase stopPropagation hides it from the dirty trackers
+  }
+
   v.addEventListener('pointerup', async (e) => {
     if (!drag) return;
     e.stopPropagation();
     const d = drag;
     endDrag(v);
-    if (!el.document) return;
-    const sheet = activeSheet(el);
     const px = Math.round(d.curPx);
-    if (d.kind === 'col') {
-      const width = pixelsToCharWidth(px);
-      await el.document.applyEdit(JSON.stringify({ command: 'setColumnWidth', sheet, cols: [d.index], width }));
-    } else {
-      const height = pixelsToPoints(px);
-      await el.document.applyEdit(JSON.stringify({ command: 'setRowHeight', sheet, rows: [d.index], height }));
-    }
-    el._tick?.();
-    el.dispatchEvent(new Event('pointerup')); // our capture-phase stopPropagation hides it from the dirty trackers
+    if (px === Math.round(d.startPx)) return; // a plain press (e.g. the clicks of a double-click) is not an edit
+    const sheet = activeSheet(el);
+    const lines = d.lines;
+    if (d.kind === 'col') await commit({ command: 'setColumnWidth', sheet, cols: lines, width: pixelsToCharWidth(px) });
+    else await commit({ command: 'setRowHeight', sheet, rows: lines, height: pixelsToPoints(px) });
   }, { capture: true });
 
   v.addEventListener('pointercancel', (e) => {
@@ -242,20 +284,27 @@ export function attach(el) {
   }, { capture: true });
 
   v.addEventListener('dblclick', async (e) => {
-    hover = hitAt(e);
+    hover = pressHit(e);
     if (!hover || e.button !== 0) return;
     e.stopPropagation();
     e.preventDefault();
     if (!el.document) return;
     const sheet = activeSheet(el);
+    const lines = hover.lines || targetLines(el, hover.kind, hover.index);
     if (hover.kind === 'col') {
-      const width = await autoFitWidth(el, sheet, hover.index);
-      await el.document.applyEdit(JSON.stringify({ command: 'setColumnWidth', sheet, cols: [hover.index], width }));
+      let widths;
+      try {
+        const measure = textMeasurer(el);
+        widths = await Promise.all(lines.map((c) => autoFitWidth(el, sheet, c, measure)));
+      } catch (err) {
+        el._emitError(err);
+        return;
+      }
+      await commit({ command: 'setColumnWidth', sheet, cols: lines, widths });
     } else {
       // Rows hold single-line text, so AutoFit is the default row height (15pt).
-      await el.document.applyEdit(JSON.stringify({ command: 'setRowHeight', sheet, rows: [hover.index], height: DEFAULT_ROW_PT }));
+      await commit({ command: 'setRowHeight', sheet, rows: lines, height: DEFAULT_ROW_PT });
     }
-    el._tick?.();
-    el.dispatchEvent(new Event('pointerup')); // our capture-phase stopPropagation hides it from the dirty trackers
+    if (hover) hover.lines = null;
   }, { capture: true });
 }

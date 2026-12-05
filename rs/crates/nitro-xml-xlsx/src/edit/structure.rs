@@ -704,18 +704,30 @@ pub fn set_column_width(
     cols: &[u32],
     width: Option<f64>,
 ) -> Result<(), EditError> {
+    let pairs: Vec<(u32, Option<f64>)> = cols.iter().map(|&c| (c, width)).collect();
+    set_column_widths(host, sheet, &pairs)
+}
+
+/// Sets each `(column, width)` pair in one edit (one undo step). `None` clears the override;
+/// a width of `0` hides the column (Excel's drag-to-zero).
+pub fn set_column_widths(
+    host: &mut XlsxHost,
+    sheet: u32,
+    pairs: &[(u32, Option<f64>)],
+) -> Result<(), EditError> {
     {
         let sh = host
             .sheet_mut(sheet)
             .map_err(|e| EditError::Other { message: e })?;
-        if cols.is_empty() {
+        if pairs.is_empty() {
             return Ok(());
         }
-        let widths: HashMap<u32, Option<f64>> = cols
+        let cols: Vec<u32> = pairs.iter().map(|p| p.0).collect();
+        let widths: HashMap<u32, Option<f64>> = pairs
             .iter()
-            .map(|&c| (c, width.map(|w| w.clamp(0.0, MAX_WIDTH))))
+            .map(|&(c, w)| (c, w.map(|w| w.clamp(0.0, MAX_WIDTH))))
             .collect();
-        edit_columns(sh, cols, |info| {
+        edit_columns(sh, &cols, |info| {
             let next = widths.get(&info.min).copied().flatten();
             match next {
                 None => {
@@ -940,8 +952,23 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
                         .collect()
                 })
                 .unwrap_or_default();
-            let width = args.get("width").and_then(|v| v.as_f64());
-            set_column_width(h, sheet, &cols, width)?;
+            if let Some(widths) = args.get("widths").and_then(|v| v.as_array()) {
+                // Per-column widths (multi-column AutoFit) in one undo step.
+                if widths.len() != cols.len() {
+                    return Err(EditError::Other {
+                        message: "setColumnWidth: widths must match cols".into(),
+                    });
+                }
+                let pairs: Vec<(u32, Option<f64>)> = cols
+                    .iter()
+                    .copied()
+                    .zip(widths.iter().map(|w| w.as_f64()))
+                    .collect();
+                set_column_widths(h, sheet, &pairs)?;
+            } else {
+                let width = args.get("width").and_then(|v| v.as_f64());
+                set_column_width(h, sheet, &cols, width)?;
+            }
             Ok(ChangeSet::new(ChangeKind::Structure, "setColumnWidth").with_sheet(sheet))
         }),
     );

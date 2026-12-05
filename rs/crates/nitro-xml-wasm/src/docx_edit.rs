@@ -710,7 +710,9 @@ impl DocxState {
                 .as_ref()
                 .and_then(|e| e.session.host.block_at(first))
                 .map(|b| paragraph_text(b).chars().count())
-                .unwrap_or(0);
+                .ok_or_else(|| {
+                    "table_cell_not_found: selection start paragraph is gone".to_string()
+                })?;
             Some(serde_json::json!([id, 0, chars]))
         };
         Ok(())

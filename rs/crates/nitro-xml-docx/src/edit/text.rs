@@ -240,6 +240,12 @@ fn join_in_cell(host: &mut DocxHost, path: CellPath) -> Result<(), EditError> {
         });
     }
     refuse_unless_last_in_cell(host, next, "join")?;
+    let bi = host.cell_index(path).ok_or_else(|| {
+        EditError::refused(
+            "table_cell_not_found",
+            "the paragraph's table cell no longer exists",
+        )
+    })?;
     let paras = cell_paragraphs_mut(host, path)?;
     let right = paras.remove(next.para);
     let right_runs = right
@@ -253,7 +259,6 @@ fn join_in_cell(host: &mut DocxHost, path: CellPath) -> Result<(), EditError> {
     {
         runs.extend(right_runs);
     }
-    let bi = host.cell_index(path).unwrap_or(0);
     host.mark_touched(bi);
     Ok(())
 }

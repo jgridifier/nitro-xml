@@ -42,6 +42,7 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
 | `onSpellAdd` | `(add: { word: string; words: string[] }) => void` | Add to Dictionary chosen; session-only in core, persist host-side |
 | `onCommand` | `(e: CustomEvent<{ id: string; format: string }>) => void` | Every command dispatch (ribbon, shortcut, `execCommand`); receives the event itself, cancelable with `preventDefault()` |
+| `onHighlightClick` | `(detail: NitroHighlightClickDetail) => void` | A painted host highlight was clicked (`{ id, range }`) |
 | `onSlideShow` | `(detail: NitroSlideShowDetail) => void` | pptx only: a slide show started or ended |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
 | `class`, `style` | `string` | Applied to the host `<div>` |
@@ -60,4 +61,10 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `isDirty` | `() => boolean` | False before load or in read-only mode; pair with `onDirtyChange` |
 | `startSlideShow` | `(opts?: { from?: number }) => Promise<void>` | pptx only; other formats reject with `code: "unsupported_format"` |
 | `endSlideShow` | `() => Promise<void>` | pptx only; other formats reject with `code: "unsupported_format"` |
+| `setHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` | xlsx: replace active highlights; never dirties the document |
+| `addHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` | Add or update by `id` |
+| `removeHighlight` | `(id: string) => Promise<boolean>` | |
+| `clearHighlights` | `() => Promise<void>` | |
+| `getHighlights` | `() => NitroHighlight[]` | `[]` before load |
+| `revealHighlight` | `(id: string) => Promise<boolean>` | Switch sheet and scroll the highlight into view |
 

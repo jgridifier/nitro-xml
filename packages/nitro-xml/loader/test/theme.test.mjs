@@ -55,6 +55,7 @@ describe("chrome theme tokens", () => {
       assert.ok(RIBBON.includes(`--nx-${t}`), `ribbon CSS does not read --nx-${t}`);
     for (const t of ["ink", "bg-subtle", "border", "accent", "font-sans", "radius"])
       assert.ok(EMBEDDED.includes(`--nx-${t}`), `embedded CSS does not read --nx-${t}`);
+    assert.ok(THEMES.office.highlight && THEMES.quiet.highlight && THEMES.dark.highlight);
   });
 
   it("xlsx grid CSS reads --nx-* tokens and drops legacy --xve-* tokens (#763)", () => {

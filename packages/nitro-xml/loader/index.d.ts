@@ -389,6 +389,28 @@ export interface NitroPosition {
   zoom?: number;
 }
 export type NitroPositionInput = Omit<Partial<NitroPosition>, "sheet"> & { sheet?: number | string };
+/** Host highlight item (phase 1: xlsx cell/range addresses; docx/pptx return dropped in phase 1). */
+export interface NitroHighlight {
+  id: string;
+  /** Cell or range address such as `"B11:B20"` or `"Sheet2!E14:G14"`. */
+  range: string;
+  /** Optional CSS colour (defaults to `--nx-highlight` token). */
+  color?: string;
+  /** Optional badge label rendered at the top-left corner of the highlight. */
+  label?: string;
+}
+export interface NitroHighlightDrop {
+  id: string;
+  reason: string;
+}
+export interface NitroHighlightsResult {
+  applied: string[];
+  dropped: NitroHighlightDrop[];
+}
+export interface NitroHighlightClickDetail {
+  id: string;
+  range: string;
+}
 /** Detail of `nitro-loadstart`. `bytes` is the package size (0 when a URL response has no content-length). */
 export interface NitroLoadStartDetail {
   name: string;
@@ -575,6 +597,18 @@ export class ShellViewerElement extends ViewerElement {
    * No request to fonts.googleapis.com / fonts.gstatic.com is made when set.
    * Set before calling loadBuffer / loadFile / loadUrl. */
   fonts: FontEntry[] | null;
+  /** Replace active highlights (xlsx only in phase 1). Never marks the document dirty or modifies saved bytes. */
+  setHighlights(list: NitroHighlight[]): Promise<NitroHighlightsResult>;
+  /** Add or update highlights (xlsx only in phase 1). */
+  addHighlights(list: NitroHighlight[]): Promise<NitroHighlightsResult>;
+  /** Remove a highlight by id. */
+  removeHighlight(id: string): Promise<boolean>;
+  /** Clear all highlights. */
+  clearHighlights(): Promise<void>;
+  /** Return currently active highlights synchronously. */
+  getHighlights(): NitroHighlight[];
+  /** Switch sheet and scroll so the highlight range is visible without changing selection or focus. */
+  revealHighlight(id: string): Promise<boolean>;
   /**
    * Ribbon configuration (#590). Set before or after `loadBuffer`/`loadFile`/`loadUrl`.
    * `hide` removes commands from the ribbon, menus, and shortcut dispatch.

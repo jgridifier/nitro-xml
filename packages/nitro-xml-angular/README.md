@@ -30,6 +30,8 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | `fileName` | `[fileName]` | Required for raw bytes (format from extension) |
 | `editable` | `[editable]` | Default `false`; toggles live without reopening |
 | `mode` | `[mode]` | `"embedded"` (default) or `"full"` |
+| `gridlines` | `[gridlines]` | Excel: `"show"` or `"hide"`; unset follows each sheet's View setting. View-only, never saved; the ribbon checkbox supersedes it. Toggles live |
+| `headings` | `[headings]` | Excel: `"show"` or `"hide"` row/column headings; same rules as `gridlines` |
 | `theme` | `[theme]` | Preset name or `--nx-*` token map |
 | `spellcheck` | `[spellcheck]` | Default `true`; `false` disables Word editor squiggles and never loads the dictionary |
 | `spellchecker` | `[spellchecker]` | Host `check(words, lang)` replaces the built-in en-US dictionary |
@@ -44,6 +46,7 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | `onSpellAdd` | `nitroSpellAdd` — `(nitroSpellAdd)` | `{ word, words }`; Add to Dictionary chosen, persist host-side |
 | `onSlideShow` | `nitroSlideShow` — `(nitroSlideShow)` | pptx only: a slide show started or ended |
 | `onCommand` | `nitroCommand` — `(nitroCommand)` | Every command dispatch (ribbon, shortcut, `execCommand`); receives the `CustomEvent<{ id, format }>` itself, cancelable with `preventDefault()` |
+| `onHighlightClick` | `nitroHighlightClick` — `(nitroHighlightClick)` | A painted host highlight was clicked: `{ id, range }` |
 | `onModeChange` | `nitroModeChange` — `(nitroModeChange)` | `{ readonly }` |
 
-Handle methods: `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`, `isDirty` (false before load or read-only), `startSlideShow` (`{ from? }`) and `endSlideShow` (pptx only; other formats reject with `code: "unsupported_format"`).
+Handle methods: `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`, `isDirty` (false before load or read-only), `setHighlights`, `addHighlights`, `removeHighlight`, `clearHighlights`, `getHighlights`, `revealHighlight` (host highlights; reject with `NITRO_NOT_READY` before load), `startSlideShow` (`{ from? }`) and `endSlideShow` (pptx only; other formats reject with `code: "unsupported_format"`).

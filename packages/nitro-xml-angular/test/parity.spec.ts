@@ -151,3 +151,25 @@ test("slide show methods delegate on a pptx element", async () => {
   await (ref.instance as any).endSlideShow();
   assert.deepEqual(seen, [["start", { from: 2 }], ["end"]]);
 });
+
+test("gridlines and headings map to element attributes and toggle live", async () => {
+  // Catches: the view-only gridlines/headings inputs not reaching the element, or not clearing when unset.
+  const { ref, el } = await mount({ file: new Uint8Array([1]), fileName: "a.xlsx", gridlines: "hide" });
+  assert.equal(el.getAttribute("gridlines"), "hide");
+  assert.equal(el.hasAttribute("headings"), false);
+  ref.setInput("headings", "show");
+  ref.setInput("gridlines", undefined);
+  ref.changeDetectorRef.detectChanges();
+  assert.equal(el.getAttribute("headings"), "show");
+  assert.equal(el.hasAttribute("gridlines"), false);
+});
+
+test("highlight methods reject NOT_READY before load and delegate once open", async () => {
+  // Catches: highlight calls throwing a TypeError (or silently no-op) when the element is absent or lacks the method.
+  const pre = (await mount({})).ref.instance as any;
+  await assert.rejects(pre.setHighlights([]), { code: "NITRO_NOT_READY" });
+  assert.deepEqual(pre.getHighlights(), []);
+  const { ref, el } = await mount();
+  el.removeHighlight = async (id: string) => id === "a";
+  assert.equal(await (ref.instance as any).removeHighlight("a"), true);
+});

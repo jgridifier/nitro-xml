@@ -27,6 +27,9 @@ export type NitroSpellchecker = import("nitro-xml/loader").NitroSpellchecker;
 export type NitroSelection = import("nitro-xml/loader").NitroSelection;
 export type NitroEditEvent = import("nitro-xml/loader").NitroEditEvent;
 export type NitroSlideShowDetail = import("nitro-xml/loader").NitroSlideShowDetail;
+export type NitroHighlight = import("nitro-xml/loader").NitroHighlight;
+export type NitroHighlightClickDetail = import("nitro-xml/loader").NitroHighlightClickDetail;
+export type NitroHighlightsResult = import("nitro-xml/loader").NitroHighlightsResult;
 export type NitroPosition = import("nitro-xml/loader").NitroPosition;
 export type NitroPositionInput = import("nitro-xml/loader").NitroPositionInput;
 
@@ -45,6 +48,12 @@ type NitroEl = HTMLElement & {
   setPosition?: (pos: NitroPositionInput) => Promise<void>;
   reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
   dirty?: boolean;
+  setHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  addHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  removeHighlight?: (id: string) => Promise<boolean>;
+  clearHighlights?: () => Promise<void>;
+  getHighlights?: () => NitroHighlight[];
+  revealHighlight?: (id: string) => Promise<boolean>;
   startSlideShow?: (opts?: { from?: number }) => Promise<void>;
   endSlideShow?: () => Promise<void>;
   theme?: NitroTheme | null;
@@ -121,6 +130,10 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   /** Host checker (replaces the built-in en-US dictionary): `check(words, lang)` returns the misspelled words. */
   @Input() spellchecker?: NitroSpellchecker;
   @Input() mode: NitroViewerMode = "embedded";
+  /** Excel sheets: `"hide"` paints no gridlines, `"show"` forces them on; unset follows each sheet's own View setting. View-only, never saved. */
+  @Input() gridlines?: "show" | "hide";
+  /** Excel sheets: `"hide"` paints no row/column headings, `"show"` forces them on; unset follows each sheet's own View setting. View-only, never saved. */
+  @Input() headings?: "show" | "hide";
 
   /** After open + first tick, with the host element. */
   @Output() nitroReady = new EventEmitter<HTMLElement>();
@@ -140,6 +153,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   @Output() nitroHyperlink = new EventEmitter<{ href: string; text: string }>();
   /** Add to Dictionary chosen (`nitro-spell-add`); persist the word host-side. */
   @Output() nitroSpellAdd = new EventEmitter<{ word: string; words: string[] }>();
+  /** A painted host highlight was clicked (`nitro-highlight-click`): `{ id, range }`. */
+  @Output() nitroHighlightClick = new EventEmitter<NitroHighlightClickDetail>();
   /** Slide show started or ended (`nitro-slideshow`, pptx only). */
   @Output() nitroSlideShow = new EventEmitter<NitroSlideShowDetail>();
   /** Every command dispatch (`nitro-command`: ribbon, shortcut, `execCommand`). Receives the event itself so the host can `preventDefault()`. */
@@ -169,6 +184,13 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
     // Live toggles: change the existing element in place, never reopen.
     if (this.el && changes["editable"] && this.el.readonly === this.editable) this.el.readonly = !this.editable;
     if (this.el && changes["theme"] && this.theme !== undefined) this.el.theme = this.theme;
+    for (const attr of ["gridlines", "headings"] as const) {
+      if (this.el && changes[attr]) {
+        const v = this[attr];
+        if (v === "show" || v === "hide") this.el.setAttribute(attr, v);
+        else this.el.removeAttribute(attr);
+      }
+    }
     if (this.el && changes["spellcheck"]) {
       if (this.spellcheck === false) this.el.setAttribute("spellcheck", "false");
       else this.el.removeAttribute("spellcheck");
@@ -198,6 +220,32 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   }
   reload(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }): Promise<void> {
     return this.call("reload", bytes, opts);
+  }
+  // Host highlights (xlsx). Reject with `NITRO_NOT_READY` before the element is ready.
+  async setHighlights(list: NitroHighlight[]): Promise<NitroHighlightsResult> {
+    return this.hl("setHighlights")(list);
+  }
+  async addHighlights(list: NitroHighlight[]): Promise<NitroHighlightsResult> {
+    return this.hl("addHighlights")(list);
+  }
+  async removeHighlight(id: string): Promise<boolean> {
+    return this.hl("removeHighlight")(id);
+  }
+  async clearHighlights(): Promise<void> {
+    return this.hl("clearHighlights")();
+  }
+  getHighlights(): NitroHighlight[] {
+    return this.el?.getHighlights?.() ?? [];
+  }
+  async revealHighlight(id: string): Promise<boolean> {
+    return this.hl("revealHighlight")(id);
+  }
+  private hl<K extends "setHighlights" | "addHighlights" | "removeHighlight" | "clearHighlights" | "revealHighlight">(
+    name: K,
+  ): NonNullable<NitroEl[K]> {
+    const fn = this.el?.[name] as ((...a: unknown[]) => unknown) | undefined;
+    if (!fn) throw this.fail(notReady());
+    return fn.bind(this.el) as NonNullable<NitroEl[K]>;
   }
   /** True when the document has unsaved edits; false before load or in read-only mode. */
   isDirty(): boolean {
@@ -286,6 +334,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       el = document.createElement(tag) as NitroEl;
       el.setAttribute("mode", this.mode === "full" ? "full" : "embedded");
       el.setAttribute("readonly", this.editable ? "false" : "true");
+      if (this.gridlines === "show" || this.gridlines === "hide") el.setAttribute("gridlines", this.gridlines);
+      if (this.headings === "show" || this.headings === "hide") el.setAttribute("headings", this.headings);
       if (this.theme !== undefined) el.theme = this.theme;
       if (this.spellcheck === false) el.setAttribute("spellcheck", "false");
       if (this.spellchecker) el.spellchecker = this.spellchecker;
@@ -308,6 +358,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
         el.addEventListener("nitro-command", onCommand);
         removers.push(() => el?.removeEventListener("nitro-command", onCommand));
       }
+      listen<NitroHighlightClickDetail>("nitro-highlight-click", (d) => this.nitroHighlightClick.emit(d));
       listen<NitroSlideShowDetail>("nitro-slideshow", (d) => this.nitroSlideShow.emit(d));
       listen<{ readonly: boolean }>("nitro-mode", (d) => this.nitroModeChange.emit(d));
 

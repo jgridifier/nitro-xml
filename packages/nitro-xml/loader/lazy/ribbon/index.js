@@ -1039,10 +1039,12 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     // The engine's chrome and the typed-cell path both mutate behind the element: re-check after an action.
     const shell = o.el.shellAction.bind(o.el);
     o.el.shellAction = async (op, arg) => {
+      const was = ch() ? ch().querySelectorAll(".t button").length : 0;
       const r = await shell(op, arg);
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
-      // Delete, duplicate, undo and redo change the slide list the sorter's thumbnails were rendered from.
-      if (op === "cmd" && view === "sorter" && arg !== "file.save") await refreshThumbs();
+      // New, delete, duplicate, undo and redo change the slide list the thumbnails were rendered from;
+      // in Normal view only a changed count matters (text edits are not re-rendered until the sorter opens).
+      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || (ch() ? ch().querySelectorAll(".t button").length : 0) !== was)) await refreshThumbs();
       // Undo, redo and slide edits change the notes the pane shows.
       if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;

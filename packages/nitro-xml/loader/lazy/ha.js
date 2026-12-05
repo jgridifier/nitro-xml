@@ -14,6 +14,7 @@ export async function attach(el) {
   await import("./gridlines.js").then((m) => m.attach(el)).catch((e) => el._emitError(e));
   await (await import("./s.js")).attach(el);
   if (el.localName === "nitro-xlsx") await (await import("./autofilter.js")).attach(el);
+  if (el.localName === "nitro-docx") (await import("./docx-comments.js")).attach(el);
   if (el.localName === "nitro-xlsx") await (await import("./xlsx-selection.js")).attach(el);
   if (!el._readonly) await (await import("./input-proxy.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-validation.js")).attach(el);

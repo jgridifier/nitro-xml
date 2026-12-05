@@ -19,7 +19,8 @@ FIXTURE = ROOT / 'fixtures/generated/xlsx/cells_1m.xlsx'
 
 INIT = """
 window.__ev = [];
-const snap = () => Array.from(document.querySelectorAll('#viewer [data-testid^="cell-"]'))
+// The grid lives in the element's shadow root; a light-DOM query never sees a cell.
+const snap = () => Array.from(document.querySelector('#viewer').shadowRoot.querySelectorAll('[data-testid^="cell-"]'))
   .filter(n => n.textContent.trim() !== '')
   .map(n => [n.getAttribute('data-testid'), n.textContent]);
 const shot = (type) => {

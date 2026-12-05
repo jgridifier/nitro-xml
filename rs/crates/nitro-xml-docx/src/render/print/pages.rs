@@ -424,6 +424,11 @@ fn style_fragment<I: StringIntern>(dom: &mut Dom<'_, I>, el: u32, fragment: &Lay
     }
     if let Some(css) = fragment.highlight.as_deref().and_then(highlight_css) {
         dom.style(el, "background-color", css);
+    } else if let Some(tint) = &fragment.comment_color {
+        dom.style(el, "background-color", tint);
+    }
+    if let Some(ids) = &fragment.comment_ids {
+        dom.attr(el, "data-cids", ids);
     }
     dom.text(el, &fragment.text);
 }

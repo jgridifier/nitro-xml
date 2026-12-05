@@ -618,24 +618,7 @@ impl Handle {
         }
         // Tracked-change list for the Reviewing Pane and Previous/Next (#628); works read-only.
         if op == "review-changes" || op == "host-revisions" {
-            let bytes = std::sync::Arc::clone(&self.bytes);
-            let mut completed = false;
-            if let Some(docx) = self.docx.as_mut() {
-                if docx.edit.is_none() && !docx.viewer_model_complete() {
-                    completed = docx
-                        .flush_pending_body(bytes.as_ref())
-                        .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-                    if docx.session.body_truncated {
-                        completed |= docx
-                            .session
-                            .ensure_body_complete(bytes.as_ref())
-                            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-                    }
-                }
-            }
-            if completed {
-                self.resync_docx_shell_diagnostics();
-            }
+            self.complete_docx_model()?;
             let changes = self
                 .docx
                 .as_ref()
@@ -689,6 +672,20 @@ impl Handle {
                 .review_precheck(accept, id)
                 .map_err(|(code, m)| err(code, m))?;
             return Ok(serde_json::json!({ "cmd": cmd }).to_string());
+        }
+        // Comment threads for the comments pane and getComments(); works read-only.
+        if op == "comments" {
+            self.complete_docx_model()?;
+            let threads = self
+                .docx
+                .as_ref()
+                .map(|d| d.comments_json())
+                .unwrap_or_else(|| serde_json::json!({ "schema": 1, "comments": [] }));
+            return Ok(threads.to_string());
+        }
+        // One comment edit (add / reply / edit / resolve / delete): one undo step, repainted.
+        if op == "comment-op" {
+            return self.docx_comment_op(arg);
         }
         // Styles gallery (#928): quick paragraph styles from the catalog; `styles` is null when
         // there is no document or no catalog, so the loader keeps its static gallery items.
@@ -1717,6 +1714,7 @@ impl Handle {
 fn docx_edit_error(e: String) -> JsValue {
     let code = nitro_xml_docx::edit::table_ops::TABLE_REFUSAL_CODES
         .iter()
+        .chain(nitro_xml_docx::edit::comment_ops::COMMENT_REFUSAL_CODES.iter())
         .find(|c| e.strip_prefix(**c).is_some_and(|r| r.starts_with(": ")));
     match code {
         Some(c) => JsValue::from(OoxmlError::with_code(c, e[c.len() + 2..].to_owned())),
@@ -2092,6 +2090,66 @@ impl Handle {
         Ok(out.to_string())
     }
 
+    /// The viewer opens only the first page's body; list and navigation reads need the whole model.
+    fn complete_docx_model(&mut self) -> Result<(), JsValue> {
+        let bytes = std::sync::Arc::clone(&self.bytes);
+        let mut completed = false;
+        if let Some(docx) = self.docx.as_mut() {
+            if docx.edit.is_none() && !docx.viewer_model_complete() {
+                completed = docx
+                    .flush_pending_body(bytes.as_ref())
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                if docx.session.body_truncated {
+                    completed |= docx
+                        .session
+                        .ensure_body_complete(bytes.as_ref())
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                }
+            }
+        }
+        if completed {
+            self.resync_docx_shell_diagnostics();
+        }
+        Ok(())
+    }
+
+    /// A comment edit from the pane or the host API. Refuses read-only documents; failures reject
+    /// with the engine's `comment_*` code.
+    fn docx_comment_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.docx.is_none() {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "no_document",
+                "not opened",
+            )));
+        }
+        if self.editor.read_only() {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "read_only",
+                "editing is disabled",
+            )));
+        }
+        if let Some(docx) = self.docx.as_mut() {
+            docx.ensure_edit(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        }
+        let out = match self.docx.as_mut() {
+            Some(docx) => docx.comment_op(arg).map_err(docx_edit_error)?,
+            None => serde_json::json!({}),
+        };
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let (Some(o), Some(p)) = (out.as_object(), payload.as_object_mut()) {
+            for (k, v) in o {
+                p.insert(k.clone(), v.clone());
+            }
+        }
+        Ok(payload.to_string())
+    }
+
     /// Toggle a character format on the selected range and repaint (#523).
     /// arg: `command|bid1:shown1:total1:bid2:shown2:total2`. Returns `{}` when nothing changed.
     fn docx_sel_format(&mut self, arg: &str) -> Result<String, JsValue> {
@@ -2417,6 +2475,14 @@ impl Handle {
             {
                 docx.session.review_mode = nitro_xml_docx::ReviewDisplayMode::parse(mode);
                 docx.session.review_markup = true;
+                office_applied = true;
+            }
+            // Comment highlights are display only, so a read-only viewer toggles them too.
+            if let (Some(docx), true) = (
+                self.docx.as_mut(),
+                id == "review.comments-on" || id == "review.comments-off",
+            ) {
+                docx.session.review_comments = id == "review.comments-on";
                 office_applied = true;
             }
         }

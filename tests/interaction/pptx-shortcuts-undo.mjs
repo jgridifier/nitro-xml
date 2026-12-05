@@ -52,7 +52,10 @@ try {
 		const e = document.querySelector('nitro-pptx');
 		return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('[aria-roledescription=slide]');
 	}, null, { timeout: 60_000 });
-	await page.waitForTimeout(400);
+	await page.waitForFunction(() => {
+		const e = document.querySelector('nitro-pptx');
+		return e.readonly === false && e.document && typeof e.getContent === 'function';
+	}, null, { timeout: 60_000 });
 
 	const shot = async (name) => {
 		if (!SHOTS) return;
@@ -77,11 +80,39 @@ try {
 		return out;
 	};
 	const slideCount = async () => Object.keys(await savedXml()).length;
+	// Waits are on the asserted state (engine content, selection, thumbnail rail), not on elapsed time.
+	const T = { timeout: 30_000 };
+	// One in-page poll loop per wait: read the state, test the predicate, yield one animation frame.
+	const waitState = (read, src, arg) =>
+		page.evaluate(
+			async ([read, src, arg, ms]) => {
+				const el = document.querySelector('nitro-pptx');
+				// eslint-disable-next-line no-new-func
+				const pred = new Function('s', 'a', `return (${src});`);
+				const t0 = performance.now();
+				for (;;) {
+					const s = read === 'content' ? await el.getContent() : await el.getSelection();
+					if (pred(s, arg)) return;
+					if (performance.now() - t0 > ms) throw new Error(`timed out waiting for ${read}: ${src}`);
+					await new Promise((r) => requestAnimationFrame(r));
+				}
+			},
+			[read, src, arg, T.timeout],
+		);
+	const waitContent = (src, arg) => waitState('content', src, arg);
+	const waitSel = (src) => waitState('selection', src, undefined);
+	const titleCount = (n) => waitContent('s.slides[0].shapes.filter((sh) => sh.text === "Nitro XML").length === a', n);
 	const titleClick = async (dbl) => {
 		const r = await slideRect();
 		await page.mouse[dbl ? 'dblclick' : 'click'](r.x + r.w * 0.5, r.y + r.h * 0.41);
-		await page.waitForTimeout(300);
+		await waitSel(dbl ? '!!s.textRange' : '!!s.shapeId');
 	};
+	const waitTitle = (pred) => waitContent(`(${pred})(s.slides[0].shapes[0].text)`);
+	const waitPane = (g) =>
+		page.waitForFunction((v) => {
+			const b = document.querySelector('.pl [aria-current="true"]');
+			return b && b.dataset.g === v;
+		}, g, T);
 	const paneCurrent = () =>
 		page.evaluate(() => {
 			const b = document.querySelector('.pl [aria-current="true"]');
@@ -91,14 +122,14 @@ try {
 	// Ctrl+D duplicates the selected title shape.
 	await titleClick(false);
 	await page.keyboard.press('Control+d');
-	await page.waitForTimeout(400);
+	await titleCount(2);
 	await shot('after-ctrl-d.png');
 	let xml = await savedXml();
 	let titles = (xml['ppt/slides/slide1.xml'].match(/<a:t>Nitro XML<\/a:t>/g) || []).length;
 	check(titles === 2, `Ctrl+D did not duplicate the title shape (found ${titles} "Nitro XML" runs)`);
 	// Undo the duplicate so the later steps see a single title.
 	await page.keyboard.press('Control+z');
-	await page.waitForTimeout(300);
+	await titleCount(1);
 	xml = await savedXml();
 	titles = (xml['ppt/slides/slide1.xml'].match(/<a:t>Nitro XML<\/a:t>/g) || []).length;
 	check(titles === 1, `undo of the Ctrl+D duplicate left ${titles} "Nitro XML" runs`);
@@ -106,32 +137,36 @@ try {
 	// Ctrl+M inserts a slide from the background (no selection).
 	const r = await slideRect();
 	await page.mouse.click(r.x + r.w * 0.03, r.y + r.h * 0.9);
-	await page.waitForTimeout(200);
+	await waitSel('!s.shapeId');
 	await page.keyboard.press('Control+m');
-	await page.waitForTimeout(400);
+	await waitContent('s.slideCount === 6');
 	await shot('after-ctrl-m.png');
 	check((await slideCount()) === 6, 'Ctrl+M did not add a slide (sample deck has 5)');
 
 	// PageDown / PageUp after clicking a thumbnail (focus is on the thumbnail button,
 	// outside the viewer element, so the shell hotkey path must still see the keys).
 	await page.locator('.pl [data-g="0"]').click();
-	await page.waitForTimeout(300);
+	await waitPane('0');
 	check((await paneCurrent()) === '0', 'clicking thumbnail 1 did not make slide 1 current');
 	await page.keyboard.press('PageDown');
-	await page.waitForTimeout(300);
+	await waitPane('1');
 	check((await paneCurrent()) === '1', 'PageDown after a thumbnail click did not move to slide 2');
 	await page.keyboard.press('PageUp');
-	await page.waitForTimeout(300);
+	await waitPane('0');
 	check((await paneCurrent()) === '0', 'PageUp after a thumbnail click did not move back to slide 1');
 
-	// Typing undo: one Ctrl+Z removes the whole " Rocks" run.
+	// Typing undo: one Ctrl+Z removes the whole " Rocks" run. A double-click selects a word; End must
+	// collapse that selection to the end of the text, or the first typed character replaces the word.
 	await titleClick(true);
 	await page.keyboard.press('End');
+	await waitSel('s.collapsed === true');
 	await page.keyboard.type(' Rocks', { delay: 30 });
-	await page.waitForTimeout(300);
+	await waitTitle('(t) => t.endsWith("Rocks")');
+	xml = await savedXml();
+	check(xml['ppt/slides/slide1.xml'].includes('<a:t>Nitro XML Rocks</a:t>'), 'End then typing " Rocks" did not append to the title');
 	await page.keyboard.press('Escape');
 	await page.keyboard.press('Control+z');
-	await page.waitForTimeout(400);
+	await waitTitle('(t) => !t.endsWith("Rocks")');
 	await shot('after-typing-undo.png');
 	xml = await savedXml();
 	check(!xml['ppt/slides/slide1.xml'].includes('Nitro XML Rocks'), 'Ctrl+Z after typing " Rocks" did not remove the whole run');
@@ -141,12 +176,13 @@ try {
 	await page.evaluate(() => navigator.clipboard.writeText('Para1\nPara2'));
 	await titleClick(true);
 	await page.keyboard.press('End');
+	await waitSel('s.collapsed === true');
 	await page.keyboard.press('Control+v');
-	await page.waitForTimeout(400);
+	await waitTitle('(t) => t.includes("Para2")');
 	xml = await savedXml();
 	check(xml['ppt/slides/slide1.xml'].includes('Para1') && xml['ppt/slides/slide1.xml'].includes('Para2'), 'paste of two paragraphs did not land in the title');
 	await page.keyboard.press('Control+z');
-	await page.waitForTimeout(400);
+	await waitTitle('(t) => !t.includes("Para1")');
 	xml = await savedXml();
 	check(!xml['ppt/slides/slide1.xml'].includes('Para1') && !xml['ppt/slides/slide1.xml'].includes('Para2'), 'Ctrl+Z after pasting two paragraphs did not remove the whole paste');
 	check(xml['ppt/slides/slide1.xml'].includes('Nitro XML'), 'Ctrl+Z after pasting removed the original title text');

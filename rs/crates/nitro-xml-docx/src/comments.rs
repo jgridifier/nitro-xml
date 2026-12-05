@@ -36,12 +36,20 @@ pub fn parse_comments(comments_xml: &str, extended_xml: Option<&str>) -> Vec<Val
             obj.insert("text".into(), json!(text));
             insert_str(&mut obj, "initials", get_w(Some(element), "initials"));
             insert_str(&mut obj, "date", get_w(Some(element), "date"));
+            // KNOWN LIMITATION: a `commentsExtended.xml` entry is linked to a comment through the
+            // paraId of its FIRST paragraph only, as upstream does (the differential dump must
+            // match). Word keys an entry by the comment's LAST paragraph, so for a multi-paragraph
+            // comment written by Word the resolved flag and the reply parent are not read. The
+            // writer keeps such entries as they are and keys the ones it writes by the first paragraph.
             let paragraphs = by_name_w(element, "p");
-            if let Some(p) = paragraphs.first() {
-                if let Some(para_id) = attr_ns_any(p, W14_NS, "paraId") {
-                    para_id_to_comment_id.insert(para_id, id.clone());
-                }
+            let first_para = paragraphs
+                .first()
+                .and_then(|p| attr_ns_any(p, W14_NS, "paraId"));
+            if let Some(para_id) = &first_para {
+                para_id_to_comment_id.insert(para_id.clone(), id.clone());
             }
+            // Write-side bookkeeping: the paraId an entry for this comment is keyed by.
+            insert_str(&mut obj, "paraId", first_para);
             Value::Object(obj)
         })
         .collect();
@@ -102,5 +110,36 @@ fn collect_ns_local<'a>(el: &'a Element, namespace: &str, local: &str, out: &mut
     }
     for child in el.element_children() {
         collect_ns_local(child, namespace, local, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catches_extended_entry_linking_through_a_later_paragraph_without_upstream_doing_so() {
+        // Catches: the differential dump (and so upstream parity) changing when a commentsEx entry
+        // is keyed by the LAST paragraph of a multi-paragraph comment; this is a known limitation
+        // that must only change on purpose (see `parse_comments`).
+        let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        let comments = format!(
+            "<w:comments xmlns:w=\"{w}\" xmlns:w14=\"{W14_NS}\"><w:comment w:id=\"0\" w:author=\"A\">\
+             <w:p w14:paraId=\"0000000A\"><w:r><w:t>one</w:t></w:r></w:p>\
+             <w:p w14:paraId=\"0000000B\"><w:r><w:t>two</w:t></w:r></w:p></w:comment>\
+             <w:comment w:id=\"1\" w:author=\"B\"><w:p w14:paraId=\"0000000C\"><w:r><w:t>r</w:t></w:r></w:p></w:comment></w:comments>"
+        );
+        let ext = format!(
+            "<w15:commentsEx xmlns:w15=\"{W15_NS}\">\
+             <w15:commentEx w15:paraId=\"0000000B\" w15:done=\"1\"/>\
+             <w15:commentEx w15:paraId=\"0000000C\" w15:paraIdParent=\"0000000A\" w15:done=\"0\"/></w15:commentsEx>"
+        );
+        let out = parse_comments(&comments, Some(&ext));
+        assert!(
+            out[0].get("resolved").is_none(),
+            "last-paragraph key must not link"
+        );
+        assert_eq!(out[1]["parentId"], "0", "first-paragraph key links");
+        assert_eq!(out[0]["paraId"], "0000000A");
     }
 }

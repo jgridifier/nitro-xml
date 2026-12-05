@@ -19,6 +19,7 @@ use wasm_bindgen::prelude::*;
 mod bench;
 mod chrome;
 mod docx;
+mod docx_comments;
 mod docx_edit;
 mod docx_review;
 mod edit;

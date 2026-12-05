@@ -81,7 +81,18 @@ pub fn model_to_dump_json(model: &DocumentModel, settings: Value) -> Value {
         out.insert("endnotes".into(), json!(n));
     }
     if let Some(c) = &model.comments {
-        out.insert("comments".into(), json!(c));
+        // `paraId` is write-side bookkeeping the upstream model does not carry.
+        let rows: Vec<Value> = c
+            .iter()
+            .map(|row| {
+                let mut row = row.clone();
+                if let Some(o) = row.as_object_mut() {
+                    o.remove("paraId");
+                }
+                row
+            })
+            .collect();
+        out.insert("comments".into(), json!(rows));
     }
     if let Some(v) = model.track_changes {
         out.insert("trackChanges".into(), json!(v));

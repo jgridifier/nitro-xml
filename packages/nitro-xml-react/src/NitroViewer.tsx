@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import type { NitroEditCommand, NitroEditEvent, NitroSlideShowDetail } from "nitro-xml/loader";
+import type { NitroEditCommand, NitroEditEvent, NitroSlideShowDetail, NitroComment, NitroComments, NitroCommentReply, NitroAddCommentOptions, NitroCommentChangeDetail } from "nitro-xml/loader";
 import {
   useEffect,
   useRef,
@@ -98,6 +98,8 @@ export type NitroViewerProps = {
   onModeChange?: (mode: { readonly: boolean }) => void;
   /** Slide show started or ended (`nitro-slideshow`, pptx only). */
   onSlideShow?: (detail: NitroSlideShowDetail) => void;
+  /** A comment was added, replied to, edited, resolved, reopened or deleted (`nitro-comment-change`, docx only). */
+  onCommentChange?: (detail: NitroCommentChangeDetail) => void;
   /** `mode="view"` only: "Open in editor" was chosen (`nitro-request-edit`). The viewer does nothing else. */
   onRequestEdit?: (el: HTMLElement) => void;
   className?: string;
@@ -124,6 +126,16 @@ export type NitroViewerHandle = {
     address: string,
     opts?: import("nitro-xml/loader").NitroRangeOptions,
   ) => Promise<NitroRange>;
+  /** docx only: comment threads in document order. Rejects `no_document`, or `unsupported_format` on xlsx/pptx. */
+  getComments: () => Promise<NitroComments>;
+  /** docx only, editable: add a comment on `range` or the selection. Rejects `read_only`, `bad_argument`, `comment_bad_range`, `no_document`. */
+  addComment: (opts: NitroAddCommentOptions) => Promise<NitroComment>;
+  /** docx only, editable: reply in the thread holding `id`. Rejects `comment_not_found`, `bad_argument`, `read_only`. */
+  replyComment: (id: string, text: string) => Promise<NitroCommentReply>;
+  /** docx only, editable: resolve (default) or reopen a thread. Rejects `comment_not_found`, `read_only`. */
+  resolveComment: (id: string, done?: boolean) => Promise<NitroComment>;
+  /** docx only, editable: delete a comment, its replies and anchors. Rejects `comment_not_found`, `read_only`. */
+  deleteComment: (id: string) => Promise<void>;
   /** docx only: tracked changes as `schema: 1` JSON in document order (#628); works read-only. Rejects `no_document`, or `unsupported` on xlsx/pptx. */
   getRevisions: () => Promise<NitroRevisions>;
   /** docx only: accept one change by its `getRevisions()` id, one undo step. Rejects `read_only`, `revision_not_found`, `revision_unresolvable`, `bad_argument`. */
@@ -154,6 +166,11 @@ type NitroEl = HTMLElement & {
   getSelection?: () => Promise<NitroSelection | null>;
   getContent?: NitroViewerHandle["getContent"];
   getRange?: NitroViewerHandle["getRange"];
+  getComments?: NitroViewerHandle["getComments"];
+  addComment?: NitroViewerHandle["addComment"];
+  replyComment?: NitroViewerHandle["replyComment"];
+  resolveComment?: NitroViewerHandle["resolveComment"];
+  deleteComment?: NitroViewerHandle["deleteComment"];
   getRevisions?: NitroViewerHandle["getRevisions"];
   acceptRevision?: NitroViewerHandle["acceptRevision"];
   rejectRevision?: NitroViewerHandle["rejectRevision"];
@@ -278,6 +295,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       onSpellAdd,
       onModeChange,
       onSlideShow,
+      onCommentChange,
       onRequestEdit,
       className,
       style,
@@ -302,6 +320,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const onHyperlinkRef = useRef(onHyperlink);
     const onModeChangeRef = useRef(onModeChange);
     const onSlideShowRef = useRef(onSlideShow);
+    const onCommentChangeRef = useRef(onCommentChange);
     const onRequestEditRef = useRef(onRequestEdit);
     const onSpellAddRef = useRef(onSpellAdd);
     const spellcheckRef = useRef(spellcheck);
@@ -321,6 +340,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     onHyperlinkRef.current = onHyperlink;
     onModeChangeRef.current = onModeChange;
     onSlideShowRef.current = onSlideShow;
+    onCommentChangeRef.current = onCommentChange;
     onRequestEditRef.current = onRequestEdit;
     editableRef.current = editable;
     themeRef.current = theme;
@@ -379,6 +399,24 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         if (!el.endSlideShow) return Promise.reject(notPptx(name));
         return el.endSlideShow();
       };
+      // Comment methods exist on a loaded docx element only: missing on another format is
+      // `unsupported_format`, missing on an element that is not loaded yet is `NITRO_NOT_READY`.
+      const comment = <K extends "getComments" | "addComment" | "replyComment" | "resolveComment" | "deleteComment">(
+        name: K,
+        ...args: Parameters<NonNullable<NitroEl[K]>>
+      ): ReturnType<NonNullable<NitroEl[K]>> => {
+        const el = elRef.current as NitroEl | null;
+        const fn = el?.[name];
+        if (!el || !fn) {
+          const error =
+            el && el.tagName.toLowerCase() !== "nitro-docx"
+              ? Object.assign(new Error(`NitroViewer: ${name} needs a .docx document`), { code: "unsupported_format" })
+              : notReady();
+          onErrorRef.current?.(error);
+          return Promise.reject(error) as ReturnType<NonNullable<NitroEl[K]>>;
+        }
+        return (fn as (...a: unknown[]) => ReturnType<NonNullable<NitroEl[K]>>).apply(el, args);
+      };
       return {
         get element() {
           return elRef.current;
@@ -388,6 +426,11 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         getSelection: () => call("getSelection"),
         getContent: (opts) => call("getContent", opts),
         getRange: (address, opts) => call("getRange", address, opts),
+        getComments: () => comment("getComments"),
+        addComment: (opts) => comment("addComment", opts),
+        replyComment: (id, text) => comment("replyComment", id, text),
+        resolveComment: (id, done) => comment("resolveComment", id, done),
+        deleteComment: (id) => comment("deleteComment", id),
         getRevisions: () => call("getRevisions"),
         acceptRevision: (id) => call("acceptRevision", id),
         rejectRevision: (id) => call("rejectRevision", id),
@@ -492,6 +535,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         onHyperlinkRef.current?.((ev as CustomEvent<{ href: string; text: string }>).detail);
       const onMode = (ev: Event) =>
         onModeChangeRef.current?.((ev as CustomEvent<{ readonly: boolean }>).detail);
+      const onCommentEv = (ev: Event) =>
+        onCommentChangeRef.current?.((ev as CustomEvent<NitroCommentChangeDetail>).detail);
       const onSlide = (ev: Event) =>
         onSlideShowRef.current?.((ev as CustomEvent<NitroSlideShowDetail>).detail);
       const onRequestEditEv = () => {
@@ -555,6 +600,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.addEventListener("nitro-hyperlink", onLink);
         el.addEventListener("nitro-mode", onMode);
         el.addEventListener("nitro-slideshow", onSlide);
+        el.addEventListener("nitro-comment-change", onCommentEv);
         el.addEventListener("nitro-request-edit", onRequestEditEv);
         el.addEventListener("nitro-progress", onProgressEv);
         el.addEventListener("nitro-load", onLoadEv);
@@ -587,6 +633,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           el.removeEventListener("nitro-hyperlink", onLink);
           el.removeEventListener("nitro-mode", onMode);
           el.removeEventListener("nitro-slideshow", onSlide);
+          el.removeEventListener("nitro-comment-change", onCommentEv);
           el.removeEventListener("nitro-request-edit", onRequestEditEv);
           el.removeEventListener("nitro-progress", onProgressEv);
           el.removeEventListener("nitro-load", onLoadEv);

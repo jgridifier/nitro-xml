@@ -8,6 +8,7 @@ use nitro_xml_opc::opc::rel_types::NUMBERING;
 use nitro_xml_opc::opc::{relationships_part_for, Package, RelMode, Relationship};
 use nitro_xml_opc::write::PackageWriter;
 
+use super::comment_parts::RelWant;
 use crate::edit::host::DocxHost;
 use crate::edit::numbering::{generated_level_indent, MAX_LEVEL};
 
@@ -27,20 +28,24 @@ struct ListDef {
 }
 
 /// Append any catalog list the package does not already contain, and link the part.
+///
+/// `extra` relationships (comment parts) are written into the same relationships part; returns
+/// whether that part was written here (else the caller adds `extra` itself).
 pub fn write_numbering(
     writer: &mut PackageWriter<'_>,
     original: &[u8],
     host: &DocxHost,
-) -> Result<(), String> {
+    extra: &[RelWant],
+) -> Result<bool, String> {
     if !numbering_changed(host) {
-        return Ok(());
+        return Ok(false);
     }
     let Some(catalog) = host.numbering_catalog.as_ref() else {
-        return Ok(());
+        return Ok(false);
     };
     let defs = defs_from_catalog(catalog);
     if defs.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
     let existing = pkg
@@ -49,8 +54,8 @@ pub fn write_numbering(
         .map(str::to_owned);
     let xml = merge_numbering_xml(existing.as_deref(), &defs);
     writer.add_text(NUMBERING_PART, xml, Some(CT_NUMBERING));
-    ensure_numbering_rel(writer, &mut pkg)?;
-    Ok(())
+    ensure_numbering_rel(writer, &mut pkg, extra)?;
+    Ok(true)
 }
 
 fn numbering_changed(host: &DocxHost) -> bool {
@@ -168,30 +173,55 @@ fn xml_attr(value: &str) -> String {
         .replace('<', "&lt;")
 }
 
-fn ensure_numbering_rel(writer: &mut PackageWriter<'_>, pkg: &mut Package) -> Result<(), String> {
+fn ensure_numbering_rel(
+    writer: &mut PackageWriter<'_>,
+    pkg: &mut Package,
+    extra: &[RelWant],
+) -> Result<(), String> {
+    let mut wants: Vec<RelWant> = vec![RelWant {
+        type_: NUMBERING.to_owned(),
+        target: "numbering.xml".to_owned(),
+    }];
+    wants.extend(extra.iter().cloned());
+    add_rels(writer, pkg, &wants)
+}
+
+/// Add each wanted document relationship the package lacks (by type), in one write.
+pub fn add_rels(
+    writer: &mut PackageWriter<'_>,
+    pkg: &mut Package,
+    wants: &[RelWant],
+) -> Result<(), String> {
     let rels = pkg.rels(DOCUMENT_PART).map_err(|e| e.to_string())?;
-    if rels.values().any(|r| r.type_ == NUMBERING) {
-        return Ok(());
-    }
+    let mut map: IndexMap<String, Relationship> = rels.clone();
     let mut next = 1u32;
     for id in rels.keys() {
         if let Some(n) = id.strip_prefix("rId").and_then(|n| n.parse::<u32>().ok()) {
             next = next.max(n + 1);
         }
     }
-    let mut map: IndexMap<String, Relationship> = rels.clone();
-    let id = format!("rId{next}");
-    map.insert(
-        id.clone(),
-        Relationship {
-            id,
-            type_: NUMBERING.to_owned(),
-            target: "numbering.xml".to_owned(),
-            mode: RelMode::Internal,
-        },
-    );
-    let part = relationships_part_for(DOCUMENT_PART);
-    writer.add_text(part, rels_xml(&map), Some(CT_RELS));
+    let mut changed = false;
+    for want in wants {
+        if map.values().any(|r| r.type_ == want.type_) {
+            continue;
+        }
+        let id = format!("rId{next}");
+        next += 1;
+        map.insert(
+            id.clone(),
+            Relationship {
+                id,
+                type_: want.type_.clone(),
+                target: want.target.clone(),
+                mode: RelMode::Internal,
+            },
+        );
+        changed = true;
+    }
+    if changed {
+        let part = relationships_part_for(DOCUMENT_PART);
+        writer.add_text(part, rels_xml(&map), Some(CT_RELS));
+    }
     Ok(())
 }
 

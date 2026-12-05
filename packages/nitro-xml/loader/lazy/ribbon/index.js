@@ -125,7 +125,7 @@ ${
   ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails" hidden><h2>Slides</h2><div class="pl" role="list"></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0" hidden></div>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div></div>
-  ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside>` : ""}
+  ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
 </div>
 <div class="foot" role="region" aria-label="Status">
 ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role="status" data-sheet-live></span><button type="button" class="sn" data-sc="-1" aria-label="Scroll sheet tabs left" title="Scroll sheet tabs left" hidden>${svg("chevL")}</button><div class="sheets" role="tablist" aria-label="Sheets"></div>${edit ? `<button type="button" class="sa" data-sa="add" aria-label="New sheet" title="New sheet (Shift+F11)">${svg("plus")}</button>` : ""}<button type="button" class="sn" data-sc="1" aria-label="Scroll sheet tabs right" title="Scroll sheet tabs right" hidden>${svg("chevR")}</button></div>` : ""}
@@ -336,6 +336,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
         b.setAttribute("aria-label", `${text}. Show the Reviewing Pane`);
         dis = false;
       } else if (it.rp) on = !($(".rev-pane")?.hidden ?? true);
+      else if (it.cp) on = !($(".cm-pane")?.hidden ?? true);
       else if (it.tc) on = !!o.el._tc;
       else if (it.rv) on = it.rv === reviewView;
       else if (it.x) on = findOpen;
@@ -502,6 +503,9 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.rs) return void stepReview(it.rs);
       if (it.rp || it.rc) return void toggleReviewPane();
+      if (it.cp) return void toggleCommentsPane();
+      if (it.cs) return void stepComments(it.cs);
+      if (it.cm) return void commentCommand(it.cm);
       if (it.tc) return void ((o.el.trackChanges = !o.el.trackChanges), sync());
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
@@ -630,6 +634,73 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     }
     sync();
   }
+  // ---- comments (lazy/docx-comments.js) ----
+  let comments = null;
+  const fail = (e) => o.el._emitError && o.el._emitError(e);
+  async function commentsModule() {
+    const m = await import("../docx-comments.js");
+    const cp = $(".cm-pane");
+    if (!comments && cp) comments = m.mountCommentsPane({ pane: cp, el: o.el, edit, root });
+    return m;
+  }
+  // New Comment from the keyboard can arrive before the pane was ever opened; it mounts it first.
+  if (o.format === "docx" && full) o.el._cmMount = () => commentsModule();
+  async function toggleCommentsPane() {
+    const cp = $(".cm-pane");
+    if (!cp) return;
+    try {
+      await commentsModule();
+      cp.hidden = !cp.hidden;
+      if (!cp.hidden) await comments.refresh();
+    } catch (e) {
+      fail(e);
+    }
+    sync();
+  }
+  async function stepComments(delta) {
+    try {
+      const m = await commentsModule();
+      await m.stepComment(o.el, delta);
+    } catch (e) {
+      fail(e);
+    }
+  }
+  async function commentCommand(what) {
+    try {
+      const m = await commentsModule();
+      if (what === "new") return await m.newComment(o.el);
+      const id = comments.active;
+      if (!id) throw Object.assign(new Error("select a comment first"), { name: "NitroError", code: "comment_not_found" });
+      if (what === "delete") await o.el.deleteComment(id);
+      else {
+        const t = (await o.el.getComments()).comments.find((c) => c.id === id);
+        await o.el.resolveComment(id, !(t && t.resolved));
+      }
+      await comments.refresh();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  root.addEventListener("nitro-comments-pane", () => sync());
+  // A document with comments opens with highlights on and, when there is room, the pane showing.
+  async function openComments() {
+    if (!$(".cm-pane")) return;
+    try {
+      const m = await commentsModule();
+      const n = await comments.refresh();
+      if (!n) return;
+      await m.showHighlights(o.el, true);
+      if (root.clientWidth >= 900 && $(".cm-pane").hidden) {
+        $(".cm-pane").hidden = false;
+        await comments.refresh();
+      }
+      sync();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  // The editor reports `nitro-parse-complete`; the read-only viewer has no edit session, only `nitro-load`.
+  if (o.format === "docx" && full) for (const t of ["nitro-parse-complete", "nitro-load"]) o.el.addEventListener(t, () => void openComments());
   async function stepReview(delta) {
     try {
       const { stepChange } = await import("../docx-review.js");

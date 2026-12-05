@@ -591,6 +591,8 @@ fn label_run(_paragraph: &Value, label: &Value, runs: &[LayoutRun]) -> LayoutRun
         underline: None,
         strike: None,
         highlight: None,
+        comment_ids: None,
+        comment_color: None,
         small_caps: None,
         double_strike: None,
     });
@@ -650,6 +652,8 @@ fn label_run(_paragraph: &Value, label: &Value, runs: &[LayoutRun]) -> LayoutRun
         underline: None,
         strike: None,
         highlight: None,
+        comment_ids: None,
+        comment_color: None,
         small_caps: None,
         double_strike: None,
     }
@@ -693,6 +697,8 @@ fn adapt_run(
             underline: None,
             strike: None,
             highlight: None,
+            comment_ids: None,
+            comment_color: None,
             small_caps: None,
             double_strike: None,
         };
@@ -899,6 +905,21 @@ fn adapt_run(
             .get("highlight")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        comment_ids: run
+            .get("commentColor")
+            .and_then(|v| v.as_str())
+            .and_then(|_| run.get("commentIds")?.as_array())
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|s| !s.is_empty()),
+        comment_color: run
+            .get("commentColor")
+            .and_then(|v| v.as_str())
             .map(str::to_string),
         small_caps: formatting.get("smallCaps").and_then(|v| v.as_bool()),
         double_strike: formatting.get("doubleStrike").and_then(|v| v.as_bool()),

@@ -120,7 +120,7 @@ fn for_each_run_mut(blocks: &mut [Value], mut f: impl FnMut(&mut Value)) {
     }
 }
 
-fn attach_comment_id(run: &mut Value, id: &str) {
+pub(super) fn attach_comment_id(run: &mut Value, id: &str) {
     let mut ids: Vec<String> = run
         .get("commentIds")
         .and_then(|v| v.as_array())
@@ -140,7 +140,7 @@ fn attach_comment_id(run: &mut Value, id: &str) {
     }
 }
 
-fn remove_comment_anchor(run: &mut Value, id: &str) {
+pub(super) fn remove_comment_anchor(run: &mut Value, id: &str) {
     let remaining: Vec<String> = run
         .get("commentIds")
         .and_then(|v| v.as_array())

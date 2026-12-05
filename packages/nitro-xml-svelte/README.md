@@ -47,6 +47,7 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `onCommand` | `(e: CustomEvent<{ id: string; format: string }>) => void` | Every command dispatch (ribbon, shortcut, `execCommand`); receives the event itself, cancelable with `preventDefault()` |
 | `onHighlightClick` | `(detail: NitroHighlightClickDetail) => void` | A painted host highlight was clicked (`{ id, range }`) |
 | `onSlideShow` | `(detail: NitroSlideShowDetail) => void` | pptx only: a slide show started or ended |
+| `onCommentChange` | `(detail: NitroCommentChangeDetail) => void` | docx only: a comment was added, replied to, edited, resolved, reopened or deleted (`{ action, id, parentId? }`) |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
 | `onRequestEdit` | `(el: HTMLElement) => void` | `mode="view"` only: "Open in editor" was chosen. The element does nothing else; the host decides what editing means |
 | `class`, `style` | `string` | Applied to the host `<div>` |
@@ -61,6 +62,11 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `getSelection` | `() => Promise<NitroSelection \| null>` | |
 | `getContent` | `(opts?: NitroContentOptions) => Promise<NitroContent>` | Document as `schema: 1` data, with unsaved edits; read-only; rejects `no_document` |
 | `getRange` | `(address: string, opts?: NitroRangeOptions) => Promise<NitroRange>` | xlsx only; rejects `bad_range`, `unsupported` on docx/pptx |
+| `getComments` | `() => Promise<NitroComments>` | docx only: comment threads in document order; rejects `no_document`, `unsupported_format` on xlsx/pptx |
+| `addComment` | `(opts: NitroAddCommentOptions) => Promise<NitroComment>` | docx only, editable: comment on `range` or the selection; rejects `read_only`, `bad_argument`, `comment_bad_range` |
+| `replyComment` | `(id: string, text: string) => Promise<NitroCommentReply>` | docx only, editable; rejects `comment_not_found`, `read_only` |
+| `resolveComment` | `(id: string, done?: boolean) => Promise<NitroComment>` | docx only, editable: resolve (default) or reopen; rejects `comment_not_found`, `read_only` |
+| `deleteComment` | `(id: string) => Promise<void>` | docx only, editable: removes the comment, its replies and anchors; rejects `comment_not_found`, `read_only` |
 | `getRevisions` | `() => Promise<NitroRevisions>` | docx only: tracked changes as `schema: 1` data, in document order; works read-only; rejects `no_document`, `unsupported` on xlsx/pptx |
 | `acceptRevision` | `(id: string) => Promise<void>` | docx only: accept one change by `getRevisions()` id, one undo step; rejects `read_only`, `revision_not_found`, `revision_unresolvable`, `bad_argument` |
 | `rejectRevision` | `(id: string) => Promise<void>` | docx only: reject one change by id, one undo step; same rejections |

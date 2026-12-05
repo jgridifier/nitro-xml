@@ -23,6 +23,7 @@ mod borders;
 mod breaks;
 mod chart_host;
 mod chart_paint;
+pub mod comment_model;
 mod comments;
 mod default_styles;
 mod drawing;

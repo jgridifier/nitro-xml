@@ -106,6 +106,8 @@ export function attach(el) {
       (dlg.querySelector("input:checked") || bs[0]).focus();
     });
 
+  el._nxModal = modal; // the right-click menu's Row Height / Column Width prompts reuse it (xlsx-ctxmenu.js)
+
   /** The Insert / Delete question; resolves to the command id to run, or null when cancelled. */
   const ask = (kind) => {
     const choices = CHOICES[kind];

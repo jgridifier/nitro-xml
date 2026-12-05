@@ -1186,8 +1186,66 @@ export function attach(el) {
   });
   if (el._ch) chMo.observe(el._ch, { childList: true, subtree: true });
 
+  /**
+   * Right-click (#557): what is under the pointer, with the selection moved there first unless the target is already
+   * inside it (Excel's rule). Resolves once the engine has the selection; null off the grid or while a cell is edited.
+   * @returns {Promise<{area:"cell"|"row"|"col"|"corner",row:number,col:number}|null>}
+   */
+  async function contextTarget(clientX, clientY) {
+    if (isEditing() || !el.document) return null;
+    readGridMetrics();
+    const h = hitTestClient(clientX, clientY);
+    if (!h || h.vx < 0 || h.vy < 0 || h.vx > state.viewW || h.vy > state.viewH) return null;
+    const { area, row, col } = h;
+    const inside = state.ranges.some((rg) => {
+      if (area === "corner") return rg.kind === "all";
+      if (area === "col") return rg.r0 === 0 && rg.r1 === MAX_ROW && col >= rg.c0 && col <= rg.c1;
+      if (area === "row") return rg.c0 === 0 && rg.c1 === MAX_COL && row >= rg.r0 && row <= rg.r1;
+      return row >= rg.r0 && row <= rg.r1 && col >= rg.c0 && col <= rg.c1;
+    });
+    if (!inside) {
+      let rg;
+      let active = { row, col };
+      let anchor = { row, col };
+      if (area === "corner") {
+        rg = { r0: 0, c0: 0, r1: MAX_ROW, c1: MAX_COL, kind: "all" };
+        active = { row: 0, col: 0 };
+        anchor = { row: 0, col: 0 };
+      } else if (area === "col") {
+        rg = { r0: 0, c0: col, r1: MAX_ROW, c1: col, kind: "col" };
+        active = { row: rowAtPlaneY(state.scrollY + 1), col };
+        anchor = { row: 0, col };
+      } else if (area === "row") {
+        rg = { r0: row, c0: 0, r1: row, c1: MAX_COL, kind: "row" };
+        active = { row, col: colAtPlaneX(state.scrollX + 1) };
+        anchor = { row, col: 0 };
+      } else {
+        rg = expandForMerges({ r0: row, c0: col, r1: row, c1: col, kind: "cell" });
+      }
+      state.ranges = [rg];
+      state.active = active;
+      state.anchor = anchor;
+      state.anchors = [{ ...active }];
+      schedulePaint();
+      await syncSelectionToWorker();
+    }
+    return { area, row, col };
+  }
+
   const ctrlObj = {
     getRangeRefs: () => state.ranges.map(rangeRef),
+    contextTarget,
+    /** Screen box of the active cell's outline (where Shift+F10 opens a menu), or null. */
+    activeBox: () => {
+      for (const sel of [".nx-sel-active", ".xg-active", ".xg-outline"]) {
+        const a = sr.querySelector(sel);
+        const r = a && a.getBoundingClientRect();
+        if (r && r.width) return r;
+      }
+      return null;
+    },
+    /** Kind of the last range: cell | row | col | all. */
+    kind: () => state.ranges[state.ranges.length - 1].kind,
     anchorOf: (idx) => {
       const a = state.anchors[idx];
       if (a) return formatAddr(a.row, a.col);

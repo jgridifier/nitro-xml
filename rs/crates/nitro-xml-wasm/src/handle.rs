@@ -617,7 +617,7 @@ impl Handle {
             return Ok(serde_json::json!({ "headings": headings }).to_string());
         }
         // Tracked-change list for the Reviewing Pane and Previous/Next (#628); works read-only.
-        if op == "review-changes" {
+        if op == "review-changes" || op == "host-revisions" {
             let bytes = std::sync::Arc::clone(&self.bytes);
             let mut completed = false;
             if let Some(docx) = self.docx.as_mut() {
@@ -641,7 +641,54 @@ impl Handle {
                 .as_ref()
                 .map(|d| d.review_changes_json())
                 .unwrap_or_else(|| serde_json::json!([]));
+            if op == "host-revisions" {
+                // getRevisions() (#628): `schema: 1`, document order, works read-only.
+                if self.docx.is_none() {
+                    return Err(JsValue::from(OoxmlError::with_code(
+                        if self.xlsx.is_some() || self.pptx.is_some() {
+                            "unsupported"
+                        } else {
+                            "no_document"
+                        },
+                        "getRevisions() is only available on <nitro-docx> with a document open",
+                    )));
+                }
+                let n = changes.as_array().map_or(0, Vec::len);
+                return Ok(serde_json::json!({
+                    "schema": 1, "format": "docx", "count": n, "revisions": changes
+                })
+                .to_string());
+            }
             return Ok(serde_json::json!({ "changes": changes }).to_string());
+        }
+        // acceptRevision / rejectRevision / acceptAll / rejectAll (#628): validate and name the
+        // chrome command the loader then runs (one undo step, same path as the ribbon).
+        if op == "host-review-check" {
+            let p: serde_json::Value = serde_json::from_str(arg)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e.to_string())))?;
+            let err = |code: &'static str, m: String| JsValue::from(OoxmlError::with_code(code, m));
+            if self.docx.is_none() {
+                return Err(err(
+                    "unsupported",
+                    "Accept and Reject are only available on <nitro-docx>".into(),
+                ));
+            }
+            if self.editor.read_only() {
+                return Err(err(
+                    "read_only",
+                    "The document is read-only; set editable to accept or reject changes.".into(),
+                ));
+            }
+            let accept = p["action"] == "accept";
+            let id = p["id"].as_str();
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let docx = self.docx.as_mut().expect("checked");
+            docx.ensure_edit(&bytes)
+                .map_err(|e| err("open_failed", e))?;
+            let cmd = docx
+                .review_precheck(accept, id)
+                .map_err(|(code, m)| err(code, m))?;
+            return Ok(serde_json::json!({ "cmd": cmd }).to_string());
         }
         // Styles gallery (#928): quick paragraph styles from the catalog; `styles` is null when
         // there is no document or no catalog, so the loader keeps its static gallery items.
@@ -2994,6 +3041,28 @@ mod tests {
 
     fn host_json(h: &mut Handle, op: &str, arg: &str) -> serde_json::Value {
         serde_json::from_str(&h.shell_action(op, arg).expect(op)).expect("json")
+    }
+
+    #[test]
+    fn catches_host_revisions_hidden_while_read_only_or_check_naming_the_wrong_command() {
+        // Catches: getRevisions() needing an edit session (empty in a read-only embed), or acceptRevision(id) resolving a different id or the whole document (#628).
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/generated/docx/review_kinds.docx").to_vec(),
+        );
+        h.open_document("review_kinds.docx").expect("open");
+        let v = host_json(&mut h, "host-revisions", "");
+        assert_eq!(v["schema"], 1);
+        assert_eq!(v["count"], 6);
+        assert_eq!(v["revisions"][0]["id"], "1");
+        h.set_read_only(false);
+        let c = host_json(
+            &mut h,
+            "host-review-check",
+            r#"{"action":"accept","id":"3"}"#,
+        );
+        assert_eq!(c["cmd"], "review.accept-id=3");
+        let c = host_json(&mut h, "host-review-check", r#"{"action":"reject"}"#);
+        assert_eq!(c["cmd"], "review.reject-all");
     }
 
     #[test]

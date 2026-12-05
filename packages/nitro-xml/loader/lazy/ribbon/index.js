@@ -58,6 +58,7 @@ export function mountOffice(o) {
   const full = o.chrome !== false;
   const edit = !!o.edit;
   let reviewView = "all";
+  let reviewCount = 0;
   let reviewDoc = null;
   const tabsSpec = tabsFor(o.format, app.unit, edit);
   const qat = edit && full ? QAT.map((x, i) => ({ ...x, k: "q:" + i })) : [];
@@ -167,12 +168,22 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     const sc = el.localName === "nitro-docx" && op.startsWith("zoom-") ? el._r : null;
     const frac = sc && sc.scrollHeight > 0 ? (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight : null;
     if (op === "cmd" && /^review\.view-/.test(arg)) reviewView = arg.slice(12);
+    // Accept / Reject act on the change Previous / Next just selected: at a boundary between two adjacent
+    // changes the caret alone cannot say which one is meant.
+    const rs = el._rvSel;
+    if (op === "cmd" && rs && (arg === "review.accept" || arg === "review.reject") && el._nxSel && el._nxSel.text === rs.text) arg = `${arg}-id=${rs.id}`;
     // Fit needs the surface size; a document opened after the last resize event may not have it yet.
     if (sc && op.startsWith("zoom-fit") && el._d && el._v) {
       el._d.pushEvent({ kind: 6, time_ms: performance.now(), width: el._v.clientWidth, height: el._v.clientHeight, dpr: window.devicePixelRatio || 1 });
       await el._d.tick();
     }
     const r = await el.shellAction(op, arg || "");
+    if (op === "cmd" && /^review\.(accept|reject)/.test(arg)) {
+      el._rvSel = null;
+      // The next change slides into the resolved one's place: Next must land on it, not skip it.
+      if (Number.isInteger(el._rvAt)) el._rvAt -= 1;
+      await refreshReviewCount();
+    }
     if (frac != null) {
       await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
       sc.scrollTop = Math.max(0, frac * sc.scrollHeight - sc.clientHeight / 2);
@@ -221,6 +232,27 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       // A document swapped under the call is re-armed by its own signal; anything else is real.
       if (!/disposed/.test(String(e && e.message))) o.el._emitError && o.el._emitError(e);
     });
+  // Revision count on the Review tab: asked of the engine, never derived from the DOM.
+  let countBusy = false;
+  const refreshReviewCount = async () => {
+    if (o.format !== "docx" || countBusy || !o.el.document) return;
+    countBusy = true;
+    try {
+      const n = (await (await import("../docx-review.js")).listChanges(o.el)).length;
+      if (n !== reviewCount) {
+        reviewCount = n;
+        sync();
+      }
+    } catch (e) {
+      if (!/disposed/.test(String(e && e.message))) o.el._emitError && o.el._emitError(e);
+    } finally {
+      countBusy = false;
+    }
+  };
+  if (o.format === "docx") {
+    for (const ev of ["nitro-load", "nitro-parse-complete", "nitro-change", "nitro-track-changes"]) o.el.addEventListener(ev, () => void refreshReviewCount());
+    void refreshReviewCount();
+  }
   // Contextual tabs (Table Layout) show while the caret is in their context, and fall back to Home when it leaves.
   // The tab button only exists while its context holds, so tab counts and arrow-key order see no hidden tab.
   const setContext = (ctx, on) => {
@@ -279,6 +311,12 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
         dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
         on = !!m && m.getAttribute("aria-pressed") === "true";
+      } else if (it.rc) {
+        const text = reviewCount === 1 ? "1 change" : `${reviewCount} changes`;
+        const lab = b.querySelector("span");
+        if (lab && lab.textContent !== text) lab.textContent = text;
+        b.setAttribute("aria-label", `${text}. Show the Reviewing Pane`);
+        dis = false;
       } else if (it.rp) on = !($(".rev-pane")?.hidden ?? true);
       else if (it.tc) on = !!o.el._tc;
       else if (it.rv) on = it.rv === reviewView;
@@ -427,13 +465,13 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
         const presets = CF_PRESETS.filter((x) => !x.cf && !/^home\.cf-clear/.test(x.c)).map((x) => [x.c, x.l]);
         return void openCfDialog(root, m.cf, presets, (id) => act("cmd", id), opener);
       }
-      return void (m && act("cmd", m.c));
+      return void (m && (act("cmd", m.c), back(e)));
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.rs) return void stepReview(it.rs);
-      if (it.rp) return void toggleReviewPane();
+      if (it.rp || it.rc) return void toggleReviewPane();
       if (it.tc) return void ((o.el.trackChanges = !o.el.trackChanges), sync());
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();

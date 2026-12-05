@@ -61,6 +61,11 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `getSelection` | `() => Promise<NitroSelection \| null>` | |
 | `getContent` | `(opts?: NitroContentOptions) => Promise<NitroContent>` | Document as `schema: 1` data, with unsaved edits; read-only; rejects `no_document` |
 | `getRange` | `(address: string, opts?: NitroRangeOptions) => Promise<NitroRange>` | xlsx only; rejects `bad_range`, `unsupported` on docx/pptx |
+| `getRevisions` | `() => Promise<NitroRevisions>` | docx only: tracked changes as `schema: 1` data, in document order; works read-only; rejects `no_document`, `unsupported` on xlsx/pptx |
+| `acceptRevision` | `(id: string) => Promise<void>` | docx only: accept one change by `getRevisions()` id, one undo step; rejects `read_only`, `revision_not_found`, `revision_unresolvable`, `bad_argument` |
+| `rejectRevision` | `(id: string) => Promise<void>` | docx only: reject one change by id, one undo step; same rejections |
+| `acceptAll` | `() => Promise<void>` | docx only: accept every change, one undo step; rejects `no_revisions` when none |
+| `rejectAll` | `() => Promise<void>` | docx only: reject every change, one undo step; rejects `no_revisions` when none |
 | `getPosition` | `() => NitroPosition` | |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` | |
 | `reload` | `(bytes, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` | |

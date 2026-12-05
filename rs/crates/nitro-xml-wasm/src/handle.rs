@@ -640,6 +640,19 @@ impl Handle {
                 .unwrap_or_else(|| serde_json::json!([]));
             return Ok(serde_json::json!({ "changes": changes }).to_string());
         }
+        // Styles gallery (#928): quick paragraph styles from the catalog; `styles` is null when
+        // there is no document or no catalog, so the loader keeps its static gallery items.
+        if op == "quick-styles" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let styles = match self.docx.as_ref() {
+                Some(d) => d
+                    .quick_styles_json(bytes.as_ref())
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("quick_styles_failed", e)))?,
+                None => None,
+            };
+            let styles = styles.map_or(serde_json::Value::Null, serde_json::Value::Array);
+            return Ok(serde_json::json!({ "styles": styles }).to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
@@ -721,6 +734,24 @@ impl Handle {
             process_frame(self);
             return self.shell_action("ui", "");
         }
+        if op == "host-notes" {
+            // Speaker notes of the active slide for the notes pane (#541): `{slide, notes, edit}`.
+            // Read-only snapshot; never edits or changes the selection.
+            let Some(p) = self.pptx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "speaker notes exist only in presentations",
+                )));
+            };
+            let slide = p.active;
+            let notes = p
+                .notes_text(slide)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            return Ok(
+                serde_json::json!({ "slide": slide, "notes": notes.unwrap_or_default() })
+                    .to_string(),
+            );
+        }
         if op == "host-scroll" {
             let p: serde_json::Value =
                 serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -743,7 +774,9 @@ impl Handle {
         }
         // Pointer events flushed just before a selection read (copy, ui) must act first, as in
         // editorKey: Ctrl+V right after a click would otherwise paste at the old selection.
-        if matches!(op, "copy" | "ui" | "") && self.events.len() > 0 {
+        if matches!(op, "copy" | "ui" | "" | "zoom-fit-width" | "zoom-fit-page")
+            && self.events.len() > 0
+        {
             process_frame(self);
         }
         if op == "cmd" {
@@ -871,12 +904,25 @@ impl Handle {
                 pptx.set_presenting(*on);
                 result.reopen_paint = true;
             }
-            ShellAction::Sheet(_)
-            | ShellAction::NavNext
-            | ShellAction::NavPrev
-            | ShellAction::ZoomIn
-            | ShellAction::ZoomOut
-            | ShellAction::ZoomSet(_) => {}
+            ShellAction::ZoomFit(mode) => {
+                let Some(docx) = self.docx.as_mut() else {
+                    return Err(JsValue::from(OoxmlError::with_code(
+                        "unsupported_zoom_fit",
+                        format!("{op} is only supported for docx"),
+                    )));
+                };
+                let pct = docx
+                    .fit_zoom_pct(*mode)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("zoom_fit_unavailable", e)))?;
+                docx.fit = Some(*mode);
+                self.shell.set_zoom_exact(pct);
+            }
+            ShellAction::ZoomIn | ShellAction::ZoomOut | ShellAction::ZoomSet(_) => {
+                if let Some(docx) = self.docx.as_mut() {
+                    docx.fit = None;
+                }
+            }
+            ShellAction::Sheet(_) | ShellAction::NavNext | ShellAction::NavPrev => {}
             _ => {}
         }
         if let Some(idx) = result.navigate_sheet {
@@ -916,6 +962,7 @@ impl Handle {
                 ShellAction::ZoomIn
                     | ShellAction::ZoomOut
                     | ShellAction::ZoomSet(_)
+                    | ShellAction::ZoomFit(_)
                     | ShellAction::Sheet(_)
                     | ShellAction::NavNext
                     | ShellAction::NavPrev

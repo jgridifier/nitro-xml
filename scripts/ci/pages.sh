@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Assembles the Pages site into _site/:
-#   /             plan (docs/)
+#   /             landing page (docs/index.html); /plan/ is the project plan, /proposals.html the proposals
+#   /assets/      shared site.css + site.js (every page links ../assets/site.css)
 #   /demo/        live WASM demos (normal + embedded × xlsx/docx/pptx)
 #   /perf/        perf scoreboard dashboard (generated from perf/history.jsonl; #9)
 #   /benchmarks/  public benchmark report from history.jsonl (#495)
@@ -18,7 +19,8 @@ mkdir -p _site
 cp -R docs/. _site/
 
 # --- Live demos (not counted toward the loader brotli budget) ---
-bash "$ROOT/scripts/build-wasm.sh"
+# NITRO_PAGES_SKIP_WASM=1 reuses an existing packages/nitro-xml/pkg (local previews only).
+if [ -z "${NITRO_PAGES_SKIP_WASM:-}" ]; then bash "$ROOT/scripts/build-wasm.sh"; fi
 mkdir -p _site/demo
 # Demo sources (HTML/JS/CSS/samples). Do not vendor nitro-xml from a local tree.
 cp -R "$ROOT/demo/." "_site/demo/"

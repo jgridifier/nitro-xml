@@ -16,6 +16,7 @@ import { attachThumbDrag } from "./thumb-drag.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
+import { previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -72,7 +73,7 @@ export function mountOffice(o) {
   const style = document.createElement("style");
   style.textContent = CSS;
 
-  const testId = (x) => "ribbon-command-" + (x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
+  const testId = (x) => "ribbon-command-" + (x.tid || x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
   const btn = (x, size) =>
     `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m || x.cb ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
@@ -101,10 +102,10 @@ export function mountOffice(o) {
 </header>
 ${
   full
-    ? `<div role="region" aria-label="Ribbon"><div class="tabs"><button type="button" class="file" aria-haspopup="menu" aria-expanded="false">File</button>
+    ? `<div role="region" aria-label="Ribbon" class="rib"><div class="tabs"><button type="button" class="file" aria-haspopup="menu" aria-expanded="false">File</button>
 <div role="tablist" aria-label="Ribbon tabs" style="display:flex">${Object.keys(tabsSpec)
         .map((n, i) => `<button type="button" role="tab" id="ox-t-${n.replace(/\s+/g, "-")}" aria-controls="ox-p" aria-selected="${i === 0}" tabindex="${i ? -1 : 0}" data-t="${n}">${n}</button>`)
-        .join("")}</div><span class="grow"></span><button type="button" class="col" aria-label="Collapse the ribbon" aria-expanded="true" title="Collapse the ribbon">${svg("chevUp")}</button></div>
+        .join("")}</div><span class="grow"></span></div>
 <div class="fm" role="menu" hidden aria-label="File">
   <button type="button" role="menuitem" data-f="open">${svg("open")}Open…<small>Browse for a ${app.ext.split(",")[0]} file on your device</small></button>
   <button type="button" role="menuitem" data-f="sample">${svg("sample")}Open sample ${app.noun}<small>Load the built-in example ${app.noun}</small></button>
@@ -112,7 +113,7 @@ ${
   <button type="button" role="menuitem" data-f="close">${svg("close")}Close<small>Close this file</small></button>
 </div>
 <div class="dm" role="menu" hidden></div>
-<div class="rbn" id="ox-p" role="tabpanel" aria-labelledby="ox-t-Home"><div class="rbn-in" style="display:contents"></div></div></div>`
+<div class="rbn" id="ox-p" role="tabpanel" aria-labelledby="ox-t-Home"><div class="rbn-in" style="display:contents"></div></div><button type="button" class="col" aria-label="Collapse the ribbon" aria-expanded="true" title="Collapse the ribbon">${svg("chevUp")}</button></div>`
     : ""
 }
 <div class="body" role="main" aria-label="${esc(app.name)} document">
@@ -128,6 +129,7 @@ ${
     ? `<div class="sb"><span data-pos></span>${o.format === "docx" ? `<button type="button" class="wc" data-wc hidden aria-label="Word count"></button>` : ""}<span data-find></span><span data-track></span><span class="grow"></span>
 ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
 ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
+${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="status-notes" aria-pressed="false" disabled title="Show or hide the speaker notes pane">${svg("notes")}Notes</button>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
 <input type="range" min="10" max="400" step="10" value="100" aria-label="Zoom" />
 <button type="button" class="ib" data-z="zoom-in" aria-label="Zoom in" title="Zoom in">${svg("zoomIn")}</button>
@@ -153,11 +155,26 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
   // <body> where Ctrl+S and friends go nowhere; hand it back to the document after a pointer click (#771, #611).
   // Keyboard activation (detail 0) keeps focus on the control the user is driving.
   const back = (e) => e.detail > 0 && (host()._v || host()).focus({ preventScroll: true });
-  const act = (op, arg) => {
+  const act = async (op, arg) => {
+    const el = host();
+    if (!el.shellAction) return;
+    // Docx zoom keeps the viewport centre fixed: content height scales with zoom, so the
+    // centre's fractional position in the scroll height survives the repaint.
+    const sc = el.localName === "nitro-docx" && op.startsWith("zoom-") ? el._r : null;
+    const frac = sc && sc.scrollHeight > 0 ? (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight : null;
     if (op === "cmd" && /^review\.view-/.test(arg)) reviewView = arg.slice(12);
-    const r = host().shellAction && host().shellAction(op, arg || "");
+    // Fit needs the surface size; a document opened after the last resize event may not have it yet.
+    if (sc && op.startsWith("zoom-fit") && el._d && el._v) {
+      el._d.pushEvent({ kind: 6, time_ms: performance.now(), width: el._v.clientWidth, height: el._v.clientHeight, dpr: window.devicePixelRatio || 1 });
+      await el._d.tick();
+    }
+    const r = await el.shellAction(op, arg || "");
+    if (frac != null) {
+      await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+      sc.scrollTop = Math.max(0, frac * sc.scrollHeight - sc.clientHeight / 2);
+    }
     // xlsx: keep a ribbon / status-bar zoom as that sheet's zoomScale (saved when editable).
-    return o.format === "xlsx" && /^zoom-(in|out|set)$/.test(op) && r?.then ? r.then(() => host().shellAction("zoom-save", "")) : r;
+    return o.format === "xlsx" && /^zoom-(in|out|set)$/.test(op) ? (await el.shellAction("zoom-save", ""), r) : r;
   };
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
@@ -177,6 +194,16 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
   }
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
+  // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
+  let notes = null;
+  let notesLoad = null;
+  const notesBtn = o.format === "pptx" && full ? $("[data-nts]") : null;
+  const loadNotes = () =>
+    (notesLoad ||= import("../pptx-notes.js").then((m) => (notes = m.attachNotes({ root, el: o.el, stage, button: notesBtn, edit, onEdit: () => (track && track.touch(), sync()) }))));
+  notesBtn &&
+    notesBtn.addEventListener("click", () =>
+      loadNotes().then((n) => n.toggle()).catch((e) => o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: notes", e)),
+    );
   let io = null;
   let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
 
@@ -243,6 +270,10 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       r.hidden = !r.textContent;
     }
     for (const g of $$(".rg")) g.hidden = !g.querySelector(".rb:not([hidden]), .rd:not([hidden])");
+    if (notesBtn) {
+      notesBtn.disabled = !tb.length;
+      notes && notes.sync(at);
+    }
     $("[data-pos]").textContent = tb.length ? `${app.unit} ${at + 1} of ${tb.length}` : "";
     $("[data-track]").textContent = o.el._tc ? "Track Changes: On" : "";
     $("[data-find]").textContent = findOpen ? (q(".fs") || {}).textContent || "" : "";
@@ -531,11 +562,23 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     const p = $("#ox-p");
     p.setAttribute("aria-labelledby", "ox-t-" + name.replace(/\s+/g, "-"));
     $(".rbn-in").innerHTML = panel(name) + (edit || name !== "Home" ? "" : `<div class="rn" role="note">${svg("info")}<span><b>View only.</b> ${app.name} editing isn’t connected to the browser engine yet. <a href="./xlsx-full.html">Try the Excel demo</a> to edit.</span></div>`);
+    previewStyles($(".rbn-in"), byKey);
     p.hidden = false;
     $(".col").setAttribute("aria-expanded", "true");
     rove();
     sync();
   }
+  // Word's Styles gallery lists the document's quick styles from the engine (#928). The built-in
+  // tiles stay until the engine answers with a list; a failed read is reported on the element.
+  const styleGroup = o.format === "docx" && full ? tabsSpec.Home?.find((g) => g.g === "Styles") ?? null : null;
+  const staticStyleRows = styleGroup ? styleGroup.rows : null;
+  async function refreshStyleGallery() {
+    const list = await readQuickStyles(o.el);
+    styleGroup.rows = list && list.length ? quickStyleRows(list) : staticStyleRows;
+    for (const x of styleGroup.rows.flat()) byKey.set(x.k, x);
+    if ($("[role=tab][data-t][aria-selected=true]")?.dataset.t === "Home") selectTab("Home");
+  }
+  if (styleGroup) o.el.addEventListener("nitro-parse-complete", () => void refreshStyleGallery().catch((e) => o.el._emitError(e)));
   function collapse() {
     const p = $("#ox-p");
     p.hidden = !p.hidden;
@@ -919,6 +962,8 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
       // Delete, duplicate, undo and redo change the slide list the sorter's thumbnails were rendered from.
       if (op === "cmd" && view === "sorter" && arg !== "file.save") await refreshThumbs();
+      // Undo, redo and slide edits change the notes the pane shows.
+      if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;
     };
   }
@@ -1005,6 +1050,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
         setState("No changes", "clean");
         track.rebase();
       } else setState(status, status === "Read-only" ? "ro" : "");
+      notes && notes.refresh();
     },
     /** Hand the opened file to the thumbnail renderer (pptx pane). */
     opened(bytes, name) {
@@ -1038,6 +1084,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       io && io.disconnect();
       thumbSize && thumbSize.disconnect();
       thumbs && thumbs.stop();
+      notes && notes.destroy();
       removeEventListener("beforeunload", warn);
       root._ctrlFCleanup && root._ctrlFCleanup();
       navController && navController.destroy();

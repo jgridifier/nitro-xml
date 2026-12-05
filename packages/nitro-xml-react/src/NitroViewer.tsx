@@ -12,6 +12,20 @@ type NitroViewerError = Error & { code?: string; limit?: number; actual?: number
 
 export type NitroViewerMode = "embedded" | "full";
 
+export type NitroRibbonAddEntry = {
+  id: string;
+  label: string;
+  icon?: string;
+  tab?: string;
+  group?: string;
+  editing?: boolean;
+};
+
+export type NitroRibbonConfig = {
+  hide?: string[];
+  add?: NitroRibbonAddEntry[];
+};
+
 export type NitroViewerProps = {
   /** File bytes, Blob, File, or URL string. */
   file: ArrayBuffer | Uint8Array | Blob | File | string | null | undefined;
@@ -22,6 +36,11 @@ export type NitroViewerProps = {
   /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
   theme?: NitroTheme;
   mode?: NitroViewerMode;
+  /**
+   * Ribbon configuration (#590). `hide` removes built-in commands; `add` injects
+   * host buttons that fire `nitro-command`. Applied after every load.
+   */
+  ribbon?: NitroRibbonConfig | null;
   /** URL `file` only: headers for every request (or a per-request function). Changing it does not reopen. */
   headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
   /** URL `file` only: replaces `fetch` for every request. A throwing hook rejects with `code: "request_hook_failed"` and `cause`. */
@@ -46,6 +65,11 @@ export type NitroViewerProps = {
   onEdit?: (edit: NitroEditEvent) => void;
   /** Open, paint, and save failures, including typed security limits. */
   onError?: (error: Error & { code?: string; limit?: number; actual?: number; part?: string }) => void;
+  /**
+   * Fired for every command dispatch (ribbon click, shortcut, `execCommand`). Cancelable.
+   * `detail: { id: string, format: string }`. Call `e.preventDefault()` to stop built-ins.
+   */
+  onCommand?: (e: CustomEvent<{ id: string; format: string }>) => void;
   /** Fires only when the document's dirty state flips (`nitro-change`). */
   onDirtyChange?: (dirty: boolean) => void;
   /** Host-controlled link click (`nitro-hyperlink`). */
@@ -169,6 +193,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       editable = false,
       theme,
       mode = "embedded",
+      ribbon,
       headers,
       fetch: fetchHook,
       spellcheck,
@@ -181,6 +206,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       onChange,
       onEdit,
       onError,
+      onCommand,
       onDirtyChange,
       onHyperlink,
       onSpellAdd,
@@ -199,6 +225,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const onChangeRef = useRef(onChange);
     const onEditRef = useRef(onEdit);
     const onErrorRef = useRef(onError);
+    const onCommandRef = useRef(onCommand);
     const hookRef = useRef({ headers, fetch: fetchHook });
     hookRef.current = { headers, fetch: fetchHook };
     onEditRef.current = onEdit;
@@ -229,6 +256,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     onLoadRef.current = onLoad;
     onChangeRef.current = onChange;
     onErrorRef.current = onError;
+    onCommandRef.current = onCommand;
 
     useImperativeHandle(ref, () => {
       const live = <K extends keyof NitroEl>(name: K): NonNullable<NitroEl[K]> => {
@@ -341,6 +369,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         if (!cancelled && el) onLoadRef.current?.(el);
       };
       let onSave: ((ev: Event) => void) | null = null;
+      let onCmd: ((ev: Event) => void) | null = null;
       let onSpell: ((ev: Event) => void) | null = null;
       const onEditEv = (ev: Event) => onEditRef.current?.((ev as CustomEvent<NitroEditEvent>).detail);
       const onDirty = (ev: Event) =>
@@ -386,6 +415,10 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         // forcing block collapses the .v viewport to height 0 (#598).
         el.style.height = "100%";
         el.style.minHeight = "320px";
+        // Apply ribbon config before loadBuffer so the pre-load setter captures it.
+        if (ribbon != null) {
+          (el as HTMLElement & { ribbon?: NitroRibbonConfig | null }).ribbon = ribbon;
+        }
         wrap.replaceChildren(el);
         elRef.current = el;
 
@@ -393,7 +426,9 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           const detail = (ev as CustomEvent<Uint8Array>).detail;
           if (detail) onChangeRef.current?.(detail);
         };
+        onCmd = (ev: Event) => onCommandRef.current?.(ev as CustomEvent<{ id: string; format: string }>);
         el.addEventListener("nitro-save", onSave);
+        el.addEventListener("nitro-command", onCmd);
         el.addEventListener("nitro-edit", onEditEv);
         el.addEventListener("error", onFailure);
         el.addEventListener("nitro-change", onDirty);
@@ -435,6 +470,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           if (onSpell) el.removeEventListener("nitro-spell-add", onSpell);
         }
         if (el && onSave) el.removeEventListener("nitro-save", onSave);
+        if (el && onCmd) el.removeEventListener("nitro-command", onCmd);
         try {
           el?.remove();
         } catch {
@@ -444,6 +480,14 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         if (wrapRef.current) wrapRef.current.replaceChildren();
       };
     }, [file, fileName, mode]);
+
+    // Keep ribbon config in sync without remounting when it changes.
+    useEffect(() => {
+      const el = elRef.current as HTMLElement & { ribbon?: NitroRibbonConfig | null } | null;
+      if (!el) return;
+      el.ribbon = ribbon ?? null;
+    }, [ribbon]);
+
 
     return <div className={className} style={style} ref={wrapRef} />;
   },

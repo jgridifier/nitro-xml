@@ -73,7 +73,7 @@ metaKey: !!e.metaKey,
 });
 const p = (t) => (e) => {
 if (!this._d) return;
-const r = this._c.getBoundingClientRect();
+const r = this._pr();
 this._d.pushEvent({
 kind: EK.Pointer,
 time_ms: performance.now(),
@@ -128,7 +128,7 @@ t.addEventListener(
 (e) => {
 if (!this._d) return;
 this._wp && e.preventDefault();
-const r = this._c.getBoundingClientRect();
+const r = this._pr();
 this._d.pushEvent({
 kind: EK.Wheel,
 time_ms: performance.now(),
@@ -146,7 +146,8 @@ this._ro = new ResizeObserver(() => this._fit());
 this._ro.observe(this._v);
 }
 }
-_fit() {
+/** Report the surface size to the engine; `f` pushes it even when the canvas size is unchanged (a newly opened document). */
+_fit(f) {
 if (!this._d || this._openingPosition) return;
 const d = globalThis.devicePixelRatio || 1;
 const el = this._v === this ? this : this._v;
@@ -155,7 +156,7 @@ const h = el.clientHeight;
 if (!w || !h) return;
 const cw = Math.max(1, (w * d) | 0);
 const ch = Math.max(1, (h * d) | 0);
-if (this._c.width === cw && this._c.height === ch) return;
+if (!f && this._c.width === cw && this._c.height === ch) return;
 this._c.width = cw;
 this._c.height = ch;
 this._d.pushEvent({
@@ -166,6 +167,10 @@ height: h,
 dpr: d,
 });
 this._tick();
+}
+/** Box that pointer coordinates are measured from (the canvas; pptx overrides it with the slide). */
+_pr() {
+return this._c.getBoundingClientRect();
 }
 _tick() {
 if (this._openingPosition) return;

@@ -160,7 +160,16 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
   // <body> where Ctrl+S and friends go nowhere; hand it back to the document after a pointer click (#771, #611).
   // Keyboard activation (detail 0) keeps focus on the control the user is driving.
   const back = (e) => e.detail > 0 && (host()._v || host()).focus({ preventScroll: true });
-  const act = async (op, arg) => {
+  // A tab activation lands after a worker round trip, and the strip only shows it then. Sheet-bar edits wait on
+  // the latest one (`settled`), so `+` inserts beside the sheet the user picked (#684).
+  let sheetPick = Promise.resolve();
+  const act = (op, arg) => {
+    const p = actNow(op, arg);
+    // A failed activation is reported to its own caller; here it only has to have settled.
+    if (op === "sheet") sheetPick = p.then(() => {}, () => {});
+    return p;
+  };
+  const actNow = async (op, arg) => {
     const el = host();
     if (!el.shellAction) return;
     // Docx zoom keeps the viewport centre fixed: content height scales with zoom, so the
@@ -785,7 +794,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
   // observer re-fits it; here the overlay follows the tab row and the popups/rove state are refreshed.
   typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow(), ribbonPeek && renderRibbon())).observe(root);
   $(".sheets")?.addEventListener("scroll", sheetOverflow, { passive: true });
-  edit && full && o.format === "xlsx" && attachSheetTabs({ root, o, act, chrome: ch, onChange: () => (track && track.touch(), sync()) });
+  edit && full && o.format === "xlsx" && attachSheetTabs({ root, o, act, settled: () => sheetPick, chrome: ch, onChange: () => (track && track.touch(), sync()) });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
 
   // search box → the same find-open / find-query / find-next ops the Rust bar uses
@@ -883,11 +892,13 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     if (pl) pl.dataset.sig = "";
     sync();
   }
+  // Slides the viewer's chrome lists now (null while it lists none).
+  const slideCount = () => (ch() ? ch().querySelectorAll(".t button").length : 0) || null;
   // Reopen the thumbnail renderer on the current bytes (after a delete, duplicate, undo or redo).
   async function refreshThumbs() {
     const d = o.el._d;
     if (!thumbs || !d || !edit) return;
-    thumbs.start(await d.save(), docName);
+    thumbs.start(await d.save(), docName, slideCount());
     const pl = $(".pl");
     if (pl) pl.dataset.sig = "";
     sync();
@@ -1077,10 +1088,12 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     // The engine's chrome and the typed-cell path both mutate behind the element: re-check after an action.
     const shell = o.el.shellAction.bind(o.el);
     o.el.shellAction = async (op, arg) => {
+      const was = ch() ? ch().querySelectorAll(".t button").length : 0;
       const r = await shell(op, arg);
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
-      // Delete, duplicate, undo and redo change the slide list the sorter's thumbnails were rendered from.
-      if (op === "cmd" && view === "sorter" && arg !== "file.save") await refreshThumbs();
+      // New, delete, duplicate, undo and redo change the slide list the thumbnails were rendered from;
+      // in Normal view only a changed count matters (text edits are not re-rendered until the sorter opens).
+      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || (ch() ? ch().querySelectorAll(".t button").length : 0) !== was)) await refreshThumbs();
       // Undo, redo and slide edits change the notes the pane shows.
       if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;
@@ -1175,7 +1188,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     opened(bytes, name) {
       if (!thumbs) return;
       docName = name;
-      thumbs.start(bytes, name);
+      thumbs.start(bytes, name, slideCount());
       const pl = $(".pl");
       if (pl) {
         pl.dataset.sig = "";

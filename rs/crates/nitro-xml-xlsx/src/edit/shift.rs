@@ -205,6 +205,62 @@ fn plain_cell(token: &Token) -> bool {
         && !token.spill
 }
 
+/// True when a reference on `sheet` reaches into `area` but not wholly inside `band` across `axis`: a cell shift of
+/// that band could not move it, so a defined name holding it would stop matching the cells (#728).
+pub(crate) fn formula_straddles(
+    formula: &str,
+    formula_sheet: &str,
+    sheet: &str,
+    axis: Axis,
+    band: (i32, i32),
+    area: &CellRange,
+) -> bool {
+    let Ok(raw) = tokenize(formula) else {
+        return false;
+    };
+    let sheet = sheet.to_lowercase();
+    let own = formula_sheet.to_lowercase() == sheet;
+    for token in merge_spaced_areas(raw) {
+        let Some(reference) = token.reference.filter(|_| token.kind == TokenKind::Ref) else {
+            continue;
+        };
+        let applies = match &token.prefix {
+            Some(prefix) if prefix.book.is_none() => prefix.sheet.to_lowercase() == sheet,
+            Some(_) => false,
+            None => own,
+        };
+        if !applies {
+            continue;
+        }
+        let (s, e) = (reference.start, reference.end);
+        let (r0, r1) = (s.row.min(e.row), s.row.max(e.row));
+        let (c0, c1) = (s.col.min(e.col), s.col.max(e.col));
+        let (r0, r1) = if reference.kind == RefKind::Cols {
+            (0, MAX_ROW as i32)
+        } else {
+            (r0, r1)
+        };
+        let (c0, c1) = if reference.kind == RefKind::Rows {
+            (0, MAX_COL as i32)
+        } else {
+            (c0, c1)
+        };
+        let hits = r0 <= area.end.row as i32
+            && r1 >= area.start.row as i32
+            && c0 <= area.end.col as i32
+            && c1 >= area.start.col as i32;
+        let (a, b) = if axis == Axis::Row {
+            (c0, c1)
+        } else {
+            (r0, r1)
+        };
+        if hits && !(a >= band.0 && b <= band.1) {
+            return true;
+        }
+    }
+    false
+}
+
 /// A cell or area whose extent across `axis` (columns for a row shift) lies inside `band`.
 fn ref_in_band(reference: &RefSpec, axis: Axis, band: (i32, i32)) -> bool {
     if !matches!(reference.kind, RefKind::Cell | RefKind::Area) {

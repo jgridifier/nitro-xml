@@ -2337,6 +2337,10 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                if id.contains("-shift-") {
+                    xlsx.load_carried(&self.bytes)
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
+                }
                 let dispatched = xlsx.dispatch_chrome(id);
                 if id.starts_with("edit.select-") {
                     // Select row / column move the selection the shell reports to the loader.

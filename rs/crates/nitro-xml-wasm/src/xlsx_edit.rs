@@ -177,6 +177,14 @@ impl XlsxState {
         Ok(())
     }
 
+    /// Read the source file's tables and autofilter once, before the first Insert/Delete Cells shift checks them.
+    pub fn load_carried(&mut self, bytes: &[u8]) -> Result<(), String> {
+        match self.edit.as_mut() {
+            Some(edit) if edit.host().carried.is_none() => edit.host_mut().load_carried(bytes),
+            _ => Ok(()),
+        }
+    }
+
     /// Hand the file's tab colours to the edit host so Duplicate can inherit them.
     fn seed_tab_color_base(&mut self) {
         let base = self

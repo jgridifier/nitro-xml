@@ -98,11 +98,11 @@ const clickCell = async (page, c, r) => {
 	await page.mouse.click(p.x, p.y);
 	await sleep(page, 400);
 };
-/** Select D7:E8 from the keyboard. */
-async function selectBlock(page) {
+/** Extend the selection one cell right and down from the keyboard. */
+async function selectBlock(page, want = 'D7:E8') {
 	await page.keyboard.press('Shift+ArrowRight');
 	await page.keyboard.press('Shift+ArrowDown');
-	await until(page, async () => (await selection(page)) === 'D7:E8');
+	await until(page, async () => (await selection(page)) === want);
 	await sleep(page, 300);
 }
 const rowsOf = (tsv) => tsv.split('\n');
@@ -250,14 +250,15 @@ const CHECKS = [
 		// modal dialog with radios and a default, Escape not cancelling, a shift that moves the neighbouring columns, or an undo that takes two steps.
 		async fn(page) {
 			await start(page);
-			const sheet = await peek(page, 'A1:H14');
+			const sheet = await peek(page, 'A1:H28');
 			const L = (t) => t.split('\n').map((r) => r.split('\t'));
 			const before = L(sheet);
-			await selectBlock(page);
+			await clickCell(page, 3, 19);
+			await selectBlock(page, 'D20:E21');
 			await page.keyboard.press('Control+Minus');
 			await sleep(page, 500);
 			const d = await until(page, () => dialog(page), 3000);
-			if (!d) return 'Ctrl+- on D7:E8 opened no dialog';
+			if (!d) return 'Ctrl+- on D20:E21 opened no dialog';
 			if (d.role !== 'dialog' || d.modal !== 'true' || !d.labelledBy) return `dialog is not a labelled modal: ${JSON.stringify(d)}`;
 			if (d.title !== 'Delete') return `dialog title "${d.title}"`;
 			const labels = d.radios.map((r) => r.label).join('|');
@@ -266,32 +267,32 @@ const CHECKS = [
 			if (!d.focusInside) return 'focus did not move into the dialog';
 			await page.keyboard.press('Escape');
 			if (await until(page, async () => !(await dialog(page)), 2000) !== true) return 'Escape did not close the dialog';
-			if ((await peek(page, 'A1:H14')) !== sheet) return 'Escape changed the sheet';
+			if ((await peek(page, 'A1:H28')) !== sheet) return 'Escape changed the sheet';
 			await page.keyboard.press('Control+Minus');
 			await sleep(page, 500);
 			await until(page, () => dialog(page), 3000);
 			await chooseRadio(page, 'Shift cells up');
 			await pressButton(page, 'OK');
-			const after = await until(page, async () => { const a = L(await peek(page, 'A1:H14')); return a[6][3] === before[8][3] ? a : null; }, 3000);
-			if (!after) return `Shift cells up did not pull D9 into D7 (D7:E10 now ${JSON.stringify(await peek(page, 'D7:E10'))}, selection ${await selection(page)})`;
-			if (after[6][4] !== before[8][4] || after[7][3] !== before[9][3] || after[7][4] !== before[9][4]) return 'the E column or the second row did not shift up';
-			for (const r of [0, 5, 6, 7, 11]) if (after[r][2] !== before[r][2] || after[r][5] !== before[r][5]) return `columns C and F moved in row ${r + 1}`;
-			if (await selection(page) !== 'D7:E8') return `selection became ${await selection(page)}`;
+			const after = await until(page, async () => { const a = L(await peek(page, 'A1:H28')); return a[19][3] === before[21][3] ? a : null; }, 3000);
+			if (!after) return `Shift cells up did not pull D22 into D20 (D20:E23 now ${JSON.stringify(await peek(page, 'D20:E23'))}, selection ${await selection(page)})`;
+			if (after[19][4] !== before[21][4] || after[20][3] !== before[22][3] || after[20][4] !== before[22][4]) return 'the E column or the second row did not shift up';
+			for (const r of [0, 5, 18, 19, 20, 24]) if (after[r][2] !== before[r][2] || after[r][5] !== before[r][5]) return `columns C and F moved in row ${r + 1}`;
+			if (await selection(page) !== 'D20:E21') return `selection became ${await selection(page)}`;
 			await page.keyboard.press('Control+z');
 			await sleep(page, 500);
-			if (!(await until(page, async () => (await peek(page, 'A1:H14')) === sheet, 3000))) return 'one Ctrl+Z did not undo the shift up';
+			if (!(await until(page, async () => (await peek(page, 'A1:H28')) === sheet, 3000))) return 'one Ctrl+Z did not undo the shift up';
 			await page.keyboard.press('Control+Minus');
 			await sleep(page, 500);
 			const again = await until(page, () => dialog(page), 3000);
 			if (!again || !again.radios[1].checked) return 'the dialog did not remember the last choice (Shift cells up)';
 			await chooseRadio(page, 'Shift cells left');
 			await pressButton(page, 'OK');
-			const left = await until(page, async () => { const a = L(await peek(page, 'A1:H14')); return a[6][3] === before[6][5] ? a : null; }, 3000);
-			if (!left) return 'Shift cells left did not pull F7 into D7';
-			if (left[8][3] !== before[8][3] || left[6][2] !== before[6][2]) return 'Shift cells left moved cells outside rows 7-8 or left of D';
+			const left = await until(page, async () => { const a = L(await peek(page, 'A1:H28')); return a[19][3] === before[19][5] ? a : null; }, 3000);
+			if (!left) return 'Shift cells left did not pull F20 into D20';
+			if (left[21][3] !== before[21][3] || left[19][2] !== before[19][2]) return 'Shift cells left moved cells outside rows 20-21 or left of D';
 			await page.keyboard.press('Control+z');
 			await sleep(page, 500);
-			if (!(await until(page, async () => (await peek(page, 'A1:H14')) === sheet, 3000))) return 'one Ctrl+Z did not undo the shift left';
+			if (!(await until(page, async () => (await peek(page, 'A1:H28')) === sheet, 3000))) return 'one Ctrl+Z did not undo the shift left';
 			return null;
 		},
 	},
@@ -301,50 +302,80 @@ const CHECKS = [
 		// neighbouring columns or rows, the opened cells not being empty, entire row / column in the dialog acting on the wrong line, or more than one undo step.
 		async fn(page) {
 			await start(page);
-			const sheet = await peek(page, 'A1:H14');
+			const sheet = await peek(page, 'A1:H28');
 			const L = (t) => t.split('\n').map((r) => r.split('\t'));
 			const before = L(sheet);
-			await selectBlock(page);
+			await clickCell(page, 3, 19);
+			await selectBlock(page, 'D20:E21');
 			await page.keyboard.press('Control+Shift+Equal');
 			await sleep(page, 500);
 			const d = await until(page, () => dialog(page), 3000);
-			if (!d) return 'Ctrl+Shift+= on D7:E8 opened no dialog';
+			if (!d) return 'Ctrl+Shift+= on D20:E21 opened no dialog';
 			if (d.title !== 'Insert') return `dialog title "${d.title}"`;
 			const labels = d.radios.map((r) => r.label).join('|');
 			if (labels !== 'Shift cells right|Shift cells down|Entire row|Entire column') return `insert options: ${labels}`;
 			await chooseRadio(page, 'Shift cells down');
 			await pressButton(page, 'OK');
-			const down = await until(page, async () => { const a = L(await peek(page, 'A1:H14')); return a[8][3] === before[6][3] ? a : null; }, 3000);
-			if (!down) return 'Shift cells down did not push D7 to D9';
-			if (down[6][3] !== '' || down[6][4] !== '' || down[7][3] !== '' || down[7][4] !== '') return 'the inserted cells D7:E8 are not empty';
-			if (down[9][4] !== before[7][4]) return 'E8 did not move to E10';
-			for (const r of [0, 5, 6, 7, 8, 12]) if (down[r][2] !== before[r][2] || down[r][5] !== before[r][5]) return `columns C and F moved in row ${r + 1}`;
+			const down = await until(page, async () => { const a = L(await peek(page, 'A1:H28')); return a[21][3] === before[19][3] ? a : null; }, 3000);
+			if (!down) return 'Shift cells down did not push D20 to D22';
+			if (down[19][3] !== '' || down[19][4] !== '' || down[20][3] !== '' || down[20][4] !== '') return 'the inserted cells D20:E21 are not empty';
+			if (down[22][4] !== before[20][4]) return 'E21 did not move to E23';
+			for (const r of [0, 5, 18, 19, 20, 21, 25]) if (down[r][2] !== before[r][2] || down[r][5] !== before[r][5]) return `columns C and F moved in row ${r + 1}`;
 			await page.keyboard.press('Control+z');
 			await sleep(page, 500);
-			if (!(await until(page, async () => (await peek(page, 'A1:H14')) === sheet, 3000))) return 'one Ctrl+Z did not undo the shift down';
+			if (!(await until(page, async () => (await peek(page, 'A1:H28')) === sheet, 3000))) return 'one Ctrl+Z did not undo the shift down';
 			await page.keyboard.press('Control+Shift+Equal');
 			await sleep(page, 500);
 			await until(page, () => dialog(page), 3000);
 			await chooseRadio(page, 'Shift cells right');
 			await pressButton(page, 'OK');
-			const right = await until(page, async () => { const a = L(await peek(page, 'A1:H14')); return a[6][5] === before[6][3] ? a : null; }, 3000);
-			if (!right) return 'Shift cells right did not push D7 to F7';
-			if (right[6][3] !== '' || right[7][4] !== '') return 'the inserted cells are not empty';
-			if (right[8][3] !== before[8][3] || right[5][3] !== before[5][3]) return 'Shift cells right moved cells outside rows 7-8';
+			const right = await until(page, async () => { const a = L(await peek(page, 'A1:H28')); return a[19][5] === before[19][3] ? a : null; }, 3000);
+			if (!right) return 'Shift cells right did not push D20 to F20';
+			if (right[19][3] !== '' || right[20][4] !== '') return 'the inserted cells are not empty';
+			if (right[21][3] !== before[21][3] || right[18][3] !== before[18][3]) return 'Shift cells right moved cells outside rows 20-21';
 			await page.keyboard.press('Control+z');
 			await sleep(page, 500);
-			if (!(await until(page, async () => (await peek(page, 'A1:H14')) === sheet, 3000))) return 'one Ctrl+Z did not undo the shift right';
+			if (!(await until(page, async () => (await peek(page, 'A1:H28')) === sheet, 3000))) return 'one Ctrl+Z did not undo the shift right';
 			await page.keyboard.press('Control+Shift+Equal');
 			await sleep(page, 500);
 			await until(page, () => dialog(page), 3000);
 			await chooseRadio(page, 'Entire column');
 			await pressButton(page, 'OK');
-			const col = await until(page, async () => { const a = L(await peek(page, 'A1:H14')); return a[0][5] === before[0][3] ? a : null; }, 3000);
+			const col = await until(page, async () => { const a = L(await peek(page, 'A1:H28')); return a[13][5] === before[13][3] ? a : null; }, 3000);
 			if (!col) return 'Entire column did not insert columns D:E';
-			if (col[0][3] !== '' || col[0][4] !== '') return 'the inserted columns are not empty';
+			if (col[13][3] !== '' || col[13][4] !== '') return 'the inserted columns are not empty';
 			await page.keyboard.press('Control+z');
 			await sleep(page, 500);
-			if (!(await until(page, async () => (await peek(page, 'A1:H14')) === sheet, 3000))) return 'one Ctrl+Z did not undo the column insert';
+			if (!(await until(page, async () => (await peek(page, 'A1:H28')) === sheet, 3000))) return 'one Ctrl+Z did not undo the column insert';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.kb-refused-shift-shows-a-message-and-changes-nothing',
+		// Catches: a refused Insert Cells (a filled cell would be pushed off the sheet) failing silently, throwing an unhandled
+		// error, or leaving the sheet half shifted; the message box must name the reason and OK must return to the grid.
+		async fn(page) {
+			await start(page);
+			await inEl(page, 'xlsx', (el) => el._d.applyEdit(JSON.stringify({ command: 'setCellInput', sheet: 0, row: 1048575, col: 0, text: 'last' })));
+			await clickCell(page, 0, 0);
+			const sheet = await peek(page, 'A1:H14');
+			const last = await peek(page, 'A1048576');
+			await page.keyboard.press('Control+Shift+Equal');
+			await until(page, () => dialog(page), 3000);
+			await chooseRadio(page, 'Shift cells down');
+			await pressButton(page, 'OK');
+			const box = await until(page, () => inEl(page, 'xlsx', (el, sr) => {
+				const d = sr.querySelector('.nx-cs-dlg[role=alertdialog]');
+				return d ? { title: d.querySelector('h2').textContent, text: d.textContent, focusInside: d.contains(sr.activeElement) } : null;
+			}), 3000);
+			if (!box) return 'a refused Insert showed no message box';
+			if (!/pushed off the sheet/.test(box.text)) return `message does not give the reason: ${box.text}`;
+			if (!box.focusInside) return 'focus is not in the message box';
+			await pressButton(page, 'OK');
+			if ((await until(page, async () => !(await inEl(page, 'xlsx', (el, sr) => !!sr.querySelector('.nx-cs-dlg'))), 2000)) !== true) return 'OK did not close the message box';
+			if ((await peek(page, 'A1:H14')) !== sheet || (await peek(page, 'A1048576')) !== last) return 'the refused insert changed the sheet';
+			await page.keyboard.press('ArrowDown');
+			if (!(await until(page, async () => (await nameBox(page)) === 'A2', 3000))) return `after the message box the keyboard did not return to the grid (name box "${await nameBox(page)}")`;
 			return null;
 		},
 	},

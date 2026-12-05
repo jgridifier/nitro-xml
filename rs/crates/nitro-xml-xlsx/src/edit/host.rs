@@ -63,11 +63,21 @@ pub struct XlsxHost {
     pub sheet_renames: Vec<(String, String)>,
     /// Tab colours as read from the file (`RRGGBB`, by sheet id): Duplicate inherits them.
     pub tab_color_base: BTreeMap<u32, String>,
+    /// Table and autofilter ranges per sheet index, read from the source package (they are copied, not modelled).
+    /// A cell shift refuses to move cells under them. See [`super::carried`].
+    /// `None` until [`Self::load_carried`] reads them (it re-reads the sheet parts, so it waits for the first cell shift).
+    pub carried: Option<BTreeMap<u32, Vec<super::carried::Carried>>>,
     /// Parsed references per formula text, for the stale scan.
     ref_cache: crate::write::RefCache,
 }
 
 impl XlsxHost {
+    /// Read the table / autofilter ranges from the source package; a cell shift needs them.
+    pub fn load_carried(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.carried = Some(super::carried::scan(bytes, &self.sheets)?);
+        Ok(())
+    }
+
     /// Load every worksheet so cell edits can address any sheet index.
     pub fn open(bytes: &[u8]) -> Result<Self, String> {
         let workbook = load_workbook_meta(bytes)?;
@@ -127,6 +137,7 @@ impl XlsxHost {
             tab_color_edits: BTreeMap::new(),
             sheet_renames: Vec::new(),
             tab_color_base: BTreeMap::new(),
+            carried: None,
             ref_cache: Default::default(),
         })
     }
@@ -157,6 +168,7 @@ impl XlsxHost {
             tab_color_edits: BTreeMap::new(),
             sheet_renames: Vec::new(),
             tab_color_base: BTreeMap::new(),
+            carried: None,
             ref_cache: Default::default(),
         })
     }

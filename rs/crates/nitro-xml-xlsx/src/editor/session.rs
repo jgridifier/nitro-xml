@@ -826,6 +826,7 @@ mod tests {
         // Catches: Insert/Delete Cells (shift down/up) moving the neighbouring columns, taking more than one undo step, or not surviving a save and reopen.
         let bytes = cells_1k();
         let mut session = EditorSession::open(&bytes).expect("open");
+        session.host_mut().load_carried(&bytes).expect("carried");
         let at = |s: &EditorSession, r: u32, c: u32| s.input_text(0, r, c);
         let (a1, a2, b1, b2) = (
             at(&session, 0, 0),

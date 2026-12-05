@@ -6,10 +6,13 @@
 //! the row heights and the column widths stay put. Whole rows and columns go through
 //! [`super::shift`] instead.
 //!
-//! Moved with the cells: values, formulas, styles, hyperlinks, comments, data validations and merges that
-//! lie wholly inside the band. Formulas anywhere (every sheet, defined names, hyperlink locations)
-//! follow a reference that lies wholly inside the band.
-//! TODO(#728): conditional-format ranges, drawings, tables, auto-filter and print area are not moved.
+//! Moved with the cells: values, formulas, styles and merges that lie wholly inside the band. Formulas anywhere
+//! (every sheet, defined names, hyperlink locations) follow a reference that lies wholly inside the band.
+//!
+//! Refused, with a message naming the object (see [`refuse_objects`]): a shift whose moved cells or the cells it
+//! pushes reach a table, the autofilter, a conditional format, a data validation, a hyperlink, a comment, a drawing,
+//! or a defined name / print area that straddles the band. Those are copied from the source part on save, so moving
+//! cells under them would leave the file out of step with its cells.
 
 use std::collections::HashSet;
 
@@ -20,9 +23,9 @@ use crate::model::{ActiveWorksheet, CellRange, DumpCell};
 
 use super::host::XlsxHost;
 use super::shift::{
-    arg_u32, blank_styled, cell_blocks_insert, host_mut, point_in_range, pushed_off,
-    ranges_intersect, rewrite_formulas_in, sheet_err, shift_address, shift_index, shift_range,
-    Axis, AxisShift, ShiftSpec,
+    arg_u32, blank_styled, cell_blocks_insert, formula_straddles, host_mut, point_in_range,
+    pushed_off, ranges_intersect, rewrite_formulas_in, sheet_err, shift_index, shift_range, Axis,
+    AxisShift, ShiftSpec,
 };
 
 /// Which way the neighbouring cells move.
@@ -112,6 +115,8 @@ fn in_band(range: &CellRange, axis: Axis, band: (u32, u32)) -> bool {
 }
 
 fn validate(
+    host: &XlsxHost,
+    sheet_index: u32,
     sheet: &ActiveWorksheet,
     range: &CellRange,
     shift: &AxisShift,
@@ -119,6 +124,7 @@ fn validate(
 ) -> Result<(), EditError> {
     let axis = shift.axis;
     let area = affected_area(range, axis);
+    refuse_objects(host, sheet_index, &area, shift, band)?;
     let count = shift.count.unsigned_abs();
     let (line, _) = spans(range, axis);
     let max = if axis == Axis::Row { MAX_ROW } else { MAX_COL };
@@ -148,6 +154,120 @@ fn validate(
             return Err(refuse(
                 "You can't do that to a merged cell. Unmerge the cells first.",
             ));
+        }
+    }
+    Ok(())
+}
+
+fn drawing_range(anchor: &crate::model::DrawingAnchor) -> CellRange {
+    let to = anchor.to.as_ref().unwrap_or(&anchor.from);
+    CellRange {
+        start: crate::model::CellAddress {
+            row: anchor.from.row.min(to.row),
+            col: anchor.from.col.min(to.col),
+        },
+        end: crate::model::CellAddress {
+            row: anchor.from.row.max(to.row),
+            col: anchor.from.col.max(to.col),
+        },
+    }
+}
+
+/// Everything the writer copies from the source part (or a defined name that cannot follow) is not moved by a cell
+/// shift, so a shift that reaches it is refused rather than leaving the file out of step with its cells.
+fn refuse_objects(
+    host: &XlsxHost,
+    sheet_index: u32,
+    area: &CellRange,
+    shift: &AxisShift,
+    band: (u32, u32),
+) -> Result<(), EditError> {
+    let sheet = host.sheet(sheet_index).map_err(sheet_err)?;
+    let verb = if shift.count > 0 { "insert" } else { "delete" };
+    let no = |what: String| {
+        refuse(&format!(
+            "You can't {verb} cells here: the cells that would move are part of {what}. Move or remove it first."
+        ))
+    };
+    let carried = host
+        .carried
+        .as_ref()
+        .ok_or_else(|| refuse("The tables and autofilter of the source file were not read."))?;
+    for c in carried.get(&sheet_index).into_iter().flatten() {
+        if ranges_intersect(&c.range, area) {
+            return Err(no(format!("a {}", c.describe())));
+        }
+    }
+    if let Some(cf) = sheet
+        .conditional_formats
+        .iter()
+        .find(|cf| cf.ranges.iter().any(|r| ranges_intersect(r, area)))
+    {
+        let at = cf
+            .ranges
+            .iter()
+            .map(crate::address::format_range)
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Err(no(format!("a conditional format ({at})")));
+    }
+    if let Some(dv) = sheet
+        .data_validations
+        .iter()
+        .find(|dv| dv.ranges.iter().any(|r| ranges_intersect(r, area)))
+    {
+        let at = dv
+            .ranges
+            .iter()
+            .map(crate::address::format_range)
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Err(no(format!("a data validation ({at})")));
+    }
+    if let Some(link) = sheet
+        .hyperlinks
+        .iter()
+        .find(|h| ranges_intersect(&h.range, area))
+    {
+        return Err(no(format!(
+            "a hyperlink ({})",
+            crate::address::format_range(&link.range)
+        )));
+    }
+    if let Some(at) = sheet
+        .comment_addresses
+        .iter()
+        .find(|a| point_in_range(a.row, a.col, area))
+    {
+        return Err(no(format!(
+            "a comment ({})",
+            crate::address::format_address(at)
+        )));
+    }
+    if let Some(d) = sheet
+        .drawings
+        .iter()
+        .find(|d| ranges_intersect(&drawing_range(d.anchor()), area))
+    {
+        return Err(no(format!(
+            "a chart, picture or shape ({})",
+            crate::address::format_range(&drawing_range(d.anchor()))
+        )));
+    }
+    let band = (band.0 as i32, band.1 as i32);
+    let names: Vec<String> = host.sheets.iter().map(|s| s.name.clone()).collect();
+    for defined in &host.workbook.defined_names {
+        let home = defined
+            .local_sheet
+            .and_then(|i| names.get(i as usize))
+            .map_or("", String::as_str);
+        if formula_straddles(&defined.formula, home, &sheet.name, shift.axis, band, area) {
+            let kind = if defined.name.ends_with("Print_Area") {
+                "the print area"
+            } else {
+                "the name"
+            };
+            return Err(no(format!("{kind} {} ({})", defined.name, defined.formula)));
         }
     }
     Ok(())
@@ -231,41 +351,6 @@ fn move_markup(sheet: &mut ActiveWorksheet, shift: &AxisShift, band: (u32, u32))
         .filter_map(&mut keep)
         .filter(|m| !super::shift::single_cell(m))
         .collect();
-    sheet.hyperlinks = sheet
-        .hyperlinks
-        .iter()
-        .filter_map(|link| {
-            keep(&link.range).map(|range| {
-                let mut next = link.clone();
-                next.range = range;
-                next
-            })
-        })
-        .collect();
-    sheet.data_validations = sheet
-        .data_validations
-        .iter()
-        .filter_map(|rule| {
-            let ranges: Vec<CellRange> = rule.ranges.iter().filter_map(&mut keep).collect();
-            (!ranges.is_empty()).then(|| {
-                let mut next = rule.clone();
-                next.ranges = ranges;
-                next
-            })
-        })
-        .collect();
-    sheet.comment_addresses = sheet
-        .comment_addresses
-        .iter()
-        .filter_map(|address| {
-            let x = across(address.row, address.col, axis);
-            if x < band.0 || x > band.1 {
-                Some(*address)
-            } else {
-                shift_address(*address, shift)
-            }
-        })
-        .collect();
 }
 
 /// Insert (`insert`) or delete the cells of `range`, moving their neighbours `how`.
@@ -286,6 +371,8 @@ pub fn shift_cell_block(
     };
     let sheet_name = host.sheet(sheet_index).map_err(sheet_err)?.name.clone();
     validate(
+        host,
+        sheet_index,
         host.sheet(sheet_index).map_err(sheet_err)?,
         range,
         &shift,
@@ -348,6 +435,14 @@ mod tests {
         assert!(n > 0);
         // Start from a clean block so the assertions read the cells written here.
         host.sheet_mut(0).expect("sheet").replace_cells(Vec::new());
+        host.carried = Some(Default::default());
+        let blank = host.sheet_mut(0).expect("sheet");
+        blank.conditional_formats.clear();
+        blank.data_validations.clear();
+        blank.hyperlinks.clear();
+        blank.comment_addresses.clear();
+        blank.drawings.clear();
+        blank.merges.clear();
         for (at, text) in cells {
             let a = parse_range(at).expect("addr").start;
             write_input(&mut host, 0, a.row, a.col, text).expect("write");
@@ -419,6 +514,171 @@ mod tests {
         assert!(
             text(&host, "A1048576").is_some(),
             "the refused edit changed nothing"
+        );
+    }
+
+    fn refused(host: &mut XlsxHost, sheet: u32, at: &str, how: CellShift, insert: bool) -> String {
+        let range = parse_range(at).expect("range");
+        match shift_cell_block(host, sheet, &range, how, insert) {
+            Err(EditError::Other { message }) => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    fn fixture(rel: &str) -> Vec<u8> {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures")
+            .join(rel);
+        std::fs::read(path).expect("fixture")
+    }
+
+    #[test]
+    fn catches_shift_cells_moving_under_a_table_or_the_autofilter() {
+        // Catches: Insert/Delete Cells moving cells under a table or autofilter (copied from the source), leaving a table that no longer matches its cells (Excel offers to repair the file).
+        let bytes = fixture("real/xlsx/poi-DataTableCities.xlsx");
+        let mut host = XlsxHost::open(&bytes).expect("open");
+        host.load_carried(&bytes).expect("carried");
+        let sheet = *host
+            .carried
+            .as_ref()
+            .expect("loaded")
+            .keys()
+            .next()
+            .expect("a sheet with a table");
+        let before = host.sheet(sheet).expect("sheet").cells.clone();
+        let msg = refused(&mut host, sheet, "C3", CellShift::Down, true);
+        assert!(msg.contains("table \"BigCity\""), "{msg}");
+        assert!(
+            refused(&mut host, sheet, "C5", CellShift::Up, false).contains("BigCity"),
+            "deleting inside the table"
+        );
+        assert!(
+            refused(&mut host, sheet, "A3:C3", CellShift::Right, true).contains("table"),
+            "a row shift that reaches the table"
+        );
+        assert_eq!(
+            host.sheet(sheet).expect("sheet").cells,
+            before,
+            "a refusal changes nothing"
+        );
+        let below = parse_range("C30").expect("range");
+        shift_cell_block(&mut host, sheet, &below, CellShift::Up, false)
+            .expect("below the table nothing is under it");
+        let bytes = fixture("upstream/xlsx/2f38830758e8_openpyxl-features.xlsx");
+        let mut host = XlsxHost::open(&bytes).expect("open");
+        host.load_carried(&bytes).expect("carried");
+        let sheet = host
+            .carried
+            .as_ref()
+            .expect("loaded")
+            .iter()
+            .find(|(_, v)| v.iter().any(|c| c.what == "autofilter"))
+            .map(|(k, _)| *k)
+            .expect("a sheet with an autofilter");
+        assert!(
+            refused(&mut host, sheet, "A2", CellShift::Down, true).contains("autofilter (A1:B10)")
+        );
+    }
+
+    #[test]
+    fn catches_shift_cells_refusing_without_knowing_the_tables() {
+        // Catches: a shift run before the tables and autofilter were read silently skipping that check.
+        let mut host = host_with(&[("A1", "1")]);
+        host.carried = None;
+        assert!(refused(&mut host, 0, "A1", CellShift::Down, true).contains("were not read"));
+    }
+
+    #[test]
+    fn catches_shift_cells_moving_under_carried_markup_or_straddling_names() {
+        // Catches: Insert/Delete Cells leaving a conditional format, data validation, hyperlink, comment, drawing or defined name (print area) behind that no longer matches its cells.
+        use crate::model::{
+            CellAddress, ConditionalFormat, DataValidation, DefinedName, DrawingAnchor,
+            DrawingMarker, DrawingObject, HyperlinkInfo,
+        };
+        let rng = |t: &str| parse_range(t).expect("range");
+        let base = || host_with(&[("A1", "1")]);
+        let mut h = base();
+        h.sheet_mut(0)
+            .expect("s")
+            .conditional_formats
+            .push(ConditionalFormat {
+                ranges: vec![rng("B5:B9")],
+                rules: vec![],
+            });
+        assert!(
+            refused(&mut h, 0, "B2", CellShift::Down, true).contains("conditional format (B5:B9)")
+        );
+        assert!(
+            shift_cell_block(&mut h, 0, &rng("C2"), CellShift::Down, true).is_ok(),
+            "another column is free"
+        );
+        let mut h = base();
+        h.sheet_mut(0)
+            .expect("s")
+            .data_validations
+            .push(DataValidation {
+                ranges: vec![rng("B5:B9")],
+                ..Default::default()
+            });
+        assert!(refused(&mut h, 0, "B2", CellShift::Down, true).contains("data validation (B5:B9)"));
+        let mut h = base();
+        h.sheet_mut(0).expect("s").hyperlinks.push(HyperlinkInfo {
+            range: rng("B5"),
+            tooltip: None,
+            target: None,
+            location: None,
+        });
+        assert!(refused(&mut h, 0, "B2", CellShift::Down, true).contains("hyperlink (B5)"));
+        let mut h = base();
+        h.sheet_mut(0)
+            .expect("s")
+            .comment_addresses
+            .push(CellAddress { row: 4, col: 1 });
+        assert!(refused(&mut h, 0, "B2", CellShift::Down, true).contains("comment (B5)"));
+        let mut h = base();
+        let marker = |row, col| DrawingMarker {
+            row,
+            col,
+            row_offset: 0,
+            col_offset: 0,
+        };
+        h.sheet_mut(0)
+            .expect("s")
+            .drawings
+            .push(DrawingObject::Unsupported {
+                anchor: DrawingAnchor {
+                    from: marker(4, 1),
+                    to: Some(marker(8, 3)),
+                    ext: None,
+                },
+                description: "shape".into(),
+            });
+        assert!(refused(&mut h, 0, "B2", CellShift::Down, true).contains("chart, picture or shape"));
+        let name = h.sheet(0).expect("s").name.clone();
+        let defined = |formula: String| DefinedName {
+            name: "_xlnm.Print_Area".into(),
+            formula,
+            local_sheet: Some(0),
+            hidden: None,
+            comment: None,
+        };
+        let mut h = base();
+        h.workbook
+            .defined_names
+            .push(defined(format!("'{name}'!$B$3:$D$20")));
+        assert!(
+            refused(&mut h, 0, "B2", CellShift::Down, true).contains("print area"),
+            "a name wider than the band cannot follow"
+        );
+        let mut h = base();
+        h.workbook
+            .defined_names
+            .push(defined(format!("'{name}'!$B$3:$B$20")));
+        shift_cell_block(&mut h, 0, &rng("B2"), CellShift::Down, true)
+            .expect("a name wholly in the band follows");
+        assert_eq!(
+            h.workbook.defined_names[0].formula,
+            format!("'{name}'!$B$4:$B$21")
         );
     }
 }

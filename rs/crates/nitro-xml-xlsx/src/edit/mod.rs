@@ -3,6 +3,7 @@
 //! Undo/redo uses the shared [`EditHistory`] (#64).
 
 pub mod borders;
+pub mod carried;
 pub mod cells;
 pub mod fill;
 pub mod host;

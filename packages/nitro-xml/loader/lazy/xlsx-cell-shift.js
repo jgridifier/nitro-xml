@@ -174,7 +174,7 @@ export function attach(el) {
       return await inner(op, id);
     } catch (e) {
       if (e && e.code === "cells_failed") {
-        await alertBox(kind, e.message);
+        await alertBox(kind, e.message.replace(/^rolled back `[^`]*`: /, ""));
         return { ui: null };
       }
       throw e;

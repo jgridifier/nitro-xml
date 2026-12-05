@@ -20,10 +20,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nitro_xml_xlsx::{
-    cell_range_json, cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims,
-    column_display_texts, hyperlink_at, load_workbook_meta, open_first_view_arc, paint_grid_frame,
-    paint_grid_frame_host, parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook,
-    visible_sheets_json, FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
+    cell_range_json, cell_values_json, clipped_dims, column_display_texts, hyperlink_at,
+    load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
+    parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_cell_text_tsv,
+    visible_cell_text_tsv_dense, visible_sheets_json, FirstView, GridPaintViewport, SearchOptions,
+    ViewportRect, WorkbookSlice,
 };
 use serde_json::Value;
 const DEFAULT_W: i32 = 800;
@@ -229,6 +230,9 @@ impl XlsxState {
     /// first paint itself (that stays O(viewport) for WASM TTFV).
     fn ensure_merges_ready(&mut self) -> Result<(), String> {
         self.pending_tail_complete = false;
+        if self.edit.is_some() || self.grid_in_host {
+            return Ok(());
+        }
         let Some(lazy) = self.lazy.as_mut() else {
             return Ok(());
         };
@@ -305,11 +309,7 @@ impl XlsxState {
     pub fn apply_saved_top_left(&mut self) {
         self.scroll_x = 0;
         self.scroll_y = 0;
-        let top = self
-            .sheets
-            .get(self.active)
-            .and_then(|s| s.as_ref())
-            .and_then(|s| s.view.top_left);
+        let top = self.sheet_ref(self.active).and_then(|s| s.view.top_left);
         if let Some(addr) = top {
             self.scroll_to_cell(addr.row, addr.col);
         }
@@ -356,8 +356,18 @@ impl XlsxState {
         if self.lazy.is_none() {
             return Ok(());
         }
+        let sels: Vec<Option<SheetSelection>> = self
+            .sheets
+            .iter()
+            .map(|s| s.as_ref().and_then(|sh| sh.view.selection.clone()))
+            .collect();
         let workbook = load_workbook_meta(bytes)?;
-        let parsed = parse_all_worksheets(bytes, &workbook)?;
+        let mut parsed = parse_all_worksheets(bytes, &workbook)?;
+        for (i, sel) in sels.into_iter().enumerate() {
+            if let (Some(sel), Some(Some(sh))) = (sel, parsed.get_mut(i)) {
+                sh.view.selection = Some(sel);
+            }
+        }
         self.sheets = parsed;
         self.workbook = workbook;
         // Search / hyperlinks parse outside the lazy loader: keep the open-time formula
@@ -442,7 +452,9 @@ impl XlsxState {
         if index >= self.workbook.sheets.len() {
             return Err(format!("sheet index {} out of range", index));
         }
-        self.ensure_sheet_parsed(bytes, index)?;
+        if self.edit.is_none() && !self.grid_in_host {
+            self.ensure_sheet_parsed(bytes, index)?;
+        }
         self.active = index;
         self.workbook.active_sheet = index as u32;
         // Upstream resets scroll then reveal(topLeft) on sheet change.
@@ -468,7 +480,7 @@ impl XlsxState {
     }
 
     pub fn viewport(&self) -> GridPaintViewport {
-        let sheet = self.sheets[self.active].as_ref();
+        let sheet = self.sheet_ref(self.active);
         let (frozen_rows, frozen_cols) = sheet
             .and_then(|s| s.view.freeze.as_ref())
             .map(|f| (f.rows, f.cols))
@@ -1187,11 +1199,11 @@ impl XlsxState {
                 .sheets
                 .get(sheet_index)
                 .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
-            return cell_text_tsv_in(
+            return visible_cell_text_tsv_dense(
                 &self.workbook,
                 sheet,
                 sheet_index,
-                AllSheetsRef::Dense(&host.sheets),
+                &host.sheets,
                 range,
             );
         }
@@ -1199,7 +1211,120 @@ impl XlsxState {
         let workbook = &self.workbook;
         let sheets = &self.sheets;
         let sheet = sheets[sheet_index].as_ref().expect("parsed");
-        cell_text_tsv(workbook, sheet, sheet_index, sheets, range)
+        visible_cell_text_tsv(workbook, sheet, sheet_index, sheets, range)
+    }
+
+    /// AutoFilter dropdown menu payload (distinct sorted values + Blanks + check states).
+    /// `col_id` is `None` for the active cell's column (Alt+Down on a header cell); the payload is
+    /// then `{}` when the active cell is not on a filter header.
+    pub fn autofilter_menu(
+        &mut self,
+        bytes: &[u8],
+        sheet_index: usize,
+        col_id: Option<u32>,
+    ) -> Result<Value, String> {
+        if self.edit.is_none() {
+            self.materialise_full(bytes)?;
+            self.ensure_sheet_parsed(bytes, sheet_index)?;
+        }
+        let active = self
+            .sheet_ref(sheet_index)
+            .and_then(|s| s.view.selection.as_ref())
+            .map(|sel| sel.active);
+        let host = self.edit.as_ref().map(|e| e.host());
+        let sheet = match host {
+            Some(h) => h.sheets.get(sheet_index),
+            None => self.sheets.get(sheet_index).and_then(|s| s.as_ref()),
+        }
+        .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
+        let col_id = match col_id {
+            Some(c) => c,
+            None => {
+                let Some(at) = active else {
+                    return Ok(serde_json::json!({}));
+                };
+                match nitro_xml_xlsx::edit::filter::header_col_id(sheet, at.row, at.col) {
+                    Some(c) => c,
+                    None => return Ok(serde_json::json!({})),
+                }
+            }
+        };
+        match host {
+            Some(h) => nitro_xml_xlsx::edit::autofilter_menu_json(
+                &h.workbook,
+                sheet,
+                sheet_index,
+                Some(AllSheetsRef::Dense(&h.sheets)),
+                col_id,
+            ),
+            None => nitro_xml_xlsx::edit::autofilter_menu_json(
+                &self.workbook,
+                sheet,
+                sheet_index,
+                Some(AllSheetsRef::Sparse(&self.sheets)),
+                col_id,
+            ),
+        }
+    }
+
+    /// Custom Sort dialog start state for the current selection.
+    pub fn sort_dialog(&mut self) -> Result<Value, String> {
+        let target = self.selection_target();
+        let host = self
+            .edit
+            .as_ref()
+            .map(|e| e.host())
+            .ok_or_else(|| "sorting needs an editable document".to_string())?;
+        let sheet = host
+            .sheets
+            .get(target.sheet as usize)
+            .ok_or_else(|| "no sheet to sort".to_string())?;
+        let mut json = nitro_xml_xlsx::edit::sort::sort_dialog_json(
+            &host.workbook,
+            sheet,
+            target.row,
+            target.col,
+            Some(&target.range),
+        )?;
+        json["sheet"] = target.sheet.into();
+        Ok(json)
+    }
+
+    /// Filter in a read-only viewer: sets one column's criteria on the viewer's own sheet and
+    /// hides or shows the rows. Nothing is written to an edit session, so the document stays
+    /// clean (Excel's read-only view lets you filter the same way). `spec` carries `colId` and
+    /// `values`+`blank`, `custom`, or `clear`.
+    pub fn view_filter(&mut self, bytes: &[u8], spec: &Value) -> Result<(), String> {
+        use nitro_xml_xlsx::edit::filter::{commit_plan, plan_column_filter};
+        self.materialise_full(bytes)?;
+        let idx = self.active;
+        self.ensure_sheet_parsed(bytes, idx)?;
+        let col_id =
+            nitro_xml_xlsx::edit::filter::req_u32(spec, "colId").map_err(|e| e.to_string())?;
+        let criteria =
+            nitro_xml_xlsx::edit::filter::criteria_from_args(spec).map_err(|e| e.to_string())?;
+        let plan = {
+            let sheet = self
+                .sheets
+                .get(idx)
+                .and_then(|s| s.as_ref())
+                .ok_or_else(|| "no sheet to filter".to_string())?;
+            plan_column_filter(
+                &self.workbook,
+                sheet,
+                idx,
+                Some(AllSheetsRef::Sparse(&self.sheets)),
+                col_id,
+                criteria,
+            )?
+        };
+        let sheet = self
+            .sheets
+            .get_mut(idx)
+            .and_then(|s| s.as_mut())
+            .ok_or_else(|| "no sheet to filter".to_string())?;
+        commit_plan(sheet, plan);
+        Ok(())
     }
 
     /// Input texts (formulas keep their `=`) of `range` plus its top-left cell, for the internal
@@ -1237,6 +1362,15 @@ impl XlsxState {
         range: &str,
         cap: usize,
     ) -> Result<Value, String> {
+        if let Some(edit) = self.edit.as_ref() {
+            let host = edit.host();
+            let sheet = host
+                .sheets
+                .get(sheet_index)
+                .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
+            let (values, truncated) = cell_values_json(sheet, range, cap)?;
+            return Ok(serde_json::json!({ "values": values, "truncated": truncated }));
+        }
         if sheet_index >= self.sheets.len() {
             return Err(format!("sheet index {} out of range", sheet_index));
         }

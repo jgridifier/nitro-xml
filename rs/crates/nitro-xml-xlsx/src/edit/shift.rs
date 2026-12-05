@@ -782,6 +782,35 @@ fn shift_sheet_content(sheet: &mut ActiveWorksheet, shift: &AxisShift) -> Result
         }
     }
     shift_view(&mut sheet.view, shift);
+    if let Some(af) = sheet.auto_filter.take() {
+        if let Some(next_range) = shift_range(&af.range, shift) {
+            let old_start = af.range.start.col;
+            let filter_columns = match shift.axis {
+                Axis::Row => af.filter_columns,
+                Axis::Col => af
+                    .filter_columns
+                    .into_iter()
+                    .filter_map(|mut fc| {
+                        let c = (old_start + fc.col_id) as i32;
+                        let (nc, _) =
+                            shift_interval(c, c, shift.at as i32, shift.count, MAX_COL as i32)?;
+                        let next_c = nc as u32;
+                        if next_c < next_range.start.col || next_c > next_range.end.col {
+                            return None;
+                        }
+                        fc.col_id = next_c - next_range.start.col;
+                        Some(fc)
+                    })
+                    .collect(),
+            };
+            sheet.auto_filter = Some(crate::model::AutoFilter {
+                range: next_range,
+                filter_columns,
+                // The remembered sort refers to the old cell positions.
+                sort_state: None,
+            });
+        }
+    }
     Ok(())
 }
 

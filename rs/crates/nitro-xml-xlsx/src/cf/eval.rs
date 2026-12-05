@@ -1011,6 +1011,7 @@ mod tests {
                     },
                 ],
             }],
+            auto_filter: None,
             dimension: None,
         }
     }
@@ -1081,6 +1082,7 @@ mod tests {
                     stop_if_true: false,
                 }],
             }],
+            auto_filter: None,
             dimension: None,
         };
         let index = CellIndex::build(&sheet);

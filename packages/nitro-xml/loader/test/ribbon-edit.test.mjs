@@ -516,6 +516,27 @@ describe("Office ribbon manifests", () => {
     const keys = Object.values(tabs).flat().flatMap((g) => [...g.big, ...g.rows.flat()]).flatMap((x) => (x.r ? [] : [x, ...(x.m || [])])).map((x) => x.k);
     assert.equal(new Set(keys).size, keys.length);
   });
+
+  it("exposes Excel Data tab and Home > Editing Sort & Filter commands without extra ribbon rows", () => {
+    // Catches: Data tab or Home > Editing missing Sort A to Z, Sort Z to A, or Filter, or Font/Alignment exceeding 2 rows.
+    const tabs = tabsFor("xlsx", "Sheet", true);
+    assert.ok(Array.isArray(tabs.Data), "Excel Data tab missing");
+    const dataIds = ids({ Data: tabs.Data });
+    for (const id of ["data.sort-asc", "data.sort-desc", "data.filter", "data.filter-clear", "data.filter-reapply"]) {
+      assert.ok(dataIds.includes(id), `Data tab missing ${id}`);
+    }
+    const editing = tabs.Home.find((g) => g.g === "Editing");
+    assert.ok(editing, "Home > Editing missing");
+    assert.equal(editing.rows.length, 0, "Home > Editing must not add a ribbon row");
+    const editIds = editing.big.flatMap((x) => [x, ...(x.m || [])]).map((x) => x.c).filter(Boolean);
+    for (const id of ["data.sort-asc", "data.sort-desc", "data.filter"]) {
+      assert.ok(editIds.includes(id), `Home > Editing missing ${id}`);
+    }
+    for (const name of ["Font", "Alignment", "Number"]) {
+      const grp = tabs.Home.find((g) => g.g === name);
+      assert.ok(grp.rows.length <= 2, `Home > ${name} exceeded 2 rows`);
+    }
+  });
 });
 
 function fakeElement(initial) {

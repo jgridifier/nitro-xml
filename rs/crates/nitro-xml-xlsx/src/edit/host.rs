@@ -9,8 +9,10 @@ use serde_json::{json, Map, Value};
 
 use crate::cf::author::{self as cf_author, CfOp};
 use crate::model::{
-    ActiveWorksheet, CellAddress, CellRange, ColumnInfo, DataValidation, DefinedName, DumpCell,
-    DumpCellValue, FreezePane, HyperlinkInfo, RowInfo, SheetSelection, SheetView, WorkbookSlice,
+    ActiveWorksheet, AutoFilter, AutoFilterValues, CellAddress, CellRange, ColumnInfo,
+    CustomFilter, CustomFilters, DataValidation, DefinedName, DumpCell, DumpCellValue,
+    FilterColumn, FreezePane, HyperlinkInfo, RowInfo, SheetSelection, SheetView, SortCondition,
+    SortState, WorkbookSlice,
 };
 use crate::styles::style_at;
 use crate::workbook::{load_workbook_meta, parse_all_worksheets};
@@ -111,6 +113,7 @@ impl XlsxHost {
                         sparkline_groups: Vec::new(),
                         drawings: Vec::new(),
                         conditional_formats: Vec::new(),
+                        auto_filter: None,
                         dimension: None,
                     }
                 })
@@ -528,8 +531,29 @@ impl XlsxHost {
                 Value::Array(cells.iter().map(|(r, c)| json!([r, c])).collect()),
             );
         }
+        // Filter commands touch one sheet's row visibility and AutoFilter, not its cells.
+        let sheet_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == FILTER_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        json!({
+                            "sheet": sheet,
+                            "rowInfo": sh.row_info.iter().map(|(r, i)| {
+                                let mut m = i.to_json().as_object().cloned().unwrap_or_default();
+                                m.insert("row".into(), json!(r));
+                                Value::Object(m)
+                            }).collect::<Vec<_>>(),
+                            "autoFilter": sh.auto_filter.as_ref().map(auto_filter_to_snap),
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
         json!({
             "kind": "cells",
+            "sheetMeta": sheet_meta,
             "cfOps": self.cf_ops_json(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
@@ -595,6 +619,33 @@ impl XlsxHost {
                     }
                 }
             }
+        }
+        for meta in v
+            .get("sheetMeta")
+            .and_then(|x| x.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            let sheet = meta
+                .get("sheet")
+                .and_then(|x| x.as_u64())
+                .ok_or("sheetMeta sheet")? as usize;
+            let ws = self
+                .sheets
+                .get_mut(sheet)
+                .ok_or_else(|| format!("sheetMeta sheet {sheet} out of range"))?;
+            ws.row_info = meta
+                .get("rowInfo")
+                .and_then(|x| x.as_array())
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+                .iter()
+                .map(row_info_from_json)
+                .collect::<Result<_, _>>()?;
+            ws.auto_filter = match meta.get("autoFilter") {
+                Some(af) if !af.is_null() => Some(auto_filter_from_snap(af)?),
+                _ => None,
+            };
         }
         self.touched.clear();
         if let Some(touched) = v.get("touched").and_then(|x| x.as_array()) {
@@ -730,6 +781,7 @@ impl XlsxHost {
                     "hyperlinks": sh.hyperlinks.iter().map(hyperlink_to_snap).collect::<Vec<_>>(),
                     "commentAddresses": sh.comment_addresses.iter().map(|a| json!({ "row": a.row, "col": a.col })).collect::<Vec<_>>(),
                     "dataValidations": sh.data_validations.iter().map(validation_to_snap).collect::<Vec<_>>(),
+                    "autoFilter": sh.auto_filter.as_ref().map(auto_filter_to_snap),
                 })
             }).collect::<Vec<_>>(),
             "touched": self.touched.iter().map(|(s, r, c)| json!([s, r, c])).collect::<Vec<_>>(),
@@ -857,6 +909,7 @@ impl XlsxHost {
                     sparkline_groups: Vec::new(),
                     drawings: Vec::new(),
                     conditional_formats: Vec::new(),
+                    auto_filter: None,
                     dimension: None,
                 }
             };
@@ -914,6 +967,13 @@ impl XlsxHost {
                     .iter()
                     .map(validation_from_snap)
                     .collect::<Result<Vec<_>, _>>()?;
+            }
+            if let Some(af) = obj.get("autoFilter") {
+                ws.auto_filter = if af.is_null() {
+                    None
+                } else {
+                    Some(auto_filter_from_snap(af)?)
+                };
             }
             restored.push(ws);
         }
@@ -1069,12 +1129,18 @@ impl EditHost for XlsxHost {
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.
 fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
+    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART));
     !scopes.is_empty()
         && scopes
             .iter()
-            .all(|s| matches!(s, EditScope::Cells { .. } | EditScope::Meta))
-        && scopes.iter().any(|s| matches!(s, EditScope::Cells { .. }))
+            .all(|s| matches!(s, EditScope::Cells { .. } | EditScope::Meta) || filter_part(s))
+        && scopes
+            .iter()
+            .any(|s| matches!(s, EditScope::Cells { .. }) || filter_part(s))
 }
+
+/// `EditScope::Parts` tag for an edit of one sheet's row visibility and AutoFilter only.
+pub const FILTER_PART: &str = "autoFilter";
 
 /// Parses `R{row}C{col}` (replay scopes) or A1-style ranges.
 fn parse_edit_scope_range(s: &str) -> Option<CellRange> {
@@ -1484,4 +1550,134 @@ fn row_info_from_json(v: &Value) -> Result<(u32, RowInfo), String> {
             collapsed: obj.get("collapsed").and_then(|x| x.as_bool()),
         },
     ))
+}
+
+fn auto_filter_to_snap(af: &AutoFilter) -> Value {
+    json!({
+        "range": af.range.to_json(),
+        "filterColumns": af.filter_columns.iter().map(|fc| {
+            json!({
+                "colId": fc.col_id,
+                "hiddenButton": fc.hidden_button,
+                "showButton": fc.show_button,
+                "filters": fc.filters.as_ref().map(|fl| json!({
+                    "blank": fl.blank,
+                    "values": fl.values,
+                })),
+                "custom": fc.custom.as_ref().map(|c| json!({
+                    "and": c.and,
+                    "items": c.items.iter().map(|i| json!({ "operator": i.operator, "val": i.val })).collect::<Vec<_>>(),
+                })),
+                "rawXml": fc.raw_xml,
+            })
+        }).collect::<Vec<_>>(),
+        "sortState": af.sort_state.as_ref().map(|ss| json!({
+            "range": ss.range.to_json(),
+            "conditions": ss.conditions.iter().map(|c| json!({
+                "range": c.range.to_json(),
+                "descending": c.descending,
+            })).collect::<Vec<_>>(),
+            "rawXml": ss.raw_xml,
+        })),
+    })
+}
+
+fn auto_filter_from_snap(v: &Value) -> Result<AutoFilter, String> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "autoFilter must be an object".to_owned())?;
+    let range = cell_range_from_json(obj.get("range").ok_or("autoFilter missing range")?)?;
+    let mut filter_columns = Vec::new();
+    if let Some(cols) = obj.get("filterColumns").and_then(|x| x.as_array()) {
+        for c in cols {
+            let co = c
+                .as_object()
+                .ok_or_else(|| "filterColumn must be an object".to_owned())?;
+            let col_id = co
+                .get("colId")
+                .and_then(|x| x.as_u64())
+                .ok_or("filterColumn missing colId")? as u32;
+            let hidden_button = co.get("hiddenButton").and_then(|x| x.as_bool());
+            let show_button = co.get("showButton").and_then(|x| x.as_bool());
+            let filters = match co.get("filters") {
+                Some(fv) if !fv.is_null() => {
+                    let fo = fv
+                        .as_object()
+                        .ok_or_else(|| "filters must be an object".to_owned())?;
+                    let blank = fo.get("blank").and_then(|x| x.as_bool()).unwrap_or(false);
+                    let values = fo
+                        .get("values")
+                        .and_then(|x| x.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_str().map(str::to_owned))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(AutoFilterValues { blank, values })
+                }
+                _ => None,
+            };
+            let custom = match co.get("custom") {
+                Some(cv) if !cv.is_null() => {
+                    let items = cv
+                        .get("items")
+                        .and_then(|x| x.as_array())
+                        .ok_or("customFilters missing items")?
+                        .iter()
+                        .map(|i| CustomFilter {
+                            operator: i["operator"].as_str().unwrap_or("equal").to_owned(),
+                            val: i["val"].as_str().unwrap_or("").to_owned(),
+                        })
+                        .collect();
+                    Some(CustomFilters {
+                        and: cv.get("and").and_then(|x| x.as_bool()).unwrap_or(false),
+                        items,
+                    })
+                }
+                _ => None,
+            };
+            let raw_xml = co.get("rawXml").and_then(|x| x.as_str()).map(str::to_owned);
+            filter_columns.push(FilterColumn {
+                col_id,
+                hidden_button,
+                show_button,
+                filters,
+                custom,
+                raw_xml,
+            });
+        }
+    }
+    let sort_state = match obj.get("sortState") {
+        Some(sv) if !sv.is_null() => {
+            let mut conditions = Vec::new();
+            for c in sv
+                .get("conditions")
+                .and_then(|x| x.as_array())
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+            {
+                conditions.push(SortCondition {
+                    range: cell_range_from_json(
+                        c.get("range").ok_or("sortCondition missing range")?,
+                    )?,
+                    descending: c
+                        .get("descending")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(false),
+                });
+            }
+            Some(SortState {
+                range: cell_range_from_json(sv.get("range").ok_or("sortState missing range")?)?,
+                conditions,
+                raw_xml: sv.get("rawXml").and_then(|x| x.as_str()).map(str::to_owned),
+            })
+        }
+        _ => None,
+    };
+    Ok(AutoFilter {
+        range,
+        filter_columns,
+        sort_state,
+    })
 }

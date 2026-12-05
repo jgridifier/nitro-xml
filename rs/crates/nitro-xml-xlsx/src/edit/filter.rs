@@ -1,0 +1,783 @@
+// SPDX-License-Identifier: MIT
+//! AutoFilter commands (#577): toggleAutoFilter, applyColumnFilter, clearAutoFilter,
+//! reapplyAutoFilter, and the filter-menu data. Sorting lives in [`super::sort`].
+//!
+//! A filter is applied in two phases so the same code serves an editable host and a read-only
+//! viewer: [`plan_column_filter`] / [`plan_reapply`] only read the sheets and return a
+//! [`FilterPlan`]; [`commit_plan`] writes it to the one sheet. Nothing clones the workbook.
+
+use std::collections::{BTreeMap, HashSet};
+
+use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
+use serde_json::{json, Value};
+
+use crate::address::{column_label, parse_range, MAX_COL, MAX_ROW};
+use crate::model::{
+    ActiveWorksheet, AutoFilter, AutoFilterValues, CellAddress, CellRange, CustomFilter,
+    CustomFilters, DumpCellValue, FilterColumn, RowInfo, WorkbookSlice,
+};
+use crate::render::current_region;
+use crate::sheet_access::{get_cell, used_range, CellIndex};
+use crate::view::cell_view::{cell_view, CellViewOptions};
+use crate::view::sheets_ref::AllSheetsRef;
+
+use super::cells::{host_mut, sheet_err};
+use super::host::XlsxHost;
+use super::sort::{sort_cmp_key, sort_key_from_cell};
+
+/// Most distinct values the menu lists. More than this and the menu says so (`truncated`) and
+/// the loader offers conditions instead of a checklist, so a filter never silently drops values.
+const MAX_MENU_VALUES: usize = 200_000;
+
+pub(super) fn is_row_hidden(sheet: &ActiveWorksheet, row: u32) -> bool {
+    sheet.row_info.get(&row).and_then(|r| r.hidden) == Some(true)
+}
+
+pub(super) fn set_row_hidden(sheet: &mut ActiveWorksheet, row: u32, hidden: bool) {
+    if is_row_hidden(sheet, row) == hidden {
+        return;
+    }
+    let mut info = sheet.row_info.get(&row).cloned().unwrap_or_default();
+    if hidden {
+        info.hidden = Some(true);
+    } else {
+        info.hidden = None;
+        if info.height == Some(0.0) {
+            info.height = None;
+        }
+    }
+    if info == RowInfo::default() {
+        sheet.row_info.remove(&row);
+    } else {
+        sheet.row_info.insert(row, info);
+    }
+}
+
+pub(super) fn normalize_range(r: CellRange) -> CellRange {
+    CellRange {
+        start: CellAddress {
+            row: r.start.row.min(r.end.row),
+            col: r.start.col.min(r.end.col),
+        },
+        end: CellAddress {
+            row: r.start.row.max(r.end.row),
+            col: r.start.col.max(r.end.col),
+        },
+    }
+}
+
+/// The range a filter or a sort acts on: an explicit selection of more than one cell (whole
+/// rows and columns clipped to the used range), else the current region around the active cell,
+/// else the used range.
+pub fn determine_region(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    row: u32,
+    col: u32,
+    range_str: Option<&str>,
+) -> Option<CellRange> {
+    let used = used_range(sheet);
+    if let Some(raw) = range_str.filter(|s| !s.is_empty()) {
+        if let Some(parsed) = parse_range(raw).map(normalize_range) {
+            let whole_sheet = parsed.start.row == 0
+                && parsed.end.row == MAX_ROW
+                && parsed.start.col == 0
+                && parsed.end.col == MAX_COL;
+            let single = parsed.start.row == parsed.end.row && parsed.start.col == parsed.end.col;
+            if !whole_sheet && !single {
+                let mut out = parsed;
+                if out.start.row == 0 && out.end.row == MAX_ROW {
+                    if let Some(u) = &used {
+                        out.start.row = u.start.row;
+                        out.end.row = u.end.row.max(u.start.row);
+                    }
+                }
+                if out.start.col == 0 && out.end.col == MAX_COL {
+                    if let Some(u) = &used {
+                        out.start.col = u.start.col;
+                        out.end.col = u.end.col.max(u.start.col);
+                    }
+                }
+                return Some(out);
+            }
+        }
+    }
+
+    let cr = current_region(workbook, sheet, CellAddress { row, col });
+    if cr.start.row != cr.end.row || cr.start.col != cr.end.col {
+        return Some(cr);
+    }
+    used
+}
+
+/// Where the sheets are read from while a filter is evaluated.
+pub struct FilterCtx<'a> {
+    pub workbook: &'a WorkbookSlice,
+    pub sheet: &'a ActiveWorksheet,
+    pub index: &'a CellIndex,
+    pub sheet_index: usize,
+    pub all_sheets: Option<AllSheetsRef<'a>>,
+}
+
+impl FilterCtx<'_> {
+    /// Displayed text and, for a numeric cell, its value.
+    fn cell(&self, row: u32, col: u32) -> (String, Option<f64>) {
+        let opts = CellViewOptions {
+            sheet_index: self.all_sheets.map(|_| self.sheet_index),
+            all_sheets: self.all_sheets,
+            ..CellViewOptions::default()
+        };
+        let text = cell_view(self.workbook, self.sheet, self.index, row, col, opts).text;
+        let num = match get_cell(self.sheet, self.index, row, col).map(|c| &c.value) {
+            Some(DumpCellValue::Number(n)) => Some(*n),
+            Some(DumpCellValue::NumberRaw(s)) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        };
+        (text, num)
+    }
+}
+
+/// Excel's wildcard match for `*` (any run), `?` (one char) and `~` (escape), case-insensitive.
+fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.to_lowercase().chars().collect();
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    fn go(p: &[char], t: &[char]) -> bool {
+        match p.first() {
+            None => t.is_empty(),
+            Some('*') => (0..=t.len()).any(|k| go(&p[1..], &t[k..])),
+            Some('?') => !t.is_empty() && go(&p[1..], &t[1..]),
+            Some('~') if p.len() > 1 => !t.is_empty() && t[0] == p[1] && go(&p[2..], &t[1..]),
+            Some(&c) => !t.is_empty() && t[0] == c && go(&p[1..], &t[1..]),
+        }
+    }
+    go(&p, &t)
+}
+
+/// One `customFilter` condition against a cell.
+fn custom_matches(f: &CustomFilter, text: &str, num: Option<f64>) -> bool {
+    let wild = f.val.contains('*') || f.val.contains('?');
+    let val_num = f.val.trim().parse::<f64>().ok();
+    let relational = matches!(
+        f.operator.as_str(),
+        "greaterThan" | "greaterThanOrEqual" | "lessThan" | "lessThanOrEqual"
+    );
+    let ord = if wild {
+        None
+    } else if let (Some(n), Some(v)) = (num, val_num) {
+        n.partial_cmp(&v)
+    } else if relational && val_num.is_some() {
+        // A number condition never matches text.
+        None
+    } else {
+        Some(text.to_lowercase().cmp(&f.val.to_lowercase()))
+    };
+    match f.operator.as_str() {
+        "notEqual" => match ord {
+            Some(o) => o.is_ne(),
+            None => !wildcard_match(&f.val, text),
+        },
+        "greaterThan" => ord.is_some_and(|o| o.is_gt()) && !text.is_empty(),
+        "greaterThanOrEqual" => ord.is_some_and(|o| o.is_ge()) && !text.is_empty(),
+        "lessThan" => ord.is_some_and(|o| o.is_lt()) && !text.is_empty(),
+        "lessThanOrEqual" => ord.is_some_and(|o| o.is_le()) && !text.is_empty(),
+        _ => match ord {
+            Some(o) => o.is_eq(),
+            None => wildcard_match(&f.val, text),
+        },
+    }
+}
+
+fn custom_filters_match(cf: &CustomFilters, text: &str, num: Option<f64>) -> bool {
+    if cf.and {
+        cf.items.iter().all(|i| custom_matches(i, text, num))
+    } else {
+        cf.items.iter().any(|i| custom_matches(i, text, num))
+    }
+}
+
+/// Whether a cell passes one column's criteria; `None` when the column carries criteria this
+/// model does not evaluate (top 10, dynamic, colour).
+fn column_passes(fc: &FilterColumn, text: &str, num: Option<f64>) -> Option<bool> {
+    if let Some(fl) = &fc.filters {
+        return Some(if text.is_empty() {
+            fl.blank
+        } else {
+            fl.values.iter().any(|v| v == text)
+        });
+    }
+    if let Some(cf) = &fc.custom {
+        return Some(custom_filters_match(cf, text, num));
+    }
+    None
+}
+
+fn evaluable(fc: &FilterColumn) -> bool {
+    fc.filters.is_some() || fc.custom.is_some()
+}
+
+fn column_is_filtered(fc: &FilterColumn) -> bool {
+    evaluable(fc) || fc.raw_xml.is_some()
+}
+
+/// Data rows of an AutoFilter (every row under the header).
+fn data_rows(af: &AutoFilter) -> std::ops::RangeInclusive<u32> {
+    af.range.start.row.saturating_add(1)..=af.range.end.row
+}
+
+/// Which data rows `af` hides, in row order. Rows hidden by criteria this model cannot evaluate
+/// (top 10, dynamic, colour) stay hidden until the filter is cleared.
+fn hidden_rows(ctx: &FilterCtx<'_>, af: &AutoFilter, skip_col_id: Option<u32>) -> Vec<bool> {
+    let first = af.range.start.row.saturating_add(1);
+    let n = if af.range.end.row >= first {
+        (af.range.end.row - first + 1) as usize
+    } else {
+        0
+    };
+    let mut hidden = vec![false; n];
+    let mut opaque = false;
+    for fc in af
+        .filter_columns
+        .iter()
+        .filter(|f| Some(f.col_id) != skip_col_id)
+    {
+        if !evaluable(fc) {
+            opaque |= fc.raw_xml.is_some();
+            continue;
+        }
+        let col = af.range.start.col + fc.col_id;
+        let value_set: Option<HashSet<&str>> = fc
+            .filters
+            .as_ref()
+            .map(|f| f.values.iter().map(String::as_str).collect());
+        for (i, h) in hidden.iter_mut().enumerate() {
+            if *h {
+                continue;
+            }
+            let (text, num) = ctx.cell(first + i as u32, col);
+            let pass = match (&value_set, &fc.filters) {
+                (Some(set), Some(fl)) => {
+                    if text.is_empty() {
+                        fl.blank
+                    } else {
+                        set.contains(text.as_str())
+                    }
+                }
+                _ => column_passes(fc, &text, num).unwrap_or(true),
+            };
+            *h = !pass;
+        }
+    }
+    if opaque {
+        for (i, h) in hidden.iter_mut().enumerate() {
+            *h |= is_row_hidden(ctx.sheet, first + i as u32);
+        }
+    }
+    hidden
+}
+
+/// A filter change worked out but not yet written.
+pub struct FilterPlan {
+    pub auto_filter: AutoFilter,
+    /// Hidden flag per data row (the row under the header first).
+    pub hidden: Vec<bool>,
+}
+
+/// What a column's checklist or condition now asks for.
+pub enum ColumnCriteria {
+    Values { blank: bool, values: Vec<String> },
+    Custom(CustomFilters),
+    Clear,
+}
+
+/// Plan one column's new criteria. Reads only.
+pub fn plan_column_filter(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: Option<AllSheetsRef<'_>>,
+    col_id: u32,
+    criteria: ColumnCriteria,
+) -> Result<FilterPlan, String> {
+    let af = sheet
+        .auto_filter
+        .as_ref()
+        .ok_or_else(|| "There is no AutoFilter on this sheet.".to_string())?;
+    let width = af.range.end.col.saturating_sub(af.range.start.col) + 1;
+    if col_id >= width {
+        return Err(format!("AutoFilter column {col_id} is outside the range"));
+    }
+    let index = CellIndex::build(sheet);
+    let ctx = FilterCtx {
+        workbook,
+        sheet,
+        index: &index,
+        sheet_index,
+        all_sheets,
+    };
+    let mut next = af.clone();
+    next.filter_columns.retain(|fc| fc.col_id != col_id);
+    let keep = match criteria {
+        ColumnCriteria::Clear => None,
+        ColumnCriteria::Custom(cf) => {
+            if cf.items.is_empty() || cf.items.len() > 2 {
+                return Err("A condition filter needs one or two conditions.".into());
+            }
+            Some((None, Some(cf)))
+        }
+        ColumnCriteria::Values { blank, values } => {
+            // Everything checked is the same as no filter on this column.
+            let col = af.range.start.col + col_id;
+            let selected: HashSet<&str> = values.iter().map(String::as_str).collect();
+            let all_selected = data_rows(af).all(|r| {
+                let (text, _) = ctx.cell(r, col);
+                if text.is_empty() {
+                    blank
+                } else {
+                    selected.contains(text.as_str())
+                }
+            });
+            if all_selected {
+                None
+            } else {
+                Some((Some(AutoFilterValues { blank, values }), None))
+            }
+        }
+    };
+    if let Some((filters, custom)) = keep {
+        next.filter_columns.push(FilterColumn {
+            col_id,
+            hidden_button: None,
+            show_button: None,
+            filters,
+            custom,
+            raw_xml: None,
+        });
+        next.filter_columns.sort_by_key(|fc| fc.col_id);
+    }
+    // Rows hidden by criteria nobody can evaluate only stay hidden while such a column remains.
+    let hidden = hidden_rows(&ctx, &next, None);
+    Ok(FilterPlan {
+        auto_filter: next,
+        hidden,
+    })
+}
+
+/// Plan Reapply: re-evaluate every column's criteria against the current cells.
+pub fn plan_reapply(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: Option<AllSheetsRef<'_>>,
+) -> Result<FilterPlan, String> {
+    let af = sheet
+        .auto_filter
+        .as_ref()
+        .ok_or_else(|| "There is no AutoFilter on this sheet.".to_string())?;
+    let index = CellIndex::build(sheet);
+    let ctx = FilterCtx {
+        workbook,
+        sheet,
+        index: &index,
+        sheet_index,
+        all_sheets,
+    };
+    Ok(FilterPlan {
+        auto_filter: af.clone(),
+        hidden: hidden_rows(&ctx, af, None),
+    })
+}
+
+/// Write a plan to its sheet.
+pub fn commit_plan(sheet: &mut ActiveWorksheet, plan: FilterPlan) {
+    let first = plan.auto_filter.range.start.row.saturating_add(1);
+    for (i, h) in plan.hidden.into_iter().enumerate() {
+        set_row_hidden(sheet, first + i as u32, h);
+    }
+    sheet.auto_filter = Some(plan.auto_filter);
+}
+
+/// The "N of M records found" pair for the status bar: visible and total data rows, when a
+/// column filter is active.
+pub fn record_counts(sheet: &ActiveWorksheet) -> Option<(u32, u32)> {
+    let af = sheet.auto_filter.as_ref()?;
+    if !af.filter_columns.iter().any(column_is_filtered) {
+        return None;
+    }
+    let first = af.range.start.row.saturating_add(1);
+    if af.range.end.row < first {
+        return None;
+    }
+    let total = af.range.end.row - first + 1;
+    let hidden = sheet
+        .row_info
+        .range(first..=af.range.end.row)
+        .filter(|(_, r)| r.hidden == Some(true))
+        .count() as u32;
+    Some((total - hidden.min(total), total))
+}
+
+/// Toggle AutoFilter on the active sheet. Turning it off shows the filtered rows again.
+pub fn toggle_auto_filter(
+    host: &mut XlsxHost,
+    sheet_idx: u32,
+    row: u32,
+    col: u32,
+    range_str: Option<&str>,
+) -> Result<(), EditError> {
+    let existing = host
+        .sheet(sheet_idx)
+        .map_err(sheet_err)?
+        .auto_filter
+        .as_ref()
+        .map(data_rows);
+    if let Some(rows) = existing {
+        let sheet = host.sheet_mut(sheet_idx).map_err(sheet_err)?;
+        sheet.auto_filter = None;
+        for r in rows {
+            set_row_hidden(sheet, r, false);
+        }
+        host.dirty_sheets.insert(sheet_idx);
+        host.all_formulas_stale = true;
+        return Ok(());
+    }
+    let range = {
+        let sheet = host.sheet(sheet_idx).map_err(sheet_err)?;
+        determine_region(&host.workbook, sheet, row, col, range_str)
+    };
+    let Some(range) = range else {
+        return Err(EditError::refused(
+            "filter_no_data",
+            "There is no data to filter.",
+        ));
+    };
+    let sheet = host.sheet_mut(sheet_idx).map_err(sheet_err)?;
+    sheet.auto_filter = Some(AutoFilter {
+        range,
+        filter_columns: Vec::new(),
+        sort_state: None,
+    });
+    host.dirty_sheets.insert(sheet_idx);
+    Ok(())
+}
+
+fn run_plan(
+    host: &mut XlsxHost,
+    sheet_idx: u32,
+    plan: impl FnOnce(
+        &WorkbookSlice,
+        &ActiveWorksheet,
+        Option<AllSheetsRef<'_>>,
+    ) -> Result<FilterPlan, String>,
+) -> Result<(), EditError> {
+    let plan = {
+        let sheet = host.sheet(sheet_idx).map_err(sheet_err)?;
+        plan(
+            &host.workbook,
+            sheet,
+            Some(AllSheetsRef::Dense(&host.sheets)),
+        )
+        .map_err(|message| EditError::refused("filter_refused", message))?
+    };
+    commit_plan(host.sheet_mut(sheet_idx).map_err(sheet_err)?, plan);
+    host.dirty_sheets.insert(sheet_idx);
+    host.all_formulas_stale = true;
+    Ok(())
+}
+
+/// Apply one column's criteria (checklist values, a condition, or none).
+pub fn apply_column_filter(
+    host: &mut XlsxHost,
+    sheet_idx: u32,
+    col_id: u32,
+    criteria: ColumnCriteria,
+) -> Result<(), EditError> {
+    run_plan(host, sheet_idx, |wb, sheet, all| {
+        plan_column_filter(wb, sheet, sheet_idx as usize, all, col_id, criteria)
+    })
+}
+
+/// Clear all column filters while keeping the arrows on.
+pub fn clear_auto_filter(host: &mut XlsxHost, sheet_idx: u32) -> Result<(), EditError> {
+    let sheet = host.sheet_mut(sheet_idx).map_err(sheet_err)?;
+    let Some(af) = sheet.auto_filter.as_mut() else {
+        return Ok(());
+    };
+    af.filter_columns.clear();
+    let rows = data_rows(af);
+    for r in rows {
+        set_row_hidden(sheet, r, false);
+    }
+    host.dirty_sheets.insert(sheet_idx);
+    host.all_formulas_stale = true;
+    Ok(())
+}
+
+/// Reapply: re-evaluate the filters, then repeat the remembered sort.
+pub fn reapply_auto_filter(host: &mut XlsxHost, sheet_idx: u32) -> Result<(), EditError> {
+    run_plan(host, sheet_idx, |wb, sheet, all| {
+        plan_reapply(wb, sheet, sheet_idx as usize, all)
+    })?;
+    super::sort::reapply_sort(host, sheet_idx)
+}
+
+/// Menu payload for one column: distinct values (with check state), blanks, the current
+/// condition, and whether the column is numeric.
+pub fn autofilter_menu_json(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: Option<AllSheetsRef<'_>>,
+    col_id: u32,
+) -> Result<Value, String> {
+    let af = sheet
+        .auto_filter
+        .as_ref()
+        .ok_or_else(|| "There is no AutoFilter on this sheet.".to_string())?;
+    let width = af.range.end.col.saturating_sub(af.range.start.col) + 1;
+    if col_id >= width {
+        return Err(format!("AutoFilter column {col_id} is outside the range"));
+    }
+    let col = af.range.start.col + col_id;
+    let index = CellIndex::build(sheet);
+    let ctx = FilterCtx {
+        workbook,
+        sheet,
+        index: &index,
+        sheet_index,
+        all_sheets,
+    };
+    let header_text = ctx.cell(af.range.start.row, col).0;
+    let fc = af.filter_columns.iter().find(|f| f.col_id == col_id);
+    let active_filter = fc.and_then(|f| f.filters.as_ref());
+    let blank_checked = active_filter.is_none_or(|f| f.blank);
+    let selected: Option<HashSet<&str>> =
+        active_filter.map(|f| f.values.iter().map(String::as_str).collect());
+
+    // Only rows the other columns leave visible feed this column's list, as in Excel.
+    let others = hidden_rows(&ctx, af, Some(col_id));
+    let first = af.range.start.row.saturating_add(1);
+    let mut has_blanks = false;
+    let mut truncated = false;
+    let mut numeric = 0usize;
+    let mut seen: BTreeMap<String, crate::edit::sort::SortKey> = BTreeMap::new();
+    for (i, hide) in others.iter().enumerate() {
+        if *hide {
+            continue;
+        }
+        let r = first + i as u32;
+        let (text, num) = ctx.cell(r, col);
+        if text.is_empty() {
+            has_blanks = true;
+            continue;
+        }
+        if num.is_some() {
+            numeric += 1;
+        }
+        if !seen.contains_key(&text) {
+            if seen.len() >= MAX_MENU_VALUES {
+                truncated = true;
+                continue;
+            }
+            let key = sort_key_from_cell(get_cell(sheet, &index, r, col), &text);
+            seen.insert(text, key);
+        }
+    }
+    let total_non_blank: usize = others.iter().filter(|h| !**h).count();
+    let numeric_col =
+        numeric > 0 && numeric * 2 >= total_non_blank.saturating_sub(has_blanks as usize);
+
+    let mut items: Vec<(String, crate::edit::sort::SortKey)> = seen.into_iter().collect();
+    items.sort_by(|a, b| sort_cmp_key(&a.1, &b.1, true));
+    let values: Vec<Value> = items
+        .into_iter()
+        .map(|(val, _)| {
+            let checked = selected
+                .as_ref()
+                .is_none_or(|set| set.contains(val.as_str()));
+            json!({ "val": val, "checked": checked })
+        })
+        .collect();
+
+    let custom = fc.and_then(|f| f.custom.as_ref()).map(|c| {
+        json!({
+            "and": c.and,
+            "items": c.items.iter().map(|i| json!({ "operator": i.operator, "val": i.val })).collect::<Vec<_>>(),
+        })
+    });
+    Ok(json!({
+        "sheet": sheet_index,
+        "colId": col_id,
+        "col": col,
+        "headerRow": af.range.start.row,
+        "colLabel": column_label(col),
+        "headerText": header_text,
+        "hasBlanks": has_blanks,
+        "blankChecked": blank_checked,
+        "isFiltered": fc.is_some_and(column_is_filtered),
+        "numeric": numeric_col,
+        "custom": custom,
+        "opaque": fc.is_some_and(|f| !evaluable(f) && f.raw_xml.is_some()),
+        "truncated": truncated,
+        "values": values,
+    }))
+}
+
+/// The column (`colId`) the cell `(row, col)` heads, when it is on an AutoFilter header row.
+pub fn header_col_id(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<u32> {
+    let af = sheet.auto_filter.as_ref()?;
+    (row == af.range.start.row && col >= af.range.start.col && col <= af.range.end.col)
+        .then(|| col - af.range.start.col)
+}
+
+fn bad_arg(m: impl AsRef<str>) -> EditError {
+    EditError::refused("bad_argument", m.as_ref())
+}
+
+/// A required unsigned integer argument that fits a `u32`. Missing or wrong-typed input is refused: a caller
+/// that forgets `sheet`, `row`, `col` or `colId` must not silently act on sheet 0 or A1.
+pub fn req_u32(args: &Value, key: &str) -> Result<u32, EditError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Err(bad_arg(format!("`{key}` is required."))),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| bad_arg(format!("`{key}` must be a non-negative integer."))),
+    }
+}
+
+/// An optional boolean: absent (or null) gives `default`, a non-boolean is refused.
+pub(crate) fn opt_bool(args: &Value, key: &str, default: bool) -> Result<bool, EditError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(bad_arg(format!("`{key}` must be true or false."))),
+    }
+}
+
+/// An optional boolean with no default (absent is `None`), a non-boolean is refused.
+pub(crate) fn opt_bool_opt(args: &Value, key: &str) -> Result<Option<bool>, EditError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(bad_arg(format!("`{key}` must be true or false."))),
+    }
+}
+
+/// An optional string: absent (or null) is `None`, a non-string is refused.
+pub(crate) fn opt_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, EditError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(bad_arg(format!("`{key}` must be a string."))),
+    }
+}
+
+fn custom_from_args(v: &Value) -> Result<CustomFilters, EditError> {
+    let bad = |m: &str| EditError::refused("filter_refused", m);
+    let items = v
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad("A condition filter needs its conditions."))?;
+    if items.is_empty() || items.len() > 2 {
+        return Err(bad("A condition filter takes one or two conditions."));
+    }
+    let items = items
+        .iter()
+        .map(|i| {
+            let operator = i
+                .get("operator")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad("A condition needs an operator."))?;
+            if !matches!(
+                operator,
+                "equal"
+                    | "notEqual"
+                    | "greaterThan"
+                    | "greaterThanOrEqual"
+                    | "lessThan"
+                    | "lessThanOrEqual"
+            ) {
+                return Err(bad("Unknown condition operator."));
+            }
+            let val = i
+                .get("val")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad("A condition needs a value (`val`, a string)."))?;
+            Ok(CustomFilter {
+                operator: operator.to_owned(),
+                val: val.to_owned(),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(CustomFilters {
+        // ECMA-376 `customFilters/@and` defaults to false (OR).
+        and: opt_bool(v, "and", false)?,
+        items,
+    })
+}
+
+/// The column criteria an `applyColumnFilter` (or a viewer's `view-filter`) input describes. One parse path for both.
+pub fn criteria_from_args(args: &Value) -> Result<ColumnCriteria, EditError> {
+    if opt_bool(args, "clear", false)? {
+        return Ok(ColumnCriteria::Clear);
+    }
+    if let Some(c) = args.get("custom").filter(|c| !c.is_null()) {
+        return Ok(ColumnCriteria::Custom(custom_from_args(c)?));
+    }
+    let values = args
+        .get("values")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad_arg("A value filter needs `values`, an array of strings."))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| bad_arg("`values` may only hold strings."))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ColumnCriteria::Values {
+        // ECMA-376 `filters/@blank` defaults to false.
+        blank: opt_bool(args, "blank", false)?,
+        values,
+    })
+}
+
+pub fn register_filter_commands(registry: &mut CommandRegistry) {
+    registry.register(
+        Command::stub("toggleAutoFilter", "toggleAutoFilter").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = req_u32(args, "sheet")?;
+            let row = req_u32(args, "row")?;
+            let col = req_u32(args, "col")?;
+            let range = opt_str(args, "range")?;
+            toggle_auto_filter(h, sheet, row, col, range)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "toggleAutoFilter").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("applyColumnFilter", "applyColumnFilter").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = req_u32(args, "sheet")?;
+            let col_id = req_u32(args, "colId")?;
+            let criteria = criteria_from_args(args)?;
+            apply_column_filter(h, sheet, col_id, criteria)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "applyColumnFilter").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("clearAutoFilter", "clearAutoFilter").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = req_u32(args, "sheet")?;
+            clear_auto_filter(h, sheet)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "clearAutoFilter").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("reapplyAutoFilter", "reapplyAutoFilter").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = req_u32(args, "sheet")?;
+            reapply_auto_filter(h, sheet)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "reapplyAutoFilter").with_sheet(sheet))
+        }),
+    );
+}

@@ -169,6 +169,32 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.resize-marks-dirty',
+		// Catches: a header resize that edits the workbook without telling the host or the frame: no nitro-change
+		// (dirty: true), el.dirty left false, or the frame's unsaved-changes indicator left off after a drag.
+		fn: async (page) => {
+			await settle(page);
+			await page.evaluate(() => {
+				window.__dirtyEvents = [];
+				document.querySelector('nitro-xlsx').addEventListener('nitro-change', (e) => window.__dirtyEvents.push(e.detail.dirty));
+			});
+			const b = await colHdr(page, 1);
+			await dragBorder(page, { x: b.rightX - 2, y: b.centerY }, { x: b.rightX + 58, y: b.centerY });
+			await page.mouse.up();
+			if (!(await until(page, async () => (await colHdr(page, 1)).width > b.width + 40))) return 'col B did not widen by drag';
+			const state = () => page.evaluate(() => ({
+				element: document.querySelector('nitro-xlsx').dirty === true,
+				frame: !!document.querySelector('.ox')?.hasAttribute('data-dirty'),
+				events: window.__dirtyEvents.includes(true),
+			}));
+			const s = await until(page, async () => { const x = await state(); return x.element && x.frame && x.events ? x : null; }, 6000) || (await state());
+			if (!s.element) return 'el.dirty is false after a column resize';
+			if (!s.events) return 'no nitro-change with dirty: true after a column resize';
+			if (!s.frame) return 'the frame shows no unsaved changes after a column resize';
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.resize-readonly-viewer',
 		// Catches: a read-only viewer offering header resizing (col-resize cursor, guide, or a width change on drag).
 		fn: async (page, server) => {

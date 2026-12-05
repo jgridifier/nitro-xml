@@ -109,7 +109,7 @@ pub(crate) fn edit_plain(text: &str, offset: usize, key: &str) -> Option<String>
     Some(chars.into_iter().collect())
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {

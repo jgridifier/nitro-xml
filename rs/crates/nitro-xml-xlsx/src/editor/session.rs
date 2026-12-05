@@ -16,6 +16,7 @@ use crate::edit::{
     register_merge_commands, register_shift_commands, register_structure_commands, XlsxHost,
 };
 use crate::model::CellAddress;
+use crate::validation::{self, Verdict};
 use crate::write::save_xlsx;
 
 use super::cell_editor::CellEditor;
@@ -266,6 +267,40 @@ impl EditorSession {
 
     pub fn cancel_edit(&mut self) {
         self.cell.cancel();
+    }
+
+    /// Data-validation verdict for text typed into a cell (#777); the host grid is not touched.
+    pub fn validate_input(&self, sheet: u32, row: u32, col: u32, text: &str) -> Verdict {
+        validation::validate(&self.session.host, sheet, row, col, text)
+    }
+
+    /// Arrow, list items and input message for a cell, for the loader's dropdown (#777).
+    pub fn validation_info(&self, sheet: u32, row: u32, col: u32) -> Option<serde_json::Value> {
+        validation::rule_info(&self.session.host, sheet, row, col)
+    }
+
+    /// The rule covering a cell, as the `nitro-validation` event reports it.
+    pub fn validation_rule_json(
+        &self,
+        sheet: u32,
+        row: u32,
+        col: u32,
+    ) -> Option<serde_json::Value> {
+        validation::rule_json_at(&self.session.host, sheet, row, col)
+    }
+
+    /// Verdict on the text now being edited in the cell editor, with its address; `None` when no
+    /// edit is open.
+    pub fn pending_edit_verdict(&self) -> Option<Verdict> {
+        if !self.cell.is_editing() {
+            return None;
+        }
+        Some(self.validate_input(
+            self.cell.sheet(),
+            self.cell.row(),
+            self.cell.col(),
+            self.cell.text(),
+        ))
     }
 
     pub fn commit_edit(&mut self) -> Result<bool, EditError> {

@@ -2376,7 +2376,19 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-                match xlsx.dispatch_chrome(id) {
+                if id.contains("-shift-") {
+                    xlsx.load_carried(&self.bytes)
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
+                }
+                let dispatched = xlsx.dispatch_chrome(id);
+                if id.starts_with("edit.select-") {
+                    // Select row / column move the selection the shell reports to the loader.
+                    if let Some(sel) = xlsx.selection_ref_now() {
+                        self.shell.selection_ref = sel;
+                        self.shell.touch_ui();
+                    }
+                }
+                match dispatched {
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Save) => save = true,
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Applied { structure: s }) => {
                         structure = s;
@@ -2393,6 +2405,14 @@ impl Handle {
                     Err(e) if id.starts_with("sheet.do:") => {
                         return Err(JsValue::from(OoxmlError::with_code(
                             "sheet_failed",
+                            e.to_string(),
+                        )));
+                    }
+                    // Insert/Delete Cells, Rows, Columns: a refused shift (cells pushed off the sheet, part of an
+                    // array or a merged cell) is reported, not dropped.
+                    Err(e) if id.starts_with("cells.") => {
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "cells_failed",
                             e.to_string(),
                         )));
                     }

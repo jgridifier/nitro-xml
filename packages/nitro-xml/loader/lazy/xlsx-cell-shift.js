@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: MIT
+// Excel's Insert / Delete dialog (#728), lazy: off the eager budget. Ctrl+Shift+= and Ctrl+- (and the ribbon's
+// Insert Cells / Delete Cells) on a cell range ask how to move the neighbouring cells; on whole rows or
+// columns they act at once. The engine decides nothing here beyond the answer: this file only asks the question
+// and sends `cells.insert-shift-down`, `cells.delete-shift-left`, `cells.insert-rows`, ... back as one command
+// (one undo step). A refused shift (cells pushed off the sheet, part of an array or a merged cell) is shown in
+// a message box.
+
+const STYLE = `
+.nx-cs-trap{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.25)}
+.nx-cs-dlg{box-sizing:border-box;min-width:260px;max-width:min(420px,92%);background:var(--bg,var(--nx-bg,#fff));color:var(--fg,var(--nx-ink,#242424));border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:var(--r2,6px);box-shadow:var(--sh,0 8px 24px rgba(0,0,0,.28));font:13px/1.4 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
+.nx-cs-dlg h2{margin:0;padding:8px 12px;font-size:14px;font-weight:600;border-bottom:1px solid var(--bd,var(--nx-border,#e1dfdd))}
+.nx-cs-body{display:grid;gap:4px;margin:0;padding:10px 14px;border:0;min-width:0}
+.nx-cs-body legend{padding:0 0 4px;color:var(--mut,var(--nx-ink-muted,#605e5c))}
+.nx-cs-body label{display:flex;align-items:center;gap:8px;padding:2px 0;cursor:default}
+.nx-cs-msg{padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.nx-cs-foot{display:flex;justify-content:flex-end;gap:8px;padding:6px 12px 12px}
+.nx-cs-foot button{min-width:72px;padding:4px 12px;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886));border-radius:var(--r,3px);cursor:pointer}
+.nx-cs-foot button[data-ok]{background:var(--acc,var(--nx-accent,#185abd));border-color:var(--acc,var(--nx-accent,#185abd));color:var(--acf,var(--nx-accent-contrast,#fff))}
+.nx-cs-foot button:focus-visible,.nx-cs-body input:focus-visible{outline:2px solid var(--acc,var(--nx-accent,#185abd));outline-offset:1px}
+`;
+
+const CHOICES = {
+  insert: [
+    ["right", "Shift cells right", "cells.insert-shift-right"],
+    ["down", "Shift cells down", "cells.insert-shift-down"],
+    ["rows", "Entire row", "cells.insert-rows"],
+    ["cols", "Entire column", "cells.insert-columns"],
+  ],
+  delete: [
+    ["left", "Shift cells left", "cells.delete-shift-left"],
+    ["up", "Shift cells up", "cells.delete-shift-up"],
+    ["rows", "Entire row", "cells.delete-rows"],
+    ["cols", "Entire column", "cells.delete-columns"],
+  ],
+};
+const TITLE = { insert: "Insert", delete: "Delete" };
+/** Whole rows (`3:5`), whole columns (`B:C`) or the whole sheet (`1:1048576`): no question to ask. */
+const WHOLE_LINES = /^(\d+:\d+|[A-Za-z]+:[A-Za-z]+)$/;
+
+export function attach(el) {
+  const sr = el.shadowRoot;
+  const v = sr && sr.querySelector(".v");
+  if (!v || el._nxCellShift) return;
+  el._nxCellShift = 1;
+  const st = document.createElement("style");
+  st.textContent = STYLE;
+  sr.appendChild(st);
+  const last = { insert: 0, delete: 0 };
+  const editing = () => !!sr.querySelector(".xg-edit, .xfb-editing");
+  const refocus = () => (el._nxpTa || v).focus({ preventScroll: true });
+
+  /** A modal over the grid: `build(body)` fills it, buttons are `[label, value, isDefault]`; resolves to the pressed value (null on Escape). */
+  const modal = (title, build, buttons, role) =>
+    new Promise((resolve) => {
+      const trap = document.createElement("div");
+      trap.className = "nx-cs-trap";
+      trap.setAttribute("role", "presentation");
+      const dlg = document.createElement("div");
+      dlg.className = "nx-cs-dlg";
+      dlg.setAttribute("role", role);
+      dlg.setAttribute("aria-modal", "true");
+      dlg.setAttribute("aria-labelledby", "nx-cs-t");
+      dlg.dataset.testid = "cells-shift-dialog";
+      const h = document.createElement("h2");
+      h.id = "nx-cs-t";
+      h.textContent = title;
+      const body = build(dlg);
+      const foot = document.createElement("div");
+      foot.className = "nx-cs-foot";
+      const done = (value) => {
+        trap.remove();
+        refocus();
+        resolve(value);
+      };
+      const bs = buttons.map(([label, value, isDefault]) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        b.dataset.testid = "cells-shift-" + label.toLowerCase();
+        if (isDefault) b.dataset.ok = "";
+        b.addEventListener("click", () => done(typeof value === "function" ? value() : value));
+        foot.appendChild(b);
+        return b;
+      });
+      dlg.append(h, body, foot);
+      trap.appendChild(dlg);
+      // The grid captures the pointer on pointerdown (selection drag), which would redirect these clicks.
+      for (const t of ["pointerdown", "pointerup", "mousedown", "mouseup", "click"]) trap.addEventListener(t, (e) => e.stopPropagation());
+      trap.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Escape") {
+          e.preventDefault();
+          done(null);
+        } else if (e.key === "Enter" && e.target.tagName !== "BUTTON") {
+          e.preventDefault();
+          bs[0].click();
+        } else if (e.key === "Tab") {
+          const tabs = [...dlg.querySelectorAll("input:checked, button")];
+          const at = tabs.indexOf(sr.activeElement);
+          e.preventDefault();
+          tabs[(at + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length].focus();
+        }
+      });
+      v.appendChild(trap);
+      (dlg.querySelector("input:checked") || bs[0]).focus();
+    });
+
+  /** The Insert / Delete question; resolves to the command id to run, or null when cancelled. */
+  const ask = (kind) => {
+    const choices = CHOICES[kind];
+    return modal(
+      TITLE[kind],
+      () => {
+        const set = document.createElement("fieldset");
+        set.className = "nx-cs-body";
+        const lg = document.createElement("legend");
+        lg.textContent = kind === "insert" ? "Insert" : "Delete";
+        set.appendChild(lg);
+        choices.forEach(([key, label], i) => {
+          const l = document.createElement("label");
+          const r = document.createElement("input");
+          r.type = "radio";
+          r.name = "nx-cs";
+          r.value = key;
+          r.checked = i === last[kind];
+          r.dataset.testid = "cells-shift-" + key;
+          l.append(r, document.createTextNode(label));
+          set.appendChild(l);
+        });
+        return set;
+      },
+      [
+        ["OK", () => {
+          const i = Math.max(0, choices.findIndex(([k]) => k === sr.querySelector(".nx-cs-dlg input:checked")?.value));
+          last[kind] = i;
+          return choices[i][2];
+        }, true],
+        ["Cancel", null],
+      ],
+      "dialog",
+    );
+  };
+
+  /** A refusal from the engine, in a message box (never dropped). */
+  const alertBox = (kind, message) =>
+    modal(
+      TITLE[kind],
+      () => {
+        const m = document.createElement("div");
+        m.className = "nx-cs-msg";
+        m.textContent = message;
+        return m;
+      },
+      [["OK", true, true]],
+      "alertdialog",
+    );
+
+  const inner = el.shellAction.bind(el);
+  el.shellAction = async (op, arg = "") => {
+    const m = op === "cmd" && /^cells\.(insert|delete)(?:-rows|-columns)?$/.exec(arg);
+    if (!m || editing()) return inner(op, arg);
+    const kind = m[1];
+    let id = arg;
+    if (arg === "cells.insert" || arg === "cells.delete") {
+      const sel = ((await inner("ui")) || {}).ui?.selection || "";
+      // A multiple selection or whole lines go straight through: the engine acts, or the grid says it cannot.
+      if (!sel.includes(",") && !WHOLE_LINES.test(sel)) {
+        id = await ask(kind);
+        if (!id) return { ui: null };
+      }
+    }
+    try {
+      return await inner(op, id);
+    } catch (e) {
+      if (e && e.code === "cells_failed") {
+        await alertBox(kind, e.message.replace(/^rolled back `[^`]*`: /, ""));
+        return { ui: null };
+      }
+      throw e;
+    }
+  };
+}

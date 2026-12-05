@@ -40,6 +40,25 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'xlsx.plain-host-grid-visible-without-css',
+		// Catches: #635 <nitro-xlsx> painting a blank grid (cells position:static, no gridlines) unless the host injects GRID_CSS.
+		fn: async (page) => {
+			await page.waitForFunction(() => document.querySelector('nitro-xlsx').shadowRoot?.querySelector('.xg-c'), null, { timeout: 8000 });
+			const r = await page.evaluate(() => {
+				const sr = document.querySelector('nitro-xlsx').shadowRoot;
+				const cell = [...sr.querySelectorAll('.xg-c')].find((c) => c.textContent.trim());
+				if (!cell) return { err: 'no non-empty .xg-c cell' };
+				const line = sr.querySelector('.xg-gl');
+				const b = cell.getBoundingClientRect();
+				return { pos: getComputedStyle(cell).position, w: b.width, h: b.height, line: line ? getComputedStyle(line).backgroundColor : '' };
+			});
+			if (r.err) return r.err;
+			if (r.pos !== 'absolute' || !(r.w > 0 && r.h > 0)) return `cell is not laid out without host CSS: position ${r.pos}, ${r.w}x${r.h}`;
+			if (!r.line || r.line === 'rgba(0, 0, 0, 0)') return `gridlines are transparent without host CSS (${r.line})`;
+			return null;
+		},
+	},
 ];
 
 export async function runXlsxPlainHostChecks(browserNames) {

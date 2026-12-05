@@ -40,6 +40,9 @@ pub(crate) struct Drag {
     active: bool,
     /// Pointer angle about the shape centre at press, for rotate.
     angle0: f64,
+    /// Plain press on a shape inside a multi-selection: a release without a drag collapses the
+    /// selection to this shape (PowerPoint), while a drag keeps moving the whole selection.
+    collapse_to: Option<String>,
 }
 
 fn deg_at(b: &SelectionBox, px: f64, py: f64) -> f64 {
@@ -126,6 +129,7 @@ impl PptxState {
                             angle0: deg_at(&b, sx, sy),
                             orig: vec![b],
                             active: false,
+                            collapse_to: None,
                         });
                         return false;
                     }
@@ -145,7 +149,11 @@ impl PptxState {
                 } else if !held {
                     self.selected_ids = vec![id.clone()];
                 }
-                if self.interactive && self.selected_ids.contains(&id) {
+                let collapse_to =
+                    (!toggle && held && self.selected_ids.len() > 1).then(|| id.clone());
+                if collapse_to.is_some() && !self.interactive {
+                    self.selected_ids = vec![id.clone()];
+                } else if self.interactive && self.selected_ids.contains(&id) {
                     let ids = self.selected_ids.clone();
                     let orig: Vec<SelectionBox> =
                         ids.iter().filter_map(|i| self.box_of(i)).collect();
@@ -155,6 +163,7 @@ impl PptxState {
                         orig,
                         active: false,
                         angle0: 0.0,
+                        collapse_to,
                     });
                 }
             }
@@ -241,6 +250,10 @@ impl PptxState {
         let live = std::mem::take(&mut self.live);
         self.guides.clear();
         if !d.active {
+            if let Some(id) = d.collapse_to {
+                self.selected_ids = vec![id];
+                return true;
+            }
             return false;
         }
         for (o, l) in d.orig.iter().zip(live.iter()) {

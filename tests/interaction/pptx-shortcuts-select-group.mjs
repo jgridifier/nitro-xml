@@ -118,7 +118,10 @@ try {
 	await page.mouse.click(r.x + r.w * 0.5, r.y + r.h * 0.41);
 	await page.waitForTimeout(300);
 	check((await selCount()) === 1, `clicking the title selected ${await selCount()} shapes, expected 1`);
-	await page.mouse.click(r.x + r.w * 0.5, r.y + r.h * 0.59, { modifiers: ['Shift'] });
+	// page.mouse.click ignores a `modifiers` option, so hold Shift on the keyboard instead.
+	await page.keyboard.down('Shift');
+	await page.mouse.click(r.x + r.w * 0.5, r.y + r.h * 0.59);
+	await page.keyboard.up('Shift');
 	await page.waitForTimeout(300);
 	check((await selCount()) === 2, `Shift-clicking the subtitle selected ${await selCount()} shapes, expected 2`);
 	await page.keyboard.press('Control+g');

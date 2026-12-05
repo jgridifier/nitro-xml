@@ -1645,6 +1645,7 @@ impl Handle {
             let (grid, heads) = xlsx.active_view_flags();
             self.shell.set_view_hidden((!grid, !heads));
             self.shell.set_view_extra(xlsx.active_view_extra());
+            self.shell.set_view_frozen(xlsx.active_view_frozen());
         }
         let formula = self.editor.formula_html().to_owned();
         if let Some(rest) = self.last_chrome_rest.clone() {

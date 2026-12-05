@@ -691,8 +691,10 @@ export function attach(el) {
     const minY = gr.top + state.headerH + (d.area === "row" ? 0 : state.frozenH);
     const maxY = gr.bottom;
 
-    const dxOut = d.area === "row" ? 0 : (d.x < minX ? d.x - minX : d.x > maxX ? d.x - maxX : 0);
-    const dyOut = d.area === "col" ? 0 : (d.y < minY ? d.y - minY : d.y > maxY ? d.y - maxY : 0);
+    // A drag that began inside a frozen band cannot scroll that band back: only its far edge scrolls.
+    const fx = state.anchor.col < state.frozenCols, fy = state.anchor.row < state.frozenRows;
+    const dxOut = d.area === "row" ? 0 : (d.x < minX ? (fx ? 0 : d.x - minX) : d.x > maxX ? d.x - maxX : 0);
+    const dyOut = d.area === "col" ? 0 : (d.y < minY ? (fy ? 0 : d.y - minY) : d.y > maxY ? d.y - maxY : 0);
     if (!dxOut && !dyOut) { stopAutoScroll(); return; }
     if (state.autoRaf) return;
 
@@ -704,8 +706,9 @@ export function attach(el) {
       if (!r) return;
       const lx0 = r.left + state.headerW + (cur.area === "col" ? 0 : state.frozenW);
       const ly0 = r.top + state.headerH + (cur.area === "row" ? 0 : state.frozenH);
-      const ox = cur.area === "row" ? 0 : (cur.x < lx0 ? cur.x - lx0 : cur.x > r.right ? cur.x - r.right : 0);
-      const oy = cur.area === "col" ? 0 : (cur.y < ly0 ? cur.y - ly0 : cur.y > r.bottom ? cur.y - r.bottom : 0);
+      const fx = state.anchor.col < state.frozenCols, fy = state.anchor.row < state.frozenRows;
+      const ox = cur.area === "row" ? 0 : (cur.x < lx0 ? (fx ? 0 : cur.x - lx0) : cur.x > r.right ? cur.x - r.right : 0);
+      const oy = cur.area === "col" ? 0 : (cur.y < ly0 ? (fy ? 0 : cur.y - ly0) : cur.y > r.bottom ? cur.y - r.bottom : 0);
       if (!ox && !oy) return;
 
       const sx = autoScrollStep(ox);
@@ -895,8 +898,16 @@ export function attach(el) {
   sr.addEventListener("pointercancel", clearSuppress, false);
 
   // ---- Keyboard navigation, Delete, and Ctrl+A sync ----
+  /** Rows in one PageDown: what fits under the frozen band (Excel pages by the scrolling pane). */
+  function pageRows() {
+    readGridMetrics();
+    const rowH = rowRect(state.active.row).height || 20;
+    return Math.max(1, Math.floor(Math.max(0, state.viewH - state.headerH - state.frozenH) / rowH));
+  }
+
   function moveArrow(key, shift) {
-    const step = key === "ArrowLeft" ? [0, -1] : key === "ArrowRight" ? [0, 1] : key === "ArrowUp" ? [-1, 0] : [1, 0];
+    const page = key === "PageDown" || key === "PageUp" ? pageRows() : 1;
+    const step = key === "ArrowLeft" ? [0, -1] : key === "ArrowRight" ? [0, 1] : key === "ArrowUp" ? [-1, 0] : key === "PageUp" ? [-page, 0] : [page, 0];
     const cur = state.ranges[state.ranges.length - 1] || { r0: 0, c0: 0, r1: 0, c1: 0, kind: "cell" };
     if (shift) {
       const endR = cur.r0 === state.anchor.row ? cur.r1 : cur.r0;
@@ -954,6 +965,24 @@ export function attach(el) {
     }
   }
 
+  async function adoptEngineSelection() {
+    const doc = el.document;
+    if (!doc || !doc._worker) return;
+    doc._events && doc._events.flushNow && doc._events.flushNow();
+    const msg = await doc._request("sa", () => doc._worker.postMessage({ type: "sa", op: "ui", arg: "" }));
+    try {
+      const r = JSON.parse(msg.result || "{}");
+      if (r.ui && r.ui.selection) {
+        adoptSingleOrMultiRef(r.ui.selection);
+        updateNameBox();
+        schedulePaint();
+        // The jump scrolled the view: repaint the overlay once the engine's frame has landed.
+        state.awaitFrame = true;
+        origElTick();
+      }
+    } catch (error) { console.error("[nitro-xlsx] Failed to parse selection after a corner jump:", error); }
+  }
+
   async function clearRanges(ranges) {
     const doc = el.document;
     if (!doc || el._readonly !== false || typeof doc.applyEdit !== "function") return;
@@ -995,7 +1024,7 @@ export function attach(el) {
     // Toolbar and chrome (formula bar, name box) own their keys (roving arrows, caret movement).
     if (e.composedPath().some((n) => n === el._ch || (n.classList && n.classList.contains("nx")) || n.tagName === "BUTTON" || (n.dataset && n.dataset.nxUi !== undefined))) return;
     wrapDoc(el.document);
-    if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown")) {
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "PageUp" || e.key === "PageDown")) {
       e.preventDefault();
       e.stopPropagation();
       suppressViewer = true;
@@ -1009,6 +1038,12 @@ export function attach(el) {
         e.stopPropagation();
         void clearRanges(state.ranges);
       }
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "Home" || e.key === "End")) {
+      // The engine owns the jump (to the first unfrozen cell, or the last used one) and the scroll it needs;
+      // take its selection afterwards so the next arrow key starts from there, not from the old cell.
+      setTimeout(() => void adoptEngineSelection(), 0);
       return;
     }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "a" || e.key === "A")) {

@@ -6,7 +6,7 @@ use nitro_xml_render::command_buffer::CommandBuffer;
 use crate::intern::StringIntern;
 use crate::model::ActiveWorksheet;
 use crate::render::geometry::header_sizes;
-use crate::render::grid::{LINES_ID, LINES_TOP_ID};
+use crate::render::grid::{LINES_CORNER_ID, LINES_ID, LINES_LEFT_ID, LINES_TOP_ID};
 use crate::render::paint_encode::{place_style_attr, ChromeKeys};
 use crate::render::viewport::visible_cells_for_host;
 use crate::render::GridPaintViewport;
@@ -82,8 +82,8 @@ pub fn paint<I: StringIntern>(
     // Top quadrant: frozen rows; main quadrant: scrolling rows (grid-view.ts sets).
     if viewport.frozen_rows > 0 {
         paint_set(LINES_TOP_ID, &vis.frozen_rows, &vis.cols);
-        paint_set(LINES_TOP_ID, &vis.frozen_rows, &vis.frozen_cols);
+        paint_set(LINES_CORNER_ID, &vis.frozen_rows, &vis.frozen_cols);
     }
     paint_set(LINES_ID, &vis.rows, &vis.cols);
-    paint_set(LINES_ID, &vis.rows, &vis.frozen_cols);
+    paint_set(LINES_LEFT_ID, &vis.rows, &vis.frozen_cols);
 }

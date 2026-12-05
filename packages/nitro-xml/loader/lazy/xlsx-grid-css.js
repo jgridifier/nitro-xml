@@ -61,6 +61,7 @@ export const GRID_CSS = `
 	border-right:1px solid var(--nx-border,#d4d4d4);border-bottom:1px solid var(--nx-border,#d4d4d4);overflow:hidden;white-space:nowrap}
 .xg-hdr-col .xg-hd{top:0;height:100%}
 .xg-hdr-row .xg-hd{left:0;width:100%}
+.xg-hd:where(.xg-hd-fz){background:var(--nx-bg-subtle,#f3f2f1)}
 .xg-hd:not(.xg-hd-sel):not(.xg-hd-full):hover{background:color-mix(in srgb,var(--nx-ink,#242424) 6%,var(--nx-bg-subtle,#f3f2f1));color:var(--nx-ink,#242424)}
 .xg-hd-sel{background:var(--nx-sel,#d3e9dc);color:var(--nx-accent,#217346);font-weight:600}
 .xg-hdr-col .xg-hd-sel{box-shadow:inset 0 -2px 0 var(--nx-accent,#217346)}

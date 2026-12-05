@@ -147,7 +147,7 @@ pub fn paint<I: StringIntern>(
     let role_col = intern.intern("columnheader");
     let role_row = intern.intern("rowheader");
 
-    // pane-chrome.ts: corner + xg-hbox / xg-hdr-plane wrappers (scroll panes; freeze TODO).
+    // pane-chrome.ts: corner + xg-hbox / xg-hdr-plane wrappers (frozen headers stay put).
     buf.create_element(CORNER_ID, div, ROOT_ID);
     buf.set_attr(CORNER_ID, keys.class, class_corner);
     place_style_attr(buf, intern, keys, CORNER_ID, 0, 0, sizes.w, sizes.h);
@@ -176,16 +176,26 @@ pub fn paint<I: StringIntern>(
         intern_translate3d(intern, 0, -scroll_y),
     );
 
-    for (n, col) in cols.iter().enumerate() {
+    let frozen_w = metrics.col_left(viewport.frozen_cols);
+    let frozen_h = metrics.row_top(viewport.frozen_rows);
+    // Scrolling headers first, frozen ones last so they sit on top and stay put. A frozen header keeps its
+    // true sheet `left` / `top` (the loader's hit-testing and resize read them) and cancels the plane's
+    // scroll with a transform; `xg-hd-fz` gives it an opaque fill over the headers sliding under it.
+    let cols_ordered = cols
+        .iter()
+        .filter(|c| **c >= viewport.frozen_cols)
+        .chain(cols.iter().filter(|c| **c < viewport.frozen_cols));
+    for (n, col) in cols_ordered.enumerate() {
         let id = COL_HDR_BASE + n as u32;
-        let left = metrics.col_left(*col);
+        let frozen = *col < viewport.frozen_cols;
         let w = metrics.col_width(*col);
+        let left = metrics.col_left(*col);
         let screen_left = sizes.w + left - scroll_x;
-        if screen_left + w < sizes.w || screen_left > viewport.width {
+        if !frozen && (screen_left + w < sizes.w + frozen_w || screen_left > viewport.width) {
             continue;
         }
         buf.create_element(id, div, HDR_COL_ID);
-        let mut hdr_class = String::from("xg-hd");
+        let mut hdr_class = String::from(if frozen { "xg-hd xg-hd-fz" } else { "xg-hd" });
         apply_header_sel(col_selected(&selection, *col), &mut hdr_class);
         set_attr_v(buf, intern, id, keys.class, &hdr_class);
         buf.set_attr(id, keys.role, role_col);
@@ -196,20 +206,28 @@ pub fn paint<I: StringIntern>(
             keys.style,
             intern_col_hdr_style(intern, left, w, font_px),
         );
+        if frozen && scroll_x != 0 {
+            buf.set_style(id, keys.transform, intern_translate3d(intern, scroll_x, 0));
+        }
         let label = intern.intern(&column_label(*col));
         buf.set_text(id, label);
     }
 
-    for (n, row) in rows.iter().enumerate() {
+    let rows_ordered = rows
+        .iter()
+        .filter(|r| **r >= viewport.frozen_rows)
+        .chain(rows.iter().filter(|r| **r < viewport.frozen_rows));
+    for (n, row) in rows_ordered.enumerate() {
         let id = ROW_HDR_BASE + n as u32;
-        let top = metrics.row_top(*row);
+        let frozen = *row < viewport.frozen_rows;
         let h = metrics.row_height(*row);
+        let top = metrics.row_top(*row);
         let screen_top = sizes.h + top - scroll_y;
-        if screen_top + h < sizes.h || screen_top > viewport.height {
+        if !frozen && (screen_top + h < sizes.h + frozen_h || screen_top > viewport.height) {
             continue;
         }
         buf.create_element(id, div, HDR_ROW_ID);
-        let mut hdr_class = String::from("xg-hd");
+        let mut hdr_class = String::from(if frozen { "xg-hd xg-hd-fz" } else { "xg-hd" });
         apply_header_sel(row_selected(&selection, *row), &mut hdr_class);
         set_attr_v(buf, intern, id, keys.class, &hdr_class);
         buf.set_attr(id, keys.role, role_row);
@@ -219,6 +237,9 @@ pub fn paint<I: StringIntern>(
             keys.style,
             intern_row_hdr_style(intern, top, h, font_px),
         );
+        if frozen && scroll_y != 0 {
+            buf.set_style(id, keys.transform, intern_translate3d(intern, 0, scroll_y));
+        }
         let label = intern.intern(&((*row + 1).to_string()));
         buf.set_text(id, label);
     }

@@ -506,6 +506,24 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.commit-clears-formula-editing',
+		// Catches: a keyboard commit or cancel (Enter, Escape, Tab) leaving the formula bar in editing state (.xfb-editing), which the selection code reads as still editing and so skips the select for the next pointer press.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const c = at(g, 2, 3);
+			const state = () => inEl(page, 'xlsx', (el, sr) => ({ xfbEditing: sr.querySelectorAll('.xfb-editing').length, isEditing: !!sr.querySelector('.xg-edit, .xfb-editing') }));
+			for (const key of ['Enter', 'Escape', 'Tab']) {
+				// Start the edit with a double-click: the pointer path applies the formula-bar delta on every build, so only the keyboard commit is under test.
+				await page.mouse.dblclick(c.x, c.y);
+				if (!(await until(page, async () => (await state()).xfbEditing > 0))) return `double-click before ${key}: formula bar never entered editing state`;
+				await page.keyboard.type('Z');
+				await page.keyboard.press(key);
+				if (!(await until(page, async () => !(await state()).isEditing))) return `after ${key}: still in editing state ${JSON.stringify(await state())}`;
+			}
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.formula-point-mode',
 		// Catches: clicking a cell while typing a formula ending the edit and selecting that cell (formula lost) instead of inserting its reference (#601).
 		fn: async (page) => {

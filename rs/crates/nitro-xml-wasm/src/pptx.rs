@@ -7,7 +7,7 @@ use crate::events::{Event, MOD_CTRL, MOD_META, MOD_SHIFT};
 use crate::shell::{push_text_hits, FindMatch};
 use crate::transport::StringTable;
 use nitro_xml_pptx::render::{
-    contains_id, copy_text, fit_slide_scale, hit_top_level, shape_paragraph_run_lens,
+    contains_id, copy_text, fit_slide_scale_in, hit_top_level, shape_paragraph_run_lens,
     top_level_ids, SpAutofitPaintState, StringIntern,
 };
 use nitro_xml_pptx::{paint_slide_frame, Presentation, SlidePaintViewport};
@@ -28,6 +28,9 @@ pub(crate) struct PptxTextCaret {
     /// Code-point offset within the shape's flat text (paragraphs joined by '\n').
     pub offset: usize,
 }
+
+/// Clear desk around the slide in the Normal view, in CSS px (PowerPoint-style).
+pub(crate) const VIEW_MARGIN_PX: f64 = 24.0;
 
 /// Largest scale at which the whole slide fits the viewport, upscaling past 100% (Slide Show).
 pub(crate) fn present_fit_scale(
@@ -79,6 +82,8 @@ pub struct PptxState {
     /// Slide Show (#921): the slide fills the viewport (upscaled past 100%), with no selection
     /// chrome, and pointer and key events no longer edit. Same painter as the editor view.
     pub(crate) presenting: bool,
+    /// Desk margin around the slide in the Normal view (CSS px).
+    desk_margin: f64,
 }
 
 impl PptxState {
@@ -119,6 +124,7 @@ impl PptxState {
             typing: None,
             notes_run: None,
             presenting: false,
+            desk_margin: VIEW_MARGIN_PX,
         })
     }
 
@@ -213,7 +219,21 @@ impl PptxState {
             return self.scale;
         }
         let (w, h) = self.pres.canvas_size();
-        fit_slide_scale(w, h, self.viewport_w, self.viewport_h)
+        fit_slide_scale_in(w, h, self.viewport_w, self.viewport_h, self.margin())
+    }
+
+    /// Desk margin around the slide; Slide Show fills the viewport instead.
+    pub(crate) fn margin(&self) -> f64 {
+        if self.presenting {
+            0.0
+        } else {
+            self.desk_margin
+        }
+    }
+
+    /// Host override of the Normal-view desk margin (0 makes the slide fill the viewport exactly).
+    pub fn set_desk_margin(&mut self, px: f64) {
+        self.desk_margin = px.max(0.0);
     }
 
     pub(crate) fn hit_id(&mut self, x: f32, y: f32) -> Option<String> {
@@ -238,6 +258,7 @@ impl PptxState {
             live: self.live.clone(),
             guides: self.guides.clone(),
             handles: self.interactive && !self.presenting,
+            margin: self.margin(),
         }
     }
 
@@ -349,7 +370,7 @@ impl PptxState {
             self.scale = present_fit_scale(w, h, self.viewport_w, self.viewport_h);
             return;
         }
-        let fit = fit_slide_scale(w, h, self.viewport_w, self.viewport_h);
+        let fit = fit_slide_scale_in(w, h, self.viewport_w, self.viewport_h, self.margin());
         let factor = (zoom_pct / 100.0).clamp(0.1, 4.0);
         self.scale = fit * factor;
     }
@@ -529,5 +550,58 @@ mod tests {
         state.set_presenting(false);
         state.apply_shell_zoom(100.0);
         assert!(state.scale <= 1.0);
+    }
+
+    #[test]
+    fn editor_fit_keeps_the_desk_margin_and_slide_show_does_not() {
+        // Catches: the slide fitted edge-to-edge (flush at the viewport's top-left) instead of
+        // leaving a 24px desk margin on every side, and Slide Show inheriting that margin.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/pptx/slides_10.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("fixture"));
+        let mut state = PptxState::open(bytes).expect("open");
+        let (w, h) = state.pres.canvas_size();
+        state.viewport_w = (w * 0.5) as i32;
+        state.viewport_h = (h * 0.5) as i32;
+        state.apply_shell_zoom(100.0);
+        let (vw, vh) = (f64::from(state.viewport_w), f64::from(state.viewport_h));
+        let want = ((vw - 48.0) / w).min((vh - 48.0) / h);
+        assert!(
+            (state.scale - want).abs() < 1e-9,
+            "scale {} want {want}",
+            state.scale
+        );
+        assert!(w * state.scale <= vw - 48.0 + 1e-6 && h * state.scale <= vh - 48.0 + 1e-6);
+        assert_eq!(state.viewport().margin, VIEW_MARGIN_PX);
+
+        state.set_presenting(true);
+        assert_eq!(
+            state.viewport().margin,
+            0.0,
+            "Slide Show fills the viewport"
+        );
+    }
+
+    #[test]
+    fn zero_desk_margin_restores_the_edge_to_edge_fit() {
+        // Catches: the visual-parity host (and any embedder) being unable to opt out of the desk
+        // margin, so the slide no longer fills a viewer sized to it.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/pptx/slides_10.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("fixture"));
+        let mut state = PptxState::open(bytes).expect("open");
+        let (w, h) = state.pres.canvas_size();
+        state.viewport_w = (w * 0.5) as i32;
+        state.viewport_h = (h * 0.5) as i32;
+        state.set_desk_margin(0.0);
+        state.apply_shell_zoom(100.0);
+        let previous =
+            nitro_xml_pptx::render::fit_slide_scale(w, h, state.viewport_w, state.viewport_h);
+        assert!(
+            (state.scale - previous).abs() < 1e-12,
+            "scale {} want {previous}",
+            state.scale
+        );
+        assert_eq!(state.viewport().margin, 0.0);
     }
 }

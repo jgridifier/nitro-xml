@@ -56,6 +56,8 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
 | `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
 | `spellcheck` | `boolean` | Word editor squiggles; `false` disables them and never loads the dictionary |
+| `gridlines` | `"show" \| "hide"` | Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
+| `headings` | `"show" \| "hide"` | Excel sheets: `hide` paints no row/column headings (default follows each sheet's own View setting); view-only, never saved; the ribbon's Headings checkbox supersedes it. Toggles live |
 | `spellchecker` | `NitroSpellchecker` | Host `check(words, lang)` replaces the built-in en-US dictionary |
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
 | `onProgress` | `(detail: { phase: "download" \| "init" \| "parse" \| "fonts" \| "layout"; loaded: number; total: number }) => void` | Load progress, at most once per animation frame |
@@ -63,6 +65,7 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
 | `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
 | `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
+| `onHighlightClick` | `(detail: NitroHighlightClickDetail) => void` | A painted host highlight was clicked (`{ id, range }`) |
 | `onCommand` | `(e: CustomEvent<{ id: string; format: string }>) => void` | Every command dispatch (ribbon, shortcut, `execCommand`); cancelable with `preventDefault()` |
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
@@ -77,6 +80,12 @@ Ref handle (`NitroViewerHandle`):
 | `element` | `HTMLElement \| null` | Underlying custom element (getter) |
 | `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
 | `applyEdit` | `(spec: NitroEditCommand \| string \| object) => Promise<string>` |  |
+| `setHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` |  |
+| `addHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` |  |
+| `removeHighlight` | `(id: string) => Promise<boolean>` |  |
+| `clearHighlights` | `() => Promise<void>` |  |
+| `getHighlights` | `() => NitroHighlight[]` |  |
+| `revealHighlight` | `(id: string) => Promise<boolean>` |  |
 | `getSelection` | `() => Promise<NitroSelection \| null>` |  |
 | `getPosition` | `() => NitroPosition` |  |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |

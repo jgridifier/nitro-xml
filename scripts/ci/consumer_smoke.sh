@@ -31,6 +31,12 @@ cp -r "$NITRO_CONSUMER_OUT/originals" "$NITRO_CONSUMER_OUT/cases.json" "$NG_OUT/
 cp -r examples/angular/. "$WORK/ng/"
 mkdir -p "$WORK/ng/public" && cp -r "$WORK/app/public/fixtures" "$WORK/ng/public/" && cp "$WORK/app/cases.json" "$WORK/ng/"
 (cd "$WORK/ng" && npm pkg delete dependencies.nitro-xml 'dependencies.@nitro-xml/angular' && npm install --no-fund --no-audit "$WORK/packs/$CORE_TGZ" "$WORK/packs/$ANGULAR_TGZ" && npm run build && npx playwright install chromium && NITRO_CONSUMER_OUT="$NG_OUT" npm test -- --max-failures=1)
+mkdir -p "$WORK/vanilla/packages/nitro-xml" "$WORK/vanilla/examples/vanilla-importmap" "$WORK/vanilla/demo/samples"
+tar -xzf "$WORK/packs/$CORE_TGZ" -C "$WORK/vanilla/packages/nitro-xml" --strip-components=1
+cp examples/vanilla-importmap/* "$WORK/vanilla/examples/vanilla-importmap/"
+cp demo/samples/notes.docx demo/samples/sample.xlsx demo/samples/deck.pptx "$WORK/vanilla/demo/samples/"
+ln -s "$WORK/app/node_modules" "$WORK/vanilla/examples/vanilla-importmap/node_modules"
+(cd "$WORK/vanilla/examples/vanilla-importmap" && ./node_modules/.bin/playwright test --max-failures=1)
 # SvelteKit (SSR on, production build) from the packed tarballs: #753.
 mkdir -p "$WORK/sveltekit"
 tar -C examples/sveltekit --exclude=node_modules --exclude=build --exclude=.svelte-kit --exclude=static/fixtures -cf - . | tar -C "$WORK/sveltekit" -xf -
@@ -40,4 +46,4 @@ cp fixtures/generated/xlsx/cells_1k.xlsx fixtures/generated/docx/pages_10.docx f
 ( cd parity/edit && bun install )
 bun scripts/ci/consumer_validate.mjs "$NITRO_CONSUMER_OUT"
 bun scripts/ci/consumer_validate.mjs "$NG_OUT"
-echo "consumer-smoke: PASS (packed packages, production Vite + Angular builds, real React and Angular save, SvelteKit SSR + save, Open XML SDK + LibreOffice)"
+echo "consumer-smoke: PASS (packed packages, production Vite + Angular builds + no-bundler importmap, real React and Angular save, SvelteKit SSR + save, Open XML SDK + LibreOffice)"

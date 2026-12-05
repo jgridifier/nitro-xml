@@ -28,6 +28,7 @@ export const ICONS = {
   find: '<circle class="a" cx="10.5" cy="10.5" r="6"/><path d="M15 15l6 6"/>',
   zoomIn: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6M10.5 7.5v6"/>',
   zoomOut: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/><path class="a" d="M7.5 10.5h6"/>',
+  gridColor: '<path d="M4 4h16v16H4zM4 12h16M12 4v16"/>',
   zoom100: '<rect x="3" y="5" width="18" height="14" rx="2"/><path class="a" d="M8 15V9l-1.5 1.2M12 9.5h3M12 14.5h3"/>',
   fitWidth: '<rect x="7" y="3" width="10" height="18" rx="1.5"/><path class="a" d="M3 12h4M17 12h4M5 10l-2 2 2 2M19 10l2 2-2 2"/>',
   fitPage: '<rect x="7" y="5" width="10" height="14" rx="1.5"/><path class="a" d="M3 8V4h4M17 4h4v4M21 16v4h-4M7 20H3v-4"/>',

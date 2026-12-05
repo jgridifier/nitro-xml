@@ -13,6 +13,8 @@ use crate::view::units::{
 #[derive(Debug, Clone)]
 pub struct GridMetrics {
     pub zoom: f64,
+    /// Host `headings` option: `Some(v)` shows or hides the headers whatever the sheet says.
+    pub headers: Option<bool>,
     pub last_row: u32,
     pub last_col: u32,
     pub(crate) cols: AxisMetrics,
@@ -25,6 +27,7 @@ pub struct GridMetricsOptions {
     pub mdw: Option<f64>,
     pub extra_rows: Option<u32>,
     pub extra_cols: Option<u32>,
+    pub headers: Option<bool>,
 }
 
 pub fn zoom_percent(zoom: Option<f64>) -> f64 {
@@ -115,6 +118,7 @@ pub fn create_grid_metrics(sheet: &ActiveWorksheet, options: GridMetricsOptions)
 
     GridMetrics {
         zoom,
+        headers: options.headers,
         last_row,
         last_col,
         cols,

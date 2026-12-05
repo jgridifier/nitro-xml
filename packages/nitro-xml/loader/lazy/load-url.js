@@ -225,19 +225,23 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       prev && prev.dispose();
     }
     el._d = d;
+    // A paint still awaiting the replaced document can never finish; drop its claim so the new one paints.
+    el._raf = el._rr = el._rd = 0;
     committed = true;
     el._openingPosition = true;
     try {
       await el._ao();
       if (opts.position && el.setPosition) await el.setPosition(opts.position);
     } finally { el._openingPosition = false; }
-    (globalThis.requestAnimationFrame || setTimeout)(() => el._fit());
+    (globalThis.requestAnimationFrame || setTimeout)(() => el._fit(el._rzo));
     el._tick();
     el._clr();
     if (opts.focus || el.autofocus) el._v?.focus();
     // Milestones follow the first paint; loadBuffer itself resolves as soon as the document is open.
     void ready(el, d, ev)
-      .then((current) => current && loaded(el, d, ev))
+      .then((current) => {
+        return current && loaded(el, d, ev);
+      })
       .catch((e) => { if (d === el._d) el._fail(e); });
   } catch (e) { throw bail(el, committed ? undefined : signal, e, ev); }
 }

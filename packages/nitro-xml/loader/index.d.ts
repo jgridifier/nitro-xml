@@ -389,6 +389,28 @@ export interface NitroPosition {
   zoom?: number;
 }
 export type NitroPositionInput = Omit<Partial<NitroPosition>, "sheet"> & { sheet?: number | string };
+/** Host highlight item (phase 1: xlsx cell/range addresses; docx/pptx return dropped in phase 1). */
+export interface NitroHighlight {
+  id: string;
+  /** Cell or range address such as `"B11:B20"` or `"Sheet2!E14:G14"`. */
+  range: string;
+  /** Optional CSS colour (defaults to `--nx-highlight` token). */
+  color?: string;
+  /** Optional badge label rendered at the top-left corner of the highlight. */
+  label?: string;
+}
+export interface NitroHighlightDrop {
+  id: string;
+  reason: string;
+}
+export interface NitroHighlightsResult {
+  applied: string[];
+  dropped: NitroHighlightDrop[];
+}
+export interface NitroHighlightClickDetail {
+  id: string;
+  range: string;
+}
 /** Detail of `nitro-loadstart`. `bytes` is the package size (0 when a URL response has no content-length). */
 export interface NitroLoadStartDetail {
   name: string;
@@ -511,6 +533,28 @@ export interface NitroFindDetail {
 }
 /** Fires after a `find-*` shell action updates the find state. */
 export type NitroFindEvent = CustomEvent<NitroFindDetail>;
+/** The rule a `nitro-validation` event is about (xlsx data validation, as read from the file). */
+export interface NitroValidationRule {
+  /** `list`, `whole`, `decimal`, `date`, `time`, `textLength` (or another OOXML type, which is never enforced). */
+  type: string;
+  /** `between` when the file omits it. */
+  operator: string;
+  formula1: string | null;
+  formula2: string | null;
+  allowBlank: boolean;
+  errorStyle: "stop" | "warning" | "information";
+}
+/** Detail of `nitro-validation` (Excel editor). `cell` is the A1 address on the active sheet and `value` the text that was entered.
+ * `blocked`: a Stop rule refused the entry and the alert was shown. `warned`: a Warning or Information rule raised its alert.
+ * `accepted`: the person confirmed a Warning or Information alert and the value was kept. */
+export interface NitroValidationDetail {
+  cell: string;
+  value: string;
+  rule: NitroValidationRule | null;
+  action: "blocked" | "warned" | "accepted";
+}
+/** Fires on the xlsx element, bubbling and composed, when an entry breaks a data-validation rule. */
+export type NitroValidationEvent = CustomEvent<NitroValidationDetail>;
 /** Emits nitro-hyperlink with NitroHyperlinkDetail. Stable data-testid selectors are
  * documented in the package README Host API section; renames/removals are breaking. */
 export class ShellViewerElement extends ViewerElement {
@@ -518,6 +562,10 @@ export class ShellViewerElement extends ViewerElement {
   saveAs(): Promise<NitroSaveResult>;
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
+  /** Excel sheets (`gridlines="hide" | "show"` attribute): paint no gridlines, or force them on. View-only, never saved; the ribbon's Gridlines checkbox supersedes it. */
+  gridlines?: "show" | "hide";
+  /** Excel sheets (`headings="hide" | "show"` attribute): hide or force the row/column headings. View-only, never saved; the ribbon's Headings checkbox supersedes it. */
+  headings?: "show" | "hide";
   /** Word editor spelling: use this checker instead of the built-in dictionary. `spellcheck="false"` (attribute or `spellcheck = false`) disables squiggles and never loads the dictionary. */
   spellchecker?: NitroSpellchecker | null;
   /** Override the location of the lazily fetched en-US word list. */
@@ -553,6 +601,18 @@ export class ShellViewerElement extends ViewerElement {
    * No request to fonts.googleapis.com / fonts.gstatic.com is made when set.
    * Set before calling loadBuffer / loadFile / loadUrl. */
   fonts: FontEntry[] | null;
+  /** Replace active highlights (xlsx only in phase 1). Never marks the document dirty or modifies saved bytes. */
+  setHighlights(list: NitroHighlight[]): Promise<NitroHighlightsResult>;
+  /** Add or update highlights (xlsx only in phase 1). */
+  addHighlights(list: NitroHighlight[]): Promise<NitroHighlightsResult>;
+  /** Remove a highlight by id. */
+  removeHighlight(id: string): Promise<boolean>;
+  /** Clear all highlights. */
+  clearHighlights(): Promise<void>;
+  /** Return currently active highlights synchronously. */
+  getHighlights(): NitroHighlight[];
+  /** Switch sheet and scroll so the highlight range is visible without changing selection or focus. */
+  revealHighlight(id: string): Promise<boolean>;
   /**
    * Ribbon configuration (#590). Set before or after `loadBuffer`/`loadFile`/`loadUrl`.
    * `hide` removes commands from the ribbon, menus, and shortcut dispatch.
@@ -634,6 +694,7 @@ declare global {
     "nitro-save": NitroSaveEvent;
     "nitro-copy": NitroCopyEvent;
     "nitro-find": NitroFindEvent;
+    "nitro-validation": NitroValidationEvent;
     "nitro-slideshow": NitroSlideShowEvent;
   }
 }

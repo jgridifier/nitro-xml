@@ -8,7 +8,7 @@ use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
 
 use crate::docx::DocxState;
-use crate::office_edit::{command_ribbon, is_text_key, OfficeEffect, RibbonItem};
+use crate::office_edit::{command_ribbon, esc, is_text_key, OfficeEffect, RibbonItem};
 
 /// What a key did at the caret: nothing, moved it (no relayout), or changed the document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -780,7 +780,7 @@ impl DocxState {
             return String::new();
         };
         let pressed = edit.pressed_commands();
-        command_ribbon(
+        let strip = command_ribbon(
             "Document",
             &[
                 RibbonItem {
@@ -1190,6 +1190,12 @@ impl DocxState {
                 },
             ],
             &pressed,
+        );
+        // The caret paragraph's style rides the same chrome refresh as the toggles above; the
+        // loader's Styles gallery reads it to mark the current tile (#928). Hidden: no UI.
+        format!(
+            "{strip}<span hidden data-pstyle=\"{}\"></span>",
+            esc(&edit.caret_style_id())
         )
     }
 }
@@ -1427,6 +1433,25 @@ mod tests {
         state.dispatch_chrome("edit.undo").expect("undo");
         assert_eq!(para_texts(&state), before);
         assert!(!can_undo(&state));
+    }
+
+    #[test]
+    fn ribbon_reports_the_caret_paragraph_style_for_the_gallery_highlight() {
+        // Catches: the Styles gallery highlighting the first paragraph's style (or nothing) instead of
+        // the caret's, so the highlight stays stuck while the caret moves to another paragraph.
+        let (_bytes, mut state) = paged_state();
+        let style_attr = |state: &DocxState| -> String {
+            let html = state.ribbon_html();
+            let start = html.find("data-pstyle=\"").expect("data-pstyle") + "data-pstyle=\"".len();
+            html[start..].split('"').next().unwrap().to_owned()
+        };
+        assert_eq!(style_attr(&state), "Normal");
+        state
+            .dispatch_chrome("home.style-apply=Heading1")
+            .expect("apply Heading 1");
+        assert_eq!(style_attr(&state), "Heading1");
+        state.set_caret(1, 0);
+        assert_eq!(style_attr(&state), "Normal");
     }
 
     fn paged_state() -> (Vec<u8>, DocxState) {

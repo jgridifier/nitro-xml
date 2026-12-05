@@ -8,6 +8,20 @@ import {
   type ReactElement,
 } from "react";
 
+import type {
+  NitroHighlight,
+  NitroHighlightClickDetail,
+  NitroHighlightDrop,
+  NitroHighlightsResult,
+} from "nitro-xml/loader";
+
+export type {
+  NitroHighlight,
+  NitroHighlightClickDetail,
+  NitroHighlightDrop,
+  NitroHighlightsResult,
+};
+
 type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
 
 export type NitroViewerMode = "embedded" | "full";
@@ -47,6 +61,10 @@ export type NitroViewerProps = {
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   /** Spelling squiggles in the Word editor. `false` turns them off and never loads the dictionary. Default on. */
   spellcheck?: boolean;
+  /** Excel sheets: `"hide"` paints no gridlines, `"show"` forces them on; unset follows each sheet's View setting. View-only (never saved); toggles live. */
+  gridlines?: "show" | "hide";
+  /** Excel sheets: `"hide"` paints no row/column headings, `"show"` forces them on; unset follows each sheet's View setting. View-only (never saved); toggles live. */
+  headings?: "show" | "hide";
   /** Host checker (replaces the built-in en-US dictionary): `check(words, lang)` returns the misspelled words. */
   spellchecker?: NitroSpellchecker;
   /** Fired after open + first paint attempt with the host element. */
@@ -57,6 +75,8 @@ export type NitroViewerProps = {
   onLoad?: (el: HTMLElement) => void;
   /** Fired when `nitro-save` / programmatic save produces bytes. */
   onChange?: (bytes: Uint8Array) => void;
+  /** Fired when a painted host highlight is clicked (`{ id, range }`, `nitro-highlight-click`). */
+  onHighlightClick?: (detail: NitroHighlightClickDetail) => void;
   /** Debounced `nitro-edit`: what changed (sheet+range, paragraph range or slide+shape). */
   onEdit?: (edit: NitroEditEvent) => void;
   /** Open, paint, and save failures, including typed security limits. */
@@ -86,6 +106,12 @@ export type NitroViewerHandle = {
   save: () => Promise<Uint8Array>;
   saveAs: () => Promise<import("nitro-xml/loader").NitroSaveResult>;
   applyEdit: (spec: NitroEditCommand | string | object) => Promise<string>;
+  setHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  addHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  removeHighlight: (id: string) => Promise<boolean>;
+  clearHighlights: () => Promise<void>;
+  getHighlights: () => NitroHighlight[];
+  revealHighlight: (id: string) => Promise<boolean>;
   getSelection: () => Promise<NitroSelection | null>;
   getPosition: () => NitroPosition;
   setPosition: (pos: NitroPositionInput) => Promise<void>;
@@ -108,6 +134,12 @@ type NitroEl = HTMLElement & {
   getPosition?: () => NitroPosition;
   setPosition?: (pos: NitroPositionInput) => Promise<void>;
   reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
+  setHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  addHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  removeHighlight?: (id: string) => Promise<boolean>;
+  clearHighlights?: () => Promise<void>;
+  getHighlights?: () => NitroHighlight[];
+  revealHighlight?: (id: string) => Promise<boolean>;
   theme?: NitroTheme | null;
   readonly?: boolean;
   spellchecker?: NitroSpellchecker;
@@ -194,11 +226,14 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       fetch: fetchHook,
       spellcheck,
       spellchecker,
+      gridlines,
+      headings,
       onReady,
       onProgress,
       onLoad,
       onChange,
       onEdit,
+      onHighlightClick,
       onError,
       onCommand,
       onDirtyChange,
@@ -218,6 +253,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const onLoadRef = useRef(onLoad);
     const onChangeRef = useRef(onChange);
     const onEditRef = useRef(onEdit);
+    const onHighlightClickRef = useRef(onHighlightClick);
+    onHighlightClickRef.current = onHighlightClick;
     const onErrorRef = useRef(onError);
     const onCommandRef = useRef(onCommand);
     const hookRef = useRef({ headers, fetch: fetchHook });
@@ -230,6 +267,10 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const onSpellAddRef = useRef(onSpellAdd);
     const spellcheckRef = useRef(spellcheck);
     const spellcheckerRef = useRef(spellchecker);
+    const gridlinesRef = useRef(gridlines);
+    gridlinesRef.current = gridlines;
+    const headingsRef = useRef(headings);
+    headingsRef.current = headings;
     onSpellAddRef.current = onSpellAdd;
     spellcheckRef.current = spellcheck;
     spellcheckerRef.current = spellchecker;
@@ -258,7 +299,18 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         }
         return fn as NonNullable<NitroEl[K]>;
       };
-      const call = <K extends "save" | "saveAs" | "getSelection" | "getPosition" | "setPosition" | "reload">(
+      const call = <K extends 
+        | "save"
+        | "saveAs"
+        | "getSelection"
+        | "getPosition"
+        | "setPosition"
+        | "reload"
+        | "setHighlights"
+        | "addHighlights"
+        | "removeHighlight"
+        | "clearHighlights"
+        | "revealHighlight">(
         name: K,
         ...args: Parameters<NonNullable<NitroEl[K]>>
       ) =>
@@ -288,6 +340,12 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         getPosition: () => call("getPosition"),
         setPosition: (pos) => call("setPosition", pos),
         reload: (bytes, opts) => call("reload", bytes, opts),
+        setHighlights: (list) => call("setHighlights", list),
+        addHighlights: (list) => call("addHighlights", list),
+        removeHighlight: (id) => call("removeHighlight", id),
+        clearHighlights: () => call("clearHighlights"),
+        getHighlights: () => (elRef.current as NitroEl | null)?.getHighlights?.() ?? [],
+        revealHighlight: (id) => call("revealHighlight", id),
         isDirty() {
           const el = elRef.current as (HTMLElement & { dirty?: boolean }) | null;
           return el?.dirty ?? false;
@@ -323,6 +381,18 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       (el as NitroEl & { _spellRefresh?: () => void })._spellRefresh?.();
     }, [spellcheck]);
     useEffect(() => {
+      const el = elRef.current;
+      if (!el) return;
+      if (gridlines === "show" || gridlines === "hide") el.setAttribute("gridlines", gridlines);
+      else el.removeAttribute("gridlines");
+    }, [gridlines]);
+    useEffect(() => {
+      const el = elRef.current;
+      if (!el) return;
+      if (headings === "show" || headings === "hide") el.setAttribute("headings", headings);
+      else el.removeAttribute("headings");
+    }, [headings]);
+    useEffect(() => {
       const el = elRef.current as (NitroEl & { _spellRefresh?: () => void }) | null;
       if (!el) return;
       el.spellchecker = spellchecker;
@@ -352,6 +422,10 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       const onEditEv = (ev: Event) => onEditRef.current?.((ev as CustomEvent<NitroEditEvent>).detail);
       const onDirty = (ev: Event) =>
         onDirtyChangeRef.current?.((ev as CustomEvent<{ dirty: boolean }>).detail.dirty);
+      const onHlClick = (ev: Event) => {
+        const detail = (ev as CustomEvent<NitroHighlightClickDetail>).detail;
+        if (detail) onHighlightClickRef.current?.(detail);
+      };
       const onLink = (ev: Event) =>
         onHyperlinkRef.current?.((ev as CustomEvent<{ href: string; text: string }>).detail);
       const onMode = (ev: Event) =>
@@ -386,6 +460,8 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.setAttribute("readonly", editableRef.current ? "false" : "true");
         if (themeRef.current !== undefined) (el as NitroEl).theme = themeRef.current;
         if (spellcheckRef.current === false) el.setAttribute("spellcheck", "false");
+        if (gridlinesRef.current === "show" || gridlinesRef.current === "hide") el.setAttribute("gridlines", gridlinesRef.current);
+        if (headingsRef.current === "show" || headingsRef.current === "hide") el.setAttribute("headings", headingsRef.current);
         if (spellcheckerRef.current) (el as NitroEl).spellchecker = spellcheckerRef.current;
         // Keep the element's own :host display (flex column for the editors);
         // forcing block collapses the .v viewport to height 0 (#598).
@@ -406,6 +482,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.addEventListener("nitro-save", onSave);
         el.addEventListener("nitro-command", onCmd);
         el.addEventListener("nitro-edit", onEditEv);
+        el.addEventListener("nitro-highlight-click", onHlClick);
         el.addEventListener("error", onFailure);
         el.addEventListener("nitro-change", onDirty);
         el.addEventListener("nitro-hyperlink", onLink);
@@ -435,6 +512,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         cancelled = true;
         if (el) el.removeEventListener("error", onFailure);
         if (el) el.removeEventListener("nitro-edit", onEditEv);
+        if (el) el.removeEventListener("nitro-highlight-click", onHlClick);
         if (el) {
           el.removeEventListener("error", onFailure);
           el.removeEventListener("nitro-change", onDirty);

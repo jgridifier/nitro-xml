@@ -120,6 +120,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb:hover:not(:disabled){background:var(--hov);border-color:var(--bd)}
 .rb:active:not(:disabled){background:color-mix(in srgb,var(--hov) 70%,var(--acc))}
 .rb[aria-pressed=true]{background:var(--sel);border-color:var(--acc)}
+.rb.sm.cb{gap:6px;padding:0 6px;justify-content:flex-start}
+.rb .cbx{box-sizing:border-box;width:14px;height:14px;border:1px solid var(--fg);border-radius:2px;background:var(--bg);flex:none}
+.rb[aria-checked=true] .cbx{background:var(--acc) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3 7.5l2.8 2.8L11 4.5' fill='none' stroke='%23fff' stroke-width='1.8'/%3E%3C/svg%3E") center/100% no-repeat;border-color:var(--acc)}
 .rb:disabled{opacity:.42;cursor:default}
 .rb[hidden]{display:none}
 .rd{align-self:center;min-width:44px;padding:0 6px;text-align:center;font-variant-numeric:tabular-nums;color:var(--fg);font-size:12px}
@@ -397,4 +400,6 @@ export const SHADOW_CSS = `
 // .dve-print-pages width:fit-content lets margin:0 auto (set by WASM) center pages in the scroll host.
 // Padding is divided by the CSS zoom so the desk margin stays 24px on screen at every zoom (fit-width relies on it).
 // Without it, the flex container stretches to 100% and auto margins have no effect.
+/** pptx: the slide is centred on the same gray desk (the Rust paint adds the margin and shadow). */
+export const DESK_CSS = ":host{background:var(--ox-canvas,#e6e6e6)}.v{background:var(--ox-canvas,#e6e6e6)}canvas{visibility:hidden}";
 export const CANVAS_CSS = ":host{background:var(--ox-canvas,#e6e6e6)}.v{background:var(--ox-canvas,#e6e6e6)}canvas{background:transparent!important}.dve-print-pages{width:fit-content;padding:calc(24px / var(--dve-zoom,1));box-sizing:content-box}.chrome .f{display:none!important}";

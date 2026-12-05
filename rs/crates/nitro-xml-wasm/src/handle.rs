@@ -1704,6 +1704,10 @@ impl Handle {
             if let Some(k) = docx.caret_json() {
                 obj.insert("k".into(), k);
             }
+            // Tab into a table cell selects its content: the other end of the selection.
+            if let Some(a) = docx.key_anchor.take() {
+                obj.insert("a".into(), a);
+            }
         }
         // Return pptx text-caret position so the JS overlay can advance (#561).
         if let (Some(pptx), Some(obj)) = (self.pptx.as_ref(), payload.as_object_mut()) {

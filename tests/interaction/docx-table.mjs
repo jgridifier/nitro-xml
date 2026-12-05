@@ -157,6 +157,71 @@ try {
 	rows = await tableRows();
 	check(rows[1]?.[0] === 'Files opened' && rows[1]?.[1] === '12,400', `undo of cell typing: ${JSON.stringify(rows[1])}`);
 
+	// 2. Tab / Shift+Tab walk the cells and select what they enter; Tab in the last cell adds a row.
+	await reload();
+	await clickEnd('Metric');
+	await press('Tab');
+	check((await selText()) === 'Q2', `Tab did not select the next cell: ${JSON.stringify(await selText())}`);
+	await press('Tab');
+	check((await selText()) === 'Q3', 'second Tab did not reach the third cell');
+	await press('Tab');
+	check((await selText()) === 'Files opened', 'Tab at the end of a row did not wrap to the next row');
+	await press('Tab', 1);
+	await press('Tab', 1);
+	await press('Tab', 1);
+	check((await selText()) === 'Median open time', 'Tab did not step on to the third row');
+	await press('Tab', 1);
+	await press('Shift+Tab');
+	check((await selText()) === 'Median open time', 'Shift+Tab did not come back one cell');
+	// One key at a time: a second key typed before the selection replace settles would replace again.
+	await page.keyboard.type('Z');
+	await page.waitForTimeout(300);
+	await page.keyboard.type('ed');
+	await page.waitForTimeout(400);
+	rows = await tableRows();
+	check(rows[2]?.[0] === 'Zed', `typing over the Tab selection did not replace the cell: ${JSON.stringify(rows[2])}`);
+	await clickEnd('99.7%');
+	let sh = await shape();
+	check(sh.rows === 4, 'fixture table is not 4 rows');
+	await press('Tab');
+	sh = await shape();
+	check(sh.rows === 5 && sh.cells.every((n) => n === 3), `Tab in the last cell did not add a full row: ${JSON.stringify(sh.cells)}`);
+	await page.keyboard.type('New');
+	await page.waitForTimeout(400);
+	rows = await tableRows();
+	check(rows[4]?.[0] === 'New', `typing in the new row went elsewhere: ${JSON.stringify(rows[4])}`);
+	await undo();
+	await undo();
+	sh = await shape();
+	check(sh.rows === 4, `undo of Tab-added row left ${sh.rows} rows`);
+
+	// 3. Up / Down keep the column; Left / Right cross cell edges.
+	await reload();
+	await clickEnd('12,400');
+	await press('ArrowDown');
+	await page.keyboard.type('D');
+	await page.waitForTimeout(300);
+	rows = await tableRows();
+	check(rows[2]?.[1] === '410 msD', `ArrowDown left the column: ${JSON.stringify(rows[2])}`);
+	await press('ArrowUp');
+	await press('ArrowUp');
+	await page.keyboard.type('U');
+	await page.waitForTimeout(300);
+	rows = await tableRows();
+	check(rows[0]?.[1] === 'Q2U', `ArrowUp x2 did not reach the header cell above: ${JSON.stringify(rows[0])}`);
+	await reload();
+	await clickEnd('Metric');
+	await press('ArrowRight');
+	await page.keyboard.type('R');
+	await page.waitForTimeout(300);
+	rows = await tableRows();
+	check(rows[0]?.[1] === 'RQ2', `ArrowRight did not cross into the next cell: ${JSON.stringify(rows[0])}`);
+	await press('ArrowLeft', 2); // past the typed R, then over the cell edge
+	await page.keyboard.type('L');
+	await page.waitForTimeout(300);
+	rows = await tableRows();
+	check(rows[0]?.[0] === 'MetricL', `ArrowLeft did not cross back: ${JSON.stringify(rows[0])}`);
+
 } finally {
 	await browser.close();
 	server.close();

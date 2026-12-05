@@ -42,6 +42,9 @@ pub struct DocxState {
     painted: Option<PaintStamp>,
     /// The full body replaced the first-view model: shell diagnostics still need a resync.
     pending_resync: bool,
+    /// Selection start a key handler set for the loader (Tab selects the cell it enters); the
+    /// caret is the other end. Taken once by the next key response.
+    pub(crate) key_anchor: Option<Value>,
 }
 
 /// Smallest page-count growth that repaints a still-laying-out viewer.
@@ -72,6 +75,7 @@ impl DocxState {
             edit: None,
             pending_body_complete,
             typing: None,
+            key_anchor: None,
             text_clip: String::new(),
             review_author: String::new(),
             painted: None,

@@ -73,6 +73,7 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `onSpellAdd` | `(add: { word: string; words: string[] }) => void` | Add to Dictionary chosen; session-only in core, persist host-side |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
 | `onSlideShow` | `(detail: NitroSlideShowDetail) => void` | pptx only: fires when a slide show starts and ends |
+| `onCommentChange` | `(detail: NitroCommentChangeDetail) => void` | docx only: a comment was added, replied to, edited, resolved, reopened or deleted (`{ action, id, parentId? }`); fires for the host API and the comments pane, not for undo/redo |
 | `onRequestEdit` | `(el: HTMLElement) => void` | `mode="view"` only: "Open in editor" was chosen. The element does nothing else; the host decides what editing means |
 
 Ref handle (`NitroViewerHandle`):
@@ -91,6 +92,11 @@ Ref handle (`NitroViewerHandle`):
 | `getSelection` | `() => Promise<NitroSelection \| null>` |  |
 | `getContent` | `(opts?: NitroContentOptions) => Promise<NitroContent>` | Document as `schema: 1` data (docx blocks and outline, pptx slides, xlsx sheet list); includes unsaved edits; read-only; rejects `no_document` |
 | `getRange` | `(address: string, opts?: NitroRangeOptions) => Promise<NitroRange>` | xlsx only: values, formulas and number formats of `Sheet!A1:F200`, at most 50,000 cells per call (`truncated`, `nextRange`); rejects `bad_range`, `unsupported` on docx/pptx |
+| `getComments` | `() => Promise<NitroComments>` | docx only: comment threads in document order (`schema: 1`, with anchors, excerpts and replies); rejects `no_document`, `unsupported_format` on xlsx/pptx |
+| `addComment` | `(opts: NitroAddCommentOptions) => Promise<NitroComment>` | docx only, editable: comment on a `range` or the current `selection`, authored as `reviewAuthor`; one undo step; rejects `read_only`, `no_document`, `bad_argument`, `comment_bad_range`, `unsupported_format` |
+| `replyComment` | `(id: string, text: string) => Promise<NitroCommentReply>` | docx only, editable: reply in the thread holding `id`; rejects `comment_not_found`, `read_only`, `bad_argument`, `unsupported_format` |
+| `resolveComment` | `(id: string, done?: boolean) => Promise<NitroComment>` | docx only, editable: resolve (default) or reopen (`done: false`) a thread; rejects `comment_not_found`, `read_only`, `unsupported_format` |
+| `deleteComment` | `(id: string) => Promise<void>` | docx only, editable: delete a comment with its replies and anchors; rejects `comment_not_found`, `read_only`, `unsupported_format` |
 | `getPosition` | `() => NitroPosition` |  |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
 | `reload` | `(bytes: ArrayBuffer \| Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` |  |

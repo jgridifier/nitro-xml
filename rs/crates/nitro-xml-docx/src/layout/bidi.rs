@@ -180,6 +180,8 @@ mod tests {
             underline: None,
             strike: None,
             highlight: None,
+            comment_ids: None,
+            comment_color: None,
             small_caps: None,
             double_strike: None,
             script: None,

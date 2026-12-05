@@ -46,9 +46,10 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | `onHyperlink` | `nitroHyperlink` — `(nitroHyperlink)` | `{ href, text }` |
 | `onSpellAdd` | `nitroSpellAdd` — `(nitroSpellAdd)` | `{ word, words }`; Add to Dictionary chosen, persist host-side |
 | `onSlideShow` | `nitroSlideShow` — `(nitroSlideShow)` | pptx only: a slide show started or ended |
+| `onCommentChange` | `nitroCommentChange` — `(nitroCommentChange)` | docx only: a comment was added, replied to, edited, resolved, reopened or deleted |
 | `onCommand` | `nitroCommand` — `(nitroCommand)` | Every command dispatch (ribbon, shortcut, `execCommand`); receives the `CustomEvent<{ id, format }>` itself, cancelable with `preventDefault()` |
 | `onHighlightClick` | `nitroHighlightClick` — `(nitroHighlightClick)` | A painted host highlight was clicked: `{ id, range }` |
 | `onModeChange` | `nitroModeChange` — `(nitroModeChange)` | `{ readonly }` |
 | `onRequestEdit` | `nitroRequestEdit` — `(nitroRequestEdit)` | `mode="view"` only: "Open in editor" was chosen; emits the element (`HTMLElement`). The viewer does nothing else |
 
-Handle methods: `element`, `save`, `applyEdit`, `getSelection`, `getContent`, `getRange`, `getPosition`, `setPosition`, `reload`, `isDirty` (false before load or read-only), `setHighlights`, `addHighlights`, `removeHighlight`, `clearHighlights`, `getHighlights`, `revealHighlight` (host highlights; reject with `NITRO_NOT_READY` before load), `startSlideShow` (`{ from? }`) and `endSlideShow` (pptx only; other formats reject with `code: "unsupported_format"`).
+Handle methods: `element`, `save`, `applyEdit`, `getSelection`, `getContent`, `getRange`, `getComments`, `addComment`, `replyComment`, `resolveComment`, `deleteComment` (docx only), `getPosition`, `setPosition`, `reload`, `isDirty` (false before load or read-only), `setHighlights`, `addHighlights`, `removeHighlight`, `clearHighlights`, `getHighlights`, `revealHighlight` (host highlights; reject with `NITRO_NOT_READY` before load), `startSlideShow` (`{ from? }`) and `endSlideShow` (pptx only; other formats reject with `code: "unsupported_format"`).

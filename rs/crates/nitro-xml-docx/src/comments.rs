@@ -36,12 +36,22 @@ pub fn parse_comments(comments_xml: &str, extended_xml: Option<&str>) -> Vec<Val
             obj.insert("text".into(), json!(text));
             insert_str(&mut obj, "initials", get_w(Some(element), "initials"));
             insert_str(&mut obj, "date", get_w(Some(element), "date"));
+            // `commentsExtended.xml` names a comment by the paraId of its last paragraph; map
+            // every paragraph so multi-paragraph comments still link their replies and state.
             let paragraphs = by_name_w(element, "p");
-            if let Some(p) = paragraphs.first() {
+            for p in &paragraphs {
                 if let Some(para_id) = attr_ns_any(p, W14_NS, "paraId") {
                     para_id_to_comment_id.insert(para_id, id.clone());
                 }
             }
+            insert_str(
+                &mut obj,
+                "paraId",
+                paragraphs
+                    .iter()
+                    .rev()
+                    .find_map(|p| attr_ns_any(p, W14_NS, "paraId")),
+            );
             Value::Object(obj)
         })
         .collect();

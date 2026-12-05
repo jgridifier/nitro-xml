@@ -4,6 +4,7 @@
 //! Package XML writers land with the save path; this module owns model mutations
 //! for edit/undo parity against the TS oracle.
 
+pub mod comment_ops;
 pub mod comments;
 pub mod drawing;
 pub mod format;
@@ -42,6 +43,7 @@ pub fn register_docx_command_registry(registry: &mut CommandRegistry) {
     table_ops::register_table_op_commands(registry);
     revisions::register_revision_commands(registry);
     comments::register_comment_commands(registry);
+    comment_ops::register_comment_op_commands(registry);
 }
 
 /// Replay a docx edit script; returns report + differential model snapshot.

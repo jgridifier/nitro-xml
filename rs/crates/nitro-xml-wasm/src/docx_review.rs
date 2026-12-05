@@ -107,7 +107,7 @@ pub(crate) fn change_sites(blocks: &[Value]) -> Vec<ChangeSite> {
 }
 
 /// ISO 8601 UTC without milliseconds, as Word writes `w:date`.
-fn now_iso() -> String {
+pub(crate) fn now_iso() -> String {
     #[cfg(target_arch = "wasm32")]
     {
         let s: String = js_sys::Date::new_0().to_iso_string().into();
@@ -127,7 +127,6 @@ impl DocxState {
             Some(e) => &e.session.host.blocks,
             None => &self.session.model.blocks,
         };
-        let authors = nitro_xml_docx::review_markup::revision_authors(blocks);
         let mut rows: Vec<Value> = Vec::new();
         for block in blocks {
             let one = std::slice::from_ref(block);
@@ -161,7 +160,7 @@ impl DocxState {
                         "text": text,
                         "bid": bid,
                         "pid": pid,
-                        "color": nitro_xml_docx::review_markup::author_color(&authors, author),
+                        "color": nitro_xml_docx::review_markup::author_color(author),
                     }));
                 }
             }
@@ -223,6 +222,13 @@ impl DocxState {
                 t.author = name.to_owned();
             }
             return Some(Ok(OfficeEffect::Applied));
+        }
+        match id {
+            "review.comments-on" | "review.comments-off" => {
+                self.session.review_comments = id == "review.comments-on";
+                return Some(Ok(OfficeEffect::Applied));
+            }
+            _ => {}
         }
         let track = match id {
             "review.track-on" => Some(true),

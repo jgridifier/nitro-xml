@@ -486,6 +486,13 @@ const TABLE_LAYOUT = [
   },
 ];
 
+/** Review > Comments: the pane toggle and Previous / Next Comment (read-only viewers get these too). */
+const COMMENT_NAV = [
+  { i: "prevComment", l: "Previous", t: "Go to the previous comment", cs: -1 },
+  { i: "nextComment", l: "Next", t: "Go to the next comment", cs: 1 },
+  { i: "commentPane", l: "Comments", t: "Show or hide the comments pane", cp: 1, p: 1 },
+];
+
 /** Tabs that exist only while a condition holds, keyed to the context that shows them. */
 export const CONTEXT_TABS = { "Table Layout": "table" };
 
@@ -494,6 +501,7 @@ export function tabsFor(format, unit, edit) {
   // Word's read-only viewer: redlines are the point of an embedded view, so Review keeps the view modes.
   if (format === "docx" && !edit) {
     viewOnly.Review = [
+      { g: "Comments", big: [...COMMENT_NAV] },
       {
         g: "Tracking",
         big: [
@@ -594,6 +602,15 @@ export function tabsFor(format, unit, edit) {
                 },
               ],
               Review: [
+                {
+                  g: "Comments",
+                  big: [
+                    { i: "commentNew", l: "New Comment", t: "Add a comment on the selection (Ctrl+Alt+M)", cm: "new" },
+                    { i: "commentDel", l: "Delete", t: "Delete the current comment and its replies", cm: "delete" },
+                    { i: "commentDone", l: "Resolve", t: "Resolve or reopen the current comment", cm: "resolve" },
+                    ...COMMENT_NAV,
+                  ],
+                },
                 {
                   g: "Tracking",
                   big: [

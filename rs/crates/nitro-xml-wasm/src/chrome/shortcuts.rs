@@ -583,6 +583,7 @@ const WORD_SHORTCUTS: &[Shortcut] = &[
     cmd(&["Mod+J"], "Justify", "home.align-justify"),
     cmd(&["Mod+M"], "Increase Indent", "home.indent"),
     cmd(&["Mod+Shift+M"], "Decrease Indent", "home.outdent"),
+    cmd(&["Mod+Alt+M"], "New comment", "review.new-comment"),
     cmd(&["Mod+Shift+L"], "Bullets", "home.bullets"),
     cmd(
         &["Mod+1"],

@@ -39,6 +39,9 @@ pub struct DocxHost {
     pub base_page: Option<Value>,
     pub even_and_odd_headers: bool,
     pub comments: Option<Vec<Value>>,
+    /// `comments` at open. A resolve, reply or text edit changes no block, so the save compares
+    /// the list itself to know the package needs new comment parts.
+    pub base_comments: Option<Vec<Value>>,
     pub comments_touched: bool,
     /// Block indices touched this session (for differential dumps).
     pub touched: BTreeSet<usize>,
@@ -143,6 +146,7 @@ impl DocxHost {
             base_page: None,
             even_and_odd_headers: false,
             comments: None,
+            base_comments: None,
             comments_touched: false,
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
@@ -196,6 +200,7 @@ impl DocxHost {
             base_page: page,
             even_and_odd_headers: model.even_and_odd_headers,
             comments: model.comments.clone(),
+            base_comments: model.comments.clone(),
             comments_touched: false,
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
@@ -224,6 +229,7 @@ impl DocxHost {
             page: page.clone(),
             base_page: page,
             even_and_odd_headers: model.even_and_odd_headers,
+            base_comments: model.comments.clone(),
             comments: model.comments,
             comments_touched: false,
             touched: BTreeSet::new(),
@@ -274,6 +280,8 @@ impl DocxHost {
             || !self.revision_ops.is_empty()
             || self.page != self.base_page
             || self.sections != self.base_sections
+            || self.comments.as_deref().unwrap_or(&[])
+                != self.base_comments.as_deref().unwrap_or(&[])
     }
 
     /// Next unused revision id (above every `w:id` the model already carries).

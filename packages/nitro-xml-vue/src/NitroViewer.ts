@@ -16,6 +16,11 @@ export type NitroRange = import("nitro-xml/loader").NitroRange;
 export type NitroHighlight = import("nitro-xml/loader").NitroHighlight;
 export type NitroHighlightClickDetail = import("nitro-xml/loader").NitroHighlightClickDetail;
 export type NitroHighlightsResult = import("nitro-xml/loader").NitroHighlightsResult;
+export type NitroComment = import("nitro-xml/loader").NitroComment;
+export type NitroComments = import("nitro-xml/loader").NitroComments;
+export type NitroCommentReply = import("nitro-xml/loader").NitroCommentReply;
+export type NitroAddCommentOptions = import("nitro-xml/loader").NitroAddCommentOptions;
+export type NitroCommentChangeDetail = import("nitro-xml/loader").NitroCommentChangeDetail;
 export type NitroSpellchecker = import("nitro-xml/loader").NitroSpellchecker;
 
 export type NitroViewerHandle = {
@@ -27,6 +32,12 @@ export type NitroViewerHandle = {
   getContent: (opts?: ContentOpts) => Promise<NitroContent>;
   // xlsx only; rejects `bad_range`, or `unsupported` on docx/pptx.
   getRange: (address: string, opts?: RangeOpts) => Promise<NitroRange>;
+  // docx only; other formats reject `unsupported_format`, an unloaded element `NITRO_NOT_READY`.
+  getComments: () => Promise<NitroComments>;
+  addComment: (opts: NitroAddCommentOptions) => Promise<NitroComment>;
+  replyComment: (id: string, text: string) => Promise<NitroCommentReply>;
+  resolveComment: (id: string, done?: boolean) => Promise<NitroComment>;
+  deleteComment: (id: string) => Promise<void>;
   getPosition: () => Pos;
   setPosition: (pos: PosIn) => Promise<void>;
   reload: (
@@ -51,6 +62,11 @@ type NitroEl = HTMLElement & {
   getSelection(): Promise<Sel | null>;
   getContent(opts?: ContentOpts): Promise<NitroContent>;
   getRange(address: string, opts?: RangeOpts): Promise<NitroRange>;
+  getComments?: () => Promise<NitroComments>;
+  addComment?: (opts: NitroAddCommentOptions) => Promise<NitroComment>;
+  replyComment?: (id: string, text: string) => Promise<NitroCommentReply>;
+  resolveComment?: (id: string, done?: boolean) => Promise<NitroComment>;
+  deleteComment?: (id: string) => Promise<void>;
   getPosition(): Pos;
   setPosition(pos: PosIn): Promise<void>;
   reload(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }): Promise<void>;
@@ -117,7 +133,7 @@ export const NitroViewer = defineComponent({
     headings: { type: String as PropType<"show" | "hide">, default: undefined },
   },
   emits: [
-    "ready", "progress", "load", "slide-show", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change", "highlight-click",
+    "ready", "progress", "load", "slide-show", "comment-change", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change", "highlight-click",
     // `mode="view"`: "Open in editor" was chosen.
     "request-edit",
     // Dormant until the element ships `nitro-command` (#590).
@@ -179,6 +195,7 @@ export const NitroViewer = defineComponent({
         node.style.minHeight = "320px";
         node.addEventListener("nitro-progress", (ev) => emit("progress", (ev as CustomEvent).detail));
         node.addEventListener("nitro-load", () => emit("load", node));
+        node.addEventListener("nitro-comment-change", (ev) => emit("comment-change", (ev as CustomEvent).detail));
         node.addEventListener("nitro-slideshow", (ev) => emit("slide-show", (ev as CustomEvent).detail));
         node.addEventListener("nitro-save", (ev) => emit("change", (ev as CustomEvent<Uint8Array>).detail));
         node.addEventListener("nitro-edit", (ev) => emit("edit", (ev as CustomEvent).detail));
@@ -240,6 +257,23 @@ export const NitroViewer = defineComponent({
       el._spellRefresh?.();
     });
 
+    // Comment methods: absent on another format is `unsupported_format`, absent before load `NITRO_NOT_READY`.
+    const cm = <K extends "getComments" | "addComment" | "replyComment" | "resolveComment" | "deleteComment">(
+      name: K,
+    ): NonNullable<NitroEl[K]> => {
+      const node = live();
+      const fn = node[name];
+      if (!fn) {
+        const e =
+          node.tagName.toLowerCase() !== "nitro-docx"
+            ? fail("unsupported_format", `NitroViewer: ${name} needs a .docx document`)
+            : fail("NITRO_NOT_READY", "NitroViewer: not ready");
+        report(e);
+        throw e;
+      }
+      return (fn as (...a: never[]) => unknown).bind(node) as NonNullable<NitroEl[K]>;
+    };
+
     // A host-highlight method the element lacks (not ready / not wired) rejects like React's `call`.
     const hl = <K extends "setHighlights" | "addHighlights" | "removeHighlight" | "clearHighlights" | "revealHighlight">(
       name: K,
@@ -266,6 +300,11 @@ export const NitroViewer = defineComponent({
       getSelection: () => live().getSelection(),
       getContent: (opts) => live().getContent(opts),
       getRange: (address, opts) => live().getRange(address, opts),
+      getComments: async () => cm("getComments")(),
+      addComment: async (opts) => cm("addComment")(opts),
+      replyComment: async (id, text) => cm("replyComment")(id, text),
+      resolveComment: async (id, done) => cm("resolveComment")(id, done),
+      deleteComment: async (id) => cm("deleteComment")(id),
       getPosition: () => live().getPosition(),
       setPosition: (pos) => live().setPosition(pos),
       reload: (bytes, opts) => live().reload(bytes, opts),

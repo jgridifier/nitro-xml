@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { Component } from "svelte";
-import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroContent, NitroContentOptions, NitroRange, NitroRangeOptions, NitroPosition, NitroPositionInput, NitroHighlight, NitroHighlightClickDetail, NitroHighlightsResult } from "nitro-xml/loader";
+import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroContent, NitroContentOptions, NitroRange, NitroRangeOptions, NitroPosition, NitroPositionInput, NitroHighlight, NitroHighlightClickDetail, NitroHighlightsResult, NitroComment, NitroComments, NitroCommentReply, NitroAddCommentOptions, NitroCommentChangeDetail } from "nitro-xml/loader";
 
 export type NitroViewerMode = "embedded" | "full" | "view";
 export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
@@ -40,6 +40,8 @@ export type NitroViewerProps = {
   /** A painted host highlight was clicked (`nitro-highlight-click`, `{ id, range }`). */
   onHighlightClick?: (detail: NitroHighlightClickDetail) => void;
   onSlideShow?: (detail: NitroSlideShowDetail) => void;
+  /** A comment was added, replied to, edited, resolved, reopened or deleted (`nitro-comment-change`, docx only). */
+  onCommentChange?: (detail: NitroCommentChangeDetail) => void;
   /** `mode="view"` only: "Open in editor" was chosen (`nitro-request-edit`). The viewer does nothing else. */
   onRequestEdit?: (el: HTMLElement) => void;
   onHyperlink?: (link: { href: string; text: string }) => void;
@@ -59,6 +61,16 @@ export type NitroViewerHandle = {
   getContent: (opts?: NitroContentOptions) => Promise<NitroContent>;
   /** xlsx only: values, formulas and number formats of a range; rejects `bad_range`, `unsupported` on docx/pptx. */
   getRange: (address: string, opts?: NitroRangeOptions) => Promise<NitroRange>;
+  /** docx only: comment threads in document order. Rejects `no_document`, or `unsupported_format` on xlsx/pptx. */
+  getComments: () => Promise<NitroComments>;
+  /** docx only, editable: add a comment on `range` or the selection. Rejects `read_only`, `bad_argument`, `comment_bad_range`, `no_document`. */
+  addComment: (opts: NitroAddCommentOptions) => Promise<NitroComment>;
+  /** docx only, editable: reply in the thread holding `id`. Rejects `comment_not_found`, `bad_argument`, `read_only`. */
+  replyComment: (id: string, text: string) => Promise<NitroCommentReply>;
+  /** docx only, editable: resolve (default) or reopen a thread. Rejects `comment_not_found`, `read_only`. */
+  resolveComment: (id: string, done?: boolean) => Promise<NitroComment>;
+  /** docx only, editable: delete a comment, its replies and anchors. Rejects `comment_not_found`, `read_only`. */
+  deleteComment: (id: string) => Promise<void>;
   getPosition: () => NitroPosition;
   setPosition: (pos: NitroPositionInput) => Promise<void>;
   reload: (

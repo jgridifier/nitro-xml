@@ -34,6 +34,11 @@ export type NitroSlideShowDetail = import("nitro-xml/loader").NitroSlideShowDeta
 export type NitroHighlight = import("nitro-xml/loader").NitroHighlight;
 export type NitroHighlightClickDetail = import("nitro-xml/loader").NitroHighlightClickDetail;
 export type NitroHighlightsResult = import("nitro-xml/loader").NitroHighlightsResult;
+export type NitroComment = import("nitro-xml/loader").NitroComment;
+export type NitroComments = import("nitro-xml/loader").NitroComments;
+export type NitroCommentReply = import("nitro-xml/loader").NitroCommentReply;
+export type NitroAddCommentOptions = import("nitro-xml/loader").NitroAddCommentOptions;
+export type NitroCommentChangeDetail = import("nitro-xml/loader").NitroCommentChangeDetail;
 export type NitroPosition = import("nitro-xml/loader").NitroPosition;
 export type NitroPositionInput = import("nitro-xml/loader").NitroPositionInput;
 
@@ -50,6 +55,11 @@ type NitroEl = HTMLElement & {
   getSelection?: () => Promise<NitroSelection | null>;
   getContent?: (opts?: NitroContentOptions) => Promise<NitroContent>;
   getRange?: (address: string, opts?: NitroRangeOptions) => Promise<NitroRange>;
+  getComments?: () => Promise<NitroComments>;
+  addComment?: (opts: NitroAddCommentOptions) => Promise<NitroComment>;
+  replyComment?: (id: string, text: string) => Promise<NitroCommentReply>;
+  resolveComment?: (id: string, done?: boolean) => Promise<NitroComment>;
+  deleteComment?: (id: string) => Promise<void>;
   getPosition?: () => NitroPosition;
   setPosition?: (pos: NitroPositionInput) => Promise<void>;
   reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
@@ -170,6 +180,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   @Output() nitroHighlightClick = new EventEmitter<NitroHighlightClickDetail>();
   /** Slide show started or ended (`nitro-slideshow`, pptx only). */
   @Output() nitroSlideShow = new EventEmitter<NitroSlideShowDetail>();
+  /** A comment was added, replied to, edited, resolved, reopened or deleted (`nitro-comment-change`, docx only). */
+  @Output() nitroCommentChange = new EventEmitter<NitroCommentChangeDetail>();
   /** Every command dispatch (`nitro-command`: ribbon, shortcut, `execCommand`). Receives the event itself so the host can `preventDefault()`. */
   @Output() nitroCommand = new EventEmitter<CustomEvent<{ id: string; format: string }>>();
   /** After a live readonly transition finishes (`nitro-mode`). */
@@ -293,10 +305,48 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
     if (!el.endSlideShow) throw this.fail(notPptx("endSlideShow"));
     return el.endSlideShow();
   }
+  /** docx only: comment threads in document order. Rejects `no_document`, or `unsupported_format` on xlsx/pptx. */
+  getComments(): Promise<NitroComments> {
+    return this.comment("getComments");
+  }
+  /** docx only, editable: add a comment on `range` or the selection. Rejects `read_only`, `bad_argument`, `comment_bad_range`, `no_document`. */
+  addComment(opts: NitroAddCommentOptions): Promise<NitroComment> {
+    return this.comment("addComment", opts);
+  }
+  /** docx only, editable: reply in the thread holding `id`. Rejects `comment_not_found`, `bad_argument`, `read_only`. */
+  replyComment(id: string, text: string): Promise<NitroCommentReply> {
+    return this.comment("replyComment", id, text);
+  }
+  /** docx only, editable: resolve (default) or reopen a thread. Rejects `comment_not_found`, `read_only`. */
+  resolveComment(id: string, done?: boolean): Promise<NitroComment> {
+    return this.comment("resolveComment", id, done);
+  }
+  /** docx only, editable: delete a comment, its replies and anchors. Rejects `comment_not_found`, `read_only`. */
+  deleteComment(id: string): Promise<void> {
+    return this.comment("deleteComment", id);
+  }
   async applyEdit(spec: string | object): Promise<string> {
     const d = this.el?.document;
     if (!d?.applyEdit) throw this.fail(notReady());
     return d.applyEdit(typeof spec === "string" ? spec : JSON.stringify(spec));
+  }
+
+  // Missing on another format is `unsupported_format`; missing before the element loads is `NITRO_NOT_READY`.
+  private async comment<K extends "getComments" | "addComment" | "replyComment" | "resolveComment" | "deleteComment">(
+    name: K,
+    ...args: Parameters<NonNullable<NitroEl[K]>>
+  ): Promise<Awaited<ReturnType<NonNullable<NitroEl[K]>>>> {
+    const el = this.el;
+    const fn = el?.[name] as ((...a: unknown[]) => Promise<Awaited<ReturnType<NonNullable<NitroEl[K]>>>>) | undefined;
+    if (!el || !fn) {
+      if (el && el.tagName.toLowerCase() !== "nitro-docx") {
+        throw this.fail(
+          Object.assign(new Error(`NitroViewer: ${name} needs a .docx document`), { code: "unsupported_format" }),
+        );
+      }
+      throw this.fail(notReady());
+    }
+    return fn.apply(el, args);
   }
 
   private call<K extends "save" | "getSelection" | "getContent" | "getRange" | "getPosition" | "setPosition" | "reload">(
@@ -389,6 +439,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
         removers.push(() => el?.removeEventListener("nitro-command", onCommand));
       }
       listen<NitroHighlightClickDetail>("nitro-highlight-click", (d) => this.nitroHighlightClick.emit(d));
+      listen<NitroCommentChangeDetail>("nitro-comment-change", (d) => this.nitroCommentChange.emit(d));
       listen<NitroSlideShowDetail>("nitro-slideshow", (d) => this.nitroSlideShow.emit(d));
       listen<{ readonly: boolean }>("nitro-mode", (d) => this.nitroModeChange.emit(d));
       listen<unknown>("nitro-request-edit", () => this.nitroRequestEdit.emit(el!));

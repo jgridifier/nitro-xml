@@ -731,9 +731,64 @@ export class NitroPptxElement extends ShellViewerElement {
   /** End the show started by `startSlideShow()` or F5; resolves when the editor is back. No-op when none is running. */
   endSlideShow(): Promise<void>;
 }
+/** A position in a paragraph: its model id (`getComments()` returns ids) or top-level block index, and a character (code point) offset. */
+export type NitroCommentPosition = { paragraph: string | number; offset: number };
+/** The text a comment is attached to; may span paragraphs. */
+export type NitroCommentRange = { start: NitroCommentPosition; end: NitroCommentPosition };
+/** A reply in a comment thread. */
+export type NitroCommentReply = {
+  id: string;
+  author: string;
+  initials?: string;
+  /** ISO 8601 UTC, as Word writes `w:date`. */
+  date?: string;
+  text: string;
+  resolved: boolean;
+  /** Author colour (`#RRGGBB`), the same one tracked changes use. */
+  color: string;
+};
+/** A top-level comment with its replies, in document order. */
+export type NitroComment = NitroCommentReply & {
+  /** Where the comment sits; `null` when the commented text was deleted. */
+  anchor: { start: { paragraph: string; offset: number }; end: { paragraph: string; offset: number } } | null;
+  /** The commented text, clipped to 160 characters. */
+  excerpt: string;
+  replies: NitroCommentReply[];
+};
+/** `getComments()` result. */
+export type NitroComments = { schema: 1; comments: NitroComment[] };
+/** `addComment()` options: an explicit `range`, or `selection: true` for the editor's current selection (the word at the caret when collapsed). */
+export type NitroAddCommentOptions =
+  | { text: string; range: NitroCommentRange; selection?: never }
+  | { text: string; selection: true; range?: never };
+/** Detail of `nitro-comment-change`. */
+export type NitroCommentChangeDetail = {
+  action: "add" | "reply" | "edit" | "resolve" | "reopen" | "delete";
+  id: string;
+  /** For `reply`: the comment replied to. */
+  parentId?: string;
+};
+export type NitroCommentChangeEvent = CustomEvent<NitroCommentChangeDetail>;
 export function defineNitroDocx(): void;
 export class NitroDocxElement extends ShellViewerElement {
   getContent(opts?: NitroContentOptions): Promise<NitroDocxContent>;
+  /**
+   * Comment threads (with replies) in document order, from the open document including unsaved edits.
+   * Read-only; works in `readonly` mode. Rejects with a `NitroError` (`no_document`).
+   */
+  getComments(): Promise<NitroComments>;
+  /**
+   * Add a comment as `reviewAuthor`; one undo step. Resolves with the new comment. Rejects with a `NitroError`:
+   * `read_only`, `no_document`, `bad_argument` (empty text), `comment_bad_range` (unknown paragraph, offset past
+   * the text, nothing selected). Emits `nitro-comment-change` (`add`).
+   */
+  addComment(opts: NitroAddCommentOptions): Promise<NitroComment>;
+  /** Reply to the thread holding `id` as `reviewAuthor`. Rejects with `comment_not_found`, `bad_argument`, `read_only`. Emits `reply`. */
+  replyComment(id: string, text: string): Promise<NitroCommentReply>;
+  /** Resolve (default) or reopen the thread holding `id`. Rejects with `comment_not_found`, `read_only`. Emits `resolve` or `reopen`. */
+  resolveComment(id: string, done?: boolean): Promise<NitroComment>;
+  /** Delete a comment, its replies and their anchors. Rejects with `comment_not_found`, `read_only`. Emits `delete`. */
+  deleteComment(id: string): Promise<void>;
   /** Track Changes: while on, typing and deleting write `w:ins` / `w:del` for `reviewAuthor`. Emits `nitro-track-changes`. */
   trackChanges: boolean;
   /** Author name written on tracked changes. Defaults to "Author". */
@@ -777,5 +832,6 @@ declare global {
     "nitro-find": NitroFindEvent;
     "nitro-validation": NitroValidationEvent;
     "nitro-slideshow": NitroSlideShowEvent;
+    "nitro-comment-change": NitroCommentChangeEvent;
   }
 }

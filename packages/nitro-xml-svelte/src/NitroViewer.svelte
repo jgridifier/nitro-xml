@@ -24,6 +24,7 @@
     onDirtyChange,
     onHyperlink,
     onSlideShow,
+    onCommentChange,
     onCommand,
     onRequestEdit,
     onHighlightClick,
@@ -61,6 +62,23 @@
   export const getContent = (opts) => live("getContent")(opts);
   /** xlsx only: values, formulas and number formats of a range; rejects `bad_range`, `unsupported` on docx/pptx. */
   export const getRange = (address, opts) => live("getRange")(address, opts);
+  // Comment methods (docx): missing on another format is `unsupported_format`; missing before load is `NITRO_NOT_READY`.
+  async function comment(name, ...args) {
+    if (element && typeof element[name] !== "function" && element.tagName.toLowerCase() !== "nitro-docx") {
+      throw Object.assign(new Error(`NitroViewer: ${name} needs a .docx document`), { code: "unsupported_format" });
+    }
+    return live(name)(...args);
+  }
+  /** docx only: comment threads in document order. Rejects `no_document`, or `unsupported_format` on xlsx/pptx. */
+  export const getComments = () => comment("getComments");
+  /** docx only, editable: add a comment on `range` or the selection. Rejects `read_only`, `bad_argument`, `comment_bad_range`, `no_document`. */
+  export const addComment = (opts) => comment("addComment", opts);
+  /** docx only, editable: reply in the thread holding `id`. Rejects `comment_not_found`, `bad_argument`, `read_only`. */
+  export const replyComment = (id, text) => comment("replyComment", id, text);
+  /** docx only, editable: resolve (default) or reopen a thread. Rejects `comment_not_found`, `read_only`. */
+  export const resolveComment = (id, done) => comment("resolveComment", id, done);
+  /** docx only, editable: delete a comment, its replies and anchors. Rejects `comment_not_found`, `read_only`. */
+  export const deleteComment = (id) => comment("deleteComment", id);
   export const getPosition = () => live("getPosition")();
   export const setPosition = (pos) => live("setPosition")(pos);
   export const reload = (bytes, opts) => live("reload")(bytes, opts);
@@ -200,6 +218,7 @@
       if (ev.detail) onHighlightClick?.(ev.detail);
     };
     const onSlide = (ev) => onSlideShow?.(ev.detail);
+    const onCommentEv = (ev) => onCommentChange?.(ev.detail);
     const onSpell = (ev) => onSpellAdd?.(ev.detail);
     const onMode = (ev) => onModeChange?.(ev.detail);
 
@@ -237,6 +256,7 @@
       el.addEventListener("nitro-hyperlink", onLink);
       el.addEventListener("nitro-spell-add", onSpell);
       el.addEventListener("nitro-slideshow", onSlide);
+      el.addEventListener("nitro-comment-change", onCommentEv);
       el.addEventListener("nitro-command", onCommandEv);
       el.addEventListener("nitro-request-edit", onRequestEditEv);
       el.addEventListener("nitro-highlight-click", onHlClick);
@@ -263,6 +283,7 @@
         el.removeEventListener("nitro-hyperlink", onLink);
         el.removeEventListener("nitro-spell-add", onSpell);
         el.removeEventListener("nitro-slideshow", onSlide);
+        el.removeEventListener("nitro-comment-change", onCommentEv);
         el.removeEventListener("nitro-command", onCommandEv);
         el.removeEventListener("nitro-request-edit", onRequestEditEv);
         el.removeEventListener("nitro-highlight-click", onHlClick);

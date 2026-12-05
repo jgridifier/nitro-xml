@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: MIT
+import type { Component } from "svelte";
+import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";
+
+export type NitroViewerMode = "embedded" | "full";
+export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
+
+export type NitroViewerProps = {
+  /** File bytes, Blob, File, or URL string. */
+  file: ArrayBuffer | Uint8Array | Blob | File | string | null | undefined;
+  /** Hint name when `file` is bytes (used for format detection). */
+  fileName?: string;
+  /** Toggles `readonly` live without reopening. Default `false`. */
+  editable?: boolean;
+  /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
+  theme?: NitroTheme;
+  /** Word editor squiggles; `false` disables them and never loads the dictionary. Default `true`. */
+  spellcheck?: boolean;
+  /** Host `check(words, lang)` replacing the built-in en-US dictionary. */
+  spellchecker?: NitroSpellchecker;
+  mode?: NitroViewerMode;
+  onReady?: (el: HTMLElement) => void;
+  /** Load progress (`nitro-progress`), at most once per animation frame. */
+  onProgress?: (detail: { phase: "download" | "init" | "parse" | "fonts" | "layout"; loaded: number; total: number }) => void;
+  /** Everything is loaded (`nitro-load`); `onReady` fires earlier, on first paint. */
+  onLoad?: (el: HTMLElement) => void;
+  onChange?: (bytes: Uint8Array) => void;
+  onEdit?: (edit: NitroEditEvent) => void;
+  onError?: (error: NitroViewerError) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  /** Slide show started or ended (`nitro-slideshow`, pptx only). */
+  onSlideShow?: (detail: NitroSlideShowDetail) => void;
+  onHyperlink?: (link: { href: string; text: string }) => void;
+  onSpellAdd?: (add: { word: string; words: string[] }) => void;
+  onModeChange?: (mode: { readonly: boolean }) => void;
+  class?: string;
+  style?: string;
+};
+
+/** Members available through `bind:this`. */
+export type NitroViewerHandle = {
+  readonly element: HTMLElement | null;
+  save: () => Promise<Uint8Array>;
+  applyEdit: (spec: string | object) => Promise<string>;
+  getSelection: () => Promise<NitroSelection | null>;
+  getPosition: () => NitroPosition;
+  setPosition: (pos: NitroPositionInput) => Promise<void>;
+  reload: (
+    bytes: ArrayBuffer | Uint8Array,
+    opts?: { keepPosition?: boolean; name?: string },
+  ) => Promise<void>;
+  /** True when the document has unsaved edits; false before load or in read-only mode. */
+  isDirty: () => boolean;
+  /** pptx only; rejects with `code: "unsupported_format"` on other formats. */
+  startSlideShow: (opts?: { from?: number }) => Promise<void>;
+  /** pptx only; rejects with `code: "unsupported_format"` on other formats. */
+  endSlideShow: () => Promise<void>;
+};
+
+declare const NitroViewer: Component<NitroViewerProps, NitroViewerHandle>;
+export default NitroViewer;

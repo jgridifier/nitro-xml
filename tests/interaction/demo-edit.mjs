@@ -245,9 +245,13 @@ async function editDemo(page, base, demo, shotDir) {
 	await page.waitForTimeout(500);
 	await shot(page, join(shotDir, `${id}-before.png`));
 	if (demo.format === 'docx' && demo.mode === 'full') {
-		// Catches: #526, the Home > Styles gallery rendering five identical unlabeled glyphs.
+		// Catches: #526, the Home > Styles gallery rendering five identical unlabeled glyphs; and the
+		// engine's quick-style list (#928) in the wrong order or with styles.xml's lowercase built-in names.
+		// notes.docx: Normal first, then uiPriority (No Spacing 1, Heading 1-3 9, Title 10, Subtitle 11,
+		// Quote 29, Intense Quote 30, List Paragraph 34). Semi-hidden headings and Caption stay out (unused).
 		const labels = await page.locator('.ox [role=group][aria-label=Styles] .rb.gal').allInnerTexts();
-		if (labels.join('|') !== 'Normal|Title|Heading 1|Heading 2|Heading 3') return `Styles gallery labels wrong: ${labels.join('|')}`;
+		const want = 'Normal|No Spacing|Heading 1|Heading 2|Heading 3|Title|Subtitle|Quote|Intense Quote|List Paragraph';
+		if (labels.join('|') !== want) return `Styles gallery labels wrong: ${labels.join('|')}`;
 	}
 	const before = stateOf(demo.format, await packageBytes(page, demo.format));
 	if (before.present) return `${MARK} already in the sample`;

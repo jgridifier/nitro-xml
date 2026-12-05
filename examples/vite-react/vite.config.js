@@ -14,6 +14,7 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: "@nitro-xml/react", replacement: join(REACT, "src/index.ts") },
+      { find: /^nitro-xml\/loader\/(.+)$/, replacement: join(PKG, "loader/$1") },
       { find: "nitro-xml/loader", replacement: join(PKG, "loader/index.js") },
       { find: "nitro-xml/wasm", replacement: join(PKG, "pkg/nitro_xml_wasm.js") },
       { find: "nitro-xml", replacement: join(PKG, "index.js") },

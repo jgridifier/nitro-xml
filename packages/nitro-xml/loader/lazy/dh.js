@@ -16,18 +16,30 @@ function editEvent(sel) {
 
 // Snapshot synchronously on the first key/clipboard event of a burst so the worker reads the
 // selection before that edit is applied.
-function armEdit(el) {
-  if (!el._eA) el._eA = getSel(el, false);
+function armEdit(el, e) {
+  if (!el._eA) {
+    el._eA = getSel(el, false);
+    el._eC = "edit";
+  }
+  // Ctrl/Cmd+Z undo, Ctrl/Cmd+Y or Ctrl/Cmd+Shift+Z redo; the burst keeps the first cause.
+  if (e && e.type === "keydown" && (e.ctrlKey || e.metaKey) && el._eC === "edit") {
+    const k = String(e.key).toLowerCase();
+    if (k === "z") el._eC = e.shiftKey ? "redo" : "undo";
+    else if (k === "y") el._eC = "redo";
+  }
 }
 
 async function emitEdit(el, edited) {
   const armed = el._eA;
+  const cause = el._eC || "edit";
   el._eA = null;
+  el._eC = null;
   if (!armed) return;
   try {
     const sel = await armed;
     if (!edited) return;
     const ev = editEvent(sel);
+    if (ev) { ev.cause = cause; ev.seq = (el._eN = (el._eN || 0) + 1); }
     if (ev) el.dispatchEvent(new CustomEvent("nitro-edit", { detail: ev, bubbles: true, composed: true }));
   } catch (e) {
     const err = Object.assign(new Error(`nitro-edit: ${e && e.message}`), { code: "edit_target_failed", cause: e });
@@ -64,7 +76,7 @@ export async function attach(el) {
       detail: { dirty: d }, bubbles: true, composed: true,
     }));
   }, (edited) => emitEdit(el, edited));
-  for (const e of ["keydown", "paste", "cut"]) el.addEventListener(e, () => armEdit(el), true);
+  for (const e of ["keydown", "paste", "cut"]) el.addEventListener(e, (ev) => armEdit(el, ev), true);
   el._dirtyDoc = el.document;
   await el._dT.rebase(true);
   el._dy = false;

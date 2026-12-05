@@ -265,6 +265,10 @@ moves the cursor still reports the edited cell. **Debounce:** one event per edit
 last key/clipboard/pointer activity, and only if the saved bytes changed. Nothing fires on load,
 selection, navigation or `reload()`. The payload carries no cell values or text. React: `onEdit`.
 
+Every payload also has `cause` (`"edit"`, or `"undo"`/`"redo"` when the burst began with a keyboard
+undo/redo shortcut) and `seq`, a 1-based counter per element that increases with each event so hosts can
+order and de-duplicate them. Ribbon-button undo/redo reports `"edit"`.
+
 ### Position, reload, and live readonly
 
 The following APIs apply to `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>`.
@@ -452,6 +456,25 @@ ordinary text clicks or selection. `href` is the target (or `#bookmark` for an
 internal link); `text` is the clicked rendered text. Programmatic shell actions
 without rendered text return `text: ""`. Hosts must choose whether/how to navigate.
 The former `{target, open, ...}` detail is replaced by `{href, text}`.
+
+
+### Authenticated document URLs
+
+`loadUrl(url, { headers })` adds headers to every request; `headers` may be a function
+called per request. `loadUrl(url, { fetch: (url, init) => Response })` replaces `fetch`
+(the hook receives the `init` Nitro built, including any `Range` header). In React pass
+`headers` / `fetch` props next to a URL `file` (changing them does not reopen).
+A throwing hook rejects the open with `code: "request_hook_failed"` and the thrown error
+as `cause`; credentials are never logged or placed in Nitro error messages. Token
+refresh is the host's job.
+
+Cross-origin document URLs (an API host, S3 or a range-capable CDN) need that origin in
+`connect-src` (otherwise `default-src 'self'` blocks the fetch), and the server must
+answer CORS preflight for the `Authorization`/`Range` headers you send:
+
+```http
+Content-Security-Policy: ...; connect-src 'self' https://docs.example.com
+```
 
 ### Stable `data-testid` contract
 

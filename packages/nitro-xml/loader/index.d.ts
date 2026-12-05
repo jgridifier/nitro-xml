@@ -266,7 +266,13 @@ export type NitroSelection = NitroDocxSelection | NitroXlsxSelection | NitroPptx
 /** Payload of the debounced, bubbling, composed `nitro-edit` CustomEvent (detail). Carries where the
  * edit landed, never cell values or text. One event per edit burst (trailing 350 ms after the last
  * key/clipboard/pointer activity); none on load, selection, navigation or `reload()`. */
-export type NitroEditEvent =
+export type NitroEditEvent = NitroEditTarget & {
+  /** What started the burst: typing/clipboard (`edit`) or a keyboard undo/redo (Ctrl/Cmd+Z, Ctrl/Cmd+Y, Ctrl/Cmd+Shift+Z). */
+  cause: "edit" | "undo" | "redo";
+  /** 1-based, per element, increasing with each emitted `nitro-edit`; lets hosts order and de-duplicate events. */
+  seq: number;
+};
+export type NitroEditTarget =
   | { format: "xlsx"; kind: "cell-range"; target: { sheet: string; sheetIndex: number; range: string } }
   | { format: "docx"; kind: "paragraph-range"; target: { startParagraph: number; endParagraph: number } }
   | { format: "pptx"; kind: "shape"; target: { slide: number; shapeId: string } };
@@ -382,6 +388,11 @@ export interface NitroOpenOptions {
   position?: NitroPositionInput;
   /** Opt-in: focus the editor after load. Same as the `autofocus` attribute. */
   focus?: boolean;
+  /** URL sources only: headers added to every request (a function is called per request).
+   *  A throwing hook rejects the open with code `request_hook_failed` and the thrown error as `cause`. */
+  headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
+  /** URL sources only: replaces `fetch` for every request. */
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
 /** Host-controlled link activation. Clicks include rendered text; shell-only actions may use "". */
 export interface NitroHyperlinkDetail { href: string; text: string; }

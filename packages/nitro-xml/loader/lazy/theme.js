@@ -6,10 +6,19 @@
 /** Documented token names (without the `--nx-` prefix). See docs/theme.md. */
 export const TOKENS = [
   "ink", "ink-muted", "bg", "bg-subtle", "border", "accent", "accent-contrast", "sel",
-  "highlight", "font-sans", "radius", "space", "titlebar", "titlebar-ink", "canvas", "ok", "warn", "danger",
+  "highlight", "font-sans", "font-mono", "text-xs", "text-sm", "text-md", "text-lg",
+  "radius", "space", "titlebar", "titlebar-ink", "canvas", "ok", "warn", "danger", "caret",
 ];
 
 const SANS = 'Inter,"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif';
+const MONO = 'ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace';
+const TYPE_SCALE = {
+  "font-mono": MONO,
+  "text-xs": "11px",
+  "text-sm": "12px",
+  "text-md": "13px",
+  "text-lg": "18px",
+};
 
 /** Built-in themes. `office` leaves accent unset so each app keeps its familiar Office colour. */
 export const THEMES = {
@@ -17,20 +26,23 @@ export const THEMES = {
     ink: "#242424", "ink-muted": "#605e5c", bg: "#ffffff", "bg-subtle": "#f3f2f1", border: "#e1dfdd",
     "accent-contrast": "#ffffff", sel: "color-mix(in srgb,var(--acc,#185abd) 14%,#fff)", highlight: "#d97706",
     "font-sans": '"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif',
+    ...TYPE_SCALE,
     radius: "4px", space: "8px", canvas: "#e6e6e6",
-    ok: "#9be4b4", warn: "#ffd166", danger: "#d13438",
+    ok: "#9be4b4", warn: "#ffd166", danger: "#d13438", caret: "#000000",
   },
   quiet: {
     ink: "#121212", "ink-muted": "#5d6068", bg: "#ffffff", "bg-subtle": "#f7f7fa", border: "#dcdee3",
     accent: "#121212", "accent-contrast": "#ffffff", sel: "#e6e7eb", highlight: "#d97706", "font-sans": SANS,
+    ...TYPE_SCALE,
     radius: "2px", space: "8px", titlebar: "#ffffff", "titlebar-ink": "#121212", canvas: "#eceef2",
-    ok: "#2e8b57", warn: "#b86e00", danger: "#c4262b",
+    ok: "#2e8b57", warn: "#b86e00", danger: "#c4262b", caret: "#000000",
   },
   dark: {
     ink: "#f2f2f5", "ink-muted": "#a4a7af", bg: "#161618", "bg-subtle": "#0b0b0c", border: "#2e2e31",
     accent: "#bd8c00", "accent-contrast": "#121212", sel: "#2a2a2e", highlight: "#f59e0b", "font-sans": SANS,
+    ...TYPE_SCALE,
     radius: "2px", space: "8px", titlebar: "#161618", "titlebar-ink": "#f2f2f5", canvas: "#0b0b0c",
-    ok: "#6fcf97", warn: "#f2c94c", danger: "#ff6b6b",
+    ok: "#6fcf97", warn: "#f2c94c", danger: "#ff6b6b", caret: "#000000",
   },
 };
 

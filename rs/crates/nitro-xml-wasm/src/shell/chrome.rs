@@ -178,12 +178,12 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool) -> String {
     }
     format!(
         r##"<div data-hk="{hk}"><style>
-.b,.f,.t,.d{{display:flex;flex-wrap:wrap;gap:.25rem;align-items:center;padding:.2rem .35rem;border-bottom:1px solid #ddd;font:12px/1.25 system-ui,sans-serif}}
-.b button,.f button,.t button{{font:inherit;padding:.12rem .35rem}}
+.b,.f,.t,.d{{display:flex;flex-wrap:wrap;gap:calc(var(--nx-space,8px)*0.5);align-items:center;padding:calc(var(--nx-space,8px)*0.5) calc(var(--nx-space,8px)*0.75);border-bottom:1px solid var(--nx-border,#e1dfdd);background:var(--nx-bg-subtle,#f3f2f1);color:var(--nx-ink,#242424);font:var(--nx-text-sm,12px)/1.35 var(--nx-font-sans,"Segoe UI",system-ui,sans-serif)}}
+.b button,.f button,.t button{{font:inherit;padding:calc(var(--nx-space,8px)*0.25) calc(var(--nx-space,8px)*0.75)}}
 .t button[aria-current=true]{{font-weight:700}}
 .f[hidden],.d[hidden]{{display:none!important}}
 .f input{{flex:1;min-width:6rem;font:inherit}}
-.d{{align-items:flex-start;white-space:pre-wrap;max-height:8rem;overflow:auto;background:#f7f7f7}}
+.d{{align-items:flex-start;white-space:pre-wrap;max-height:8rem;overflow:auto;background:var(--nx-bg-subtle,#f7f7f7);font:var(--nx-text-xs,11px)/1.4 var(--nx-font-mono,ui-monospace,Consolas,monospace)}}
 </style>
 <div class="b" part="toolbar">
 <button type="button" data-a="zoom-out" title="Zoom out" aria-label="Zoom out"><span aria-hidden="true">−</span></button>

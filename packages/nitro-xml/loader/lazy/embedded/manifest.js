@@ -49,11 +49,11 @@ const file = {
 const font = {
   id: "Font",
   items: [
-    cmd("home.bold", "bold", "Bold", "Bold (Ctrl+B)", 1),
-    cmd("home.italic", "italic", "Italic", "Italic (Ctrl+I)", 1),
-    cmd("home.underline", "underline", "Underline", "Underline (Ctrl+U)", 1),
-    cmd("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", 1),
-    cmd("home.font-size", "grow", "Font size", "Set the font size"),
+    cmd("home.bold", "bold", "Bold", "Bold (Ctrl+B)"),
+    cmd("home.italic", "italic", "Italic", "Italic (Ctrl+I)"),
+    cmd("home.underline", "underline", "Underline", "Underline (Ctrl+U)"),
+    cmd("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)"),
+    cmd("home.font-size", "fontSize", "Font size", "Set the font size"),
     cmd("home.grow-font", "grow", "Grow font", "Increase the font size"),
     cmd("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
     cmd("home.font-color", "color", "Font color", "Set the font color"),
@@ -131,11 +131,11 @@ export const MANIFEST = {
       {
         id: "Styles",
         items: [
-          cmd("home.style-normal", "style", "Normal"),
-          cmd("home.style-title", "style", "Title"),
-          cmd("home.style-heading-1", "style", "Heading 1"),
-          cmd("home.style-heading-2", "style", "Heading 2"),
-          cmd("home.style-heading-3", "style", "Heading 3"),
+          cmd("home.style-normal", "styleNormal", "Normal"),
+          cmd("home.style-title", "styleTitle", "Title"),
+          cmd("home.style-heading-1", "styleH1", "Heading 1"),
+          cmd("home.style-heading-2", "styleH2", "Heading 2"),
+          cmd("home.style-heading-3", "styleH3", "Heading 3"),
         ],
       },
       {

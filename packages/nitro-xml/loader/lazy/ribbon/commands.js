@@ -85,11 +85,11 @@ const arrange = {
 const wordStyles = {
   g: "Styles",
   rows: [[
-    it("home.style-normal", "style", "Normal", "Normal", { gal: "normal" }),
-    it("home.style-title", "style", "Title", "Title", { gal: "title" }),
-    it("home.style-heading-1", "style", "Heading 1", "Heading 1", { gal: "h1" }),
-    it("home.style-heading-2", "style", "Heading 2", "Heading 2", { gal: "h2" }),
-    it("home.style-heading-3", "style", "Heading 3", "Heading 3", { gal: "h3" }),
+    it("home.style-normal", "styleNormal", "Normal", "Normal", { gal: "normal" }),
+    it("home.style-title", "styleTitle", "Title", "Title", { gal: "title" }),
+    it("home.style-heading-1", "styleH1", "Heading 1", "Heading 1", { gal: "h1" }),
+    it("home.style-heading-2", "styleH2", "Heading 2", "Heading 2", { gal: "h2" }),
+    it("home.style-heading-3", "styleH3", "Heading 3", "Heading 3", { gal: "h3" }),
   ]],
 };
 const copy = { i: "copy", l: "Copy", t: "Copy (Ctrl+C)", o: "copy" };
@@ -110,7 +110,7 @@ const wordFont = {
   rows: [
     [
       it("home.font-name", "font", "Font", "Set the font name"),
-      it("home.font-size", "grow", "Font size", "Set the font size"),
+      it("home.font-size", "fontSize", "Font size", "Set the font size"),
       it("home.grow-font", "grow", "Grow font", "Increase the font size"),
       it("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
     ],
@@ -178,7 +178,7 @@ const pptxFont = {
   rows: [
     [
       it("home.font-name", "font", "Font", "Set the font name"),
-      it("home.font-size", "grow", "Font size", "Set the font size"),
+      it("home.font-size", "fontSize", "Font size", "Set the font size"),
       it("home.grow-font", "grow", "Grow font", "Increase the font size"),
       it("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
     ],
@@ -285,9 +285,9 @@ const view = (format, edit) => [
     ...(format === "xlsx" && edit
       ? {
           rows: [
-            [it("view.gridlines", "", "Gridlines", "Show or hide the gridlines on this sheet", { cb: 1, vw: "vg" })],
-            [it("view.headings", "", "Headings", "Show or hide the row and column headings on this sheet", { cb: 1, vw: "vh" })],
-            [it("view.formulas", "", "Formulas", "Show formulas in cells instead of their values on this sheet", { cb: 1, vw: "vf", on1: 1 })],
+            [it("view.gridlines", "accept", "Gridlines", "Show or hide the gridlines on this sheet", { cb: 1, vw: "vg" })],
+            [it("view.headings", "accept", "Headings", "Show or hide the row and column headings on this sheet", { cb: 1, vw: "vh" })],
+            [it("view.formulas", "accept", "Formulas", "Show formulas in cells instead of their values on this sheet", { cb: 1, vw: "vf", on1: 1 })],
             [menu("gridColor", "Gridline color", GRID_COLORS, "Gridline color of this sheet")],
           ],
         }
@@ -299,14 +299,14 @@ const view = (format, edit) => [
 /** Number formats the engine really applies (`home.format-*`). */
 export const NUMBER_FORMATS = [
   it("home.format-general", "numFmt", "General"),
-  it("home.format-number", "numFmt", "Number", "Number (0.00)"),
-  it("home.format-currency", "numFmt", "Currency", "Currency ($)"),
-  it("home.accounting", "numFmt", "Accounting"),
-  it("home.percent", "numFmt", "Percentage", "Percentage (%)"),
-  it("home.comma", "numFmt", "Comma", "Comma style"),
-  it("home.format-scientific", "numFmt", "Scientific", "Scientific (0.00E+00)"),
-  it("home.format-date", "numFmt", "Date", "Short date"),
-  it("home.format-time", "numFmt", "Time"),
+  it("home.format-number", "numFmtNumber", "Number", "Number (0.00)"),
+  it("home.format-currency", "numFmtCurrency", "Currency", "Currency ($)"),
+  it("home.accounting", "accounting", "Accounting"),
+  it("home.percent", "percent", "Percentage", "Percentage (%)"),
+  it("home.comma", "comma", "Comma", "Comma style"),
+  it("home.format-scientific", "numFmtSci", "Scientific", "Scientific (0.00E+00)"),
+  it("home.format-date", "numFmtDate", "Date", "Short date"),
+  it("home.format-time", "numFmtTime", "Time"),
 ];
 
 /** Quick-access bar (title bar), editable workbooks only. */
@@ -336,35 +336,35 @@ export const CF_PRESETS = [
   it("home.cf-below-average", "condFormat", "Below Average"),
   it("home.cf-duplicate", "condFormat", "Duplicate Values"),
   it("home.cf-unique", "condFormat", "Unique Values"),
-  it("home.cf-bar-blue", "condFormat", "Data Bar: Blue"),
-  it("home.cf-bar-green", "condFormat", "Data Bar: Green"),
-  it("home.cf-bar-red", "condFormat", "Data Bar: Red"),
-  it("home.cf-bar-orange", "condFormat", "Data Bar: Orange"),
-  it("home.cf-bar-lightblue", "condFormat", "Data Bar: Light Blue"),
-  it("home.cf-bar-purple", "condFormat", "Data Bar: Purple"),
-  it("home.cf-scale-gyr", "condFormat", "Color Scale: Green - Yellow - Red"),
-  it("home.cf-scale-ryg", "condFormat", "Color Scale: Red - Yellow - Green"),
-  it("home.cf-scale-gwr", "condFormat", "Color Scale: Green - White - Red"),
-  it("home.cf-scale-rwg", "condFormat", "Color Scale: Red - White - Green"),
-  it("home.cf-scale-bwr", "condFormat", "Color Scale: Blue - White - Red"),
-  it("home.cf-scale-rwb", "condFormat", "Color Scale: Red - White - Blue"),
-  it("home.cf-scale-wr", "condFormat", "Color Scale: White - Red"),
-  it("home.cf-scale-rw", "condFormat", "Color Scale: Red - White"),
-  it("home.cf-scale-wg", "condFormat", "Color Scale: White - Green"),
-  it("home.cf-scale-gw", "condFormat", "Color Scale: Green - White"),
-  it("home.cf-scale-gy", "condFormat", "Color Scale: Green - Yellow"),
-  it("home.cf-scale-yg", "condFormat", "Color Scale: Yellow - Green"),
-  it("home.cf-icons-3arrows", "condFormat", "Icon Set: 3 Arrows"),
-  it("home.cf-icons-3lights", "condFormat", "Icon Set: 3 Traffic Lights"),
-  it("home.cf-icons-3symbols", "condFormat", "Icon Set: 3 Symbols"),
-  it("home.cf-icons-3flags", "condFormat", "Icon Set: 3 Flags"),
-  it("home.cf-icons-4arrows", "condFormat", "Icon Set: 4 Arrows"),
-  it("home.cf-icons-5arrows", "condFormat", "Icon Set: 5 Arrows"),
-  it("home.cf-icons-5rating", "condFormat", "Icon Set: 5 Ratings"),
-  it("home.cf-icons-5quarters", "condFormat", "Icon Set: 5 Quarters"),
+  it("home.cf-bar-blue", "condFormatBar", "Data Bar: Blue"),
+  it("home.cf-bar-green", "condFormatBar", "Data Bar: Green"),
+  it("home.cf-bar-red", "condFormatBar", "Data Bar: Red"),
+  it("home.cf-bar-orange", "condFormatBar", "Data Bar: Orange"),
+  it("home.cf-bar-lightblue", "condFormatBar", "Data Bar: Light Blue"),
+  it("home.cf-bar-purple", "condFormatBar", "Data Bar: Purple"),
+  it("home.cf-scale-gyr", "condFormatScale", "Color Scale: Green - Yellow - Red"),
+  it("home.cf-scale-ryg", "condFormatScale", "Color Scale: Red - Yellow - Green"),
+  it("home.cf-scale-gwr", "condFormatScale", "Color Scale: Green - White - Red"),
+  it("home.cf-scale-rwg", "condFormatScale", "Color Scale: Red - White - Green"),
+  it("home.cf-scale-bwr", "condFormatScale", "Color Scale: Blue - White - Red"),
+  it("home.cf-scale-rwb", "condFormatScale", "Color Scale: Red - White - Blue"),
+  it("home.cf-scale-wr", "condFormatScale", "Color Scale: White - Red"),
+  it("home.cf-scale-rw", "condFormatScale", "Color Scale: Red - White"),
+  it("home.cf-scale-wg", "condFormatScale", "Color Scale: White - Green"),
+  it("home.cf-scale-gw", "condFormatScale", "Color Scale: Green - White"),
+  it("home.cf-scale-gy", "condFormatScale", "Color Scale: Green - Yellow"),
+  it("home.cf-scale-yg", "condFormatScale", "Color Scale: Yellow - Green"),
+  it("home.cf-icons-3arrows", "condFormatIcons", "Icon Set: 3 Arrows"),
+  it("home.cf-icons-3lights", "condFormatIcons", "Icon Set: 3 Traffic Lights"),
+  it("home.cf-icons-3symbols", "condFormatIcons", "Icon Set: 3 Symbols"),
+  it("home.cf-icons-3flags", "condFormatIcons", "Icon Set: 3 Flags"),
+  it("home.cf-icons-4arrows", "condFormatIcons", "Icon Set: 4 Arrows"),
+  it("home.cf-icons-5arrows", "condFormatIcons", "Icon Set: 5 Arrows"),
+  it("home.cf-icons-5rating", "condFormatIcons", "Icon Set: 5 Ratings"),
+  it("home.cf-icons-5quarters", "condFormatIcons", "Icon Set: 5 Quarters"),
   { i: "condFormat", l: "New Rule…", t: "New Rule…", o: "cf-new-rule", cf: "new" },
-  it("home.cf-clear-selection", "condFormat", "Clear Rules from Selected Cells"),
-  it("home.cf-clear-sheet", "condFormat", "Clear Rules from Entire Sheet"),
+  it("home.cf-clear-selection", "condFormatClear", "Clear Rules from Selected Cells"),
+  it("home.cf-clear-sheet", "condFormatClear", "Clear Rules from Entire Sheet"),
 ];
 
 /** Home > Borders: the face button repeats the last preset (Excel starts at Bottom Border); the caret lists the presets and the pen colour. */
@@ -389,7 +389,7 @@ export const BORDER_MENU = [
   ].map(([hex, name]) => it("home.border-color:" + hex, "borderAll", "Border colour: " + name)),
 ];
 
-const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, none, colour", m: BORDER_MENU }];
+const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "chevDown", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, none, colour", m: BORDER_MENU }];
 
 const XLSX_HOME = [
   { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")] },

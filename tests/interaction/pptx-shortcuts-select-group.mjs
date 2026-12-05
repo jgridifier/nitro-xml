@@ -44,6 +44,15 @@ const pw = await import(pathToFileURL(join(ROOT, 'parity/visual/node_modules/pla
 const browser = await pw.chromium.launch();
 const failures = [];
 const check = (ok, msg) => ok || failures.push(msg);
+// Wait for the state the next assertion reads (never a fixed sleep); on timeout the assertion reports the actual state.
+const until = async (fn, ms = 5000) => {
+	const end = Date.now() + ms;
+	while (Date.now() < end) {
+		if (await fn()) return true;
+		await new Promise((r) => setTimeout(r, 25));
+	}
+	return false;
+};
 
 try {
 	const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -55,7 +64,9 @@ try {
 		return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('[aria-roledescription=slide]');
 	}, null, { timeout: 60_000 });
 
-	await page.waitForTimeout(400);
+	await until(() =>
+		page.evaluate(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('[data-element-id]').length >= 3),
+	);
 
 	const shot = async (name) => {
 		if (!SHOTS) return;
@@ -90,39 +101,43 @@ try {
 	// Ctrl+A from canvas focus selects all three shapes on slide 1.
 	const r = await slideRect();
 	await page.mouse.click(r.x + r.w * 0.03, r.y + r.h * 0.9);
-	await page.waitForTimeout(200);
+	await until(() => page.evaluate(() => !!document.querySelector('nitro-pptx').shadowRoot.activeElement || document.querySelector('nitro-pptx').matches(':focus-within')));
 	await page.keyboard.press('Control+a');
-	await page.waitForTimeout(400);
+	await until(async () => (await selCount()) === 3);
 	await shot('after-ctrl-a-canvas.png');
 	check((await selCount()) === 3, `Ctrl+A from canvas focus selected ${await selCount()} shapes, expected 3`);
 
 	// Clicking empty background clears the selection again.
 	await page.mouse.click(r.x + r.w * 0.03, r.y + r.h * 0.9);
-	await page.waitForTimeout(300);
+	await until(async () => (await selCount()) === 0);
 	check((await selCount()) === 0, `background click left ${await selCount()} shapes selected, expected 0`);
 
 	// Ctrl+A in the ribbon search box keeps its native meaning: no shapes selected.
 	await page.evaluate(() => document.querySelector('.srch input').focus());
 	await page.keyboard.press('Control+a');
-	await page.waitForTimeout(300);
+	// No observable change is expected, so wait for a worker round trip queued behind the key event.
+	await page.evaluate(() => document.querySelector('nitro-pptx').shellAction('ui', ''));
 	check((await selCount()) === 0, `Ctrl+A in the ribbon search box selected ${await selCount()} shapes, expected 0`);
 
 	// Ctrl+A from ribbon focus (Home tab) selects all three shapes.
 	await page.evaluate(() => document.querySelector('[role=tab][data-t="Home"]').focus());
 	await page.keyboard.press('Control+a');
-	await page.waitForTimeout(400);
+	await until(async () => (await selCount()) === 3);
 	await shot('after-ctrl-a-ribbon.png');
 	check((await selCount()) === 3, `Ctrl+A from ribbon focus selected ${await selCount()} shapes, expected 3`);
 
 	// Ctrl+G groups exactly two selected shapes (title + Shift-clicked subtitle).
 	await page.mouse.click(r.x + r.w * 0.5, r.y + r.h * 0.41);
-	await page.waitForTimeout(300);
+	await until(async () => (await selCount()) === 1);
 	check((await selCount()) === 1, `clicking the title selected ${await selCount()} shapes, expected 1`);
-	await page.mouse.click(r.x + r.w * 0.5, r.y + r.h * 0.59, { modifiers: ['Shift'] });
-	await page.waitForTimeout(300);
+	// page.mouse.click ignores a `modifiers` option, so hold Shift on the keyboard instead.
+	await page.keyboard.down('Shift');
+	await page.mouse.click(r.x + r.w * 0.5, r.y + r.h * 0.59);
+	await page.keyboard.up('Shift');
+	await until(async () => (await selCount()) === 2);
 	check((await selCount()) === 2, `Shift-clicking the subtitle selected ${await selCount()} shapes, expected 2`);
 	await page.keyboard.press('Control+g');
-	await page.waitForTimeout(400);
+	await until(async () => groupBody(await savedXml()) !== null);
 	await shot('after-ctrl-g.png');
 	let xml = await savedXml();
 	let grp = groupBody(xml);
@@ -131,7 +146,7 @@ try {
 
 	// Ctrl+Shift+G ungroups again.
 	await page.keyboard.press('Control+Shift+g');
-	await page.waitForTimeout(400);
+	await until(async () => groupBody(await savedXml()) === null);
 	xml = await savedXml();
 	check(groupBody(xml) === null, 'Ctrl+Shift+G did not ungroup (saved slide1.xml still has <p:grpSp>)');
 } finally {

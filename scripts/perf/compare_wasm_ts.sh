@@ -6,7 +6,7 @@
 #   - Cold openDocument latency  (perf/large/ts-vs-wasm.mjs: median, p95, stdev, IQR)
 #   - Peak memory / VmHWM        (perf/large/peak-mem.mjs: median, p95, stdev)
 #   - Bundle sizes               (perf/sizes.mjs: raw, gzip, brotli per engine entry)
-#   - Save latency               (not available yet — see CAVEATS)
+#   - Save latency               (perf/large/save-vs-ts.mjs: edit then Handle.saveDocument vs TS save; #552)
 #
 # Output: docs/perf/wasm-vs-ts.md + docs/perf/wasm-vs-ts.json
 #
@@ -220,6 +220,27 @@ for fmt in "${FMT_ARR[@]}"; do
     --json > "$MEM_DIR/$fmt.json"
 done
 
+# --- Save latency (save-vs-ts.mjs; edit applied untimed, only the save call is timed) ---
+SAVE_DIR="$TMP_DIR/save"
+mkdir -p "$SAVE_DIR"
+echo "compare_wasm_ts.sh: save latency (runs=$RUNS warmup=$WARMUP bootstrap=$BOOTSTRAP)"
+for fmt in "${FMT_ARR[@]}"; do
+  fmt_tiers="$EFFECTIVE_OPEN_TIERS"
+  for s in "${SKIPPED_XL[@]}"; do
+    if [ "$s" = "${fmt}-XL" ]; then
+      fmt_tiers=$(echo "$fmt_tiers" | sed 's/,XL//; s/XL,//; s/^XL$//')
+    fi
+  done
+  [ -z "$fmt_tiers" ] && continue
+  echo "compare_wasm_ts.sh: save $fmt tiers=$fmt_tiers"
+  node --expose-gc "$ROOT/perf/large/save-vs-ts.mjs" \
+    --format="$fmt" \
+    --tier="$fmt_tiers" \
+    --runs="$RUNS" \
+    --warmup="$WARMUP" \
+    --bootstrap="$BOOTSTRAP" > "$SAVE_DIR/$fmt.json"
+done
+
 # --- Browser e2e (Playwright, optional — skipped if Python/Playwright unavailable) ---
 BROWSER_E2E_JSON="$OUT_DIR/browser-e2e.json"
 PLAYWRIGHT_PYTHON="${COMPARE_PLAYWRIGHT_PYTHON:-/workspace/pw-venv/bin/python}"
@@ -339,7 +360,24 @@ const browserE2e = tryRead(browserE2eJson);
 // Gather open + mem rows
 const openRows = [];
 const memRows = [];
+const saveRows = [];
 for (const fmt of formats) {
+  const sd = tryRead(join(tmpDir, "save", `${fmt}.json`));
+  if (sd && sd.rows) {
+    for (const r of sd.rows) {
+      const tsS = r.ts_ms_samples || [];
+      const wasmS = r.wasm_ms_samples || [];
+      saveRows.push({
+        format: r.format, tier: r.tier, fixture: r.fixture, file_bytes: r.file_bytes,
+        metric: "save_ms",
+        ts: { median: f2(r.ts_ms_median), p95: f2(percentile(tsS, 0.95)), stdev: f2(stdev(tsS)), iqr: f2(iqr(tsS)), samples: tsS, entry: r.ts_entry },
+        wasm: { median: f2(r.wasm_ms_median), p95: f2(percentile(wasmS, 0.95)), stdev: f2(stdev(wasmS)), iqr: f2(iqr(wasmS)), samples: wasmS, entry: r.wasm_entry },
+        wasm_over_ts_median: f3(r.wasm_over_ts_median),
+        wasm_over_ts_ci95: r.wasm_over_ts_ci95,
+        verdict: r.verdict,
+      });
+    }
+  }
   const od = tryRead(join(tmpDir, "open", `${fmt}.json`));
   if (od && od.rows) {
     for (const r of od.rows) {
@@ -408,7 +446,7 @@ const report = {
     cold_open: "ts-vs-wasm.mjs: median(WASM)/median(TS) cold openDocument, same Node process, N>=5 warmup-discarded repetitions",
     peak_mem: "peak-mem.mjs: VmHWM growth over post-init baseline, fresh process per (engine, fixture, run)",
     bundle: "sizes.mjs: raw+gzip+brotli for TS bundles (perf/dist/ts/<fmt>.js) and WASM pkg (nitro_xml_wasm_bg.wasm + nitro_xml_wasm.js)",
-    save: "NOT MEASURED — WASM save path not yet available at M1 viewer stage; TS save available but comparison would be asymmetric. See draft issue.",
+    save: "save-vs-ts.mjs: one minimal edit per engine (untimed), then time only the save call (TS saveWorkbook / loaded.save / PptxHandler#save vs Handle.saveDocument); same unpaired bootstrap CI as cold open",
     ci: "95% bootstrap CI of median ratio, unpaired; WIN = median < 1 AND CI upper < 1",
     spread: "p95, stdev, IQR computed from raw sample arrays",
     seed: 20261019,
@@ -417,6 +455,7 @@ const report = {
   sizes: sizes ? sizes.sizes : null,
   sizes_missing: sizes ? sizes.missing : ["perf/dist/ts/* (not built)", "packages/nitro-xml/pkg/* (not built)"],
   cold_open_rows: openRows,
+  save_rows: saveRows,
   peak_mem_rows: memRows,
   browser_e2e_rows: browserE2e ? browserE2e.rows : null,
   browser_e2e_meta: browserE2e ? { description: browserE2e.description, chromium_bin: browserE2e.chromium_bin, runs_per_fixture: browserE2e.runs_per_fixture } : null,
@@ -425,7 +464,7 @@ const report = {
     "Node cold-open numbers start after initSync — they do not include WASM fetch, compile, or instantiate. See the 'Browser e2e' section for timings that include the full cold-start path.",
     "docx XL: xl_a.docx keeps word/document.xml (22.8 MiB) under the oracle's 25 MiB limit so TS and WASM open the same file (#550).",
     "XL tier benchmarks run with COMPARE_ALLOW_LARGE_XL=0 by default; large fixtures (>50 MiB) are skipped to avoid OOM on constrained runners",
-    "Save latency: not measured — WASM save path not yet available at M1 viewer stage",
+    "Save latency (Node, after initSync): one minimal edit is applied untimed on each engine (xlsx A1 text, docx first-run bold, pptx first-shape text) so both re-serialise; only the save call is timed. The TS edit is a direct model mutation, the WASM edit goes through applyEdit; blob delivery to a browser (postMessage transfer) is not included. See #552.",
     "Platform: Linux x86_64 (not macOS/Apple Silicon); results may differ on other hardware",
     "Perf gate (perf_beats_ts.sh) is in REPORT MODE; WASM-beats-TS is not yet ENFORCED (see #8)",
     "CI reproduction: compare_wasm_ts.sh runs automatically from scripts/ci/perf.sh record (record mode added in this PR).",
@@ -544,7 +583,22 @@ if (report.sizes) {
 
 lines.push(`## Save latency`);
 lines.push(``);
-lines.push(`_Not measured at M1 viewer stage. WASM save path not yet available. TS save path exists but a one-sided comparison would be misleading. This metric will be added in M2 (E1/E3/E4). See draft issue linked from the PR._`);
+if (saveRows.length) {
+  lines.push(`One minimal edit is applied (untimed) on each engine so both must re-serialise; only the save call is timed (\`saveWorkbook\` / \`loaded.save\` / \`PptxHandler#save\` vs \`Handle.saveDocument\`). Node, after \`initSync\`. N≥${saveRows[0].wasm.samples.length} timed runs; unpaired bootstrap CI as above. Losses are reported like wins.`);
+  lines.push(``);
+  lines.push(`| Format | Tier | File (bytes) | TS median | TS p95 | TS stdev | WASM median | WASM p95 | WASM stdev | WASM/TS | 95% CI | Verdict |`);
+  lines.push(`|--------|------|-------------:|----------:|-------:|---------:|------------:|---------:|-----------:|--------:|-------:|---------|`);
+  for (const r of saveRows) {
+    const ci = r.wasm_over_ts_ci95 || {};
+    const lo = ci.lo != null ? ci.lo.toFixed(3) : "—";
+    const hi = ci.hi != null ? ci.hi.toFixed(3) : "—";
+    lines.push(
+      `| ${r.format} | ${r.tier} | ${r.file_bytes?.toLocaleString() ?? "—"} | ${fN(r.ts.median)} | ${fN(r.ts.p95)} | ${fN(r.ts.stdev)} | ${fN(r.wasm.median)} | ${fN(r.wasm.p95)} | ${fN(r.wasm.stdev)} | ${fN(r.wasm_over_ts_median, 3)} | [${lo}, ${hi}] | **${ver(r.verdict)}** |`
+    );
+  }
+} else {
+  lines.push(`_Not measured in this run (save-vs-ts.mjs produced no rows)._`);
+}
 lines.push(``);
 
 lines.push(`## Fixture hashes`);
@@ -560,6 +614,7 @@ lines.push(``);
 lines.push(`## Method`);
 lines.push(``);
 lines.push(`- **Cold open (Node):** \`perf/large/ts-vs-wasm.mjs\` — xlsx: TS=\`loadWorkbook\` (full), WASM=\`openDocument\` (open_first_view, time-to-first-view). docx/pptx: cold open. After \`initSync\`; does not include WASM fetch/compile.`);
+lines.push(`- **Save latency:** \`perf/large/save-vs-ts.mjs\` — edit applied untimed, then only the save call is timed on each engine.`);
 lines.push(`- **Browser e2e:** \`scripts/perf/browser_e2e.py\` — Playwright headless Chromium; navigationStart to first shadow-DOM content paint; fresh browser per run. Includes WASM fetch, compile, instantiate.`);
 lines.push(`- **Peak memory:** \`perf/large/peak-mem.mjs\` — VmHWM from \`/proc/self/status\`, growth over post-init baseline; fresh process per sample. XL: xlsx, docx and pptx measured.`);
 lines.push(`- **Bundle size:** \`perf/sizes.mjs\` — raw + gzip (level 9) + brotli (quality 11); TS bundles from \`perf/dist/ts/\`, WASM from \`packages/nitro-xml/pkg/\`.`);

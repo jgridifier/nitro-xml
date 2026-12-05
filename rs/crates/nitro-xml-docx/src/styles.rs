@@ -172,6 +172,11 @@ pub fn parse_paragraph_style_catalog(xml: &str) -> Value {
             "basedOn",
             get_w(first_w(Some(element), "basedOn"), "val"),
         );
+        insert_str(
+            &mut style,
+            "next",
+            get_w(first_w(Some(element), "next"), "val"),
+        );
         let is_default = parse_on_off(get_w(Some(element), "default").as_deref());
         insert_bool(&mut style, "isDefault", is_default);
         if let Some(n) = parse_style_numbering(first_w(Some(element), "pPr")) {

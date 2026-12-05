@@ -83,14 +83,14 @@ fn axis_max(axis: Axis) -> u32 {
     }
 }
 
-fn host_mut(host: &mut dyn Any) -> Result<&mut XlsxHost, EditError> {
+pub(super) fn host_mut(host: &mut dyn Any) -> Result<&mut XlsxHost, EditError> {
     host.downcast_mut::<XlsxHost>()
         .ok_or_else(|| EditError::Other {
             message: "expected XlsxHost".into(),
         })
 }
 
-fn arg_u32(args: &serde_json::Value, key: &str) -> Result<u32, EditError> {
+pub(super) fn arg_u32(args: &serde_json::Value, key: &str) -> Result<u32, EditError> {
     args.get(key)
         .and_then(|v| v.as_u64())
         .map(|n| n as u32)
@@ -99,7 +99,7 @@ fn arg_u32(args: &serde_json::Value, key: &str) -> Result<u32, EditError> {
         })
 }
 
-fn sheet_err(e: String) -> EditError {
+pub(super) fn sheet_err(e: String) -> EditError {
     EditError::Other { message: e }
 }
 
@@ -205,6 +205,74 @@ fn plain_cell(token: &Token) -> bool {
         && !token.spill
 }
 
+/// True when a reference on `sheet` reaches into `area` but not wholly inside `band` across `axis`: a cell shift of
+/// that band could not move it, so a defined name holding it would stop matching the cells (#728).
+pub(crate) fn formula_straddles(
+    formula: &str,
+    formula_sheet: &str,
+    sheet: &str,
+    axis: Axis,
+    band: (i32, i32),
+    area: &CellRange,
+) -> bool {
+    let Ok(raw) = tokenize(formula) else {
+        return false;
+    };
+    let sheet = sheet.to_lowercase();
+    let own = formula_sheet.to_lowercase() == sheet;
+    for token in merge_spaced_areas(raw) {
+        let Some(reference) = token.reference.filter(|_| token.kind == TokenKind::Ref) else {
+            continue;
+        };
+        let applies = match &token.prefix {
+            Some(prefix) if prefix.book.is_none() => prefix.sheet.to_lowercase() == sheet,
+            Some(_) => false,
+            None => own,
+        };
+        if !applies {
+            continue;
+        }
+        let (s, e) = (reference.start, reference.end);
+        let (r0, r1) = (s.row.min(e.row), s.row.max(e.row));
+        let (c0, c1) = (s.col.min(e.col), s.col.max(e.col));
+        let (r0, r1) = if reference.kind == RefKind::Cols {
+            (0, MAX_ROW as i32)
+        } else {
+            (r0, r1)
+        };
+        let (c0, c1) = if reference.kind == RefKind::Rows {
+            (0, MAX_COL as i32)
+        } else {
+            (c0, c1)
+        };
+        let hits = r0 <= area.end.row as i32
+            && r1 >= area.start.row as i32
+            && c0 <= area.end.col as i32
+            && c1 >= area.start.col as i32;
+        let (a, b) = if axis == Axis::Row {
+            (c0, c1)
+        } else {
+            (r0, r1)
+        };
+        if hits && !(a >= band.0 && b <= band.1) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A cell or area whose extent across `axis` (columns for a row shift) lies inside `band`.
+fn ref_in_band(reference: &RefSpec, axis: Axis, band: (i32, i32)) -> bool {
+    if !matches!(reference.kind, RefKind::Cell | RefKind::Area) {
+        return false;
+    }
+    let (a, b) = match axis {
+        Axis::Row => (reference.start.col, reference.end.col),
+        Axis::Col => (reference.start.row, reference.end.row),
+    };
+    a.min(b) >= band.0 && a.max(b) <= band.1
+}
+
 /// Joins `A1 : A5` (spaces around the colon) into one area, the way Excel reads it
 /// when rows or columns shift.
 fn merge_spaced_areas(tokens: Vec<Token>) -> Vec<Token> {
@@ -249,6 +317,17 @@ fn merge_spaced_areas(tokens: Vec<Token>) -> Vec<Token> {
 /// Adjusts references for inserted (`count` > 0) or deleted (`count` < 0) rows or
 /// columns on `spec.sheet`. References into deleted cells become `#REF!`.
 pub fn shift_formula(formula: &str, formula_sheet: &str, spec: &ShiftSpec) -> String {
+    shift_formula_in(formula, formula_sheet, spec, None)
+}
+
+/// [`shift_formula`] for a shift of one band of cells (Insert/Delete Cells, #728): only references
+/// whose span across the shift axis lies inside `band` (inclusive) follow the move.
+pub(crate) fn shift_formula_in(
+    formula: &str,
+    formula_sheet: &str,
+    spec: &ShiftSpec,
+    band: Option<(i32, i32)>,
+) -> String {
     if spec.count == 0 || formula.is_empty() {
         return formula.to_owned();
     }
@@ -272,7 +351,7 @@ pub fn shift_formula(formula: &str, formula_sheet: &str, spec: &ShiftSpec) -> St
             out.push_str(&token.text);
             continue;
         };
-        if !applies {
+        if !applies || band.is_some_and(|b| !ref_in_band(&reference, spec.axis, b)) {
             out.push_str(&token.text);
             continue;
         }
@@ -334,7 +413,7 @@ fn shift_span(start: i32, end: i32, shift: &AxisShift) -> Option<(i32, i32)> {
     }
 }
 
-fn shift_index(index: u32, shift: &AxisShift) -> Option<u32> {
+pub(super) fn shift_index(index: u32, shift: &AxisShift) -> Option<u32> {
     if index < shift.at {
         return Some(index);
     }
@@ -366,7 +445,7 @@ fn shift_index_clamped(index: u32, shift: &AxisShift) -> u32 {
     }
 }
 
-fn shift_range(range: &CellRange, shift: &AxisShift) -> Option<CellRange> {
+pub(super) fn shift_range(range: &CellRange, shift: &AxisShift) -> Option<CellRange> {
     if shift.axis == Axis::Row {
         let (start, end) = shift_span(range.start.row as i32, range.end.row as i32, shift)?;
         Some(CellRange {
@@ -394,7 +473,7 @@ fn shift_range(range: &CellRange, shift: &AxisShift) -> Option<CellRange> {
     }
 }
 
-fn shift_address(address: CellAddress, shift: &AxisShift) -> Option<CellAddress> {
+pub(super) fn shift_address(address: CellAddress, shift: &AxisShift) -> Option<CellAddress> {
     match shift.axis {
         Axis::Row => shift_index(address.row, shift).map(|row| CellAddress {
             row,
@@ -420,18 +499,18 @@ fn shift_address_clamped(address: CellAddress, shift: &AxisShift) -> CellAddress
     }
 }
 
-fn ranges_intersect(a: &CellRange, b: &CellRange) -> bool {
+pub(super) fn ranges_intersect(a: &CellRange, b: &CellRange) -> bool {
     a.start.row <= b.end.row
         && b.start.row <= a.end.row
         && a.start.col <= b.end.col
         && b.start.col <= a.end.col
 }
 
-fn point_in_range(row: u32, col: u32, range: &CellRange) -> bool {
+pub(super) fn point_in_range(row: u32, col: u32, range: &CellRange) -> bool {
     row >= range.start.row && row <= range.end.row && col >= range.start.col && col <= range.end.col
 }
 
-fn cell_blocks_insert(cell: &DumpCell) -> bool {
+pub(super) fn cell_blocks_insert(cell: &DumpCell) -> bool {
     // `styleId` 0 is falsy in the TS guard (`!cell.styleId`).
     let has_style = cell.style_id.is_some_and(|id| id != 0);
     let empty = matches!(cell.value, DumpCellValue::Null)
@@ -450,7 +529,7 @@ fn row_info_nonempty(info: &RowInfo) -> bool {
         || info.collapsed.is_some()
 }
 
-fn pushed_off() -> EditError {
+pub(super) fn pushed_off() -> EditError {
     EditError::Other {
         message: "Cannot insert cells: non-empty cells would be pushed off the sheet.".into(),
     }
@@ -525,7 +604,7 @@ fn assert_insert_fits(sheet: &ActiveWorksheet, shift: &AxisShift) -> Result<(), 
     Ok(())
 }
 
-fn blank_styled(row: u32, col: u32, style_id: u32) -> DumpCell {
+pub(super) fn blank_styled(row: u32, col: u32, style_id: u32) -> DumpCell {
     DumpCell {
         row,
         col,
@@ -571,7 +650,7 @@ fn shift_cells(sheet: &mut ActiveWorksheet, shift: &AxisShift) {
     sheet.replace_cells(cells);
 }
 
-fn single_cell(range: &CellRange) -> bool {
+pub(super) fn single_cell(range: &CellRange) -> bool {
     range.start.row == range.end.row && range.start.col == range.end.col
 }
 
@@ -714,12 +793,16 @@ fn location_is_formula(location: &str) -> bool {
 }
 
 fn rewrite_formulas(host: &mut XlsxHost, spec: &ShiftSpec) {
+    rewrite_formulas_in(host, spec, None);
+}
+
+pub(crate) fn rewrite_formulas_in(host: &mut XlsxHost, spec: &ShiftSpec, band: Option<(i32, i32)>) {
     let sheet_names: Vec<String> = host.sheets.iter().map(|s| s.name.clone()).collect();
     for (index, sheet) in host.sheets.iter_mut().enumerate() {
         let name = &sheet_names[index];
         for cell in &mut sheet.cells {
             if let Some(formula) = &cell.formula {
-                let next = shift_formula(formula, name, spec);
+                let next = shift_formula_in(formula, name, spec, band);
                 if next != *formula {
                     cell.formula = Some(next);
                     host.dirty_sheets.insert(index as u32);
@@ -729,7 +812,7 @@ fn rewrite_formulas(host: &mut XlsxHost, spec: &ShiftSpec) {
         for link in &mut sheet.hyperlinks {
             if let Some(location) = &link.location {
                 if location_is_formula(location) {
-                    let next = shift_formula(location, name, spec);
+                    let next = shift_formula_in(location, name, spec, band);
                     if next != *location {
                         link.location = Some(next);
                         host.dirty_sheets.insert(index as u32);
@@ -744,7 +827,7 @@ fn rewrite_formulas(host: &mut XlsxHost, spec: &ShiftSpec) {
             .and_then(|idx| sheet_names.get(idx as usize))
             .map(|s| s.as_str())
             .unwrap_or("");
-        let next = shift_formula(&defined.formula, formula_sheet, spec);
+        let next = shift_formula_in(&defined.formula, formula_sheet, spec, band);
         if next != defined.formula {
             defined.formula = next;
             host.workbook_dirty = true;

@@ -4,7 +4,7 @@
 use nitro_xml_xlsx::address::{format_address, MAX_COL, MAX_ROW};
 use nitro_xml_xlsx::edit::XlsxHost;
 use nitro_xml_xlsx::editor::{ChromeEffect, EditorSession, SelectionTarget};
-use nitro_xml_xlsx::model::{CellAddress, SheetSelection};
+use nitro_xml_xlsx::model::{CellAddress, CellRange, SheetSelection};
 use nitro_xml_xlsx::render::{select_cell, selection_ref};
 use nitro_xml_xlsx::validation::{AlertStyle, Verdict, Violation};
 
@@ -175,6 +175,14 @@ impl XlsxState {
         }
         self.seed_tab_color_base();
         Ok(())
+    }
+
+    /// Read the source file's tables and autofilter once, before the first Insert/Delete Cells shift checks them.
+    pub fn load_carried(&mut self, bytes: &[u8]) -> Result<(), String> {
+        match self.edit.as_mut() {
+            Some(edit) if edit.host().carried.is_none() => edit.host_mut().load_carried(bytes),
+            _ => Ok(()),
+        }
     }
 
     /// Hand the file's tab colours to the edit host so Duplicate can inherit them.
@@ -438,6 +446,24 @@ impl XlsxState {
 
     fn dispatch_chrome_inner(&mut self, id: &str) -> Result<ChromeEffect, String> {
         let target = self.selection_target();
+        let id = whole_line_command(id, &target)?;
+        let id = id.as_str();
+        // Ctrl+Space / Shift+Space arrive here as the shortcut table's commands.
+        if let Some(lines) = match id {
+            "edit.select-column" => Some((false, true)),
+            "edit.select-row" => Some((true, false)),
+            _ => None,
+        } {
+            // While a cell is edited Space is text: nothing is selected.
+            if self.edit.as_ref().is_some_and(|e| e.cell().is_editing()) {
+                return Ok(ChromeEffect::Unmapped);
+            }
+            return Ok(if self.select_lines(lines.0, lines.1) {
+                ChromeEffect::Applied { structure: false }
+            } else {
+                ChromeEffect::Unmapped
+            });
+        }
         // Fill / font colour: apply last-used colour stored on XlsxState (face button).
         if matches!(id, "home.fill-color" | "home.font-color") {
             return self.apply_color_command(id, None);
@@ -495,8 +521,12 @@ impl XlsxState {
                     .unwrap_or_else(|| vec![(target.row, target.col)]);
                 self.sync_cells_from_edit(target.sheet, &coords);
             } else {
-                // Bold / number-format etc.: sync the active cell (selection), not the grid.
-                self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
+                // Bold / number-format etc. write every selected cell: sync the selected range, not
+                // just the active cell (the rest would keep painting their old style), and not the grid.
+                match coords_for_style_range(&target.range) {
+                    Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
+                    None => self.sync_model_from_edit(),
+                }
             }
         }
         Ok(effect)
@@ -787,6 +817,16 @@ impl XlsxState {
             );
             return Ok(EditorKeyEffect::Handled);
         }
+        if key == " " && !alt && !meta && (shift || ctrl) {
+            // Shift+Space: the whole row(s) of the selection; Ctrl+Space: the whole column(s). With rows
+            // (columns) already selected the other key, and both keys together, select the whole sheet.
+            self.tab_trail = None;
+            return Ok(if self.select_lines(shift, ctrl) {
+                EditorKeyEffect::Handled
+            } else {
+                EditorKeyEffect::Ignored
+            });
+        }
         if alt || ctrl || meta {
             return Ok(EditorKeyEffect::Ignored);
         }
@@ -863,6 +903,73 @@ impl XlsxState {
         }
     }
 
+    /// Grow every selected range to whole rows (`rows`), whole columns (`cols`) or, when that is what
+    /// the selection already is (or both keys are down), the whole sheet. The active cell stays put.
+    fn select_lines(&mut self, rows: bool, cols: bool) -> bool {
+        let active = self.active;
+        let Some(sheet) = self.sheet_mut(active) else {
+            return false;
+        };
+        let current = sheet
+            .view
+            .selection
+            .clone()
+            .unwrap_or_else(|| select_cell(sheet, CellAddress { row: 0, col: 0 }));
+        let ranges = if current.ranges.is_empty() {
+            vec![CellRange {
+                start: current.active,
+                end: current.active,
+            }]
+        } else {
+            current.ranges.clone()
+        };
+        let whole_rows = ranges
+            .iter()
+            .all(|r| r.start.col == 0 && r.end.col == MAX_COL);
+        let whole_cols = ranges
+            .iter()
+            .all(|r| r.start.row == 0 && r.end.row == MAX_ROW);
+        let all = (rows && cols) || (rows && whole_rows) || (cols && whole_cols);
+        let span = |r: &CellRange| CellRange {
+            start: CellAddress {
+                row: if all || cols {
+                    0
+                } else {
+                    r.start.row.min(r.end.row)
+                },
+                col: if all || rows {
+                    0
+                } else {
+                    r.start.col.min(r.end.col)
+                },
+            },
+            end: CellAddress {
+                row: if all || cols {
+                    MAX_ROW
+                } else {
+                    r.start.row.max(r.end.row)
+                },
+                col: if all || rows {
+                    MAX_COL
+                } else {
+                    r.start.col.max(r.end.col)
+                },
+            },
+        };
+        let mut next: Vec<CellRange> = Vec::new();
+        for r in ranges.iter().map(span) {
+            if !next.contains(&r) {
+                next.push(r);
+            }
+        }
+        sheet.view.selection = Some(SheetSelection {
+            active: current.active,
+            anchor: current.anchor,
+            ranges: next,
+        });
+        true
+    }
+
     fn nudge_active(&mut self, d_row: i32, d_col: i32) -> Option<String> {
         let active = self.active;
         let sheet = self.sheet_mut(active)?;
@@ -877,6 +984,35 @@ impl XlsxState {
         let text = selection_ref(&next);
         sheet.view.selection = Some(next);
         Some(text)
+    }
+}
+
+/// Ctrl+- and Ctrl+Shift+= (`cells.delete` / `cells.insert`) delete or insert whole rows or columns when
+/// whole rows or columns are selected. On a cell range the loader asks Excel's Insert/Delete question
+/// first and sends the answer (`cells.insert-shift-down`, `cells.delete-shift-left`, `cells.insert-rows`, ...),
+/// so the bare id reaching here with a cell range is a refusal, not a guess.
+fn whole_line_command(id: &str, target: &SelectionTarget) -> Result<String, String> {
+    let verb = match id {
+        "cells.insert" => "insert",
+        "cells.delete" => "delete",
+        _ => return Ok(id.to_owned()),
+    };
+    let range = nitro_xml_xlsx::parse_range(&target.range);
+    let rows = range
+        .as_ref()
+        .is_some_and(|r| r.start.col == 0 && r.end.col == MAX_COL);
+    let cols = range
+        .as_ref()
+        .is_some_and(|r| r.start.row == 0 && r.end.row == MAX_ROW);
+    if rows || cols {
+        Ok(format!(
+            "cells.{verb}-{}",
+            if rows { "rows" } else { "columns" }
+        ))
+    } else {
+        Err(format!(
+            "{id} on a cell range needs a shift direction (entire row, entire column, or shift cells)"
+        ))
     }
 }
 
@@ -1305,6 +1441,60 @@ mod tests {
             .expect("D4 styled");
         let style = nitro_xml_xlsx::styles::style_at(&xlsx.workbook.styles, Some(id));
         assert!(style.border.left.is_some() && style.border.bottom.is_some());
+    }
+
+    #[test]
+    fn catches_space_selection_keys_and_whole_line_delete_insert_misfiring() {
+        // Catches: Shift+Space / Ctrl+Space leaving the selection on the cell, a second press not selecting all, Ctrl+- on a cell range guessing a direction instead of refusing, or deleting/inserting the wrong whole line (#728).
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let mut h = Handle::new(std::fs::read(&path).expect("cells_1k"));
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        let key = |x: &mut crate::xlsx::XlsxState, shift: bool, ctrl: bool| {
+            x.editor_key(" ", shift, ctrl, false, false, false)
+                .expect("space")
+        };
+        xlsx.apply_selection_ref("B7:C8").expect("B7:C8");
+        assert!(matches!(key(xlsx, true, false), EditorKeyEffect::Handled));
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("7:8"));
+        key(xlsx, false, true);
+        assert_eq!(
+            xlsx.selection_ref_now().as_deref(),
+            Some("1:1048576"),
+            "Ctrl+Space with rows selected selects the whole sheet"
+        );
+        xlsx.apply_selection_ref("B7:C8").expect("B7:C8");
+        key(xlsx, false, true);
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("B:C"));
+        key(xlsx, true, false);
+        assert_eq!(xlsx.selection_ref_now().as_deref(), Some("1:1048576"));
+        xlsx.apply_selection_ref("B7:C8").expect("B7:C8");
+        assert!(
+            xlsx.dispatch_chrome("cells.delete").is_err(),
+            "a cell range needs the dialog's answer"
+        );
+        key(xlsx, true, false);
+        let below = xlsx.edit.as_ref().expect("edit").input_text(0, 8, 0);
+        xlsx.dispatch_chrome("cells.delete").expect("delete rows");
+        assert_eq!(
+            xlsx.edit.as_ref().expect("edit").input_text(0, 6, 0),
+            below,
+            "Ctrl+- on whole rows 7:8 deletes both"
+        );
+        xlsx.apply_selection_ref("B7:C8").expect("B7:C8");
+        key(xlsx, false, true);
+        let c1 = xlsx.edit.as_ref().expect("edit").input_text(0, 0, 2);
+        xlsx.dispatch_chrome("cells.insert").expect("insert cols");
+        assert_eq!(
+            xlsx.edit.as_ref().expect("edit").input_text(0, 0, 4),
+            c1,
+            "Ctrl+Shift+= on whole columns B:C inserts two columns"
+        );
     }
 
     #[test]

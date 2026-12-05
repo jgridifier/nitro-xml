@@ -948,6 +948,10 @@ impl Handle {
             return self.validation_shell_op(op, arg);
         }
         if op == "cmd" {
+            if self.pptx.is_some() && self.events.len() > 0 {
+                // A click right before Delete / Ctrl+V must select before the command acts.
+                process_frame(self);
+            }
             return self.dispatch_chrome_command(arg);
         }
         if op == "fill-color" || op == "font-color" {
@@ -978,6 +982,9 @@ impl Handle {
         }
         if op == "pptx-caret" {
             return self.pptx_caret_op(arg);
+        }
+        if op == "pptx-discard-empty" {
+            return self.pptx_discard_empty_op();
         }
         if op == "pptx-sel-delete" {
             return self.pptx_sel_delete_op(arg);
@@ -2158,6 +2165,38 @@ impl Handle {
         Ok(serde_json::json!({ "k": k }).to_string())
     }
 
+    /// After a click away from a fresh, still empty Insert > Text Box: remove the box.
+    /// Reply `{ "d": removed, "k": still being typed into }`.
+    fn pptx_discard_empty_op(&mut self) -> Result<String, JsValue> {
+        if self.editor.read_only() || self.pptx.is_none() {
+            return Ok("{}".into());
+        }
+        if self.events.len() > 0 {
+            process_frame(self);
+        }
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let (gone, kept) = pptx
+            .discard_fresh_box()
+            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        if gone {
+            self.refresh_office_view()?;
+            self.sync_office_tabs();
+            process_frame(self);
+            self.shell.touch_chrome_rest();
+        }
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("d".into(), serde_json::json!(gone));
+            obj.insert("k".into(), serde_json::json!(kept));
+        }
+        Ok(payload.to_string())
+    }
+
     /// Delete the selected range within a pptx shape and repaint (#561).
     /// arg: `element_id:off1:off2`
     fn pptx_sel_delete_op(&mut self, arg: &str) -> Result<String, JsValue> {
@@ -2338,7 +2377,19 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-                match xlsx.dispatch_chrome(id) {
+                if id.contains("-shift-") {
+                    xlsx.load_carried(&self.bytes)
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
+                }
+                let dispatched = xlsx.dispatch_chrome(id);
+                if id.starts_with("edit.select-") {
+                    // Select row / column move the selection the shell reports to the loader.
+                    if let Some(sel) = xlsx.selection_ref_now() {
+                        self.shell.selection_ref = sel;
+                        self.shell.touch_ui();
+                    }
+                }
+                match dispatched {
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Save) => save = true,
                     Ok(nitro_xml_xlsx::editor::ChromeEffect::Applied { structure: s }) => {
                         structure = s;
@@ -2355,6 +2406,14 @@ impl Handle {
                     Err(e) if id.starts_with("sheet.do:") => {
                         return Err(JsValue::from(OoxmlError::with_code(
                             "sheet_failed",
+                            e.to_string(),
+                        )));
+                    }
+                    // Insert/Delete Cells, Rows, Columns: a refused shift (cells pushed off the sheet, part of an
+                    // array or a merged cell) is reported, not dropped.
+                    Err(e) if id.starts_with("cells.") => {
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "cells_failed",
                             e.to_string(),
                         )));
                     }
@@ -2393,8 +2452,16 @@ impl Handle {
         let mut payload = self.chrome_payload(save);
         if let Some(text) = copied {
             if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&payload) {
+                // Shapes copied or cut as shapes (not their text) travel as `t`: the pptx viewer
+                // writes the system clipboard itself and reports a refusal; `c` is the generic
+                // text-copy channel the element writes without a way to report.
+                let key = if self.pptx.is_some() && matches!(id, "home.copy" | "home.cut") {
+                    "t"
+                } else {
+                    "c"
+                };
                 if let Some(obj) = v.as_object_mut() {
-                    obj.insert("c".into(), serde_json::Value::String(text));
+                    obj.insert(key.into(), serde_json::Value::String(text));
                 }
                 payload = v.to_string();
             }

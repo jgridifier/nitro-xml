@@ -11,11 +11,13 @@ export function createThumbs(TAG = "nitro-pptx") {
   let ready = null;
   let queue = Promise.resolve();
   let gen = 0;
+  let slides = null; // slide count of the deck the renderer was opened on (null: unknown)
   const cache = new Map();
   const done = new Set(); // slides whose thumbnail rendered
 
-  function start(bytes, name) {
+  function start(bytes, name, count = null) {
     stop();
+    slides = count;
     const mine = gen;
     host = document.createElement(TAG);
     host.setAttribute("readonly", "");
@@ -24,7 +26,14 @@ export function createThumbs(TAG = "nitro-pptx") {
     // Off-screen but laid out: the renderer sizes slides from the host's real box.
     host.style.cssText = "position:fixed;left:-4000px;top:0;width:640px;height:400px;visibility:hidden;pointer-events:none";
     document.body.append(host);
-    ready = host.loadBuffer(bytes.slice(0), name).then(() => mine === gen);
+    // Replaced before it finished opening (the viewer disposed it): stale, not a failure. Other errors reject.
+    ready = host.loadBuffer(bytes.slice(0), name).then(
+      () => mine === gen,
+      (e) => {
+        if (mine !== gen) return false;
+        throw e;
+      },
+    );
   }
   function stop() {
     gen++;
@@ -53,11 +62,22 @@ export function createThumbs(TAG = "nitro-pptx") {
 
   /** Resolves a ready-to-insert <span> (own shadow root) showing slide `g`, or null. */
   function render(g) {
+    // The rail can be ahead of the renderer for a moment (it lists a new slide before the renderer is reopened
+    // on the new bytes). Nothing to render yet: the reopen rebuilds the rail, which asks again.
+    if (slides !== null && Number(g) >= slides) return Promise.resolve(null);
     if (cache.has(g)) return cache.get(g);
+    // The renderer generation is fixed now, not when the job gets its turn: a request made for a deck
+    // that has since been replaced must not run against the new deck (it asks for slides it lacks).
+    const mine = gen;
     const job = queue.then(async () => {
-      const mine = gen;
+      // A renderer replaced mid-job is disposed under it: that is a stale request, not a failure.
+      // Any other error still rejects.
+      const stale = (e) => {
+        if (mine !== gen) return null;
+        throw e;
+      };
       if (!ready || !(await ready) || mine !== gen) return null;
-      const slide = await paint(g);
+      const slide = await paint(g).catch(stale);
       if (!slide || mine !== gen) return null;
       done.add(String(g));
       const w = parseFloat(slide.style.width) || 1280;
@@ -107,7 +127,7 @@ export function createThumbs(TAG = "nitro-pptx") {
   function reorder(from, to, bytes, name) {
     const at = (g) => (g === from ? to : from < to ? (g > from && g <= to ? g - 1 : g) : g >= to && g < from ? g + 1 : g);
     const kept = [...cache].filter(([g]) => done.has(String(g))).map(([g, job]) => [String(at(Number(g))), job]);
-    start(bytes, name);
+    start(bytes, name, slides);
     for (const [g, job] of kept) {
       cache.set(g, job);
       done.add(g);

@@ -162,6 +162,12 @@ export function attach(el) {
     }
     keyOwned = !!OWNED[e.key];
     if (CMD_KEY(e) && (e.key === "x" || e.key === "X")) cutKeyAt = performance.now();
+    // A textarea with nothing selected may fire no copy / cut event, so the shape clipboard keys are taken here.
+    if (CMD_KEY(e) && !e.shiftKey && /^[cx]$/i.test(e.key) && editable() && shapeSelected()) {
+      e.preventDefault();
+      void shapeCmd(e.key.toLowerCase() === "c" ? "home.copy" : "home.cut");
+      return;
+    }
     // Printable keys are inserted by the keydown -> editorKey path; cancel the native insert
     // synchronously (the async handler cannot). Dead keys have key "Dead" and keep composing.
     // Alt / AltGr / Option chords produce text the editor path ignores: leave those to beforeinput.
@@ -273,14 +279,33 @@ export function attach(el) {
       await writeBlock(sheet, rg.r0, rg.c0, rows);
       lastCells = lastCells && { ...lastCells, cut: true }; // a moved formula keeps its references
     });
+  // PowerPoint: with a shape selected (not text editing) the clipboard keys run the ribbon's
+  // Copy / Cut / Paste commands on the shapes; while text is edited they act on the text.
+  const isPptx = el.localName === "nitro-pptx";
+  const editingText = () => !!(el._nxPptxEditing && el._nxPptxEditing());
+  const shapeSelected = () => isPptx && !editingText() && !!sr.querySelector(".pptx-sel");
+  let shapeText = null; // plain text of the last in-deck shape copy, to tell it from text copied elsewhere
+  const shapeCmd = (id) =>
+    enqueue(async () => {
+      try {
+        el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
+        const r = await el.shellAction("cmd", id);
+        if (id !== "home.paste") shapeText = (r && r.t) || "";
+        el._tick();
+      } catch (err) {
+        el._fail ? el._fail(err) : el._emitError(err);
+      }
+    });
   listen(ta, "copy", (e) => {
     if (!editable()) return;
     e.preventDefault();
+    if (shapeSelected()) return void shapeCmd("home.copy");
     void copyOut();
   });
   listen(ta, "cut", (e) => {
     if (!editable()) return;
     e.preventDefault();
+    if (shapeSelected()) return void shapeCmd("home.cut");
     if (isXlsx) {
       // While a cell is being edited Ctrl+X already cut text inside the editor.
       if (!editingCell()) void cutCells();
@@ -293,6 +318,8 @@ export function attach(el) {
     if (!editable()) return;
     e.preventDefault();
     const text = (e.clipboardData && e.clipboardData.getData("text/plain")) || (isXlsx ? lastCopy : "");
+    // Shapes copied in this deck paste as shapes (the system clipboard only carries their text).
+    if (isPptx && !editingText() && (!text || (shapeText !== null && (text === shapeText || shapeText === "")))) return void shapeCmd("home.paste");
     if (text || (isXlsx && lastCells)) void pasteText(text);
   });
   const pasteText = (text) =>

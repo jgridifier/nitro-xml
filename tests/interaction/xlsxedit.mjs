@@ -449,6 +449,62 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.format-repaints-first-edit',
+		// Catches: Bold / Center / Percent style (first edits in a fresh workbook) saved but never repainted (#724): the painter kept the old style table or cell, so the grid showed the pre-format look until the file was reopened.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const paint = (p) =>
+				inEl(page, 'xlsx', (el, sr, q) => {
+					const els = sr.elementsFromPoint(q.x, q.y);
+					const t = els.find((e) => e.classList.contains('xg-t'));
+					const c = els.find((e) => e.classList.contains('xg-c'));
+					const cs = t && getComputedStyle(t);
+					return { text: t ? t.textContent : '', weight: cs ? cs.fontWeight : '', align: [t, c].filter(Boolean).map((e) => getComputedStyle(e).textAlign) };
+				}, p);
+			const bold = (w) => w === 'bold' || Number(w) >= 600;
+			const [c2, a3, b4] = [at(g, 2, 1), at(g, 0, 2), at(g, 1, 3)];
+			const w0 = await paint(c2);
+			if (bold(w0.weight)) return `fixture C2 already bold (${w0.weight})`;
+			await page.mouse.click(c2.x, c2.y);
+			await page.keyboard.press('Control+b');
+			if (!(await until(page, async () => bold((await paint(c2)).weight)))) return `Ctrl+B on C2 never painted bold: ${JSON.stringify(await paint(c2))}`;
+			await page.mouse.click(a3.x, a3.y);
+			await ribbon(page, 'Center').click();
+			if (!(await until(page, async () => (await paint(a3)).align.includes('center')))) return `Center on A3 never painted: ${JSON.stringify(await paint(a3))}`;
+			const before = (await paint(b4)).text;
+			await page.mouse.click(b4.x, b4.y);
+			await ribbon(page, 'Percent style').click();
+			if (!(await until(page, async () => /%$/.test((await paint(b4)).text)))) return `Percent style on B4 never painted: "${before}" -> "${(await paint(b4)).text}"`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.format-range-repaints-every-cell',
+		// Catches: Bold / Italic on a multi-cell selection saved for the whole range but repainted for the active cell only (#724), so the other cells looked unformatted until the file was reopened.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const style = (p) =>
+				inEl(page, 'xlsx', (el, sr, q) => {
+					const t = sr.elementsFromPoint(q.x, q.y).find((e) => e.classList.contains('xg-t'));
+					const cs = t && getComputedStyle(t);
+					return cs ? { weight: cs.fontWeight, italic: cs.fontStyle } : null;
+				}, p);
+			const bold = (s) => !!s && (s.weight === 'bold' || Number(s.weight) >= 600);
+			const cells = [at(g, 1, 1), at(g, 2, 1), at(g, 1, 2), at(g, 2, 2)];
+			// A structural edit first: it re-materialises the viewer's sheets from the edit host.
+			await page.mouse.click(at(g, 0, 9).x, at(g, 0, 9).y);
+			await ribbon(page, 'Insert sheet rows above the selection').click();
+			await sleep(page, 300);
+			for (const c of cells) if (!(await style(c)) || bold(await style(c))) return `fixture cell ${JSON.stringify(c)} empty or already bold`;
+			await dragSelect(page, g, [1, 1], [2, 2]);
+			await ribbon(page, 'Bold').click();
+			await ribbon(page, 'Italic').click();
+			const all = async () => (await Promise.all(cells.map(style))).map((s) => bold(s) && s.italic === 'italic');
+			if (!(await until(page, async () => (await all()).every(Boolean)))) return `ribbon Bold and Italic over B2:C3 painted ${JSON.stringify(await all())} (every cell should be bold italic)`;
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.formula-commit-then-ribbon-no-reentrant-borrow',
 		// Catches: #604, a ribbon command after a formula-edit session (autocomplete Escape, click-to-reference commit) throwing wasm-bindgen's "recursive use of an object" and wedging every later command.
 		fn: async (page) => {

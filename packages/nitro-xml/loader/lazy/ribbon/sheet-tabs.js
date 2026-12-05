@@ -6,9 +6,9 @@ const SLOP = 5;
 const COLORS = ["#C00000", "#FF8C00", "#FFC000", "#92D050", "#00B050", "#00B0F0", "#0070C0", "#7030A0", "#7F7F7F", "#000000"];
 
 /**
- * @param {{ root: HTMLElement, o: any, act: Function, chrome: () => HTMLElement | null, onChange: () => void }} k
+ * @param {{ root: HTMLElement, o: any, act: Function, settled: () => Promise<void>, chrome: () => HTMLElement | null, onChange: () => void }} k
  */
-export function attachSheetTabs({ root, o, act, chrome, onChange }) {
+export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
   const bar = root.querySelector(".shbar");
   const strip = root.querySelector(".sheets");
   if (!bar || !strip) return;
@@ -25,7 +25,12 @@ export function attachSheetTabs({ root, o, act, chrome, onChange }) {
   // ---- + button and Shift+F11 ----
   // Excel: + inserts after the active sheet; Shift+F11 (and the ribbon's Insert Sheet) insert before it.
   const active = () => Number(strip.querySelector("[aria-current=true]")?.dataset.g ?? tabs().length - 1);
-  root.querySelector(".shbar [data-sa=add]")?.addEventListener("click", () => writable() && run({ op: "addSheet", at: active() + 1 }).catch(fail));
+  // The strip is only current once the last tab activation has landed, so read the active tab after it.
+  const insertAfterActive = async () => {
+    await settled();
+    return run({ op: "addSheet", at: active() + 1 });
+  };
+  root.querySelector(".shbar [data-sa=add]")?.addEventListener("click", () => writable() && insertAfterActive().catch(fail));
   // On the document: the grid's keyboard focus may sit outside the ribbon frame (or nowhere).
   document.addEventListener(
     "keydown",

@@ -21,6 +21,15 @@ async function peek(el) {
   }
 }
 
+/**
+ * Re-check every unsaved-changes tracker on the element (the host's and the frame's). For edits that bypass the
+ * key, clipboard and pointer events the trackers listen to, such as a header drag.
+ * @param {HTMLElement} el
+ */
+export function markEdited(el) {
+  for (const touch of el._dirtyTouch || []) touch();
+}
+
 /** @returns {{ rebase(silent?: boolean): Promise<void>, pause(): void, force(): void, touch(): void, saved(bytes: Uint8Array): void, destroy(): void }} */
 export function trackDirty(el, onChange, onEdit) {
   let base = null;
@@ -49,6 +58,7 @@ export function trackDirty(el, onChange, onEdit) {
   // Typed edits go through the element's key handler, so listen for key and clipboard activity too.
   const evs = ["keyup", "input", "paste", "cut", "pointerup"];
   for (const e of evs) el.addEventListener(e, touch);
+  (el._dirtyTouch ||= new Set()).add(touch);
   return {
     pause() {
       clearTimeout(timer);
@@ -78,6 +88,7 @@ export function trackDirty(el, onChange, onEdit) {
     destroy() {
       live = false;
       clearTimeout(timer);
+      el._dirtyTouch.delete(touch);
       for (const e of evs) el.removeEventListener(e, touch);
     },
   };

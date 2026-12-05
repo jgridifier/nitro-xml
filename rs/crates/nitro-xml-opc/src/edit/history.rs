@@ -127,6 +127,11 @@ impl EditHistory {
         true
     }
 
+    /// Forget the newest undone step so it cannot be redone (an insert that was taken back for good).
+    pub fn drop_last_undone(&mut self) {
+        self.undone.pop();
+    }
+
     /// Restore each entry's `before` in reverse order; move step to redo stack.
     pub fn undo<H: EditHost>(&mut self, host: &mut H) -> Option<HistoryStep> {
         let step = self.done.pop()?;

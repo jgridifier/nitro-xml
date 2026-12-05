@@ -129,6 +129,7 @@ ${
     ? `<div class="sb"><span data-pos></span>${o.format === "docx" ? `<button type="button" class="wc" data-wc hidden aria-label="Word count"></button>` : ""}<span data-find></span><span data-track></span><span class="grow"></span>
 ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
 ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
+${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="status-notes" aria-pressed="false" disabled title="Show or hide the speaker notes pane">${svg("notes")}Notes</button>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
 <input type="range" min="10" max="400" step="10" value="100" aria-label="Zoom" />
 <button type="button" class="ib" data-z="zoom-in" aria-label="Zoom in" title="Zoom in">${svg("zoomIn")}</button>
@@ -192,6 +193,16 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
   }
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
+  // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
+  let notes = null;
+  let notesLoad = null;
+  const notesBtn = o.format === "pptx" && full ? $("[data-nts]") : null;
+  const loadNotes = () =>
+    (notesLoad ||= import("../pptx-notes.js").then((m) => (notes = m.attachNotes({ root, el: o.el, stage, button: notesBtn, edit, onEdit: () => (track && track.touch(), sync()) }))));
+  notesBtn &&
+    notesBtn.addEventListener("click", () =>
+      loadNotes().then((n) => n.toggle()).catch((e) => o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: notes", e)),
+    );
   let io = null;
   let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
 
@@ -257,6 +268,10 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       r.hidden = !r.textContent;
     }
     for (const g of $$(".rg")) g.hidden = !g.querySelector(".rb:not([hidden]), .rd:not([hidden])");
+    if (notesBtn) {
+      notesBtn.disabled = !tb.length;
+      notes && notes.sync(at);
+    }
     $("[data-pos]").textContent = tb.length ? `${app.unit} ${at + 1} of ${tb.length}` : "";
     $("[data-track]").textContent = o.el._tc ? "Track Changes: On" : "";
     $("[data-find]").textContent = findOpen ? (q(".fs") || {}).textContent || "" : "";
@@ -945,6 +960,8 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
       // Delete, duplicate, undo and redo change the slide list the sorter's thumbnails were rendered from.
       if (op === "cmd" && view === "sorter" && arg !== "file.save") await refreshThumbs();
+      // Undo, redo and slide edits change the notes the pane shows.
+      if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;
     };
   }
@@ -1031,6 +1048,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
         setState("No changes", "clean");
         track.rebase();
       } else setState(status, status === "Read-only" ? "ro" : "");
+      notes && notes.refresh();
     },
     /** Hand the opened file to the thumbnail renderer (pptx pane). */
     opened(bytes, name) {
@@ -1064,6 +1082,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       io && io.disconnect();
       thumbSize && thumbSize.disconnect();
       thumbs && thumbs.stop();
+      notes && notes.destroy();
       removeEventListener("beforeunload", warn);
       root._ctrlFCleanup && root._ctrlFCleanup();
       navController && navController.destroy();

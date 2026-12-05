@@ -8,6 +8,8 @@ export {
   type NitroHighlightClickDetail,
   type NitroHighlightDrop,
   type NitroHighlightsResult,
+  type NitroRibbonConfig,
+  type NitroRibbonAddEntry,
   type NitroTheme,
   type NitroSpellchecker,
   type NitroSelection,

@@ -491,6 +491,6 @@ Sizes: **S** is part of one agent session; **M** is about one full session; **L*
 ## 7. Files
 
 - `docs/PLAN.md` (this file)
-- `docs/index.html` (mobile-readable version, published on GitHub Pages)
+- `docs/plan/index.html` (mobile-readable version, published on GitHub Pages at `/plan/`; `docs/index.html` is the landing page)
 - `docs/PRODUCT_SPEC.md` (v3, the source of the gates)
 - GitHub issues #1 to #96 in `jgridifier/nitro-xml` (generated from `issues.json`)

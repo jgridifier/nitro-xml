@@ -57,6 +57,13 @@ describe("chrome theme tokens", () => {
       assert.ok(EMBEDDED.includes(`--nx-${t}`), `embedded CSS does not read --nx-${t}`);
   });
 
+  it("xlsx grid CSS reads --nx-* tokens and drops legacy --xve-* tokens (#763)", () => {
+    // Catches: xlsx grid headers/selection ignoring office/quiet/dark themes via legacy --xve-* vars.
+    assert.equal(GRID_CSS.includes("--xve-"), false, "xlsx grid CSS still references --xve-*");
+    for (const t of ["ink", "ink-muted", "bg", "bg-subtle", "border", "accent", "accent-contrast", "sel", "font-sans", "radius"])
+      assert.ok(GRID_CSS.includes(`--nx-${t}`), `xlsx grid CSS does not read --nx-${t}`);
+  });
+
   it("grid popups, tips, dropdown buttons and headers read --nx-*; the sheet surface does not", () => {
     // Catches: Excel grid overlay chrome keeping white #fff/#fffbe6 surfaces under a dark host theme (#849).
     for (const t of ["bg", "ink", "border", "bg-subtle", "ink-muted", "sel"])

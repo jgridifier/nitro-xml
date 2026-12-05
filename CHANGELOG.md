@@ -4,6 +4,7 @@
 ## 0.3.0 — upcoming
 
 - **`nitro-edit`** event and React `onEdit`: debounced (350 ms) typed payload `{format, kind, target}` (xlsx sheet + range, docx paragraph range, pptx slide + shapeId); no values, silent on load/selection/`reload()` (#755).
+- `nitro-edit` payload gains `cause` (`edit` | `undo` | `redo`, from keyboard shortcuts) and a per-element monotonic `seq` (#755).
 
 - **New packages** (not yet published; every package shares the 0.3.0 version
   and passes the same dry-run gates, `scripts/ci/npm_pack_check.mjs` and

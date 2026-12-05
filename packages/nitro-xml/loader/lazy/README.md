@@ -14,7 +14,7 @@ same way it skips `loader/test/`.
 | `ribbon/*.js` | Demo host dynamic-`import()`s `mountOffice` (title bar, ribbon tabs, slide pane, status bar, drop zone) around an element; uses only `shellAction`. See `docs/ux-revision.md`. |
 | `ribbon/commands.js`, `dirty.js`, `thumbs.js` | Same host import: per-format ribbon manifest (only engine-mapped command ids), unsaved-changes tracking for writable xlsx, lazy slide thumbnails for pptx. |
 | `embedded/*.js` | Shell element has `mode="embedded"` (dynamic `import()` from `ShellViewerElement._em`). Single-row simplified-ribbon toolbar; see `docs/embedded-mode.md`. |
-| `xlsx-grid-style.js`, `xlsx-grid-css.js` | `<nitro-xlsx>` after open: adopts the `.xg-*` grid stylesheet into its own shadow root (#635). `nitro-xml/xlsx-grid-css.js` re-exports it. |
+| `xlsx-grid-style.js`, `xlsx-grid-css.js` | `<nitro-xlsx>` after open: adopts the `.xg-*` grid stylesheet into its own shadow root (#635, #763). `nitro-xml/xlsx-grid-css.js` re-exports it. |
 | `pptx-slideshow.js` | `<nitro-pptx>` after open (F5 / Shift+F5 listener) and on `startSlideShow()` / `endSlideShow()` / the Slide Show ribbon tab: full-viewport overlay, keys, aria-live counter (#921). Document logic (current slide, presenting mode) stays in Rust (`present` shell action). |
 | `theme.js` | Element `theme` attribute/property or `mountOffice({ theme })`: applies `data-theme` + `--nx-*` tokens to the host (`docs/theme.md`). |
 | `preload.js` | Host `preload()` — compile+cache wasm, hand Module to worker, prewarm (no host `initCore`; React embed). |

@@ -1,46 +1,40 @@
-<!DOCTYPE html>
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>nitro-xml proposals</title>
-<style>
-  :root { color-scheme: light dark; }
-  body { font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-         max-width: 880px; margin: 0 auto; padding: 20px 16px 48px; line-height: 1.5; }
-  h1 { font-size: 1.55rem; margin-bottom: 4px; }
-  h2 { font-size: 1.15rem; margin-top: 34px; border-bottom: 2px solid #8884; padding-bottom: 4px; }
-  .sub { opacity: .75; margin-top: 0; }
-  .card { border: 1px solid #8885; border-radius: 10px; padding: 14px 16px; margin: 12px 0; }
-  .card h3 { margin: 0 0 6px; font-size: 1.02rem; }
-  .card p { margin: 6px 0; }
-  .meta { font-size: .88rem; opacity: .85; }
-  .meta li { margin: 2px 0; }
-  .chip { display: inline-block; font-size: .72rem; font-weight: 600; letter-spacing: .02em;
-          padding: 2px 8px; border-radius: 999px; vertical-align: middle; margin-left: 6px; }
-  .go    { background: #b45309; color: #fff; }
-  .ready { background: #1d6fb8; color: #fff; }
-  .watch { background: #6b7280; color: #fff; }
-  .park  { background: #4b5563; color: #fff; }
-  .bord  { background: transparent; border: 1px solid #b45309; color: #b45309; }
-  a { color: #1d6fb8; }
-  code { font-size: .86em; }
-</style>
+<title>Proposals · Nitro XML</title>
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/site.js"></script>
 </head>
-<body>
+<body class="site">
+<a class="skip" href="#main">Skip to content</a>
+<header class="site-hd"><div class="wrap">
+  <a class="brand" href="./"><svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="8" style="fill:var(--accent)"/><path d="M9 20V8l10 12V8" fill="none" style="stroke:var(--accent-ink)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>Nitro XML</a>
+  <nav aria-label="Site">
+    <a href="demo/">Demos</a>
+    <a href="https://github.com/jgridifier/nitro-xml/tree/main/docs">Docs</a>
+    <a href="benchmarks/">Benchmarks</a>
+    <a href="plan/">Plan</a>
+    <a href="https://github.com/jgridifier/nitro-xml">GitHub</a>
+  </nav>
+    <button class="theme-btn" type="button" aria-label="Toggle dark theme" title="Toggle light / dark theme" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg></button>
+</div></header>
+<main id="main" class="page prose-pg">
 <h1>nitro-xml proposals</h1>
-<p class="sub">Feature and enhancement proposals that give the viewer an edge over open-source
+<p class="lede">Feature and enhancement proposals that give the viewer an edge over open-source
 packages (SheetJS, Univer, Luckysheet, Handsontable, OnlyOffice) and Microsoft Excel for
 the web. Companion to the <a href="./demo/">live demo</a>. Updated 2026-12-03.</p>
 <p>A product tester researches the competition and tests the live demo daily —
 <strong>6–10 proposals a day</strong> land here, ranked most differentiating first. Each one
 names the competitor it beats and the evidence (a test, a file, a screenshot). Nothing
-gets filed as a GitHub issue or built until Jared gives it the go-ahead here.</p>
+gets filed as a GitHub issue or built until the product owner gives it the go-ahead here.</p>
 
 <h2>Awaiting your go-ahead</h2>
 
-<div class="card">
-  <h3>1. Wire host webfont stylesheet injection <span class="chip go">feature</span></h3>
+<div class="card pcard">
+  <h3>1. Wire host webfont stylesheet injection <span class="badge go">feature</span></h3>
   <p>The viewer has a documented entry point for it — <code>planWebfontStylesheet</code>
   (loader README + ADR 0002) lets a host inject a stylesheet link so documents render in
   their real fonts — but <strong>nothing calls it</strong>: <code>resolve_webfont_plan</code> is
@@ -65,16 +59,16 @@ competitive research and the demo through big and exotic files now.</p>
 
 <h2>In progress</h2>
 
-<div class="card">
-  <h3>xlsx: chunked progressive parse <span class="chip ready">lane</span></h3>
+<div class="card pcard">
+  <h3>xlsx: chunked progressive parse <span class="badge ready">lane</span></h3>
   <p>The real progressive open: parse in chunks via the row_blocks iterator with a placeholder
   band, so huge sheets paint as they load instead of blocking on the full parse. The v0.3.0
   slice shipped only the first-paint / parse-complete events and edit gating.
   <a href="https://github.com/jgridifier/nitro-xml/issues/879">Issue #879</a>.</p>
 </div>
 
-<div class="card">
-  <h3>docx: long documents open page-1-first (M1) <span class="chip ready">lane</span></h3>
+<div class="card pcard">
+  <h3>docx: long documents open page-1-first (M1) <span class="badge ready">lane</span></h3>
   <p>O(prefix) first-view open + page-1-first background layout + repaint throttling. Engine
   numbers: a 500-page document's first page paintable in ~446 ms vs ~5,350 ms for the full
   body. Browser first-paint numbers still to come.
@@ -82,15 +76,15 @@ competitive research and the demo through big and exotic files now.</p>
   (draft PR #851).</p>
 </div>
 
-<div class="card">
-  <h3>xlsx: harden parser/renderer against exotic files <span class="chip ready">lane</span></h3>
+<div class="card pcard">
+  <h3>xlsx: harden parser/renderer against exotic files <span class="badge ready">lane</span></h3>
   <p>Enterprise direction: nobody can predict how exotic an Excel file a host app will open.
   Corpus-first hardening — a new bug becomes a new corpus file before the fix.
   <a href="https://github.com/jgridifier/nitro-xml/issues/882">Issue #882</a>.</p>
 </div>
 
-<div class="card">
-  <h3>wasm: drop dead Handle exports to free bundle headroom <span class="chip ready">lane</span></h3>
+<div class="card pcard">
+  <h3>wasm: drop dead Handle exports to free bundle headroom <span class="badge ready">lane</span></h3>
   <p>Removes the dead exports the bundle audit simulated (~500 B of headroom) so future eager
   loader work fits the 17,408 B ceiling.
   <a href="https://github.com/jgridifier/nitro-xml/issues/878">Issue #878</a>.</p>
@@ -98,28 +92,35 @@ competitive research and the demo through big and exotic files now.</p>
 
 <h2>Done — shipped in v0.3.0 (tagged Dec 3)</h2>
 
-<div class="card">
-  <h3>Streaming progressive open — first-paint / parse-complete events + edit gating <span class="chip watch">shipped</span></h3>
+<div class="card pcard">
+  <h3>Streaming progressive open — first-paint / parse-complete events + edit gating <span class="badge watch">shipped</span></h3>
   <p><a href="https://github.com/jgridifier/nitro-xml/issues/737">Issue #737</a>, PR #859.
   Hosts get a <code>nitro-first-paint</code> event and edit gating while parsing.</p>
 </div>
 
-<div class="card">
-  <h3>React theming — core chrome + grid overlays from --nx-* tokens <span class="chip watch">shipped</span></h3>
+<div class="card pcard">
+  <h3>React theming — core chrome + grid overlays from --nx-* tokens <span class="badge watch">shipped</span></h3>
   <p><a href="https://github.com/jgridifier/nitro-xml/issues/849">Issue #849</a>, PR #861.
   Host apps bring their own design themes; the viewer now follows them instead of forcing light.</p>
 </div>
 
-<div class="card">
-  <h3>PPTX insert Text Box / Shape works <span class="chip watch">shipped</span></h3>
+<div class="card pcard">
+  <h3>PPTX insert Text Box / Shape works <span class="badge watch">shipped</span></h3>
   <p><a href="https://github.com/jgridifier/nitro-xml/issues/602">Issue #602</a>, PR #866.
   Root cause was a race in the loader's batched layout read-back, not the insert path.</p>
 </div>
 
-<div class="card">
-  <h3>Highlight Cells Rules + New Rule dialog <span class="chip watch">shipped</span></h3>
+<div class="card pcard">
+  <h3>Highlight Cells Rules + New Rule dialog <span class="badge watch">shipped</span></h3>
   <p><a href="https://github.com/jgridifier/nitro-xml/issues/618">Issue #618</a>, PR #862.</p>
 </div>
-
+</main>
+<footer class="site-ft"><div class="wrap">
+  <span>Nitro XML</span>
+  <span data-stamp>Live build</span>
+  <span class="grow"></span>
+  <a href="https://github.com/jgridifier/nitro-xml/blob/main/LICENSE">MIT licence</a>
+  <a href="https://github.com/jgridifier/nitro-xml">Source on GitHub</a>
+</div></footer>
 </body>
 </html>

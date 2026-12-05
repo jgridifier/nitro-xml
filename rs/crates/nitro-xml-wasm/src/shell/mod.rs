@@ -11,7 +11,7 @@ mod diagnostics;
 mod state;
 mod ui;
 
-pub use actions::{apply_action, ShellAction};
+pub use actions::{apply_action, ShellAction, ZoomFit};
 pub use chrome::chrome_rest_html;
 #[cfg(test)]
 pub use chrome::{

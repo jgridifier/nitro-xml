@@ -428,11 +428,16 @@ export function attach(el) {
       showAlert(String((e && e.message) || e));
       return;
     }
+    // An empty reply is fine (no chrome change); a non-empty one that does not parse is a broken engine payload.
     let patch = null;
-    try {
-      patch = raw && JSON.parse(raw);
-    } catch {
-      patch = null; // the chrome payload is optional
+    if (raw) {
+      try {
+        patch = JSON.parse(raw);
+      } catch (e) {
+        closeMenu(true);
+        showAlert(`The filter reply could not be read: ${(e && e.message) || e}`);
+        return;
+      }
     }
     if (patch && el._ch) applyChromePatch(el._ch, patch);
     closeMenu(true);

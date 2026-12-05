@@ -272,3 +272,80 @@ fn sort_skips_hidden_rows_and_filter_and_sort_state_survive_save_and_reopen() {
         "descending sortState"
     );
 }
+
+#[test]
+fn malformed_host_input_is_refused_never_defaulted() {
+    // Catches: a missing sheet/row/col/colId quietly acting on sheet 0 or A1, a condition with no operator or
+    // value becoming `equal ""`, a non-string in `values` being dropped, or a wrong-typed flag read as absent.
+    let mut s = session_with(&[&["Name", "Qty"], &["b", "2"], &["a", "1"]]);
+    s.dispatch_chrome("data.filter", &cursor(1, 0)).unwrap();
+    let before = col(&s, 0, 3);
+    let (r, c) = (100, C0);
+    let bad = [
+        ("toggleAutoFilter", json!({ "row": r, "col": c })),
+        ("toggleAutoFilter", json!({ "sheet": 0, "col": c })),
+        (
+            "toggleAutoFilter",
+            json!({ "sheet": 0, "row": r, "col": c, "range": 5 }),
+        ),
+        ("clearAutoFilter", json!({})),
+        ("reapplyAutoFilter", json!({ "sheet": "0" })),
+        ("applyColumnFilter", json!({ "sheet": 0, "values": ["a"] })),
+        ("applyColumnFilter", json!({ "sheet": 0, "colId": 0 })),
+        (
+            "applyColumnFilter",
+            json!({ "sheet": 0, "colId": 0, "values": ["a", 1] }),
+        ),
+        (
+            "applyColumnFilter",
+            json!({ "sheet": 0, "colId": 0, "values": ["a"], "blank": "no" }),
+        ),
+        (
+            "applyColumnFilter",
+            json!({ "sheet": 0, "colId": 0, "clear": "yes" }),
+        ),
+        (
+            "applyColumnFilter",
+            json!({ "sheet": 0, "colId": 0, "custom": { "items": [{ "val": "a" }] } }),
+        ),
+        (
+            "applyColumnFilter",
+            json!({ "sheet": 0, "colId": 0, "custom": { "items": [{ "operator": "equal" }] } }),
+        ),
+        (
+            "applyColumnFilter",
+            json!({ "sheet": 0, "colId": 0, "custom": { "items": [{ "operator": "like", "val": "a" }] } }),
+        ),
+        (
+            "applyColumnFilter",
+            json!({ "sheet": 0, "colId": 0, "custom": { "and": 1, "items": [{ "operator": "equal", "val": "a" }] } }),
+        ),
+        ("sortRange", json!({ "row": r, "col": c })),
+        ("sortRange", json!({ "sheet": 0, "col": c })),
+        ("sortRange", json!({ "sheet": 0, "row": r })),
+        (
+            "sortRange",
+            json!({ "sheet": 0, "row": r, "col": c, "ascending": "yes" }),
+        ),
+        (
+            "sortRange",
+            json!({ "sheet": 0, "row": r, "col": c, "header": 1 }),
+        ),
+        (
+            "sortRange",
+            json!({ "sheet": 0, "row": r, "col": c, "levels": {} }),
+        ),
+        (
+            "sortRange",
+            json!({ "sheet": 0, "row": r, "col": c, "levels": [{ "col": c, "ascending": 0 }] }),
+        ),
+    ];
+    for (cmd, args) in bad {
+        assert!(
+            s.apply_raw(cmd, args.clone()).is_err(),
+            "{cmd} {args} must be refused"
+        );
+    }
+    assert_eq!(col(&s, 0, 3), before, "a refusal changes nothing");
+    assert!(!hidden(&s, 1) && !hidden(&s, 2));
+}

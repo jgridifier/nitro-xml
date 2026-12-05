@@ -1295,37 +1295,14 @@ impl XlsxState {
     /// clean (Excel's read-only view lets you filter the same way). `spec` carries `colId` and
     /// `values`+`blank`, `custom`, or `clear`.
     pub fn view_filter(&mut self, bytes: &[u8], spec: &Value) -> Result<(), String> {
-        use nitro_xml_xlsx::edit::filter::{commit_plan, plan_column_filter, ColumnCriteria};
+        use nitro_xml_xlsx::edit::filter::{commit_plan, plan_column_filter};
         self.materialise_full(bytes)?;
         let idx = self.active;
         self.ensure_sheet_parsed(bytes, idx)?;
-        let col_id = spec["colId"].as_u64().ok_or("a filter needs a colId")? as u32;
-        let criteria = if spec["clear"].as_bool() == Some(true) {
-            ColumnCriteria::Clear
-        } else if let Some(items) = spec["custom"]["items"].as_array() {
-            ColumnCriteria::Custom(nitro_xml_xlsx::model::CustomFilters {
-                and: spec["custom"]["and"].as_bool().unwrap_or(true),
-                items: items
-                    .iter()
-                    .map(|i| nitro_xml_xlsx::model::CustomFilter {
-                        operator: i["operator"].as_str().unwrap_or("equal").to_owned(),
-                        val: i["val"].as_str().unwrap_or("").to_owned(),
-                    })
-                    .collect(),
-            })
-        } else {
-            ColumnCriteria::Values {
-                blank: spec["blank"].as_bool().unwrap_or(true),
-                values: spec["values"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|v| v.as_str().map(str::to_owned))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            }
-        };
+        let col_id =
+            nitro_xml_xlsx::edit::filter::req_u32(spec, "colId").map_err(|e| e.to_string())?;
+        let criteria =
+            nitro_xml_xlsx::edit::filter::criteria_from_args(spec).map_err(|e| e.to_string())?;
         let plan = {
             let sheet = self
                 .sheets

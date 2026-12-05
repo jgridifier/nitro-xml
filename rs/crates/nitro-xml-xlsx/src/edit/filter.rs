@@ -629,15 +629,65 @@ pub fn header_col_id(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<u32>
         .then(|| col - af.range.start.col)
 }
 
+fn bad_arg(m: impl AsRef<str>) -> EditError {
+    EditError::refused("bad_argument", m.as_ref())
+}
+
+/// A required unsigned integer argument that fits a `u32`. Missing or wrong-typed input is refused: a caller
+/// that forgets `sheet`, `row`, `col` or `colId` must not silently act on sheet 0 or A1.
+pub fn req_u32(args: &Value, key: &str) -> Result<u32, EditError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Err(bad_arg(format!("`{key}` is required."))),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| bad_arg(format!("`{key}` must be a non-negative integer."))),
+    }
+}
+
+/// An optional boolean: absent (or null) gives `default`, a non-boolean is refused.
+pub(crate) fn opt_bool(args: &Value, key: &str, default: bool) -> Result<bool, EditError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(bad_arg(format!("`{key}` must be true or false."))),
+    }
+}
+
+/// An optional boolean with no default (absent is `None`), a non-boolean is refused.
+pub(crate) fn opt_bool_opt(args: &Value, key: &str) -> Result<Option<bool>, EditError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(bad_arg(format!("`{key}` must be true or false."))),
+    }
+}
+
+/// An optional string: absent (or null) is `None`, a non-string is refused.
+pub(crate) fn opt_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, EditError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(bad_arg(format!("`{key}` must be a string."))),
+    }
+}
+
 fn custom_from_args(v: &Value) -> Result<CustomFilters, EditError> {
     let bad = |m: &str| EditError::refused("filter_refused", m);
     let items = v
         .get("items")
         .and_then(Value::as_array)
-        .ok_or_else(|| bad("A condition filter needs its conditions."))?
+        .ok_or_else(|| bad("A condition filter needs its conditions."))?;
+    if items.is_empty() || items.len() > 2 {
+        return Err(bad("A condition filter takes one or two conditions."));
+    }
+    let items = items
         .iter()
         .map(|i| {
-            let operator = i.get("operator").and_then(Value::as_str).unwrap_or("equal");
+            let operator = i
+                .get("operator")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad("A condition needs an operator."))?;
             if !matches!(
                 operator,
                 "equal"
@@ -649,19 +699,46 @@ fn custom_from_args(v: &Value) -> Result<CustomFilters, EditError> {
             ) {
                 return Err(bad("Unknown condition operator."));
             }
+            let val = i
+                .get("val")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad("A condition needs a value (`val`, a string)."))?;
             Ok(CustomFilter {
                 operator: operator.to_owned(),
-                val: i
-                    .get("val")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
+                val: val.to_owned(),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(CustomFilters {
-        and: v.get("and").and_then(Value::as_bool).unwrap_or(true),
+        // ECMA-376 `customFilters/@and` defaults to false (OR).
+        and: opt_bool(v, "and", false)?,
         items,
+    })
+}
+
+/// The column criteria an `applyColumnFilter` (or a viewer's `view-filter`) input describes. One parse path for both.
+pub fn criteria_from_args(args: &Value) -> Result<ColumnCriteria, EditError> {
+    if opt_bool(args, "clear", false)? {
+        return Ok(ColumnCriteria::Clear);
+    }
+    if let Some(c) = args.get("custom").filter(|c| !c.is_null()) {
+        return Ok(ColumnCriteria::Custom(custom_from_args(c)?));
+    }
+    let values = args
+        .get("values")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad_arg("A value filter needs `values`, an array of strings."))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| bad_arg("`values` may only hold strings."))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ColumnCriteria::Values {
+        // ECMA-376 `filters/@blank` defaults to false.
+        blank: opt_bool(args, "blank", false)?,
+        values,
     })
 }
 
@@ -669,10 +746,10 @@ pub fn register_filter_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("toggleAutoFilter", "toggleAutoFilter").with_runner(|host, args| {
             let h = host_mut(host)?;
-            let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0) as u32;
-            let row = args.get("row").and_then(Value::as_u64).unwrap_or(0) as u32;
-            let col = args.get("col").and_then(Value::as_u64).unwrap_or(0) as u32;
-            let range = args.get("range").and_then(Value::as_str);
+            let sheet = req_u32(args, "sheet")?;
+            let row = req_u32(args, "row")?;
+            let col = req_u32(args, "col")?;
+            let range = opt_str(args, "range")?;
             toggle_auto_filter(h, sheet, row, col, range)?;
             Ok(ChangeSet::new(ChangeKind::Structure, "toggleAutoFilter").with_sheet(sheet))
         }),
@@ -680,26 +757,9 @@ pub fn register_filter_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("applyColumnFilter", "applyColumnFilter").with_runner(|host, args| {
             let h = host_mut(host)?;
-            let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0) as u32;
-            let col_id = args.get("colId").and_then(Value::as_u64).unwrap_or(0) as u32;
-            let criteria = if args.get("clear").and_then(Value::as_bool) == Some(true) {
-                ColumnCriteria::Clear
-            } else if let Some(c) = args.get("custom").filter(|c| !c.is_null()) {
-                ColumnCriteria::Custom(custom_from_args(c)?)
-            } else {
-                ColumnCriteria::Values {
-                    blank: args.get("blank").and_then(Value::as_bool).unwrap_or(true),
-                    values: args
-                        .get("values")
-                        .and_then(Value::as_array)
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|v| v.as_str().map(str::to_owned))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                }
-            };
+            let sheet = req_u32(args, "sheet")?;
+            let col_id = req_u32(args, "colId")?;
+            let criteria = criteria_from_args(args)?;
             apply_column_filter(h, sheet, col_id, criteria)?;
             Ok(ChangeSet::new(ChangeKind::Structure, "applyColumnFilter").with_sheet(sheet))
         }),
@@ -707,7 +767,7 @@ pub fn register_filter_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("clearAutoFilter", "clearAutoFilter").with_runner(|host, args| {
             let h = host_mut(host)?;
-            let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let sheet = req_u32(args, "sheet")?;
             clear_auto_filter(h, sheet)?;
             Ok(ChangeSet::new(ChangeKind::Structure, "clearAutoFilter").with_sheet(sheet))
         }),
@@ -715,7 +775,7 @@ pub fn register_filter_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("reapplyAutoFilter", "reapplyAutoFilter").with_runner(|host, args| {
             let h = host_mut(host)?;
-            let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let sheet = req_u32(args, "sheet")?;
             reapply_auto_filter(h, sheet)?;
             Ok(ChangeSet::new(ChangeKind::Structure, "reapplyAutoFilter").with_sheet(sheet))
         }),

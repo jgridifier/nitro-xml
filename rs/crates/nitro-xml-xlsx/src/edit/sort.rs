@@ -28,7 +28,7 @@ use crate::view::cell_view::{cell_view, CellViewOptions};
 use crate::view::sheets_ref::AllSheetsRef;
 
 use super::cells::{host_mut, sheet_err};
-use super::filter::{determine_region, is_row_hidden};
+use super::filter::{determine_region, is_row_hidden, opt_bool, opt_bool_opt, opt_str, req_u32};
 use super::host::XlsxHost;
 
 /// Message Excel shows when a sort meets merged cells of different sizes.
@@ -510,8 +510,10 @@ pub fn reapply_sort(host: &mut XlsxHost, sheet_idx: u32) -> Result<(), EditError
 }
 
 fn levels_from_args(args: &Value) -> Result<Vec<SortLevel>, EditError> {
-    let Some(arr) = args.get("levels").and_then(Value::as_array) else {
-        return Ok(Vec::new());
+    let arr = match args.get("levels") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(a)) => a,
+        Some(_) => return Err(refuse("bad_argument", "`levels` must be an array.")),
     };
     arr.iter()
         .map(|l| {
@@ -519,9 +521,9 @@ fn levels_from_args(args: &Value) -> Result<Vec<SortLevel>, EditError> {
                 col: l
                     .get("col")
                     .and_then(Value::as_u64)
-                    .ok_or_else(|| refuse("sort_bad_column", "A sort level needs a column."))?
-                    as u32,
-                ascending: l.get("ascending").and_then(Value::as_bool).unwrap_or(true),
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| refuse("sort_bad_column", "A sort level needs a column."))?,
+                ascending: opt_bool(l, "ascending", true)?,
             })
         })
         .collect()
@@ -531,17 +533,15 @@ pub fn register_sort_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("sortRange", "sortRange").with_runner(|host, args| {
             let h = host_mut(host)?;
-            let sheet = args.get("sheet").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let sheet = req_u32(args, "sheet")?;
             let req = SortRequest {
-                row: args.get("row").and_then(Value::as_u64).unwrap_or(0) as u32,
-                col: args.get("col").and_then(Value::as_u64).unwrap_or(0) as u32,
-                range: args.get("range").and_then(Value::as_str),
+                row: req_u32(args, "row")?,
+                col: req_u32(args, "col")?,
+                range: opt_str(args, "range")?,
                 levels: levels_from_args(args)?,
-                ascending: args
-                    .get("ascending")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true),
-                header: args.get("header").and_then(Value::as_bool),
+                // Absent means A to Z; a wrong-typed value is refused.
+                ascending: opt_bool(args, "ascending", true)?,
+                header: opt_bool_opt(args, "header")?,
             };
             sort_range(h, sheet, &req)?;
             Ok(ChangeSet::new(ChangeKind::Structure, "sortRange").with_sheet(sheet))

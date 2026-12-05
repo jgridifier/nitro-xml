@@ -145,12 +145,8 @@ export async function open(el, { hostAction, showAlert, withBusy, focusGrid }) {
       };
       try {
         const raw = await withBusy("Sorting…", () => el.document.applyEdit(JSON.stringify(spec)));
-        let patch = null;
-        try {
-          patch = raw && JSON.parse(raw);
-        } catch {
-          patch = null; // the chrome payload is optional
-        }
+        // An empty reply is fine; a non-empty one must parse, else the catch below surfaces the error.
+        const patch = raw ? JSON.parse(raw) : null;
         if (patch && el._ch) applyChromePatch(el._ch, patch);
         dlg.close();
         el._tick();

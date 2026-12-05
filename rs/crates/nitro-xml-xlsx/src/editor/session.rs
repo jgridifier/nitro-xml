@@ -377,6 +377,10 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     {
         return (ChangeKind::Sheets, vec![EditScope::Workbook]);
     }
+    // Column/row size edits: scope to the whole sheet so the snapshot includes column/row data.
+    if matches!(id, "setColumnWidth" | "setRowHeight") {
+        return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
+    }
     if id == "setSheetView" {
         return (ChangeKind::Meta, vec![EditScope::Workbook]);
     }
@@ -478,6 +482,164 @@ mod tests {
         assert_eq!(
             saved, bytes,
             "an unedited save must return the original bytes (#68)"
+        );
+    }
+
+    #[test]
+    fn catches_resized_sizes_not_surviving_save_and_reopen() {
+        // Catches: a dragged column width, drag-to-zero hide, per-column AutoFit widths or row height being dropped on save (customWidth / hidden / customHeight lost).
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        session
+            .apply_raw(
+                "setColumnWidth",
+                serde_json::json!({"sheet": 0, "cols": [1, 2], "widths": [22.5, null]}),
+            )
+            .expect("per-column widths");
+        session
+            .apply_raw(
+                "setColumnWidth",
+                serde_json::json!({"sheet": 0, "cols": [3], "width": 0}),
+            )
+            .expect("hide column");
+        session
+            .apply_raw(
+                "setRowHeight",
+                serde_json::json!({"sheet": 0, "rows": [1], "height": 40.0}),
+            )
+            .expect("row height");
+        let saved = session.save(&bytes).expect("save");
+        let reopened = EditorSession::open(&saved).expect("reopen");
+        let sheet = &reopened.host().sheets[0];
+        let col = |c: u32| sheet.columns.iter().find(|i| i.min <= c && c <= i.max);
+        let b = col(1).expect("B kept");
+        assert_eq!((b.width, b.custom_width), (Some(22.5), Some(true)));
+        assert!(
+            col(2).is_none_or(|i| i.custom_width.is_none()),
+            "a null width must clear the override"
+        );
+        let d = col(3).expect("D kept");
+        assert_eq!((d.width, d.hidden), (Some(0.0), Some(true)));
+        let r = sheet.row_info.get(&1).expect("row 2 kept");
+        assert_eq!((r.height, r.custom_height), (Some(40.0), Some(true)));
+    }
+
+    #[test]
+    fn catches_malformed_size_commands_being_accepted_silently() {
+        // Catches: setColumnWidth / setRowHeight dropping bad cols/rows entries or treating a missing array, a negative, non-number or non-finite size as a no-op or a clamp.
+        use serde_json::json;
+        let mut session = EditorSession::open(&cells_1k()).expect("open");
+        let bad = [
+            ("setColumnWidth", json!({"sheet": 0, "width": 10})),
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [], "width": 10}),
+            ),
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": "B", "width": 10}),
+            ),
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [1, "x"], "width": 10}),
+            ),
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [1, -1], "width": 10}),
+            ),
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [1.5], "width": 10}),
+            ),
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [1], "width": -3}),
+            ),
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [1], "width": "wide"}),
+            ),
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [1], "widths": [1, 2]}),
+            ),
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [1, 2], "widths": [5, -1]}),
+            ),
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [1], "widths": ["a"]}),
+            ),
+            (
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [1], "widths": 5}),
+            ),
+            ("setRowHeight", json!({"sheet": 0, "height": 20})),
+            (
+                "setRowHeight",
+                json!({"sheet": 0, "rows": [], "height": 20}),
+            ),
+            (
+                "setRowHeight",
+                json!({"sheet": 0, "rows": [0, -2], "height": 20}),
+            ),
+            (
+                "setRowHeight",
+                json!({"sheet": 0, "rows": ["a"], "height": 20}),
+            ),
+            ("setRowHeight", json!({"sheet": 0, "rows": [0]})),
+            (
+                "setRowHeight",
+                json!({"sheet": 0, "rows": [0], "height": null}),
+            ),
+            (
+                "setRowHeight",
+                json!({"sheet": 0, "rows": [0], "height": -1}),
+            ),
+            (
+                "setRowHeight",
+                json!({"sheet": 0, "rows": [0], "height": "tall"}),
+            ),
+        ];
+        for (cmd, args) in bad {
+            assert!(
+                session.apply_raw(cmd, args.clone()).is_err(),
+                "{cmd} {args} must be rejected"
+            );
+        }
+        // Reset to default stays valid.
+        session
+            .apply_raw(
+                "setColumnWidth",
+                json!({"sheet": 0, "cols": [1], "width": null}),
+            )
+            .expect("null width resets");
+        session
+            .apply_raw("setColumnWidth", json!({"sheet": 0, "cols": [1]}))
+            .expect("absent width resets");
+    }
+
+    #[test]
+    fn catches_set_column_width_apply_raw() {
+        // Catches: setColumnWidth not reaching EditorSession::apply_raw (command missing or not dispatched).
+        use crate::view::metrics::{create_grid_metrics, GridMetricsOptions};
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let w_before =
+            create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default())
+                .col_width(1);
+        session
+            .apply_raw(
+                "setColumnWidth",
+                serde_json::json!({"sheet": 0, "cols": [1], "width": 22.4}),
+            )
+            .expect("setColumnWidth must succeed");
+        let w_after = create_grid_metrics(&session.host().sheets[0], GridMetricsOptions::default())
+            .col_width(1);
+        assert!(
+            w_after > w_before,
+            "col B must widen: {w_before} -> {w_after}"
         );
     }
 

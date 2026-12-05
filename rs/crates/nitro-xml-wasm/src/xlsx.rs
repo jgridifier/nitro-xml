@@ -20,8 +20,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use nitro_xml_xlsx::{
-    cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims, hyperlink_at,
-    load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
+    cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims, column_display_texts,
+    hyperlink_at, load_workbook_meta, open_first_view_arc, paint_grid_frame, paint_grid_frame_host,
     parse_all_worksheets, parse_range, parse_worksheet_at, search_workbook, visible_sheets_json,
     FirstView, GridPaintViewport, SearchOptions, ViewportRect, WorkbookSlice,
 };
@@ -1155,6 +1155,25 @@ impl XlsxState {
             }
         }
         self.ensure_sheet_parsed(bytes, sheet_index)
+    }
+
+    /// Displayed text of the non-empty cells of column `col` for header AutoFit (#629). Reads the
+    /// edit host grid, so unsaved edits count; AutoFit only runs on an editable document.
+    pub fn column_texts(&self, sheet_index: usize, col: u32) -> Result<Vec<String>, String> {
+        let host = self
+            .edit_host_grid()
+            .ok_or_else(|| "column AutoFit needs an editable document".to_string())?;
+        let sheet = host
+            .sheets
+            .get(sheet_index)
+            .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?;
+        Ok(column_display_texts(
+            &self.workbook,
+            sheet,
+            sheet_index,
+            AllSheetsRef::Dense(&host.sheets),
+            col,
+        ))
     }
 
     pub fn cell_text(

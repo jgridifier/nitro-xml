@@ -502,8 +502,12 @@ impl XlsxState {
                     .unwrap_or_else(|| vec![(target.row, target.col)]);
                 self.sync_cells_from_edit(target.sheet, &coords);
             } else {
-                // Bold / number-format etc.: sync the active cell (selection), not the grid.
-                self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
+                // Bold / number-format etc. write every selected cell: sync the selected range, not
+                // just the active cell (the rest would keep painting their old style), and not the grid.
+                match coords_for_style_range(&target.range) {
+                    Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
+                    None => self.sync_model_from_edit(),
+                }
             }
         }
         Ok(effect)

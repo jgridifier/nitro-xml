@@ -9,7 +9,7 @@ prewarmWorker as pw,
 wasmSupported as ws,
 unsupportedBrowserError as ube,
 } from "./bootstrap.js";
-import { EventKind as EK, KeyId } from "./events.js";
+import { EventKind as EK } from "./events.js";
 export function defineTag(t, C) {
 if (typeof customElements === "undefined" || customElements.get(t)) return;
 pw();
@@ -65,82 +65,7 @@ _bx() {}
 _bind() {
 this._surf();
 this._bx();
-const keys = (e) => ({
-shiftKey: !!e.shiftKey,
-ctrlKey: !!e.ctrlKey,
-altKey: !!e.altKey,
-metaKey: !!e.metaKey,
-});
-const p = (t) => (e) => {
-if (!this._d) return;
-const r = this._pr();
-this._d.pushEvent({
-kind: EK.Pointer,
-time_ms: performance.now(),
-x: e.clientX - r.left,
-y: e.clientY - r.top,
-type: t,
-button: e.button,
-buttons: e.buttons,
-...keys(e),
-});
-if (t === 0 && this._v && this._v !== this) {
-this._v.focus();
-try {
-this._v.setPointerCapture(e.pointerId);
-} catch {
-/* capture is optional */
-}
-}
-this._tick();
-};
-const t = this._v;
-t.addEventListener("pointerdown", p(0));
-t.addEventListener("pointermove", p(1));
-t.addEventListener("pointerup", p(2));
-const keyEv = (type) => (e) => {
-if (!this._d) return;
-const id = KeyId[e.key];
-if (!id) return;
-const corner = e.key === "Home" || e.key === "End";
-if (corner && !((e.ctrlKey || e.metaKey) && this.localName === "nitro-xlsx")) return;
-const arrow = e.key.indexOf("Arrow") === 0 || e.key === "PageUp" || e.key === "PageDown";
-if (arrow && /nitro-(pptx|docx)/.test(this.localName)) return;
-const selectAll = (e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A");
-if (arrow || selectAll || corner) {
-e.preventDefault();
-e.stopPropagation();
-}
-this._d.pushEvent({
-kind: EK.Keyboard,
-time_ms: performance.now(),
-key_id: id,
-code_id: 0,
-type,
-...keys(e),
-});
-if (!type) this._tick();
-};
-t.addEventListener("keydown", keyEv(0));
-t.addEventListener("keyup", keyEv(1));
-t.addEventListener(
-"wheel",
-(e) => {
-if (!this._d) return;
-this._wp && e.preventDefault();
-const r = this._pr();
-this._d.pushEvent({
-kind: EK.Wheel,
-time_ms: performance.now(),
-x: e.clientX - r.left,
-y: e.clientY - r.top,
-dx: e.deltaX,
-dy: e.deltaY,
-});
-this._tick();
-},
-{ passive: !this._wp },
-);
+import("./lazy/input-bind.js").then((m) => m.bindInput(this)).catch((e) => this._emitError(e));
 if (typeof ResizeObserver !== "undefined") {
 this._ro = new ResizeObserver(() => this._fit());
 this._ro.observe(this._v);
@@ -360,9 +285,7 @@ async saveAs() {
 return (await import("./lazy/download.js")).saveAs(this);
 }
 async download(name) {
-const bytes = await this.save();
-this.dispatchEvent(new CustomEvent("nitro-save", { detail: bytes, bubbles: !0 }));
-return this._downloadBytes(bytes, name);
+return (await import("./lazy/download.js")).download(this, name);
 }
 async shellAction(op, arg = "") {
 if (!this._d) return null;

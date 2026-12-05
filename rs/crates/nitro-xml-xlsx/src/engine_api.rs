@@ -90,6 +90,30 @@ pub fn cell_text_tsv_in(
     Ok(lines.join("\n"))
 }
 
+/// Displayed text of every non-empty cell in column `col` (0-based), for header AutoFit (#629).
+/// Same text the grid paints (number formats applied); empty cells are skipped.
+pub fn column_display_texts(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: AllSheetsRef,
+    col: u32,
+) -> Vec<String> {
+    let index = CellIndex::build(sheet);
+    let mut rows: Vec<u32> = sheet
+        .cells
+        .iter()
+        .filter(|c| c.col == col)
+        .map(|c| c.row)
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    rows.into_iter()
+        .map(|row| displayed_text(workbook, sheet, &index, row, col, sheet_index, all_sheets))
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
 /// One cell as a host JSON value: numbers stay numbers, booleans stay booleans, errors are their
 /// `#...` text and empty cells are `null`.
 fn cell_value_json(cell: Option<&crate::model::DumpCell>) -> Value {

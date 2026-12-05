@@ -77,7 +77,7 @@ function zipStore(files) {
 }
 const W = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"';
 const WML = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-function mkDocx(paras) {
+function mkDocx(paras, pg = [12240, 15840]) {
 	const body = paras.map(([st, t]) => `<w:p>${st ? `<w:pPr><w:pStyle w:val="${st}"/></w:pPr>` : ''}<w:r><w:t xml:space="preserve">${t}</w:t></w:r></w:p>`).join('');
 	const styles = ['Title', 'Heading1', 'Heading2', 'Heading3'].map((s, i) => `<w:style w:type="paragraph" w:styleId="${s}"><w:name w:val="${s}"/><w:rPr><w:b/><w:sz w:val="${[44, 32, 28, 24][i]}"/></w:rPr></w:style>`).join('');
 	return zipStore({
@@ -85,7 +85,7 @@ function mkDocx(paras) {
 		'_rels/.rels': `<?xml version="1.0" encoding="UTF-8"?><Relationships ${W}><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
 		'word/_rels/document.xml.rels': `<?xml version="1.0" encoding="UTF-8"?><Relationships ${W}><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
 		'word/styles.xml': `<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="${WML}">${styles}</w:styles>`,
-		'word/document.xml': `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="${WML}"><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`,
+		'word/document.xml': `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="${WML}"><w:body>${body}<w:sectPr><w:pgSz w:w="${pg[0]}" w:h="${pg[1]}"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`,
 	});
 }
 const LOREM = 'Quarterly revenue grew while the cost of goods stayed flat. Café owners in São Paulo reported résumé-style growth in every region.';
@@ -774,6 +774,102 @@ async function sizing(browser, base, fmt) {
 	}
 }
 
+// Catches: a zoom the host set (zoom-set, zoom-in) being thrown away by the next container resize: the view must go
+// manual and keep that zoom, and only refit again on Fit; and the engine's uncapped refit being drawn above 100%
+// on a frame when the pane grows. (Keyboard zoom is the editor's; read-only view has none.)
+async function zoomSurvivesResize(browser, base) {
+	console.log('\n== a zoom set by the host or the keyboard survives a resize (docx) ==');
+	const zoom = (page) => inEl(page, 'docx', (el, sr) => parseInt(sr.querySelector('.z').textContent, 10));
+	const resizeTo = (page, w, h) =>
+		page.evaluate(([w, h]) => {
+			const app = document.getElementById('app');
+			app.style.cssText = `position:fixed;left:0;top:0;width:${w}px;height:${h}px`;
+			const el = app.firstElementChild;
+			el.style.width = '100%';
+			el.style.height = '100%';
+		}, [w, h]);
+	const cases = {
+		'host zoom-set': async (page) => inEl(page, 'docx', async (el) => { await el.shellAction('zoom-set', '80'); }),
+		'host zoom-in': async (page) => inEl(page, 'docx', async (el) => { await el.shellAction('zoom-in', ''); }),
+	};
+	for (const [label, act] of Object.entries(cases)) {
+		const page = await openReady(browser, base, 'docx', { size: [1100, 720] });
+		try {
+			const before = await zoom(page);
+			await act(page);
+			check(await until(async () => (await zoom(page)) !== before), `${label}: zoom changed from ${before}% (now ${await zoom(page)}%)`);
+			const set = await zoom(page);
+			await resizeTo(page, 900, 640);
+			await sleep(800);
+			await resizeTo(page, 1000, 700);
+			await sleep(800);
+			const after = await zoom(page);
+			check(after === set, `${label}: a resize keeps the reader's zoom (${set}% -> ${after}%)`);
+		} finally {
+			await page.context().close();
+		}
+	}
+	// Fit (no manual zoom): a pane that grows past the page width must never show the page above 100% on any frame
+	// (the engine's own refit is capped before it is drawn).
+	const page = await openReady(browser, base, 'docx', { size: [420, 520] });
+	try {
+		await resizeTo(page, 420, 520);
+		await page.evaluate(() => {
+			window.__over = 0;
+			window.__n = 0;
+			const sr = document.querySelector('nitro-docx').shadowRoot;
+			const tick = () => {
+				const p = sr.querySelector('.dve-print-page');
+				if (p && p.getBoundingClientRect().width > 816.5) window.__over++;
+				if (++window.__n < 90) requestAnimationFrame(tick);
+			};
+			requestAnimationFrame(tick);
+		});
+		await resizeTo(page, 1000, 700);
+		await sleep(1600);
+		const over = await page.evaluate(() => window.__over);
+		check(over === 0 && (await zoom(page)) === 100, `a container that grows past the page never shows it above 100% (${over} frames, zoom ${await zoom(page)}%)`);
+	} finally {
+		await page.context().close();
+	}
+}
+
+// Catches: a second document opened into the same view (no resize in between) either shows an error (the view fit
+// the previous document's pages while the new one was still loading, and the engine refused the fit) or never fits
+// (its first-fit flag was not reset when its pages were laid out after the ready event).
+async function secondDocumentFits(browser, base) {
+	console.log('\n== a second document (A4) opened into the same view is fitted and kept in the pane ==');
+	const a4 = Array.from(new Uint8Array(await mkDocx([['Title', 'A4 report'], [null, LOREM], [null, LOREM]], [11906, 16838])));
+	const page = await openReady(browser, base, 'docx', { size: [600, 720] });
+	try {
+		await inEl(page, 'docx', async (el, sr, bar, bytes) => { await el.loadFile(new File([new Uint8Array(bytes)], 'a4-report.docx')); }, a4);
+		const state = () => inEl(page, 'docx', (el, sr, bar) => {
+			const p = el._r.querySelector('.dve-print-page');
+			const v = el._v.getBoundingClientRect();
+			const r = p ? p.getBoundingClientRect() : null;
+			return {
+				pw: p ? parseFloat(p.style.width) : 0,
+				zoom: parseInt(sr.querySelector('.z').textContent, 10),
+				vw: el._v.clientWidth,
+				inside: !!r && r.left >= v.left - 1 && r.right <= v.right + 1,
+				label: bar.querySelector('.vw-fit').getAttribute('aria-label'),
+			};
+		});
+		const expect = (s) => Math.round(Math.min(100, ((s.vw - 48) / s.pw) * 100));
+		const fitted = await until(async () => {
+			const s = await state();
+			return s.pw > 0 && s.pw < 800 && s.zoom === expect(s);
+		});
+		const s = await state();
+		check(fitted, `the A4 page is fitted: readout ${s.zoom}% = the engine's fit ${expect(s)}% for a ${s.pw}px page in a ${s.vw}px pane`);
+		check(s.zoom < 100, `the A4 fit is below 100% in a 600px pane (${s.zoom}%)`);
+		check(s.inside, 'the A4 page does not spill past the pane');
+		check(s.label === 'Fit page', `still fit-width (no manual change, Fit button says "${s.label}")`);
+	} finally {
+		await page.context().close();
+	}
+}
+
 const { url, close } = await startServer();
 const browser = await chromium.launch({
 	args: ['--no-sandbox'],
@@ -803,6 +899,8 @@ try {
 	await names(browser, url);
 	await theming(browser, url);
 	for (const f of ['docx', 'xlsx', 'pptx']) await sizing(browser, url, f);
+	await zoomSurvivesResize(browser, url);
+	await secondDocumentFits(browser, url);
 } finally {
 	await browser.close();
 	close();

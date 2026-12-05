@@ -8,7 +8,6 @@ import { svg } from "./icons.js";
 import { ensureStyle } from "./style.js";
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
-const LETTER = [816, 1056]; // docx page box (CSS px) assumed until the first paint reports the real one
 const ACTIONS = {
   download: ["download", "Download"],
   print: ["print", "Print"],
@@ -122,32 +121,18 @@ function build(host) {
   }
 
   // ---- docx: page counter from the scroll position; fit-width / fit-page zoom ----
-  let pageBox = LETTER;
   let fitMode = "width"; // width | page | manual
-  let applied = 0;
-  let fitted = false; // the open-time fit ran (or the host pinned a zoom): later zoom changes we did not make are the user's
+  // The readout the view's own fit (or its 100% cap) last settled on. Any other readout change is the reader's or
+  // the host's zoom (zoom-set, a keyboard zoom), so it switches to manual; changes while a view fit is in flight
+  // (`fitting`) are the engine's own refit on the resize, which the view then re-does and recaps.
+  let applied = 100; // the engine opens at 100%
+  let laidOut = false; // the open fit ran for this load (pages existed)
+  // The current document is loaded and painted. Until then the pages in the DOM (and the engine's viewport) belong
+  // to the previous document or are not there yet, and a fit would be refused (which the host shows as an error).
+  let docReady = !!doc() && !host._stk;
+  let fitting = 0;
+  const readout = () => parseInt((qc(".z") || {}).textContent, 10);
   const pages = () => [...(host._r ? host._r.querySelectorAll(".dve-print-page") : [])];
-  function fitZoom(kind) {
-    const dom = host._r;
-    const gutter = host._v.clientWidth < 520 ? 12 : 24;
-    const cw = Math.min(dom.clientWidth, dom.offsetWidth - 15);
-    let z = (cw - 2 * gutter) / pageBox[0];
-    if (kind === "page") z = Math.min(z, (host._v.clientHeight - 2 * gutter) / pageBox[1]);
-    // Never above 100%: a pane wider than the page just centres it on the desk.
-    return Math.max(10, Math.min(100, Math.floor(z * 100)));
-  }
-  const setZoom = (z) => {
-    applied = z;
-    return sa("zoom-set", String(z));
-  };
-  function readPageBox() {
-    const p = pages()[0];
-    if (!p) return false;
-    const b = [parseFloat(p.style.width), parseFloat(p.style.height)];
-    if (!(b[0] > 0 && b[1] > 0) || (b[0] === pageBox[0] && b[1] === pageBox[1])) return false;
-    pageBox = b;
-    return true;
-  }
   let raf = 0;
   function updatePage() {
     raf = 0;
@@ -187,9 +172,10 @@ function build(host) {
         schedFoot();
       }
     } else schedulePage();
-    const z = parseInt((qc(".z") || {}).textContent, 10);
     if (fmt === "docx") {
-      if (fitted && z && z !== applied && fitMode !== "manual") fitMode = "manual";
+      const z = readout();
+      // Only once this document has had its first fit: until then the readout still shows the previous document.
+      if (laidOut && !fitting && z && z !== applied && fitMode !== "manual") fitMode = "manual";
       lab(fitBtn, fitMode === "width" ? "Fit page" : "Fit width");
     } else lab(fitBtn, "Fit");
     const live = !!doc();
@@ -211,23 +197,91 @@ function build(host) {
   }
 
   // ---- zoom / fit ----
+  // docx fit is the engine's (zoom-fit-width / zoom-fit-page, #802): one fit implementation. The engine does not
+  // cap at 100%, so the view caps the result (a pane wider than the page centres it on the desk). The engine keeps
+  // its fit until a zoom is set, so a resize refits here and recaps every time.
+  // The engine keeps its fit across resizes and refits in the same batch as the resize, so a fit that grows past 100%
+  // would be drawn uncapped. A pane that is about to fit the page above 100% is therefore set to 100% at once, from
+  // the resize observer, before the engine gets the resize (it arrives on the next frame). A fit that would be above
+  // 100% is not asked of the engine.
+  const exceeds100 = () => {
+    const ps = pages();
+    if (!ps.length) return false;
+    const w = Math.max(...ps.map((p) => parseFloat(p.style.width) || 0)); // page boxes at 100%
+    const h = Math.max(...ps.map((p) => parseFloat(p.style.height) || 0));
+    const aw = host._v.clientWidth - 48; // the engine's 24px margin per side
+    const ah = host._v.clientHeight - 48;
+    return aw >= w && (fitMode !== "page" || ah >= h);
+  };
+  // One fit at a time; a request that comes in meanwhile (a resize during a fit) runs once more after it.
+  let fitBusy = null;
+  let fitAgain = false;
+  function fitDocx() {
+    if (fitBusy) {
+      fitAgain = true;
+      return fitBusy;
+    }
+    fitBusy = (async () => {
+      do {
+        fitAgain = false;
+        await fitOnce();
+      } while (fitAgain);
+      fitBusy = null;
+    })();
+    return fitBusy;
+  }
+  async function fitOnce() {
+    const d = doc();
+    // Before the first layout there is nothing to fit (the engine would refuse): the pages observer fits then.
+    if (!d || !docReady || !pages().length) return;
+    laidOut = true;
+    fitting++;
+    try {
+      if (fitMode !== "manual" && exceeds100()) {
+        applied = 100;
+        await sa("zoom-set", "100");
+      } else {
+        // Fit needs the surface size; a document opened after the last resize event may not have it yet.
+        // (flushNow posts the event now, ahead of the fit; a full frame pump would cost a round trip of spill.)
+        d.pushEvent({ kind: 6, time_ms: performance.now(), width: host._v.clientWidth, height: host._v.clientHeight, dpr: window.devicePixelRatio || 1 });
+        d._events.flushNow();
+        await host.shellAction(fitMode === "page" ? "zoom-fit-page" : "zoom-fit-width", "").catch((e) => host._emitError(e));
+        // The chrome readout is refreshed with the action's result, so it shows the zoom the engine just fitted to.
+        if (readout() > 100) await sa("zoom-set", "100");
+      }
+      applied = readout();
+    } finally {
+      fitting--;
+    }
+  }
   function fit() {
     if (fmt === "docx") {
       fitMode = fitMode === "width" ? "page" : "width";
-      return setZoom(fitZoom(fitMode));
+      return fitDocx();
     }
     return sa("zoom-set", "100");
   }
-  let resizeRaf = 0;
+  // docx: a frame lays out a body that find-query completed. A fit draws one; in manual mode the readout is set again.
+  // The rest of the body is laid out by the frame pump: keep it running (as input does), the count follows the lines.
+  const repaint = async () => {
+    if (fmt !== "docx") return;
+    if (fitMode !== "manual") await fitDocx();
+    else if (readout()) await sa("zoom-set", String(readout()));
+    host._tick();
+  };
   function onResize() {
     fitTabs();
     outline && outline.layout();
-    if (fmt !== "docx" || fitMode === "manual" || !doc() || resizeRaf) return;
-    resizeRaf = requestAnimationFrame(() => {
-      resizeRaf = 0;
-      const z = fitZoom(fitMode);
-      if (z !== applied) setZoom(z);
-    });
+    if (fmt !== "docx" || fitMode === "manual" || !doc()) return;
+    if (readout() !== 100 && exceeds100()) {
+      // Cap now, in the resize callback: the resize event reaches the engine on a later frame, after this zoom-set.
+      fitting++;
+      applied = 100;
+      sa("zoom-set", "100").finally(() => fitting--);
+    }
+    // Started from the resize callback, not a frame later: the view's fit is one round trip, and a frame of spill
+    // (the page wider than the pane) shows while it is in flight.
+    fitDocx();
   }
   // Runs from the element's open (`_ao` awaits `_em`), before the first paint, so the page opens already fitted.
   let opened = null;
@@ -235,19 +289,19 @@ function build(host) {
     const d = doc();
     if (!d || d === opened) return;
     opened = d;
-    pageBox = LETTER;
-    fitted = true;
+    // A new document: its first fit is the pages observer's (or the ready event's) to make.
+    laidOut = false;
+    applied = 100;
     if (fmt === "docx") {
       fitMode = host.hasAttribute("zoom") ? "manual" : "width";
-      if (fitMode === "width") await setZoom(fitZoom("width"));
+      if (fitMode === "width") await fitDocx();
     } else if (fmt === "pptx" && host._v.clientWidth < 520) await sa("slide-margin", "12");
   };
   const onReady = () => {
     bar.removeAttribute("data-err");
-    if (fmt === "docx") {
-      // The real page box (A4, Legal, ...) is only known once pages exist: refit if it differs from Letter.
-      if (readPageBox() && fitMode !== "manual") setZoom(fitZoom(fitMode));
-    }
+    docReady = true;
+    // The open-time fit can run before the pages exist (A4, Legal, ... are only known then): fit again now.
+    if (fmt === "docx" && fitMode !== "manual") fitDocx();
     sync();
   };
 
@@ -274,6 +328,7 @@ function build(host) {
     (findP ||= import("./find.js").then(({ createFind }) => {
       finder = createFind(host, fmt, {
         sa,
+        repaint,
         tabs,
         go,
         changed(text, n) {
@@ -571,7 +626,14 @@ function build(host) {
   const mo = new MutationObserver(sync);
   mo.observe(chrome, { childList: true });
   // docx: the pages are (re)built after every layout pass; recount them.
-  const po = fmt === "docx" ? new MutationObserver(schedulePage) : null;
+  const po =
+    fmt === "docx"
+      ? new MutationObserver(() => {
+          schedulePage();
+          // The first pages of a load: fit them (the ready event can come before the pages are in the DOM).
+          if (!laidOut && fitMode !== "manual" && pages().length) fitDocx();
+        })
+      : null;
   po && po.observe(host._r, { childList: true, subtree: true });
   const ao = new MutationObserver(attrs);
   ao.observe(host, { attributes: true, attributeFilter: ["file-name", "view-actions"] });
@@ -583,7 +645,8 @@ function build(host) {
     attrs();
     finding() && closeFind(false);
     outline && outline.reset();
-    fitted = false;
+    laidOut = false;
+    docReady = false;
     dropRail();
     footKey = "";
     foot && (foot.hidden = true);

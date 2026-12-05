@@ -49,6 +49,6 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | `onCommand` | `nitroCommand` — `(nitroCommand)` | Every command dispatch (ribbon, shortcut, `execCommand`); receives the `CustomEvent<{ id, format }>` itself, cancelable with `preventDefault()` |
 | `onHighlightClick` | `nitroHighlightClick` — `(nitroHighlightClick)` | A painted host highlight was clicked: `{ id, range }` |
 | `onModeChange` | `nitroModeChange` — `(nitroModeChange)` | `{ readonly }` |
-| `onRequestEdit` | `nitroRequestEdit` — `(nitroRequestEdit)` | `mode="view"` only: "Open in editor" was chosen; the element does nothing else. Emits the `nitro-request-edit` event detail (none) |
+| `onRequestEdit` | `nitroRequestEdit` — `(nitroRequestEdit)` | `mode="view"` only: "Open in editor" was chosen; emits the element (`HTMLElement`). The viewer does nothing else |
 
 Handle methods: `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`, `isDirty` (false before load or read-only), `setHighlights`, `addHighlights`, `removeHighlight`, `clearHighlights`, `getHighlights`, `revealHighlight` (host highlights; reject with `NITRO_NOT_READY` before load), `startSlideShow` (`{ from? }`) and `endSlideShow` (pptx only; other formats reject with `code: "unsupported_format"`).

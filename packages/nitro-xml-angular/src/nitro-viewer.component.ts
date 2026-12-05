@@ -169,7 +169,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   /** After a live readonly transition finishes (`nitro-mode`). */
   @Output() nitroModeChange = new EventEmitter<{ readonly: boolean }>();
   /** `mode="view"` only: "Open in editor" was chosen (`nitro-request-edit`). The viewer does nothing else. */
-  @Output() nitroRequestEdit = new EventEmitter<unknown>();
+  @Output() nitroRequestEdit = new EventEmitter<HTMLElement>();
 
   @ViewChild("wrap", { static: true }) private wrap!: ElementRef<HTMLDivElement>;
 
@@ -377,7 +377,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       listen<NitroHighlightClickDetail>("nitro-highlight-click", (d) => this.nitroHighlightClick.emit(d));
       listen<NitroSlideShowDetail>("nitro-slideshow", (d) => this.nitroSlideShow.emit(d));
       listen<{ readonly: boolean }>("nitro-mode", (d) => this.nitroModeChange.emit(d));
-      listen<unknown>("nitro-request-edit", (d) => this.nitroRequestEdit.emit(d));
+      listen<unknown>("nitro-request-edit", () => this.nitroRequestEdit.emit(el!));
 
       await el.loadBuffer(bytes, name);
       if (cancelled) return;

@@ -1,0 +1,63 @@
+# @nitro-xml/svelte
+
+SSR-safe Svelte 5 `<NitroViewer>` for Nitro XML (xlsx, docx, pptx). Props and callbacks follow the shared wrapper contract (`packages/nitro-xml/wrapper-contract.json`, docs/wrapper-contract.md). Svelte 4 is not supported.
+
+```svelte
+<script>
+  import { NitroViewer } from "@nitro-xml/svelte";
+  let viewer;
+  let dirty = false;
+</script>
+
+<NitroViewer
+  bind:this={viewer}
+  file="/report.xlsx"
+  editable
+  onDirtyChange={(d) => (dirty = d)}
+  onChange={(bytes) => console.log("saved", bytes.length)}
+/>
+<button onclick={() => viewer.save()}>Save</button>
+```
+
+The loader and WASM are imported inside `$effect`, so the component renders an empty host `<div>` on the server and loads in the browser only (SvelteKit SSR safe). The package ships `.svelte` source; your bundler needs `@sveltejs/vite-plugin-svelte` (SvelteKit includes it).
+
+## Props and callbacks
+
+| Prop | Type | Notes |
+|------|------|-------|
+| `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
+| `fileName` | `string` | Required for raw bytes (format from extension) |
+| `editable` | `boolean` | Default `false`; toggles live without reopening |
+| `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
+| `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
+| `spellcheck` | `boolean` | Word editor squiggles; `false` disables them and never loads the dictionary |
+| `spellchecker` | `NitroSpellchecker` | Host `check(words, lang)` replaces the built-in en-US dictionary |
+| `onReady` | `(el: HTMLElement) => void` | After open + first tick |
+| `onProgress` | `(detail: { phase: "download" \| "init" \| "parse" \| "fonts" \| "layout"; loaded: number; total: number }) => void` | Load progress, at most once per animation frame |
+| `onLoad` | `(el: HTMLElement) => void` | Everything is loaded (`onReady` fires earlier on first paint) |
+| `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
+| `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
+| `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
+| `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
+| `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
+| `onSpellAdd` | `(add: { word: string; words: string[] }) => void` | Add to Dictionary chosen; session-only in core, persist host-side |
+| `onSlideShow` | `(detail: NitroSlideShowDetail) => void` | pptx only: a slide show started or ended |
+| `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
+| `class`, `style` | `string` | Applied to the host `<div>` |
+
+## `bind:this` handle
+
+| Member | Type | Notes |
+|--------|------|-------|
+| `element` | `HTMLElement \| null` | Underlying custom element (read-only by convention) |
+| `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
+| `applyEdit` | `(spec: string \| object) => Promise<string>` | |
+| `getSelection` | `() => Promise<NitroSelection \| null>` | |
+| `getPosition` | `() => NitroPosition` | |
+| `setPosition` | `(pos: NitroPositionInput) => Promise<void>` | |
+| `reload` | `(bytes, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` | |
+| `isDirty` | `() => boolean` | False before load or in read-only mode; pair with `onDirtyChange` |
+| `startSlideShow` | `(opts?: { from?: number }) => Promise<void>` | pptx only; other formats reject with `code: "unsupported_format"` |
+| `endSlideShow` | `() => Promise<void>` | pptx only; other formats reject with `code: "unsupported_format"` |
+
+Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).

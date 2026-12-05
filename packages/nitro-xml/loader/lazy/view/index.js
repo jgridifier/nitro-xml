@@ -171,7 +171,8 @@ function build(host) {
     } else schedulePage();
     if (fmt === "docx") {
       const z = readout();
-      if (!fitting && applied !== null && z && z !== applied && fitMode !== "manual") fitMode = "manual";
+      // Only once this document has had its first fit: until then the readout still shows the previous document.
+      if (laidOut && !fitting && z && z !== applied && fitMode !== "manual") fitMode = "manual";
       lab(fitBtn, fitMode === "width" ? "Fit page" : "Fit width");
     } else lab(fitBtn, "Fit");
     const live = !!doc();
@@ -284,6 +285,9 @@ function build(host) {
     const d = doc();
     if (!d || d === opened) return;
     opened = d;
+    // A new document: its first fit is the pages observer's (or the ready event's) to make.
+    laidOut = false;
+    applied = 100;
     if (fmt === "docx") {
       fitMode = host.hasAttribute("zoom") ? "manual" : "width";
       if (fitMode === "width") await fitDocx();

@@ -77,7 +77,7 @@ function zipStore(files) {
 }
 const W = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"';
 const WML = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-function mkDocx(paras) {
+function mkDocx(paras, pg = [12240, 15840]) {
 	const body = paras.map(([st, t]) => `<w:p>${st ? `<w:pPr><w:pStyle w:val="${st}"/></w:pPr>` : ''}<w:r><w:t xml:space="preserve">${t}</w:t></w:r></w:p>`).join('');
 	const styles = ['Title', 'Heading1', 'Heading2', 'Heading3'].map((s, i) => `<w:style w:type="paragraph" w:styleId="${s}"><w:name w:val="${s}"/><w:rPr><w:b/><w:sz w:val="${[44, 32, 28, 24][i]}"/></w:rPr></w:style>`).join('');
 	return zipStore({
@@ -85,7 +85,7 @@ function mkDocx(paras) {
 		'_rels/.rels': `<?xml version="1.0" encoding="UTF-8"?><Relationships ${W}><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
 		'word/_rels/document.xml.rels': `<?xml version="1.0" encoding="UTF-8"?><Relationships ${W}><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
 		'word/styles.xml': `<?xml version="1.0" encoding="UTF-8"?><w:styles xmlns:w="${WML}">${styles}</w:styles>`,
-		'word/document.xml': `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="${WML}"><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`,
+		'word/document.xml': `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="${WML}"><w:body>${body}<w:sectPr><w:pgSz w:w="${pg[0]}" w:h="${pg[1]}"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>`,
 	});
 }
 const LOREM = 'Quarterly revenue grew while the cost of goods stayed flat. Café owners in São Paulo reported résumé-style growth in every region.';
@@ -834,6 +834,41 @@ async function zoomSurvivesResize(browser, base) {
 	}
 }
 
+// Catches: a second document opened into the same view (no resize in between) never fitted when its pages were
+// laid out after the ready event, because the first document's "already fitted" flag was never reset.
+async function secondDocumentFits(browser, base) {
+	console.log('\n== a second document (A4) opened into the same view is fitted and kept in the pane ==');
+	const a4 = Array.from(new Uint8Array(await mkDocx([['Title', 'A4 report'], [null, LOREM], [null, LOREM]], [11906, 16838])));
+	const page = await openReady(browser, base, 'docx', { size: [600, 720] });
+	try {
+		await inEl(page, 'docx', async (el, sr, bar, bytes) => { await el.loadFile(new File([new Uint8Array(bytes)], 'a4-report.docx')); }, a4);
+		const state = () => inEl(page, 'docx', (el, sr, bar) => {
+			const p = el._r.querySelector('.dve-print-page');
+			const v = el._v.getBoundingClientRect();
+			const r = p ? p.getBoundingClientRect() : null;
+			return {
+				pw: p ? parseFloat(p.style.width) : 0,
+				zoom: parseInt(sr.querySelector('.z').textContent, 10),
+				vw: el._v.clientWidth,
+				inside: !!r && r.left >= v.left - 1 && r.right <= v.right + 1,
+				label: bar.querySelector('.vw-fit').getAttribute('aria-label'),
+			};
+		});
+		const expect = (s) => Math.round(Math.min(100, ((s.vw - 48) / s.pw) * 100));
+		const fitted = await until(async () => {
+			const s = await state();
+			return s.pw > 0 && s.pw < 800 && s.zoom === expect(s);
+		});
+		const s = await state();
+		check(fitted, `the A4 page is fitted: readout ${s.zoom}% = the engine's fit ${expect(s)}% for a ${s.pw}px page in a ${s.vw}px pane`);
+		check(s.zoom < 100, `the A4 fit is below 100% in a 600px pane (${s.zoom}%)`);
+		check(s.inside, 'the A4 page does not spill past the pane');
+		check(s.label === 'Fit page', `still fit-width (no manual change, Fit button says "${s.label}")`);
+	} finally {
+		await page.context().close();
+	}
+}
+
 const { url, close } = await startServer();
 const browser = await chromium.launch({
 	args: ['--no-sandbox'],
@@ -864,6 +899,7 @@ try {
 	await theming(browser, url);
 	for (const f of ['docx', 'xlsx', 'pptx']) await sizing(browser, url, f);
 	await zoomSurvivesResize(browser, url);
+	await secondDocumentFits(browser, url);
 } finally {
 	await browser.close();
 	close();

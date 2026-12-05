@@ -2,18 +2,20 @@
 import type { Component } from "svelte";
 import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroPosition, NitroPositionInput } from "nitro-xml/loader";
 
-export type NitroViewerMode = "embedded" | "full";
+export type NitroViewerMode = "embedded" | "full" | "view";
 export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
 
 export type NitroViewerProps = {
   /** File bytes, Blob, File, or URL string. */
   file: ArrayBuffer | Uint8Array | Blob | File | string | null | undefined;
-  /** Hint name when `file` is bytes (used for format detection). */
+  /** Hint name when `file` is bytes (used for format detection). Also the `file-name` attribute shown in `mode="view"`. */
   fileName?: string;
   /** Toggles `readonly` live without reopening. Default `false`. */
   editable?: boolean;
   /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
   theme?: NitroTheme;
+  /** `mode="view"` only: the overflow menu actions. Arrays are joined with `,` for the `view-actions` attribute. */
+  viewActions?: string[] | string;
   /** Word editor squiggles; `false` disables them and never loads the dictionary. Default `true`. */
   spellcheck?: boolean;
   /** Host `check(words, lang)` replacing the built-in en-US dictionary. */
@@ -32,6 +34,8 @@ export type NitroViewerProps = {
   /** Every command dispatch (`nitro-command`: ribbon, shortcut, `execCommand`). Receives the event itself; cancelable with `preventDefault()`. */
   onCommand?: (e: CustomEvent<{ id: string; format: string }>) => void;
   onSlideShow?: (detail: NitroSlideShowDetail) => void;
+  /** `mode="view"` only: "Open in editor" was chosen (`nitro-request-edit`). The viewer does nothing else. */
+  onRequestEdit?: (el: HTMLElement) => void;
   onHyperlink?: (link: { href: string; text: string }) => void;
   onSpellAdd?: (add: { word: string; words: string[] }) => void;
   onModeChange?: (mode: { readonly: boolean }) => void;

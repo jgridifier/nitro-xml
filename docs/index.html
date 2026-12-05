@@ -43,6 +43,7 @@
     <p class="sub">A viewer and editor for .docx, .xlsx and .pptx that runs on the visitor's device. Nothing is uploaded.</p>
     <div class="cta"><a class="btn primary" href="demo/">Try the demos</a><a class="btn" href="#embed">Embed it</a></div>
     <p class="fine">Open source, MIT licensed. Works with React, Vue and plain HTML.</p>
+    <p class="fine"><a id="pv-editor" href="demo/docx-full.html">Try the full editor &rarr;</a></p>
   </div>
   <div class="card preview" id="preview">
     <div class="bar">
@@ -173,6 +174,7 @@ import { NitroViewer } from &quot;@nitro-xml/vue&quot;;
 (function () {
   var tabs = document.getElementById("pv-tabs");
   var open = document.getElementById("pv-open");
+  var editor = document.getElementById("pv-editor");
   var names = { docx: "Word", xlsx: "Excel", pptx: "PowerPoint" };
   var desktop = matchMedia("(min-width: 961px) and (hover: hover)");
   function load(stage) {
@@ -180,7 +182,7 @@ import { NitroViewer } from &quot;@nitro-xml/vue&quot;;
     var f = stage.dataset.fmt, fr = document.createElement("iframe");
     fr.title = "Live " + names[f] + " viewer";
     fr.addEventListener("load", function () { stage.classList.add("live"); });
-    fr.src = "demo/" + f + "-embedded.html";
+    fr.src = "demo/" + f + "-view.html";
     stage.appendChild(fr);
   }
   var io = "IntersectionObserver" in window && new IntersectionObserver(function (es) {
@@ -193,6 +195,7 @@ import { NitroViewer } from &quot;@nitro-xml/vue&quot;;
   tabs.addEventListener("tabchange", function (e) {
     var f = e.detail.tab.dataset.fmt;
     open.href = "demo/" + f + "-full.html";
+    editor.href = open.href;
     var s = document.querySelector('#preview .stage[data-fmt="' + f + '"]');
     if (io && s && !s.querySelector("iframe")) { io.unobserve(s); io.observe(s); }
   });

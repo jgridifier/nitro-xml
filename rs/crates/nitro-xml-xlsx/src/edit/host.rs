@@ -101,6 +101,7 @@ impl XlsxHost {
                         sparkline_groups: Vec::new(),
                         drawings: Vec::new(),
                         conditional_formats: Vec::new(),
+                        pivot_tables: Vec::new(),
                         dimension: None,
                     }
                 })
@@ -845,6 +846,7 @@ impl XlsxHost {
                     sparkline_groups: Vec::new(),
                     drawings: Vec::new(),
                     conditional_formats: Vec::new(),
+                    pivot_tables: Vec::new(),
                     dimension: None,
                 }
             };

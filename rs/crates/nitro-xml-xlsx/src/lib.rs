@@ -29,6 +29,7 @@ pub mod model;
 pub mod number_format;
 pub mod numfmt;
 pub mod password_hash;
+pub mod pivot;
 pub mod read_api;
 pub mod render;
 pub mod row_blocks;

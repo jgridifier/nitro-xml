@@ -16,6 +16,7 @@ use crate::drawing::load_sheet_drawings;
 use crate::hyperlinks::read_hyperlinks;
 use crate::metadata::parse_dynamic_array_metadata;
 use crate::model::{ActiveWorksheet, DifferentialStyle, SharedString};
+use crate::pivot::read_pivot_tables;
 use crate::sheet_data::{read_sheet_data_element, read_sheet_data_xml, CellContext};
 use crate::sheet_data_source::sheet_data_bounds;
 use crate::sheet_props::{
@@ -155,6 +156,7 @@ pub fn parse_worksheet(
     let mut conditional_formats =
         read_conditional_formats(&cf_blocks, &ctx.dxfs, ctx.palette.as_deref(), &mut warn);
     crate::cf::link_data_bar_extensions(&mut conditional_formats, &ext_lst);
+    let pivot_tables = read_pivot_tables(pkg, part_name, &mut warn);
     ActiveWorksheet {
         name: name.to_owned(),
         sheet_id,
@@ -178,6 +180,7 @@ pub fn parse_worksheet(
         sparkline_groups,
         drawings,
         conditional_formats,
+        pivot_tables,
         dimension: None,
     }
 }
@@ -212,6 +215,7 @@ fn empty_worksheet(
         sparkline_groups: Vec::new(),
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
+        pivot_tables: Vec::new(),
         dimension: None,
     }
 }

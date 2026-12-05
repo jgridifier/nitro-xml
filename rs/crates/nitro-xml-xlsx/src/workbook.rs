@@ -546,6 +546,7 @@ pub(crate) fn stub_worksheet(stub: &SheetStub) -> crate::model::ActiveWorksheet 
         sparkline_groups: Vec::new(),
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
+        pivot_tables: Vec::new(),
         dimension: None,
     }
 }

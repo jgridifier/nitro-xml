@@ -159,6 +159,7 @@ impl PptxEditor {
         let bytes = save_pptx(&self.session.host, self.original.as_ref())?;
         self.original = Arc::from(bytes.clone());
         self.session.host.dirty_parts.clear();
+        self.session.host.notes_dirty.clear();
         self.session.host.structure_dirty = false;
         for slide in &mut self.session.host.slides {
             slide.layout_target = None;
@@ -264,6 +265,7 @@ mod tests {
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),
+            notes_dirty: Default::default(),
             structure_dirty: false,
         };
         PptxEditor::from_host(host)
@@ -425,5 +427,55 @@ mod tests {
             .expect("style");
         assert_eq!(style.strike, Some(true));
         assert_eq!(style.double_strike, Some(false));
+    }
+
+    #[test]
+    fn catches_insert_shape_preset_lost_on_save_and_reopen() {
+        // Catches: an Insert > Shape preset (rtTriangle, wedgeRectCallout, star5...) written to the slide
+        // but not carried through save and reopen as its a:prstGeom/@prst, or a non-canonical
+        // spelling ("HEART") saved verbatim instead of as the table name "heart".
+        use crate::edit::shapes::INSERTABLE_SHAPE_PRESETS;
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        editor
+            .dispatch_command("insert.shape", &json!({ "shapeType": "HEART" }))
+            .expect("HEART");
+        for preset in INSERTABLE_SHAPE_PRESETS {
+            editor
+                .dispatch_command("insert.shape", &json!({ "shapeType": preset }))
+                .expect(preset);
+        }
+        let saved = editor.save().expect("save");
+        let reopened = crate::edit::host::PptxHost::open(&saved).expect("reopen");
+        let types: Vec<Option<&str>> = reopened.slides[0]
+            .elements
+            .iter()
+            .map(|el| el.shape_type.as_deref())
+            .collect();
+        let tail = &types[types.len() - INSERTABLE_SHAPE_PRESETS.len()..];
+        for (got, want) in tail.iter().zip(INSERTABLE_SHAPE_PRESETS) {
+            assert_eq!(*got, Some(want));
+        }
+        assert_eq!(
+            types[types.len() - INSERTABLE_SHAPE_PRESETS.len() - 1],
+            Some("heart")
+        );
+    }
+
+    #[test]
+    fn catches_unknown_insert_shape_preset_written_as_a_rect() {
+        // Catches: an unknown Insert > Shape preset silently written as a rect instead of failing,
+        // or a valid non-gallery OOXML preset (heart) rejected by addShape.
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        editor
+            .dispatch_command("insert.shape", &json!({ "shapeType": "heart" }))
+            .expect("heart is a valid OOXML preset outside the gallery");
+        let before = editor.session.host.slides[0].elements.len();
+        let err = editor
+            .dispatch_command("insert.shape", &json!({ "shapeType": "notAShape" }))
+            .expect_err("unknown preset must fail");
+        assert!(err.to_string().contains("notAShape"), "{err}");
+        assert_eq!(editor.session.host.slides[0].elements.len(), before);
     }
 }

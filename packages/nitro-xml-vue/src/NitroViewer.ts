@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: MIT
+// Thin Vue 3 adapter: maps props/events onto <nitro-xlsx|docx|pptx>. No document logic.
+import { defineComponent, h, onBeforeUnmount, onMounted, ref, watch, type PropType } from "vue";
+
+export type NitroViewerMode = "embedded" | "full" | "view";
+export type NitroViewerSrc = ArrayBuffer | Uint8Array | Blob | File | string;
+type NitroError = Error & { code?: string; limit?: number; actual?: number; part?: string };
+type Theme = import("nitro-xml/loader").NitroTheme;
+type Pos = import("nitro-xml/loader").NitroPosition;
+type PosIn = import("nitro-xml/loader").NitroPositionInput;
+type Sel = import("nitro-xml/loader").NitroSelection;
+export type NitroHighlight = import("nitro-xml/loader").NitroHighlight;
+export type NitroHighlightClickDetail = import("nitro-xml/loader").NitroHighlightClickDetail;
+export type NitroHighlightsResult = import("nitro-xml/loader").NitroHighlightsResult;
+export type NitroSpellchecker = import("nitro-xml/loader").NitroSpellchecker;
+
+export type NitroViewerHandle = {
+  element: HTMLElement | null;
+  save: () => Promise<Uint8Array>;
+  applyEdit: (spec: string | object) => Promise<string>;
+  getSelection: () => Promise<Sel | null>;
+  getPosition: () => Pos;
+  setPosition: (pos: PosIn) => Promise<void>;
+  reload: (
+    bytes: ArrayBuffer | Uint8Array,
+    opts?: { keepPosition?: boolean; name?: string },
+  ) => Promise<void>;
+  isDirty: () => boolean;
+  // Pptx only; other formats reject with `unsupported_format`.
+  startSlideShow: (opts?: { from?: number }) => Promise<void>;
+  endSlideShow: () => Promise<void>;
+  // Host highlights (xlsx). Reject with `NITRO_NOT_READY` before the element is ready.
+  setHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  addHighlights: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  removeHighlight: (id: string) => Promise<boolean>;
+  clearHighlights: () => Promise<void>;
+  getHighlights: () => NitroHighlight[];
+  revealHighlight: (id: string) => Promise<boolean>;
+};
+
+type NitroEl = HTMLElement & {
+  save(): Promise<Uint8Array>;
+  getSelection(): Promise<Sel | null>;
+  getPosition(): Pos;
+  setPosition(pos: PosIn): Promise<void>;
+  reload(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }): Promise<void>;
+  loadBuffer(bytes: ArrayBuffer | Uint8Array, name: string): Promise<void>;
+  loadFile(file: Blob, name?: string): Promise<void>;
+  loadUrl(url: string): Promise<void>;
+  document?: { applyEdit?: (s: string) => Promise<string>; tick?: () => Promise<unknown> };
+  theme?: Theme | null;
+  spellchecker?: NitroSpellchecker | null;
+  _spellRefresh?: () => void;
+  readonly: boolean;
+  dirty?: boolean;
+  startSlideShow?: (opts?: { from?: number }) => Promise<void>;
+  endSlideShow?: () => Promise<void>;
+  setHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  addHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
+  removeHighlight?: (id: string) => Promise<boolean>;
+  clearHighlights?: () => Promise<void>;
+  getHighlights?: () => NitroHighlight[];
+  revealHighlight?: (id: string) => Promise<boolean>;
+};
+
+const TAGS: Record<string, string> = {
+  xlsx: "nitro-xlsx", xlsm: "nitro-xlsx", xltx: "nitro-xlsx", xltm: "nitro-xlsx",
+  docx: "nitro-docx", docm: "nitro-docx", dotx: "nitro-docx", dotm: "nitro-docx",
+  pptx: "nitro-pptx", pptm: "nitro-pptx", potx: "nitro-pptx", potm: "nitro-pptx",
+};
+
+// `view-actions` is a comma list; an array from the caller is joined with `,`.
+const viewActionsAttr = (actions: string | string[]): string =>
+  typeof actions === "string" ? actions : actions.join(",");
+
+const nameOf = (src: NitroViewerSrc, fileName?: string): string =>
+  fileName ||
+  (typeof src === "string" ? src.split(/[?#]/)[0]!.split("/").pop() : (src as File).name) ||
+  "";
+
+function fail(code: string, message: string): NitroError {
+  return Object.assign(new Error(message), { code });
+}
+
+/**
+ * SSR-safe Vue 3 host for Nitro XML. Nothing touches `window`/`document` at
+ * import or during server render; the loader and WASM load in `onMounted`.
+ */
+export const NitroViewer = defineComponent({
+  name: "NitroViewer",
+  props: {
+    src: { type: [String, Object] as PropType<NitroViewerSrc | null>, default: null },
+    // Also the `file-name` attribute shown in `mode="view"`.
+    fileName: { type: String, default: undefined },
+    editable: { type: Boolean, default: false },
+    // `mode="view"` only: overflow menu actions; arrays are joined with `,`.
+    viewActions: { type: [String, Array] as PropType<string | string[]>, default: undefined },
+    mode: { type: String as PropType<NitroViewerMode>, default: "embedded" },
+    theme: { type: [String, Object] as PropType<Theme>, default: undefined },
+    // Word editor squiggles; `false` disables them and never loads the dictionary.
+    spellcheck: { type: Boolean, default: true },
+    // Host checker replacing the built-in en-US dictionary.
+    spellchecker: { type: Object as PropType<NitroSpellchecker>, default: undefined },
+    // Excel sheets: "hide" paints no gridlines, "show" forces them on; unset follows each sheet's View setting. View-only.
+    gridlines: { type: String as PropType<"show" | "hide">, default: undefined },
+    // Excel sheets: "hide" paints no row/column headings, "show" forces them on; unset follows each sheet's View setting. View-only.
+    headings: { type: String as PropType<"show" | "hide">, default: undefined },
+  },
+  emits: [
+    "ready", "progress", "load", "slide-show", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change", "highlight-click",
+    // `mode="view"`: "Open in editor" was chosen.
+    "request-edit",
+    // Dormant until the element ships `nitro-command` (#590).
+    "command",
+  ],
+  setup(props, { emit, expose }) {
+    const host = ref<HTMLElement | null>(null);
+    let el: NitroEl | null = null;
+    let gen = 0;
+    const reported = new WeakSet<object>();
+    const report = (e: unknown) => {
+      const err = e as NitroError;
+      if (reported.has(err)) return;
+      reported.add(err);
+      emit("error", err);
+    };
+    const live = (): NitroEl => {
+      if (!el) {
+        const e = fail("NITRO_NOT_READY", "NitroViewer: not ready");
+        report(e);
+        throw e;
+      }
+      return el;
+    };
+
+    function teardown() {
+      gen++;
+      el?.remove();
+      el = null;
+      host.value?.replaceChildren();
+    }
+
+    async function open() {
+      teardown();
+      const my = gen;
+      const src = props.src;
+      const wrap = host.value;
+      if (src == null || !wrap) return;
+      try {
+        const loader = await import("nitro-xml/loader");
+        if (my !== gen) return;
+        loader.defineNitroXlsx();
+        loader.defineNitroDocx();
+        loader.defineNitroPptx();
+        const name = nameOf(src, props.fileName);
+        const tag = TAGS[name.slice(name.lastIndexOf(".") + 1).toLowerCase()];
+        if (!tag) throw fail("NITRO_UNSUPPORTED_FORMAT", `unsupported format: ${name || "(no name)"}`);
+        const node = document.createElement(tag) as NitroEl;
+        node.setAttribute("mode", props.mode === "full" || props.mode === "view" ? props.mode : "embedded");
+        node.setAttribute("readonly", props.editable ? "false" : "true");
+        if (props.fileName) node.setAttribute("file-name", props.fileName);
+        if (props.viewActions !== undefined) node.setAttribute("view-actions", viewActionsAttr(props.viewActions));
+        if (props.theme !== undefined) node.theme = props.theme;
+        if (!props.spellcheck) node.setAttribute("spellcheck", "false");
+        if (props.spellchecker) node.spellchecker = props.spellchecker;
+        if (props.gridlines === "show" || props.gridlines === "hide") node.setAttribute("gridlines", props.gridlines);
+        if (props.headings === "show" || props.headings === "hide") node.setAttribute("headings", props.headings);
+        node.style.height = "100%";
+        node.style.minHeight = "320px";
+        node.addEventListener("nitro-progress", (ev) => emit("progress", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-load", () => emit("load", node));
+        node.addEventListener("nitro-slideshow", (ev) => emit("slide-show", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-save", (ev) => emit("change", (ev as CustomEvent<Uint8Array>).detail));
+        node.addEventListener("nitro-edit", (ev) => emit("edit", (ev as CustomEvent).detail));
+        node.addEventListener("error", (ev) => report((ev as unknown as CustomEvent<Error>).detail));
+        node.addEventListener("nitro-change", (ev) => emit("dirty-change", (ev as CustomEvent<{ dirty: boolean }>).detail.dirty));
+        node.addEventListener("nitro-hyperlink", (ev) => emit("hyperlink", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-spell-add", (ev) => emit("spell-add", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-mode", (ev) => emit("mode-change", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-highlight-click", (ev) => emit("highlight-click", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-command", (ev) => emit("command", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-request-edit", () => emit("request-edit", node));
+        wrap.replaceChildren(node);
+        el = node;
+        if (typeof src === "string") await node.loadUrl(src);
+        else if (src instanceof Blob) await node.loadFile(src, name || undefined);
+        else await node.loadBuffer(src, name);
+        if (my !== gen) return;
+        await node.document?.tick?.();
+        if (my === gen) emit("ready", node);
+      } catch (e) {
+        if (my === gen) report(e);
+      }
+    }
+
+    onMounted(open);
+    onBeforeUnmount(teardown);
+    watch(() => [props.src, props.fileName, props.mode], open);
+    watch(() => props.editable, (v) => {
+      if (el && el.readonly === v) el.readonly = !v;
+    });
+    watch(() => props.theme, (v) => {
+      if (el && v !== undefined) el.theme = v;
+    });
+    watch(() => props.viewActions, (v) => {
+      if (!el) return;
+      if (v === undefined) el.removeAttribute("view-actions");
+      else el.setAttribute("view-actions", viewActionsAttr(v));
+    });
+
+    watch(() => props.spellcheck, (v) => {
+      if (!el) return;
+      if (v === false) el.setAttribute("spellcheck", "false");
+      else el.removeAttribute("spellcheck");
+      el._spellRefresh?.();
+    });
+    watch(() => props.gridlines, (v) => {
+      if (!el) return;
+      if (v === "show" || v === "hide") el.setAttribute("gridlines", v);
+      else el.removeAttribute("gridlines");
+    });
+    watch(() => props.headings, (v) => {
+      if (!el) return;
+      if (v === "show" || v === "hide") el.setAttribute("headings", v);
+      else el.removeAttribute("headings");
+    });
+    watch(() => props.spellchecker, (v) => {
+      if (!el) return;
+      el.spellchecker = v;
+      el._spellRefresh?.();
+    });
+
+    // A host-highlight method the element lacks (not ready / not wired) rejects like React's `call`.
+    const hl = <K extends "setHighlights" | "addHighlights" | "removeHighlight" | "clearHighlights" | "revealHighlight">(
+      name: K,
+    ): NonNullable<NitroEl[K]> => {
+      const fn = live()[name];
+      if (!fn) {
+        const e = fail("NITRO_NOT_READY", "NitroViewer: not ready");
+        report(e);
+        throw e;
+      }
+      return (fn as (...a: never[]) => unknown).bind(el) as NonNullable<NitroEl[K]>;
+    };
+
+    const handle: NitroViewerHandle = {
+      get element() {
+        return el;
+      },
+      save: () => live().save(),
+      applyEdit: async (spec) => {
+        const d = live().document;
+        if (!d?.applyEdit) throw fail("NITRO_NOT_READY", "NitroViewer: not ready");
+        return d.applyEdit(typeof spec === "string" ? spec : JSON.stringify(spec));
+      },
+      getSelection: () => live().getSelection(),
+      getPosition: () => live().getPosition(),
+      setPosition: (pos) => live().setPosition(pos),
+      reload: (bytes, opts) => live().reload(bytes, opts),
+      isDirty: () => el?.dirty ?? false,
+      startSlideShow: async (opts) => {
+        const node = live();
+        if (!node.startSlideShow) throw fail("unsupported_format", "startSlideShow needs a .pptx presentation");
+        return node.startSlideShow(opts);
+      },
+      endSlideShow: async () => {
+        const node = live();
+        if (!node.endSlideShow) throw fail("unsupported_format", "endSlideShow needs a .pptx presentation");
+        return node.endSlideShow();
+      },
+      setHighlights: async (list) => hl("setHighlights")(list),
+      addHighlights: async (list) => hl("addHighlights")(list),
+      removeHighlight: async (id) => hl("removeHighlight")(id),
+      clearHighlights: async () => hl("clearHighlights")(),
+      getHighlights: () => el?.getHighlights?.() ?? [],
+      revealHighlight: async (id) => hl("revealHighlight")(id),
+    };
+    expose(handle);
+
+    return () => h("div", { ref: host });
+  },
+});

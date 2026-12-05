@@ -55,20 +55,42 @@ Inline values from `theme` win over page CSS on the same element; set one or the
 | `--nx-accent` | Active tab, File tab, focus ring, pressed state | per app | `#121212` | `#bd8c00` |
 | `--nx-accent-contrast` | Text on accent | `#ffffff` | `#ffffff` | `#121212` |
 | `--nx-sel` | Selected / open-menu background | derived from accent | `#e6e7eb` | `#2a2a2e` |
+| `--nx-highlight` | Default host highlight overlay colour | `#d97706` | `#d97706` | `#f59e0b` |
 | `--nx-font-sans` | Chrome typeface | Segoe UI stack | Inter / system | Inter / system |
+| `--nx-font-mono` | Diagnostics / monospace readout stack | `ui-monospace` stack | `ui-monospace` stack | `ui-monospace` stack |
+| `--nx-text-xs` | Group captions, menu descriptions, pane eyebrows, diagnostics | `11px` | `11px` | `11px` |
+| `--nx-text-sm` | Default chrome controls (ribbon buttons, dropdowns, status bar, inputs) | `12px` | `12px` | `12px` |
+| `--nx-text-md` | Document title, ribbon tabs, File menu items, body copy, dialog text | `13px` | `13px` | `13px` |
+| `--nx-text-lg` | Empty/loading headings, dialog headings | `18px` | `18px` | `18px` |
 | `--nx-radius` | Control corner radius (popups use +2 px) | `4px` | `2px` | `2px` |
+| `--nx-space` | Base spacing unit (`2px`–`24px` derived via `calc()`) | `8px` | `8px` | `8px` |
 | `--nx-titlebar`, `--nx-titlebar-ink` | Title bar fill and text (default: accent / accent-contrast) | accent | `#fff` / `#121212` | `#161618` / `#f2f2f5` |
 | `--nx-canvas` | Backdrop behind pages and slides | `#e6e6e6` | `#eceef2` | `#0b0b0c` |
 | `--nx-ok`, `--nx-warn`, `--nx-danger` | Status colours: saved dot, unsaved dot / pending, error banner | `#9be4b4` / `#ffd166` / `#d13438` | `#2e8b57` / `#b86e00` / `#c4262b` | `#6fcf97` / `#f2c94c` / `#ff6b6b` |
+| `--nx-caret` | Text caret drawn over the docx page (paper is never themed, so it stays dark in every theme) | `#000000` | `#000000` | `#000000` |
 | `--nx-shadow` | Popup shadow (optional) | soft | soft | soft |
+| `--nx-view-*` | `mode="view"` bar, desk and skeleton (all optional; see [view-mode.md](view-mode.md)) | from the tokens above | from the tokens above | from the tokens above |
 
 Excel grid popups, tooltips, dropdown buttons and row/column headers read the same tokens (`--nx-bg`, `--nx-ink`, `--nx-border`, `--nx-bg-subtle`, `--nx-ink-muted`, `--nx-sel`); a host-set `--xve-*` variable still wins. The sheet surface, grid lines, selection outline, charts and cell paint are document and are never themed. Status colours (dirty/clean dot, error) and the live slide thumbnail's white page are intentional constants. The WASM core renders the ribbon, formula bar, find/status bars and the pptx/docx edit ribbon with its own hard-coded styles; while a `theme` is set the loader adopts a small sheet (`CORE_CHROME_CSS` in `loader/lazy/theme.js`) that re-points them at these tokens. Tokens set only from page CSS or React's `style` prop inherit into the viewer but do not reach that core chrome: `theme` is the supported path.
 
 Hover fills derive from `--nx-ink` and `--nx-bg` with `color-mix()`, so the minimal custom theme is `accent`, `ink`, `bg` and `font-sans`. The old embedded-toolbar variable `--nx-fg` still works as a fallback for `--nx-ink`; `--nx-bg` for the embedded bar is now `--nx-bg-subtle`.
 
+## Type scale & iconography
+
+Chrome typography uses the system font stack (`--nx-font-sans`) and a 4-step type scale:
+
+| Token | Size | Line height | Weight | Roles |
+| --- | --- | --- | --- | --- |
+| `--nx-text-xs` | `11px` | `1.3` | `400` / `600` | Group captions, menu item descriptions, pane section headings, read-only badge, diagnostics (`--nx-font-mono`) |
+| `--nx-text-sm` | `12px` | `1.35` | `400` / `600` | Ribbon buttons, dropdown items, search input, status bar, sheet tabs, formula bar input/labels |
+| `--nx-text-md` | `13px` | `1.4` | `400` / `600` | Title-bar document name (`600`), ribbon tabs (`600` when selected), File menu cards, dialog body, buttons |
+| `--nx-text-lg` | `18px` | `1.3` | `600` | Empty/loading headings, dialog headings |
+
+Icons share one `24×24` stroke set (`loader/lazy/ribbon/icons.js`, re-exported by `loader/lazy/embedded/icons.js`) rendered with `1.5px` `non-scaling-stroke` round caps/joins across four grid-aligned sizes: `12px` (chevrons/carets), `16px` (compact ribbon, QAT, search, status bar, menu items), `20px` (title bar, File menu, embedded toolbar), and `24px` (large ribbon buttons).
+
 ## Rules for contributors
 
-1. No literal chrome colours, fonts or radii in `loader/lazy/ribbon/style.js` or `embedded/style.js`; read a `--nx-*` token (with a fallback equal to the Office look).
+1. No literal chrome colours, fonts, off-scale font sizes or radii in `loader/lazy/ribbon/style.js`, `embedded/style.js`, `dialog.rs`, `menu.rs` or `formula_bar.rs`; read `--nx-*` tokens (with fallbacks equal to the Office look).
 2. Never theme the document paint. Chrome tokens must not reach canvas content.
 3. A new token is added to `loader/lazy/theme.js` (`TOKENS`, presets), this table and the theme test.
 4. `scripts/e2e/host-api/theme_audit.py` walks every shadow root in the dark theme and fails on any chrome element whose computed colour is not one of the resolved `--nx-*` token values (or a `color-mix()` derivation). Painted document content (`canvas`, slide thumbnails `.th`, `.dve-print-pages`) is the only allow-list.

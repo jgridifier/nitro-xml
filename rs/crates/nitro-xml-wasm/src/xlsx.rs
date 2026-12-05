@@ -79,11 +79,23 @@ pub struct XlsxState {
     pending_tail_complete: bool,
     /// Edit host owns the full grid; viewer `sheets` slots stay empty until a structure sync.
     pub(crate) grid_in_host: bool,
+    /// Host `gridlines` option (`Some(false)` = hide): paint-only, never saved.
+    pub gridlines: Option<bool>,
+    /// Host `headings` option (`Some(false)` = hide), paint-only like `gridlines`.
+    pub headings: Option<bool>,
     /// `sheetPr/tabColor` by sheet id, read once at open (#765).
     tab_colors: HashMap<u32, String>,
     /// `(origin col, row, col)` of the last Tab move. Enter returns to the origin column while
     /// the active cell is still where that Tab left it (Excel's type-across-a-row-then-Enter).
     pub(crate) tab_trail: Option<(u32, u32, u32)>,
+    /// Last fill colour applied from the ribbon, as 6-char hex or "none". Synced to chrome render.
+    pub last_fill_color: String,
+    /// Last font colour applied from the ribbon, as 6-char hex or "auto".
+    pub last_font_color: String,
+    /// A commit the data-validation rules refused; the cell editor stays open until answered (#777).
+    pub(crate) pending_validation: Option<crate::xlsx_edit::PendingValidation>,
+    /// The user accepted a Warning/Information alert: the next commit skips the check.
+    pub(crate) validation_allow: bool,
 }
 
 impl XlsxState {
@@ -126,8 +138,14 @@ impl XlsxState {
                 pending_view_scroll: true,
                 pending_tail_complete: false,
                 grid_in_host: false,
+                gridlines: None,
+                headings: None,
                 tab_colors,
                 tab_trail: None,
+                last_fill_color: "FFFF00".to_string(),
+                last_font_color: "FF0000".to_string(),
+                pending_validation: None,
+                validation_allow: false,
             },
             warnings,
         ))
@@ -179,9 +197,7 @@ impl XlsxState {
     /// Active sheet `zoomScale` (percent). Used to seed shell zoom on open/sheet switch
     /// so live paint matches upstream (`sheet.view.zoom` when no override).
     pub fn active_view_zoom(&self) -> f64 {
-        self.sheets
-            .get(self.active)
-            .and_then(|s| s.as_ref())
+        self.sheet_ref(self.active)
             .map(|s| s.view.zoom)
             .filter(|z| z.is_finite() && *z > 0.0)
             .unwrap_or(100.0)
@@ -252,7 +268,7 @@ impl XlsxState {
             .get(self.active)
             .and_then(|s| s.as_ref())
             .map(|sheet| {
-                let metrics = grid_metrics(sheet, self.zoom_pct);
+                let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
                 let header = header_sizes(sheet, &metrics, metrics.last_row);
                 let (frozen_rows, frozen_cols) = sheet
                     .view
@@ -388,7 +404,7 @@ impl XlsxState {
         let Some(sheet) = self.sheets.get(self.active).and_then(|s| s.as_ref()) else {
             return default_cell_rect();
         };
-        let metrics = grid_metrics(sheet, self.zoom_pct);
+        let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
         let header = header_sizes(sheet, &metrics, metrics.last_row);
         let (frozen_rows, frozen_cols) = sheet
             .view
@@ -438,7 +454,7 @@ impl XlsxState {
     /// Set absolute host scroll offsets, bounded by the rendered grid extent.
     pub fn set_host_scroll(&mut self, left: Option<f64>, top: Option<f64>) {
         if let Some(sheet) = self.sheets[self.active].as_ref() {
-            let m = grid_metrics(sheet, self.zoom_pct);
+            let m = grid_metrics(sheet, self.zoom_pct, self.headings);
             let max_x = (m.col_left(m.last_col + 1) - self.viewport_w).max(0);
             let max_y = (m.row_top(m.last_row + 1) - self.viewport_h).max(0);
             if let Some(v) = left {
@@ -465,6 +481,8 @@ impl XlsxState {
             frozen_rows,
             frozen_cols,
             zoom_pct: self.zoom_pct,
+            gridlines: self.gridlines,
+            headings: self.headings,
         }
     }
 
@@ -648,6 +666,11 @@ impl XlsxState {
                         }
                     }
                     let _ = self.commit_live_edit();
+                    if self.pending_validation.is_some() {
+                        // The rules refused the edit: the click must not move off the cell.
+                        self.drag = None;
+                        return None;
+                    }
                 }
                 if let Some(src) = self.fill_handle_at(px, py) {
                     self.fill = Some(FillDrag { src, to: None });
@@ -661,7 +684,7 @@ impl XlsxState {
                     let width = self.viewport_w;
                     let height = self.viewport_h;
                     let sheet = self.active_sheet()?;
-                    let metrics = grid_metrics(sheet, zoom);
+                    let metrics = grid_metrics(sheet, zoom, self.headings);
                     let input = grid_hit_input(&metrics, sheet, scroll_x, scroll_y, width, height);
                     hit(&input, px, py)
                 };
@@ -703,7 +726,7 @@ impl XlsxState {
                     let width = self.viewport_w;
                     let height = self.viewport_h;
                     let sheet = self.active_sheet()?;
-                    let metrics = grid_metrics(sheet, zoom);
+                    let metrics = grid_metrics(sheet, zoom, self.headings);
                     let input = grid_hit_input(&metrics, sheet, scroll_x, scroll_y, width, height);
                     clamped_hit(&input, px, py)
                 };
@@ -724,7 +747,7 @@ impl XlsxState {
     /// The grid cell under `(px, py)`, or `None` over headers and blank chrome.
     fn cell_at(&self, px: i32, py: i32) -> Option<CellAddress> {
         let sheet = self.active_sheet()?;
-        let metrics = grid_metrics(sheet, self.zoom_pct);
+        let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
         let input = grid_hit_input(
             &metrics,
             sheet,
@@ -743,7 +766,7 @@ impl XlsxState {
     /// Like [`Self::cell_at`] but clamps to the nearest cell while a drag leaves the grid.
     fn clamped_cell_at(&self, px: i32, py: i32) -> Option<CellAddress> {
         let sheet = self.active_sheet()?;
-        let metrics = grid_metrics(sheet, self.zoom_pct);
+        let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
         let input = grid_hit_input(
             &metrics,
             sheet,
@@ -764,7 +787,7 @@ impl XlsxState {
         let [range] = sel.ranges.as_slice() else {
             return None;
         };
-        let metrics = grid_metrics(sheet, self.zoom_pct);
+        let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
         let input = grid_hit_input(
             &metrics,
             sheet,
@@ -804,7 +827,7 @@ impl XlsxState {
         let src = self.fill.as_ref()?.src.clone();
         let (row, col) = {
             let sheet = self.active_sheet()?;
-            let metrics = grid_metrics(sheet, self.zoom_pct);
+            let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
             let input = grid_hit_input(
                 &metrics,
                 sheet,
@@ -895,7 +918,7 @@ impl XlsxState {
         let zoom = self.zoom_pct;
         let (current, to) = {
             let sheet = self.sheet_ref(active)?;
-            let metrics = grid_metrics(sheet, zoom);
+            let metrics = grid_metrics(sheet, zoom, self.headings);
             let current = sheet
                 .view
                 .selection
@@ -1028,6 +1051,25 @@ impl XlsxState {
         let text = selection_ref(&next);
         sheet.view.selection = Some(next);
         Some(text)
+    }
+
+    /// Whether the active sheet currently shows `(gridlines, headings)`; the host `gridlines`
+    /// option wins over the sheet's own flag, as it does at paint time.
+    pub fn active_view_flags(&self) -> (bool, bool) {
+        let view = self.active_sheet().map(|s| &s.view);
+        (
+            self.gridlines
+                .unwrap_or_else(|| view.is_none_or(|v| v.show_grid_lines)),
+            self.headings
+                .unwrap_or_else(|| view.is_none_or(|v| v.show_headers)),
+        )
+    }
+
+    /// `(Show Formulas on, custom gridline colorId)` of the active sheet.
+    pub fn active_view_extra(&self) -> (bool, Option<u32>) {
+        self.active_sheet().map_or((false, None), |s| {
+            (s.view.show_formulas == Some(true), s.view.grid_color_id)
+        })
     }
 
     fn active_sheet(&self) -> Option<&ActiveWorksheet> {
@@ -1227,11 +1269,12 @@ impl XlsxState {
     }
 }
 
-fn grid_metrics(sheet: &ActiveWorksheet, zoom: Option<f64>) -> GridMetrics {
+fn grid_metrics(sheet: &ActiveWorksheet, zoom: Option<f64>, headers: Option<bool>) -> GridMetrics {
     create_grid_metrics(
         sheet,
         GridMetricsOptions {
             zoom,
+            headers,
             ..GridMetricsOptions::default()
         },
     )

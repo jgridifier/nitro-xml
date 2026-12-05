@@ -74,6 +74,8 @@ function el_(tag, attrs, text) {
 export function render(host, kind, err) {
   // The load may have finished (or another state taken over) while this chunk was loading.
   if (host._stk !== kind) return;
+  // mode="view" has its own calm states (lazy/view/states.js).
+  if (host.mode === "view") return void import("./view/states.js").then((m) => m.render(host, kind, err)).catch((e) => host._emitError(e));
   host._surf();
   host._m.hidden = false;
   const s = host._s;

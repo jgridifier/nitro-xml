@@ -8,7 +8,7 @@ use nitro_xml_docx::{save_docx, DocxEditor};
 use serde_json::Value;
 
 use crate::docx::DocxState;
-use crate::office_edit::{command_ribbon, is_text_key, OfficeEffect, RibbonItem};
+use crate::office_edit::{command_ribbon, esc, is_text_key, OfficeEffect, RibbonItem};
 
 /// What a key did at the caret: nothing, moved it (no relayout), or changed the document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,6 +86,17 @@ impl DocxState {
         self.stamp_track_date();
         if let Some(r) = self.dispatch_review(id) {
             return r;
+        }
+        // Quick-style gallery (#928): `home.style-apply=<styleId>` carries the style as `{styleId}`.
+        if let Some(style_id) = id.strip_prefix("home.style-apply=") {
+            let args = serde_json::json!({ "styleId": style_id });
+            let edit = self
+                .edit
+                .as_mut()
+                .ok_or_else(|| "no edit session".to_string())?;
+            edit.dispatch_command("style-apply", &args)
+                .map_err(|e| e.to_string())?;
+            return Ok(OfficeEffect::Applied);
         }
         let id = canonical_command(id);
         if id == "file.save" {
@@ -769,7 +780,7 @@ impl DocxState {
             return String::new();
         };
         let pressed = edit.pressed_commands();
-        command_ribbon(
+        let strip = command_ribbon(
             "Document",
             &[
                 RibbonItem {
@@ -1179,6 +1190,12 @@ impl DocxState {
                 },
             ],
             &pressed,
+        );
+        // The caret paragraph's style rides the same chrome refresh as the toggles above; the
+        // loader's Styles gallery reads it to mark the current tile (#928). Hidden: no UI.
+        format!(
+            "{strip}<span hidden data-pstyle=\"{}\"></span>",
+            esc(&edit.caret_style_id())
         )
     }
 }
@@ -1416,5 +1433,105 @@ mod tests {
         state.dispatch_chrome("edit.undo").expect("undo");
         assert_eq!(para_texts(&state), before);
         assert!(!can_undo(&state));
+    }
+
+    #[test]
+    fn ribbon_reports_the_caret_paragraph_style_for_the_gallery_highlight() {
+        // Catches: the Styles gallery highlighting the first paragraph's style (or nothing) instead of
+        // the caret's, so the highlight stays stuck while the caret moves to another paragraph.
+        let (_bytes, mut state) = paged_state();
+        let style_attr = |state: &DocxState| -> String {
+            let html = state.ribbon_html();
+            let start = html.find("data-pstyle=\"").expect("data-pstyle") + "data-pstyle=\"".len();
+            html[start..].split('"').next().unwrap().to_owned()
+        };
+        assert_eq!(style_attr(&state), "Normal");
+        state
+            .dispatch_chrome("home.style-apply=Heading1")
+            .expect("apply Heading 1");
+        assert_eq!(style_attr(&state), "Heading1");
+        state.set_caret(1, 0);
+        assert_eq!(style_attr(&state), "Normal");
+    }
+
+    fn paged_state() -> (Vec<u8>, DocxState) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/paged.docx");
+        let bytes = std::fs::read(&path).expect("paged.docx sample");
+        let mut state = DocxState::open(&bytes).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state.set_caret(0, 0);
+        (bytes, state)
+    }
+
+    #[test]
+    fn quick_styles_follow_ui_priority_and_skip_hidden_styles() {
+        // Catches: the Styles gallery listing semi-hidden or non-quick styles, or sorting by
+        // name instead of w:uiPriority (Heading 4-9 and Caption/TOC Heading are semiHidden).
+        let (bytes, mut state) = paged_state();
+        let ids_of = |state: &DocxState| -> Vec<String> {
+            state
+                .quick_styles_json(&bytes)
+                .expect("quick styles")
+                .expect("catalog")
+                .iter()
+                .map(|s| s["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let ids = ids_of(&state);
+        assert_eq!(
+            ids,
+            [
+                "Normal",
+                "NoSpacing",
+                "Heading1",
+                "Heading2",
+                "Heading3",
+                "Title",
+                "Subtitle",
+                "Quote",
+                "IntenseQuote",
+                "ListParagraph",
+            ]
+        );
+        // Heading 4 (semiHidden, unhideWhenUsed) appears once Heading 3 is in use, and Heading 5 stays hidden.
+        state
+            .dispatch_chrome("home.style-apply=Heading3")
+            .expect("apply Heading 3");
+        let ids = ids_of(&state);
+        assert!(ids.contains(&"Heading4".to_owned()), "{ids:?}");
+        assert!(!ids.contains(&"Heading5".to_owned()), "{ids:?}");
+    }
+
+    #[test]
+    fn style_apply_sets_pstyle_through_save_and_undo_and_refuses_unknown_ids() {
+        // Catches: style-apply writing w:pStyle only in memory (lost on save/reopen), leaving
+        // undo unable to restore the paragraph, or accepting a styleId the document does not define.
+        let (bytes, mut state) = paged_state();
+        let err = match state.dispatch_chrome("home.style-apply=NoSuchStyle") {
+            Err(e) => e,
+            Ok(_) => panic!("unknown styleId was applied"),
+        };
+        assert!(err.contains("NoSuchStyle"), "{err}");
+        assert_eq!(done_len(&state), 0);
+
+        state
+            .dispatch_chrome("home.style-apply=Quote")
+            .expect("apply Quote");
+        let saved = state.save_bytes(&bytes).expect("save");
+        let mut reopened = DocxState::open(&saved).expect("reopen");
+        reopened.ensure_edit(&saved).expect("ensure_edit");
+        assert_eq!(
+            reopened.edit.as_ref().unwrap().session.host.blocks[0]["style"],
+            "Quote"
+        );
+
+        state.dispatch_chrome("edit.undo").expect("undo");
+        let undone = state.save_bytes(&bytes).expect("save undone");
+        let mut again = DocxState::open(&undone).expect("reopen undone");
+        again.ensure_edit(&undone).expect("ensure_edit");
+        assert_ne!(
+            again.edit.as_ref().unwrap().session.host.blocks[0]["style"],
+            "Quote"
+        );
     }
 }

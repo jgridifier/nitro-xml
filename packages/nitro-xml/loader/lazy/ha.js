@@ -1,12 +1,21 @@
 // SPDX-License-Identifier: MIT
 import { attachHyperlinks } from "./hyperlink.js";
 import { attachTestIds } from "./testids.js";
+const RESIZE = 6; // EventKind.Resize
 export async function attach(el) {
+  // The element's ResizeObserver ignores sizes seen before `_d` exists, so docx fit-width/-page
+  // would not know the surface size of a freshly opened document until the next real resize.
+  if (el.localName === "nitro-docx" && el._d && el._v) {
+    el._d.pushEvent({ kind: RESIZE, time_ms: performance.now(), width: el._v.clientWidth, height: el._v.clientHeight, dpr: window.devicePixelRatio || 1 });
+  }
   attachHyperlinks(el);
   el._testIdsOff?.();
   el._testIdsOff = attachTestIds(el.shadowRoot, el.localName.slice(6));
+  await import("./gridlines.js").then((m) => m.attach(el)).catch((e) => el._emitError(e));
   await (await import("./s.js")).attach(el);
   if (el.localName === "nitro-xlsx") await (await import("./xlsx-selection.js")).attach(el);
   if (!el._readonly) await (await import("./input-proxy.js")).attach(el);
-  if (el.localName === "nitro-xlsx") import("./xlsx-header-resize.js").then((m) => m.attach(el)).catch(() => {});
+  if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-validation.js")).attach(el);
+  await (await import("./host-ribbon.js")).attachRibbon(el);
+  if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-header-resize.js")).attach(el);
 }

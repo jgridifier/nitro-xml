@@ -33,7 +33,7 @@ for (const [format, rows] of Object.entries(res.summary)) {
 		if (id === 'nitro-xml' && s.notComparable > 0) failures.push(`${format}/nitro-xml: output differs from ${reference} on ${s.notComparable} file(s): ${s.notComparableFiles.slice(0, 3).map(name).join(', ')}`);
 	}
 	for (const id of [reference, 'nitro-xml']) {
-		if (rows[id]?.status !== 'entered') failures.push(`${format}/${id}: not entered`);
+		if (rows[id]?.status !== 'entered') failures.push(`${format}/${id}: not entered (${rows[id]?.reason ?? 'no reason recorded'})`);
 	}
 }
 lines.push('', failures.length ? `**FAILED**\n${failures.map((f) => `- ${f}`).join('\n')}` : 'Equivalence holds for Nitro XML on every file; no errors for Nitro XML or the reference.');

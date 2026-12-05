@@ -31,6 +31,8 @@ pub struct PaintContext<'a, I> {
     pub field_ctx: FieldSubstitutionContext,
     pub sp_autofit: &'a mut SpAutofitSlideState,
     pub(crate) layout_read_records: Vec<LayoutReadRecord>,
+    /// Desk margin around the slide (see `SlidePaintViewport::margin`).
+    pub view_margin: f64,
     next_id: u32,
 }
 
@@ -66,6 +68,7 @@ impl<'a, I> PaintContext<'a, I> {
             field_ctx,
             sp_autofit,
             layout_read_records: Vec::new(),
+            view_margin: 0.0,
             next_id: 2,
         }
     }

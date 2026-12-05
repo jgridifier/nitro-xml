@@ -640,6 +640,19 @@ impl Handle {
                 .unwrap_or_else(|| serde_json::json!([]));
             return Ok(serde_json::json!({ "changes": changes }).to_string());
         }
+        // Styles gallery (#928): quick paragraph styles from the catalog; `styles` is null when
+        // there is no document or no catalog, so the loader keeps its static gallery items.
+        if op == "quick-styles" {
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let styles = match self.docx.as_ref() {
+                Some(d) => d
+                    .quick_styles_json(bytes.as_ref())
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("quick_styles_failed", e)))?,
+                None => None,
+            };
+            let styles = styles.map_or(serde_json::Value::Null, serde_json::Value::Array);
+            return Ok(serde_json::json!({ "styles": styles }).to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
@@ -687,6 +700,58 @@ impl Handle {
             }
             return Ok("{}".into());
         }
+        if op == "headings" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            x.headings = match arg {
+                "hide" => Some(false),
+                "show" => Some(true),
+                _ => None,
+            };
+            process_frame(self);
+            return self.shell_action("ui", "");
+        }
+        if op == "zoom-save" {
+            // Ribbon / status-bar zoom: keep it as the sheet's zoomScale (see `persist_zoom`).
+            let read_only = self.editor.read_only();
+            if let Some(x) = self.xlsx.as_mut() {
+                x.persist_zoom(&self.bytes, read_only)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            }
+            return self.shell_action("ui", "");
+        }
+        if op == "gridlines" {
+            // Host `gridlines="hide|show"` option: paint-only, not an edit, never saved.
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            x.gridlines = match arg {
+                "hide" => Some(false),
+                "show" => Some(true),
+                _ => None,
+            };
+            process_frame(self);
+            return self.shell_action("ui", "");
+        }
+        if op == "host-notes" {
+            // Speaker notes of the active slide for the notes pane (#541): `{slide, notes, edit}`.
+            // Read-only snapshot; never edits or changes the selection.
+            let Some(p) = self.pptx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "speaker notes exist only in presentations",
+                )));
+            };
+            let slide = p.active;
+            let notes = p
+                .notes_text(slide)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            return Ok(
+                serde_json::json!({ "slide": slide, "notes": notes.unwrap_or_default() })
+                    .to_string(),
+            );
+        }
         if op == "host-scroll" {
             let p: serde_json::Value =
                 serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -709,11 +774,19 @@ impl Handle {
         }
         // Pointer events flushed just before a selection read (copy, ui) must act first, as in
         // editorKey: Ctrl+V right after a click would otherwise paste at the old selection.
-        if matches!(op, "copy" | "ui" | "") && self.events.len() > 0 {
+        if matches!(op, "copy" | "ui" | "" | "zoom-fit-width" | "zoom-fit-page")
+            && self.events.len() > 0
+        {
             process_frame(self);
+        }
+        if op.starts_with("validation-") {
+            return self.validation_shell_op(op, arg);
         }
         if op == "cmd" {
             return self.dispatch_chrome_command(arg);
+        }
+        if op == "fill-color" || op == "font-color" {
+            return self.dispatch_color_pick(op, arg);
         }
         if op == "hyperlink-block" {
             let hit = arg.rsplit_once(',').and_then(|(block, run)| {
@@ -824,12 +897,45 @@ impl Handle {
                     self.shell.pending_hyperlink = None;
                 }
             }
-            ShellAction::Sheet(_)
-            | ShellAction::NavNext
-            | ShellAction::NavPrev
-            | ShellAction::ZoomIn
-            | ShellAction::ZoomOut
-            | ShellAction::ZoomSet(_) => {}
+            ShellAction::Present(on) => {
+                let Some(pptx) = self.pptx.as_mut() else {
+                    return Err(JsValue::from(OoxmlError::with_code(
+                        "bad_shell_action",
+                        "present is a pptx action",
+                    )));
+                };
+                pptx.set_presenting(*on);
+                result.reopen_paint = true;
+            }
+            ShellAction::SlideMargin(m) => {
+                let Some(pptx) = self.pptx.as_mut() else {
+                    return Err(JsValue::from(OoxmlError::with_code(
+                        "bad_shell_action",
+                        "slide-margin is a pptx action",
+                    )));
+                };
+                pptx.set_desk_margin(*m);
+                result.reopen_paint = true;
+            }
+            ShellAction::ZoomFit(mode) => {
+                let Some(docx) = self.docx.as_mut() else {
+                    return Err(JsValue::from(OoxmlError::with_code(
+                        "unsupported_zoom_fit",
+                        format!("{op} is only supported for docx"),
+                    )));
+                };
+                let pct = docx
+                    .fit_zoom_pct(*mode)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("zoom_fit_unavailable", e)))?;
+                docx.fit = Some(*mode);
+                self.shell.set_zoom_exact(pct);
+            }
+            ShellAction::ZoomIn | ShellAction::ZoomOut | ShellAction::ZoomSet(_) => {
+                if let Some(docx) = self.docx.as_mut() {
+                    docx.fit = None;
+                }
+            }
+            ShellAction::Sheet(_) | ShellAction::NavNext | ShellAction::NavPrev => {}
             _ => {}
         }
         if let Some(idx) = result.navigate_sheet {
@@ -869,6 +975,7 @@ impl Handle {
                 ShellAction::ZoomIn
                     | ShellAction::ZoomOut
                     | ShellAction::ZoomSet(_)
+                    | ShellAction::ZoomFit(_)
                     | ShellAction::Sheet(_)
                     | ShellAction::NavNext
                     | ShellAction::NavPrev
@@ -1309,9 +1416,13 @@ impl Handle {
                 .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
             xlsx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            let effect = xlsx
-                .apply_raw_edit(spec)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+            let effect = xlsx.apply_raw_edit(spec).map_err(|e| {
+                if let Some(message) = e.strip_prefix(crate::xlsx_edit::VALIDATION_BLOCKED) {
+                    JsValue::from(OoxmlError::with_code("validation_blocked", message))
+                } else {
+                    JsValue::from(OoxmlError::with_code("edit_failed", e))
+                }
+            })?;
             if matches!(
                 effect,
                 nitro_xml_xlsx::editor::ChromeEffect::Applied { structure: true }
@@ -1369,6 +1480,9 @@ impl Handle {
         let mut payload: serde_json::Value =
             serde_json::from_str(&editor_key_json(effect, selection))
                 .unwrap_or(serde_json::json!({}));
+        if let Some(pending) = self.xlsx.as_ref().and_then(|x| x.pending_validation_json()) {
+            payload["validation"] = pending;
+        }
         if payload.get("handled").and_then(|v| v.as_bool()) == Some(true) {
             if let Some(obj) = payload.as_object_mut() {
                 Self::insert_chrome_delta(obj, self.chrome_delta_from_ui());
@@ -1397,6 +1511,11 @@ impl Handle {
     }
 
     fn chrome_delta_from_ui(&mut self) -> ChromeDelta {
+        if let Some(xlsx) = self.xlsx.as_ref() {
+            let (grid, heads) = xlsx.active_view_flags();
+            self.shell.set_view_hidden((!grid, !heads));
+            self.shell.set_view_extra(xlsx.active_view_extra());
+        }
         let formula = self.editor.formula_html().to_owned();
         if let Some(rest) = self.last_chrome_rest.clone() {
             if !self.shell.dirty_chrome_rest {
@@ -1995,6 +2114,33 @@ impl Handle {
         }
     }
 
+    /// Palette pick from the Fill/Font Color popover (#588). `color` is 6-char hex, "none" or "auto".
+    fn dispatch_color_pick(&mut self, op: &str, color: &str) -> Result<String, JsValue> {
+        let cmd_id = if op == "fill-color" {
+            "home.fill-color"
+        } else {
+            "home.font-color"
+        };
+        if !self.editor.read_only() {
+            if let Some(xlsx) = self.xlsx.as_mut() {
+                xlsx.ensure_edit(&self.bytes)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+                xlsx.apply_color_command(cmd_id, Some(color))
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("color_failed", e)))?;
+                if op == "fill-color" {
+                    xlsx.last_fill_color = color.to_string();
+                    self.editor.last_fill_color = color.to_string();
+                } else {
+                    xlsx.last_font_color = color.to_string();
+                    self.editor.last_font_color = color.to_string();
+                }
+            }
+        }
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        Ok(self.chrome_payload(false))
+    }
+
     fn dispatch_chrome_command(&mut self, id: &str) -> Result<String, JsValue> {
         let mut save = false;
         let mut structure = false;
@@ -2387,6 +2533,24 @@ impl Handle {
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.cell_inputs(&self.bytes, sheet as usize, &range, Self::COPY_CELLS_CAP)
             .map_err(|e| JsValue::from(OoxmlError::with_code("bad_range", e)))
+    }
+
+    /// Data-validation queries and the alert answer (xlsx only, #777).
+    fn validation_shell_op(&mut self, op: &str, arg: &str) -> Result<String, JsValue> {
+        let xlsx = self
+            .xlsx
+            .as_mut()
+            .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not an xlsx")))?;
+        if matches!(op, "validation-rule" | "validation-check") && xlsx.edit.is_none() {
+            if op == "validation-rule" && !xlsx.active_sheet_has_validations() {
+                return Ok(r#"{"v":{"info":null}}"#.to_owned());
+            }
+            xlsx.ensure_edit(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        }
+        xlsx.validation_op(op, arg)
+            .unwrap_or_else(|| Err(format!("unknown validation op {op}")))
+            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_validation", e)))
     }
 
     fn activate_hyperlink(&mut self, sheet: u32, row: u32, col: u32) -> Result<(), JsValue> {

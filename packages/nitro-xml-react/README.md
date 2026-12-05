@@ -51,11 +51,14 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | Prop | Type | Notes |
 |------|------|--------|
 | `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
-| `fileName` | `string` | Required for raw bytes (format from extension) |
+| `fileName` | `string` | Required for raw bytes (format from extension); also the `file-name` attribute shown in `mode="view"` |
 | `editable` | `boolean` | Default `false`; toggles live without reopening |
-| `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
+| `mode` | `"embedded" \| "full" \| "view"` | Maps to the web component `mode` attribute. `"view"` is the calm read-first viewer (docs/view-mode.md) |
+| `viewActions` | `string[] \| string` | `mode="view"` overflow menu: comma list of `download`, `print`, `edit` (`edit` adds "Open in editor"). An array is joined with `,`; element default `download,print` |
 | `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
 | `spellcheck` | `boolean` | Word editor squiggles; `false` disables them and never loads the dictionary |
+| `gridlines` | `"show" \| "hide"` | Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
+| `headings` | `"show" \| "hide"` | Excel sheets: `hide` paints no row/column headings (default follows each sheet's own View setting); view-only, never saved; the ribbon's Headings checkbox supersedes it. Toggles live |
 | `spellchecker` | `NitroSpellchecker` | Host `check(words, lang)` replaces the built-in en-US dictionary |
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
 | `onProgress` | `(detail: { phase: "download" \| "init" \| "parse" \| "fonts" \| "layout"; loaded: number; total: number }) => void` | Load progress, at most once per animation frame |
@@ -63,10 +66,14 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
 | `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
 | `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
+| `onHighlightClick` | `(detail: NitroHighlightClickDetail) => void` | A painted host highlight was clicked (`{ id, range }`) |
+| `onCommand` | `(e: CustomEvent<{ id: string; format: string }>) => void` | Every command dispatch (ribbon, shortcut, `execCommand`); cancelable with `preventDefault()` |
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
 | `onSpellAdd` | `(add: { word: string; words: string[] }) => void` | Add to Dictionary chosen; session-only in core, persist host-side |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
+| `onSlideShow` | `(detail: NitroSlideShowDetail) => void` | pptx only: fires when a slide show starts and ends |
+| `onRequestEdit` | `(el: HTMLElement) => void` | `mode="view"` only: "Open in editor" was chosen. The element does nothing else; the host decides what editing means |
 
 Ref handle (`NitroViewerHandle`):
 
@@ -75,12 +82,20 @@ Ref handle (`NitroViewerHandle`):
 | `element` | `HTMLElement \| null` | Underlying custom element (getter) |
 | `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
 | `applyEdit` | `(spec: NitroEditCommand \| string \| object) => Promise<string>` |  |
+| `setHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` |  |
+| `addHighlights` | `(list: NitroHighlight[]) => Promise<NitroHighlightsResult>` |  |
+| `removeHighlight` | `(id: string) => Promise<boolean>` |  |
+| `clearHighlights` | `() => Promise<void>` |  |
+| `getHighlights` | `() => NitroHighlight[]` |  |
+| `revealHighlight` | `(id: string) => Promise<boolean>` |  |
 | `getSelection` | `() => Promise<NitroSelection \| null>` |  |
 | `getPosition` | `() => NitroPosition` |  |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
 | `reload` | `(bytes: ArrayBuffer \| Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` |  |
+| `isDirty` | `() => boolean` | True when the document has unsaved edits; false before load or in read-only mode. Pair with `onDirtyChange` |
+| `startSlideShow` | `(opts?: { from?: number }) => Promise<void>` | pptx only; rejects with NitroError on other formats |
+| `endSlideShow` | `() => Promise<void>` | pptx only; rejects with NitroError on other formats |
 
-Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).
 <!-- contract:end -->
 
 WASM and custom elements load only inside `useEffect` — safe to import from

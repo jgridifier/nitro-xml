@@ -31,7 +31,7 @@ async function mount({ openError, paintError, fetchError, saveResult, file = new
   const react = {
     forwardRef: fn => fn,
     useRef: value => ({ current: refCount++ === 0 ? { replaceChildren() {} } : value }),
-    useEffect: fn => { cleanup = fn(); },
+    useEffect: fn => { const c = fn(); if (c) cleanup = c; },
     useImperativeHandle: (_, fn) => { handle = fn(); },
   };
   const loader = { checkInputSize, defineNitroXlsx() {}, defineNitroDocx() {}, defineNitroPptx() {} };
@@ -99,5 +99,6 @@ test('React saveAs preserves the element Blob and metadata', async () => {
   const result = await mount({ saveResult: saved });
   assert.equal(await result.handle.saveAs(), saved);
   result.cleanup();
-  await assert.rejects(result.handle.saveAs(), { name: 'NitroError', code: 'no_document' });
+  // After unmount the handle has no element, so it reports the wrapper's not-ready error like save().
+  await assert.rejects(result.handle.saveAs(), { code: 'NITRO_NOT_READY' });
 });

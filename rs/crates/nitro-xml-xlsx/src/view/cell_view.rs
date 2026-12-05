@@ -385,7 +385,8 @@ pub fn cell_view_with_cf_cache(
         },
         has_hyperlink: false,
         validation_list: sheet.data_validations.iter().any(|dv| {
-            dv.validation_type == "list"
+            !dv.from_ext
+                && dv.validation_type == "list"
                 && dv.show_drop_down != Some(false)
                 && dv.ranges.iter().any(|r| range_contains(r, row, col))
         }),

@@ -62,7 +62,7 @@ pub fn command_ribbon_pressed(
         ));
     }
     format!(
-        r#"<div class="xve-ribbon oxe" role="toolbar" aria-label="{aria}"><style>.oxe{{display:flex;flex-wrap:wrap;gap:.25rem;align-items:center;padding:.2rem .35rem;border-bottom:1px solid #ddd;font:12px/1.25 system-ui,sans-serif}}.oxe button{{font:inherit;padding:.12rem .4rem}}.oxe button:disabled{{opacity:.45}}</style>{buttons}</div>"#,
+        r#"<div class="xve-ribbon oxe" role="toolbar" aria-label="{aria}"><style>.oxe{{display:flex;flex-wrap:wrap;gap:calc(var(--nx-space,8px)*0.5);align-items:center;padding:calc(var(--nx-space,8px)*0.5) calc(var(--nx-space,8px)*0.75);border-bottom:1px solid var(--nx-border,#e1dfdd);background:var(--nx-bg-subtle,#f3f2f1);color:var(--nx-ink,#242424);font:var(--nx-text-sm,12px)/1.35 var(--nx-font-sans,"Segoe UI",system-ui,sans-serif)}}.oxe button{{font:inherit;padding:calc(var(--nx-space,8px)*0.25) calc(var(--nx-space,8px)*0.75)}}.oxe button:disabled{{opacity:.45}}</style>{buttons}</div>"#,
         aria = esc(aria),
         buttons = buttons,
     )
@@ -109,7 +109,7 @@ pub(crate) fn edit_plain(text: &str, offset: usize, key: &str) -> Option<String>
     Some(chars.into_iter().collect())
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -156,6 +156,50 @@ mod tests {
             !again.shell.find.matches.is_empty(),
             "reopened deck does not show the edited text"
         );
+    }
+
+    #[test]
+    fn catches_notes_pane_typing_burst_not_one_undo_step_or_lost_on_save() {
+        // Catches: notes-pane typing recording one undo step per keystroke, undo/redo not restoring
+        // the notes the pane reads, or the saved deck reopening without the typed notes (#541).
+        const NOTES: &[u8] =
+            include_bytes!("../../../../fixtures/generated/pptx/painter_notes_print.pptx");
+        let mut h = open_editable(NOTES, "notes.pptx");
+        let read = |h: &mut Handle| -> serde_json::Value {
+            serde_json::from_str(&h.shell_action("host-notes", "").expect("host-notes")).unwrap()
+        };
+        assert_eq!(read(&mut h)["notes"], "Speaker notes");
+        for (i, text) in ["Speaker notes H", "Speaker notes Hi", "Speaker notes Hi!"]
+            .iter()
+            .enumerate()
+        {
+            h.apply_edit(&format!(
+                r#"{{"command":"setNotesText","slideIndex":0,"text":"{text}","merge":{}}}"#,
+                i > 0
+            ))
+            .expect("notes edit");
+        }
+        assert_eq!(read(&mut h)["notes"], "Speaker notes Hi!");
+        let saved = h.save_document().expect("save");
+        assert_ne!(saved, NOTES);
+        let mut again = Handle::new(saved);
+        again.open_document("notes.pptx").expect("reopen");
+        assert_eq!(read(&mut again)["notes"], "Speaker notes Hi!");
+        h.apply_edit(r#"{"command":"edit.undo"}"#).expect("undo");
+        assert_eq!(
+            read(&mut h)["notes"],
+            "Speaker notes",
+            "one undo reverts the burst"
+        );
+        assert_eq!(h.save_document().expect("undo save"), NOTES);
+        h.apply_edit(r#"{"command":"edit.redo"}"#).expect("redo");
+        assert_eq!(read(&mut h)["notes"], "Speaker notes Hi!");
+        // A second burst after another command is its own undo step.
+        h.apply_edit(r#"{"command":"setNotesText","slideIndex":0,"text":"Two","merge":false}"#)
+            .expect("second burst");
+        h.apply_edit(r#"{"command":"edit.undo"}"#)
+            .expect("undo second");
+        assert_eq!(read(&mut h)["notes"], "Speaker notes Hi!");
     }
 
     #[test]

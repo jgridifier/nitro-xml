@@ -271,19 +271,60 @@ impl PptxState {
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
-        let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
+        let (command, mut args) = crate::edit_spec::parse_edit_spec(spec)?;
         if command == "file.save" {
             return Ok(OfficeEffect::Save);
         }
+        // `merge: true` on `setNotesText` (notes-pane typing burst) folds the edit into the
+        // previous notes edit on the same slide. It is a host hint, not a command argument.
+        let merge_notes = command == "setNotesText"
+            && args
+                .as_object_mut()
+                .and_then(|o| o.remove("merge"))
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+        let notes_slide = args
+            .get("slideIndex")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32);
         self.ensure_shape_if_needed(&command);
+        let before = self.done_len();
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
         edit.dispatch_command(&command, &args)
             .map_err(|e| e.to_string())?;
+        if command == "setNotesText" {
+            let continues =
+                merge_notes && notes_slide.is_some() && self.notes_run == notes_slide.zip(before);
+            if continues {
+                if let Some(edit) = self.edit.as_mut() {
+                    edit.session.history.merge_last_into_previous();
+                }
+            }
+            self.notes_run = notes_slide.zip(self.done_len());
+        } else {
+            self.notes_run = None;
+        }
         self.pull_editor_selection();
         Ok(OfficeEffect::Applied)
+    }
+
+    /// Speaker notes of `slide` as the editor sees them (edits and undo included), else
+    /// as parsed from the package. `None` when the slide has no notes text.
+    pub fn notes_text(&mut self, slide: usize) -> Result<Option<String>, String> {
+        if let Some(edit) = self.edit.as_ref() {
+            return edit
+                .session
+                .host
+                .slide(slide as u32)
+                .map(|s| s.notes.clone());
+        }
+        self.pres
+            .slide(slide)
+            .map(|s| s.notes_text.clone())
+            .map_err(|e| e.to_string())
     }
 
     fn ensure_shape_if_needed(&mut self, id: &str) {
@@ -308,6 +349,7 @@ impl PptxState {
         let shape_clip = self.shape_clip.clone();
         let text_caret = self.text_caret.take();
         let typing = self.typing.take();
+        let notes_run = self.notes_run.take();
         let opened = Self::open(std::sync::Arc::<[u8]>::from(bytes));
         let mut next = match opened {
             Ok(state) => state,
@@ -315,6 +357,7 @@ impl PptxState {
                 self.edit = edit;
                 self.text_caret = text_caret;
                 self.typing = typing;
+                self.notes_run = notes_run;
                 return Err(e);
             }
         };
@@ -331,6 +374,7 @@ impl PptxState {
         }
         next.selected_ids = selected;
         next.typing = typing;
+        next.notes_run = notes_run;
         next.text_caret = text_caret.and_then(|mut tc| {
             let slide = next.active as u32;
             let len = next

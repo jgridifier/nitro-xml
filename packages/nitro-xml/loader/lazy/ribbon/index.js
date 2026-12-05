@@ -8,7 +8,8 @@
 import { attachTestIds } from "../testids.js";
 import { applyTheme } from "../theme.js";
 import { ICONS } from "./icons.js";
-import { CANVAS_CSS, CSS, SHADOW_CSS } from "./style.js";
+import { CANVAS_CSS, CSS, DESK_CSS, SHADOW_CSS } from "./style.js";
+import { COLLAPSE_CSS, getRibbonCollapsed, setRibbonCollapsed } from "./collapse.js";
 import { CF_PRESETS, QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
@@ -16,6 +17,7 @@ import { attachThumbDrag } from "./thumb-drag.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
+import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -46,7 +48,7 @@ export function setTheme(t) {
 
 /**
  * @param {{ container: HTMLElement, el: HTMLElement, format: 'xlsx'|'docx'|'pptx', chrome?: boolean,
- *   mode: 'full'|'embedded', links?: [string,string][], onMode: (m:string)=>void,
+ *   mode: 'full'|'embedded'|'view', links?: [string,string][], onMode: (m:string)=>void,
  *   theme?: 'office'|'quiet'|'dark'|Record<string,string> (docs/theme.md; default: saved/system light|dark),
  *   onFile: (f:File)=>void, onSample: ()=>void, onClose?: ()=>void, edit?: boolean }} o
  *   edit: the element is writable and the format's editor is wired to the handle (xlsx today).
@@ -70,12 +72,12 @@ export function mountOffice(o) {
   const base = o.theme ?? getTheme();
   applyTheme(root, base);
   const style = document.createElement("style");
-  style.textContent = CSS;
+  style.textContent = CSS + COLLAPSE_CSS;
 
-  const testId = (x) => "ribbon-command-" + (x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
+  const testId = (x) => "ribbon-command-" + (x.tid || x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.gal ? " gal g-" + x.gal : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m || x.cb ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
   const panel = (name) =>
     tabsSpec[name]
       .map(
@@ -95,16 +97,16 @@ export function mountOffice(o) {
   ${edit ? `<div class="qat" role="toolbar" aria-label="Quick access">${qat.map((x) => `<button type="button" class="ib" data-testid="${esc(testId(x))}" data-k="${x.k}" aria-label="${lbl(x)}" title="${esc(x.t)}">${svg(x.i)}</button>`).join("")}</div><span class="sep" aria-hidden="true"></span>` : ""}
   <div class="doc"><h1 data-doc>${esc(app.name)}</h1><i data-state aria-live="polite"></i></div>
   ${full ? `<span class="srch"><label class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden" for="ox-q">Search in document</label>${svg("find")}<input id="ox-q" type="search" autocomplete="off" placeholder="Search this ${app.noun}" aria-label="Search in document" /></span>` : `<span class="grow"></span>`}
-  <div class="seg" role="group" aria-label="Toolbar mode">${seg("full", "Full")}${seg("embedded", "Embedded")}</div>
+  <div class="seg" role="group" aria-label="Toolbar mode">${seg("full", "Full")}${seg("embedded", "Embedded")}${seg("view", "View")}</div>
   <span class="lnks">${links}</span>
   <button type="button" class="ib" data-q="theme" aria-label="Toggle dark theme" title="Toggle light / dark theme">${svg("moon")}</button>
 </header>
 ${
   full
-    ? `<div role="region" aria-label="Ribbon"><div class="tabs"><button type="button" class="file" aria-haspopup="menu" aria-expanded="false">File</button>
+    ? `<div role="region" aria-label="Ribbon" class="rib"><div class="tabs"><button type="button" class="file" aria-haspopup="menu" aria-expanded="false">File</button>
 <div role="tablist" aria-label="Ribbon tabs" style="display:flex">${Object.keys(tabsSpec)
-        .map((n, i) => `<button type="button" role="tab" id="ox-t-${n}" aria-controls="ox-p" aria-selected="${i === 0}" tabindex="${i ? -1 : 0}" data-t="${n}">${n}</button>`)
-        .join("")}</div><span class="grow"></span><button type="button" class="col" aria-label="Collapse the ribbon" aria-expanded="true" title="Collapse the ribbon">${svg("chevUp")}</button></div>
+        .map((n, i) => `<button type="button" role="tab" id="ox-t-${n.replace(/\s+/g, "-")}" aria-controls="ox-p" aria-selected="${i === 0}" tabindex="${i ? -1 : 0}" data-t="${n}">${n}</button>`)
+        .join("")}</div><span class="grow"></span></div>
 <div class="fm" role="menu" hidden aria-label="File">
   <button type="button" role="menuitem" data-f="open">${svg("open")}Open…<small>Browse for a ${app.ext.split(",")[0]} file on your device</small></button>
   <button type="button" role="menuitem" data-f="sample">${svg("sample")}Open sample ${app.noun}<small>Load the built-in example ${app.noun}</small></button>
@@ -112,11 +114,11 @@ ${
   <button type="button" role="menuitem" data-f="close">${svg("close")}Close<small>Close this file</small></button>
 </div>
 <div class="dm" role="menu" hidden></div>
-<div class="rbn" id="ox-p" role="tabpanel" aria-labelledby="ox-t-Home"><div class="rbn-in" style="display:contents"></div></div></div>`
+<div class="rbn" id="ox-p" role="tabpanel" aria-labelledby="ox-t-Home"><div class="rbn-in" style="display:contents"></div></div><button type="button" class="col" aria-label="Collapse the ribbon" aria-expanded="true" title="Collapse the ribbon">${svg("chevUp")}</button></div>`
     : ""
 }
 <div class="body" role="main" aria-label="${esc(app.name)} document">
-  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails" hidden><h2>Slides</h2><div class="pl" role="list"></div></aside>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails" hidden><h2>Slides</h2><div class="pl" role="list"></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0" hidden></div>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div></div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside>` : ""}
@@ -128,6 +130,7 @@ ${
     ? `<div class="sb"><span data-pos></span>${o.format === "docx" ? `<button type="button" class="wc" data-wc hidden aria-label="Word count"></button>` : ""}<span data-find></span><span data-track></span><span class="grow"></span>
 ${o.format === "xlsx" ? `<span data-sel-stats hidden></span>` : ""}
 ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
+${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="status-notes" aria-pressed="false" disabled title="Show or hide the speaker notes pane">${svg("notes")}Notes</button>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
 <input type="range" min="10" max="400" step="10" value="100" aria-label="Zoom" />
 <button type="button" class="ib" data-z="zoom-in" aria-label="Zoom in" title="Zoom in">${svg("zoomIn")}</button>
@@ -153,9 +156,26 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
   // <body> where Ctrl+S and friends go nowhere; hand it back to the document after a pointer click (#771, #611).
   // Keyboard activation (detail 0) keeps focus on the control the user is driving.
   const back = (e) => e.detail > 0 && (host()._v || host()).focus({ preventScroll: true });
-  const act = (op, arg) => {
+  const act = async (op, arg) => {
+    const el = host();
+    if (!el.shellAction) return;
+    // Docx zoom keeps the viewport centre fixed: content height scales with zoom, so the
+    // centre's fractional position in the scroll height survives the repaint.
+    const sc = el.localName === "nitro-docx" && op.startsWith("zoom-") ? el._r : null;
+    const frac = sc && sc.scrollHeight > 0 ? (sc.scrollTop + sc.clientHeight / 2) / sc.scrollHeight : null;
     if (op === "cmd" && /^review\.view-/.test(arg)) reviewView = arg.slice(12);
-    return host().shellAction && host().shellAction(op, arg || "");
+    // Fit needs the surface size; a document opened after the last resize event may not have it yet.
+    if (sc && op.startsWith("zoom-fit") && el._d && el._v) {
+      el._d.pushEvent({ kind: 6, time_ms: performance.now(), width: el._v.clientWidth, height: el._v.clientHeight, dpr: window.devicePixelRatio || 1 });
+      await el._d.tick();
+    }
+    const r = await el.shellAction(op, arg || "");
+    if (frac != null) {
+      await new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)));
+      sc.scrollTop = Math.max(0, frac * sc.scrollHeight - sc.clientHeight / 2);
+    }
+    // xlsx: keep a ribbon / status-bar zoom as that sheet's zoomScale (saved when editable).
+    return o.format === "xlsx" && /^zoom-(in|out|set)$/.test(op) ? (await el.shellAction("zoom-save", ""), r) : r;
   };
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
@@ -170,11 +190,21 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     const sr = o.el.shadowRoot;
     if (!sr || !full || shadowStyle?.isConnected) return;
     shadowStyle = document.createElement("style");
-    shadowStyle.textContent = SHADOW_CSS + (o.format === "docx" ? CANVAS_CSS : "");
+    shadowStyle.textContent = SHADOW_CSS + (o.format === "docx" ? CANVAS_CSS : o.format === "pptx" ? DESK_CSS : "");
     sr.appendChild(shadowStyle);
   }
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
+  // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
+  let notes = null;
+  let notesLoad = null;
+  const notesBtn = o.format === "pptx" && full ? $("[data-nts]") : null;
+  const loadNotes = () =>
+    (notesLoad ||= import("../pptx-notes.js").then((m) => (notes = m.attachNotes({ root, el: o.el, stage, button: notesBtn, edit, onEdit: () => (track && track.touch(), sync()) }))));
+  notesBtn &&
+    notesBtn.addEventListener("click", () =>
+      loadNotes().then((n) => n.toggle()).catch((e) => o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: notes", e)),
+    );
   let io = null;
   let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
 
@@ -234,12 +264,19 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       else if (it.v) on = it.v === view;
       b.disabled = dis;
       if (it.p) b.setAttribute("aria-pressed", String(on));
+      if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
+    // Word's Styles gallery follows the caret paragraph's style (#928); the Rust chrome carries it.
+    if (full && o.format === "docx") markCurrentStyle(root, byKey, q("[data-pstyle]")?.dataset.pstyle ?? null);
     for (const r of $$(".rd")) {
       r.textContent = r.dataset.r === "zoom" ? zoomTxt : tb.length > 1 ? `${at + 1} of ${tb.length}` : "";
       r.hidden = !r.textContent;
     }
     for (const g of $$(".rg")) g.hidden = !g.querySelector(".rb:not([hidden]), .rd:not([hidden])");
+    if (notesBtn) {
+      notesBtn.disabled = !tb.length;
+      notes && notes.sync(at);
+    }
     $("[data-pos]").textContent = tb.length ? `${app.unit} ${at + 1} of ${tb.length}` : "";
     $("[data-track]").textContent = o.el._tc ? "Track Changes: On" : "";
     $("[data-find]").textContent = findOpen ? (q(".fs") || {}).textContent || "" : "";
@@ -257,6 +294,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       }
       [...pane.children].forEach((b, i) => (i === at ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current")));
       pane.closest(".pane").hidden = view === "sorter" ? tb.length < 1 : tb.length < 2 || !!pane.closest(".pane").dataset.off;
+      $(".prs").hidden = pane.closest(".pane").hidden || view === "sorter";
       if (view === "sorter" && pane.children[at]) pane.children[at].scrollIntoView({ block: "nearest" });
     }
     const sheets = $(".sheets");
@@ -372,12 +410,18 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       if (it.tc) return void ((o.el.trackChanges = !o.el.trackChanges), sync());
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
+      if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : {}).catch((x) => o.el._emitError(x)));
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
       if (it.c) return void (group(null), act("cmd", it.c), back(e));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a), back(e));
     }
-    if (t.closest(".pane, .sheets")) return void act("sheet", t.dataset.g);
+    if (t.closest(".pane, .sheets")) {
+      act("sheet", t.dataset.g);
+      // Rail buttons take focus on click (pointerdown is cancelled to keep the editor focused), so arrows work next.
+      if (view !== "sorter" && t.closest(".pane")) t.focus({ preventScroll: true });
+      return;
+    }
     if (t.dataset.sc) {
       const st = $(".sheets");
       return void st.scrollBy({ left: Number(t.dataset.sc) * st.clientWidth * 0.8, behavior: "smooth" });
@@ -385,8 +429,13 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     if (t.dataset.z) {
       return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
     }
-    if (t.dataset.t) return void (selectTab(t.dataset.t), back(e));
-    if (t.classList.contains("col")) return void (collapse(), back(e));
+    if (t.dataset.t) {
+      // On a collapsed ribbon a tab click opens the body as an overlay instead of pushing the document down.
+      if (ribbonCollapsed) ribbonPeek = true;
+      selectTab(t.dataset.t);
+      return void back(e);
+    }
+    if (t.classList.contains("col")) return void (toggleRibbon(), back(e));
     if (t.classList.contains("file")) return menu(menuEl.hidden);
     if (t.dataset.f) {
       menu(false);
@@ -428,7 +477,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       .map((m) => {
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
-        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}">${esc(m.l)}</button>`;
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : ""}>${m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
       })
       .join("");
     dm.setAttribute("aria-label", it.l);
@@ -519,20 +568,82 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       if (on && focus) t.focus();
     }
     const p = $("#ox-p");
-    p.setAttribute("aria-labelledby", "ox-t-" + name);
+    p.setAttribute("aria-labelledby", "ox-t-" + name.replace(/\s+/g, "-"));
     $(".rbn-in").innerHTML = panel(name) + (edit || name !== "Home" ? "" : `<div class="rn" role="note">${svg("info")}<span><b>View only.</b> ${app.name} editing isn’t connected to the browser engine yet. <a href="./xlsx-full.html">Try the Excel demo</a> to edit.</span></div>`);
-    p.hidden = false;
-    $(".col").setAttribute("aria-expanded", "true");
+    previewStyles($(".rbn-in"), byKey);
+    renderRibbon();
     rove();
     sync();
   }
-  function collapse() {
-    const p = $("#ox-p");
-    p.hidden = !p.hidden;
-    $(".col").setAttribute("aria-expanded", String(!p.hidden));
-    $(".col").setAttribute("aria-label", p.hidden ? "Expand the ribbon" : "Collapse the ribbon");
+  // Word's Styles gallery lists the document's quick styles from the engine (#928). The built-in
+  // tiles stay until the engine answers with a list; a failed read is reported on the element.
+  const styleGroup = o.format === "docx" && full ? tabsSpec.Home?.find((g) => g.g === "Styles") ?? null : null;
+  const staticStyleRows = styleGroup ? styleGroup.rows : null;
+  async function refreshStyleGallery() {
+    const list = await readQuickStyles(o.el);
+    styleGroup.rows = list && list.length ? quickStyleRows(list) : staticStyleRows;
+    for (const x of styleGroup.rows.flat()) byKey.set(x.k, x);
+    if ($("[role=tab][data-t][aria-selected=true]")?.dataset.t === "Home") selectTab("Home");
   }
+  if (styleGroup) o.el.addEventListener("nitro-parse-complete", () => void refreshStyleGallery().catch((e) => o.el._emitError(e)));
+  // ---- ribbon collapse (lazy/ribbon/collapse.js) ----
+  // `ribbonCollapsed` is the saved state. `ribbonPeek` is a tab click on a collapsed ribbon: the body shows
+  // as an overlay under the tab row until Escape, an outside pointer press, or a ribbon command closes it.
+  let ribbonCollapsed = full && getRibbonCollapsed();
+  let ribbonPeek = false;
+  /** Shows the body unless it is collapsed (and not peeking); keeps the Collapse button and root in step. */
+  function renderRibbon() {
+    const p = $("#ox-p");
+    if (!p) return;
+    const peek = ribbonCollapsed && ribbonPeek;
+    p.hidden = ribbonCollapsed && !ribbonPeek;
+    root.toggleAttribute("data-peek", peek);
+    // The overlay sits under the tab row; measured here and again on every frame resize.
+    p.style.top = peek ? $(".tabs").offsetTop + $(".tabs").offsetHeight + "px" : "";
+    // Focus must not stay inside a body that is now hidden: hand it to the active tab.
+    if (p.hidden && p.contains(document.activeElement)) $("[role=tab][data-t][aria-selected=true]").focus({ preventScroll: true });
+    const col = $(".col");
+    const label = ribbonCollapsed ? "Expand the ribbon" : "Collapse the ribbon";
+    col.setAttribute("aria-expanded", String(!p.hidden));
+    col.setAttribute("aria-label", label);
+    col.title = label;
+  }
+  function toggleRibbon() {
+    ribbonCollapsed = !ribbonCollapsed;
+    ribbonPeek = false;
+    setRibbonCollapsed(ribbonCollapsed);
+    dropdown(false);
+    renderRibbon();
+  }
+  function closePeek() {
+    ribbonPeek = false;
+    renderRibbon();
+  }
+  // Escape closes the overlay unless a menu, dropdown or gallery is open (those close first). Capture phase:
+  // focus is often on the document, not on the ribbon, after a tab click.
+  const onRibbonEscape = (e) => {
+    if (!ribbonPeek || e.key !== "Escape" || (dm && !dm.hidden) || $(".rg[data-open]") || (menuEl && !menuEl.hidden)) return;
+    e.preventDefault();
+    closePeek();
+  };
+  const onRibbonPointer = (e) => ribbonPeek && !e.composedPath().includes($(".rib")) && closePeek();
+  document.addEventListener("keydown", onRibbonEscape, true);
+  document.addEventListener("pointerdown", onRibbonPointer);
+  // A command run from the overlay (ribbon button or dropdown item) closes it. Menu openers do not.
+  root.addEventListener("click", (e) => {
+    const b = e.target.closest?.("button");
+    if (ribbonPeek && b && b.closest(".rbn, .dm") && !b.dataset.t && !b.hasAttribute("aria-haspopup")) closePeek();
+  });
+  root.addEventListener("dblclick", (e) => {
+    if (full && e.target.closest?.("[role=tab][data-t]")) toggleRibbon();
+  });
   root.addEventListener("keydown", (e) => {
+    // Ctrl+F1 (Office): show or hide the ribbon body. Acts only when the ribbon exists.
+    if (e.key === "F1" && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && !e.repeat) {
+      if (!full) return;
+      e.preventDefault();
+      return toggleRibbon();
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target;
     if (dm && !dm.hidden && (t.closest(".dm") || t === dm._for)) {
@@ -611,7 +722,9 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
   root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .sn, .sa, [role=tab][data-t]") && e.preventDefault());
   const rv = new MutationObserver(rove);
-  typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow())).observe(root);
+  // The frame resize path: the document host grows into the freed space (flex body), and the element's own
+  // observer re-fits it; here the overlay follows the tab row and the popups/rove state are refreshed.
+  typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow(), ribbonPeek && renderRibbon())).observe(root);
   $(".sheets")?.addEventListener("scroll", sheetOverflow, { passive: true });
   edit && full && o.format === "xlsx" && attachSheetTabs({ root, o, act, chrome: ch, onChange: () => (track && track.touch(), sync()) });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
@@ -739,6 +852,43 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       host().focus && host().focus({ preventScroll: true });
     }
   }
+  // Rail width: drag the separator, or focus it and use Left/Right (Home/End for the limits).
+  {
+    const prs = $(".prs");
+    const pane = $(".pane");
+    if (prs && pane) {
+      const set = (w) => {
+        const v = Math.round(Math.max(120, Math.min(420, w)));
+        pane.style.width = v + "px";
+        prs.setAttribute("aria-valuenow", String(v));
+        thumbs && $$(".pl .th[data-live]").forEach((b) => thumbs.fit(b));
+      };
+      prs.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        prs.setPointerCapture(e.pointerId);
+        const x0 = e.clientX;
+        const w0 = pane.getBoundingClientRect().width;
+        const mv = (m) => set(w0 + m.clientX - x0);
+        const up = () => {
+          prs.removeEventListener("pointermove", mv);
+          prs.removeEventListener("pointerup", up);
+          prs.removeEventListener("pointercancel", up);
+        };
+        prs.addEventListener("pointermove", mv);
+        prs.addEventListener("pointerup", up);
+        prs.addEventListener("pointercancel", up);
+      });
+      prs.addEventListener("keydown", (e) => {
+        const w = pane.getBoundingClientRect().width;
+        const to = e.key === "ArrowRight" ? w + 16 : e.key === "ArrowLeft" ? w - 16 : e.key === "Home" ? 120 : e.key === "End" ? 420 : null;
+        if (to === null) return;
+        e.preventDefault();
+        e.stopPropagation();
+        set(to);
+      });
+    }
+  }
   root.addEventListener("dblclick", (e) => {
     const b = view === "sorter" && e.target.closest && e.target.closest(".pane button[data-g]");
     if (!b) return;
@@ -749,6 +899,22 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
     "keydown",
     (e) => {
       if (view !== "sorter") {
+        // Normal view, focus on a rail thumbnail: arrows step the active slide and the canvas follows.
+        const rb = e.target.closest && e.target.closest(".pane button[data-g]");
+        if (rb && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+          const items = [...$(".pl").children];
+          const at = items.indexOf(rb);
+          const to = e.key === "ArrowDown" ? at + 1 : e.key === "ArrowUp" ? at - 1 : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : null;
+          if (to !== null) {
+            e.preventDefault();
+            e.stopPropagation();
+            const b = items[Math.max(0, Math.min(items.length - 1, to))];
+            act("sheet", b.dataset.g);
+            b.focus({ preventScroll: true });
+            b.scrollIntoView({ block: "nearest" });
+            return;
+          }
+        }
         // Normal view: PageUp/PageDown move slides even when focus sits outside the
         // viewer element — e.g. on a thumbnail button, whose keydown never reaches
         // the element's onkeydown shell handler (#527). xlsx keeps the keys for the
@@ -856,6 +1022,8 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
       // Delete, duplicate, undo and redo change the slide list the sorter's thumbnails were rendered from.
       if (op === "cmd" && view === "sorter" && arg !== "file.save") await refreshThumbs();
+      // Undo, redo and slide edits change the notes the pane shows.
+      if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;
     };
   }
@@ -942,6 +1110,7 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
         setState("No changes", "clean");
         track.rebase();
       } else setState(status, status === "Read-only" ? "ro" : "");
+      notes && notes.refresh();
     },
     /** Hand the opened file to the thumbnail renderer (pptx pane). */
     opened(bytes, name) {
@@ -975,7 +1144,10 @@ ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hi
       io && io.disconnect();
       thumbSize && thumbSize.disconnect();
       thumbs && thumbs.stop();
+      notes && notes.destroy();
       removeEventListener("beforeunload", warn);
+      document.removeEventListener("keydown", onRibbonEscape, true);
+      document.removeEventListener("pointerdown", onRibbonPointer);
       root._ctrlFCleanup && root._ctrlFCleanup();
       navController && navController.destroy();
       mo.disconnect();

@@ -27,6 +27,14 @@ Recommended registry names (checked read-only; **not registered yet**):
 | crates.io | `nitro-xml` (+ `nitro-xml-*` internals) |
 | PyPI | `nitro-xml` (`import nitro_xml`) |
 
+Viewer modes (`mode` attribute on `<nitro-docx|xlsx|pptx>`):
+
+| `mode` | What you get |
+|--------|--------------|
+| `full` (default) | Office-style ribbon and status bar |
+| `embedded` | One compact formatting toolbar ([docs/embedded-mode.md](docs/embedded-mode.md)) |
+| `view` | A calm, read-first viewer: one 40px bar, no editor chrome ([docs/view-mode.md](docs/view-mode.md)) |
+
 Full availability matrix, fallbacks and Jared’s one-time account steps:
 [docs/PUBLISHING_NAMES.md](docs/PUBLISHING_NAMES.md). Re-check with
 `bash scripts/ci/check_publish_names.sh` before the first publish.
@@ -42,11 +50,56 @@ npm install @nitro-xml/react react react-dom   # optional React host
   [`packages/nitro-xml-react/README.md`](packages/nitro-xml-react/README.md)
 - Vite + React example + Playwright open/edit/save:
   [`examples/vite-react/`](examples/vite-react/)
+- No-bundler plain-HTML importmap example + Playwright smoke test:
+  [`examples/vanilla-importmap/`](examples/vanilla-importmap/)
 - Eager loader must stay ≤ **17 408 B** brotli (`bash scripts/ci/bundle_budget.sh`).
   React code is a separate package so it cannot grow that budget.
 - Styling: the elements ship their own shadow CSS; optional Excel grid stylesheet
   (`nitro-xml/xlsx-grid.css` / `GRID_CSS`) and theming notes are in
   [`packages/nitro-xml/README.md#styling`](packages/nitro-xml/README.md#styling).
+
+### Use without a framework
+
+Plain HTML pages (and any non-React framework) can load `<nitro-docx>`,
+`<nitro-xlsx>`, and `<nitro-pptx>` directly with `<script type="importmap">` and
+one `<script type="module">` — no bundler or build step required:
+
+```html
+<script type="importmap">
+{
+  "imports": {
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.3.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.3.0/styles/xlsx-grid-css.js"
+  }
+}
+</script>
+<nitro-xlsx id="sheet" style="height: 600px"></nitro-xlsx>
+<script type="module">
+  import { initCore, defineNitroXlsx } from "nitro-xml/loader";
+  import { GRID_CSS } from "nitro-xml/xlsx-grid-css.js";
+
+  await initCore({ fontSource: false });
+  defineNitroXlsx();
+
+  const el = document.querySelector("#sheet");
+  if (el.shadowRoot && !el.shadowRoot.querySelector("style[data-nitro-grid]")) {
+    const style = document.createElement("style");
+    style.dataset.nitroGrid = "";
+    style.textContent = GRID_CSS;
+    el.shadowRoot.appendChild(style);
+  }
+  el.addEventListener("nitro-hyperlink", (e) => console.log(e.detail.href));
+  await el.loadUrl("/budget.xlsx");
+</script>
+```
+
+The loader resolves `nitro_xml_wasm.js`, `nitro_xml_wasm_bg.wasm`, `worker.js`,
+and lazy chunks relative to `import.meta.url`. In TypeScript, importing
+`"nitro-xml"` or `"nitro-xml/loader"` registers global `HTMLElementTagNameMap`
+and `HTMLElementEventMap` entries for all `nitro-*` tags and events, and
+`"nitro-xml/xlsx-grid-css.js"` exports typed `GRID_CSS: string`. See
+[`examples/vanilla-importmap/`](examples/vanilla-importmap/) for a complete
+static example covering `.docx`, `.xlsx`, and `.pptx`.
 
 ### React editing and host save
 
@@ -145,6 +198,10 @@ Jared has not answered every open question in the plan, so these are the plan's 
 | D10 | Viewer edits | [#29](https://github.com/jgridifier/nitro-xml/issues/29) is a placeholder awaiting Jared's list |
 | D11 | Crate layout | `nitro-xml-opc` holds zip, XML, OPC and DrawingML model; `nitro-xml-render` holds the command buffer, shared primitives, S1/S2; format crates on top; `nitro-xml-wasm` is the only wasm-bindgen crate |
 | D12 | Threads | None by default: single-threaded wasm plus one worker per document, no COOP/COEP needed by embedders |
+
+## Command and shortcut reference
+
+Every ribbon and `execCommand` command id per app, with its label and whether it is allowed in read-only mode: **[docs/COMMANDS.md](docs/COMMANDS.md)**. Every keyboard shortcut and the command it runs: **[docs/SHORTCUTS.md](docs/SHORTCUTS.md)**. Both are generated from the code by `scripts/docs/gen_commands.mjs`, and `node --test scripts/docs/gen_commands.test.mjs` fails when they drift.
 
 ## How to contribute
 

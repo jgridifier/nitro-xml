@@ -14,11 +14,20 @@ pub struct ShellActionResult {
     pub reopen_paint: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoomFit {
+    Width,
+    Page,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellAction {
     ZoomIn,
     ZoomOut,
     ZoomSet(f64),
+    /// Docx only: fit the widest page to the viewport width, or the active page
+    /// to the whole viewport. Resolved by the handle (needs the viewport size).
+    ZoomFit(ZoomFit),
     FindOpen,
     FindClose,
     FindQuery(String),
@@ -33,6 +42,10 @@ pub enum ShellAction {
     NavNext,
     NavPrev,
     Copy,
+    /// Slide Show on or off (pptx; #921): slide fills the viewport, no selection chrome.
+    Present(bool),
+    /// Desk margin in CSS px around the pptx slide at fit (default 24; 0 fills the viewport).
+    SlideMargin(f64),
     DiagnosticsToggle,
     SelectRef(String),
     /// Activate a hyperlink. Xlsx uses sheet cell coordinates. Docx uses
@@ -52,6 +65,8 @@ impl ShellAction {
             "zoom-in" => Some(Self::ZoomIn),
             "zoom-out" => Some(Self::ZoomOut),
             "zoom-set" => arg.parse().ok().map(Self::ZoomSet),
+            "zoom-fit-width" => Some(Self::ZoomFit(ZoomFit::Width)),
+            "zoom-fit-page" => Some(Self::ZoomFit(ZoomFit::Page)),
             "find-open" => Some(Self::FindOpen),
             "find-close" => Some(Self::FindClose),
             "find-query" => Some(Self::FindQuery(arg.to_owned())),
@@ -80,6 +95,12 @@ impl ShellAction {
             "nav-next" => Some(Self::NavNext),
             "nav-prev" => Some(Self::NavPrev),
             "copy" => Some(Self::Copy),
+            "present" => Some(Self::Present(arg == "1")),
+            "slide-margin" => arg
+                .parse::<f64>()
+                .ok()
+                .filter(|m| m.is_finite() && *m >= 0.0)
+                .map(Self::SlideMargin),
             "diagnostics-toggle" => Some(Self::DiagnosticsToggle),
             "select" => Some(Self::SelectRef(if arg.is_empty() {
                 "A1".into()
@@ -116,6 +137,7 @@ pub fn apply_action(state: &mut ShellState, action: &ShellAction) -> ShellAction
             state.set_zoom(*z);
             out.reopen_paint = true;
         }
+        ShellAction::ZoomFit(_) => out.reopen_paint = true,
         ShellAction::FindOpen => state.open_find(),
         ShellAction::FindClose => state.close_find(),
         ShellAction::FindQuery(q) => {
@@ -199,6 +221,9 @@ pub fn apply_action(state: &mut ShellState, action: &ShellAction) -> ShellAction
             // Text filled by handle.
             state.touch_ui();
         }
+        ShellAction::Present(_) | ShellAction::SlideMargin(_) => {
+            // Presenting state lives on the pptx view; handle applies it.
+        }
         ShellAction::DiagnosticsToggle => state.toggle_diagnostics(),
         ShellAction::SelectRef(r) => {
             state.selection_ref = r.clone();
@@ -216,6 +241,20 @@ pub fn apply_action(state: &mut ShellState, action: &ShellAction) -> ShellAction
 mod tests {
     use super::*;
     use crate::shell::state::FindMatch;
+
+    #[test]
+    fn slide_margin_parses_non_negative_numbers_only() {
+        // Catches: a bad margin arg silently reaching the fit (NaN / negative scale).
+        assert!(
+            matches!(ShellAction::parse("slide-margin", "0"), Some(ShellAction::SlideMargin(m)) if m == 0.0)
+        );
+        assert!(
+            matches!(ShellAction::parse("slide-margin", "12.5"), Some(ShellAction::SlideMargin(m)) if m == 12.5)
+        );
+        assert!(ShellAction::parse("slide-margin", "-1").is_none());
+        assert!(ShellAction::parse("slide-margin", "nan").is_none());
+        assert!(ShellAction::parse("slide-margin", "").is_none());
+    }
 
     #[test]
     fn nav_next_prev_walks_tabs() {

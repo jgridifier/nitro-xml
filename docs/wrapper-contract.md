@@ -3,6 +3,10 @@
 
 `packages/nitro-xml/wrapper-contract.json` is the single machine-readable list of what a framework wrapper (React today; Vue, Angular, Svelte in #751-#753) must expose. It is repo-internal (not published in the npm tarball) and drives each wrapper's `test/parity*` test plus the generated README props table.
 
+## Framework naming
+
+React names are canonical. Angular maps `onFoo` to the output `nitroFoo` (bare `error`/`change` would also catch the element's own bubbling DOM events).
+
 ## Schema (`schema: 1`)
 
 | Key | Entry fields | Meaning |

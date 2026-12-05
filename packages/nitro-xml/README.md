@@ -46,9 +46,47 @@ defineNitroPptx();
 
 - Default import `"nitro-xml"` re-exports the loader (tree-shakeable; side-effect
   free except `loader/element.js` / `loader/index.js` when you call `define*`).
+- Importing `"nitro-xml"` or `"nitro-xml/loader"` in TypeScript also registers
+  global `HTMLElementTagNameMap` and `HTMLElementEventMap` entries for all
+  `nitro-*` tags and events (`nitro-hyperlink`, `nitro-change`, `nitro-mode`, `nitro-spell-add`,
+  `nitro-save`, `nitro-copy`, `nitro-find`).
 - WASM bytes load only when `initCore` / `WorkerDocument.open` run — not at
   module evaluate time.
 - Advanced: `"nitro-xml/wasm"` is the raw wasm-bindgen glue; `"nitro-xml/nitro_xml_wasm_bg.wasm"` is the binary URL for bundlers.
+
+### Use without a framework
+
+You can use `<nitro-docx>`, `<nitro-xlsx>`, and `<nitro-pptx>` in plain HTML
+with `<script type="importmap">` and no build step (see
+[`examples/vanilla-importmap/`](https://github.com/jgridifier/nitro-xml/tree/main/examples/vanilla-importmap)):
+
+```html
+<script type="importmap">
+{
+  "imports": {
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.3.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.3.0/styles/xlsx-grid-css.js"
+  }
+}
+</script>
+<nitro-xlsx id="sheet" style="height: 600px"></nitro-xlsx>
+<script type="module">
+  import { initCore, defineNitroXlsx } from "nitro-xml/loader";
+  import { GRID_CSS } from "nitro-xml/xlsx-grid-css.js";
+
+  await initCore({ fontSource: false });
+  defineNitroXlsx();
+
+  const el = document.querySelector("#sheet");
+  if (el.shadowRoot && !el.shadowRoot.querySelector("style[data-nitro-grid]")) {
+    const style = document.createElement("style");
+    style.dataset.nitroGrid = "";
+    style.textContent = GRID_CSS;
+    el.shadowRoot.appendChild(style);
+  }
+  await el.loadUrl("/budget.xlsx");
+</script>
+```
 
 ## React
 
@@ -114,7 +152,7 @@ chrome updates for host UIs and may grow). Failures reject; a failed command is 
 |--------|-------------------------|
 | xlsx | `setCellInput`, `setCellValue`, `applyStyle`, `applyCellStyle`, `addSheet`, `renameSheet`, `deleteSheet`, `insertRows`, `deleteRows`, `insertColumns`, `deleteColumns` |
 | docx | `setParagraphText`, `setRunFormatting`, `setParagraphAlign`, `setTableCellText`, `insertTableRow`, `deleteTableRow`, `insertTableColumn`, `deleteTableColumn`, `acceptRevision`, `rejectRevision`, `acceptAllRevisions`, `rejectAllRevisions`, `addComment`, `replyToComment`, `resolveComment`, `deleteComment` |
-| pptx | `setShapeText`, `patchShapeGeometry`, `setShapeTextStyle`, `setShapeRunStyle`, `setShapeParagraphAlign`, `setShapeBullets`, `setShapeAutofit`, `addShape`, `deleteShape`, `duplicateShape`, `bringForward`, `sendBackward`, `bringToFront`, `sendToBack`, `groupShapes`, `ungroupShapes`, `setShapeFill`, `setShapeLine`, `addSlide`, `deleteSlide`, `duplicateSlide`, `reorderSlide`, `setNotesText`, `setSlideCellText`, `insertSlideTableRow`, `deleteSlideTableRow`, `insertSlideTableColumn`, `deleteSlideTableColumn` |
+| pptx | `setShapeText`, `patchShapeGeometry`, `setShapeTextStyle`, `setShapeRunStyle`, `setShapeParagraphAlign`, `setShapeBullets`, `setShapeAutofit`, `setNotesText`, `addShape`, `deleteShape`, `duplicateShape`, `bringForward`, `sendBackward`, `bringToFront`, `sendToBack`, `groupShapes`, `ungroupShapes`, `setShapeFill`, `setShapeLine`, `addSlide`, `deleteSlide`, `duplicateSlide`, `reorderSlide`, `setNotesText`, `setSlideCellText`, `insertSlideTableRow`, `deleteSlideTableRow`, `insertSlideTableColumn`, `deleteSlideTableColumn` |
 
 Ribbon ids such as `home.bold`, `edit.undo` and `file.save` also work; some differ from the corpus ops
 (for example `insert.move-slide-to`). Required and optional arguments per command are in
@@ -179,7 +217,7 @@ You can also set tokens in CSS on the element or an ancestor, or assign
 
 Chrome tokens (`--nx-*`): `--nx-ink`, `--nx-ink-muted`, `--nx-bg`,
 `--nx-bg-subtle`, `--nx-border`, `--nx-accent`, `--nx-accent-contrast`,
-`--nx-sel`, `--nx-font-sans`, `--nx-radius`, `--nx-space`, `--nx-titlebar`,
+`--nx-sel`, `--nx-highlight`, `--nx-font-sans`, `--nx-radius`, `--nx-space`, `--nx-titlebar`,
 `--nx-titlebar-ink`, `--nx-canvas`, `--nx-shadow`. `--nx-fg` still works as a
 fallback for `--nx-ink`.
 
@@ -265,6 +303,10 @@ moves the cursor still reports the edited cell. **Debounce:** one event per edit
 last key/clipboard/pointer activity, and only if the saved bytes changed. Nothing fires on load,
 selection, navigation or `reload()`. The payload carries no cell values or text. React: `onEdit`.
 
+Every payload also has `cause` (`"edit"`, or `"undo"`/`"redo"` when the burst began with a keyboard
+undo/redo shortcut) and `seq`, a 1-based counter per element that increases with each event so hosts can
+order and de-duplicate them. Ribbon-button undo/redo reports `"edit"`.
+
 ### Position, reload, and live readonly
 
 The following APIs apply to `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>`.
@@ -311,6 +353,16 @@ editor.readonly = false; // async transition; nitro-mode signals completion
 editor.setAttribute('readonly', 'true');
 // Spreadsheet example: await sheetEditor.setPosition({ sheet: 'Budget' });
 ```
+
+### PowerPoint Slide Show (`<nitro-pptx>`) — #921
+
+- F5 starts the show from the first slide and Shift+F5 from the current slide while the viewer (or its Office-style
+  frame) has focus; elsewhere F5 stays the browser's reload. The Slide Show ribbon tab has From Beginning / From Current Slide.
+- `await el.startSlideShow({ from?: number })` (zero-based slide, clamped; omitted = the slide showing in the editor)
+  and `await el.endSlideShow()`. The show is the editor's own slide paint scaled to the viewport, full-screen via the
+  Fullscreen API with a full-viewport overlay fallback when the browser refuses (`data-slideshow="fullscreen" | "overlay"`).
+- Keys: Right/Down/Space/PageDown/click next; Left/Up/PageUp back; Home/End; number then Enter; Esc exits on the slide shown.
+- `nitro-slideshow: CustomEvent<{ state: "start" | "end"; slide: number; mode?; fullscreenError? }>` bubbles and is composed.
 
 ### Font supply without Google Fonts (`fonts`, `fontSource`) — #566
 
@@ -359,6 +411,109 @@ The `fonts` array is loaded via `FontFace` on the main thread **and** forwarded 
 the WASM worker (where text is measured). No request to `fonts.googleapis.com` or
 `fonts.gstatic.com` is made when `fonts` is set or `fontSource` is `"off"` / `"page"`.
 
+### Ribbon option, `execCommand`, and `nitro-command` event — #590
+
+#### `el.ribbon = { hide?, add? }`
+
+Control which commands appear in the ribbon and inject custom host buttons.
+
+```js
+el.ribbon = {
+  // Hide built-in commands by id (removes button from ribbon, shortcuts still work
+  // unless the host also cancels the event).
+  hide: ["file.open", "file.new"],
+
+  // Inject host-defined buttons. These fire `nitro-command` only; Rust has no
+  // handler for them. SVG icon is a path `d` string (strict-CSP safe, no innerHTML).
+  add: [
+    {
+      id:      "host.review",        // must be unique; returned in el.commands
+      label:   "Send for review",    // visible label
+      icon:    "M12 2L2 7l10 5…",    // optional SVG path data
+      tab:     "Home",               // optional (reserved for future full-mode tab routing)
+      group:   "Actions",            // optional
+      editing: false,                // true = disabled when el.readonly; default true
+    },
+  ],
+};
+
+// Clear all ribbon overrides:
+el.ribbon = null;
+```
+
+The React `NitroViewer` component accepts a matching `ribbon` prop and a `onCommand`
+handler; both are synchronised without remounting:
+
+```tsx
+<NitroViewer
+  file={buf} fileName="report.xlsx" editable
+  ribbon={{ hide: ["file.open"], add: [{ id: "host.review", label: "Review" }] }}
+  onCommand={e => { if (e.detail.id === "host.review") openReviewPanel(); }}
+/>
+```
+
+#### `el.commands → NitroCommandEntry[]`
+
+Returns a snapshot of all commands (built-in + host-added) with their current state:
+
+```ts
+interface NitroCommandEntry {
+  id:        string;         // e.g. "home.bold"
+  label:     string;         // e.g. "Bold"
+  shortcut:  string | null;  // e.g. "Ctrl+B"
+  enabled:   boolean;        // false when el.readonly and editing:true
+}
+```
+
+#### `el.execCommand(id: NitroCommandId | string): boolean`
+
+Programmatically dispatch any registered command. Returns `false` for unknown ids
+and logs the full list to the console.
+
+```js
+el.execCommand("home.bold");        // true — dispatches the command
+el.execCommand("host.review");      // true — fires nitro-command only (host-added)
+el.execCommand("bad.id");           // false — console.error with valid ids listed
+```
+
+#### `nitro-command` event (cancelable)
+
+Fires **before** every command dispatch: ribbon clicks, keyboard shortcuts,
+`execCommand`, and host-added button clicks.
+
+```js
+el.addEventListener("nitro-command", (e) => {
+  console.log(e.detail.id, e.detail.format); // e.g. "home.bold", "xlsx"
+
+  // Prevent the built-in handler (e.g. replace file.save with your own):
+  if (e.detail.id === "file.save") {
+    e.preventDefault();
+    myCustomSave(el);
+  }
+});
+```
+
+`e.detail.format` is `"xlsx"`, `"docx"`, or `"pptx"`.
+
+#### Built-in command ids (`NitroCommandId`)
+
+A representative sample — the full union is in `loader/index.d.ts`:
+
+| id | Label | Shortcut | editing |
+|----|-------|----------|---------|
+| `home.bold` | Bold | Ctrl+B | ✓ |
+| `home.italic` | Italic | Ctrl+I | ✓ |
+| `home.copy` | Copy | Ctrl+C | — |
+| `home.find` | Find… | Ctrl+F | — |
+| `edit.undo` | Undo | Ctrl+Z | ✓ |
+| `edit.redo` | Redo | Ctrl+Y | ✓ |
+| `file.save` | Save | Ctrl+S | ✓ |
+| `insert.link` | Insert link | Ctrl+K | ✓ |
+
+Editing commands (`editing: true`) are **disabled** (`enabled: false` in `el.commands`)
+while `el.readonly` is `true`. Host-added buttons with `editing: true` follow the same
+rule and are rendered as `disabled` in the toolbar.
+
 ### Focus — load never steals focus (`autofocus`, `{focus:true}`) — #567
 
 By default, `loadBuffer` / `loadFile` / `loadUrl` **never move focus** away from
@@ -376,6 +531,21 @@ await el.loadBuffer(buf, "doc.docx", { focus: true });
 ```
 
 User clicks on the document always focus the editor regardless of these options.
+
+### Highlights (`setHighlights`, `revealHighlight`, `nitro-highlight-click`) — #620 (xlsx phase 1)
+
+Paint non-destructive overlay highlights on `<nitro-xlsx>` (`dirty` stays `false`, no `nitro-change`, `save()` bytes unchanged). Phase 1 supports `<nitro-xlsx>` only; `<nitro-docx>` and `<nitro-pptx>` expose the methods and report all items as dropped (`"not supported yet (phase 2, #620)"`).
+
+```js
+await el.setHighlights([
+  { id: "h1", range: "B11:B20", label: "1" },
+  { id: "h2", range: "Sheet2!E14:G14", color: "#0b6e4f", label: "Check" },
+]);
+el.addEventListener("nitro-highlight-click", (e) => console.log(e.detail)); // { id, range }
+await el.revealHighlight("h2"); // switches sheet / scrolls without changing selection or focus
+```
+
+Also available: `addHighlights(list)`, `removeHighlight(id)`, `clearHighlights()`, and `getHighlights()`. Default colour uses `--nx-highlight` (fallback `#d97706`). Valid highlights survive `reload(bytes)`.
 
 ## Loader size gate
 
@@ -427,6 +597,37 @@ ordinary text clicks or selection. `href` is the target (or `#bookmark` for an
 internal link); `text` is the clicked rendered text. Programmatic shell actions
 without rendered text return `text: ""`. Hosts must choose whether/how to navigate.
 The former `{target, open, ...}` detail is replaced by `{href, text}`.
+
+### Excel gridlines and headings
+
+`<nitro-xlsx gridlines="hide">` paints no gridlines and `gridlines="show"` forces them on;
+`headings="hide" | "show"` does the same for the row and column headings (React: `headings`).
+Without the attributes each sheet follows its own View setting. It is a view default, not an
+edit: it never marks the document dirty and is never written to the file. The ribbon's
+View > Show > Gridlines checkbox (editable viewers) supersedes it and, as in Excel, saves the
+per-sheet `showGridLines` / `showRowColHeaders` flags and goes through Undo. In React use
+`<NitroViewer gridlines="hide" />`; `applyEdit({ command: "setSheetView", sheet: 0, showGridLines: false, showHeaders: false })`
+sets the saved flags from code (`showFormulas` and `gridColorId` (an indexed colour, `null` for
+automatic) work the same way). The View tab also has Show Formulas, a per-sheet Gridline color,
+and zoom changes made from the ribbon or status bar are kept per sheet and saved as `zoomScale`.
+
+### Authenticated document URLs
+
+`loadUrl(url, { headers })` adds headers to every request; `headers` may be a function
+called per request. `loadUrl(url, { fetch: (url, init) => Response })` replaces `fetch`
+(the hook receives the `init` Nitro built, including any `Range` header). In React pass
+`headers` / `fetch` props next to a URL `file` (changing them does not reopen).
+A throwing hook rejects the open with `code: "request_hook_failed"` and the thrown error
+as `cause`; credentials are never logged or placed in Nitro error messages. Token
+refresh is the host's job.
+
+Cross-origin document URLs (an API host, S3 or a range-capable CDN) need that origin in
+`connect-src` (otherwise `default-src 'self'` blocks the fetch), and the server must
+answer CORS preflight for the `Authorization`/`Range` headers you send:
+
+```http
+Content-Security-Policy: ...; connect-src 'self' https://docs.example.com
+```
 
 ### Stable `data-testid` contract
 

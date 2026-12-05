@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Adopt the `.xg-*` grid stylesheet into a <nitro-xlsx> shadow root so a plain page shows the grid
-// without host CSS (#635). Lazy chunk: the stylesheet never counts toward the eager loader budget.
+// without host CSS (#635). Lazy chunk: never counts toward the eager loader budget.
 import { GRID_CSS } from "./xlsx-grid-css.js";
 
-/** Idempotent; hosts may still inject their own later `<style>` to override. Prepended so it loses to overrides. */
+/** Idempotent; hosts may still append their own `<style>` to override. Prepended so overrides win. */
 export function adoptGridStyle(el) {
   const root = el.shadowRoot;
   if (!root || root.querySelector("style[data-nitro-grid]")) return;

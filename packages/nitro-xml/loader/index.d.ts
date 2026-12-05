@@ -266,7 +266,13 @@ export type NitroSelection = NitroDocxSelection | NitroXlsxSelection | NitroPptx
 /** Payload of the debounced, bubbling, composed `nitro-edit` CustomEvent (detail). Carries where the
  * edit landed, never cell values or text. One event per edit burst (trailing 350 ms after the last
  * key/clipboard/pointer activity); none on load, selection, navigation or `reload()`. */
-export type NitroEditEvent =
+export type NitroEditEvent = NitroEditTarget & {
+  /** What started the burst: typing/clipboard (`edit`) or a keyboard undo/redo (Ctrl/Cmd+Z, Ctrl/Cmd+Y, Ctrl/Cmd+Shift+Z). */
+  cause: "edit" | "undo" | "redo";
+  /** 1-based, per element, increasing with each emitted `nitro-edit`; lets hosts order and de-duplicate events. */
+  seq: number;
+};
+export type NitroEditTarget =
   | { format: "xlsx"; kind: "cell-range"; target: { sheet: string; sheetIndex: number; range: string } }
   | { format: "docx"; kind: "paragraph-range"; target: { startParagraph: number; endParagraph: number } }
   | { format: "pptx"; kind: "shape"; target: { slide: number; shapeId: string } };
@@ -306,6 +312,72 @@ export interface NitroSpellchecker {
 export interface NitroSpellAddDetail { word: string; words: string[]; }
 export type NitroSpellAddEvent = CustomEvent<NitroSpellAddDetail>;
 export type NitroTheme = "office" | "quiet" | "dark" | Record<string, string>;
+
+/**
+ * All built-in command ids registered in CHROME_COMMANDS (commands.rs) and the office editors.
+ * Guard-tested against the Rust registry in chrome/commands.rs#guard_js_command_ids.
+ * Pass any `string` to `execCommand` / `ribbon.hide` for forward-compat with ids added in later releases.
+ */
+export type NitroCommandId =
+  | "home.paste" | "home.paste-values" | "home.paste-formulas" | "home.paste-formatting"
+  | "home.paste-transpose" | "home.paste-special" | "home.cut" | "home.copy"
+  | "home.format-painter" | "home.font-name" | "home.font-size" | "home.grow-font"
+  | "home.shrink-font" | "home.bold" | "home.italic" | "home.underline"
+  | "home.underline-double" | "home.strikethrough" | "home.borders" | "home.borders-more"
+  | "home.fill-color" | "home.font-color" | "home.font-settings"
+  | "home.align-top" | "home.align-middle" | "home.align-bottom" | "home.orientation"
+  | "home.alignment-settings" | "home.wrap-text" | "home.align-left" | "home.align-center"
+  | "home.align-right" | "home.indent-decrease" | "home.indent-increase"
+  | "home.merge-center" | "home.merge-across" | "home.merge-cells" | "home.unmerge"
+  | "home.number-format" | "home.number-settings" | "home.accounting" | "home.accounting-more"
+  | "home.percent" | "home.comma" | "home.decimal-increase" | "home.decimal-decrease"
+  | "home.cf-quick" | "home.cf-data-bar" | "home.cf-color-scale" | "home.cf-icon-set"
+  | "home.cf-new-rule" | "home.cf-clear-selection" | "home.cf-clear-sheet" | "home.cf-manage"
+  | "home.format-as-table" | "home.cell-styles"
+  | "cells.insert-split" | "cells.delete-split" | "cells.insert" | "cells.delete"
+  | "cells.insert-rows" | "cells.delete-rows" | "cells.insert-columns" | "cells.delete-columns"
+  | "sheet.insert" | "sheet.delete"
+  | "format.row-height" | "format.autofit-rows" | "format.column-width"
+  | "format.autofit-columns" | "format.default-width" | "format.hide-rows"
+  | "format.hide-columns" | "sheet.hide" | "format.unhide-rows" | "format.unhide-columns"
+  | "sheet.unhide" | "sheet.rename" | "sheet.move-copy" | "sheet.tab-color"
+  | "review.protect-sheet" | "format.lock-cell" | "format.cells"
+  | "home.autosum" | "home.autosum-average" | "home.autosum-count" | "home.autosum-max"
+  | "home.autosum-min" | "home.autosum-more" | "home.fill-down" | "home.fill-right"
+  | "home.fill-up" | "home.fill-left" | "home.fill-series" | "home.clear-all"
+  | "home.clear-formats" | "home.clear-contents" | "home.clear-comments" | "home.clear-hyperlinks"
+  | "data.sort-asc" | "data.sort-desc" | "data.sort-custom" | "data.filter"
+  | "data.filter-clear" | "data.filter-reapply"
+  | "home.find" | "home.replace" | "home.go-to" | "home.go-to-special"
+  | "home.select-formulas" | "home.select-comments" | "home.select-conditional"
+  | "home.select-constants" | "home.select-validation"
+  | "file.save" | "file.open" | "file.new" | "file.print" | "edit.undo" | "edit.redo"
+  | "home.format-general" | "home.format-currency" | "home.format-percent"
+  | "home.format-scientific" | "home.format-date" | "home.format-time" | "home.format-number"
+  | "edit.insert-date" | "edit.insert-time" | "formulas.show-formulas"
+  | "edit.select-column" | "edit.select-row" | "sheet.previous" | "sheet.next"
+  | "insert.table" | "insert.link" | "review.new-comment" | "formulas.calculate-now"
+  | "home.shape-fill" | "home.shape-outline" | "home.shape-dash"
+  | "home.duplicate" | "home.delete" | "home.group" | "home.ungroup"
+  | "home.bring-forward" | "home.send-backward" | "home.bring-to-front" | "home.send-to-back"
+  | "home.subscript" | "home.superscript" | "home.highlight"
+  | "home.double-underline" | "home.double-strike" | "home.caps" | "home.small-caps"
+  | "home.hidden" | "home.expand-spacing" | "home.condense-spacing"
+  | "home.scale-up" | "home.scale-down"
+  | "home.bullets" | "home.numbering" | "home.outdent" | "home.indent" | "home.align-justify"
+  | "home.line-spacing" | "home.space-before" | "home.space-after"
+  | "home.hanging-indent" | "home.first-line" | "home.indent-right" | "home.outdent-right"
+  | "home.shading" | "home.border-bottom" | "home.border-top" | "home.border-left"
+  | "home.border-right" | "home.border-double" | "home.border-dash" | "home.border-dot"
+  | "home.style-normal" | "home.style-title" | "home.style-heading-1"
+  | "home.style-heading-2" | "home.style-heading-3"
+  | "insert.slide" | "insert.duplicate-slide" | "home.layout" | "home.delete-slide"
+  | "insert.move-slide-up" | "insert.move-slide-down"
+  | "table.insert-row" | "table.delete-row" | "table.insert-column" | "table.delete-column"
+  | "table.cell-text" | "table.delete"
+  | "insert.picture" | "insert.shape" | "insert.text-box" | "insert.page-break"
+  | "home.landscape" | "home.narrow-margins" | "home.moderate-margins" | "home.wide-margins"
+  | "home.page-a4" | "home.page-legal" | "home.page-break-before";
 /** Position indices are zero-based; zoom is percent and scroll offsets are CSS pixels. */
 export interface NitroPosition {
   page?: number;
@@ -317,6 +389,28 @@ export interface NitroPosition {
   zoom?: number;
 }
 export type NitroPositionInput = Omit<Partial<NitroPosition>, "sheet"> & { sheet?: number | string };
+/** Host highlight item (phase 1: xlsx cell/range addresses; docx/pptx return dropped in phase 1). */
+export interface NitroHighlight {
+  id: string;
+  /** Cell or range address such as `"B11:B20"` or `"Sheet2!E14:G14"`. */
+  range: string;
+  /** Optional CSS colour (defaults to `--nx-highlight` token). */
+  color?: string;
+  /** Optional badge label rendered at the top-left corner of the highlight. */
+  label?: string;
+}
+export interface NitroHighlightDrop {
+  id: string;
+  reason: string;
+}
+export interface NitroHighlightsResult {
+  applied: string[];
+  dropped: NitroHighlightDrop[];
+}
+export interface NitroHighlightClickDetail {
+  id: string;
+  range: string;
+}
 /** Detail of `nitro-loadstart`. `bytes` is the package size (0 when a URL response has no content-length). */
 export interface NitroLoadStartDetail {
   name: string;
@@ -360,7 +454,44 @@ export interface NitroOpenOptions {
   position?: NitroPositionInput;
   /** Opt-in: focus the editor after load. Same as the `autofocus` attribute. */
   focus?: boolean;
+  /** URL sources only: headers added to every request (a function is called per request).
+   *  A throwing hook rejects the open with code `request_hook_failed` and the thrown error as `cause`. */
+  headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
+  /** URL sources only: replaces `fetch` for every request. */
+  fetch?: (url: string, init: RequestInit) => Promise<Response>;
 }
+/** One entry in the `el.commands` snapshot. */
+export interface NitroCommandEntry {
+  id: NitroCommandId | string;
+  label: string;
+  shortcut: string | null;
+  enabled: boolean;
+}
+
+/** Descriptor for a host-added ribbon command. */
+export interface NitroRibbonAddEntry {
+  /** Unique command id for this host button; fires as `nitro-command` detail.id. */
+  id: string;
+  /** Button label (text only; no HTML). */
+  label: string;
+  /** SVG path data for the button icon (the `d` attribute only; no HTML injection). */
+  icon?: string;
+  /** Tab name to place the button in (not yet routed; reserved for future use). */
+  tab?: string;
+  /** Group label (not yet routed; reserved for future use). */
+  group?: string;
+  /** When true the button is disabled in read-only mode. Default: true. */
+  editing?: boolean;
+}
+
+/** Ribbon configuration set on `el.ribbon`. */
+export interface NitroRibbonConfig {
+  /** Command ids to hide from the ribbon, menus, and shortcut dispatch. */
+  hide?: NitroCommandId[];
+  /** Host-added buttons appended at the end of the ribbon / embedded toolbar. */
+  add?: NitroRibbonAddEntry[];
+}
+
 /** Host-controlled link activation. Clicks include rendered text; shell-only actions may use "". */
 export interface NitroHyperlinkDetail { href: string; text: string; }
 /** Bubbles and is composed. Fires on hyperlink activation, never on load or ordinary selection.
@@ -374,6 +505,17 @@ export type NitroChangeEvent = CustomEvent<NitroChangeDetail>;
 export interface NitroModeDetail { readonly: boolean; }
 /** Bubbles and is composed. Fires after a live mode transition finishes, not on initial open or a redundant assignment. */
 export type NitroModeEvent = CustomEvent<NitroModeDetail>;
+/** Detail of `nitro-slideshow` (pptx): fired when a show starts and when it ends. `slide` is the zero-based slide
+ * showing at that moment (the starting slide, or the slide the editor is left on). `mode` and `fullscreenError`
+ * are on `start` only: `"overlay"` plus the refusal reason when the Fullscreen API was refused. */
+export interface NitroSlideShowDetail {
+  state: "start" | "end";
+  slide: number;
+  mode?: "fullscreen" | "overlay";
+  fullscreenError?: { code: string; message: string } | null;
+}
+/** Bubbles and is composed. */
+export type NitroSlideShowEvent = CustomEvent<NitroSlideShowDetail>;
 /** `nitro-save` detail: the saved package bytes (same bytes `save()` / `download()` resolve with). */
 export type NitroSaveEvent = CustomEvent<Uint8Array>;
 /** `nitro-copy` detail: the copied text (also written to the clipboard when available). */
@@ -391,6 +533,28 @@ export interface NitroFindDetail {
 }
 /** Fires after a `find-*` shell action updates the find state. */
 export type NitroFindEvent = CustomEvent<NitroFindDetail>;
+/** The rule a `nitro-validation` event is about (xlsx data validation, as read from the file). */
+export interface NitroValidationRule {
+  /** `list`, `whole`, `decimal`, `date`, `time`, `textLength` (or another OOXML type, which is never enforced). */
+  type: string;
+  /** `between` when the file omits it. */
+  operator: string;
+  formula1: string | null;
+  formula2: string | null;
+  allowBlank: boolean;
+  errorStyle: "stop" | "warning" | "information";
+}
+/** Detail of `nitro-validation` (Excel editor). `cell` is the A1 address on the active sheet and `value` the text that was entered.
+ * `blocked`: a Stop rule refused the entry and the alert was shown. `warned`: a Warning or Information rule raised its alert.
+ * `accepted`: the person confirmed a Warning or Information alert and the value was kept. */
+export interface NitroValidationDetail {
+  cell: string;
+  value: string;
+  rule: NitroValidationRule | null;
+  action: "blocked" | "warned" | "accepted";
+}
+/** Fires on the xlsx element, bubbling and composed, when an entry breaks a data-validation rule. */
+export type NitroValidationEvent = CustomEvent<NitroValidationDetail>;
 /** Emits nitro-hyperlink with NitroHyperlinkDetail. Stable data-testid selectors are
  * documented in the package README Host API section; renames/removals are breaking. */
 export class ShellViewerElement extends ViewerElement {
@@ -398,6 +562,10 @@ export class ShellViewerElement extends ViewerElement {
   saveAs(): Promise<NitroSaveResult>;
   /** Sets `data-theme` and the `--nx-*` variables on the element. A string attribute may also hold JSON tokens. */
   theme: NitroTheme | null;
+  /** Excel sheets (`gridlines="hide" | "show"` attribute): paint no gridlines, or force them on. View-only, never saved; the ribbon's Gridlines checkbox supersedes it. */
+  gridlines?: "show" | "hide";
+  /** Excel sheets (`headings="hide" | "show"` attribute): hide or force the row/column headings. View-only, never saved; the ribbon's Headings checkbox supersedes it. */
+  headings?: "show" | "hide";
   /** Word editor spelling: use this checker instead of the built-in dictionary. `spellcheck="false"` (attribute or `spellcheck = false`) disables squiggles and never loads the dictionary. */
   spellchecker?: NitroSpellchecker | null;
   /** Override the location of the lazily fetched en-US word list. */
@@ -433,13 +601,56 @@ export class ShellViewerElement extends ViewerElement {
    * No request to fonts.googleapis.com / fonts.gstatic.com is made when set.
    * Set before calling loadBuffer / loadFile / loadUrl. */
   fonts: FontEntry[] | null;
+  /** Replace active highlights (xlsx only in phase 1). Never marks the document dirty or modifies saved bytes. */
+  setHighlights(list: NitroHighlight[]): Promise<NitroHighlightsResult>;
+  /** Add or update highlights (xlsx only in phase 1). */
+  addHighlights(list: NitroHighlight[]): Promise<NitroHighlightsResult>;
+  /** Remove a highlight by id. */
+  removeHighlight(id: string): Promise<boolean>;
+  /** Clear all highlights. */
+  clearHighlights(): Promise<void>;
+  /** Return currently active highlights synchronously. */
+  getHighlights(): NitroHighlight[];
+  /** Switch sheet and scroll so the highlight range is visible without changing selection or focus. */
+  revealHighlight(id: string): Promise<boolean>;
+  /**
+   * Ribbon configuration (#590). Set before or after `loadBuffer`/`loadFile`/`loadUrl`.
+   * `hide` removes commands from the ribbon, menus, and shortcut dispatch.
+   * `add` injects host buttons at the end of the ribbon / embedded toolbar; they fire
+   * `nitro-command` and do not reach the built-in command registry.
+   */
+  ribbon: NitroRibbonConfig | null;
+  /**
+   * Run a registered command by id (#590). Returns `false` and logs valid ids when `id`
+   * is unknown. Fires a cancelable `nitro-command` event before dispatch; `preventDefault()`
+   * stops execution. Available after the first `loadBuffer`/`loadFile`/`loadUrl`.
+   */
+  execCommand(id: NitroCommandId | string): boolean;
+  /**
+   * Snapshot of all known commands with their current enabled state (#590).
+   * Includes built-in commands and any `ribbon.add` host commands.
+   * Available after the first `loadBuffer`/`loadFile`/`loadUrl`.
+   */
+  readonly commands: NitroCommandEntry[];
 }
 export class NitroXmlElement extends ShellViewerElement {}
 
 export function defineNitroXlsx(): void;
 export class NitroXlsxElement extends ShellViewerElement {}
 export function defineNitroPptx(): void;
-export class NitroPptxElement extends ShellViewerElement {}
+export class NitroPptxElement extends ShellViewerElement {
+  /**
+   * Present the deck full-screen, rendered by the same painter as the editor. `from` is a zero-based slide index
+   * (clamped, like `setPosition({ slide })`); omitted starts at the slide currently shown. Uses the Fullscreen API
+   * and falls back to a full-viewport overlay when the browser refuses (`data-slideshow="overlay"`).
+   * Keys: Right/Down/Space/PageDown/click next; Left/Up/PageUp back; Home/End; number + Enter; Esc exits on the
+   * slide being shown. F5 (from the beginning) and Shift+F5 (from the current slide) start it while the viewer
+   * has focus. Emits `nitro-slideshow` on start and end. Rejects with a `NitroError` (`no_document`, `no_slides`).
+   */
+  startSlideShow(opts?: { from?: number }): Promise<void>;
+  /** End the show started by `startSlideShow()` or F5; resolves when the editor is back. No-op when none is running. */
+  endSlideShow(): Promise<void>;
+}
 export function defineNitroDocx(): void;
 export class NitroDocxElement extends ShellViewerElement {
   /** Track Changes: while on, typing and deleting write `w:ins` / `w:del` for `reviewAuthor`. Emits `nitro-track-changes`. */
@@ -483,5 +694,7 @@ declare global {
     "nitro-save": NitroSaveEvent;
     "nitro-copy": NitroCopyEvent;
     "nitro-find": NitroFindEvent;
+    "nitro-validation": NitroValidationEvent;
+    "nitro-slideshow": NitroSlideShowEvent;
   }
 }

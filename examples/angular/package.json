@@ -1,0 +1,28 @@
+{
+  "name": "nitro-xml-angular-example",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "build": "ng build",
+    "preview": "node serve.mjs",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@angular/common": "^17.3.12",
+    "@angular/compiler": "^17.3.12",
+    "@angular/core": "^17.3.12",
+    "@angular/platform-browser": "^17.3.12",
+    "@nitro-xml/angular": "file:../../packages/nitro-xml-angular",
+    "nitro-xml": "file:../../packages/nitro-xml",
+    "rxjs": "^7.8.1",
+    "zone.js": "~0.14.10"
+  },
+  "devDependencies": {
+    "@angular-devkit/build-angular": "^17.3.11",
+    "@angular/cli": "^17.3.11",
+    "@angular/compiler-cli": "^17.3.12",
+    "@playwright/test": "^1.48.0",
+    "typescript": "~5.4.5"
+  }
+}

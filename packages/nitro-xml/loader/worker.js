@@ -74,11 +74,14 @@ throw e;
 }
 handle.setReadOnly(true);
 self._pendingEditorChrome = msg.readonly === false ? 1 : 0;
+// `er` is owed to an editable open even if another op unlocks the chrome first.
+self._erOwed = self._pendingEditorChrome;
 self.postMessage({type:"opened",byteLength:handle.byteLength,format:handle.documentFormat(),t:handle.t!==false});
 break;
 }
 case "host-mode": {
 self._pendingEditorChrome = 0;
+self._erOwed = 0;
 handle.setReadOnly(msg.readonly);
 if (!msg.readonly) handle.loadEditorChrome();
 self.postMessage({ type: "host-mode" });
@@ -169,6 +172,7 @@ self.postMessage({type:"apply-edit",result:handle.applyEdit(msg.spec||"")});
 break;
 case "dispose": {
 self._pendingEditorChrome = 0;
+self._erOwed = 0;
 _isDirty = false;
 if (handle) {
 try {

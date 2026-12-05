@@ -235,7 +235,18 @@ const pptxSlides = {
 };
 
 
-const view = (format) => [
+/** Indexed `colorId`s Excel's gridline colour picker writes (`view.gridcolor:<id>`). */
+export const GRID_COLORS = [
+  it("view.gridcolor:auto", "gridColor", "Automatic"),
+  it("view.gridcolor:8", "gridColor", "Black"),
+  it("view.gridcolor:23", "gridColor", "Gray"),
+  it("view.gridcolor:10", "gridColor", "Red"),
+  it("view.gridcolor:17", "gridColor", "Green"),
+  it("view.gridcolor:12", "gridColor", "Blue"),
+  it("view.gridcolor:20", "gridColor", "Purple"),
+];
+
+const view = (format, edit) => [
   ...(format === "pptx"
     ? [
         {
@@ -269,6 +280,18 @@ const view = (format) => [
       ...(format === "pptx" ? [{ i: "slides", l: "Slide pane", t: "Show or hide the slide pane", s: 1, p: 1 }] : []),
       { i: "diag", l: "Diagnostics", t: "Show or hide load diagnostics", o: "diagnostics-toggle", p: 1, d: 1 },
     ],
+    // Excel's View > Show checkboxes: per-sheet `showGridLines` / `showRowColHeaders` (cb: checkbox,
+    // vw: the data-* flag the engine's active tab carries when the box is cleared).
+    ...(format === "xlsx" && edit
+      ? {
+          rows: [
+            [it("view.gridlines", "", "Gridlines", "Show or hide the gridlines on this sheet", { cb: 1, vw: "vg" })],
+            [it("view.headings", "", "Headings", "Show or hide the row and column headings on this sheet", { cb: 1, vw: "vh" })],
+            [it("view.formulas", "", "Formulas", "Show formulas in cells instead of their values on this sheet", { cb: 1, vw: "vf", on1: 1 })],
+            [menu("gridColor", "Gridline color", GRID_COLORS, "Gridline color of this sheet")],
+          ],
+        }
+      : {}),
   },
   ...(format === "docx" ? [nav("Page")] : format === "pptx" ? [nav("Slide")] : []),
 ];
@@ -573,7 +596,7 @@ export function tabsFor(format, unit, edit) {
             }
           : viewOnly;
   if (format === "pptx") tabs["Slide Show"] = [slideShow];
-  tabs.View = view(format);
+  tabs.View = view(format, edit);
   // Give every control a stable key; groups normalise to { big, rows } lists.
   let n = 0;
   for (const [tab, groups] of Object.entries(tabs)) {

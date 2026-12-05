@@ -142,6 +142,7 @@ mod tests {
         let rows = AxisMetrics::new(16, 16, vec![]);
         let metrics = GridMetrics {
             zoom: 100.0,
+            headers: None,
             last_row: 10,
             last_col: 10,
             cols,

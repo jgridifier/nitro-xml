@@ -345,6 +345,8 @@ mod tests {
             frozen_rows: 0,
             frozen_cols: 0,
             zoom_pct: None,
+            gridlines: None,
+            headings: None,
         };
         let mut buf = CommandBuffer::new();
         let mut strings: Vec<String> = Vec::new();

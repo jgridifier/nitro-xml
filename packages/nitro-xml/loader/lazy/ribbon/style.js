@@ -310,6 +310,11 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .sb .wc{all:unset;box-sizing:border-box;cursor:pointer;padding:2px calc(var(--sp) * 0.75);border-radius:var(--r);font-variant-numeric:tabular-nums;color:var(--mut)}
 .sb .wc:hover{background:var(--hov);color:var(--fg)}
 .sb .wc:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.sb .nb{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:4px;cursor:pointer;padding:2px 6px;border-radius:3px;color:var(--mut)}
+.sb .nb:hover{background:var(--hov);color:var(--fg)}
+.sb .nb[aria-pressed=true]{background:color-mix(in srgb,var(--acc) 14%,transparent);color:var(--fg)}
+.sb .nb[disabled]{opacity:.5;cursor:default;pointer-events:none}
+.sb .nb:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
 /* Word Count dialog */
 .wcd-trap{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.35)}
 .wcd{background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh);padding:20px 24px;min-width:300px;max-width:380px}

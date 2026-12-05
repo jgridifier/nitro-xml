@@ -138,6 +138,20 @@ impl DocxEditor {
         .collect()
     }
 
+    /// `styleId` of the caret's paragraph; `Normal` when it has no explicit `w:pStyle` (Styles
+    /// gallery highlight, #928).
+    pub fn caret_style_id(&self) -> String {
+        self.session
+            .host
+            .blocks
+            .get(self.print.caret.block_index)
+            .and_then(|b| b.get("style"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Normal")
+            .to_owned()
+    }
+
     pub fn ribbon_html(&self) -> String {
         format!(
             "{}{}",

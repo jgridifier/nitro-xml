@@ -16,7 +16,7 @@ import { attachThumbDrag } from "./thumb-drag.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
-import { previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
+import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
 
 const APPS = {
   xlsx: { name: "Excel", tile: "X", unit: "Sheet", noun: "workbook", ext: ".xlsx,.xlsm,.xltx,.xltm" },
@@ -263,6 +263,8 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       b.disabled = dis;
       if (it.p) b.setAttribute("aria-pressed", String(on));
     }
+    // Word's Styles gallery follows the caret paragraph's style (#928); the Rust chrome carries it.
+    if (full && o.format === "docx") markCurrentStyle(root, byKey, q("[data-pstyle]")?.dataset.pstyle ?? null);
     for (const r of $$(".rd")) {
       r.textContent = r.dataset.r === "zoom" ? zoomTxt : tb.length > 1 ? `${at + 1} of ${tb.length}` : "";
       r.hidden = !r.textContent;

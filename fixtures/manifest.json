@@ -6283,6 +6283,25 @@
       "on_demand": false
     },
     {
+      "id": "gen-docx-review-kinds",
+      "format": "docx",
+      "path": "fixtures/generated/docx/review_kinds.docx",
+      "sha256": "faa37baf96bb5a8f7ffa67a89c3ebe1f3930bf64056ad9084c9fac12516afcb5",
+      "bytes": 2567,
+      "tier": "S",
+      "source": "generated",
+      "licence": "MIT",
+      "features": [
+        "generated",
+        "painter-fixture",
+        "tracked-changes",
+        "three-authors",
+        "nested-revisions"
+      ],
+      "redistributable": true,
+      "on_demand": false
+    },
+    {
       "id": "gen-docx-two-reviewers",
       "format": "docx",
       "path": "fixtures/generated/docx/review_two_reviewers.docx",

@@ -23,6 +23,9 @@ pub(crate) struct ChangeSite {
     pub end: usize,
 }
 
+/// Longest `text` excerpt a revision row carries (code points).
+const EXCERPT_CHARS: usize = 200;
+
 fn is_change(rev: &Value) -> bool {
     rev.get("kind").and_then(|k| k.as_str()).is_some()
 }
@@ -120,50 +123,85 @@ fn now_iso() -> String {
 }
 
 impl DocxState {
-    /// Tracked changes for the Reviewing Pane: one row per change with author, date, kind, the
-    /// affected text, the block to jump to and the reviewer colour.
+    /// Tracked changes for the Reviewing Pane and `getRevisions()`: one row per change, in document
+    /// order, with author, date, kind, an excerpt of the affected text, the block to jump to, the
+    /// reviewer colour and the change's code-point span (`start`..`end`) inside its paragraph.
+    /// Paragraph-mark revisions (`paragraphMark: true`, text `\u{b6}`) and paragraph formatting
+    /// changes (`paragraphChange`) are listed so Accept / Reject by id reaches every revision
+    /// Accept All does.
     pub(crate) fn review_changes_json(&self) -> Value {
         let blocks: &[Value] = match &self.edit {
             Some(e) => &e.session.host.blocks,
             None => &self.session.model.blocks,
         };
         let authors = nitro_xml_docx::review_markup::revision_authors(blocks);
+        let row = |rev: &Value, text: &str, bid: &str, pid: &str, start: usize, end: usize| {
+            let author = rev.get("author").and_then(|v| v.as_str()).unwrap_or("");
+            json!({
+                "id": rev.get("id").and_then(|v| v.as_str()).unwrap_or("0"),
+                "kind": rev.get("kind"),
+                "author": author,
+                "date": rev.get("date"),
+                "text": text,
+                "bid": bid,
+                "pid": pid,
+                "start": start,
+                "end": end,
+                "paragraphMark": false,
+                "color": nitro_xml_docx::review_markup::author_color(&authors, author),
+            })
+        };
         let mut rows: Vec<Value> = Vec::new();
         for block in blocks {
             let one = std::slice::from_ref(block);
             let bid = block.get("id").and_then(|v| v.as_str()).unwrap_or("");
             for p in nitro_xml_docx::review_markup::paragraph_refs(one) {
                 let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or(bid);
-                for run in p
+                let runs: &[Value] = p
                     .get("runs")
                     .and_then(|r| r.as_array())
-                    .into_iter()
-                    .flatten()
-                {
-                    let Some(rev) = run.get("revision") else {
-                        continue;
-                    };
-                    let id = rev.get("id").and_then(|v| v.as_str()).unwrap_or("0");
-                    let text = run.get("text").and_then(|t| t.as_str()).unwrap_or("");
-                    if let Some(last) = rows.last_mut() {
-                        if last["id"] == id && last["pid"] == pid {
-                            let t = format!("{}{}", last["text"].as_str().unwrap_or(""), text);
-                            last["text"] = json!(t);
-                            continue;
-                        }
-                    }
-                    let author = rev.get("author").and_then(|v| v.as_str()).unwrap_or("");
-                    rows.push(json!({
-                        "id": id,
-                        "kind": rev.get("kind"),
-                        "author": author,
-                        "date": rev.get("date"),
-                        "text": text,
-                        "bid": bid,
-                        "pid": pid,
-                        "color": nitro_xml_docx::review_markup::author_color(&authors, author),
-                    }));
+                    .map_or(&[], |a| a.as_slice());
+                if let Some(rev) = p.get("formatRevision").filter(|r| is_change(r)) {
+                    let all: String = runs
+                        .iter()
+                        .filter_map(|r| r.get("text").and_then(|t| t.as_str()))
+                        .collect();
+                    rows.push(row(rev, &all, bid, pid, 0, all.chars().count()));
                 }
+                let mut off = 0usize;
+                for run in runs {
+                    let text = run.get("text").and_then(|t| t.as_str()).unwrap_or("");
+                    let len = text.chars().count();
+                    for rev in [run.get("revision"), run.get("formatRevision")]
+                        .into_iter()
+                        .flatten()
+                        .filter(|r| is_change(r))
+                    {
+                        let id = rev.get("id").and_then(|v| v.as_str()).unwrap_or("0");
+                        if let Some(last) = rows.last_mut() {
+                            if last["id"] == id && last["pid"] == pid && last["end"] == off {
+                                let t = format!("{}{}", last["text"].as_str().unwrap_or(""), text);
+                                last["text"] = json!(t);
+                                last["end"] = json!(off + len);
+                                continue;
+                            }
+                        }
+                        rows.push(row(rev, text, bid, pid, off, off + len));
+                    }
+                    off += len;
+                }
+                if let Some(rev) = p.get("markRevision").filter(|r| is_change(r)) {
+                    let mut r = row(rev, "\u{b6}", bid, pid, off, off);
+                    r["paragraphMark"] = json!(true);
+                    rows.push(r);
+                }
+            }
+        }
+        for r in &mut rows {
+            let t = r["text"].as_str().unwrap_or("");
+            if t.chars().count() > EXCERPT_CHARS {
+                let cut: String = t.chars().take(EXCERPT_CHARS).collect();
+                r["text"] = json!(format!("{cut}\u{2026}"));
             }
         }
         json!(rows)
@@ -277,6 +315,50 @@ impl DocxState {
             }
         }
         None
+    }
+
+    /// Validate a host `acceptRevision` / `rejectRevision` / `acceptAll` / `rejectAll` before it runs
+    /// and name the chrome command that performs it. Errors are `(NitroError code, message)`:
+    /// `revision_not_found`, `no_revisions`, `revision_unresolvable` (a paragraph-mark revision that
+    /// cannot be saved faithfully, e.g. at a table boundary).
+    pub(crate) fn review_precheck(
+        &mut self,
+        accept: bool,
+        id: Option<&str>,
+    ) -> Result<String, (&'static str, String)> {
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or(("open_failed", "no edit session".to_owned()))?;
+        let (ids, cmd) = match id {
+            Some(id) => {
+                let ids = revisions::linked_revision_ids(&edit.session.host.blocks, id);
+                if !revisions::has_revision(&edit.session.host.blocks, id) {
+                    return Err((
+                        "revision_not_found",
+                        format!("No revision with id {id} was found."),
+                    ));
+                }
+                let verb = if accept { "accept" } else { "reject" };
+                (ids, format!("review.{verb}-id={id}"))
+            }
+            None => {
+                let mut ids = revisions::all_revision_ids(&edit.session.host.blocks);
+                if ids.is_empty() {
+                    return Err((
+                        "no_revisions",
+                        "The document has no tracked changes.".into(),
+                    ));
+                }
+                ids.push(nitro_xml_docx::write::revisions::ALL_REVISIONS.to_owned());
+                let verb = if accept { "accept" } else { "reject" };
+                (ids, format!("review.{verb}-all"))
+            }
+        };
+        match revisions::resolution_blocker(&mut edit.session.host, &ids, accept) {
+            Some(why) => Err(("revision_unresolvable", why)),
+            None => Ok(cmd),
+        }
     }
 
     fn run_core(&mut self, command: &str, args: Value) -> Result<OfficeEffect, String> {
@@ -932,5 +1014,241 @@ mod tracked_tests {
             blocks
         );
         assert_eq!(mark_of(&state, 1), (String::new(), String::new()));
+    }
+}
+
+/// Accept / Reject of every revision kind, saved and reopened (#628). Fixture
+/// `review_kinds.docx`: Ann inserts "added " (id 1), Ben deletes "removed " (2) and inserts
+/// "swapped " (3) right after it, Ann's insertion "gone " that Ben deleted (4 > 5, nested), Cy's bold
+/// (6) and centred (8) formatting, and Ann's inserted paragraph mark (7) between "Split one" and
+/// "Split two".
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn open() -> (DocxState, Vec<u8>) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/review_kinds.docx");
+        let bytes = std::fs::read(path).expect("review_kinds fixture");
+        let mut state = DocxState::open(&bytes).expect("open");
+        state.ensure_edit(&bytes).expect("edit");
+        (state, bytes)
+    }
+
+    /// Resolve `cmds`, save, and return the saved document.xml with the reopened state.
+    fn resolved(cmds: &[&str]) -> (String, DocxState) {
+        let (mut state, bytes) = open();
+        for c in cmds {
+            state
+                .dispatch_chrome(c)
+                .unwrap_or_else(|e| panic!("{c}: {e}"));
+        }
+        let saved = state.save_bytes(&bytes).expect("save");
+        let xml = nitro_xml_docx::read_package(&saved)
+            .expect("reopen package")
+            .model
+            .source_document_xml
+            .unwrap_or_default();
+        (xml, DocxState::open(&saved).expect("reopen"))
+    }
+
+    fn ids(state: &DocxState) -> Vec<String> {
+        state
+            .review_changes_json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    fn element_of(xml: &str, id: &str) -> Option<String> {
+        let at = xml.find(&format!("w:id=\"{id}\""))?;
+        let open = xml[..at].rfind('<')?;
+        let name = xml[open + 1..].split([' ', '>', '/']).next()?;
+        let close = format!("</{name}>");
+        let end = xml[open..]
+            .find(&close)
+            .map(|e| open + e + close.len())
+            .or_else(|| xml[open..].find("/>").map(|e| open + e + 2))?;
+        Some(xml[open..end].to_owned())
+    }
+
+    /// An element with its attributes in a fixed order: saving may reorder them, never change them.
+    fn canon(el: Option<String>) -> Option<String> {
+        let el = el?;
+        let (head, rest) = el.split_once('>')?;
+        let mut parts: Vec<&str> = head.split(' ').collect();
+        let name = parts.remove(0);
+        parts.sort_unstable();
+        Some(format!("{name} {}>{rest}", parts.join(" ")))
+    }
+
+    #[test]
+    fn catches_revisions_listed_out_of_order_without_stable_per_author_colours() {
+        // Catches: getRevisions() rows out of document order, a paragraph-mark or paragraph-format change missing from the list, or two authors sharing a colour (or one author changing colour after a save and reopen).
+        let (state, bytes) = open();
+        assert_eq!(ids(&state), ["1", "2", "3", "6", "7", "8"]);
+        let rows = state.review_changes_json();
+        let rows = rows.as_array().unwrap();
+        let kinds: Vec<&str> = rows.iter().map(|r| r["kind"].as_str().unwrap()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "insert",
+                "delete",
+                "insert",
+                "formatChange",
+                "insert",
+                "paragraphChange"
+            ]
+        );
+        assert_eq!(rows[4]["paragraphMark"], true);
+        assert!(rows[..4].iter().all(|r| r["paragraphMark"] == false));
+        assert_eq!(
+            (rows[0]["start"].as_u64(), rows[0]["end"].as_u64()),
+            (Some(6), Some(12))
+        );
+        let colour = |who: &str| rows.iter().find(|r| r["author"] == who).unwrap()["color"].clone();
+        let all: BTreeSet<String> = ["Ann", "Ben", "Cy"]
+            .iter()
+            .map(|a| colour(a).as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(all.len(), 3, "three authors, three colours");
+        assert_eq!(
+            rows[1]["color"], rows[2]["color"],
+            "one author keeps one colour"
+        );
+        let saved = state.save_bytes(&bytes).unwrap();
+        let again = DocxState::open(&saved).unwrap();
+        assert_eq!(again.review_changes_json(), state.review_changes_json());
+    }
+
+    #[test]
+    fn catches_accept_or_reject_of_one_kind_writing_what_word_would_not() {
+        // Catches: accept ins not unwrapping, accept del not removing, reject ins not removing, reject del not reviving the text as a normal w:t run, or any resolution touching another reviewer's markup.
+        let (xml0, _) = resolved(&[]);
+        // Accept insertion: text stays, wrapper gone, every other revision byte-identical.
+        let (x, st) = resolved(&["review.accept-id=1"]);
+        assert!(x.contains("added ") && element_of(&x, "1").is_none());
+        assert_eq!(ids(&st), ["2", "3", "6", "7", "8"]);
+        for other in ["2", "3", "6", "8"] {
+            assert_eq!(
+                canon(element_of(&x, other)),
+                canon(element_of(&xml0, other)),
+                "revision {other} changed"
+            );
+        }
+        // Reject insertion: text and wrapper go.
+        let (x, _) = resolved(&["review.reject-id=1"]);
+        assert!(!x.contains("added ") && element_of(&x, "1").is_none());
+        // Accept deletion: text and wrapper go. Reject deletion: text lives again as w:t.
+        let (x, _) = resolved(&["review.accept-id=2"]);
+        assert!(!x.contains("removed ") && element_of(&x, "2").is_none());
+        let (x, _) = resolved(&["review.reject-id=2"]);
+        assert!(
+            x.contains("removed ") && !x.contains("delText xml:space=\"preserve\">removed"),
+            "{x}"
+        );
+        assert!(element_of(&x, "2").is_none());
+        // Adjacent: del 2 and ins 3 side by side resolve independently, in either order.
+        let (x, st) = resolved(&["review.accept-id=3", "review.accept-id=2"]);
+        assert!(x.contains("swapped ") && !x.contains("removed "));
+        assert_eq!(ids(&st), ["1", "6", "7", "8"]);
+        let (x, _) = resolved(&["review.reject-id=3", "review.reject-id=2"]);
+        assert!(!x.contains("swapped ") && x.contains("removed "));
+        // Multiple authors: resolving all of Ben's changes leaves Ann's and Cy's alone.
+        let (x, st) = resolved(&["review.reject-id=2", "review.accept-id=3"]);
+        assert_eq!(ids(&st), ["1", "6", "7", "8"]);
+        assert_eq!(canon(element_of(&x, "1")), canon(element_of(&xml0, "1")));
+    }
+
+    #[test]
+    fn catches_formatting_and_paragraph_mark_revisions_resolving_wrongly_or_corrupting() {
+        // Catches: a formatting change resolved by the wrong direction, a rejected inserted paragraph mark leaving two paragraphs (or an accepted one merging them), or a paragraph-mark revision in a table / last paragraph corrupting the file instead of being refused.
+        let (x, _) = resolved(&["review.accept-id=6", "review.accept-id=8"]);
+        assert!(element_of(&x, "6").is_none() && element_of(&x, "8").is_none());
+        assert!(x.contains("<w:b/>") && x.contains("w:jc w:val=\"center\""));
+        let (x, _) = resolved(&["review.reject-id=6", "review.reject-id=8"]);
+        assert!(element_of(&x, "6").is_none() && element_of(&x, "8").is_none());
+        assert!(
+            !x.contains("<w:b/>") && !x.contains("w:jc w:val=\"center\""),
+            "{x}"
+        );
+        let (x, st) = resolved(&["review.accept-id=7"]);
+        assert!(
+            x.contains("Split one") && x.contains("Split two") && element_of(&x, "7").is_none()
+        );
+        assert_eq!(
+            st.session.model.blocks.len(),
+            5,
+            "accepting an inserted mark keeps the break"
+        );
+        let (x, st) = resolved(&["review.reject-id=7"]);
+        assert_eq!(
+            st.session.model.blocks.len(),
+            4,
+            "rejecting it joins the two paragraphs"
+        );
+        assert!(x.contains("Split one") && x.contains("Split two"));
+        // Unknown ids are refused by the host check with a code, never a silent no-op.
+        let (mut state, _) = open();
+        assert_eq!(
+            state.review_precheck(true, Some("99")).unwrap_err().0,
+            "revision_not_found"
+        );
+        assert_eq!(
+            state.review_precheck(false, Some("7")).unwrap(),
+            "review.reject-id=7"
+        );
+    }
+
+    #[test]
+    fn catches_accept_all_or_reject_all_leaving_markup_nested_text_or_extra_undo_steps() {
+        // Catches: Accept All / Reject All skipping the nested w:ins > w:del the model does not list, leaving any revision element behind, duplicating a w:id, or taking more than one undo step; and the host check passing when the document has no changes.
+        for (cmd, accept) in [("review.accept-all", true), ("review.reject-all", false)] {
+            let (mut state, bytes) = open();
+            let before = state.edit.as_ref().unwrap().session.history.done().len();
+            state.dispatch_chrome(cmd).unwrap();
+            assert_eq!(
+                state.edit.as_ref().unwrap().session.history.done().len(),
+                before + 1
+            );
+            let saved = state.save_bytes(&bytes).unwrap();
+            let xml = nitro_xml_docx::read_package(&saved)
+                .unwrap()
+                .model
+                .source_document_xml
+                .unwrap();
+            for left in [
+                "<w:ins ",
+                "<w:del ",
+                "<w:ins>",
+                "<w:del>",
+                "rPrChange",
+                "pPrChange",
+                "gone ",
+            ] {
+                assert!(!xml.contains(left), "{cmd} left {left}: {xml}");
+            }
+            assert_eq!(xml.contains("added "), accept);
+            assert_eq!(xml.contains("removed "), !accept);
+            assert!(DocxState::open(&saved)
+                .unwrap()
+                .review_changes_json()
+                .as_array()
+                .unwrap()
+                .is_empty());
+            state.dispatch_chrome("edit.undo").unwrap();
+            assert_eq!(ids(&state).len(), 6, "one undo restores every change");
+            // Nothing left to resolve: refused with a code.
+            let mut clean = DocxState::open(&saved).unwrap();
+            clean.ensure_edit(&saved).unwrap();
+            assert_eq!(
+                clean.review_precheck(accept, None).unwrap_err().0,
+                "no_revisions"
+            );
+        }
     }
 }

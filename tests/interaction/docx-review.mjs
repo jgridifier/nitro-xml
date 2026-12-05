@@ -98,7 +98,14 @@ try {
 		);
 	const tab = (name) => page.locator(`[role=tab][data-t="${name}"]`).click();
 	const cmd = async (id) => {
-		await page.locator(`button.rb[data-testid="ribbon-command-${id}"]`).click();
+		const direct = page.locator(`button.rb[data-testid="ribbon-command-${id}"]`);
+		if (await direct.count()) await direct.click();
+		else {
+			// Accept All / Reject All live in the split menu beside Accept / Reject.
+			const verb = id.startsWith('review.accept') ? 'accept' : 'reject';
+			await page.locator(`button.rb[data-testid="ribbon-command-${verb}-options"]`).click();
+			await page.locator(`[role=menuitem][data-testid="ribbon-command-${id}"]`).click();
+		}
 		await page.waitForTimeout(500);
 	};
 
@@ -126,7 +133,7 @@ try {
 	// 2. Review tab + views.
 	await tab('Review');
 	await page.waitForTimeout(200);
-	check(await page.locator('button.rb[data-testid="ribbon-command-review.accept-all"]').count() > 0, 'Review tab has no Accept All');
+	check(await page.locator('button.rb[data-testid="ribbon-command-accept-options"]').count() > 0, 'Review tab has no Accept split menu (this / all)');
 	await cmd('review.view-final');
 	p = await painted();
 	check(p.struck.length === 0 && p.underlined.length < allUnderlined, 'No Markup still paints markup');

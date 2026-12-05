@@ -205,7 +205,7 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `rs/crates/nitro-xml-docx/src/field_runs.rs` | `src/core/docx/field-runs.ts`, `field-flags.ts` @ e66aaec | Complex field result metadata and flags. |
 | `rs/crates/nitro-xml-docx/src/comments.rs` | `src/core/docx/comments.ts` @ e66aaec | comments.xml / commentsExtended.xml. |
 | `rs/crates/nitro-xml-docx/src/edit/revisions.rs` | `src/core/docx/revision-commands.ts` @ e66aaec | Model-level accept/reject (one/all) on `DocxHost` for edit/undo parity (#82). |
-| `rs/crates/nitro-xml-docx/src/edit/restore_format.rs` | `src/core/docx/restore-run-format.ts`, `restore-paragraph-format.ts` @ e66aaec | Reject formatting revisions via snapshot XML on the edit host (#82). |
+| `rs/crates/nitro-xml-docx/src/edit/restore_format.rs` | `src/core/docx/restore-run-format.ts`, `restore-paragraph-format.ts` @ e66aaec | Reject formatting revisions via snapshot XML on the edit host (#82). Snapshots are parsed inside a wrapper that declares the `w`/`r`/`m`/`mc` prefixes `serialize_element` writes undeclared, so rejecting a formatting change no longer fails with `undeclared element prefix` (#628). |
 | `rs/crates/nitro-xml-docx/src/edit/comments.rs` | `src/core/docx/ui/comment-commands.ts` (list ops) @ e66aaec | Model-level add/reply/resolve/delete; PM `addComment` replaced with run `commentIds` (#82). |
 | `rs/crates/nitro-xml-docx/src/warnings.rs` | `src/core/docx/parse-warnings.ts`, `parse.ts`, `diagram-document.ts` @ e66aaec | Document and model warning assembly; diagram warning text. Part of #30 scans borrowed body/extra block groups. |
 | `rs/crates/nitro-xml-docx/src/tab_stops.rs` | `src/core/docx/tab-stops.ts` @ e66aaec | `w:pPr/w:tabs` parse for direct paragraph properties. |

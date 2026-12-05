@@ -42,7 +42,7 @@ test("NitroViewer forwards highlight handle methods and onHighlightClick events"
     forwardRef: (fn) => fn,
     useRef: (value) => ({ current: refCount++ === 0 ? { replaceChildren() {} } : value }),
     useEffect: (fn) => {
-      cleanup = fn();
+      const ret = fn(); if (typeof ret === "function") cleanup = ret; // later effects (ribbon sync) return nothing
     },
     useImperativeHandle: (_, fn) => {
       handle = fn();

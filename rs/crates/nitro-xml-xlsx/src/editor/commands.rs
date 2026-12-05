@@ -291,6 +291,12 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "Sort Z to A",
             );
         }
+        "cells.insert-shift-down"
+        | "cells.insert-shift-right"
+        | "cells.delete-shift-up"
+        | "cells.delete-shift-left" => {
+            return shift_cells_op(id, target);
+        }
         "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left" => {
             return fill_op(id, target);
         }
@@ -505,6 +511,23 @@ fn shift_op(id: &str, target: &SelectionTarget) -> MappedCommand {
     op(
         cmd,
         json!({ "sheet": target.sheet, "at": at, "count": count }),
+        true,
+        label,
+    )
+}
+
+/// Insert or delete the selected cells and shift their neighbours (Excel's Insert / Delete dialog on a
+/// cell range). The id names the direction: `cells.insert-shift-down`, `cells.delete-shift-left`, ...
+fn shift_cells_op(id: &str, target: &SelectionTarget) -> MappedCommand {
+    let (cmd, label) = if id.starts_with("cells.insert") {
+        ("insertCells", "Insert Cells")
+    } else {
+        ("deleteCells", "Delete Cells")
+    };
+    let shift = id.rsplit('-').next().unwrap_or_default();
+    op(
+        cmd,
+        json!({ "sheet": target.sheet, "range": target.range, "shift": shift }),
         true,
         label,
     )

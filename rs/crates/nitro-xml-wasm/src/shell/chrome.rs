@@ -22,6 +22,8 @@ fn esc(s: &str) -> String {
 
 /// Hotkey table embedded in chrome (`data-hk`). Loader matches keydown against it.
 const HOTKEYS: &str = "mf:find-open|mc:copy|m=:zoom-in|m+:zoom-in|m-:zoom-out|Escape:find-close|qEnter:find-next|qSEnter:find-prev|qEscape:find-close";
+/// The same table without Ctrl+Plus / Ctrl+Minus: an editable workbook gives them to Insert / Delete Cells (#728), as Excel does.
+const HOTKEYS_NO_ZOOM_KEYS: &str = "mf:find-open|mc:copy|m=:zoom-in|Escape:find-close|qEnter:find-next|qSEnter:find-prev|qEscape:find-close";
 /// Pptx and docx bind arrow/page keys to page navigation (xlsx keeps arrows for the grid).
 const PPTX_NAV: &str = "|ArrowRight:nav-next|ArrowLeft:nav-prev|PageDown:nav-next|PageUp:nav-prev";
 
@@ -70,7 +72,8 @@ pub fn chrome_rest_html(state: &ShellState, editor: &EditorChrome) -> String {
     // selected shape (with none selected they still turn the slide); page keys always turn pages.
     let arrows =
         !(matches!(state.format, FormatKind::Docx | FormatKind::Pptx) && !editor.read_only());
-    let shell = chrome_html_with(state, arrows);
+    let zoom_keys = !(state.format == FormatKind::Xlsx && !editor.read_only());
+    let shell = chrome_html_with(state, arrows, zoom_keys);
     format!("{ribbon}{shell}{overlay}")
 }
 
@@ -83,19 +86,24 @@ pub fn combined_chrome_html(state: &ShellState, editor: &EditorChrome) -> String
 /// Full chrome fragment (toolbar, find, tabs, diagnostics) for the loader host.
 #[cfg(test)]
 pub fn chrome_html(state: &ShellState) -> String {
-    chrome_html_with(state, true)
+    chrome_html_with(state, true, true)
 }
 
-fn chrome_html_with(state: &ShellState, arrows_navigate: bool) -> String {
+fn chrome_html_with(state: &ShellState, arrows_navigate: bool, zoom_keys: bool) -> String {
+    let hotkeys = if zoom_keys {
+        HOTKEYS
+    } else {
+        HOTKEYS_NO_ZOOM_KEYS
+    };
     let hk = if state.format == FormatKind::Pptx || state.format == FormatKind::Docx {
         let nav = if arrows_navigate {
             PPTX_NAV
         } else {
             "|PageDown:nav-next|PageUp:nav-prev"
         };
-        format!("{HOTKEYS}{nav}")
+        format!("{hotkeys}{nav}")
     } else {
-        HOTKEYS.to_owned()
+        hotkeys.to_owned()
     };
     let zoom = state.zoom_pct.round().clamp(10.0, 400.0) as i32;
     let find_hidden = if state.find.open { "" } else { " hidden" };

@@ -13,8 +13,8 @@ use std::sync::Mutex;
 use crate::address::{format_address, format_range};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_fill_commands,
-    register_filter_commands, register_merge_commands, register_shift_commands,
-    register_sort_commands, register_structure_commands, XlsxHost,
+    register_filter_commands, register_merge_commands, register_shift_cells_commands,
+    register_shift_commands, register_sort_commands, register_structure_commands, XlsxHost,
 };
 use crate::model::CellAddress;
 use crate::validation::{self, Verdict};
@@ -74,6 +74,7 @@ impl EditorSession {
         register_sort_commands(&mut registry);
         register_structure_commands(&mut registry);
         register_shift_commands(&mut registry);
+        register_shift_cells_commands(&mut registry);
         register_merge_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
@@ -837,6 +838,56 @@ mod tests {
             num(c1),
             "undo restores the inserted state"
         );
+    }
+
+    #[test]
+    fn insert_and_delete_cells_shift_only_the_range_columns_undo_in_one_step_and_survive_save() {
+        // Catches: Insert/Delete Cells (shift down/up) moving the neighbouring columns, taking more than one undo step, or not surviving a save and reopen.
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        session.host_mut().load_carried(&bytes).expect("carried");
+        let at = |s: &EditorSession, r: u32, c: u32| s.input_text(0, r, c);
+        let (a1, a2, b1, b2) = (
+            at(&session, 0, 0),
+            at(&session, 1, 0),
+            at(&session, 0, 1),
+            at(&session, 1, 1),
+        );
+        let steps = |s: &EditorSession| s.session.history.done().len();
+        let target = SelectionTarget {
+            sheet: 0,
+            row: 0,
+            col: 0,
+            range: "A1".into(),
+        };
+        let before = steps(&session);
+        session
+            .dispatch_chrome("cells.insert-shift-down", &target)
+            .expect("insert");
+        assert_eq!(steps(&session), before + 1, "one undo step");
+        assert_eq!(at(&session, 0, 0), "");
+        assert_eq!(at(&session, 1, 0), a1);
+        assert_eq!(at(&session, 2, 0), a2);
+        assert_eq!(
+            (at(&session, 0, 1), at(&session, 1, 1)),
+            (b1.clone(), b2.clone()),
+            "column B stays"
+        );
+        let reopened = EditorSession::open(&session.save(&bytes).expect("save")).expect("reopen");
+        assert_eq!(
+            at(&reopened, 1, 0),
+            a1,
+            "the shift survives save and reopen"
+        );
+        assert_eq!(at(&reopened, 0, 1), b1);
+        session
+            .dispatch_chrome("cells.delete-shift-up", &target)
+            .expect("delete");
+        assert_eq!(at(&session, 0, 0), a1);
+        assert_eq!(steps(&session), before + 2);
+        session.dispatch_chrome("edit.undo", &target).expect("undo");
+        assert_eq!(at(&session, 0, 0), "", "one undo reverts the whole delete");
+        assert_eq!(at(&session, 1, 0), a1);
     }
 
     #[test]

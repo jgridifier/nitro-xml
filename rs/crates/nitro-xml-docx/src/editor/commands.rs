@@ -33,6 +33,7 @@ use crate::edit::table::{
     delete_table, delete_table_column, delete_table_row, insert_table, insert_table_column,
     insert_table_row, set_table_cell_text,
 };
+use crate::paragraph_style_defined;
 
 /// Plain text written into the first cell by `table.cell-text`.
 const CELL_TEXT: &str = "Nitro cell";
@@ -120,6 +121,7 @@ pub const DOCX_EDITOR_COMMANDS: &[CommandMeta] = &[
     word_cmd!("style-heading-1", "Heading 1", None, true),
     word_cmd!("style-heading-2", "Heading 2", None, true),
     word_cmd!("style-heading-3", "Heading 3", None, true),
+    word_cmd!("style-apply", "Apply Style", None, true),
     word_cmd!("insert.page-break", "Page Break", None, true),
     word_cmd!("insert.table", "Table", None, true),
     word_cmd!("insert.picture", "Picture", None, true),
@@ -879,6 +881,36 @@ impl DocxCommandSurface {
                         insert_table(h, at, 2, 2)?;
                         Ok(())
                     },
+                )?;
+                schedule_relayout(print_edit);
+                Ok(())
+            }
+            "style-apply" => {
+                // Quick-style gallery (#928): the id comes from the gallery item's `styleId`.
+                let style_id = args
+                    .get("styleId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| EditError::invalid_script("style-apply needs a styleId"))?;
+                if !paragraph_style_defined(session.host.paragraph_styles.as_ref(), style_id) {
+                    return Err(EditError::invalid_script(format!(
+                        "paragraph style \"{style_id}\" is not defined in this document"
+                    )));
+                }
+                let current = session
+                    .host
+                    .paragraph(caret_block)
+                    .ok()
+                    .and_then(|block| block.get("style").and_then(|v| v.as_str()))
+                    .map(str::to_owned);
+                if current.as_deref() == Some(style_id) {
+                    return Ok(());
+                }
+                session.run(
+                    format!("style {style_id}"),
+                    ChangeKind::Format,
+                    vec![EditScope::Workbook],
+                    |h| set_paragraph_style(h, caret_block, style_id),
                 )?;
                 schedule_relayout(print_edit);
                 Ok(())

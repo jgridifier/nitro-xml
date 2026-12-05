@@ -233,16 +233,13 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       await el._ao();
       if (opts.position && el.setPosition) await el.setPosition(opts.position);
     } finally { el._openingPosition = false; }
-    (globalThis.requestAnimationFrame || setTimeout)(() => el._fit());
+    (globalThis.requestAnimationFrame || setTimeout)(() => el._fit(el._rzo));
     el._tick();
     el._clr();
     if (opts.focus || el.autofocus) el._v?.focus();
     // Milestones follow the first paint; loadBuffer itself resolves as soon as the document is open.
     void ready(el, d, ev)
       .then((current) => {
-        // A size change that landed while the document opened, or a surface size the fit needs (pptx), is
-        // reported once the first paint is out: a newly opened document starts without the viewer's size.
-        if (current && (el._rz || el._rzo)) { el._rz = 0; el._fit(); }
         return current && loaded(el, d, ev);
       })
       .catch((e) => { if (d === el._d) el._fail(e); });

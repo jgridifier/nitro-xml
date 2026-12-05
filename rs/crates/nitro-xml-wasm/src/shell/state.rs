@@ -235,6 +235,12 @@ impl ShellState {
         self.touch_chrome_rest();
     }
 
+    /// Set an already-percent value, bypassing the factor heuristic of `set_zoom`.
+    pub fn set_zoom_exact(&mut self, pct: f64) {
+        self.zoom_pct = pct.clamp(10.0, 400.0);
+        self.touch_chrome_rest();
+    }
+
     pub fn zoom_in(&mut self) {
         self.set_zoom(self.zoom_pct + 10.0);
     }

@@ -8,7 +8,8 @@ export class NitroPptxElement extends ShellViewerElement {
   _ok(n) {
     return !!n && P.test(n);
   }
-  // The fit and the centring need the surface size as soon as a deck has painted (see lazy/load-url.js).
+  // The fit and the centring need the surface size from the first frame: `_fit` is forced after open
+  // (see lazy/load-url.js) because a deck opened into an unchanged canvas would get no resize.
   get _rzo() {
     return true;
   }
@@ -18,7 +19,7 @@ export class NitroPptxElement extends ShellViewerElement {
     return (s || this._c).getBoundingClientRect();
   }
   _css() {
-    return super._css() + ".dom{display:flex;overflow:auto}.v{background:var(--nx-canvas,#e6e6e6)}canvas{background:transparent}";
+    return super._css() + ".dom{display:flex;overflow:auto}.v{background:var(--nx-canvas,#e6e6e6)}canvas{visibility:hidden}";
   }
   async _ao() {
     if (!this._readonly) (await import("./lazy/pptx-caret.js")).attach(this);

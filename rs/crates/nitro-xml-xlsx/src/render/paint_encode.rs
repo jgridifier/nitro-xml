@@ -30,6 +30,7 @@ pub(crate) struct ChromeKeys {
     pub aria_multiselectable: u32,
     pub aria_label: u32,
     pub aria_live: u32,
+    pub clip_path: u32,
 }
 
 impl ChromeKeys {
@@ -57,6 +58,7 @@ impl ChromeKeys {
             aria_multiselectable: intern.intern("aria-multiselectable"),
             aria_label: intern.intern("aria-label"),
             aria_live: intern.intern("aria-live"),
+            clip_path: intern.intern("clipPath"),
         }
     }
 }

@@ -10,14 +10,34 @@ import { CSS } from "./style.js";
 const svg = (i) => `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[i] || ""}</svg>`;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
 
-/** Mount (on=true) or remove (on=false) the embedded toolbar on a shell host element. */
-export function setMode(host, on) {
-  const cur = host._emb;
-  if (!on) return cur && cur.destroy();
+/**
+ * Apply the host's `mode` attribute: mount the embedded toolbar, mount the view bar (lazy/view/), or remove
+ * whichever is active. Whatever is mounted registers itself as `host._emb` with a `k` (its mode) and `destroy()`.
+ */
+export async function setMode(host, mode) {
+  if (typeof mode === "boolean") mode = mode ? "embedded" : "full";
+  let cur = host._emb;
+  if (cur && cur.k !== mode) cur.destroy();
+  if (mode === "view") return import("../view/index.js").then((m) => m.setView(host)).catch((e) => host._emitError(e));
+  cur = host._emb;
+  const on = mode === "embedded";
+  if (!on) return;
   if (cur) return;
   const spec = MANIFEST[host.localName.replace("nitro-", "")];
   if (!spec || !host._ch) return;
   host._emb = build(host, spec);
+  // Sync any ribbon.hide / ribbon.add set before mount.
+  if (host._ribbonCfg) host._emb.syncRibbon(host);
+}
+
+/** Called by ribbon setter to sync hide/add on the live embedded toolbar. */
+export function syncEmbeddedRibbon(host) {
+  if (host._emb) host._emb.syncRibbon(host);
+}
+
+/** Back-compat alias for syncEmbeddedRibbon. */
+export function addEmbeddedHostBtns(host) {
+  syncEmbeddedRibbon(host);
 }
 
 function build(host, spec) {
@@ -54,6 +74,8 @@ function build(host, spec) {
 
   const els = [...bar.querySelectorAll(".nx-b:not(.nx-mb)")];
   const groups = [...bar.querySelectorAll(".nx-g")];
+  const viewGrp = groups[groups.length - 1] || null;
+  let hostGrp = null;
   const more = bar.querySelector(".nx-more");
   const mb = bar.querySelector(".nx-mb");
   const pop = bar.querySelector(".nx-pop");
@@ -62,10 +84,11 @@ function build(host, spec) {
   const tabs = () => [...chrome.querySelectorAll(".t button")];
   const mirror = (it) => (it.c ? q(`[data-a="cmd"][data-g="${it.c}"]`) : null);
 
-  function sync() {
+  function sync(forceLayout) {
     const tb = tabs();
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     const findOpen = !!q(".f") && !q(".f").hidden;
+    const hide = host._ribbonCfg && host._ribbonCfg.hide;
     btns.forEach((it, k) => {
       const el = els[k];
       let on = true;
@@ -73,7 +96,7 @@ function build(host, spec) {
       let pressed = null;
       if (it.c) {
         const m = it.u ? q(".rb") : mirror(it);
-        on = !!m;
+        on = !!m && !(hide && hide.has(it.c));
         dis = !m || (!it.u && m.disabled);
         pressed = !it.u && m && m.getAttribute("aria-pressed");
       } else if (it.v) {
@@ -88,6 +111,12 @@ function build(host, spec) {
       el.disabled = dis;
       if (it.p) el.setAttribute("aria-pressed", pressed === "true" ? "true" : "false");
     });
+    if (hostGrp) {
+      for (const b of hostGrp.querySelectorAll("[data-hcmd]")) {
+        b.disabled = host._readonly !== false && b.dataset.editing !== "0";
+      }
+      hostGrp.hidden = !hostGrp.querySelector(".nx-b:not([hidden])");
+    }
     for (const r of bar.querySelectorAll(".nx-r")) {
       r.textContent =
         r.dataset.r === "zoom"
@@ -96,7 +125,7 @@ function build(host, spec) {
       r.hidden = !r.textContent;
     }
     for (const g of groups) g.hidden = !g.querySelector(".nx-b:not([hidden]), .nx-r:not([hidden])");
-    fit();
+    fit(forceLayout);
     rove();
   }
 
@@ -107,16 +136,23 @@ function build(host, spec) {
     pop.hidden = true;
     mb.setAttribute("aria-expanded", "false");
     more.hidden = true;
-    for (const g of groups) bar.insertBefore(g, more);
+    const all = hostGrp ? [...groups, hostGrp] : groups;
+    for (const g of all) bar.insertBefore(g, more);
     if (!bar.clientWidth) return;
     for (const s of ["wide", "compact"]) {
       bar.dataset.size = s;
       if (!over()) return;
     }
     more.hidden = false;
-    // Spill from the right, keeping the first group and View as long as possible.
-    const live = groups.filter((g) => !g.hidden);
-    const order = [...live.slice(1, -1).reverse(), ...live.slice(-1)];
+    // Spill built-in middle groups first (right-to-left), keeping File (first), View,
+    // and host-added Actions visible in the toolbar as long as possible.
+    const live = all.filter((g) => !g.hidden);
+    const middle = live.filter((g) => g !== live[0] && g !== viewGrp && g !== hostGrp).reverse();
+    const tail = [
+      ...(viewGrp && !viewGrp.hidden ? [viewGrp] : []),
+      ...(hostGrp && !hostGrp.hidden ? [hostGrp] : []),
+    ];
+    const order = [...middle, ...tail];
     const moved = new Set();
     for (const g of order) {
       if (!over() || g === live[0]) break;
@@ -125,9 +161,15 @@ function build(host, spec) {
     }
     pop.append(...live.filter((g) => moved.has(g)));
   }
-  function fit() {
-    const s = [bar.clientWidth, ...groups.map((g) => +g.hidden), ...[...bar.querySelectorAll(".nx-r")].map((r) => r.textContent)].join();
-    if (s === sig) return;
+  function fit(force) {
+    const hCount = hostGrp ? hostGrp.querySelectorAll("[data-hcmd]").length : 0;
+    const s = [
+      bar.clientWidth,
+      ...groups.map((g) => +g.hidden),
+      hCount,
+      ...[...bar.querySelectorAll(".nx-r")].map((r) => r.textContent),
+    ].join();
+    if (!force && s === sig) return;
     sig = s;
     const a = root.activeElement;
     layout();
@@ -184,7 +226,13 @@ function build(host, spec) {
       mb.focus();
       return;
     }
+    if (b.dataset.hcmd) {
+      if (!pop.hidden) closePop(false);
+      host.shellAction("cmd", b.dataset.hcmd);
+      return;
+    }
     const it = btns[b.dataset.i];
+    if (!it) return;
     if (!pop.hidden) closePop(false);
     if (it.c) host.shellAction("cmd", it.c);
     else host.shellAction(it.x && b.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a || "");
@@ -192,14 +240,68 @@ function build(host, spec) {
   const outside = (e) => !e.composedPath().includes(more) && closePop(false);
   document.addEventListener("pointerdown", outside);
 
+  function applyHostBtns(addList) {
+    if (!addList || !addList.length) {
+      if (hostGrp) {
+        hostGrp.remove();
+        hostGrp = null;
+      }
+      return;
+    }
+    if (!hostGrp) {
+      hostGrp = document.createElement("div");
+      hostGrp.className = "nx-g";
+      hostGrp.setAttribute("role", "group");
+      hostGrp.setAttribute("aria-label", "Actions");
+      hostGrp.dataset.hostGrp = "";
+      hostGrp.innerHTML = `<div class="nx-row"></div><span class="nx-cap" aria-hidden="true">Actions</span>`;
+      bar.insertBefore(hostGrp, more);
+    }
+    const row = hostGrp.querySelector(".nx-row");
+    row.replaceChildren();
+    const seen = new Set();
+    for (const cmd of addList) {
+      const id = String(cmd.id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "nx-b";
+      btn.setAttribute("part", "embedded-button");
+      btn.tabIndex = -1;
+      btn.setAttribute("aria-label", String(cmd.label));
+      btn.setAttribute("title", String(cmd.label));
+      btn.dataset.hcmd = id;
+      btn.dataset.editing = cmd.editing === false ? "0" : "1";
+      if (cmd.icon) {
+        const svgEl = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svgEl.setAttribute("viewBox", "0 0 24 24");
+        svgEl.setAttribute("aria-hidden", "true");
+        const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        p.setAttribute("d", String(cmd.icon));
+        svgEl.appendChild(p);
+        btn.appendChild(svgEl);
+      }
+      const span = document.createElement("span");
+      span.className = "nx-l";
+      span.setAttribute("aria-hidden", "true");
+      span.textContent = String(cmd.label);
+      btn.appendChild(span);
+      if (host._readonly !== false && cmd.editing !== false) btn.disabled = true;
+      row.appendChild(btn);
+    }
+    hostGrp.hidden = !hostGrp.querySelector(".nx-b:not([hidden])");
+  }
+
   // The Rust chrome is re-rendered with innerHTML on every action: re-sync after each swap.
-  const mo = new MutationObserver(sync);
+  const mo = new MutationObserver(() => sync());
   mo.observe(chrome, { childList: true });
   const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => fit());
   ro && ro.observe(bar);
   sync();
 
   return {
+    k: "embedded",
     destroy() {
       mo.disconnect();
       ro && ro.disconnect();
@@ -208,6 +310,15 @@ function build(host, spec) {
       style.remove();
       host.removeAttribute("data-nx");
       host._emb = null;
+    },
+    syncRibbon() {
+      const cfg = host._ribbonCfg;
+      applyHostBtns(cfg ? cfg.add : null);
+      sync(true);
+    },
+    addHostBtns(addList) {
+      applyHostBtns(addList);
+      sync(true);
     },
   };
 }

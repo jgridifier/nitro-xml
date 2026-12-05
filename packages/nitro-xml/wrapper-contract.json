@@ -19,6 +19,7 @@
     { "name": "onError", "type": "(error: NitroError) => void", "element": "error", "detail": "NitroError", "notes": "Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available" },
     { "name": "onChange", "type": "(bytes: Uint8Array) => void", "element": "nitro-save", "detail": "Uint8Array", "notes": "Save path; not every keystroke" },
     { "name": "onEdit", "type": "(edit: NitroEditEvent) => void", "element": "nitro-edit", "detail": "NitroEditEvent", "notes": "Debounced `nitro-edit`: which range/paragraph/shape changed" },
+    { "name": "onCommand", "type": "(e: CustomEvent<{ id: string; format: string }>) => void", "element": "nitro-command", "detail": "{ id: string; format: string }", "notes": "Every command dispatch (ribbon, shortcut, `execCommand`); cancelable with `preventDefault()`" },
     { "name": "onDirtyChange", "type": "(dirty: boolean) => void", "element": "nitro-change", "detail": "{ dirty: boolean }", "notes": "Fires only when dirty flips" },
     { "name": "onHyperlink", "type": "(link: { href: string; text: string }) => void", "element": "nitro-hyperlink", "detail": "{ href: string; text: string }", "notes": "Host-controlled link clicks" },
     { "name": "onSpellAdd", "type": "(add: { word: string; words: string[] }) => void", "element": "nitro-spell-add", "detail": "{ word: string; words: string[] }", "notes": "Add to Dictionary chosen; session-only in core, persist host-side" },
@@ -38,7 +39,5 @@
     { "name": "startSlideShow", "type": "(opts?: { from?: number }) => Promise<void>", "element": "startSlideShow", "notes": "pptx only; rejects with NitroError on other formats" },
     { "name": "endSlideShow", "type": "() => Promise<void>", "element": "endSlideShow", "notes": "pptx only; rejects with NitroError on other formats" }
   ],
-  "deferred": [
-    { "name": "onCommand", "element": "nitro-command", "blockedBy": "#590", "notes": "The element has no `nitro-command` event or `execCommand` on main; add it to `events` when the host-ribbon API lands." }
-  ]
+  "deferred": []
 }

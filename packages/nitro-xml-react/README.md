@@ -63,6 +63,7 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `onError` | `(error: NitroError) => void` | Open, paint, and save failures; `code`, `limit`, `actual`, `part` when available |
 | `onChange` | `(bytes: Uint8Array) => void` | Save path; not every keystroke |
 | `onEdit` | `(edit: NitroEditEvent) => void` | Debounced `nitro-edit`: which range/paragraph/shape changed |
+| `onCommand` | `(e: CustomEvent<{ id: string; format: string }>) => void` | Every command dispatch (ribbon, shortcut, `execCommand`); cancelable with `preventDefault()` |
 | `onDirtyChange` | `(dirty: boolean) => void` | Fires only when dirty flips |
 | `onHyperlink` | `(link: { href: string; text: string }) => void` | Host-controlled link clicks |
 | `onSpellAdd` | `(add: { word: string; words: string[] }) => void` | Add to Dictionary chosen; session-only in core, persist host-side |
@@ -84,7 +85,6 @@ Ref handle (`NitroViewerHandle`):
 | `startSlideShow` | `(opts?: { from?: number }) => Promise<void>` | pptx only; rejects with NitroError on other formats |
 | `endSlideShow` | `() => Promise<void>` | pptx only; rejects with NitroError on other formats |
 
-Not yet exposed: `onCommand` (element event `nitro-command`, blocked by #590).
 <!-- contract:end -->
 
 WASM and custom elements load only inside `useEffect` — safe to import from

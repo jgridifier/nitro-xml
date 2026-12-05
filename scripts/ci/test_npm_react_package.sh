@@ -30,6 +30,9 @@ npm run test
 # hoisted from @nitro-xml/react's typescript devDependency).
 (cd "$ROOT/packages/nitro-xml" && npm run test:types)
 
+# Catches: save receiver / signed webhook helper regressions (#757): 413/422/atomic write/signature.
+(cd "$ROOT/packages/nitro-xml-node" && npm install --no-fund --no-audit && npm test)
+
 cd "$ROOT"
 bash scripts/ci/bundle_budget.sh
 

@@ -790,7 +790,8 @@ mod tests {
         });
         assert!(!text.is_empty(), "fixture shape has no text");
         let before = host.slides[0].elements.len();
-        host.paste_shape(0, &original).expect("paste");
+        host.paste_shape(0, &original, crate::edit::shapes::DUPLICATE_OFFSET_PX)
+            .expect("paste");
         let saved = save_pptx(&host, bytes.as_slice()).expect("save");
         let again = PptxHost::open(&saved).expect("reopen");
         assert_eq!(again.slides[0].elements.len(), before + 1);
@@ -1342,5 +1343,148 @@ mod tests {
         }
         zip.finish().unwrap();
         cursor.into_inner()
+    }
+
+    #[test]
+    fn multi_shape_clipboard_and_inserts_save_with_unique_ids() {
+        // Catches: pasting or duplicating shapes twice reusing an element id (a later save then
+        // writes two shapes with one cNvPr id, which PowerPoint repairs), a multi-selection
+        // duplicate/delete taking several undo steps, and a repeated paste landing on its source.
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        for _ in 0..2 {
+            editor
+                .dispatch_command("insert.shape", &serde_json::Value::Null)
+                .expect("seed shape");
+        }
+        // One shape that came from the file (it keeps its source XML) and one added in the session.
+        let ids: Vec<String> = vec![
+            editor.session.host.slides[0].elements[0].id.clone(),
+            editor.session.host.slides[0]
+                .elements
+                .last()
+                .unwrap()
+                .id
+                .clone(),
+        ];
+        let count = |e: &crate::editor::PptxEditor| e.session.host.slides[0].elements.len();
+        let before = count(&editor);
+        let null = serde_json::Value::Null;
+
+        editor.select_elements(ids.clone());
+        editor
+            .dispatch_command("home.duplicate", &null)
+            .expect("duplicate");
+        assert_eq!(count(&editor), before + 2);
+        assert_eq!(editor.selection.element_ids.len(), 2, "copies are selected");
+        editor.session.undo();
+        assert_eq!(count(&editor), before, "one undo takes back both copies");
+        editor.select_elements(ids.clone());
+        editor
+            .dispatch_command("home.duplicate", &null)
+            .expect("duplicate again");
+        editor.select_elements(ids.clone());
+        editor
+            .dispatch_command("home.duplicate", &null)
+            .expect("duplicate twice");
+
+        let clip: Vec<_> = editor.session.host.slides[0]
+            .elements
+            .iter()
+            .filter(|e| ids.contains(&e.id))
+            .cloned()
+            .collect();
+        editor.paste_clipboard_shapes(&clip, 9.6).expect("paste");
+        editor
+            .paste_clipboard_shapes(&clip, 19.2)
+            .expect("paste again");
+        let last = editor.session.host.slides[0]
+            .elements
+            .last()
+            .unwrap()
+            .clone();
+        let src = clip.last().unwrap();
+        assert!(
+            (last.x - src.x - 19.2).abs() < 1e-6,
+            "second paste steps a further 0.1in"
+        );
+        editor.session.undo();
+        assert_eq!(
+            count(&editor),
+            before + 4 + 2,
+            "one undo takes back one whole paste"
+        );
+        editor.paste_clipboard_shapes(&clip, 19.2).expect("paste");
+
+        editor
+            .dispatch_command(
+                "insert.text-box",
+                &serde_json::json!({"x": 10.0, "y": 10.0}),
+            )
+            .expect("text box");
+        editor
+            .dispatch_command("insert.shape", &serde_json::json!({"shapeType": "ellipse"}))
+            .expect("shape");
+
+        let elements = &editor.session.host.slides[0].elements;
+        let live: std::collections::HashSet<_> = elements.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(live.len(), elements.len(), "element ids must stay unique");
+        let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+        let path = editor.session.host.slides[0].path.clone();
+        let xml = part_text(&saved, &path);
+        let doc_ids: Vec<&str> = xml
+            .match_indices("<p:cNvPr id=\"")
+            .map(|(i, m)| {
+                let rest = &xml[i + m.len()..];
+                &rest[..rest.find('"').unwrap()]
+            })
+            .collect();
+        let unique: std::collections::HashSet<_> = doc_ids.iter().collect();
+        assert_eq!(
+            unique.len(),
+            doc_ids.len(),
+            "saved cNvPr ids repeat: {doc_ids:?}"
+        );
+        let again = PptxHost::open(&saved).expect("reopen");
+        assert_eq!(again.slides[0].elements.len(), count(&editor));
+
+        editor.select_elements(ids);
+        let n = count(&editor);
+        editor
+            .dispatch_command("home.delete", &null)
+            .expect("delete");
+        assert_eq!(count(&editor), n - 2);
+        editor.session.undo();
+        assert_eq!(count(&editor), n, "one undo restores every deleted shape");
+    }
+
+    #[test]
+    fn empty_text_box_discard_leaves_no_history() {
+        // Catches: an abandoned empty text box staying on the slide (invisible clutter), or its
+        // removal leaving a redo entry that brings the empty box back.
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        let before = editor.session.host.slides[0].elements.len();
+        editor
+            .dispatch_command("insert.text-box", &serde_json::Value::Null)
+            .expect("text box");
+        let id = editor.selection.primary_id().unwrap().to_owned();
+        assert!(editor.discard_empty_text_box(&id).expect("discard"));
+        assert_eq!(editor.session.host.slides[0].elements.len(), before);
+        assert!(
+            !editor.can_redo(),
+            "the discarded insert must not be redoable"
+        );
+
+        editor
+            .dispatch_command("insert.text-box", &serde_json::Value::Null)
+            .expect("text box");
+        let id = editor.selection.primary_id().unwrap().to_owned();
+        editor
+            .session
+            .host
+            .set_shape_text(0, Some(&id), None, "kept")
+            .expect("text");
+        assert!(!editor.discard_empty_text_box(&id).expect("discard"));
     }
 }

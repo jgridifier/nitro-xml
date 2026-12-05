@@ -35,6 +35,18 @@ use crate::slide::DumpElement;
 use super::shapes::{self, BulletInfoSnap, TextSegmentSnap, TextStyleSnap};
 use super::table::TableModel;
 
+/// `base`, or `base-2`, `base-3`, ... so a duplicate or paste never reuses a live element id.
+pub(crate) fn unused_element_id(elements: &[EditableElement], base: &str) -> String {
+    let taken = |id: &str| elements.iter().any(|el| el.id == id);
+    if !taken(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|id| !taken(id))
+        .expect("unbounded range")
+}
+
 /// CSS-pixel geometry fields omitted from a patch keep the current value.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GeometryPatch {
@@ -899,9 +911,10 @@ impl PptxHost {
             .xml_share_of
             .clone()
             .or_else(|| copy.source_sp_index.map(|_| source_id.clone()));
-        copy.id = new_id
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("dup-{source_id}"));
+        copy.id = match new_id {
+            Some(id) => id.to_owned(),
+            None => unused_element_id(&slide.elements, &format!("dup-{source_id}")),
+        };
         copy.source_sp_index = None;
         copy.xml_share_of = share;
         copy.x += shapes::DUPLICATE_OFFSET_PX;
@@ -911,12 +924,14 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
-    /// Insert a clipboard snapshot as a new shape, nudged like Duplicate.
+    /// Insert a clipboard snapshot as a new shape.
     /// A shape that came from the file clones its source XML so the original stays put.
+    /// `nudge_px` moves the copy right and down; a clip pasted again steps further each time.
     pub fn paste_shape(
         &mut self,
         slide_index: u32,
         snapshot: &EditableElement,
+        nudge_px: f64,
     ) -> Result<String, String> {
         let slide = self.slide_mut(slide_index)?;
         let source_id = snapshot.id.clone();
@@ -926,9 +941,17 @@ impl PptxHost {
             copy.source_sp_index = None;
             copy.clone_xml = true;
         }
-        copy.id = format!("paste-{}-{source_id}", slide.elements.len());
-        copy.x += shapes::DUPLICATE_OFFSET_PX;
-        copy.y += shapes::DUPLICATE_OFFSET_PX;
+        copy.id = unused_element_id(&slide.elements, &format!("paste-{source_id}"));
+        // Step the stored EMU box by the same exact amount: the px box is rounded.
+        let nudge_emu = (nudge_px * EMU_PER_PIXEL as f64).round() as i64;
+        copy.x_emu = copy.x_emu.map(|e| e + nudge_emu);
+        copy.y_emu = copy.y_emu.map(|e| e + nudge_emu);
+        copy.x += nudge_px;
+        copy.y += nudge_px;
+        if let (Some(x), Some(y)) = (copy.x_emu, copy.y_emu) {
+            copy.x = x as f64 / EMU_PER_PIXEL as f64;
+            copy.y = y as f64 / EMU_PER_PIXEL as f64;
+        }
         copy.sync_emus();
         let id = copy.id.clone();
         slide.elements.push(copy);

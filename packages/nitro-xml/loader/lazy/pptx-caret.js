@@ -44,6 +44,9 @@ export function attach(el) {
   // Shift+click, or typing). A single click only selects the shape, so plain
   // Arrow keys fall through to the wasm nudge instead of moving the caret (#619).
   let editing = false;
+  // The viewer's input layer and the placement code ask this: true while keys act on text, false while a shape is selected.
+  el._nxPptxEditing = () => editing;
+  el._nxPptxEdit = (on) => { editing = !!on; };
   let anchor = null; // { shapeId, offset } — null = collapsed
   let caretK = null; // [shapeId, offset] from last Rust response
   let anchorK = null;
@@ -240,6 +243,46 @@ export function attach(el) {
   /** Find the shape element for a given shapeId. */
   const shapeElOf = (shapeId) =>
     dom.querySelector(`[data-element-id="${CSS.escape(shapeId)}"]`);
+
+  /** Client-rect top of the caret at `offset` in a shape, or null when it cannot be measured. */
+  const topAt = (shapeEl, offset) => {
+    const pos = shapeToDomPos(shapeEl, offset);
+    if (!pos) return null;
+    const r = document.createRange();
+    r.setStart(pos.node, pos.utf16Off);
+    r.setEnd(pos.node, pos.utf16Off);
+    const b = r.getBoundingClientRect();
+    return b.height > 0 ? b.top : null;
+  };
+
+  /**
+   * Target offset for Home/End: start/end of the visual line (paragraph boundaries
+   * bound it), or of the whole text with Ctrl.
+   */
+  const homeEndOffset = (shapeId, offset, toEnd, wholeText) => {
+    const cps = [...shapeTextOf(shapeId)];
+    if (wholeText) return toEnd ? cps.length : 0;
+    let lo = offset;
+    while (lo > 0 && cps[lo - 1] !== "\n") lo--;
+    let hi = offset;
+    while (hi < cps.length && cps[hi] !== "\n") hi++;
+    const shapeEl = shapeElOf(shapeId);
+    const here = shapeEl && topAt(shapeEl, offset);
+    if (here == null) return toEnd ? hi : lo;
+    // Narrow the paragraph to the wrapped line holding the caret.
+    const sameLine = (k) => {
+      const t = topAt(shapeEl, k);
+      return t != null && Math.abs(t - here) < 2;
+    };
+    if (toEnd) {
+      let k = offset;
+      while (k < hi && sameLine(k + 1)) k++;
+      return k;
+    }
+    let k = offset;
+    while (k > lo && sameLine(k - 1)) k--;
+    return k;
+  };
 
   // ---- Caret placement ----
 
@@ -632,6 +675,17 @@ export function attach(el) {
       const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.length === 1;
       const isDelete = ev.key === "Backspace" || ev.key === "Delete";
       const isEnter = ev.key === "Enter";
+      // Delete / Backspace on a selected shape (not text editing) remove the shape, as the ribbon Delete does.
+      if (isDelete && !editing && !hasSelection && sr.querySelector(".pptx-sel")) {
+        preReplaceState = null;
+        try {
+          await el.shellAction("cmd", "home.delete");
+        } catch (err) {
+          el._fail && el._fail(err);
+          return { handled: false };
+        }
+        return { handled: true };
+      }
       if (isTyping || isDelete || isEnter) editing = true; // typing into a shape enters text edit
       const isUndo = !ev.shiftKey && (ev.ctrlKey || ev.metaKey) && (ev.key === "z" || ev.key === "Z");
 
@@ -713,28 +767,43 @@ export function attach(el) {
   listen(v, "keydown", (e) => {
     if (!editable()) return;
     wrapDoc();
+    if (e.key === "Escape") editing = false; // leave text editing: the shape stays selected
 
-    // Handle arrow-key caret navigation within a text box directly (pptx type_key
-    // treats Arrow keys as slide navigation, not text caret movement). Plain
-    // arrows move the caret only while editing text; a single click selects the
-    // shape, so plain arrows fall through to the wasm nudge instead. Shift+Arrow
-    // is always a text-selection gesture, so it moves the caret (and enters
-    // text edit) even from a single-click selection.
-    if (!caret || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
-    if (!editing && !e.shiftKey) return;
-    if (e.shiftKey) editing = true;
+    // Handle caret navigation within a text box directly (pptx type_key treats
+    // Arrow keys as slide navigation and ignores Home/End). Plain arrows move the
+    // caret only while editing text; a single click selects the shape, so plain
+    // arrows fall through to the wasm nudge instead. Shift+Arrow is always a
+    // text-selection gesture, so it moves the caret (and enters text edit) even
+    // from a single-click selection.
+    if (!caret || e.metaKey || e.altKey) return;
+    const isArrow = e.key === "ArrowLeft" || e.key === "ArrowRight";
+    const isHomeEnd = e.key === "Home" || e.key === "End";
+    if (!isArrow && !isHomeEnd) return;
+    if (e.ctrlKey && isArrow) return; // word movement is not handled here
+    if (isArrow && !editing && !e.shiftKey) return;
+    if (isArrow && e.shiftKey) editing = true;
 
     e.preventDefault();
     e.stopImmediatePropagation(); // prevent slide navigation via editorKey
 
-    const delta = e.key === "ArrowRight" ? 1 : -1;
-    const text = shapeTextOf(caret.shapeId);
-    const len = [...text].length;
-    const newOff = Math.max(0, Math.min(len, caret.offset + delta));
+    const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
+    let newOff;
+    if (isArrow) {
+      if (hasSel && !e.shiftKey) {
+        // Plain Left/Right collapses to the selection edge without moving further.
+        const lo = Math.min(anchor.offset, caret.offset);
+        const hi = Math.max(anchor.offset, caret.offset);
+        newOff = e.key === "ArrowLeft" ? lo : hi;
+      } else {
+        const len = cpLen(shapeTextOf(caret.shapeId));
+        newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
+      }
+    } else {
+      newOff = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey);
+    }
 
     if (e.shiftKey) {
-      // Shift+Arrow: extend selection
+      // Shift+nav: extend selection
       if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
       if (newOff !== caret.offset) {
         caret = { shapeId: caret.shapeId, offset: newOff };
@@ -742,14 +811,24 @@ export function attach(el) {
         updateSel(); drawHighlights(); place(true);
       }
     } else {
-      // Plain arrow: move caret, clear selection
+      // Plain nav: move caret, clear selection
+      const hadSel = !!anchor;
       if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
-      if (newOff !== caret.offset) {
+      if (newOff !== caret.offset || hadSel) {
         caret = { shapeId: caret.shapeId, offset: newOff };
         void syncModel(caret);
         place(true);
       }
     }
+  }, true);
+
+  // A fresh, still empty Insert > Text Box is taken back out when the user clicks elsewhere.
+  listen(v, "pointerup", () => {
+    if (!el._nxFreshBox || !editable()) return;
+    el.shellAction("pptx-discard-empty").then((r) => {
+      if (!r || !r.k) el._nxFreshBox = false;
+      if (r && r.d) { editing = false; caret = null; caretK = null; anchor = null; anchorK = null; place(true); }
+    }, (err) => el._fail && el._fail(err));
   }, true);
 
   // ---- Observers ----
@@ -781,6 +860,16 @@ export function attach(el) {
 
   // ---- Shell action interception (undo selection restoration + caret sync) ----
 
+  /** Put copied shape text on the system clipboard; a refusal is reported (the shapes still paste from the engine). */
+  const clipOut = async (text) => {
+    el.dispatchEvent(new CustomEvent("nitro-copy", { detail: text, bubbles: true }));
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (err) {
+      (await import("./clipboard-denied.js")).report(el, err);
+    }
+  };
   const origAction = el.shellAction.bind(el);
   el.shellAction = async (op, arg) => {
     if (op === "cmd" && editable() && arg === "edit.undo" && preReplaceState) {
@@ -798,7 +887,11 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
-    const r = await origAction(op, arg);
+    // While text is edited, Cut / Copy / Paste act on the shape's text; otherwise on the shapes.
+    const textClip = op === "cmd" && editing && /^home\.(cut|copy|paste)$/.test(arg);
+    if (op === "cmd" && /^home\.(delete|cut|paste|duplicate)$/.test(arg)) editing = false;
+    const r = await origAction(op, textClip ? arg + "@text" : arg);
+    if (r && r.t != null) void clipOut(r.t); // shapes copied or cut: their text goes to the system clipboard
     if (op === "cmd" && editable()) {
       anchor = null; anchorK = null; el._nxPptxSel = null;
       const c = await origAction("pptx-caret", "");

@@ -7,12 +7,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use nitro_xml_opc::opc::rel_types::SLIDE;
+use nitro_xml_opc::opc::rel_types::{NOTES_SLIDE, SLIDE};
 use nitro_xml_opc::opc::{parse_relationships, Package, RelMode, Relationship};
 use nitro_xml_opc::write::PackageWriter;
 
 use crate::edit::host::{EditableSlide, PptxHost};
 
+use super::notes::NotesWriter;
 use super::pictures::{
     attach_pictures, plan_pictures, rels_xml as relationships_xml, retarget_slide_layout,
 };
@@ -83,21 +84,41 @@ pub fn save_with_structure(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
     let kept: BTreeSet<&str> = assigned.iter().map(String::as_str).collect();
     let mut used_parts: BTreeSet<String> = pkg.part_names().map(str::to_owned).collect();
+    let mut notes = NotesWriter::new(pres.clone(), rels.clone(), used_parts.clone());
 
     for (slide, path) in host.slides.iter().zip(assigned.iter()) {
         let is_new = !part_xml.contains_key(path);
         let dirty = host.dirty_parts.contains(&slide.path) || is_new;
-        if !dirty && !is_new {
+        // A new or duplicated slide gets its own notes part only when it has notes;
+        // an existing slide only when its notes were edited.
+        let notes_text = slide.notes.as_deref().unwrap_or("");
+        let notes_edit = if is_new {
+            !notes_text.trim().is_empty()
+        } else {
+            host.notes_dirty.contains(&slide.path)
+        };
+        if !dirty {
+            if slide.layout_target.is_none() && !notes_edit {
+                continue;
+            }
+            let rels_src = part_rels
+                .get(path.as_str())
+                .map(String::as_str)
+                .unwrap_or("");
+            let mut rels = parse_relationships((!rels_src.is_empty()).then_some(rels_src))
+                .map_err(|e| e.to_string())?;
+            let mut changed = false;
             if let Some(target) = slide.layout_target.as_deref() {
-                let rels_src = part_rels
-                    .get(path.as_str())
-                    .map(String::as_str)
-                    .unwrap_or("");
-                let rels = parse_relationships((!rels_src.is_empty()).then_some(rels_src))
-                    .map_err(|e| e.to_string())?;
                 if let Some(next) = retarget_slide_layout(&rels, target) {
-                    writer.add_text(slide_rels_name(path), relationships_xml(&next), None);
+                    rels = next;
+                    changed = true;
                 }
+            }
+            if notes_edit {
+                changed |= notes.apply(&mut pkg, path, &mut rels, notes_text)?;
+            }
+            if changed {
+                writer.add_text(slide_rels_name(path), relationships_xml(&rels), None);
             }
             continue;
         }
@@ -116,11 +137,20 @@ pub fn save_with_structure(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, 
         let mut rels = parse_relationships((!rels_xml.is_empty()).then_some(rels_xml))
             .map_err(|e| e.to_string())?;
         let mut layout_changed = false;
+        if is_new {
+            // A copied notes relationship would share the source slide's notes part.
+            let before = rels.len();
+            rels.retain(|_, rel| rel.type_ != NOTES_SLIDE);
+            layout_changed |= rels.len() != before;
+        }
         if let Some(target) = slide.layout_target.as_deref() {
             if let Some(next) = retarget_slide_layout(&rels, target) {
                 rels = next;
                 layout_changed = true;
             }
+        }
+        if notes_edit {
+            layout_changed |= notes.apply(&mut pkg, path, &mut rels, notes_text)?;
         }
         let (pic_rels, planned) = plan_pictures(slide, &rels, &mut used_parts);
         let rewritten = rewrite_slide_with_pics(&source_xml, slide, &mut next_id, &pic_rels)?;
@@ -149,6 +179,20 @@ pub fn save_with_structure(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, 
         if kept.contains(old.as_str()) {
             continue;
         }
+        // Drop the deleted slide's notes part so it is not left orphaned.
+        if let Some(src) = part_rels.get(old) {
+            let old_rels = parse_relationships(Some(src)).map_err(|e| e.to_string())?;
+            for rel in old_rels.values().filter(|r| r.type_ == NOTES_SLIDE) {
+                if let Some(notes_part) = pkg.target(old, rel) {
+                    writer.remove(&notes_part);
+                    writer.remove(&notes_rels_name(&notes_part));
+                    writer
+                        .content_types_mut()
+                        .overrides
+                        .remove(&format!("/{notes_part}"));
+                }
+            }
+        }
         writer.remove(old);
         writer.remove(&slide_rels_name(old));
         writer
@@ -157,7 +201,9 @@ pub fn save_with_structure(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, 
             .remove(&format!("/{old}"));
     }
 
-    let (pres_out, rels_out) = rewrite_presentation(&pres, &rels, &assigned)?;
+    notes.commit(&mut writer);
+    let (pres_out, rels_out) =
+        rewrite_presentation(notes.pres_xml(), notes.pres_rels(), &assigned)?;
     writer.replace("ppt/presentation.xml", pres_out.into_bytes());
     // Reordering slides changes sldIdLst, but not the relationship set. Carry
     // the source XML when all relationships still resolve to the same targets.
@@ -184,6 +230,11 @@ fn source_xml(slide: &EditableSlide, parts: &HashMap<String, String>) -> String 
 fn slide_rels_name(slide_part: &str) -> String {
     let file = slide_part.rsplit('/').next().unwrap_or(slide_part);
     format!("ppt/slides/_rels/{file}.rels")
+}
+
+fn notes_rels_name(part: &str) -> String {
+    let (dir, file) = part.rsplit_once('/').unwrap_or(("", part));
+    format!("{dir}/_rels/{file}.rels")
 }
 
 fn slide_number(part: &str) -> Option<u32> {

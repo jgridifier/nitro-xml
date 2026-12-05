@@ -7,13 +7,12 @@ use serde_json::Value;
 
 use super::blocks::parse_block;
 use super::dom::{Dom, StringIntern};
-use crate::layout::review_markup::{author_color, paragraph_refs, revision_authors};
+use crate::layout::review_markup::{author_color, paragraph_refs};
 use crate::layout::{LayoutBlockBox, LayoutColumnBox, LayoutPageBox};
 
 /// Paragraph id -> bar colour (the first change's author colour) for every paragraph holding a
 /// tracked run or formatting change.
 pub fn changed_paragraphs(blocks: &[Value]) -> HashMap<String, String> {
-    let authors = revision_authors(blocks);
     let mut out = HashMap::new();
     for p in paragraph_refs(blocks) {
         let Some(id) = p.get("id").and_then(|v| v.as_str()) else {
@@ -30,7 +29,7 @@ pub fn changed_paragraphs(blocks: &[Value]) -> HashMap<String, String> {
                     .map(|r| r.get("author").and_then(|a| a.as_str()).unwrap_or(""))
             });
         if let Some(who) = who {
-            out.insert(id.to_owned(), author_color(&authors, who).to_owned());
+            out.insert(id.to_owned(), author_color(who).to_owned());
         }
     }
     out

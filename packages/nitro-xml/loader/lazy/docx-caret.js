@@ -178,6 +178,33 @@ export function attach(el) {
     return `${anchor.bid}:${anchor.shown}:${at}:${caret.bid}:${caret.shown}:${ct}`;
   };
 
+  /** What a new comment anchors to: the selection, else the caret (the engine takes the word there). */
+  el._nxSelectionArg = () => {
+    const sa = selArg();
+    if (sa) return { selection: sa };
+    if (!caret) return null;
+    return { caret: `${caret.bid}:${caret.shown}:${shownIndex(caret.bid).total}` };
+  };
+
+  /** Select from the start of rendered span `first` to the end of span `last` (comment ranges). */
+  el._nxSelectSpans = async (first, last) => {
+    const pos = (span, atEnd) => {
+      const bid = span.closest("[data-bid]").dataset.bid;
+      const { list, total } = shownIndex(bid);
+      const e = list.find((x) => x.s === span);
+      return { bid, shown: e ? (atEnd ? e.start + e.n : e.start) : 0, total, lineStart: false };
+    };
+    const a = pos(first, false);
+    const c = pos(last, true);
+    const ra = await el.shellAction("docx-caret", `${a.bid}:${a.shown}:${a.total}`);
+    anchor = { bid: a.bid, shown: a.shown };
+    anchorK = (ra && ra.k) || null;
+    anchorRuns = (ra && ra.runs) || null;
+    await commit(c);
+    updateSel();
+    drawHighlights();
+  };
+
   /** Clear selection, keeping just the caret. */
   const clearSel = () => {
     anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
@@ -871,6 +898,15 @@ export function attach(el) {
 
   const origAction = el.shellAction.bind(el);
   el.shellAction = async (op, arg) => {
+    // New Comment (Review tab, Ctrl+Alt+M) opens a draft card in the comments pane.
+    if (op === "cmd" && arg === "review.new-comment" && editable()) {
+      try {
+        await (await import("./docx-comments.js")).newComment(el);
+      } catch (e) {
+        el._emitError && el._emitError(e);
+      }
+      return {};
+    }
     if (op === "cmd" && editable() && arg === "edit.undo" && preReplaceState) {
       const saved = preReplaceState;
       preReplaceState = null;

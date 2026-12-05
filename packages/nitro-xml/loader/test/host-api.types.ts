@@ -24,6 +24,8 @@ import {
   type NitroPptxContent,
   type NitroXlsxContent,
   type NitroRange,
+  type NitroComment,
+  type NitroCommentChangeDetail,
 } from "nitro-xml/loader";
 
 // README "CSP and host-controlled hyperlinks" example, verbatim (TS):
@@ -131,6 +133,27 @@ async function hostData(d: NitroDocxElement, p: NitroPptxElement, x: NitroXlsxEl
   void x.getContent({ limit: 1 });
   void [shapeId, used, cellValue, next];
 }
+// Comments (docx only): addComment takes a range or the selection, never both.
+async function comments(d: NitroDocxElement, x: NitroXlsxElement): Promise<void> {
+  const threads = await d.getComments();
+  const first: NitroComment = threads.comments[0];
+  const reply: string = first.replies[0].text;
+  const made = await d.addComment({ text: "hi", range: { start: { paragraph: 0, offset: 0 }, end: { paragraph: 0, offset: 2 } } });
+  await d.addComment({ text: "hi", selection: true });
+  await d.replyComment(made.id, "ok");
+  await d.resolveComment(made.id, false);
+  await d.deleteComment(made.id);
+  d.addEventListener("nitro-comment-change", (e) => {
+    const detail: NitroCommentChangeDetail = e.detail;
+    void detail.action;
+  });
+  // @ts-expect-error range and selection are exclusive
+  void d.addComment({ text: "hi", selection: true, range: { start: { paragraph: 0, offset: 0 }, end: { paragraph: 0, offset: 1 } } });
+  // @ts-expect-error comments exist on <nitro-docx> only
+  void x.getComments();
+  void reply;
+}
+void comments;
 // Tracked changes (#628): docx only, exact row type, void accept / reject.
 async function revisionApi(d: NitroDocxElement, p: NitroPptxElement): Promise<void> {
   const r: NitroRevisions = await d.getRevisions();

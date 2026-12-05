@@ -74,6 +74,11 @@ pub fn prepare_layout_document_input(
             projected.model = marked;
         }
     }
+    if options.comments && matches!(mode, "all" | "simple") {
+        if let Some(marked) = super::review_markup::apply_comment_highlights(&projected.model) {
+            projected.model = marked;
+        }
+    }
     let mut approximations: Vec<String> = projected
         .diagnostics
         .iter()

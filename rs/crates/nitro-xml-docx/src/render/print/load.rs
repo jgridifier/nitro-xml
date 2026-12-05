@@ -71,6 +71,8 @@ pub struct PrintSession {
     /// Paint redlines in All mode. Off until the host asks (`review.view-*`), so default and
     /// parity renders match upstream.
     pub review_markup: bool,
+    /// Highlight commented ranges (the comments pane turns it on).
+    pub review_comments: bool,
     layout_session: Option<LayoutSession>,
     pub layout_ready: bool,
     layout_complete: bool,
@@ -108,6 +110,7 @@ impl PrintSession {
         let mut full = Self::open(bytes)?;
         full.review_mode = self.review_mode;
         full.review_markup = self.review_markup;
+        full.review_comments = self.review_comments;
         // Widths are keyed by font and text, not by body: the first view's probes stay valid.
         let cache = std::mem::replace(&mut self.measure_cache, MeasureCache::new());
         *self = full;
@@ -149,6 +152,7 @@ impl PrintSession {
             layout_input: None,
             review_mode: ReviewDisplayMode::All,
             review_markup: false,
+            review_comments: false,
             layout_session: None,
             layout_ready: false,
             layout_complete: false,
@@ -213,6 +217,7 @@ impl PrintSession {
         let options = LayoutReviewOptions {
             review_display_mode: Some(self.review_mode),
             markup: self.review_markup,
+            comments: self.review_comments,
         };
         if self.layout_input.is_none() {
             let (input, review_notes) = prepare_layout_document_input(&self.model, options.clone());
@@ -637,6 +642,7 @@ mod incremental_layout_tests {
             layout_input: None,
             review_mode: ReviewDisplayMode::All,
             review_markup: false,
+            review_comments: false,
             layout_session: None,
             layout_ready: false,
             layout_complete: false,

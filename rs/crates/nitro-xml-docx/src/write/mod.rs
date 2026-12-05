@@ -2,10 +2,12 @@
 //! DOCX package writer (#80): identity shortcut for clean hosts; dirty saves rewrite `word/document.xml`.
 
 mod apply;
+mod comment_anchors;
+mod comment_parts;
 mod document_xml;
 mod element;
 mod inline;
-mod numbering_part;
+pub(crate) mod numbering_part;
 mod paragraph;
 mod picture;
 pub mod revisions;
@@ -72,11 +74,27 @@ pub fn save_docx_with_options(
         revisions::apply_revision_ops(&mut doc.root, &ops)?;
     }
     apply_model(&mut doc, host)?;
+    let plan = comment_parts::plan(host);
+    let refresh = comment_anchors::ids_to_refresh(host, &plan.new_ids);
+    comment_anchors::reanchor(&mut doc.root, host, &refresh, &plan.deleted, &|id| {
+        plan.xml_id(id)
+    })?;
     let mut xml = format!("{}{}", XML_HEADER, build_document_xml(&doc.root));
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
     write_inline_pictures(&mut writer, original, host, &mut xml)?;
     writer.add_text("word/document.xml", xml, Some(CT_DOCUMENT));
-    write_numbering(&mut writer, original, host)?;
+    let mut wants = Vec::new();
+    let mut pkg = None;
+    if comment_parts::changed(host, &plan) {
+        let mut p = Package::open(original).map_err(|e| e.to_string())?;
+        wants = comment_parts::write_parts(&mut writer, &mut p, host, &plan)?;
+        pkg = Some(p);
+    }
+    if !write_numbering(&mut writer, original, host, &wants)? && !wants.is_empty() {
+        if let Some(p) = pkg.as_mut() {
+            numbering_part::add_rels(&mut writer, p, &wants)?;
+        }
+    }
     ensure_gallery_styles(&mut writer, original, host)?;
     writer.finish().map_err(|e| e.to_string())
 }

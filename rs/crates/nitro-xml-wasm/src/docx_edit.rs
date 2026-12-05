@@ -884,7 +884,12 @@ impl DocxState {
     }
 
     /// Convert a view position `(block_id, shown_before, shown_total)` to `(block_index, byte_offset)`.
-    fn view_to_block(&self, bid: &str, shown: usize, total: usize) -> Option<(usize, usize)> {
+    pub(crate) fn view_to_block(
+        &self,
+        bid: &str,
+        shown: usize,
+        total: usize,
+    ) -> Option<(usize, usize)> {
         let bi = self.block_index_from_view(bid)?;
         let edit = self.edit.as_ref()?;
         let text = paragraph_text(edit.session.host.block_at(bi)?);
@@ -1107,6 +1112,7 @@ impl DocxState {
         let zoom = self.zoom;
         let review_mode = self.session.review_mode;
         let review_markup = self.session.review_markup;
+        let review_comments = self.session.review_comments;
         let edit = self.edit.take();
         let typing = self.typing.take();
         let clip = self.text_clip.clone();
@@ -1127,6 +1133,7 @@ impl DocxState {
         let _ = next.flush_pending_body(&bytes);
         next.session.review_mode = review_mode;
         next.session.review_markup = review_markup;
+        next.session.review_comments = review_comments;
         next.edit = edit;
         next.typing = typing;
         next.text_clip = clip;

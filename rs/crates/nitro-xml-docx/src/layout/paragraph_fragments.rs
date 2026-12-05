@@ -42,6 +42,8 @@ pub fn build_fragments(
             underline: run.and_then(|r| r.underline),
             strike: run.and_then(|r| r.strike),
             highlight: run.and_then(|r| r.highlight.clone()),
+            comment_ids: run.and_then(|r| r.comment_ids.clone()),
+            comment_color: run.and_then(|r| r.comment_color.clone()),
             small_caps: run.and_then(|r| r.small_caps),
             double_strike: run.and_then(|r| r.double_strike),
             script: run.and_then(|r| r.script.clone()),

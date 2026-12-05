@@ -8,14 +8,14 @@ use super::host::DocxHost;
 use super::set_run_formatting;
 use nitro_xml_opc::edit::EditError;
 
-fn text_of(run: &Value) -> Option<&str> {
+pub(super) fn text_of(run: &Value) -> Option<&str> {
     run.get("text").and_then(|t| t.as_str())
 }
 
 /// Split the run covering byte offset `at` of the paragraph text into two runs (no-op when
 /// `at` already falls on a run edge). Offsets are bytes into the concatenated run text, the same
 /// unit `deleteText` and `split_paragraph_runs` use.
-fn split_at(runs: &mut Vec<Value>, at: usize) -> Result<(), EditError> {
+pub(super) fn split_at(runs: &mut Vec<Value>, at: usize) -> Result<(), EditError> {
     let mut pos = 0usize;
     for i in 0..runs.len() {
         let Some(t) = text_of(&runs[i]) else { continue };

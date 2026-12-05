@@ -12,6 +12,9 @@ pub struct LayoutReviewOptions {
     /// Paint insertions/deletions in author colours (All Markup in the viewer). Off for the
     /// parity layout dump, which matches upstream's unmarked output.
     pub markup: bool,
+    /// Highlight commented ranges in the author's colour (the comments pane turns this on; off
+    /// for the parity layout dump and default renders, which match upstream).
+    pub comments: bool,
 }
 
 pub fn review_source_length(run: &Value) -> usize {

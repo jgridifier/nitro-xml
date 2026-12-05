@@ -42,6 +42,8 @@ fn is_passthrough(local: &str) -> bool {
             | "moveFromRangeEnd"
             | "moveToRangeStart"
             | "moveToRangeEnd"
+            | "commentRangeStart"
+            | "commentRangeEnd"
     )
 }
 
@@ -56,6 +58,10 @@ pub fn collect_inline_slots(paragraph: &Element) -> Option<Vec<InlineSlot>> {
                     continue;
                 }
                 if e.local == "r" {
+                    // The reference run beside a comment's end is not a modeled run.
+                    if crate::revisions::is_comment_reference_run(e) {
+                        continue;
+                    }
                     if !run_is_safe(e) {
                         return None;
                     }
@@ -97,7 +103,10 @@ pub fn replaceable_inline_indices(paragraph: &Element) -> Vec<usize> {
         .enumerate()
         .filter_map(|(i, n)| {
             if let Node::Element(e) = n {
-                if e.ns.as_deref() == Some(ns::W) && (e.local == "r" || is_revision_wrapper(e)) {
+                if e.ns.as_deref() == Some(ns::W)
+                    && ((e.local == "r" && !crate::revisions::is_comment_reference_run(e))
+                        || is_revision_wrapper(e))
+                {
                     Some(i)
                 } else {
                     None

@@ -241,6 +241,46 @@ export function attach(el) {
   const shapeElOf = (shapeId) =>
     dom.querySelector(`[data-element-id="${CSS.escape(shapeId)}"]`);
 
+  /** Client-rect top of the caret at `offset` in a shape, or null when it cannot be measured. */
+  const topAt = (shapeEl, offset) => {
+    const pos = shapeToDomPos(shapeEl, offset);
+    if (!pos) return null;
+    const r = document.createRange();
+    r.setStart(pos.node, pos.utf16Off);
+    r.setEnd(pos.node, pos.utf16Off);
+    const b = r.getBoundingClientRect();
+    return b.height > 0 ? b.top : null;
+  };
+
+  /**
+   * Target offset for Home/End: start/end of the visual line (paragraph boundaries
+   * bound it), or of the whole text with Ctrl.
+   */
+  const homeEndOffset = (shapeId, offset, toEnd, wholeText) => {
+    const cps = [...shapeTextOf(shapeId)];
+    if (wholeText) return toEnd ? cps.length : 0;
+    let lo = offset;
+    while (lo > 0 && cps[lo - 1] !== "\n") lo--;
+    let hi = offset;
+    while (hi < cps.length && cps[hi] !== "\n") hi++;
+    const shapeEl = shapeElOf(shapeId);
+    const here = shapeEl && topAt(shapeEl, offset);
+    if (here == null) return toEnd ? hi : lo;
+    // Narrow the paragraph to the wrapped line holding the caret.
+    const sameLine = (k) => {
+      const t = topAt(shapeEl, k);
+      return t != null && Math.abs(t - here) < 2;
+    };
+    if (toEnd) {
+      let k = offset;
+      while (k < hi && sameLine(k + 1)) k++;
+      return k;
+    }
+    let k = offset;
+    while (k > lo && sameLine(k - 1)) k--;
+    return k;
+  };
+
   // ---- Caret placement ----
 
   /** Convert shape flat-text offset to a {x, top, h} client rect for caret rendering. */
@@ -714,27 +754,41 @@ export function attach(el) {
     if (!editable()) return;
     wrapDoc();
 
-    // Handle arrow-key caret navigation within a text box directly (pptx type_key
-    // treats Arrow keys as slide navigation, not text caret movement). Plain
-    // arrows move the caret only while editing text; a single click selects the
-    // shape, so plain arrows fall through to the wasm nudge instead. Shift+Arrow
-    // is always a text-selection gesture, so it moves the caret (and enters
-    // text edit) even from a single-click selection.
-    if (!caret || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
-    if (!editing && !e.shiftKey) return;
-    if (e.shiftKey) editing = true;
+    // Handle caret navigation within a text box directly (pptx type_key treats
+    // Arrow keys as slide navigation and ignores Home/End). Plain arrows move the
+    // caret only while editing text; a single click selects the shape, so plain
+    // arrows fall through to the wasm nudge instead. Shift+Arrow is always a
+    // text-selection gesture, so it moves the caret (and enters text edit) even
+    // from a single-click selection.
+    if (!caret || e.metaKey || e.altKey) return;
+    const isArrow = e.key === "ArrowLeft" || e.key === "ArrowRight";
+    const isHomeEnd = e.key === "Home" || e.key === "End";
+    if (!isArrow && !isHomeEnd) return;
+    if (e.ctrlKey && isArrow) return; // word movement is not handled here
+    if (isArrow && !editing && !e.shiftKey) return;
+    if (isArrow && e.shiftKey) editing = true;
 
     e.preventDefault();
     e.stopImmediatePropagation(); // prevent slide navigation via editorKey
 
-    const delta = e.key === "ArrowRight" ? 1 : -1;
-    const text = shapeTextOf(caret.shapeId);
-    const len = [...text].length;
-    const newOff = Math.max(0, Math.min(len, caret.offset + delta));
+    const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
+    let newOff;
+    if (isArrow) {
+      if (hasSel && !e.shiftKey) {
+        // Plain Left/Right collapses to the selection edge without moving further.
+        const lo = Math.min(anchor.offset, caret.offset);
+        const hi = Math.max(anchor.offset, caret.offset);
+        newOff = e.key === "ArrowLeft" ? lo : hi;
+      } else {
+        const len = cpLen(shapeTextOf(caret.shapeId));
+        newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
+      }
+    } else {
+      newOff = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey);
+    }
 
     if (e.shiftKey) {
-      // Shift+Arrow: extend selection
+      // Shift+nav: extend selection
       if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
       if (newOff !== caret.offset) {
         caret = { shapeId: caret.shapeId, offset: newOff };
@@ -742,9 +796,10 @@ export function attach(el) {
         updateSel(); drawHighlights(); place(true);
       }
     } else {
-      // Plain arrow: move caret, clear selection
+      // Plain nav: move caret, clear selection
+      const hadSel = !!anchor;
       if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
-      if (newOff !== caret.offset) {
+      if (newOff !== caret.offset || hadSel) {
         caret = { shapeId: caret.shapeId, offset: newOff };
         void syncModel(caret);
         place(true);

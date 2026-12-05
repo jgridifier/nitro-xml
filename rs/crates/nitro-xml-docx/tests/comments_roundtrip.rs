@@ -262,3 +262,45 @@ fn catches_comments_without_para_ids_saved_with_empty_or_duplicate_ones() {
         );
     }
 }
+
+#[test]
+fn catches_resolved_or_reply_written_for_a_multi_paragraph_comment_not_reading_back() {
+    // Catches: entries keyed by a paragraph the reader does not link through (first paragraph
+    // only), so a resolve or reply on a multi-line comment of ours vanished on reopen.
+    let bytes = fixture("generated/docx/pages_10.docx");
+    let r = registry();
+    let mut h = DocxHost::open(&bytes).unwrap();
+    let para = h.blocks[0]["id"].as_str().unwrap().to_owned();
+    run(
+        &r,
+        &mut h,
+        "commentAddRange",
+        json!({"author": "Ada", "text": "line one\nline two",
+               "range": {"start": {"paragraph": para, "offset": 0}, "end": {"paragraph": para, "offset": 4}}}),
+    );
+    let id = h.comments.as_ref().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    run(
+        &r,
+        &mut h,
+        "commentReply",
+        json!({"parentId": id, "author": "Bo", "text": "ok"}),
+    );
+    run(
+        &r,
+        &mut h,
+        "commentResolve",
+        json!({"id": id, "done": true}),
+    );
+    let saved = save_docx(&h, &bytes).expect("save");
+    let t = threads(&saved);
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0]["resolved"], true, "resolved state lost on reopen");
+    assert_eq!(
+        t[0]["replies"].as_array().unwrap().len(),
+        1,
+        "reply lost on reopen"
+    );
+}

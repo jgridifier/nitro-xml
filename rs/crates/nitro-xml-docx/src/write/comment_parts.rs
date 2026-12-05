@@ -234,7 +234,8 @@ fn paragraphs_xml(wp: &str, w14: &str, text: &str, para_id: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = String::new();
     for (i, line) in lines.iter().enumerate() {
-        let id = if i + 1 == lines.len() {
+        // Keyed on the first paragraph: that is the one the reader links entries through.
+        let id = if i == 0 {
             format!(" {w14}:paraId=\"{para_id}\"")
         } else {
             String::new()
@@ -279,7 +280,7 @@ fn skeleton() -> String {
     )
 }
 
-/// Add `paraId` to the last paragraph of a comment element that has none.
+/// Add `paraId` to the first paragraph of a comment element (the paragraph entries are keyed by).
 fn add_para_id(span_xml: &str, wp: &str, w14: &str, para_id: &str) -> String {
     let open = format!("<{wp}:p");
     let mut last = None;
@@ -291,6 +292,7 @@ fn add_para_id(span_xml: &str, wp: &str, w14: &str, para_id: &str) -> String {
             Some(' ' | '>' | '/')
         ) {
             last = Some(i);
+            break;
         }
         at = i + open.len();
     }
@@ -426,7 +428,7 @@ pub fn write_parts(
         fresh.push_str(&comment_xml(&wp, &w14, &plan.xml_id(id), c, para_of(c)?));
     }
     append_children(&mut xml, &format!("{wp}:comments"), &fresh);
-    writer.add_text(COMMENTS, xml, Some(CT_COMMENTS));
+    writer.add_text(COMMENTS, xml.clone(), Some(CT_COMMENTS));
     if orig.is_none() {
         wants.push(RelWant {
             type_: REL_COMMENTS.into(),
@@ -454,6 +456,22 @@ pub fn write_parts(
                 "<w15:commentEx w15:paraId=\"{me}\"{parent} w15:done=\"{}\"/>",
                 u8::from(done)
             ));
+        }
+        // Entries Word keyed by a later paragraph of a multi-paragraph comment are not read into
+        // the model (see `parse_comments`); keep them while their paragraph still exists so
+        // saving does not drop that resolved state or reply link.
+        if let Some(orig) = &orig_ext {
+            let ep = prefix_of(orig, W15).unwrap_or_else(|| "w15".into());
+            let keys: HashSet<&str> = para_ids.values().map(String::as_str).collect();
+            for (a, b) in spans(orig, &format!("{ep}:commentEx")) {
+                let entry = &orig[a..b];
+                let Some(pid) = attr(entry, &format!("{ep}:paraId")) else {
+                    continue;
+                };
+                if !keys.contains(pid.as_str()) && xml.contains(&format!("paraId=\"{pid}\"")) {
+                    ext.push_str(&entry.replace(&format!("{ep}:"), "w15:"));
+                }
+            }
         }
         ext.push_str("</w15:commentsEx>");
         writer.add_text(EXTENDED, ext, Some(CT_COMMENTS_EXT));

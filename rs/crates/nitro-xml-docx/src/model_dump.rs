@@ -88,12 +88,6 @@ pub fn model_to_dump_json(model: &DocumentModel, settings: Value) -> Value {
                 let mut row = row.clone();
                 if let Some(o) = row.as_object_mut() {
                     o.remove("paraId");
-                    // Fields the upstream parser would not have produced (see `parse_comments`).
-                    if let Some(Value::Array(gap)) = o.remove("upstreamGap") {
-                        for k in gap.iter().filter_map(|k| k.as_str()) {
-                            o.remove(k);
-                        }
-                    }
                 }
                 row
             })

@@ -79,6 +79,7 @@ export function createFind(host, fmt, io) {
   let tail = Promise.resolve(); // queries and steps run one after another: each one drives the engine
   const queue = (fn) => (tail = tail.catch(() => {}).then(fn));
   let want = 0; // docx: the page may still be laying out after a step; until this timer fires, a redraw re-centres
+  let built = 0; // docx: the laid-out lines the match list was built from
 
   const root = () => host._r;
   const units = () => (root() ? [...root().querySelectorAll(unitSel)] : []);
@@ -187,8 +188,12 @@ export function createFind(host, fmt, io) {
     if (fmt === "docx") {
       // The engine completes the document body for its own search; the laid-out pages then hold all of the text.
       await io.sa("find-query", q);
+      // The engine completes a truncated body on this query but does not lay it out: only a frame does (find-query
+      // draws none), so the lines are counted after one. Without it the count stayed on the first page's lines.
+      await io.repaint();
       if (my !== seq) return;
       items = unitRanges(units()).map((r) => ({ r }));
+      built = units().length;
     } else {
       await io.sa("find-query", q);
       const r = await host.shellAction("ui");
@@ -215,9 +220,11 @@ export function createFind(host, fmt, io) {
   function watch() {
     if (mo || !root()) return;
     mo = new MutationObserver(() => {
-      if (fmt === "docx" && items.some((x) => lost(x.r))) {
+      // Re-count when a match's line was redrawn, or when lines were added (a late layout pass).
+      if (fmt === "docx" && (items.some((x) => lost(x.r)) || units().length !== built)) {
         const at = idx;
         items = unitRanges(units()).map((r) => ({ r }));
+        built = units().length;
         idx = Math.min(at, items.length - 1);
         count();
         want && centre();

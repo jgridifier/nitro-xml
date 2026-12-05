@@ -774,6 +774,66 @@ async function sizing(browser, base, fmt) {
 	}
 }
 
+// Catches: a zoom the host set (zoom-set, zoom-in) being thrown away by the next container resize: the view must go
+// manual and keep that zoom, and only refit again on Fit; and the engine's uncapped refit being drawn above 100%
+// on a frame when the pane grows. (Keyboard zoom is the editor's; read-only view has none.)
+async function zoomSurvivesResize(browser, base) {
+	console.log('\n== a zoom set by the host or the keyboard survives a resize (docx) ==');
+	const zoom = (page) => inEl(page, 'docx', (el, sr) => parseInt(sr.querySelector('.z').textContent, 10));
+	const resizeTo = (page, w, h) =>
+		page.evaluate(([w, h]) => {
+			const app = document.getElementById('app');
+			app.style.cssText = `position:fixed;left:0;top:0;width:${w}px;height:${h}px`;
+			const el = app.firstElementChild;
+			el.style.width = '100%';
+			el.style.height = '100%';
+		}, [w, h]);
+	const cases = {
+		'host zoom-set': async (page) => inEl(page, 'docx', async (el) => { await el.shellAction('zoom-set', '80'); }),
+		'host zoom-in': async (page) => inEl(page, 'docx', async (el) => { await el.shellAction('zoom-in', ''); }),
+	};
+	for (const [label, act] of Object.entries(cases)) {
+		const page = await openReady(browser, base, 'docx', { size: [1100, 720] });
+		try {
+			const before = await zoom(page);
+			await act(page);
+			check(await until(async () => (await zoom(page)) !== before), `${label}: zoom changed from ${before}% (now ${await zoom(page)}%)`);
+			const set = await zoom(page);
+			await resizeTo(page, 900, 640);
+			await sleep(800);
+			await resizeTo(page, 1000, 700);
+			await sleep(800);
+			const after = await zoom(page);
+			check(after === set, `${label}: a resize keeps the reader's zoom (${set}% -> ${after}%)`);
+		} finally {
+			await page.context().close();
+		}
+	}
+	// Fit (no manual zoom): a pane that grows past the page width must never show the page above 100% on any frame
+	// (the engine's own refit is capped before it is drawn).
+	const page = await openReady(browser, base, 'docx', { size: [420, 520] });
+	try {
+		await resizeTo(page, 420, 520);
+		await page.evaluate(() => {
+			window.__over = 0;
+			window.__n = 0;
+			const sr = document.querySelector('nitro-docx').shadowRoot;
+			const tick = () => {
+				const p = sr.querySelector('.dve-print-page');
+				if (p && p.getBoundingClientRect().width > 816.5) window.__over++;
+				if (++window.__n < 90) requestAnimationFrame(tick);
+			};
+			requestAnimationFrame(tick);
+		});
+		await resizeTo(page, 1000, 700);
+		await sleep(1600);
+		const over = await page.evaluate(() => window.__over);
+		check(over === 0 && (await zoom(page)) === 100, `a container that grows past the page never shows it above 100% (${over} frames, zoom ${await zoom(page)}%)`);
+	} finally {
+		await page.context().close();
+	}
+}
+
 const { url, close } = await startServer();
 const browser = await chromium.launch({
 	args: ['--no-sandbox'],
@@ -803,6 +863,7 @@ try {
 	await names(browser, url);
 	await theming(browser, url);
 	for (const f of ['docx', 'xlsx', 'pptx']) await sizing(browser, url, f);
+	await zoomSurvivesResize(browser, url);
 } finally {
 	await browser.close();
 	close();

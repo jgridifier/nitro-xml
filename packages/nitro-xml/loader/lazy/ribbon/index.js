@@ -9,6 +9,7 @@ import { attachTestIds } from "../testids.js";
 import { applyTheme } from "../theme.js";
 import { ICONS } from "./icons.js";
 import { CANVAS_CSS, CSS, DESK_CSS, SHADOW_CSS } from "./style.js";
+import { COLLAPSE_CSS, getRibbonCollapsed, setRibbonCollapsed } from "./collapse.js";
 import { CF_PRESETS, QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
@@ -71,7 +72,7 @@ export function mountOffice(o) {
   const base = o.theme ?? getTheme();
   applyTheme(root, base);
   const style = document.createElement("style");
-  style.textContent = CSS;
+  style.textContent = CSS + COLLAPSE_CSS;
 
   const testId = (x) => "ribbon-command-" + (x.tid || x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
@@ -428,8 +429,13 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     if (t.dataset.z) {
       return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
     }
-    if (t.dataset.t) return void (selectTab(t.dataset.t), back(e));
-    if (t.classList.contains("col")) return void (collapse(), back(e));
+    if (t.dataset.t) {
+      // On a collapsed ribbon a tab click opens the body as an overlay instead of pushing the document down.
+      if (ribbonCollapsed) ribbonPeek = true;
+      selectTab(t.dataset.t);
+      return void back(e);
+    }
+    if (t.classList.contains("col")) return void (toggleRibbon(), back(e));
     if (t.classList.contains("file")) return menu(menuEl.hidden);
     if (t.dataset.f) {
       menu(false);
@@ -565,8 +571,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     p.setAttribute("aria-labelledby", "ox-t-" + name.replace(/\s+/g, "-"));
     $(".rbn-in").innerHTML = panel(name) + (edit || name !== "Home" ? "" : `<div class="rn" role="note">${svg("info")}<span><b>View only.</b> ${app.name} editing isn’t connected to the browser engine yet. <a href="./xlsx-full.html">Try the Excel demo</a> to edit.</span></div>`);
     previewStyles($(".rbn-in"), byKey);
-    p.hidden = false;
-    $(".col").setAttribute("aria-expanded", "true");
+    renderRibbon();
     rove();
     sync();
   }
@@ -581,13 +586,64 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     if ($("[role=tab][data-t][aria-selected=true]")?.dataset.t === "Home") selectTab("Home");
   }
   if (styleGroup) o.el.addEventListener("nitro-parse-complete", () => void refreshStyleGallery().catch((e) => o.el._emitError(e)));
-  function collapse() {
+  // ---- ribbon collapse (lazy/ribbon/collapse.js) ----
+  // `ribbonCollapsed` is the saved state. `ribbonPeek` is a tab click on a collapsed ribbon: the body shows
+  // as an overlay under the tab row until Escape, an outside pointer press, or a ribbon command closes it.
+  let ribbonCollapsed = full && getRibbonCollapsed();
+  let ribbonPeek = false;
+  /** Shows the body unless it is collapsed (and not peeking); keeps the Collapse button and root in step. */
+  function renderRibbon() {
     const p = $("#ox-p");
-    p.hidden = !p.hidden;
-    $(".col").setAttribute("aria-expanded", String(!p.hidden));
-    $(".col").setAttribute("aria-label", p.hidden ? "Expand the ribbon" : "Collapse the ribbon");
+    if (!p) return;
+    const peek = ribbonCollapsed && ribbonPeek;
+    p.hidden = ribbonCollapsed && !ribbonPeek;
+    root.toggleAttribute("data-peek", peek);
+    // The overlay sits under the tab row; measured here and again on every frame resize.
+    p.style.top = peek ? $(".tabs").offsetTop + $(".tabs").offsetHeight + "px" : "";
+    // Focus must not stay inside a body that is now hidden: hand it to the active tab.
+    if (p.hidden && p.contains(document.activeElement)) $("[role=tab][data-t][aria-selected=true]").focus({ preventScroll: true });
+    const col = $(".col");
+    const label = ribbonCollapsed ? "Expand the ribbon" : "Collapse the ribbon";
+    col.setAttribute("aria-expanded", String(!p.hidden));
+    col.setAttribute("aria-label", label);
+    col.title = label;
   }
+  function toggleRibbon() {
+    ribbonCollapsed = !ribbonCollapsed;
+    ribbonPeek = false;
+    setRibbonCollapsed(ribbonCollapsed);
+    dropdown(false);
+    renderRibbon();
+  }
+  function closePeek() {
+    ribbonPeek = false;
+    renderRibbon();
+  }
+  // Escape closes the overlay unless a menu, dropdown or gallery is open (those close first). Capture phase:
+  // focus is often on the document, not on the ribbon, after a tab click.
+  const onRibbonEscape = (e) => {
+    if (!ribbonPeek || e.key !== "Escape" || (dm && !dm.hidden) || $(".rg[data-open]") || (menuEl && !menuEl.hidden)) return;
+    e.preventDefault();
+    closePeek();
+  };
+  const onRibbonPointer = (e) => ribbonPeek && !e.composedPath().includes($(".rib")) && closePeek();
+  document.addEventListener("keydown", onRibbonEscape, true);
+  document.addEventListener("pointerdown", onRibbonPointer);
+  // A command run from the overlay (ribbon button or dropdown item) closes it. Menu openers do not.
+  root.addEventListener("click", (e) => {
+    const b = e.target.closest?.("button");
+    if (ribbonPeek && b && b.closest(".rbn, .dm") && !b.dataset.t && !b.hasAttribute("aria-haspopup")) closePeek();
+  });
+  root.addEventListener("dblclick", (e) => {
+    if (full && e.target.closest?.("[role=tab][data-t]")) toggleRibbon();
+  });
   root.addEventListener("keydown", (e) => {
+    // Ctrl+F1 (Office): show or hide the ribbon body. Acts only when the ribbon exists.
+    if (e.key === "F1" && e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && !e.repeat) {
+      if (!full) return;
+      e.preventDefault();
+      return toggleRibbon();
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target;
     if (dm && !dm.hidden && (t.closest(".dm") || t === dm._for)) {
@@ -666,7 +722,9 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
   root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .sn, .sa, [role=tab][data-t]") && e.preventDefault());
   const rv = new MutationObserver(rove);
-  typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow())).observe(root);
+  // The frame resize path: the document host grows into the freed space (flex body), and the element's own
+  // observer re-fits it; here the overlay follows the tab row and the popups/rove state are refreshed.
+  typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow(), ribbonPeek && renderRibbon())).observe(root);
   $(".sheets")?.addEventListener("scroll", sheetOverflow, { passive: true });
   edit && full && o.format === "xlsx" && attachSheetTabs({ root, o, act, chrome: ch, onChange: () => (track && track.touch(), sync()) });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
@@ -1088,6 +1146,8 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       thumbs && thumbs.stop();
       notes && notes.destroy();
       removeEventListener("beforeunload", warn);
+      document.removeEventListener("keydown", onRibbonEscape, true);
+      document.removeEventListener("pointerdown", onRibbonPointer);
       root._ctrlFCleanup && root._ctrlFCleanup();
       navController && navController.destroy();
       mo.disconnect();

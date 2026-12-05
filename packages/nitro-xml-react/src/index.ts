@@ -13,6 +13,8 @@ export {
   type NitroTheme,
   type NitroSpellchecker,
   type NitroSelection,
+  type NitroContent,
+  type NitroRange,
   type NitroPosition,
   type NitroPositionInput,
 } from "./NitroViewer.js";

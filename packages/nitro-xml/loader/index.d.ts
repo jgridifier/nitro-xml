@@ -217,6 +217,64 @@ export class WorkerDocument {
   whenEditReady(): Promise<void>;
 }
 
+/** `getContent()` options: page the docx blocks / pptx slides. */
+export type NitroContentOptions = { offset?: number; limit?: number };
+/** docx block; `id` is the viewer id `getSelection()` positions and `setHighlights()` use. */
+export type NitroDocxBlock =
+  | { type: "paragraph"; id: string; text: string; style?: string; listLevel?: number }
+  | { type: "table"; id: string; rows: string[][] }
+  | { type: "image"; id: string; paragraphId: string; alt: string };
+export type NitroDocxContent = {
+  schema: 1;
+  format: "docx";
+  title: string | null;
+  /** Headings in document order; `block` indexes the full block list. */
+  outline: { id: string; level: number; text: string; block: number }[];
+  blocks: NitroDocxBlock[];
+  blockCount: number;
+  truncated: boolean;
+  nextOffset?: number;
+};
+export type NitroPptxContent = {
+  schema: 1;
+  format: "pptx";
+  title: string | null;
+  slideCount: number;
+  slides: {
+    index: number;
+    title: string | null;
+    /** Shapes with text, in reading order; `id` matches `getSelection().shapeId`. */
+    shapes: { id: string; name: string | null; type: string; title: boolean; text: string }[];
+    notes: string | null;
+  }[];
+  truncated: boolean;
+  nextOffset?: number;
+};
+export type NitroXlsxContent = {
+  schema: 1;
+  format: "xlsx";
+  activeSheet: string | null;
+  sheets: { name: string; index: number; hidden: boolean; usedRange: string | null }[];
+};
+export type NitroContent = NitroDocxContent | NitroPptxContent | NitroXlsxContent;
+export type NitroRangeOptions = { formulas?: boolean; formats?: boolean };
+export type NitroRange = {
+  sheet: string;
+  sheetIndex: number;
+  /** The range actually read (clipped when `truncated`). */
+  range: string;
+  rows: number;
+  cols: number;
+  values: (number | string | boolean | null)[][];
+  /** With `{ formulas: true }`: `"=SUM(A1:A3)"` or `null` for constants. */
+  formulas?: (string | null)[][];
+  /** With `{ formats: true }`: number-format code per cell. */
+  formats?: string[][];
+  truncated: boolean;
+  /** Unread remainder when `truncated`; pass it to `getRange` for the next chunk. */
+  nextRange?: string;
+};
+
 /** Selection snapshot returned by `getSelection()` on each element type. */
 export type NitroDocxSelection = {
   format: "docx";
@@ -586,6 +644,15 @@ export class ShellViewerElement extends ViewerElement {
    * Call after load completes. Never marks the document dirty; no nitro-selectionchange event.
    */
   getSelection(): Promise<NitroSelection | null>;
+  /**
+   * The document as data (#630, `schema: 1`): docx title, outline and typed blocks (paragraphs with
+   * style and list level, tables as rows of cell text, images with alt text); pptx slides with title,
+   * shape text in reading order and notes; xlsx sheet list with used ranges. Reflects unsaved edits.
+   * Read-only: no selection, focus, scroll or dirty-state change. Rejects with a `NitroError`:
+   * `no_document` before a document is loaded, `bad_argument` for a negative or fractional
+   * `offset` / `limit`, `open_failed` when the document cannot be read.
+   */
+  getContent(opts?: NitroContentOptions): Promise<NitroContent>;
   /** Last painted position, synchronously. Before open: zero scroll offsets. */
   getPosition(): NitroPosition;
   /** Navigate without focus/change events. Bounds clamp; unknown sheet names reject. */
@@ -636,7 +703,19 @@ export class ShellViewerElement extends ViewerElement {
 export class NitroXmlElement extends ShellViewerElement {}
 
 export function defineNitroXlsx(): void;
-export class NitroXlsxElement extends ShellViewerElement {}
+export class NitroXlsxElement extends ShellViewerElement {
+  /** Sheet list with used ranges; `offset` / `limit` do not apply to workbooks. */
+  getContent(): Promise<NitroXlsxContent>;
+  /**
+   * Values, and optionally formulas and number formats, of any range, e.g. `"Sheet1!A1:F200"` or
+   * `"'My Sheet'!B2"`; a bare range reads the active sheet. Reflects unsaved edits. Reads at most
+   * 50,000 cells per call: `truncated` and `nextRange` chunk larger reads, and only the requested
+   * window is loaded, not the whole sheet. Read-only: no selection, scroll or dirty-state change.
+   * Rejects with a `NitroError`: `bad_range` (empty address, unknown sheet, malformed range),
+   * `no_document`.
+   */
+  getRange(address: string, opts?: NitroRangeOptions): Promise<NitroRange>;
+}
 export function defineNitroPptx(): void;
 export class NitroPptxElement extends ShellViewerElement {
   /**
@@ -648,11 +727,13 @@ export class NitroPptxElement extends ShellViewerElement {
    * has focus. Emits `nitro-slideshow` on start and end. Rejects with a `NitroError` (`no_document`, `no_slides`).
    */
   startSlideShow(opts?: { from?: number }): Promise<void>;
+  getContent(opts?: NitroContentOptions): Promise<NitroPptxContent>;
   /** End the show started by `startSlideShow()` or F5; resolves when the editor is back. No-op when none is running. */
   endSlideShow(): Promise<void>;
 }
 export function defineNitroDocx(): void;
 export class NitroDocxElement extends ShellViewerElement {
+  getContent(opts?: NitroContentOptions): Promise<NitroDocxContent>;
   /** Track Changes: while on, typing and deleting write `w:ins` / `w:del` for `reviewAuthor`. Emits `nitro-track-changes`. */
   trackChanges: boolean;
   /** Author name written on tracked changes. Defaults to "Author". */

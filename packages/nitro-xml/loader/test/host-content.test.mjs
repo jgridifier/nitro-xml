@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: MIT
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { attach } from "../lazy/s.js";
+
+// A stand-in element whose worker records the op and answers with canned JSON.
+function fakeEl(localName, reply = {}) {
+  const sent = [];
+  const el = {
+    localName,
+    _readonly: true,
+    document: {
+      _worker: { postMessage: (m) => sent.push(m) },
+      _request: (_t, send) => {
+        send();
+        return Promise.resolve({ result: JSON.stringify(reply) });
+      },
+    },
+  };
+  return { el, sent };
+}
+
+describe("getContent() / getRange() host reads", () => {
+  it("getRange sends the address and flags to host-range", async () => {
+    // Catches: getRange() reading the UI selection instead of the requested sheet range (#630)
+    const { el, sent } = fakeEl("nitro-xlsx", { values: [[1]] });
+    await attach(el);
+    const r = await el.getRange("Data!A1:B2", { formulas: true });
+    assert.deepEqual(r, { values: [[1]] });
+    assert.equal(sent[0].op, "host-range");
+    assert.deepEqual(JSON.parse(sent[0].arg), { address: "Data!A1:B2", formulas: true, formats: false });
+  });
+
+  it("reads reject with a NitroError code instead of resolving empty", async () => {
+    // Catches: getRange()/getContent() returning {} or null (or a bare TypeError) for no document, wrong format, empty address or bad paging (#630)
+    const code = (c) => (e) => e.name === "NitroError" && e.code === c;
+    const d = fakeEl("nitro-docx");
+    await attach(d.el);
+    await assert.rejects(() => d.el.getRange("A1"), code("unsupported"));
+    const x = fakeEl("nitro-xlsx");
+    await attach(x.el);
+    await assert.rejects(() => x.el.getRange(" "), code("bad_range"));
+    await assert.rejects(() => d.el.getContent({ limit: -1 }), code("bad_argument"));
+    await assert.rejects(() => d.el.getContent({ offset: 1.5 }), code("bad_argument"));
+    assert.equal(x.sent.length + d.sent.length, 0);
+    const none = fakeEl("nitro-xlsx");
+    none.el.document = null;
+    await attach(none.el);
+    await assert.rejects(() => none.el.getContent(), code("no_document"));
+    await assert.rejects(() => none.el.getRange("A1"), code("no_document"));
+  });
+
+  it("engine rejections keep their code and become NitroError", async () => {
+    // Catches: a worker `bad_range` arriving as a plain Error with no name, so hosts cannot branch on it (#630)
+    const { el } = fakeEl("nitro-xlsx");
+    el.document._request = () => Promise.reject(Object.assign(new Error("sheet \"X\" not found"), { code: "bad_range" }));
+    await attach(el);
+    await assert.rejects(() => el.getRange("X!A1"), (e) => e.name === "NitroError" && e.code === "bad_range" && /not found/.test(e.message));
+  });
+
+  it("getContent passes paging options through", async () => {
+    // Catches: paging options dropped before reaching the engine (#630)
+    const { el, sent } = fakeEl("nitro-docx", { schema: 1 });
+    await attach(el);
+    assert.deepEqual(await el.getContent({ offset: 2, limit: 5 }), { schema: 1 });
+    assert.equal(sent[0].op, "host-content");
+    assert.deepEqual(JSON.parse(sent[0].arg), { offset: 2, limit: 5 });
+  });
+});

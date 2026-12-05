@@ -19,6 +19,8 @@ async function mount(props) {
     removeEventListener: t => listeners.delete(t),
     loadBuffer: async () => {},
     getSelection: async () => ({ format: 'docx' }),
+    getContent: async o => ({ schema: 1, opts: o }),
+    getRange: async (a, o) => ({ range: a, opts: o }),
     getPosition: () => ({ page: 2, scrollTop: 0, scrollLeft: 0 }),
     setPosition: async p => { calls.push(['setPosition', p]); },
     reload: async (b, o) => { calls.push(['reload', o]); },
@@ -74,6 +76,8 @@ test('theme is forwarded and handle methods delegate to the element', async () =
   const { el, handle, calls } = await mount({ theme: { accent: '#0b6e4f' } });
   assert.deepEqual(el.theme, { accent: '#0b6e4f' });
   assert.deepEqual(await handle.getSelection(), { format: 'docx' });
+  assert.deepEqual(await handle.getContent({ limit: 5 }), { schema: 1, opts: { limit: 5 } });
+  assert.deepEqual(await handle.getRange('A1:B2', { formulas: true }), { range: 'A1:B2', opts: { formulas: true } });
   assert.equal(handle.getPosition().page, 2);
   await handle.setPosition({ page: 3 });
   await handle.reload(new Uint8Array(1), { keepPosition: false });

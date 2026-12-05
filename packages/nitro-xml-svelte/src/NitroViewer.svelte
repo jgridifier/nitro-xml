@@ -57,6 +57,10 @@
 
   export const save = () => live("save")();
   export const getSelection = () => live("getSelection")();
+  /** Document as `schema: 1` data, with unsaved edits; read-only. Rejects `no_document`. */
+  export const getContent = (opts) => live("getContent")(opts);
+  /** xlsx only: values, formulas and number formats of a range; rejects `bad_range`, `unsupported` on docx/pptx. */
+  export const getRange = (address, opts) => live("getRange")(address, opts);
   export const getPosition = () => live("getPosition")();
   export const setPosition = (pos) => live("setPosition")(pos);
   export const reload = (bytes, opts) => live("reload")(bytes, opts);

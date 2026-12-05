@@ -18,6 +18,10 @@ import {
   type NitroChangeDetail,
   type NitroModeDetail,
   type NitroFindDetail,
+  type NitroDocxContent,
+  type NitroPptxContent,
+  type NitroXlsxContent,
+  type NitroRange,
 } from "nitro-xml/loader";
 
 // README "CSP and host-controlled hyperlinks" example, verbatim (TS):
@@ -103,5 +107,28 @@ function listeners(el: NitroDocxElement): void {
   defineNitroPptx();
   defineNitroXml();
 }
+// getContent()/getRange() (#630): each element returns its own exact content type, never null;
+// getRange exists on <nitro-xlsx> only.
+async function hostData(d: NitroDocxElement, p: NitroPptxElement, x: NitroXlsxElement): Promise<void> {
+  const doc: NitroDocxContent = await d.getContent({ offset: 0, limit: 10 });
+  const first = doc.blocks[0];
+  if (first.type === "table") {
+    const cell: string = first.rows[0][0];
+    void cell;
+  }
+  const slides: NitroPptxContent = await p.getContent();
+  const shapeId: string = slides.slides[0].shapes[0].id;
+  const sheets: NitroXlsxContent = await x.getContent();
+  const used: string | null = sheets.sheets[0].usedRange;
+  const range: NitroRange = await x.getRange("Sheet1!A1:B2", { formulas: true, formats: true });
+  const cellValue: number | string | boolean | null = range.values[0][0];
+  const next: string | undefined = range.nextRange;
+  // @ts-expect-error getRange is xlsx only
+  void d.getRange("A1");
+  // @ts-expect-error xlsx getContent takes no paging
+  void x.getContent({ limit: 1 });
+  void [shapeId, used, cellValue, next];
+}
+void hostData;
 void elementApi;
 void listeners;

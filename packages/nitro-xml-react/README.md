@@ -89,6 +89,8 @@ Ref handle (`NitroViewerHandle`):
 | `getHighlights` | `() => NitroHighlight[]` |  |
 | `revealHighlight` | `(id: string) => Promise<boolean>` |  |
 | `getSelection` | `() => Promise<NitroSelection \| null>` |  |
+| `getContent` | `(opts?: NitroContentOptions) => Promise<NitroContent>` | Document as `schema: 1` data (docx blocks and outline, pptx slides, xlsx sheet list); includes unsaved edits; read-only; rejects `no_document` |
+| `getRange` | `(address: string, opts?: NitroRangeOptions) => Promise<NitroRange>` | xlsx only: values, formulas and number formats of `Sheet!A1:F200`, at most 50,000 cells per call (`truncated`, `nextRange`); rejects `bad_range`, `unsupported` on docx/pptx |
 | `getPosition` | `() => NitroPosition` |  |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` |  |
 | `reload` | `(bytes: ArrayBuffer \| Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` |  |

@@ -9,6 +9,10 @@ type Theme = import("nitro-xml/loader").NitroTheme;
 type Pos = import("nitro-xml/loader").NitroPosition;
 type PosIn = import("nitro-xml/loader").NitroPositionInput;
 type Sel = import("nitro-xml/loader").NitroSelection;
+type ContentOpts = import("nitro-xml/loader").NitroContentOptions;
+type RangeOpts = import("nitro-xml/loader").NitroRangeOptions;
+export type NitroContent = import("nitro-xml/loader").NitroContent;
+export type NitroRange = import("nitro-xml/loader").NitroRange;
 export type NitroHighlight = import("nitro-xml/loader").NitroHighlight;
 export type NitroHighlightClickDetail = import("nitro-xml/loader").NitroHighlightClickDetail;
 export type NitroHighlightsResult = import("nitro-xml/loader").NitroHighlightsResult;
@@ -19,6 +23,10 @@ export type NitroViewerHandle = {
   save: () => Promise<Uint8Array>;
   applyEdit: (spec: string | object) => Promise<string>;
   getSelection: () => Promise<Sel | null>;
+  // Document as `schema: 1` data, with unsaved edits; read-only. Rejects `no_document`.
+  getContent: (opts?: ContentOpts) => Promise<NitroContent>;
+  // xlsx only; rejects `bad_range`, or `unsupported` on docx/pptx.
+  getRange: (address: string, opts?: RangeOpts) => Promise<NitroRange>;
   getPosition: () => Pos;
   setPosition: (pos: PosIn) => Promise<void>;
   reload: (
@@ -41,6 +49,8 @@ export type NitroViewerHandle = {
 type NitroEl = HTMLElement & {
   save(): Promise<Uint8Array>;
   getSelection(): Promise<Sel | null>;
+  getContent(opts?: ContentOpts): Promise<NitroContent>;
+  getRange(address: string, opts?: RangeOpts): Promise<NitroRange>;
   getPosition(): Pos;
   setPosition(pos: PosIn): Promise<void>;
   reload(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }): Promise<void>;
@@ -254,6 +264,8 @@ export const NitroViewer = defineComponent({
         return d.applyEdit(typeof spec === "string" ? spec : JSON.stringify(spec));
       },
       getSelection: () => live().getSelection(),
+      getContent: (opts) => live().getContent(opts),
+      getRange: (address, opts) => live().getRange(address, opts),
       getPosition: () => live().getPosition(),
       setPosition: (pos) => live().setPosition(pos),
       reload: (bytes, opts) => live().reload(bytes, opts),

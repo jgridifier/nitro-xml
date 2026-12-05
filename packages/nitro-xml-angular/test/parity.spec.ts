@@ -104,6 +104,8 @@ test("handle methods delegate to the element", async () => {
   const h = ref.instance as any;
   assert.deepEqual(await h.save(), new Uint8Array([80, 75]));
   assert.deepEqual(await h.getSelection(), { format: "docx" });
+  assert.deepEqual(await h.getContent({ limit: 5 }), { schema: 1, opts: { limit: 5 } });
+  assert.deepEqual(await h.getRange("A1:B2", { formulas: true }), { range: "A1:B2", opts: { formulas: true } });
   assert.deepEqual(h.getPosition(), { page: 2 });
   await h.setPosition({ page: 3 });
   await h.reload(new Uint8Array(1), { keepPosition: true });

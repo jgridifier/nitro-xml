@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: MIT
+// Pointer, key and wheel forwarding. Loaded after connect; the surface and first paint do not need it.
+import { EventKind as EK, KeyId } from "../events.js";
+export function bindInput(el) {
+const keys = (e) => ({
+shiftKey: !!e.shiftKey,
+ctrlKey: !!e.ctrlKey,
+altKey: !!e.altKey,
+metaKey: !!e.metaKey,
+});
+const p = (t) => (e) => {
+if (!el._d) return;
+const r = el._c.getBoundingClientRect();
+el._d.pushEvent({
+kind: EK.Pointer,
+time_ms: performance.now(),
+x: e.clientX - r.left,
+y: e.clientY - r.top,
+type: t,
+button: e.button,
+buttons: e.buttons,
+...keys(e),
+});
+if (t === 0 && el._v && el._v !== el) {
+el._v.focus();
+try {
+el._v.setPointerCapture(e.pointerId);
+} catch {
+/* capture is optional */
+}
+}
+el._tick();
+};
+const t = el._v;
+t.addEventListener("pointerdown", p(0));
+t.addEventListener("pointermove", p(1));
+t.addEventListener("pointerup", p(2));
+const keyEv = (type) => (e) => {
+if (!el._d) return;
+const id = KeyId[e.key];
+if (!id) return;
+const corner = e.key === "Home" || e.key === "End";
+if (corner && !((e.ctrlKey || e.metaKey) && el.localName === "nitro-xlsx")) return;
+const arrow = e.key.indexOf("Arrow") === 0 || e.key === "PageUp" || e.key === "PageDown";
+if (arrow && /nitro-(pptx|docx)/.test(el.localName)) return;
+const selectAll = (e.ctrlKey || e.metaKey) && (e.key === "a" || e.key === "A");
+if (arrow || selectAll || corner) {
+e.preventDefault();
+e.stopPropagation();
+}
+el._d.pushEvent({
+kind: EK.Keyboard,
+time_ms: performance.now(),
+key_id: id,
+code_id: 0,
+type,
+...keys(e),
+});
+if (!type) el._tick();
+};
+t.addEventListener("keydown", keyEv(0));
+t.addEventListener("keyup", keyEv(1));
+t.addEventListener(
+"wheel",
+(e) => {
+if (!el._d) return;
+el._wp && e.preventDefault();
+const r = el._c.getBoundingClientRect();
+el._d.pushEvent({
+kind: EK.Wheel,
+time_ms: performance.now(),
+x: e.clientX - r.left,
+y: e.clientY - r.top,
+dx: e.deltaX,
+dy: e.deltaY,
+});
+el._tick();
+},
+{ passive: !el._wp },
+);
+}

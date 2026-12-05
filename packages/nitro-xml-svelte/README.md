@@ -59,6 +59,8 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `save` | `() => Promise<Uint8Array>` | Rejects when not ready or readonly |
 | `applyEdit` | `(spec: string \| object) => Promise<string>` | |
 | `getSelection` | `() => Promise<NitroSelection \| null>` | |
+| `getContent` | `(opts?: NitroContentOptions) => Promise<NitroContent>` | Document as `schema: 1` data, with unsaved edits; read-only; rejects `no_document` |
+| `getRange` | `(address: string, opts?: NitroRangeOptions) => Promise<NitroRange>` | xlsx only; rejects `bad_range`, `unsupported` on docx/pptx |
 | `getPosition` | `() => NitroPosition` | |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` | |
 | `reload` | `(bytes, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` | |

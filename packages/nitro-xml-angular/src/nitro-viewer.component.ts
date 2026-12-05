@@ -25,6 +25,10 @@ type LoaderMod = typeof import("nitro-xml/loader");
 export type NitroTheme = import("nitro-xml/loader").NitroTheme;
 export type NitroSpellchecker = import("nitro-xml/loader").NitroSpellchecker;
 export type NitroSelection = import("nitro-xml/loader").NitroSelection;
+export type NitroContent = import("nitro-xml/loader").NitroContent;
+export type NitroContentOptions = import("nitro-xml/loader").NitroContentOptions;
+export type NitroRange = import("nitro-xml/loader").NitroRange;
+export type NitroRangeOptions = import("nitro-xml/loader").NitroRangeOptions;
 export type NitroEditEvent = import("nitro-xml/loader").NitroEditEvent;
 export type NitroSlideShowDetail = import("nitro-xml/loader").NitroSlideShowDetail;
 export type NitroHighlight = import("nitro-xml/loader").NitroHighlight;
@@ -44,6 +48,8 @@ type NitroEl = HTMLElement & {
   document?: { tick?: () => Promise<unknown>; applyEdit?: (s: string) => Promise<string> };
   save?: () => Promise<Uint8Array>;
   getSelection?: () => Promise<NitroSelection | null>;
+  getContent?: (opts?: NitroContentOptions) => Promise<NitroContent>;
+  getRange?: (address: string, opts?: NitroRangeOptions) => Promise<NitroRange>;
   getPosition?: () => NitroPosition;
   setPosition?: (pos: NitroPositionInput) => Promise<void>;
   reload?: (bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>;
@@ -226,6 +232,14 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   getSelection(): Promise<NitroSelection | null> {
     return this.call("getSelection");
   }
+  /** Document as `schema: 1` data, with unsaved edits; read-only. Rejects `no_document`. */
+  getContent(opts?: NitroContentOptions): Promise<NitroContent> {
+    return this.call("getContent", opts);
+  }
+  /** xlsx only: values, formulas and number formats of a range; rejects `bad_range`, `unsupported` on docx/pptx. */
+  getRange(address: string, opts?: NitroRangeOptions): Promise<NitroRange> {
+    return this.call("getRange", address, opts);
+  }
   getPosition(): NitroPosition {
     return this.call("getPosition");
   }
@@ -285,7 +299,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
     return d.applyEdit(typeof spec === "string" ? spec : JSON.stringify(spec));
   }
 
-  private call<K extends "save" | "getSelection" | "getPosition" | "setPosition" | "reload">(
+  private call<K extends "save" | "getSelection" | "getContent" | "getRange" | "getPosition" | "setPosition" | "reload">(
     name: K,
     ...args: Parameters<NonNullable<NitroEl[K]>>
   ): ReturnType<NonNullable<NitroEl[K]>> {

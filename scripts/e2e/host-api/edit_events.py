@@ -57,12 +57,19 @@ def check(page, fmt):
         'pptx': {'format': 'pptx', 'kind': 'shape',
                  'target': {'slide': 0, 'shapeId': 'ppt/slides/slide1.xml-shape-0'}},
     }[fmt]
+    expected.update({'cause': 'edit', 'seq': 1})
     sd.expect(edits(page), [expected], 'exactly one nitro-edit with the edited target')
     assert 'values' not in json.dumps(edits(page)), 'payload must not carry cell values'
     # Arrow navigation and a no-op key after the edit must stay silent.
     page.keyboard.press('ArrowRight')
     page.wait_for_timeout(700)
     sd.expect(len(edits(page)), 1, 'navigation must not emit nitro-edit')
+    # A keyboard undo is a second burst reported with cause "undo" and the next seq.
+    page.keyboard.press('Control+z')
+    page.wait_for_function("window.hostEdits.length > 1", timeout=3000)
+    page.wait_for_timeout(700)
+    sd.expect([(e['cause'], e['seq']) for e in edits(page)], [('edit', 1), ('undo', 2)], 'undo reports cause and seq')
+    sd.expect(len(edits(page)), 2, 'one event for the undo burst')
     # reload() resets silently.
     page.evaluate("""async () => {
         const el = document.querySelector('#viewer');
@@ -70,7 +77,7 @@ def check(page, fmt):
         await el.reload(bytes);
     }""")
     page.wait_for_timeout(700)
-    sd.expect(len(edits(page)), 1, 'reload() must not emit nitro-edit')
+    sd.expect(len(edits(page)), 2, 'reload() must not emit nitro-edit')
     print(f'  PASS {fmt}: one nitro-edit with target {json.dumps(expected["target"])}; silent on load/select/navigate/reload', flush=True)
 
 
@@ -86,7 +93,7 @@ def main():
                 browser = p.chromium.launch(**({} if not sd.CHROME else {"executable_path": sd.CHROME}),
                                             args=['--no-sandbox', '--disable-dev-shm-usage'])
                 try:
-                    for fmt in ('xlsx', 'docx', 'pptx'):
+                    for fmt in (sys.argv[2:] or ('xlsx', 'docx', 'pptx')):
                         page = None
                         try:
                             page = open_page(browser, server.server_port, fmt)

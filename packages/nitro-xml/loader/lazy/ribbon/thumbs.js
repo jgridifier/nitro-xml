@@ -54,10 +54,18 @@ export function createThumbs(TAG = "nitro-pptx") {
   /** Resolves a ready-to-insert <span> (own shadow root) showing slide `g`, or null. */
   function render(g) {
     if (cache.has(g)) return cache.get(g);
+    // The renderer generation is fixed now, not when the job gets its turn: a request made for a deck
+    // that has since been replaced must not run against the new deck (it asks for slides it lacks).
+    const mine = gen;
     const job = queue.then(async () => {
-      const mine = gen;
-      if (!ready || !(await ready) || mine !== gen) return null;
-      const slide = await paint(g);
+      // A renderer replaced mid-job is disposed under it: that is a stale request, not a failure.
+      // Any other error still rejects.
+      const stale = (e) => {
+        if (mine !== gen) return null;
+        throw e;
+      };
+      if (!ready || !(await ready.catch(stale)) || mine !== gen) return null;
+      const slide = await paint(g).catch(stale);
       if (!slide || mine !== gen) return null;
       done.add(String(g));
       const w = parseFloat(slide.style.width) || 1280;

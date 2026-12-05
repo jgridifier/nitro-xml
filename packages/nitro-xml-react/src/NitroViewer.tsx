@@ -24,7 +24,7 @@ export type {
 
 type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
 
-export type NitroViewerMode = "embedded" | "full";
+export type NitroViewerMode = "embedded" | "full" | "view";
 
 export type NitroRibbonAddEntry = {
   id: string;
@@ -43,12 +43,14 @@ export type NitroRibbonConfig = {
 export type NitroViewerProps = {
   /** File bytes, Blob, File, or URL string. */
   file: ArrayBuffer | Uint8Array | Blob | File | string | null | undefined;
-  /** Hint name when `file` is bytes (used for format detection). */
+  /** Hint name when `file` is bytes (used for format detection). Also the `file-name` attribute shown in `mode="view"`. */
   fileName?: string;
   /** When true, sets `readonly="false"` on the custom element. Toggles live. */
   editable?: boolean;
   /** Preset name or `--nx-*` token map; forwarded to the element's `theme`. */
   theme?: NitroTheme;
+  /** `mode="view"` only: the overflow menu actions. Arrays are joined with `,` for the `view-actions` attribute. */
+  viewActions?: string[] | string;
   mode?: NitroViewerMode;
   /**
    * Ribbon configuration (#590). `hide` removes built-in commands; `add` injects
@@ -96,6 +98,8 @@ export type NitroViewerProps = {
   onModeChange?: (mode: { readonly: boolean }) => void;
   /** Slide show started or ended (`nitro-slideshow`, pptx only). */
   onSlideShow?: (detail: NitroSlideShowDetail) => void;
+  /** `mode="view"` only: "Open in editor" was chosen (`nitro-request-edit`). The viewer does nothing else. */
+  onRequestEdit?: (el: HTMLElement) => void;
   className?: string;
   style?: React.CSSProperties;
 };
@@ -165,6 +169,11 @@ export type NitroSelection = import("nitro-xml/loader").NitroSelection;
 export type NitroPosition = import("nitro-xml/loader").NitroPosition;
 export type NitroPositionInput = import("nitro-xml/loader").NitroPositionInput;
 
+// `view-actions` is a comma list; an array from the caller is joined with `,`.
+function viewActionsAttr(actions: string[] | string): string {
+  return typeof actions === "string" ? actions : actions.join(",");
+}
+
 function extOf(name: string): string {
   const i = name.lastIndexOf(".");
   return i >= 0 ? name.slice(i + 1).toLowerCase() : "";
@@ -220,6 +229,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       fileName,
       editable = false,
       theme,
+      viewActions,
       mode = "embedded",
       ribbon,
       headers,
@@ -241,6 +251,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       onSpellAdd,
       onModeChange,
       onSlideShow,
+      onRequestEdit,
       className,
       style,
     },
@@ -264,6 +275,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     const onHyperlinkRef = useRef(onHyperlink);
     const onModeChangeRef = useRef(onModeChange);
     const onSlideShowRef = useRef(onSlideShow);
+    const onRequestEditRef = useRef(onRequestEdit);
     const onSpellAddRef = useRef(onSpellAdd);
     const spellcheckRef = useRef(spellcheck);
     const spellcheckerRef = useRef(spellchecker);
@@ -276,10 +288,13 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     spellcheckerRef.current = spellchecker;
     const editableRef = useRef(editable);
     const themeRef = useRef(theme);
+    const viewActionsRef = useRef(viewActions);
+    viewActionsRef.current = viewActions;
     onDirtyChangeRef.current = onDirtyChange;
     onHyperlinkRef.current = onHyperlink;
     onModeChangeRef.current = onModeChange;
     onSlideShowRef.current = onSlideShow;
+    onRequestEditRef.current = onRequestEdit;
     editableRef.current = editable;
     themeRef.current = theme;
     onReadyRef.current = onReady;
@@ -374,6 +389,12 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       if (el && theme !== undefined) el.theme = theme;
     }, [theme]);
     useEffect(() => {
+      const el = elRef.current;
+      if (!el) return;
+      if (viewActions === undefined) el.removeAttribute("view-actions");
+      else el.setAttribute("view-actions", viewActionsAttr(viewActions));
+    }, [viewActions]);
+    useEffect(() => {
       const el = elRef.current as NitroEl | null;
       if (!el) return;
       if (spellcheck === false) el.setAttribute("spellcheck", "false");
@@ -432,6 +453,9 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         onModeChangeRef.current?.((ev as CustomEvent<{ readonly: boolean }>).detail);
       const onSlide = (ev: Event) =>
         onSlideShowRef.current?.((ev as CustomEvent<NitroSlideShowDetail>).detail);
+      const onRequestEditEv = () => {
+        if (!cancelled && el) onRequestEditRef.current?.(el);
+      };
 
       (async () => {
         const wrap = wrapRef.current;
@@ -456,8 +480,10 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         if (!tag) throw new Error(`unsupported format: ${name}`);
 
         el = document.createElement(tag);
-        el.setAttribute("mode", mode === "full" ? "full" : "embedded");
+        el.setAttribute("mode", mode === "full" || mode === "view" ? mode : "embedded");
         el.setAttribute("readonly", editableRef.current ? "false" : "true");
+        if (fileName) el.setAttribute("file-name", fileName);
+        if (viewActionsRef.current !== undefined) el.setAttribute("view-actions", viewActionsAttr(viewActionsRef.current));
         if (themeRef.current !== undefined) (el as NitroEl).theme = themeRef.current;
         if (spellcheckRef.current === false) el.setAttribute("spellcheck", "false");
         if (gridlinesRef.current === "show" || gridlinesRef.current === "hide") el.setAttribute("gridlines", gridlinesRef.current);
@@ -488,6 +514,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.addEventListener("nitro-hyperlink", onLink);
         el.addEventListener("nitro-mode", onMode);
         el.addEventListener("nitro-slideshow", onSlide);
+        el.addEventListener("nitro-request-edit", onRequestEditEv);
         el.addEventListener("nitro-progress", onProgressEv);
         el.addEventListener("nitro-load", onLoadEv);
         onSpell = (ev: Event) => {
@@ -519,6 +546,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           el.removeEventListener("nitro-hyperlink", onLink);
           el.removeEventListener("nitro-mode", onMode);
           el.removeEventListener("nitro-slideshow", onSlide);
+          el.removeEventListener("nitro-request-edit", onRequestEditEv);
           el.removeEventListener("nitro-progress", onProgressEv);
           el.removeEventListener("nitro-load", onLoadEv);
           if (onSpell) el.removeEventListener("nitro-spell-add", onSpell);

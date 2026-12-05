@@ -18,7 +18,7 @@ import {
 import { isPlatformBrowser } from "@angular/common";
 
 export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
-export type NitroViewerMode = "embedded" | "full";
+export type NitroViewerMode = "embedded" | "full" | "view";
 export type NitroViewerFile = ArrayBuffer | Uint8Array | Blob | File | string | null | undefined;
 
 type LoaderMod = typeof import("nitro-xml/loader");
@@ -61,6 +61,11 @@ type NitroEl = HTMLElement & {
   _spellRefresh?: () => void;
   readonly?: boolean;
 };
+
+// `view-actions` is a comma list; an array from the caller is joined with `,`.
+function viewActionsAttr(actions: string | string[]): string {
+  return typeof actions === "string" ? actions : actions.join(",");
+}
 
 function notReady(): NitroViewerError {
   return Object.assign(new Error("NitroViewer: not ready"), { code: "NITRO_NOT_READY" });
@@ -130,6 +135,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   /** Host checker (replaces the built-in en-US dictionary): `check(words, lang)` returns the misspelled words. */
   @Input() spellchecker?: NitroSpellchecker;
   @Input() mode: NitroViewerMode = "embedded";
+  /** `mode="view"` only: overflow menu actions; arrays are joined with `,` for `view-actions`. */
+  @Input() viewActions?: string[] | string;
   /** Excel sheets: `"hide"` paints no gridlines, `"show"` forces them on; unset follows each sheet's own View setting. View-only, never saved. */
   @Input() gridlines?: "show" | "hide";
   /** Excel sheets: `"hide"` paints no row/column headings, `"show"` forces them on; unset follows each sheet's own View setting. View-only, never saved. */
@@ -161,6 +168,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   @Output() nitroCommand = new EventEmitter<CustomEvent<{ id: string; format: string }>>();
   /** After a live readonly transition finishes (`nitro-mode`). */
   @Output() nitroModeChange = new EventEmitter<{ readonly: boolean }>();
+  /** `mode="view"` only: "Open in editor" was chosen (`nitro-request-edit`). The viewer does nothing else. */
+  @Output() nitroRequestEdit = new EventEmitter<HTMLElement>();
 
   @ViewChild("wrap", { static: true }) private wrap!: ElementRef<HTMLDivElement>;
 
@@ -182,6 +191,11 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       return;
     }
     // Live toggles: change the existing element in place, never reopen.
+    if (this.el && changes["viewActions"]) {
+      const va = this.viewActions;
+      if (va === undefined) this.el.removeAttribute("view-actions");
+      else this.el.setAttribute("view-actions", viewActionsAttr(va));
+    }
     if (this.el && changes["editable"] && this.el.readonly === this.editable) this.el.readonly = !this.editable;
     if (this.el && changes["theme"] && this.theme !== undefined) this.el.theme = this.theme;
     for (const attr of ["gridlines", "headings"] as const) {
@@ -332,8 +346,10 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       if (!tag) throw Object.assign(new Error(`unsupported format: ${name}`), { code: "NITRO_UNSUPPORTED_FORMAT" });
 
       el = document.createElement(tag) as NitroEl;
-      el.setAttribute("mode", this.mode === "full" ? "full" : "embedded");
+      el.setAttribute("mode", this.mode === "full" || this.mode === "view" ? this.mode : "embedded");
       el.setAttribute("readonly", this.editable ? "false" : "true");
+      if (this.fileName) el.setAttribute("file-name", this.fileName);
+      if (this.viewActions !== undefined) el.setAttribute("view-actions", viewActionsAttr(this.viewActions));
       if (this.gridlines === "show" || this.gridlines === "hide") el.setAttribute("gridlines", this.gridlines);
       if (this.headings === "show" || this.headings === "hide") el.setAttribute("headings", this.headings);
       if (this.theme !== undefined) el.theme = this.theme;
@@ -361,6 +377,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       listen<NitroHighlightClickDetail>("nitro-highlight-click", (d) => this.nitroHighlightClick.emit(d));
       listen<NitroSlideShowDetail>("nitro-slideshow", (d) => this.nitroSlideShow.emit(d));
       listen<{ readonly: boolean }>("nitro-mode", (d) => this.nitroModeChange.emit(d));
+      listen<unknown>("nitro-request-edit", () => this.nitroRequestEdit.emit(el!));
 
       await el.loadBuffer(bytes, name);
       if (cancelled) return;

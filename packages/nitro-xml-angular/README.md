@@ -27,9 +27,10 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | Contract name | Angular | Notes |
 |---|---|---|
 | `file` | `[file]` | Bytes, Blob, File or URL |
-| `fileName` | `[fileName]` | Required for raw bytes (format from extension) |
+| `fileName` | `[fileName]` | Required for raw bytes (format from extension); also the `file-name` attribute shown in `mode="view"` |
 | `editable` | `[editable]` | Default `false`; toggles live without reopening |
-| `mode` | `[mode]` | `"embedded"` (default) or `"full"` |
+| `mode` | `[mode]` | `"embedded"` (default), `"full"` or `"view"` (calm read-first viewer, docs/view-mode.md) |
+| `viewActions` | `[viewActions]` | `mode="view"` overflow menu: comma list of `download`, `print`, `edit` (`edit` adds "Open in editor"). An array is joined with `,`; element default `download,print` |
 | `gridlines` | `[gridlines]` | Excel: `"show"` or `"hide"`; unset follows each sheet's View setting. View-only, never saved; the ribbon checkbox supersedes it. Toggles live |
 | `headings` | `[headings]` | Excel: `"show"` or `"hide"` row/column headings; same rules as `gridlines` |
 | `theme` | `[theme]` | Preset name or `--nx-*` token map |
@@ -48,5 +49,6 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | `onCommand` | `nitroCommand` — `(nitroCommand)` | Every command dispatch (ribbon, shortcut, `execCommand`); receives the `CustomEvent<{ id, format }>` itself, cancelable with `preventDefault()` |
 | `onHighlightClick` | `nitroHighlightClick` — `(nitroHighlightClick)` | A painted host highlight was clicked: `{ id, range }` |
 | `onModeChange` | `nitroModeChange` — `(nitroModeChange)` | `{ readonly }` |
+| `onRequestEdit` | `nitroRequestEdit` — `(nitroRequestEdit)` | `mode="view"` only: "Open in editor" was chosen; emits the element (`HTMLElement`). The viewer does nothing else |
 
 Handle methods: `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`, `isDirty` (false before load or read-only), `setHighlights`, `addHighlights`, `removeHighlight`, `clearHighlights`, `getHighlights`, `revealHighlight` (host highlights; reject with `NITRO_NOT_READY` before load), `startSlideShow` (`{ from? }`) and `endSlideShow` (pptx only; other formats reject with `code: "unsupported_format"`).

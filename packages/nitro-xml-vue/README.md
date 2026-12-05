@@ -19,16 +19,17 @@ const viewer = ref(null); // template ref exposes the handle: viewer.value.save(
 | Prop | Notes |
 |------|-------|
 | `src` | URL string, `ArrayBuffer`, `Uint8Array`, `Blob` or `File` (the contract's `file`) |
-| `file-name` | Required for raw bytes (format comes from the extension) |
+| `file-name` | Required for raw bytes (format comes from the extension); also the name shown in `mode="view"` |
 | `editable` | Default `false`; toggles live without reopening |
-| `mode` | `"embedded"` (default) or `"full"` |
+| `mode` | `"embedded"` (default), `"full"` or `"view"` (calm read-first viewer, docs/view-mode.md) |
+| `view-actions` | `mode="view"` overflow menu: comma list of `download`, `print`, `edit` (`edit` adds "Open in editor"). An array is joined with `,`; element default `download,print` |
 | `theme` | Preset name or `--nx-*` token map; kept in sync on change |
 | `spellcheck` | Default `true`; `false` disables Word editor squiggles and never loads the dictionary |
 | `gridlines` | `"show"` or `"hide"`: Excel sheets only; `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
 | `headings` | `"show"` or `"hide"`: Excel sheets only; `hide` paints no row/column headings (default follows each sheet's own View setting); view-only, never saved; the ribbon's Headings checkbox supersedes it. Toggles live |
 | `spellchecker` | Host `check(words, lang)` replacing the built-in en-US dictionary |
 
-Events: `ready(el)` (first paint), `progress({phase,loaded,total})` (at most once per animation frame), `load(el)` (everything loaded, after `ready`), `slide-show(NitroSlideShowDetail)` (pptx: a show starts and ends), `error(NitroError)`, `change(bytes)` (save), `edit(NitroEditEvent)` (debounced `nitro-edit`), `dirty-change(dirty)`, `hyperlink({href,text})`, `spell-add({word,words})` (Add to Dictionary; persist host-side), `mode-change({readonly})`, `highlight-click({id,range})` (a painted host highlight was clicked), `command` (dormant until the element ships `nitro-command`, #590).
+Events: `ready(el)` (first paint), `progress({phase,loaded,total})` (at most once per animation frame), `load(el)` (everything loaded, after `ready`), `slide-show(NitroSlideShowDetail)` (pptx: a show starts and ends), `error(NitroError)`, `change(bytes)` (save), `edit(NitroEditEvent)` (debounced `nitro-edit`), `dirty-change(dirty)`, `hyperlink({href,text})`, `spell-add({word,words})` (Add to Dictionary; persist host-side), `mode-change({readonly})`, `highlight-click({id,range})` (a painted host highlight was clicked), `request-edit(el)` (`mode="view"`: "Open in editor" was chosen; the component does nothing else), `command` (dormant until the element ships `nitro-command`, #590).
 
 Handle (template ref): `element`, `save`, `applyEdit`, `getSelection`, `getPosition`, `setPosition`, `reload`, `isDirty`, `startSlideShow({from?})` and `endSlideShow()` (pptx only; other formats reject with `code: "unsupported_format"`). Host highlights (xlsx): `setHighlights(list)`, `addHighlights(list)`, `removeHighlight(id)`, `clearHighlights()`, `getHighlights()` and `revealHighlight(id)`. Calls before the document is open reject with `code: "NITRO_NOT_READY"`.
 

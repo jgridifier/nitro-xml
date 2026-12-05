@@ -26,9 +26,10 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | Prop | Type | Notes |
 |------|------|-------|
 | `file` | `ArrayBuffer \| Uint8Array \| Blob \| File \| string` | Bytes or URL |
-| `fileName` | `string` | Required for raw bytes (format from extension) |
+| `fileName` | `string` | Required for raw bytes (format from extension); also the `file-name` attribute shown in `mode="view"` |
 | `editable` | `boolean` | Default `false`; toggles live without reopening |
-| `mode` | `"embedded" \| "full"` | Maps to the web component `mode` attribute |
+| `mode` | `"embedded" \| "full" \| "view"` | Maps to the web component `mode` attribute. `"view"` is the calm read-first viewer (docs/view-mode.md) |
+| `viewActions` | `string[] \| string` | `mode="view"` overflow menu: comma list of `download`, `print`, `edit` (`edit` adds "Open in editor"). An array is joined with `,`; element default `download,print` |
 | `theme` | `NitroTheme` | Preset name or `--nx-*` token map; kept in sync on change |
 | `spellcheck` | `boolean` | Word editor squiggles; `false` disables them and never loads the dictionary |
 | `gridlines` | `"show" \| "hide"` | Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
@@ -47,6 +48,7 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `onHighlightClick` | `(detail: NitroHighlightClickDetail) => void` | A painted host highlight was clicked (`{ id, range }`) |
 | `onSlideShow` | `(detail: NitroSlideShowDetail) => void` | pptx only: a slide show started or ended |
 | `onModeChange` | `(mode: { readonly: boolean }) => void` | After a live readonly transition finishes |
+| `onRequestEdit` | `(el: HTMLElement) => void` | `mode="view"` only: "Open in editor" was chosen. The element does nothing else; the host decides what editing means |
 | `class`, `style` | `string` | Applied to the host `<div>` |
 
 ## `bind:this` handle

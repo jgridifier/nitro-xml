@@ -8,6 +8,8 @@
     fileName,
     editable = false,
     theme,
+    // `mode="view"` only: overflow menu actions; arrays are joined with `,`.
+    viewActions,
     spellcheck = true,
     spellchecker,
     gridlines,
@@ -23,6 +25,7 @@
     onHyperlink,
     onSlideShow,
     onCommand,
+    onRequestEdit,
     onHighlightClick,
     onSpellAdd,
     onModeChange,
@@ -34,6 +37,9 @@
   /** Underlying `<nitro-xlsx|docx|pptx>` element, or null (read via `bind:this`). */
   let element = $state.raw(null);
   export { element };
+
+  // `view-actions` is a comma list; an array from the caller is joined with `,`.
+  const viewActionsAttr = (actions) => (typeof actions === "string" ? actions : actions.join(","));
 
   function notReady() {
     return Object.assign(new Error("NitroViewer: not ready"), { code: "NITRO_NOT_READY" });
@@ -124,6 +130,12 @@
     const t = theme;
     if (element && t !== undefined) element.theme = t;
   });
+  $effect(() => {
+    const va = viewActions;
+    if (!element) return;
+    if (va === undefined) element.removeAttribute("view-actions");
+    else element.setAttribute("view-actions", viewActionsAttr(va));
+  });
 
   $effect(() => {
     const on = spellcheck;
@@ -177,6 +189,9 @@
       if (el) onLoad?.(el);
     };
     const onCommandEv = (ev) => onCommand?.(ev);
+    const onRequestEditEv = () => {
+      if (el) onRequestEdit?.(el);
+    };
     const onHlClick = (ev) => {
       if (ev.detail) onHighlightClick?.(ev.detail);
     };
@@ -197,8 +212,10 @@
       if (!tag) throw Object.assign(new Error(`unsupported format: ${name}`), { code: "NITRO_UNSUPPORTED_FORMAT" });
 
       el = document.createElement(tag);
-      el.setAttribute("mode", m === "full" ? "full" : "embedded");
+      el.setAttribute("mode", m === "full" || m === "view" ? m : "embedded");
       el.setAttribute("readonly", editable ? "false" : "true");
+      if (hint) el.setAttribute("file-name", hint);
+      if (viewActions !== undefined) el.setAttribute("view-actions", viewActionsAttr(viewActions));
       if (theme !== undefined) el.theme = theme;
       if (spellcheck === false) el.setAttribute("spellcheck", "false");
       if (spellchecker) el.spellchecker = spellchecker;
@@ -217,6 +234,7 @@
       el.addEventListener("nitro-spell-add", onSpell);
       el.addEventListener("nitro-slideshow", onSlide);
       el.addEventListener("nitro-command", onCommandEv);
+      el.addEventListener("nitro-request-edit", onRequestEditEv);
       el.addEventListener("nitro-highlight-click", onHlClick);
       el.addEventListener("nitro-progress", onProgressEv);
       el.addEventListener("nitro-load", onLoadEv);
@@ -242,6 +260,7 @@
         el.removeEventListener("nitro-spell-add", onSpell);
         el.removeEventListener("nitro-slideshow", onSlide);
         el.removeEventListener("nitro-command", onCommandEv);
+        el.removeEventListener("nitro-request-edit", onRequestEditEv);
         el.removeEventListener("nitro-highlight-click", onHlClick);
         el.removeEventListener("nitro-progress", onProgressEv);
         el.removeEventListener("nitro-load", onLoadEv);

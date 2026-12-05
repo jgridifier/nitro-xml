@@ -26,6 +26,19 @@ pub struct Typing {
     done_len: usize,
 }
 
+/// An edit error as text. A refusal keeps its leading `code: ` (`table_merge_ambiguous: ...`) so
+/// the wasm layer can hand the code to the loader instead of a generic `edit_failed`.
+fn edit_err(e: nitro_xml::opc::edit::EditError) -> String {
+    match e {
+        nitro_xml::opc::edit::EditError::Rollback {
+            cause,
+            code: Some(_),
+            ..
+        } => cause,
+        e => e.to_string(),
+    }
+}
+
 fn paragraph_text(block: &Value) -> String {
     block
         .get("runs")
@@ -95,8 +108,11 @@ impl DocxState {
                 .as_mut()
                 .ok_or_else(|| "no edit session".to_string())?;
             edit.dispatch_command("style-apply", &args)
-                .map_err(|e| e.to_string())?;
+                .map_err(edit_err)?;
             return Ok(OfficeEffect::Applied);
+        }
+        if let Some(op) = id.strip_prefix("tablelayout.") {
+            return self.table_layout_command(op);
         }
         let id = canonical_command(id);
         if id == "file.save" {
@@ -109,9 +125,110 @@ impl DocxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        edit.dispatch_command(id, &Value::Null)
-            .map_err(|e| e.to_string())?;
+        edit.dispatch_command(id, &Value::Null).map_err(edit_err)?;
         Ok(OfficeEffect::Applied)
+    }
+
+    /// The Table Layout tab: insert / delete a row, column or the whole table at the caret's cell.
+    /// Each is one command, so one undo step; the caret stays in the cell it was in (Word), or
+    /// moves to the nearest surviving cell after a delete.
+    fn table_layout_command(&mut self, op: &str) -> Result<OfficeEffect, String> {
+        let (bi, _, _) = self
+            .caret_paragraph()
+            .ok_or_else(|| "table_cell_not_found: no caret".to_string())?;
+        let path = self
+            .edit
+            .as_ref()
+            .and_then(|e| e.session.host.cell_path(bi))
+            .ok_or_else(|| "table_cell_not_found: the caret is not in a table".to_string())?;
+        let (command, extra, after): (&str, serde_json::Value, Option<CellPath>) = match op {
+            "row-above" => (
+                "tableInsertRow",
+                serde_json::json!({ "below": false }),
+                Some(CellPath {
+                    row: path.row + 1,
+                    ..path
+                }),
+            ),
+            "row-below" => (
+                "tableInsertRow",
+                serde_json::json!({ "below": true }),
+                Some(path),
+            ),
+            "col-left" => (
+                "tableInsertColumn",
+                serde_json::json!({ "right": false }),
+                Some(CellPath {
+                    col: path.col + 1,
+                    ..path
+                }),
+            ),
+            "col-right" => (
+                "tableInsertColumn",
+                serde_json::json!({ "right": true }),
+                Some(path),
+            ),
+            "delete-row" => ("tableDeleteRow", serde_json::json!({}), None),
+            "delete-column" => ("tableDeleteColumn", serde_json::json!({}), None),
+            "delete-table" => ("tableDelete", serde_json::json!({}), None),
+            other => return Err(format!("unknown table command tablelayout.{other}")),
+        };
+        let mut spec = serde_json::json!({
+            "command": command,
+            "blockIndex": path.block,
+            "row": path.row,
+            "col": path.col,
+        });
+        if let (Some(o), Some(e)) = (spec.as_object_mut(), extra.as_object()) {
+            o.extend(e.clone());
+        }
+        let effect = self.apply_edit_spec(&spec.to_string())?;
+        let target = match (op, after) {
+            (_, Some(p)) => self.cell_ends(p).map(|(first, _)| (first, 0)),
+            ("delete-row", None) => self.nearest_cell(path, true),
+            ("delete-column", None) => self.nearest_cell(path, false),
+            _ => self.beside_table(path.block),
+        };
+        if let Some((i, off)) = target {
+            self.set_caret(i, off);
+        }
+        Ok(effect)
+    }
+
+    /// Start of the cell where the caret was after a row (`by_row`) or column delete: the same
+    /// position, else the one before it.
+    fn nearest_cell(&self, was: CellPath, by_row: bool) -> Option<(usize, usize)> {
+        let rows = self
+            .edit
+            .as_ref()?
+            .session
+            .host
+            .blocks
+            .get(was.block)?
+            .get("rows")?
+            .as_array()?;
+        let row = was.row.min(rows.len().checked_sub(1)?);
+        let width = rows.get(row)?.as_array()?.len();
+        let col = was.col.min(width.checked_sub(1)?);
+        let _ = by_row;
+        let (first, _) = self.cell_ends(CellPath {
+            block: was.block,
+            row,
+            col,
+            para: 0,
+        })?;
+        Some((first, 0))
+    }
+
+    /// The paragraph where a deleted table was (the one after it, else before it).
+    fn beside_table(&self, block: usize) -> Option<(usize, usize)> {
+        let n = self.edit.as_ref()?.session.host.blocks.len();
+        (block < n && self.is_paragraph(block))
+            .then_some((block, 0))
+            .or_else(|| {
+                let p = block.checked_sub(1)?;
+                self.is_paragraph(p).then(|| (p, self.paragraph_len(p)))
+            })
     }
 
     /// Copy, cut, or paste the caret paragraph's plain text. Copy does not touch the package.
@@ -187,8 +304,7 @@ impl DocxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        edit.dispatch_command(&command, &args)
-            .map_err(|e| e.to_string())?;
+        edit.dispatch_command(&command, &args).map_err(edit_err)?;
         Ok(OfficeEffect::Applied)
     }
 
@@ -556,9 +672,10 @@ impl DocxState {
             None if shift => return Ok(KeyOutcome::Moved),
             None => {
                 let spec = serde_json::json!({
-                    "command": "insertTableRow",
+                    "command": "tableInsertRow",
                     "blockIndex": path.block,
-                    "at": path.row + 1,
+                    "row": path.row,
+                    "below": true,
                 });
                 self.apply_edit_spec(&spec.to_string())?;
                 let cell = CellPath {
@@ -1434,6 +1551,41 @@ impl DocxState {
                     label: "Delete Table",
                     enabled: true,
                 },
+                RibbonItem {
+                    id: "tablelayout.row-above",
+                    label: "Insert Above",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.row-below",
+                    label: "Insert Below",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.col-left",
+                    label: "Insert Left",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.col-right",
+                    label: "Insert Right",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.delete-row",
+                    label: "Delete Rows",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.delete-column",
+                    label: "Delete Columns",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "tablelayout.delete-table",
+                    label: "Delete Table",
+                    enabled: true,
+                },
             ],
             &pressed,
         );
@@ -1730,6 +1882,43 @@ mod tests {
         // ... and Right from there goes back into the first cell.
         key(&mut state, "ArrowRight", false);
         assert_eq!(caret_bid(&mut state), first);
+    }
+
+    #[test]
+    fn catches_table_layout_commands_moving_the_caret_or_taking_several_undo_steps() {
+        // Catches: a Table Layout command that jumps the caret out of its cell, is more than one
+        // undo step, or works with the caret outside a table instead of refusing with a code.
+        let mut state = doc_state();
+        let (ti, before) = table_cells(&state);
+        let pid = cell_pid(&state, 0, 0);
+        let n = before[0][0].chars().count();
+        assert!(state.set_caret_from_view(&pid, n, n));
+        state
+            .dispatch_chrome("tablelayout.row-above")
+            .expect("row above");
+        assert_eq!(table_cells(&state).1.len(), before.len() + 1);
+        assert_eq!(
+            caret_bid(&mut state),
+            cell_pid(&state, 1, 0),
+            "caret stays in its own cell"
+        );
+        state
+            .dispatch_chrome("tablelayout.col-right")
+            .expect("column right");
+        assert_eq!(table_cells(&state).1[0].len(), before[0].len() + 1);
+        state
+            .dispatch_chrome("tablelayout.delete-row")
+            .expect("delete row");
+        assert_eq!(table_cells(&state).1.len(), before.len());
+        assert_eq!(done_len(&state), 3, "one undo step per command");
+        for _ in 0..3 {
+            state.dispatch_chrome("edit.undo").expect("undo");
+        }
+        assert_eq!(table_cells(&state), (ti, before));
+        state.set_caret(0, 0);
+        let err = state.dispatch_chrome("tablelayout.row-below").unwrap_err();
+        assert!(err.starts_with("table_cell_not_found: "), "{err}");
+        assert_eq!(done_len(&state), 0, "a refused command leaves no history");
     }
 
     #[test]

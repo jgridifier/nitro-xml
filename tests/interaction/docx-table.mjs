@@ -13,10 +13,13 @@ import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { zipEntries } from './lib.mjs';
+import { writeFileSync } from 'node:fs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '../..');
 const SITE = join(HERE, 'out/docx-table-site');
+/** Set to a directory to keep the saved, table-edited documents (for the Open XML / LibreOffice validators). */
+const KEEP = process.env.DOCX_TABLE_KEEP || '';
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' };
 
 rmSync(SITE, { recursive: true, force: true });
@@ -53,6 +56,12 @@ try {
 	}, null, { timeout: 60_000 });
 	await page.waitForTimeout(600);
 
+	/** Part names and the bytes of [Content_Types].xml / the relationships: what Word needs to open the package. */
+	const packageParts = async () => {
+		const bytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
+		const z = zipEntries(bytes);
+		return { names: Object.keys(z).sort().join('|'), types: z['[Content_Types].xml']().toString('utf8'), rels: z['word/_rels/document.xml.rels']().toString('utf8') };
+	};
 	const docXml = async () => {
 		const bytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
 		return zipEntries(bytes)['word/document.xml']().toString('utf8');
@@ -141,6 +150,7 @@ try {
 	check(!!body, 'no body paragraph painted');
 	await page.mouse.click(body.x + 40, body.y + body.h / 2);
 	await page.waitForTimeout(250);
+	check(!(await ctxTab().isVisible()), 'Table Layout tab shows while the caret is outside a table');
 	await clickEnd('Files opened');
 	await page.keyboard.type('ZZ');
 	await page.waitForTimeout(400);
@@ -152,6 +162,7 @@ try {
 	await page.waitForTimeout(400);
 	rows = await tableRows();
 	check(rows[1]?.[1] === '12,400Q', `numeric cell click did not land: ${JSON.stringify(rows[1])}`);
+	check(await ctxTab().isVisible(), 'Table Layout tab is not shown with the caret in a table');
 	await undo();
 	await undo();
 	rows = await tableRows();
@@ -175,7 +186,7 @@ try {
 	check((await selText()) === 'Median open time', 'Shift+Tab did not come back one cell');
 	// One key at a time: a second key typed before the selection replace settles would replace again.
 	await page.keyboard.type('Z');
-	await page.waitForTimeout(300);
+	for (let i = 0; i < 40 && (await tableRows())[2]?.[0] !== 'Z'; i++) await page.waitForTimeout(100);
 	await page.keyboard.type('ed');
 	await page.waitForTimeout(400);
 	rows = await tableRows();
@@ -222,6 +233,71 @@ try {
 	rows = await tableRows();
 	check(rows[0]?.[0] === 'MetricL', `ArrowLeft did not cross back: ${JSON.stringify(rows[0])}`);
 
+	// 4. Table Layout ribbon: insert and delete rows and columns, each one undo step.
+	await reload();
+	await clickEnd('Files opened');
+	check(await ctxTab().isVisible(), 'Table Layout tab missing in a table');
+	await ctxTab().click();
+	const orig = await shape();
+	const parts0 = await packageParts();
+	await cmd('tablelayout.row-below');
+	sh = await shape();
+	check(sh.rows === 5 && sh.cells.every((n) => n === 3) && sh.grid === 3, `Insert Below: ${JSON.stringify(sh.cells)}`);
+	await cmd('tablelayout.row-above');
+	sh = await shape();
+	check(sh.rows === 6, `Insert Above gave ${sh.rows} rows`);
+	await cmd('tablelayout.col-right');
+	sh = await shape();
+	check(sh.cells.every((n) => n === 4) && sh.grid === 4, `Insert Right: cells ${JSON.stringify(sh.cells)} grid ${sh.grid}`);
+	await cmd('tablelayout.col-left');
+	sh = await shape();
+	check(sh.cells.every((n) => n === 5) && sh.grid === 5, `Insert Left: cells ${JSON.stringify(sh.cells)} grid ${sh.grid}`);
+	check(await ctxTab().isVisible(), 'Table Layout tab vanished after an edit inside the table');
+	if (KEEP) {
+		mkdirSync(KEEP, { recursive: true });
+		const bytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
+		writeFileSync(join(KEEP, 'table-edited.docx'), bytes);
+	}
+	await page.keyboard.type('here');
+	await page.waitForTimeout(300);
+	await cmd('tablelayout.delete-column');
+	sh = await shape();
+	check(sh.cells.every((n) => n === 4) && sh.grid === 4, `Delete Column: cells ${JSON.stringify(sh.cells)} grid ${sh.grid}`);
+	await cmd('tablelayout.delete-row');
+	sh = await shape();
+	check(sh.rows === 5, `Delete Row gave ${sh.rows} rows`);
+	const parts1 = await packageParts();
+	check(parts1.names === parts0.names && parts1.types === parts0.types && parts1.rels === parts0.rels, 'a table edit changed the package parts, content types or relationships');
+	// Undo walks back one step per edit: delete row, delete column, typing, then the inserts.
+	await undo();
+	check((await shape()).rows === 6, 'undo did not restore the deleted row in one step');
+	await undo();
+	check((await shape()).cells.every((n) => n === 5), 'undo did not restore the deleted column in one step');
+	await undo();
+	await undo();
+	check((await shape()).cells.every((n) => n === 4), 'undo of Insert Left was not one step');
+	await undo();
+	check((await shape()).cells.every((n) => n === 3), 'undo of Insert Right was not one step');
+	await undo();
+	await undo();
+	sh = await shape();
+	check(sh.rows === orig.rows && sh.grid === orig.grid, `undo did not bring the table back: ${JSON.stringify(sh.cells)}`);
+	check(sh.xml === orig.xml, 'saved document differs from the original after undoing every table edit');
+	// Redo reapplies.
+	await page.keyboard.press('Control+y');
+	await page.waitForTimeout(400);
+	check((await shape()).rows === 5, 'redo did not reapply Insert Below');
+
+	// 5. Delete Table removes the w:tbl and undo brings it back; leaving the table hides the tab.
+	await cmd('tablelayout.delete-table');
+	sh = await shape();
+	check(sh.tables === 0, 'Delete Table left the w:tbl in the saved file');
+	await undo();
+	check((await shape()).tables === 1, 'undo of Delete Table did not restore the table');
+	const b2 = await lineRect('This sample document');
+	await page.mouse.click(b2.x + 40, b2.y + b2.h / 2);
+	await page.waitForTimeout(300);
+	check(!(await ctxTab().isVisible()), 'Table Layout tab still shown after the caret left the table');
 } finally {
 	await browser.close();
 	server.close();

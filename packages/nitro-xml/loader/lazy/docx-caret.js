@@ -350,6 +350,17 @@ export function attach(el) {
     return best || lines[idx];
   };
 
+  /** Tell the ribbon whether the caret sits in a table (it shows the Table Layout tab while it does). */
+  let inTable = false;
+  const tableContext = () => {
+    const block = caret && dom.querySelector(sel(caret.bid));
+    const now = !!(block && block.closest(".dve-print-table"));
+    if (now === inTable) return;
+    inTable = now;
+    el._nxInTable = now;
+    el.dispatchEvent(new CustomEvent("nitro-table-context", { detail: { inTable: now } }));
+  };
+
   const rectOf = () => {
     if (!caret) return null;
     const { list, total } = shownIndex(caret.bid);
@@ -383,6 +394,7 @@ export function attach(el) {
       return;
     }
     if (fresh) placeTries = 0;
+    tableContext();
     const r = rectOf();
     const d = dom.getBoundingClientRect();
     if (!r || !r.h) {

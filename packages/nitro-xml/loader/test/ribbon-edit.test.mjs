@@ -253,6 +253,14 @@ describe("Office ribbon manifests", () => {
       "table.delete-column",
       "table.cell-text",
       "table.delete",
+      // Table Layout tab (contextual): each is an engine command that rewrites w:tbl.
+      "tablelayout.row-above",
+      "tablelayout.row-below",
+      "tablelayout.col-left",
+      "tablelayout.col-right",
+      "tablelayout.delete-row",
+      "tablelayout.delete-column",
+      "tablelayout.delete-table",
     ]);
     for (const id of bound) assert.ok(allowed.has(id), `unexpected docx command ${id}`);
     assert.ok(bound.includes("insert.picture"));

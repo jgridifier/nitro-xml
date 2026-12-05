@@ -1492,6 +1492,18 @@ impl Handle {
     }
 }
 
+/// A docx edit error for the loader: a table refusal (`table_merge_ambiguous: ...`) carries its own
+/// code, anything else is `edit_failed`.
+fn docx_edit_error(e: String) -> JsValue {
+    let code = nitro_xml_docx::edit::table_ops::TABLE_REFUSAL_CODES
+        .iter()
+        .find(|c| e.strip_prefix(**c).is_some_and(|r| r.starts_with(": ")));
+    match code {
+        Some(c) => JsValue::from(OoxmlError::with_code(c, e[c.len() + 2..].to_owned())),
+        None => JsValue::from(OoxmlError::with_code("edit_failed", e)),
+    }
+}
+
 enum ChromeDelta {
     None,
     Formula(String),
@@ -1640,9 +1652,7 @@ impl Handle {
         if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            return docx
-                .dispatch_chrome(id)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)));
+            return docx.dispatch_chrome(id).map_err(docx_edit_error);
         }
         Err(JsValue::from(OoxmlError::with_code(
             "no_document",
@@ -1669,7 +1679,7 @@ impl Handle {
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
             match docx
                 .type_key(key, ctrl, meta, alt, shift)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?
+                .map_err(docx_edit_error)?
             {
                 crate::docx_edit::KeyOutcome::Ignored => false,
                 crate::docx_edit::KeyOutcome::Moved => {
@@ -1727,8 +1737,7 @@ impl Handle {
         } else if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            docx.apply_raw_edit(spec)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?
+            docx.apply_raw_edit(spec).map_err(docx_edit_error)?
         } else {
             return Err(JsValue::from(OoxmlError::with_code(
                 "no_document",

@@ -15,6 +15,7 @@ use nitro_xml_opc::chart::ChartSpace;
 use crate::command_buffer::StringTable;
 use crate::measure::MeasureBatch;
 use crate::CommandBuffer;
+pub(crate) use render::svg_util::{esc, n};
 
 pub use render::bar_cluster_geometry::clustered_bar_geometry;
 pub use render::chart_axis_nice::{

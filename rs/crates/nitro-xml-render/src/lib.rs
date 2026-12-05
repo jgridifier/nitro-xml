@@ -13,9 +13,11 @@
 
 pub mod chart;
 pub mod command_buffer;
+pub mod font_substitution;
 pub mod measure;
 pub mod metafile;
 pub mod primitives;
+pub mod slide_svg;
 pub mod smartart;
 
 pub use command_buffer::{opcode, CommandBuffer, StringTable};

@@ -377,6 +377,16 @@ pub fn write_parts(
         para_ids.insert(id.to_owned(), p);
     }
 
+    // Every comment in `now` got a paraId above (its own, or a fresh unique one when the file
+    // had none); a miss would be a bug, reported as a save error instead of a panic.
+    let para_of = |c: &Value| -> Result<&str, String> {
+        let id = s(c, "id");
+        para_ids
+            .get(id)
+            .map(String::as_str)
+            .ok_or_else(|| format!("comment {id}: no paraId could be assigned"))
+    };
+
     let mut xml = orig.clone().unwrap_or_else(skeleton);
     let wp = prefix_of(&xml, W).unwrap_or_else(|| "w".into());
     let w14 = ensure_ns(&mut xml, "w14", W14);
@@ -395,7 +405,7 @@ pub fn write_parts(
             continue;
         };
         let was_text = base_by_id.get(file_id.as_str()).map(|b| s(b, "text"));
-        let last_para = para_ids.get(&file_id).cloned().unwrap_or_default();
+        let last_para = para_of(c)?.to_owned();
         let mut next = el.clone();
         if was_text.is_some_and(|t| t != s(c, "text")) {
             next = format!(
@@ -413,13 +423,7 @@ pub fn write_parts(
     let mut fresh = String::new();
     for c in now.iter().filter(|c| plan.new_ids.contains(s(c, "id"))) {
         let id = s(c, "id");
-        fresh.push_str(&comment_xml(
-            &wp,
-            &w14,
-            &plan.xml_id(id),
-            c,
-            para_ids.get(id).map_or("", String::as_str),
-        ));
+        fresh.push_str(&comment_xml(&wp, &w14, &plan.xml_id(id), c, para_of(c)?));
     }
     append_children(&mut xml, &format!("{wp}:comments"), &fresh);
     writer.add_text(COMMENTS, xml, Some(CT_COMMENTS));
@@ -434,15 +438,17 @@ pub fn write_parts(
         let mut ext = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w15:commentsEx xmlns:mc=\"{MC}\" xmlns:w15=\"{W15}\" mc:Ignorable=\"w15\">"
         );
-        let root_para = |c: &Value| -> Option<String> {
-            let p = c.get("parentId").and_then(|v| v.as_str())?;
-            para_ids.get(p).cloned()
-        };
         for c in now {
-            let me = &para_ids[s(c, "id")];
-            let parent = root_para(c)
-                .map(|p| format!(" w15:paraIdParent=\"{p}\""))
-                .unwrap_or_default();
+            let me = para_of(c)?;
+            let parent = match c.get("parentId").and_then(|v| v.as_str()) {
+                None => String::new(),
+                Some(p) => {
+                    let pp = para_ids
+                        .get(p)
+                        .ok_or_else(|| format!("comment {}: parent {p} not found", s(c, "id")))?;
+                    format!(" w15:paraIdParent=\"{pp}\"")
+                }
+            };
             let done = c.get("resolved").and_then(|v| v.as_bool()).unwrap_or(false);
             ext.push_str(&format!(
                 "<w15:commentEx w15:paraId=\"{me}\"{parent} w15:done=\"{}\"/>",
@@ -475,7 +481,11 @@ pub fn write_parts(
         let p = prefix_of(&ids, CID).unwrap_or_else(|| "w16cid".into());
         for (a, b) in spans(&ids, &format!("{p}:commentId")).into_iter().rev() {
             let tag = ids[a..b].to_owned();
-            let para = attr(&tag, &format!("{p}:paraId")).unwrap_or_default();
+            // An entry without a paraId cannot belong to a deleted comment (deleted comments
+            // are matched by paraId), so it is left as it is rather than matched against "".
+            let Some(para) = attr(&tag, &format!("{p}:paraId")) else {
+                continue;
+            };
             if gone_paras.contains(&para) {
                 if let Some(d) = attr(&tag, &format!("{p}:durableId")) {
                     gone_durable.insert(d);
@@ -485,7 +495,7 @@ pub fn write_parts(
         }
         let mut add = String::new();
         for c in now.iter().filter(|c| plan.new_ids.contains(s(c, "id"))) {
-            let para = &para_ids[s(c, "id")];
+            let para = para_of(c)?;
             add.push_str(&format!(
                 "<{p}:commentId {p}:paraId=\"{para}\" {p}:durableId=\"{}\"/>",
                 durable_id(para)
@@ -511,7 +521,7 @@ pub fn write_parts(
         }
         let mut add = String::new();
         for c in now.iter().filter(|c| plan.new_ids.contains(s(c, "id"))) {
-            let para = &para_ids[s(c, "id")];
+            let para = para_of(c)?;
             let date = if s(c, "date").is_empty() {
                 String::new()
             } else {

@@ -200,3 +200,65 @@ fn catches_typing_inside_a_comment_range_losing_the_comment_or_its_edges() {
             && part(&saved, "word/commentsExtensible.xml").is_some()
     );
 }
+
+#[test]
+fn catches_comments_without_para_ids_saved_with_empty_or_duplicate_ones() {
+    // Catches: a threaded save of a file whose comments carry no w14:paraId writing an empty or
+    // repeated paraId (invalid OOXML) in commentsExtended.xml / comments.xml, or panicking.
+    let bytes = fixture("real/docx/python-docx-comments-rich-para.docx");
+    let mut w = nitro_xml_opc::write::PackageWriter::open(&bytes).unwrap();
+    let mut xml = part(&bytes, "word/comments.xml").unwrap();
+    while let Some(a) = xml.find(" w14:paraId=\"") {
+        let end = a + 13 + xml[a + 13..].find('"').unwrap() + 1;
+        xml.replace_range(a..end, "");
+    }
+    w.replace("word/comments.xml", xml.into_bytes());
+    for p in [
+        "word/commentsExtended.xml",
+        "word/commentsIds.xml",
+        "word/commentsExtensible.xml",
+    ] {
+        w.remove(p);
+    }
+    let stripped = w.finish().unwrap();
+    let r = registry();
+    let mut h = DocxHost::open(&stripped).unwrap();
+    run(
+        &r,
+        &mut h,
+        "commentReply",
+        json!({"parentId": "0", "author": "Ada", "text": "r"}),
+    );
+    run(
+        &r,
+        &mut h,
+        "commentResolve",
+        json!({"id": "0", "done": true}),
+    );
+    let saved = save_docx(&h, &stripped).expect("save");
+    let ext = part(&saved, "word/commentsExtended.xml").unwrap();
+    let mut ids: Vec<&str> = ext
+        .split("w15:paraId=\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap())
+        .collect();
+    let n = ids.len();
+    assert_eq!(
+        n,
+        threads(&saved)
+            .iter()
+            .map(|t| 1 + t["replies"].as_array().unwrap().len())
+            .sum::<usize>()
+    );
+    assert!(ids.iter().all(|i| !i.is_empty()), "empty paraId: {ext}");
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), n, "duplicate paraId: {ext}");
+    let comments = part(&saved, "word/comments.xml").unwrap();
+    for id in ids {
+        assert!(
+            comments.contains(&format!("w14:paraId=\"{id}\"")),
+            "{id} not on a comment paragraph"
+        );
+    }
+}

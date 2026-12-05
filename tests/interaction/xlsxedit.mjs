@@ -849,8 +849,11 @@ const CHECKS = [
 			await heads.click();
 			if (!(await until(page, async () => (await counts(page)).hd > 0))) return 'headings did not return';
 			// Undo (Ctrl+Z on the grid) brings the gridlines back and the saved attribute goes away.
+			// The headings come back before the whole grid has repainted: wait for the header cells the click needs.
+			if (!(await until(page, () => gridReady(page), 8000))) return 'grid did not repaint its header cells after the headings returned';
 			const g = await geom(page);
-			if (g.cols.length) { const p = at(g, 3, 3); await page.mouse.click(p.x, p.y); }
+			const p = at(g, 3, 3);
+			await page.mouse.click(p.x, p.y);
 			// History is [Gridlines off, Headings off, Headings on]: three Undos walk it back one step each.
 			await page.keyboard.press('Control+z');
 			if (!(await until(page, async () => (await counts(page)).hd === 0))) return 'Undo 1 did not hide the headings again';

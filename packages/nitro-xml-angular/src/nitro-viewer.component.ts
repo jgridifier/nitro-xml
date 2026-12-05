@@ -142,6 +142,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   @Output() nitroSpellAdd = new EventEmitter<{ word: string; words: string[] }>();
   /** Slide show started or ended (`nitro-slideshow`, pptx only). */
   @Output() nitroSlideShow = new EventEmitter<NitroSlideShowDetail>();
+  /** Every command dispatch (`nitro-command`: ribbon, shortcut, `execCommand`). Receives the event itself so the host can `preventDefault()`. */
+  @Output() nitroCommand = new EventEmitter<CustomEvent<{ id: string; format: string }>>();
   /** After a live readonly transition finishes (`nitro-mode`). */
   @Output() nitroModeChange = new EventEmitter<{ readonly: boolean }>();
 
@@ -301,6 +303,11 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       listen<{ dirty: boolean }>("nitro-change", (d) => this.nitroDirtyChange.emit(d.dirty));
       listen<{ href: string; text: string }>("nitro-hyperlink", (d) => this.nitroHyperlink.emit(d));
       listen<{ word: string; words: string[] }>("nitro-spell-add", (d) => this.nitroSpellAdd.emit(d));
+      {
+        const onCommand = (ev: Event) => this.zone.run(() => this.nitroCommand.emit(ev as CustomEvent<{ id: string; format: string }>));
+        el.addEventListener("nitro-command", onCommand);
+        removers.push(() => el?.removeEventListener("nitro-command", onCommand));
+      }
       listen<NitroSlideShowDetail>("nitro-slideshow", (d) => this.nitroSlideShow.emit(d));
       listen<{ readonly: boolean }>("nitro-mode", (d) => this.nitroModeChange.emit(d));
 

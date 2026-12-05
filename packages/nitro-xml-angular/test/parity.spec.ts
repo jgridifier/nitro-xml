@@ -70,9 +70,10 @@ for (const e of contract.events.filter((e: any) => e.element && e.element !== "e
     const got = seen[outputName(e.name)];
     assert.equal(got.length, 1);
     assert.equal(got[0].inZone, true, "output must emit inside NgZone");
-    // onLoad carries the element itself (like onReady), not the event detail.
+    // onLoad carries the element (like onReady); onCommand carries the cancelable CustomEvent itself.
     assert.equal(got[0].detail === el ? "el" : "", e.name === "onLoad" ? "el" : "");
-    if (e.name !== "onLoad") assert.deepEqual(got[0].detail, e.name === "onDirtyChange" ? true : detail);
+    if (e.name === "onCommand") assert.deepEqual((got[0].detail as CustomEvent).detail, detail);
+    else if (e.name !== "onLoad") assert.deepEqual(got[0].detail, e.name === "onDirtyChange" ? true : detail);
   });
 }
 

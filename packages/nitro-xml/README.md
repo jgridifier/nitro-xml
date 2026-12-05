@@ -265,6 +265,10 @@ moves the cursor still reports the edited cell. **Debounce:** one event per edit
 last key/clipboard/pointer activity, and only if the saved bytes changed. Nothing fires on load,
 selection, navigation or `reload()`. The payload carries no cell values or text. React: `onEdit`.
 
+Every payload also has `cause` (`"edit"`, or `"undo"`/`"redo"` when the burst began with a keyboard
+undo/redo shortcut) and `seq`, a 1-based counter per element that increases with each event so hosts can
+order and de-duplicate them. Ribbon-button undo/redo reports `"edit"`.
+
 ### Position, reload, and live readonly
 
 The following APIs apply to `<nitro-docx>`, `<nitro-xlsx>` and `<nitro-pptx>`.

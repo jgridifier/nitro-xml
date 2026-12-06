@@ -43,7 +43,7 @@ pub fn cell_inputs_block(
     )
 }
 
-fn formula_bar_text(workbook: &WorkbookSlice, cell: Option<&DumpCell>) -> String {
+pub(crate) fn formula_bar_text(workbook: &WorkbookSlice, cell: Option<&DumpCell>) -> String {
     let Some(cell) = cell else {
         return String::new();
     };

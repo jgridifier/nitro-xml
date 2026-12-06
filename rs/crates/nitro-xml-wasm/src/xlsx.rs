@@ -1751,20 +1751,28 @@ pub fn is_xlsx_extension(name: &str) -> bool {
     matches!(ext.as_str(), "xlsx" | "xlsm" | "xltx" | "xltm")
 }
 
-pub fn search_options_from_json(raw: &str) -> SearchOptions {
+/// `{"caseSensitive": bool, "matchEntireCell": bool}`; an empty string means no options. Anything
+/// else (bad JSON, a non-boolean, an unknown key) is refused instead of quietly searching with defaults.
+pub fn search_options_from_json(raw: &str) -> Result<SearchOptions, String> {
     let mut opts = SearchOptions::default();
     if raw.is_empty() {
-        return opts;
+        return Ok(opts);
     }
-    if let Ok(v) = serde_json::from_str::<Value>(raw) {
-        if let Some(b) = v.get("caseSensitive").and_then(|x| x.as_bool()) {
-            opts.case_sensitive = b;
-        }
-        if let Some(b) = v.get("matchEntireCell").and_then(|x| x.as_bool()) {
-            opts.match_entire = b;
+    let v: Value = serde_json::from_str(raw).map_err(|e| format!("search options: {e}"))?;
+    let obj = v
+        .as_object()
+        .ok_or_else(|| "search options must be a JSON object".to_owned())?;
+    for (k, val) in obj {
+        let on = val
+            .as_bool()
+            .ok_or_else(|| format!("search option `{k}` must be true or false"))?;
+        match k.as_str() {
+            "caseSensitive" => opts.case_sensitive = on,
+            "matchEntireCell" => opts.match_entire = on,
+            _ => return Err(format!("unknown search option `{k}`")),
         }
     }
-    opts
+    Ok(opts)
 }
 
 pub fn process_frame(handle: &mut crate::handle::Handle) {

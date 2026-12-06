@@ -9,7 +9,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { inEl, uiState, zipEntries } from './lib.mjs';
+import { inEl, pollUntil, uiState, zipEntries } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TIMEOUT = 15_000;
@@ -39,6 +39,8 @@ const step = (label, p) =>
 const open = async (page, base) => {
 	await page.goto(`${base}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 	await waitFor(page, (el, sr) => el.document && sr.querySelector('.xg-c') && sr.querySelectorAll('.xg-hdr-col .xg-hd').length > 4);
+	// The editor chrome (ribbon etc.) lays out after the grid paints and shifts the grid down; measure only once it has height.
+	await waitFor(page, (el, sr) => (sr.querySelector('.chrome')?.getBoundingClientRect().height ?? 0) > 0);
 	await page.evaluate(() => {
 		window.__errors = [];
 		document.querySelector('nitro-xlsx').addEventListener('error', (e) => window.__errors.push({ code: e.detail && e.detail.code, message: e.detail && e.detail.message }));
@@ -58,26 +60,18 @@ const cellCentre = (page, col, row) =>
 /** Select A1:D6 with the mouse (click A1, shift+click D6). */
 const selectRange = async (page, c0, r0, c1, r1, ref) => {
 	const a = await cellCentre(page, c0, r0);
-	const b = await cellCentre(page, c1, r1);
 	await page.mouse.click(a.x, a.y);
 	await page.keyboard.down('Shift');
+	const b = await cellCentre(page, c1, r1); // measured right before its own click
 	await page.mouse.click(b.x, b.y);
 	await page.keyboard.up('Shift');
-	await page.waitForFunction(
-		async (want) => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? '') === want,
-		ref,
-		{ timeout: TIMEOUT, polling: 'raf' },
-	);
+	await pollUntil(page, async () => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? ''), null, (s) => s === ref, { timeout: TIMEOUT, label: `selection ${ref}` });
 };
 
 /** Select `ref` through the host `select` action and wait until the engine reports it. */
 const selectRef = async (page, ref) => {
 	await inEl(page, 'xlsx', (el, sr, r) => el.shellAction('select', r), ref);
-	await page.waitForFunction(
-		async (want) => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? '') === want,
-		ref,
-		{ timeout: TIMEOUT, polling: 'raf' },
-	);
+	await pollUntil(page, async () => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? ''), null, (s) => s === ref, { timeout: TIMEOUT, label: `selection ${ref}` });
 };
 
 const charts = (page) =>

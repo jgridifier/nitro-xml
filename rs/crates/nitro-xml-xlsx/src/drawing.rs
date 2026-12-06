@@ -134,9 +134,10 @@ fn read_anchor(anchor: &Element) -> DrawingAnchor {
     let edit_as = if anchor.local == "oneCellAnchor" {
         EditAs::OneCell
     } else {
-        att(Some(anchor), "editAs")
-            .and_then(EditAs::parse)
-            .unwrap_or_default()
+        // An absent `editAs` is `twoCell` (ECMA-376 ST_EditAs default); a present but unknown value is kept as such.
+        att(Some(anchor), "editAs").map_or_else(EditAs::default, |v| {
+            EditAs::parse(v).unwrap_or(EditAs::Unrecognised)
+        })
     };
     let mut result = DrawingAnchor {
         from: marker(xdr_first(Some(anchor), "from")),

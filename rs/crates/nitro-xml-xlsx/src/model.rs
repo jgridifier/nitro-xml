@@ -995,6 +995,8 @@ pub enum EditAs {
     OneCell,
     /// Neither move nor size.
     Absolute,
+    /// An `editAs` value that is present but not one of the three above: a shift that would move this anchor is refused.
+    Unrecognised,
 }
 
 impl EditAs {

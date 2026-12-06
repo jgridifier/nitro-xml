@@ -143,6 +143,12 @@ pub fn shift_anchor(
     if anchor.edit_as == EditAs::Absolute {
         return Ok(anchor.clone());
     }
+    if anchor.edit_as == EditAs::Unrecognised {
+        return Err(EditError::refused(
+            SHIFT_ANCHOR_UNSUPPORTED,
+            "You can't change these rows or columns here: a chart's `editAs` setting is not one this editor knows, so it cannot tell whether the chart moves with the cells.",
+        ));
+    }
     let to_ref = anchor.to.as_ref().unwrap_or(&anchor.from);
     let axis = shift.axis;
     if along(&anchor.from, axis).max(along(to_ref, axis)) < shift.at {
@@ -593,12 +599,13 @@ fn read_marker(chunk: &str, local: &str) -> Result<Option<(DrawingMarker, Marker
 
 fn edit_as_of(chunk: &str) -> EditAs {
     let open = &chunk[..chunk.find('>').unwrap_or(chunk.len())];
-    open.find("editAs=\"")
-        .and_then(|i| {
-            let rest = &open[i + 8..];
-            rest.find('"').and_then(|e| EditAs::parse(&rest[..e]))
-        })
-        .unwrap_or_default()
+    // An absent `editAs` is `twoCell` (ECMA-376 ST_EditAs default); a present but unknown value is kept as such.
+    open.find("editAs=\"").map_or_else(EditAs::default, |i| {
+        let rest = &open[i + 8..];
+        rest.find('"')
+            .and_then(|e| EditAs::parse(&rest[..e]))
+            .unwrap_or(EditAs::Unrecognised)
+    })
 }
 
 fn shift_anchor_chunk(
@@ -1200,5 +1207,40 @@ mod tests {
             "{chart}"
         );
         assert!(chart.contains("<c:ptCount val=\"3\"/>"));
+    }
+
+    #[test]
+    fn catches_unknown_edit_as_or_malformed_entity_guessed_instead_of_refused() {
+        // Catches: an `editAs` that is present but unknown being treated as twoCell, and a `c:f` with a malformed
+        // entity being skipped (left stale) instead of refusing the shift, in the model and in the saved drawing.
+        let mut a = two_cell(EditAs::Unrecognised);
+        let err = shift_anchor(&a, &rows(0, 1), None).expect_err("unknown editAs");
+        assert!(err.to_string().contains(SHIFT_ANCHOR_UNSUPPORTED), "{err}");
+        a.edit_as = EditAs::TwoCell;
+        assert!(shift_anchor(&a, &rows(0, 1), None).is_ok());
+        let chunk = |attr: &str| {
+            format!(
+                "<xdr:wsDr><xdr:twoCellAnchor{attr}><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>5</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"/></xdr:twoCellAnchor></xdr:wsDr>"
+            )
+        };
+        let shifts = [BandedShift {
+            shift: rows(0, 1),
+            band: None,
+        }];
+        assert!(shift_drawing_xml(&chunk(" editAs=\"sideways\""), &shifts).is_err());
+        let moved = shift_drawing_xml(&chunk(""), &shifts).expect("absent editAs is twoCell");
+        assert!(moved.expect("moved").contains("<xdr:row>6</xdr:row>"));
+
+        let spec = ShiftSpec {
+            sheet: "S".into(),
+            axis: Axis::Row,
+            at: 0,
+            count: 1,
+        };
+        for bad in ["S!$A$1:$A$3&bogus;", "S!$A$1&#xZZ;", "S!$A$1&amp"] {
+            let xml = format!("<c:f>{bad}</c:f>");
+            let err = shift_chart_xml(&xml, &spec, &rows(0, 1), None, None).expect_err(bad);
+            assert!(err.to_string().contains(SHIFT_REF_UNSUPPORTED), "{err}");
+        }
     }
 }

@@ -174,6 +174,7 @@ fn edit_as_str(e: EditAs) -> &'static str {
         EditAs::TwoCell => "twoCell",
         EditAs::OneCell => "oneCell",
         EditAs::Absolute => "absolute",
+        EditAs::Unrecognised => "unrecognised",
     }
 }
 
@@ -209,7 +210,13 @@ pub fn anchor_from_json(v: &Value) -> Result<DrawingAnchor, String> {
         ext,
         edit_as: field("editAs")?
             .as_str()
-            .and_then(EditAs::parse)
+            .and_then(|t| {
+                if t == "unrecognised" {
+                    Some(EditAs::Unrecognised)
+                } else {
+                    EditAs::parse(t)
+                }
+            })
             .ok_or("anchor snapshot editAs is unknown")?,
     })
 }

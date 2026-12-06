@@ -52,6 +52,14 @@ pub struct AxisShift {
     pub count: i32,
 }
 
+/// An [`AxisShift`] that moves only the cells whose position across the axis lies in `band` (inclusive), as
+/// Insert / Delete Cells does (#728). `band: None` is a whole row or column shift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BandedShift {
+    pub shift: AxisShift,
+    pub band: Option<(u32, u32)>,
+}
+
 /// Formula rewrite target. `count` is positive to insert and negative to delete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShiftSpec {
@@ -932,13 +940,14 @@ fn apply_axis_shift(
         row: shift.axis == Axis::Row,
         at: shift.at,
         count: shift.count,
+        band: None,
     });
     Ok(())
 }
 
 /// Rewrites `sqref` attributes and `<sqref>` text in one carried worksheet child.
 /// `None` when the element's own `sqref` attribute loses every range (the block is dropped).
-pub(crate) fn rewrite_carried_sqrefs(xml: &str, shifts: &[AxisShift]) -> Option<String> {
+pub(crate) fn rewrite_carried_sqrefs(xml: &str, shifts: &[BandedShift]) -> Option<String> {
     if shifts.is_empty() || !xml.contains("sqref") {
         return Some(xml.to_owned());
     }
@@ -946,8 +955,55 @@ pub(crate) fn rewrite_carried_sqrefs(xml: &str, shifts: &[AxisShift]) -> Option<
     if root_sqref_empty(&rewritten) {
         None
     } else {
-        Some(rewritten)
+        drop_empty_validations(rewritten)
     }
+}
+
+/// A `<dataValidations>` block whose `<dataValidation>` lost every area has no cells to guard: drop that child,
+/// fix the `count`, and drop the block when none is left (Excel rejects `sqref=""`). `None` for the last case.
+fn drop_empty_validations(xml: String) -> Option<String> {
+    if !xml.starts_with("<dataValidations") || !xml.contains("sqref=\"\"") {
+        return Some(xml);
+    }
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml.as_str();
+    let mut kept = 0usize;
+    while let Some(at) = rest.find("<dataValidation ") {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        let Some(open_end) = tail.find('>') else {
+            return Some(xml);
+        };
+        let end = if tail[..open_end].ends_with('/') {
+            open_end + 1
+        } else {
+            match tail.find("</dataValidation>") {
+                Some(close) => close + "</dataValidation>".len(),
+                None => return Some(xml),
+            }
+        };
+        if tail[..open_end].contains("sqref=\"\"") {
+            rest = &tail[end..];
+        } else {
+            out.push_str(&tail[..end]);
+            kept += 1;
+            rest = &tail[end..];
+        }
+    }
+    out.push_str(rest);
+    if kept == 0 {
+        return None;
+    }
+    let counted = out.find("count=\"").and_then(|i| {
+        let from = i + "count=\"".len();
+        out[from..].find('"').map(|n| (from, from + n))
+    });
+    if let Some((a, b)) = counted {
+        if out[..a].rfind('<') == Some(0) {
+            out.replace_range(a..b, &kept.to_string());
+        }
+    }
+    Some(out)
 }
 
 fn root_sqref_empty(xml: &str) -> bool {
@@ -962,7 +1018,7 @@ fn root_sqref_empty(xml: &str) -> bool {
     tag.contains("sqref=\"\"") || tag.contains("sqref=''")
 }
 
-fn rewrite_sqrefs(xml: &str, shifts: &[AxisShift]) -> String {
+fn rewrite_sqrefs(xml: &str, shifts: &[BandedShift]) -> String {
     let chars: Vec<char> = xml.chars().collect();
     let mut out = String::with_capacity(xml.len());
     let mut i = 0;
@@ -1037,19 +1093,15 @@ fn tag_is_closing(chars: &[char], name_at: usize) -> bool {
     false
 }
 
-fn shift_sqref_value(value: &str, shifts: &[AxisShift]) -> String {
+fn shift_sqref_value(value: &str, shifts: &[BandedShift]) -> String {
     let mut changed = false;
     let mut parts = Vec::new();
     for token in value.split_whitespace() {
-        match shift_sqref_token(token, shifts) {
-            Some(next) => {
-                if next != token {
-                    changed = true;
-                }
-                parts.push(next);
-            }
-            None => changed = true,
+        let next = shift_sqref_token(token, shifts);
+        if next.len() != 1 || next[0] != token {
+            changed = true;
         }
+        parts.extend(next);
     }
     if changed {
         parts.join(" ")
@@ -1058,19 +1110,134 @@ fn shift_sqref_value(value: &str, shifts: &[AxisShift]) -> String {
     }
 }
 
-fn shift_sqref_token(token: &str, shifts: &[AxisShift]) -> Option<String> {
-    let Some(mut range) = parse_range(token) else {
-        return Some(token.to_owned());
+/// The areas a sqref token becomes: none when it is deleted, several when a band shift splits it.
+fn shift_sqref_token(token: &str, shifts: &[BandedShift]) -> Vec<String> {
+    let Some(range) = parse_range(token) else {
+        return vec![token.to_owned()];
     };
-    let original = range.clone();
-    for shift in shifts {
-        range = shift_range(&range, shift)?;
+    let mut ranges = vec![range];
+    for banded in shifts {
+        ranges = ranges
+            .iter()
+            .flat_map(|r| shift_range_banded(r, banded))
+            .collect();
     }
-    if range == original {
-        Some(token.to_owned())
-    } else {
-        Some(format_range(&range))
+    if ranges.len() == 1 && parse_range(token).as_ref() == Some(&ranges[0]) {
+        return vec![token.to_owned()];
     }
+    ranges.iter().map(format_range).collect()
+}
+
+/// `range` after `banded`: the part of it inside the band moves, the rest stays (so up to three areas), and a part
+/// deleted entirely is gone.
+pub(crate) fn shift_range_banded(range: &CellRange, banded: &BandedShift) -> Vec<CellRange> {
+    let Some((b0, b1)) = banded.band else {
+        return shift_range(range, &banded.shift).into_iter().collect();
+    };
+    let axis = banded.shift.axis;
+    let lo = |r: &CellRange| match axis {
+        Axis::Row => r.start.col.min(r.end.col),
+        Axis::Col => r.start.row.min(r.end.row),
+    };
+    let hi = |r: &CellRange| match axis {
+        Axis::Row => r.start.col.max(r.end.col),
+        Axis::Col => r.start.row.max(r.end.row),
+    };
+    let with_across = |r: &CellRange, a: u32, b: u32| {
+        let mut out = r.clone();
+        match axis {
+            Axis::Row => {
+                out.start.col = a;
+                out.end.col = b;
+            }
+            Axis::Col => {
+                out.start.row = a;
+                out.end.row = b;
+            }
+        }
+        out
+    };
+    let (r0, r1) = (lo(range), hi(range));
+    let mut out = Vec::new();
+    if r0 < b0 {
+        out.push(with_across(range, r0, r1.min(b0 - 1)));
+    }
+    let (i0, i1) = (r0.max(b0), r1.min(b1));
+    if i0 <= i1 {
+        out.extend(shift_range(&with_across(range, i0, i1), &banded.shift));
+    }
+    if r1 > b1 {
+        out.push(with_across(range, r0.max(b1 + 1), r1));
+    }
+    out
+}
+
+/// A band shift as it applies to formulas: the spec names the shifted sheet.
+pub(crate) type FormulaShift = (ShiftSpec, (i32, i32));
+
+/// `formula` on `formula_sheet` after every shift in `shifts`, in order.
+pub(crate) fn shift_formula_all(
+    formula: &str,
+    formula_sheet: &str,
+    shifts: &[FormulaShift],
+) -> String {
+    let mut out = formula.to_owned();
+    for (spec, band) in shifts {
+        out = shift_formula_in(&out, formula_sheet, spec, Some(*band));
+    }
+    out
+}
+
+fn xml_unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Rewrites the cell references in the formula elements of a carried CF / DV chunk (`formula`, `formula1`,
+/// `formula2` and the x14 `xm:f`) on `sheet` for band shifts, leaving every other byte as it was.
+pub(crate) fn rewrite_carried_formulas(xml: &str, sheet: &str, shifts: &[FormulaShift]) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        rest = &rest[lt..];
+        let Some(gt) = rest.find('>') else { break };
+        let tag = &rest[..=gt];
+        let name = tag[1..]
+            .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
+            .next()
+            .expect("split always yields a first piece");
+        let is_formula = matches!(name, "formula" | "formula1" | "formula2" | "xm:f");
+        let close = format!("</{name}>");
+        if is_formula && !tag.ends_with("/>") {
+            if let Some(end) = rest[gt + 1..].find(&close) {
+                let body = &rest[gt + 1..gt + 1 + end];
+                let next = shift_formula_all(&xml_unescape(body), sheet, shifts);
+                out.push_str(tag);
+                if next == xml_unescape(body) {
+                    out.push_str(body);
+                } else {
+                    out.push_str(&xml_escape(&next));
+                }
+                out.push_str(&close);
+                rest = &rest[gt + 1 + end + close.len()..];
+                continue;
+            }
+        }
+        out.push_str(tag);
+        rest = &rest[gt + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn shift_axis(

@@ -87,21 +87,41 @@ export function patch(WorkerDocument) {
   const origKey = WorkerDocument.prototype.editorKey;
   const origSa = WorkerDocument.prototype.shellAction;
 
+  // One frame request in flight at a time (mut-frame and the tick's take-frame). The worker builds each frame
+  // after an await, so overlapping requests (a caret shell action, a key, a tick) could finish out of order
+  // and the older frame, which predates a click, would paint last and bring back a selection the click had
+  // cleared.
+  async function frameLock(doc, fn) {
+    const prev = doc._nxMf || Promise.resolve();
+    let release;
+    doc._nxMf = new Promise((r) => {
+      release = r;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
   async function mutFrame(doc, fields) {
     if (doc._eR) await doc._eP;
-    // Snapshot the mutation generation the worker is about to paint: anything
-    // that reaches the worker after this point is not in the frame.
-    doc._nxMutBase = mutGen(doc);
-    const msg = await doc._request("mut-frame", () => {
-      doc._worker.postMessage({ type: "mut-frame", ...fields });
+    return frameLock(doc, async () => {
+      // Snapshot the mutation generation the worker is about to paint: anything
+      // that reaches the worker after this point is not in the frame.
+      doc._nxMutBase = mutGen(doc);
+      const msg = await doc._request("mut-frame", () => {
+        doc._worker.postMessage({ type: "mut-frame", ...fields });
+      });
+      // Detach chrome JSON before retaining the frame for paint — otherwise the
+      // large applyEdit payload overlaps commands/strings and inflates JS peak
+      // (xlsx M was ~+1–2 MiB vs main).
+      const result = msg.result;
+      msg.result = null;
+      doc._xf = msg;
+      return result;
     });
-    // Detach chrome JSON before retaining the frame for paint — otherwise the
-    // large applyEdit payload overlaps commands/strings and inflates JS peak
-    // (xlsx M was ~+1–2 MiB vs main).
-    const result = msg.result;
-    msg.result = null;
-    doc._xf = msg;
-    return result;
   }
 
   async function flushEditQueue(doc) {
@@ -347,7 +367,7 @@ export function patch(WorkerDocument) {
         if (settled) return { ops: [], measured: 0, outlined: 0, layoutReads: 0 };
       }
     }
-    const painted = await origTick.apply(this, args);
+    const painted = await frameLock(this, () => origTick.apply(this, args));
     // editorKey places the caret before this tick, often against the pre-measure
     // frame. Re-place once the measured page is actually in the DOM.
     if (typeof this._nxReCaret === "function") this._nxReCaret();

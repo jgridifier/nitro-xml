@@ -6,11 +6,9 @@
  */
 import { EventKind } from "../events.js";
 
+// Cursors over shapes and text, and no native selection, are the caret layer's STYLE (pptx-caret.js); only the
+// armed-insert crosshair is here, since it must beat both.
 const STYLE =
-  // A drag on empty slide or desk is a marquee, never a browser text selection; the caret layer draws its own.
-  ".dom{-webkit-user-select:none;user-select:none}" +
-  // Shape bodies show the move cursor; text keeps whatever the caret layer sets on the glyph spans.
-  ".dom [data-element-id]{cursor:move}" +
   // Insert > Shape / Text Box armed (ribbon/place.js sets data-placing): the whole slide is a drawing surface.
   ":host([data-placing]) .dom,:host([data-placing]) .dom *{cursor:crosshair!important}";
 

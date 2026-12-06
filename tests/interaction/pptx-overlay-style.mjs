@@ -121,9 +121,9 @@ try {
 		const o = await page.evaluate(() => {
 			const s = document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel');
 			const cs = getComputedStyle(s);
-			return { style: cs.borderTopStyle, color: cs.borderTopColor, shadow: cs.boxShadow, token: window.__o.resolve('var(--nx-canvas-select,#0f6cbd)') };
+			return { mode: s.dataset.mode, style: cs.borderTopStyle, color: cs.borderTopColor, shadow: cs.boxShadow, token: window.__o.resolve('var(--nx-canvas-select,#0f6cbd)') };
 		});
-		check(o.style === 'solid' && o.shadow === 'none', `${label}: select outline is ${o.style} with shadow ${o.shadow}`);
+		check(o.style === (o.mode === 'edit' ? 'dashed' : 'solid') && o.shadow === 'none', `${label}: outline is ${o.style} in data-mode=${o.mode}, shadow ${o.shadow}`);
 		check(o.color === o.token, `${label}: outline ${o.color} is not the resolved --nx-canvas-select ${o.token}`);
 		if (theme === 'dark') check(o.token !== 'rgb(15, 108, 189)', 'dark: --nx-canvas-select did not change with the theme');
 

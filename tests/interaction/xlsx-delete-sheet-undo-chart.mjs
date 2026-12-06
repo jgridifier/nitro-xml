@@ -33,10 +33,12 @@ const until = async (page, label, read, done) => {
 const inEl = (page, fn, arg) =>
 	page.evaluate(([src, a]) => {
 		const el = document.querySelector('nitro-xlsx');
+		// Before the element mounts there is nothing to read: report null so a state wait can retry.
+		if (!el || !el.shadowRoot) return null;
 		// eslint-disable-next-line no-new-func
 		return new Function('el', 'sr', 'a', `return (${src})(el, el.shadowRoot, a)`)(el, el.shadowRoot, a);
 	}, [fn.toString(), arg]);
-const chartCount = (page) => inEl(page, (el, sr) => sr.querySelectorAll('.xg-chart').length);
+const chartCount = async (page) => (await inEl(page, (el, sr) => sr.querySelectorAll('.xg-chart').length)) ?? 0;
 const tabNames = (page) =>
 	page.evaluate(() => [...document.querySelectorAll('.shbar .sheets [role=tab]')].map((t) => t.textContent));
 const tab = (page, name) => page.locator('.shbar .sheets [role=tab]', { hasText: new RegExp(`^${name}$`) });
@@ -49,9 +51,9 @@ const showChartSheet = async (page) => {
 	await tab(page, CHART_SHEET).click();
 	return until(page, 'charts painted on the chart sheet', () => chartCount(page), (n) => n > 0);
 };
+const saveBytes = async (page) => Buffer.from(await inEl(page, async (el) => Array.from(await el.save())));
 const saved = async (page) => {
-	const arr = await inEl(page, async (el) => Array.from(await el.save()));
-	return zipEntries(Buffer.from(arr));
+	return zipEntries(await saveBytes(page));
 };
 const chartParts = (z) => Object.keys(z).filter((n) => /^xl\/charts\/chart\d+\.xml$/.test(n)).sort();
 
@@ -70,8 +72,8 @@ const CHECKS = [
 			await page.locator('.shc .shc-ok').click();
 			await until(page, 'the sheet is deleted', () => tabNames(page), (n) => !n.includes(CHART_SHEET));
 
-			// Ctrl+Z from the grid, which must hold the focus.
-			await inEl(page, (el, sr) => sr.querySelector('.xg-c').focus());
+			// Ctrl+Z from the grid, which must hold the focus: click a cell.
+			await page.mouse.click(400, 300);
 			await page.keyboard.press('Control+Z');
 			await until(page, 'the sheet is back', () => tabNames(page), (n) => n.includes(CHART_SHEET));
 			await showChartSheet(page);
@@ -80,7 +82,7 @@ const CHECKS = [
 			const z = await saved(page);
 			const partsAfter = chartParts(z);
 			if (partsAfter.join() !== partsBefore.join()) return `saved chart parts changed: ${partsBefore.join()} -> ${partsAfter.join()}`;
-			const rebuilt = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-xlsx').save())));
+			const rebuilt = await saveBytes(page);
 
 			// Reopen the saved bytes: the charts are still drawn.
 			await load(page, rebuilt);
@@ -106,7 +108,7 @@ export async function runXlsxDeleteSheetUndoChartChecks(browserNames) {
 					let msg;
 					try {
 						await page.goto(`${server.url}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-						await until(page, 'the xlsx element mounts', () => inEl(page, (el, sr) => !!(el.document && sr.querySelector('.xg-c'))), Boolean);
+						await until(page, 'the xlsx element mounts', async () => !!(await inEl(page, (el, sr) => !!(el.document && sr.querySelector('.xg-c')))), Boolean);
 						msg = await c.fn(page);
 					} catch (e) {
 						msg = `error: ${String(e.message || e).split('\n')[0]}`;

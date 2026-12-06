@@ -18,16 +18,27 @@ pub struct SelectionTarget {
     pub row: u32,
     pub col: u32,
     pub range: String,
+    /// First visible `(row, col)` of the sheet's scroll position, read when the command runs.
+    /// Freeze commands freeze relative to it, as Excel does.
+    pub top_left: (u32, u32),
 }
 
 impl SelectionTarget {
+    /// A target for a view scrolled to the sheet origin.
     pub fn cell(sheet: u32, row: u32, col: u32) -> Self {
         Self {
             sheet,
             row,
             col,
             range: format_address(&CellAddress { row, col }),
+            top_left: (0, 0),
         }
+    }
+
+    /// The same target for a view whose first visible cell is `(row, col)`.
+    pub fn with_top_left(mut self, row: u32, col: u32) -> Self {
+        self.top_left = (row, col);
+        self
     }
 }
 
@@ -213,23 +224,45 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "view.freeze-top-row"
         | "view.freeze-first-column"
         | "view.unfreeze-panes" => {
+            // Excel freezes what is visible: the band starts at the first visible row / column, and
+            // Freeze Panes splits at the active cell, so an active cell above or left of the visible
+            // area freezes nothing on that axis.
+            let (top_row, top_col) = target.top_left;
             let (rows, cols) = match id {
                 "view.freeze-top-row" => (1, 0),
                 "view.freeze-first-column" => (0, 1),
                 "view.unfreeze-panes" => (0, 0),
-                _ => (target.row, target.col),
+                _ => (
+                    target.row.saturating_sub(top_row),
+                    target.col.saturating_sub(top_col),
+                ),
             };
+            // The same split already in place is a no-op.
             let frozen = host
                 .sheet(target.sheet)
                 .ok()
                 .and_then(|s| s.view.freeze.as_ref())
-                .map_or((0, 0), |f| (f.rows, f.cols));
-            if frozen == (rows, cols) {
+                .map_or((0, 0, 0, 0), |f| {
+                    (f.rows, f.cols, f.origin_row, f.origin_col)
+                });
+            let want = (
+                if rows > 0 { top_row + rows } else { 0 },
+                if cols > 0 { top_col + cols } else { 0 },
+                if rows > 0 { top_row } else { 0 },
+                if cols > 0 { top_col } else { 0 },
+            );
+            if frozen == want {
                 return MappedCommand::Unmapped;
             }
             return op(
                 "setSheetView",
-                json!({ "sheet": target.sheet, "freezeRows": rows, "freezeCols": cols }),
+                json!({
+                    "sheet": target.sheet,
+                    "freezeRows": rows,
+                    "freezeCols": cols,
+                    "topLeftRow": top_row,
+                    "topLeftCol": top_col,
+                }),
                 false,
                 "Freeze Panes",
             );

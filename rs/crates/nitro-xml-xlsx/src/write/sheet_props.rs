@@ -51,12 +51,7 @@ pub fn sheet_views_xml(sheet: &ActiveWorksheet, tab_selected: bool) -> String {
         attr_bool("rightToLeft", view.right_to_left.then_some(true)),
         attr_str(
             "topLeftCell",
-            view.freeze
-                .is_none()
-                .then_some(view.top_left.as_ref())
-                .flatten()
-                .map(format_address)
-                .as_deref(),
+            sheet_top_left(view).map(|a| format_address(&a)).as_deref(),
         ),
         attr_bool("showFormulas", view.show_formulas.filter(|v| *v)),
         zoom_attrs(view.zoom),
@@ -135,6 +130,32 @@ fn zoom_attrs(zoom: f64) -> String {
     }
 }
 
+/// `sheetView/@topLeftCell`: the first visible cell of the unsplit view. For a frozen pane it is the
+/// start of the frozen band (Excel keeps it there while the pane's own `topLeftCell` is the
+/// scrolling part), so a pane frozen while scrolled reopens with the same rows hidden.
+fn sheet_top_left(view: &SheetView) -> Option<CellAddress> {
+    let Some(freeze) = view.freeze.as_ref() else {
+        return view.top_left;
+    };
+    let scroll = view.top_left.unwrap_or(CellAddress {
+        row: freeze.rows,
+        col: freeze.cols,
+    });
+    let origin = CellAddress {
+        row: if freeze.rows > 0 {
+            freeze.origin_row
+        } else {
+            scroll.row
+        },
+        col: if freeze.cols > 0 {
+            freeze.origin_col
+        } else {
+            scroll.col
+        },
+    };
+    (origin.row > 0 || origin.col > 0).then_some(origin)
+}
+
 fn pane_and_selection(view: &SheetView) -> (String, Option<&'static str>) {
     let mut inner = String::new();
     let mut pane = None;
@@ -162,8 +183,14 @@ fn pane_and_selection(view: &SheetView) -> (String, Option<&'static str>) {
                 .max(freeze.cols);
             let attrs = format!(
                 "{}{}{}{}{}",
-                attr_u32("xSplit", (freeze.cols > 0).then_some(freeze.cols)),
-                attr_u32("ySplit", (freeze.rows > 0).then_some(freeze.rows)),
+                attr_u32(
+                    "xSplit",
+                    (freeze.cols > 0).then_some(freeze.cols - freeze.origin_col)
+                ),
+                attr_u32(
+                    "ySplit",
+                    (freeze.rows > 0).then_some(freeze.rows - freeze.origin_row)
+                ),
                 attr_str(
                     "topLeftCell",
                     Some(&format_address(&CellAddress {
@@ -175,6 +202,16 @@ fn pane_and_selection(view: &SheetView) -> (String, Option<&'static str>) {
                 attr_str("state", Some("frozen")),
             );
             inner.push_str(&el("pane", &attrs, ""));
+            // Excel names a selection for every pane of the split, the idle ones on their first cell;
+            // the active pane carries the real selection (written below).
+            if freeze.rows > 0 && freeze.cols > 0 {
+                for (name, row, col) in [
+                    ("topRight", freeze.origin_row, freeze.cols),
+                    ("bottomLeft", freeze.rows, freeze.origin_col),
+                ] {
+                    inner.push_str(&idle_selection(name, row, col));
+                }
+            }
         }
     }
     if let Some(selection) = &view.selection {
@@ -197,6 +234,17 @@ fn pane_and_selection(view: &SheetView) -> (String, Option<&'static str>) {
         inner.push_str(&el("selection", &attrs, ""));
     }
     (inner, pane)
+}
+
+fn idle_selection(pane: &str, row: u32, col: u32) -> String {
+    let cell = format_address(&CellAddress { row, col });
+    let attrs = format!(
+        "{}{}{}",
+        attr_str("pane", Some(pane)),
+        attr_str("activeCell", Some(&cell)),
+        attr_str("sqref", Some(&cell)),
+    );
+    el("selection", &attrs, "")
 }
 
 pub fn sheet_format_xml(sheet: &ActiveWorksheet, source: Option<&str>) -> String {

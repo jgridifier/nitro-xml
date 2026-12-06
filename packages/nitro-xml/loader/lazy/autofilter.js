@@ -442,6 +442,9 @@ export function attach(el) {
     if (patch && el._ch) applyChromePatch(el._ch, patch);
     closeMenu(true);
     el._tick();
+    // The repaint may have replaced what held focus (WebKit does not focus a clicked button, so there is no
+    // "previous element" to fall back to): put it on the grid's key target explicitly.
+    focusGrid();
     el.dispatchEvent(new CustomEvent("nitro-edit", { bubbles: true, composed: true }));
     el._dT?.touch?.();
   }

@@ -185,6 +185,11 @@ const rowHeaders = (page) => el(page, (e, sr) => [...sr.querySelectorAll('.xg-hd
 const shownRows = async (page) => (await rowHeaders(page)).filter((i) => i <= 9).length;
 const arrows = (page) => el(page, (e, sr) => [...sr.querySelectorAll('.xg-af')].map((b) => ({ col: +b.dataset.afCol, on: b.classList.contains('xg-af-on'), label: b.getAttribute('aria-label') })));
 const menuOpen = (page) => el(page, (e, sr) => { const m = sr.querySelector('.xg-af-menu'); return !!m && !m.hidden; });
+/** Keyboard focus is on the grid's key target (the input proxy textarea, which owns the grid's keydown). */
+const gridFocused = () => {
+	const e = document.querySelector('nitro-xlsx');
+	return !!e._nxpTa && e.shadowRoot.activeElement === e._nxpTa;
+};
 const found = (page) => page.evaluate(() => document.querySelector('[data-af-found]')?.textContent ?? '');
 const dataTab = async (page) => {
 	await page.click('[role=tab][data-t="Data"]');
@@ -283,14 +288,15 @@ const CHECKS = [
 			await inMenu(page, '[data-testid="autofilter-select-all"]').check();
 			await inMenu(page, '[data-testid="autofilter-ok"]').click();
 			await until(page, () => document.querySelector('[data-af-found]')?.textContent === '3 of 9 records found', undefined, TIMEOUT, 'OK shows "3 of 9 records found"');
+			await until(page, gridFocused, undefined, TIMEOUT, 'closing the menu with OK returns focus to the grid');
 			const hdr = await rowHeaders(page);
 			if (hdr.includes(2) || !hdr.includes(1) || !hdr.includes(3)) return `row headers ${hdr}: only East rows (and the header) should show`;
 			const a = await arrows(page);
 			if (!a[1].on || a[0].on) return `arrow state ${JSON.stringify(a.map((x) => x.on))}`;
 			await page.keyboard.press('Control+z');
 			await until(page, () => document.querySelector('[data-af-found]')?.textContent === '', undefined, TIMEOUT, 'one Ctrl+Z clears the records count');
+			await until(page, gridFocused, undefined, TIMEOUT, 'Ctrl+Z leaves focus on the grid');
 			if ((await shownRows(page)) < 10) return 'one Ctrl+Z did not show every row again';
-			await clickCell(page, 1, 0); // like the first toggle: a person clicks into the grid before using the shortcut again
 			await page.keyboard.press('Control+Shift+L');
 			await until(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-af').length === 0, undefined, TIMEOUT, 'a second Ctrl+Shift+L removes the filter arrows');
 			return null;
@@ -346,6 +352,7 @@ const CHECKS = [
 			if (!inside) return 'Tab left the filter menu';
 			await page.keyboard.press('Escape');
 			await until(page, () => { const m = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-af-menu'); return !m || m.hidden; });
+			await until(page, gridFocused, undefined, TIMEOUT, 'Escape closes the menu and returns focus to the grid');
 			// A cell below the header does not open a menu.
 			const firstData = (await rowHeaders(page)).find((i) => i > 0);
 			await clickCell(page, firstData, 2);

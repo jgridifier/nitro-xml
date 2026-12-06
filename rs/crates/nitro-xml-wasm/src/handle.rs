@@ -701,6 +701,22 @@ impl Handle {
             let styles = styles.map_or(serde_json::Value::Null, serde_json::Value::Array);
             return Ok(serde_json::json!({ "styles": styles }).to_string());
         }
+        // Off-screen measurement paint for a save: show slide `arg` (empty: go back) and report
+        // its pending refits and the commit count.
+        if op == "pptx-measure-slide" {
+            let Some(p) = self.pptx.as_mut() else {
+                return Ok("{}".into());
+            };
+            match arg.parse::<usize>() {
+                Ok(k) => p.begin_measure_slide(k),
+                Err(_) => p.end_measure_slide(),
+            }
+            return Ok(serde_json::json!({
+                "p": p.sp_autofit.pending_refits(p.active),
+                "c": p.refit_commits,
+            })
+            .to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
@@ -1503,6 +1519,19 @@ impl Handle {
         self.pptx
             .as_ref()
             .map_or(0, |p| p.sp_autofit.pending_refits(p.active) as u32)
+    }
+
+    /// Slides other than the shown one with unmeasured autofit shapes, comma separated.
+    #[wasm_bindgen(getter, js_name = refitOtherSlides)]
+    pub fn refit_other_slides(&self) -> String {
+        self.pptx.as_ref().map_or_else(String::new, |p| {
+            p.sp_autofit
+                .pending_other_slides(p.active)
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
     }
 
     /// Refits written into the model so far: a save that keeps seeing new commits is following

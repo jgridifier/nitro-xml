@@ -125,6 +125,46 @@ try {
 	const immediateCy = +/<a:ext cx="\d+" cy="(\d+)"/.exec(immediateXml)[1] / 9525;
 	check(immediateCy > 154, `a save in the same task as the edit wrote cy ${immediateCy}px, expected the grown box`);
 
+	// ---- An edit on slide 2, a switch to slide 1 before its refit lands, then a save: slide 2's cy is the one a direct edit and save writes ----
+	const SLIDE2 = '[data-element-id="ppt/slides/slide2.xml-shape-0"]';
+	const editSlide2 = async (switchAway) => {
+		const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+		await page.goto(`${base}/pptx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+		await page.waitForFunction(() => !!document.querySelector('nitro-pptx')?.shadowRoot?.querySelector('[data-element-id="ppt/slides/slide1.xml-shape-0"]'), null, { timeout: 60_000 });
+		await page.evaluate(() => document.querySelector('nitro-pptx').setPosition({ slide: 1 }));
+		await page.waitForFunction((sel) => !!document.querySelector('nitro-pptx').shadowRoot.querySelector(sel), SLIDE2, { timeout: 30_000 });
+		// The first click can land before the edit session exists; click again until the shape is selected.
+		for (let attempt = 0; ; attempt++) {
+			const c = await page.evaluate((sel) => {
+				const b = document.querySelector('nitro-pptx').shadowRoot.querySelector(sel).getBoundingClientRect();
+				return { x: b.left + 30, y: b.top + b.height / 2 };
+			}, SLIDE2);
+			await page.mouse.click(c.x, c.y);
+			const selected = await page
+				.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel').length === 1, null, { timeout: 4_000 })
+				.then(() => true, () => false);
+			if (selected) break;
+			if (attempt >= 5) throw new Error('slide 2 title never became selected');
+		}
+		const bytes = await page.evaluate(
+			async ([chars, away]) => {
+				const el = document.querySelector('nitro-pptx');
+				for (const key of chars) await el._d.editorKey({ key }, false);
+				// No tick between the last key and the switch or the save, so the refit cannot have landed.
+				if (away) await el._d._request('sa', () => el._d._worker.postMessage({ type: 'sa', op: 'sheet', arg: '0' }));
+				return Array.from(await el.save());
+			},
+			[[...EXTRA], switchAway],
+		);
+		const xml = zipEntries(Buffer.from(bytes))['ppt/slides/slide2.xml']().toString('utf8');
+		await page.close();
+		return +/<a:ext cx="\d+" cy="(\d+)"/.exec(xml)[1];
+	};
+	const direct = await editSlide2(false);
+	const switched = await editSlide2(true);
+	check(direct !== 1463040 && direct > 0, `a direct edit on slide 2 left cy at ${direct}`);
+	check(switched === direct, `slide 2 saved cy ${switched} after switching away, ${direct} when saved directly`);
+
 	// ---- One Ctrl+Z reverts the text and the height ----
 	await open();
 	await typeKeys(EXTRA);

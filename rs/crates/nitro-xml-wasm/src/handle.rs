@@ -1502,7 +1502,14 @@ impl Handle {
     pub fn refit_pending(&self) -> u32 {
         self.pptx
             .as_ref()
-            .map_or(0, |p| p.sp_autofit.pending_refits() as u32)
+            .map_or(0, |p| p.sp_autofit.pending_refits(p.active) as u32)
+    }
+
+    /// Refits written into the model so far: a save that keeps seeing new commits is following
+    /// live typing, not stuck.
+    #[wasm_bindgen(getter, js_name = refitCommits)]
+    pub fn refit_commits(&self) -> u32 {
+        self.pptx.as_ref().map_or(0, |p| p.refit_commits)
     }
 
     /// Pending layout requests not yet taken for a frame.

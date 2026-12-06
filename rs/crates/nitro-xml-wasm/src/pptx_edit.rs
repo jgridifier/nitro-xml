@@ -572,6 +572,7 @@ impl PptxState {
         // The reopened view keeps the refit bookkeeping (and any measurement in flight).
         next.sp_autofit = std::mem::take(&mut self.sp_autofit);
         next.refit_marks = std::mem::take(&mut self.refit_marks);
+        next.refit_commits = self.refit_commits;
         next.edit = edit;
         next.text_clip = clip;
         next.shape_clip = shape_clip;
@@ -666,6 +667,7 @@ impl PptxState {
             if let Some(edit) = self.edit.as_mut() {
                 edit.session.history.merge_last_into_previous();
             }
+            self.refit_commits += 1;
             specs.push(spec);
         }
         Ok(specs)
@@ -1739,5 +1741,98 @@ mod tests {
         let undone = painted_strings(&mut PptxState::open(Arc::from(undone)).unwrap());
         assert!(undone.iter().any(|s| s == "154px") && !undone.iter().any(|s| s == "200px"));
         let _ = shape_id;
+    }
+
+    /// Paint once; answer every queued ScrollHeight read with `height`; paint again so the
+    /// answers apply; then commit what was decided. Returns the number of commits.
+    fn measure_and_commit(state: &mut PptxState, height: f64) -> usize {
+        let mut strings = crate::transport::StringTable::new();
+        let mut commands = nitro_xml_render::CommandBuffer::new();
+        let mut measures = nitro_xml_render::measure::MeasureBatch::default();
+        let mut outlines = nitro_xml_render::measure::OutlineBatch::default();
+        let mut reads = nitro_xml_render::LayoutReadBatch::default();
+        state.paint(
+            &mut strings,
+            &mut commands,
+            &mut measures,
+            &mut outlines,
+            &mut reads,
+        );
+        let (_, kinds, _) = reads.take_requests();
+        let mut values = vec![0.0; kinds.len() * 4];
+        for (i, kind) in kinds.iter().enumerate() {
+            if *kind == nitro_xml_render::measure::LayoutReadKind::ScrollHeight as u8 {
+                values[i * 4] = height;
+            }
+        }
+        reads.set_results(&values).expect("results");
+        state.paint(
+            &mut strings,
+            &mut commands,
+            &mut measures,
+            &mut outlines,
+            &mut reads,
+        );
+        state.commit_resolved_refits().expect("refit").len()
+    }
+
+    fn pending(state: &PptxState) -> usize {
+        state.sp_autofit.pending_refits(state.active)
+    }
+
+    #[test]
+    fn catches_coalesced_typing_run_leaving_a_refit_pending_forever() {
+        // Catches: a typing run of several keys (each one re-opening the view) leaving a refit
+        // request that no measurement ever answers, so a save waits for it until it gives up.
+        let (mut state, _) = deck_state();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        for key in ["a", "b", "c"] {
+            type_str(&mut state, &[key]);
+            state.refresh_view(&original).expect("refresh_view");
+        }
+        assert_eq!(pending(&state), 1);
+        assert_eq!(measure_and_commit(&mut state, 200.0), 1);
+        assert_eq!(pending(&state), 0);
+        assert_eq!(
+            done_len(&state),
+            1,
+            "the whole run and its refit are one step"
+        );
+    }
+
+    #[test]
+    fn catches_refit_for_a_deleted_shape_staying_pending() {
+        // Catches: an edited autofit shape removed before it is measured (delete, or undo of its
+        // insert) keeping its request forever, since no paint ever queues a read for it.
+        let (mut state, shape_id) = deck_state();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        type_str(&mut state, &["a"]);
+        state.refresh_view(&original).expect("refresh_view");
+        assert_eq!(pending(&state), 1);
+        let spec = serde_json::json!({
+            "command": "deleteShape", "slideIndex": 0, "elementId": shape_id,
+        });
+        state.apply_raw_edit(&spec.to_string()).expect("delete");
+        state.refresh_view(&original).expect("refresh_view");
+        assert_eq!(measure_and_commit(&mut state, 200.0), 0);
+        assert_eq!(pending(&state), 0);
+    }
+
+    #[test]
+    fn catches_refit_on_another_slide_holding_back_a_save() {
+        // Catches: an edit on one slide followed by a switch to another leaving a request that
+        // only the first slide's paint could answer, so a save on the second slide never settles.
+        let (mut state, _) = deck_state();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        type_str(&mut state, &["a"]);
+        state.refresh_view(&original).expect("refresh_view");
+        assert_eq!(pending(&state), 1);
+        if state.pres.slide_count() > 1 {
+            state.set_active_slide(1).expect("switch");
+            assert_eq!(pending(&state), 0);
+        }
     }
 }

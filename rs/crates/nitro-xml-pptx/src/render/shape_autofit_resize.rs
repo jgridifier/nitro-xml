@@ -67,6 +67,15 @@ impl SpAutofitSlideState {
     }
 
     pub(crate) fn finish_frame(&mut self, records: Vec<LayoutReadRecord>) {
+        // A request whose shape was not queued for measurement in this paint (deleted, undone
+        // away, hidden from the painters, not spAutoFit any more) can never be answered: cancel it.
+        self.refit.retain(|id| {
+            records.iter().any(|r| {
+                r.autofit
+                    .as_ref()
+                    .is_some_and(|(rec_id, _, _)| rec_id == id)
+            })
+        });
         self.last_read_records = records;
     }
 
@@ -103,9 +112,12 @@ pub struct SpAutofitPaintState {
 }
 
 impl SpAutofitPaintState {
-    /// Shapes still awaiting a measurement, on any slide.
-    pub fn pending_refits(&self) -> usize {
-        self.by_slide.values().map(|state| state.refit.len()).sum()
+    /// Shapes on `slide_index` still awaiting a measurement. Only the painted slide can be
+    /// measured, so other slides' requests never hold a save back.
+    pub fn pending_refits(&self, slide_index: usize) -> usize {
+        self.by_slide
+            .get(&slide_index)
+            .map_or(0, |state| state.refit.len())
     }
 
     /// Heights decided since the last call: `(slide index, element id, height px)`.

@@ -86,6 +86,8 @@ pub struct PptxState {
     pub(crate) text_edited: bool,
     /// `(slide, painted id)` of an `a:spAutoFit` shape awaiting its measured height, with the
     /// history length right after the text edit that asked for it.
+    /// Refits committed to the model since open.
+    pub(crate) refit_commits: u32,
     pub(crate) refit_marks: std::collections::BTreeMap<(usize, String), usize>,
     /// Last `setNotesText` edit `(slide, history length after it)`, so a typing burst in the
     /// notes pane folds into one undo step (#541).
@@ -138,6 +140,7 @@ impl PptxState {
             typing: None,
             text_edited: false,
             refit_marks: std::collections::BTreeMap::new(),
+            refit_commits: 0,
             notes_run: None,
             presenting: false,
             desk_margin: VIEW_MARGIN_PX,

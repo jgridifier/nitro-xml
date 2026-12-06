@@ -141,13 +141,15 @@ mac: !!mac,
 try { return JSON.parse(msg.result || "{}"); } catch { return {}; }
 }
 async save() {
-let r;
-for (let i = 0; ; i++) {
+let r, sig, still = 0;
+for (;;) {
 r = await this._request("saved", () => {
 this._worker.postMessage({ type: "save" });
 });
 if (!r.rp) break;
-if (i >= 32) throw new Error("save: autofit refit did not settle");
+still = sig === r.rp + ":" + r.rc ? still + 1 : 0;
+if (still >= 32) throw new Error("save: autofit refit did not settle");
+sig = r.rp + ":" + r.rc;
 await this.tick();
 }
 const bytes = r.bytes;

@@ -1,3 +1,10 @@
 {
-	"entries": []
+	"entries": [
+		{
+			"format": "docx",
+			"fixture": "real-docx-poi-testComment",
+			"path": "/comments/0/resolved",
+			"reason": "Word 2016+ writes w15:commentEx keyed by the paraId of the comment's LAST paragraph (MS-DOCX 2.5.3.1 commentEx / paraId). Upstream links only through the first paragraph, so for this two-paragraph comment it reports no resolved state; we read done=\"0\" as resolved:false, which matches Word. Pinned by catches_word_multi_paragraph_thread_losing_replies_or_resolved_state_on_view_or_save in rs/crates/nitro-xml-docx/tests/comments_roundtrip.rs. Approved by the repo owner 2026-12-06."
+		}
+	]
 }

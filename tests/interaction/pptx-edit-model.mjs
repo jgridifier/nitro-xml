@@ -7,7 +7,7 @@
  * its text (or moving the caret of a merely selected shape); the outline not telling edit (dashed) from select
  * (solid); Esc not stepping edit -> select -> none; a border click placing a caret; a Shift+click multi-select
  * keeping a caret and showing handles on only one shape; Insert > Text Box leaving an older text selection that
- * swallows the first typed letter in another shape; Ctrl+Z doing nothing while focus is on the slide rail.
+ * swallows the first typed letter in another shape; Ctrl+Z doing nothing while focus is on the slide rail, or the rail rebuild after a reorder dropping that focus.
  * Waits are on state, never on a fixed delay.
  */
 import { join, dirname } from 'node:path';
@@ -187,10 +187,18 @@ try {
 		// The rail's aria-labels are "Slide N" by position, so the order is read from the deck's slide contents.
 		const order = () => page.evaluate(async () => (await document.querySelector('nitro-pptx').getContent()).slides.map((sl) => sl.shapes.map((x) => x.text).join('/')).join('|'));
 		const orig = await order();
+		// The reorder rebuilds the rail after the deck changes; count rebuilds so the test waits for that one.
+		await page.evaluate(() => {
+			window.__rebuilds = 0;
+			new MutationObserver(() => window.__rebuilds++).observe(document.querySelector('.pl'), { childList: true });
+		});
 		await page.locator('.pl > button').first().focus();
 		await page.keyboard.press('Alt+ArrowDown');
 		await pollNode(order, (o) => o !== orig, 'the reorder moved the slide');
-		await page.locator('.pl > button').first().focus();
+		await page.waitForFunction(() => window.__rebuilds > 0, null, T);
+		// No re-focus here: the rebuilt rail must keep focus itself, or Ctrl+Z goes to the page body.
+		const inRail = await page.evaluate(() => !!document.activeElement.closest('.pl'));
+		check(inRail, 'focus left the slide rail when the reorder rebuilt it');
 		await page.keyboard.press('Control+z');
 		await pollNode(order, (o) => o === orig, 'Ctrl+Z restores the original order');
 		check(errors.length === 0, `page errors: ${JSON.stringify(errors)}`);

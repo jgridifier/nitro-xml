@@ -233,6 +233,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       loadNotes().then((n) => n.toggle()).catch((e) => o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: notes", e)),
     );
   let io = null;
+  let railFocus = false; // the rail held focus when sync() rebuilt it
   let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
 
   // ---- state mirrored from the Rust chrome ----
@@ -384,12 +385,16 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       const sig = tb.map((b) => b.dataset.g + b.textContent).join("|");
       if (pane.dataset.sig !== sig) {
         pane.dataset.sig = sig;
+        // Rebuilding the rail would drop keyboard focus from the thumbnail that had it.
+        railFocus = pane.contains(root.getRootNode().activeElement);
         pane.innerHTML = tb
           .map((b, i) => `<button type="button" role="listitem" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
           .join("");
         lazyThumbs();
       }
       [...pane.children].forEach((b, i) => (i === at ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current")));
+      if (railFocus && pane.children[at < 0 ? 0 : at]) pane.children[at < 0 ? 0 : at].focus({ preventScroll: true });
+      railFocus = false;
       pane.closest(".pane").hidden = view === "sorter" ? tb.length < 1 : tb.length < 2 || !!pane.closest(".pane").dataset.off;
       $(".prs").hidden = pane.closest(".pane").hidden || view === "sorter";
       if (view === "sorter" && pane.children[at]) pane.children[at].scrollIntoView({ block: "nearest" });
@@ -1244,7 +1249,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
       // New, delete, duplicate, undo and redo change the slide list the thumbnails were rendered from;
       // in Normal view only a changed count matters (text edits are not re-rendered until the sorter opens).
-      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || (ch() ? ch().querySelectorAll(".t button").length : 0) !== was)) await refreshThumbs();
+      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || arg === "edit.undo" || arg === "edit.redo" || (ch() ? ch().querySelectorAll(".t button").length : 0) !== was)) await refreshThumbs();
       // Undo, redo and slide edits change the notes the pane shows.
       if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;

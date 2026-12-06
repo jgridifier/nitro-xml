@@ -106,8 +106,25 @@ export function attach(el) {
           tabs[(at + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length].focus();
         }
       });
+      const first = () => dlg.querySelector("input:checked") || bs[0];
+      // A modal keeps focus while it is open: whatever pulls it out to the grid (the input proxy's focus hand-off when the
+      // viewer is focused, a browser's focus fix-up after the previous dialog was removed) is undone. Deferred by a microtask
+      // because Firefox ignores focus() called from inside a blur dispatch; a closed dialog (trap detached) is left alone.
+      trap.addEventListener("focusout", (e) => {
+        if (e.relatedTarget && trap.contains(e.relatedTarget)) return;
+        queueMicrotask(() => {
+          if (trap.isConnected && !dlg.contains(sr.activeElement)) first().focus({ preventScroll: true });
+        });
+      });
       v.appendChild(trap);
-      (dlg.querySelector("input:checked") || bs[0]).focus();
+      // Focus lands only on a laid-out element. A dialog appended straight after the previous one was removed (or after the
+      // engine's rollback repaint) was seen to refuse focus() until style and layout were flushed, so flush them first, and
+      // check once the frame is out: a refused focus() is retried there instead of leaving the keyboard on <body>.
+      void dlg.getBoundingClientRect();
+      first().focus({ preventScroll: true });
+      requestAnimationFrame(() => {
+        if (trap.isConnected && !dlg.contains(sr.activeElement)) first().focus({ preventScroll: true });
+      });
     });
 
   el._nxModal = modal; // the right-click menu's Row Height / Column Width prompts reuse it (xlsx-ctxmenu.js)

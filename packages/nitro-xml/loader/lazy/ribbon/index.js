@@ -296,7 +296,8 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     const tb = ch() ? [...ch().querySelectorAll(".t button")] : [];
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     page = { at, n: tb.length };
-    const findOpen = !!q(".f") && !q(".f").hidden;
+    // The Find & Replace dialog (find-replace.js) is find UI too: the Find toggle follows it.
+    const findOpen = (!!q(".f") && !q(".f").hidden) || (!!q(".nx-fr") && !q(".nx-fr").hidden);
     const diagOpen = !!q(".d") && !q(".d").hidden;
     const zoomTxt = (q(".z") || {}).textContent || "100%";
     const zoom = parseInt(zoomTxt, 10) || 100;
@@ -417,6 +418,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     }
   }
   const mo = new MutationObserver(sync);
+  o.el.addEventListener("nx-find-dialog", sync);
   let watched = null;
   const watch = () => {
     if (ch() && watched !== ch()) {

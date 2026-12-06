@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: MIT
+// Excel right-click / Shift+F10 / Menu-key context menus (#557), lazy: off the eager budget. Three menus: cells,
+// row headers and column headers. Every row sends the same `cmd` id as its ribbon button (the Insert / Delete
+// question and the clipboard read are the shellAction wrappers the ribbon already goes through) and is disabled
+// when the chrome control for that id is. Row Height, Column Width, Hide and Unhide use the engine's existing
+// setRowHeight / setColumnWidth edit commands, the ones a header drag sends. Excel's rule for the click: a target
+// outside the selection becomes the selection first, a target inside keeps it.
+import { openMenu, menuOpen } from "./ctxmenu.js";
+import { markEdited } from "./ribbon/dirty.js";
+
+const MAX_ROW = 1_048_575;
+const MAX_COL = 16_383;
+const DEFAULT_ROW_PT = 15;
+const DEFAULT_COL_CHARS = 8.43;
+const MAX_ROW_PT = 409;
+const MAX_COL_CHARS = 255;
+const MDW = 7; // max digit width in px, as in xlsx-header-resize.js
+
+const colIndex = (label) => [...label.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+
+export function attach(el) {
+  const sr = el.shadowRoot;
+  const v = sr && sr.querySelector(".v");
+  if (!v || el._nxCtxMenu) return;
+  el._nxCtxMenu = 1;
+  const editing = () => !!sr.querySelector(".xg-edit, .xfb-editing");
+  const inChrome = (e) => e.composedPath().some((n) => n.classList && n.classList.contains("chrome"));
+  const refocus = () => (el._nxpTa || v).focus({ preventScroll: true });
+  const fail = (err) => el._emitError(err);
+  const sheet = () => (el.document && el.document._position && el.document._position.sheet) || 0;
+
+  const control = (id) => el._ch && el._ch.querySelector(`[data-a="cmd"][data-g="${id}"]`);
+  const available = (id) => {
+    const c = control(id);
+    return !!c && !c.disabled && c.getAttribute("aria-disabled") !== "true";
+  };
+  const cmd = (label, id) => ({ label, id, disabled: !available(id), run: () => run(id) });
+  // The ribbon's Copy button is the `copy` op (it also remembers the cells for an in-app Paste); every other row is a `cmd`.
+  async function run(id) {
+    await (id === "home.copy" ? el.shellAction("copy") : el.shellAction("cmd", id));
+    markEdited(el);
+  }
+  async function edit(command, args) {
+    if (!el.document) return;
+    await el.document.applyEdit(JSON.stringify({ command, sheet: sheet(), ...args }));
+    el._tick();
+    markEdited(el);
+  }
+
+  /** Whole rows (`kind` "row") or columns ("col") the selection covers, ascending. */
+  function selectedLines(kind) {
+    const re = kind === "col" ? /^([A-Za-z]+):([A-Za-z]+)$/ : /^(\d+):(\d+)$/;
+    const out = new Set();
+    for (const ref of el._nxSel.getRangeRefs()) {
+      const m = re.exec(ref);
+      if (!m) continue;
+      const a = kind === "col" ? colIndex(m[1]) : +m[1] - 1;
+      const b = kind === "col" ? colIndex(m[2]) : +m[2] - 1;
+      for (let i = Math.min(a, b); i <= Math.max(a, b) && out.size < (kind === "col" ? MAX_COL : MAX_ROW) + 1; i++) out.add(i);
+    }
+    return [...out].sort((x, y) => x - y);
+  }
+  /** Lines inside the selection that paint no header: hidden by a zero size. Only what the grid has drawn can be told. */
+  function hiddenLines(kind, lines) {
+    const drawn = [...sr.querySelectorAll(kind === "col" ? ".xg-hdr-col .xg-hd" : ".xg-hdr-row .xg-hd")].map((h) => Number(h.dataset.index));
+    if (!drawn.length) return [];
+    const lo = Math.min(...drawn);
+    const hi = Math.max(...drawn);
+    const seen = new Set(drawn);
+    return lines.filter((i) => i > lo && i < hi && !seen.has(i));
+  }
+  /** Size of the first selected line on screen, in the unit the dialog asks for (points for rows, characters for columns). */
+  function currentSize(kind, index) {
+    const h = sr.querySelector(`${kind === "col" ? ".xg-hdr-col" : ".xg-hdr-row"} .xg-hd[data-index="${index}"]`);
+    const zoom = ((el.document._position && el.document._position.zoom) || 100) / 100;
+    if (!h) return kind === "col" ? DEFAULT_COL_CHARS : DEFAULT_ROW_PT;
+    const r = h.getBoundingClientRect();
+    return Math.round((kind === "col" ? r.width / zoom / MDW : (r.height / zoom) * 0.75) * 100) / 100;
+  }
+  /** Row Height / Column Width: ask for a number, then size every selected line in one edit (one undo step). */
+  async function resize(kind) {
+    const lines = selectedLines(kind);
+    if (!lines.length || !el._nxModal) return;
+    const col = kind === "col";
+    const title = col ? "Column Width" : "Row Height";
+    let input;
+    const answer = await el._nxModal(
+      title,
+      () => {
+        const f = document.createElement("label");
+        f.className = "nx-cs-body";
+        f.append(document.createTextNode(col ? "Column width (characters):" : "Row height (points):"));
+        input = document.createElement("input");
+        input.type = "number";
+        input.min = "0";
+        input.step = "any";
+        input.value = String(currentSize(kind, lines[0]));
+        input.dataset.testid = "ctx-size-input";
+        input.setAttribute("aria-label", title);
+        f.appendChild(input);
+        return f;
+      },
+      [["OK", () => input.value, true], ["Cancel", null]],
+      "dialog",
+    );
+    if (answer === null) return;
+    const n = Number(answer);
+    const max = col ? MAX_COL_CHARS : MAX_ROW_PT;
+    if (answer.trim() === "" || !Number.isFinite(n) || n < 0 || n > max) {
+      throw new RangeError(`${title} must be a number from 0 to ${max}.`);
+    }
+    await sizeLines(kind, lines, n);
+  }
+  const sizeLines = (kind, lines, size) =>
+    kind === "col" ? edit("setColumnWidth", { cols: lines, width: size }) : edit("setRowHeight", { rows: lines, height: size });
+  async function unhide(kind) {
+    const lines = hiddenLines(kind, selectedLines(kind));
+    if (lines.length) await sizeLines(kind, lines, kind === "col" ? DEFAULT_COL_CHARS : DEFAULT_ROW_PT);
+  }
+
+  function items(kind) {
+    const clip = [cmd("Cut", "home.cut"), cmd("Copy", "home.copy"), cmd("Paste", "home.paste")];
+    if (kind === "row" || kind === "col") {
+      const rows = kind === "row";
+      const lines = selectedLines(kind);
+      const hidden = hiddenLines(kind, lines).length > 0;
+      return [
+        ...clip,
+        "-",
+        cmd("Insert", rows ? "cells.insert-rows" : "cells.insert-columns"),
+        cmd("Delete", rows ? "cells.delete-rows" : "cells.delete-columns"),
+        cmd("Clear Contents", "home.clear-contents"),
+        "-",
+        { label: rows ? "Row Height…" : "Column Width…", id: "size", run: () => resize(kind) },
+        { label: "Hide", id: "hide", run: () => sizeLines(kind, lines, 0) },
+        { label: "Unhide", id: "unhide", disabled: !hidden, run: () => unhide(kind) },
+      ];
+    }
+    return [...clip, "-", cmd("Insert…", "cells.insert"), cmd("Delete…", "cells.delete"), cmd("Clear Contents", "home.clear-contents")];
+  }
+  const open = (kind, x, y) =>
+    openMenu({
+      root: sr,
+      x,
+      y,
+      label: kind === "row" ? "Row" : kind === "col" ? "Column" : "Cell",
+      items: items(kind),
+      fallback: refocus,
+      onError: fail,
+    });
+  const kindOf = (area) => (area === "row" || area === "col" ? area : "cell");
+
+  /** Shift+F10 / Menu key / a contextmenu event the keyboard raised: at the active cell, for what is selected. */
+  function openAtSelection() {
+    const box = el._nxSel.activeBox() || v.getBoundingClientRect();
+    const kind = el._nxSel.kind();
+    open(kindOf(kind), box.left + 8, box.bottom);
+  }
+
+  el.addEventListener("contextmenu", (e) => {
+    if (e.defaultPrevented || !e.composedPath().includes(v) || inChrome(e) || editing() || !el._nxSel) return;
+    if (e.button !== 2) {
+      // The keyboard's own contextmenu event, after our Shift+F10 handler already opened the menu, is not asked twice.
+      e.preventDefault();
+      if (!menuOpen(sr)) openAtSelection();
+      return;
+    }
+    e.preventDefault();
+    const { clientX: x, clientY: y } = e;
+    el._nxSel
+      .contextTarget(x, y)
+      .then((t) => t && open(kindOf(t.area), x, y))
+      .catch(fail);
+  });
+  el.addEventListener(
+    "keydown",
+    (e) => {
+      const key = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
+      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || inChrome(e) || editing() || !el._nxSel) return;
+      if (e.composedPath().some((n) => n.getAttribute && n.getAttribute("role") === "menu")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openAtSelection();
+    },
+    true,
+  );
+}

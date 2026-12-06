@@ -1101,6 +1101,70 @@ pub struct SparklineGroup {
     pub sparklines: Vec<Sparkline>,
 }
 
+/// Discrete value filter list inside `<filterColumn><filters .../></filterColumn>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoFilterValues {
+    pub blank: bool,
+    pub values: Vec<String>,
+}
+
+/// One `<customFilter operator val/>` (number and text filters: equals, greater than, begins with
+/// via a `*` wildcard, ...).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomFilter {
+    /// `equal` (the default when absent), `notEqual`, `greaterThan`, `greaterThanOrEqual`,
+    /// `lessThan` or `lessThanOrEqual`.
+    pub operator: String,
+    pub val: String,
+}
+
+/// `<customFilters and="1">` with one or two conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomFilters {
+    pub and: bool,
+    pub items: Vec<CustomFilter>,
+}
+
+/// One column entry inside `<autoFilter>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterColumn {
+    /// 0-based column offset relative to `autoFilter.range.start.col`.
+    pub col_id: u32,
+    pub hidden_button: Option<bool>,
+    pub show_button: Option<bool>,
+    pub filters: Option<AutoFilterValues>,
+    pub custom: Option<CustomFilters>,
+    /// Criteria this model does not evaluate (top 10, dynamic, colour, date groups), kept verbatim
+    /// so a save writes them back unchanged.
+    pub raw_xml: Option<String>,
+}
+
+/// One `<sortCondition ref descending/>`: the key column over the sorted rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortCondition {
+    pub range: CellRange,
+    pub descending: bool,
+}
+
+/// `<sortState>` inside an `<autoFilter>`: the last sort, so Reapply can repeat it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SortState {
+    /// The sorted rows, without the header row.
+    pub range: CellRange,
+    pub conditions: Vec<SortCondition>,
+    /// A sort by colour, icon, custom list or other criteria this model does not evaluate: the
+    /// whole element, kept verbatim (`conditions` is then empty).
+    pub raw_xml: Option<String>,
+}
+
+/// Worksheet `<autoFilter ref="...">` range and column criteria.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoFilter {
+    pub range: CellRange,
+    pub filter_columns: Vec<FilterColumn>,
+    pub sort_state: Option<SortState>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActiveWorksheet {
     pub name: String,
@@ -1130,6 +1194,8 @@ pub struct ActiveWorksheet {
     pub drawings: Vec<DrawingObject>,
     /// Conditional formatting blocks (`conditionalFormatting`).
     pub conditional_formats: Vec<ConditionalFormat>,
+    /// Active AutoFilter range and column filter state (`<autoFilter>`). Omitted from [`Self::to_json`].
+    pub auto_filter: Option<AutoFilter>,
     /// Full grid extent for metrics. `None` on the full-fidelity load path (extent comes from
     /// stored cells). The lazy first view sets this from `<dimension>` or the streamed row
     /// prefix plus a stub so the grid does not collapse to the loaded window. Omitted from

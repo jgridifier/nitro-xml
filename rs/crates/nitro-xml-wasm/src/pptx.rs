@@ -215,6 +215,11 @@ impl PptxState {
             .unwrap_or_default();
     }
 
+    /// Shell selection label: the selected shape ids, or `A1` when nothing is selected.
+    pub(crate) fn selection_label(&self) -> String {
+        self.label()
+    }
+
     fn label(&self) -> String {
         if self.selected_ids.is_empty() {
             "A1".into()

@@ -14,9 +14,9 @@ use crate::address::{format_address, format_range};
 use crate::edit::painter::{self, FormatClip};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_chart_commands,
-    register_fill_commands, register_merge_commands, register_painter_commands,
-    register_replace_commands, register_shift_cells_commands, register_shift_commands,
-    register_structure_commands, XlsxHost,
+    register_fill_commands, register_filter_commands, register_merge_commands,
+    register_painter_commands, register_replace_commands, register_shift_cells_commands,
+    register_shift_commands, register_sort_commands, register_structure_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::model::{CellAddress, CellRange};
@@ -96,6 +96,8 @@ impl EditorSession {
         register_cell_commands(&mut registry);
         register_border_commands(&mut registry);
         register_fill_commands(&mut registry);
+        register_filter_commands(&mut registry);
+        register_sort_commands(&mut registry);
         register_structure_commands(&mut registry);
         register_shift_commands(&mut registry);
         register_shift_cells_commands(&mut registry);
@@ -557,6 +559,23 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     }
     // Column/row size edits: scope to the whole sheet so the snapshot includes column/row data.
     if matches!(id, "setColumnWidth" | "setRowHeight") {
+        return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
+    }
+    // A filter changes one sheet's row visibility and AutoFilter, never its cells.
+    if matches!(
+        id,
+        "toggleAutoFilter" | "applyColumnFilter" | "clearAutoFilter"
+    ) {
+        return (
+            ChangeKind::Structure,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::FILTER_PART.to_owned()],
+            }],
+        );
+    }
+    // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet.
+    if matches!(id, "sortRange" | "reapplyAutoFilter") {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }
     if id == "setSheetView" {

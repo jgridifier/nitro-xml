@@ -743,7 +743,13 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                 arg_u32_opt(args, "elementIndex"),
                 new_id,
             )
-            .map_err(map_err)?;
+            .map_err(|message| {
+                if message.starts_with(super::host::DUPLICATE_ID_IN_USE) {
+                    EditError::refused(super::host::DUPLICATE_ID_IN_USE, message)
+                } else {
+                    map_err(message)
+                }
+            })?;
             Ok(change(h, slide, ChangeKind::Structure, "duplicateShape"))
         }),
     );

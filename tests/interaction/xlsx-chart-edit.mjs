@@ -45,23 +45,13 @@ const open = async (page, base) => {
 	});
 };
 
-const cellCentre = (page, col, row) =>
-	inEl(page, 'xlsx', (el, sr, [c, r]) => {
-		const h = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((x) => +x.dataset.index === c);
-		const v = [...sr.querySelectorAll('.xg-hdr-row .xg-hd')].find((x) => +x.dataset.index === r);
-		if (!h || !v) return null;
-		const a = h.getBoundingClientRect();
-		const b = v.getBoundingClientRect();
-		return { x: a.x + a.width / 2, y: b.y + b.height / 2 };
-	}, [col, row]);
-
+/**
+ * Select `ref` through the host `select` action (what the other xlsx stages use for exact ranges) and wait until the
+ * engine reports it. The mouse drag path is covered by xlsx-insert-chart.mjs; here the range must be exactly `ref`
+ * on every engine, whatever pixel a header lands on.
+ */
 const selectRange = async (page, c0, r0, c1, r1, ref) => {
-	const a = await cellCentre(page, c0, r0);
-	const b = await cellCentre(page, c1, r1);
-	await page.mouse.click(a.x, a.y);
-	await page.keyboard.down('Shift');
-	await page.mouse.click(b.x, b.y);
-	await page.keyboard.up('Shift');
+	await inEl(page, 'xlsx', (el, sr, r) => el.shellAction('select', r), ref);
 	await page.waitForFunction(
 		async (want) => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? '') === want,
 		ref,
@@ -100,7 +90,12 @@ const waitSaved = async (page, label, pred) => {
 		if (xml && pred(xml)) return xml;
 		await page.evaluate(() => new Promise(requestAnimationFrame));
 	}
-	throw new Error(`${label}: the saved chart never matched (last refs: ${xml ? refsOf(xml).join() : "no chart part"})`);
+	const diag = await page.evaluate(async () => {
+		const el = document.querySelector('nitro-xlsx');
+		const ui = (await el.shellAction('ui')).ui || {};
+		return JSON.stringify({ selection: ui.selection, chart: ui.chart, errors: window.__errors });
+	});
+	throw new Error(`${label}: the saved chart never matched (last refs: ${xml ? refsOf(xml).join() : 'no chart part'}; engine state ${diag})`);
 };
 const refsOf = (xml) => [...xml.matchAll(/<c:f>([^<]*)<\/c:f>/g)].map((m) => m[1]);
 

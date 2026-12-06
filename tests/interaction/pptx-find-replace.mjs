@@ -111,7 +111,7 @@ const CHECKS = [
 			await setField(page, 'fr-replace-with', 'Docs');
 			await setOption(page, 'fr-match-case', true);
 			await page.locator(tid('fr-replaceAll')).click();
-			await page.waitForFunction(() => /All done/.test(document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-testid=fr-status]').textContent), null, { timeout: T });
+			await pollUntil(page, () => document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-testid=fr-status]').textContent, null, (t) => /All done/.test(t), { timeout: T, label: 'Replace All status' });
 			if ((await statusCount(page)) !== '2') return `Replace All count ${await statusCount(page)}, want 2 (${await statusText(page)})`;
 			if (!(await slideText(page, 0)).includes('Open Docs files in the browser')) return `slide 1 is "${await slideText(page, 0)}"`;
 			if (!(await slideText(page, 1)).includes('Looks and behaves like Docs')) return `slide 2 is "${await slideText(page, 1)}"`;

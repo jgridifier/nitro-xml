@@ -20,7 +20,9 @@ const STYLE =
   // Editable only: no native selection on empty-area drags; move over a shape, I-beam over text.
   ":host([readonly=false]) .dom{user-select:none;-webkit-user-select:none}" +
   ":host([readonly=false]) [data-pptx-element]{cursor:move}" +
-  ":host([readonly=false]) .pptxv-text span{cursor:text}";
+  ":host([readonly=false]) .pptxv-text span{cursor:text}" +
+  // The slide stage shows a frame while the text-input proxy holds keyboard focus (never after a click).
+  ".v[data-nxkb]::after{content:'';position:absolute;inset:0;z-index:7;pointer-events:none;box-shadow:inset 0 0 0 2px var(--nx-focus,var(--acc,#0f6cbd)),inset 0 0 0 3px rgba(255,255,255,.65)}";
 
 export function attach(el) {
   if (el._nxpc) return;
@@ -45,6 +47,14 @@ export function attach(el) {
   const hl = document.createElement("div");
   hl.className = "nxph";
   v.appendChild(hl);
+
+  // `:focus-visible` always matches a text field, even after a click, so keyboard modality is tracked by hand:
+  // the last input before focus landed was a key (Tab) and not a pointer press.
+  let byKey = false;
+  listen(document, "keydown", () => (byKey = true), true);
+  listen(document, "pointerdown", () => { byKey = false; v.removeAttribute("data-nxkb"); }, true);
+  listen(v, "focusin", (e) => e.target.classList?.contains("nxp") && v.toggleAttribute("data-nxkb", byKey));
+  listen(v, "focusout", () => v.removeAttribute("data-nxkb"));
 
   let caret = null; // { shapeId, offset } — code-point offset in shape flat text
   // PowerPoint's two states of a selected shape. EDIT: the caret is in its text, arrows move it and the outline

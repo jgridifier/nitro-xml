@@ -112,12 +112,24 @@ pub struct SpAutofitPaintState {
 }
 
 impl SpAutofitPaintState {
-    /// Shapes on `slide_index` still awaiting a measurement. Only the painted slide can be
-    /// measured, so other slides' requests never hold a save back.
+    /// Shapes on `slide_index` still awaiting a measurement.
     pub fn pending_refits(&self, slide_index: usize) -> usize {
         self.by_slide
             .get(&slide_index)
             .map_or(0, |state| state.refit.len())
+    }
+
+    /// Slides other than `active` that still hold a request, in slide order. Only a paint of
+    /// that slide can answer them.
+    pub fn pending_other_slides(&self, active: usize) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .by_slide
+            .iter()
+            .filter(|(slide, state)| **slide != active && !state.refit.is_empty())
+            .map(|(slide, _)| *slide)
+            .collect();
+        out.sort_unstable();
+        out
     }
 
     /// Heights decided since the last call: `(slide index, element id, height px)`.

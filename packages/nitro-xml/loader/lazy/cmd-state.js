@@ -30,3 +30,13 @@ export function cmdReader(ch) {
 
 /** Whether the engine's chrome carries an editor ribbon at all (rendered, or reduced to its state strip). */
 export const hasRibbon = (ch) => !!(ch && ch.querySelector(".rb, .nx-cs"));
+
+/**
+ * Whether the command-state source is populated: the state strip lists entries, or the ribbon renders command
+ * controls (bare, Word, PowerPoint). An empty chrome container, before the first chrome patch, is not ready.
+ */
+export const ready = (ch) => {
+  if (!ch) return false;
+  const cs = ch.querySelector(".nx-cs");
+  return cs ? !!cs.dataset.cs : !!ch.querySelector('[data-a="cmd"]');
+};

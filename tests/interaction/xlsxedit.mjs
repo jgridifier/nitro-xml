@@ -89,7 +89,8 @@ const traceOn = (page) =>
 	});
 const traceDump = async (page) => {
 	const tr = await page.evaluate(() => window.__nxTrace || []);
-	return ' trace=' + tr.slice(0, 80).map((e) => { const { k, t, ...r } = e; return `${t} ${k} ${JSON.stringify(r)}`; }).join(' | ');
+	const focus = await inEl(page, 'xlsx', (el, sr) => { const a = sr.activeElement; return a ? `${a.tagName.toLowerCase()}.${String(a.className || '').split(' ').join('.')}` : 'none'; });
+	return ` focus=${focus} trace=` + tr.slice(0, 80).map((e) => { const { k, t, ...r } = e; return `${t} ${k} ${JSON.stringify(r)}`; }).join(' | ');
 };
 /** Why a double-click did not open the editor on the clicked cell: the engine's selection and what the editor holds instead. */
 const dblclickWhy = async (page, label, want) => {

@@ -35,9 +35,53 @@ use crate::slide::DumpElement;
 use super::shapes::{self, BulletInfoSnap, TextSegmentSnap, TextStyleSnap};
 use super::table::TableModel;
 
+/// Refusal code (and message prefix) for a host-supplied duplicate id that is already used.
+pub(crate) const DUPLICATE_ID_IN_USE: &str = "duplicate_shape_id_in_use";
+
+/// Whether `id` names an element on the slide or any group descendant.
+pub(crate) fn element_id_in_use(elements: &[EditableElement], id: &str) -> bool {
+    elements
+        .iter()
+        .any(|el| el.id == id || element_id_in_use(&el.children, id))
+}
+
+/// Give every group descendant of a copied element a fresh editor id, keeping its source XML
+/// node reachable through `xml_share_of`, so the copy never repeats a child id of the original.
+fn rekey_children(
+    children: &mut [EditableElement],
+    slide: &[EditableElement],
+    allocated: &mut Vec<String>,
+) {
+    for child in children {
+        let old = child.id.clone();
+        if child.source_sp_index.is_some() || child.xml_share_of.is_some() {
+            child.xml_share_of = child.xml_share_of.clone().or_else(|| Some(old.clone()));
+            child.source_sp_index = None;
+        }
+        let mut n = 1;
+        let fresh = loop {
+            let candidate = format!(
+                "{old}-copy{}",
+                if n > 1 {
+                    format!("-{n}")
+                } else {
+                    String::new()
+                }
+            );
+            if !element_id_in_use(slide, &candidate) && !allocated.contains(&candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
+        allocated.push(fresh.clone());
+        child.id = fresh;
+        rekey_children(&mut child.children, slide, allocated);
+    }
+}
+
 /// `base`, or `base-2`, `base-3`, ... so a duplicate or paste never reuses a live element id.
 pub(crate) fn unused_element_id(elements: &[EditableElement], base: &str) -> String {
-    let taken = |id: &str| elements.iter().any(|el| el.id == id);
+    let taken = |id: &str| element_id_in_use(elements, id);
     if !taken(base) {
         return base.to_owned();
     }
@@ -174,6 +218,10 @@ pub struct EditableElement {
     /// so the original keeps its transform. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clone_xml: bool,
+    /// Copies made by one duplicate or paste share a group number, so a copied connector can be
+    /// glued to the copies of its ends (and only those) on save. `None` for shapes not copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_group: Option<u64>,
     /// Format Painter wrote this shape's whole text formatting: save writes `text_style` onto
     /// every run, not just the first, and drops the run properties it replaces (#589).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -234,6 +282,7 @@ impl EditableElement {
             source_sp_index: None,
             xml_share_of: None,
             clone_xml: false,
+            copy_group: None,
             text_painted: false,
             table: None,
             table_authored: false,
@@ -511,6 +560,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         source_sp_index: None,
         xml_share_of: None,
         clone_xml: false,
+        copy_group: None,
         text_painted: false,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
@@ -899,6 +949,17 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// A copy-group number no element on the slide carries yet (one per duplicate or paste).
+    pub fn new_copy_group(&self, slide_index: u32) -> Result<u64, String> {
+        let slide = self.slide(slide_index)?;
+        Ok(slide
+            .elements
+            .iter()
+            .filter_map(|el| el.copy_group)
+            .max()
+            .map_or(1, |n| n + 1))
+    }
+
     pub fn duplicate_shape(
         &mut self,
         slide_index: u32,
@@ -906,8 +967,29 @@ impl PptxHost {
         element_index: Option<u32>,
         new_id: Option<&str>,
     ) -> Result<(), String> {
+        let group = self.new_copy_group(slide_index)?;
+        self.duplicate_shape_in(slide_index, element_id, element_index, new_id, group)
+    }
+
+    /// `duplicate_shape` with the copy group chosen by the caller: shapes duplicated together
+    /// pass the same `group`, so a copied connector stays glued to the copies of its ends.
+    pub fn duplicate_shape_in(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        new_id: Option<&str>,
+        group: u64,
+    ) -> Result<(), String> {
         let slide = self.slide_mut(slide_index)?;
         let idx = Self::resolve_index(slide, element_id, element_index)?;
+        if let Some(id) = new_id {
+            if element_id_in_use(&slide.elements, id) {
+                return Err(format!(
+                    "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
+                ));
+            }
+        }
         let mut copy = slide.elements[idx].clone();
         let source_id = copy.id.clone();
         // Upstream `cloneElement` shares `rawXml`. A shape that came from the
@@ -923,6 +1005,8 @@ impl PptxHost {
         };
         copy.source_sp_index = None;
         copy.xml_share_of = share;
+        copy.copy_group = Some(group);
+        rekey_children(&mut copy.children, &slide.elements, &mut Vec::new());
         copy.x += shapes::DUPLICATE_OFFSET_PX;
         copy.y += shapes::DUPLICATE_OFFSET_PX;
         copy.sync_emus();
@@ -939,6 +1023,18 @@ impl PptxHost {
         snapshot: &EditableElement,
         nudge_px: f64,
     ) -> Result<String, String> {
+        let group = self.new_copy_group(slide_index)?;
+        self.paste_shape_in(slide_index, snapshot, nudge_px, group)
+    }
+
+    /// `paste_shape` with the copy group chosen by the caller (one group per paste).
+    pub fn paste_shape_in(
+        &mut self,
+        slide_index: u32,
+        snapshot: &EditableElement,
+        nudge_px: f64,
+        group: u64,
+    ) -> Result<String, String> {
         let slide = self.slide_mut(slide_index)?;
         let source_id = snapshot.id.clone();
         let mut copy = snapshot.clone();
@@ -947,7 +1043,9 @@ impl PptxHost {
             copy.source_sp_index = None;
             copy.clone_xml = true;
         }
+        copy.copy_group = Some(group);
         copy.id = unused_element_id(&slide.elements, &format!("paste-{source_id}"));
+        rekey_children(&mut copy.children, &slide.elements, &mut Vec::new());
         // Step the stored EMU box by the same exact amount: the px box is rounded.
         let nudge_emu = (nudge_px * EMU_PER_PIXEL as f64).round() as i64;
         copy.x_emu = copy.x_emu.map(|e| e + nudge_emu);

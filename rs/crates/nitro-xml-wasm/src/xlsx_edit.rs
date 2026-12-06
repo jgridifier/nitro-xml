@@ -441,6 +441,7 @@ impl XlsxState {
                     row: sel.active.row,
                     col: sel.active.col,
                     range,
+                    top_left: (0, 0),
                 }
             }
             None => SelectionTarget::cell(sheet, 0, 0),
@@ -470,23 +471,31 @@ impl XlsxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
-        let frozen = self.frozen_counts();
+        let frozen = self.frozen_state();
         let effect = self.dispatch_chrome_inner(id)?;
         self.rehome_scroll_if_split_moved(frozen);
         Ok(effect)
     }
 
     /// Scroll offsets are measured from the frozen band's edge, so when a freeze, unfreeze, undo or
-    /// redo moves the split the view starts again from the sheet origin (every cell stays reachable).
-    fn rehome_scroll_if_split_moved(&mut self, before: (u32, u32)) {
-        if self.frozen_counts() != before {
-            self.scroll_x = 0;
+    /// redo moves a split the view starts again from the band's edge on that axis (every cell stays
+    /// reachable). An axis whose split did not move keeps its scroll position.
+    fn rehome_scroll_if_split_moved(&mut self, before: (u32, u32, u32, u32)) {
+        let after = self.frozen_state();
+        if (after.0, after.2) != (before.0, before.2) {
             self.scroll_y = 0;
+        }
+        if (after.1, after.3) != (before.1, before.3) {
+            self.scroll_x = 0;
         }
     }
 
     fn dispatch_chrome_inner(&mut self, id: &str) -> Result<ChromeEffect, String> {
-        let target = self.selection_target();
+        let mut target = self.selection_target();
+        if id.starts_with("view.freeze-") || id == "view.unfreeze-panes" {
+            // Read now, from the live scroll offsets (never cached): a freeze acts on what is on screen.
+            target.top_left = self.visible_top_left();
+        }
         let id = whole_line_command(id, &target)?;
         let id = id.as_str();
         if id == "chart.delete" {
@@ -657,7 +666,7 @@ impl XlsxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<ChromeEffect, String> {
-        let frozen = self.frozen_counts();
+        let frozen = self.frozen_state();
         let effect = self.apply_raw_edit_inner(spec)?;
         self.rehome_scroll_if_split_moved(frozen);
         Ok(effect)

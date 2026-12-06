@@ -23,19 +23,22 @@ use serde_json::Value;
 use crate::edit::find::{find_text, replace_text, MatchAt, TextQuery};
 use crate::edit::host::PptxHost;
 use crate::edit::shapes::register_shape_commands;
-use crate::write::save_pptx_with_sources;
+use crate::write::save_pptx;
 
 /// Editable PowerPoint shell: edit session + chrome command surface.
 pub struct PptxEditor {
     pub session: EditSession<PptxHost, EditHistory>,
     pub commands: PptxCommandSurface,
     pub selection: SelectionState,
-    /// Package bytes the writer overlays dirty slides onto (#87). Shared with the wasm
-    /// viewer `Arc` on `from_opened_host` so unlock does not duplicate the zip buffer.
+    /// The package as first opened; the writer overlays the dirty slides onto it (#87). Shared
+    /// with the wasm viewer `Arc` on `from_opened_host` so unlock does not duplicate the zip
+    /// buffer. Every save is derived from it, never from an earlier save: `source_sp_index`,
+    /// slide part paths and `clone_origin` (and the history snapshots that carry them) all index
+    /// into this package, so they cannot go stale when a save reorders or drops shapes or
+    /// renames slide parts.
     original: Arc<[u8]>,
-    /// The package as first opened, kept once the first save moves `original` on. `clone_origin`
-    /// indexes into it. `None` while `original` is still the opened package.
-    opened: Option<Arc<[u8]>>,
+    /// The bytes of the latest save, for [`PptxEditor::original_bytes`].
+    saved: Option<Arc<[u8]>>,
     active_tab: String,
     read_only: bool,
 }
@@ -53,7 +56,7 @@ impl PptxEditor {
             session: EditSession::new(host, EditHistory::new()),
             commands: PptxCommandSurface::new(false),
             selection: SelectionState::new(0),
-            opened: None,
+            saved: None,
             original,
             active_tab: "home".to_string(),
             read_only: false,
@@ -68,7 +71,7 @@ impl PptxEditor {
             commands: PptxCommandSurface::new(false),
             selection: SelectionState::new(0),
             original: Arc::from([]),
-            opened: None,
+            saved: None,
             active_tab: "home".to_string(),
             read_only: false,
         }
@@ -121,7 +124,7 @@ impl PptxEditor {
         }
         let slide = self.selection.slide_index;
         // Copies are written from their source XML; refuse now what could not be carried over.
-        let opened = self.opened.as_ref().unwrap_or(&self.original);
+        let opened = &self.original;
         if !opened.is_empty() {
             let dest = self
                 .session
@@ -246,26 +249,17 @@ impl PptxEditor {
         Ok(done)
     }
 
-    /// Rewrite dirty slide parts over the open package (`save_pptx`, #87).
+    /// Rewrite dirty slide parts over the opened package (`save_pptx`, #87).
+    ///
+    /// Each save is the whole edited state over the package as first opened, so the host keeps its
+    /// dirty marks: a later save, an undo across this one, or a copy's `clone_origin` all stay in
+    /// the one coordinate space the host indexes into.
     pub fn save(&mut self) -> Result<Vec<u8>, String> {
         if self.original.is_empty() {
             return Err("pptx editor save needs package bytes from open()".into());
         }
-        let bytes = save_pptx_with_sources(
-            &self.session.host,
-            self.original.as_ref(),
-            self.opened.as_ref().unwrap_or(&self.original),
-        )?;
-        if self.opened.is_none() {
-            self.opened = Some(Arc::clone(&self.original));
-        }
-        self.original = Arc::from(bytes.clone());
-        self.session.host.dirty_parts.clear();
-        self.session.host.notes_dirty.clear();
-        self.session.host.structure_dirty = false;
-        for slide in &mut self.session.host.slides {
-            slide.layout_target = None;
-        }
+        let bytes = save_pptx(&self.session.host, self.original.as_ref())?;
+        self.saved = Some(Arc::from(bytes.clone()));
         Ok(bytes)
     }
 
@@ -300,8 +294,9 @@ impl PptxEditor {
             .map(|_| ())
     }
 
+    /// The latest saved package, or the opened one before the first save.
     pub fn original_bytes(&self) -> &[u8] {
-        self.original.as_ref()
+        self.saved.as_ref().unwrap_or(&self.original).as_ref()
     }
 
     pub fn match_shortcut(&self, event: &KeyEvent, mac: bool) -> Option<ShortcutMatch> {
@@ -460,7 +455,6 @@ mod tests {
         editor
             .dispatch_command("file.save", &Value::Null)
             .expect("save");
-        assert!(!editor.session.host.is_dirty());
         let saved = editor.original_bytes();
         assert_ne!(saved, bytes.as_slice());
         let mut pkg = nitro_xml_opc::opc::Package::open(saved).expect("reopen");

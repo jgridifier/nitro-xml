@@ -152,11 +152,17 @@ fn rewrite_document(
             continue;
         }
         if let Some(idx) = el.source_sp_index {
-            if idx < nodes.len() {
-                apply_element(&mut nodes[idx], el)?;
-                order.push(idx);
-                continue;
+            // A shape with a source node is never rebuilt: that drops its verbatim XML.
+            if idx >= nodes.len() {
+                return Err(format!(
+                    "shape {} points at source node {idx}, but the slide part has {} shapes",
+                    el.id,
+                    nodes.len()
+                ));
             }
+            apply_element(&mut nodes[idx], el)?;
+            order.push(idx);
+            continue;
         }
         push_fresh(&mut nodes, &mut order, el, next_id, pic_rels)?;
     }

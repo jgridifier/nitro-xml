@@ -847,4 +847,210 @@ mod tests {
             spans(&part(&single, SLIDE2), "p:sp").len()
         );
     }
+
+    // Mid-session save tests: every save after the first must still find each element's source
+    // node, however the previous saves moved the slide parts and shapes around.
+
+    const BETA_BOLD: &str = r#"<a:r><a:rPr lang="fr-FR" sz="1800" b="1"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="65000"/><a:lumOff val="35000"/></a:schemeClr></a:solidFill></a:rPr><a:t>beta</a:t></a:r>"#;
+
+    fn ids(editor: &PptxEditor, slide: usize) -> (String, String) {
+        let els = &editor.session.host.slides[slide].elements;
+        (els[0].id.clone(), els[1].id.clone())
+    }
+
+    fn move_pic(editor: &mut PptxEditor, slide: u32, pic: &str, x: f64) {
+        use crate::edit::host::GeometryPatch;
+        editor
+            .session
+            .host
+            .patch_geometry(
+                slide,
+                Some(pic),
+                None,
+                GeometryPatch {
+                    x: Some(x),
+                    ..GeometryPatch::default()
+                },
+            )
+            .expect("move");
+    }
+
+    fn bold_beta(editor: &mut PptxEditor, slide: u32, rich: &str) {
+        use crate::edit::text::RunStylePatch;
+        editor
+            .session
+            .host
+            .set_run_style(
+                slide,
+                Some(rich),
+                None,
+                0,
+                1,
+                &RunStylePatch {
+                    bold: Some(true),
+                    italic: None,
+                    underline: None,
+                    strike: None,
+                    font_size: None,
+                    color: None,
+                },
+            )
+            .expect("bold");
+    }
+
+    /// The saved picture keeps its image relationship and name and sits at `x` px.
+    fn assert_pic_intact(slide_xml: &str, x_emu: i64) {
+        let pics = spans(slide_xml, "p:pic");
+        assert_eq!(pics.len(), 1, "{slide_xml}");
+        assert!(
+            pics[0].contains(r#"<a:blip r:embed="rId3"/>"#),
+            "{}",
+            pics[0]
+        );
+        assert!(pics[0].contains(r#"name="Logo""#), "{}", pics[0]);
+        assert!(
+            pics[0].contains(&format!(r#"<a:off x="{x_emu}" y="952500"/>"#)),
+            "{}",
+            pics[0]
+        );
+    }
+
+    fn assert_rich_bold(slide_xml: &str) {
+        let sps = spans(slide_xml, "p:sp");
+        assert_eq!(sps.len(), 1, "{slide_xml}");
+        assert_eq!(
+            spans(sps[0], "p:txBody"),
+            [tx_body().replace(RUN_TWO, BETA_BOLD).as_str()]
+        );
+        assert!(
+            sps[0].contains(r#"name="Rich""#) && sps[0].contains(STYLE) && sps[0].contains(EXT)
+        );
+    }
+
+    #[test]
+    fn edits_after_a_save_that_deleted_a_shape_stay_in_place() {
+        // Catches: a mid-session save re-basing source indexes on the re-saved spTree, so the next edit of the picture is written fresh and loses its r:embed and name.
+        let bytes = deck();
+        let mut editor = PptxEditor::open(&bytes).expect("open");
+        let (rich, pic) = ids(&editor, 0);
+        editor
+            .session
+            .host
+            .delete_shape(0, Some(&rich), None)
+            .expect("delete");
+        editor.save().expect("first save");
+        move_pic(&mut editor, 0, &pic, 600.0);
+        let saved = editor.save().expect("second save");
+        assert_pic_intact(&part(&saved, SLIDE1), 5_715_000);
+        move_pic(&mut editor, 0, &pic, 400.0);
+        let third = editor.save().expect("third save");
+        assert_pic_intact(&part(&third, SLIDE1), 3_810_000);
+    }
+
+    #[test]
+    fn edits_after_a_save_that_reordered_shapes_stay_in_place() {
+        // Catches: a mid-session save leaving the old spTree order in source_sp_index, so a text edit lands on the picture's node or is rebuilt without the rich run properties.
+        use crate::edit::shapes::ZOrder;
+        let bytes = deck();
+        let mut editor = PptxEditor::open(&bytes).expect("open");
+        let (rich, pic) = ids(&editor, 0);
+        editor
+            .session
+            .host
+            .reorder(0, Some(&rich), None, ZOrder::BringToFront)
+            .expect("front");
+        editor.save().expect("first save");
+        bold_beta(&mut editor, 0, &rich);
+        move_pic(&mut editor, 0, &pic, 600.0);
+        let saved = editor.save().expect("second save");
+        let x1 = part(&saved, SLIDE1);
+        assert_rich_bold(&x1);
+        assert_pic_intact(&x1, 5_715_000);
+        assert!(x1.find("<p:pic>").unwrap() < x1.find("<p:sp>").unwrap());
+    }
+
+    #[test]
+    fn a_duplicated_slide_is_edited_in_its_own_part_after_a_save() {
+        // Catches: the duplicate keeping its placeholder dup-slide path after a save, so the next save errors, edits the source slide, or writes the copy a second time.
+        let bytes = deck();
+        let mut editor = PptxEditor::open(&bytes).expect("open");
+        editor.session.host.duplicate_slide(0).expect("duplicate");
+        let first = editor.save().expect("first save");
+        let (rich, pic) = ids(&editor, 1);
+        bold_beta(&mut editor, 1, &rich);
+        move_pic(&mut editor, 1, &pic, 600.0);
+        let saved = editor.save().expect("second save");
+        let pkg = nitro_xml_opc::opc::Package::open(&saved).expect("reopen");
+        let slide_parts = pkg
+            .part_names()
+            .filter(|n| n.starts_with("ppt/slides/slide") && !n.contains("_rels"))
+            .count();
+        assert_eq!(slide_parts, 3);
+        let reopened = crate::edit::host::PptxHost::open(&saved).expect("host");
+        let paths: Vec<&str> = reopened.slides.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(paths[0], SLIDE1);
+        assert_eq!(paths[2], SLIDE2);
+        assert_ne!(paths[1], SLIDE1);
+        let dup = part(&saved, paths[1]);
+        assert_rich_bold(&dup);
+        assert_pic_intact(&dup, 5_715_000);
+        assert_eq!(part(&saved, SLIDE1), part(&first, SLIDE1));
+        assert_eq!(part(&saved, SLIDE2), part(&first, SLIDE2));
+        assert!(part(&saved, SLIDE1).contains(r#"<a:off x="5000000" y="952500"/>"#));
+    }
+
+    #[test]
+    fn text_added_to_a_new_slide_after_a_save_lands_on_that_slide() {
+        // Catches: a new slide keeping its added-slide path after a save, so the following save fails or writes a second blank slide.
+        let bytes = deck();
+        let mut editor = PptxEditor::open(&bytes).expect("open");
+        editor.session.host.add_slide(None).expect("add");
+        editor.save().expect("first save");
+        editor
+            .session
+            .host
+            .add_text_box(2, "box", 10.0, 10.0, 200.0, 40.0)
+            .expect("text box");
+        editor
+            .session
+            .host
+            .set_shape_text(2, Some("box"), None, "hello")
+            .expect("text");
+        let saved = editor.save().expect("second save");
+        let pkg = nitro_xml_opc::opc::Package::open(&saved).expect("reopen");
+        let slide_parts = pkg
+            .part_names()
+            .filter(|n| n.starts_with("ppt/slides/slide") && !n.contains("_rels"))
+            .count();
+        assert_eq!(slide_parts, 3);
+        assert!(part(&saved, "ppt/slides/slide3.xml").contains("hello"));
+    }
+
+    #[test]
+    fn undo_across_a_save_keeps_every_shape_writable_in_place() {
+        // Catches: undo restoring pre-save source indexes against the re-saved package, so the restored shape or its neighbour is rebuilt without its verbatim XML.
+        let bytes = deck();
+        let mut editor = PptxEditor::open(&bytes).expect("open");
+        let (rich, pic) = ids(&editor, 0);
+        editor
+            .session
+            .run(
+                "delete",
+                nitro_xml_opc::edit::ChangeKind::Other,
+                vec![nitro_xml_opc::edit::EditScope::Workbook],
+                |h: &mut crate::edit::host::PptxHost| {
+                    h.delete_shape(0, Some(&rich), None)
+                        .map_err(|message| nitro_xml_opc::edit::EditError::Other { message })
+                },
+            )
+            .expect("delete");
+        editor.save().expect("save");
+        editor.session.undo().expect("undo");
+        bold_beta(&mut editor, 0, &rich);
+        move_pic(&mut editor, 0, &pic, 600.0);
+        let saved = editor.save().expect("second save");
+        let x1 = part(&saved, SLIDE1);
+        assert_rich_bold(&x1);
+        assert_pic_intact(&x1, 5_715_000);
+    }
 }

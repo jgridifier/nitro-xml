@@ -440,24 +440,36 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
   let watched = null;
   let watchedDom = null;
   let watchedXg = null;
+  // The chrome observer is main's: a chrome change re-syncs the ribbon. The grid observer only follows the
+  // AutoFilter attributes on `.xg-root`; a frame's DOM swap re-binds it but does not re-sync (that ran the whole
+  // ribbon sync on every key paint and delayed the paint that follows the chrome update).
+  const mo = new MutationObserver(sync);
+  const bindGrid = () => {
+    const dom = o.el.shadowRoot?.querySelector(".dom");
+    if (dom && watchedDom !== dom) {
+      watchedDom = dom;
+      moGrid.observe(dom, { childList: true });
+    }
+    const xg = dom?.querySelector(".xg-root");
+    if (xg && watchedXg !== xg) {
+      watchedXg = xg;
+      moGrid.observe(xg, { attributes: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found"] });
+      return true;
+    }
+    return false;
+  };
+  const moGrid = new MutationObserver((recs) => {
+    const rebound = bindGrid();
+    if (rebound || recs.some((r) => r.type === "attributes")) sync();
+  });
   const watch = () => {
     if (ch() && watched !== ch()) {
       watched = ch();
       mo.observe(watched, { childList: true });
     }
-    const dom = o.el.shadowRoot?.querySelector(".dom");
-    if (dom && watchedDom !== dom) {
-      watchedDom = dom;
-      mo.observe(dom, { childList: true });
-    }
-    const xg = dom?.querySelector(".xg-root");
-    if (xg && watchedXg !== xg) {
-      watchedXg = xg;
-      mo.observe(xg, { attributes: true, attributeFilter: ["data-af", "data-af-filtered", "data-af-found"] });
-    }
+    bindGrid();
     sync();
   };
-  const mo = new MutationObserver(watch);
   const poll = setInterval(watch, 400);
   watch();
 

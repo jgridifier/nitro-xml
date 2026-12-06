@@ -33,6 +33,26 @@ async function until(page, read, done) {
 	return v;
 }
 
+/**
+ * For "exactly once" and "no stray text" assertions. The input proxy's queue is private and the loader exposes no idle
+ * signal, so wait for `done(value)` AND for the value to stay unchanged for QUIET_MS (at least as long as the old fixed
+ * waits). A late duplicate therefore still changes the value before the assertion runs. Resolves to the last value on timeout.
+ */
+const QUIET_MS = 800;
+async function settle(page, read, done) {
+	const t0 = Date.now();
+	let v = await read();
+	let since = Date.now();
+	while (Date.now() - t0 < WAIT_MS) {
+		if (done(v) && Date.now() - since >= QUIET_MS) return v;
+		await sleep(page, POLL_MS);
+		const nv = await read();
+		if (JSON.stringify(nv) !== JSON.stringify(v)) since = Date.now();
+		v = nv;
+	}
+	return v;
+}
+
 /** Short printable form of an observed value for failure messages. */
 const show = (v) => {
 	const s = JSON.stringify(v) ?? String(v);
@@ -83,8 +103,8 @@ const CHECKS = [
 		fn: async (page) => {
 			await clickDocx(page);
 			await page.keyboard.type('qzx', { delay: 40 });
-			// Wait for the first echo to reach the model; the count check below then reports any duplicate.
-			const t = await until(page, () => joined(page), (v) => v.includes('qzx'));
+			// Wait for the first echo, then for the model to stay quiet, so a late duplicate is counted before the check below.
+			const t = await settle(page, () => joined(page), (v) => v.includes('qzx'));
 			const n = (t.match(/qzx/g) || []).length;
 			return n === 1 ? null : `typed "qzx" once, found it ${n}x in the model`;
 		},
@@ -96,7 +116,7 @@ const CHECKS = [
 		fn: async (page) => {
 			await clickDocx(page);
 			await page.keyboard.insertText('é☃😀');
-			const t = await until(page, () => joined(page), (v) => v.includes('é☃😀'));
+			const t = await settle(page, () => joined(page), (v) => v.includes('é☃😀'));
 			return t.includes('é☃😀') ? null : `beforeinput text never reached the document (last: ${show(t)})`;
 		},
 	},
@@ -137,8 +157,8 @@ const CHECKS = [
 			const before = (await docxModelParas(page)).length;
 			await clickDocx(page);
 			await paste(page, 'docx', 'LNA\nLNB');
-			// The paste can land in pieces, so wait for the full expected state (count and both lines), not just the count.
-			const p = await until(
+			// The paste can land in pieces, so wait for the full expected state, then for quiet, before the exact count check.
+			const p = await settle(
 				page,
 				() => docxModelParas(page),
 				(v) => v.length === before + 1 && v.some((x) => x.includes('LNA')) && v.some((x) => x.includes('LNB')),
@@ -160,7 +180,7 @@ const CHECKS = [
 			await cdp.send('Input.imeSetComposition', { text: '日本', selectionStart: 2, selectionEnd: 2 });
 			await sleep(page, 400);
 			await cdp.send('Input.insertText', { text: '日本' });
-			const t = await until(page, () => joined(page), (v) => v.includes('日本') && !v.includes('に'));
+			const t = await settle(page, () => joined(page), (v) => v.includes('日本') && !v.includes('に'));
 			if (!t.includes('日本')) return `composed text never reached the document (last: ${show(t)})`;
 			return t.includes('に') ? `preedit "に" left in the document after commit (last: ${show(t)})` : null;
 		},
@@ -192,7 +212,7 @@ const CHECKS = [
 			await page.keyboard.type('kq', { delay: 40 });
 			await page.keyboard.press('Enter');
 			const readDom = () => inEl(page, 'xlsx', (el, sr) => sr.querySelector('.dom').textContent);
-			const txt = await until(page, readDom, (v) => /kq/.test(v));
+			const txt = await settle(page, readDom, (v) => /kq/.test(v));
 			return /kqkq/.test(txt) ? 'typed text doubled' : /kq/.test(txt) ? null : `typed text missing (last: ${show(txt)})`;
 		},
 	},

@@ -215,15 +215,27 @@ const CHECKS = [
 		// Catches: Alt+= and the AutoSum menu doing nothing, summing past a blank, or needing two undos (issue #613).
 		fn: async (page) => {
 			const g = await settledGrid(page);
-			const click = async (c, r) => { const p = at(g, c, r); await page.mouse.click(p.x, p.y); await sleep(page, 150); };
-			const put = async (c, r, v) => { await click(c, r); await page.keyboard.type(v); await page.keyboard.press('Enter'); };
+			// State wait, not a sleep: the click must have moved the engine's selection before keys are typed, or under load they land in the previous cell.
+			const click = async (c, r) => {
+				const p = at(g, c, r), ref = `${String.fromCharCode(65 + c)}${r + 1}`;
+				await page.mouse.click(p.x, p.y);
+				if (!(await until(page, async () => (await selection(page)) === ref && (await nameBox(page)) === ref, 5000))) throw new Error(`click on ${ref} left selection "${await selection(page)}" / name box "${await nameBox(page)}"`);
+			};
+			const put = async (c, r, v) => {
+				await click(c, r);
+				await page.keyboard.type(v);
+				await page.keyboard.press('Enter');
+				// State wait: the commit must have landed before the next cell is touched (WebKit once summed unsettled cells).
+				if (!(await until(page, async () => (await text(page, at(g, c, r))) === v))) throw new Error(`typing "${v}" into row ${r + 1} never committed: shows "${await text(page, at(g, c, r))}"`);
+			};
+			const column = async () => { const o = []; for (let r = 1; r <= 6; r++) o.push(`B${r + 1}=${await text(page, at(g, 1, r))}`); return `${o.join(' ')} sel=${await selection(page)}`; };
 			// Column B (overwritten): 5, text stops the run, then 10, 20, 30.
 			await put(1, 1, '5'); await put(1, 2, 'stop');
 			await put(1, 3, '10'); await put(1, 4, '20'); await put(1, 5, '30');
 			await click(1, 6);
 			await page.keyboard.press('Alt+=');
 			const sum = at(g, 1, 6);
-			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank)`;
+			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank); ${await column()}`;
 			await page.keyboard.press('Control+z');
 			if (!(await until(page, async () => !(await text(page, sum)).includes('60')))) return 'one Ctrl+Z did not remove the AutoSum total';
 			await click(1, 6);

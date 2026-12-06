@@ -230,6 +230,7 @@ export function attach(el) {
     panel = document.createElement("div");
     panel.className = "nx-fr";
     panel.hidden = true;
+    el.dispatchEvent(new CustomEvent("nx-find-dialog"));
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Find and Replace");
     panel.dataset.testid = "find-replace-dialog";
@@ -290,6 +291,7 @@ export function attach(el) {
     f.select();
     // A ribbon click hands focus back to the document right after the command ran: take it again if it was stolen.
     requestAnimationFrame(() => f.focus());
+    el.dispatchEvent(new CustomEvent("nx-find-dialog"));
   }
 
   function close() {
@@ -331,6 +333,10 @@ export function attach(el) {
   // The ribbon's Find button (`find-open` with `dialog`) opens this dialog, not the Rust find bar. The ribbon's search
   // box keeps using the bar (a plain `find-open`): typing there must not pull the dialog up.
   el.shellAction = async (op, arg = "") => {
+    if (op === "find-close" && panel && !panel.hidden) {
+      close();
+      return inner("ui");
+    }
     if (op === "find-open" && arg === "dialog") {
       open("find");
       return inner("ui");

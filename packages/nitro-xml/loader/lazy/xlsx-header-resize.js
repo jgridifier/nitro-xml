@@ -10,6 +10,7 @@ const MDW = 7; // DEFAULT_MAX_DIGIT_WIDTH
 const HIT_PX = 4; // px from border to show resize cursor
 const MIN_PX = 0; // dragging to 0 hides the column/row, as in Excel
 const POINTER_KIND = 2; // EventKind.Pointer from events.js
+const DBL_MS = 500; // two presses on the same border within this are a double-click
 
 function pixelsToCharWidth(px) {
   return Math.ceil(Math.max(0, px) * 256 / MDW) / 256;
@@ -45,7 +46,13 @@ async function autoFitWidth(el, sheet, col, measure) {
   const res = await hostRead(el, 'host-column-text', `${sheet}\t${col}`);
   let max = 0;
   for (const t of res.texts || []) for (const line of String(t).split('\n')) max = Math.max(max, measure(line));
-  if (max === 0) return null;
+  if (max === 0) {
+    // A column that holds text must measure to a width; only a truly empty column fits to the default.
+    if ((res.texts || []).some((t) => String(t).trim() !== '')) {
+      throw Object.assign(new Error(`AutoFit could not measure the text in column ${col + 1}`), { code: 'measure_failed' });
+    }
+    return null;
+  }
   return Math.min(AUTOFIT_MAX_CHARS, pixelsToCharWidth(Math.ceil(max) + CELL_PAD_PX));
 }
 
@@ -155,6 +162,8 @@ export function attach(el) {
   let hover = null;  // { kind, index, edgePx } | null
   let drag = null;   // drag state | null
   let origPush = null;
+  let lastPress = null; // the previous border press, to recognise a double-click without the browser's dblclick
+  let autoFitAt = -Infinity; // when a press pair last ran AutoFit, so the native dblclick that follows is not a second run
 
   function suppressPtr() {
     if (!el.document || origPush) return;
@@ -235,13 +244,18 @@ export function attach(el) {
     v.focus({ preventScroll: true });
     const startPx = initialSizePx(sr, hover);
     const isCol = hover.kind === 'col';
+    const second = !!lastPress && lastPress.kind === hover.kind && lastPress.index === hover.index
+      && e.timeStamp - lastPress.t <= DBL_MS && Math.abs(e.clientX - lastPress.x) <= HIT_PX && Math.abs(e.clientY - lastPress.y) <= HIT_PX;
+    const lines = (second && lastPress.lines) || hover.lines || targetLines(el, hover.kind, hover.index);
+    lastPress = second ? null : { kind: hover.kind, index: hover.index, t: e.timeStamp, x: e.clientX, y: e.clientY, lines };
     const startClient = isCol ? e.clientX : e.clientY;
     const guide = makeGuide(isCol, startClient);
     const tip = makeTip(isCol, startClient, isCol ? colLabel(startPx) : rowLabel(startPx));
     drag = {
       kind: hover.kind,
       index: hover.index,
-      lines: hover.lines || targetLines(el, hover.kind, hover.index),
+      lines,
+      second,
       startClient,
       startPx,
       curPx: startPx,
@@ -270,7 +284,15 @@ export function attach(el) {
     const d = drag;
     endDrag(v);
     const px = Math.round(d.curPx);
-    if (px === Math.round(d.startPx)) return; // a plain press (e.g. the clicks of a double-click) is not an edit
+    if (px === Math.round(d.startPx)) {
+      // A plain press is not an edit; the second press of a double-click is AutoFit. The browser's own dblclick is
+      // not relied on: it is not dispatched when the header under the press is re-rendered between press and release.
+      if (d.second) {
+        autoFitAt = e.timeStamp;
+        await autoFit(d.kind, d.lines);
+      }
+      return;
+    }
     const sheet = activeSheet(el);
     const lines = d.lines;
     if (d.kind === 'col') await commit({ command: 'setColumnWidth', sheet, cols: lines, width: pixelsToCharWidth(px) });
@@ -285,15 +307,10 @@ export function attach(el) {
     if (drag && e.key === 'Escape') { e.stopPropagation(); endDrag(v); }
   }, { capture: true });
 
-  v.addEventListener('dblclick', async (e) => {
-    hover = pressHit(e);
-    if (!hover || e.button !== 0) return;
-    e.stopPropagation();
-    e.preventDefault();
+  async function autoFit(kind, lines) {
     if (!el.document) return;
     const sheet = activeSheet(el);
-    const lines = hover.lines || targetLines(el, hover.kind, hover.index);
-    if (hover.kind === 'col') {
+    if (kind === 'col') {
       let widths;
       try {
         const measure = textMeasurer(el);
@@ -308,5 +325,14 @@ export function attach(el) {
       await commit({ command: 'setRowHeight', sheet, rows: lines, height: DEFAULT_ROW_PT });
     }
     if (hover) hover.lines = null;
+  }
+
+  v.addEventListener('dblclick', async (e) => {
+    hover = pressHit(e);
+    if (!hover || e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    if (e.timeStamp - autoFitAt <= DBL_MS) return; // the press pair already ran AutoFit
+    await autoFit(hover.kind, hover.lines || targetLines(el, hover.kind, hover.index));
   }, { capture: true });
 }

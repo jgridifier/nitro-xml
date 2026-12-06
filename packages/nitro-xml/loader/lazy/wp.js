@@ -312,10 +312,9 @@ export function patch(WorkerDocument) {
       !(this._worker && typeof this._request === "function")
     ) {
       const r = await origSa.call(this, op, arg);
-      // Undo/redo rewrite cells behind the sticky `_nxPainted` grid (set by an earlier applyEdit
-      // mut-frame); without this the next tick short-circuits and the old values stay on screen.
-      // Insert Chart adds a drawing behind the same sticky grid.
-      if (op === "cmd" && /^(edit\.|insert\.chart-)/.test(arg)) this._nxPainted = 0;
+      // Ribbon / formula commands rewrite cells or grid state behind the sticky `_nxPainted` grid
+      // (set by an earlier applyEdit mut-frame); without this the next tick short-circuits.
+      if (op === "cmd" || op === "formula-commit" || op === "formula-cancel") this._nxPainted = 0;
       return r;
     }
     // Pointer / key events batch until the next animation frame; a command sent ahead of them (Ctrl+A right

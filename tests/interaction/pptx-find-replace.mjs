@@ -9,7 +9,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { openDemo, inEl, zipEntries } from './lib.mjs';
+import { openDemo, inEl, pollUntil, zipEntries } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const T = 15_000;
@@ -26,14 +26,16 @@ const waitCount = (page) =>
 	page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-testid=fr-status]').dataset.count !== undefined, null, { timeout: T });
 /** Resolves once `text` is the selected range of text on slide `slide`. */
 const waitSelected = (page, slide, text) =>
-	page.waitForFunction(
-		async ([s, t]) => {
+	pollUntil(
+		page,
+		async () => {
 			const el = document.querySelector('nitro-pptx');
 			const cur = (await el.shellAction('ui')).ui.tabs.find((x) => x.active).index;
-			return cur === s && !!el._nxPptxSel && el._nxPptxSel.text === t;
+			return { cur, sel: el._nxPptxSel ? el._nxPptxSel.text : null };
 		},
-		[slide, text],
-		{ timeout: T, polling: 50 },
+		null,
+		(o) => o.cur === slide && o.sel !== null && o.sel === text,
+		{ timeout: T, label: `slide ${slide} selection ${JSON.stringify(text)}` },
 	);
 const slideText = (page, i) =>
 	page.evaluate(async (n) => {
@@ -109,7 +111,7 @@ const CHECKS = [
 			await setField(page, 'fr-replace-with', 'Docs');
 			await setOption(page, 'fr-match-case', true);
 			await page.locator(tid('fr-replaceAll')).click();
-			await page.waitForFunction(() => /All done/.test(document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-testid=fr-status]').textContent), null, { timeout: T });
+			await pollUntil(page, () => document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-testid=fr-status]').textContent, null, (t) => /All done/.test(t), { timeout: T, label: 'Replace All status' });
 			if ((await statusCount(page)) !== '2') return `Replace All count ${await statusCount(page)}, want 2 (${await statusText(page)})`;
 			if (!(await slideText(page, 0)).includes('Open Docs files in the browser')) return `slide 1 is "${await slideText(page, 0)}"`;
 			if (!(await slideText(page, 1)).includes('Looks and behaves like Docs')) return `slide 2 is "${await slideText(page, 1)}"`;
@@ -120,7 +122,7 @@ const CHECKS = [
 			if (after) return 'the old text is still in the saved slide';
 			await page.keyboard.press('Escape');
 			await page.keyboard.press('Control+z');
-			await page.waitForFunction(async () => (await document.querySelector('nitro-pptx').getContent()).slides[1].shapes.some((s) => s.text.includes('like Office')), null, { timeout: T });
+			await pollUntil(page, async () => (await document.querySelector('nitro-pptx').getContent()).slides[1].shapes.map((s) => s.text), null, (t) => t.some((x) => x.includes('like Office')), { timeout: T, label: 'slide 2 text restored' });
 			if (!(await slideText(page, 0)).includes('Open Office files')) return 'one Ctrl+Z did not restore slide 1';
 			if ((await errors(page)).length) return `nitro-error: ${(await errors(page)).join('; ')}`;
 			return '';
@@ -138,7 +140,7 @@ const CHECKS = [
 			await waitSelected(page, 0, 'Office');
 			await page.locator(tid('fr-replace')).click();
 			await waitSelected(page, 1, 'Office');
-			await page.waitForFunction(async () => (await document.querySelector('nitro-pptx').getContent()).slides[0].shapes.some((s) => s.text.includes('Open Docs files')), null, { timeout: T });
+			await pollUntil(page, async () => (await document.querySelector('nitro-pptx').getContent()).slides[0].shapes.map((s) => s.text), null, (t) => t.some((x) => x.includes('Open Docs files')), { timeout: T, label: 'slide 1 replaced text' });
 			if (!(await slideText(page, 0)).includes('Open Docs files')) return `slide 1 is "${await slideText(page, 0)}" (${await statusText(page)})`;
 			if (!(await slideText(page, 1)).includes('like Office')) return 'Replace changed slide 2 too';
 			if ((await errors(page)).length) return `nitro-error: ${(await errors(page)).join('; ')}`;

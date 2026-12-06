@@ -1293,6 +1293,23 @@ mod tests {
     }
 
     fn emu_package() -> Vec<u8> {
+        package_with_slide(EMU_SLIDE)
+    }
+
+    const EMU_SLIDE: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:spTree>
+    <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+    <p:grpSpPr/>
+    <p:sp>
+      <p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+      <p:spPr><a:xfrm><a:off x="10000" y="20000"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Box</a:t></a:r></a:p></p:txBody>
+    </p:sp>
+  </p:spTree></p:cSld>
+</p:sld>"#;
+
+    fn package_with_slide(slide: &[u8]) -> Vec<u8> {
         use std::io::{Cursor, Write};
         let pres = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
@@ -1307,18 +1324,6 @@ mod tests {
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
 </Relationships>"#;
-        let slide = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
-  <p:cSld><p:spTree>
-    <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
-    <p:grpSpPr/>
-    <p:sp>
-      <p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-      <p:spPr><a:xfrm><a:off x="10000" y="20000"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
-      <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Box</a:t></a:r></a:p></p:txBody>
-    </p:sp>
-  </p:spTree></p:cSld>
-</p:sld>"#;
         let types = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
@@ -1343,6 +1348,257 @@ mod tests {
         }
         zip.finish().unwrap();
         cursor.into_inner()
+    }
+
+    fn sp_xml(id: u32, name: &str, x: u32) -> String {
+        format!(
+            r#"<p:sp><p:nvSpPr><p:cNvPr id="{id}" name="{name}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="100000"/><a:ext cx="500000" cy="500000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:sp>"#
+        )
+    }
+
+    /// Slide with two shapes (2, 3), a connector (4) glued to both, and a group (5) of two shapes (6, 7).
+    fn connector_group_package() -> Vec<u8> {
+        let cxn = r#"<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="4" name="Link"/><p:cNvCxnSpPr><a:stCxn id="2" idx="3"/><a:endCxn id="3" idx="1"/></p:cNvCxnSpPr><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="600000" y="300000"/><a:ext cx="1000000" cy="0"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom></p:spPr></p:cxnSp>"#;
+        let grp = format!(
+            r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="5" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="900000"/><a:ext cx="1200000" cy="500000"/><a:chOff x="0" y="900000"/><a:chExt cx="1200000" cy="500000"/></a:xfrm></p:grpSpPr>{}{}</p:grpSp>"#,
+            sp_xml(6, "G1", 0),
+            sp_xml(7, "G2", 600000)
+        );
+        let slide = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{}{}{cxn}{grp}</p:spTree></p:cSld></p:sld>"#,
+            sp_xml(2, "A", 0),
+            sp_xml(3, "B", 1_000_000)
+        );
+        package_with_slide(slide.as_bytes())
+    }
+
+    fn cnv_pr_ids(xml: &str) -> Vec<String> {
+        xml.match_indices("<p:cNvPr id=\"")
+            .map(|(i, m)| {
+                let rest = &xml[i + m.len()..];
+                rest[..rest.find('"').unwrap()].to_owned()
+            })
+            .collect()
+    }
+
+    fn cxn_refs(xml: &str, tag: &str) -> Vec<String> {
+        xml.match_indices(&format!("<a:{tag} id=\""))
+            .map(|(i, m)| {
+                let rest = &xml[i + m.len()..];
+                rest[..rest.find('"').unwrap()].to_owned()
+            })
+            .collect()
+    }
+
+    fn duplicate_and_save(select: &[&str]) -> String {
+        let bytes = connector_group_package();
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        editor.select_elements(select.iter().map(|s| (*s).to_owned()));
+        editor
+            .dispatch_command("home.duplicate", &serde_json::Value::Null)
+            .expect("duplicate");
+        let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+        part_text(&saved, "ppt/slides/slide1.xml")
+    }
+
+    fn assert_unique(xml: &str) {
+        let ids = cnv_pr_ids(xml);
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "saved cNvPr ids repeat: {ids:?}");
+    }
+
+    #[test]
+    fn duplicated_shapes_groups_and_connectors_save_with_unique_ids() {
+        // Catches: a duplicated shape or a duplicated group (whose children copy the source
+        // children's cNvPr ids) saving repeated p:cNvPr ids, and a duplicated connector still
+        // gluing to the original shapes instead of the copies.
+        let probe = {
+            let bytes = connector_group_package();
+            let editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+            editor.session.host.slides[0]
+                .elements
+                .iter()
+                .map(|e| (e.id.clone(), e.type_.clone()))
+                .collect::<Vec<_>>()
+        };
+        let id_of = |ty: &str, n: usize| {
+            probe
+                .iter()
+                .filter(|(_, t)| t == ty)
+                .nth(n)
+                .unwrap_or_else(|| panic!("no {ty} {n} in {probe:?}"))
+                .0
+                .clone()
+        };
+        let (a, b) = (id_of("shape", 0), id_of("shape", 1));
+        let xml = duplicate_and_save(&[a.as_str()]);
+        assert_unique(&xml);
+        assert_eq!(cnv_pr_ids(&xml).len(), 8, "one new shape: {xml}");
+
+        let group = id_of("group", 0);
+        let xml = duplicate_and_save(&[group.as_str()]);
+        assert_unique(&xml);
+        assert_eq!(cnv_pr_ids(&xml).len(), 10, "group plus two children: {xml}");
+
+        let conn = probe
+            .iter()
+            .find(|(id, _)| id.contains("conn"))
+            .unwrap_or_else(|| panic!("no connector in {probe:?}"))
+            .0
+            .clone();
+        let xml = duplicate_and_save(&[a.as_str(), b.as_str(), conn.as_str()]);
+        assert_unique(&xml);
+        let ids = cnv_pr_ids(&xml);
+        let starts = cxn_refs(&xml, "stCxn");
+        let ends = cxn_refs(&xml, "endCxn");
+        assert_eq!(starts.len(), 2, "{xml}");
+        assert_eq!(starts[0], "2");
+        assert_eq!(ends[0], "3");
+        // The copy's connector glues to the copies (ids created by the duplicate), not to 2 and 3.
+        assert!(!["2", "3"].contains(&starts[1].as_str()), "{xml}");
+        assert!(!["2", "3"].contains(&ends[1].as_str()), "{xml}");
+        assert!(ids.contains(&starts[1]) && ids.contains(&ends[1]), "{xml}");
+        assert_ne!(starts[1], ends[1]);
+
+        // A host-supplied id that is already on the slide (a group child counts) is refused.
+        let bytes = connector_group_package();
+        let mut host = PptxHost::open(&bytes).expect("open");
+        let child = host.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.type_ == "group")
+            .and_then(|g| g.children.first())
+            .map(|c| c.id.clone())
+            .expect("group child");
+        let err = host
+            .duplicate_shape(0, Some(a.as_str()), None, Some(child.as_str()))
+            .expect_err("colliding newId");
+        assert!(err.starts_with("duplicate_shape_id_in_use"), "{err}");
+        assert_eq!(host.slides[0].elements.len(), 4, "nothing was added");
+    }
+
+    fn ids_of_kinds(editor: &crate::editor::PptxEditor) -> (String, String, String) {
+        let els = &editor.session.host.slides[0].elements;
+        let shapes: Vec<_> = els.iter().filter(|e| e.type_ == "shape").collect();
+        let conn = els
+            .iter()
+            .find(|e| e.id.contains("conn"))
+            .expect("connector");
+        (shapes[0].id.clone(), shapes[1].id.clone(), conn.id.clone())
+    }
+
+    #[test]
+    fn copied_connector_glues_only_to_ends_copied_in_the_same_operation() {
+        // Catches: a copied connector re-gluing to an unrelated earlier copy of its end (PowerPoint
+        // keeps it on the original), or a connector copied with both ends staying on the originals.
+        let bytes = connector_group_package();
+        let dup = |editor: &mut crate::editor::PptxEditor, ids: &[&str]| {
+            editor.select_elements(ids.iter().map(|s| (*s).to_owned()));
+            editor
+                .dispatch_command("home.duplicate", &serde_json::Value::Null)
+                .expect("duplicate");
+        };
+        let saved_refs = |editor: &crate::editor::PptxEditor| {
+            let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+            let xml = part_text(&saved, "ppt/slides/slide1.xml");
+            assert_unique(&xml);
+            (
+                cnv_pr_ids(&xml),
+                cxn_refs(&xml, "stCxn"),
+                cxn_refs(&xml, "endCxn"),
+            )
+        };
+
+        // Only the connector: the copy stays glued to the originals 2 and 3.
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        let (a, b, conn) = ids_of_kinds(&editor);
+        dup(&mut editor, &[conn.as_str()]);
+        let (_, st, en) = saved_refs(&editor);
+        assert_eq!((st, en), (vec!["2".into(); 2], vec!["3".into(); 2]));
+
+        // Connector with both ends: glued to the copies.
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        dup(&mut editor, &[a.as_str(), b.as_str(), conn.as_str()]);
+        let (ids, st, en) = saved_refs(&editor);
+        assert_eq!(st[0], "2");
+        assert!(ids.contains(&st[1]) && st[1] != "2", "{st:?} in {ids:?}");
+        assert!(ids.contains(&en[1]) && en[1] != "3", "{en:?} in {ids:?}");
+
+        // A is duplicated first, then only the connector: the connector copy keeps the original A.
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        dup(&mut editor, &[a.as_str()]);
+        dup(&mut editor, &[conn.as_str()]);
+        let (_, st, en) = saved_refs(&editor);
+        assert_eq!((st, en), (vec!["2".into(); 2], vec!["3".into(); 2]));
+
+        // Pasting a clip of connector + both ends glues the pasted connector to the pasted ends.
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        let clip: Vec<_> = editor.session.host.slides[0]
+            .elements
+            .iter()
+            .filter(|e| e.type_ == "shape" || e.id.contains("conn"))
+            .cloned()
+            .collect();
+        editor.paste_clipboard_shapes(&clip, 9.6).expect("paste");
+        let (ids, st, en) = saved_refs(&editor);
+        assert!(st[1] != "2" && ids.contains(&st[1]), "{st:?} in {ids:?}");
+        assert!(en[1] != "3" && ids.contains(&en[1]), "{en:?} in {ids:?}");
+    }
+
+    fn timing_package() -> Vec<u8> {
+        let slide = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{}{}</p:spTree></p:cSld><p:timing><p:tnLst><p:par><p:cTn id="1"><p:childTnLst><p:set><p:cBhvr><p:tgtEl><p:spTgt spid="3"/></p:tgtEl></p:cBhvr></p:set></p:childTnLst></p:cTn></p:par></p:tnLst><p:bldLst><p:bldP spid="3" grpId="0"/></p:bldLst></p:timing></p:sld>"#,
+            sp_xml(2, "A", 0),
+            sp_xml(3, "Animated", 1_000_000)
+        );
+        package_with_slide(slide.as_bytes())
+    }
+
+    #[test]
+    fn copy_never_renumbers_the_animated_original() {
+        // Catches: a duplicate taking over (or renumbering) the id that p:timing spTgt/bldP spid
+        // points at, so the animation plays on the copy or on nothing.
+        let bytes = timing_package();
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        let animated = editor.session.host.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.text.is_none() && e.x > 50.0)
+            .or_else(|| editor.session.host.slides[0].elements.get(1))
+            .expect("second shape")
+            .id
+            .clone();
+        editor.select_elements([animated]);
+        editor
+            .dispatch_command("home.duplicate", &serde_json::Value::Null)
+            .expect("duplicate");
+        let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+        let xml = part_text(&saved, "ppt/slides/slide1.xml");
+        assert_unique(&xml);
+        assert!(xml.contains(r#"<p:spTgt spid="3"/>"#), "{xml}");
+        assert!(xml.contains(r#"<p:bldP grpId="0" spid="3"/>"#), "{xml}");
+        let original = xml.find(r#"<p:cNvPr id="3" name="Animated""#);
+        assert!(original.is_some(), "id 3 must stay on the original: {xml}");
+    }
+
+    #[test]
+    fn unedited_slide_with_repeated_nested_ids_keeps_its_bytes() {
+        // Catches: save renumbering ids on a slide nobody edited (rewriting a file we only opened).
+        let grp = format!(
+            r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="5" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1200000" cy="500000"/><a:chOff x="0" y="0"/><a:chExt cx="1200000" cy="500000"/></a:xfrm></p:grpSpPr>{}{}</p:grpSp>"#,
+            sp_xml(6, "G1", 0),
+            sp_xml(6, "G2", 600000)
+        );
+        let slide = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{grp}</p:spTree></p:cSld></p:sld>"#
+        );
+        let bytes = package_with_slide(slide.as_bytes());
+        let host = PptxHost::open(&bytes).expect("open");
+        let saved = save_pptx(&host, bytes.as_slice()).expect("save");
+        assert_eq!(saved, bytes, "an unedited deck must save byte-identical");
     }
 
     #[test]

@@ -118,6 +118,7 @@ mod tests {
                 },
                 to: None,
                 ext: Some((100 * EMU_PER_PIXEL, 50 * EMU_PER_PIXEL)),
+                edit_as: Default::default(),
             },
             &metrics,
         );

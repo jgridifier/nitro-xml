@@ -6,6 +6,13 @@
 //! and the saved part always agree. Save writes the chart part and a two-cell drawing anchor; a
 //! chart that was deleted (or undone) is simply not in the list, so none of its parts are written.
 //!
+//! A chart is held as per-series references ([`ChartRef`]): each series name, the category labels and the values are
+//! cells of the chart's own sheet, or `#REF!` once every one of them was deleted (the series stays, as in Excel).
+//! Rows and columns inserted or deleted move them ([`super::chart_refs`]). The edit commands change an existing chart:
+//! `setChartType` (column / bar / line / pie), `setChartRange` ("Select Data": the layout is read again from the new
+//! range), `setChartTitle` and `deleteChart`; each is one undo step. Only charts made by Insert Chart are edited here
+//! (the model holds all of such a chart); a chart read from the file is moved with its rows but not edited.
+//!
 //! Every argument of the commands is checked: a missing or mistyped one is refused with a stable
 //! `chart_*` code ([`CHART_REFUSAL_CODES`]), never defaulted.
 
@@ -18,14 +25,16 @@ use serde_json::{json, Value};
 use crate::address::{column_label, format_range, parse_range, MAX_COL, MAX_ROW};
 use crate::model::{
     ActiveWorksheet, CellAddress, CellRange, DrawingAnchor, DrawingMarker, DrawingObject,
-    DumpCellValue,
+    DumpCellValue, EditAs,
 };
 use crate::number_format::js_number_string;
 use crate::view::anchors::anchor_to_pixel_box;
 use crate::view::metrics::{create_grid_metrics, GridMetrics, GridMetricsOptions};
 use crate::write::xml_out::escape_text;
 
+use super::chart_refs::{shift_anchor, SHIFT_REF_UNSUPPORTED};
 use super::host::XlsxHost;
+use super::shift::{shift_range, Axis, AxisShift};
 
 /// Prefix of the in-session part name; save maps it to a real `xl/charts/chartN.xml`.
 pub const SESSION_PART_PREFIX: &str = "nitro:chart:";
@@ -38,6 +47,9 @@ pub const CHART_REFUSAL_CODES: &[&str] = &[
     "chart_too_large",
     "chart_not_found",
     "chart_not_selected",
+    "chart_no_change",
+    super::chart_refs::SHIFT_REF_UNSUPPORTED,
+    super::chart_refs::SHIFT_ANCHOR_UNSUPPORTED,
 ];
 /// Excel's own limits: 255 series, 32 000 points per series.
 const MAX_SERIES: usize = 255;
@@ -75,20 +87,69 @@ impl ChartKind {
     }
 }
 
+/// One end of a series formula: cells on the chart's sheet, or `#REF!` once every one of them was deleted (Excel
+/// keeps the series and shows the error in its formula).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ChartRef {
+    At(CellRange),
+    Lost,
+}
+
+impl ChartRef {
+    fn json(&self) -> Value {
+        match self {
+            Self::At(r) => json!(format_range(r)),
+            Self::Lost => json!(LOST_REF),
+        }
+    }
+
+    fn from_json(v: &Value, what: &str) -> Result<Self, String> {
+        let text = v
+            .as_str()
+            .ok_or_else(|| format!("chart snapshot {what} is not text"))?;
+        if text == LOST_REF {
+            return Ok(Self::Lost);
+        }
+        parse_range(text)
+            .map(Self::At)
+            .ok_or_else(|| format!("chart snapshot {what} range is unreadable"))
+    }
+}
+
+const LOST_REF: &str = "#REF!";
+
+fn opt_ref_json(r: &Option<ChartRef>) -> Value {
+    r.as_ref().map_or(Value::Null, ChartRef::json)
+}
+
+fn opt_ref_from(v: &Value, what: &str) -> Result<Option<ChartRef>, String> {
+    match v {
+        Value::Null => Ok(None),
+        v => ChartRef::from_json(v, what).map(Some),
+    }
+}
+
+/// One plotted series: the cell holding its name (none: "SeriesN") and the cells holding its values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChartSeries {
+    pub name: Option<ChartRef>,
+    pub values: ChartRef,
+}
+
 /// A chart made by Insert Chart in this session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InsertedChart {
     pub id: u32,
-    /// Stable id of the sheet the chart sits on (an index would shift when sheets move).
+    /// Stable id of the sheet the chart sits on (an index would shift when sheets move). Its data is on this sheet too.
     pub sheet_id: u32,
     pub kind: ChartKind,
-    pub range: CellRange,
-    /// First range row holds the series names.
-    pub header_row: bool,
-    /// First range column holds the category labels.
-    pub cat_col: bool,
-    /// Columns that hold the series values, left to right (text-only columns are not charted).
-    pub series: Vec<u32>,
+    /// Title text; `None` shows no title.
+    pub title: Option<String>,
+    /// The title is still the one Insert Chart made from the range, so changing the range renames it.
+    pub title_auto: bool,
+    /// Category labels (the first series' `c:cat`), when the data had a label column.
+    pub cat: Option<ChartRef>,
+    pub series: Vec<ChartSeries>,
     pub anchor: DrawingAnchor,
 }
 
@@ -108,15 +169,99 @@ fn marker_from(v: &Value) -> Result<DrawingMarker, String> {
     })
 }
 
+fn edit_as_str(e: EditAs) -> &'static str {
+    match e {
+        EditAs::TwoCell => "twoCell",
+        EditAs::OneCell => "oneCell",
+        EditAs::Absolute => "absolute",
+        EditAs::Unrecognised => "unrecognised",
+    }
+}
+
+/// A drawing anchor as snapshot JSON (the undo snapshot keeps the anchors of charts loaded from the file).
+pub fn anchor_to_json(a: &DrawingAnchor) -> Value {
+    json!({
+        "from": marker_json(&a.from),
+        "to": a.to.as_ref().map(marker_json),
+        "ext": a.ext.map(|(x, y)| json!([x, y])),
+        "editAs": edit_as_str(a.edit_as),
+    })
+}
+
+pub fn anchor_from_json(v: &Value) -> Result<DrawingAnchor, String> {
+    let field = |k: &str| v.get(k).ok_or_else(|| format!("anchor snapshot lacks {k}"));
+    let ext = match field("ext")? {
+        Value::Null => None,
+        e => {
+            let pair = e.as_array().filter(|a| a.len() == 2);
+            let n = |i: usize| pair.and_then(|a| a[i].as_i64());
+            Some((
+                n(0).ok_or("anchor snapshot ext is unreadable")?,
+                n(1).ok_or("anchor snapshot ext is unreadable")?,
+            ))
+        }
+    };
+    Ok(DrawingAnchor {
+        from: marker_from(field("from")?)?,
+        to: match field("to")? {
+            Value::Null => None,
+            m => Some(marker_from(m)?),
+        },
+        ext,
+        edit_as: field("editAs")?
+            .as_str()
+            .and_then(|t| {
+                if t == "unrecognised" {
+                    Some(EditAs::Unrecognised)
+                } else {
+                    EditAs::parse(t)
+                }
+            })
+            .ok_or("anchor snapshot editAs is unknown")?,
+    })
+}
+
+/// Rows `r0..=r1` of one column (or any block) as a chart reference.
+fn block(r0: u32, r1: u32, c0: u32, c1: u32) -> ChartRef {
+    ChartRef::At(CellRange {
+        start: CellAddress { row: r0, col: c0 },
+        end: CellAddress { row: r1, col: c1 },
+    })
+}
+
+/// The cells a [`Layout`] of `range` plots: `(categories, series)`.
+fn refs_for(range: &CellRange, layout: &Layout) -> (Option<ChartRef>, Vec<ChartSeries>) {
+    let (r0, r1, c0) = (range.start.row, range.end.row, range.start.col);
+    let body0 = r0 + u32::from(layout.header_row);
+    let cat = layout.cat_col.then(|| block(body0, r1, c0, c0));
+    let series = layout
+        .series
+        .iter()
+        .map(|&col| ChartSeries {
+            name: layout.header_row.then(|| block(r0, r0, col, col)),
+            values: block(body0, r1, col, col),
+        })
+        .collect();
+    (cat, series)
+}
+
+fn auto_title(range: Option<CellRange>) -> String {
+    range.map_or_else(|| "Chart".to_owned(), |r| format_range(&r))
+}
+
 impl InsertedChart {
     pub fn to_json(&self) -> Value {
         json!({
             "id": self.id, "sheetId": self.sheet_id, "kind": self.kind.as_str(),
-            "range": format_range(&self.range),
-            "headerRow": self.header_row, "catCol": self.cat_col,
-            "series": self.series,
+            "title": self.title, "titleAuto": self.title_auto,
+            "cat": opt_ref_json(&self.cat),
+            "series": self.series.iter().map(|s| json!({
+                "name": opt_ref_json(&s.name), "values": s.values.json(),
+            })).collect::<Vec<_>>(),
+            "range": self.source_range().map(|r| format_range(&r)),
             "from": marker_json(&self.anchor.from),
             "to": self.anchor.to.as_ref().map(marker_json),
+            "editAs": edit_as_str(self.anchor.edit_as),
         })
     }
 
@@ -128,46 +273,85 @@ impl InsertedChart {
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(|| format!("chart snapshot {k} is not a number"))
         };
-        let flag = |k: &str| {
-            field(k)?
-                .as_bool()
-                .ok_or_else(|| format!("chart snapshot {k} is not a boolean"))
-        };
         let kind = field("kind")?
             .as_str()
             .and_then(ChartKind::parse)
             .ok_or("chart snapshot kind is unknown")?;
-        let range = field("range")?
-            .as_str()
-            .and_then(parse_range)
-            .ok_or("chart snapshot range is unreadable")?;
+        let title = match field("title")? {
+            Value::Null => None,
+            Value::String(t) => Some(t.clone()),
+            _ => return Err("chart snapshot title is not text".into()),
+        };
+        let title_auto = field("titleAuto")?
+            .as_bool()
+            .ok_or("chart snapshot titleAuto is not a boolean")?;
         let series = field("series")?
             .as_array()
             .ok_or("chart snapshot series is not a list")?
             .iter()
-            .map(|c| {
-                c.as_u64()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or_else(|| "chart snapshot series column is not a number".to_owned())
+            .map(|s| {
+                Ok(ChartSeries {
+                    name: opt_ref_from(
+                        s.get("name").ok_or("chart series lacks name")?,
+                        "series name",
+                    )?,
+                    values: ChartRef::from_json(
+                        s.get("values").ok_or("chart series lacks values")?,
+                        "series values",
+                    )?,
+                })
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, String>>()?;
         let to = match field("to")? {
             Value::Null => None,
             m => Some(marker_from(m)?),
         };
+        let edit_as = field("editAs")?
+            .as_str()
+            .and_then(EditAs::parse)
+            .ok_or("chart snapshot editAs is unknown")?;
         Ok(Self {
             id: uint("id")?,
             sheet_id: uint("sheetId")?,
             kind,
-            range,
-            header_row: flag("headerRow")?,
-            cat_col: flag("catCol")?,
+            title,
+            title_auto,
+            cat: opt_ref_from(field("cat")?, "categories")?,
             series,
             anchor: DrawingAnchor {
                 from: marker_from(field("from")?)?,
                 to,
                 ext: None,
+                edit_as,
             },
+        })
+    }
+
+    /// The box around every cell the chart still reads (what "Select Data" shows); `None` once all are `#REF!`.
+    pub fn source_range(&self) -> Option<CellRange> {
+        let refs = self.cat.iter().chain(
+            self.series
+                .iter()
+                .flat_map(|s| s.name.iter().chain([&s.values])),
+        );
+        refs.filter_map(|r| match r {
+            ChartRef::At(range) => Some(range),
+            ChartRef::Lost => None,
+        })
+        .fold(None, |acc: Option<CellRange>, r| {
+            Some(match acc {
+                None => r.clone(),
+                Some(a) => CellRange {
+                    start: CellAddress {
+                        row: a.start.row.min(r.start.row),
+                        col: a.start.col.min(r.start.col),
+                    },
+                    end: CellAddress {
+                        row: a.end.row.max(r.end.row),
+                        col: a.end.col.max(r.end.col),
+                    },
+                },
+            })
         })
     }
 
@@ -178,6 +362,52 @@ impl InsertedChart {
     pub fn display_name(&self) -> String {
         format!("Chart {}", self.id)
     }
+
+    /// This chart after a row / column insert or delete (or Insert / Delete Cells when `band` is set).
+    pub fn shifted(&self, shift: &AxisShift, band: Option<(u32, u32)>) -> Result<Self, EditError> {
+        let mut next = self.clone();
+        let mv = |r: &ChartRef| match r {
+            ChartRef::Lost => Ok(ChartRef::Lost),
+            ChartRef::At(range) => shift_ref(range, shift, band),
+        };
+        next.cat = self.cat.as_ref().map(mv).transpose()?;
+        for (s, old) in next.series.iter_mut().zip(&self.series) {
+            s.name = old.name.as_ref().map(mv).transpose()?;
+            s.values = mv(&old.values)?;
+        }
+        next.anchor = shift_anchor(&self.anchor, shift, band)?;
+        Ok(next)
+    }
+}
+
+/// A series range after the shift: smaller, bigger or `#REF!` as Excel moves it.
+fn shift_ref(
+    range: &CellRange,
+    shift: &AxisShift,
+    band: Option<(u32, u32)>,
+) -> Result<ChartRef, EditError> {
+    if let Some((b0, b1)) = band {
+        let (line_end, x0, x1) = match shift.axis {
+            Axis::Row => (range.end.row, range.start.col, range.end.col),
+            Axis::Col => (range.end.col, range.start.row, range.end.row),
+        };
+        if line_end >= shift.at {
+            if x1 < b0 || x0 > b1 {
+                return Ok(ChartRef::At(range.clone()));
+            }
+            if x0 < b0 || x1 > b1 {
+                return Err(EditError::refused(
+                    SHIFT_REF_UNSUPPORTED,
+                    format!(
+                        "You can't {} cells here: a chart's data ({}) reaches past the cells being moved, so it could not follow them.",
+                        if shift.count > 0 { "insert" } else { "delete" },
+                        format_range(range)
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(shift_range(range, shift).map_or(ChartRef::Lost, ChartRef::At))
 }
 
 fn value_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> &DumpCellValue {
@@ -310,7 +540,13 @@ fn quote_sheet(name: &str) -> String {
     }
 }
 
-fn abs_ref(sheet: &str, r0: u32, c0: u32, r1: u32, c1: u32) -> String {
+fn abs_ref(sheet: &str, range: &CellRange) -> String {
+    let (r0, c0, r1, c1) = (
+        range.start.row,
+        range.start.col,
+        range.end.row,
+        range.end.col,
+    );
     let a = |r: u32, c: u32| format!("${}${}", column_label(c), r + 1);
     if (r0, c0) == (r1, c1) {
         format!("{}!{}", quote_sheet(sheet), a(r0, c0))
@@ -319,15 +555,28 @@ fn abs_ref(sheet: &str, r0: u32, c0: u32, r1: u32, c1: u32) -> String {
     }
 }
 
-fn str_cache(
-    sheet: &ActiveWorksheet,
-    cells: impl Iterator<Item = (u32, u32)> + Clone,
-    f: &str,
-) -> String {
-    let n = cells.clone().count();
+fn ref_formula(sheet: &str, r: &ChartRef) -> String {
+    match r {
+        ChartRef::At(range) => abs_ref(sheet, range),
+        ChartRef::Lost => format!("{}!{LOST_REF}", quote_sheet(sheet)),
+    }
+}
+
+/// The cells of `r` in reading order (none once the reference is lost).
+fn cells_of(r: &ChartRef) -> Vec<(u32, u32)> {
+    match r {
+        ChartRef::Lost => Vec::new(),
+        ChartRef::At(range) => (range.start.row..=range.end.row)
+            .flat_map(|row| (range.start.col..=range.end.col).map(move |col| (row, col)))
+            .collect(),
+    }
+}
+
+fn str_cache(sheet: &ActiveWorksheet, r: &ChartRef) -> String {
+    let cells = cells_of(r);
     let mut pts = String::new();
-    for (i, (r, c)) in cells.enumerate() {
-        if let Some(t) = text_at(sheet, r, c) {
+    for (i, &(row, col)) in cells.iter().enumerate() {
+        if let Some(t) = text_at(sheet, row, col) {
             pts.push_str(&format!(
                 "<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>",
                 escape_text(&t)
@@ -335,20 +584,17 @@ fn str_cache(
         }
     }
     format!(
-        "<c:strRef><c:f>{}</c:f><c:strCache><c:ptCount val=\"{n}\"/>{pts}</c:strCache></c:strRef>",
-        escape_text(f)
+        "<c:strRef><c:f>{}</c:f><c:strCache><c:ptCount val=\"{}\"/>{pts}</c:strCache></c:strRef>",
+        escape_text(&ref_formula(&sheet.name, r)),
+        cells.len()
     )
 }
 
-fn num_cache(
-    sheet: &ActiveWorksheet,
-    cells: impl Iterator<Item = (u32, u32)> + Clone,
-    f: &str,
-) -> String {
-    let n = cells.clone().count();
+fn num_cache(sheet: &ActiveWorksheet, r: &ChartRef) -> String {
+    let cells = cells_of(r);
     let mut pts = String::new();
-    for (i, (r, c)) in cells.enumerate() {
-        if let Some(v) = number_at(sheet, r, c) {
+    for (i, &(row, col)) in cells.iter().enumerate() {
+        if let Some(v) = number_at(sheet, row, col) {
             pts.push_str(&format!(
                 "<c:pt idx=\"{i}\"><c:v>{}</c:v></c:pt>",
                 js_number_string(v)
@@ -356,8 +602,9 @@ fn num_cache(
         }
     }
     format!(
-        "<c:numRef><c:f>{}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"{n}\"/>{pts}</c:numCache></c:numRef>",
-        escape_text(f)
+        "<c:numRef><c:f>{}</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val=\"{}\"/>{pts}</c:numCache></c:numRef>",
+        escape_text(&ref_formula(&sheet.name, r)),
+        cells.len()
     )
 }
 
@@ -372,40 +619,24 @@ const NS: &str = "xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/cha
 const AX_CAT: u32 = 500_000_001;
 const AX_VAL: u32 = 500_000_002;
 
-/// `c:chartSpace` for `chart`, with caches read from `sheet` (the sheet the range lives on).
+/// `c:chartSpace` for `chart`, with caches read from `sheet` (the sheet the chart's data lives on).
 pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String {
-    let r = &chart.range;
-    let (r0, r1, c0) = (r.start.row, r.end.row, r.start.col);
-    let body0 = r0 + u32::from(chart.header_row);
     // A pie shows one series: the first.
     let shown = if chart.kind == ChartKind::Pie {
         &chart.series[..chart.series.len().min(1)]
     } else {
         &chart.series[..]
     };
-    let cat_cells = move || (body0..=r1).map(move |row| (row, c0));
     let mut sers = String::new();
-    for (n, &col) in (0u32..).zip(shown) {
-        let tx = if chart.header_row {
-            let f = abs_ref(&sheet.name, r0, col, r0, col);
-            format!(
-                "<c:tx>{}</c:tx>",
-                str_cache(sheet, std::iter::once((r0, col)), &f)
-            )
-        } else {
-            format!("<c:tx><c:v>Series{}</c:v></c:tx>", n + 1)
+    for (n, series) in (0u32..).zip(shown) {
+        let tx = match &series.name {
+            Some(name) => format!("<c:tx>{}</c:tx>", str_cache(sheet, name)),
+            None => format!("<c:tx><c:v>Series{}</c:v></c:tx>", n + 1),
         };
-        let cat = if chart.cat_col {
-            let f = abs_ref(&sheet.name, body0, c0, r1, c0);
-            format!("<c:cat>{}</c:cat>", str_cache(sheet, cat_cells(), &f))
-        } else {
-            String::new()
-        };
-        let f = abs_ref(&sheet.name, body0, col, r1, col);
-        let val = format!(
-            "<c:val>{}</c:val>",
-            num_cache(sheet, (body0..=r1).map(move |row| (row, col)), &f)
-        );
+        let cat = chart.cat.as_ref().map_or_else(String::new, |c| {
+            format!("<c:cat>{}</c:cat>", str_cache(sheet, c))
+        });
+        let val = format!("<c:val>{}</c:val>", num_cache(sheet, &series.values));
         sers.push_str(&format!(
             "<c:ser><c:idx val=\"{n}\"/><c:order val=\"{n}\"/>{tx}"
         ));
@@ -421,7 +652,7 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
             )),
             ChartKind::Pie => {
                 sers.push_str("<c:spPr><a:ln w=\"19050\"><a:solidFill><a:schemeClr val=\"lt1\"/></a:solidFill></a:ln></c:spPr>");
-                for i in 0..(r1 + 1 - body0) {
+                for i in 0..cells_of(&series.values).len() as u32 {
                     sers.push_str(&format!(
                         "<c:dPt><c:idx val=\"{i}\"/><c:bubble3D val=\"0\"/><c:spPr>{}</c:spPr></c:dPt>",
                         accent(i)
@@ -432,8 +663,16 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
         }
         sers.push_str("</c:ser>");
     }
-    // Titled from the range, as the proposal asks.
-    let title = format_range(r);
+    let (title_xml, title_deleted) = match &chart.title {
+        Some(t) => (
+            format!(
+                "<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:rPr lang=\"en-US\"/><a:t>{}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title>",
+                escape_text(t)
+            ),
+            0,
+        ),
+        None => (String::new(), 1),
+    };
     let axes = format!("<c:axId val=\"{AX_CAT}\"/><c:axId val=\"{AX_VAL}\"/>");
     let plot = match chart.kind {
         ChartKind::Column | ChartKind::Bar => format!(
@@ -460,8 +699,7 @@ pub fn chart_space_xml(sheet: &ActiveWorksheet, chart: &InsertedChart) -> String
         )
     };
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace {NS}><c:date1904 val=\"0\"/><c:roundedCorners val=\"0\"/><c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:rPr lang=\"en-US\"/><a:t>{}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val=\"0\"/></c:title><c:autoTitleDeleted val=\"0\"/><c:plotArea><c:layout/>{plot}{axis_xml}</c:plotArea><c:legend><c:legendPos val=\"r\"/><c:overlay val=\"0\"/></c:legend><c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>",
-        escape_text(&title)
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<c:chartSpace {NS}><c:date1904 val=\"0\"/><c:roundedCorners val=\"0\"/><c:chart>{title_xml}<c:autoTitleDeleted val=\"{title_deleted}\"/><c:plotArea><c:layout/>{plot}{axis_xml}</c:plotArea><c:legend><c:legendPos val=\"r\"/><c:overlay val=\"0\"/></c:legend><c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>"
     )
 }
 
@@ -498,6 +736,7 @@ pub fn anchor_for_box(sheet: &ActiveWorksheet, x: i64, y: i64, w: i64, h: i64) -
         from: marker_at(&m, x, y),
         to: Some(marker_at(&m, x + w, y + h)),
         ext: None,
+        edit_as: EditAs::TwoCell,
     }
 }
 
@@ -515,6 +754,7 @@ fn default_anchor(range: &CellRange) -> DrawingAnchor {
         from: mk(row, col),
         to: Some(mk(row + DEFAULT_ROWS, col + DEFAULT_COLS)),
         ext: None,
+        edit_as: EditAs::TwoCell,
     }
 }
 
@@ -650,14 +890,15 @@ pub fn insert_chart(
     let id = host.next_chart_id;
     let anchor = default_anchor(&range);
     host.next_chart_id += 1;
+    let (cat, series) = refs_for(&range, &layout);
     host.charts.push(InsertedChart {
         id,
         sheet_id,
         kind,
-        range,
-        header_row: layout.header_row,
-        cat_col: layout.cat_col,
-        series: layout.series,
+        title: Some(auto_title(Some(range))),
+        title_auto: true,
+        cat,
+        series,
         anchor,
     });
     host.dirty_sheets.insert(sheet_index);
@@ -682,6 +923,96 @@ pub fn set_chart_box(
         .ok_or_else(|| not_found(id))?;
     let anchor = anchor_for_box(&host.sheets[index], x, y, w, h);
     host.charts[pos].anchor = anchor;
+    host.dirty_sheets.insert(index as u32);
+    host.refresh_charts();
+    Ok(index as u32)
+}
+
+/// The chart `id` and the index of the sheet it sits on.
+fn chart_pos(host: &XlsxHost, id: u32) -> Result<(usize, usize), EditError> {
+    let pos = host
+        .charts
+        .iter()
+        .position(|c| c.id == id)
+        .ok_or_else(|| not_found(id))?;
+    let index = host
+        .sheet_index_by_id(host.charts[pos].sheet_id)
+        .ok_or_else(|| not_found(id))?;
+    Ok((pos, index))
+}
+
+/// Change chart `id` to `kind`; the data and the look of the series stay.
+pub fn set_chart_type(host: &mut XlsxHost, id: u32, kind: ChartKind) -> Result<u32, EditError> {
+    let (pos, index) = chart_pos(host, id)?;
+    if host.charts[pos].kind == kind {
+        return Err(EditError::refused(
+            "chart_no_change",
+            format!("Chart {id} is already a {} chart.", kind.as_str()),
+        ));
+    }
+    host.charts[pos].kind = kind;
+    host.dirty_sheets.insert(index as u32);
+    host.refresh_charts();
+    Ok(index as u32)
+}
+
+/// Point chart `id` at a new source range of its own sheet ("Select Data"): the layout is read again as Insert Chart
+/// reads it, so series, names and categories follow the new cells.
+pub fn set_chart_range(host: &mut XlsxHost, id: u32, range: &str) -> Result<u32, EditError> {
+    let (pos, index) = chart_pos(host, id)?;
+    let sheet = &host.sheets[index];
+    let parsed = parse_range(range).ok_or_else(|| {
+        EditError::refused("chart_bad_range", format!("`{range}` is not a cell range."))
+    })?;
+    let range = if parsed.start == parsed.end {
+        current_region(sheet, &parsed.start)
+    } else {
+        clamp_to_used(sheet, parsed)
+    };
+    let layout = resolve_layout(sheet, &range)?;
+    let (cat, series) = refs_for(&range, &layout);
+    let chart = &mut host.charts[pos];
+    if chart.cat == cat && chart.series == series {
+        return Err(EditError::refused(
+            "chart_no_change",
+            format!("Chart {id} already reads {}.", format_range(&range)),
+        ));
+    }
+    chart.cat = cat;
+    chart.series = series;
+    if chart.title_auto {
+        chart.title = Some(auto_title(Some(range)));
+    }
+    host.dirty_sheets.insert(index as u32);
+    host.refresh_charts();
+    Ok(index as u32)
+}
+
+/// Longest chart title Excel accepts.
+const MAX_TITLE_CHARS: usize = 255;
+
+/// Set the title text of chart `id`; empty text removes the title.
+pub fn set_chart_title(host: &mut XlsxHost, id: u32, title: &str) -> Result<u32, EditError> {
+    let (pos, index) = chart_pos(host, id)?;
+    if title.chars().count() > MAX_TITLE_CHARS {
+        return Err(bad_arg(
+            "setChartTitle",
+            format!("`title` is longer than {MAX_TITLE_CHARS} characters"),
+        ));
+    }
+    if title.chars().any(|c| c.is_control() && c != '\n') {
+        return Err(bad_arg("setChartTitle", "`title` has a control character"));
+    }
+    let next = (!title.is_empty()).then(|| title.to_owned());
+    let chart = &mut host.charts[pos];
+    if chart.title == next && !chart.title_auto {
+        return Err(EditError::refused(
+            "chart_no_change",
+            format!("Chart {id} already has that title."),
+        ));
+    }
+    chart.title = next;
+    chart.title_auto = false;
     host.dirty_sheets.insert(index as u32);
     host.refresh_charts();
     Ok(index as u32)
@@ -728,6 +1059,36 @@ pub fn register_chart_commands(registry: &mut CommandRegistry) {
             );
             let sheet = set_chart_box(h, id, b)?;
             Ok(ChangeSet::new(ChangeKind::Other, "setChartBox").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("setChartType", "setChartType").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let id = arg_u32("setChartType", args, "id")?;
+            let kind = arg_str("setChartType", args, "kind")?;
+            let kind = ChartKind::parse(kind).ok_or_else(|| {
+                bad_arg("setChartType", "`kind` must be column, bar, line or pie")
+            })?;
+            let sheet = set_chart_type(h, id, kind)?;
+            Ok(ChangeSet::new(ChangeKind::Other, "setChartType").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("setChartRange", "setChartRange").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let id = arg_u32("setChartRange", args, "id")?;
+            let range = arg_str("setChartRange", args, "range")?;
+            let sheet = set_chart_range(h, id, range)?;
+            Ok(ChangeSet::new(ChangeKind::Other, "setChartRange").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("setChartTitle", "setChartTitle").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let id = arg_u32("setChartTitle", args, "id")?;
+            let title = arg_str("setChartTitle", args, "title")?;
+            let sheet = set_chart_title(h, id, title)?;
+            Ok(ChangeSet::new(ChangeKind::Other, "setChartTitle").with_sheet(sheet))
         }),
     );
     registry.register(
@@ -1025,9 +1386,24 @@ mod tests {
         let (mut s, _) = session_with_table();
         insert(&mut s, "AF52", "pie");
         let chart = &s.host().charts[0];
-        assert_eq!(format_range(&chart.range), "AE51:AG53");
-        assert!(chart.header_row && chart.cat_col);
-        assert_eq!(chart.series, vec![31, 32]);
+        assert_eq!(
+            format_range(&chart.source_range().expect("range")),
+            "AE51:AG53"
+        );
+        assert!(
+            chart.series.iter().all(|s| s.name.is_some()),
+            "header row read as names"
+        );
+        assert!(chart.cat.is_some(), "text first column read as categories");
+        let value_cols: Vec<u32> = chart
+            .series
+            .iter()
+            .map(|s| match &s.values {
+                ChartRef::At(r) => r.start.col,
+                ChartRef::Lost => u32::MAX,
+            })
+            .collect();
+        assert_eq!(value_cols, vec![31, 32]);
         // A single selected cell with nothing around it is not a chart.
         assert!(s
             .apply_raw(
@@ -1119,6 +1495,210 @@ mod tests {
                 assert_well_formed(pkg.text(part).expect("read").expect("chart part"));
             }
         }
+    }
+
+    /// The code a refused command carries, or panics when it was accepted or has none.
+    fn refusal(s: &mut EditorSession, op: &str, args: Value) -> &'static str {
+        let err = s.apply_raw(op, args).expect_err("must refuse");
+        CHART_REFUSAL_CODES
+            .iter()
+            .find(|c| err.to_string().contains(&format!("{c}:")))
+            .copied()
+            .unwrap_or_else(|| panic!("no chart code in {err}"))
+    }
+
+    fn chart_part(bytes: &[u8], s: &EditorSession) -> String {
+        let sheet_part = s.host().sheets[0].part_name.clone().expect("part");
+        let (_, parts) = drawing_of(bytes, &sheet_part);
+        Package::open(bytes)
+            .expect("reopen")
+            .text(&parts[0])
+            .expect("read")
+            .expect("chart part")
+            .to_owned()
+    }
+
+    #[test]
+    fn catches_edit_commands_that_lose_the_series_or_are_not_one_undo_step() {
+        // Catches: changing the type, the source range or the title of an inserted chart rebuilding it from scratch (the
+        // title or series lost), not being exactly one undo step, a saved part that does not carry the edit, and a
+        // reopened chart that differs from the one saved.
+        let (mut s, original) = session_with_table();
+        insert(&mut s, "AE51:AG53", "column");
+        let first = s.host().charts[0].clone();
+        s.apply_raw(
+            "setChartTitle",
+            json!({ "id": 1, "title": "Q1 & Q2 <sales>" }),
+        )
+        .expect("title");
+        s.apply_raw("setChartType", json!({ "id": 1, "kind": "line" }))
+            .expect("type");
+        assert_eq!(s.host().charts[0].title.as_deref(), Some("Q1 & Q2 <sales>"));
+        assert_eq!(
+            s.host().charts[0].series,
+            first.series,
+            "a new type keeps the data"
+        );
+        s.apply_raw("setChartRange", json!({ "id": 1, "range": "AE51:AF53" }))
+            .expect("range");
+        let chart = s.host().charts[0].clone();
+        assert_eq!(chart.series.len(), 1, "one series column now");
+        assert_eq!(
+            chart.title.as_deref(),
+            Some("Q1 & Q2 <sales>"),
+            "an edited title is not renamed with the range"
+        );
+        let bytes = s.save(&original).expect("save");
+        let part = chart_part(&bytes, &s);
+        assert_well_formed(&part);
+        assert!(part.contains("<c:lineChart>") && !part.contains("<c:barChart>"));
+        assert!(part.contains("<a:t>Q1 &amp; Q2 &lt;sales&gt;</a:t>"));
+        assert!(
+            !part.contains("$AG$"),
+            "the series outside the new range is gone: {part}"
+        );
+        // Reopened: the saved chart paints from its own part with the same type, title and refs.
+        let reopened = crate::edit::XlsxHost::open(&bytes).expect("host");
+        let DrawingObject::Chart { chart_xml, .. } = reopened.sheets[0]
+            .drawings
+            .iter()
+            .find(|d| matches!(d, DrawingObject::Chart { .. }))
+            .expect("chart")
+        else {
+            unreachable!()
+        };
+        assert_eq!(chart_xml, &part);
+        // Three edits, three undo steps; each puts back the chart exactly.
+        undo(&mut s);
+        assert_eq!(s.host().charts[0].series.len(), 2);
+        undo(&mut s);
+        assert_eq!(s.host().charts[0].kind, ChartKind::Column);
+        undo(&mut s);
+        assert_eq!(s.host().charts[0], first);
+        // Clearing the title leaves a chart with none, and the auto title follows the range until edited.
+        s.apply_raw("setChartRange", json!({ "id": 1, "range": "AE51:AF53" }))
+            .expect("range");
+        assert_eq!(s.host().charts[0].title.as_deref(), Some("AE51:AF53"));
+        s.apply_raw("setChartTitle", json!({ "id": 1, "title": "" }))
+            .expect("clear");
+        assert_eq!(s.host().charts[0].title, None);
+        let cleared = chart_part(&s.save(&original).expect("save"), &s);
+        assert!(
+            !cleared.contains("<c:title>") && cleared.contains("<c:autoTitleDeleted val=\"1\"/>")
+        );
+    }
+
+    #[test]
+    fn catches_edit_commands_guessing_instead_of_refusing() {
+        // Catches: setChartType / setChartRange / setChartTitle defaulting a missing or mistyped argument, accepting a
+        // range with nothing to chart or a title Excel would not hold, acting on a chart that does not exist, or
+        // recording an edit that changes nothing as an undo step.
+        let (mut s, _) = session_with_table();
+        insert(&mut s, "AE51:AG53", "column");
+        let before = s.host().charts[0].clone();
+        let cases: Vec<(&str, Value, &str)> = vec![
+            (
+                "setChartType",
+                json!({ "kind": "line" }),
+                "chart_bad_argument",
+            ),
+            (
+                "setChartType",
+                json!({ "id": "1", "kind": "line" }),
+                "chart_bad_argument",
+            ),
+            ("setChartType", json!({ "id": 1 }), "chart_bad_argument"),
+            (
+                "setChartType",
+                json!({ "id": 1, "kind": "donut" }),
+                "chart_bad_argument",
+            ),
+            (
+                "setChartType",
+                json!({ "id": 1, "kind": 4 }),
+                "chart_bad_argument",
+            ),
+            (
+                "setChartType",
+                json!({ "id": 9, "kind": "line" }),
+                "chart_not_found",
+            ),
+            (
+                "setChartType",
+                json!({ "id": 1, "kind": "column" }),
+                "chart_no_change",
+            ),
+            ("setChartRange", json!({ "id": 1 }), "chart_bad_argument"),
+            (
+                "setChartRange",
+                json!({ "id": 1, "range": 5 }),
+                "chart_bad_argument",
+            ),
+            (
+                "setChartRange",
+                json!({ "id": 1, "range": "nope" }),
+                "chart_bad_range",
+            ),
+            (
+                "setChartRange",
+                json!({ "id": 1, "range": "AX200:AZ210" }),
+                "chart_empty_selection",
+            ),
+            (
+                "setChartRange",
+                json!({ "id": 1, "range": "AE51:AE53" }),
+                "chart_no_numeric_series",
+            ),
+            (
+                "setChartRange",
+                json!({ "id": 1, "range": "AE51:AG53" }),
+                "chart_no_change",
+            ),
+            (
+                "setChartRange",
+                json!({ "id": 9, "range": "AE51:AG53" }),
+                "chart_not_found",
+            ),
+            ("setChartTitle", json!({ "id": 1 }), "chart_bad_argument"),
+            (
+                "setChartTitle",
+                json!({ "id": 1, "title": null }),
+                "chart_bad_argument",
+            ),
+            (
+                "setChartTitle",
+                json!({ "id": 1, "title": "a\u{7}b" }),
+                "chart_bad_argument",
+            ),
+            (
+                "setChartTitle",
+                json!({ "id": 1, "title": "x".repeat(256) }),
+                "chart_bad_argument",
+            ),
+            (
+                "setChartTitle",
+                json!({ "id": 9, "title": "t" }),
+                "chart_not_found",
+            ),
+        ];
+        for (op, args, want) in cases {
+            assert_eq!(refusal(&mut s, op, args.clone()), want, "{op} {args}");
+        }
+        assert_eq!(s.host().charts[0], before, "a refusal changes nothing");
+        s.apply_raw("setChartTitle", json!({ "id": 1, "title": "Same" }))
+            .expect("title");
+        undo(&mut s);
+        assert_eq!(
+            s.host().charts[0],
+            before,
+            "a refusal is no undo step of its own"
+        );
+        s.apply_raw("setChartTitle", json!({ "id": 1, "title": "Same" }))
+            .expect("title");
+        assert_eq!(
+            refusal(&mut s, "setChartTitle", json!({ "id": 1, "title": "Same" })),
+            "chart_no_change"
+        );
     }
 
     #[test]

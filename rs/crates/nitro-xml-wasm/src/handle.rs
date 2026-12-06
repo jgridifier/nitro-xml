@@ -1066,7 +1066,14 @@ impl Handle {
                 }
             }
             self.refresh_formula_bar();
-            let ui = ShellUi::to_json(&self.shell, &self.editor);
+            let mut ui = ShellUi::to_json(&self.shell, &self.editor);
+            // The selected chart (id, type, source range, title) for the loader's chart menu and ribbon tab.
+            if let (Some(chart), Some(obj)) = (
+                self.xlsx.as_ref().and_then(|x| x.selected_chart_json()),
+                ui.as_object_mut(),
+            ) {
+                obj.insert("chart".into(), chart);
+            }
             let mut out = serde_json::Map::new();
             Self::insert_chrome_delta(&mut out, self.chrome_delta_from_ui());
             out.insert("ui".into(), ui);
@@ -2610,7 +2617,7 @@ impl Handle {
                         )));
                     }
                     // Insert Chart on a range with nothing to chart: the refusal's code reaches the host.
-                    Err(e) if id.starts_with("insert.chart-") || id == "chart.delete" => {
+                    Err(e) if id.starts_with("insert.chart-") || id.starts_with("chart.") => {
                         return Err(xlsx_edit_error(e))
                     }
                     // Format Painter: a refused copy or paint says why (merge overlap, nothing copied, ...).

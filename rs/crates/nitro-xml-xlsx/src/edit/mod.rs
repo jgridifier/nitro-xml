@@ -6,6 +6,7 @@ pub mod borders;
 pub mod carried;
 pub mod cells;
 pub mod chart;
+pub mod chart_refs;
 pub mod fill;
 pub mod filter;
 pub mod host;

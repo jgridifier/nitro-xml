@@ -708,6 +708,12 @@ impl XlsxState {
         let px = x.round() as i32;
         let py = y.round() as i32;
         match type_ {
+            // Right button on a chart selects it (Excel's rule) without starting a drag, so its menu acts on it.
+            0 if button == 2 => {
+                let chart = self.chart_hit(px, py)?;
+                self.selected_chart = Some(chart.id);
+                self.selection_text()
+            }
             0 if button == 0 => {
                 let editing = self
                     .edit

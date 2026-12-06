@@ -7,7 +7,7 @@ use nitro_xml_opc::opc::relationship_types;
 use nitro_xml_opc::opc::Package;
 use nitro_xml_opc::xml::{ns, parse_xml_str, Element};
 
-use crate::model::{DrawingAnchor, DrawingMarker, DrawingObject};
+use crate::model::{DrawingAnchor, DrawingMarker, DrawingObject, EditAs};
 use crate::xml_util::{a_first, att, children_ns, elements, first_ns, rel_attr};
 
 const ANCHOR_PARTS: &[&str] = &["from", "to", "ext", "pos", "clientData"];
@@ -117,6 +117,7 @@ fn read_anchor(anchor: &Element) -> DrawingAnchor {
             },
             to: None,
             ext: None,
+            edit_as: EditAs::Absolute,
         };
         if let Some(ext) = xdr_first(Some(anchor), "ext") {
             result.ext = Some((
@@ -130,10 +131,18 @@ fn read_anchor(anchor: &Element) -> DrawingAnchor {
         }
         return result;
     }
+    let edit_as = if anchor.local == "oneCellAnchor" {
+        EditAs::OneCell
+    } else {
+        att(Some(anchor), "editAs")
+            .and_then(EditAs::parse)
+            .unwrap_or_default()
+    };
     let mut result = DrawingAnchor {
         from: marker(xdr_first(Some(anchor), "from")),
         to: None,
         ext: None,
+        edit_as,
     };
     if let Some(to) = xdr_first(Some(anchor), "to") {
         result.to = Some(marker(Some(to)));

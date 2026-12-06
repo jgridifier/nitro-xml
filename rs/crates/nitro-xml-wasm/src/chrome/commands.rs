@@ -236,6 +236,10 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("insert.chart-line", "Line Chart", None, true),
     chrome_cmd!("insert.chart-pie", "Pie Chart", None, true),
     chrome_cmd!("chart.delete", "Delete Chart", None, true),
+    chrome_cmd!("chart.type-column", "Change to Column Chart", None, true),
+    chrome_cmd!("chart.type-bar", "Change to Bar Chart", None, true),
+    chrome_cmd!("chart.type-line", "Change to Line Chart", None, true),
+    chrome_cmd!("chart.type-pie", "Change to Pie Chart", None, true),
     chrome_cmd!("review.new-comment", "New comment", None, true),
     chrome_cmd!("formulas.calculate-now", "Calculate Now", None, true),
 ];
@@ -509,6 +513,10 @@ mod tests {
             "insert.chart-line",
             "insert.chart-pie",
             "chart.delete",
+            "chart.type-column",
+            "chart.type-bar",
+            "chart.type-line",
+            "chart.type-pie",
             "review.new-comment",
             "formulas.calculate-now",
         ];

@@ -370,7 +370,15 @@ impl EditorSession {
 
 fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScope>) {
     let sheet = args.get("sheet").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    if matches!(id, "insertChart" | "setChartBox" | "deleteChart") {
+    if matches!(
+        id,
+        "insertChart"
+            | "setChartBox"
+            | "deleteChart"
+            | "setChartType"
+            | "setChartRange"
+            | "setChartTitle"
+    ) {
         return (
             ChangeKind::Other,
             vec![EditScope::Parts {

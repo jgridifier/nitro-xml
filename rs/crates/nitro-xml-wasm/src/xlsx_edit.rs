@@ -230,6 +230,49 @@ impl XlsxState {
         }
     }
 
+    /// `chart.type-*`: change the selected chart to `kind`, one undo step.
+    fn set_selected_chart_type(&mut self, kind: &str) -> Result<ChromeEffect, String> {
+        let id = self.selected_chart_id()?;
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.apply_raw(
+            "setChartType",
+            serde_json::json!({ "id": id, "kind": kind }),
+        )
+        .map_err(|e| e.to_string())?;
+        self.sync_drawings_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
+    /// The selected chart, when it still exists.
+    fn selected_chart_id(&self) -> Result<u32, String> {
+        self.selected_chart
+            .filter(|id| {
+                self.edit
+                    .as_ref()
+                    .is_some_and(|e| e.host().charts.iter().any(|c| c.id == *id))
+            })
+            .ok_or_else(|| "chart_not_selected: select a chart first".to_owned())
+    }
+
+    /// What the loader's chart menu and ribbon tab need about the selected chart.
+    pub(crate) fn selected_chart_json(&self) -> Option<serde_json::Value> {
+        let host = self.edit.as_ref()?.host();
+        let chart = host
+            .charts
+            .iter()
+            .find(|c| Some(c.id) == self.selected_chart)?;
+        Some(serde_json::json!({
+            "id": chart.id,
+            "sheet": host.sheet_index_by_id(chart.sheet_id),
+            "kind": chart.kind.as_str(),
+            "range": chart.source_range().map(|r| nitro_xml_xlsx::address::format_range(&r)),
+            "title": chart.title,
+        }))
+    }
+
     /// Delete key / `chart.delete`: remove the selected chart, one undo step.
     fn delete_selected_chart(&mut self) -> Result<ChromeEffect, String> {
         let id = self
@@ -492,6 +535,9 @@ impl XlsxState {
         if id == "chart.delete" {
             return self.delete_selected_chart();
         }
+        if let Some(kind) = id.strip_prefix("chart.type-") {
+            return self.set_selected_chart_type(kind);
+        }
         // Ctrl+Space / Shift+Space arrive here as the shortcut table's commands.
         if let Some(lines) = match id {
             "edit.select-column" => Some((false, true)),
@@ -668,7 +714,12 @@ impl XlsxState {
             .map_err(|e| e.to_string())?;
         if matches!(
             command.as_str(),
-            "insertChart" | "setChartBox" | "deleteChart"
+            "insertChart"
+                | "setChartBox"
+                | "deleteChart"
+                | "setChartType"
+                | "setChartRange"
+                | "setChartTitle"
         ) {
             self.sync_drawings_from_edit();
             return Ok(ChromeEffect::Applied { structure: false });

@@ -90,6 +90,8 @@ pub struct SlidePaintViewport {
     pub marquee: Option<(f64, f64, f64, f64)>,
     /// Draw resize / rotate handles (editable decks only).
     pub handles: bool,
+    /// The selected shape's text is being edited: its outline is dashed (`data-mode=edit`), else solid (`select`).
+    pub text_edit: bool,
     /// Desk margin in CSS px kept clear on every side of the slide at fit (0 for Slide Show).
     pub margin: f64,
 }
@@ -106,6 +108,7 @@ impl Default for SlidePaintViewport {
             guides: Vec::new(),
             marquee: None,
             handles: false,
+            text_edit: false,
             margin: 0.0,
         }
     }
@@ -194,7 +197,10 @@ pub fn paint_slide_frame<I: StringIntern>(
             slide,
             &viewport.selected_ids,
             &viewport.live,
-            viewport.handles,
+            selection::Chrome {
+                handles: viewport.handles,
+                text_edit: viewport.text_edit,
+            },
             &viewport.guides,
             viewport.marquee,
         );

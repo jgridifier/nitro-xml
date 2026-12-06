@@ -53,7 +53,7 @@ const HELPERS = () => {
 			return !!hit && hit.dataset.handle === n;
 		},
 		guides: () => [...sr().querySelectorAll('.pptx-guide, .pptx-gap')].map((g) => ({ gap: g.className === 'pptx-gap', r: g.getBoundingClientRect().toJSON() })),
-		editing: () => !!sr().querySelector('.v[data-nxedit]'),
+		editing: () => !!sr().querySelector('.pptx-sel[data-mode=edit]'),
 	};
 };
 

@@ -73,7 +73,14 @@ const select = async (page, index, fx, fy) => {
 		const ok = await page
 			.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel').length === 1, null, { timeout: 2500, polling: 'raf' })
 			.then(() => true, () => false);
-		if (ok) return;
+		if (ok) {
+			// A click on text edits it (PowerPoint); the painter tests start from the shape selected.
+			if (await page.evaluate(() => document.querySelector('nitro-pptx')._nxPptxEditing())) {
+				await page.keyboard.press('Escape');
+				await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel[data-mode=select]').length === 1, null, { timeout: 2500, polling: 'raf' });
+			}
+			return;
+		}
 	}
 	throw new Error(`could not select shape ${index}`);
 };

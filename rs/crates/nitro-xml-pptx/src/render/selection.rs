@@ -198,8 +198,20 @@ const SELECT_COLOR: &str = "var(--nx-canvas-select,#0f6cbd)";
 const HANDLE_FILL: &str = "var(--nx-canvas-handle-fill,#fff)";
 const HANDLE_BORDER: &str = "var(--nx-canvas-handle-border,#8a8a8a)";
 
+/// How the selection outline is drawn.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Chrome {
+    /// Draw resize / rotate handles (editable decks only).
+    pub handles: bool,
+    /// The selected shape's text is being edited (dashed outline).
+    pub text_edit: bool,
+}
+
 /// Outline every selected top-level shape. With `handles` and a single selection the box also
 /// carries eight resize handles and a rotate handle (`data-handle`), sized in screen pixels.
+/// `text_edit` (one shape selected, its text being edited) draws the outline dashed with
+/// `data-mode=edit`, PowerPoint's text-edit border; otherwise it is solid with `data-mode=select`.
+/// A multi-selection shows handles on every shape (the press-through ones do not take the pointer).
 /// `live` overrides a shape's geometry while it is being dragged. Everything is a child of the
 /// overlay `layer`, a sibling of the slide, so the slide's `overflow: hidden` never clips it.
 pub fn paint<I: StringIntern>(
@@ -209,6 +221,7 @@ pub fn paint<I: StringIntern>(
     selected: &[String],
     live: &[SelectionBox],
     handles: bool,
+    text_edit: bool,
 ) {
     if selected.is_empty() {
         return;
@@ -230,11 +243,19 @@ pub fn paint<I: StringIntern>(
         // One screen pixel in the select colour, no halo. The border width and `--px` follow the zoom so the
         // line stays one device pixel; the colours are tokens (`--nx-canvas-*`) with light-theme fallbacks.
         set_style(ctx, id, "--px", &px(1.0));
+        let editing = text_edit && selected.len() == 1;
+        set_attr(
+            ctx,
+            id,
+            "data-mode",
+            if editing { "edit" } else { "select" },
+        );
+        let stroke = if editing { "dashed" } else { "solid" };
         set_style(
             ctx,
             id,
             "border",
-            &format!("{} solid {SELECT_COLOR}", px(1.0)),
+            &format!("{} {stroke} {SELECT_COLOR}", px(1.0)),
         );
         set_style(ctx, id, "background", "transparent");
         set_style(ctx, id, "pointer-events", "none");
@@ -242,17 +263,19 @@ pub fn paint<I: StringIntern>(
         if b.rotation.abs() > f64::EPSILON {
             set_style(ctx, id, "transform", &format!("rotate({}deg)", b.rotation));
         }
-        if !handles || selected.len() != 1 {
+        if !handles {
             continue;
         }
+        // Only a lone selection resizes and rotates from its handles; with several, they just mark each shape.
+        let live_handles = selected.len() == 1;
         // Children are placed from the padding box, which sits one border inside the outline.
         let inset = 1.0 / scale;
-        let dot = |ctx: &mut PaintContext<'_, I>,
-                   name: &str,
-                   cx: f64,
-                   cy: f64,
-                   size: f64,
-                   cursor: &str| {
+        let dot = move |ctx: &mut PaintContext<'_, I>,
+                        name: &str,
+                        cx: f64,
+                        cy: f64,
+                        size: f64,
+                        cursor: &str| {
             let hs = size / scale;
             let h = create_child(ctx, id, "div");
             set_attr(ctx, h, "data-handle", name);
@@ -278,7 +301,12 @@ pub fn paint<I: StringIntern>(
                 &format!("0 {} {} rgba(0,0,0,.28)", px(0.5), px(1.5)),
             );
             set_style(ctx, h, "cursor", cursor);
-            set_style(ctx, h, "pointer-events", "auto");
+            set_style(
+                ctx,
+                h,
+                "pointer-events",
+                if live_handles { "auto" } else { "none" },
+            );
         };
         let visible = handle_centers(&b, scale);
         for (name, fx, fy, cursor) in RESIZE_HANDLES {

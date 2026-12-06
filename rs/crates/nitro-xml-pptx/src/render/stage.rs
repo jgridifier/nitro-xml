@@ -25,7 +25,7 @@ pub fn paint_slide_stage<I: StringIntern>(
     slide: &Slide,
     selected: &[String],
     live: &[selection::SelectionBox],
-    handles: bool,
+    chrome: selection::Chrome,
     guides: &[selection::Guide],
     marquee: Option<(f64, f64, f64, f64)>,
 ) {
@@ -82,7 +82,15 @@ pub fn paint_slide_stage<I: StringIntern>(
         return;
     }
     paint_overlay_layer(ctx);
-    selection::paint(ctx, OVERLAY_LAYER_ID, slide, selected, live, handles);
+    selection::paint(
+        ctx,
+        OVERLAY_LAYER_ID,
+        slide,
+        selected,
+        live,
+        chrome.handles,
+        chrome.text_edit,
+    );
     selection::paint_guides(ctx, OVERLAY_LAYER_ID, guides);
     if let Some(m) = marquee {
         selection::paint_marquee(ctx, OVERLAY_LAYER_ID, m);

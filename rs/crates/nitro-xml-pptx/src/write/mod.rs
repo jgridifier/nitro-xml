@@ -1887,4 +1887,72 @@ mod rpr_save_tests {
         assert_run_props_untouched(&props[0], &["b=\"1\"", "kern=\"1200\"", "<a:hlinkClick"]);
         assert_run_props_untouched(&props[1], &["cap=\"small\"", "lang=\"fr-FR\""]);
     }
+
+    const PARAS_SLIDE: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="10000" y="20000"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" b="1"/><a:t>Hello </a:t></a:r><a:r><a:rPr lang="fr-FR" i="1" kern="1200"/><a:t>world</a:t></a:r></a:p><a:p><a:pPr marL="285750" indent="-285750"/><a:r><a:rPr lang="de-DE" cap="small"/><a:t>Tail</a:t></a:r><a:endParaRPr lang="de-DE"/></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
+
+    fn paragraphs(xml: &str) -> Vec<&str> {
+        xml.split("<a:p>")
+            .skip(1)
+            .map(|rest| &rest[..rest.find("</a:p>").expect("p end")])
+            .collect()
+    }
+
+    #[test]
+    fn enter_split_adds_a_paragraph_and_keeps_every_run_property() {
+        // Catches: a multi-paragraph text edit collapsing into the first run (paragraphs and later runs' rPr dropped) or the added paragraph losing the pPr and rPr of the paragraph it was split from.
+        let bytes = package_with_slide(PARAS_SLIDE);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.set_shape_text(0, None, Some(0), "Hello world\nNew\nTail")
+            .expect("text");
+        let xml = saved_slide(&host, &bytes);
+        let paras = paragraphs(&xml);
+        assert_eq!(paras.len(), 3, "{xml}");
+        assert!(
+            paras[0].contains("b=\"1\"") && paras[0].contains("fr-FR"),
+            "{}",
+            paras[0]
+        );
+        assert!(
+            paras[0].contains("kern=\"1200\"") && paras[0].contains("i=\"1\""),
+            "{}",
+            paras[0]
+        );
+        assert!(paras[1].contains("<a:t>New</a:t>"), "{}", paras[1]);
+        assert!(
+            paras[1].contains("cap=\"small\"") && paras[1].contains("marL=\"285750\""),
+            "{}",
+            paras[1]
+        );
+        assert!(
+            paras[2].contains("<a:t>Tail</a:t>") && paras[2].contains("marL=\"285750\""),
+            "{}",
+            paras[2]
+        );
+        assert_eq!(xml.matches("Hello ").count(), 1, "{xml}");
+    }
+
+    #[test]
+    fn deleting_a_whole_run_keeps_the_remaining_run_and_paragraphs() {
+        // Catches: deleting one run's text making the segment count differ from the file's runs, so the save drops the surviving run's a:rPr or the second paragraph.
+        let bytes = package_with_slide(PARAS_SLIDE);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.set_shape_text(0, None, Some(0), "Hello \nTail")
+            .expect("text");
+        let xml = saved_slide(&host, &bytes);
+        let paras = paragraphs(&xml);
+        assert_eq!(paras.len(), 2, "{xml}");
+        assert!(
+            paras[0].contains("<a:t>Hello </a:t>") && paras[0].contains("b=\"1\""),
+            "{}",
+            paras[0]
+        );
+        assert!(!paras[0].contains("world"), "{}", paras[0]);
+        assert!(
+            paras[1].contains("<a:t>Tail</a:t>") && paras[1].contains("cap=\"small\""),
+            "{}",
+            paras[1]
+        );
+        assert!(paras[1].contains("<a:endParaRPr"), "{}", paras[1]);
+    }
 }

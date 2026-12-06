@@ -238,6 +238,52 @@ try {
 	check((await total()) === n0 + 1, 'Oval insert changed the shape count by more than one');
 	await press('Control+z');
 	check(!/prst="ellipse"/.test(await slideXml()) && (await total()) === n0, 'one Ctrl+Z did not remove the inserted Oval');
+
+	// ---- Enter splits a paragraph: the save keeps both paragraphs and the run formatting, and reopens the same ----
+	// Catches: a multi-paragraph text edit saved into one run (paragraphs and the run's rPr lost, or text duplicated).
+	const titleParas = () =>
+		page.evaluate(() => {
+			const sr = document.querySelector('nitro-pptx').shadowRoot;
+			const el = [...sr.querySelectorAll('[data-element-id]')].find((e) => /Nitro|XML/.test(e.textContent));
+			return el ? [...el.querySelectorAll('.pptxv-para')].map((p) => p.textContent) : [];
+		});
+	const titleParaCount = '(() => { const sr = document.querySelector("nitro-pptx").shadowRoot; const el = [...sr.querySelectorAll("[data-element-id]")].find((e) => /Nitro|XML/.test(e.textContent)); return el ? el.querySelectorAll(".pptxv-para").length : 0; })()';
+	await page.goto(`${base}/pptx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await page.waitForFunction(() => { const e = document.querySelector('nitro-pptx'); return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('.pptxv-para span'); }, null, { timeout: 60_000 });
+	await page.mouse.click(...title);
+	await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel') !== null, null, { timeout: 20_000 });
+	// Double click the word "Nitro": it becomes the selection, and Right collapses the caret after it.
+	const nitroBox = await page.evaluate(() => {
+		for (const s of document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para span')) {
+			if (s.firstChild && s.firstChild.data && s.firstChild.data.startsWith('Nitro')) {
+				const rng = document.createRange();
+				rng.setStart(s.firstChild, 0);
+				rng.setEnd(s.firstChild, 3);
+				const b = rng.getBoundingClientRect();
+				return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+			}
+		}
+		return null;
+	});
+	check(nitroBox !== null, 'title span "Nitro" not found');
+	await page.mouse.dblclick(nitroBox.x, nitroBox.y);
+	// Edit mode: the engine paints the text selection range (`nxph-r`) once the double click starts the text edit.
+	await page.waitForFunction(() => { const sr = document.querySelector('nitro-pptx').shadowRoot; return sr.querySelector('.nxph-r') !== null; }, null, { timeout: 20_000 });
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('Enter');
+	await page.waitForFunction(`${titleParaCount} === 2`, null, { timeout: 20_000 });
+	const splitXml = await slideXml();
+	const splitBody = /<a:p>.*<\/a:p>/s.exec(splitXml.split('<p:sp>').slice(1).find((sp) => /Nitro/.test(sp)) || '');
+	const splitParas = splitBody ? splitBody[0].split('</a:p>').filter((p) => p.includes('<a:p>')) : [];
+	check(splitParas.length === 2, `Enter in the title saved ${splitParas.length} paragraphs, expected 2: ${splitBody && splitBody[0]}`);
+	for (const p of splitParas) {
+		check(/b="1"/.test(p) && p.indexOf('<a:solidFill>') >= 0 && p.indexOf('<a:solidFill>') < p.indexOf('<a:latin'), `a split paragraph lost the title's run properties or their schema order: ${p}`);
+	}
+	check(splitParas.map((p) => [...p.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1]).join('')).join('|') === 'Nitro| XML', `Enter split the title text wrongly: ${splitParas}`);
+	const savedBytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-pptx').save())));
+	await page.locator('input[type=file]').setInputFiles({ name: 'split.pptx', mimeType: 'application/octet-stream', buffer: savedBytes });
+	await page.waitForFunction(`${titleParaCount} === 2`, null, { timeout: 20_000 });
+	check((await titleParas()).join('|') === 'Nitro| XML', `the reopened deck shows the title as ${JSON.stringify(await titleParas())}, expected Nitro| XML`);
 } finally {
 	await browser.close();
 	server.close();
@@ -246,4 +292,4 @@ if (failures.length) {
 	console.error('FAIL pptx shape edit:\n  ' + failures.join('\n  '));
 	process.exit(1);
 }
-console.log('ok pptx shape edit: Delete, Ctrl+X/C/V/D on single and multi selection, paste offset, text vs shape keys, Insert Text Box, shape gallery, undo');
+console.log('ok pptx shape edit: Delete, Ctrl+X/C/V/D on single and multi selection, paste offset, text vs shape keys, Insert Text Box, shape gallery, Enter split save and reopen, undo');

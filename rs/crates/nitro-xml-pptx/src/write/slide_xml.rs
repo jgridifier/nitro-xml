@@ -594,109 +594,158 @@ fn is_separator(seg: &crate::edit::shapes::TextSegmentSnap) -> bool {
     seg.is_paragraph_break || (seg.text == "\n" && !seg.is_line_break)
 }
 
-/// Write the edited text into the shape's `p:txBody`.
+/// Write the edited text into the shape's `p:txBody`, one `a:p` per text group (the model
+/// separates paragraphs with a break segment).
 ///
-/// When the segments line up with the file's runs one to one, only the runs whose text
-/// changed are rewritten and every sibling run keeps its bytes. Otherwise the whole text
-/// goes in the first run and the other runs are dropped, so no text is left duplicated.
+/// A paragraph whose segments line up one to one with the file's runs only has the changed
+/// runs' text rewritten, so every run keeps its bytes. Any other paragraph is rebuilt from its
+/// segments: each new run carries the `a:rPr` of the run at the same position (the last run of
+/// the paragraph when there are more segments than runs), and the paragraph keeps its `a:pPr`
+/// and `a:endParaRPr`. A paragraph the edit added is built from the last existing paragraph.
+/// No run is dropped unless its text was edited away.
 fn write_text(shape: &mut Element, el: &EditableElement) {
     let Some(tx) = child_mut(shape, "txBody", ns::P) else {
         return;
     };
-    if write_text_by_run(tx, &el.text_segments) {
-        return;
-    }
-    let Some(text) = el.text.as_deref() else {
-        return;
-    };
-    let mut placed = false;
-    for node in &mut tx.children {
-        let Node::Element(p) = node else { continue };
-        if !is_a(p, "p") {
-            continue;
-        }
-        p.children.retain_mut(|n| {
-            let Node::Element(run) = n else { return true };
-            if !is_content_run(run) {
-                return true;
-            }
-            if !placed && is_a(run, "r") {
-                if let Some(t) = child_mut(run, "t", ns::A) {
-                    set_text(t, text);
-                    placed = true;
-                    return true;
-                }
-            }
-            false
-        });
-    }
-}
-
-/// Per-run text rewrite. Returns false, touching nothing, when segments and runs do not align.
-fn write_text_by_run(tx: &mut Element, segments: &[crate::edit::shapes::TextSegmentSnap]) -> bool {
     let mut groups: Vec<Vec<&crate::edit::shapes::TextSegmentSnap>> = vec![Vec::new()];
-    for seg in segments {
+    for seg in &el.text_segments {
         if is_separator(seg) {
             groups.push(Vec::new());
         } else if let Some(last) = groups.last_mut() {
             last.push(seg);
         }
     }
-    let paras: Vec<usize> = tx
+    let existing: Vec<Element> = tx
+        .children
+        .iter()
+        .filter_map(|n| match n {
+            Node::Element(p) if is_a(p, "p") => Some(p.clone()),
+            _ => None,
+        })
+        .collect();
+    let first_p = tx
+        .children
+        .iter()
+        .position(|n| matches!(n, Node::Element(p) if is_a(p, "p")))
+        .unwrap_or(tx.children.len());
+    let rebuilt: Vec<Node> = groups
+        .iter()
+        .enumerate()
+        .map(|(gi, group)| {
+            let template = existing
+                .get(gi)
+                .or(existing.last())
+                .cloned()
+                .unwrap_or_else(|| elem(ns::A, "p"));
+            Node::Element(rewrite_paragraph(template, group))
+        })
+        .collect();
+    tx.children
+        .retain(|n| !matches!(n, Node::Element(p) if is_a(p, "p")));
+    let at = first_p.min(tx.children.len());
+    tx.children.splice(at..at, rebuilt);
+}
+
+fn rewrite_paragraph(mut p: Element, group: &[&crate::edit::shapes::TextSegmentSnap]) -> Element {
+    let runs: Vec<usize> = p
         .children
         .iter()
         .enumerate()
         .filter_map(|(i, n)| match n {
-            Node::Element(p) if is_a(p, "p") => Some(i),
+            Node::Element(r) if is_content_run(r) => Some(i),
             _ => None,
         })
         .collect();
-    if paras.len() != groups.len() {
-        return false;
-    }
-    // (paragraph child index, run child index, new text) edits, validated before any write.
-    let mut edits: Vec<(usize, usize, String)> = Vec::new();
-    for (&pi, group) in paras.iter().zip(&groups) {
-        let Node::Element(p) = &tx.children[pi] else {
-            return false;
-        };
-        let runs: Vec<(usize, &Element)> = p
-            .children
+    let aligned = runs.len() == group.len()
+        && runs
             .iter()
-            .enumerate()
-            .filter_map(|(i, n)| match n {
-                Node::Element(r) if is_content_run(r) => Some((i, r)),
-                _ => None,
-            })
-            .collect();
-        if runs.is_empty() {
-            if group.iter().all(|s| s.text.is_empty()) {
-                continue;
-            }
-            return false;
-        }
-        if runs.len() != group.len() {
-            return false;
-        }
-        for ((ri, run), seg) in runs.iter().zip(group) {
-            if is_a(run, "br") != seg.is_line_break {
-                return false;
-            }
-            if !is_a(run, "br") && run_text(run) != seg.text {
-                edits.push((pi, *ri, seg.text.clone()));
-            }
-        }
-    }
-    for (pi, ri, text) in edits {
-        if let Node::Element(p) = &mut tx.children[pi] {
-            if let Node::Element(run) = &mut p.children[ri] {
-                if let Some(t) = child_mut(run, "t", ns::A) {
-                    set_text(t, &text);
+            .zip(group)
+            .all(|(&i, seg)| match &p.children[i] {
+                Node::Element(r) => is_a(r, "br") == seg.is_line_break,
+                Node::Text(_) => false,
+            });
+    if aligned {
+        for (&i, seg) in runs.iter().zip(group) {
+            if let Node::Element(r) = &mut p.children[i] {
+                if !is_a(r, "br") && run_text(r) != seg.text {
+                    if let Some(t) = child_mut(r, "t", ns::A) {
+                        set_text(t, &seg.text);
+                    }
                 }
             }
         }
+        return p;
     }
-    true
+    if runs.is_empty() && group.iter().all(|s| s.text.is_empty() && !s.is_line_break) {
+        return p;
+    }
+    let rpr_of = |want_br: bool, n: usize| -> Option<Element> {
+        let of_kind: Vec<&Element> = runs
+            .iter()
+            .filter_map(|&i| match &p.children[i] {
+                Node::Element(r) if is_a(r, "br") == want_br => Some(r),
+                _ => None,
+            })
+            .collect();
+        let other: Vec<&Element> = runs
+            .iter()
+            .filter_map(|&i| match &p.children[i] {
+                Node::Element(r) if is_a(r, "br") != want_br => Some(r),
+                _ => None,
+            })
+            .collect();
+        let src = of_kind
+            .get(n)
+            .or(of_kind.last())
+            .or(other.last())
+            .copied()?;
+        child_ref(src, "rPr", ns::A).cloned()
+    };
+    let (mut text_n, mut br_n) = (0usize, 0usize);
+    let mut fresh: Vec<Node> = Vec::new();
+    for seg in group {
+        if seg.is_line_break {
+            let mut br = elem(ns::A, "br");
+            if let Some(rpr) = rpr_of(true, br_n) {
+                br.children.push(Node::Element(rpr));
+            }
+            br_n += 1;
+            fresh.push(Node::Element(br));
+            continue;
+        }
+        let n = text_n;
+        text_n += 1;
+        if seg.text.is_empty() {
+            continue;
+        }
+        let mut r = elem(ns::A, "r");
+        if let Some(rpr) = rpr_of(false, n) {
+            r.children.push(Node::Element(rpr));
+        }
+        let mut t = elem(ns::A, "t");
+        set_text(&mut t, &seg.text);
+        r.children.push(Node::Element(t));
+        fresh.push(Node::Element(r));
+    }
+    let at = runs.first().copied().unwrap_or_else(|| {
+        p.children
+            .iter()
+            .position(|n| matches!(n, Node::Element(e) if is_a(e, "endParaRPr")))
+            .unwrap_or(p.children.len())
+    });
+    let mut kept: Vec<Node> = Vec::new();
+    for (i, n) in p.children.drain(..).enumerate() {
+        if i == at {
+            kept.append(&mut fresh);
+        }
+        if matches!(&n, Node::Element(e) if is_content_run(e)) {
+            continue;
+        }
+        kept.push(n);
+    }
+    kept.append(&mut fresh);
+    p.children = kept;
+    p
 }
 
 /// Apply the style edit to the first run with text (the style is that run's).

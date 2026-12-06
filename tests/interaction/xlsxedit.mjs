@@ -211,16 +211,33 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.click-then-type-lands-in-clicked-cell',
+		// Catches: keys typed right after a click being applied before the press's selection reached the worker, so the value lands in the PREVIOUS cell (silent wrong data).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const cells = [[1, 2, '111'], [2, 3, '222'], [3, 4, '333'], [1, 5, '444'], [2, 6, '555'], [3, 2, '666']];
+			const snap = async () => { const o = {}; for (let r = 1; r <= 8; r++) for (let c = 0; c <= 4; c++) o[`${c},${r}`] = await text(page, at(g, c, r)); return o; };
+			const before = await snap();
+			for (const [c, r, v] of cells) {
+				const p = at(g, c, r);
+				await page.mouse.click(p.x, p.y);
+				await page.keyboard.type(v); // no wait: a user types straight after the click
+				await page.keyboard.press('Enter');
+			}
+			const want = { ...before };
+			for (const [c, r, v] of cells) want[`${c},${r}`] = v;
+			let got;
+			await until(page, async () => { got = await snap(); return Object.keys(want).every((k) => got[k] === want[k]); }, 8000);
+			const bad = Object.keys(want).filter((k) => got[k] !== want[k]).map((k) => `col${k.split(',')[0]}/row${k.split(',')[1]}="${got[k]}" want "${want[k]}"`);
+			return bad.length ? `typed values landed in the wrong cell: ${bad.join('; ')}` : null;
+		},
+	},
+	{
 		id: 'xlsx.autosum-alt-equals-and-menu',
 		// Catches: Alt+= and the AutoSum menu doing nothing, summing past a blank, or needing two undos (issue #613).
 		fn: async (page) => {
 			const g = await settledGrid(page);
-			// State wait, not a sleep: the click must have moved the engine's selection before keys are typed, or under load they land in the previous cell.
-			const click = async (c, r) => {
-				const p = at(g, c, r), ref = `${String.fromCharCode(65 + c)}${r + 1}`;
-				await page.mouse.click(p.x, p.y);
-				if (!(await until(page, async () => (await selection(page)) === ref && (await nameBox(page)) === ref, 5000))) throw new Error(`click on ${ref} left selection "${await selection(page)}" / name box "${await nameBox(page)}"`);
-			};
+			const click = async (c, r) => { const p = at(g, c, r); await page.mouse.click(p.x, p.y); };
 			const put = async (c, r, v) => {
 				await click(c, r);
 				await page.keyboard.type(v);
@@ -1310,6 +1327,7 @@ export async function runXlsxEditChecks(browserNames) {
 					const page = await context.newPage(); if (process.env.XLSXEDIT_DEBUG) { page.on('console', (m) => console.log('console:', m.text())); page.on('pageerror', (e) => console.log('pageerror:', String(e).slice(0, 300))); }
 					let msg;
 					try {
+						if (process.env.XLSXEDIT_THROTTLE && name === 'chromium') await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.XLSXEDIT_THROTTLE) });
 						await openDemo(page, server.url, 'xlsx');
 						msg = await c.fn(page);
 					} catch (e) {

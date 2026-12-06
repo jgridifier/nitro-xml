@@ -8,8 +8,15 @@ const CSS = `
 .ox[data-notes] .stage>*:not(.over){min-height:0}
 .ox .stage>.nts{flex:none;min-width:0;display:flex;flex-direction:column;border-top:1px solid var(--bd);background:var(--bg)}
 .ox .stage>.nts[hidden]{display:none}
-.nts .ntr{flex:none;height:5px;margin-top:-3px;z-index:2;cursor:row-resize;touch-action:none;background:transparent}
-.nts .ntr:hover,.nts .ntr:focus-visible,.nts .ntr:active{background:var(--acc)}
+.nts .ntr{flex:none;display:flex;align-items:center;justify-content:center;height:9px;margin-top:-5px;z-index:2;cursor:row-resize;touch-action:none;outline:0}
+.nts .ntr::before{content:"";width:40px;height:3px;border-radius:2px;background:color-mix(in srgb,var(--fg) 32%,transparent);transition:background var(--nx-dur-1,100ms) linear}
+.nts .ntr:hover::before,.nts .ntr:active::before,.nts .ntr:focus-visible::before{background:var(--acc)}
+.nts .ntr:focus-visible{box-shadow:0 0 0 2px var(--acc)}
+.nts[data-anim=in]{animation:nts-in var(--nx-dur-3,200ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1))}
+.nts[data-anim=out]{animation:nts-out var(--nx-dur-3,200ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)) forwards}
+@keyframes nts-in{from{transform:translateY(100%)}}
+@keyframes nts-out{to{transform:translateY(100%)}}
+@media(prefers-reduced-motion:reduce){.nts[data-anim]{animation:none}.nts .ntr::before{transition:none}}
 .nts textarea{flex:1;min-height:0;box-sizing:border-box;width:100%;resize:none;border:0;outline:0;padding:8px 12px;background:var(--bg);color:var(--fg);font:13px/1.45 system-ui,sans-serif}
 .nts textarea:focus-visible{box-shadow:inset 0 0 0 2px var(--acc)}
 `;
@@ -34,7 +41,7 @@ export function attachNotes(o) {
   pane.setAttribute("role", "region");
   pane.setAttribute("aria-label", "Speaker notes");
   pane.innerHTML =
-    '<div class="ntr" role="separator" aria-orientation="horizontal" aria-label="Resize notes" aria-valuemin="60" tabindex="0"></div><textarea data-testid="notes-text" aria-label="Notes" placeholder="Click to add notes" spellcheck="true"></textarea>';
+    '<div class="ntr" role="separator" aria-orientation="horizontal" aria-label="Resize notes" aria-valuemin="60" aria-valuenow="130" tabindex="0"></div><textarea data-testid="notes-text" aria-label="Notes" placeholder="Click to add notes" spellcheck="true"></textarea>';
   pane.style.height = "130px";
   stage.append(pane);
   const grip = pane.querySelector(".ntr");
@@ -152,15 +159,29 @@ export function attachNotes(o) {
     setHeight(to);
   });
 
+  // The layout changes at once (so the slide refits once, not on every frame); the pane slides over it with a
+  // compositor-only transform. Closing keeps the room until the pane has slid out.
+  const slid = () => parseFloat(getComputedStyle(pane).animationDuration) > 0 && getComputedStyle(pane).animationName !== "none";
+  function park() {
+    pane.removeAttribute("data-anim");
+    if (open) return;
+    pane.hidden = true;
+    root.removeAttribute("data-notes");
+  }
+  pane.addEventListener("animationend", (e) => e.target === pane && park());
   function toggle(next = !open) {
     open = next;
-    pane.hidden = !open;
-    root.toggleAttribute("data-notes", open);
     button.setAttribute("aria-pressed", String(open));
     if (open) {
+      pane.hidden = false;
+      root.setAttribute("data-notes", "");
       setHeight(pane.getBoundingClientRect().height || 130);
+      pane.dataset.anim = "in";
+      if (!slid()) pane.removeAttribute("data-anim");
       guard(refresh());
     } else {
+      pane.dataset.anim = "out";
+      if (!slid()) park();
       guard(flush());
     }
   }

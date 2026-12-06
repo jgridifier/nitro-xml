@@ -137,10 +137,11 @@ ${
 ${o.format === "xlsx" ? `<span data-af-found role="status" hidden></span><span data-sel-stats hidden></span>` : ""}
 ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
 ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="status-notes" aria-pressed="false" disabled title="Show or hide the speaker notes pane">${svg("notes")}Notes</button>` : ""}
+${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><button type="button" class="ib" data-sv="normal" aria-pressed="true" aria-label="Normal view" title="Normal view">${svg("normalView")}</button><button type="button" class="ib" data-sv="sorter" aria-pressed="false" aria-label="Slide Sorter view" title="Slide Sorter view">${svg("sorter")}</button><button type="button" class="ib" data-sv="show" aria-label="Slide Show from current slide" title="Slide Show from current slide (Shift+F5)" disabled>${svg("slideShowCurrent")}</button></span><span class="vh" role="status" aria-live="polite" data-zlive></span>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
-<input type="range" min="10" max="400" step="10" value="100" aria-label="Zoom" />
+<input type="range" min="10" max="400" step="${o.format === "pptx" ? 1 : 10}" value="100" aria-label="Zoom" />
 <button type="button" class="ib" data-z="zoom-in" aria-label="Zoom in" title="Zoom in">${svg("zoomIn")}</button>
-<button type="button" class="zl" data-z="reset" aria-label="Reset zoom to 100%" title="Reset zoom to 100%">100%</button></span></div>`
+<button type="button" class="zl" data-z="reset" aria-label="Reset zoom to 100%" title="Reset zoom to 100%">100%</button>${o.format === "pptx" ? `<button type="button" class="ib" data-z="fit" data-fit aria-pressed="true" aria-label="Fit slide to window" title="Fit slide to window">${svg("fitPage")}</button>` : ""}</span></div>`
     : ""
 }
 </div>`;
@@ -174,6 +175,11 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
   const actNow = async (op, arg) => {
     const el = host();
     if (!el.shellAction) return;
+    // pptx zoom speaks true percent and zooms around the viewport centre (lazy/pptx-zoom.js).
+    if (o.format === "pptx" && /^zoom-(in|out|set|fit)$/.test(op)) {
+      if (pz) return op === "zoom-fit" ? pz.fit() : op === "zoom-set" ? pz.set(Number(arg)) : pz.step(op === "zoom-in" ? 1 : -1);
+      if (op === "zoom-fit") [op, arg] = ["zoom-set", "100"];
+    }
     // Docx zoom keeps the viewport centre fixed: content height scales with zoom, so the
     // centre's fractional position in the scroll height survives the repaint.
     const sc = el.localName === "nitro-docx" && op.startsWith("zoom-") ? el._r : null;
@@ -223,6 +229,15 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
   // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
+  let pz = null;
+  let pzLoad = null;
+  // pptx zoom: attached once the element has painted its desk (the shadow root is built after mount).
+  const pzTry = () => {
+    if (o.format !== "pptx" || !full || pzLoad || !o.el.shadowRoot?.querySelector(".dom")) return;
+    pzLoad = import("../pptx-zoom.js")
+      .then((m) => (pz = m.attachZoom({ el: o.el, root, relNow: () => parseInt(q(".z")?.textContent, 10) || 100, onChange: () => sync() })))
+      .catch((e) => (o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: zoom", e)));
+  };
   let notes = null;
   let notesLoad = null;
   const notesBtn = o.format === "pptx" && full ? $("[data-nts]") : null;
@@ -302,7 +317,8 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     // The Find & Replace dialog (find-replace.js) is find UI too: the Find toggle follows it.
     const findOpen = (!!q(".f") && !q(".f").hidden) || (!!q(".nx-fr") && !q(".nx-fr").hidden);
     const diagOpen = !!q(".d") && !q(".d").hidden;
-    const zoomTxt = (q(".z") || {}).textContent || "100%";
+    pzTry();
+    const zoomTxt = (pz && pz.text()) || (q(".z") || {}).textContent || "100%";
     const zoom = parseInt(zoomTxt, 10) || 100;
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
     const afOn = xg?.dataset.af === "1";
@@ -358,6 +374,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
         dis = dis || view === "sorter";
       } else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
       else if (it.v) on = it.v === view;
+      else if (it.fit) on = !!pz && pz.isFit();
       b.disabled = dis;
       if (it.p) b.setAttribute("aria-pressed", String(on));
       if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
@@ -376,8 +393,13 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     $("[data-pos]").textContent = tb.length ? `${app.unit} ${at + 1} of ${tb.length}` : "";
     $("[data-track]").textContent = o.el._tc ? "Track Changes: On" : "";
     $("[data-find]").textContent = findOpen ? (q(".fs") || {}).textContent || "" : "";
-    $(".sb input").value = zoom;
+    if (!pz || !$(".sb input").matches(":active")) $(".sb input").value = zoom;
     $(".sb .zl").textContent = zoomTxt;
+    if (pz) pz.paint();
+    for (const b of $$("[data-sv]")) {
+      if (b.dataset.sv === "show") b.disabled = !tb.length;
+      else b.setAttribute("aria-pressed", String(b.dataset.sv === view));
+    }
     const pane = $(".pl");
     // Until the strip lists its slides, the rail keeps the skeleton rows it mounted with so the stage never shifts.
     if (pane && (tb.length || !pane.querySelector(".sk"))) {
@@ -552,8 +574,9 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       const st = $(".sheets");
       return void st.scrollBy({ left: Number(t.dataset.sc) * st.clientWidth * 0.8, behavior: "smooth" });
     }
+    if (t.dataset.sv) return t.dataset.sv === "show" ? void o.el.startSlideShow({}).catch((x) => o.el._emitError(x)) : setView(t.dataset.sv);
     if (t.dataset.z) {
-      return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
+      return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z === "fit" ? "zoom-fit" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
     }
     if (t.dataset.t) {
       // On a collapsed ribbon a tab click opens the body as an overlay instead of pushing the document down.
@@ -962,7 +985,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     zt = setTimeout(() => {
       const v = pendingZoom;
       pendingZoom = null;
-      if (v != null) act("zoom-set", v);
+      if (v != null) pz ? pz.set(Number(v), true) : act("zoom-set", v);
     }, 60);
   };
   if (zr) {
@@ -971,7 +994,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       if (pendingZoom == null) queueZoom(zr.value);
     });
     zr.addEventListener("keydown", (e) => {
-      const step = Number(zr.step) || 10;
+      const step = o.format === "pptx" ? 10 : Number(zr.step) || 10;
       const min = Number(zr.min) || 0;
       const max = Number(zr.max) || 100;
       let next = Number(pendingZoom != null ? pendingZoom : zr.value);
@@ -1361,6 +1384,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       thumbSize && thumbSize.disconnect();
       thumbs && thumbs.stop();
       notes && notes.destroy();
+      pz && pz.destroy();
       removeEventListener("beforeunload", warn);
       document.removeEventListener("keydown", onRibbonEscape, true);
       document.removeEventListener("pointerdown", onRibbonPointer);

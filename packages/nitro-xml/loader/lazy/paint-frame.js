@@ -55,6 +55,8 @@ export async function paintFrame(doc, frame) {
           images: doc._images,
           nodes: doc._nodes,
         });
+    // An overlay-only frame leaves the grid nodes alone: tell what watches them for a new frame.
+    if (result.part) doc._root.dispatchEvent(new Event("nx-frame"));
     if (typeof doc._hlPaint === "function") doc._hlPaint();
     doc._queueLayout(layoutReqs, layoutCount || 0, frame.layoutGen);
     const needRefine =

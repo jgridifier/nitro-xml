@@ -1151,7 +1151,7 @@ export function attach(el) {
   };
 
   // Observe `.dom` replacements (scroll, zoom, edit, sheet switch) to keep overlay glued
-  const mo = new MutationObserver(() => {
+  const onFrame = () => {
     readGridMetrics();
     if (state.awaitFrame && !state.dragging && !suppressViewer) {
       state.awaitFrame = false;
@@ -1159,8 +1159,11 @@ export function attach(el) {
       if (state.ranges.length === 1) setLive(false);
     }
     paintOverlayNow();
-  });
+  };
+  const mo = new MutationObserver(onFrame);
   mo.observe(el._r, { childList: true });
+  // A frame that repaints only the overlay keeps the grid nodes, so `.dom` sees no change: it says so itself.
+  el._r.addEventListener("nx-frame", onFrame);
 
   // Observe `.chrome` patches so Name Box keeps normalized header/multi-range refs
   // Keys the viewer handles itself (Ctrl+Home, Ctrl+arrows, a commit that moves on, ...) change the engine's selection

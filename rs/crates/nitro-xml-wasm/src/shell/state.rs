@@ -104,6 +104,8 @@ pub struct ShellState {
     pub dirty_ui: bool,
     /// Ribbon/shell/tabs/find/overlay changed; formula-bar-only edits must not set this.
     pub dirty_chrome_rest: bool,
+    /// A JS frame (Office frame or embedded toolbar) hides the core ribbon: send its command state, not its markup.
+    pub frame_chrome: bool,
 }
 
 impl Default for ShellState {
@@ -126,6 +128,7 @@ impl Default for ShellState {
             last_copy: String::new(),
             dirty_ui: true,
             dirty_chrome_rest: true,
+            frame_chrome: false,
         }
     }
 }

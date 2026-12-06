@@ -7,6 +7,7 @@
 // outside the selection becomes the selection first, a target inside keeps it.
 import { openMenu, menuOpen } from "./ctxmenu.js";
 import { markEdited } from "./ribbon/dirty.js";
+import { cmdReader } from "./cmd-state.js";
 
 const MAX_ROW = 1_048_575;
 const MAX_COL = 16_383;
@@ -29,10 +30,9 @@ export function attach(el) {
   const fail = (err) => el._emitError(err);
   const sheet = () => (el.document && el.document._position && el.document._position.sheet) || 0;
 
-  const control = (id) => el._ch && el._ch.querySelector(`[data-a="cmd"][data-g="${id}"]`);
   const available = (id) => {
-    const c = control(id);
-    return !!c && !c.disabled && c.getAttribute("aria-disabled") !== "true";
+    const c = cmdReader(el._ch)(id);
+    return c.has && !c.dis;
   };
   const cmd = (label, id) => ({ label, id, disabled: !available(id), run: () => run(id) });
   // The ribbon's Copy button is the `copy` op (it also remembers the cells for an in-app Paste); every other row is a `cmd`.

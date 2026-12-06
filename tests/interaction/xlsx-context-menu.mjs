@@ -46,7 +46,7 @@ async function open(browser, base, denied) {
 	await page.waitForFunction(() => {
 		const el = document.querySelector('nitro-xlsx');
 		const sr = el && el.shadowRoot;
-		return !!(sr && el.document && el._nxSel && el._nxCtxMenu && el._ch && el._ch.querySelector('[data-g="cells.insert"]') && sr.querySelector('.xg-c'));
+		return !!(sr && el.document && el._nxSel && el._nxCtxMenu && el._ch && (el._ch.querySelector('[data-g="cells.insert"]') || (el._ch.querySelector('.nx-cs')?.dataset.cs || '').includes('cells.insert:')) && sr.querySelector('.xg-c'));
 	}, null, { timeout: 60_000 });
 	return page;
 }

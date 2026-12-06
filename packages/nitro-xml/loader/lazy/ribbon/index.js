@@ -19,6 +19,7 @@ import { attachThumbMenu } from "./thumb-menu.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
+import { cmdReader, ready } from "../cmd-state.js";
 import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
 
 const APPS = {
@@ -124,7 +125,7 @@ ${
     : ""
 }
 <div class="body" role="main" aria-label="${esc(app.name)} document">
-  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails" hidden><h2>Slides</h2><div class="pl" role="list"></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0" hidden></div>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><h2>Slides</h2><div class="pl" role="list"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div></div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
@@ -236,6 +237,8 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
   let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
 
   // ---- state mirrored from the Rust chrome ----
+  // Command state comes from the engine's chrome through `cmdReader`: a state map the engine sends while this frame
+  // owns the ribbon, so nothing here queries a hidden ribbon.
   const ch = () => o.el._ch;
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
@@ -314,6 +317,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       if (found.textContent !== t) found.textContent = t;
       found.hidden = !t;
     }
+    const rd = cmdReader(ch());
     for (const b of [...$$(".rbn .rb"), ...$$(".qat .ib")]) {
       const it = byKey.get(b.dataset.k);
       if (it.freeze) {
@@ -322,7 +326,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
         first.l = first.t = tb[at]?.dataset.vz === "1" ? "Unfreeze Panes" : "Freeze Panes";
         first.c = first.l === "Freeze Panes" ? "view.freeze-panes" : "view.unfreeze-panes";
       }
-      let dis = !ch();
+      let dis = !ready(ch());
       let on = false;
       if (it.n) {
         b.hidden = tb.length < 2;
@@ -331,15 +335,15 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
         // Mirror the Rust ribbon's own enabled state where it has a control for the command.
         // PowerPoint and Word hide a button the strip does not emit, so a dead command
         // cannot stay clickable after the editor drops it.
-        const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
+        const m = rd(it.c);
         dis =
           dis ||
-          !!(m && m.disabled) ||
+          m.dis ||
           (it.c === "sheet.delete" && tb.length < 2) ||
           (it.c === "data.filter-clear" && !afFiltered) ||
           (it.c === "data.filter-reapply" && !afOn);
-        b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
-        on = it.c === "data.filter" ? afOn : !!m && m.getAttribute("aria-pressed") === "true";
+        b.hidden = officeCommandHidden(o.format, ready(ch()), m.has);
+        on = it.c === "data.filter" ? afOn : m.on;
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
       } else if (it.rc) {
         const text = reviewCount === 1 ? "1 change" : `${reviewCount} changes`;
@@ -379,7 +383,8 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     $(".sb input").value = zoom;
     $(".sb .zl").textContent = zoomTxt;
     const pane = $(".pl");
-    if (pane) {
+    // Until the strip lists its slides, the rail keeps the skeleton rows it mounted with so the stage never shifts.
+    if (pane && (tb.length || !pane.querySelector(".sk"))) {
       const sig = tb.map((b) => b.dataset.g + b.textContent).join("|");
       if (pane.dataset.sig !== sig) {
         pane.dataset.sig = sig;
@@ -437,13 +442,10 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     }
   }
   o.el.addEventListener("nx-find-dialog", sync);
-  let watched = null;
   let watchedDom = null;
   let watchedXg = null;
-  // The chrome observer is main's: a chrome change re-syncs the ribbon. The grid observer only follows the
-  // AutoFilter attributes on `.xg-root`; a frame's DOM swap re-binds it but does not re-sync (that ran the whole
-  // ribbon sync on every key paint and delayed the paint that follows the chrome update).
-  const mo = new MutationObserver(sync);
+  // The grid observer only follows the AutoFilter attributes on `.xg-root`; a frame's DOM swap re-binds it but does
+  // not re-sync (that ran the whole ribbon sync on every key paint and delayed the paint that follows).
   const bindGrid = () => {
     const dom = o.el.shadowRoot?.querySelector(".dom");
     if (dom && watchedDom !== dom) {
@@ -462,15 +464,35 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     const rebound = bindGrid();
     if (rebound || recs.some((r) => r.type === "attributes")) sync();
   });
+  // The engine announces a chrome change (`nx-chrome`, after a full ribbon / shell / overlay patch; a formula-bar-only
+  // patch changes none of what sync reads) and the document announces its loads and first paint: no poll, no chrome
+  // observer. One microtask per burst, so a sync sees the grid frame that arrived with its chrome.
+  let queued = false;
   const watch = () => {
-    if (ch() && watched !== ch()) {
-      watched = ch();
-      mo.observe(watched, { childList: true });
-    }
     bindGrid();
     sync();
   };
-  const poll = setInterval(watch, 400);
+  const kick = () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      watch();
+    });
+  };
+  // While this frame owns the ribbon, the engine renders no ribbon of its own (only the command state read above).
+  // A document opened later gets the flag from `_fc` (element.js); one already open is told now.
+  const frameChrome = (on) => {
+    o.el._fc = on;
+    if (o.el._d && o.el.shellAction)
+      o.el.shellAction("ui", on ? "f" : "b").catch((e) => {
+        // A document swapped under the call is re-armed by its own open; anything else is real.
+        if (!/disposed/.test(String(e && e.message))) o.el._emitError && o.el._emitError(e);
+      });
+  };
+  if (full) frameChrome(true);
+  const WATCH_EVENTS = ["nx-chrome", "nitro-load", "nitro-parse-complete", "nitro-first-paint"];
+  for (const ev of WATCH_EVENTS) o.el.addEventListener(ev, kick);
   watch();
 
   if (o.format === "xlsx" && full) {
@@ -600,7 +622,11 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     const afOn = xg?.dataset.af === "1";
     const afFiltered = xg?.dataset.afFiltered === "1";
     // A mode item whose Rust control carries aria-pressed is a radio: the active mode shows a check.
-    const mode = (m) => (m.c && q(`[data-a="cmd"][data-g="${m.c}"]`)?.getAttribute("aria-pressed")) || null;
+    const rdm = cmdReader(ch());
+    const mode = (m) => {
+      const c = m.c && rdm(m.c);
+      return c && c.pr ? String(c.on) : null;
+    };
     dm.innerHTML = it.m
       .map((m) => {
         const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn);
@@ -1354,7 +1380,8 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     error: (m) => drop("error", m),
     ready: () => (over.hidden = true),
     destroy() {
-      clearInterval(poll);
+      for (const ev of WATCH_EVENTS) o.el.removeEventListener(ev, kick);
+      if (full) frameChrome(false);
       track && track.destroy();
       io && io.disconnect();
       thumbSize && thumbSize.disconnect();
@@ -1365,7 +1392,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       document.removeEventListener("pointerdown", onRibbonPointer);
       root._ctrlFCleanup && root._ctrlFCleanup();
       navController && navController.destroy();
-      mo.disconnect();
+      moGrid.disconnect();
       rv.disconnect();
       o.el._nxWcDetach && o.el._nxWcDetach();
       root.remove();

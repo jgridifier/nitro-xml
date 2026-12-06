@@ -323,18 +323,22 @@ fn apply_element(shape: &mut Element, el: &EditableElement) {
             el.stroke_dash.as_deref(),
         );
     }
+    // Text and run properties are rewritten only when the edit changed them; an untouched
+    // run keeps its `a:rPr` and `a:t` bytes.
+    let text_changed = el.text.is_some() && el.text != el.orig_text;
+    let style_changed = el.text_style != el.orig_text_style;
     let authored = el.text_style.as_ref().is_some_and(style_authored);
+    if text_changed {
+        write_text(shape, el);
+    }
     if el.text_painted {
-        // Format Painter: the style goes on every run below, so the first run's own rewrite
-        // (which would drop its language tag and hyperlink) only carries the text.
-        if el.text.is_some() {
-            update_text(shape, el.text.as_deref(), None);
-        }
         if let Some(style) = el.text_style.as_ref() {
             paint_runs(shape, style);
         }
-    } else if el.text.is_some() || authored {
-        update_text(shape, el.text.as_deref(), el.text_style.as_ref());
+    } else if style_changed && authored {
+        if let Some(style) = el.text_style.as_ref() {
+            style_first_run(shape, style, el.orig_text_style.as_ref());
+        }
     }
     apply_paragraph_align(shape, el);
     apply_paragraph_bullet(shape, el);
@@ -564,23 +568,150 @@ fn insert_before_line(sp_pr: &mut Element, node: Element) {
     }
 }
 
-fn update_text(shape: &mut Element, text: Option<&str>, style: Option<&TextStyleSnap>) -> bool {
-    if shape.local == "r" && shape.ns.as_deref() == Some(ns::A) && has_child(shape, "t", ns::A) {
-        if let Some(text) = text {
-            if let Some(t) = child_mut(shape, "t", ns::A) {
-                set_text(t, text);
+fn is_a(el: &Element, local: &str) -> bool {
+    el.ns.as_deref() == Some(ns::A) && el.local == local
+}
+
+fn is_content_run(el: &Element) -> bool {
+    is_a(el, "r") || is_a(el, "fld") || is_a(el, "br")
+}
+
+fn run_text(run: &Element) -> String {
+    let Some(t) = child_ref(run, "t", ns::A) else {
+        return String::new();
+    };
+    t.children
+        .iter()
+        .filter_map(|n| match n {
+            Node::Text(s) => Some(s.as_str()),
+            Node::Element(_) => None,
+        })
+        .collect()
+}
+
+/// Segments that stand for a paragraph break (the parser emits one `\n` segment between paragraphs).
+fn is_separator(seg: &crate::edit::shapes::TextSegmentSnap) -> bool {
+    seg.is_paragraph_break || (seg.text == "\n" && !seg.is_line_break)
+}
+
+/// Write the edited text into the shape's `p:txBody`.
+///
+/// When the segments line up with the file's runs one to one, only the runs whose text
+/// changed are rewritten and every sibling run keeps its bytes. Otherwise the whole text
+/// goes in the first run and the other runs are dropped, so no text is left duplicated.
+fn write_text(shape: &mut Element, el: &EditableElement) {
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    if write_text_by_run(tx, &el.text_segments) {
+        return;
+    }
+    let Some(text) = el.text.as_deref() else {
+        return;
+    };
+    let mut placed = false;
+    for node in &mut tx.children {
+        let Node::Element(p) = node else { continue };
+        if !is_a(p, "p") {
+            continue;
+        }
+        p.children.retain_mut(|n| {
+            let Node::Element(run) = n else { return true };
+            if !is_content_run(run) {
+                return true;
+            }
+            if !placed && is_a(run, "r") {
+                if let Some(t) = child_mut(run, "t", ns::A) {
+                    set_text(t, text);
+                    placed = true;
+                    return true;
+                }
+            }
+            false
+        });
+    }
+}
+
+/// Per-run text rewrite. Returns false, touching nothing, when segments and runs do not align.
+fn write_text_by_run(tx: &mut Element, segments: &[crate::edit::shapes::TextSegmentSnap]) -> bool {
+    let mut groups: Vec<Vec<&crate::edit::shapes::TextSegmentSnap>> = vec![Vec::new()];
+    for seg in segments {
+        if is_separator(seg) {
+            groups.push(Vec::new());
+        } else if let Some(last) = groups.last_mut() {
+            last.push(seg);
+        }
+    }
+    let paras: Vec<usize> = tx
+        .children
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| match n {
+            Node::Element(p) if is_a(p, "p") => Some(i),
+            _ => None,
+        })
+        .collect();
+    if paras.len() != groups.len() {
+        return false;
+    }
+    // (paragraph child index, run child index, new text) edits, validated before any write.
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    for (&pi, group) in paras.iter().zip(&groups) {
+        let Node::Element(p) = &tx.children[pi] else {
+            return false;
+        };
+        let runs: Vec<(usize, &Element)> = p
+            .children
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| match n {
+                Node::Element(r) if is_content_run(r) => Some((i, r)),
+                _ => None,
+            })
+            .collect();
+        if runs.is_empty() {
+            if group.iter().all(|s| s.text.is_empty()) {
+                continue;
+            }
+            return false;
+        }
+        if runs.len() != group.len() {
+            return false;
+        }
+        for ((ri, run), seg) in runs.iter().zip(group) {
+            if is_a(run, "br") != seg.is_line_break {
+                return false;
+            }
+            if !is_a(run, "br") && run_text(run) != seg.text {
+                edits.push((pi, *ri, seg.text.clone()));
             }
         }
-        if let Some(style) = style {
-            if style_authored(style) {
-                upsert_rpr(shape, style);
+    }
+    for (pi, ri, text) in edits {
+        if let Node::Element(p) = &mut tx.children[pi] {
+            if let Node::Element(run) = &mut p.children[ri] {
+                if let Some(t) = child_mut(run, "t", ns::A) {
+                    set_text(t, &text);
+                }
             }
         }
+    }
+    true
+}
+
+/// Apply the style edit to the first run with text (the style is that run's).
+fn style_first_run(
+    node: &mut Element,
+    style: &TextStyleSnap,
+    orig: Option<&TextStyleSnap>,
+) -> bool {
+    if is_a(node, "r") && has_child(node, "t", ns::A) {
+        upsert_rpr(node, style, orig);
         return true;
     }
-    for child in &mut shape.children {
+    for child in &mut node.children {
         if let Node::Element(el) = child {
-            if update_text(el, text, style) {
+            if style_first_run(el, style, orig) {
                 return true;
             }
         }
@@ -680,103 +811,130 @@ fn style_authored(style: &TextStyleSnap) -> bool {
         || style.color.is_some()
 }
 
-fn upsert_rpr(run: &mut Element, style: &TextStyleSnap) {
-    let previous_u = child_ref(run, "rPr", ns::A)
-        .and_then(|rpr| attr(rpr, "u"))
-        .map(str::to_owned);
-    let previous_strike = child_ref(run, "rPr", ns::A)
-        .and_then(|rpr| attr(rpr, "strike"))
-        .map(str::to_owned);
-    let previous_cap = child_ref(run, "rPr", ns::A)
-        .and_then(|rpr| attr(rpr, "cap"))
-        .map(str::to_owned);
-    let previous_baseline = child_ref(run, "rPr", ns::A)
-        .and_then(|rpr| attr(rpr, "baseline"))
-        .map(str::to_owned);
-    let previous_latin = child_ref(run, "rPr", ns::A)
-        .and_then(|rpr| child_ref(rpr, "latin", ns::A))
-        .cloned();
-    let previous_fill = child_ref(run, "rPr", ns::A)
-        .and_then(|rpr| child_ref(rpr, "solidFill", ns::A))
-        .cloned();
-    remove_children(run, ns::A, &["rPr"]);
-    let mut rpr = elem(ns::A, "rPr");
-    if let Some(size) = style.font_size {
-        // CSS px → hundredths of a point. `Math.round(fontSize * (72/96) * 100)`.
-        let sz = (size * (72.0 / 96.0) * 100.0).round() as i64;
-        set_attr(&mut rpr, "sz", &sz.to_string());
+/// Position of a child of `a:rPr` in the CT_TextCharacterProperties sequence.
+fn rpr_child_rank(el: &Element) -> u8 {
+    if el.ns.as_deref() != Some(ns::A) {
+        return 12;
     }
-    if style.bold {
-        set_attr(&mut rpr, "b", "1");
+    match el.local.as_str() {
+        "ln" => 0,
+        "noFill" | "solidFill" | "gradFill" | "blipFill" | "pattFill" | "grpFill" => 1,
+        "effectLst" | "effectDag" => 2,
+        "highlight" => 3,
+        "uLnTx" | "uLn" => 4,
+        "uFillTx" | "uFill" => 5,
+        "latin" => 6,
+        "ea" => 7,
+        "cs" => 8,
+        "sym" => 9,
+        "hlinkClick" => 10,
+        "hlinkMouseOver" => 11,
+        "rtl" => 12,
+        "extLst" => 13,
+        _ => 12,
     }
-    if style.italic {
-        set_attr(&mut rpr, "i", "1");
+}
+
+fn set_rpr_child(rpr: &mut Element, replaces: &[&str], node: Element) {
+    remove_children(rpr, ns::A, replaces);
+    rpr.children.push(Node::Element(node));
+    rpr.children.sort_by_key(|n| match n {
+        Node::Element(e) => rpr_child_rank(e),
+        Node::Text(_) => 0,
+    });
+}
+
+/// Apply the style fields that differ from `orig` onto the run's existing `a:rPr` in place.
+/// Attributes and children the edit did not touch (`lang`, `dirty`, `kern`, `spc`, `ln`,
+/// `hlinkClick`, ...) stay as authored. A run with no `a:rPr` gets one.
+fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleSnap>) {
+    let base = orig.cloned().unwrap_or_default();
+    if child_index(run, "rPr", ns::A).is_none() {
+        let at = run
+            .children
+            .iter()
+            .position(|c| matches!(c, Node::Element(el) if is_a(el, "t")))
+            .unwrap_or(0);
+        run.children.insert(at, Node::Element(elem(ns::A, "rPr")));
     }
-    match style.underline {
-        Some(true) => set_attr(&mut rpr, "u", "sng"),
-        Some(false) => {}
-        None => {
-            if let Some(u) = previous_u {
-                set_attr(&mut rpr, "u", &u);
+    let Some(rpr) = child_mut(run, "rPr", ns::A) else {
+        return;
+    };
+    if style.font_size != base.font_size {
+        match style.font_size {
+            // CSS px -> hundredths of a point. `Math.round(fontSize * (72/96) * 100)`.
+            Some(size) => {
+                let sz = (size * (72.0 / 96.0) * 100.0).round() as i64;
+                set_attr(rpr, "sz", &sz.to_string());
             }
+            None => remove_attr(rpr, "sz"),
+        }
+    }
+    if style.bold != base.bold {
+        set_attr(rpr, "b", if style.bold { "1" } else { "0" });
+    }
+    if style.italic != base.italic {
+        set_attr(rpr, "i", if style.italic { "1" } else { "0" });
+    }
+    if style.underline != base.underline {
+        match style.underline {
+            Some(true) => set_attr(rpr, "u", "sng"),
+            Some(false) => remove_attr(rpr, "u"),
+            None => {}
         }
     }
     // One `@strike`. Double strikethrough wins when both are authored on;
     // either `Some(false)` drops the attribute unless the other flag is `Some(true)`.
-    match (style.double_strike, style.strike) {
-        (Some(true), _) => set_attr(&mut rpr, "strike", "dblStrike"),
-        (_, Some(true)) => set_attr(&mut rpr, "strike", "sngStrike"),
-        (Some(false), _) | (_, Some(false)) => {}
-        (None, None) => {
-            if let Some(strike) = previous_strike {
-                set_attr(&mut rpr, "strike", &strike);
-            }
+    if (style.double_strike, style.strike) != (base.double_strike, base.strike) {
+        match (style.double_strike, style.strike) {
+            (Some(true), _) => set_attr(rpr, "strike", "dblStrike"),
+            (_, Some(true)) => set_attr(rpr, "strike", "sngStrike"),
+            (Some(false), _) | (_, Some(false)) => remove_attr(rpr, "strike"),
+            (None, None) => {}
         }
     }
-    // One `@cap`. All caps wins when both are authored on; either `Some(false)`
-    // drops the attribute unless the other flag is `Some(true)`.
-    match (style.all_caps, style.small_caps) {
-        (Some(true), _) => set_attr(&mut rpr, "cap", "all"),
-        (_, Some(true)) => set_attr(&mut rpr, "cap", "small"),
-        (Some(false), _) | (_, Some(false)) => {}
-        (None, None) => {
-            if let Some(cap) = previous_cap {
-                set_attr(&mut rpr, "cap", &cap);
-            }
+    // One `@cap`. All caps wins when both are authored on.
+    if (style.all_caps, style.small_caps) != (base.all_caps, base.small_caps) {
+        match (style.all_caps, style.small_caps) {
+            (Some(true), _) => set_attr(rpr, "cap", "all"),
+            (_, Some(true)) => set_attr(rpr, "cap", "small"),
+            (Some(false), _) | (_, Some(false)) => remove_attr(rpr, "cap"),
+            (None, None) => {}
         }
     }
-    match style.baseline {
-        Some(0) => {}
-        Some(n) => set_attr(&mut rpr, "baseline", &n.to_string()),
-        None => {
-            if let Some(baseline) = previous_baseline {
-                set_attr(&mut rpr, "baseline", &baseline);
-            }
+    if style.baseline != base.baseline {
+        match style.baseline {
+            Some(0) => remove_attr(rpr, "baseline"),
+            Some(n) => set_attr(rpr, "baseline", &n.to_string()),
+            None => {}
         }
     }
-    if let Some(face) = style.typeface.as_deref().filter(|s| !s.is_empty()) {
-        let mut latin = elem(ns::A, "latin");
-        set_attr(&mut latin, "typeface", face);
-        rpr.children.push(Node::Element(latin));
-    } else if let Some(latin) = previous_latin {
-        rpr.children.push(Node::Element(latin));
+    if style.color != base.color {
+        if let Some(color) = style.color.as_deref() {
+            let mut fill = elem(ns::A, "solidFill");
+            let mut clr = elem(ns::A, "srgbClr");
+            set_attr(&mut clr, "val", &hex_val(color));
+            fill.children.push(Node::Element(clr));
+            set_rpr_child(
+                rpr,
+                &[
+                    "noFill",
+                    "solidFill",
+                    "gradFill",
+                    "blipFill",
+                    "pattFill",
+                    "grpFill",
+                ],
+                fill,
+            );
+        }
     }
-    if let Some(color) = style.color.as_deref() {
-        let mut fill = elem(ns::A, "solidFill");
-        let mut clr = elem(ns::A, "srgbClr");
-        set_attr(&mut clr, "val", &hex_val(color));
-        fill.children.push(Node::Element(clr));
-        rpr.children.push(Node::Element(fill));
-    } else if let Some(fill) = previous_fill {
-        rpr.children.push(Node::Element(fill));
-    }
-    let at = run.children.iter().position(|c| match c {
-        Node::Element(el) => el.local == "t" && el.ns.as_deref() == Some(ns::A),
-        _ => false,
-    });
-    match at {
-        Some(i) => run.children.insert(i, Node::Element(rpr)),
-        None => run.children.insert(0, Node::Element(rpr)),
+    if style.typeface != base.typeface {
+        if let Some(face) = style.typeface.as_deref().filter(|s| !s.is_empty()) {
+            let mut latin = elem(ns::A, "latin");
+            set_attr(&mut latin, "typeface", face);
+            set_rpr_child(rpr, &["latin"], latin);
+        }
     }
 }
 

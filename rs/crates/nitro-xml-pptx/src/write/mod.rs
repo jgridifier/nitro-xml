@@ -1309,7 +1309,7 @@ mod tests {
   </p:spTree></p:cSld>
 </p:sld>"#;
 
-    fn package_with_slide(slide: &[u8]) -> Vec<u8> {
+    pub(super) fn package_with_slide(slide: &[u8]) -> Vec<u8> {
         use std::io::{Cursor, Write};
         let pres = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
@@ -1742,5 +1742,149 @@ mod tests {
             .set_shape_text(0, Some(&id), None, "kept")
             .expect("text");
         assert!(!editor.discard_empty_text_box(&id).expect("discard"));
+    }
+}
+
+#[cfg(test)]
+mod rpr_save_tests {
+    use super::tests::package_with_slide;
+    use super::*;
+    use crate::edit::host::{GeometryPatch, PptxHost, TextStylePatch};
+
+    const RUNS_SLIDE: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="10000" y="20000"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="4000" b="1" i="1" kern="1200" spc="20" dirty="0"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:latin typeface="Calibri"/><a:hlinkClick r:id="rId9"/></a:rPr><a:t>Alpha </a:t></a:r><a:r><a:rPr lang="fr-FR" sz="2000" cap="small"><a:ln w="9525"><a:noFill/></a:ln><a:latin typeface="Arial"/></a:rPr><a:t>beta</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
+
+    fn saved_slide(host: &PptxHost, bytes: &[u8]) -> String {
+        let out = save_pptx(host, bytes).expect("save");
+        let mut pkg = Package::open(&out).expect("reopen");
+        pkg.text("ppt/slides/slide1.xml")
+            .expect("read")
+            .expect("slide1")
+            .to_owned()
+    }
+
+    fn rprs(xml: &str) -> Vec<String> {
+        xml.split("<a:rPr")
+            .skip(1)
+            .map(|rest| {
+                let end = rest.find("</a:rPr>").expect("rPr end");
+                rest[..end].to_owned()
+            })
+            .collect()
+    }
+
+    fn assert_run_props_untouched(rpr: &str, attrs: &[&str]) {
+        for a in attrs {
+            assert!(rpr.contains(a), "lost {a} in <a:rPr{rpr}");
+        }
+    }
+
+    #[test]
+    fn geometry_edit_keeps_every_run_property() {
+        // Catches: a geometry-only save rebuilding a:rPr from the editor model, dropping b/i/lang/kern/spc/dirty/hlinkClick and putting a:latin before a:solidFill.
+        let bytes = package_with_slide(RUNS_SLIDE);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.patch_geometry(
+            0,
+            None,
+            Some(0),
+            GeometryPatch {
+                x: Some(50.0),
+                rotation: Some(15.0),
+                ..GeometryPatch::default()
+            },
+        )
+        .expect("geometry");
+        let xml = saved_slide(&host, &bytes);
+        let props = rprs(&xml);
+        assert_eq!(props.len(), 2, "{xml}");
+        assert_run_props_untouched(
+            &props[0],
+            &[
+                "b=\"1\"",
+                "i=\"1\"",
+                "lang=\"en-US\"",
+                "kern=\"1200\"",
+                "spc=\"20\"",
+                "dirty=\"0\"",
+                "sz=\"4000\"",
+            ],
+        );
+        let fill = props[0].find("<a:solidFill>").expect("solidFill");
+        let latin = props[0].find("<a:latin").expect("latin");
+        let link = props[0].find("<a:hlinkClick").expect("hlinkClick");
+        assert!(fill < latin && latin < link, "{}", props[0]);
+        assert_run_props_untouched(
+            &props[1],
+            &["cap=\"small\"", "lang=\"fr-FR\"", "sz=\"2000\""],
+        );
+        assert!(
+            props[1].find("<a:ln").expect("ln") < props[1].find("<a:latin").expect("latin"),
+            "{}",
+            props[1]
+        );
+        assert_eq!(xml.matches("Alpha ").count(), 1, "{xml}");
+        assert_eq!(xml.matches("beta").count(), 1, "{xml}");
+    }
+
+    #[test]
+    fn color_edit_changes_only_the_fill_and_keeps_schema_order() {
+        // Catches: a style edit rebuilding a:rPr so the untouched b, i, lang, kern and hyperlink are lost, or a new fill landing after a:latin.
+        let bytes = package_with_slide(RUNS_SLIDE);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.set_text_style(
+            0,
+            None,
+            Some(0),
+            TextStylePatch {
+                color: Some("#112233"),
+                ..TextStylePatch::default()
+            },
+        )
+        .expect("color");
+        let xml = saved_slide(&host, &bytes);
+        let props = rprs(&xml);
+        assert!(
+            props[0].contains("112233") && !props[0].contains("FFFFFF"),
+            "{}",
+            props[0]
+        );
+        assert_run_props_untouched(
+            &props[0],
+            &[
+                "b=\"1\"",
+                "i=\"1\"",
+                "lang=\"en-US\"",
+                "kern=\"1200\"",
+                "<a:hlinkClick",
+            ],
+        );
+        assert!(
+            props[0].find("<a:solidFill>") < props[0].find("<a:latin"),
+            "{}",
+            props[0]
+        );
+        assert!(
+            props[1].contains("cap=\"small\"") && props[1].contains("Arial"),
+            "{}",
+            props[1]
+        );
+    }
+
+    #[test]
+    fn text_edit_of_one_run_leaves_the_sibling_run_untouched() {
+        // Catches: a text edit writing the whole shape text into the first run, duplicating the second run's text and rewriting both a:rPr.
+        let bytes = package_with_slide(RUNS_SLIDE);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.set_shape_text(0, None, Some(0), "Alpha gamma")
+            .expect("text");
+        let xml = saved_slide(&host, &bytes);
+        assert_eq!(xml.matches("<a:r>").count(), 2, "{xml}");
+        assert!(xml.contains("<a:t>Alpha </a:t>"), "{xml}");
+        assert!(xml.contains("<a:t>gamma</a:t>"), "{xml}");
+        assert!(!xml.contains("beta"), "{xml}");
+        let props = rprs(&xml);
+        assert_run_props_untouched(&props[0], &["b=\"1\"", "kern=\"1200\"", "<a:hlinkClick"]);
+        assert_run_props_untouched(&props[1], &["cap=\"small\"", "lang=\"fr-FR\""]);
     }
 }

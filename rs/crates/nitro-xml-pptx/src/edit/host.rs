@@ -226,6 +226,14 @@ pub struct EditableElement {
     /// every run, not just the first, and drops the run properties it replaces (#589).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_painted: bool,
+    /// `text` as parsed from the package. Save rewrites a run's text only when `text` differs
+    /// from this; `None` (a shape authored this session) counts as changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_text: Option<String>,
+    /// `text_style` as parsed from the package. Save touches a run's `a:rPr` only for the
+    /// style fields that differ from this, so an untouched run keeps its original bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_text_style: Option<TextStyleSnap>,
     /// Parsed `a:tbl`. Omitted from the snapshot when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableModel>,
@@ -284,6 +292,8 @@ impl EditableElement {
             clone_xml: false,
             copy_group: None,
             text_painted: false,
+            orig_text: None,
+            orig_text_style: None,
             table: None,
             table_authored: false,
             image_png: None,
@@ -510,6 +520,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
     } else {
         None
     };
+    let text_style_orig = text_style.clone();
     let text_segments = if let Some(editor) = editor.filter(|e| !e.segments.is_empty()) {
         editor.segments.clone()
     } else {
@@ -562,6 +573,8 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         clone_xml: false,
         copy_group: None,
         text_painted: false,
+        orig_text: el.text.clone(),
+        orig_text_style: text_style_orig,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image_png: None,

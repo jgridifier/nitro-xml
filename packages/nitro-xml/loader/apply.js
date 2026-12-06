@@ -12,7 +12,6 @@ SetText: 8,
 SetStyle: 9,
 SetInnerMarkup: 10,
 PlaceBox: 11,
-Overlay: 12,
 });
 export function applyCommandBuffer(bytes, target) {
 const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -20,8 +19,7 @@ const nodes = target.nodes || (target.nodes = new Map());
 const images = target.images || (target.images = new Map());
 const ctx = target.canvas || null;
 const root = target.root || null;
-// A frame led by Overlay repaints only what follows it (selection, headers); the grid already on the page stays.
-const part = bytes[0] === Op.Overlay;
+const part = bytes[0] === 12;
 if (root && !part) { root.replaceChildren(); nodes.clear(); nodes.ov = null; }
 let i = 0;
 let ops = 0;
@@ -185,16 +183,13 @@ while (tpl.firstChild) parent.appendChild(tpl.firstChild);
 ops++;
 break;
 }
-case Op.Overlay: {
+case 12:
 for (const id of nodes.ov || []) {
-const n = nodes.get(id);
-if (n) n.remove();
+nodes.get(id)?.remove();
 nodes.delete(id);
 }
 nodes.ov = [];
-ops++;
 break;
-}
 case Op.PlaceBox: {
 if (!need(20)) return { ops, error: "truncated PlaceBox" };
 const id = view.getUint32(i, true);

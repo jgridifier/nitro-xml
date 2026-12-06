@@ -141,9 +141,11 @@ mac: !!mac,
 try { return JSON.parse(msg.result || "{}"); } catch { return {}; }
 }
 async save() {
-const bytes = (await this._request("saved", () => {
+let r = await this._request("saved", () => {
 this._worker.postMessage({ type: "save" });
-})).bytes;
+});
+if (r.rp || r.rs) r = await (await import("./lazy/save-settled.js")).settle(this, r);
+const bytes = r.bytes;
 if (this._journal && bytes) this._journal.markSave(bytes);
 return bytes;
 }

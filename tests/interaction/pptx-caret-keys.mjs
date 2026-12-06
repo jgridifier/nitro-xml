@@ -42,6 +42,19 @@ const pw = await import(pathToFileURL(join(ROOT, 'parity/visual/node_modules/pla
 const browser = await pw.chromium.launch();
 const failures = [];
 const check = (ok, msg) => ok || failures.push(msg);
+// Ready once the title's first run is laid out (a double-click on it lands on the word).
+const titleReady = () => {
+	const sr = document.querySelector('nitro-pptx').shadowRoot;
+	for (const s of sr.querySelectorAll('.pptxv-para span')) {
+		if (s.firstChild && s.firstChild.data && s.firstChild.data.startsWith('Nitro')) {
+			const r = document.createRange();
+			r.selectNodeContents(s);
+			return r.getBoundingClientRect().width > 0;
+		}
+	}
+	return false;
+};
+const TITLE_WAIT_MS = 10_000;
 
 try {
 	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -50,7 +63,7 @@ try {
 		const e = document.querySelector('nitro-pptx');
 		return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('[aria-roledescription=slide]');
 	}, null, { timeout: 60_000 });
-	await page.waitForTimeout(400);
+	await page.waitForFunction(titleReady, null, { timeout: 60_000 });
 	const slideRect = () =>
 		page.evaluate(() => {
 			const s = document.querySelector('nitro-pptx').shadowRoot.querySelector('[aria-roledescription=slide]');
@@ -71,6 +84,15 @@ try {
 			const m = /<a:t>([^<]*)<\/a:t>/.exec(x);
 			return m ? m[1] : '';
 		});
+	// Poll the saved model's title until it equals `want` or TITLE_WAIT_MS passes; returns the last value seen.
+	const waitForTitle = async (want) => {
+		const end = Date.now() + TITLE_WAIT_MS;
+		for (;;) {
+			const got = await titleText();
+			if (got === want || Date.now() >= end) return got;
+			await new Promise((r) => setTimeout(r, 50));
+		}
+	};
 	const dblclickTitleWord = async () => {
 		const box = await page.evaluate(() => {
 			for (const s of document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para span')) {
@@ -86,7 +108,8 @@ try {
 		});
 		if (!box) throw new Error('title span "Nitro" not found');
 		await page.mouse.dblclick(box.x, box.y);
-		await page.waitForTimeout(300);
+		// The word highlight is drawn synchronously on double-click; wait for it rather than a clock.
+		await page.waitForFunction(() => !!document.querySelector('nitro-pptx').shadowRoot.querySelector('.nxph-r'), null, { timeout: 10_000 });
 	};
 	const fresh = async () => {
 		await page.goto(`${base}/pptx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
@@ -94,7 +117,7 @@ try {
 			const e = document.querySelector('nitro-pptx');
 			return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('.pptxv-para span');
 		}, null, { timeout: 60_000 });
-		await page.waitForTimeout(400);
+		await page.waitForFunction(titleReady, null, { timeout: 60_000 });
 	};
 	await fresh();
 	const original = await titleText();
@@ -113,9 +136,8 @@ try {
 		await dblclickTitleWord();
 		await page.keyboard.press(key);
 		await page.keyboard.type('Q');
-		await page.waitForTimeout(300);
-		const got = await titleText();
-		check(got === want, `${key} then Q: want ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+		const got = await waitForTitle(want);
+		check(got === want, `${key} then Q: want ${JSON.stringify(want)}, got ${JSON.stringify(got)} (last seen, waited up to ${TITLE_WAIT_MS} ms)`);
 		await shot(`caret-${key.replace('+', '-')}.png`);
 	}
 
@@ -124,16 +146,14 @@ try {
 	await dblclickTitleWord();
 	await page.keyboard.press('End');
 	await page.keyboard.type(' rocks', { delay: 0 });
-	await page.waitForTimeout(500);
-	const fast = await titleText();
-	check(fast === 'Nitro XML rocks', `fast typing after End: want "Nitro XML rocks", got ${JSON.stringify(fast)}`);
+	const fast = await waitForTitle('Nitro XML rocks');
+	check(fast === 'Nitro XML rocks', `fast typing after End: want "Nitro XML rocks", got ${JSON.stringify(fast)} (last seen, waited up to ${TITLE_WAIT_MS} ms)`);
 
 	await fresh();
 	await dblclickTitleWord();
 	await page.keyboard.type('abcdef', { delay: 0 });
-	await page.waitForTimeout(500);
-	const over = await titleText();
-	check(over === 'abcdef XML', `fast typing over selection: want "abcdef XML", got ${JSON.stringify(over)}`);
+	const over = await waitForTitle('abcdef XML');
+	check(over === 'abcdef XML', `fast typing over selection: want "abcdef XML", got ${JSON.stringify(over)} (last seen, waited up to ${TITLE_WAIT_MS} ms)`);
 } finally {
 	await browser.close();
 	server.close();

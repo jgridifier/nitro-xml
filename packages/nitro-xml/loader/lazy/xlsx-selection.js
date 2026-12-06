@@ -134,6 +134,11 @@ export function attach(el) {
   const sr = el.shadowRoot;
   // The grid draws `.xg-edit` in the same pass as the editor state; the formula-bar `.xfb-editing` class arrives with a later chrome patch.
   const isEditing = () => !!sr.querySelector(".xg-edit, .xfb-editing");
+  // A press leaves the editor to the engine only while a cell is genuinely being edited. `.xfb-editing` lags the commit
+  // (it arrives with a later chrome patch), and an Enter/Tab whose reply is still in flight is already closing the
+  // editor, so neither may make the next press look like a press inside an open editor.
+  const gridEditorMounted = () => !!sr.querySelector(".xg-edit");
+  const editorOpen = () => state.commitsInFlight === 0 && (state.opensInFlight > 0 || gridEditorMounted());
   const v = sr && sr.querySelector(".v");
   if (!sr || !v) return;
 
@@ -192,6 +197,9 @@ export function attach(el) {
     lastDoc: null,
     syncSeq: 0,
     syncPending: Promise.resolve(),
+    localGen: 0, // bumped by every local selection change (press, key, explicit select); an engine answer that predates it is stale
+    opensInFlight: 0, // text / F2 editor keys sent whose reply has not landed: they may be opening the editor right now
+    commitsInFlight: 0, // Enter/Tab editor keys sent whose reply has not landed: the editor is closing, not open
     live: false, // overlay outline replaces the native one until the worker frame catches up
     awaitFrame: false,
   };
@@ -210,8 +218,20 @@ export function attach(el) {
     if (typeof d.editorKey === "function") {
       const origKey = d.editorKey.bind(d);
       d.editorKey = async (ev, mac) => {
-        const res = await origKey(ev, mac);
-        if (res && res.handled && res.selection) {
+        const gen = state.localGen;
+        const commit = (ev.key === "Enter" || ev.key === "Tab") && (isEditing() || state.opensInFlight > 0);
+        const opens = ev.key === "F2" || (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey);
+        if (commit) state.commitsInFlight++;
+        if (opens) state.opensInFlight++;
+        let res;
+        try {
+          res = await origKey(ev, mac);
+        } finally {
+          if (commit) state.commitsInFlight--;
+          if (opens) state.opensInFlight--;
+        }
+        // A press or key made after this one was sent already chose the selection; the engine's answer predates it.
+        if (res && res.handled && res.selection && gen === state.localGen) {
           adoptSingleOrMultiRef(res.selection);
           schedulePaint();
         }
@@ -766,6 +786,7 @@ export function attach(el) {
     const doc = el.document;
     if (!doc || !doc._worker || typeof doc._request !== "function") return;
     const seq = ++state.syncSeq;
+    state.localGen++;
     const last = state.ranges[state.ranges.length - 1];
     const ref = rangeRef(last);
     const run = async () => {
@@ -790,7 +811,8 @@ export function attach(el) {
   v.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !el.document) return;
     wrapDoc(el.document);
-    if (isEditing()) return;
+    if (window.__nxTraceOn) (window.__nxTrace ||= []).push({ k: "loader.pointerdown", t: Math.round(performance.now()), editorOpen: editorOpen(), mounted: gridEditorMounted(), opens: state.opensInFlight, commits: state.commitsInFlight });
+    if (editorOpen()) return;
     // Drawing objects and overlay widgets (the validation ▾ and its list) take their own clicks.
     if (e.target && e.target.closest && e.target.closest(".xg-obj,[data-nx-ui]")) return;
     readGridMetrics();
@@ -798,6 +820,7 @@ export function attach(el) {
     if (!h) return;
     if (hitsFillHandle(h.vx, h.vy)) return;
 
+    state.localGen++;
     suppressViewer = true;
     const ctrl = (e.ctrlKey || e.metaKey) && !e.altKey;
     const shift = e.shiftKey && !ctrl;
@@ -1186,14 +1209,17 @@ export function attach(el) {
   // Keys the viewer handles itself (Ctrl+Home, Ctrl+arrows, a commit that moves on, ...) change the engine's selection
   // without this overlay's state: take the engine's answer, or the Name Box would be rewritten with the old cell (#729).
   let engineSyncs = 0;
+  let forcedSync = 0; // the newest forced read: a plain read started later (and likely bailing on `live`) must not cancel it
   async function adoptEngineSelection(force) {
     const doc = el.document;
-    if ((state.live && !force) || state.dragging || isEditing() || !doc || !doc._worker || !doc._request) return;
+    if ((state.live && !force) || state.dragging || gridEditorMounted() || !doc || !doc._worker || !doc._request) return;
     const mine = ++engineSyncs;
+    if (force) forcedSync = mine;
+    const gen = state.localGen;
     await state.syncPending;
     if (doc._events && doc._events.flushNow) doc._events.flushNow();
     const msg = await doc._request("sa", () => doc._worker.postMessage({ type: "sa", op: "ui", arg: "" }));
-    if (mine !== engineSyncs || (state.live && !force) || state.dragging || isEditing()) return;
+    if ((force ? mine !== forcedSync : mine !== engineSyncs) || gen !== state.localGen || (state.live && !force) || state.dragging || gridEditorMounted()) return;
     const ref = (JSON.parse(msg.result || "{}").ui || {}).selection;
     const next = parseSelectionString(ref);
     const same = next.length === state.ranges.length && next.every((r, i) => ["r0", "c0", "r1", "c1"].every((k) => r[k] === state.ranges[i][k]));
@@ -1206,10 +1232,18 @@ export function attach(el) {
   // A press on a cell while editing commits the edit and selects that cell inside the engine, past this overlay:
   // once the editor is gone, take the engine's selection so the Name Box shows the cell the outline moved to.
   sr.addEventListener("pointerdown", () => {
-    if (!isEditing()) return;
+    if (!isEditing() && !editorOpen()) return;
     let tries = 0;
     const settle = () => {
-      if (isEditing() && tries++ < 40) return void setTimeout(settle, 50);
+      if (gridEditorMounted() && tries++ < 40) {
+        // The press went to the engine as a pointer event; nothing repaints the grid for it, so the editor it closed
+        // would stay mounted. Send the queued press and take a frame to see whether the editor is really still open.
+        const doc = el.document;
+        if (doc && doc._events && doc._events.flushNow) doc._events.flushNow();
+        if (doc) doc._nxPainted = 0;
+        origElTick();
+        return void setTimeout(settle, 50);
+      }
       void adoptEngineSelection(true).catch((error) => console.error("[nitro-xlsx] Failed to read the engine selection:", error));
     };
     setTimeout(settle, 50);
@@ -1288,6 +1322,24 @@ export function attach(el) {
       return rg ? formatAddr(rg.r0, rg.c0) : null;
     },
     sync: () => syncSelectionToWorker(),
+    /**
+     * Selects the single cell under a client point in the overlay and the engine, and resolves once the engine has it.
+     * A double-click edit uses this instead of trusting the earlier press to have synced (a press that found the editor
+     * still mounted, or an engine reply adopted after it, leaves the engine on another cell). False off the cells.
+     */
+    selectCellAt: async (clientX, clientY) => {
+      readGridMetrics();
+      const h = hitTestClient(clientX, clientY);
+      if (!h || h.area !== "cell") return false;
+      const rg = expandForMerges({ r0: h.row, c0: h.col, r1: h.row, c1: h.col, kind: "cell" });
+      state.active = { row: h.row, col: h.col };
+      state.anchor = { row: h.row, col: h.col };
+      state.ranges = [rg];
+      state.anchors = [{ row: h.row, col: h.col }];
+      schedulePaint();
+      await syncSelectionToWorker();
+      return true;
+    },
     /** Resolves once every selection sync queued so far has reached the engine. */
     settled: () => state.syncPending,
     onDocAttach: () => {

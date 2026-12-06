@@ -15,6 +15,7 @@ import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { createPainter } from "./painter.js";
 import { attachThumbDrag } from "./thumb-drag.js";
+import { attachLiveThumbs } from "./thumb-live.js";
 import { attachThumbMenu } from "./thumb-menu.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
@@ -137,10 +138,11 @@ ${
 ${o.format === "xlsx" ? `<span data-af-found role="status" hidden></span><span data-sel-stats hidden></span>` : ""}
 ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
 ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="status-notes" aria-pressed="false" disabled title="Show or hide the speaker notes pane">${svg("notes")}Notes</button>` : ""}
+${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><button type="button" class="ib" data-sv="normal" aria-pressed="true" aria-label="Normal view" title="Normal view">${svg("normalView")}</button><button type="button" class="ib" data-sv="sorter" aria-pressed="false" aria-label="Slide Sorter view" title="Slide Sorter view">${svg("sorter")}</button><button type="button" class="ib" data-sv="show" aria-label="Slide Show from current slide" title="Slide Show from current slide (Shift+F5)" disabled>${svg("slideShowCurrent")}</button></span><span class="vh" role="status" aria-live="polite" data-zlive></span>` : ""}
 <span class="zr"><button type="button" class="ib" data-z="zoom-out" aria-label="Zoom out" title="Zoom out">${svg("zoomOut")}</button>
-<input type="range" min="10" max="400" step="10" value="100" aria-label="Zoom" />
+<input type="range" min="10" max="400" step="${o.format === "pptx" ? 1 : 10}" value="100" aria-label="Zoom" />
 <button type="button" class="ib" data-z="zoom-in" aria-label="Zoom in" title="Zoom in">${svg("zoomIn")}</button>
-<button type="button" class="zl" data-z="reset" aria-label="Reset zoom to 100%" title="Reset zoom to 100%">100%</button></span></div>`
+<button type="button" class="zl" data-z="reset" aria-label="Reset zoom to 100%" title="Reset zoom to 100%">100%</button>${o.format === "pptx" ? `<button type="button" class="ib" data-z="fit" data-fit aria-pressed="true" aria-label="Fit slide to window" title="Fit slide to window">${svg("fitPage")}</button>` : ""}</span></div>`
     : ""
 }
 </div>`;
@@ -174,6 +176,11 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
   const actNow = async (op, arg) => {
     const el = host();
     if (!el.shellAction) return;
+    // pptx zoom speaks true percent and zooms around the viewport centre (lazy/pptx-zoom.js).
+    if (o.format === "pptx" && /^zoom-(in|out|set|fit)$/.test(op)) {
+      if (pz) return op === "zoom-fit" ? pz.fit() : op === "zoom-set" ? pz.set(Number(arg)) : pz.step(op === "zoom-in" ? 1 : -1);
+      if (op === "zoom-fit") [op, arg] = ["zoom-set", "100"];
+    }
     // Docx zoom keeps the viewport centre fixed: content height scales with zoom, so the
     // centre's fractional position in the scroll height survives the repaint.
     const sc = el.localName === "nitro-docx" && op.startsWith("zoom-") ? el._r : null;
@@ -223,6 +230,15 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
   // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
+  let pz = null;
+  let pzLoad = null;
+  // pptx zoom: attached once the element has painted its desk (the shadow root is built after mount).
+  const pzTry = () => {
+    if (o.format !== "pptx" || !full || pzLoad || !o.el.shadowRoot?.querySelector(".dom")) return;
+    pzLoad = import("../pptx-zoom.js")
+      .then((m) => (pz = m.attachZoom({ el: o.el, root, relNow: () => parseInt(q(".z")?.textContent, 10) || 100, onChange: () => sync() })))
+      .catch((e) => (o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: zoom", e)));
+  };
   let notes = null;
   let notesLoad = null;
   const notesBtn = o.format === "pptx" && full ? $("[data-nts]") : null;
@@ -233,6 +249,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       loadNotes().then((n) => n.toggle()).catch((e) => o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: notes", e)),
     );
   let io = null;
+  let railFocus = false; // the rail held focus when sync() rebuilt it
   let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
 
   // ---- state mirrored from the Rust chrome ----
@@ -302,7 +319,8 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     // The Find & Replace dialog (find-replace.js) is find UI too: the Find toggle follows it.
     const findOpen = (!!q(".f") && !q(".f").hidden) || (!!q(".nx-fr") && !q(".nx-fr").hidden);
     const diagOpen = !!q(".d") && !q(".d").hidden;
-    const zoomTxt = (q(".z") || {}).textContent || "100%";
+    pzTry();
+    const zoomTxt = (pz && pz.text()) || (q(".z") || {}).textContent || "100%";
     const zoom = parseInt(zoomTxt, 10) || 100;
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
     const afOn = xg?.dataset.af === "1";
@@ -358,6 +376,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
         dis = dis || view === "sorter";
       } else if (it.nv) on = !($(".nav-pane")?.hidden ?? true);
       else if (it.v) on = it.v === view;
+      else if (it.fit) on = !!pz && pz.isFit();
       b.disabled = dis;
       if (it.p) b.setAttribute("aria-pressed", String(on));
       if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
@@ -376,20 +395,36 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     $("[data-pos]").textContent = tb.length ? `${app.unit} ${at + 1} of ${tb.length}` : "";
     $("[data-track]").textContent = o.el._tc ? "Track Changes: On" : "";
     $("[data-find]").textContent = findOpen ? (q(".fs") || {}).textContent || "" : "";
-    $(".sb input").value = zoom;
+    if (!pz || !$(".sb input").matches(":active")) $(".sb input").value = zoom;
     $(".sb .zl").textContent = zoomTxt;
+    if (pz) pz.paint();
+    for (const b of $$("[data-sv]")) {
+      if (b.dataset.sv === "show") b.disabled = !tb.length;
+      else b.setAttribute("aria-pressed", String(b.dataset.sv === view));
+    }
     const pane = $(".pl");
     // Until the strip lists its slides, the rail keeps the skeleton rows it mounted with so the stage never shifts.
     if (pane && (tb.length || !pane.querySelector(".sk"))) {
       const sig = tb.map((b) => b.dataset.g + b.textContent).join("|");
       if (pane.dataset.sig !== sig) {
         pane.dataset.sig = sig;
+        // Rebuilding the rail would drop keyboard focus from the thumbnail that had it.
+        railFocus = pane.contains(root.getRootNode().activeElement);
         pane.innerHTML = tb
           .map((b, i) => `<button type="button" role="listitem" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
           .join("");
+        // A thumbnail that has already rendered mounts in the same frame, so a rebuilt rail never flashes its labels.
+        if (thumbs) for (const b of pane.children) thumbs.mount(b.querySelector(".th"), thumbs.peek(b.dataset.g), false);
         lazyThumbs();
       }
-      [...pane.children].forEach((b, i) => (i === at ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current")));
+      // Roving tabindex: the rail is one Tab stop (the current slide); the arrow keys move within it.
+      [...pane.children].forEach((b, i) => {
+        if (i === at) b.setAttribute("aria-current", "true");
+        else b.removeAttribute("aria-current");
+        b.tabIndex = i === (at < 0 ? 0 : at) ? 0 : -1;
+      });
+      if (railFocus && pane.children[at < 0 ? 0 : at]) pane.children[at < 0 ? 0 : at].focus({ preventScroll: true });
+      railFocus = false;
       pane.closest(".pane").hidden = view === "sorter" ? tb.length < 1 : tb.length < 2 || !!pane.closest(".pane").dataset.off;
       $(".prs").hidden = pane.closest(".pane").hidden || view === "sorter";
       if (view === "sorter" && pane.children[at]) pane.children[at].scrollIntoView({ block: "nearest" });
@@ -552,8 +587,9 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       const st = $(".sheets");
       return void st.scrollBy({ left: Number(t.dataset.sc) * st.clientWidth * 0.8, behavior: "smooth" });
     }
+    if (t.dataset.sv) return t.dataset.sv === "show" ? void o.el.startSlideShow({}).catch((x) => o.el._emitError(x)) : setView(t.dataset.sv);
     if (t.dataset.z) {
-      return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
+      return void act(t.dataset.z === "reset" ? "zoom-set" : t.dataset.z === "fit" ? "zoom-fit" : t.dataset.z, t.dataset.z === "reset" ? "100" : "");
     }
     if (t.dataset.t) {
       // On a collapsed ribbon a tab click opens the body as an overlay instead of pushing the document down.
@@ -962,7 +998,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     zt = setTimeout(() => {
       const v = pendingZoom;
       pendingZoom = null;
-      if (v != null) act("zoom-set", v);
+      if (v != null) pz ? pz.set(Number(v), true) : act("zoom-set", v);
     }, 60);
   };
   if (zr) {
@@ -971,7 +1007,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       if (pendingZoom == null) queueZoom(zr.value);
     });
     zr.addEventListener("keydown", (e) => {
-      const step = Number(zr.step) || 10;
+      const step = o.format === "pptx" ? 10 : Number(zr.step) || 10;
       const min = Number(zr.min) || 0;
       const max = Number(zr.max) || 100;
       let next = Number(pendingZoom != null ? pendingZoom : zr.value);
@@ -1100,6 +1136,18 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       if (view !== "sorter") {
         // Normal view, focus on a rail thumbnail: arrows step the active slide and the canvas follows.
         const rb = e.target.closest && e.target.closest(".pane button[data-g]");
+        // The slide shortcuts the rail's context menu lists work with focus on the rail too: Ctrl+M, Ctrl+D, Delete.
+        if (rb && edit && !e.altKey && !e.shiftKey && typeof e.key === "string") {
+          const mod = e.ctrlKey || e.metaKey;
+          const k = e.key.toLowerCase();
+          const cmd = mod ? (k === "m" ? "insert.slide" : k === "d" ? "insert.duplicate-slide" : null) : e.key === "Delete" || e.key === "Backspace" ? "home.delete-slide" : null;
+          if (cmd && (cmd !== "home.delete-slide" || $(".pl").children.length > 1)) {
+            e.preventDefault();
+            e.stopPropagation();
+            act("cmd", cmd).catch((err) => o.el._emitError(err));
+            return;
+          }
+        }
         if (rb && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
           const items = [...$(".pl").children];
           const at = items.indexOf(rb);
@@ -1187,7 +1235,24 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     },
     true,
   );
-  thumbs && $(".pl") && attachThumbDrag($(".pl"), { enabled: () => edit && !!o.el._d, move: (a, b) => void moveSlide(a, b).catch((e) => console.error("moveSlide", e && e.message || e)) });
+  // The slide on screen follows its edits into its rail thumbnail (thumb-live.js).
+  const liveThumbs =
+    thumbs && edit && $(".pl")
+      ? attachLiveThumbs({
+          el: o.el,
+          thumbs,
+          current: () => {
+            const c = ch() && ch().querySelector('.t button[aria-current="true"]');
+            return c ? c.dataset.g : null;
+          },
+          show: (g, r) => {
+            const b = [...$(".pl").children].find((x) => x.dataset.g === g);
+            if (b) thumbs.mount(b.querySelector(".th"), r);
+          },
+        })
+      : null;
+  liveThumbs && liveThumbs.watch();
+  thumbs && $(".pl") && attachThumbDrag($(".pl"), { enabled: () => edit && !!o.el._d, move: (a, b) => moveSlide(a, b).catch((e) => console.error("moveSlide", e && e.message || e)) });
   thumbs &&
     edit &&
     $(".pl") &&
@@ -1332,6 +1397,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     opened(bytes, name) {
       if (!thumbs) return;
       docName = name;
+      liveThumbs && (liveThumbs.reset(), liveThumbs.watch());
       thumbs.start(bytes, name, slideCount());
       const pl = $(".pl");
       if (pl) {
@@ -1359,8 +1425,10 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       track && track.destroy();
       io && io.disconnect();
       thumbSize && thumbSize.disconnect();
+      liveThumbs && liveThumbs.destroy();
       thumbs && thumbs.stop();
       notes && notes.destroy();
+      pz && pz.destroy();
       removeEventListener("beforeunload", warn);
       document.removeEventListener("keydown", onRibbonEscape, true);
       document.removeEventListener("pointerdown", onRibbonPointer);

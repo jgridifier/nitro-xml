@@ -1,85 +1,219 @@
 // SPDX-License-Identifier: MIT
-// Drag-to-reorder for the pptx slide pane. Pointer-driven (not HTML5 drag and drop) so it behaves
-// the same in Chromium and WebKit; touch keeps scrolling the pane. Alt+Up / Alt+Down (Alt+Left / Alt+Right in the sorter grid) moves the
-// focused slide one step for keyboard users. `move(from, to)` does the actual edit.
+// Drag-to-reorder for the pptx slide pane. Pointer-driven (not HTML5 drag and drop) so it behaves the same in
+// Chromium and WebKit; touch keeps scrolling the pane. The dragged thumbnail lifts (scale 1.02, elevated) and
+// follows the pointer while its neighbours slide apart to open the drop gap. Everything per frame is a transform,
+// so a move costs no layout: slot rectangles are measured once, when the drag starts. Dropping settles the lifted
+// thumbnail into its slot before the edit is applied; Esc (or a cancelled pointer) settles it back. The rail
+// edges auto-scroll. Alt+Up / Alt+Down (Alt+Left / Alt+Right in the sorter grid) moves the focused slide one step
+// for keyboard users. `move(from, to)` does the actual edit and resolves once the rail shows it.
 const SLOP = 5;
+const LIFT = 1.02;
+const EDGE = 40; // px from the pane's top or bottom edge where auto-scroll starts
+const SETTLE_MS = 160; // the neighbours' slide and the drop settle (the --nx-dur-2 token is 150 ms; 200 ms is --nx-dur-3)
 
 export function attachThumbDrag(pl, { enabled, move }) {
   let d = null;
   const items = () => [...pl.children];
-  const clear = () => {
-    for (const b of pl.children) {
-      delete b.dataset.ins;
-      delete b.dataset.drag;
+  const calm = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const grid = () => pl.dataset.grid === "1";
+
+  // The slot a pointer at (x, y) in content coordinates would drop into, from the rectangles measured at drag start.
+  // The rail is one column (compare y with each midline). The sorter is a wrapping grid: a thumbnail's row is its
+  // top..bottom band, and within it the pointer's x against the midline picks before or after.
+  const slotAt = (rects, x, y) => {
+    const g = grid();
+    for (let i = 0; i < rects.length; i++) {
+      const r = rects[i];
+      if (g) {
+        if (y < r.y) return i;
+        if (y <= r.y + r.h && x < r.x + r.w / 2) return i;
+      } else if (y < r.y + r.h / 2) return i;
     }
+    return rects.length;
   };
-  // The rail is one column (compare the pointer's y with each thumbnail's midline). The sorter
-  // is a wrapping grid (`data-grid`): a thumbnail's row is its top..bottom band, and within it the
-  // pointer's x against the midline picks before or after.
-  const slotAt = (x, y) => {
-    const l = items();
-    const grid = pl.dataset.grid === "1";
-    for (let i = 0; i < l.length; i++) {
-      const r = l[i].getBoundingClientRect();
-      if (grid) {
-        if (y < r.top) return i;
-        if (y <= r.bottom && x < r.left + r.width / 2) return i;
-      } else if (y < r.top + r.height / 2) return i;
+
+  /** Where each thumbnail sits once `from` has been dropped at index `to`: item -> slot. */
+  const layout = (n, from, to) => {
+    const order = [...Array(n).keys()].filter((i) => i !== from);
+    order.splice(to, 0, from);
+    const slot = [];
+    order.forEach((item, at) => (slot[item] = at));
+    return slot;
+  };
+
+  const place = (el, dx, dy, lift) => {
+    el.style.transform = dx || dy || lift ? `translate3d(${dx}px,${dy}px,0)${lift ? ` scale(${LIFT})` : ""}` : "";
+  };
+
+  /** Resolves once `el`'s transform transition has run (at once when there is none to wait for). */
+  const settled = (el, moves) =>
+    new Promise((resolve) => {
+      if (!moves || calm()) return resolve();
+      const done = () => {
+        clearTimeout(t);
+        el.removeEventListener("transitionend", on);
+        resolve();
+      };
+      const on = (e) => e.target === el && e.propertyName === "transform" && done();
+      const t = setTimeout(done, SETTLE_MS + 80);
+      el.addEventListener("transitionend", on);
+    });
+
+  const reset = () => {
+    for (const b of items()) {
+      b.style.transform = "";
+      b.style.willChange = "";
+      b.classList.remove("ghost");
     }
-    return l.length;
+    delete pl.dataset.lift;
+    delete pl.dataset.settle;
   };
-  const mark = (slot) => {
+
+  function start() {
+    const sc = pl.closest(".pane") || pl;
+    const top = sc.scrollTop;
+    const left = sc.scrollLeft;
     const l = items();
-    clear();
-    d.b.dataset.drag = "1";
-    if (slot < l.length) l[slot].dataset.ins = "before";
-    else if (l.length) l[l.length - 1].dataset.ins = "after";
+    d.sc = sc;
+    d.sc0 = [left, top];
+    d.view = sc.getBoundingClientRect();
+    d.rects = l.map((b) => {
+      const r = b.getBoundingClientRect();
+      return { x: r.left + left, y: r.top + top, w: r.width, h: r.height };
+    });
+    d.to = d.from;
+    d.on = true;
+    pl.dataset.lift = "1";
+    for (const b of l) b.style.willChange = "transform";
+    d.b.classList.add("ghost");
+    try {
+      pl.setPointerCapture(d.id);
+    } catch {
+      /* capture is optional */
+    }
+    document.addEventListener("keydown", onKey, true);
+    // The click that follows a drag must not navigate (also after Esc, when the button is released later).
+    pl.addEventListener("click", eat, true);
+    eating = true;
+    d.raf = requestAnimationFrame(frame);
+  }
+  const eat = (c) => {
+    c.stopPropagation();
+    c.preventDefault();
   };
+  let eating = false;
+  const release = () => {
+    if (!eating) return;
+    eating = false;
+    setTimeout(() => pl.removeEventListener("click", eat, true), 0);
+  };
+
+  function frame() {
+    if (!d || !d.on || d.over) return;
+    const { sc, rects, from } = d;
+    // Auto-scroll while the pointer is near the pane's top or bottom edge, faster the closer it is.
+    const up = d.view.top + EDGE - d.cy;
+    const down = d.cy - (d.view.bottom - EDGE);
+    if (up > 0) sc.scrollTop -= Math.ceil((Math.min(up, EDGE) / EDGE) * 14);
+    else if (down > 0) sc.scrollTop += Math.ceil((Math.min(down, EDGE) / EDGE) * 14);
+    const sx = sc.scrollLeft - d.sc0[0];
+    const sy = sc.scrollTop - d.sc0[1];
+    // The lifted thumbnail stays under the pointer, scrolled or not.
+    place(d.b, d.cx - d.x + sx, d.cy - d.y + sy, true);
+    const slot = slotAt(rects, d.cx + sc.scrollLeft, d.cy + sc.scrollTop);
+    const to = slot > from ? slot - 1 : slot;
+    if (to !== d.to) {
+      d.to = to;
+      neighbours(to);
+    }
+    d.raf = requestAnimationFrame(frame);
+  }
+
+  /** Slide every neighbour to where it sits with the lifted one dropped at `to`. */
+  function neighbours(to) {
+    const l = items();
+    const slot = layout(l.length, d.from, to);
+    l.forEach((b, i) => {
+      if (i === d.from) return;
+      const a = d.rects[i];
+      const z = d.rects[slot[i]];
+      place(b, z.x - a.x, z.y - a.y, false);
+    });
+  }
+
+  /** Finish the gesture: settle the lifted thumbnail into slot `to`, then apply the edit when it moved. */
+  async function finish(g, to) {
+    g.over = true;
+    cancelAnimationFrame(g.raf);
+    document.removeEventListener("keydown", onKey, true);
+    const b = g.b;
+    neighbours(to);
+    pl.dataset.settle = "1";
+    const a = g.rects[g.from];
+    const z = g.rects[to];
+    // Slot rectangles are in content coordinates, so the pane having scrolled since does not matter.
+    place(b, z.x - a.x, z.y - a.y, false);
+    await settled(b, true);
+    try {
+      if (to !== g.from) await move(g.from, to);
+    } finally {
+      reset();
+      if (d === g) d = null;
+    }
+  }
+
+  function onKey(e) {
+    if (e.key !== "Escape" || !d || !d.on || d.over) return;
+    e.preventDefault();
+    e.stopPropagation();
+    // Cancelled: settle back to where the slide started. The pointer is still down; its release is ignored.
+    d.cancelled = true;
+    finish(d, d.from).catch((err) => console.error("slide drag", (err && err.message) || err));
+  }
+
   pl.addEventListener("pointerdown", (e) => {
     const b = e.target.closest && e.target.closest("button[data-g]");
-    if (e.button !== 0 || e.pointerType === "touch" || !b || !enabled()) return;
-    d = { b, from: items().indexOf(b), x: e.clientX, y: e.clientY, on: false, slot: -1, id: e.pointerId };
+    if (d || e.button !== 0 || e.pointerType === "touch" || !b || !enabled()) return;
+    d = { b, from: items().indexOf(b), x: e.clientX, y: e.clientY, cx: e.clientX, cy: e.clientY, on: false, id: e.pointerId };
   });
   pl.addEventListener("pointermove", (e) => {
-    if (!d) return;
-    if (!(e.buttons & 1)) {
-      d = null;
-      return clear();
-    }
-    if (!d.on) {
-      if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < SLOP) return;
-      d.on = true;
-      try {
-        pl.setPointerCapture(d.id);
-      } catch {
-        /* capture is optional */
-      }
-    }
-    d.slot = slotAt(e.clientX, e.clientY);
-    mark(d.slot);
+    if (!d || d.over || d.cancelled) return;
+    if (!(e.buttons & 1)) return abort();
+    d.cx = e.clientX;
+    d.cy = e.clientY;
+    if (!d.on && Math.hypot(e.clientX - d.x, e.clientY - d.y) >= SLOP) start();
   });
-  const end = (e) => {
+  // The pointer vanished or the button came up without an event: drop the gesture where it started, no edit.
+  function abort() {
     const g = d;
+    if (!g) return;
+    if (g.on) {
+      cancelAnimationFrame(g.raf);
+      document.removeEventListener("keydown", onKey, true);
+      release();
+    }
+    reset();
     d = null;
-    clear();
-    if (!g || !g.on) return;
-    // The click that follows a drag must not navigate.
-    const eat = (c) => {
-      c.stopPropagation();
-      c.preventDefault();
-    };
-    pl.addEventListener("click", eat, { capture: true, once: true });
-    setTimeout(() => pl.removeEventListener("click", eat, true), 0);
-    if (e.type === "pointercancel" || g.slot < 0) return;
-    const to = g.slot > g.from ? g.slot - 1 : g.slot;
-    if (to !== g.from) move(g.from, to);
+  }
+  const end = (e) => {
+    // The release can come after Esc already settled the gesture: the click it makes is still swallowed.
+    release();
+    const g = d;
+    if (!g) return;
+    if (!g.on) {
+      d = null;
+      return;
+    }
+    // Already settling (Esc, or a second release event): nothing more to decide.
+    if (g.over) return;
+    finish(g, e.type === "pointercancel" ? g.from : g.to).catch((err) => console.error("slide drag", (err && err.message) || err));
   };
   pl.addEventListener("pointerup", end);
   pl.addEventListener("pointercancel", end);
   pl.addEventListener("keydown", (e) => {
     const back = e.key === "ArrowUp" || (pl.dataset.grid === "1" && e.key === "ArrowLeft");
     const fwd = e.key === "ArrowDown" || (pl.dataset.grid === "1" && e.key === "ArrowRight");
-    if (!e.altKey || (!back && !fwd) || !enabled()) return;
+    if (!e.altKey || (!back && !fwd) || !enabled() || d) return;
     const b = e.target.closest && e.target.closest("button[data-g]");
     if (!b) return;
     const from = items().indexOf(b);

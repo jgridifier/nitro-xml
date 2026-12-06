@@ -40,6 +40,12 @@ Ships as **0.3.0** (breaking; not a patch release).
 
 ### Added
 
+- pptx status bar and View tab show the true zoom (slide width on screen over its px width), a pressed-state
+  "Fit slide to window" button, and Normal / Slide Sorter / Slide Show view buttons. Zoom buttons keep the viewport
+  centre fixed with a 150 ms tween; Ctrl+wheel and trackpad pinch zoom around the pointer. The notes pane has a
+  visible splitter and slides open and closed; the canvas shows a focus frame when Tab lands on it. The
+  `shellAction('zoom-set')` value is unchanged (relative to fit).
+
 - **Find and Replace for Excel and PowerPoint** (Part of #542). In an editable `<nitro-xlsx>` or
   `<nitro-pptx>`, Ctrl+F and Ctrl+H (and the ribbon's Find button) open a Find and Replace dialog.
   Excel: Within sheet or workbook, Search by rows or columns, Look in formulas or values, Match case,

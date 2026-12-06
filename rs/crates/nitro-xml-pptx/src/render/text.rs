@@ -105,27 +105,41 @@ fn resolve_font_kerning(kern_hundredths: Option<i32>, font_size_px: f64) -> Opti
 /// Super/subscript glyphs render at ~65% of the run font size (upstream BASELINE_FONT_SCALE).
 const BASELINE_FONT_SCALE: f64 = 0.65;
 
+/// `rotate(..) scaleX(-1) scaleY(-1)` in upstream `getContainerStyle` order; `None` when untouched.
+fn container_transform(rotation: Option<f64>, flip_h: bool, flip_v: bool) -> Option<String> {
+    let mut parts = Vec::new();
+    if let Some(rot) = rotation.filter(|rot| *rot != 0.0) {
+        parts.push(format!("rotate({rot}deg)"));
+    }
+    if flip_h {
+        parts.push("scaleX(-1)".to_owned());
+    }
+    if flip_v {
+        parts.push("scaleY(-1)".to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
 pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, parent: u32) {
-    let painted_h = ctx.sp_autofit.painted_height(&el.id, el.height);
+    let painted_h = el.height;
     let id = create_child(ctx, parent, "div");
     position_box(ctx, id, el.x, el.y, el.width, painted_h);
     set_attr(ctx, id, "data-pptx-element", "true");
     set_attr(ctx, id, "data-element-id", &el.id);
     set_attr(ctx, id, "data-pptx-kind", "text");
+    // Upstream `getContainerStyle` (render/element-style.ts) turns and flips every text/shape
+    // container; the text block is a child, so it follows the box.
+    if let Some(transform) = container_transform(el.rotation, el.flip_horizontal, el.flip_vertical)
+    {
+        set_style(ctx, id, "transform", &transform);
+    }
     let text = el.text.as_deref().unwrap_or("");
 
     // Dispatch: if text warp preset is present and supported, render via SVG textPath.
     if let Some(preset) = el.text_warp_preset.as_deref() {
         if super::wordart::should_use_svg_warp(preset) {
             let block = paint_warped_text_body(ctx, id, text, el);
-            queue_sp_autofit_scroll_height(
-                ctx.layout_reads,
-                &mut ctx.layout_read_records,
-                &el.id,
-                el.auto_fit_mode,
-                block,
-                painted_h,
-            );
+            queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
             let font_size_prop = ctx.intern.intern("font-size");
             ctx.push_layout_read(block, LayoutReadKind::ComputedStyle, font_size_prop, None);
             ctx.view_ir.push_painted("text", el, None);
@@ -134,14 +148,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     }
 
     let block = paint_text_body(ctx, id, text, TextBodyPaint::from_element(el));
-    queue_sp_autofit_scroll_height(
-        ctx.layout_reads,
-        &mut ctx.layout_read_records,
-        &el.id,
-        el.auto_fit_mode,
-        block,
-        painted_h,
-    );
+    queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
     // TODO(#27): normAutofit shrink uses ComputedStyle + iterative steps.
     let font_size_prop = ctx.intern.intern("font-size");
     ctx.push_layout_read(block, LayoutReadKind::ComputedStyle, font_size_prop, None);
@@ -2749,5 +2756,16 @@ mod tests {
             "font-size, got {:?}",
             intern.0
         );
+    }
+
+    #[test]
+    fn catches_text_container_flip_dropped_or_ordered_before_rotation() {
+        // Catches: a flipped text box painted unflipped, or `scaleX(-1)` emitted before `rotate()`
+        // (CSS applies right to left, so upstream puts the rotation first).
+        assert_eq!(
+            super::container_transform(Some(30.0), true, true).as_deref(),
+            Some("rotate(30deg) scaleX(-1) scaleY(-1)")
+        );
+        assert_eq!(super::container_transform(Some(0.0), false, false), None);
     }
 }

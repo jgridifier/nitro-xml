@@ -2280,6 +2280,7 @@ mod tests {
                 guides: Vec::new(),
                 marquee: None,
                 handles: false,
+                text_edit: false,
                 margin: 0.0,
             },
         )
@@ -2436,6 +2437,7 @@ mod tests {
                 guides: Vec::new(),
                 marquee: None,
                 handles: false,
+                text_edit: false,
                 margin: 0.0,
             },
         )
@@ -2596,6 +2598,7 @@ mod tests {
                 guides: Vec::new(),
                 marquee: None,
                 handles: false,
+                text_edit: false,
                 margin: 0.0,
             },
         )

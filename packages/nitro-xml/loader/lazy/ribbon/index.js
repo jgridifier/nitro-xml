@@ -1148,6 +1148,17 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
             return;
           }
         }
+        // Undo and redo work wherever focus is: right after a rail reorder it still sits on the thumbnail.
+        if (rb && edit && !e.altKey && (e.ctrlKey || e.metaKey)) {
+          const k = typeof e.key === "string" ? e.key.toLowerCase() : "";
+          const cmd = k === "z" ? (e.shiftKey ? "edit.redo" : "edit.undo") : k === "y" && !e.shiftKey ? "edit.redo" : null;
+          if (cmd) {
+            e.preventDefault();
+            e.stopPropagation();
+            act("cmd", cmd);
+            return;
+          }
+        }
         if (rb && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
           const items = [...$(".pl").children];
           const at = items.indexOf(rb);
@@ -1298,7 +1309,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
       // New, delete, duplicate, undo and redo change the slide list the thumbnails were rendered from;
       // in Normal view only a changed count matters (text edits are not re-rendered until the sorter opens).
-      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || (ch() ? ch().querySelectorAll(".t button").length : 0) !== was)) await refreshThumbs();
+      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || arg === "edit.undo" || arg === "edit.redo" || (ch() ? ch().querySelectorAll(".t button").length : 0) !== was)) await refreshThumbs();
       // Undo, redo and slide edits change the notes the pane shows.
       if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;

@@ -67,6 +67,8 @@ export function attach(el) {
     target.dispatchEvent(new PointerEvent("pointerup", { ...init, button: 2, buttons: 0 }));
     el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
     await el._d.tick();
+    // The shape menu acts on the shape: a right-click on its text leaves edit (the caret layer treats the press as a click).
+    if (el._nxPptxEdit) el._nxPptxEdit(false);
   }
 
   el.addEventListener("contextmenu", (e) => {

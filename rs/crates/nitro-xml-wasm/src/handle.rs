@@ -1048,6 +1048,9 @@ impl Handle {
         if op == "pptx-caret" {
             return self.pptx_caret_op(arg);
         }
+        if op == "pptx-mode" {
+            return self.pptx_mode_op(arg);
+        }
         if op == "pptx-discard-empty" {
             return self.pptx_discard_empty_op();
         }
@@ -2352,6 +2355,17 @@ impl Handle {
             let k = pptx.caret_for_viewer();
             return Ok(serde_json::json!({ "k": k }).to_string());
         }
+        if arg == "@selected" {
+            // The caret goes to the start of the selected shape's text (a shape just inserted).
+            let Some(id) = pptx.selected_ids.first().cloned() else {
+                pptx.text_caret = None;
+                return Ok(serde_json::json!({ "k": null }).to_string());
+            };
+            pptx.ensure_edit(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            let k = pptx.set_text_caret(&id, 0);
+            return Ok(serde_json::json!({ "k": k }).to_string());
+        }
         // "element_id:offset" — element IDs contain "ppt/slides/slideN.xml-shape-N" (no colons after the last hyphen)
         // Split on the last ':' to get offset.
         let colon = arg.rfind(':');
@@ -2364,6 +2378,39 @@ impl Handle {
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
         let k = pptx.set_text_caret(shape_id, offset);
         Ok(serde_json::json!({ "k": k }).to_string())
+    }
+
+    /// Set what the selection outline shows: `edit` (dashed, the caret is in the selected shape's text),
+    /// `select` (solid, the shape is selected) or `none` (drop the selection). Repaints when it changed.
+    fn pptx_mode_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        let (edit, clear) = match arg {
+            "edit" => (true, false),
+            "select" => (false, false),
+            "none" => (false, true),
+            _ => {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "bad_shell_action",
+                    format!("unknown pptx-mode {arg}"),
+                )))
+            }
+        };
+        // Only an outline on screen needs repainting; a press about to select paints the new mode itself.
+        let changed = !pptx.selected_ids.is_empty() && (pptx.text_edit != edit || clear);
+        pptx.text_edit = edit;
+        if clear {
+            pptx.selected_ids.clear();
+            pptx.text_caret = None;
+            if let Some(e) = pptx.edit.as_mut() {
+                e.selection.clear();
+            }
+        }
+        if changed {
+            process_frame(self);
+        }
+        Ok("{}".into())
     }
 
     /// After a click away from a fresh, still empty Insert > Text Box: remove the box.

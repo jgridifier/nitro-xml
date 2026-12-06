@@ -17,7 +17,18 @@ async function open(browser, url, reducedMotion) {
 	const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion });
 	const page = await ctx.newPage();
 	await page.goto(`${url}/xlsx-full.html?theme=office`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-	await page.waitForSelector('.ox .rb.dd', { timeout: 60_000 });
+	// Ready = the workbook is rendered (first cell in the element's shadow root) and the dropdown is enabled.
+	await page.waitForFunction(
+		() => {
+			const el = document.querySelector('nitro-xlsx');
+			const sr = el && el.shadowRoot;
+			if (!sr || !el.document || !sr.querySelector('.xg-c')) return false;
+			const dd = document.querySelector('.ox .rb.dd');
+			return !!dd && !dd.disabled && !dd.hidden;
+		},
+		null,
+		{ timeout: 60_000 },
+	);
 	return page;
 }
 
@@ -27,8 +38,10 @@ const openAndProbe = (page) =>
 		const dd = document.querySelector('.ox .rb.dd');
 		dd.click();
 		const dm = document.querySelector('.ox .dm');
+		if (!dm) return { error: 'no .ox .dm popup after clicking the dropdown' };
 		const cs = getComputedStyle(dm);
 		const item = dm.querySelector('button:not(:disabled)');
+		if (!item) return { error: `dropdown opened (hidden=${dm.hidden}) with no enabled item` };
 		const r = item.getBoundingClientRect();
 		const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
 		const secs = (v) => (v.endsWith('ms') ? parseFloat(v) / 1000 : parseFloat(v));
@@ -54,6 +67,7 @@ export async function runRibbonMotionChecks() {
 	try {
 		const full = await open(browser, server.url, 'no-preference');
 		const m = await openAndProbe(full);
+		if (m.error) return [m.error];
 		check(m.open, 'the dropdown did not open');
 		check(m.name === 'nx-in' && m.running >= 1, `no entrance animation on the dropdown: ${JSON.stringify(m)}`);
 		check(m.secs >= 0.1 && m.secs <= 0.25, `entrance duration ${m.secs}s is outside the medium range 0.1 to 0.25 s`);
@@ -62,6 +76,7 @@ export async function runRibbonMotionChecks() {
 
 		const reduced = await open(browser, server.url, 'reduce');
 		const r = await openAndProbe(reduced);
+		if (r.error) return [`reduced motion: ${r.error}`];
 		check(r.open, 'the dropdown did not open under reduced motion');
 		check(r.secs <= 0.01, `reduced motion: dropdown animation lasts ${r.secs}s (must be at most 0.01 s)`);
 		check(r.closedByClick, 'clicking an item under reduced motion did not run it');

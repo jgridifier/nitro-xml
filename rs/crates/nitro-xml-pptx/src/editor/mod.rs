@@ -20,6 +20,7 @@ use std::sync::Arc;
 use nitro_xml_opc::edit::{ChangeKind, EditError, EditHistory, EditScope, EditSession};
 use serde_json::Value;
 
+use crate::edit::find::{find_text, replace_text, MatchAt, TextQuery};
 use crate::edit::host::PptxHost;
 use crate::edit::shapes::register_shape_commands;
 use crate::write::save_pptx;
@@ -199,6 +200,34 @@ impl PptxEditor {
         }
         self.commands
             .dispatch(id, args, &mut self.selection, &mut self.session)
+    }
+
+    /// Find & Replace's write over every slide's shape text (or only the match at `only`): one
+    /// undo step. Nothing to replace means no undo step. Returns the number of replacements.
+    pub fn replace_text(
+        &mut self,
+        q: &TextQuery,
+        with: &str,
+        only: Option<MatchAt<'_>>,
+    ) -> Result<usize, EditError> {
+        let any = find_text(&self.session.host, q).iter().any(|h| {
+            only.is_none_or(|(s, id, st)| h.slide == s && h.shape_id == id && h.start == st)
+        });
+        if !any {
+            return Ok(0);
+        }
+        let mut done = 0;
+        self.session.run(
+            "replaceText",
+            ChangeKind::Other,
+            vec![EditScope::Workbook],
+            |host: &mut PptxHost| -> Result<(), EditError> {
+                done = replace_text(host, q, with, only)
+                    .map_err(|message| EditError::Other { message })?;
+                Ok(())
+            },
+        )?;
+        Ok(done)
     }
 
     /// Rewrite dirty slide parts over the open package (`save_pptx`, #87).

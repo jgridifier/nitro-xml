@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: MIT
+//! Find and Replace over a deck's shape text. Matching is on the flat text of each top-level shape
+//! (paragraphs joined by `\n`, the same offsets the text caret uses). A replacement edits the run
+//! segments in place: the new text takes the formatting of the first run the match touched, and the
+//! text around it keeps its own runs. Notes, tables and grouped shapes are not searched yet.
+
+use super::host::{EditableElement, PptxHost};
+use super::shapes::{remap_text_to_segments, TextSegmentSnap};
+
+#[derive(Debug, Clone)]
+pub struct TextQuery {
+    pub query: String,
+    pub match_case: bool,
+    pub whole_word: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextHit {
+    pub slide: u32,
+    /// Position of the shape in the slide's element list (document order within the slide).
+    pub element: u32,
+    pub shape_id: String,
+    /// Match range in code points of the shape's flat text.
+    pub start: usize,
+    pub end: usize,
+    /// The paragraph holding the match, for a result list.
+    pub context: String,
+}
+
+/// Where one replacement goes: a slide, a shape and the start offset of the match inside it.
+pub type MatchAt<'a> = (u32, &'a str, usize);
+
+fn fold(c: char, match_case: bool) -> char {
+    if match_case {
+        return c;
+    }
+    let mut l = c.to_lowercase();
+    match (l.next(), l.next()) {
+        (Some(one), None) => one,
+        _ => c,
+    }
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Match ranges `(start, end)` in code points, non-overlapping, left to right.
+pub fn find_in_text(text: &str, q: &TextQuery) -> Vec<(usize, usize)> {
+    let needle: Vec<char> = q.query.chars().map(|c| fold(c, q.match_case)).collect();
+    let chars: Vec<char> = text.chars().collect();
+    let hay: Vec<char> = chars.iter().map(|c| fold(*c, q.match_case)).collect();
+    let mut out = Vec::new();
+    if needle.is_empty() || hay.len() < needle.len() {
+        return out;
+    }
+    let mut i = 0;
+    while i + needle.len() <= hay.len() {
+        let end = i + needle.len();
+        let word_ok = !q.whole_word
+            || ((i == 0 || !is_word(chars[i - 1])) && (end == chars.len() || !is_word(chars[end])));
+        if hay[i..end] == *needle && word_ok {
+            out.push((i, end));
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn flat_text(el: &EditableElement) -> String {
+    match el.text.as_deref() {
+        Some(t) => t.to_owned(),
+        None => el.text_segments.iter().map(|s| s.text.as_str()).collect(),
+    }
+}
+
+/// Every match in the deck, in document order (slide, shape, offset).
+pub fn find_text(host: &PptxHost, q: &TextQuery) -> Vec<TextHit> {
+    let mut out = Vec::new();
+    for (si, slide) in host.slides.iter().enumerate() {
+        for (ei, el) in slide.elements.iter().enumerate() {
+            let text = flat_text(el);
+            for (start, end) in find_in_text(&text, q) {
+                let paragraph_start = text
+                    .chars()
+                    .take(start)
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .rposition(|c| *c == '\n')
+                    .map_or(0, |p| p + 1);
+                let context: String = text
+                    .chars()
+                    .skip(paragraph_start)
+                    .take_while(|c| *c != '\n')
+                    .take(160)
+                    .collect();
+                out.push(TextHit {
+                    slide: si as u32,
+                    element: ei as u32,
+                    shape_id: el.id.clone(),
+                    start,
+                    end,
+                    context,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Replace `[s, e)` (code points of the flat text) by `with`, in the first run the range touches.
+fn splice_segments(segs: &mut Vec<TextSegmentSnap>, s: usize, e: usize, with: &str) -> bool {
+    let mut at = 0;
+    let mut first = None;
+    for (i, seg) in segs.iter().enumerate() {
+        let len = seg.text.chars().count();
+        if at + len > s {
+            first = Some((i, at));
+            break;
+        }
+        at += len;
+    }
+    let Some((i0, a0)) = first else {
+        return false;
+    };
+    let head: String = segs[i0].text.chars().take(s - a0).collect();
+    let mut tail = String::new();
+    let mut at = a0 + segs[i0].text.chars().count();
+    if e < at {
+        tail = segs[i0].text.chars().skip(e - a0).collect();
+    }
+    let mut j = i0 + 1;
+    while at < e {
+        let Some(seg) = segs.get_mut(j) else {
+            return false;
+        };
+        let len = seg.text.chars().count();
+        if at + len <= e {
+            seg.text.clear();
+        } else {
+            seg.text = seg.text.chars().skip(e - at).collect();
+        }
+        at += len;
+        j += 1;
+    }
+    segs[i0].text = format!("{head}{with}{tail}");
+    let keep = i0;
+    let mut idx = 0;
+    segs.retain(|seg| {
+        let k = idx;
+        idx += 1;
+        k == keep || !seg.text.is_empty() || seg.is_paragraph_break
+    });
+    true
+}
+
+/// Replace every match (or only the one at `only`) with `with`. One caller-side undo step covers the
+/// whole call. Returns how many replacements were made.
+pub fn replace_text(
+    host: &mut PptxHost,
+    q: &TextQuery,
+    with: &str,
+    only: Option<MatchAt<'_>>,
+) -> Result<usize, String> {
+    let mut total = 0;
+    for si in 0..host.slides.len() {
+        let mut changed = false;
+        for ei in 0..host.slides[si].elements.len() {
+            let el = &host.slides[si].elements[ei];
+            if only.is_some_and(|(s, id, _)| s as usize != si || id != el.id) {
+                continue;
+            }
+            let text = flat_text(el);
+            let mut ranges = find_in_text(&text, q);
+            if let Some((_, _, start)) = only {
+                ranges.retain(|r| r.0 == start);
+            }
+            if ranges.is_empty() {
+                continue;
+            }
+            let el = &mut host.slides[si].elements[ei];
+            let seg_text: String = el.text_segments.iter().map(|s| s.text.as_str()).collect();
+            let mut segs = el.text_segments.clone();
+            let in_place = !segs.is_empty()
+                && seg_text == text
+                && ranges
+                    .iter()
+                    .rev()
+                    .all(|&(s, e)| splice_segments(&mut segs, s, e, with));
+            let chars: Vec<char> = text.chars().collect();
+            let mut next = String::new();
+            let mut from = 0;
+            for &(s, e) in &ranges {
+                next.extend(&chars[from..s]);
+                next.push_str(with);
+                from = e;
+            }
+            next.extend(&chars[from..]);
+            el.text_segments = if in_place {
+                segs
+            } else {
+                remap_text_to_segments(&next, &el.text_segments, el.text_style.as_ref())
+            };
+            el.text = Some(next);
+            total += ranges.len();
+            changed = true;
+        }
+        if changed {
+            host.touch(si as u32)?;
+        }
+    }
+    Ok(total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q(s: &str, case: bool, word: bool) -> TextQuery {
+        TextQuery {
+            query: s.into(),
+            match_case: case,
+            whole_word: word,
+        }
+    }
+
+    #[test]
+    fn whole_word_and_case_decide_what_matches() {
+        // Catches: Whole word matching inside longer words ("cat" in "concatenate") or Match case being ignored.
+        let t = "Cat cat concatenate cat_x\ncat.";
+        assert_eq!(find_in_text(t, &q("cat", false, true)).len(), 3);
+        assert_eq!(find_in_text(t, &q("cat", true, true)).len(), 2);
+        assert_eq!(find_in_text(t, &q("cat", false, false)).len(), 5);
+    }
+
+    #[test]
+    fn splice_keeps_the_first_run_format_and_the_runs_around_it() {
+        // Catches: Replace flattening a bold run, or the replaced text taking the neighbouring run's format.
+        let seg = |t: &str, bold: bool| TextSegmentSnap {
+            text: t.into(),
+            bold,
+            ..TextSegmentSnap::default()
+        };
+        let mut s = vec![seg("Hello ", false), seg("wor", true), seg("ld!", false)];
+        assert!(splice_segments(&mut s, 6, 11, "there"));
+        let got: Vec<(&str, bool)> = s.iter().map(|x| (x.text.as_str(), x.bold)).collect();
+        assert_eq!(got, [("Hello ", false), ("there", true), ("!", false)]);
+        let mut s = vec![seg("ab", true), seg("cd", false)];
+        assert!(splice_segments(&mut s, 1, 3, "X"));
+        let got: Vec<(&str, bool)> = s.iter().map(|x| (x.text.as_str(), x.bold)).collect();
+        assert_eq!(got, [("aX", true), ("d", false)]);
+    }
+}

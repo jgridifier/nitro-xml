@@ -20,7 +20,7 @@ const editorClip = {
     cmd("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
   ],
 };
-const find = { i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", x: "find-close", p: 1 };
+const find = { i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", a: "dialog", x: "find-close", p: 1 };
 const view = {
   id: "View",
   items: [

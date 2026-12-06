@@ -228,6 +228,8 @@ fn refuse_objects(
     if let Some(d) = sheet
         .drawings
         .iter()
+        // Charts follow the cells (or refuse for their own reason, see `chart_refs`); other drawings cannot.
+        .filter(|d| !matches!(d, crate::model::DrawingObject::Chart { .. }))
         .find(|d| ranges_intersect(&drawing_range(d.anchor()), area))
     {
         return Err(no(format!(
@@ -540,6 +542,7 @@ pub fn shift_cell_block(
     };
     // Everything that can refuse has run before the first change.
     let moved = moved_cf_dv(host, sheet_index, &banded, &spec)?;
+    let charts = super::chart_refs::plan_shift(host, sheet_index, &banded)?;
     rewrite_formulas_in(host, &spec, Some((band.0 as i32, band.1 as i32)));
     let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;
     move_cells(sheet, &shift, band);
@@ -547,6 +550,7 @@ pub fn shift_cell_block(
     if insert {
         inherit_formats(sheet, axis, line.0, n as u32, band);
     }
+    charts.apply(host);
     for m in moved {
         let id = host.sheets[m.sheet].sheet_id;
         if m.conditional_formats != host.sheets[m.sheet].conditional_formats {
@@ -808,6 +812,7 @@ mod tests {
                     from: marker(4, 1),
                     to: Some(marker(8, 3)),
                     ext: None,
+                    edit_as: Default::default(),
                 },
                 description: "shape".into(),
             });

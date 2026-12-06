@@ -14,3 +14,6 @@ fi
 
 echo "selection: PowerPoint chrome quick fixes (ribbon rows, layout shift, cursors, caret only while editing, shape drag sends no text actions, thumbnail ring) (chromium)"
 ( cd tests/interaction && bun ./pptx-chrome-quickwins.mjs ) || { echo "selection: pptx chrome quick fixes FAIL" >&2; exit 1; }
+
+echo "selection: PowerPoint slide rail (live thumbnails, drag-reorder ghost and Esc, one Tab stop, context menu rows; release-build frame gate) (chromium)"
+( cd tests/interaction && PPTX_RAIL_FRAME_GATE=1 bun ./pptx-rail-live.mjs ) || { echo "selection: pptx slide rail FAIL" >&2; exit 1; }

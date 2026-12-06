@@ -15,6 +15,7 @@ import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { createPainter } from "./painter.js";
 import { attachThumbDrag } from "./thumb-drag.js";
+import { attachLiveThumbs } from "./thumb-live.js";
 import { attachThumbMenu } from "./thumb-menu.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
@@ -233,6 +234,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       loadNotes().then((n) => n.toggle()).catch((e) => o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: notes", e)),
     );
   let io = null;
+  let railFocus = false; // the rail held focus when sync() rebuilt it
   let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
 
   // ---- state mirrored from the Rust chrome ----
@@ -384,12 +386,23 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       const sig = tb.map((b) => b.dataset.g + b.textContent).join("|");
       if (pane.dataset.sig !== sig) {
         pane.dataset.sig = sig;
+        // Rebuilding the rail would drop keyboard focus from the thumbnail that had it.
+        railFocus = pane.contains(root.getRootNode().activeElement);
         pane.innerHTML = tb
           .map((b, i) => `<button type="button" role="listitem" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
           .join("");
+        // A thumbnail that has already rendered mounts in the same frame, so a rebuilt rail never flashes its labels.
+        if (thumbs) for (const b of pane.children) thumbs.mount(b.querySelector(".th"), thumbs.peek(b.dataset.g), false);
         lazyThumbs();
       }
-      [...pane.children].forEach((b, i) => (i === at ? b.setAttribute("aria-current", "true") : b.removeAttribute("aria-current")));
+      // Roving tabindex: the rail is one Tab stop (the current slide); the arrow keys move within it.
+      [...pane.children].forEach((b, i) => {
+        if (i === at) b.setAttribute("aria-current", "true");
+        else b.removeAttribute("aria-current");
+        b.tabIndex = i === (at < 0 ? 0 : at) ? 0 : -1;
+      });
+      if (railFocus && pane.children[at < 0 ? 0 : at]) pane.children[at < 0 ? 0 : at].focus({ preventScroll: true });
+      railFocus = false;
       pane.closest(".pane").hidden = view === "sorter" ? tb.length < 1 : tb.length < 2 || !!pane.closest(".pane").dataset.off;
       $(".prs").hidden = pane.closest(".pane").hidden || view === "sorter";
       if (view === "sorter" && pane.children[at]) pane.children[at].scrollIntoView({ block: "nearest" });
@@ -1100,6 +1113,18 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       if (view !== "sorter") {
         // Normal view, focus on a rail thumbnail: arrows step the active slide and the canvas follows.
         const rb = e.target.closest && e.target.closest(".pane button[data-g]");
+        // The slide shortcuts the rail's context menu lists work with focus on the rail too: Ctrl+M, Ctrl+D, Delete.
+        if (rb && edit && !e.altKey && !e.shiftKey && typeof e.key === "string") {
+          const mod = e.ctrlKey || e.metaKey;
+          const k = e.key.toLowerCase();
+          const cmd = mod ? (k === "m" ? "insert.slide" : k === "d" ? "insert.duplicate-slide" : null) : e.key === "Delete" || e.key === "Backspace" ? "home.delete-slide" : null;
+          if (cmd && (cmd !== "home.delete-slide" || $(".pl").children.length > 1)) {
+            e.preventDefault();
+            e.stopPropagation();
+            act("cmd", cmd).catch((err) => o.el._emitError(err));
+            return;
+          }
+        }
         if (rb && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
           const items = [...$(".pl").children];
           const at = items.indexOf(rb);
@@ -1187,7 +1212,24 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     },
     true,
   );
-  thumbs && $(".pl") && attachThumbDrag($(".pl"), { enabled: () => edit && !!o.el._d, move: (a, b) => void moveSlide(a, b).catch((e) => console.error("moveSlide", e && e.message || e)) });
+  // The slide on screen follows its edits into its rail thumbnail (thumb-live.js).
+  const liveThumbs =
+    thumbs && edit && $(".pl")
+      ? attachLiveThumbs({
+          el: o.el,
+          thumbs,
+          current: () => {
+            const c = ch() && ch().querySelector('.t button[aria-current="true"]');
+            return c ? c.dataset.g : null;
+          },
+          show: (g, r) => {
+            const b = [...$(".pl").children].find((x) => x.dataset.g === g);
+            if (b) thumbs.mount(b.querySelector(".th"), r);
+          },
+        })
+      : null;
+  liveThumbs && liveThumbs.watch();
+  thumbs && $(".pl") && attachThumbDrag($(".pl"), { enabled: () => edit && !!o.el._d, move: (a, b) => moveSlide(a, b).catch((e) => console.error("moveSlide", e && e.message || e)) });
   thumbs &&
     edit &&
     $(".pl") &&
@@ -1332,6 +1374,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     opened(bytes, name) {
       if (!thumbs) return;
       docName = name;
+      liveThumbs && (liveThumbs.reset(), liveThumbs.watch());
       thumbs.start(bytes, name, slideCount());
       const pl = $(".pl");
       if (pl) {
@@ -1359,6 +1402,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       track && track.destroy();
       io && io.disconnect();
       thumbSize && thumbSize.disconnect();
+      liveThumbs && liveThumbs.destroy();
       thumbs && thumbs.stop();
       notes && notes.destroy();
       removeEventListener("beforeunload", warn);

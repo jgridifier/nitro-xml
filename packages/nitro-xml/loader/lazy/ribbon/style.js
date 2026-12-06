@@ -146,7 +146,12 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane button .th[data-live]{background:#fff}
 .pane button .ph{padding:0 calc(var(--sp) * 0.75);overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .pane .sk{display:flex;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.25)}.pane .sk i{flex:1;margin-left:calc(18px + var(--sp));aspect-ratio:16/9;background:var(--hov);border-radius:var(--r)}
-.pane .pl{user-select:none}.pane button[data-drag]{opacity:.55}.pane button[data-ins=before]{box-shadow:inset 0 3px 0 var(--acc)}.pane button[data-ins=after]{box-shadow:inset 0 -3px 0 var(--acc)}
+.pane .pl{user-select:none}
+.pane .pl[data-lift] button{will-change:transform;cursor:grabbing}
+.pane .pl[data-lift] button:not(.ghost){transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1))}
+.pane .pl[data-lift] button.ghost{position:relative;z-index:3;pointer-events:none;background:var(--bg);border-radius:var(--r2);box-shadow:var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22));transition:none}
+.pane .pl[data-settle] button.ghost{transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)),box-shadow var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1));box-shadow:none}
+@media(prefers-reduced-motion:reduce){.pane .pl[data-lift] button:not(.ghost),.pane .pl[data-settle] button.ghost{transition:none}}
 .pane button[aria-current=true]{background:color-mix(in srgb,var(--acc) 12%,transparent)}
 .pane button[aria-current=true] .th{outline:2px solid var(--acc);outline-offset:2px}
 .pane button[aria-current=true] .n{color:var(--acc);font-weight:600}
@@ -252,8 +257,6 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .ox[data-view=sorter] .pane button .n{grid-area:n;width:auto;padding:0;text-align:left}
 .ox[data-view=sorter] .pane button .tt{grid-area:tt;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg);font-size:var(--t-sm)}
 .ox[data-view=sorter] .pane button:focus-visible{outline:2px solid var(--acc);outline-offset:-2px}
-.ox[data-view=sorter] .pane button[data-ins=before]{box-shadow:inset 4px 0 0 var(--acc)}
-.ox[data-view=sorter] .pane button[data-ins=after]{box-shadow:inset -4px 0 0 var(--acc)}
 .stage{flex:1;min-width:0;min-height:0;display:flex;position:relative}
 .stage>*:not(.over){flex:1;min-width:0}
 .over{position:absolute;inset:0;z-index:20;display:grid;place-items:center;padding:calc(var(--sp) * 3);background:var(--canvas);overflow:auto}

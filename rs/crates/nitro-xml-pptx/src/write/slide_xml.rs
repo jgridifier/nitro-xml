@@ -148,7 +148,15 @@ fn rewrite_document(
     // The repair above only sees top-level shapes. A duplicated or pasted group copies its
     // children's ids, so walk every nested shape too, then point copied connectors at the copies.
     let mut units: Vec<Element> = order.iter().map(|&idx| nodes[idx].clone()).collect();
-    dedupe_nested_ids(sp_tree, &mut units, &mut renames);
+    // A scripted `duplicateShape` aliases the source node (upstream `cloneElement` shares `rawXml`);
+    // upstream's save leaves that pair on one id and the edit-parity gate pins it, so aliases are
+    // left to the top-level repair above. Editor duplicates and pastes clone the node instead.
+    let aliased: Vec<bool> = slide
+        .elements
+        .iter()
+        .map(|el| el.xml_share_of.is_some() && !el.clone_xml && el.source_sp_index.is_none())
+        .collect();
+    dedupe_nested_ids(sp_tree, &mut units, &mut renames, &aliased);
     remap_copied_connectors(&mut units, &renames, &copy_info);
     sp_tree
         .children
@@ -1072,18 +1080,25 @@ struct IdRename {
 
 /// Renumber any `p:cNvPr/@id` (nested group children included) that is missing, zero or
 /// already used earlier in document order. Fresh ids continue from the largest id on the slide.
-fn dedupe_nested_ids(sp_tree: &Element, units: &mut [Element], renames: &mut Vec<IdRename>) {
+fn dedupe_nested_ids(
+    sp_tree: &Element,
+    units: &mut [Element],
+    renames: &mut Vec<IdRename>,
+    aliased: &[bool],
+) {
     fn visit(
         el: &mut Element,
         unit: usize,
         used: &mut HashSet<i64>,
         max_id: &mut i64,
         renames: &mut Vec<IdRename>,
+        alias: bool,
     ) {
         if let Some(c) = cnv_pr_mut(el) {
             let id = attr(c, "id").and_then(parse_shape_id);
             match id {
                 Some(id) if id != 0 && used.insert(id) => {}
+                Some(id) if id != 0 && alias => {}
                 other => {
                     *max_id += 1;
                     used.insert(*max_id);
@@ -1101,7 +1116,7 @@ fn dedupe_nested_ids(sp_tree: &Element, units: &mut [Element], renames: &mut Vec
         if el.local == "grpSp" {
             for child in &mut el.children {
                 if let Node::Element(c) = child {
-                    visit(c, unit, used, max_id, renames);
+                    visit(c, unit, used, max_id, renames, alias);
                 }
             }
         }
@@ -1135,7 +1150,8 @@ fn dedupe_nested_ids(sp_tree: &Element, units: &mut [Element], renames: &mut Vec
         max_of(unit, &mut max_id);
     }
     for (i, unit) in units.iter_mut().enumerate() {
-        visit(unit, i, &mut used, &mut max_id, renames);
+        let alias = aliased.get(i).copied().unwrap_or(false);
+        visit(unit, i, &mut used, &mut max_id, renames, alias);
     }
 }
 

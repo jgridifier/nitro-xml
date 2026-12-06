@@ -64,7 +64,7 @@ export function attach(el) {
     const init = { bubbles: true, composed: true, clientX: e.clientX, clientY: e.clientY, button: 0, pointerId: 1, pointerType: "mouse", isPrimary: true };
     const target = e.composedPath()[0];
     target.dispatchEvent(new PointerEvent("pointerdown", { ...init, buttons: 1 }));
-    target.dispatchEvent(new PointerEvent("pointerup", { ...init, buttons: 0 }));
+    target.dispatchEvent(new PointerEvent("pointerup", { ...init, button: 2, buttons: 0 }));
     el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
     await el._d.tick();
   }

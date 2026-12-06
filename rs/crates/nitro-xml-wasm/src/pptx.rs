@@ -326,7 +326,7 @@ impl PptxState {
             } => match *type_ {
                 0 if *button == 0 => self.pointer_down(*x, *y, *mods),
                 1 => self.pointer_move(*x, *y, *buttons, *mods),
-                2 => self.pointer_up(),
+                2 => self.pointer_up(*button == 0),
                 _ => false,
             },
             Event::Keyboard {

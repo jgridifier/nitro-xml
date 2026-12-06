@@ -298,6 +298,9 @@ export function patch(WorkerDocument) {
       if (op === "cmd" && /^(edit\.|insert\.chart-)/.test(arg)) this._nxPainted = 0;
       return r;
     }
+    // Pointer / key events batch until the next animation frame; a command sent ahead of them (Ctrl+A right
+    // after a click on the slide) would run first and the stale click would then undo it. Same as editorKey.
+    if (this._events && typeof this._events.flushNow === "function") this._events.flushNow();
     const result = await mutFrameAndPaint(this, {
       op: "s",
       sa: op || "ui",

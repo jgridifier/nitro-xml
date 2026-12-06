@@ -249,14 +249,16 @@ impl PptxState {
         true
     }
 
-    pub(crate) fn pointer_up(&mut self) -> bool {
+    /// `primary` is the left button: only its release collapses a multi-selection to the clicked shape, so a
+    /// right-click (and the context menu's synthetic select) keeps the selection.
+    pub(crate) fn pointer_up(&mut self, primary: bool) -> bool {
         let Some(d) = self.drag.take() else {
             return false;
         };
         let live = std::mem::take(&mut self.live);
         self.guides.clear();
         if !d.active {
-            if let Some(id) = d.collapse_to {
+            if let Some(id) = d.collapse_to.filter(|_| primary) {
                 self.selected_ids = vec![id];
                 return true;
             }

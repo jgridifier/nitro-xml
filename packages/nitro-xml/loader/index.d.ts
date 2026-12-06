@@ -82,10 +82,22 @@ export interface XlsxApplyCellStyleEdit { command: "applyCellStyle"; sheet: numb
 export interface XlsxAddSheetEdit { command: "addSheet"; name?: string; at?: number }
 export interface XlsxRenameSheetEdit { command: "renameSheet"; index: number; name: string }
 export interface XlsxDeleteSheetEdit { command: "deleteSheet"; index: number }
+/** Insert or delete rows or columns. Charts follow (their series ranges and boxes move as in Excel); a chart that cannot is refused with `shift_chart_ref_unsupported` and nothing changes. */
 export interface XlsxRowColEdit { command: "insertRows" | "deleteRows" | "insertColumns" | "deleteColumns"; sheet: number; at: number; count: number }
+/** Charts (#606). `id` is the chart's id (the first chart of a session is 1); a bad or missing argument rejects with `chart_bad_argument`, an unknown id with `chart_not_found`. */
+export interface XlsxInsertChartEdit { command: "insertChart"; sheet: number; /** A1 range; one cell charts its current region. */ range: string; kind: "column" | "bar" | "line" | "pie" }
+export interface XlsxSetChartTypeEdit { command: "setChartType"; id: number; kind: "column" | "bar" | "line" | "pie" }
+/** Point a chart at a new source range of its own sheet (rejects with `chart_bad_range`, `chart_empty_selection`, `chart_no_numeric_series`, `chart_too_large`). */
+export interface XlsxSetChartRangeEdit { command: "setChartRange"; id: number; range: string }
+/** Set the title text; empty text removes the title (at most 255 characters, no control characters). */
+export interface XlsxSetChartTitleEdit { command: "setChartTitle"; id: number; title: string }
+export interface XlsxSetChartBoxEdit { command: "setChartBox"; id: number; x: number; y: number; w: number; h: number }
+export interface XlsxDeleteChartEdit { command: "deleteChart"; id: number }
 export type XlsxEditCommand =
   | XlsxCellInputEdit | XlsxCellValueEdit | XlsxApplyStyleEdit | XlsxApplyCellStyleEdit
-  | XlsxAddSheetEdit | XlsxRenameSheetEdit | XlsxDeleteSheetEdit | XlsxRowColEdit;
+  | XlsxAddSheetEdit | XlsxRenameSheetEdit | XlsxDeleteSheetEdit | XlsxRowColEdit
+  | XlsxInsertChartEdit | XlsxSetChartTypeEdit | XlsxSetChartRangeEdit | XlsxSetChartTitleEdit
+  | XlsxSetChartBoxEdit | XlsxDeleteChartEdit;
 
 export interface DocxParagraphTextEdit { command: "setParagraphText"; blockIndex: number; text: string; bold?: boolean; italic?: boolean; fontSize?: number; color?: string }
 export interface DocxRunFormattingEdit { command: "setRunFormatting"; blockIndex: number; runIndex?: number; bold?: boolean; italic?: boolean; underline?: boolean; fontSize?: number; color?: string }

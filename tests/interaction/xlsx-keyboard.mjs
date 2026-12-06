@@ -376,11 +376,12 @@ const CHECKS = [
 			await pressButton(page, 'OK');
 			const box = await until(page, () => inEl(page, 'xlsx', (el, sr) => {
 				const d = sr.querySelector('.nx-cs-dlg[role=alertdialog]');
-				return d ? { title: d.querySelector('h2').textContent, text: d.textContent, focusInside: d.contains(sr.activeElement) } : null;
+				const tag = (n) => (n ? `${n.localName}.${n.className}[${n.dataset?.testid || ''}]` : 'none');
+				return d ? { title: d.querySelector('h2').textContent, text: d.textContent, focusInside: d.contains(sr.activeElement), where: `document.activeElement=${tag(document.activeElement)} shadow.activeElement=${tag(sr.activeElement)}` } : null;
 			}), 3000);
 			if (!box) return 'a refused Insert showed no message box';
 			if (!/pushed off the sheet/.test(box.text)) return `message does not give the reason: ${box.text}`;
-			if (!box.focusInside) return 'focus is not in the message box';
+			if (!box.focusInside) return `focus is not in the message box (${box.where})`;
 			await pressButton(page, 'OK');
 			if ((await until(page, async () => !(await inEl(page, 'xlsx', (el, sr) => !!sr.querySelector('.nx-cs-dlg'))), 2000)) !== true) return 'OK did not close the message box';
 			if ((await peek(page, 'A1:H14')) !== sheet || (await peek(page, 'A1048576')) !== last) return 'the refused insert changed the sheet';

@@ -8,6 +8,7 @@ export const TOKENS = [
   "ink", "ink-muted", "bg", "bg-subtle", "border", "accent", "accent-contrast", "sel",
   "highlight", "font-sans", "font-mono", "text-xs", "text-sm", "text-md", "text-lg",
   "radius", "space", "titlebar", "titlebar-ink", "canvas", "ok", "warn", "danger", "caret",
+  "canvas-select", "canvas-handle-fill", "canvas-handle-border", "canvas-guide", "canvas-text-sel",
 ];
 
 const SANS = 'Inter,"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif';
@@ -29,6 +30,7 @@ export const THEMES = {
     ...TYPE_SCALE,
     radius: "4px", space: "8px", canvas: "#e6e6e6",
     ok: "#9be4b4", warn: "#ffd166", danger: "#d13438", caret: "#000000",
+    "canvas-select": "#0f6cbd", "canvas-handle-fill": "#ffffff", "canvas-handle-border": "#767676", "canvas-guide": "#d13438", "canvas-text-sel": "rgba(15,108,189,.3)",
   },
   quiet: {
     ink: "#121212", "ink-muted": "#5d6068", bg: "#ffffff", "bg-subtle": "#f7f7fa", border: "#dcdee3",
@@ -36,6 +38,7 @@ export const THEMES = {
     ...TYPE_SCALE,
     radius: "2px", space: "8px", titlebar: "#ffffff", "titlebar-ink": "#121212", canvas: "#eceef2",
     ok: "#2e8b57", warn: "#b86e00", danger: "#c4262b", caret: "#000000",
+    "canvas-select": "#0f6cbd", "canvas-handle-fill": "#ffffff", "canvas-handle-border": "#767676", "canvas-guide": "#d13438", "canvas-text-sel": "rgba(15,108,189,.3)",
   },
   dark: {
     ink: "#f2f2f5", "ink-muted": "#a4a7af", bg: "#161618", "bg-subtle": "#0b0b0c", border: "#2e2e31",
@@ -43,6 +46,7 @@ export const THEMES = {
     ...TYPE_SCALE,
     radius: "2px", space: "8px", titlebar: "#161618", "titlebar-ink": "#f2f2f5", canvas: "#0b0b0c",
     ok: "#6fcf97", warn: "#f2c94c", danger: "#ff6b6b", caret: "#000000",
+    "canvas-select": "#2f7fe0", "canvas-handle-fill": "#ffffff", "canvas-handle-border": "#767676", "canvas-guide": "#e5322d", "canvas-text-sel": "rgba(47,127,224,.38)",
   },
 };
 

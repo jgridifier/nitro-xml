@@ -241,13 +241,23 @@ pub fn register_fill_commands(registry: &mut CommandRegistry) {
                         (line, along)
                     }
                 };
+                let ws = h.sheet(sheet).map_err(sheet_err)?;
+                let is_hidden_row =
+                    |row: u32| ws.row_info.get(&row).and_then(|info| info.hidden) == Some(true);
                 let (lo, hi) = if vertical { (r0, r1) } else { (c0, c1) };
                 let along: Vec<u32> = if sign > 0 {
-                    (lo..=hi).collect()
+                    (lo..=hi)
+                        .filter(|&a| !vertical || !is_hidden_row(a))
+                        .collect()
                 } else {
-                    (lo..=hi).rev().collect()
+                    (lo..=hi)
+                        .rev()
+                        .filter(|&a| !vertical || !is_hidden_row(a))
+                        .collect()
                 };
-                let ws = h.sheet(sheet).map_err(sheet_err)?;
+                if along.is_empty() {
+                    continue;
+                }
                 let src: Vec<String> = along
                     .iter()
                     .map(|&a| {
@@ -265,16 +275,25 @@ pub fn register_fill_commands(registry: &mut CommandRegistry) {
                             .and_then(|x| x.style_id)
                     })
                     .collect();
-                let edge = *along.last().unwrap() as i64;
+                let edge = if sign > 0 { hi } else { lo } as i64;
                 let n = if sign > 0 { count } else { count.min(edge) } as usize;
+                let targets: Vec<u32> = (1..=n)
+                    .filter_map(|i| {
+                        let a = (edge + sign as i64 * (i as i64)) as u32;
+                        if vertical && is_hidden_row(a) {
+                            None
+                        } else {
+                            Some(a)
+                        }
+                    })
+                    .collect();
                 let out = if args.get("copy").and_then(Value::as_bool) == Some(true) {
-                    copy_line(&src, n, sign, vertical)
+                    copy_line(&src, targets.len(), sign, vertical)
                 } else {
-                    fill_line(&src, n, sign, vertical)
+                    fill_line(&src, targets.len(), sign, vertical)
                 };
                 for (i, text) in out.iter().enumerate() {
-                    let a = (edge + sign as i64 * (i as i64 + 1)) as u32;
-                    let (r, c) = cell(a);
+                    let (r, c) = cell(targets[i]);
                     write_input(h, sheet, r, c, text)?;
                     if let Some(id) = styles[(src.len() + i) % src.len()] {
                         let ws = h.sheet_mut(sheet).map_err(sheet_err)?;

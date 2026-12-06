@@ -45,6 +45,21 @@ export const rectOf = (page, fmt, sel, i = 0) =>
 		{ sel, i },
 	);
 
+/**
+ * Poll until `match(observed)` holds. `observe` runs in the page and may be async (Playwright's waitForFunction
+ * does NOT await an async predicate: the Promise is truthy, so it resolves at once). Polls every 50 ms and, on
+ * timeout, throws with the last observed value.
+ */
+export async function pollUntil(page, observe, arg, match, { timeout = 10_000, label = 'condition' } = {}) {
+	const deadline = Date.now() + timeout;
+	for (;;) {
+		const seen = await page.evaluate(observe, arg);
+		if (match(seen)) return seen;
+		if (Date.now() >= deadline) throw new Error(`${label}: not met within ${timeout} ms; last observed ${JSON.stringify(seen)}`);
+		await new Promise((r) => setTimeout(r, 50));
+	}
+}
+
 export const uiState = (page, fmt) =>
 	inEl(page, fmt, async (el) => (await el.shellAction('ui')).ui).then((u) => ({
 		selection: u?.selection ?? '',

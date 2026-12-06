@@ -123,6 +123,7 @@ fn empty_worksheet(name: String, sheet_id: u32) -> ActiveWorksheet {
         sparkline_groups: Vec::new(),
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
+        auto_filter: None,
         dimension: None,
     }
 }

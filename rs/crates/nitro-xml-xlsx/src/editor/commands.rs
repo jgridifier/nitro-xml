@@ -264,6 +264,79 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         | "cells.delete-columns" => {
             return shift_op(id, target);
         }
+        "data.filter" => {
+            return op(
+                "toggleAutoFilter",
+                json!({
+                    "sheet": target.sheet,
+                    "row": target.row,
+                    "col": target.col,
+                    "range": target.range,
+                }),
+                false,
+                "Filter",
+            );
+        }
+        "data.filter-clear" => {
+            return op(
+                "clearAutoFilter",
+                json!({ "sheet": target.sheet }),
+                false,
+                "Clear Filter",
+            );
+        }
+        "data.filter-reapply" => {
+            return op(
+                "reapplyAutoFilter",
+                json!({ "sheet": target.sheet }),
+                false,
+                "Reapply Filter",
+            );
+        }
+        "data.sort-asc" => {
+            return op(
+                "sortRange",
+                json!({
+                    "sheet": target.sheet,
+                    "row": target.row,
+                    "col": target.col,
+                    "range": target.range,
+                    "ascending": true,
+                }),
+                false,
+                "Sort A to Z",
+            );
+        }
+        // The Custom Sort dialog (loader) builds `levels` itself; invoked without it (a host calling the
+        // command id directly) it sorts the cursor column A to Z, the dialog's default first level.
+        "data.sort-custom" => {
+            return op(
+                "sortRange",
+                json!({
+                    "sheet": target.sheet,
+                    "row": target.row,
+                    "col": target.col,
+                    "range": target.range,
+                    "ascending": true,
+                }),
+                false,
+                "Custom Sort",
+            );
+        }
+        "data.sort-desc" => {
+            return op(
+                "sortRange",
+                json!({
+                    "sheet": target.sheet,
+                    "row": target.row,
+                    "col": target.col,
+                    "range": target.range,
+                    "ascending": false,
+                }),
+                false,
+                "Sort Z to A",
+            );
+        }
         "cells.insert-shift-down"
         | "cells.insert-shift-right"
         | "cells.delete-shift-up"

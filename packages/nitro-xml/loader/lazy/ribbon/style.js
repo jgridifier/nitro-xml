@@ -77,10 +77,11 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .dm[hidden]{display:none}
 .dm button{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:var(--sp);width:100%;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.75);font-size:var(--t-sm);cursor:pointer}
 .dm button svg{width:16px;height:16px}
-.dm button:hover{background:var(--hov)}
+.dm button:hover:not(:disabled){background:var(--hov)}
 .dm button.sg{display:flex;align-items:center;gap:var(--sp)}
 .dm button.sg svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .dm button.sg svg .a{stroke:var(--acc)}
+.dm button:disabled{opacity:.42;cursor:default}
 .dm button[aria-checked=true]::before{content:"\\2713";display:inline-block;width:1.2em;margin-left:-1.2em}
 .dm button:focus-visible{outline:0;background:var(--sel);box-shadow:inset 3px 0 0 var(--acc)}
 /* file-menu card items: icon + title on row 1, description on row 2 */
@@ -104,6 +105,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm svg{width:16px;height:16px}
 .rb.sm.wide{justify-content:space-between;width:100%;min-width:118px;padding:0 calc(var(--sp) * 0.75) 0 var(--sp);border-color:var(--bd);background:var(--bg)}
 .rb.sm.wide span{flex:1;text-align:left}
+.rb.sm.lbl{justify-content:flex-start;width:100%;padding:0 6px;gap:5px}
 .rb.sm.gal{min-width:64px;padding:0 var(--sp);border-color:var(--bd);background:var(--bg);justify-content:flex-start}
 .rb.gal span{overflow:hidden;text-overflow:ellipsis}
 .rb.g-title span{font-size:15px;font-weight:300}

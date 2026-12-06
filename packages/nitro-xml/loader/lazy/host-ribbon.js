@@ -15,6 +15,8 @@ const CHROME_META = [
   { id: "home.cut",                label: "Cut",                             shortcut: "Ctrl+X",        editing: true  },
   { id: "home.copy",               label: "Copy",                            shortcut: "Ctrl+C",        editing: false },
   { id: "home.format-painter",     label: "Format Painter",                  shortcut: null,            editing: true  },
+  { id: "home.format-copy",        label: "Copy Formatting",                 shortcut: "Ctrl+Shift+C",  editing: true  },
+  { id: "home.format-paste",       label: "Paste Formatting",                shortcut: "Ctrl+Shift+V",  editing: true  },
   // Font (xlsx)
   { id: "home.font-name",          label: "Font",                            shortcut: null,            editing: true  },
   { id: "home.font-size",          label: "Font Size",                       shortcut: null,            editing: true  },

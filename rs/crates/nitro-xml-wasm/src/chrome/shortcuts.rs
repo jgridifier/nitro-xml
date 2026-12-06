@@ -102,6 +102,22 @@ pub const SHORTCUTS: &[Shortcut] = &[
         global: false,
     },
     Shortcut {
+        keys: &["Mod+Shift+C"],
+        label: "Copy Formatting",
+        command: Some("home.format-copy"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+V"],
+        label: "Paste Formatting",
+        command: Some("home.format-paste"),
+        arg: None,
+        action: None,
+        global: false,
+    },
+    Shortcut {
         keys: &["Mod+1"],
         label: "Format Cells",
         command: Some("format.cells"),
@@ -607,6 +623,8 @@ const PPTX_SHORTCUTS: &[Shortcut] = &[
     cmd(&["Mod+A"], "Select All", "home.select-all"),
     cmd(&["Mod+G"], "Group", "home.group"),
     cmd(&["Mod+Shift+G"], "Ungroup", "home.ungroup"),
+    cmd(&["Mod+Shift+C"], "Copy Formatting", "home.format-copy"),
+    cmd(&["Mod+Shift+V"], "Paste Formatting", "home.format-paste"),
 ];
 
 /// Shortcut tables live for one format: `xlsx` gets the Excel table, `docx` the shared Office

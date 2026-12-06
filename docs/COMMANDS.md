@@ -263,11 +263,13 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | home.font-settings | Font Settings | — | no |
 | home.font-size | Font Size | — | no |
 | home.format-as-table | Format as Table | — | no |
+| home.format-copy | Copy Formatting | — | no |
 | home.format-currency | Currency format | — | no |
 | home.format-date | Date format | — | no |
 | home.format-general | General number format | — | no |
 | home.format-number | Number format | — | no |
 | home.format-painter | Format Painter | — | no |
+| home.format-paste | Paste Formatting | — | no |
 | home.format-percent | Percentage format | — | no |
 | home.format-scientific | Scientific format | — | no |
 | home.format-time | Time format | — | no |

@@ -174,6 +174,10 @@ pub struct EditableElement {
     /// so the original keeps its transform. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clone_xml: bool,
+    /// Format Painter wrote this shape's whole text formatting: save writes `text_style` onto
+    /// every run, not just the first, and drops the run properties it replaces (#589).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_painted: bool,
     /// Parsed `a:tbl`. Omitted from the snapshot when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableModel>,
@@ -230,6 +234,7 @@ impl EditableElement {
             source_sp_index: None,
             xml_share_of: None,
             clone_xml: false,
+            text_painted: false,
             table: None,
             table_authored: false,
             image_png: None,
@@ -506,6 +511,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         source_sp_index: None,
         xml_share_of: None,
         clone_xml: false,
+        text_painted: false,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image_png: None,

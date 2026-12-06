@@ -54,6 +54,8 @@ describe("Office ribbon manifests", () => {
       "home.cut",
       "home.copy",
       "home.paste",
+      // Format Painter: the paint rewrites the target shape's fill, line and run properties.
+      "home.format-painter",
       "home.bold",
       "home.italic",
       "home.underline",

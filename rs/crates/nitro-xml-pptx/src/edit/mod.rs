@@ -4,6 +4,7 @@
 
 pub mod find;
 pub mod host;
+pub mod painter;
 pub mod picture;
 pub mod shapes;
 pub mod slides;
@@ -11,6 +12,7 @@ pub mod table;
 pub mod text;
 
 pub use host::PptxHost;
+pub use painter::register_painter_commands;
 pub use shapes::register_shape_commands;
 pub use slides::{register_notes_command, register_slide_commands};
 pub use table::register_table_commands;
@@ -48,6 +50,7 @@ pub fn replay_pptx_session(
     register_shape_commands(&mut registry);
     register_slide_commands(&mut registry);
     register_text_commands(&mut registry);
+    register_painter_commands(&mut registry);
     register_table_commands(&mut registry);
     let mut session = EditSession::new(host, EditHistory::new());
     let mut report = replay_script(&script, &registry, &mut session);
@@ -69,6 +72,7 @@ pub fn undo_parity_checkpoints(bytes: &[u8], script_json: &str) -> Result<Vec<Va
     register_shape_commands(&mut registry);
     register_slide_commands(&mut registry);
     register_text_commands(&mut registry);
+    register_painter_commands(&mut registry);
     register_table_commands(&mut registry);
     let mut session = EditSession::new(host, EditHistory::new());
 

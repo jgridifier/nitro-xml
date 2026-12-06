@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::edit::find::{find_text, replace_text, MatchAt, TextQuery};
 use crate::edit::host::PptxHost;
 use crate::edit::shapes::register_shape_commands;
-use crate::write::save_pptx;
+use crate::write::save_pptx_with_sources;
 
 /// Editable PowerPoint shell: edit session + chrome command surface.
 pub struct PptxEditor {
@@ -33,6 +33,9 @@ pub struct PptxEditor {
     /// Package bytes the writer overlays dirty slides onto (#87). Shared with the wasm
     /// viewer `Arc` on `from_opened_host` so unlock does not duplicate the zip buffer.
     original: Arc<[u8]>,
+    /// The package as first opened, kept once the first save moves `original` on. `clone_origin`
+    /// indexes into it. `None` while `original` is still the opened package.
+    opened: Option<Arc<[u8]>>,
     active_tab: String,
     read_only: bool,
 }
@@ -50,6 +53,7 @@ impl PptxEditor {
             session: EditSession::new(host, EditHistory::new()),
             commands: PptxCommandSurface::new(false),
             selection: SelectionState::new(0),
+            opened: None,
             original,
             active_tab: "home".to_string(),
             read_only: false,
@@ -64,6 +68,7 @@ impl PptxEditor {
             commands: PptxCommandSurface::new(false),
             selection: SelectionState::new(0),
             original: Arc::from([]),
+            opened: None,
             active_tab: "home".to_string(),
             read_only: false,
         }
@@ -115,6 +120,17 @@ impl PptxEditor {
             return Err(EditError::unsupported("home.paste"));
         }
         let slide = self.selection.slide_index;
+        // Copies are written from their source XML; refuse now what could not be carried over.
+        let opened = self.opened.as_ref().unwrap_or(&self.original);
+        if !opened.is_empty() {
+            let dest = self
+                .session
+                .host
+                .slide(slide)
+                .map_err(|message| EditError::Other { message })?;
+            crate::write::clones::check_paste(opened, dest, snapshots)
+                .map_err(|message| EditError::Other { message })?;
+        }
         let (ids, _) = self.session.run(
             "home.paste",
             ChangeKind::Structure,
@@ -235,7 +251,14 @@ impl PptxEditor {
         if self.original.is_empty() {
             return Err("pptx editor save needs package bytes from open()".into());
         }
-        let bytes = save_pptx(&self.session.host, self.original.as_ref())?;
+        let bytes = save_pptx_with_sources(
+            &self.session.host,
+            self.original.as_ref(),
+            self.opened.as_ref().unwrap_or(&self.original),
+        )?;
+        if self.opened.is_none() {
+            self.opened = Some(Arc::clone(&self.original));
+        }
         self.original = Arc::from(bytes.clone());
         self.session.host.dirty_parts.clear();
         self.session.host.notes_dirty.clear();

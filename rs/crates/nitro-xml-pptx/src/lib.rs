@@ -40,6 +40,6 @@ pub use render::{
     dump_pptx_view_ir, dump_pptx_view_ir_string, paint_slide_frame, SlidePaintViewport,
 };
 pub use text_layout::TextAutoFitMode;
-pub use write::{save_pptx, save_pptx_with_options, PptxSaveOptions};
+pub use write::{save_pptx, save_pptx_with_options, save_pptx_with_sources, PptxSaveOptions};
 
 pub mod render;

@@ -50,8 +50,12 @@ export function attach(el) {
   const editing = () => !!sr.querySelector(".xg-edit, .xfb-editing");
   const refocus = () => (el._nxpTa || v).focus({ preventScroll: true });
 
-  /** A modal over the grid: `build(body)` fills it, buttons are `[label, value, isDefault]`; resolves to the pressed value (null on Escape). */
-  const modal = (title, build, buttons, role) =>
+  /**
+   * A modal over the grid: `build(body)` fills it, buttons are `[label, value, isDefault]`; resolves to the pressed value (null on Escape).
+   * `handoff`: an answer (not Cancel) leaves focus unplaced, because the caller still has a command to run that may end in
+   * a message box; the caller then focuses the grid itself once that is settled, so the grid never takes focus in between.
+   */
+  const modal = (title, build, buttons, role, handoff = false) =>
     new Promise((resolve) => {
       const trap = document.createElement("div");
       trap.className = "nx-cs-trap";
@@ -70,7 +74,7 @@ export function attach(el) {
       foot.className = "nx-cs-foot";
       const done = (value) => {
         trap.remove();
-        refocus();
+        if (!handoff || value == null) refocus();
         resolve(value);
       };
       const bs = buttons.map(([label, value, isDefault]) => {
@@ -141,6 +145,7 @@ export function attach(el) {
         ["Cancel", null],
       ],
       "dialog",
+      true,
     );
   };
 
@@ -175,21 +180,27 @@ export function attach(el) {
     if (!m || editing()) return inner(op, arg);
     const kind = m[1];
     let id = arg;
+    let asked = false; // the dialog closed without giving focus back: this call owes the grid its focus
     if (arg === "cells.insert" || arg === "cells.delete") {
       const sel = ((await inner("ui")) || {}).ui?.selection || "";
       // A multiple selection or whole lines go straight through: the engine acts, or the grid says it cannot.
       if (!sel.includes(",") && !WHOLE_LINES.test(sel)) {
         id = await ask(kind);
         if (!id) return { ui: null };
+        asked = true;
       }
     }
     try {
-      return await inner(op, id);
+      const res = await inner(op, id);
+      if (asked) refocus();
+      return res;
     } catch (e) {
       if (e && e.code === "cells_failed") {
+        // The message box takes focus straight from the closed dialog and gives it to the grid when OK is pressed.
         await alertBox(kind, e.message.replace(/^rolled back `[^`]*`: /, ""));
         return { ui: null };
       }
+      if (asked) refocus();
       throw e;
     }
   };

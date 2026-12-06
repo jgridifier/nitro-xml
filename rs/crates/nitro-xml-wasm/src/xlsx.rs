@@ -1084,7 +1084,17 @@ impl XlsxState {
                 arrow_origin(sheet, &current, arrow)
             };
             let to = if ctrl {
-                ctrl_arrow_target(&self.workbook, sheet, from, arrow)
+                let to = ctrl_arrow_target(&self.workbook, sheet, from, arrow);
+                // Rows and columns scrolled out of view behind a frozen band are not reachable.
+                let (band_row, band_col) = sheet
+                    .view
+                    .freeze
+                    .as_ref()
+                    .map_or((0, 0), |f| (f.origin_row, f.origin_col));
+                CellAddress {
+                    row: to.row.max(band_row),
+                    col: to.col.max(band_col),
+                }
             } else {
                 navigate_arrow(&metrics, from, arrow)
             };

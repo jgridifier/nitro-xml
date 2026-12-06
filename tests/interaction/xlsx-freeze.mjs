@@ -234,6 +234,52 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.freeze-keyboard-never-lands-behind-band',
+		// Catches: a key that leaves the selection on a row or column scrolled out of view behind the frozen band (ArrowUp / ArrowLeft
+		// from the band's first row / column, Ctrl+arrows, PageUp), and Ctrl+Home / Shift+Ctrl+Home aiming at the sheet origin.
+		fn: async (page) => {
+			await settled(page);
+			await wheel(page, 0, 400, 1);
+			await wheel(page, 480, 0, 1);
+			if (!(await until(page, async () => (await pos(page)).scrollTop > 0 && (await pos(page)).scrollLeft > 0))) return 'the grid did not scroll';
+			const top = await until(page, async () => { const t = await firstVisible(page, 'row'); return t >= 10 ? t : 0; });
+			const left = await firstVisible(page, 'col');
+			if (!top || !(left >= 3)) return `scrolled grid starts at row index ${top}, column index ${left}`;
+			await clickCell(page, left + 2, top + 3);
+			await freezeMenu(page, 'Freeze Panes');
+			if (!(await until(page, async () => !(await hdr(page, 'row', top - 1)) && (await hdr(page, 'row', top))))) return 'the scrolled Freeze Panes did not hide the rows above the band';
+			const a1 = (c, r) => `${String.fromCharCode(65 + c)}${r + 1}`;
+			const home = a1(left + 2, top + 3);
+			// Arrow cases end with a plain arrow whose result depends on where the key under test left the selection, so waiting for
+			// the final state also waits for the key; the engine-handled keys (Ctrl+arrows, PageUp) wait for the selection to settle.
+			const cases = [
+				['ArrowUp', 'ArrowDown', a1(left, top + 1)],
+				['ArrowLeft', 'ArrowRight', a1(left + 1, top)],
+				['Control+ArrowUp', 'settle', a1(left, top)],
+				['Control+ArrowLeft', 'settle', a1(left, top)],
+				['PageUp', 'settle', a1(left, top)],
+				['Shift+Control+Home', null, `${a1(left, top)}:${home}`],
+				['Control+Home', null, home],
+			];
+			for (const [key, then, want] of cases) {
+				let picked = false;
+				for (let attempt = 0; attempt < 3 && !picked; attempt++) {
+					await clickCell(page, left, top);
+					picked = await until(page, async () => (await selection(page)) === a1(left, top), 1500);
+				}
+				if (!picked) return `could not select the band's first cell ${a1(left, top)} before ${key} (selection ${await selection(page)})`;
+				await page.keyboard.press(key);
+				if (then === 'settle') {
+					// The engine's answer to Ctrl+arrows lands after a tick: wait until the selection has held still for 5 polls.
+					let last, held = 0;
+					await until(page, async () => { const now = await selection(page); held = now === last ? held + 1 : 0; last = now; return held >= 5; }, 8000);
+				} else if (then) await page.keyboard.press(then);
+				if (!(await until(page, async () => (await selection(page)) === want))) return `${key}${then ? ` then ${then}` : ''} from ${a1(left, top)} selected ${await selection(page)}, want ${want}`;
+			}
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.freeze-wheel-keeps-band-in-place',
 		// Catches: a frozen row or column scrolling away with the grid (cells or headers), the corner moving on either axis, a
 		// frozen row not following horizontal scroll (or a frozen column not following vertical scroll), and a blank gap under the band.

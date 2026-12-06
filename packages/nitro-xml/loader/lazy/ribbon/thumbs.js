@@ -13,6 +13,8 @@ export function createThumbs(TAG = "nitro-pptx") {
   let gen = 0;
   let slides = null; // slide count of the deck the renderer was opened on (null: unknown)
   const cache = new Map();
+  const got = new Map(); // slide -> its resolved render, for a synchronous mount when the rail is rebuilt
+  const parts = new Map(); // slide -> its package part (ppt/slides/slideN.xml), to tell which slide a painted DOM is
   const done = new Set(); // slides whose thumbnail rendered
 
   function start(bytes, name, count = null) {
@@ -38,6 +40,8 @@ export function createThumbs(TAG = "nitro-pptx") {
   function stop() {
     gen++;
     cache.clear();
+    got.clear();
+    parts.clear();
     done.clear();
     ready = null;
     queue = Promise.resolve();
@@ -60,8 +64,54 @@ export function createThumbs(TAG = "nitro-pptx") {
     return null;
   }
 
+  /** A detached copy of a painted slide plus the renderer's slide styles (cloneNode drops canvas pixels, so copy them). */
+  function snap(slide, styleRoot) {
+    const w = parseFloat(slide.style.width) || 1280;
+    const h = parseFloat(slide.style.height) || 720;
+    const clone = slide.cloneNode(true);
+    const from = slide.querySelectorAll("canvas");
+    clone.querySelectorAll("canvas").forEach((c, i) => from[i] && c.getContext("2d").drawImage(from[i], 0, 0));
+    clone.removeAttribute("aria-label");
+    clone.setAttribute("aria-hidden", "true");
+    for (const n of clone.querySelectorAll("[id]")) n.removeAttribute("id");
+    // A thumbnail is a picture: nothing inside it may take focus or editing.
+    for (const n of clone.querySelectorAll("[tabindex],[contenteditable]")) {
+      n.removeAttribute("tabindex");
+      n.removeAttribute("contenteditable");
+    }
+    clone.style.position = "absolute";
+    clone.style.left = clone.style.top = "0";
+    clone.style.transformOrigin = "0 0";
+    clone.style.pointerEvents = "none";
+    const css = [...styleRoot.querySelectorAll("style")].filter((s) => s.textContent.includes("pptxv")).map((s) => s.cloneNode(true));
+    // Shape ids carry the slide's package part, which identifies the slide whatever its position in the deck.
+    const id = slide.querySelector("[data-element-id]");
+    const m = id && /^(.+?\.xml)-/.exec(id.getAttribute("data-element-id"));
+    return { clone, css, w, h, part: m ? m[1] : null };
+  }
+
+  /**
+   * Replace slide `g`'s thumbnail with the slide the live viewer `el` is showing now: the edit model has already
+   * painted it, so an edit costs one DOM clone, not a save and a second parse. Null when nothing is painted, or when
+   * the painted slide is not the one `g` names (the viewer's chrome and its paint land separately, so a slide change
+   * in flight must not write one slide's picture into another's thumbnail).
+   */
+  function capture(el, g) {
+    const slide = el.shadowRoot && el.shadowRoot.querySelector(".dom [aria-roledescription=slide]");
+    if (!slide) return null;
+    const r = snap(slide, el.shadowRoot);
+    const key = String(g);
+    if (r.part && parts.has(key) && parts.get(key) !== r.part) return null;
+    if (r.part) parts.set(key, r.part);
+    got.set(key, r);
+    cache.set(key, Promise.resolve(r));
+    done.add(key);
+    return r;
+  }
+
   /** Resolves a ready-to-insert <span> (own shadow root) showing slide `g`, or null. */
   function render(g) {
+    g = String(g);
     // The rail can be ahead of the renderer for a moment (it lists a new slide before the renderer is reopened
     // on the new bytes). Nothing to render yet: the reopen rebuilds the rail, which asks again.
     if (slides !== null && Number(g) >= slides) return Promise.resolve(null);
@@ -80,21 +130,10 @@ export function createThumbs(TAG = "nitro-pptx") {
       const slide = await paint(g).catch(stale);
       if (!slide || mine !== gen) return null;
       done.add(String(g));
-      const w = parseFloat(slide.style.width) || 1280;
-      const h = parseFloat(slide.style.height) || 720;
-      const clone = slide.cloneNode(true);
-      // cloneNode drops canvas pixels (charts, effects): copy them across.
-      const from = slide.querySelectorAll("canvas");
-      clone.querySelectorAll("canvas").forEach((c, i) => from[i] && c.getContext("2d").drawImage(from[i], 0, 0));
-      clone.removeAttribute("aria-label");
-      clone.setAttribute("aria-hidden", "true");
-      for (const n of clone.querySelectorAll("[id]")) n.removeAttribute("id");
-      clone.style.position = "absolute";
-      clone.style.left = clone.style.top = "0";
-      clone.style.transformOrigin = "0 0";
-      clone.style.pointerEvents = "none";
-      const css = [...host.shadowRoot.querySelectorAll("style")].filter((s) => s.textContent.includes("pptxv")).map((s) => s.cloneNode(true));
-      return { clone, css, w, h };
+      const r = snap(slide, host.shadowRoot);
+      got.set(String(g), r);
+      if (r.part) parts.set(String(g), r.part);
+      return r;
     });
     // Keep the queue alive if a job fails.
     queue = job.catch(() => null);
@@ -102,13 +141,40 @@ export function createThumbs(TAG = "nitro-pptx") {
     return job;
   }
 
-  /** Mount a rendered thumbnail into `box`, scaled to the box width. */
-  function mount(box, r) {
+  const calm = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /**
+   * Mount a rendered thumbnail into `box`, scaled to the box width. A thumbnail that is already showing, or one
+   * arriving over its placeholder, cross-fades in over 120 ms (none under reduced motion, or when `fade` is false).
+   */
+  function mount(box, r, fade = true) {
     if (!r) return;
     const root = box.shadowRoot || box.attachShadow({ mode: "open" });
-    root.replaceChildren(...r.css.map((s) => s.cloneNode(true)), r.clone.cloneNode(true));
-    box.dataset.live = "1";
+    const first = !box.dataset.live;
+    const next = r.clone.cloneNode(true);
     box._thumb = r;
+    if (!fade || calm() || typeof next.animate !== "function") {
+      root.replaceChildren(...r.css.map((s) => s.cloneNode(true)), next);
+    } else {
+      // Anything still fading out from an earlier update is dropped: only the newest layer ever sits under the new one.
+      const under = [...root.children].filter((c) => c.tagName !== "STYLE" && c.tagName !== "SLOT");
+      for (const c of under.slice(0, -1)) c.remove();
+      const old = under[under.length - 1] || null;
+      if (first) {
+        // The placeholder label (light DOM) shows through a slot while the slide fades in over it.
+        root.replaceChildren(...r.css.map((s) => s.cloneNode(true)), document.createElement("slot"), next);
+      } else {
+        root.append(next);
+      }
+      const gone = () => {
+        if (old) old.remove();
+        for (const sl of root.querySelectorAll("slot")) sl.remove();
+      };
+      const a = next.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: "linear" });
+      a.onfinish = gone;
+      a.oncancel = gone;
+    }
+    box.dataset.live = "1";
     fit(box);
   }
   function fit(box) {
@@ -126,13 +192,18 @@ export function createThumbs(TAG = "nitro-pptx") {
    */
   function reorder(from, to, bytes, name) {
     const at = (g) => (g === from ? to : from < to ? (g > from && g <= to ? g - 1 : g) : g >= to && g < from ? g + 1 : g);
-    const kept = [...cache].filter(([g]) => done.has(String(g))).map(([g, job]) => [String(at(Number(g))), job]);
+    const kept = [...cache].filter(([g]) => done.has(String(g))).map(([g, job]) => [String(at(Number(g))), job, got.get(String(g)), parts.get(String(g))]);
     start(bytes, name, slides);
-    for (const [g, job] of kept) {
+    for (const [g, job, r, part] of kept) {
       cache.set(g, job);
       done.add(g);
+      if (r) got.set(g, r);
+      if (part) parts.set(g, part);
     }
   }
 
-  return { start, stop, render, mount, fit, reorder };
+  /** The slide's finished render if there is one yet (lets a rebuilt rail mount at once, with no placeholder frame). */
+  const peek = (g) => got.get(String(g)) || null;
+
+  return { start, stop, render, mount, fit, reorder, capture, peek };
 }

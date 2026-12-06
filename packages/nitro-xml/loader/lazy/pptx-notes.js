@@ -10,7 +10,7 @@ const CSS = `
 .ox .stage>.nts[hidden]{display:none}
 .nts .ntr{flex:none;height:5px;margin-top:-3px;z-index:2;cursor:row-resize;touch-action:none;background:transparent}
 .nts .ntr:hover,.nts .ntr:focus-visible,.nts .ntr:active{background:var(--acc)}
-.nts textarea{flex:1;min-height:0;box-sizing:border-box;width:100%;resize:none;border:0;outline:0;padding:8px 12px;background:var(--bg);color:var(--fg);font:13px/1.45 system-ui,sans-serif}
+.nts textarea{flex:1;min-height:0;box-sizing:border-box;width:100%;resize:none;border:0;outline:0;padding:8px 12px;background:var(--bg);color:var(--fg);font:var(--t-md,var(--nx-text-md,13px))/1.45 var(--fnt,var(--nx-font-sans,system-ui,sans-serif))}
 .nts textarea:focus-visible{box-shadow:inset 0 0 0 2px var(--acc)}
 `;
 const MIN = 60;

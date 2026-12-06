@@ -4,7 +4,7 @@ import { describe, it } from "node:test";
 import { CSS as EMBEDDED } from "../lazy/embedded/style.js";
 import { CSS as RIBBON } from "../lazy/ribbon/style.js";
 import { GRID_CSS } from "../lazy/xlsx-grid-css.js";
-import { CORE_CHROME_CSS, THEMES, applyTheme, resolveTheme } from "../lazy/theme.js";
+import { CORE_CHROME_CSS, NEW_TOKENS, THEMES, TOKENS, applyTheme, resolveTheme } from "../lazy/theme.js";
 
 const fake = () => {
   const vars = new Map();
@@ -91,5 +91,22 @@ describe("chrome theme tokens", () => {
     } finally {
       delete globalThis.document;
     }
+  });
+
+  it("every v2 token resolves in every preset, and the ribbon reads each one it relies on", () => {
+    // Catches: a preset missing a new token (dark ring, quiet hover) so the chrome silently falls back to the Office literal.
+    for (const [name, vars] of Object.entries(THEMES))
+      for (const t of NEW_TOKENS) assert.ok(vars[t], `preset ${name} does not define --nx-${t}`);
+    for (const t of NEW_TOKENS) assert.ok(TOKENS.includes(t), `--nx-${t} missing from TOKENS`);
+    for (const t of ["hover", "pressed", "focus", "focus-inner", "elev-1", "elev-3", "elev-4", "dur-1", "dur-2", "ease-out", "radius-sm", "radius-lg", "scrim"])
+      assert.ok(RIBBON.includes(`--nx-${t}`), `ribbon CSS does not read --nx-${t}`);
+  });
+
+  it("reduced motion zeroes the chrome's private durations, not only --nx-dur-*", () => {
+    // Catches: a theme's inline --nx-dur-* (always set by a preset) beating a reduced-motion rule written on that token.
+    const rm = /@media\(prefers-reduced-motion:reduce\)\{\.ox\{([^}]*)\}/.exec(RIBBON);
+    assert.ok(rm, "ribbon CSS has no reduced-motion rule on .ox");
+    for (const d of ["--d1", "--d2", "--d3", "--d4"]) assert.ok(rm[1].includes(`${d}:.01ms`), `${d} not collapsed`);
+    assert.ok(!rm[1].includes("--nx-dur"), "reduced-motion rule sets --nx-dur-*, which an inline theme overrides");
   });
 });

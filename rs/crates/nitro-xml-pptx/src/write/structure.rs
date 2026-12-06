@@ -26,7 +26,12 @@ const BLANK_SLIDE: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="ye
 
 const LAYOUT_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>"#;
 
-pub fn save_with_structure(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, String> {
+pub fn save_with_structure(
+    host: &PptxHost,
+    original: &[u8],
+    sources: &[u8],
+) -> Result<Vec<u8>, String> {
+    let mut source_pkg = Package::open(sources).map_err(|e| e.to_string())?;
     let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
     let pres = pkg
         .text("ppt/presentation.xml")
@@ -154,12 +159,7 @@ pub fn save_with_structure(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, 
             layout_changed |= notes.apply(&mut pkg, path, &mut rels, notes_text)?;
         }
         let (clone_sources, added) = CloneSources::prepare(slide, &mut rels, &mut |part| {
-            let Some(xml) = part_xml.get(part) else {
-                return Ok(None);
-            };
-            let src = part_rels.get(part).map(String::as_str);
-            let rels = parse_relationships(src).map_err(|e| e.to_string())?;
-            Ok(Some((xml.clone(), rels)))
+            super::clones::load_part(&mut source_pkg, part)
         })?;
         layout_changed |= added;
         let (pic_rels, planned) = plan_pictures(slide, &rels, &mut used_parts);

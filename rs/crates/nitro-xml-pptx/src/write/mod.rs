@@ -52,6 +52,26 @@ pub fn save_pptx_with_options(
     original: &[u8],
     options: &PptxSaveOptions,
 ) -> Result<Vec<u8>, String> {
+    save_impl(host, original, options, original)
+}
+
+/// [`save_pptx`] for a session that already saved once: `original` is the latest saved package
+/// the slides are rewritten over, `sources` the package as first opened. Pasted and duplicated
+/// shapes are copied from `sources`, which their `clone_origin` indexes into.
+pub fn save_pptx_with_sources(
+    host: &PptxHost,
+    original: &[u8],
+    sources: &[u8],
+) -> Result<Vec<u8>, String> {
+    save_impl(host, original, &PptxSaveOptions::default(), sources)
+}
+
+fn save_impl(
+    host: &PptxHost,
+    original: &[u8],
+    options: &PptxSaveOptions,
+    sources: &[u8],
+) -> Result<Vec<u8>, String> {
     if !host.is_dirty() || options.skip_slide_rewrite {
         return PackageWriter::open(original)
             .map_err(|e| e.to_string())?
@@ -59,10 +79,11 @@ pub fn save_pptx_with_options(
             .map_err(|e| e.to_string());
     }
     if host.structure_dirty {
-        return structure::save_with_structure(host, original);
+        return structure::save_with_structure(host, original, sources);
     }
 
     let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
+    let mut source_pkg = Package::open(sources).map_err(|e| e.to_string())?;
     let mut used_parts: BTreeSet<String> = pkg.part_names().map(str::to_owned).collect();
     let mut max_id = 0i64;
     let mut sources: HashMap<String, String> = HashMap::new();
@@ -119,15 +140,7 @@ pub fn save_pptx_with_options(
         }
         if content_dirty {
             let (clone_sources, added) = CloneSources::prepare(slide, &mut current, &mut |part| {
-                let Some(xml) = pkg
-                    .text(part)
-                    .map_err(|e| e.to_string())?
-                    .map(str::to_owned)
-                else {
-                    return Ok(None);
-                };
-                let rels = pkg.rels(part).map_err(|e| e.to_string())?.clone();
-                Ok(Some((xml, rels)))
+                clones::load_part(&mut source_pkg, part)
             })?;
             rels_changed |= added;
             let (map, planned) = plan_pictures(slide, &current, &mut used_parts);

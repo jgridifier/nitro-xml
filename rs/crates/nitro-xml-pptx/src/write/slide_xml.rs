@@ -369,6 +369,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     // First-paragraph properties as authored in the node: only what the model changed is written,
     // so an untouched `a:pPr` keeps its children, order and values.
     let para_before = ParaProps::of_node(shape);
+    let segments_before = node_segments(shape);
     apply_xfrm(shape, el);
     if let Some(mode) = el.fill_mode.as_deref() {
         apply_fill(shape, mode, el.fill_color.as_deref());
@@ -422,6 +423,9 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
                 }
             }
         }
+    }
+    if !el.text_painted {
+        apply_run_styles(shape, el, &segments_before);
     }
     let now = ParaProps::of_segments(&el.text_segments);
     if now.align != para_before.align {
@@ -547,6 +551,101 @@ fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash
         ln.children.push(Node::Element(node));
     }
     sp_pr.children.push(Node::Element(ln));
+}
+
+fn node_segments(shape: &Element) -> Vec<crate::edit::shapes::TextSegmentSnap> {
+    child_ref(shape, "txBody", ns::P)
+        .map(|tx| crate::edit::text::parse_editor_text(tx).segments)
+        .unwrap_or_default()
+}
+
+fn segment_style(seg: &crate::edit::shapes::TextSegmentSnap) -> TextStyleSnap {
+    TextStyleSnap {
+        bold: seg.bold,
+        italic: seg.italic,
+        font_size: seg.font_size,
+        color: seg.color.clone(),
+        underline: Some(seg.underline),
+        strike: Some(seg.strike),
+        double_strike: Some(seg.double_strike),
+        small_caps: Some(seg.small_caps),
+        all_caps: Some(seg.all_caps),
+        baseline: seg.baseline,
+        typeface: seg.typeface.clone(),
+        ..TextStyleSnap::default()
+    }
+}
+
+/// Per-run style edits (`setShapeRunStyle`): a segment whose style differs from what the node
+/// had when the shape was opened or copied is written onto that run's `a:rPr` in place. Runs the
+/// edit did not touch keep their bytes. Skipped when the run structure no longer lines up with
+/// the model (a text edit that added or removed runs), where the text writer has already copied
+/// the neighbouring run's properties.
+fn apply_run_styles(
+    shape: &mut Element,
+    el: &EditableElement,
+    before: &[crate::edit::shapes::TextSegmentSnap],
+) {
+    let segs = &el.text_segments;
+    if before.len() != segs.len() {
+        return;
+    }
+    let changed: Vec<usize> = (0..segs.len())
+        .filter(|&i| {
+            !segs[i].is_paragraph_break
+                && !segs[i].is_line_break
+                && segment_style(&segs[i]) != segment_style(&before[i])
+        })
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let after = node_segments(shape);
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    // Segment order: paragraphs separated by a break segment, one segment per run (or one
+    // placeholder for a paragraph without runs).
+    let mut slots: Vec<Option<(usize, usize)>> = Vec::new();
+    let mut para = 0usize;
+    for (ci, child) in tx.children.iter().enumerate() {
+        let Node::Element(p) = child else { continue };
+        if !is_a(p, "p") {
+            continue;
+        }
+        if para > 0 {
+            slots.push(None);
+        }
+        para += 1;
+        let runs: Vec<usize> = p
+            .children
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| matches!(n, Node::Element(r) if matches!(r.local.as_str(), "r" | "fld" | "br") && r.ns.as_deref() == Some(ns::A)))
+            .map(|(ri, _)| ri)
+            .collect();
+        if runs.is_empty() {
+            slots.push(None);
+        }
+        slots.extend(runs.into_iter().map(|ri| Some((ci, ri))));
+    }
+    if slots.len() != segs.len() || after.len() != segs.len() {
+        return;
+    }
+    for i in changed {
+        let Some((ci, ri)) = slots[i] else { continue };
+        if let Node::Element(p) = &mut tx.children[ci] {
+            if let Node::Element(run) = &mut p.children[ri] {
+                if run.local != "br" {
+                    upsert_rpr(
+                        run,
+                        &segment_style(&segs[i]),
+                        Some(&segment_style(&before[i])),
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// The first-paragraph properties the writer can change, as the editor model carries them.

@@ -150,17 +150,26 @@ pub fn check_paste(
     }
     let mut pkg = nitro_xml_opc::opc::Package::open(package).map_err(|e| e.to_string())?;
     CloneSources::prepare(&probe, &mut Rels::new(), &mut |part| {
-        let Some(xml) = pkg
-            .text(part)
-            .map_err(|e| e.to_string())?
-            .map(str::to_owned)
-        else {
-            return Ok(None);
-        };
-        let rels = pkg.rels(part).map_err(|e| e.to_string())?.clone();
-        Ok(Some((xml, rels)))
+        load_part(&mut pkg, part)
     })
     .map(|_| ())
+}
+
+/// A slide part's text and relationships from the package its `clone_origin` indexes into: the
+/// package as opened, never the live or re-saved one.
+pub fn load_part(
+    pkg: &mut nitro_xml_opc::opc::Package,
+    part: &str,
+) -> Result<Option<(String, Rels)>, String> {
+    let Some(xml) = pkg
+        .text(part)
+        .map_err(|e| e.to_string())?
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    let rels = pkg.rels(part).map_err(|e| e.to_string())?.clone();
+    Ok(Some((xml, rels)))
 }
 
 /// Relationships a copy can share with its source: the part behind them is not owned by one slide.
@@ -241,6 +250,7 @@ mod tests {
 
     use nitro_xml_opc::opc::Package;
 
+    use crate::edit::host::CloneOrigin;
     use crate::edit::host::TextStylePatch;
     use crate::editor::PptxEditor;
     use crate::write::save_pptx;
@@ -551,6 +561,290 @@ mod tests {
             editor.session.host.slides[1].elements.len(),
             2,
             "nothing pasted"
+        );
+    }
+
+    const BOLD_BETA: &str = r#"<a:r><a:rPr lang="fr-FR" sz="1800" b="1"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="65000"/><a:lumOff val="35000"/></a:schemeClr></a:solidFill></a:rPr><a:t>delta</a:t></a:r>"#;
+    const SLIDE1: &str = "ppt/slides/slide1.xml";
+    const SLIDE2: &str = "ppt/slides/slide2.xml";
+
+    /// Edit source shape A on slide 1 the way the editor does, before it is copied.
+    fn edit_source(editor: &mut PptxEditor) -> String {
+        use crate::edit::host::GeometryPatch;
+        use crate::edit::text::RunStylePatch;
+        let host = &mut editor.session.host;
+        let id = host.slides[0].elements[0].id.clone();
+        host.set_fill(
+            0,
+            Some(&id),
+            None,
+            Some(Some("#00FF00".to_owned())),
+            Some("solid"),
+        )
+        .expect("fill");
+        host.set_run_style(
+            0,
+            Some(&id),
+            None,
+            0,
+            1,
+            &RunStylePatch {
+                bold: Some(true),
+                italic: None,
+                underline: None,
+                strike: None,
+                font_size: None,
+                color: None,
+            },
+        )
+        .expect("bold one word");
+        host.set_shape_text(0, Some(&id), None, "Alpha delta")
+            .expect("text");
+        host.patch_geometry(
+            0,
+            Some(&id),
+            None,
+            GeometryPatch {
+                width: Some(400.0),
+                ..GeometryPatch::default()
+            },
+        )
+        .expect("resize");
+        id
+    }
+
+    /// `sp` is a saved copy of shape A with every pre-copy edit and nothing else changed.
+    fn assert_edited_copy(sp: &str, link: &str) {
+        let want = tx_body()
+            .replace(RUN_TWO, BOLD_BETA)
+            .replace(r#"r:id="rId2""#, &format!(r#"r:id="{link}""#));
+        assert_eq!(spans(sp, "p:txBody"), [want.as_str()], "{sp}");
+        let sp_pr = spans(sp, "p:spPr")[0];
+        assert!(
+            sp_pr.contains(r#"<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill>"#),
+            "{sp_pr}"
+        );
+        assert!(!sp_pr.contains("gradFill"), "{sp_pr}");
+        assert!(
+            sp_pr.contains(r#"<a:ext cx="3810000" cy="952500"/>"#),
+            "{sp_pr}"
+        );
+        assert!(sp_pr.contains("<a:effectLst><a:glow") && sp_pr.contains("<a:ln w=\"19050\">"));
+        assert!(sp.contains(STYLE) && sp.contains(EXT), "{sp}");
+    }
+
+    #[test]
+    fn run_style_bold_is_saved_on_an_existing_shape() {
+        // Catches: set_run_style on one word of an existing shape updating only the model, so the save silently drops the bold.
+        let bytes = deck();
+        let mut editor = PptxEditor::open(&bytes).expect("open");
+        edit_source(&mut editor);
+        let saved = save_pptx(&editor.session.host, &bytes).expect("save");
+        let sps_xml = part(&saved, SLIDE1);
+        let sps = spans(&sps_xml, "p:sp");
+        assert_eq!(
+            spans(sps[0], "p:txBody"),
+            [tx_body().replace(RUN_TWO, BOLD_BETA).as_str()]
+        );
+    }
+
+    #[test]
+    fn edits_made_before_the_copy_survive_paste_and_duplicate() {
+        // Catches: a copy taken from the pristine source node dropping the fill, bold word, text and size the user changed before copying.
+        let bytes = deck();
+        let mut editor = PptxEditor::open(&bytes).expect("open");
+        edit_source(&mut editor);
+        let clip = {
+            let slide = &editor.session.host.slides[0];
+            vec![slide.clip_copy(&slide.elements[0])]
+        };
+        editor.set_slide(1).expect("slide");
+        editor.paste_clipboard_shapes(&clip, 9.6).expect("paste");
+        editor.set_slide(0).expect("slide");
+        let id = editor.session.host.slides[0].elements[0].id.clone();
+        editor.select_elements([id]);
+        editor
+            .dispatch_command("home.duplicate", &serde_json::json!({}))
+            .expect("duplicate");
+        let saved = save_pptx(&editor.session.host, &bytes).expect("save");
+        let (x1, x2) = (part(&saved, SLIDE1), part(&saved, SLIDE2));
+        let dup = spans(&x1, "p:sp");
+        assert_eq!(dup.len(), 2);
+        assert_edited_copy(dup[1], "rId2");
+        let rels_xml = part(&saved, "ppt/slides/_rels/slide2.xml.rels");
+        let pasted = *spans(&x2, "p:sp").last().expect("pasted");
+        let link = pasted
+            .split(r#"<a:hlinkClick r:id=""#)
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .expect("link");
+        assert_ne!(link, "rId2");
+        assert!(rels_xml.contains(&format!(r#"Id="{link}""#)), "{rels_xml}");
+        assert_edited_copy(pasted, link);
+    }
+
+    #[test]
+    fn origin_is_stable_when_the_source_slide_changes_before_the_paste() {
+        // Catches: clone_origin indexing the live slide instead of the opened package, so a delete, Bring to Front, slide reorder or mid-session save makes a paste copy another shape's XML.
+        use crate::edit::shapes::ZOrder;
+        let bytes = deck();
+        let mut editor = PptxEditor::open(&bytes).expect("open");
+        let clip = {
+            let slide = &editor.session.host.slides[0];
+            vec![slide.clip_copy(&slide.elements[0])]
+        };
+        assert_eq!(
+            clip[0].clone_origin,
+            Some(CloneOrigin {
+                part: SLIDE1.into(),
+                index: 0
+            })
+        );
+        let (rich, pic) = {
+            let els = &editor.session.host.slides[0].elements;
+            (els[0].id.clone(), els[1].id.clone())
+        };
+        editor
+            .session
+            .host
+            .reorder(0, Some(&rich), None, ZOrder::BringToFront)
+            .expect("front");
+        editor
+            .session
+            .host
+            .delete_shape(0, Some(&pic), None)
+            .expect("delete");
+        editor.save().expect("mid-session save");
+        editor.session.host.reorder_slide(0, 1).expect("reorder");
+        editor.set_slide(0).expect("slide");
+        editor.paste_clipboard_shapes(&clip, 9.6).expect("paste");
+        let saved = editor.save().expect("save");
+        let x2 = part(&saved, SLIDE2);
+        let pasted = *spans(&x2, "p:sp").last().expect("pasted");
+        let link = pasted
+            .split(r#"<a:hlinkClick r:id=""#)
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .expect("link");
+        assert_eq!(
+            spans(pasted, "p:txBody"),
+            [tx_body()
+                .replace(r#"r:id="rId2""#, &format!(r#"r:id="{link}""#))
+                .as_str()]
+        );
+        assert!(pasted.contains(r#"name="Rich""#), "{pasted}");
+    }
+
+    #[test]
+    fn paste_after_the_source_slide_is_deleted_copies_from_the_opened_part() {
+        // Catches: deleting the source slide before the paste giving another slide's shape, a dangling rel or a degraded copy.
+        let bytes = deck();
+        let mut editor = PptxEditor::open(&bytes).expect("open");
+        let clip = {
+            let slide = &editor.session.host.slides[0];
+            vec![slide.clip_copy(&slide.elements[0])]
+        };
+        editor.session.host.delete_slide(0).expect("delete slide");
+        editor.set_slide(0).expect("slide");
+        editor.paste_clipboard_shapes(&clip, 9.6).expect("paste");
+        let saved = editor.save().expect("save");
+        let x2 = part(&saved, SLIDE2);
+        let rels_xml = part(&saved, "ppt/slides/_rels/slide2.xml.rels");
+        let pasted = *spans(&x2, "p:sp").last().expect("pasted");
+        let link = pasted
+            .split(r#"<a:hlinkClick r:id=""#)
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .expect("link");
+        assert!(rels_xml.contains(&format!(r#"Id="{link}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/a""#)), "{rels_xml}");
+        assert_eq!(
+            spans(pasted, "p:txBody"),
+            [tx_body()
+                .replace(r#"r:id="rId2""#, &format!(r#"r:id="{link}""#))
+                .as_str()]
+        );
+    }
+
+    #[test]
+    fn a_paste_of_a_paste_chains_to_the_true_source_with_its_own_edits() {
+        // Catches: copying a pasted shape re-stamping its origin from the copy, or reading the copy's rel ids against the source slide.
+        let bytes = deck();
+        let mut editor = PptxEditor::open(&bytes).expect("open");
+        let clip = {
+            let slide = &editor.session.host.slides[0];
+            vec![slide.clip_copy(&slide.elements[0])]
+        };
+        editor.set_slide(1).expect("slide");
+        editor.paste_clipboard_shapes(&clip, 9.6).expect("paste");
+        let copy_id = editor.session.host.slides[1]
+            .elements
+            .last()
+            .expect("copy")
+            .id
+            .clone();
+        editor
+            .session
+            .host
+            .set_fill(
+                1,
+                Some(&copy_id),
+                None,
+                Some(Some("#FF0000".to_owned())),
+                Some("solid"),
+            )
+            .expect("fill");
+        let clip2 = {
+            let slide = &editor.session.host.slides[1];
+            vec![slide.clip_copy(slide.elements.last().expect("copy"))]
+        };
+        assert_eq!(clip2[0].clone_origin, clip[0].clone_origin);
+        editor.set_slide(0).expect("slide");
+        editor.paste_clipboard_shapes(&clip2, 19.2).expect("paste");
+        let saved = save_pptx(&editor.session.host, &bytes).expect("save");
+        let x1 = part(&saved, SLIDE1);
+        let again = *spans(&x1, "p:sp").last().expect("second paste");
+        assert_eq!(spans(again, "p:txBody"), [tx_body().as_str()]);
+        assert!(
+            spans(again, "p:spPr")[0]
+                .contains(r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#),
+            "{again}"
+        );
+        // Pasting back onto the source slide reuses its own rels.
+        let rels_xml = part(&saved, "ppt/slides/_rels/slide1.xml.rels");
+        assert_eq!(rels_xml.matches("<Relationship ").count(), 2, "{rels_xml}");
+    }
+
+    #[test]
+    fn undo_and_redo_of_a_cross_slide_paste_leave_one_set_of_rels() {
+        // Catches: a paste's copied relationships duplicated or orphaned when the paste is undone and redone.
+        let rel_count = |saved: &[u8]| {
+            part(saved, "ppt/slides/_rels/slide2.xml.rels")
+                .matches("<Relationship ")
+                .count()
+        };
+        let (single, _) = paste(1, 0, false);
+        let bytes = deck();
+        let mut editor = PptxEditor::open(&bytes).expect("open");
+        let clip = {
+            let slide = &editor.session.host.slides[0];
+            vec![slide.clip_copy(&slide.elements[0])]
+        };
+        editor.set_slide(1).expect("slide");
+        editor.paste_clipboard_shapes(&clip, 9.6).expect("paste");
+        editor.session.undo().expect("undo");
+        let undone = save_pptx(&editor.session.host, &bytes).expect("save undone");
+        assert_eq!(
+            rel_count(&undone),
+            2,
+            "undo leaves the destination rels alone"
+        );
+        editor.session.redo().expect("redo");
+        let redone = save_pptx(&editor.session.host, &bytes).expect("save redone");
+        assert_eq!(rel_count(&redone), rel_count(&single));
+        assert_eq!(rel_count(&single), 3);
+        assert_eq!(
+            spans(&part(&redone, SLIDE2), "p:sp").len(),
+            spans(&part(&single, SLIDE2), "p:sp").len()
         );
     }
 }

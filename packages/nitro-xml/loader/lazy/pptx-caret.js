@@ -23,6 +23,7 @@ export function attach(el) {
   const dom = sr && sr.querySelector(".dom");
   if (!v || !dom) return;
   el._nxpc = 1;
+  import("./pptx-live.js").then((m) => m.attach(el)).catch((err) => el._emitError(err));
   const listeners = new AbortController();
   const listen = (target, type, fn, opts = {}) =>
     target.addEventListener(type, fn, { ...(typeof opts === "boolean" ? { capture: opts } : opts), signal: listeners.signal });
@@ -52,6 +53,7 @@ export function attach(el) {
   let anchorK = null;
   let dragStarted = false; // true once pointermove fires during a drag
   let textDragActive = false; // true when drag started directly on text (suppresses shape move)
+  let handleDrag = false; // true while a resize / rotate handle is held: the caret layer stays out of it
   let syncSeq = 0; // generation counter; stale syncModel responses are discarded
   let lastDownAt = 0;
   let lastDownX = 0;
@@ -231,6 +233,8 @@ export function attach(el) {
     }
     if (!best) return null;
     const { span, shapeEl } = best;
+    // Beside the glyphs but inside the shape places the caret; a point on no shape (empty slide, the desk) is no text hit.
+    if (!hits.some((h) => shapeEl.contains(h))) return null;
     const shapeId = shapeEl.dataset.elementId;
     if (!shapeId) return null;
     const r = span.getBoundingClientRect();
@@ -531,6 +535,9 @@ export function attach(el) {
 
   listen(v, "pointerdown", (e) => {
     if (e.button !== 0 || !editable()) return;
+    // A handle sits on top of the shape's text; its press belongs to the engine, never to a caret placement.
+    handleDrag = !!(e.target.closest && e.target.closest(".pptx-handle"));
+    if (handleDrag) return;
     // Wrap editorKey now so the selection-aware path is live before any
     // beforeinput/insertText event that follows a click (soft keyboard, IME).
     wrapDoc();
@@ -657,7 +664,7 @@ export function attach(el) {
   }, true);
 
   listen(v, "pointermove", (e) => {
-    if (!v.hasPointerCapture(e.pointerId) || !editable()) return;
+    if (handleDrag || !v.hasPointerCapture(e.pointerId) || !editable()) return;
     if (textDragActive) e.stopPropagation();
     dragStarted = true; // a drag is in progress
     const hit = hitAt(e.clientX, e.clientY);
@@ -668,6 +675,7 @@ export function attach(el) {
   }, true);
 
   listen(v, "pointerup", (e) => {
+    handleDrag = false;
     if (!v.hasPointerCapture(e.pointerId)) return;
     textDragActive = false;
     v.releasePointerCapture(e.pointerId);

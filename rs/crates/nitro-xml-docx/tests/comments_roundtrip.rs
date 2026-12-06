@@ -265,8 +265,8 @@ fn catches_comments_without_para_ids_saved_with_empty_or_duplicate_ones() {
 
 #[test]
 fn catches_resolved_or_reply_written_for_a_multi_paragraph_comment_not_reading_back() {
-    // Catches: entries keyed by a paragraph the reader does not link through (first paragraph
-    // only), so a resolve or reply on a multi-line comment of ours vanished on reopen.
+    // Catches: entries keyed by a paragraph the reader does not link through (Word links through
+    // the last paragraph), so a resolve or reply on a multi-line comment of ours vanished on reopen.
     let bytes = fixture("generated/docx/pages_10.docx");
     let r = registry();
     let mut h = DocxHost::open(&bytes).unwrap();
@@ -303,4 +303,125 @@ fn catches_resolved_or_reply_written_for_a_multi_paragraph_comment_not_reading_b
         1,
         "reply lost on reopen"
     );
+}
+
+/// A Word-authored thread: a two-paragraph parent whose `commentEx` is keyed on its LAST
+/// paragraph (`7AD47A87`) and is resolved, plus a one-paragraph reply (`0000AA01`).
+fn word_thread() -> Vec<u8> {
+    let bytes = fixture("real/docx/poi-testComment.docx");
+    let mut w = nitro_xml_opc::write::PackageWriter::open(&bytes).unwrap();
+    let mut comments = part(&bytes, "word/comments.xml").unwrap();
+    let reply = "<w:comment w:id=\"1\" w:author=\"Bo\" w:initials=\"B\"><w:p w14:paraId=\"0000AA01\"><w:r><w:t>agreed</w:t></w:r></w:p></w:comment>";
+    comments = comments.replace("</w:comments>", &format!("{reply}</w:comments>"));
+    w.replace("word/comments.xml", comments.into_bytes());
+    let ext = part(&bytes, "word/commentsExtended.xml")
+        .unwrap()
+        .replace(
+            "<w15:commentEx w15:paraId=\"7AD47A87\" w15:done=\"0\"/>",
+            "<w15:commentEx w15:paraId=\"7AD47A87\" w15:done=\"1\"/><w15:commentEx w15:paraId=\"0000AA01\" w15:paraIdParent=\"7AD47A87\" w15:done=\"0\"/>",
+        );
+    assert!(ext.contains("0000AA01"));
+    w.replace("word/commentsExtended.xml", ext.into_bytes());
+    w.finish().unwrap()
+}
+
+fn entries(bytes: &[u8]) -> Vec<String> {
+    let ext = part(bytes, "word/commentsExtended.xml").unwrap();
+    ext.split("<w15:commentEx ")
+        .skip(1)
+        .map(|e| e.split("/>").next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn catches_word_multi_paragraph_thread_losing_replies_or_resolved_state_on_view_or_save() {
+    // Catches: a thread whose parent has several paragraphs (Word keys commentEx on the LAST
+    // one) showing no reply and no resolved state, or a save keying the entries on the first
+    // paragraph so Word reads them as unlinked, or a save that rewrites an untouched file.
+    let bytes = word_thread();
+    let r = registry();
+    let h = DocxHost::open(&bytes).unwrap();
+    let t = list_threads(&h.blocks, h.comments.as_deref().unwrap());
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0]["resolved"], true);
+    assert_eq!(t[0]["replies"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        save_docx(&h, &bytes).expect("save"),
+        bytes,
+        "no edits must keep bytes"
+    );
+
+    // Reply: the new entry points at the parent's last paragraph; the parent entry is kept once.
+    let mut h = DocxHost::open(&bytes).unwrap();
+    run(
+        &r,
+        &mut h,
+        "commentReply",
+        json!({"parentId": "0", "author": "Cy", "text": "me too"}),
+    );
+    let saved = save_docx(&h, &bytes).expect("save");
+    let e = entries(&saved);
+    assert_eq!(e.len(), 3, "{e:?}");
+    assert!(e
+        .iter()
+        .any(|x| x.contains("paraId=\"7AD47A87\" w15:done=\"1\"")));
+    assert_eq!(
+        e.iter()
+            .filter(|x| x.contains("paraIdParent=\"7AD47A87\""))
+            .count(),
+        2
+    );
+    assert!(
+        !e.iter().any(|x| x.contains("61B76416")),
+        "first-paragraph key written"
+    );
+    assert_eq!(threads(&saved)[0]["replies"].as_array().unwrap().len(), 2);
+
+    // Resolve flips `done` on the last-paragraph entry.
+    let mut h = DocxHost::open(&bytes).unwrap();
+    run(
+        &r,
+        &mut h,
+        "commentResolve",
+        json!({"id": "0", "done": false}),
+    );
+    let saved = save_docx(&h, &bytes).expect("save");
+    assert!(entries(&saved)
+        .iter()
+        .any(|x| x.contains("paraId=\"7AD47A87\" w15:done=\"0\"")));
+    assert_eq!(threads(&saved)[0]["resolved"], false);
+
+    // Editing to a different paragraph count moves the key to the new last paragraph and the
+    // reply still points at it.
+    let mut h = DocxHost::open(&bytes).unwrap();
+    run(
+        &r,
+        &mut h,
+        "commentEdit",
+        json!({"id": "0", "author": "poi", "text": "one\ntwo\nthree"}),
+    );
+    let saved = save_docx(&h, &bytes).expect("save");
+    let xml = part(&saved, "word/comments.xml").unwrap();
+    let keyed = xml.find("w14:paraId=\"7AD47A87\"").expect("key kept");
+    assert!(xml[keyed..].contains("three") && !xml[..keyed].contains("three"));
+    assert_eq!(xml.matches("w14:paraId=\"7AD47A87\"").count(), 1);
+    let e = entries(&saved);
+    assert!(e
+        .iter()
+        .any(|x| x.contains("paraId=\"7AD47A87\" w15:done=\"1\"")));
+    assert!(e.iter().any(|x| x.contains("paraIdParent=\"7AD47A87\"")));
+    let t = threads(&saved);
+    assert_eq!(
+        (
+            t[0]["resolved"].clone(),
+            t[0]["replies"].as_array().unwrap().len()
+        ),
+        (json!(true), 1)
+    );
+
+    // Delete drops the thread's entries.
+    let mut h = DocxHost::open(&bytes).unwrap();
+    run(&r, &mut h, "commentDelete", json!({"id": "0"}));
+    let saved = save_docx(&h, &bytes).expect("save");
+    assert!(entries(&saved).is_empty(), "{:?}", entries(&saved));
 }

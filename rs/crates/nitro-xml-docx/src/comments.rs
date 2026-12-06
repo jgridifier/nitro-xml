@@ -14,7 +14,8 @@ const W15_NS: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 pub fn parse_comments(comments_xml: &str, extended_xml: Option<&str>) -> Vec<Value> {
     let doc = parse_xml_str(comments_xml).expect("comments xml");
     let comment_elements = by_name_w(&doc.root, "comment");
-    let mut para_id_to_comment_id = std::collections::HashMap::new();
+    let mut last_to_comment = std::collections::HashMap::new();
+    let mut first_to_comment = std::collections::HashMap::new();
     let mut comments: Vec<Value> = comment_elements
         .iter()
         .map(|element| {
@@ -36,30 +37,53 @@ pub fn parse_comments(comments_xml: &str, extended_xml: Option<&str>) -> Vec<Val
             obj.insert("text".into(), json!(text));
             insert_str(&mut obj, "initials", get_w(Some(element), "initials"));
             insert_str(&mut obj, "date", get_w(Some(element), "date"));
-            // KNOWN LIMITATION: a `commentsExtended.xml` entry is linked to a comment through the
-            // paraId of its FIRST paragraph only, as upstream does (the differential dump must
-            // match). Word keys an entry by the comment's LAST paragraph, so for a multi-paragraph
-            // comment written by Word the resolved flag and the reply parent are not read. The
-            // writer keeps such entries as they are and keys the ones it writes by the first paragraph.
+            // The paraIds that can link a `commentsExtended.xml` entry to this comment. Word keys
+            // the entry on the LAST paragraph of the comment's content (MS-DOCX `commentEx`), so
+            // that is the primary key. Entries keyed on the FIRST paragraph (older tools, upstream)
+            // are accepted only as a fallback when no entry is keyed on the last paragraph; see
+            // the linking below. For a single-paragraph comment the two are the same paragraph.
             let paragraphs = by_name_w(element, "p");
             let first_para = paragraphs
                 .first()
                 .and_then(|p| attr_ns_any(p, W14_NS, "paraId"));
-            if let Some(para_id) = &first_para {
-                para_id_to_comment_id.insert(para_id.clone(), id.clone());
+            let last_para = paragraphs
+                .last()
+                .and_then(|p| attr_ns_any(p, W14_NS, "paraId"));
+            if let Some(pid) = &last_para {
+                last_to_comment.insert(pid.clone(), id.clone());
             }
-            // Write-side bookkeeping: the paraId an entry for this comment is keyed by.
-            insert_str(&mut obj, "paraId", first_para);
+            if let Some(pid) = &first_para {
+                first_to_comment.insert(pid.clone(), id.clone());
+            }
+            // Write-side bookkeeping: the paraId an entry for this comment is keyed by (the last
+            // paragraph's; the first paragraph's only when the last has none).
+            insert_str(&mut obj, "paraId", last_para.or(first_para));
             Value::Object(obj)
         })
         .collect();
 
     if let Some(ext_xml) = extended_xml {
         let extended = parse_xml_str(ext_xml).expect("comments extended xml");
-        for entry in elements_by_ns_local(&extended.root, W15_NS, "commentEx") {
-            let para_id = attr_ns_any(entry, W15_NS, "paraId");
-            let comment = para_id
-                .and_then(|pid| para_id_to_comment_id.get(&pid))
+        let entries = elements_by_ns_local(&extended.root, W15_NS, "commentEx");
+        // Comments that have an entry keyed on their last paragraph: the fallback must not
+        // override those.
+        let keyed_on_last: std::collections::HashSet<&String> = entries
+            .iter()
+            .filter_map(|e| attr_ns_any(e, W15_NS, "paraId"))
+            .filter_map(|pid| last_to_comment.get(&pid))
+            .collect();
+        // Last paragraph first; the first paragraph only for a comment with no last-paragraph entry.
+        let link = |pid: &str| -> Option<String> {
+            last_to_comment.get(pid).cloned().or_else(|| {
+                first_to_comment
+                    .get(pid)
+                    .filter(|cid| !keyed_on_last.contains(cid))
+                    .cloned()
+            })
+        };
+        for entry in entries {
+            let comment = attr_ns_any(entry, W15_NS, "paraId")
+                .and_then(|pid| link(&pid))
                 .and_then(|cid| {
                     comments
                         .iter_mut()
@@ -72,7 +96,7 @@ pub fn parse_comments(comments_xml: &str, extended_xml: Option<&str>) -> Vec<Val
                     obj.insert("resolved".into(), json!(resolved));
                     let parent_para = attr_ns_any(entry, W15_NS, "paraIdParent");
                     if let Some(pp) = parent_para {
-                        if let Some(parent_id) = para_id_to_comment_id.get(&pp) {
+                        if let Some(parent_id) = link(&pp) {
                             obj.insert("parentId".into(), json!(parent_id));
                         }
                     }
@@ -118,28 +142,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catches_extended_entry_linking_through_a_later_paragraph_without_upstream_doing_so() {
-        // Catches: the differential dump (and so upstream parity) changing when a commentsEx entry
-        // is keyed by the LAST paragraph of a multi-paragraph comment; this is a known limitation
-        // that must only change on purpose (see `parse_comments`).
+    fn catches_entries_keyed_on_the_last_paragraph_not_linking_or_the_first_key_overriding_it() {
+        // Catches: a Word-authored multi-paragraph comment losing its resolved flag and its
+        // replies (entries are keyed on the LAST paragraph), and the legacy first-paragraph key
+        // winning over a last-paragraph entry for the same comment.
         let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
         let comments = format!(
             "<w:comments xmlns:w=\"{w}\" xmlns:w14=\"{W14_NS}\"><w:comment w:id=\"0\" w:author=\"A\">\
              <w:p w14:paraId=\"0000000A\"><w:r><w:t>one</w:t></w:r></w:p>\
              <w:p w14:paraId=\"0000000B\"><w:r><w:t>two</w:t></w:r></w:p></w:comment>\
-             <w:comment w:id=\"1\" w:author=\"B\"><w:p w14:paraId=\"0000000C\"><w:r><w:t>r</w:t></w:r></w:p></w:comment></w:comments>"
+             <w:comment w:id=\"1\" w:author=\"B\"><w:p w14:paraId=\"0000000C\"><w:r><w:t>r</w:t></w:r></w:p></w:comment>\
+             <w:comment w:id=\"2\" w:author=\"C\">\
+             <w:p w14:paraId=\"0000000D\"><w:r><w:t>x</w:t></w:r></w:p>\
+             <w:p w14:paraId=\"0000000E\"><w:r><w:t>y</w:t></w:r></w:p></w:comment></w:comments>"
         );
         let ext = format!(
             "<w15:commentsEx xmlns:w15=\"{W15_NS}\">\
              <w15:commentEx w15:paraId=\"0000000B\" w15:done=\"1\"/>\
-             <w15:commentEx w15:paraId=\"0000000C\" w15:paraIdParent=\"0000000A\" w15:done=\"0\"/></w15:commentsEx>"
+             <w15:commentEx w15:paraId=\"0000000C\" w15:paraIdParent=\"0000000B\" w15:done=\"0\"/>\
+             <w15:commentEx w15:paraId=\"0000000D\" w15:done=\"1\"/>\
+             <w15:commentEx w15:paraId=\"0000000E\" w15:done=\"0\"/></w15:commentsEx>"
         );
         let out = parse_comments(&comments, Some(&ext));
-        assert!(
-            out[0].get("resolved").is_none(),
-            "last-paragraph key must not link"
+        assert_eq!(out[0]["resolved"], true, "last-paragraph key links");
+        assert_eq!(
+            out[1]["parentId"], "0",
+            "parent keyed on the last paragraph"
         );
-        assert_eq!(out[1]["parentId"], "0", "first-paragraph key links");
-        assert_eq!(out[0]["paraId"], "0000000A");
+        assert_eq!(out[0]["paraId"], "0000000B");
+        assert_eq!(
+            out[2]["resolved"], false,
+            "last-paragraph entry wins over first"
+        );
+
+        // Legacy: only a first-paragraph entry exists, so it is accepted.
+        let legacy = format!(
+            "<w15:commentsEx xmlns:w15=\"{W15_NS}\">\
+             <w15:commentEx w15:paraId=\"0000000A\" w15:done=\"1\"/>\
+             <w15:commentEx w15:paraId=\"0000000C\" w15:paraIdParent=\"0000000A\"/></w15:commentsEx>"
+        );
+        let out = parse_comments(&comments, Some(&legacy));
+        assert_eq!(out[0]["resolved"], true);
+        assert_eq!(out[1]["parentId"], "0");
     }
 }

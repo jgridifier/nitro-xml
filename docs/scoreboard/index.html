@@ -33,6 +33,15 @@ for (const [fmt, rows] of Object.entries(d.summary)) {
     html += `<tr><td>${esc(e.name ?? id)}${id === d.method.reference ? ' (reference)' : ''}</td><td>${esc(e.version)}</td><td class="n">${ms(r.medianOfMediansMs)}</td><td class="n">${id === d.method.reference ? '1' : r.geomeanRatioVsReference?.toFixed(3) ?? ''} <span class="muted">on ${r.sharedWithReference}</span></td><td class="n">${r.winsVsReference} / ${r.lossesVsReference}</td><td class="n">${r.comparable}/${r.files}</td><td class="n">${r.errors}</td><td>${note}</td></tr>`;
   }
   html += '</table></div>';
+  const tiers = ['S', 'M', 'L', 'XL'].filter((t) => Object.values(rows).some((r) => r.byTier?.[t]));
+  if (tiers.length) {
+    const kb = (x) => (x == null ? '' : (x / 1024).toFixed(0) + ' KB');
+    html += `<details><summary>By size tier (S &lt;100 KB, M &lt;1 MB, L &lt;10 MB; median of per-file medians ms · ratio vs TS · W/L · JS-heap growth of the retained model, wasm linear memory after parse; not peaks; comparable files only)</summary><div class="tw"><table><tr><th>Entrant</th>${tiers.map((t) => `<th>${t}</th>`).join('')}</tr>`;
+    for (const [id] of ordered.filter(([, r]) => r.status === 'entered')) {
+      html += `<tr><td>${esc(byId[id]?.name ?? id)}</td>${tiers.map((t) => { const b = rows[id].byTier?.[t]; return `<td class="n">${!b ? '' : b.comparable ? `${ms(b.medianOfMediansMs)} ms · ${id === d.method.reference ? '1' : b.geomeanRatioVsReference?.toFixed(3) ?? ''} · ${b.winsVsReference}/${b.lossesVsReference} · ${kb(b.medianHeapGrowthBytes)}${b.medianWasmMemoryBytes != null ? ` + wasm ${kb(b.medianWasmMemoryBytes)}` : ''} <span class="muted">(${b.comparable}/${b.files})</span>` : `not comparable (${b.notComparable}/${b.files})`}</td>`; }).join('')}</tr>`;
+    }
+    html += '</table></div></details>';
+  }
   const fx = d.files.filter((f) => f.format === fmt);
   const ids = ordered.filter(([, r]) => r.status === 'entered').map(([id]) => id);
   html += `<details><summary>Per file (median ms; † = output differs from TS, see raw data)</summary><div class="tw"><table><tr><th>File</th><th>KB</th>${ids.map((i) => `<th>${esc(i)}</th>`).join('')}</tr>`;

@@ -31,4 +31,5 @@ npm ci
 bash adapters/rust/build.sh
 node build.mjs
 node run.mjs --runs="${SCOREBOARD_RUNS:-7}" --warmup="${SCOREBOARD_WARMUP:-2}" --out="$OUT/parse.json"
+node ci-summary.mjs "$OUT/parse.json" | tee -a "$SUMMARY"
 node check.mjs "$OUT/parse.json" "$SUMMARY"

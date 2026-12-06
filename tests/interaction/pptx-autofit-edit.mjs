@@ -101,10 +101,11 @@ try {
 	// ---- Typing that wraps grows the box; the grown cy is saved and a reopen paints it ----
 	await open();
 	await typeKeys(EXTRA);
+	// Save at once after the last keystroke: save must flush the pending refit itself, so nothing waits on the painted height first.
+	const saved = await savedCy();
+	check(saved.cy > 154, `a save right after typing wrote cy ${saved.cy}px, expected the grown box`);
 	await until((s) => s.height > 154, 'the box to grow past its authored 154px');
 	const grown = await state();
-	check(grown.height > 154, `typing 2 lines left the box at ${grown.height}px`);
-	const saved = await savedCy();
 	check(Math.abs(saved.cy - grown.height) < 1, `saved cy is ${saved.cy}px, the session paints ${grown.height}px`);
 	await page.evaluate(async (a) => {
 		const el = document.querySelector('nitro-pptx');
@@ -112,6 +113,17 @@ try {
 	}, Array.from(saved.bytes));
 	await until((s) => s.text.length > 9, 'the reopened file');
 	check((await state()).height === grown.height, `reopen paints ${(await state()).height}px, the session painted ${grown.height}px`);
+
+	// ---- A save in the same task as a text edit still writes the grown cy (no tick in between) ----
+	await open();
+	const immediate = await page.evaluate(async (chars) => {
+		const el = document.querySelector('nitro-pptx');
+		for (const key of chars) await el._d.editorKey({ key }, false);
+		return Array.from(await el.save());
+	}, [...EXTRA]);
+	const immediateXml = zipEntries(Buffer.from(immediate))['ppt/slides/slide1.xml']().toString('utf8');
+	const immediateCy = +/<a:ext cx="\d+" cy="(\d+)"/.exec(immediateXml)[1] / 9525;
+	check(immediateCy > 154, `a save in the same task as the edit wrote cy ${immediateCy}px, expected the grown box`);
 
 	// ---- One Ctrl+Z reverts the text and the height ----
 	await open();

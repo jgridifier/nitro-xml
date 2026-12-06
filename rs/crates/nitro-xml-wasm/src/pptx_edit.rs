@@ -627,7 +627,9 @@ impl PptxState {
         slide
             .elements
             .iter()
-            .filter(|el| el.auto_fit_mode == Some(nitro_xml_pptx::TextAutoFitMode::Shrink))
+            .filter(|el| {
+                el.auto_fit_mode == Some(nitro_xml_pptx::TextAutoFitMode::Shrink) && el.height > 0.0
+            })
             .map(|el| (el.id.clone(), el.text.clone().unwrap_or_default()))
             .collect()
     }

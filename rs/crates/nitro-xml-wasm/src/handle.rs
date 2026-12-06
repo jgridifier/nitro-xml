@@ -1496,6 +1496,15 @@ impl Handle {
             .map_err(|e| JsValue::from(OoxmlError::with_code("outline_len_mismatch", e)))
     }
 
+    /// `a:spAutoFit` text boxes whose measured height is not yet in the model. A save waits
+    /// for this to reach 0 so it never writes a stale `a:ext/@cy`.
+    #[wasm_bindgen(getter, js_name = refitPending)]
+    pub fn refit_pending(&self) -> u32 {
+        self.pptx
+            .as_ref()
+            .map_or(0, |p| p.sp_autofit.pending_refits() as u32)
+    }
+
     /// Pending layout requests not yet taken for a frame.
     #[wasm_bindgen(getter, js_name = layoutCount)]
     pub fn layout_count(&self) -> usize {

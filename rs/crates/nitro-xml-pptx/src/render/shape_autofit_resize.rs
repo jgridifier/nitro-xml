@@ -103,6 +103,11 @@ pub struct SpAutofitPaintState {
 }
 
 impl SpAutofitPaintState {
+    /// Shapes still awaiting a measurement, on any slide.
+    pub fn pending_refits(&self) -> usize {
+        self.by_slide.values().map(|state| state.refit.len()).sum()
+    }
+
     /// Heights decided since the last call: `(slide index, element id, height px)`.
     pub fn take_resolved(&mut self) -> Vec<(usize, String, f64)> {
         let mut out = Vec::new();

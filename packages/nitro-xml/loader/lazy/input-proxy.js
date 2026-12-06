@@ -161,6 +161,11 @@ export function attach(el) {
       return;
     }
     keyOwned = !!OWNED[e.key];
+    // The shell resolves Ctrl+Z / Ctrl+Y asynchronously (matchShortcut), after the browser's default action has
+    // already run. WebKit's default is a frame-wide native undo that replays text typed into a closed menu's
+    // search box and moves focus into that hidden input (focus falls to <body>), so cancel it here, synchronously.
+    // The engine still gets the key: preventDefault does not stop the shell's listener.
+    if (el.localName === "nitro-xlsx" && CMD_KEY(e) && /^[zy]$/i.test(e.key)) e.preventDefault();
     if (CMD_KEY(e) && (e.key === "x" || e.key === "X")) cutKeyAt = performance.now();
     // A textarea with nothing selected may fire no copy / cut event, so the shape clipboard keys are taken here.
     if (CMD_KEY(e) && !e.shiftKey && /^[cx]$/i.test(e.key) && editable() && shapeSelected()) {

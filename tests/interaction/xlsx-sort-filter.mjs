@@ -126,6 +126,39 @@ const FILES = {
 
 // ---------- page helpers (all waits are on state) ----------
 const el = (page, fn, arg) => inEl(page, 'xlsx', fn, arg);
+/** Record focus movement (focusin/out on the document and the shadow root) and removal of the input proxy textarea or its ancestors, so a focus failure reports the trail. */
+const traceFocus = (page) =>
+	page.evaluate(() => {
+		const e = document.querySelector('nitro-xlsx');
+		const sr = e.shadowRoot;
+		const t0 = performance.now();
+		const log = (window.__fx = []);
+		const d = (n) => (n ? `${n.nodeType === 1 ? n.tagName.toLowerCase() : n.nodeName}.${n.className || ''}${n.dataset?.testid ? `[${n.dataset.testid}]` : ''}${n.isConnected === false ? '(detached)' : ''}` : 'null');
+		const add = (m) => log.push(`${Math.round(performance.now() - t0)}ms ${m}`);
+		for (const [root, name] of [[document, 'doc'], [sr, 'sr']]) {
+			for (const type of ['focusin', 'focusout']) root.addEventListener(type, (x) => add(`${name} ${type} target=${d(x.target)} related=${d(x.relatedTarget)}`), true);
+		}
+		new MutationObserver((ms) =>
+			ms.forEach((m) =>
+				m.removedNodes.forEach((n) => {
+					if (n === e._nxpTa || n.contains?.(e._nxpTa) || n.contains?.(sr.activeElement)) add(`REMOVED ${d(n)} from ${d(m.target)}`);
+				}),
+			),
+		).observe(sr, { childList: true, subtree: true });
+		window.__fxState = (label) => {
+			const ta = e._nxpTa;
+			const cs = ta && ta.isConnected ? getComputedStyle(ta) : null;
+			add(`${label}: ta=${d(ta)} connected=${!!ta?.isConnected} display=${cs?.display} visibility=${cs?.visibility} doc.active=${d(document.activeElement)} sr.active=${d(sr.activeElement)}`);
+		};
+	});
+const focusTrail = (page) =>
+	page
+		.evaluate(() => {
+			window.__fxState?.('at failure');
+			return (window.__fx || []).slice(-20).join('\n  ');
+		})
+		.catch(() => '');
+
 /** Wait for `fn` in the page. A timeout names the expectation (`label`) and where keyboard focus was, so a failure says which step never held. */
 const until = async (page, fn, arg, timeout = TIMEOUT, label = '') => {
 	try {
@@ -138,7 +171,8 @@ const until = async (page, fn, arg, timeout = TIMEOUT, label = '') => {
 				return a ? `${a.tagName.toLowerCase()}.${a.className || ''}` : 'none';
 			})
 			.catch(() => 'unknown');
-		throw new Error(`never held: ${label} (focus on ${focus}): ${String(e.message).split('\n')[0]}`);
+		const trail = await focusTrail(page);
+		throw new Error(`never held: ${label} (focus on ${focus}): ${String(e.message).split('\n')[0]}${trail ? `\n  focus trail:\n  ${trail}` : ''}`);
 	}
 };
 
@@ -278,6 +312,7 @@ const CHECKS = [
 			await page.keyboard.press('Control+Shift+L');
 			await until(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-af').length === 4, undefined, TIMEOUT, 'Ctrl+Shift+L shows four filter arrows');
 			if ((await found(page)) !== '') return `"${await found(page)}" shown before any filter`;
+			await traceFocus(page);
 			await openMenu(page, 1);
 			const labels = await inMenu(page, '.xg-af-item span').allTextContents();
 			if (labels[0] !== '(Select All)' || !labels.includes('East') || !labels.includes('(Blanks)')) return `checklist ${labels}`;
@@ -293,6 +328,7 @@ const CHECKS = [
 			if (hdr.includes(2) || !hdr.includes(1) || !hdr.includes(3)) return `row headers ${hdr}: only East rows (and the header) should show`;
 			const a = await arrows(page);
 			if (!a[1].on || a[0].on) return `arrow state ${JSON.stringify(a.map((x) => x.on))}`;
+			await page.evaluate(() => window.__fxState('before Ctrl+Z'));
 			await page.keyboard.press('Control+z');
 			await until(page, () => document.querySelector('[data-af-found]')?.textContent === '', undefined, TIMEOUT, 'one Ctrl+Z clears the records count');
 			await until(page, gridFocused, undefined, TIMEOUT, 'Ctrl+Z leaves focus on the grid');
@@ -490,7 +526,7 @@ export async function runXlsxSortFilterChecks(browserNames) {
 						await open(page, server, c.file, c.mode ?? 'full');
 						msg = await c.fn(page, server, report);
 					} catch (e) {
-						msg = `error: ${String(e.message || e).split('\n')[0]} @${(String(e.stack).match(/xlsx-sort-filter\.mjs:(\d+)/) || [])[1] ?? '?'}`;
+						msg = `error: ${String(e.message || e).split('\n').slice(0, 30).join('\n')} @${(String(e.stack).match(/xlsx-sort-filter\.mjs:(\d+)/) || [])[1] ?? '?'}`;
 					}
 					if (Object.keys(report).length) reports[c.id] = report;
 					rows.push({ case: `${c.id}@${name}`, ok: !msg, detail: msg || '' });

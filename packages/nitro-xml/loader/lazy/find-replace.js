@@ -272,6 +272,11 @@ export function attach(el) {
       } else if (e.key === "Enter" && e.target.matches("input[type=text]")) {
         e.preventDefault();
         void queue(e.target.dataset.k === "replace" && panel.dataset.mode === "replace" ? ACTIONS.replace : e.shiftKey ? ACTIONS.findPrev : ACTIONS.findNext);
+      } else if (e.key === "Enter" && e.shiftKey && !e.target.closest("[data-tab],[data-act=replace],[data-act=replaceAll],[data-act=close],tr[data-testid=fr-hit]")) {
+        // Office: Shift+Enter is Find Previous wherever focus is in the dialog (a focused Find Next button included),
+        // so cancel the button's own activation. Replace, Replace All, Close and the tabs keep Enter/Shift+Enter.
+        e.preventDefault();
+        void queue(ACTIONS.findPrev);
       } else if (e.key === "Enter" && e.target.matches("tr[data-testid=fr-hit]")) {
         e.preventDefault();
         void queue(() => xlsxGoto(e.target));

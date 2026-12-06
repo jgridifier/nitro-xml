@@ -10,7 +10,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { inEl, zipEntries } from './lib.mjs';
+import { inEl, pollUntil, zipEntries } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TIMEOUT = 15_000;
@@ -114,11 +114,7 @@ const selectRange = async (page, c0, r0, c1, r1, ref) => {
 };
 
 const waitSelection = (page, ref) =>
-	step(`selection ${ref}`, page.waitForFunction(
-		async (want) => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? '') === want,
-		ref,
-		{ timeout: TIMEOUT, polling: 'raf' },
-	));
+	pollUntil(page, async () => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? ''), null, (s) => s === ref, { timeout: TIMEOUT, label: `selection ${ref}` });
 
 /** The click that picked a cell has put the focus back in the document (keys go there). */
 const waitFocus = (page) =>

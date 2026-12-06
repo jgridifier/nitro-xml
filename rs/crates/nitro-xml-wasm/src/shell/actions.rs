@@ -73,22 +73,28 @@ impl ShellAction {
             "find-next" => Some(Self::FindNext),
             "find-prev" => Some(Self::FindPrev),
             "find-opts" => {
-                // arg: "case=1&entire=0"
-                let mut case_sensitive = false;
-                let mut match_entire = false;
+                // arg: "case=1&entire=0": both keys, each 0/1/true/false; anything else is refused.
+                let mut case_sensitive = None;
+                let mut match_entire = None;
                 for part in arg.split('&') {
-                    if let Some((k, v)) = part.split_once('=') {
-                        let on = v == "1" || v.eq_ignore_ascii_case("true");
-                        match k {
-                            "case" => case_sensitive = on,
-                            "entire" => match_entire = on,
-                            _ => {}
-                        }
+                    let (k, v) = part.split_once('=')?;
+                    let on = match v {
+                        "1" | "true" => true,
+                        "0" | "false" => false,
+                        _ => return None,
+                    };
+                    let slot = match k {
+                        "case" => &mut case_sensitive,
+                        "entire" => &mut match_entire,
+                        _ => return None,
+                    };
+                    if slot.replace(on).is_some() {
+                        return None;
                     }
                 }
                 Some(Self::FindOpts {
-                    case_sensitive,
-                    match_entire,
+                    case_sensitive: case_sensitive?,
+                    match_entire: match_entire?,
                 })
             }
             "sheet" => arg.parse().ok().map(Self::Sheet),
@@ -241,6 +247,29 @@ pub fn apply_action(state: &mut ShellState, action: &ShellAction) -> ShellAction
 mod tests {
     use super::*;
     use crate::shell::state::FindMatch;
+
+    #[test]
+    fn find_opts_refuses_anything_but_both_flags() {
+        // Catches: a malformed find-opts arg silently turning into "match nothing special" instead of an error.
+        let ok = ShellAction::parse("find-opts", "case=1&entire=false");
+        assert!(matches!(
+            ok,
+            Some(ShellAction::FindOpts {
+                case_sensitive: true,
+                match_entire: false
+            })
+        ));
+        for bad in [
+            "",
+            "case=1",
+            "case=2&entire=0",
+            "case=1&entire=0&x=1",
+            "case=1&case=0",
+            "case&entire=0",
+        ] {
+            assert!(ShellAction::parse("find-opts", bad).is_none(), "{bad}");
+        }
+    }
 
     #[test]
     fn slide_margin_parses_non_negative_numbers_only() {

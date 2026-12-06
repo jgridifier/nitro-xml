@@ -59,6 +59,13 @@ const editorText = (page) => inEl(page, 'xlsx', (el, sr) => [...sr.querySelector
  */
 const waitEditing = (page, want) => until(page, async () => (await editorText(page)) === want, 5000);
 
+/** Why a double-click did not open the editor on the clicked cell: the engine's selection and what the editor holds instead. */
+const dblclickWhy = async (page, label, want) => {
+	const shown = await editorText(page);
+	const sel = await selection(page);
+	return `double-click did not open the in-cell editor on "${label}": editor shows "${shown}" (want "${want}"), engine selection ${sel}, ` +
+		(shown === '' ? 'no editor is open' : 'the editor opened on a different cell than the one double-clicked');
+};
 /** The first keystroke mounts the formula bar and shifts the grid; prime it, then return the settled geometry. */
 async function settledGrid(page) {
 	const g0 = await untilGeom(page, 13, 11);
@@ -545,7 +552,7 @@ const CHECKS = [
 			const c = at(g, 0, 1);
 			const orig = (await text(page, c)).split('|')[0];
 			await page.mouse.dblclick(c.x, c.y);
-			if (!(await waitEditing(page, orig))) return `double-click did not open the in-cell editor on "${orig}": editor shows "${await editorText(page)}"`;
+			if (!(await waitEditing(page, orig))) return dblclickWhy(page, orig, orig);
 			await page.keyboard.type('Z');
 			await page.keyboard.press('Enter');
 			if (!(await until(page, async () => (await text(page, c)).includes(orig + 'Z')))) return `"${orig}" -> "${await text(page, c)}", want "${orig}Z"`;
@@ -553,7 +560,7 @@ const CHECKS = [
 			const d = at(g, 0, 2);
 			const origD = await text(page, d);
 			await page.mouse.dblclick(d.x, d.y);
-			if (!(await waitEditing(page, origD.split('|')[0]))) return `double-click did not open the in-cell editor on "${origD}": editor shows "${await editorText(page)}"`;
+			if (!(await waitEditing(page, origD.split('|')[0]))) return dblclickWhy(page, origD, origD.split('|')[0]);
 			await page.keyboard.type('QQ');
 			if (!(await waitEditing(page, origD.split('|')[0] + 'QQ'))) return `typed QQ not shown in the editor: "${await editorText(page)}"`;
 			await page.keyboard.press('Escape');

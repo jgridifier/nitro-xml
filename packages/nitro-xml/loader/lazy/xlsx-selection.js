@@ -1268,6 +1268,24 @@ export function attach(el) {
       return rg ? formatAddr(rg.r0, rg.c0) : null;
     },
     sync: () => syncSelectionToWorker(),
+    /**
+     * Selects the single cell under a client point in the overlay and the engine, and resolves once the engine has it.
+     * A double-click edit uses this instead of trusting the earlier press to have synced (a press that found the editor
+     * still mounted, or an engine reply adopted after it, leaves the engine on another cell). False off the cells.
+     */
+    selectCellAt: async (clientX, clientY) => {
+      readGridMetrics();
+      const h = hitTestClient(clientX, clientY);
+      if (!h || h.area !== "cell") return false;
+      const rg = expandForMerges({ r0: h.row, c0: h.col, r1: h.row, c1: h.col, kind: "cell" });
+      state.active = { row: h.row, col: h.col };
+      state.anchor = { row: h.row, col: h.col };
+      state.ranges = [rg];
+      state.anchors = [{ row: h.row, col: h.col }];
+      schedulePaint();
+      await syncSelectionToWorker();
+      return true;
+    },
     /** Resolves once every selection sync queued so far has reached the engine. */
     settled: () => state.syncPending,
     onDocAttach: () => {

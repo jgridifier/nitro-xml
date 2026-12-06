@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { openDemo, inEl } from './lib.mjs';
+import { openDemo, inEl, pollUntil } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const T = 15_000;
@@ -50,11 +50,7 @@ const peek = (page, ref) =>
 const select = (page, ref) => inEl(page, 'xlsx', (el, sr, r) => el.shellAction('select', r), ref);
 const selection = (page) => inEl(page, 'xlsx', async (el) => (await el.shellAction('ui')).ui.selection);
 const waitSel = (page, ref) =>
-	page.waitForFunction(
-		async (r) => (await document.querySelector('nitro-xlsx').shellAction('ui')).ui.selection === r,
-		ref,
-		{ timeout: T, polling: 50 },
-	);
+	pollUntil(page, async () => (await document.querySelector('nitro-xlsx').shellAction('ui')).ui.selection, null, (s) => s === ref, { timeout: T, label: `selection ${ref}` });
 const waitStatus = (page, re) =>
 	page.waitForFunction(
 		(src) => new RegExp(src).test(document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=fr-status]')?.textContent ?? ''),
@@ -234,7 +230,7 @@ const CHECKS = [
 			if ((await peek(page, 'B101')).value !== 'kiwi') return 'B101 was not replaced';
 			await page.keyboard.press('Escape');
 			await page.keyboard.press('Control+z');
-			await page.waitForFunction(async () => (await document.querySelector('nitro-xlsx').getRange('Sheet1!B101')).values[0][0] === 'ZQX', null, { timeout: T });
+			await pollUntil(page, async () => (await document.querySelector('nitro-xlsx').getRange('Sheet1!B101')).values[0][0], null, (v) => v === 'ZQX', { timeout: T, label: 'B101' });
 			const b102 = await peek(page, 'B102');
 			if (b102.formula !== '="zqx"&"y"') return `one Ctrl+Z left B102 as ${b102.formula}`;
 			if ((await peek(page, 'A101')).value !== 'pear pie') return 'a second step was undone by the first Ctrl+Z';
@@ -254,7 +250,7 @@ const CHECKS = [
 			await page.locator(tid('fr-replace-with')).press('Enter');
 			await waitSel(page, 'A105');
 			await page.locator(tid('fr-replace-with')).press('Enter');
-			await page.waitForFunction(async () => (await document.querySelector('nitro-xlsx').getRange('Sheet1!A105')).values[0][0] === 'mm', null, { timeout: T });
+			await pollUntil(page, async () => (await document.querySelector('nitro-xlsx').getRange('Sheet1!A105')).values[0][0], null, (v) => v === 'mm', { timeout: T, label: 'A105' });
 			await waitSel(page, 'B105');
 			if ((await peek(page, 'B105')).value !== 'kk') return 'B105 changed with the first Replace';
 			return '';
@@ -297,7 +293,7 @@ const CHECKS = [
 			if (ms > 20_000) return `Find All took ${ms} ms`;
 			const t1 = Date.now();
 			await page.locator(tid('fr-findNext')).click();
-			await page.waitForFunction(async () => (await document.querySelector('nitro-xlsx').shellAction('ui')).ui.selection !== 'A1', null, { timeout: 60_000 });
+			await pollUntil(page, async () => (await document.querySelector('nitro-xlsx').shellAction('ui')).ui.selection, null, (s) => s !== 'A1', { timeout: 60_000, label: 'selection left A1' });
 			const next = Date.now() - t1;
 			console.log(`  large sheet: Find All ${ms} ms for ${total} cells (${ticks} ticks of 10 ms), Find Next ${next} ms`);
 			if ((await errors(page)).length) return `nitro-error: ${(await errors(page)).join('; ')}`;

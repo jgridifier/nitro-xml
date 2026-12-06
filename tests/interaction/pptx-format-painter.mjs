@@ -276,6 +276,23 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'pptx.two-quick-paints-are-not-a-double-click',
+		// Catches: a second paint click within the double-click interval being read as a word select, which paints a
+		// partial text selection, is refused and turns the sticky brush off.
+		fn: async (page) => {
+			await select(page, TITLE, 0.5, 0.5);
+			await button(page).dblclick();
+			await step('sticky', page.waitForFunction(() => document.querySelector('nitro-pptx').getAttribute('data-painter') === 'sticky', null, { timeout: TIMEOUT, polling: 'raf' }));
+			const p = await shapePoint(page, SUBTITLE, 0.5, 0.5);
+			await page.mouse.click(p.x, p.y);
+			await page.mouse.click(p.x, p.y);
+			await waitSaved(page, 'the subtitle takes the title text format', (x) => isTitleStyle(spOf(x, SUB)));
+			if ((await brushMode(page)).mode !== 'sticky') return 'the sticky brush turned off after two quick paints';
+			if ((await page.evaluate(() => window.__errors)).length) return 'two quick paints raised an error';
+			return null;
+		},
+	},
 ];
 
 export async function runPptxFormatPainterChecks(browserNames) {

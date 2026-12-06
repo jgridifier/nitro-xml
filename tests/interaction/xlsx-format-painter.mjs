@@ -40,7 +40,7 @@ const step = (label, p) =>
 
 const open = async (page, base) => {
 	await page.goto(`${base}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-	await waitFor(page, (el, sr) => el.document && sr.querySelector('.xg-c') && sr.querySelectorAll('.xg-hdr-col .xg-hd').length > 4);
+	await waitFor(page, (el, sr) => el.document && !el.document._eR && sr.querySelector('.xg-c') && sr.querySelectorAll('.xg-hdr-col .xg-hd').length > 4);
 	await page.evaluate(() => {
 		window.__errors = [];
 		// Count finished chrome commands, so a test can wait for a keyboard shortcut's command to land.

@@ -541,6 +541,8 @@ export function attach(el) {
     } else {
       clickCount = 1;
     }
+    // Format Painter armed: every click picks a paint target (the shape), so two quick paints are not a word select.
+    if (el.hasAttribute("data-painter")) clickCount = 1;
     lastDownAt = now;
     lastDownX = e.clientX;
     lastDownY = e.clientY;

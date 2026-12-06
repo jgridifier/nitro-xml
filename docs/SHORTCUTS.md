@@ -51,10 +51,14 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+R | home.fill-right | Fill Right |
 | docx, pptx | Mod+F | home.find | Find |
 | xlsx | Mod+F | home.find | Find |
+| pptx | Mod+Shift+C | home.format-copy | Copy Formatting |
+| xlsx | Mod+Shift+C | home.format-copy | Copy Formatting |
 | xlsx | Mod+Shift+$, Mod+Shift+code:Digit4 | home.format-currency | Currency format |
 | xlsx | Mod+Shift+#, Mod+Shift+code:Digit3 | home.format-date | Date format |
 | xlsx | Mod+Shift+~, Mod+Shift+code:Backquote | home.format-general | General number format |
 | xlsx | Mod+Shift+!, Mod+Shift+code:Digit1 | home.format-number | Number format |
+| pptx | Mod+Shift+V | home.format-paste | Paste Formatting |
+| xlsx | Mod+Shift+V | home.format-paste | Paste Formatting |
 | xlsx | Mod+Shift+%, Mod+Shift+code:Digit5 | home.format-percent | Percentage format |
 | xlsx | Mod+Shift+^, Mod+Shift+code:Digit6 | home.format-scientific | Scientific format |
 | xlsx | Mod+Shift+@, Mod+Shift+code:Digit2 | home.format-time | Time format |

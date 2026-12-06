@@ -150,7 +150,7 @@ try {
 	}, null, T);
 	await page2.evaluate(() => {
 		window.__codes = [];
-		document.querySelector('nitro-pptx').addEventListener('error', (e) => window.__codes.push(e.detail && e.detail.code));
+		document.querySelector('nitro-pptx').addEventListener('error', (e) => window.__codes.push(e.detail && e.detail.code + ':' + e.detail.message));
 	});
 	const codes2 = () => page2.evaluate(() => window.__codes.slice());
 	const count2 = () => page2.evaluate(async () => (await document.querySelector('nitro-pptx').getContent()).slides[0].shapes.length);
@@ -182,8 +182,8 @@ try {
 	const n2 = await count2();
 	const xmlBefore = (await page2.evaluate(async () => Array.from(await document.querySelector('nitro-pptx').save()))).length;
 	await menuPaste();
-	await page2.waitForFunction(() => window.__codes.includes('clipboard_denied'), null, T).catch(() => {});
-	check((await codes2()).includes('clipboard_denied'), `refused clipboard read with no in-deck copy did not report clipboard_denied: ${await codes2()}`);
+	await page2.waitForFunction(() => window.__codes.some((c) => c.startsWith('clipboard_denied:') && c.includes('refused the paste')), null, T).catch(() => {});
+	check((await codes2()).some((c) => c.startsWith('clipboard_denied:') && c.includes('refused the paste')), `refused clipboard read with no in-deck copy did not report clipboard_denied: ${await codes2()}`);
 	check((await count2()) === n2, 'refused ribbon paste changed the slide');
 	const xmlAfter = (await page2.evaluate(async () => Array.from(await document.querySelector('nitro-pptx').save()))).length;
 	check(xmlAfter === xmlBefore, 'refused ribbon paste changed the package');
@@ -204,7 +204,8 @@ try {
 	await page2.mouse.click(empty.x, empty.y);
 	await page2.evaluate(() => document.querySelector('nitro-pptx').shellAction('cmd', 'home.paste'));
 	await waitCount2(n2 + 1);
-	check(!(await codes2()).includes('clipboard_denied'), 'ribbon paste of an in-deck copy reported clipboard_denied');
+	// (A refused system-clipboard *write* from the copy may be reported late; only a refused paste read counts.)
+	check(!(await codes2()).some((c) => c.startsWith('clipboard_denied:') && c.includes('refused the paste')), 'ribbon paste of an in-deck copy reported clipboard_denied');
 	await denied.close();
 } finally {
 	await browser.close();

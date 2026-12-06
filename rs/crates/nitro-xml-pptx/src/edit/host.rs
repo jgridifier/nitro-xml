@@ -222,6 +222,10 @@ pub struct EditableElement {
     /// glued to the copies of its ends (and only those) on save. `None` for shapes not copied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_group: Option<u64>,
+    /// Format Painter wrote this shape's whole text formatting: save writes `text_style` onto
+    /// every run, not just the first, and drops the run properties it replaces (#589).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_painted: bool,
     /// Parsed `a:tbl`. Omitted from the snapshot when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableModel>,
@@ -279,6 +283,7 @@ impl EditableElement {
             xml_share_of: None,
             clone_xml: false,
             copy_group: None,
+            text_painted: false,
             table: None,
             table_authored: false,
             image_png: None,
@@ -556,6 +561,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         xml_share_of: None,
         clone_xml: false,
         copy_group: None,
+        text_painted: false,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image_png: None,

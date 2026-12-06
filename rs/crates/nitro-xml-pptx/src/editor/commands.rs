@@ -176,6 +176,7 @@ impl PptxCommandSurface {
         register_shape_commands(&mut registry);
         crate::edit::register_notes_command(&mut registry);
         register_text_commands(&mut registry);
+        crate::edit::register_painter_commands(&mut registry);
         register_editor_commands(&mut registry);
         register_table_commands(&mut registry);
         let mut meta = BTreeMap::new();
@@ -1223,7 +1224,8 @@ fn kind_for_op(id: &str) -> ChangeKind {
         | "setShapeLine"
         | "setShapeTextStyle"
         | "setShapeParagraphIndent"
-        | "setShapeLineSpacing" => ChangeKind::Format,
+        | "setShapeLineSpacing"
+        | "paintShapeFormat" => ChangeKind::Format,
         "addShape" | "deleteShape" | "duplicateShape" | "bringForward" | "sendBackward"
         | "bringToFront" | "sendToBack" | "groupShapes" | "ungroupShapes"
         | "patchShapeGeometry" => ChangeKind::Structure,

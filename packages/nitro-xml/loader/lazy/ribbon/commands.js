@@ -97,6 +97,14 @@ const wordStyles = {
   ]],
 };
 const copy = { i: "copy", l: "Copy", t: "Copy (Ctrl+C)", o: "copy" };
+/** Format Painter (#589): click paints once, double-click keeps painting; the ribbon owns the brush mode (`painter.js`). */
+const formatPainter = it(
+  "home.format-painter",
+  "formatPainter",
+  "Format Painter",
+  "Format Painter: click to paint once, double-click to keep painting, Esc to stop (Ctrl+Shift+C copies, Ctrl+Shift+V pastes formatting)",
+  { p: 1 },
+);
 const editorClip = {
   g: "Clipboard",
   big: [
@@ -427,7 +435,7 @@ export const BORDER_MENU = [
 const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "chevDown", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, none, colour", m: BORDER_MENU }];
 
 const XLSX_HOME = [
-  { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")] },
+  { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"), formatPainter] },
   {
     g: "Font",
     rows: [
@@ -562,7 +570,7 @@ export function tabsFor(format, unit, edit) {
       ? { Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]], Insert: XLSX_INSERT }
       : format === "pptx" && edit
         ? {
-            Home: [editorClip, pptxSlides, pptxFont, pptxParagraph, drawing, arrange, find],
+            Home: [{ ...editorClip, big: [...editorClip.big, formatPainter] }, pptxSlides, pptxFont, pptxParagraph, drawing, arrange, find],
             Insert: [
               {
                 g: "Slides",

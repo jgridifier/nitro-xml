@@ -4,7 +4,7 @@
 
 mod notes;
 mod pictures;
-mod slide_xml;
+pub(crate) mod slide_xml;
 mod structure;
 
 use std::collections::{BTreeSet, HashMap};

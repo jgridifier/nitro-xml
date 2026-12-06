@@ -10,6 +10,8 @@ pub enum OfficeEffect {
     Applied,
     /// Copy or cut captured `text`. `changed` is set when cut rewrote the package.
     Clipboard { text: String, changed: bool },
+    /// A Format Painter copy or paint the engine refused (`painter_*` code and why); nothing changed.
+    Refused { code: String, message: String },
 }
 
 /// Toggle commands whose pressed state the strip reports.

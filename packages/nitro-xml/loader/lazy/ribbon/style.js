@@ -255,6 +255,8 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .stage>*:not(.over){flex:1;min-width:0}
 .over{position:absolute;inset:0;z-index:20;display:grid;place-items:center;padding:calc(var(--sp) * 3);background:var(--canvas);overflow:auto}
 .over[hidden]{display:none}
+.stage>.pnt-msg{flex:none;position:absolute;left:50%;bottom:calc(var(--sp) * 3);transform:translateX(-50%);z-index:30;max-width:min(520px,90%);padding:calc(var(--sp) * 1.25) calc(var(--sp) * 2);background:var(--bg);color:var(--fg);border:1px solid var(--bd);border-radius:var(--r);box-shadow:var(--sh);font-size:var(--t-md)}
+.stage>.pnt-msg[hidden]{display:none}
 .drop{width:min(640px,100%);display:flex;flex-direction:column;align-items:center;gap:calc(var(--sp) * 1.25);padding:calc(var(--sp) * 5.5) calc(var(--sp) * 3) calc(var(--sp) * 4.5);text-align:center;background:var(--bg);border:1.5px dashed var(--bd);border-radius:calc(var(--r) + 8px);transition:border-color .15s,background .15s}
 .over[data-drag] .drop{border-color:var(--acc);background:var(--sel)}
 .drop .tile{width:52px;height:52px;border-radius:calc(var(--r) + 6px);font-size:calc(var(--t-lg) * 1.5);background:var(--acc);color:var(--acf)}
@@ -423,6 +425,7 @@ export const SHADOW_CSS = `
 .chrome .f button{height:26px;min-width:26px;border:1px solid var(--ox-bd,#e1dfdd);border-radius:var(--ox-radius,4px);background:var(--ox-bg,#fff);color:inherit;font:inherit;cursor:pointer}
 .chrome .d{max-height:7rem;font:var(--ox-t-xs,11px)/1.4 var(--ox-mono,ui-monospace,Consolas,monospace);background:var(--ox-st,#f3f2f1);color:var(--ox-fg,#242424);border-bottom:1px solid var(--ox-bd,#e1dfdd)}
 .chrome{background:var(--ox-st,#f3f2f1)}
+:host([data-painter]),:host([data-painter]) *{cursor:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='%23fff' stroke='%23000' stroke-width='1.4' stroke-linejoin='round'%3E%3Crect x='6' y='2' width='12' height='5' rx='1'/%3E%3Cpath d='M18 4.5h2.5v5H12v3'/%3E%3Crect x='10' y='12.5' width='4' height='9' rx='1'/%3E%3C/svg%3E") 12 21,copy!important}
 :host{background:var(--ox-bg,#fff)}
 .v{background:var(--ox-bg,#fff)}
 `;

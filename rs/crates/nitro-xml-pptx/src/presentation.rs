@@ -2281,6 +2281,7 @@ mod tests {
                 marquee: None,
                 handles: false,
                 text_edit: false,
+                prompts: false,
                 margin: 0.0,
             },
         )
@@ -2438,6 +2439,7 @@ mod tests {
                 marquee: None,
                 handles: false,
                 text_edit: false,
+                prompts: false,
                 margin: 0.0,
             },
         )
@@ -2599,6 +2601,7 @@ mod tests {
                 marquee: None,
                 handles: false,
                 text_edit: false,
+                prompts: false,
                 margin: 0.0,
             },
         )

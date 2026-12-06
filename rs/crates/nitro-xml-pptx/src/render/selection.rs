@@ -191,6 +191,8 @@ pub struct Chrome {
     pub handles: bool,
     /// The selected shape's text is being edited (dashed outline).
     pub text_edit: bool,
+    /// Mark empty placeholders with their prompt (editor overlay only).
+    pub prompts: bool,
 }
 
 /// Outline every selected top-level shape. With `handles` and a single selection the box also

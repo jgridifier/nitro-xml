@@ -296,6 +296,12 @@ pub struct DumpElement {
     /// `a:blipFill/@rotWithShape`: None=unset/default true, Some(false) when=0, Some(true) when=1 (paint only).
     #[serde(skip)]
     pub fill_image_rot_with_shape: Option<bool>,
+    /// A `p:sp` placeholder with no text: the editor shows its prompt as an overlay (never painted here).
+    #[serde(skip)]
+    pub empty_placeholder: bool,
+    /// The layout placeholder's own prompt text (`p:ph/@hasCustomPrompt`), when it defines one.
+    #[serde(skip)]
+    pub custom_prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -862,6 +868,7 @@ fn find_placeholder_context(ctx: &ParseCtx, info: &PlaceholderInfo) -> Option<Pl
 fn parse_shape(shape: &Element, id: String, ctx: &ParseCtx, in_group: bool) -> Option<DumpElement> {
     let nv_pr = child_path(shape, &[("nvSpPr", ns::P), ("nvPr", ns::P)]);
     let ph_info = extract_placeholder_info(nv_pr);
+    let ph_for_prompt = if in_group { None } else { ph_info.clone() };
     let inherited = ph_info
         .as_ref()
         .and_then(|i| find_placeholder_context(ctx, i));
@@ -989,7 +996,60 @@ fn parse_shape(shape: &Element, id: String, ctx: &ParseCtx, in_group: bool) -> O
     if let Some(tx) = tx_body {
         el.editor_text = Some(crate::edit::text::parse_editor_text(tx));
     }
+    if let Some(info) = ph_for_prompt.as_ref() {
+        // A placeholder with no txBody paints the layout's own text (upstream), which is then not empty.
+        let blank = !body_has_text(own_tx) && (own_tx.is_some() || !body_has_text(inh_tx));
+        if blank && crate::render::placeholder_prompt::prompt_applies(info.type_.as_deref()) {
+            el.empty_placeholder = true;
+            el.custom_prompt = layout_custom_prompt(ctx, info);
+        }
+    }
     Some(el)
+}
+
+/// True when a `p:txBody` holds text a person typed: characters, a line break, a field or an equation.
+/// An empty run (`<a:t/>`, what New Slide writes) or a bullet alone is no text, so the placeholder is empty.
+fn body_has_text(tx_body: Option<&Element>) -> bool {
+    let Some(body) = tx_body else {
+        return false;
+    };
+    let mut stack: Vec<&Element> = children_local(body, "p", ns::A);
+    while let Some(cur) = stack.pop() {
+        let a = cur.ns.as_deref() == Some(ns::A);
+        if (a && matches!(cur.local.as_str(), "br" | "fld"))
+            || (cur.ns.as_deref() == Some(ns::M)
+                && matches!(cur.local.as_str(), "oMath" | "oMathPara"))
+            || (a && cur.local == "t" && !cur.text_content().is_empty())
+        {
+            return true;
+        }
+        for c in &cur.children {
+            if let Node::Element(e) = c {
+                stack.push(e);
+            }
+        }
+    }
+    false
+}
+
+/// The layout placeholder's prompt text when it is flagged `hasCustomPrompt` (`1` or `true`).
+fn layout_custom_prompt(ctx: &ParseCtx, info: &PlaceholderInfo) -> Option<String> {
+    let layout = ctx.layout_sp_tree?;
+    let node = find_placeholder_in_sp_tree(layout, info)
+        .or_else(|| find_singleton_placeholder_in_sp_tree(layout, info))?;
+    let ph = child_path(
+        &node.element,
+        &[("nvSpPr", ns::P), ("nvPr", ns::P), ("ph", ns::P)],
+    )?;
+    if !matches!(
+        attr(ph, "hasCustomPrompt").map(str::trim),
+        Some("1" | "true")
+    ) {
+        return None;
+    }
+    let text = extract_text_body(tx_body_of_placeholder(&node)?);
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// Convert a DrawingPathCommand to SVG `d` format components (unscaled, path-space coords).
@@ -2035,6 +2095,8 @@ fn build_dump(
         path_width: extras.path_width,
         path_height: extras.path_height,
         fill_image_rot_with_shape: extras.fill_image_rot_with_shape,
+        empty_placeholder: false,
+        custom_prompt: None,
     })
 }
 
@@ -3991,6 +4053,47 @@ mod tests {
         };
         let el = parse_shape(&shape.root, "s".into(), &ctx, false).unwrap();
         assert_eq!(el.font_family.as_deref(), Some("Verdana"));
+    }
+
+    // Catches: a layout's custom prompt ("Add the quarter here") ignored, or a layout's stock text
+    // ("Click to edit Master title style") offered as the prompt, or a typed placeholder flagged empty.
+    #[test]
+    fn empty_placeholder_takes_the_layouts_custom_prompt_only() {
+        const NS: &str = r#"xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main""#;
+        let layout = parse_xml_str(&format!(
+            r#"<p:spTree {NS}>
+              <p:sp><p:nvSpPr><p:cNvPr id="2" name="A"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1" hasCustomPrompt="1"/></p:nvPr></p:nvSpPr>
+                <p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Add the quarter here</a:t></a:r></a:p></p:txBody></p:sp>
+              <p:sp><p:nvSpPr><p:cNvPr id="3" name="B"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="2"/></p:nvPr></p:nvSpPr>
+                <p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Click to edit Master text styles</a:t></a:r></a:p></p:txBody></p:sp>
+            </p:spTree>"#
+        ))
+        .unwrap();
+        let shape = |idx: &str, run: &str| {
+            parse_xml_str(&format!(
+                r#"<p:sp {NS}><p:nvSpPr><p:cNvPr id="9" name="S"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="{idx}"/></p:nvPr></p:nvSpPr>
+                  <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm></p:spPr>
+                  <p:txBody><a:bodyPr/><a:lstStyle/><a:p>{run}</a:p></p:txBody></p:sp>"#
+            ))
+            .unwrap()
+        };
+        let colors = theme();
+        let ctx = ParseCtx {
+            layout_sp_tree: Some(&layout.root),
+            ..ctx(&colors)
+        };
+        let parse = |idx, run| parse_shape(&shape(idx, run).root, "s".into(), &ctx, false).unwrap();
+        let custom = parse("1", r#"<a:r><a:t/></a:r>"#);
+        assert!(custom.empty_placeholder);
+        assert_eq!(
+            custom.custom_prompt.as_deref(),
+            Some("Add the quarter here")
+        );
+        let stock = parse("2", r#"<a:endParaRPr lang="en-US"/>"#);
+        assert!(stock.empty_placeholder);
+        assert_eq!(stock.custom_prompt, None);
+        let typed = parse("1", r#"<a:r><a:t>Q3</a:t></a:r>"#);
+        assert!(!typed.empty_placeholder);
     }
 
     // Catches: non-placeholder text boxes ignoring `p:defaultTextStyle` (algn="ctr" / b="1" lost, poi-45541 header decks).

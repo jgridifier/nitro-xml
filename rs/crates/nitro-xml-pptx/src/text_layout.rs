@@ -556,7 +556,15 @@ pub fn parse_text_paint_paragraphs_with_list_styles(
             });
 
             let (bullet_marker, margin_left_px, text_indent_px) = if let Some(ctx) = list_styles {
-                let has_renderable = paragraph_has_renderable_content(p);
+                // Upstream `buildParagraphs`: "Suppress bullets for paragraphs with no visible text
+                // content". An authored empty run (`<a:t/>`, what New Slide writes), a bare line break
+                // or whitespace alone paints no marker; a field or an equation counts as content.
+                let has_renderable = paragraph_has_renderable_content(p)
+                    && runs.iter().any(|r| {
+                        r.field_type.is_some()
+                            || r.equation_mathml.is_some()
+                            || (!r.line_break && !r.text.trim().is_empty())
+                    });
                 let bullet = resolve_paragraph_bullet_info(
                     p,
                     ctx.own_tx_body,
@@ -666,7 +674,10 @@ pub fn parse_text_paint_paragraphs_with_list_styles(
 
     if let Some(idx) = last_content_idx {
         paras_result.truncate(idx + 1);
-    } else {
+    } else if paras_result.len() != 1 {
+        // Upstream `buildParagraphs`: `result.length === 1 ? result : []`. The lone empty paragraph stays, so
+        // the painter sees authored paragraphs with nothing to draw and paints nothing, rather than falling
+        // back to the flat text (which carries the inherited bullet glyph).
         paras_result.clear();
     }
 

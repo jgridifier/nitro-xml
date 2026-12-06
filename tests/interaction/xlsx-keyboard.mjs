@@ -42,6 +42,16 @@ const outlineCell = (page) =>
 		const row = hit([...sr.querySelectorAll('.xg-hdr-row .xg-hd')], r.y, 'y');
 		return col && row ? col.textContent.trim() + row.textContent.trim() : null;
 	});
+/** Poll the painted outline every 50 ms until it sits on `want` (or no outline is in view), capped at `ms`. The chrome updates before the grid repaints, so one read can see the previous cell. */
+const paintedOutline = async (page, want, ms = 10000) => {
+	const end = Date.now() + ms;
+	let o = await outlineCell(page);
+	while (o !== want && o !== null && Date.now() < end) {
+		await sleep(page, 50);
+		o = await outlineCell(page);
+	}
+	return o;
+};
 const editorText = (page) => inEl(page, 'xlsx', (el, sr) => [...sr.querySelectorAll('.xg-edit')].map((e) => e.textContent).join('|'));
 /** Values of `ref` as tab/newline text, read without touching the selection (a read must not race the command under test). */
 const peek = (page, ref) =>
@@ -117,7 +127,7 @@ const CHECKS = [
 			const bad = [];
 			const expect = async (what, want) => {
 				const ok = await until(page, async () => (await nameBox(page)) === want && (await selection(page)) === want, 3000);
-				const o = await outlineCell(page);
+				const o = await paintedOutline(page, want, 10000);
 				if (!ok) bad.push(`${what}: name box "${await nameBox(page)}", selection "${await selection(page)}", want ${want}`);
 				else if (o && o !== want) bad.push(`${what}: outline on ${o}, want ${want}`);
 			};

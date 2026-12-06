@@ -27,6 +27,17 @@ const activeBox = (page) =>
 		const r = a.getBoundingClientRect();
 		return { x: r.x, y: r.y, w: r.width, h: r.height };
 	});
+/** Box of the selection outline the user sees: the overlay's while a press is live (the engine's is display:none then, a zero rect), else the engine's. */
+const visibleOutline = (page) =>
+	inEl(page, 'xlsx', (el, sr) => {
+		for (const q of ['.nx-sel-outline', '.xg-outline:not([hidden])']) {
+			for (const a of sr.querySelectorAll(q)) {
+				const r = a.getBoundingClientRect();
+				if (r.width && r.height) return { x: r.x, y: r.y, w: r.width, h: r.height };
+			}
+		}
+		return null;
+	});
 /** Value of cell D7 in the saved workbook (any worksheet part), or null if absent. */
 const savedD7 = async (page) => {
 	const arr = await inEl(page, 'xlsx', async (el) => Array.from(await el.save()));
@@ -582,8 +593,8 @@ const CHECKS = [
 					if (how === 'click-away') { if (!(await waitEditing(page, 'q'))) return `click-away #${i}: typed q never reached the editor: "${await editorText(page)}"`; }
 					else await page.keyboard.press(how);
 					await page.mouse.click(c5.x, c5.y);
-					const landed = await until(page, async () => (await selection(page)) === 'C5' && (await nameBox(page)) === 'C5' && onC5(await activeBox(page)), 5000);
-					if (!landed) return `${how} #${i}: after the commit and an immediate click on C5 the engine selection is ${await selection(page)}, name box "${await nameBox(page)}", outline ${JSON.stringify(await activeBox(page))} (want C5 at ${JSON.stringify(c5)})`;
+					const landed = await until(page, async () => (await selection(page)) === 'C5' && (await nameBox(page)) === 'C5' && onC5(await visibleOutline(page)), 5000);
+					if (!landed) return `${how} #${i}: after the commit and an immediate click on C5 the engine selection is ${await selection(page)}, name box "${await nameBox(page)}", visible outline ${JSON.stringify(await visibleOutline(page))} (want C5 at ${JSON.stringify(c5)})`;
 					if (!(await until(page, async () => (await editorText(page)) === '', 5000))) return `${how} #${i}: editor still open on "${await editorText(page)}"`;
 				}
 			}

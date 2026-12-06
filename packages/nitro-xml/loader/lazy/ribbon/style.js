@@ -58,7 +58,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rib{display:grid;grid-template-columns:minmax(0,1fr)}
 .rib>.tabs,.rib>.col{grid-area:1/1}
 .rib>.rbn{grid-area:2/1}
-.rib>.col{all:unset;display:grid;place-items:center;width:30px;cursor:pointer;border-radius:var(--r);justify-self:end;margin-right:8px;align-self:center;height:28px}
+.rib>.col{all:unset;grid-area:1/1;display:grid;place-items:center;width:30px;cursor:pointer;border-radius:var(--r);justify-self:end;margin-right:8px;align-self:center;height:28px}
 .rib>.col:hover{background:var(--hov)}
 .rib>.col svg{width:16px;height:16px}
 .fm{position:absolute;z-index:30;min-width:260px;padding:calc(var(--sp) * 0.5) 0;background:var(--bg);border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
@@ -145,9 +145,10 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane button .th{position:relative;flex:1;min-width:0;aspect-ratio:16/9;display:grid;place-items:center;background:var(--bg);color:var(--mut);border:1px solid var(--bd);border-radius:var(--r);font-size:var(--t-xs);overflow:hidden;white-space:nowrap;box-shadow:0 1px 2px color-mix(in srgb,var(--fg) 16%,transparent)}
 .pane button .th[data-live]{background:#fff}
 .pane button .ph{padding:0 calc(var(--sp) * 0.75);overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.pane .sk{display:flex;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.25)}.pane .sk i{flex:1;margin-left:calc(18px + var(--sp));aspect-ratio:16/9;background:var(--hov);border-radius:var(--r)}
 .pane .pl{user-select:none}.pane button[data-drag]{opacity:.55}.pane button[data-ins=before]{box-shadow:inset 0 3px 0 var(--acc)}.pane button[data-ins=after]{box-shadow:inset 0 -3px 0 var(--acc)}
 .pane button[aria-current=true]{background:color-mix(in srgb,var(--acc) 12%,transparent)}
-.pane button[aria-current=true] .th{border:2px solid var(--acc)}
+.pane button[aria-current=true] .th{outline:2px solid var(--acc);outline-offset:2px}
 .pane button[aria-current=true] .n{color:var(--acc);font-weight:600}
 .nav-pane{flex:none;width:230px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-right:1px solid var(--bd);overflow:hidden}
 .nav-pane[hidden]{display:none}

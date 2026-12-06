@@ -27,11 +27,79 @@ pub(super) struct SheetSource {
     drawing: Option<(String, String, Vec<Relationship>)>,
 }
 
+/// The carried drawing part of the sheet whose XML is `sheet_xml`: `(part, text, relationships)`.
+fn source_drawing(
+    package: &mut Package<'_>,
+    part: &str,
+    sheet_xml: &str,
+    sheet_rels: &[Relationship],
+) -> Result<Option<(String, String, Vec<Relationship>)>, String> {
+    let Some(rid) = drawing_rid(sheet_xml) else {
+        return Ok(None);
+    };
+    let rel = sheet_rels
+        .iter()
+        .find(|r| r.id == rid)
+        .ok_or_else(|| format!("{part} drawing {rid} has no relationship"))?;
+    let target =
+        internal_target(part, rel).ok_or_else(|| format!("{part} drawing {rid} is external"))?;
+    let dxml = part_text(package, Some(&target))?
+        .ok_or_else(|| format!("drawing part {target} is missing"))?;
+    let drels = owned_rels(package, &target)?;
+    Ok(Some((target, dxml, drels)))
+}
+
+/// For every sheet whose rows or columns were shifted this session: the carried drawing part with its chart anchors
+/// moved the same way (`(part, text)` by sheet index). Sheets whose anchors do not move are left out.
+pub(super) fn shifted_drawings(
+    package: &mut Package<'_>,
+    host: &XlsxHost,
+    sheet_sources: &HashMap<String, String>,
+) -> Result<HashMap<usize, (String, String)>, String> {
+    let mut out = HashMap::new();
+    for (index, sheet) in host.sheets.iter().enumerate() {
+        let shifts: Vec<_> = host
+            .axis_shifts
+            .iter()
+            .filter(|rec| rec.sheet as usize == index)
+            .map(|rec| crate::edit::shift::BandedShift {
+                shift: crate::edit::shift::AxisShift {
+                    axis: if rec.row {
+                        crate::edit::shift::Axis::Row
+                    } else {
+                        crate::edit::shift::Axis::Col
+                    },
+                    at: rec.at,
+                    count: rec.count,
+                },
+                band: rec.band,
+            })
+            .collect();
+        let (Some(part), false) = (&sheet.part_name, shifts.is_empty()) else {
+            continue;
+        };
+        let Some(xml) = sheet_sources.get(part) else {
+            continue;
+        };
+        let rels = owned_rels(package, part)?;
+        let Some((drawing, dxml, _)) = source_drawing(package, part, xml, &rels)? else {
+            continue;
+        };
+        let moved = crate::edit::chart_refs::shift_drawing_xml(&dxml, &shifts)
+            .map_err(|e| format!("{drawing}: {e}"))?;
+        if let Some(next) = moved {
+            out.insert(index, (drawing, next));
+        }
+    }
+    Ok(out)
+}
+
 /// Read, before the package is dropped, what each charted sheet already has.
 pub(super) fn gather(
     package: &mut Package<'_>,
     host: &XlsxHost,
     sheet_sources: &HashMap<String, String>,
+    shifted: &HashMap<usize, (String, String)>,
 ) -> Result<HashMap<usize, SheetSource>, String> {
     let mut out = HashMap::new();
     let mut indexes = HashSet::new();
@@ -54,21 +122,10 @@ pub(super) fn gather(
             format!("sheet part {part} is missing from the package; its charts cannot be saved")
         })?;
         let sheet_rels = owned_rels(package, &part)?;
-        let drawing = match drawing_rid(xml) {
-            Some(rid) => {
-                let rel = sheet_rels
-                    .iter()
-                    .find(|r| r.id == rid)
-                    .ok_or_else(|| format!("{part} drawing {rid} has no relationship"))?;
-                let target = internal_target(&part, rel)
-                    .ok_or_else(|| format!("{part} drawing {rid} is external"))?;
-                let dxml = part_text(package, Some(&target))?
-                    .ok_or_else(|| format!("drawing part {target} is missing"))?;
-                let drels = owned_rels(package, &target)?;
-                Some((target, dxml, drels))
-            }
-            None => None,
-        };
+        let mut drawing = source_drawing(package, &part, xml, &sheet_rels)?;
+        if let (Some((_, dxml, _)), Some((_, next))) = (&mut drawing, shifted.get(&index)) {
+            dxml.clone_from(next);
+        }
         out.insert(
             index,
             SheetSource {

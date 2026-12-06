@@ -159,6 +159,10 @@ const CHROME_META = [
   { id: "insert.chart-line",       label: "Line Chart",                      shortcut: null,            editing: true  },
   { id: "insert.chart-pie",        label: "Pie Chart",                       shortcut: null,            editing: true  },
   { id: "chart.delete",            label: "Delete Chart",                    shortcut: null,            editing: true  },
+  { id: "chart.type-column",       label: "Change to Column Chart",          shortcut: null,            editing: true  },
+  { id: "chart.type-bar",          label: "Change to Bar Chart",             shortcut: null,            editing: true  },
+  { id: "chart.type-line",         label: "Change to Line Chart",            shortcut: null,            editing: true  },
+  { id: "chart.type-pie",          label: "Change to Pie Chart",             shortcut: null,            editing: true  },
   { id: "review.new-comment",      label: "New comment",                     shortcut: null,            editing: true  },
   { id: "formulas.calculate-now",  label: "Calculate Now",                   shortcut: null,            editing: true  },
   // Pptx/docx office commands (from ribbon/commands.js — editor ops)

@@ -44,10 +44,10 @@ describe("key-path hygiene (theme 8)", () => {
     }
   });
 
-  it("reserves formula-bar height while chrome is empty", () => {
+  it("reserves formula-bar height from first paint, not only while chrome is empty", () => {
     // Catches: first chrome mount shifting the grid ~29px under the pointer (S2-9).
     const src = readFileSync(join(HERE, "../xlsx-element.js"), "utf8");
-    assert.match(src, /\.chrome:empty\{min-height:29px/);
+    assert.match(src, /\.chrome\{min-height:29px/);
     const host = readFileSync(join(HERE, "../worker-host.js"), "utf8");
     assert.match(host, /flushNow\(\);\s*\nconst msg = await this\._request\("editor-key"/);
   });

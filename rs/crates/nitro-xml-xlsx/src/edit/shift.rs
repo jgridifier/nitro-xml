@@ -9,7 +9,7 @@
 //! hyperlinks, comments, and data-validation ranges. Defined names and every
 //! sheet's cell formulas are rewritten with the #71 reference model.
 //!
-//! TODO(#76): tables, drawings, charts, auto-filter, and print area are not
+//! Charts follow the shift ([`super::chart_refs`]). TODO(#76): tables, other drawings, auto-filter, and print area are not
 //! shifted (not on [`ActiveWorksheet`]). Conditional-format and other carried
 //! `sqref` markup is rewritten on save from [`XlsxHost::axis_shifts`].
 
@@ -959,6 +959,16 @@ fn apply_axis_shift(
 ) -> Result<(), EditError> {
     let sheet_name = host.sheet(sheet_index).map_err(sheet_err)?.name.clone();
     assert_insert_fits(host.sheet(sheet_index).map_err(sheet_err)?, &shift)?;
+    // Charts follow the rows and columns too; every chart that cannot refuses before anything changes.
+    let charts = if flags.rewrite_formulas {
+        Some(super::chart_refs::plan_shift(
+            host,
+            sheet_index,
+            &BandedShift { shift, band: None },
+        )?)
+    } else {
+        None
+    };
     if flags.rewrite_formulas {
         let spec = ShiftSpec {
             sheet: sheet_name,
@@ -974,6 +984,9 @@ fn apply_axis_shift(
         if shift.count > 0 {
             inherit_formats(sheet, shift.axis, shift.at, shift.count as u32);
         }
+    }
+    if let Some(charts) = charts {
+        charts.apply(host);
     }
     // The writer only regenerates dirty sheets, including when this is the first edit.
     host.dirty_sheets.insert(sheet_index);

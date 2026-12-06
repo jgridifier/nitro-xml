@@ -2,7 +2,7 @@
 /** Stable host selectors; observes replacements without altering layout or focus. */
 export function attachTestIds(root, format) {
   const put = (node, id) => { if (node.dataset.testid !== id) node.dataset.testid = id; };
-  const scan = () => {
+  const run = () => {
     const fixed = { '.v': 'nitro-surface', '.f': 'find-bar', '.q': 'find-input', '.fs': 'find-status', '.sb': 'status-bar', '.foot': 'status', '[data-pos]': 'status-position', '[data-find]': 'status-find', '.zr': 'zoom-control', '.z': 'zoom-value', '.file': 'file-menu', '.fm': 'file-items', '.sheets': 'sheet-tabs', '.nx': 'embedded-toolbar' };
     for (const [selector, id] of Object.entries(fixed)) for (const node of root.querySelectorAll(selector)) put(node, id);
     for (const node of root.querySelectorAll('[data-a], [data-k], [data-t], [data-f], [data-z], [data-q], .nx-b, [role="tab"]')) {
@@ -30,8 +30,14 @@ export function attachTestIds(root, format) {
     for (const node of root.querySelectorAll('.pl [data-g]')) put(node, `slide-thumb-${node.dataset.g}`);
     for (const node of root.querySelectorAll('.zr input')) put(node, 'zoom-input');
   };
-  scan();
+  // Mutation bursts coalesce into one scan per frame; ids land at most one frame after the node does.
+  let frame = 0;
+  const scan = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => { frame = 0; run(); });
+  };
+  run();
   const observer = new MutationObserver(scan);
   observer.observe(root, { childList: true, subtree: true });
-  return () => observer.disconnect();
+  return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); };
 }

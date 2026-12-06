@@ -38,7 +38,17 @@ const step = (label, p) =>
 
 const open = async (page, base) => {
 	await page.goto(`${base}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
-	await waitFor(page, (el, sr) => el.document && sr.querySelector('.xg-c') && sr.querySelectorAll('.xg-hdr-col .xg-hd').length > 4);
+	// The editor chrome (formula bar) mounts after the grid first paints and pushes it down by its height; a click
+	// aimed at header positions read before that lands one row short. Wait for it before measuring anything.
+	await waitFor(
+		page,
+		(el, sr) =>
+			el.document &&
+			sr.querySelector('.xg-c') &&
+			sr.querySelectorAll('.xg-hdr-col .xg-hd').length > 4 &&
+			sr.querySelector('.chrome') &&
+			sr.querySelector('.chrome').getBoundingClientRect().height > 0,
+	);
 	await page.evaluate(() => {
 		window.__errors = [];
 		window.__calls = [];
@@ -65,19 +75,25 @@ const cellCentre = (page, col, row) =>
 		return { x: a.x + a.width / 2, y: b.y + b.height / 2 };
 	}, [col, row]);
 
-/** Click the first cell, shift-click the last, and wait until the engine reports exactly `ref`. */
+/**
+ * Click the first cell, shift-click the last, and require the engine to report exactly `ref`. Each click is aimed at
+ * geometry read immediately before it. The wait is a node-side loop: `waitForFunction` does not await an async
+ * predicate (the returned Promise is truthy at once), so a wait written that way never waited.
+ */
 const selectRange = async (page, c0, r0, c1, r1, ref) => {
 	const a = await cellCentre(page, c0, r0);
-	const b = await cellCentre(page, c1, r1);
 	await page.mouse.click(a.x, a.y);
+	const b = await cellCentre(page, c1, r1);
 	await page.keyboard.down('Shift');
 	await page.mouse.click(b.x, b.y);
 	await page.keyboard.up('Shift');
-	await page.waitForFunction(
-		async (want) => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? '') === want,
-		ref,
-		{ timeout: TIMEOUT, polling: 'raf' },
-	);
+	const read = () => page.evaluate(async () => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui || {}).selection ?? '');
+	let seen = await read();
+	for (let i = 0; i < FRAMES && seen !== ref; i++) {
+		await page.evaluate(() => new Promise(requestAnimationFrame));
+		seen = await read();
+	}
+	if (seen !== ref) throw new Error(`select ${ref}: the engine selection is ${seen} (clicked ${JSON.stringify([a, b])})`);
 };
 
 const charts = (page) =>

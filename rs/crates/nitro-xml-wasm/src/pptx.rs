@@ -278,6 +278,7 @@ impl PptxState {
             selected_ids: self.selected_ids.clone(),
             live: self.live.clone(),
             guides: self.guides.clone(),
+            marquee: self.marquee_box(),
             handles: self.interactive && !self.presenting,
             margin: self.margin(),
         }
@@ -342,6 +343,8 @@ impl PptxState {
                 0 if *button == 0 => self.pointer_down(*x, *y, *mods),
                 1 => self.pointer_move(*x, *y, *buttons, *mods),
                 2 => self.pointer_up(*button == 0),
+                // The host cancelled the gesture (Escape): the shapes snap back, nothing is committed.
+                3 => self.cancel_drag(),
                 _ => false,
             },
             Event::Keyboard {

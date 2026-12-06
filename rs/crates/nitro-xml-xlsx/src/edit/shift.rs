@@ -691,6 +691,19 @@ fn shift_freeze(freeze: &mut FreezePane, shift: &AxisShift) {
         Axis::Row => freeze.rows,
         Axis::Col => freeze.cols,
     };
+    // Rows or columns scrolled out of view before the band move with the content too.
+    let origin = match shift.axis {
+        Axis::Row => &mut freeze.origin_row,
+        Axis::Col => &mut freeze.origin_col,
+    };
+    if shift.at < *origin {
+        *origin = if shift.count > 0 {
+            *origin + shift.count as u32
+        } else {
+            *origin - ((-(shift.count as i64)) as u32).min(*origin - shift.at)
+        };
+    }
+    let origin = *origin;
     if shift.at >= frozen {
         return;
     }
@@ -700,7 +713,7 @@ fn shift_freeze(freeze: &mut FreezePane, shift: &AxisShift) {
         let removed = (-(shift.count as i64)).min(frozen as i64 - shift.at as i64);
         frozen as i64 - removed
     };
-    let next = next.max(0) as u32;
+    let next = (next.max(0) as u32).max(origin);
     match shift.axis {
         Axis::Row => freeze.rows = next,
         Axis::Col => freeze.cols = next,

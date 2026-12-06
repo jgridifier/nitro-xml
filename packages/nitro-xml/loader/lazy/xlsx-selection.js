@@ -174,6 +174,10 @@ export function attach(el) {
     frozenH: 0,
     frozenRows: 0,
     frozenCols: 0,
+    // First row / column of the frozen band: those before it are scrolled out of view behind the pane.
+    bandRow: 0,
+    bandCol: 0,
+    split: "",
     viewW: 800,
     viewH: 600,
     zoom: 100,
@@ -327,10 +331,22 @@ export function attach(el) {
       state.scrollY = Math.max(0, Math.round(-parseTranslate3d(mainPlane.style.transform).y - state.frozenH));
     }
 
+    state.bandRow = 0;
+    state.bandCol = 0;
+    let bandCol = Infinity, bandRow = Infinity;
+    // A freeze, unfreeze or undo moves the sheet's pixel offsets (rows scrolled behind the band start again at 0), so rects
+    // cached for the old split would match the wrong rows.
+    const split = `${state.frozenW}:${state.frozenH}:${[...(hdrCol?.querySelectorAll(".xg-hd-fz") ?? [])].map((h) => h.dataset.index).join(",")}:${[...(hdrRow?.querySelectorAll(".xg-hd-fz") ?? [])].map((h) => h.dataset.index).join(",")}`;
+    if (split !== state.split) {
+      state.split = split;
+      state.colMap.clear();
+      state.rowMap.clear();
+    }
     if (hdrCol) {
       for (const hd of hdrCol.children) {
         const idx = parseInt(hd.dataset.index, 10);
         if (!Number.isFinite(idx)) continue;
+        if (hd.classList.contains("xg-hd-fz")) bandCol = Math.min(bandCol, idx);
         const left = parseFloat(hd.style.left);
         const width = parseFloat(hd.style.width);
         if (Number.isFinite(left) && Number.isFinite(width)) state.colMap.set(idx, { left, width });
@@ -340,12 +356,15 @@ export function attach(el) {
       for (const hd of hdrRow.children) {
         const idx = parseInt(hd.dataset.index, 10);
         if (!Number.isFinite(idx)) continue;
+        if (hd.classList.contains("xg-hd-fz")) bandRow = Math.min(bandRow, idx);
         const top = parseFloat(hd.style.top);
         const height = parseFloat(hd.style.height);
         if (Number.isFinite(top) && Number.isFinite(height)) state.rowMap.set(idx, { top, height });
       }
     }
 
+    if (state.frozenW > 0 && Number.isFinite(bandCol)) state.bandCol = bandCol;
+    if (state.frozenH > 0 && Number.isFinite(bandRow)) state.bandRow = bandRow;
     state.frozenCols = 0;
     if (state.frozenW > 0) {
       for (const [k, r] of state.colMap) {
@@ -908,14 +927,15 @@ export function attach(el) {
   }
 
   function moveArrow(key, shift) {
+    readGridMetrics();
     const page = key === "PageDown" || key === "PageUp" ? pageRows() : 1;
     const step = key === "ArrowLeft" ? [0, -1] : key === "ArrowRight" ? [0, 1] : key === "ArrowUp" ? [-1, 0] : key === "PageUp" ? [-page, 0] : [page, 0];
     const cur = state.ranges[state.ranges.length - 1] || { r0: 0, c0: 0, r1: 0, c1: 0, kind: "cell" };
     if (shift) {
       const endR = cur.r0 === state.anchor.row ? cur.r1 : cur.r0;
       const endC = cur.c0 === state.anchor.col ? cur.c1 : cur.c0;
-      const nr = Math.max(0, Math.min(MAX_ROW, endR + step[0]));
-      const nc = Math.max(0, Math.min(MAX_COL, endC + step[1]));
+      const nr = Math.max(state.bandRow, Math.min(MAX_ROW, endR + step[0]));
+      const nc = Math.max(state.bandCol, Math.min(MAX_COL, endC + step[1]));
       state.ranges[state.ranges.length - 1] = expandForMerges({
         r0: Math.min(state.anchor.row, nr),
         c0: Math.min(state.anchor.col, nc),
@@ -928,8 +948,8 @@ export function attach(el) {
       const m = mergeAt(state.active.row, state.active.col);
       const baseR = step[0] > 0 ? m.r1 : step[0] < 0 ? m.r0 : state.active.row;
       const baseC = step[1] > 0 ? m.c1 : step[1] < 0 ? m.c0 : state.active.col;
-      const nr = Math.max(0, Math.min(MAX_ROW, baseR + step[0]));
-      const nc = Math.max(0, Math.min(MAX_COL, baseC + step[1]));
+      const nr = Math.max(state.bandRow, Math.min(MAX_ROW, baseR + step[0]));
+      const nc = Math.max(state.bandCol, Math.min(MAX_COL, baseC + step[1]));
       state.active = { row: nr, col: nc };
       state.anchor = { row: nr, col: nc };
       state.ranges = [expandForMerges({ r0: nr, c0: nc, r1: nr, c1: nc, kind: "cell" })];

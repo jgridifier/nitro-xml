@@ -135,6 +135,19 @@ const wheel = async (page, dx, dy, steps = 1) => {
 	for (let i = 0; i < steps; i++) await page.mouse.wheel(dx, dy);
 };
 
+/** Index of the first row / column whose header is at least partly under the corner (the first visible one). */
+const firstVisible = (page, axis) =>
+	inEl(page, 'xlsx', (el, sr, a) => {
+		const col = sr.querySelector('.xg-hdr-col').getBoundingClientRect();
+		const row = sr.querySelector('.xg-hdr-row').getBoundingClientRect();
+		const hs = [...sr.querySelectorAll(`.xg-hdr-${a.axis} .xg-hd`)].filter((e) => {
+			const r = e.getBoundingClientRect();
+			return r.width > 1 && r.height > 1 && (a.axis === 'row' ? r.bottom > col.bottom + 1 : r.right > row.right + 1);
+		});
+		return hs.length ? Math.min(...hs.map((e) => +e.dataset.index)) : null;
+	}, { axis });
+const sheetViewTopLeft = (xml) => /<sheetView\b[^>]*\btopLeftCell="([^"]*)"/.exec(xml)?.[1];
+
 const CHECKS = [
 	{
 		id: 'xlsx.freeze-modes-unfreeze-undo-dirty',
@@ -173,6 +186,96 @@ const CHECKS = [
 			await freezeMenu(page, 'Freeze First Column');
 			q = paneOf(await savedSheet(page));
 			if (!q || q.xSplit !== '1' || q.ySplit !== undefined || q.topLeftCell !== 'B1' || q.activePane !== 'topRight') return `Freeze First Column over Top Row saved ${JSON.stringify(q)}`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.freeze-top-row-and-first-column-follow-scroll',
+		// Catches: Freeze Top Row / First Column freezing row 1 / column A while the view is scrolled, instead of the first visible
+		// row / column (Excel keeps the rows above hidden behind the pane and writes the band start as the sheet's topLeftCell).
+		fn: async (page) => {
+			await settled(page);
+			await wheel(page, 0, 400, 1);
+			if (!(await until(page, async () => (await pos(page)).scrollTop > 0))) return 'the wheel did not scroll the grid down';
+			await sleep(page, 400);
+			const top = await firstVisible(page, 'row');
+			if (!(top >= 10)) return `scrolled grid starts at row index ${top}`;
+			await freezeMenu(page, 'Freeze Top Row');
+			if (!(await until(page, async () => paneOf(await savedSheet(page))))) return 'Freeze Top Row on a scrolled grid wrote no pane';
+			const xml = await savedSheet(page), q = paneOf(xml);
+			if (!q || q.ySplit !== '1' || q.xSplit !== undefined || q.topLeftCell !== `A${top + 2}` || q.activePane !== 'bottomLeft' || q.state !== 'frozen')
+				return `scrolled Freeze Top Row (top row ${top + 1}) saved ${JSON.stringify(q)}`;
+			if (sheetViewTopLeft(xml) !== `A${top + 1}`) return `sheetView topLeftCell ${sheetViewTopLeft(xml)}, want A${top + 1}`;
+			const frozen = await until(page, async () => (await cell(page, 0, top)) && !(await hdr(page, 'row', 0)));
+			if (!frozen) return `the frozen row is not row ${top + 1}, or the rows above it are still shown`;
+			const hr = await hdr(page, 'row', top), hc = await hdr(page, 'col', 0), l = await lines(page);
+			if (!near(hr.y, hc.y + hc.height, 2) || !l.h || !near(l.h.y + 1, hr.y + hr.height, 2.5)) return `frozen row ${top + 1} sits at y=${hr.y}, freeze line ${l.h?.y}`;
+			await freezeMenu(page, 'Unfreeze Panes');
+			if (paneOf(await savedSheet(page))) return 'Unfreeze Panes left the pane in the file';
+			if (!(await until(page, async () => await hdr(page, 'row', 0)))) return 'row 1 did not come back after Unfreeze';
+
+			await wheel(page, 0, -100000, 1);
+			await wheel(page, 480, 0, 1);
+			if (!(await until(page, async () => (await pos(page)).scrollLeft > 0))) return 'the wheel did not scroll the grid right';
+			await sleep(page, 500);
+			const left = await firstVisible(page, 'col');
+			if (!(left >= 3)) return `scrolled grid starts at column index ${left}`;
+			await freezeMenu(page, 'Freeze First Column');
+			if (!(await until(page, async () => paneOf(await savedSheet(page))))) return 'Freeze First Column on a scrolled grid wrote no pane';
+			const colLetter = (i) => String.fromCharCode(65 + i);
+			const x = await savedSheet(page), c = paneOf(x);
+			if (!c || c.xSplit !== '1' || c.ySplit !== undefined || c.topLeftCell !== `${colLetter(left + 1)}1` || c.activePane !== 'topRight')
+				return `scrolled Freeze First Column (column ${colLetter(left)}) saved ${JSON.stringify(c)}`;
+			if (sheetViewTopLeft(x) !== `${colLetter(left)}1`) return `sheetView topLeftCell ${sheetViewTopLeft(x)}, want ${colLetter(left)}1`;
+			if (!(await until(page, async () => (await cell(page, left, 0)) && !(await hdr(page, 'col', 0))))) return `the frozen column is not ${colLetter(left)}, or the columns before it are still shown`;
+			await freezeMenu(page, 'Unfreeze Panes');
+			if (paneOf(await savedSheet(page))) return 'Unfreeze Panes left the first-column pane in the file';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.freeze-keyboard-never-lands-behind-band',
+		// Catches: a key that leaves the selection on a row or column scrolled out of view behind the frozen band (ArrowUp / ArrowLeft
+		// from the band's first row / column, Ctrl+arrows, PageUp), and Ctrl+Home / Shift+Ctrl+Home aiming at the sheet origin.
+		fn: async (page) => {
+			await settled(page);
+			await wheel(page, 0, 400, 1);
+			await wheel(page, 480, 0, 1);
+			if (!(await until(page, async () => (await pos(page)).scrollTop > 0 && (await pos(page)).scrollLeft > 0))) return 'the grid did not scroll';
+			const top = await until(page, async () => { const t = await firstVisible(page, 'row'); return t >= 10 ? t : 0; });
+			const left = await firstVisible(page, 'col');
+			if (!top || !(left >= 3)) return `scrolled grid starts at row index ${top}, column index ${left}`;
+			await clickCell(page, left + 2, top + 3);
+			await freezeMenu(page, 'Freeze Panes');
+			if (!(await until(page, async () => !(await hdr(page, 'row', top - 1)) && (await hdr(page, 'row', top))))) return 'the scrolled Freeze Panes did not hide the rows above the band';
+			const a1 = (c, r) => `${String.fromCharCode(65 + c)}${r + 1}`;
+			const home = a1(left + 2, top + 3);
+			// Arrow cases end with a plain arrow whose result depends on where the key under test left the selection, so waiting for
+			// the final state also waits for the key; the engine-handled keys (Ctrl+arrows, PageUp) wait for the selection to settle.
+			const cases = [
+				['ArrowUp', 'ArrowDown', a1(left, top + 1)],
+				['ArrowLeft', 'ArrowRight', a1(left + 1, top)],
+				['Control+ArrowUp', 'settle', a1(left, top)],
+				['Control+ArrowLeft', 'settle', a1(left, top)],
+				['PageUp', 'settle', a1(left, top)],
+				['Shift+Control+Home', null, `${a1(left, top)}:${home}`],
+				['Control+Home', null, home],
+			];
+			for (const [key, then, want] of cases) {
+				let picked = false;
+				for (let attempt = 0; attempt < 3 && !picked; attempt++) {
+					await clickCell(page, left, top);
+					picked = await until(page, async () => (await selection(page)) === a1(left, top), 1500);
+				}
+				if (!picked) return `could not select the band's first cell ${a1(left, top)} before ${key} (selection ${await selection(page)})`;
+				await page.keyboard.press(key);
+				if (then === 'settle') {
+					// The engine's answer to Ctrl+arrows lands after a tick: wait until the selection has held still for 5 polls.
+					let last, held = 0;
+					await until(page, async () => { const now = await selection(page); held = now === last ? held + 1 : 0; last = now; return held >= 5; }, 8000);
+				} else if (then) await page.keyboard.press(then);
+				if (!(await until(page, async () => (await selection(page)) === want))) return `${key}${then ? ` then ${then}` : ''} from ${a1(left, top)} selected ${await selection(page)}, want ${want}`;
+			}
 			return null;
 		},
 	},

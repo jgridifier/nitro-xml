@@ -622,7 +622,13 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
                 arg_u32_opt(args, "elementIndex"),
                 &text,
             )
-            .map_err(map_err)?;
+            .map_err(|message| {
+                if message.starts_with(super::host::TEXT_BODY_MISSING) {
+                    EditError::refused(super::host::TEXT_BODY_MISSING, message)
+                } else {
+                    map_err(message)
+                }
+            })?;
             Ok(change(h, slide, ChangeKind::Other, "setShapeText"))
         }),
     );

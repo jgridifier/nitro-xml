@@ -37,6 +37,34 @@ use super::table::TableModel;
 
 /// Refusal code (and message prefix) for a host-supplied duplicate id that is already used.
 pub(crate) const DUPLICATE_ID_IN_USE: &str = "duplicate_shape_id_in_use";
+/// `setShapeText` on a shape that has no `p:txBody` (picture, table, group, a bare `p:sp`).
+pub(crate) const TEXT_BODY_MISSING: &str = "text_body_missing";
+
+/// Element kinds PowerPoint can type into: a `p:sp` (text box, autoshape, placeholder), whose
+/// `p:txBody` is optional and created on the first edit. A picture, a `p:graphicFrame` (table,
+/// chart, SmartArt, OLE), a group and a connector have no text body to create.
+pub(crate) fn can_hold_text(type_: &str) -> bool {
+    !matches!(
+        type_,
+        "picture"
+            | "table"
+            | "group"
+            | "conn"
+            | "chart"
+            | "smartArt"
+            | "ole"
+            | "contentPart"
+            | "ink"
+    )
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
 
 /// Whether `id` names an element on the slide or any group descendant.
 pub(crate) fn element_id_in_use(elements: &[EditableElement], id: &str) -> bool {
@@ -226,6 +254,18 @@ pub struct EditableElement {
     /// every run, not just the first, and drops the run properties it replaces (#589).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_painted: bool,
+    /// The element can hold text (see `can_hold_text`). False for a picture, table, chart,
+    /// group or connector.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub text_body: bool,
+    /// `text` as parsed from the package. Save rewrites a run's text only when `text` differs
+    /// from this; `None` (a shape authored this session) counts as changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_text: Option<String>,
+    /// `text_style` as parsed from the package. Save touches a run's `a:rPr` only for the
+    /// style fields that differ from this, so an untouched run keeps its original bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_text_style: Option<TextStyleSnap>,
     /// Parsed `a:tbl`. Omitted from the snapshot when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableModel>,
@@ -255,9 +295,11 @@ pub struct PlaceholderSnap {
 
 impl EditableElement {
     pub fn blank(id: impl Into<String>, type_: impl Into<String>) -> Self {
+        let type_ = type_.into();
+        let text_body = can_hold_text(&type_);
         Self {
             id: id.into(),
-            type_: type_.into(),
+            type_,
             x: 0.0,
             y: 0.0,
             width: 0.0,
@@ -284,6 +326,9 @@ impl EditableElement {
             clone_xml: false,
             copy_group: None,
             text_painted: false,
+            text_body,
+            orig_text: None,
+            orig_text_style: None,
             table: None,
             table_authored: false,
             image_png: None,
@@ -510,6 +555,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
     } else {
         None
     };
+    let text_style_orig = text_style.clone();
     let text_segments = if let Some(editor) = editor.filter(|e| !e.segments.is_empty()) {
         editor.segments.clone()
     } else {
@@ -562,6 +608,9 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         clone_xml: false,
         copy_group: None,
         text_painted: false,
+        text_body: can_hold_text(&el.type_),
+        orig_text: el.text.clone(),
+        orig_text_style: text_style_orig,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image_png: None,
@@ -731,6 +780,12 @@ impl PptxHost {
         let slide = self.slide_mut(slide_index)?;
         let idx = Self::resolve_index(slide, element_id, element_index)?;
         let el = &mut slide.elements[idx];
+        if !el.text_body {
+            return Err(format!(
+                "{TEXT_BODY_MISSING}: shape {} cannot hold text",
+                el.id
+            ));
+        }
         let segments =
             shapes::remap_text_to_segments(text, &el.text_segments, el.text_style.as_ref());
         el.text = Some(text.to_owned());

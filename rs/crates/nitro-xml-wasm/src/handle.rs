@@ -2011,9 +2011,9 @@ impl Handle {
             }
         }
         // Return pptx text-caret position so the JS overlay can advance (#561).
-        if let (Some(pptx), Some(obj)) = (self.pptx.as_ref(), payload.as_object_mut()) {
-            if let Some(tc) = &pptx.text_caret {
-                obj.insert("k".into(), serde_json::json!([tc.shape_id, tc.offset]));
+        if let (Some(pptx), Some(obj)) = (self.pptx.as_mut(), payload.as_object_mut()) {
+            if let Some(k) = pptx.caret_for_viewer() {
+                obj.insert("k".into(), k);
             }
         }
         Ok(payload.to_string())
@@ -2323,10 +2323,7 @@ impl Handle {
             return Ok("{}".into());
         };
         if arg.is_empty() {
-            let k = pptx
-                .text_caret
-                .as_ref()
-                .map(|c| serde_json::json!([c.shape_id, c.offset]));
+            let k = pptx.caret_for_viewer();
             return Ok(serde_json::json!({ "k": k }).to_string());
         }
         if arg == "@selected" {

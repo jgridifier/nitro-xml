@@ -110,9 +110,6 @@ const CHECKS = [
 			await step(page, 'A101');
 			const n = await statusCount(page);
 			if (n !== '3') return `status count ${n}, want 3 (${await statusText(page)})`;
-			// Shift+Enter is Find Previous only from a text field; after the Find Next click the focus is on that button
-			// (where Enter just activates it), so return to the field first. From A101, Find Previous wraps to B102.
-			await page.locator(tid('fr-find-what')).focus();
 			await page.keyboard.press('Shift+Enter');
 			await waitSel(page, 'B102');
 			await page.keyboard.press('Escape');

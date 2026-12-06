@@ -16,6 +16,28 @@ const midY = (r) => r.y + r.h / 2;
 const line = (page, i) => rectOf(page, 'docx', '.dve-print-line', i);
 const activeClass = (page, fmt) => inEl(page, fmt, (el, sr) => (sr.activeElement && sr.activeElement.className) || '');
 const joined = async (page) => (await docxModelParas(page)).join('\n');
+const WAIT_MS = 10_000;
+const POLL_MS = 100;
+
+/**
+ * Poll `read()` until `done(value)` holds or WAIT_MS elapses. Resolves to the last value seen and never throws on
+ * timeout, so the case still fails with its own message and can append the last observed value.
+ */
+async function until(page, read, done) {
+	const t0 = Date.now();
+	let v = await read();
+	while (!done(v) && Date.now() - t0 < WAIT_MS) {
+		await sleep(page, POLL_MS);
+		v = await read();
+	}
+	return v;
+}
+
+/** Short printable form of an observed value for failure messages. */
+const show = (v) => {
+	const s = JSON.stringify(v) ?? String(v);
+	return s.length > 200 ? `${s.slice(0, 200)}…` : s;
+};
 
 /** Dispatch a paste carrying `text` at the focused element inside the viewer (what Ctrl+V / the context menu do). */
 const paste = (page, fmt, text) =>
@@ -38,7 +60,7 @@ const paste = (page, fmt, text) =>
 const clickDocx = async (page, li = 3, dx = 100) => {
 	const r = await line(page, li);
 	await page.mouse.click(r.x + dx, midY(r));
-	await sleep(page, 200);
+	await until(page, () => activeClass(page, 'docx'), (cls) => cls === 'nxp');
 };
 
 const CHECKS = [
@@ -61,8 +83,8 @@ const CHECKS = [
 		fn: async (page) => {
 			await clickDocx(page);
 			await page.keyboard.type('qzx', { delay: 40 });
-			await sleep(page, 500);
-			const t = await joined(page);
+			// Wait for the first echo to reach the model; the count check below then reports any duplicate.
+			const t = await until(page, () => joined(page), (v) => v.includes('qzx'));
 			const n = (t.match(/qzx/g) || []).length;
 			return n === 1 ? null : `typed "qzx" once, found it ${n}x in the model`;
 		},
@@ -74,9 +96,8 @@ const CHECKS = [
 		fn: async (page) => {
 			await clickDocx(page);
 			await page.keyboard.insertText('é☃😀');
-			await sleep(page, 600);
-			const t = await joined(page);
-			return t.includes('é☃😀') ? null : 'beforeinput text never reached the document';
+			const t = await until(page, () => joined(page), (v) => v.includes('é☃😀'));
+			return t.includes('é☃😀') ? null : `beforeinput text never reached the document (last: ${show(t)})`;
 		},
 	},
 	{
@@ -104,9 +125,8 @@ const CHECKS = [
 		fn: async (page) => {
 			await clickDocx(page);
 			await paste(page, 'docx', 'PASTED one');
-			await sleep(page, 800);
-			const t = await joined(page);
-			return t.includes('PASTED one') ? null : 'pasted text missing from the model';
+			const t = await until(page, () => joined(page), (v) => v.includes('PASTED one'));
+			return t.includes('PASTED one') ? null : `pasted text missing from the model (last: ${show(t)})`;
 		},
 	},
 	{
@@ -117,10 +137,14 @@ const CHECKS = [
 			const before = (await docxModelParas(page)).length;
 			await clickDocx(page);
 			await paste(page, 'docx', 'LNA\nLNB');
-			await sleep(page, 900);
-			const p = await docxModelParas(page);
+			// The paste can land in pieces, so wait for the full expected state (count and both lines), not just the count.
+			const p = await until(
+				page,
+				() => docxModelParas(page),
+				(v) => v.length === before + 1 && v.some((x) => x.includes('LNA')) && v.some((x) => x.includes('LNB')),
+			);
 			if (p.length !== before + 1) return `paragraphs ${before} -> ${p.length}, want +1`;
-			return p.some((x) => x.includes('LNA')) && p.some((x) => x.startsWith('LNB') || x.includes('LNB')) ? null : 'pasted lines missing';
+			return p.some((x) => x.includes('LNA')) && p.some((x) => x.startsWith('LNB') || x.includes('LNB')) ? null : `pasted lines missing (last: ${show(p.filter((x) => /LN/.test(x)))})`;
 		},
 	},
 	{
@@ -136,10 +160,9 @@ const CHECKS = [
 			await cdp.send('Input.imeSetComposition', { text: '日本', selectionStart: 2, selectionEnd: 2 });
 			await sleep(page, 400);
 			await cdp.send('Input.insertText', { text: '日本' });
-			await sleep(page, 900);
-			const t = await joined(page);
-			if (!t.includes('日本')) return 'composed text never reached the document';
-			return t.includes('に') ? 'preedit "に" left in the document after commit' : null;
+			const t = await until(page, () => joined(page), (v) => v.includes('日本') && !v.includes('に'));
+			if (!t.includes('日本')) return `composed text never reached the document (last: ${show(t)})`;
+			return t.includes('に') ? `preedit "に" left in the document after commit (last: ${show(t)})` : null;
 		},
 	},
 	{
@@ -149,13 +172,13 @@ const CHECKS = [
 		fn: async (page) => {
 			const c = await rectOf(page, 'xlsx', '.xg-c', 5);
 			await page.mouse.click(c.x + c.w / 2, midY(c));
-			await sleep(page, 300);
-			if ((await activeClass(page, 'xlsx')) !== 'nxp') return 'input proxy not focused after clicking a cell';
+			const cls = await until(page, () => activeClass(page, 'xlsx'), (v) => v === 'nxp');
+			if (cls !== 'nxp') return `input proxy not focused after clicking a cell (last: ${show(cls)})`;
 			await paste(page, 'xlsx', 'pz1\tpz2\npz3\tpz4\n');
-			await sleep(page, 1200);
-			const txt = await inEl(page, 'xlsx', (el, sr) => sr.querySelector('.dom').textContent);
+			const readDom = () => inEl(page, 'xlsx', (el, sr) => sr.querySelector('.dom').textContent);
+			const txt = await until(page, readDom, (v) => ['pz1', 'pz2', 'pz3', 'pz4'].every((s) => v.includes(s)));
 			const miss = ['pz1', 'pz2', 'pz3', 'pz4'].filter((s) => !txt.includes(s));
-			return miss.length ? `cells not pasted: ${miss.join(',')}` : null;
+			return miss.length ? `cells not pasted: ${miss.join(',')} (last: ${show(txt)})` : null;
 		},
 	},
 	{
@@ -168,9 +191,9 @@ const CHECKS = [
 			await sleep(page, 300);
 			await page.keyboard.type('kq', { delay: 40 });
 			await page.keyboard.press('Enter');
-			await sleep(page, 800);
-			const txt = await inEl(page, 'xlsx', (el, sr) => sr.querySelector('.dom').textContent);
-			return /kqkq/.test(txt) ? 'typed text doubled' : /kq/.test(txt) ? null : 'typed text missing';
+			const readDom = () => inEl(page, 'xlsx', (el, sr) => sr.querySelector('.dom').textContent);
+			const txt = await until(page, readDom, (v) => /kq/.test(v));
+			return /kqkq/.test(txt) ? 'typed text doubled' : /kq/.test(txt) ? null : `typed text missing (last: ${show(txt)})`;
 		},
 	},
 	{
@@ -180,11 +203,11 @@ const CHECKS = [
 		fn: async (page) => {
 			const t = await rectOf(page, 'pptx', '.pptxv-text', 0);
 			await page.mouse.dblclick(t.x + t.w / 2, midY(t));
-			await sleep(page, 400);
-			if ((await activeClass(page, 'pptx')) !== 'nxp') return 'input proxy not focused after clicking a shape';
+			const cls = await until(page, () => activeClass(page, 'pptx'), (v) => v === 'nxp');
+			if (cls !== 'nxp') return `input proxy not focused after clicking a shape (last: ${show(cls)})`;
 			await page.keyboard.insertText('üß');
-			await sleep(page, 800);
-			return (await savedContains(page, 'pptx', 'üß')) ? null : 'beforeinput text never reached the shape';
+			const saved = await until(page, () => savedContains(page, 'pptx', 'üß'), (v) => v === true);
+			return saved ? null : `beforeinput text never reached the shape (last: ${show(saved)})`;
 		},
 	},
 ];

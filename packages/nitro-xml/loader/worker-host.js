@@ -141,17 +141,10 @@ mac: !!mac,
 try { return JSON.parse(msg.result || "{}"); } catch { return {}; }
 }
 async save() {
-let r, sig, still = 0;
-for (;;) {
-r = await this._request("saved", () => {
+let r = await this._request("saved", () => {
 this._worker.postMessage({ type: "save" });
 });
-if (!r.rp) break;
-still = sig === r.rp + ":" + r.rc ? still + 1 : 0;
-if (still >= 32) throw new Error("save: autofit refit did not settle");
-sig = r.rp + ":" + r.rc;
-await this.tick();
-}
+if (r.rp || r.rs) r = await (await import("./lazy/save-settled.js")).settle(this, r);
 const bytes = r.bytes;
 if (this._journal && bytes) this._journal.markSave(bytes);
 return bytes;

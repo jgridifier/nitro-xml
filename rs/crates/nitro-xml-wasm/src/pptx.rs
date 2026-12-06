@@ -84,6 +84,13 @@ pub struct PptxState {
     pub(crate) text_caret: Option<PptxTextCaret>,
     /// Last coalescible edit (typing / deleting), see `pptx_edit`.
     pub(crate) typing: Option<crate::pptx_edit::PptxTyping>,
+    /// A text edit just ran: the next `refresh_view` asks the shapes whose text changed to refit.
+    pub(crate) text_edited: bool,
+    /// `(slide, painted id)` of an `a:spAutoFit` shape awaiting its measured height, with the
+    /// history length right after the text edit that asked for it.
+    /// Refits committed to the model since open.
+    pub(crate) refit_commits: u32,
+    pub(crate) refit_marks: std::collections::BTreeMap<(usize, String), usize>,
     /// Last `setNotesText` edit `(slide, history length after it)`, so a typing burst in the
     /// notes pane folds into one undo step (#541).
     pub(crate) notes_run: Option<(u32, usize)>,
@@ -134,6 +141,9 @@ impl PptxState {
             guides: Vec::new(),
             text_caret: None,
             typing: None,
+            text_edited: false,
+            refit_marks: std::collections::BTreeMap::new(),
+            refit_commits: 0,
             notes_run: None,
             presenting: false,
             desk_margin: VIEW_MARGIN_PX,
@@ -508,6 +518,29 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
             &mut handle.outlines,
             &mut handle.layout_reads,
         );
+    }
+    // A measured `a:spAutoFit` height lands in the model as part of the text edit's undo step.
+    let refits = handle
+        .pptx
+        .as_mut()
+        .map(PptxState::commit_resolved_refits)
+        .unwrap_or_else(|| Ok(Vec::new()));
+    match refits {
+        Ok(specs) if !specs.is_empty() => {
+            handle.committed_geometry.extend(specs);
+            if let Err(error) = handle.refresh_office_view() {
+                handle.geometry_error = Some(error);
+                return;
+            }
+            handle.sync_office_tabs();
+            process_frame(handle);
+        }
+        Ok(_) => {}
+        Err(error) => {
+            handle.geometry_error = Some(wasm_bindgen::JsValue::from(
+                crate::handle::OoxmlError::with_code("edit_failed", error),
+            ));
+        }
     }
 }
 

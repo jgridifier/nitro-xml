@@ -11,7 +11,7 @@ use super::text::{paint_text_body, TextBodyPaint};
 use crate::slide::DumpElement;
 
 pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, parent: u32) {
-    let painted_h = ctx.sp_autofit.painted_height(&el.id, el.height);
+    let painted_h = el.height;
     let id = create_child(ctx, parent, "div");
     position_box(ctx, id, el.x, el.y, el.width, painted_h);
     set_attr(ctx, id, "data-pptx-element", "true");
@@ -103,14 +103,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     let text = el.text.as_deref().unwrap_or("");
     if !text.trim().is_empty() {
         let block = paint_text_body(ctx, id, text, TextBodyPaint::from_element(el));
-        queue_sp_autofit_scroll_height(
-            ctx.layout_reads,
-            &mut ctx.layout_read_records,
-            &el.id,
-            el.auto_fit_mode,
-            block,
-            painted_h,
-        );
+        queue_sp_autofit_scroll_height(ctx, &el.id, el.auto_fit_mode, block, painted_h);
     }
     ctx.view_ir
         .push_painted(if el.type_ == "text" { "text" } else { "shape" }, el, None);

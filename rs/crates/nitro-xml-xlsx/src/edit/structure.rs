@@ -509,6 +509,8 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
     let removed = host.sheets.remove(idx);
     // Charts go with their sheet (undo brings both back from the snapshot).
     host.charts.retain(|c| c.sheet_id != removed.sheet_id);
+    host.removed_sheets
+        .insert(removed.sheet_id, removed.clone());
     sync_workbook_stubs(host);
     let mut ref_dirty: Vec<u32> = Vec::new();
     {

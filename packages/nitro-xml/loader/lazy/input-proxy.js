@@ -113,7 +113,7 @@ export function attach(el) {
     return r;
   };
   const enqueue = (fn) => {
-    queue = queue.then(fn, fn).catch(() => {});
+    queue = queue.then(fn, fn).catch((err) => (el._fail ? el._fail(err) : el._emitError(err)));
     return queue;
   };
   const typeText = (text) =>
@@ -144,10 +144,16 @@ export function attach(el) {
       if (!editable() || e.button !== 0) return;
       // Cells sit under the pointer-transparent grid layer, so hit-test by point (headers are not cells).
       const onCell = sr.elementsFromPoint(e.clientX, e.clientY).some((n) => n.classList.contains("xg-c") || n.classList.contains("xg-tx"));
-      // F2 edits the engine's active cell, and the pointer selection reaches the engine asynchronously: wait for it,
-      // or F2 can overtake the select and open the previously selected cell (an empty editor in WebKit).
+      // F2 edits the engine's active cell, and the pointer selection reaches the engine asynchronously (and not at all
+      // when the press found the editor still mounted): select the double-clicked cell explicitly, then F2, in that
+      // order, or F2 can open the previously selected cell (an empty editor in WebKit).
+      const plain = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+      const inEditor = plain && sr.elementsFromPoint(e.clientX, e.clientY).some((n) => n.classList.contains("xg-edit"));
       if (onCell) void enqueue(async () => {
-        if (el._nxSel) await el._nxSel.settled();
+        if (el._nxSel) {
+          await el._nxSel.settled();
+          if (plain && !inEditor) await el._nxSel.selectCellAt(e.clientX, e.clientY);
+        }
         await key("F2");
         el._tick();
       });

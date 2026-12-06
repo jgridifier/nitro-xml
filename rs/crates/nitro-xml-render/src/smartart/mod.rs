@@ -25,7 +25,9 @@ pub use style_helpers::{
     diagram_style_from_data_style, style_shadow, style_stroke, DiagramStyleIntensity,
 };
 
-use text_wrap_estimate::{drawing_text_base_line_height_ratio, wrap_text_by_estimated_width};
+pub(crate) use text_wrap_estimate::{
+    drawing_text_base_line_height_ratio, estimated_text_width, wrap_text_by_estimated_width,
+};
 
 use std::collections::BTreeMap;
 

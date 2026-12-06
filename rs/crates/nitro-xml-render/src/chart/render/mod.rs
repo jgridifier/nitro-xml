@@ -42,7 +42,7 @@ mod svg_radial;
 mod svg_scatter;
 mod svg_text_metrics;
 mod svg_title_text;
-mod svg_util;
+pub(crate) mod svg_util;
 pub mod theme_palette;
 mod wrap_styled_runs;
 

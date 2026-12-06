@@ -50,7 +50,7 @@ fn is_cjk_or_emoji_glyph(c: char) -> bool {
         || (0x1F300..=0x1FAFF).contains(&u)
 }
 
-fn estimated_text_width(text: &str, font_size: f64) -> f64 {
+pub(crate) fn estimated_text_width(text: &str, font_size: f64) -> f64 {
     text.chars()
         .map(|g| estimated_glyph_advance_ratio(g) * font_size)
         .sum()

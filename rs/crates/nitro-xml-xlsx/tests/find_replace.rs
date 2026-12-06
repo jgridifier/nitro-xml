@@ -58,6 +58,7 @@ fn replace_all_is_one_undo_step_and_undo_restores_every_cell() {
         row: 40,
         col: 0,
         range: "A41".into(),
+        top_left: (0, 0),
     };
     s.dispatch_chrome("edit.undo", &t).unwrap();
     assert_eq!(input(&s, 40, 0), "apple pie");

@@ -4,6 +4,9 @@
 // Keep byte copying and transfer off the initial viewer load path.
 export function postSave(handle, worker, type, dirty) {
   const original = type === "original-bytes";
+  // A text edit's measured autofit height is not in the model yet: tell the host to tick and ask again.
+  const rp = original ? 0 : handle.refitPending | 0;
+  if (rp) return worker.postMessage({ type: "saved", rp, rc: handle.refitCommits | 0 });
   const bytes = new Uint8Array(
     original || !dirty ? handle.takePackageBytes() : handle.saveDocument(),
   );

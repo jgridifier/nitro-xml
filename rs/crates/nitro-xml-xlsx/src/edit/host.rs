@@ -872,6 +872,7 @@ impl XlsxHost {
             "stale": stale_map,
             "charts": self.charts_json(),
             "nextChartId": self.next_chart_id,
+            "loadedCharts": self.loaded_charts_json(),
             "axisShifts": self.axis_shifts.iter().map(|rec| json!({
                 "sheet": rec.sheet,
                 "row": rec.row,
@@ -1173,7 +1174,75 @@ impl XlsxHost {
                 });
             }
         }
+        self.apply_loaded_charts_json(v)?;
         self.apply_charts_json(v)
+    }
+
+    /// Charts read from the file keep their XML and anchor in the drawing model, and a row or column shift rewrites
+    /// both; the state snapshot carries them (by part name) so undo puts them back exactly.
+    fn loaded_charts_json(&self) -> Value {
+        let mut out = Vec::new();
+        for sheet in &self.sheets {
+            for drawing in &sheet.drawings {
+                if let crate::model::DrawingObject::Chart {
+                    part_name,
+                    chart_xml,
+                    anchor,
+                    ..
+                } = drawing
+                {
+                    if !part_name.starts_with(super::chart::SESSION_PART_PREFIX) {
+                        out.push(json!({
+                            "part": part_name,
+                            "xml": chart_xml,
+                            "anchor": super::chart::anchor_to_json(anchor),
+                        }));
+                    }
+                }
+            }
+        }
+        Value::Array(out)
+    }
+
+    fn apply_loaded_charts_json(&mut self, v: &Value) -> Result<(), String> {
+        let list = v
+            .get("loadedCharts")
+            .and_then(Value::as_array)
+            .ok_or("snapshot missing loadedCharts")?;
+        let mut by_part = std::collections::HashMap::new();
+        for entry in list {
+            let part = entry
+                .get("part")
+                .and_then(Value::as_str)
+                .ok_or("loaded chart snapshot lacks part")?;
+            let xml = entry
+                .get("xml")
+                .and_then(Value::as_str)
+                .ok_or("loaded chart snapshot lacks xml")?;
+            let anchor = super::chart::anchor_from_json(
+                entry
+                    .get("anchor")
+                    .ok_or("loaded chart snapshot lacks anchor")?,
+            )?;
+            by_part.insert(part.to_owned(), (xml, anchor));
+        }
+        for sheet in &mut self.sheets {
+            for drawing in &mut sheet.drawings {
+                if let crate::model::DrawingObject::Chart {
+                    part_name,
+                    chart_xml,
+                    anchor,
+                    ..
+                } = drawing
+                {
+                    if let Some((xml, saved)) = by_part.get(part_name.as_str()) {
+                        *chart_xml = (*xml).to_owned();
+                        *anchor = saved.clone();
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn charts_json(&self) -> Value {

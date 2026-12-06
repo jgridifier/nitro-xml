@@ -133,28 +133,34 @@ pub fn save_xlsx_with_options(
             }
         }
     }
-    // Charts name their series by sheet: follow this session's renames.
+    // Charts loaded from the file: their part text follows this session's row/column shifts (the drawing
+    // model holds the rewritten text) and sheet renames, and is written back only when it changed.
     let mut chart_rewrites: Vec<(String, String)> = Vec::new();
-    if !host.sheet_renames.is_empty() {
+    if !host.sheet_renames.is_empty() || !host.axis_shifts.is_empty() {
         for sheet in &host.sheets {
             for drawing in &sheet.drawings {
-                if let crate::model::DrawingObject::Chart { part_name, .. } = drawing {
+                if let crate::model::DrawingObject::Chart {
+                    part_name,
+                    chart_xml,
+                    ..
+                } = drawing
+                {
                     // Charts made this session have no part in the source package.
                     if part_name.starts_with(crate::edit::chart::SESSION_PART_PREFIX) {
                         continue;
                     }
-                    if let Some(text) = part_text(&mut package, Some(part_name))? {
-                        if let Some(next) =
-                            crate::edit::sheet_refs::rename_in_xml(&text, &host.sheet_renames)
-                        {
-                            chart_rewrites.push((part_name.clone(), next));
-                        }
+                    let renamed =
+                        crate::edit::sheet_refs::rename_in_xml(chart_xml, &host.sheet_renames);
+                    let next = renamed.as_deref().unwrap_or(chart_xml);
+                    if part_text(&mut package, Some(part_name))?.as_deref() != Some(next) {
+                        chart_rewrites.push((part_name.clone(), next.to_owned()));
                     }
                 }
             }
         }
     }
-    let chart_sources = charts::gather(&mut package, host, &sheet_sources)?;
+    let shifted_drawings = charts::shifted_drawings(&mut package, host, &sheet_sources)?;
+    let chart_sources = charts::gather(&mut package, host, &sheet_sources, &shifted_drawings)?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -371,6 +377,7 @@ pub fn save_xlsx_with_options(
         });
     }
 
+    let chart_written: HashSet<usize> = chart_plans.keys().copied().collect();
     for (index, chart_plan) in chart_plans {
         let sheet_charts: Vec<_> = host
             .charts
@@ -547,6 +554,13 @@ pub fn save_xlsx_with_options(
     for (part, xml) in chart_rewrites {
         let ct = part_ct.get(&part).map(String::as_str);
         writer.add_text(&part, xml, ct);
+    }
+    // Drawings of sheets with no chart made this session: the carried part with its chart anchors moved.
+    // (A sheet that has one writes its drawing in `charts::write`, from the same moved text.)
+    for (index, (part, xml)) in &shifted_drawings {
+        if !chart_written.contains(index) {
+            writer.replace(part, xml.clone().into_bytes());
+        }
     }
 
     writer.finish().map_err(|e| e.to_string())

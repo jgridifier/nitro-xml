@@ -984,6 +984,32 @@ pub struct DrawingMarker {
     pub col_offset: i64,
 }
 
+/// How a drawing follows the cells under it (`xdr:twoCellAnchor/@editAs`; `oneCellAnchor` and
+/// `absoluteAnchor` elements imply `OneCell` and `Absolute`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditAs {
+    /// Move and size with cells (the default).
+    #[default]
+    TwoCell,
+    /// Move but do not size with cells.
+    OneCell,
+    /// Neither move nor size.
+    Absolute,
+    /// An `editAs` value that is present but not one of the three above: a shift that would move this anchor is refused.
+    Unrecognised,
+}
+
+impl EditAs {
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "twoCell" => Self::TwoCell,
+            "oneCell" => Self::OneCell,
+            "absolute" => Self::Absolute,
+            _ => return None,
+        })
+    }
+}
+
 /// Two-cell / one-cell / absolute drawing anchor (plane geometry via `anchor_to_pixel_box`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawingAnchor {
@@ -991,6 +1017,7 @@ pub struct DrawingAnchor {
     pub to: Option<DrawingMarker>,
     /// Extent in EMUs (`cx`, `cy`) for one-cell / absolute anchors.
     pub ext: Option<(i64, i64)>,
+    pub edit_as: EditAs,
 }
 
 /// Sheet drawing for the live grid (`#150` soft pixel / drawings layer).

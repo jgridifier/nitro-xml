@@ -22,6 +22,8 @@ export async function attach(el) {
   if ((el.localName === "nitro-xlsx" || el.localName === "nitro-pptx") && !el._readonly) (await import("./find-replace.js")).attach(el);
   await (await import("./host-ribbon.js")).attachRibbon(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-header-resize.js")).attach(el);
+  // Before the cell menu: its capture-phase handlers see a chart's right-click first.
+  if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-chart-menu.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-ctxmenu.js")).attach(el);
   if (el.localName === "nitro-pptx" && !el._readonly) (await import("./pptx-ctxmenu.js")).attach(el);
 }

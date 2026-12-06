@@ -124,7 +124,7 @@ ${
     : ""
 }
 <div class="body" role="main" aria-label="${esc(app.name)} document">
-  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails" hidden><h2>Slides</h2><div class="pl" role="list"></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0" hidden></div>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><h2>Slides</h2><div class="pl" role="list"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div></div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
@@ -338,7 +338,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
           (it.c === "sheet.delete" && tb.length < 2) ||
           (it.c === "data.filter-clear" && !afFiltered) ||
           (it.c === "data.filter-reapply" && !afOn);
-        b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
+        b.hidden = officeCommandHidden(o.format, !!ch()?.querySelector('[data-a="cmd"]'), !!m);
         on = it.c === "data.filter" ? afOn : !!m && m.getAttribute("aria-pressed") === "true";
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
       } else if (it.rc) {
@@ -379,7 +379,8 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     $(".sb input").value = zoom;
     $(".sb .zl").textContent = zoomTxt;
     const pane = $(".pl");
-    if (pane) {
+    // Until the strip lists its slides, the rail keeps the skeleton rows it mounted with so the stage never shifts.
+    if (pane && (tb.length || !pane.querySelector(".sk"))) {
       const sig = tb.map((b) => b.dataset.g + b.textContent).join("|");
       if (pane.dataset.sig !== sig) {
         pane.dataset.sig = sig;

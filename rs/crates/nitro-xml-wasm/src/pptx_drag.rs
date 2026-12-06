@@ -2,9 +2,11 @@
 //! Pointer-driven move, resize and rotate of the selected pptx shapes, plus arrow-key nudge.
 //!
 //! The drag lives in the engine so it stays ordered with the pointer events that start and end
-//! it. While it runs only the selection chrome follows the pointer (`PptxState::live`); release
+//! it. While it runs, the painter draws the dragged shapes and the selection chrome at
+//! `PptxState::live` (the shapes through a CSS preview transform, see `render::stage`); release
 //! queues one `patchShapeGeometry` per moved shape, which `process_frame` applies through the
-//! normal edit path (undoable, saved with the deck).
+//! normal edit path (undoable, saved with the deck). A press on empty slide or desk starts a
+//! marquee instead: selection state lives here, so the rubber band and the final selection do too.
 
 use nitro_xml_pptx::editor::{align::aabb, guides::snap_move};
 use nitro_xml_pptx::render::{handle_centers, rotate_about, Guide, SelectionBox, RESIZE_HANDLES};
@@ -30,6 +32,8 @@ enum Kind {
     Move,
     Resize(&'static str),
     Rotate,
+    /// Rubber-band selection from a press on empty slide or desk.
+    Marquee,
 }
 
 pub(crate) struct Drag {
@@ -43,6 +47,26 @@ pub(crate) struct Drag {
     /// Plain press on a shape inside a multi-selection: a release without a drag collapses the
     /// selection to this shape (PowerPoint), while a drag keeps moving the whole selection.
     collapse_to: Option<String>,
+    /// Marquee: selection kept under the band (non-empty only with Shift / Ctrl).
+    base: Vec<String>,
+    /// Marquee: latest pointer position in screen pixels.
+    cur: (f64, f64),
+}
+
+impl Drag {
+    fn press(kind: Kind, x: f32, y: f32, orig: Vec<SelectionBox>) -> Self {
+        let start = (f64::from(x), f64::from(y));
+        Self {
+            kind,
+            start,
+            orig,
+            active: false,
+            angle0: 0.0,
+            collapse_to: None,
+            base: Vec::new(),
+            cur: start,
+        }
+    }
 }
 
 fn deg_at(b: &SelectionBox, px: f64, py: f64) -> f64 {
@@ -96,6 +120,51 @@ impl PptxState {
         (snap.dx, snap.dy, snap.guides)
     }
 
+    /// The marquee rectangle in slide pixels `(x, y, width, height)`, kept within the slide and its
+    /// desk margin so the overlay never grows the scroll area.
+    pub(crate) fn marquee_box(&self) -> Option<(f64, f64, f64, f64)> {
+        let d = self
+            .drag
+            .as_ref()
+            .filter(|d| d.active && matches!(d.kind, Kind::Marquee))?;
+        let scale = self.effective_scale();
+        let (cw, ch) = self.pres.canvas_size();
+        let pad = self.margin() / scale;
+        let at = |p: (f64, f64)| {
+            (
+                (p.0 / scale).clamp(-pad, cw + pad),
+                (p.1 / scale).clamp(-pad, ch + pad),
+            )
+        };
+        let (a, b) = (at(d.start), at(d.cur));
+        Some((
+            a.0.min(b.0),
+            a.1.min(b.1),
+            (a.0 - b.0).abs(),
+            (a.1 - b.1).abs(),
+        ))
+    }
+
+    /// Top-level shapes whose bounds lie entirely inside the marquee.
+    fn marquee_hits(&mut self) -> Vec<String> {
+        let Some((x, y, w, h)) = self.marquee_box() else {
+            return Vec::new();
+        };
+        let active = self.active;
+        let Ok(slide) = self.pres.slide(active) else {
+            return Vec::new();
+        };
+        slide
+            .elements
+            .iter()
+            .filter(|e| {
+                let (x0, y0, x1, y1) = aabb(e.x, e.y, e.width, e.height, e.rotation.unwrap_or(0.0));
+                x0 >= x && y0 >= y && x1 <= x + w && y1 <= y + h
+            })
+            .map(|e| e.id.clone())
+            .collect()
+    }
+
     pub(crate) fn take_pending_edits(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending_edits)
     }
@@ -124,12 +193,8 @@ impl PptxState {
                             Kind::Resize(name)
                         };
                         self.drag = Some(Drag {
-                            kind,
-                            start: (f64::from(x), f64::from(y)),
                             angle0: deg_at(&b, sx, sy),
-                            orig: vec![b],
-                            active: false,
-                            collapse_to: None,
+                            ..Drag::press(kind, x, y, vec![b])
                         });
                         return false;
                     }
@@ -158,23 +223,26 @@ impl PptxState {
                     let orig: Vec<SelectionBox> =
                         ids.iter().filter_map(|i| self.box_of(i)).collect();
                     self.drag = Some(Drag {
-                        kind: Kind::Move,
-                        start: (f64::from(x), f64::from(y)),
-                        orig,
-                        active: false,
-                        angle0: 0.0,
                         collapse_to,
+                        ..Drag::press(Kind::Move, x, y, orig)
                     });
                 }
             }
-            None if !toggle => {
-                self.selected_ids.clear();
-                // The editor's selection follows, or Delete / Cut would act on the shape left behind.
-                if let Some(edit) = self.edit.as_mut() {
-                    edit.selection.clear();
+            None => {
+                if !toggle {
+                    self.selected_ids.clear();
+                    // The editor's selection follows, or Delete / Cut would act on the shape left behind.
+                    if let Some(edit) = self.edit.as_mut() {
+                        edit.selection.clear();
+                    }
+                }
+                if self.interactive {
+                    self.drag = Some(Drag {
+                        base: self.selected_ids.clone(),
+                        ..Drag::press(Kind::Marquee, x, y, Vec::new())
+                    });
                 }
             }
-            None => {}
         }
         true
     }
@@ -202,7 +270,9 @@ impl PptxState {
         let shift = mods & MOD_SHIFT != 0;
         let (px, py) = (mx / scale, my / scale);
         self.guides.clear();
+        d.cur = (mx, my);
         self.live = match d.kind {
+            Kind::Marquee => Vec::new(),
             Kind::Move => {
                 let (mut ddx, mut ddy) = (dx / scale, dy / scale);
                 if shift {
@@ -263,6 +333,18 @@ impl PptxState {
                 return true;
             }
             return false;
+        }
+        if matches!(d.kind, Kind::Marquee) {
+            self.drag = Some(d);
+            let inside = self.marquee_hits();
+            let Some(d) = self.drag.take() else {
+                return false;
+            };
+            let mut ids = d.base;
+            let fresh: Vec<String> = inside.into_iter().filter(|i| !ids.contains(i)).collect();
+            ids.extend(fresh);
+            self.selected_ids = ids;
+            return true;
         }
         for (o, l) in d.orig.iter().zip(live.iter()) {
             if let Some(spec) = geometry_spec(self.active, o, l, d.kind) {
@@ -364,6 +446,7 @@ fn geometry_spec(slide: usize, o: &SelectionBox, l: &SelectionBox, kind: Kind) -
         Kind::Rotate => {
             m.insert("rotation".into(), l.rotation.into());
         }
+        Kind::Marquee => return None,
     }
     (o != l).then(|| spec.to_string())
 }

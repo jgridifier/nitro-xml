@@ -5,7 +5,7 @@
 
 use super::context::{PaintContext, StringIntern};
 use super::dispatch::paint_element;
-use super::dom::{set_attr, stage_root_styles};
+use super::dom::{format_scale, set_attr, set_style, stage_root_styles};
 use super::placeholder;
 use super::selection;
 use crate::presentation::Slide;
@@ -13,6 +13,12 @@ use crate::presentation::Slide;
 const STAGE_ROOT_ID: u32 = 1;
 /// Flex item that gives the scaled slide its real layout size, desk margin and auto-centring.
 const STAGE_FRAME_ID: u32 = 0x7fff_fff0;
+/// Selection chrome (outlines, handles, guides, marquee): a sibling of the slide inside the frame, so
+/// the slide's `overflow: hidden` cannot clip handles of a shape that overhangs the slide edge.
+const OVERLAY_LAYER_ID: u32 = 0x7fff_ffe0;
+/// Wrappers of the shapes being dragged (`LIVE_WRAPPER_BASE + slide element index`); fixed ids keep the
+/// ids of every other node the same as in a frame without a drag.
+const LIVE_WRAPPER_BASE: u32 = 0x7fff_f000;
 
 pub fn paint_slide_stage<I: StringIntern>(
     ctx: &mut PaintContext<'_, I>,
@@ -21,6 +27,7 @@ pub fn paint_slide_stage<I: StringIntern>(
     live: &[selection::SelectionBox],
     handles: bool,
     guides: &[selection::Guide],
+    marquee: Option<(f64, f64, f64, f64)>,
 ) {
     paint_stage_frame(ctx);
     stage_root_styles(
@@ -40,14 +47,69 @@ pub fn paint_slide_stage<I: StringIntern>(
     set_attr(ctx, STAGE_ROOT_ID, "role", "region");
     set_attr(ctx, STAGE_ROOT_ID, "aria-roledescription", "slide");
     set_attr(ctx, STAGE_ROOT_ID, "aria-label", "Slide");
-    for el in &slide.elements {
-        paint_element(ctx, el, STAGE_ROOT_ID);
+    for (i, el) in slide.elements.iter().enumerate() {
+        // A shape mid-drag is painted as usual inside a zero-size wrapper that carries the preview
+        // transform; the commit repaints it at its new geometry without the wrapper in the same frame.
+        let preview = live
+            .iter()
+            .find(|l| l.id == el.id)
+            .and_then(|l| selection::preview_transform(&selection::SelectionBox::of(el), l));
+        let Some(matrix) = preview else {
+            paint_element(ctx, el, STAGE_ROOT_ID);
+            continue;
+        };
+        let wrapper = LIVE_WRAPPER_BASE + i as u32;
+        let div = ctx.intern.intern("div");
+        ctx.buffer.create_element(wrapper, div, STAGE_ROOT_ID);
+        set_attr(ctx, wrapper, "data-pptx-live", &el.id);
+        for (prop, val) in [
+            ("position", "absolute"),
+            ("left", "0"),
+            ("top", "0"),
+            ("width", "0"),
+            ("height", "0"),
+            ("transform-origin", "0 0"),
+            ("transform", matrix.as_str()),
+        ] {
+            set_style(ctx, wrapper, prop, val);
+        }
+        paint_element(ctx, el, wrapper);
     }
     for (i, kind) in slide.other_kinds.iter().enumerate() {
         placeholder::paint_other_kind(ctx, kind, i, STAGE_ROOT_ID, ctx.canvas_w, ctx.canvas_h);
     }
-    selection::paint(ctx, slide, selected, live, handles);
-    selection::paint_guides(ctx, guides);
+    if selected.is_empty() && guides.is_empty() && marquee.is_none() {
+        return;
+    }
+    paint_overlay_layer(ctx);
+    selection::paint(ctx, OVERLAY_LAYER_ID, slide, selected, live, handles);
+    selection::paint_guides(ctx, OVERLAY_LAYER_ID, guides);
+    if let Some(m) = marquee {
+        selection::paint_marquee(ctx, OVERLAY_LAYER_ID, m);
+    }
+}
+
+/// Same box and scale as the slide, drawn above it and never clipped; hit-test transparent except for
+/// the handles, which opt back in.
+fn paint_overlay_layer<I: StringIntern>(ctx: &mut PaintContext<'_, I>) {
+    let div = ctx.intern.intern("div");
+    ctx.buffer
+        .create_element(OVERLAY_LAYER_ID, div, STAGE_FRAME_ID);
+    let margin = ctx.view_margin.max(0.0);
+    set_attr(ctx, OVERLAY_LAYER_ID, "class", "pptx-overlay");
+    for (prop, val) in [
+        ("position", "absolute".to_owned()),
+        ("left", format!("{margin}px")),
+        ("top", format!("{margin}px")),
+        ("width", format!("{}px", ctx.canvas_w.round())),
+        ("height", format!("{}px", ctx.canvas_h.round())),
+        ("transform", format!("scale({})", format_scale(ctx.scale))),
+        ("transform-origin", "top left".to_owned()),
+        ("pointer-events", "none".to_owned()),
+        ("z-index", "20".to_owned()),
+    ] {
+        set_style(ctx, OVERLAY_LAYER_ID, prop, &val);
+    }
 }
 
 /// The slide's scaled layout box (`transform` does not take layout space) wrapped in the desk

@@ -1661,11 +1661,12 @@ impl Handle {
     }
 }
 
-/// An xlsx edit error for the loader: a chart refusal (`chart_no_numeric_series: ...`, possibly
+/// An xlsx edit error for the loader: a chart or Format Painter refusal (`chart_no_numeric_series: ...`, possibly
 /// wrapped in the history's `rolled back ...: `) carries its own code, anything else is `edit_failed`.
 fn xlsx_edit_error(e: String) -> JsValue {
     let refusal = nitro_xml_xlsx::edit::chart::CHART_REFUSAL_CODES
         .iter()
+        .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some((*code, e[at + code.len() + 2..].to_owned()))
@@ -1674,6 +1675,19 @@ fn xlsx_edit_error(e: String) -> JsValue {
         Some((code, message)) => JsValue::from(OoxmlError::with_code(code, message)),
         None => JsValue::from(OoxmlError::with_code("edit_failed", e)),
     }
+}
+
+/// A Format Painter refusal (`painter_merge_overlap: ...`, possibly wrapped by the history's `rolled back ...: `)
+/// as `(code, message)`. A refusal is an answer, not a failure: it travels in the command's result (`pe`) so it
+/// cannot reject whatever else the worker has in flight and take the whole viewer down.
+fn painter_refusal(e: &str) -> Option<(String, String)> {
+    nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES
+        .iter()
+        .chain(nitro_xml_pptx::edit::painter::PAINTER_REFUSAL_CODES.iter())
+        .find_map(|code| {
+            let at = e.find(&format!("{code}: "))?;
+            Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
+        })
 }
 
 /// A docx edit error for the loader: a table refusal (`table_merge_ambiguous: ...`) carries its own
@@ -1831,9 +1845,15 @@ impl Handle {
         if let Some(pptx) = self.pptx.as_mut() {
             pptx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            return pptx
-                .dispatch_chrome(id)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)));
+            return match pptx.dispatch_chrome(id) {
+                Err(e) if id.starts_with("home.format-") => match painter_refusal(&e) {
+                    Some((code, message)) => {
+                        Ok(crate::office_edit::OfficeEffect::Refused { code, message })
+                    }
+                    None => Err(JsValue::from(OoxmlError::with_code("edit_failed", e))),
+                },
+                other => other.map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e))),
+            };
         }
         if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
@@ -2437,6 +2457,7 @@ impl Handle {
         let mut structure = false;
         let mut office_applied = false;
         let mut copied: Option<String> = None;
+        let mut refusal: Option<(String, String)> = None;
         if self.editor.read_only() {
             // Review display modes (#628) need no edit session: a read-only embed still shows redlines.
             if let (Some(docx), Some(mode)) = (self.docx.as_mut(), id.strip_prefix("review.view-"))
@@ -2502,12 +2523,27 @@ impl Handle {
                     Err(e) if id.starts_with("insert.chart-") || id == "chart.delete" => {
                         return Err(xlsx_edit_error(e))
                     }
+                    // Format Painter: a refused copy or paint says why (merge overlap, nothing copied, ...).
+                    Err(e)
+                        if matches!(
+                            id,
+                            "home.format-painter" | "home.format-copy" | "home.format-paste"
+                        ) =>
+                    {
+                        match painter_refusal(&e) {
+                            Some(r) => refusal = Some(r),
+                            None => return Err(xlsx_edit_error(e)),
+                        }
+                    }
                     Err(_) => {}
                 }
             } else if self.pptx.is_some() || self.docx.is_some() {
                 match self.dispatch_office_command(id)? {
                     crate::office_edit::OfficeEffect::Save => save = true,
                     crate::office_edit::OfficeEffect::Applied => office_applied = true,
+                    crate::office_edit::OfficeEffect::Refused { code, message } => {
+                        refusal = Some((code, message));
+                    }
                     crate::office_edit::OfficeEffect::Clipboard { text, changed } => {
                         office_applied = changed;
                         if !text.is_empty() {
@@ -2547,6 +2583,17 @@ impl Handle {
                 };
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert(key.into(), serde_json::Value::String(text));
+                }
+                payload = v.to_string();
+            }
+        }
+        if let Some((code, message)) = refusal {
+            if let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&payload) {
+                if let Some(obj) = v.as_object_mut() {
+                    obj.insert(
+                        "pe".into(),
+                        serde_json::json!({ "code": code, "message": message }),
+                    );
                 }
                 payload = v.to_string();
             }

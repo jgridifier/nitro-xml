@@ -63,6 +63,8 @@ pub struct PptxState {
     pub(crate) text_clip: String,
     /// Shape or picture captured by home.copy. Paste inserts this, not just its text.
     pub(crate) shape_clip: Vec<nitro_xml_pptx::edit::host::EditableElement>,
+    /// Formatting copied by Format Painter, painted by `home.format-paste`.
+    pub(crate) format_clip: Option<nitro_xml_pptx::edit::painter::FormatClip>,
     /// How many 0.1in steps the next paste of `shape_clip` moves right and down (a cut starts at 0).
     pub(crate) clip_nudge: u32,
     /// The text box just placed by Insert > Text Box; it goes again if the user clicks away empty.
@@ -119,6 +121,7 @@ impl PptxState {
             edit: None,
             text_clip: String::new(),
             shape_clip: Vec::new(),
+            format_clip: None,
             clip_nudge: 1,
             fresh_box: None,
             interactive: false,

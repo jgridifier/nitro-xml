@@ -13,6 +13,7 @@ import { COLLAPSE_CSS, getRibbonCollapsed, setRibbonCollapsed } from "./collapse
 import { CF_PRESETS, CONTEXT_TABS, QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
+import { createPainter } from "./painter.js";
 import { attachThumbDrag } from "./thumb-drag.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
@@ -200,6 +201,8 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     // xlsx: keep a ribbon / status-bar zoom as that sheet's zoomScale (saved when editable).
     return o.format === "xlsx" && /^zoom-(in|out|set)$/.test(op) ? (await el.shellAction("zoom-save", ""), r) : r;
   };
+  // Home > Format Painter (#589): brush mode for editable workbooks and decks.
+  const painter = edit && full && (o.format === "xlsx" || o.format === "pptx") ? createPainter({ el: o.el, root, act, sync: () => sync() }) : null;
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
   const place = (kind) => {
@@ -320,6 +323,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
         dis = dis || !!(m && m.disabled) || (it.c === "sheet.delete" && tb.length < 2);
         b.hidden = officeCommandHidden(o.format, !!ch(), !!m);
         on = !!m && m.getAttribute("aria-pressed") === "true";
+        if (it.c === "home.format-painter") on = !!painter && painter.armed;
       } else if (it.rc) {
         const text = reviewCount === 1 ? "1 change" : `${reviewCount} changes`;
         const lab = b.querySelector("span");
@@ -491,6 +495,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : {}).catch((x) => o.el._emitError(x)));
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
+      if (it.c === "home.format-painter" && painter) return void (group(null), painter.press(e.detail), back(e));
       if (it.c) return void (group(null), act("cmd", it.c), back(e));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a), back(e));
     }

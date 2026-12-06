@@ -45,7 +45,11 @@ if (!this._readonly && (e.ctrlKey || e.metaKey || e.altKey)) {
 void this._d.matchShortcut(e, mac).then((hit) => {
 if (hit && (hit.command || hit.action)) {
 e.preventDefault();
-if (hit.command) g("cmd", hit.command);
+if (hit.command) {
+const run = g("cmd", hit.command);
+// Ctrl+Shift+C / Ctrl+Shift+V (Format Painter): a refusal reaches the host and the painter's message.
+if (/^home\.format-/.test(hit.command)) run.then((r) => r && r.pe && this._emitError(Object.assign(new Error(r.pe.message), { code: r.pe.code })), (err) => this._emitError(err));
+}
 else if (hit.action === "help") g("diagnostics-toggle");
 return;
 }

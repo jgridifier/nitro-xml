@@ -888,7 +888,7 @@ export function attach(el) {
     }
     if (op === "cmd" && editable()) preReplaceState = null;
     // While text is edited, Cut / Copy / Paste act on the shape's text; otherwise on the shapes.
-    const textClip = op === "cmd" && editing && /^home\.(cut|copy|paste)$/.test(arg);
+    const textClip = op === "cmd" && editing && /^home\.(cut|copy|paste|format-painter|format-copy)$/.test(arg);
     if (op === "cmd" && /^home\.(delete|cut|paste|duplicate)$/.test(arg)) editing = false;
     const r = await origAction(op, textClip ? arg + "@text" : arg);
     if (r && r.t != null) void clipOut(r.t); // shapes copied or cut: their text goes to the system clipboard

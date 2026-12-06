@@ -637,13 +637,22 @@ impl SheetFormat {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FreezePane {
+    /// Rows from the sheet origin to the split, hidden rows included (`origin_row + ySplit`).
     pub rows: u32,
+    /// Columns from the sheet origin to the split, hidden columns included (`origin_col + xSplit`).
     pub cols: u32,
+    /// First row of the frozen band: rows above it are scrolled out of view and stay hidden behind
+    /// the pane (the `sheetView` `topLeftCell` row of a pane frozen while scrolled). 0 when the
+    /// pane was frozen from the top, or when no rows are frozen.
+    pub origin_row: u32,
+    /// First column of the frozen band (see [`Self::origin_row`]).
+    pub origin_col: u32,
 }
 
 impl FreezePane {
+    /// Oracle shape: `rows` / `cols` are the `ySplit` / `xSplit` counts of the frozen band.
     pub fn to_json(&self) -> Value {
-        json!({ "rows": self.rows, "cols": self.cols })
+        json!({ "rows": self.rows - self.origin_row, "cols": self.cols - self.origin_col })
     }
 }
 

@@ -77,7 +77,10 @@ pub fn create_grid_metrics(sheet: &ActiveWorksheet, options: GridMetricsOptions)
         .into_iter()
         .map(|(c, px)| (c, scale(px)))
         .collect();
-    let cols = AxisMetrics::new(scale(default_col_px), MAX_COL + 1, col_overrides);
+    // Columns scrolled out of view before the frozen band stay hidden behind the pane.
+    let hidden_cols = sheet.view.freeze.as_ref().map_or(0, |f| f.origin_col);
+    let cols = AxisMetrics::new(scale(default_col_px), MAX_COL + 1, col_overrides)
+        .with_hidden_prefix(hidden_cols);
 
     let default_row_px = points_to_pixels(sheet.default_row_height);
     let mut row_overrides = Vec::new();
@@ -88,7 +91,10 @@ pub fn create_grid_metrics(sheet: &ActiveWorksheet, options: GridMetricsOptions)
             row_overrides.push((*r, scale(points_to_pixels(h))));
         }
     }
-    let rows = AxisMetrics::new(scale(default_row_px), MAX_ROW + 1, row_overrides);
+    // Rows scrolled out of view before the frozen band stay hidden behind the pane.
+    let hidden_rows = sheet.view.freeze.as_ref().map_or(0, |f| f.origin_row);
+    let rows = AxisMetrics::new(scale(default_row_px), MAX_ROW + 1, row_overrides)
+        .with_hidden_prefix(hidden_rows);
 
     let used = used_range(sheet);
     let mut last_row_used = used.as_ref().map(|u| u.end.row).unwrap_or(0);

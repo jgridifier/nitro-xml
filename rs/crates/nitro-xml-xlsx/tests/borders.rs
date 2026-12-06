@@ -15,6 +15,7 @@ fn target(range: &str) -> SelectionTarget {
         row: r.start.row,
         col: r.start.col,
         range: range.to_owned(),
+        top_left: (0, 0),
     }
 }
 

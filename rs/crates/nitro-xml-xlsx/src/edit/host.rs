@@ -1478,7 +1478,15 @@ fn view_to_snap(view: &SheetView) -> Value {
     m.insert("rightToLeft".into(), Value::Bool(view.right_to_left));
     m.insert("zoom".into(), crate::model::js_num(view.zoom));
     if let Some(freeze) = &view.freeze {
-        m.insert("freeze".into(), freeze.to_json());
+        m.insert(
+            "freeze".into(),
+            json!({
+                "rows": freeze.rows,
+                "cols": freeze.cols,
+                "originRow": freeze.origin_row,
+                "originCol": freeze.origin_col,
+            }),
+        );
     }
     if let Some(top) = &view.top_left {
         m.insert("topLeft".into(), json!({ "row": top.row, "col": top.col }));
@@ -1526,9 +1534,17 @@ fn view_from_snap(v: &Value) -> Result<SheetView, String> {
         let f = freeze
             .as_object()
             .ok_or_else(|| "freeze must be an object".to_owned())?;
+        let count = |key: &str| -> Result<u32, String> {
+            f.get(key)
+                .and_then(|x| x.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| format!("freeze.{key} must be a count"))
+        };
         view.freeze = Some(FreezePane {
-            rows: f.get("rows").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-            cols: f.get("cols").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+            rows: count("rows")?,
+            cols: count("cols")?,
+            origin_row: count("originRow")?,
+            origin_col: count("originCol")?,
         });
     }
     if let Some(top) = obj.get("topLeft") {

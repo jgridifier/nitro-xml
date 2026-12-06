@@ -212,19 +212,48 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.click-then-type-lands-in-clicked-cell',
+		// Catches: keys typed right after a click being applied before the press's selection reached the worker, so the value lands in the PREVIOUS cell (silent wrong data).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const cells = [[1, 2, '111'], [2, 3, '222'], [3, 4, '333'], [1, 5, '444'], [2, 6, '555'], [3, 2, '666']];
+			const snap = async () => { const o = {}; for (let r = 1; r <= 8; r++) for (let c = 0; c <= 4; c++) o[`${c},${r}`] = await text(page, at(g, c, r)); return o; };
+			const before = await snap();
+			for (const [c, r, v] of cells) {
+				const p = at(g, c, r);
+				await page.mouse.click(p.x, p.y);
+				await page.keyboard.type(v); // no wait: a user types straight after the click
+				await page.keyboard.press('Enter');
+			}
+			const want = { ...before };
+			for (const [c, r, v] of cells) want[`${c},${r}`] = v;
+			let got;
+			await until(page, async () => { got = await snap(); return Object.keys(want).every((k) => got[k] === want[k]); }, 8000);
+			const bad = Object.keys(want).filter((k) => got[k] !== want[k]).map((k) => `col${k.split(',')[0]}/row${k.split(',')[1]}="${got[k]}" want "${want[k]}"`);
+			return bad.length ? `typed values landed in the wrong cell: ${bad.join('; ')}` : null;
+		},
+	},
+	{
 		id: 'xlsx.autosum-alt-equals-and-menu',
 		// Catches: Alt+= and the AutoSum menu doing nothing, summing past a blank, or needing two undos (issue #613).
 		fn: async (page) => {
 			const g = await settledGrid(page);
-			const click = async (c, r) => { const p = at(g, c, r); await page.mouse.click(p.x, p.y); await sleep(page, 150); };
-			const put = async (c, r, v) => { await click(c, r); await page.keyboard.type(v); await page.keyboard.press('Enter'); };
+			const click = async (c, r) => { const p = at(g, c, r); await page.mouse.click(p.x, p.y); };
+			const put = async (c, r, v) => {
+				await click(c, r);
+				await page.keyboard.type(v);
+				await page.keyboard.press('Enter');
+				// State wait: the commit must have landed before the next cell is touched (WebKit once summed unsettled cells).
+				if (!(await until(page, async () => (await text(page, at(g, c, r))) === v))) throw new Error(`typing "${v}" into row ${r + 1} never committed: shows "${await text(page, at(g, c, r))}"`);
+			};
+			const column = async () => { const o = []; for (let r = 1; r <= 6; r++) o.push(`B${r + 1}=${await text(page, at(g, 1, r))}`); return `${o.join(' ')} sel=${await selection(page)}`; };
 			// Column B (overwritten): 5, text stops the run, then 10, 20, 30.
 			await put(1, 1, '5'); await put(1, 2, 'stop');
 			await put(1, 3, '10'); await put(1, 4, '20'); await put(1, 5, '30');
 			await click(1, 6);
 			await page.keyboard.press('Alt+=');
 			const sum = at(g, 1, 6);
-			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank)`;
+			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank); ${await column()}`;
 			await page.keyboard.press('Control+z');
 			if (!(await until(page, async () => !(await text(page, sum)).includes('60')))) return 'one Ctrl+Z did not remove the AutoSum total';
 			await click(1, 6);
@@ -1299,6 +1328,7 @@ export async function runXlsxEditChecks(browserNames) {
 					const page = await context.newPage(); if (process.env.XLSXEDIT_DEBUG) { page.on('console', (m) => console.log('console:', m.text())); page.on('pageerror', (e) => console.log('pageerror:', String(e).slice(0, 300))); }
 					let msg;
 					try {
+						if (process.env.XLSXEDIT_THROTTLE && name === 'chromium') await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.XLSXEDIT_THROTTLE) });
 						await openDemo(page, server.url, 'xlsx');
 						msg = await c.fn(page);
 					} catch (e) {

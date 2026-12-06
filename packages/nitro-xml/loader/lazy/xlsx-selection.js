@@ -196,6 +196,7 @@ export function attach(el) {
     toastTimer: 0,
     lastDoc: null,
     syncSeq: 0,
+    keysChained: 0, // editor keys put on the selection-sync chain so far
     syncPending: Promise.resolve(),
     localGen: 0, // bumped by every local selection change (press, key, explicit select); an engine answer that predates it is stale
     opensInFlight: 0, // text / F2 editor keys sent whose reply has not landed: they may be opening the editor right now
@@ -225,7 +226,15 @@ export function attach(el) {
         if (opens) state.opensInFlight++;
         let res;
         try {
-          res = await origKey(ev, mac);
+          // Input is strictly ordered: the key is a link in the selection-sync chain, so it reaches the worker after every
+          // earlier press's selection and before any later one (a bare await let a following click's select overtake it).
+          let sent;
+          const send = () => { sent = origKey(ev, mac); }; // posts to the worker now; the chain moves on without waiting for the reply
+          state.keysChained++;
+          const link = state.syncPending.then(send, send);
+          state.syncPending = link.then(() => {}, () => {});
+          await link;
+          res = await sent;
         } finally {
           if (commit) state.commitsInFlight--;
           if (opens) state.opensInFlight--;
@@ -786,11 +795,13 @@ export function attach(el) {
     const doc = el.document;
     if (!doc || !doc._worker || typeof doc._request !== "function") return;
     const seq = ++state.syncSeq;
+    const keys = state.keysChained;
     state.localGen++;
     const last = state.ranges[state.ranges.length - 1];
     const ref = rangeRef(last);
     const run = async () => {
-      if (seq !== state.syncSeq) return;
+      // A newer press may supersede this one, unless a key was sent after it: that key must find this selection in the worker.
+      if (seq !== state.syncSeq && keys === state.keysChained) return;
       doc._events && doc._events.flushNow && doc._events.flushNow();
       const msg = await doc._request("sa", () => doc._worker.postMessage({ type: "sa", op: "select", arg: ref }));
       if (seq !== state.syncSeq) return;

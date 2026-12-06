@@ -16,3 +16,8 @@ echo "selection: pptx rotated text box keeps rotation and autofit height; reopen
   echo "selection: pptx rotate text FAIL" >&2
   exit 1
 }
+echo "selection: pptx spAutoFit text box refits while typing; one undo; saved cy (chromium)"
+( cd tests/interaction && bun ./pptx-autofit-edit.mjs ) || {
+  echo "selection: pptx autofit edit FAIL" >&2
+  exit 1
+}

@@ -340,6 +340,10 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .sb .spst:hover{background:var(--hov)}
 .sb .spst[hidden]{display:none}
 .sb .zr{display:flex;align-items:center;gap:calc(var(--sp) * 0.5)}
+.sb .ib:focus-visible,.sb .zl:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.sb .ib[aria-pressed=true]{background:color-mix(in srgb,var(--acc) 14%,transparent);color:var(--fg)}
+.sb .vb{display:inline-flex;align-items:center;gap:2px}
+.sb .ib[disabled]{opacity:.5;cursor:default;pointer-events:none}
 /* word count button (docx only) */
 .sb .wc{all:unset;box-sizing:border-box;cursor:pointer;padding:2px calc(var(--sp) * 0.75);border-radius:var(--r);font-variant-numeric:tabular-nums;color:var(--mut)}
 .sb .wc:hover{background:var(--hov);color:var(--fg)}

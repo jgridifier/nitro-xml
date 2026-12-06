@@ -40,6 +40,24 @@ pub(crate) const DUPLICATE_ID_IN_USE: &str = "duplicate_shape_id_in_use";
 /// `setShapeText` on a shape that has no `p:txBody` (picture, table, group, a bare `p:sp`).
 pub(crate) const TEXT_BODY_MISSING: &str = "text_body_missing";
 
+/// Element kinds PowerPoint can type into: a `p:sp` (text box, autoshape, placeholder), whose
+/// `p:txBody` is optional and created on the first edit. A picture, a `p:graphicFrame` (table,
+/// chart, SmartArt, OLE), a group and a connector have no text body to create.
+pub(crate) fn can_hold_text(type_: &str) -> bool {
+    !matches!(
+        type_,
+        "picture"
+            | "table"
+            | "group"
+            | "conn"
+            | "chart"
+            | "smartArt"
+            | "ole"
+            | "contentPart"
+            | "ink"
+    )
+}
+
 fn default_true() -> bool {
     true
 }
@@ -236,8 +254,8 @@ pub struct EditableElement {
     /// every run, not just the first, and drops the run properties it replaces (#589).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_painted: bool,
-    /// The shape has a `p:txBody` to hold text. False for a picture, table, group or a bare
-    /// `p:sp` read from the package; shapes made in the session always have one.
+    /// The element can hold text (see `can_hold_text`). False for a picture, table, chart,
+    /// group or connector.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub text_body: bool,
     /// `text` as parsed from the package. Save rewrites a run's text only when `text` differs
@@ -278,7 +296,7 @@ pub struct PlaceholderSnap {
 impl EditableElement {
     pub fn blank(id: impl Into<String>, type_: impl Into<String>) -> Self {
         let type_ = type_.into();
-        let text_body = !matches!(type_.as_str(), "picture" | "table" | "group");
+        let text_body = can_hold_text(&type_);
         Self {
             id: id.into(),
             type_,
@@ -590,7 +608,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         clone_xml: false,
         copy_group: None,
         text_painted: false,
-        text_body: editor.is_some(),
+        text_body: can_hold_text(&el.type_),
         orig_text: el.text.clone(),
         orig_text_style: text_style_orig,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
@@ -764,7 +782,7 @@ impl PptxHost {
         let el = &mut slide.elements[idx];
         if !el.text_body {
             return Err(format!(
-                "{TEXT_BODY_MISSING}: shape {} has no text body to hold text",
+                "{TEXT_BODY_MISSING}: shape {} cannot hold text",
                 el.id
             ));
         }

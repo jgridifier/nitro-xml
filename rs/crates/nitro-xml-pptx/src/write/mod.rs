@@ -1956,21 +1956,74 @@ mod rpr_save_tests {
         assert!(paras[1].contains("<a:endParaRPr"), "{}", paras[1]);
     }
 
-    #[test]
-    fn set_text_on_a_shape_without_a_text_body_is_refused() {
-        // Catches: setShapeText on a p:sp with no p:txBody being accepted and then dropped on save, so the typed text vanishes without an error.
-        let slide = String::from_utf8(PARAS_SLIDE.to_vec())
-            .expect("utf8")
-            .replace(
-                r#"<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" b="1"/><a:t>Hello </a:t></a:r><a:r><a:rPr lang="fr-FR" i="1" kern="1200"/><a:t>world</a:t></a:r></a:p><a:p><a:pPr marL="285750" indent="-285750"/><a:r><a:rPr lang="de-DE" cap="small"/><a:t>Tail</a:t></a:r><a:endParaRPr lang="de-DE"/></a:p></p:txBody>"#,
-                "",
+    fn slide_without_text_body(nv_pr: &str) -> String {
+        let with_body = String::from_utf8(PARAS_SLIDE.to_vec()).expect("utf8");
+        let start = with_body.find("<p:txBody>").expect("txBody");
+        let end = with_body.find("</p:txBody>").expect("txBody end") + "</p:txBody>".len();
+        let mut slide = format!("{}{}", &with_body[..start], &with_body[end..]);
+        if !nv_pr.is_empty() {
+            slide = slide.replace(
+                "<p:nvPr/></p:nvSpPr>",
+                &format!("<p:nvPr>{nv_pr}</p:nvPr></p:nvSpPr>"),
             );
+        }
         assert!(!slide.contains("txBody"), "fixture still has a text body");
+        slide
+    }
+
+    fn typed_into_shape_without_body(nv_pr: &str) -> (String, PptxHost) {
+        let slide = slide_without_text_body(nv_pr);
         let bytes = package_with_slide(slide.as_bytes());
         let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.set_shape_text(0, None, Some(0), "typed")
+            .expect("a p:sp without a text body takes text");
+        let xml = saved_slide(&host, &bytes);
+        let reopened = PptxHost::open(&save_pptx(&host, &bytes).expect("save")).expect("reopen");
+        assert_eq!(
+            reopened.slides[0].elements[0].text.as_deref(),
+            Some("typed")
+        );
+        (xml, reopened)
+    }
+
+    #[test]
+    fn typing_into_a_rectangle_without_a_text_body_creates_one_in_schema_order() {
+        // Catches: text typed into a p:sp that has no p:txBody (valid, the body is optional) being refused or dropped on save, or the new body landing before p:spPr.
+        let (xml, _) = typed_into_shape_without_body("");
+        let sp_pr = xml.find("<p:spPr>").expect("spPr");
+        let body = xml.find("<p:txBody>").expect("txBody created");
+        assert!(sp_pr < body, "{xml}");
+        assert!(
+            xml.contains("<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>typed</a:t></a:r></a:p></p:txBody>"),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn typing_into_a_placeholder_without_a_text_body_copies_no_layout_values() {
+        // Catches: a created text body for a placeholder carrying bodyPr or list styles, which would override what the layout supplies.
+        let (xml, _) = typed_into_shape_without_body(r#"<p:ph type="body" idx="1"/>"#);
+        assert!(
+            xml.contains("<p:ph") && xml.contains("type=\"body\""),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<p:txBody><a:bodyPr/><a:lstStyle/><a:p>"),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn set_text_on_a_picture_is_refused() {
+        // Catches: setShapeText on a picture being accepted and dropped on save, so the typed text vanishes without an error.
+        let pic = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:pic><p:nvPicPr><p:cNvPr id="2" name="Pic"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="10000" y="20000"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></p:spTree></p:cSld></p:sld>"#;
+        let bytes = package_with_slide(pic);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        assert_eq!(host.slides[0].elements[0].type_, "picture");
         let err = host
             .set_shape_text(0, None, Some(0), "typed")
-            .expect_err("a shape without a text body must refuse text");
+            .expect_err("a picture cannot hold text");
         assert!(err.starts_with("text_body_missing"), "{err}");
         assert!(!host.is_dirty());
     }

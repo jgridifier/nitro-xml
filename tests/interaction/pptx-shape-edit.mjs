@@ -276,7 +276,7 @@ try {
 	for (const p of splitParas) {
 		const fill = p.indexOf('<a:solidFill>');
 		const latin = p.indexOf('<a:latin');
-		check(/b="1"/.test(p) && fill >= 0 && (latin < 0 || fill < latin), `a split paragraph lost the title's run properties or their schema order: ${p}`);
+		check(/b="1"/.test(p) && fill >= 0 && latin > fill && /typeface="Calibri"/.test(p), `a split paragraph lost the title's run properties or their schema order: ${p}`);
 	}
 	check(splitParas.map((p) => [...p.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1]).join('')).join('|') === 'Nitro| XML', `Enter split the title text wrongly: ${splitParas}`);
 	const savedBytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-pptx').save())));

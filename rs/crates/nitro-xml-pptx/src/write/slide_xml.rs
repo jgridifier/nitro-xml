@@ -328,8 +328,20 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     // Text and run properties are rewritten only when the edit changed them; an untouched
     // run keeps its `a:rPr` and `a:t` bytes.
     let text_changed = el.text.is_some() && el.text != el.orig_text;
-    let style_changed = el.text_style != el.orig_text_style;
-    let authored = el.text_style.as_ref().is_some_and(style_authored);
+    // A shape with no package baseline (pasted, duplicated or inserted) is written whole, so the
+    // typeface its runs carry goes with the style: the shape-level style does not hold it.
+    let mut style = el.text_style.clone();
+    if el.orig_text_style.is_none() {
+        if let Some(style) = style.as_mut().filter(|s| s.typeface.is_none()) {
+            style.typeface = el
+                .text_segments
+                .iter()
+                .filter(|seg| !is_separator(seg))
+                .find_map(|seg| seg.typeface.clone());
+        }
+    }
+    let style_changed = style != el.orig_text_style;
+    let authored = style.as_ref().is_some_and(style_authored);
     if el.text_painted {
         if text_changed {
             write_text(shape, el)?;
@@ -338,14 +350,21 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
             paint_runs(shape, style);
         }
     } else {
-        // Style first: a paragraph the text edit adds copies the first run's `a:rPr`.
+        // Style first: a paragraph the text edit adds copies the first run's `a:rPr`. A shape
+        // that had no run yet gets its style once the text has created one.
+        let mut styled = false;
         if style_changed && authored {
-            if let Some(style) = el.text_style.as_ref() {
-                style_first_run(shape, style, el.orig_text_style.as_ref());
+            if let Some(style) = style.as_ref() {
+                styled = style_first_run(shape, style, el.orig_text_style.as_ref());
             }
         }
         if text_changed {
             write_text(shape, el)?;
+            if !styled && style_changed && authored {
+                if let Some(style) = style.as_ref() {
+                    style_first_run(shape, style, el.orig_text_style.as_ref());
+                }
+            }
         }
     }
     apply_paragraph_align(shape, el);
@@ -603,6 +622,34 @@ fn is_separator(seg: &crate::edit::shapes::TextSegmentSnap) -> bool {
     seg.is_paragraph_break || (seg.text == "\n" && !seg.is_line_break)
 }
 
+/// A `p:sp` may have no `p:txBody` (it is optional); typing into it creates one, as PowerPoint
+/// does: an empty `a:bodyPr` (a placeholder keeps inheriting its layout's), an empty `a:lstStyle`
+/// and one paragraph, placed after `p:spPr` / `p:style` and before `p:extLst`. Other kinds of
+/// shape (picture, table, chart, group, connector) cannot hold text.
+fn ensure_text_body(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
+    if has_child(shape, "txBody", ns::P) {
+        return Ok(());
+    }
+    if !(shape.ns.as_deref() == Some(ns::P) && shape.local == "sp") {
+        return Err(format!(
+            "{}: shape {} cannot hold text",
+            crate::edit::host::TEXT_BODY_MISSING,
+            el.id
+        ));
+    }
+    let mut tx = elem(ns::P, "txBody");
+    tx.children.push(Node::Element(elem(ns::A, "bodyPr")));
+    tx.children.push(Node::Element(elem(ns::A, "lstStyle")));
+    tx.children.push(Node::Element(elem(ns::A, "p")));
+    let at = shape
+        .children
+        .iter()
+        .position(|n| matches!(n, Node::Element(e) if e.ns.as_deref() == Some(ns::P) && e.local == "extLst"))
+        .unwrap_or(shape.children.len());
+    shape.children.insert(at, Node::Element(tx));
+    Ok(())
+}
+
 /// Write the edited text into the shape's `p:txBody`, one `a:p` per text group (the model
 /// separates paragraphs with a break segment).
 ///
@@ -613,6 +660,7 @@ fn is_separator(seg: &crate::edit::shapes::TextSegmentSnap) -> bool {
 /// and `a:endParaRPr`. A paragraph the edit added is built from the last existing paragraph.
 /// No run is dropped unless its text was edited away.
 fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
+    ensure_text_body(shape, el)?;
     let Some(tx) = child_mut(shape, "txBody", ns::P) else {
         return Err(format!(
             "{}: shape {} has no p:txBody to hold the edited text",
@@ -734,6 +782,11 @@ fn rewrite_paragraph(mut p: Element, group: &[&crate::edit::shapes::TextSegmentS
         }
         let mut r = elem(ns::A, "r");
         if let Some(rpr) = rpr_of(false, n) {
+            r.children.push(Node::Element(rpr));
+        } else if runs.is_empty() {
+            // First text in an empty paragraph, as PowerPoint writes it.
+            let mut rpr = elem(ns::A, "rPr");
+            set_attr(&mut rpr, "lang", "en-US");
             r.children.push(Node::Element(rpr));
         }
         let mut t = elem(ns::A, "t");

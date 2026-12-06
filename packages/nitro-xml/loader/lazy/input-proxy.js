@@ -183,8 +183,15 @@ export function attach(el) {
 
   // ---- beforeinput: soft keyboards, dictation, autocorrect, native edit commands ----
   listen(ta, "beforeinput", (e) => {
-    if (!editable()) return;
     const t = e.inputType;
+    // Undo / redo belong to the engine (Ctrl+Z reaches it through the key path). WebKit's native undo is frame-wide:
+    // it replays text typed earlier into any input on the page (a closed menu's search box) and moves the selection,
+    // and so the focus, into that now-hidden input, which drops focus to <body> and kills every later shortcut.
+    if (t === "historyUndo" || t === "historyRedo") {
+      e.preventDefault();
+      return;
+    }
+    if (!editable()) return;
     if (e.isComposing || composing) return; // composition is committed at compositionend
     if (t === "insertText" || t === "insertReplacementText" || t === "insertFromDrop") {
       e.preventDefault();

@@ -1883,6 +1883,13 @@ impl Handle {
         if let Some(pptx) = self.pptx.as_mut() {
             pptx.refresh_view(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("save_failed", e)))?;
+            // An edit can change the selection (a new text box, a paste, a duplicate): the shell
+            // label `getSelection()` reads must follow the painted selection, not wait for a click.
+            let label = pptx.selection_label();
+            if self.shell.selection_ref != label {
+                self.shell.selection_ref = label;
+                self.shell.dirty_ui = true;
+            }
         } else if let Some(docx) = self.docx.as_mut() {
             docx.refresh_view(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("save_failed", e)))?;

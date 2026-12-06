@@ -128,11 +128,16 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool, zoom_keys: bool) 
             let (grid, heads) = state.view_hidden;
             let (formulas, color) = state.view_extra;
             format!(
-                "{}{}{}{}",
+                "{}{}{}{}{}",
                 if grid { " data-vg=\"0\"" } else { "" },
                 if heads { " data-vh=\"0\"" } else { "" },
                 if formulas { " data-vf=\"1\"" } else { "" },
-                color.map_or(String::new(), |c| format!(" data-vc=\"{c}\""))
+                color.map_or(String::new(), |c| format!(" data-vc=\"{c}\"")),
+                if state.view_frozen {
+                    " data-vz=\"1\""
+                } else {
+                    ""
+                }
             )
         } else {
             String::new()

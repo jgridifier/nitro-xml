@@ -230,6 +230,47 @@ impl XlsxState {
         }
     }
 
+    /// Delete key / `chart.delete`: remove the selected chart, one undo step.
+    fn delete_selected_chart(&mut self) -> Result<ChromeEffect, String> {
+        let id = self
+            .selected_chart
+            .filter(|id| {
+                self.edit
+                    .as_ref()
+                    .is_some_and(|e| e.host().charts.iter().any(|c| c.id == *id))
+            })
+            .ok_or_else(|| "chart_not_selected: select a chart first".to_owned())?;
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.apply_raw("deleteChart", serde_json::json!({ "id": id }))
+            .map_err(|e| e.to_string())?;
+        self.selected_chart = None;
+        self.sync_drawings_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
+    /// Copy every sheet's drawings host → viewer (charts moved, inserted or deleted), without
+    /// touching cells, selection or scroll. Nothing to copy while the host's grid is painted directly.
+    pub(crate) fn sync_drawings_from_edit(&mut self) {
+        if self.grid_in_host {
+            return;
+        }
+        let Some(edit) = self.edit.as_ref() else {
+            return;
+        };
+        if self.sheets.len() != edit.host().sheets.len() {
+            self.sync_model_from_edit();
+            return;
+        }
+        for (view, source) in self.sheets.iter_mut().zip(&edit.host().sheets) {
+            if let Some(view) = view {
+                view.drawings = source.drawings.clone();
+            }
+        }
+    }
+
     /// Copy one sheet's conditional-format rules (and the dxf-resolved styles) host → viewer, so
     /// the painter shows a rule the moment it is authored without cloning the grid.
     fn sync_conditional_formats_from_edit(&mut self, sheet: u32) {
@@ -324,6 +365,7 @@ impl XlsxState {
             v.grid_color_id,
             v.zoom,
         );
+        let (freeze, top_left) = (v.freeze.clone(), v.top_left);
         match self.sheets.get_mut(sheet as usize) {
             Some(Some(sh)) => {
                 sh.view.show_grid_lines = grid;
@@ -331,6 +373,8 @@ impl XlsxState {
                 sh.view.show_formulas = formulas;
                 sh.view.grid_color_id = color;
                 sh.view.zoom = zoom;
+                sh.view.freeze = freeze;
+                sh.view.top_left = top_left;
             }
             _ => self.sync_model_from_edit(),
         }
@@ -426,9 +470,28 @@ impl XlsxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
+        let frozen = self.frozen_counts();
+        let effect = self.dispatch_chrome_inner(id)?;
+        self.rehome_scroll_if_split_moved(frozen);
+        Ok(effect)
+    }
+
+    /// Scroll offsets are measured from the frozen band's edge, so when a freeze, unfreeze, undo or
+    /// redo moves the split the view starts again from the sheet origin (every cell stays reachable).
+    fn rehome_scroll_if_split_moved(&mut self, before: (u32, u32)) {
+        if self.frozen_counts() != before {
+            self.scroll_x = 0;
+            self.scroll_y = 0;
+        }
+    }
+
+    fn dispatch_chrome_inner(&mut self, id: &str) -> Result<ChromeEffect, String> {
         let target = self.selection_target();
         let id = whole_line_command(id, &target)?;
         let id = id.as_str();
+        if id == "chart.delete" {
+            return self.delete_selected_chart();
+        }
         // Ctrl+Space / Shift+Space arrive here as the shortcut table's commands.
         if let Some(lines) = match id {
             "edit.select-column" => Some((false, true)),
@@ -464,9 +527,15 @@ impl XlsxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        let effect = edit
-            .dispatch_chrome(id, &target)
-            .map_err(|e| refusal_message(&e))?;
+        let effect = edit.dispatch_chrome(id, &target).map_err(|e| {
+            // Only sort and filter show the bare sentence; every other command's refusal keeps its
+            // `code: message` text, which the shell parses (Insert Chart's `chart_*` codes).
+            if id.starts_with("data.") {
+                refusal_message(&e)
+            } else {
+                e.to_string()
+            }
+        })?;
         if matches!(effect, ChromeEffect::Applied { .. }) {
             let structure = matches!(effect, ChromeEffect::Applied { structure: true });
             if structure {
@@ -488,6 +557,13 @@ impl XlsxState {
                 self.sync_view_flags_from_edit(target.sheet);
             } else if id.starts_with("home.cf-") {
                 self.sync_conditional_formats_from_edit(target.sheet);
+            } else if id.starts_with("insert.chart-") {
+                self.sync_drawings_from_edit();
+                self.selected_chart = self
+                    .edit
+                    .as_ref()
+                    .and_then(|e| e.host().charts.last())
+                    .map(|c| c.id);
             } else if matches!(
                 id,
                 "home.fill-down"
@@ -568,6 +644,13 @@ impl XlsxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<ChromeEffect, String> {
+        let frozen = self.frozen_counts();
+        let effect = self.apply_raw_edit_inner(spec)?;
+        self.rehome_scroll_if_split_moved(frozen);
+        Ok(effect)
+    }
+
+    fn apply_raw_edit_inner(&mut self, spec: &str) -> Result<ChromeEffect, String> {
         let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
         if is_chrome_id(&command) {
             return self.dispatch_chrome(&command);
@@ -595,6 +678,13 @@ impl XlsxState {
         }
         edit.apply_raw(&command, args.clone())
             .map_err(|e| e.to_string())?;
+        if matches!(
+            command.as_str(),
+            "insertChart" | "setChartBox" | "deleteChart"
+        ) {
+            self.sync_drawings_from_edit();
+            return Ok(ChromeEffect::Applied { structure: false });
+        }
         let structure = matches!(
             command.as_str(),
             "addSheet"
@@ -795,12 +885,23 @@ impl XlsxState {
         alt: bool,
         target: &SelectionTarget,
     ) -> Result<EditorKeyEffect, String> {
+        if !matches!(
+            key,
+            "Delete" | "Backspace" | "Shift" | "Control" | "Alt" | "Meta"
+        ) {
+            self.selected_chart = None;
+        }
         if (ctrl || meta) && !alt && !shift && key == "Home" {
-            // Ctrl+Home: back to A1 with the view scrolled home.
+            // Ctrl+Home: back to the first cell of the scrolling pane (A1 when nothing is frozen)
+            // with the view scrolled home.
             self.tab_trail = None;
             self.scroll_x = 0;
             self.scroll_y = 0;
-            let _ = self.nudge_active(-(target.row as i32), -(target.col as i32));
+            let (home_row, home_col) = self.frozen_counts();
+            let _ = self.nudge_active(
+                home_row as i32 - target.row as i32,
+                home_col as i32 - target.col as i32,
+            );
             return Ok(EditorKeyEffect::Handled);
         }
         if key == " " && !alt && !meta && (shift || ctrl) {

@@ -153,6 +153,20 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         }
         // Tab-bar operations carry their arguments: `sheet.do:{"op":"moveSheet","from":0,"to":2}`.
         _ if id.starts_with("sheet.do:") => return sheet_do(&id["sheet.do:".len()..]),
+        "insert.chart-column" | "insert.chart-bar" | "insert.chart-line" | "insert.chart-pie" => {
+            let (kind, label) = match id {
+                "insert.chart-column" => ("column", "Insert Column Chart"),
+                "insert.chart-bar" => ("bar", "Insert Bar Chart"),
+                "insert.chart-line" => ("line", "Insert Line Chart"),
+                _ => ("pie", "Insert Pie Chart"),
+            };
+            return op(
+                "insertChart",
+                json!({ "sheet": target.sheet, "range": target.range, "kind": kind }),
+                false,
+                label,
+            );
+        }
         "sheet.insert" => {
             return op(
                 "addSheet",
@@ -186,6 +200,33 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 json!({ "sheet": target.sheet, key: !now }),
                 false,
                 label,
+            );
+        }
+        // View > Window > Freeze Panes: rows above and columns left of the active cell, the top row, the
+        // first column, or none. Freezing the sheet origin (A1) freezes nothing, as in Excel.
+        "view.freeze-panes"
+        | "view.freeze-top-row"
+        | "view.freeze-first-column"
+        | "view.unfreeze-panes" => {
+            let (rows, cols) = match id {
+                "view.freeze-top-row" => (1, 0),
+                "view.freeze-first-column" => (0, 1),
+                "view.unfreeze-panes" => (0, 0),
+                _ => (target.row, target.col),
+            };
+            let frozen = host
+                .sheet(target.sheet)
+                .ok()
+                .and_then(|s| s.view.freeze.as_ref())
+                .map_or((0, 0), |f| (f.rows, f.cols));
+            if frozen == (rows, cols) {
+                return MappedCommand::Unmapped;
+            }
+            return op(
+                "setSheetView",
+                json!({ "sheet": target.sheet, "freezeRows": rows, "freezeCols": cols }),
+                false,
+                "Freeze Panes",
             );
         }
         // View > Show > Gridline Color: `view.gridcolor:<indexed colorId>` or `view.gridcolor:auto`.

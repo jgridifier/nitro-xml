@@ -81,6 +81,8 @@ pub struct SheetWriteExtra<'a> {
     pub shifts: &'a [AxisShift],
     pub dynamic_cm: u32,
     pub dynamic_used: &'a mut bool,
+    /// Relationship id of a drawing part the writer just created for this sheet (Insert Chart).
+    pub new_drawing_rid: Option<&'a str>,
     /// Authored conditional-format edits for this sheet, with the `dxfId` of the first styled one.
     pub cf_ops: &'a [CfOp],
     pub cf_first_dxf: usize,
@@ -156,6 +158,10 @@ pub fn worksheet_xml(
                 if !xml.is_empty() {
                     body.push_str(xml);
                 }
+            }
+        } else if *name == "drawing" && !grouped.contains_key("drawing") {
+            if let Some(rid) = extra.new_drawing_rid {
+                body.push_str(&format!("<drawing r:id=\"{rid}\"/>"));
             }
         } else if let Some(chunks) = grouped.get(*name) {
             for chunk in chunks {

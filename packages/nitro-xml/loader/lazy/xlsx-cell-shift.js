@@ -4,7 +4,7 @@
 // columns they act at once. The engine decides nothing here beyond the answer: this file only asks the question
 // and sends `cells.insert-shift-down`, `cells.delete-shift-left`, `cells.insert-rows`, ... back as one command
 // (one undo step). A refused shift (cells pushed off the sheet, part of an array or a merged cell) is shown in
-// a message box.
+// a message box. Insert Chart refusals (`chart_*`: empty selection, no numbers to chart) use the same box.
 
 const STYLE = `
 .nx-cs-trap{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.25)}
@@ -34,7 +34,7 @@ const CHOICES = {
     ["cols", "Entire column", "cells.delete-columns"],
   ],
 };
-const TITLE = { insert: "Insert", delete: "Delete" };
+const TITLE = { insert: "Insert", delete: "Delete", chart: "Insert Chart" };
 /** Whole rows (`3:5`), whole columns (`B:C`) or the whole sheet (`1:1048576`): no question to ask. */
 const WHOLE_LINES = /^(\d+:\d+|[A-Za-z]+:[A-Za-z]+)$/;
 
@@ -158,6 +158,17 @@ export function attach(el) {
 
   const inner = el.shellAction.bind(el);
   el.shellAction = async (op, arg = "") => {
+    if (op === "cmd" && /^insert\.chart-/.test(arg)) {
+      try {
+        return await inner(op, arg);
+      } catch (e) {
+        if (!(e && typeof e.code === "string" && e.code.startsWith("chart_"))) throw e;
+        // The host hears it as an `error` event; the person sees why nothing was inserted.
+        el._emitError(e);
+        void alertBox("chart", e.message);
+        return { ui: null };
+      }
+    }
     const m = op === "cmd" && /^cells\.(insert|delete)(?:-rows|-columns)?$/.exec(arg);
     if (!m || editing()) return inner(op, arg);
     const kind = m[1];

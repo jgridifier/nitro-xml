@@ -311,6 +311,12 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     }
     for (const b of [...$$(".rbn .rb"), ...$$(".qat .ib")]) {
       const it = byKey.get(b.dataset.k);
+      if (it.freeze) {
+        // Excel swaps the menu's first entry for Unfreeze Panes while the sheet is frozen.
+        const first = it.m[0];
+        first.l = first.t = tb[at]?.dataset.vz === "1" ? "Unfreeze Panes" : "Freeze Panes";
+        first.c = first.l === "Freeze Panes" ? "view.freeze-panes" : "view.unfreeze-panes";
+      }
       let dis = !ch();
       let on = false;
       if (it.n) {

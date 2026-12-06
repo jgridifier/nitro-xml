@@ -1637,7 +1637,7 @@ impl Handle {
                 if let Some(message) = e.strip_prefix(crate::xlsx_edit::VALIDATION_BLOCKED) {
                     JsValue::from(OoxmlError::with_code("validation_blocked", message))
                 } else {
-                    JsValue::from(OoxmlError::with_code("edit_failed", e))
+                    xlsx_edit_error(e)
                 }
             })?;
             if matches!(
@@ -1709,6 +1709,21 @@ impl Handle {
     }
 }
 
+/// An xlsx edit error for the loader: a chart refusal (`chart_no_numeric_series: ...`, possibly
+/// wrapped in the history's `rolled back ...: `) carries its own code, anything else is `edit_failed`.
+fn xlsx_edit_error(e: String) -> JsValue {
+    let refusal = nitro_xml_xlsx::edit::chart::CHART_REFUSAL_CODES
+        .iter()
+        .find_map(|code| {
+            let at = e.find(&format!("{code}: "))?;
+            Some((*code, e[at + code.len() + 2..].to_owned()))
+        });
+    match refusal {
+        Some((code, message)) => JsValue::from(OoxmlError::with_code(code, message)),
+        None => JsValue::from(OoxmlError::with_code("edit_failed", e)),
+    }
+}
+
 /// A docx edit error for the loader: a table refusal (`table_merge_ambiguous: ...`) carries its own
 /// code, anything else is `edit_failed`.
 fn docx_edit_error(e: String) -> JsValue {
@@ -1745,6 +1760,7 @@ impl Handle {
             let (grid, heads) = xlsx.active_view_flags();
             self.shell.set_view_hidden((!grid, !heads));
             self.shell.set_view_extra(xlsx.active_view_extra());
+            self.shell.set_view_frozen(xlsx.active_view_frozen());
         }
         let formula = self.editor.formula_html().to_owned();
         if let Some(rest) = self.last_chrome_rest.clone() {
@@ -2537,6 +2553,10 @@ impl Handle {
                             "cells_failed",
                             e.to_string(),
                         )));
+                    }
+                    // Insert Chart on a range with nothing to chart: the refusal's code reaches the host.
+                    Err(e) if id.starts_with("insert.chart-") || id == "chart.delete" => {
+                        return Err(xlsx_edit_error(e))
                     }
                     Err(_) => {}
                 }

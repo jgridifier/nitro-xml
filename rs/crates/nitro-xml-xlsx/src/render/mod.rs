@@ -74,6 +74,8 @@ pub struct EditorPaintHints {
     pub fill_handle: bool,
     /// Dashed outline of the area an in-flight fill drag will cover.
     pub fill_preview: Option<crate::model::CellRange>,
+    /// Part name of the chart drawn as selected (grips, selection outline) on this sheet.
+    pub selected_chart: Option<String>,
 }
 
 /// Build one frame's command buffer for the cell grid (X1–X6).
@@ -117,7 +119,15 @@ pub fn paint_grid_frame<I: StringIntern>(
         viewport,
         hints,
     );
-    drawings::paint(buf, intern, measures, workbook, sheet, &metrics);
+    drawings::paint(
+        buf,
+        intern,
+        measures,
+        workbook,
+        sheet,
+        &metrics,
+        hints.selected_chart.as_deref(),
+    );
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
@@ -164,7 +174,15 @@ pub fn paint_grid_frame_host<I: StringIntern>(
         viewport,
         hints,
     );
-    drawings::paint(buf, intern, measures, workbook, sheet, &metrics);
+    drawings::paint(
+        buf,
+        intern,
+        measures,
+        workbook,
+        sheet,
+        &metrics,
+        hints.selected_chart.as_deref(),
+    );
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);

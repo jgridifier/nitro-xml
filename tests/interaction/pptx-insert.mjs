@@ -42,6 +42,15 @@ const pw = await import(pathToFileURL(join(ROOT, 'parity/visual/node_modules/pla
 const browser = await pw.chromium.launch();
 const failures = [];
 const check = (ok, msg) => ok || failures.push(msg);
+// Wait for the state the next assertion reads (never a fixed sleep); on timeout the assertion reports the actual state.
+const until = async (fn, ms = 5000) => {
+	const end = Date.now() + ms;
+	while (Date.now() < end) {
+		if (await fn()) return true;
+		await new Promise((r) => setTimeout(r, 25));
+	}
+	return false;
+};
 
 try {
 	const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -50,7 +59,9 @@ try {
 		const e = document.querySelector('nitro-pptx');
 		return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('[aria-roledescription=slide]');
 	}, null, { timeout: 60_000 });
-	await page.waitForTimeout(400);
+	await until(() =>
+		page.evaluate(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('[data-element-id]').length >= 1),
+	);
 	const slideRect = () =>
 		page.evaluate(() => {
 			const s = document.querySelector('nitro-pptx').shadowRoot.querySelector('[aria-roledescription=slide]');
@@ -75,9 +86,9 @@ try {
 	await page.mouse.down();
 	await page.mouse.move(r.x + 560, r.y + 190, { steps: 4 });
 	await page.mouse.up();
-	await page.waitForTimeout(300);
+	await until(async () => (await slideXml()).includes('txBox="1"'));
 	await page.keyboard.type('Box text', { delay: 30 });
-	await page.waitForTimeout(400);
+	await until(async () => (await slideXml()).includes('Box text'));
 	await shot('text-box-typing.png');
 	let xml = await slideXml();
 	check(xml.includes('Box text'), 'text typed right after Insert > Text Box is not in the saved slide');
@@ -100,7 +111,7 @@ try {
 	await page.mouse.down();
 	await page.mouse.move(r.x + 320, r.y + 400, { steps: 4 });
 	await page.mouse.up();
-	await page.waitForTimeout(300);
+	await until(async () => /prst="ellipse"/.test(await slideXml()));
 	xml = await slideXml();
 	check(/prst="ellipse"/.test(xml), 'Oval was not saved as an ellipse');
 
@@ -108,7 +119,7 @@ try {
 	await page.getByRole('button', { name: 'Shape', exact: true }).click();
 	await page.getByRole('menuitem', { name: 'Rounded Rectangle', exact: true }).click();
 	await page.mouse.click(r.x + 700, r.y + 300);
-	await page.waitForTimeout(300);
+	await until(async () => (await slideXml()).includes('prst="roundRect"'));
 	await shot('shapes-placed.png');
 	xml = await slideXml();
 	const rr = xml.split('<p:sp>').find((s) => s.includes('prst="roundRect"')) || '';

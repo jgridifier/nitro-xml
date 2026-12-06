@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::Value;
 
-use crate::model::{ActiveWorksheet, ColumnInfo, RowInfo, SheetState, SheetStub};
+use crate::model::{ActiveWorksheet, ColumnInfo, FreezePane, RowInfo, SheetState, SheetStub};
 use crate::sheet_props::default_sheet_view;
 
 use super::host::XlsxHost;
@@ -358,6 +358,27 @@ pub struct SheetViewPatch {
     /// `Some(None)` restores the automatic gridline colour.
     pub grid_color_id: Option<Option<u32>>,
     pub zoom: Option<f64>,
+    /// Frozen `(rows, cols)` from the sheet origin; `(0, 0)` removes the pane.
+    pub freeze: Option<(u32, u32)>,
+}
+
+/// `freezeRows` / `freezeCols` of a `setSheetView` edit: absent means "leave the pane", present means
+/// the new split (a missing half is 0). A value that is not a count is an error, never an unfreeze.
+fn freeze_arg(args: &Value) -> Result<Option<(u32, u32)>, EditError> {
+    let count = |key: &str| -> Result<Option<u32>, EditError> {
+        match args.get(key) {
+            None => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .map(Some)
+                .ok_or_else(|| EditError::Other {
+                    message: format!("{key} must be a non-negative integer"),
+                }),
+        }
+    };
+    let (rows, cols) = (count("freezeRows")?, count("freezeCols")?);
+    Ok((rows.is_some() || cols.is_some()).then(|| (rows.unwrap_or(0), cols.unwrap_or(0))))
 }
 
 /// View > Show / Zoom for the sheet at `index`: only that sheet's `sheetView` attributes change.
@@ -382,6 +403,13 @@ pub fn set_sheet_view(
             });
         }
     }
+    if let Some((rows, cols)) = patch.freeze {
+        if rows > crate::address::MAX_ROW || cols > crate::address::MAX_COL {
+            return Err(EditError::Other {
+                message: format!("cannot freeze {rows} rows and {cols} columns"),
+            });
+        }
+    }
     if let Some(z) = patch.zoom {
         if !(10.0..=400.0).contains(&z) {
             return Err(EditError::Other {
@@ -402,6 +430,11 @@ pub fn set_sheet_view(
     if let Some(c) = patch.grid_color_id {
         sheet.view.grid_color_id = c;
     }
+    if let Some((rows, cols)) = patch.freeze {
+        sheet.view.freeze = (rows > 0 || cols > 0).then_some(FreezePane { rows, cols });
+        // The saved pane origin described the old split; the writer re-derives it from the new one.
+        sheet.view.top_left = None;
+    }
     host.dirty_sheets.insert(index);
     Ok(())
 }
@@ -421,6 +454,8 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
         });
     }
     let removed = host.sheets.remove(idx);
+    // Charts go with their sheet (undo brings both back from the snapshot).
+    host.charts.retain(|c| c.sheet_id != removed.sheet_id);
     sync_workbook_stubs(host);
     let mut ref_dirty: Vec<u32> = Vec::new();
     {
@@ -927,6 +962,7 @@ pub fn register_structure_commands(registry: &mut CommandRegistry) {
                     .get("gridColorId")
                     .map(|v| v.as_u64().map(|n| n as u32)),
                 zoom: args.get("zoom").and_then(|v| v.as_f64()),
+                freeze: freeze_arg(args)?,
             };
             set_sheet_view(h, index, &patch)?;
             Ok(ChangeSet::new(ChangeKind::Meta, "setSheetView").with_sheet(index))

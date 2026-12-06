@@ -378,6 +378,8 @@ export function attach(el) {
     };
   }
 
+  // Every shape copy or cut (keys, ribbon, menu) announces its text here, whichever path ran it.
+  if (isPptx) el.addEventListener("nitro-copy", (e) => (shapeText = e.detail || ""), { signal: listeners.signal });
   if (isPptx) {
     // Ribbon / context-menu Paste read the system clipboard themselves; Copy and Cut tell which text is ours.
     const shell = (pptxRaw = el.shellAction.bind(el));
@@ -395,9 +397,7 @@ export function attach(el) {
         if (!text || inDeckClip(text)) return shell(op, arg);
         return void (await pasteExternal(text));
       }
-      const r = await shell(op, arg);
-      if (arg === "home.copy" || arg === "home.cut") shapeText = (r && r.t) || "";
-      return r;
+      return shell(op, arg);
     };
   }
 

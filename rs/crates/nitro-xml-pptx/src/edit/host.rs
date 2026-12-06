@@ -218,6 +218,10 @@ pub struct EditableElement {
     /// so the original keeps its transform. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clone_xml: bool,
+    /// Copies made by one duplicate or paste share a group number, so a copied connector can be
+    /// glued to the copies of its ends (and only those) on save. `None` for shapes not copied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_group: Option<u64>,
     /// Parsed `a:tbl`. Omitted from the snapshot when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableModel>,
@@ -274,6 +278,7 @@ impl EditableElement {
             source_sp_index: None,
             xml_share_of: None,
             clone_xml: false,
+            copy_group: None,
             table: None,
             table_authored: false,
             image_png: None,
@@ -550,6 +555,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         source_sp_index: None,
         xml_share_of: None,
         clone_xml: false,
+        copy_group: None,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image_png: None,
@@ -937,12 +943,37 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
+    /// A copy-group number no element on the slide carries yet (one per duplicate or paste).
+    pub fn new_copy_group(&self, slide_index: u32) -> Result<u64, String> {
+        let slide = self.slide(slide_index)?;
+        Ok(slide
+            .elements
+            .iter()
+            .filter_map(|el| el.copy_group)
+            .max()
+            .map_or(1, |n| n + 1))
+    }
+
     pub fn duplicate_shape(
         &mut self,
         slide_index: u32,
         element_id: Option<&str>,
         element_index: Option<u32>,
         new_id: Option<&str>,
+    ) -> Result<(), String> {
+        let group = self.new_copy_group(slide_index)?;
+        self.duplicate_shape_in(slide_index, element_id, element_index, new_id, group)
+    }
+
+    /// `duplicate_shape` with the copy group chosen by the caller: shapes duplicated together
+    /// pass the same `group`, so a copied connector stays glued to the copies of its ends.
+    pub fn duplicate_shape_in(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        new_id: Option<&str>,
+        group: u64,
     ) -> Result<(), String> {
         let slide = self.slide_mut(slide_index)?;
         let idx = Self::resolve_index(slide, element_id, element_index)?;
@@ -968,6 +999,7 @@ impl PptxHost {
         };
         copy.source_sp_index = None;
         copy.xml_share_of = share;
+        copy.copy_group = Some(group);
         rekey_children(&mut copy.children, &slide.elements, &mut Vec::new());
         copy.x += shapes::DUPLICATE_OFFSET_PX;
         copy.y += shapes::DUPLICATE_OFFSET_PX;
@@ -985,6 +1017,18 @@ impl PptxHost {
         snapshot: &EditableElement,
         nudge_px: f64,
     ) -> Result<String, String> {
+        let group = self.new_copy_group(slide_index)?;
+        self.paste_shape_in(slide_index, snapshot, nudge_px, group)
+    }
+
+    /// `paste_shape` with the copy group chosen by the caller (one group per paste).
+    pub fn paste_shape_in(
+        &mut self,
+        slide_index: u32,
+        snapshot: &EditableElement,
+        nudge_px: f64,
+        group: u64,
+    ) -> Result<String, String> {
         let slide = self.slide_mut(slide_index)?;
         let source_id = snapshot.id.clone();
         let mut copy = snapshot.clone();
@@ -993,6 +1037,7 @@ impl PptxHost {
             copy.source_sp_index = None;
             copy.clone_xml = true;
         }
+        copy.copy_group = Some(group);
         copy.id = unused_element_id(&slide.elements, &format!("paste-{source_id}"));
         rekey_children(&mut copy.children, &slide.elements, &mut Vec::new());
         // Step the stored EMU box by the same exact amount: the px box is rounded.

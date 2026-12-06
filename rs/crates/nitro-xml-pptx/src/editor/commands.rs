@@ -631,6 +631,9 @@ impl PptxCommandSurface {
                     vec![EditScope::Workbook],
                     |host| -> Result<Vec<String>, EditError> {
                         let mut copies = Vec::with_capacity(ids.len());
+                        let group = host
+                            .new_copy_group(slide)
+                            .map_err(|message| EditError::Other { message })?;
                         for id in &ids {
                             let new_id = {
                                 let slide_ref = host
@@ -641,7 +644,7 @@ impl PptxCommandSurface {
                                     &format!("dup-{id}"),
                                 )
                             };
-                            host.duplicate_shape(slide, Some(id), None, Some(&new_id))
+                            host.duplicate_shape_in(slide, Some(id), None, Some(&new_id), group)
                                 .map_err(|message| EditError::Other { message })?;
                             // The scripted `duplicateShape` op shares the source node (the upstream
                             // quirk the differential pins); the editor's copy gets its own XML node,

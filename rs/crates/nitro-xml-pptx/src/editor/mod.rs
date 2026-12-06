@@ -119,10 +119,13 @@ impl PptxEditor {
             ChangeKind::Structure,
             vec![EditScope::Workbook],
             |host| -> Result<Vec<String>, EditError> {
+                let group = host
+                    .new_copy_group(slide)
+                    .map_err(|message| EditError::Other { message })?;
                 snapshots
                     .iter()
                     .map(|snapshot| {
-                        host.paste_shape(slide, snapshot, nudge_px)
+                        host.paste_shape_in(slide, snapshot, nudge_px, group)
                             .map_err(|message| EditError::Other { message })
                     })
                     .collect()

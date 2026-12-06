@@ -108,8 +108,8 @@ try {
 		return { id: sh.id, text: sh.text };
 	});
 	check(/Pasted line one\s*\n?\s*Pasted line two/.test(box.text), `text box text was ${JSON.stringify(box.text)}`);
-	// The new box carries the selection outline, centred on the slide (getSelection().shapeId does not
-	// resolve ids of boxes made in this session, so the painted outline is what is asserted).
+	// The new box is the selection: the API names it, and the outline is painted around it, centred.
+	await waitState('selection', `s.shapeId === ${JSON.stringify(box.id)}`);
 	const sel = await page.evaluate(() => {
 		const sr = document.querySelector('nitro-pptx').shadowRoot;
 		const stage = sr.querySelector('[aria-roledescription=slide]');
@@ -128,6 +128,7 @@ try {
 	// Duplicate the new box too, then the ids must still be unique.
 	await page.keyboard.press('Control+d');
 	await waitState('content', `s.slides[0].shapes.length === ${before + 2}`);
+	await waitState('selection', `!!s.shapeId && s.shapeId !== ${JSON.stringify(box.id)}`);
 	const ids2 = cnvIds(await slideXml());
 	check(new Set(ids2).size === ids2.length, `saved cNvPr ids repeat after Ctrl+D: ${ids2}`);
 	await page.keyboard.press('Control+z');
@@ -138,6 +139,73 @@ try {
 	await waitState('content', `s.slides[0].shapes.length === ${before}`);
 	check(!(await slideXml()).includes('Pasted line one'), 'Ctrl+Z left the pasted text box in the package');
 	check(errors.length === 0, `unexpected error events: ${errors}`);
+
+	// ---- Ribbon / context-menu Paste reads the system clipboard; a refused read must not be swallowed ----
+	const denied = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+	const page2 = await denied.newPage();
+	await page2.goto(`${base}/pptx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await page2.waitForFunction(() => {
+		const e = document.querySelector('nitro-pptx');
+		return e && e.readonly === false && e.document && typeof e.getContent === 'function' && e.shadowRoot.querySelector('[aria-roledescription=slide]');
+	}, null, T);
+	await page2.evaluate(() => {
+		window.__codes = [];
+		document.querySelector('nitro-pptx').addEventListener('error', (e) => window.__codes.push(e.detail && e.detail.code));
+	});
+	const codes2 = () => page2.evaluate(() => window.__codes.slice());
+	const count2 = () => page2.evaluate(async () => (await document.querySelector('nitro-pptx').getContent()).slides[0].shapes.length);
+	const waitCount2 = (n) =>
+		page2.evaluate(
+			async ([n, ms]) => {
+				const el = document.querySelector('nitro-pptx');
+				const t0 = performance.now();
+				while ((await el.getContent()).slides[0].shapes.length !== n) {
+					if (performance.now() - t0 > ms) throw new Error(`timed out waiting for ${n} shapes`);
+					await new Promise((r) => requestAnimationFrame(r));
+				}
+			},
+			[n, T.timeout],
+		);
+	const rect2 = await page2.evaluate(() => {
+		const s = document.querySelector('nitro-pptx').shadowRoot.querySelector('[aria-roledescription=slide]').getBoundingClientRect();
+		return { x: s.x, y: s.y, w: s.width, h: s.height };
+	});
+	const empty = { x: rect2.x + rect2.w * 0.03, y: rect2.y + rect2.h * 0.9 };
+	const menuPaste = async () => {
+		await page2.mouse.click(empty.x, empty.y, { button: 'right' });
+		await page2.waitForFunction(() => !!document.querySelector('nitro-pptx').shadowRoot.querySelector('.nx-cx') || !!document.querySelector('.ox .nx-cx'), null, T);
+		await page2.evaluate(() => {
+			const m = document.querySelector('nitro-pptx').shadowRoot.querySelector('.nx-cx') || document.querySelector('.ox .nx-cx');
+			[...m.querySelectorAll('[role=menuitem]')].find((x) => x.textContent === 'Paste').click();
+		});
+	};
+	const n2 = await count2();
+	const xmlBefore = (await page2.evaluate(async () => Array.from(await document.querySelector('nitro-pptx').save()))).length;
+	await menuPaste();
+	await page2.waitForFunction(() => window.__codes.includes('clipboard_denied'), null, T).catch(() => {});
+	check((await codes2()).includes('clipboard_denied'), `refused clipboard read with no in-deck copy did not report clipboard_denied: ${await codes2()}`);
+	check((await count2()) === n2, 'refused ribbon paste changed the slide');
+	const xmlAfter = (await page2.evaluate(async () => Array.from(await document.querySelector('nitro-pptx').save()))).length;
+	check(xmlAfter === xmlBefore, 'refused ribbon paste changed the package');
+
+	// An in-deck shape copy still pastes when the clipboard read is refused.
+	// A click selects the title shape (no text caret), so Ctrl+C copies the shape.
+	await page2.mouse.click(rect2.x + rect2.w * 0.5, rect2.y + rect2.h * 0.41);
+	await page2.waitForFunction(() => !!document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel'), null, T);
+	await page2.evaluate(() => {
+		window.__copied = false;
+		document.querySelector('nitro-pptx').addEventListener('nitro-copy', () => (window.__copied = true), { once: true });
+	});
+	await page2.keyboard.press('Control+c');
+	// The engine finished the copy once the viewer announces the copied text.
+	await page2.waitForFunction(() => window.__copied, null, T);
+	await page2.evaluate(() => (window.__codes.length = 0));
+	// The ribbon button and the menu item both run shellAction('cmd', 'home.paste').
+	await page2.mouse.click(empty.x, empty.y);
+	await page2.evaluate(() => document.querySelector('nitro-pptx').shellAction('cmd', 'home.paste'));
+	await waitCount2(n2 + 1);
+	check(!(await codes2()).includes('clipboard_denied'), 'ribbon paste of an in-deck copy reported clipboard_denied');
+	await denied.close();
 } finally {
 	await browser.close();
 	server.close();
@@ -146,4 +214,4 @@ if (failures.length) {
 	console.error('FAIL pptx paste text:\n  ' + failures.join('\n  '));
 	process.exit(1);
 }
-console.log('ok pptx paste text: external text makes one selected text box, undo removes it, saved ids unique');
+console.log('ok pptx paste text: external text makes one selected text box (selection API included), undo removes it, saved ids unique, ribbon paste denial reported');

@@ -123,13 +123,33 @@ fn rewrite_document(
     // Two passes live inside `repair_shape_ids_mut`: a shared rawXml node is one
     // object, so the first renumber updates every alias, and the structural-id
     // gate renumbers that new duplicate again (upstream save of `duplicateShape`).
+    // Per top-level shape: its copy group and the cNvPr id of the XML node it was copied from.
+    let copy_info: Vec<(Option<u64>, Option<i64>)> = slide
+        .elements
+        .iter()
+        .map(|el| {
+            let idx = el
+                .source_sp_index
+                .or_else(|| {
+                    el.xml_share_of
+                        .as_deref()
+                        .and_then(|s| id_to_node.get(s).copied())
+                })
+                .filter(|&i| i < nodes.len());
+            let src = idx
+                .and_then(|i| cnv_pr_ref(&nodes[i]))
+                .and_then(|c| attr(c, "id"))
+                .and_then(parse_shape_id);
+            (el.copy_group, src)
+        })
+        .collect();
     let mut renames = repair_shape_ids_mut(sp_tree, &mut nodes, &order);
 
     // The repair above only sees top-level shapes. A duplicated or pasted group copies its
     // children's ids, so walk every nested shape too, then point copied connectors at the copies.
     let mut units: Vec<Element> = order.iter().map(|&idx| nodes[idx].clone()).collect();
     dedupe_nested_ids(sp_tree, &mut units, &mut renames);
-    remap_copied_connectors(&mut units, &renames);
+    remap_copied_connectors(&mut units, &renames, &copy_info);
     sp_tree
         .children
         .extend(units.into_iter().map(Node::Element));
@@ -1119,29 +1139,16 @@ fn dedupe_nested_ids(sp_tree: &Element, units: &mut [Element], renames: &mut Vec
     }
 }
 
-/// A connector that is itself a copy keeps `a:stCxn` / `a:endCxn` on the shapes it was glued to,
-/// which are the originals. Point each reference at the nearest renamed copy of that shape.
-fn remap_copied_connectors(units: &mut [Element], renames: &[IdRename]) {
-    fn visit(el: &mut Element, unit: usize, renames: &[IdRename]) {
-        if el.local == "grpSp" {
-            for child in &mut el.children {
-                if let Node::Element(c) = child {
-                    visit(c, unit, renames);
-                }
-            }
-            return;
-        }
-        if el.local != "cxnSp" {
-            return;
-        }
-        let own = cnv_pr_ref(el)
-            .and_then(|c| attr(c, "id"))
-            .and_then(parse_shape_id);
-        let is_copy =
-            own.is_some_and(|id| renames.iter().any(|rn| rn.unit == unit && rn.new == id));
-        if !is_copy {
-            return;
-        }
+/// A copied connector keeps `a:stCxn` / `a:endCxn` on the shapes it was glued to. Point a reference
+/// at the copy of that shape only when both were copied by the same duplicate or paste (same copy
+/// group at the top level; the same group copy for connectors nested in a copied group). A shape that
+/// was not copied alongside keeps the original reference.
+fn remap_copied_connectors(
+    units: &mut [Element],
+    renames: &[IdRename],
+    copy_info: &[(Option<u64>, Option<i64>)],
+) {
+    fn set_refs(el: &mut Element, mut resolve: impl FnMut(i64) -> Option<i64>) {
         let Some(nv) = child_mut(el, "nvCxnSpPr", ns::P) else {
             return;
         };
@@ -1155,17 +1162,61 @@ fn remap_copied_connectors(units: &mut [Element], renames: &[IdRename]) {
             let Some(target) = attr(r, "id").and_then(parse_shape_id) else {
                 continue;
             };
-            let best = renames
-                .iter()
-                .filter(|rn| rn.old == target)
-                .min_by_key(|rn| (rn.unit.abs_diff(unit), rn.unit));
-            if let Some(rn) = best {
-                set_attr(r, "id", &rn.new.to_string());
+            if let Some(new) = resolve(target) {
+                set_attr(r, "id", &new.to_string());
             }
         }
     }
+    /// Connectors inside a copied group: the group is one copy set, so a rename of X in this
+    /// unit is the copy of X.
+    fn nested(el: &mut Element, unit: usize, renames: &[IdRename]) {
+        if el.local == "grpSp" {
+            for child in &mut el.children {
+                if let Node::Element(c) = child {
+                    nested(c, unit, renames);
+                }
+            }
+            return;
+        }
+        if el.local != "cxnSp" {
+            return;
+        }
+        let own = cnv_pr_ref(el)
+            .and_then(|c| attr(c, "id"))
+            .and_then(parse_shape_id);
+        if !own.is_some_and(|id| renames.iter().any(|rn| rn.unit == unit && rn.new == id)) {
+            return;
+        }
+        set_refs(el, |x| {
+            renames
+                .iter()
+                .find(|rn| rn.unit == unit && rn.old == x)
+                .map(|rn| rn.new)
+        });
+    }
+    let finals: Vec<Option<i64>> = units
+        .iter()
+        .map(|u| {
+            cnv_pr_ref(u)
+                .and_then(|c| attr(c, "id"))
+                .and_then(parse_shape_id)
+        })
+        .collect();
     for (i, unit) in units.iter_mut().enumerate() {
-        visit(unit, i, renames);
+        if unit.local == "grpSp" {
+            nested(unit, i, renames);
+        } else if unit.local == "cxnSp" {
+            let Some((Some(group), _)) = copy_info.get(i).copied() else {
+                continue;
+            };
+            set_refs(unit, |x| {
+                copy_info
+                    .iter()
+                    .enumerate()
+                    .find(|(j, (g, src))| *j != i && *g == Some(group) && *src == Some(x))
+                    .and_then(|(j, _)| finals.get(j).copied().flatten())
+            });
+        }
     }
 }
 

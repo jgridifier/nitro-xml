@@ -519,6 +519,7 @@ mod tests {
             sparkline_groups: vec![],
             drawings: vec![],
             conditional_formats: vec![],
+            pivot_tables: Vec::new(),
             dimension: None,
         }
     }
@@ -562,6 +563,7 @@ mod tests {
             sparkline_groups: vec![],
             drawings: vec![],
             conditional_formats: vec![],
+            pivot_tables: Vec::new(),
             dimension: None,
         };
         let index = CellIndex::build(&sheet);

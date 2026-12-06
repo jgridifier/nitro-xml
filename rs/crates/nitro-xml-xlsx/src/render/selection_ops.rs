@@ -426,6 +426,7 @@ mod tests {
             sparkline_groups: vec![],
             drawings: Vec::new(),
             conditional_formats: Vec::new(),
+            pivot_tables: Vec::new(),
             dimension: None,
         }
     }

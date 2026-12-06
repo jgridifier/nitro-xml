@@ -1130,6 +1130,8 @@ pub struct ActiveWorksheet {
     pub drawings: Vec<DrawingObject>,
     /// Conditional formatting blocks (`conditionalFormatting`).
     pub conditional_formats: Vec<ConditionalFormat>,
+    /// PivotTable layouts (read-only; painted as pivots, never written back). Not in `to_json`.
+    pub pivot_tables: Vec<crate::pivot::PivotTable>,
     /// Full grid extent for metrics. `None` on the full-fidelity load path (extent comes from
     /// stored cells). The lazy first view sets this from `<dimension>` or the streamed row
     /// prefix plus a stub so the grid does not collapse to the loaded window. Omitted from

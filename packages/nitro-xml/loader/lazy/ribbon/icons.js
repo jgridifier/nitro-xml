@@ -158,6 +158,7 @@ export const ICONS = {
   duplicate: '<rect x="8" y="7" width="12" height="13" rx="1.5"/><path class="a" d="M4 16V5a1.5 1.5 0 0 1 1.5-1.5H15"/>',
   text: '<path d="M5 6h14M12 6v12M9 18h6"/><path class="a" d="M5 6h14"/>',
   trash: '<path d="M5 7h14M9 7V5h6v2M7 7l1 13h8l1-13"/><path class="a" d="M10 11v6M14 11v6"/>',
+  freeze: '<rect x="3" y="4" width="18" height="16" rx="1"/><path class="a" d="M3 9.5h18M9.5 4v16"/>',
   table: '<rect x="3" y="5" width="18" height="14" rx="1"/><path class="a" d="M3 10h18M3 15h18M9 5v14M15 5v14"/>',
   rowAdd: '<path d="M4 6h16v5H4zM4 13h16v5H4z"/><path class="a" d="M12 8v8M8 12h8"/>',
   rowDel: '<path d="M4 6h16v5H4zM4 13h16v5H4z"/><path class="a" d="M8 12h8"/>',

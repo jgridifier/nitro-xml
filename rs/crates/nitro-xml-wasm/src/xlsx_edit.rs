@@ -324,6 +324,7 @@ impl XlsxState {
             v.grid_color_id,
             v.zoom,
         );
+        let (freeze, top_left) = (v.freeze.clone(), v.top_left);
         match self.sheets.get_mut(sheet as usize) {
             Some(Some(sh)) => {
                 sh.view.show_grid_lines = grid;
@@ -331,6 +332,8 @@ impl XlsxState {
                 sh.view.show_formulas = formulas;
                 sh.view.grid_color_id = color;
                 sh.view.zoom = zoom;
+                sh.view.freeze = freeze;
+                sh.view.top_left = top_left;
             }
             _ => self.sync_model_from_edit(),
         }
@@ -426,6 +429,22 @@ impl XlsxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
+        let frozen = self.frozen_counts();
+        let effect = self.dispatch_chrome_inner(id)?;
+        self.rehome_scroll_if_split_moved(frozen);
+        Ok(effect)
+    }
+
+    /// Scroll offsets are measured from the frozen band's edge, so when a freeze, unfreeze, undo or
+    /// redo moves the split the view starts again from the sheet origin (every cell stays reachable).
+    fn rehome_scroll_if_split_moved(&mut self, before: (u32, u32)) {
+        if self.frozen_counts() != before {
+            self.scroll_x = 0;
+            self.scroll_y = 0;
+        }
+    }
+
+    fn dispatch_chrome_inner(&mut self, id: &str) -> Result<ChromeEffect, String> {
         let target = self.selection_target();
         let id = whole_line_command(id, &target)?;
         let id = id.as_str();
@@ -562,6 +581,13 @@ impl XlsxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<ChromeEffect, String> {
+        let frozen = self.frozen_counts();
+        let effect = self.apply_raw_edit_inner(spec)?;
+        self.rehome_scroll_if_split_moved(frozen);
+        Ok(effect)
+    }
+
+    fn apply_raw_edit_inner(&mut self, spec: &str) -> Result<ChromeEffect, String> {
         let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
         if is_chrome_id(&command) {
             return self.dispatch_chrome(&command);
@@ -779,11 +805,16 @@ impl XlsxState {
         target: &SelectionTarget,
     ) -> Result<EditorKeyEffect, String> {
         if (ctrl || meta) && !alt && !shift && key == "Home" {
-            // Ctrl+Home: back to A1 with the view scrolled home.
+            // Ctrl+Home: back to the first cell of the scrolling pane (A1 when nothing is frozen)
+            // with the view scrolled home.
             self.tab_trail = None;
             self.scroll_x = 0;
             self.scroll_y = 0;
-            let _ = self.nudge_active(-(target.row as i32), -(target.col as i32));
+            let (home_row, home_col) = self.frozen_counts();
+            let _ = self.nudge_active(
+                home_row as i32 - target.row as i32,
+                home_col as i32 - target.col as i32,
+            );
             return Ok(EditorKeyEffect::Handled);
         }
         if key == " " && !alt && !meta && (shift || ctrl) {

@@ -94,6 +94,8 @@ pub struct ShellState {
     pub view_hidden: (bool, bool),
     /// xlsx View: Show Formulas on, and the sheet's custom gridline `colorId`, for the chrome.
     pub view_extra: (bool, Option<u32>),
+    /// xlsx View > Window: the active sheet has frozen panes (the menu then offers Unfreeze Panes).
+    pub view_frozen: bool,
     /// Selection anchor for copy (xlsx A1-style; empty = A1).
     pub selection_ref: String,
     pub pending_hyperlink: Option<PendingHyperlink>,
@@ -118,6 +120,7 @@ impl Default for ShellState {
             tab_colors: std::collections::HashMap::new(),
             view_hidden: (false, false),
             view_extra: (false, None),
+            view_frozen: false,
             selection_ref: "A1".into(),
             pending_hyperlink: None,
             last_copy: String::new(),
@@ -292,6 +295,13 @@ impl ShellState {
     pub fn set_view_extra(&mut self, extra: (bool, Option<u32>)) {
         if self.view_extra != extra {
             self.view_extra = extra;
+            self.touch_chrome_rest();
+        }
+    }
+
+    pub fn set_view_frozen(&mut self, frozen: bool) {
+        if self.view_frozen != frozen {
+            self.view_frozen = frozen;
             self.touch_chrome_rest();
         }
     }

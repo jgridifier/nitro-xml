@@ -126,7 +126,21 @@ const FILES = {
 
 // ---------- page helpers (all waits are on state) ----------
 const el = (page, fn, arg) => inEl(page, 'xlsx', fn, arg);
-const until = (page, fn, arg, timeout = TIMEOUT) => page.waitForFunction(fn, arg, { timeout });
+/** Wait for `fn` in the page. A timeout names the expectation (`label`) and where keyboard focus was, so a failure says which step never held. */
+const until = async (page, fn, arg, timeout = TIMEOUT, label = '') => {
+	try {
+		return await page.waitForFunction(fn, arg, { timeout });
+	} catch (e) {
+		if (!label) throw e;
+		const focus = await page
+			.evaluate(() => {
+				const a = document.querySelector('nitro-xlsx')?.shadowRoot?.activeElement || document.activeElement;
+				return a ? `${a.tagName.toLowerCase()}.${a.className || ''}` : 'none';
+			})
+			.catch(() => 'unknown');
+		throw new Error(`never held: ${label} (focus on ${focus}): ${String(e.message).split('\n')[0]}`);
+	}
+};
 
 async function open(page, server, file, mode = 'full') {
 	// The demo opens samples/sample.xlsx; serve the fixture in its place.
@@ -257,27 +271,28 @@ const CHECKS = [
 		fn: async (page) => {
 			await clickCell(page, 1, 0);
 			await page.keyboard.press('Control+Shift+L');
-			await until(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-af').length === 4);
+			await until(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-af').length === 4, undefined, TIMEOUT, 'Ctrl+Shift+L shows four filter arrows');
 			if ((await found(page)) !== '') return `"${await found(page)}" shown before any filter`;
 			await openMenu(page, 1);
 			const labels = await inMenu(page, '.xg-af-item span').allTextContents();
 			if (labels[0] !== '(Select All)' || !labels.includes('East') || !labels.includes('(Blanks)')) return `checklist ${labels}`;
 			await inMenu(page, '[data-testid="autofilter-search"]').fill('ea');
-			await until(page, () => [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-af-menu [data-testid=autofilter-value]')].length === 1);
+			await until(page, () => [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-af-menu [data-testid=autofilter-value]')].length === 1, undefined, TIMEOUT, 'searching "ea" leaves one checklist value');
 			// With a search, (Select All) acts on the matches: untick then tick East only.
 			await inMenu(page, '[data-testid="autofilter-select-all"]').uncheck();
 			await inMenu(page, '[data-testid="autofilter-select-all"]').check();
 			await inMenu(page, '[data-testid="autofilter-ok"]').click();
-			await until(page, () => document.querySelector('[data-af-found]')?.textContent === '3 of 9 records found');
+			await until(page, () => document.querySelector('[data-af-found]')?.textContent === '3 of 9 records found', undefined, TIMEOUT, 'OK shows "3 of 9 records found"');
 			const hdr = await rowHeaders(page);
 			if (hdr.includes(2) || !hdr.includes(1) || !hdr.includes(3)) return `row headers ${hdr}: only East rows (and the header) should show`;
 			const a = await arrows(page);
 			if (!a[1].on || a[0].on) return `arrow state ${JSON.stringify(a.map((x) => x.on))}`;
 			await page.keyboard.press('Control+z');
-			await until(page, () => document.querySelector('[data-af-found]')?.textContent === '');
+			await until(page, () => document.querySelector('[data-af-found]')?.textContent === '', undefined, TIMEOUT, 'one Ctrl+Z clears the records count');
 			if ((await shownRows(page)) < 10) return 'one Ctrl+Z did not show every row again';
+			await clickCell(page, 1, 0); // like the first toggle: a person clicks into the grid before using the shortcut again
 			await page.keyboard.press('Control+Shift+L');
-			await until(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-af').length === 0);
+			await until(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-af').length === 0, undefined, TIMEOUT, 'a second Ctrl+Shift+L removes the filter arrows');
 			return null;
 		},
 	},

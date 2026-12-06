@@ -1330,6 +1330,7 @@ export function attach(el) {
     selectCellAt: async (clientX, clientY) => {
       readGridMetrics();
       const h = hitTestClient(clientX, clientY);
+      if (window.__nxTraceOn) (window.__nxTrace ||= []).push({ k: "loader.selectCellAt.hit", t: Math.round(performance.now()), area: h && h.area, row: h && h.row, col: h && h.col, editing: gridEditorMounted() });
       if (!h || h.area !== "cell") return false;
       const rg = expandForMerges({ r0: h.row, c0: h.col, r1: h.row, c1: h.col, kind: "cell" });
       state.active = { row: h.row, col: h.col };

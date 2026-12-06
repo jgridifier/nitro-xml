@@ -26,6 +26,18 @@ pub struct AxisShiftRecord {
     pub at: u32,
     /// Positive inserts, negative deletes.
     pub count: i32,
+    /// Insert / Delete Cells (#728): only the cells whose position across the axis lies in this inclusive span move.
+    /// `None` for a whole row or column.
+    pub band: Option<(u32, u32)>,
+}
+
+/// A sheet's conditional-format model before and after one Insert / Delete Cells (#728). The model is not part of
+/// the undo snapshot (only `cf_ops` is), so the snapshot names the entries in force and restore picks the model.
+#[derive(Debug, Clone)]
+pub struct CfShiftEntry {
+    pub sheet_id: u32,
+    pub before: Vec<crate::model::ConditionalFormat>,
+    pub after: Vec<crate::model::ConditionalFormat>,
 }
 
 /// In-memory xlsx document the cell/style command runners mutate.
@@ -56,6 +68,10 @@ pub struct XlsxHost {
     pub cf_base: BTreeMap<u32, Vec<crate::model::ConditionalFormat>>,
     /// Authored conditional-format edits per sheet id, applied over `cf_base` and at save.
     pub cf_ops: BTreeMap<u32, Vec<CfOp>>,
+    /// Every conditional-format model change a cell shift made, in order (never truncated; see [`CfShiftEntry`]).
+    pub cf_shift_log: Vec<CfShiftEntry>,
+    /// Indexes into `cf_shift_log` that are currently applied, in order.
+    pub cf_shift_applied: Vec<usize>,
     /// Tab colours set this session, by sheet id: `Some("RRGGBB")` sets, `None` clears (#684).
     pub tab_color_edits: BTreeMap<u32, Option<String>>,
     /// Sheet renames this session `(old, new)`, in order. Chart parts and carried hyperlinks are
@@ -138,6 +154,8 @@ impl XlsxHost {
             axis_shifts: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
+            cf_shift_log: Vec::new(),
+            cf_shift_applied: Vec::new(),
             tab_color_edits: BTreeMap::new(),
             sheet_renames: Vec::new(),
             tab_color_base: BTreeMap::new(),
@@ -171,6 +189,8 @@ impl XlsxHost {
             axis_shifts: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
+            cf_shift_log: Vec::new(),
+            cf_shift_applied: Vec::new(),
             tab_color_edits: BTreeMap::new(),
             sheet_renames: Vec::new(),
             tab_color_base: BTreeMap::new(),
@@ -282,6 +302,54 @@ impl XlsxHost {
         self.cf_ops.insert(id, ops);
         self.sheet_mut(index)?.conditional_formats = blocks;
         self.dirty_sheets.insert(index);
+        Ok(())
+    }
+
+    /// Put each sheet's conditional-format model back to what the cell shifts in force left (or, with none in force,
+    /// to what it was before the first one).
+    fn apply_cf_shifts_json(&mut self, v: &Value) -> Result<(), String> {
+        let applied: Vec<usize> = match v.get("cfShifts") {
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|x| {
+                    x.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|n| *n < self.cf_shift_log.len())
+                        .ok_or_else(|| "cfShifts entry is not a logged cell shift".to_owned())
+                })
+                .collect::<Result<_, _>>()?,
+            None if self.cf_shift_log.is_empty() => Vec::new(),
+            _ => return Err("snapshot missing cfShifts".into()),
+        };
+        let mut ids: Vec<u32> = self.cf_shift_log.iter().map(|e| e.sheet_id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let model = match applied
+                .iter()
+                .rev()
+                .find(|i| self.cf_shift_log[**i].sheet_id == id)
+            {
+                Some(i) => self.cf_shift_log[*i].after.clone(),
+                None => {
+                    let first = self
+                        .cf_shift_log
+                        .iter()
+                        .find(|e| e.sheet_id == id)
+                        .ok_or_else(|| format!("no cell shift logged for sheet {id}"))?;
+                    // A rule authored after the shift is gone with it, and so is its stale base.
+                    if self.cf_ops.get(&id).is_none_or(Vec::is_empty) {
+                        self.cf_base.remove(&id);
+                        self.cf_ops.remove(&id);
+                    }
+                    first.before.clone()
+                }
+            };
+            if let Some(sheet) = self.sheets.iter_mut().find(|s| s.sheet_id == id) {
+                sheet.conditional_formats = model;
+            }
+        }
+        self.cf_shift_applied = applied;
         Ok(())
     }
 
@@ -554,6 +622,7 @@ impl XlsxHost {
                 "row": rec.row,
                 "at": rec.at,
                 "count": rec.count,
+                "band": rec.band.map(|(a, b)| json!([a, b])),
             })).collect::<Vec<_>>(),
         })
     }
@@ -697,6 +766,7 @@ impl XlsxHost {
                     row: obj.get("row").and_then(|x| x.as_bool()).unwrap_or(true),
                     at: at as u32,
                     count: count as i32,
+                    band: band_from_json(obj.get("band"))?,
                 });
             }
         }
@@ -716,6 +786,7 @@ impl XlsxHost {
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
             "sheetRenames": self.sheet_renames.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
+            "cfShifts": self.cf_shift_applied,
             "tabColors": self.tab_color_edits.iter().map(|(id, c)| (id.to_string(), json!(c))).collect::<Map<_, _>>(),
             "definedNames": self.workbook.defined_names.iter().map(|n| n.to_json()).collect::<Vec<_>>(),
             "sheets": self.sheets.iter().map(|sh| {
@@ -754,6 +825,7 @@ impl XlsxHost {
                 "row": rec.row,
                 "at": rec.at,
                 "count": rec.count,
+                "band": rec.band.map(|(a, b)| json!([a, b])),
             })).collect::<Vec<_>>(),
         })
     }
@@ -929,6 +1001,7 @@ impl XlsxHost {
         }
         self.sheets = restored;
         self.apply_cf_ops_json(cf_ops)?;
+        self.apply_cf_shifts_json(v)?;
         self.workbook.sheets = self
             .sheets
             .iter()
@@ -1036,6 +1109,7 @@ impl XlsxHost {
                     row: obj.get("row").and_then(|x| x.as_bool()).unwrap_or(true),
                     at: at as u32,
                     count: count as i32,
+                    band: band_from_json(obj.get("band"))?,
                 });
             }
         }
@@ -1395,6 +1469,22 @@ fn hyperlink_from_snap(v: &Value) -> Result<HyperlinkInfo, String> {
             .and_then(|x| x.as_str())
             .map(str::to_owned),
     })
+}
+
+/// The `band` of a serialized axis shift: absent or null for a whole row / column, else `[first, last]`.
+fn band_from_json(v: Option<&Value>) -> Result<Option<(u32, u32)>, String> {
+    match v {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(pair)) if pair.len() == 2 => {
+            let end = |x: &Value| {
+                x.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| "axis shift band must be two column or row indexes".to_owned())
+            };
+            Ok(Some((end(&pair[0])?, end(&pair[1])?)))
+        }
+        Some(_) => Err("axis shift band must be [first, last]".into()),
+    }
 }
 
 fn validation_to_snap(rule: &DataValidation) -> Value {

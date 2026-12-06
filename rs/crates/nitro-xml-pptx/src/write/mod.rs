@@ -2,6 +2,7 @@
 //! PPTX package writer (#87): identity shortcut for clean hosts; dirty saves
 //! rewrite only the slide parts marked by shape commands.
 
+pub(crate) mod clones;
 mod notes;
 mod pictures;
 pub(crate) mod slide_xml;
@@ -17,9 +18,10 @@ use nitro_xml_opc::write::PackageWriter;
 
 use crate::edit::host::PptxHost;
 
+use self::clones::CloneSources;
 use self::notes::NotesWriter;
 use self::pictures::{attach_pictures, plan_pictures, rels_xml, retarget_slide_layout};
-use self::slide_xml::{max_numeric_id, rewrite_slide_with_pics};
+use self::slide_xml::{max_numeric_id, rewrite_slide_with_clones};
 
 /// Options for [`save_pptx_with_options`].
 #[derive(Debug, Clone, Default)]
@@ -116,8 +118,23 @@ pub fn save_pptx_with_options(
             }
         }
         if content_dirty {
+            let (clone_sources, added) = CloneSources::prepare(slide, &mut current, &mut |part| {
+                let Some(xml) = pkg
+                    .text(part)
+                    .map_err(|e| e.to_string())?
+                    .map(str::to_owned)
+                else {
+                    return Ok(None);
+                };
+                let rels = pkg.rels(part).map_err(|e| e.to_string())?.clone();
+                Ok(Some((xml, rels)))
+            })?;
+            rels_changed |= added;
             let (map, planned) = plan_pictures(slide, &current, &mut used_parts);
-            pic_plans.insert(slide.path.clone(), (current.clone(), map, planned));
+            pic_plans.insert(
+                slide.path.clone(),
+                (current.clone(), map, planned, clone_sources),
+            );
             sources.insert(slide.path.clone(), xml);
         }
         if rels_changed {
@@ -135,10 +152,11 @@ pub fn save_pptx_with_options(
             let src = sources
                 .get(&slide.path)
                 .ok_or_else(|| format!("missing dirty part {}", slide.path))?;
-            let (rels, map, planned) = pic_plans
+            let (rels, map, planned, clone_sources) = pic_plans
                 .get(&slide.path)
                 .ok_or_else(|| format!("missing picture plan {}", slide.path))?;
-            let rewritten = rewrite_slide_with_pics(src, slide, &mut next_id, map)?;
+            let rewritten =
+                rewrite_slide_with_clones(src, slide, &mut next_id, map, clone_sources)?;
             // `replace` keeps content types. Picture saves also add media and a slide rel.
             writer.replace(&slide.path, rewritten.into_bytes());
             let rels_out = layout_rels.get(&slide.path).unwrap_or(rels);

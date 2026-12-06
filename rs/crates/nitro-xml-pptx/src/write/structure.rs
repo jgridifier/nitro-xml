@@ -13,11 +13,12 @@ use nitro_xml_opc::write::PackageWriter;
 
 use crate::edit::host::{EditableSlide, PptxHost};
 
+use super::clones::CloneSources;
 use super::notes::NotesWriter;
 use super::pictures::{
     attach_pictures, plan_pictures, rels_xml as relationships_xml, retarget_slide_layout,
 };
-use super::slide_xml::{max_numeric_id, rewrite_slide_with_pics};
+use super::slide_xml::{max_numeric_id, rewrite_slide_with_clones};
 
 const SLIDE_CT: &str = "application/vnd.openxmlformats-officedocument.presentationml.slide+xml";
 
@@ -152,8 +153,18 @@ pub fn save_with_structure(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, 
         if notes_edit {
             layout_changed |= notes.apply(&mut pkg, path, &mut rels, notes_text)?;
         }
+        let (clone_sources, added) = CloneSources::prepare(slide, &mut rels, &mut |part| {
+            let Some(xml) = part_xml.get(part) else {
+                return Ok(None);
+            };
+            let src = part_rels.get(part).map(String::as_str);
+            let rels = parse_relationships(src).map_err(|e| e.to_string())?;
+            Ok(Some((xml.clone(), rels)))
+        })?;
+        layout_changed |= added;
         let (pic_rels, planned) = plan_pictures(slide, &rels, &mut used_parts);
-        let rewritten = rewrite_slide_with_pics(&source_xml, slide, &mut next_id, &pic_rels)?;
+        let rewritten =
+            rewrite_slide_with_clones(&source_xml, slide, &mut next_id, &pic_rels, &clone_sources)?;
         if is_new {
             writer.add_text(path, rewritten, Some(SLIDE_CT));
             if planned.is_empty() {

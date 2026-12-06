@@ -115,6 +115,16 @@ impl PptxEditor {
             return Err(EditError::unsupported("home.paste"));
         }
         let slide = self.selection.slide_index;
+        // Copies are written from their source XML; refuse now what could not be carried over.
+        if !self.original.is_empty() {
+            let dest = self
+                .session
+                .host
+                .slide(slide)
+                .map_err(|message| EditError::Other { message })?;
+            crate::write::clones::check_paste(&self.original, dest, snapshots)
+                .map_err(|message| EditError::Other { message })?;
+        }
         let (ids, _) = self.session.run(
             "home.paste",
             ChangeKind::Structure,

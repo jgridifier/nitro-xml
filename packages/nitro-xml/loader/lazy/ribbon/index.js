@@ -326,7 +326,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
         first.l = first.t = tb[at]?.dataset.vz === "1" ? "Unfreeze Panes" : "Freeze Panes";
         first.c = first.l === "Freeze Panes" ? "view.freeze-panes" : "view.unfreeze-panes";
       }
-      let dis = !ready(ch());
+      let dis = !ch();
       let on = false;
       if (it.n) {
         b.hidden = tb.length < 2;
@@ -338,6 +338,7 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
         const m = rd(it.c);
         dis =
           dis ||
+          !ready(ch()) ||
           m.dis ||
           (it.c === "sheet.delete" && tb.length < 2) ||
           (it.c === "data.filter-clear" && !afFiltered) ||

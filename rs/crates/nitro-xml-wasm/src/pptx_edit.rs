@@ -604,6 +604,7 @@ impl PptxState {
         next.sp_autofit = std::mem::take(&mut self.sp_autofit);
         next.refit_marks = std::mem::take(&mut self.refit_marks);
         next.refit_commits = self.refit_commits;
+        next.measure_return = self.measure_return;
         next.edit = edit;
         next.text_clip = clip;
         next.shape_clip = shape_clip;
@@ -643,9 +644,15 @@ impl PptxState {
             .map(|(id, _)| id)
             .collect();
         let done = next.done_len().unwrap_or(0);
+        let texts_now = next.autofit_texts();
         for id in edited {
+            let text = texts_now
+                .iter()
+                .find(|(now_id, _)| *now_id == id)
+                .map(|(_, text)| text.clone())
+                .unwrap_or_default();
             next.sp_autofit.slide_mut(next.active).request_refit(&id);
-            next.refit_marks.insert((next.active, id), done);
+            next.refit_marks.insert((next.active, id), (done, text));
         }
         *self = next;
         Ok(())
@@ -666,23 +673,38 @@ impl PptxState {
             .collect()
     }
 
-    /// Write each measured `a:spAutoFit` height into the model and fold it into the text edit's
-    /// undo step, so one Ctrl+Z reverts both. Returns the applied edit specs. A measurement
-    /// that no longer follows its text edit directly in the history (another edit ran first)
-    /// is dropped.
+    /// Write each measured `a:spAutoFit` height into the model. When the text edit that asked
+    /// for it is still the newest history step the height folds into that step, so one Ctrl+Z
+    /// reverts both; otherwise (another edit ran first) it is its own step, never dropped, so a
+    /// save never carries a stale `a:ext/@cy`. Returns the applied edit specs.
     pub(crate) fn commit_resolved_refits(&mut self) -> Result<Vec<String>, String> {
         let mut specs = Vec::new();
         for (slide, id, height) in self.sp_autofit.take_resolved() {
-            let Some(mark) = self.refit_marks.remove(&(slide, id.clone())) else {
-                continue;
+            let mark = self.refit_marks.remove(&(slide, id.clone()));
+            // Painted ids are positions: a delete or reorder since the request can leave the
+            // id on another shape. Only the shape that still holds the measured text is resized.
+            let same_shape = match (&mark, self.pres.slide(slide)) {
+                (Some((_, text)), Ok(painted)) => painted
+                    .elements
+                    .iter()
+                    .any(|el| el.id == id && el.text.as_deref().unwrap_or_default() == text),
+                _ => false,
             };
-            if self.done_len() != Some(mark) {
+            if !same_shape {
                 continue;
             }
             let host_id = self
                 .editor_ids(slide, std::slice::from_ref(&id), true)
                 .pop()
                 .unwrap_or(id);
+            let exists = self
+                .edit
+                .as_ref()
+                .and_then(|e| e.session.host.slide(slide as u32).ok())
+                .is_some_and(|s| s.elements.iter().any(|el| el.id == host_id));
+            if !exists {
+                continue;
+            }
             let spec = serde_json::json!({
                 "command": "patchShapeGeometry",
                 "slideIndex": slide,
@@ -690,18 +712,36 @@ impl PptxState {
                 "height": height,
             })
             .to_string();
+            let folds = mark.is_some_and(|(done, _)| self.done_len() == Some(done));
             // `apply_raw_edit` ends a typing run; the refit is part of it, so the run goes on.
             let typing = self.typing.take();
             let applied = self.apply_raw_edit(&spec);
             self.typing = typing;
             applied?;
-            if let Some(edit) = self.edit.as_mut() {
-                edit.session.history.merge_last_into_previous();
+            if folds {
+                if let Some(edit) = self.edit.as_mut() {
+                    edit.session.history.merge_last_into_previous();
+                }
             }
             self.refit_commits += 1;
             specs.push(spec);
         }
         Ok(specs)
+    }
+
+    /// Show slide `index` for a measurement paint (see `pptx-measure-slide`), remembering the
+    /// slide to return to. Selection and caret are left alone.
+    pub(crate) fn begin_measure_slide(&mut self, index: usize) {
+        if index < self.pres.slide_count() {
+            self.measure_return.get_or_insert(self.active);
+            self.active = index;
+        }
+    }
+
+    pub(crate) fn end_measure_slide(&mut self) {
+        if let Some(back) = self.measure_return.take() {
+            self.active = back;
+        }
     }
 
     /// Printable keys and Backspace/Delete edit the selected shape's text.
@@ -1886,16 +1926,38 @@ mod tests {
     #[test]
     fn catches_refit_on_another_slide_holding_back_a_save() {
         // Catches: an edit on one slide followed by a switch to another leaving a request that
-        // only the first slide's paint could answer, so a save on the second slide never settles.
-        let (mut state, _) = deck_state();
+        // only that slide's paint can answer. The save on the other slide must still resolve, and
+        // write the same height as editing and saving on the edited slide directly.
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
         let original = std::fs::read(&path).expect("deck.pptx");
+        let saved_title = |state: &mut PptxState| {
+            let saved = state.save_bytes(&original).expect("save");
+            painted_strings(&mut PptxState::open(Arc::from(saved)).unwrap())
+        };
+        // Direct: edit slide 0, measure on it, save.
+        let (mut direct, _) = deck_state();
+        type_str(&mut direct, &["a"]);
+        direct.refresh_view(&original).expect("refresh_view");
+        assert_eq!(measure_and_commit(&mut direct, 200.0), 1);
+        let want = saved_title(&mut direct);
+        assert!(want.iter().any(|s| s == "200px"));
+        // Switched: edit slide 0, show slide 1 before the refit lands, then measure slide 0 in a
+        // measurement paint (what save does) and return to slide 1.
+        let (mut state, _) = deck_state();
         type_str(&mut state, &["a"]);
         state.refresh_view(&original).expect("refresh_view");
-        assert_eq!(pending(&state), 1);
-        if state.pres.slide_count() > 1 {
-            state.set_active_slide(1).expect("switch");
-            assert_eq!(pending(&state), 0);
-        }
+        state.set_active_slide(1).expect("switch");
+        assert_eq!(pending(&state), 0, "nothing pending on the shown slide");
+        assert_eq!(state.sp_autofit.pending_other_slides(1), vec![0]);
+        state.begin_measure_slide(0);
+        assert_eq!(measure_and_commit(&mut state, 200.0), 1);
+        state.end_measure_slide();
+        assert_eq!(state.active, 1);
+        assert!(state.sp_autofit.pending_other_slides(1).is_empty());
+        assert_eq!(
+            saved_title(&mut state),
+            want,
+            "slide 0 cy matches a direct edit"
+        );
     }
 }

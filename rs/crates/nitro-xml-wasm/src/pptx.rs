@@ -88,7 +88,9 @@ pub struct PptxState {
     /// history length right after the text edit that asked for it.
     /// Refits committed to the model since open.
     pub(crate) refit_commits: u32,
-    pub(crate) refit_marks: std::collections::BTreeMap<(usize, String), usize>,
+    /// Slide to return to once an off-screen measurement paint of another slide is done.
+    pub(crate) measure_return: Option<usize>,
+    pub(crate) refit_marks: std::collections::BTreeMap<(usize, String), (usize, String)>,
     /// Last `setNotesText` edit `(slide, history length after it)`, so a typing burst in the
     /// notes pane folds into one undo step (#541).
     pub(crate) notes_run: Option<(u32, usize)>,
@@ -141,6 +143,7 @@ impl PptxState {
             text_edited: false,
             refit_marks: std::collections::BTreeMap::new(),
             refit_commits: 0,
+            measure_return: None,
             notes_run: None,
             presenting: false,
             desk_margin: VIEW_MARGIN_PX,

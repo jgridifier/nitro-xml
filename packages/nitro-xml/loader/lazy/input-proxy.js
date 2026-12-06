@@ -354,8 +354,9 @@ export function attach(el) {
         let text = "";
         try {
           text = await navigator.clipboard.readText();
-        } catch {
-          /* denied or unsupported: fall back to the last in-app copy */
+        } catch (err) {
+          // Denied or unsupported: the last in-app copy still pastes; with none, say so instead of pasting nothing.
+          if (!lastCopy) return void (await import("./clipboard-denied.js")).report(el, err, "paste");
         }
         return void (await pasteText(text || lastCopy));
       }

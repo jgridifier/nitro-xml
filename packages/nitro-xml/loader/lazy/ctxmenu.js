@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: MIT
+// Office-style context menu shell (#557), lazy: off the eager budget. It only draws a `role=menu`, moves focus
+// with the arrow keys and hands the activated row back to its caller; which rows exist, whether they are enabled
+// and which existing command each one runs is decided by the per-app files (xlsx-ctxmenu.js, pptx-ctxmenu.js,
+// ribbon/thumb-menu.js).
+
+const STYLE = `
+.nx-cx{position:fixed;z-index:60;box-sizing:border-box;min-width:200px;max-width:min(320px,94vw);display:flex;flex-direction:column;padding:4px;background:var(--bg,var(--nx-bg,#fff));color:var(--fg,var(--nx-ink,#242424));border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.25);font:13px/1.3 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
+.nx-cx:focus{outline:none}
+.nx-cx [role=menuitem]{all:unset;box-sizing:border-box;padding:6px 12px;cursor:pointer;border-radius:3px;white-space:nowrap}
+.nx-cx [role=menuitem]:hover:not([aria-disabled=true]),.nx-cx [role=menuitem]:focus-visible{background:var(--hov,rgba(0,0,0,.08));outline:none}
+.nx-cx [role=menuitem][aria-disabled=true]{opacity:.45;cursor:default}
+.nx-cx [role=separator]{height:1px;margin:4px 2px;background:var(--bd,var(--nx-border,#e1dfdd))}
+`;
+
+/** The element that has focus now, looking through open shadow roots. */
+const deepActive = () => {
+  let a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  return a;
+};
+
+/**
+ * Open a context menu inside `root` (a shadow root or an element) and focus its first enabled row.
+ * `items`: `{ label, run, disabled?, id? }` rows and `"-"` separators. Choosing an enabled row closes the menu,
+ * returns focus to where it was (or `fallback()`) and runs `run`; a rejected `run` goes to `onError`.
+ * Esc and Tab close and restore focus; a press outside, a resize and a window blur just close.
+ * @returns {{ close: (restore?: boolean) => void }}
+ */
+export function openMenu({ root, x, y, label, items, fallback, onError }) {
+  if (root._nxCx) root._nxCx.close(false);
+  if (!root.querySelector("style[data-nx-cx]")) {
+    const st = document.createElement("style");
+    st.dataset.nxCx = "1";
+    st.textContent = STYLE;
+    root.appendChild(st);
+  }
+  const back = deepActive();
+  const menu = document.createElement("div");
+  menu.className = "nx-cx";
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("aria-label", label);
+  menu.tabIndex = -1;
+  for (const it of items) {
+    if (it === "-") {
+      const s = document.createElement("div");
+      s.setAttribute("role", "separator");
+      menu.appendChild(s);
+      continue;
+    }
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    b.tabIndex = -1;
+    b.textContent = it.label;
+    if (it.id) b.dataset.id = it.id;
+    if (it.disabled) b.setAttribute("aria-disabled", "true");
+    b.addEventListener("click", () => {
+      if (it.disabled) return;
+      close(true);
+      Promise.resolve()
+        .then(it.run)
+        .catch(onError);
+    });
+    menu.appendChild(b);
+  }
+  menu.addEventListener("contextmenu", (e) => e.preventDefault());
+  const rows = () => [...menu.querySelectorAll("[role=menuitem]")];
+  const refocus = () => {
+    if (back && back.isConnected && back !== document.body) back.focus({ preventScroll: true });
+    else fallback && fallback();
+  };
+  const onKey = (e) => {
+    const l = rows();
+    const at = l.indexOf(menu.getRootNode().activeElement);
+    let handled = true;
+    if (e.key === "Escape") close(true);
+    else if (e.key === "Tab") close(true);
+    else if (e.key === "ArrowDown") l[(at + 1) % l.length].focus();
+    else if (e.key === "ArrowUp") l[(at - 1 + l.length) % l.length].focus();
+    else if (e.key === "Home") l[0].focus();
+    else if (e.key === "End") l[l.length - 1].focus();
+    else handled = e.key !== "Enter" && e.key !== " ";
+    // Nothing typed into the menu may reach the document behind it (a letter would start a cell edit).
+    e.stopPropagation();
+    if (handled) e.preventDefault();
+  };
+  menu.addEventListener("keydown", onKey);
+  const away = (e) => {
+    if (!e.composedPath().includes(menu)) close(false);
+  };
+  const dismiss = () => close(false);
+  document.addEventListener("pointerdown", away, true);
+  window.addEventListener("resize", dismiss);
+  window.addEventListener("blur", dismiss);
+  function close(restore) {
+    if (!menu.isConnected) return;
+    document.removeEventListener("pointerdown", away, true);
+    window.removeEventListener("resize", dismiss);
+    window.removeEventListener("blur", dismiss);
+    menu.remove();
+    if (root._nxCx === handle) root._nxCx = null;
+    if (restore) refocus();
+  }
+  root.appendChild(menu);
+  const w = menu.offsetWidth;
+  const h = menu.offsetHeight;
+  menu.style.left = Math.max(4, Math.min(x, innerWidth - w - 4)) + "px";
+  menu.style.top = Math.max(4, Math.min(y, innerHeight - h - 4)) + "px";
+  const first = rows().find((b) => b.getAttribute("aria-disabled") !== "true") || menu;
+  first.focus({ preventScroll: true });
+  const handle = { close, menu };
+  root._nxCx = handle;
+  return handle;
+}
+
+/** True while a menu opened in `root` is showing. */
+export const menuOpen = (root) => !!(root._nxCx && root._nxCx.menu.isConnected);

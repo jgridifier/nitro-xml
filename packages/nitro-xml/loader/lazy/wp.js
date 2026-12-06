@@ -311,6 +311,9 @@ export function patch(WorkerDocument) {
       isSpreadsheet(this) ||
       !(this._worker && typeof this._request === "function")
     ) {
+      // Pointer events batch until the next animation frame; a command posted ahead of them reads the
+      // engine selection before the last click or drag lands (Insert Chart took A1:D5 for an A1:D6 drag).
+      if (this._events && typeof this._events.flushNow === "function") this._events.flushNow();
       const r = await origSa.call(this, op, arg);
       // Ribbon / formula commands rewrite cells or grid state behind the sticky `_nxPainted` grid
       // (set by an earlier applyEdit mut-frame); without this the next tick short-circuits.

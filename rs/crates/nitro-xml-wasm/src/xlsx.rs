@@ -680,6 +680,12 @@ impl XlsxState {
         let px = x.round() as i32;
         let py = y.round() as i32;
         match type_ {
+            // Right button on a chart selects it (Excel's rule) without starting a drag, so its menu acts on it.
+            0 if button == 2 => {
+                let chart = self.chart_hit(px, py)?;
+                self.selected_chart = Some(chart.id);
+                self.selection_text()
+            }
             0 if button == 0 => {
                 let editing = self
                     .edit
@@ -1084,7 +1090,17 @@ impl XlsxState {
                 arrow_origin(sheet, &current, arrow)
             };
             let to = if ctrl {
-                ctrl_arrow_target(&self.workbook, sheet, from, arrow)
+                let to = ctrl_arrow_target(&self.workbook, sheet, from, arrow);
+                // Rows and columns scrolled out of view behind a frozen band are not reachable.
+                let (band_row, band_col) = sheet
+                    .view
+                    .freeze
+                    .as_ref()
+                    .map_or((0, 0), |f| (f.origin_row, f.origin_col));
+                CellAddress {
+                    row: to.row.max(band_row),
+                    col: to.col.max(band_col),
+                }
             } else {
                 navigate_arrow(&metrics, from, arrow)
             };
@@ -1237,6 +1253,36 @@ impl XlsxState {
         self.active_sheet()
             .and_then(|s| s.view.freeze.as_ref())
             .map_or((0, 0), |f| (f.rows, f.cols))
+    }
+
+    /// `(rows, cols, origin_row, origin_col)` of the active sheet's frozen pane, all 0 when none.
+    pub fn frozen_state(&self) -> (u32, u32, u32, u32) {
+        self.active_sheet()
+            .and_then(|s| s.view.freeze.as_ref())
+            .map_or((0, 0, 0, 0), |f| {
+                (f.rows, f.cols, f.origin_row, f.origin_col)
+            })
+    }
+
+    /// First visible `(row, col)` of the active sheet at the live scroll offsets. A frozen axis
+    /// starts at the top of its band; an unfrozen one at the row / column under the scroll offset.
+    pub fn visible_top_left(&self) -> (u32, u32) {
+        let Some(sheet) = self.active_sheet() else {
+            return (0, 0);
+        };
+        let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
+        let (rows, cols, origin_row, origin_col) = self.frozen_state();
+        let row = if rows > 0 {
+            origin_row
+        } else {
+            metrics.row_at(self.scroll_y.max(0))
+        };
+        let col = if cols > 0 {
+            origin_col
+        } else {
+            metrics.col_at(self.scroll_x.max(0))
+        };
+        (row, col)
     }
 
     /// The active sheet has frozen rows or columns.

@@ -21,7 +21,7 @@
 //! | Kind | Tag | Payload |
 //! |---|---|---|
 //! | Input | 1 | `u32 text_id` (interned composition/input string) |
-//! | Pointer | 2 | `f32 x, y` `u8 type` `u8 button` `u16 buttons` — header `flags` is mods |
+//! | Pointer | 2 | `f32 x, y` `u8 type` (0 down, 1 move, 2 up, 3 cancel: pptx drops the drag in progress) `u8 button` `u16 buttons` — header `flags` is mods |
 //! | Wheel | 3 | `f32 x, y, dx, dy` |
 //! | Keyboard | 4 | `u32 key_id` `u32 code_id` `u8 type` `u8 mods` `u16 _` — header `flags` OR'd into mods |
 //!

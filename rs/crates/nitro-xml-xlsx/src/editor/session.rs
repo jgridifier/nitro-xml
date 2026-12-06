@@ -534,7 +534,15 @@ fn replace_scopes(cells: &[crate::edit::replace::CellText]) -> Vec<EditScope> {
 
 fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScope>) {
     let sheet = args.get("sheet").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    if matches!(id, "insertChart" | "setChartBox" | "deleteChart") {
+    if matches!(
+        id,
+        "insertChart"
+            | "setChartBox"
+            | "deleteChart"
+            | "setChartType"
+            | "setChartRange"
+            | "setChartTitle"
+    ) {
         return (
             ChangeKind::Other,
             vec![EditScope::Parts {
@@ -980,6 +988,7 @@ mod tests {
             row: 0,
             col: 0,
             range: "A1:B2".into(),
+            top_left: (0, 0),
         };
         let eff = session
             .dispatch_chrome("cells.insert-rows", &rows)
@@ -997,6 +1006,7 @@ mod tests {
             row: 0,
             col: 0,
             range: "A1:B2".into(),
+            top_left: (0, 0),
         };
         session
             .dispatch_chrome("cells.insert-columns", &cols)
@@ -1035,6 +1045,7 @@ mod tests {
             row: 0,
             col: 0,
             range: "A1".into(),
+            top_left: (0, 0),
         };
         let before = steps(&session);
         session
@@ -1099,6 +1110,7 @@ mod tests {
             row: 0,
             col: 20,
             range: "U1".into(),
+            top_left: (0, 0),
         };
         session.dispatch_chrome("edit.undo", &target).unwrap();
         assert_eq!((at(&session, 2), at(&session, 3)), ("".into(), "".into()));
@@ -1120,6 +1132,7 @@ mod tests {
             row: 0,
             col: 0,
             range: range.into(),
+            top_left: (0, 0),
         }
     }
 

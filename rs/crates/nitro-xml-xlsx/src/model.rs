@@ -637,13 +637,22 @@ impl SheetFormat {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FreezePane {
+    /// Rows from the sheet origin to the split, hidden rows included (`origin_row + ySplit`).
     pub rows: u32,
+    /// Columns from the sheet origin to the split, hidden columns included (`origin_col + xSplit`).
     pub cols: u32,
+    /// First row of the frozen band: rows above it are scrolled out of view and stay hidden behind
+    /// the pane (the `sheetView` `topLeftCell` row of a pane frozen while scrolled). 0 when the
+    /// pane was frozen from the top, or when no rows are frozen.
+    pub origin_row: u32,
+    /// First column of the frozen band (see [`Self::origin_row`]).
+    pub origin_col: u32,
 }
 
 impl FreezePane {
+    /// Oracle shape: `rows` / `cols` are the `ySplit` / `xSplit` counts of the frozen band.
     pub fn to_json(&self) -> Value {
-        json!({ "rows": self.rows, "cols": self.cols })
+        json!({ "rows": self.rows - self.origin_row, "cols": self.cols - self.origin_col })
     }
 }
 
@@ -984,6 +993,32 @@ pub struct DrawingMarker {
     pub col_offset: i64,
 }
 
+/// How a drawing follows the cells under it (`xdr:twoCellAnchor/@editAs`; `oneCellAnchor` and
+/// `absoluteAnchor` elements imply `OneCell` and `Absolute`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EditAs {
+    /// Move and size with cells (the default).
+    #[default]
+    TwoCell,
+    /// Move but do not size with cells.
+    OneCell,
+    /// Neither move nor size.
+    Absolute,
+    /// An `editAs` value that is present but not one of the three above: a shift that would move this anchor is refused.
+    Unrecognised,
+}
+
+impl EditAs {
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "twoCell" => Self::TwoCell,
+            "oneCell" => Self::OneCell,
+            "absolute" => Self::Absolute,
+            _ => return None,
+        })
+    }
+}
+
 /// Two-cell / one-cell / absolute drawing anchor (plane geometry via `anchor_to_pixel_box`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DrawingAnchor {
@@ -991,6 +1026,7 @@ pub struct DrawingAnchor {
     pub to: Option<DrawingMarker>,
     /// Extent in EMUs (`cx`, `cy`) for one-cell / absolute anchors.
     pub ext: Option<(i64, i64)>,
+    pub edit_as: EditAs,
 }
 
 /// Sheet drawing for the live grid (`#150` soft pixel / drawings layer).

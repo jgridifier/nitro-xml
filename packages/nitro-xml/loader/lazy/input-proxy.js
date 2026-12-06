@@ -113,7 +113,7 @@ export function attach(el) {
     return r;
   };
   const enqueue = (fn) => {
-    queue = queue.then(fn, fn).catch(() => {});
+    queue = queue.then(fn, fn).catch((err) => (el._fail ? el._fail(err) : el._emitError(err)));
     return queue;
   };
   const typeText = (text) =>
@@ -140,15 +140,29 @@ export function attach(el) {
   // Excel: double-clicking a cell edits it in place with the caret after the existing text (the second
   // click only re-selects the cell, so it must not replace the content). Same path as F2.
   if (el.localName === "nitro-xlsx") {
+    // Opt-in test trace (window.__nxTraceOn): which dblclick steps ran. A no-op otherwise.
+    const tr = (k, d) => {
+      if (window.__nxTraceOn) (window.__nxTrace ||= []).push({ k, t: Math.round(performance.now()), ...d });
+    };
     listen(v, "dblclick", (e) => {
+      tr("loader.dblclick", { editable: editable(), button: e.button, detail: e.detail });
       if (!editable() || e.button !== 0) return;
       // Cells sit under the pointer-transparent grid layer, so hit-test by point (headers are not cells).
       const onCell = sr.elementsFromPoint(e.clientX, e.clientY).some((n) => n.classList.contains("xg-c") || n.classList.contains("xg-tx"));
-      // F2 edits the engine's active cell, and the pointer selection reaches the engine asynchronously: wait for it,
-      // or F2 can overtake the select and open the previously selected cell (an empty editor in WebKit).
+      // F2 edits the engine's active cell, and the pointer selection reaches the engine asynchronously (and not at all
+      // when the press found the editor still mounted): select the double-clicked cell explicitly, then F2, in that
+      // order, or F2 can open the previously selected cell (an empty editor in WebKit).
+      const plain = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
+      const inEditor = plain && sr.elementsFromPoint(e.clientX, e.clientY).some((n) => n.classList.contains("xg-edit"));
+      tr("loader.dblclick.hit", { onCell, plain, inEditor });
       if (onCell) void enqueue(async () => {
-        if (el._nxSel) await el._nxSel.settled();
-        await key("F2");
+        if (el._nxSel) {
+          await el._nxSel.settled();
+          tr("loader.settled", {});
+          if (plain && !inEditor) tr("loader.selectCellAt", { ok: await el._nxSel.selectCellAt(e.clientX, e.clientY) });
+        }
+        const r = await key("F2");
+        tr("loader.F2", { handled: !!(r && r.handled), editorMounted: !!sr.querySelector(".xg-edit") });
         el._tick();
       });
     });

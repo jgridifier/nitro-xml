@@ -7,14 +7,14 @@
  * mediaPartNames). Chart deep fields are stripped until #28.
  */
 
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import type { Comparison, CorpusResult, Manifest } from '../types.ts';
-import { repoRoot, selectCorpus } from '../corpus.ts';
+import type { Comparison, CorpusResult, KnownDiffEntry, Manifest } from '../types.ts';
+import { loadManifest, repoRoot, selectCorpus } from '../corpus.ts';
 import { dumpDocxStylesOracle, dumpDocxShellOracle } from '../oracle/docx.ts';
 import { dumpDocxStylesRust, dumpViewerShellRust, ensureExample } from '../rust/dump.ts';
-import { diffIr } from '../diff.ts';
+import { diffIr, filterKnownDiffs } from '../diff.ts';
 import { normalizeJson } from '../normalize.ts';
 import { upstreamDir } from '../paths.ts';
 
@@ -37,6 +37,37 @@ function listDocxFiles(root: string): string[] {
 		if (existsSync(p)) out.push(p);
 	}
 	return out.filter((p) => DOCX_EXT.test(p)).sort();
+}
+
+function fixtureIdForPath(manifest: Manifest, absPath: string, root: string): string {
+	const rel = absPath.startsWith(root) ? absPath.slice(root.length + 1) : absPath;
+	const row = manifest.fixtures.find((r) => r.path === rel);
+	return row?.id ?? rel;
+}
+
+function loadKnownDiffs(root: string): KnownDiffEntry[] {
+	const path = join(root, 'parity/known-diffs.json');
+	if (!existsSync(path)) return [];
+	return (JSON.parse(readFileSync(path, 'utf8')) as { entries: KnownDiffEntry[] }).entries;
+}
+
+/**
+ * docx styles/body known-diffs: only exact-path entries are honoured. A docx entry with no
+ * path, path `/`, or a suffix glob is refused (named in `refused`) and never applied.
+ */
+export function docxKnownDiffs(entries: KnownDiffEntry[]): {
+	usable: KnownDiffEntry[];
+	refused: KnownDiffEntry[];
+} {
+	const usable: KnownDiffEntry[] = [];
+	const refused: KnownDiffEntry[] = [];
+	for (const e of entries) {
+		if (e.format !== 'docx') continue;
+		const p = e.path;
+		if (!p || p === '/' || p.startsWith('**/')) refused.push(e);
+		else usable.push(e);
+	}
+	return { usable, refused };
 }
 
 function dumpOracleSubprocess(file: string): { ok: boolean; json: unknown } {
@@ -67,8 +98,14 @@ async function runDocxCorpus(): Promise<CorpusResult> {
 		encoding: 'utf8',
 	});
 
+	const manifest = loadManifest(root);
+	const { usable, refused } = docxKnownDiffs(loadKnownDiffs(root));
 	let n = 0;
 	let bad = 0;
+	for (const e of refused) {
+		bad++;
+		notes.push(`refused broad docx known-diff entry (fixture ${e.fixture}, path ${e.path ?? '<missing>'})`);
+	}
 	let badShell = 0;
 	let shellN = 0;
 	let negativeChecked = false;
@@ -89,8 +126,17 @@ async function runDocxCorpus(): Promise<CorpusResult> {
 			continue;
 		}
 		if (normalizeJson(ref.json) !== normalizeJson(got.json)) {
-			bad++;
-			if (notes.length < 20) notes.push(`output differs on ${f}`);
+			const diffs = diffIr(ref.json, got.json);
+			const fixtureId = fixtureIdForPath(manifest, f, root);
+			const { unexpected, allowed } = filterKnownDiffs(diffs, 'docx', fixtureId, usable);
+			if (diffs.length === 0 || unexpected.length > 0) {
+				bad++;
+				if (notes.length < 20) notes.push(`output differs on ${f}`);
+			} else {
+				notes.push(
+					`docx known-diff allowed on ${fixtureId}: ${allowed.map((d) => d.path).join(', ')}`,
+				);
+			}
 		}
 
 		shellN++;

@@ -230,6 +230,49 @@ impl XlsxState {
         }
     }
 
+    /// `chart.type-*`: change the selected chart to `kind`, one undo step.
+    fn set_selected_chart_type(&mut self, kind: &str) -> Result<ChromeEffect, String> {
+        let id = self.selected_chart_id()?;
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.apply_raw(
+            "setChartType",
+            serde_json::json!({ "id": id, "kind": kind }),
+        )
+        .map_err(|e| e.to_string())?;
+        self.sync_drawings_from_edit();
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
+    /// The selected chart, when it still exists.
+    fn selected_chart_id(&self) -> Result<u32, String> {
+        self.selected_chart
+            .filter(|id| {
+                self.edit
+                    .as_ref()
+                    .is_some_and(|e| e.host().charts.iter().any(|c| c.id == *id))
+            })
+            .ok_or_else(|| "chart_not_selected: select a chart first".to_owned())
+    }
+
+    /// What the loader's chart menu and ribbon tab need about the selected chart.
+    pub(crate) fn selected_chart_json(&self) -> Option<serde_json::Value> {
+        let host = self.edit.as_ref()?.host();
+        let chart = host
+            .charts
+            .iter()
+            .find(|c| Some(c.id) == self.selected_chart)?;
+        Some(serde_json::json!({
+            "id": chart.id,
+            "sheet": host.sheet_index_by_id(chart.sheet_id),
+            "kind": chart.kind.as_str(),
+            "range": chart.source_range().map(|r| nitro_xml_xlsx::address::format_range(&r)),
+            "title": chart.title,
+        }))
+    }
+
     /// Delete key / `chart.delete`: remove the selected chart, one undo step.
     fn delete_selected_chart(&mut self) -> Result<ChromeEffect, String> {
         let id = self
@@ -441,6 +484,7 @@ impl XlsxState {
                     row: sel.active.row,
                     col: sel.active.col,
                     range,
+                    top_left: (0, 0),
                 }
             }
             None => SelectionTarget::cell(sheet, 0, 0),
@@ -470,27 +514,38 @@ impl XlsxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
-        let frozen = self.frozen_counts();
+        let frozen = self.frozen_state();
         let effect = self.dispatch_chrome_inner(id)?;
         self.rehome_scroll_if_split_moved(frozen);
         Ok(effect)
     }
 
     /// Scroll offsets are measured from the frozen band's edge, so when a freeze, unfreeze, undo or
-    /// redo moves the split the view starts again from the sheet origin (every cell stays reachable).
-    fn rehome_scroll_if_split_moved(&mut self, before: (u32, u32)) {
-        if self.frozen_counts() != before {
-            self.scroll_x = 0;
+    /// redo moves a split the view starts again from the band's edge on that axis (every cell stays
+    /// reachable). An axis whose split did not move keeps its scroll position.
+    fn rehome_scroll_if_split_moved(&mut self, before: (u32, u32, u32, u32)) {
+        let after = self.frozen_state();
+        if (after.0, after.2) != (before.0, before.2) {
             self.scroll_y = 0;
+        }
+        if (after.1, after.3) != (before.1, before.3) {
+            self.scroll_x = 0;
         }
     }
 
     fn dispatch_chrome_inner(&mut self, id: &str) -> Result<ChromeEffect, String> {
-        let target = self.selection_target();
+        let mut target = self.selection_target();
+        if id.starts_with("view.freeze-") || id == "view.unfreeze-panes" {
+            // Read now, from the live scroll offsets (never cached): a freeze acts on what is on screen.
+            target.top_left = self.visible_top_left();
+        }
         let id = whole_line_command(id, &target)?;
         let id = id.as_str();
         if id == "chart.delete" {
             return self.delete_selected_chart();
+        }
+        if let Some(kind) = id.strip_prefix("chart.type-") {
+            return self.set_selected_chart_type(kind);
         }
         // Ctrl+Space / Shift+Space arrive here as the shortcut table's commands.
         if let Some(lines) = match id {
@@ -657,7 +712,7 @@ impl XlsxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<ChromeEffect, String> {
-        let frozen = self.frozen_counts();
+        let frozen = self.frozen_state();
         let effect = self.apply_raw_edit_inner(spec)?;
         self.rehome_scroll_if_split_moved(frozen);
         Ok(effect)
@@ -693,7 +748,12 @@ impl XlsxState {
             .map_err(|e| e.to_string())?;
         if matches!(
             command.as_str(),
-            "insertChart" | "setChartBox" | "deleteChart"
+            "insertChart"
+                | "setChartBox"
+                | "deleteChart"
+                | "setChartType"
+                | "setChartRange"
+                | "setChartTitle"
         ) {
             self.sync_drawings_from_edit();
             return Ok(ChromeEffect::Applied { structure: false });

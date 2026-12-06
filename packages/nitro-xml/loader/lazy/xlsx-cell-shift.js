@@ -50,8 +50,12 @@ export function attach(el) {
   const editing = () => !!sr.querySelector(".xg-edit, .xfb-editing");
   const refocus = () => (el._nxpTa || v).focus({ preventScroll: true });
 
-  /** A modal over the grid: `build(body)` fills it, buttons are `[label, value, isDefault]`; resolves to the pressed value (null on Escape). */
-  const modal = (title, build, buttons, role) =>
+  /**
+   * A modal over the grid: `build(body)` fills it, buttons are `[label, value, isDefault]`; resolves to the pressed value (null on Escape).
+   * `handoff`: an answer (not Cancel) leaves focus unplaced, because the caller still has a command to run that may end in
+   * a message box; the caller then focuses the grid itself once that is settled, so the grid never takes focus in between.
+   */
+  const modal = (title, build, buttons, role, handoff = false) =>
     new Promise((resolve) => {
       const trap = document.createElement("div");
       trap.className = "nx-cs-trap";
@@ -70,7 +74,7 @@ export function attach(el) {
       foot.className = "nx-cs-foot";
       const done = (value) => {
         trap.remove();
-        refocus();
+        if (!handoff || value == null) refocus();
         resolve(value);
       };
       const bs = buttons.map(([label, value, isDefault]) => {
@@ -102,8 +106,25 @@ export function attach(el) {
           tabs[(at + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length].focus();
         }
       });
+      const first = () => dlg.querySelector("input:checked") || bs[0];
+      // A modal keeps focus while it is open: whatever pulls it out to the grid (the input proxy's focus hand-off when the
+      // viewer is focused, a browser's focus fix-up after the previous dialog was removed) is undone. Deferred by a microtask
+      // because Firefox ignores focus() called from inside a blur dispatch; a closed dialog (trap detached) is left alone.
+      trap.addEventListener("focusout", (e) => {
+        if (e.relatedTarget && trap.contains(e.relatedTarget)) return;
+        queueMicrotask(() => {
+          if (trap.isConnected && !dlg.contains(sr.activeElement)) first().focus({ preventScroll: true });
+        });
+      });
       v.appendChild(trap);
-      (dlg.querySelector("input:checked") || bs[0]).focus();
+      // Focus lands only on a laid-out element. A dialog appended straight after the previous one was removed (or after the
+      // engine's rollback repaint) was seen to refuse focus() until style and layout were flushed, so flush them first, and
+      // check once the frame is out: a refused focus() is retried there instead of leaving the keyboard on <body>.
+      void dlg.getBoundingClientRect();
+      first().focus({ preventScroll: true });
+      requestAnimationFrame(() => {
+        if (trap.isConnected && !dlg.contains(sr.activeElement)) first().focus({ preventScroll: true });
+      });
     });
 
   el._nxModal = modal; // the right-click menu's Row Height / Column Width prompts reuse it (xlsx-ctxmenu.js)
@@ -141,6 +162,7 @@ export function attach(el) {
         ["Cancel", null],
       ],
       "dialog",
+      true,
     );
   };
 
@@ -175,21 +197,27 @@ export function attach(el) {
     if (!m || editing()) return inner(op, arg);
     const kind = m[1];
     let id = arg;
+    let asked = false; // the dialog closed without giving focus back: this call owes the grid its focus
     if (arg === "cells.insert" || arg === "cells.delete") {
       const sel = ((await inner("ui")) || {}).ui?.selection || "";
       // A multiple selection or whole lines go straight through: the engine acts, or the grid says it cannot.
       if (!sel.includes(",") && !WHOLE_LINES.test(sel)) {
         id = await ask(kind);
         if (!id) return { ui: null };
+        asked = true;
       }
     }
     try {
-      return await inner(op, id);
+      const res = await inner(op, id);
+      if (asked) refocus();
+      return res;
     } catch (e) {
       if (e && e.code === "cells_failed") {
+        // The message box takes focus straight from the closed dialog and gives it to the grid when OK is pressed.
         await alertBox(kind, e.message.replace(/^rolled back `[^`]*`: /, ""));
         return { ui: null };
       }
+      if (asked) refocus();
       throw e;
     }
   };

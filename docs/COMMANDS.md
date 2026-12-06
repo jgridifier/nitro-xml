@@ -177,6 +177,10 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | cells.insert-rows | Insert Sheet Rows | — | no |
 | cells.insert-split | Insert | — | no |
 | chart.delete | Delete Chart | — | no |
+| chart.type-bar | Change to Bar Chart | — | no |
+| chart.type-column | Change to Column Chart | — | no |
+| chart.type-line | Change to Line Chart | — | no |
+| chart.type-pie | Change to Pie Chart | — | no |
 | data.filter | Filter | — | no |
 | data.filter-clear | Clear | — | no |
 | data.filter-reapply | Reapply | — | no |

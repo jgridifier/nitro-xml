@@ -205,6 +205,12 @@ impl PptxState {
             Some(base) => (base, true),
             None => (id, false),
         };
+        if matches!(id, "home.format-painter" | "home.format-copy") {
+            return self.copy_format(text_mode);
+        }
+        if id == "home.format-paste" {
+            return self.paste_format();
+        }
         self.ensure_shape_if_needed(id);
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
@@ -220,6 +226,54 @@ impl PptxState {
             .map_err(|e| e.to_string())?;
         self.pull_editor_selection();
         self.note_fresh_box(id);
+        Ok(OfficeEffect::Applied)
+    }
+
+    /// Format Painter: remember the selected shape's formatting (`text_mode`: its first run only).
+    /// Changes nothing in the deck.
+    fn copy_format(&mut self, text_mode: bool) -> Result<OfficeEffect, String> {
+        let id = self
+            .selected_ids
+            .first()
+            .cloned()
+            .or_else(|| self.text_caret.as_ref().map(|c| c.shape_id.clone()))
+            .ok_or_else(|| {
+                "painter_no_selection: Select a shape or some text to copy formatting from."
+                    .to_owned()
+            })?;
+        let slide = self.pres.slide(self.active).map_err(|e| e.to_string())?;
+        let el =
+            slide.elements.iter().find(|e| e.id == id).ok_or_else(|| {
+                format!("painter_no_selection: shape `{id}` is not on this slide.")
+            })?;
+        self.format_clip =
+            Some(nitro_xml_pptx::edit::painter::capture(el, text_mode).map_err(|e| e.to_string())?);
+        Ok(OfficeEffect::Clipboard {
+            text: String::new(),
+            changed: false,
+        })
+    }
+
+    /// Format Painter: paint the remembered formatting onto the selected shapes, one undo step.
+    fn paste_format(&mut self) -> Result<OfficeEffect, String> {
+        let clip = self.format_clip.clone().ok_or_else(|| {
+            "painter_nothing_copied: Copy formatting first: select a shape, then click Format Painter."
+                .to_owned()
+        })?;
+        self.sync_editor_selection();
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        let ids = edit.selection.element_ids.clone();
+        let args = serde_json::json!({
+            "slideIndex": edit.selection.slide_index,
+            "elementIds": ids,
+            "clip": clip.to_json(),
+        });
+        edit.dispatch_command("paintShapeFormat", &args)
+            .map_err(|e| e.to_string())?;
+        self.pull_editor_selection();
         Ok(OfficeEffect::Applied)
     }
 
@@ -492,6 +546,7 @@ impl PptxState {
         let interactive = self.interactive;
         let clip = self.text_clip.clone();
         let shape_clip = self.shape_clip.clone();
+        let format_clip = self.format_clip.take();
         let clip_nudge = self.clip_nudge;
         let fresh_box = self.fresh_box.take();
         let text_caret = self.text_caret.take();
@@ -511,6 +566,7 @@ impl PptxState {
         next.edit = edit;
         next.text_clip = clip;
         next.shape_clip = shape_clip;
+        next.format_clip = format_clip;
         next.clip_nudge = clip_nudge;
         next.fresh_box = fresh_box;
         next.interactive = interactive;
@@ -766,6 +822,11 @@ impl PptxState {
                 RibbonItem {
                     id: "home.paste",
                     label: "Paste",
+                    enabled: true,
+                },
+                RibbonItem {
+                    id: "home.format-painter",
+                    label: "Format Painter",
                     enabled: true,
                 },
                 RibbonItem {

@@ -11,13 +11,15 @@ use serde_json::Value;
 use std::sync::Mutex;
 
 use crate::address::{format_address, format_range};
+use crate::edit::painter::{self, FormatClip};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_chart_commands,
-    register_fill_commands, register_merge_commands, register_replace_commands,
-    register_shift_cells_commands, register_shift_commands, register_structure_commands, XlsxHost,
+    register_fill_commands, register_merge_commands, register_painter_commands,
+    register_replace_commands, register_shift_cells_commands, register_shift_commands,
+    register_structure_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
-use crate::model::CellAddress;
+use crate::model::{CellAddress, CellRange};
 use crate::validation::{self, Verdict};
 use crate::view::sheets_ref::AllSheetsRef;
 use crate::write::save_xlsx;
@@ -30,6 +32,13 @@ use super::commands::{
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
 use super::session_calc::{needs_open_calc, SessionCalculator, StepMode};
+
+/// Format Painter button: copy the selection's formatting (the painter then arms itself).
+const FORMAT_COPY_ID: &str = "home.format-painter";
+/// Ctrl+Shift+C: the same copy.
+const FORMAT_COPY_SHORTCUT_ID: &str = "home.format-copy";
+/// Paint the copied formatting over the selection (the painter's click, Ctrl+Shift+V).
+pub const FORMAT_PASTE_ID: &str = "home.format-paste";
 
 /// What a Replace did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -61,6 +70,10 @@ pub struct EditorSession {
     border_color: Option<String>,
     /// Last Borders preset applied: what a click on the Borders button itself repeats.
     last_border: Option<&'static str>,
+    /// Formatting copied by Format Painter, painted by `home.format-paste`.
+    format_clip: Option<FormatClip>,
+    /// Cells the last Format Painter paint wrote (the viewer re-reads them).
+    last_paint: Option<CellRange>,
 }
 
 impl EditorSession {
@@ -89,6 +102,7 @@ impl EditorSession {
         register_merge_commands(&mut registry);
         register_replace_commands(&mut registry);
         register_chart_commands(&mut registry);
+        register_painter_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -96,6 +110,8 @@ impl EditorSession {
             calculator: None,
             border_color: None,
             last_border: None,
+            format_clip: None,
+            last_paint: None,
         }
     }
 
@@ -181,6 +197,14 @@ impl EditorSession {
         if let Some(known) = BORDER_COMMANDS.iter().find(|c| **c == id) {
             self.last_border = Some(known);
         }
+        match id {
+            FORMAT_COPY_ID | FORMAT_COPY_SHORTCUT_ID => {
+                self.copy_format(target)?;
+                return Ok(ChromeEffect::Unmapped);
+            }
+            FORMAT_PASTE_ID => return self.paste_format(target),
+            _ => {}
+        }
         match map_chrome_command(id, target, &self.session.host) {
             MappedCommand::Save => Ok(ChromeEffect::Save),
             MappedCommand::Undo => {
@@ -238,6 +262,41 @@ impl EditorSession {
                 Ok(ChromeEffect::Applied { structure })
             }
         }
+    }
+
+    /// Format Painter: snapshot the formatting under the selection. A refused copy leaves the
+    /// previous snapshot alone.
+    fn copy_format(&mut self, target: &SelectionTarget) -> Result<(), EditError> {
+        let range = target_range(target)?;
+        self.format_clip = Some(painter::capture(&self.session.host, target.sheet, &range)?);
+        Ok(())
+    }
+
+    /// Format Painter: paint the snapshot over the selection as one undo step.
+    fn paste_format(&mut self, target: &SelectionTarget) -> Result<ChromeEffect, EditError> {
+        let Some(clip) = self.format_clip.as_ref() else {
+            return Err(EditError::refused(
+                "painter_nothing_copied",
+                "Copy formatting first: select the cells to copy from, then click Format Painter.",
+            ));
+        };
+        // A click inside a merged range paints the whole range: resolve it before sizing the paint.
+        let range =
+            painter::resolve_target(&self.session.host, target.sheet, &target_range(target)?)?;
+        let args = serde_json::json!({
+            "sheet": target.sheet,
+            "range": format_range(&range),
+            "clip": clip.to_json(),
+        });
+        let extent = painter::extent_of(clip, &range)?;
+        self.apply_op("paintFormat", args, "Format Painter", false)?;
+        self.last_paint = Some(extent);
+        Ok(ChromeEffect::Applied { structure: false })
+    }
+
+    /// The cells the last Format Painter paint wrote.
+    pub fn last_paint(&self) -> Option<&CellRange> {
+        self.last_paint.as_ref()
     }
 
     /// Find & Replace's write: replace the matches of `spec` (all of them, or only the one at `only`)
@@ -410,6 +469,8 @@ impl EditorSession {
                 ChangeKind::Cells,
                 replace_scopes(&crate::edit::replace::cells_from_args(&args)?),
             )
+        } else if id == "paintFormat" {
+            painter::op_scope(&args)?
         } else {
             op_meta(id, &args, structure)
         };
@@ -432,6 +493,16 @@ impl EditorSession {
         self.session.host.refresh_charts();
         Ok(())
     }
+}
+
+/// Selection's range as the cells it covers (a single cell when the selection names none).
+fn target_range(target: &SelectionTarget) -> Result<CellRange, EditError> {
+    crate::address::parse_range(&target.range).ok_or_else(|| {
+        EditError::refused(
+            "painter_bad_argument",
+            format!("`{}` is not a cell range", target.range),
+        )
+    })
 }
 
 /// Undo scopes for a validated `replaceCells` list: per-sheet cell ranges, or the sheet once it is large.

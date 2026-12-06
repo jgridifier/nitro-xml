@@ -416,7 +416,7 @@ export type NitroTheme = "office" | "quiet" | "dark" | Record<string, string>;
 export type NitroCommandId =
   | "home.paste" | "home.paste-values" | "home.paste-formulas" | "home.paste-formatting"
   | "home.paste-transpose" | "home.paste-special" | "home.cut" | "home.copy"
-  | "home.format-painter" | "home.font-name" | "home.font-size" | "home.grow-font"
+  | "home.format-painter" | "home.format-copy" | "home.format-paste" | "home.font-name" | "home.font-size" | "home.grow-font"
   | "home.shrink-font" | "home.bold" | "home.italic" | "home.underline"
   | "home.underline-double" | "home.strikethrough" | "home.borders" | "home.borders-more"
   | "home.fill-color" | "home.font-color" | "home.font-settings"

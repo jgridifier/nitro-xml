@@ -86,6 +86,8 @@ pub struct SlidePaintViewport {
     pub live: Vec<SelectionBox>,
     /// Smart guides for the shape drag in progress.
     pub guides: Vec<Guide>,
+    /// Rubber band of a marquee drag: `(x, y, width, height)` in slide pixels.
+    pub marquee: Option<(f64, f64, f64, f64)>,
     /// Draw resize / rotate handles (editable decks only).
     pub handles: bool,
     /// Desk margin in CSS px kept clear on every side of the slide at fit (0 for Slide Show).
@@ -102,6 +104,7 @@ impl Default for SlidePaintViewport {
             selected_ids: Vec::new(),
             live: Vec::new(),
             guides: Vec::new(),
+            marquee: None,
             handles: false,
             margin: 0.0,
         }
@@ -193,6 +196,7 @@ pub fn paint_slide_frame<I: StringIntern>(
             &viewport.live,
             viewport.handles,
             &viewport.guides,
+            viewport.marquee,
         );
         ctx.layout_read_records
     };

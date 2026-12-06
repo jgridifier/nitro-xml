@@ -274,9 +274,11 @@ const view = (format, edit) => [
     g: "Zoom",
     big: [
       { i: "zoomOut", l: "Zoom out", t: "Zoom out (Ctrl+-)", o: "zoom-out" },
-      { r: "zoom" },
+      // The pptx status bar carries the live percent; repeating it here put "100%" on screen twice.
+      ...(format === "pptx" ? [] : [{ r: "zoom" }]),
       { i: "zoomIn", l: "Zoom in", t: "Zoom in (Ctrl++)", o: "zoom-in" },
       { i: "zoom100", l: "100%", t: "Zoom to 100%", o: "zoom-set", a: "100" },
+      ...(format === "pptx" ? [{ i: "fitPage", l: "Fit to Window", t: "Fit the slide to the window", o: "zoom-fit", p: 1, fit: 1 }] : []),
       ...(format === "docx"
         ? [
             { i: "fitWidth", l: "Page width", t: "Fit page width to the window", o: "zoom-fit-width" },

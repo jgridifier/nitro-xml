@@ -37,6 +37,34 @@ use super::table::TableModel;
 
 /// Refusal code (and message prefix) for a host-supplied duplicate id that is already used.
 pub(crate) const DUPLICATE_ID_IN_USE: &str = "duplicate_shape_id_in_use";
+/// `setShapeText` on a shape that has no `p:txBody` (picture, table, group, a bare `p:sp`).
+pub(crate) const TEXT_BODY_MISSING: &str = "text_body_missing";
+
+/// Element kinds PowerPoint can type into: a `p:sp` (text box, autoshape, placeholder), whose
+/// `p:txBody` is optional and created on the first edit. A picture, a `p:graphicFrame` (table,
+/// chart, SmartArt, OLE), a group and a connector have no text body to create.
+pub(crate) fn can_hold_text(type_: &str) -> bool {
+    !matches!(
+        type_,
+        "picture"
+            | "table"
+            | "group"
+            | "conn"
+            | "chart"
+            | "smartArt"
+            | "ole"
+            | "contentPart"
+            | "ink"
+    )
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
 
 /// Whether `id` names an element on the slide or any group descendant.
 pub(crate) fn element_id_in_use(elements: &[EditableElement], id: &str) -> bool {
@@ -156,6 +184,42 @@ pub struct SlideThumbnail {
     pub preview: Option<Vec<u8>>,
 }
 
+/// Package location of a shape's source XML (see [`EditableElement::clone_origin`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneOrigin {
+    /// Slide part holding the node (`ppt/slides/slide1.xml`).
+    pub part: String,
+    /// Index among that part's top-level `p:spTree` shapes.
+    pub index: usize,
+}
+
+impl EditableSlide {
+    /// Package slide part this slide's source XML and relationships come from: its own path when
+    /// loaded, the slide it was duplicated from otherwise.
+    pub fn origin_part(&self) -> Option<&str> {
+        if self.path.starts_with("ppt/") {
+            Some(self.path.as_str())
+        } else {
+            self.source_slide_id.as_deref()
+        }
+    }
+
+    /// Clone of `el` (an element of this slide) for the clipboard, stamped with where its source
+    /// XML lives so a paste elsewhere can carry it over verbatim.
+    pub fn clip_copy(&self, el: &EditableElement) -> EditableElement {
+        let mut copy = el.clone();
+        if copy.clone_origin.is_none() {
+            if let (Some(part), Some(index)) = (self.origin_part(), copy.source_sp_index) {
+                copy.clone_origin = Some(CloneOrigin {
+                    part: part.to_owned(),
+                    index,
+                });
+            }
+        }
+        copy
+    }
+}
+
 /// Slim editor element. Snapshot fields match `parity/undo/snapshot.mjs` `snapshotPptx`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EditableElement {
@@ -218,6 +282,12 @@ pub struct EditableElement {
     /// so the original keeps its transform. Omitted when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clone_xml: bool,
+    /// Where the shape's source XML lives in the opened package: its slide part and `p:spTree`
+    /// shape index. Stamped when the shape is copied, so a paste or duplicate keeps the whole
+    /// `p:sp` subtree (run properties, fills, effects, hyperlinks) even on another slide or after
+    /// the source was cut. Omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_origin: Option<CloneOrigin>,
     /// Copies made by one duplicate or paste share a group number, so a copied connector can be
     /// glued to the copies of its ends (and only those) on save. `None` for shapes not copied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -226,6 +296,18 @@ pub struct EditableElement {
     /// every run, not just the first, and drops the run properties it replaces (#589).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_painted: bool,
+    /// The element can hold text (see `can_hold_text`). False for a picture, table, chart,
+    /// group or connector.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub text_body: bool,
+    /// `text` as parsed from the package. Save rewrites a run's text only when `text` differs
+    /// from this; `None` (a shape authored this session) counts as changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_text: Option<String>,
+    /// `text_style` as parsed from the package. Save touches a run's `a:rPr` only for the
+    /// style fields that differ from this, so an untouched run keeps its original bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orig_text_style: Option<TextStyleSnap>,
     /// Parsed `a:tbl`. Omitted from the snapshot when the element is not a table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub table: Option<TableModel>,
@@ -255,9 +337,11 @@ pub struct PlaceholderSnap {
 
 impl EditableElement {
     pub fn blank(id: impl Into<String>, type_: impl Into<String>) -> Self {
+        let type_ = type_.into();
+        let text_body = can_hold_text(&type_);
         Self {
             id: id.into(),
-            type_: type_.into(),
+            type_,
             x: 0.0,
             y: 0.0,
             width: 0.0,
@@ -282,8 +366,12 @@ impl EditableElement {
             source_sp_index: None,
             xml_share_of: None,
             clone_xml: false,
+            clone_origin: None,
             copy_group: None,
             text_painted: false,
+            text_body,
+            orig_text: None,
+            orig_text_style: None,
             table: None,
             table_authored: false,
             image_png: None,
@@ -510,6 +598,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
     } else {
         None
     };
+    let text_style_orig = text_style.clone();
     let text_segments = if let Some(editor) = editor.filter(|e| !e.segments.is_empty()) {
         editor.segments.clone()
     } else {
@@ -560,8 +649,12 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         source_sp_index: None,
         xml_share_of: None,
         clone_xml: false,
+        clone_origin: None,
         copy_group: None,
         text_painted: false,
+        text_body: can_hold_text(&el.type_),
+        orig_text: el.text.clone(),
+        orig_text_style: text_style_orig,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image_png: None,
@@ -731,6 +824,12 @@ impl PptxHost {
         let slide = self.slide_mut(slide_index)?;
         let idx = Self::resolve_index(slide, element_id, element_index)?;
         let el = &mut slide.elements[idx];
+        if !el.text_body {
+            return Err(format!(
+                "{TEXT_BODY_MISSING}: shape {} cannot hold text",
+                el.id
+            ));
+        }
         let segments =
             shapes::remap_text_to_segments(text, &el.text_segments, el.text_style.as_ref());
         el.text = Some(text.to_owned());
@@ -968,7 +1067,13 @@ impl PptxHost {
         new_id: Option<&str>,
     ) -> Result<(), String> {
         let group = self.new_copy_group(slide_index)?;
-        self.duplicate_shape_in(slide_index, element_id, element_index, new_id, group)
+        self.duplicate_shape_in(slide_index, element_id, element_index, new_id, group)?;
+        // The scripted op aliases the source node and the parity snapshot has no origin field.
+        let slide = self.slide_mut(slide_index)?;
+        if let Some(copy) = slide.elements.last_mut() {
+            copy.clone_origin = None;
+        }
+        Ok(())
     }
 
     /// `duplicate_shape` with the copy group chosen by the caller: shapes duplicated together
@@ -990,7 +1095,7 @@ impl PptxHost {
                 ));
             }
         }
-        let mut copy = slide.elements[idx].clone();
+        let mut copy = slide.clip_copy(&slide.elements[idx]);
         let source_id = copy.id.clone();
         // Upstream `cloneElement` shares `rawXml`. A shape that came from the
         // package (or already aliases one) keeps that node; an in-session
@@ -1041,6 +1146,8 @@ impl PptxHost {
         if snapshot.source_sp_index.is_some() || snapshot.xml_share_of.is_some() {
             copy.xml_share_of = snapshot.xml_share_of.clone().or(Some(source_id.clone()));
             copy.source_sp_index = None;
+            copy.clone_xml = true;
+        } else if copy.clone_origin.is_some() {
             copy.clone_xml = true;
         }
         copy.copy_group = Some(group);

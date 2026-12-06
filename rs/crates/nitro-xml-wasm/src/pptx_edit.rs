@@ -154,6 +154,37 @@ impl PptxState {
             .collect()
     }
 
+    /// A painted-deck shape id as the edit session names it (unchanged when it is already one).
+    pub(crate) fn host_shape_id(&mut self, slide: usize, painted: &str) -> String {
+        self.editor_ids(slide, &[painted.to_owned()], true)
+            .pop()
+            .unwrap_or_else(|| painted.to_owned())
+    }
+
+    /// An edit-session shape id as the painted deck names it (unchanged when it is already one).
+    pub(crate) fn painted_shape_id(&mut self, slide: usize, host: &str) -> String {
+        self.editor_ids(slide, &[host.to_owned()], false)
+            .pop()
+            .unwrap_or_else(|| host.to_owned())
+    }
+
+    /// The text caret as the viewer sees it: `[painted shape id, offset]`.
+    pub(crate) fn caret_for_viewer(&mut self) -> Option<serde_json::Value> {
+        let (shape_id, offset) = self
+            .text_caret
+            .as_ref()
+            .map(|c| (c.shape_id.clone(), c.offset))?;
+        let slide = self
+            .edit
+            .as_ref()
+            .map(|e| e.selection.slide_index as usize)
+            .unwrap_or(self.active);
+        Some(serde_json::json!([
+            self.painted_shape_id(slide, &shape_id),
+            offset
+        ]))
+    }
+
     fn ensure_shape_target(&mut self) {
         self.sync_editor_selection();
         let Some(edit) = self.edit.as_mut() else {
@@ -401,7 +432,7 @@ impl PptxState {
             .elements
             .iter()
             .filter(|el| edit.selection.element_ids.contains(&el.id))
-            .cloned()
+            .map(|el| slide.clip_copy(el))
             .collect();
         let text = clip
             .iter()
@@ -573,6 +604,7 @@ impl PptxState {
         next.sp_autofit = std::mem::take(&mut self.sp_autofit);
         next.refit_marks = std::mem::take(&mut self.refit_marks);
         next.refit_commits = self.refit_commits;
+        next.measure_return = self.measure_return;
         next.edit = edit;
         next.text_clip = clip;
         next.shape_clip = shape_clip;
@@ -612,9 +644,15 @@ impl PptxState {
             .map(|(id, _)| id)
             .collect();
         let done = next.done_len().unwrap_or(0);
+        let texts_now = next.autofit_texts();
         for id in edited {
+            let text = texts_now
+                .iter()
+                .find(|(now_id, _)| *now_id == id)
+                .map(|(_, text)| text.clone())
+                .unwrap_or_default();
             next.sp_autofit.slide_mut(next.active).request_refit(&id);
-            next.refit_marks.insert((next.active, id), done);
+            next.refit_marks.insert((next.active, id), (done, text));
         }
         *self = next;
         Ok(())
@@ -635,23 +673,38 @@ impl PptxState {
             .collect()
     }
 
-    /// Write each measured `a:spAutoFit` height into the model and fold it into the text edit's
-    /// undo step, so one Ctrl+Z reverts both. Returns the applied edit specs. A measurement
-    /// that no longer follows its text edit directly in the history (another edit ran first)
-    /// is dropped.
+    /// Write each measured `a:spAutoFit` height into the model. When the text edit that asked
+    /// for it is still the newest history step the height folds into that step, so one Ctrl+Z
+    /// reverts both; otherwise (another edit ran first) it is its own step, never dropped, so a
+    /// save never carries a stale `a:ext/@cy`. Returns the applied edit specs.
     pub(crate) fn commit_resolved_refits(&mut self) -> Result<Vec<String>, String> {
         let mut specs = Vec::new();
         for (slide, id, height) in self.sp_autofit.take_resolved() {
-            let Some(mark) = self.refit_marks.remove(&(slide, id.clone())) else {
-                continue;
+            let mark = self.refit_marks.remove(&(slide, id.clone()));
+            // Painted ids are positions: a delete or reorder since the request can leave the
+            // id on another shape. Only the shape that still holds the measured text is resized.
+            let same_shape = match (&mark, self.pres.slide(slide)) {
+                (Some((_, text)), Ok(painted)) => painted
+                    .elements
+                    .iter()
+                    .any(|el| el.id == id && el.text.as_deref().unwrap_or_default() == text),
+                _ => false,
             };
-            if self.done_len() != Some(mark) {
+            if !same_shape {
                 continue;
             }
             let host_id = self
                 .editor_ids(slide, std::slice::from_ref(&id), true)
                 .pop()
                 .unwrap_or(id);
+            let exists = self
+                .edit
+                .as_ref()
+                .and_then(|e| e.session.host.slide(slide as u32).ok())
+                .is_some_and(|s| s.elements.iter().any(|el| el.id == host_id));
+            if !exists {
+                continue;
+            }
             let spec = serde_json::json!({
                 "command": "patchShapeGeometry",
                 "slideIndex": slide,
@@ -659,18 +712,36 @@ impl PptxState {
                 "height": height,
             })
             .to_string();
+            let folds = mark.is_some_and(|(done, _)| self.done_len() == Some(done));
             // `apply_raw_edit` ends a typing run; the refit is part of it, so the run goes on.
             let typing = self.typing.take();
             let applied = self.apply_raw_edit(&spec);
             self.typing = typing;
             applied?;
-            if let Some(edit) = self.edit.as_mut() {
-                edit.session.history.merge_last_into_previous();
+            if folds {
+                if let Some(edit) = self.edit.as_mut() {
+                    edit.session.history.merge_last_into_previous();
+                }
             }
             self.refit_commits += 1;
             specs.push(spec);
         }
         Ok(specs)
+    }
+
+    /// Show slide `index` for a measurement paint (see `pptx-measure-slide`), remembering the
+    /// slide to return to. Selection and caret are left alone.
+    pub(crate) fn begin_measure_slide(&mut self, index: usize) {
+        if index < self.pres.slide_count() {
+            self.measure_return.get_or_insert(self.active);
+            self.active = index;
+        }
+    }
+
+    pub(crate) fn end_measure_slide(&mut self) {
+        if let Some(back) = self.measure_return.take() {
+            self.active = back;
+        }
     }
 
     /// Printable keys and Backspace/Delete edit the selected shape's text.
@@ -827,6 +898,9 @@ impl PptxState {
             .as_ref()
             .map(|e| e.selection.slide_index)
             .unwrap_or(self.active as u32);
+        let painted = shape_id;
+        let host = self.host_shape_id(slide as usize, painted);
+        let shape_id = host.as_str();
         let text = self
             .shape_text_on_slide(slide, shape_id)
             .ok_or_else(|| format!("shape {} not found", shape_id))?;
@@ -851,7 +925,7 @@ impl PptxState {
             shape_id: shape_id.to_owned(),
             offset: new_offset,
         });
-        Ok(serde_json::json!([shape_id, new_offset]))
+        Ok(serde_json::json!([painted, new_offset]))
     }
 
     pub fn ribbon_html(&self) -> String {
@@ -1240,12 +1314,13 @@ impl PptxState {
             .as_ref()
             .map(|e| e.selection.slide_index)
             .unwrap_or(self.active as u32);
-        let text = self
-            .shape_text_on_slide(slide, shape_id)
-            .unwrap_or_default();
+        // The viewer names shapes as painted; the edit session may name the same shape differently
+        // (a pasted or duplicated shape), so the caret is kept in session ids.
+        let host = self.host_shape_id(slide as usize, shape_id);
+        let text = self.shape_text_on_slide(slide, &host).unwrap_or_default();
         let clamped = offset.min(text.chars().count());
         self.text_caret = Some(crate::pptx::PptxTextCaret {
-            shape_id: shape_id.to_owned(),
+            shape_id: host,
             offset: clamped,
         });
         serde_json::json!([shape_id, clamped])
@@ -1264,6 +1339,9 @@ impl PptxState {
             .as_ref()
             .map(|e| e.selection.slide_index)
             .unwrap_or(self.active as u32);
+        let painted = shape_id;
+        let host = self.host_shape_id(slide as usize, painted);
+        let shape_id = host.as_str();
         let text = self
             .shape_text_on_slide(slide, shape_id)
             .ok_or_else(|| format!("shape {} not found", shape_id))?;
@@ -1282,7 +1360,7 @@ impl PptxState {
             shape_id: shape_id.to_owned(),
             offset: from,
         });
-        Ok(serde_json::json!([shape_id, from]))
+        Ok(serde_json::json!([painted, from]))
     }
 }
 
@@ -1350,6 +1428,31 @@ mod tests {
             .history
             .done()
             .len()
+    }
+
+    #[test]
+    fn catches_caret_on_a_pasted_shape_landing_in_another_shape() {
+        // Catches: the viewer's painted shape id ("...-shape-2" after a cut and paste moved the title last) being used as an edit-session id, so the caret clamps to 0 on the empty rectangle that owns that id and typing goes to the end of the title.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state.selected_ids = vec!["ppt/slides/slide1.xml-shape-0".to_owned()];
+        state.dispatch_chrome("home.cut").expect("cut");
+        state.dispatch_chrome("home.paste").expect("paste");
+        state.refresh_view(&original).expect("refresh");
+        let painted_title = "ppt/slides/slide1.xml-shape-2";
+        let k = state.set_text_caret(painted_title, 5);
+        assert_eq!(k, serde_json::json!([painted_title, 5]));
+        let caret = state.text_caret.as_ref().expect("caret");
+        assert_eq!(caret.offset, 5);
+        assert_eq!(
+            state.shape_text_on_slide(0, &caret.shape_id).as_deref(),
+            Some("Nitro XML"),
+            "the caret must be on the title, not on {}",
+            caret.shape_id
+        );
     }
 
     #[test]
@@ -1823,16 +1926,38 @@ mod tests {
     #[test]
     fn catches_refit_on_another_slide_holding_back_a_save() {
         // Catches: an edit on one slide followed by a switch to another leaving a request that
-        // only the first slide's paint could answer, so a save on the second slide never settles.
-        let (mut state, _) = deck_state();
+        // only that slide's paint can answer. The save on the other slide must still resolve, and
+        // write the same height as editing and saving on the edited slide directly.
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
         let original = std::fs::read(&path).expect("deck.pptx");
+        let saved_title = |state: &mut PptxState| {
+            let saved = state.save_bytes(&original).expect("save");
+            painted_strings(&mut PptxState::open(Arc::from(saved)).unwrap())
+        };
+        // Direct: edit slide 0, measure on it, save.
+        let (mut direct, _) = deck_state();
+        type_str(&mut direct, &["a"]);
+        direct.refresh_view(&original).expect("refresh_view");
+        assert_eq!(measure_and_commit(&mut direct, 200.0), 1);
+        let want = saved_title(&mut direct);
+        assert!(want.iter().any(|s| s == "200px"));
+        // Switched: edit slide 0, show slide 1 before the refit lands, then measure slide 0 in a
+        // measurement paint (what save does) and return to slide 1.
+        let (mut state, _) = deck_state();
         type_str(&mut state, &["a"]);
         state.refresh_view(&original).expect("refresh_view");
-        assert_eq!(pending(&state), 1);
-        if state.pres.slide_count() > 1 {
-            state.set_active_slide(1).expect("switch");
-            assert_eq!(pending(&state), 0);
-        }
+        state.set_active_slide(1).expect("switch");
+        assert_eq!(pending(&state), 0, "nothing pending on the shown slide");
+        assert_eq!(state.sp_autofit.pending_other_slides(1), vec![0]);
+        state.begin_measure_slide(0);
+        assert_eq!(measure_and_commit(&mut state, 200.0), 1);
+        state.end_measure_slide();
+        assert_eq!(state.active, 1);
+        assert!(state.sp_autofit.pending_other_slides(1).is_empty());
+        assert_eq!(
+            saved_title(&mut state),
+            want,
+            "slide 0 cy matches a direct edit"
+        );
     }
 }

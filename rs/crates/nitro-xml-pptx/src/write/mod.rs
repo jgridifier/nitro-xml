@@ -2,6 +2,7 @@
 //! PPTX package writer (#87): identity shortcut for clean hosts; dirty saves
 //! rewrite only the slide parts marked by shape commands.
 
+pub(crate) mod clones;
 mod notes;
 mod pictures;
 pub(crate) mod slide_xml;
@@ -17,9 +18,10 @@ use nitro_xml_opc::write::PackageWriter;
 
 use crate::edit::host::PptxHost;
 
+use self::clones::CloneSources;
 use self::notes::NotesWriter;
 use self::pictures::{attach_pictures, plan_pictures, rels_xml, retarget_slide_layout};
-use self::slide_xml::{max_numeric_id, rewrite_slide_with_pics};
+use self::slide_xml::{max_numeric_id, rewrite_slide_with_clones};
 
 /// Options for [`save_pptx_with_options`].
 #[derive(Debug, Clone, Default)]
@@ -50,6 +52,26 @@ pub fn save_pptx_with_options(
     original: &[u8],
     options: &PptxSaveOptions,
 ) -> Result<Vec<u8>, String> {
+    save_impl(host, original, options, original)
+}
+
+/// [`save_pptx`] for a session that already saved once: `original` is the latest saved package
+/// the slides are rewritten over, `sources` the package as first opened. Pasted and duplicated
+/// shapes are copied from `sources`, which their `clone_origin` indexes into.
+pub fn save_pptx_with_sources(
+    host: &PptxHost,
+    original: &[u8],
+    sources: &[u8],
+) -> Result<Vec<u8>, String> {
+    save_impl(host, original, &PptxSaveOptions::default(), sources)
+}
+
+fn save_impl(
+    host: &PptxHost,
+    original: &[u8],
+    options: &PptxSaveOptions,
+    sources: &[u8],
+) -> Result<Vec<u8>, String> {
     if !host.is_dirty() || options.skip_slide_rewrite {
         return PackageWriter::open(original)
             .map_err(|e| e.to_string())?
@@ -57,10 +79,11 @@ pub fn save_pptx_with_options(
             .map_err(|e| e.to_string());
     }
     if host.structure_dirty {
-        return structure::save_with_structure(host, original);
+        return structure::save_with_structure(host, original, sources);
     }
 
     let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
+    let mut source_pkg = Package::open(sources).map_err(|e| e.to_string())?;
     let mut used_parts: BTreeSet<String> = pkg.part_names().map(str::to_owned).collect();
     let mut max_id = 0i64;
     let mut sources: HashMap<String, String> = HashMap::new();
@@ -116,8 +139,15 @@ pub fn save_pptx_with_options(
             }
         }
         if content_dirty {
+            let (clone_sources, added) = CloneSources::prepare(slide, &mut current, &mut |part| {
+                clones::load_part(&mut source_pkg, part)
+            })?;
+            rels_changed |= added;
             let (map, planned) = plan_pictures(slide, &current, &mut used_parts);
-            pic_plans.insert(slide.path.clone(), (current.clone(), map, planned));
+            pic_plans.insert(
+                slide.path.clone(),
+                (current.clone(), map, planned, clone_sources),
+            );
             sources.insert(slide.path.clone(), xml);
         }
         if rels_changed {
@@ -135,10 +165,11 @@ pub fn save_pptx_with_options(
             let src = sources
                 .get(&slide.path)
                 .ok_or_else(|| format!("missing dirty part {}", slide.path))?;
-            let (rels, map, planned) = pic_plans
+            let (rels, map, planned, clone_sources) = pic_plans
                 .get(&slide.path)
                 .ok_or_else(|| format!("missing picture plan {}", slide.path))?;
-            let rewritten = rewrite_slide_with_pics(src, slide, &mut next_id, map)?;
+            let rewritten =
+                rewrite_slide_with_clones(src, slide, &mut next_id, map, clone_sources)?;
             // `replace` keeps content types. Picture saves also add media and a slide rel.
             writer.replace(&slide.path, rewritten.into_bytes());
             let rels_out = layout_rels.get(&slide.path).unwrap_or(rels);
@@ -1309,7 +1340,7 @@ mod tests {
   </p:spTree></p:cSld>
 </p:sld>"#;
 
-    fn package_with_slide(slide: &[u8]) -> Vec<u8> {
+    pub(super) fn package_with_slide(slide: &[u8]) -> Vec<u8> {
         use std::io::{Cursor, Write};
         let pres = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
@@ -1742,5 +1773,289 @@ mod tests {
             .set_shape_text(0, Some(&id), None, "kept")
             .expect("text");
         assert!(!editor.discard_empty_text_box(&id).expect("discard"));
+    }
+}
+
+#[cfg(test)]
+mod rpr_save_tests {
+    use super::tests::package_with_slide;
+    use super::*;
+    use crate::edit::host::{GeometryPatch, PptxHost, TextStylePatch};
+
+    const RUNS_SLIDE: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="10000" y="20000"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="4000" b="1" i="1" kern="1200" spc="20" dirty="0"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:latin typeface="Calibri"/><a:hlinkClick r:id="rId9"/></a:rPr><a:t>Alpha </a:t></a:r><a:r><a:rPr lang="fr-FR" sz="2000" cap="small"><a:ln w="9525"><a:noFill/></a:ln><a:latin typeface="Arial"/></a:rPr><a:t>beta</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
+
+    fn saved_slide(host: &PptxHost, bytes: &[u8]) -> String {
+        let out = save_pptx(host, bytes).expect("save");
+        let mut pkg = Package::open(&out).expect("reopen");
+        pkg.text("ppt/slides/slide1.xml")
+            .expect("read")
+            .expect("slide1")
+            .to_owned()
+    }
+
+    fn rprs(xml: &str) -> Vec<String> {
+        xml.split("<a:rPr")
+            .skip(1)
+            .map(|rest| {
+                let end = rest.find("</a:rPr>").expect("rPr end");
+                rest[..end].to_owned()
+            })
+            .collect()
+    }
+
+    fn assert_run_props_untouched(rpr: &str, attrs: &[&str]) {
+        for a in attrs {
+            assert!(rpr.contains(a), "lost {a} in <a:rPr{rpr}");
+        }
+    }
+
+    #[test]
+    fn geometry_edit_keeps_every_run_property() {
+        // Catches: a geometry-only save rebuilding a:rPr from the editor model, dropping b/i/lang/kern/spc/dirty/hlinkClick and putting a:latin before a:solidFill.
+        let bytes = package_with_slide(RUNS_SLIDE);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.patch_geometry(
+            0,
+            None,
+            Some(0),
+            GeometryPatch {
+                x: Some(50.0),
+                rotation: Some(15.0),
+                ..GeometryPatch::default()
+            },
+        )
+        .expect("geometry");
+        let xml = saved_slide(&host, &bytes);
+        let props = rprs(&xml);
+        assert_eq!(props.len(), 2, "{xml}");
+        assert_run_props_untouched(
+            &props[0],
+            &[
+                "b=\"1\"",
+                "i=\"1\"",
+                "lang=\"en-US\"",
+                "kern=\"1200\"",
+                "spc=\"20\"",
+                "dirty=\"0\"",
+                "sz=\"4000\"",
+            ],
+        );
+        let fill = props[0].find("<a:solidFill>").expect("solidFill");
+        let latin = props[0].find("<a:latin").expect("latin");
+        let link = props[0].find("<a:hlinkClick").expect("hlinkClick");
+        assert!(fill < latin && latin < link, "{}", props[0]);
+        assert_run_props_untouched(
+            &props[1],
+            &["cap=\"small\"", "lang=\"fr-FR\"", "sz=\"2000\""],
+        );
+        assert!(
+            props[1].find("<a:ln").expect("ln") < props[1].find("<a:latin").expect("latin"),
+            "{}",
+            props[1]
+        );
+        assert_eq!(xml.matches("Alpha ").count(), 1, "{xml}");
+        assert_eq!(xml.matches("beta").count(), 1, "{xml}");
+    }
+
+    #[test]
+    fn color_edit_changes_only_the_fill_and_keeps_schema_order() {
+        // Catches: a style edit rebuilding a:rPr so the untouched b, i, lang, kern and hyperlink are lost, or a new fill landing after a:latin.
+        let bytes = package_with_slide(RUNS_SLIDE);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.set_text_style(
+            0,
+            None,
+            Some(0),
+            TextStylePatch {
+                color: Some("#112233"),
+                ..TextStylePatch::default()
+            },
+        )
+        .expect("color");
+        let xml = saved_slide(&host, &bytes);
+        let props = rprs(&xml);
+        assert!(
+            props[0].contains("112233") && !props[0].contains("FFFFFF"),
+            "{}",
+            props[0]
+        );
+        assert_run_props_untouched(
+            &props[0],
+            &[
+                "b=\"1\"",
+                "i=\"1\"",
+                "lang=\"en-US\"",
+                "kern=\"1200\"",
+                "<a:hlinkClick",
+            ],
+        );
+        assert!(
+            props[0].find("<a:solidFill>") < props[0].find("<a:latin"),
+            "{}",
+            props[0]
+        );
+        assert!(
+            props[1].contains("cap=\"small\"") && props[1].contains("Arial"),
+            "{}",
+            props[1]
+        );
+    }
+
+    #[test]
+    fn text_edit_of_one_run_leaves_the_sibling_run_untouched() {
+        // Catches: a text edit writing the whole shape text into the first run, duplicating the second run's text and rewriting both a:rPr.
+        let bytes = package_with_slide(RUNS_SLIDE);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.set_shape_text(0, None, Some(0), "Alpha gamma")
+            .expect("text");
+        let xml = saved_slide(&host, &bytes);
+        assert_eq!(xml.matches("<a:r>").count(), 2, "{xml}");
+        assert!(xml.contains("<a:t>Alpha </a:t>"), "{xml}");
+        assert!(xml.contains("<a:t>gamma</a:t>"), "{xml}");
+        assert!(!xml.contains("beta"), "{xml}");
+        let props = rprs(&xml);
+        assert_run_props_untouched(&props[0], &["b=\"1\"", "kern=\"1200\"", "<a:hlinkClick"]);
+        assert_run_props_untouched(&props[1], &["cap=\"small\"", "lang=\"fr-FR\""]);
+    }
+
+    const PARAS_SLIDE: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="10000" y="20000"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" b="1"/><a:t>Hello </a:t></a:r><a:r><a:rPr lang="fr-FR" i="1" kern="1200"/><a:t>world</a:t></a:r></a:p><a:p><a:pPr marL="285750" indent="-285750"/><a:r><a:rPr lang="de-DE" cap="small"/><a:t>Tail</a:t></a:r><a:endParaRPr lang="de-DE"/></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
+
+    fn paragraphs(xml: &str) -> Vec<&str> {
+        xml.split("<a:p>")
+            .skip(1)
+            .map(|rest| &rest[..rest.find("</a:p>").expect("p end")])
+            .collect()
+    }
+
+    #[test]
+    fn enter_split_adds_a_paragraph_and_keeps_every_run_property() {
+        // Catches: a multi-paragraph text edit collapsing into the first run (paragraphs and later runs' rPr dropped) or the added paragraph losing the pPr and rPr of the paragraph it was split from.
+        let bytes = package_with_slide(PARAS_SLIDE);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.set_shape_text(0, None, Some(0), "Hello world\nNew\nTail")
+            .expect("text");
+        let xml = saved_slide(&host, &bytes);
+        let paras = paragraphs(&xml);
+        assert_eq!(paras.len(), 3, "{xml}");
+        assert!(
+            paras[0].contains("b=\"1\"") && paras[0].contains("fr-FR"),
+            "{}",
+            paras[0]
+        );
+        assert!(
+            paras[0].contains("kern=\"1200\"") && paras[0].contains("i=\"1\""),
+            "{}",
+            paras[0]
+        );
+        assert!(paras[1].contains("<a:t>New</a:t>"), "{}", paras[1]);
+        assert!(
+            paras[1].contains("cap=\"small\"") && paras[1].contains("marL=\"285750\""),
+            "{}",
+            paras[1]
+        );
+        assert!(
+            paras[2].contains("<a:t>Tail</a:t>") && paras[2].contains("marL=\"285750\""),
+            "{}",
+            paras[2]
+        );
+        assert_eq!(xml.matches("Hello ").count(), 1, "{xml}");
+    }
+
+    #[test]
+    fn deleting_a_whole_run_keeps_the_remaining_run_and_paragraphs() {
+        // Catches: deleting one run's text making the segment count differ from the file's runs, so the save drops the surviving run's a:rPr or the second paragraph.
+        let bytes = package_with_slide(PARAS_SLIDE);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.set_shape_text(0, None, Some(0), "Hello \nTail")
+            .expect("text");
+        let xml = saved_slide(&host, &bytes);
+        let paras = paragraphs(&xml);
+        assert_eq!(paras.len(), 2, "{xml}");
+        assert!(
+            paras[0].contains("<a:t>Hello </a:t>") && paras[0].contains("b=\"1\""),
+            "{}",
+            paras[0]
+        );
+        assert!(!paras[0].contains("world"), "{}", paras[0]);
+        assert!(
+            paras[1].contains("<a:t>Tail</a:t>") && paras[1].contains("cap=\"small\""),
+            "{}",
+            paras[1]
+        );
+        assert!(paras[1].contains("<a:endParaRPr"), "{}", paras[1]);
+    }
+
+    fn slide_without_text_body(nv_pr: &str) -> String {
+        let with_body = String::from_utf8(PARAS_SLIDE.to_vec()).expect("utf8");
+        let start = with_body.find("<p:txBody>").expect("txBody");
+        let end = with_body.find("</p:txBody>").expect("txBody end") + "</p:txBody>".len();
+        let mut slide = format!("{}{}", &with_body[..start], &with_body[end..]);
+        if !nv_pr.is_empty() {
+            slide = slide.replace(
+                "<p:nvPr/></p:nvSpPr>",
+                &format!("<p:nvPr>{nv_pr}</p:nvPr></p:nvSpPr>"),
+            );
+        }
+        assert!(!slide.contains("txBody"), "fixture still has a text body");
+        slide
+    }
+
+    fn typed_into_shape_without_body(nv_pr: &str) -> (String, PptxHost) {
+        let slide = slide_without_text_body(nv_pr);
+        let bytes = package_with_slide(slide.as_bytes());
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        host.set_shape_text(0, None, Some(0), "typed")
+            .expect("a p:sp without a text body takes text");
+        let xml = saved_slide(&host, &bytes);
+        let reopened = PptxHost::open(&save_pptx(&host, &bytes).expect("save")).expect("reopen");
+        assert_eq!(
+            reopened.slides[0].elements[0].text.as_deref(),
+            Some("typed")
+        );
+        (xml, reopened)
+    }
+
+    #[test]
+    fn typing_into_a_rectangle_without_a_text_body_creates_one_in_schema_order() {
+        // Catches: text typed into a p:sp that has no p:txBody (valid, the body is optional) being refused or dropped on save, or the new body landing before p:spPr.
+        let (xml, _) = typed_into_shape_without_body("");
+        let sp_pr = xml.find("<p:spPr>").expect("spPr");
+        let body = xml.find("<p:txBody>").expect("txBody created");
+        assert!(sp_pr < body, "{xml}");
+        assert!(
+            xml.contains("<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang=\"en-US\"/><a:t>typed</a:t></a:r></a:p></p:txBody>"),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn typing_into_a_placeholder_without_a_text_body_copies_no_layout_values() {
+        // Catches: a created text body for a placeholder carrying bodyPr or list styles, which would override what the layout supplies.
+        let (xml, _) = typed_into_shape_without_body(r#"<p:ph type="body" idx="1"/>"#);
+        assert!(
+            xml.contains("<p:ph") && xml.contains("type=\"body\""),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<p:txBody><a:bodyPr/><a:lstStyle/><a:p>"),
+            "{xml}"
+        );
+    }
+
+    #[test]
+    fn set_text_on_a_picture_is_refused() {
+        // Catches: setShapeText on a picture being accepted and dropped on save, so the typed text vanishes without an error.
+        let pic = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:pic><p:nvPicPr><p:cNvPr id="2" name="Pic"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="10000" y="20000"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic></p:spTree></p:cSld></p:sld>"#;
+        let bytes = package_with_slide(pic);
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        assert_eq!(host.slides[0].elements[0].type_, "picture");
+        let err = host
+            .set_shape_text(0, None, Some(0), "typed")
+            .expect_err("a picture cannot hold text");
+        assert!(err.starts_with("text_body_missing"), "{err}");
+        assert!(!host.is_dirty());
     }
 }

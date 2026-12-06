@@ -10,6 +10,8 @@ const STYLE = `
 .nx-cx [role=menuitem]{all:unset;box-sizing:border-box;padding:6px 12px;cursor:pointer;border-radius:var(--rs,var(--nx-radius-sm,2px));white-space:nowrap;transition:background-color var(--d1,var(--nx-dur-1,80ms)) linear}
 .nx-cx [role=menuitem]:hover:not([aria-disabled=true]),.nx-cx [role=menuitem]:focus-visible{background:var(--hov,var(--nx-hover,color-mix(in srgb,currentcolor 8%,transparent)));outline:none}
 .nx-cx [role=menuitem][aria-disabled=true]{opacity:.45;cursor:default}
+.nx-cx [role=menuitem][data-k]{display:flex;align-items:center;justify-content:space-between;gap:24px}
+.nx-cx [role=menuitem][data-k]::after{content:attr(data-k) / "";color:var(--mut,var(--nx-ink-muted,#605e5c));font-size:12px}
 .nx-cx [role=separator]{height:1px;margin:4px 2px;background:var(--bd,var(--nx-border,#e1dfdd))}
 @keyframes nx-in{from{opacity:0;transform:translateY(-4px)}}
 @media(prefers-reduced-motion:reduce){.nx-cx{animation-duration:.01ms}.nx-cx [role=menuitem]{transition-duration:.01ms}}
@@ -24,7 +26,7 @@ const deepActive = () => {
 
 /**
  * Open a context menu inside `root` (a shadow root or an element) and focus its first enabled row.
- * `items`: `{ label, run, disabled?, id? }` rows and `"-"` separators. Choosing an enabled row closes the menu,
+ * `items`: `{ label, run, disabled?, id?, shortcut? }` rows and `"-"` separators. Choosing an enabled row closes the menu,
  * returns focus to where it was (or `fallback()`) and runs `run`; a rejected `run` goes to `onError`.
  * Esc and Tab close and restore focus; a press outside, a resize and a window blur just close.
  * @returns {{ close: (restore?: boolean) => void }}
@@ -55,6 +57,11 @@ export function openMenu({ root, x, y, label, items, fallback, onError }) {
     b.setAttribute("role", "menuitem");
     b.tabIndex = -1;
     b.textContent = it.label;
+    if (it.shortcut) {
+      // Drawn by CSS (`::after`), so the row's text and accessible name stay the label; announced as a shortcut instead.
+      b.dataset.k = it.shortcut;
+      b.setAttribute("aria-keyshortcuts", it.shortcut);
+    }
     if (it.id) b.dataset.id = it.id;
     if (it.disabled) b.setAttribute("aria-disabled", "true");
     b.addEventListener("click", () => {

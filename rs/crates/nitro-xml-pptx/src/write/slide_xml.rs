@@ -27,6 +27,8 @@ use nitro_xml_opc::xml::{parse_xml_str, Attr, Document, Element, Node};
 use crate::edit::host::{EditableElement, EditableSlide};
 use crate::edit::shapes::{BulletInfoSnap, TextStyleSnap};
 
+use super::clones::CloneSources;
+
 const XML_HEADER: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>";
 
 const SHAPE_LOCALS: &[&str] = &["sp", "pic", "cxnSp", "graphicFrame", "grpSp", "contentPart"];
@@ -49,15 +51,36 @@ pub fn max_numeric_id(xml: &str) -> Result<i64, String> {
 
 /// Apply `slide` onto `xml` and return the rewritten part, including the XML declaration.
 /// Rewrite `slide` onto `xml`. `pic_rels` maps an inserted picture's element id to its `rId`.
+#[cfg(test)]
 pub fn rewrite_slide_with_pics(
     xml: &str,
     slide: &EditableSlide,
     next_id: &mut i64,
     pic_rels: &HashMap<String, String>,
 ) -> Result<String, String> {
+    rewrite_slide_with_clones(xml, slide, next_id, pic_rels, &CloneSources::default())
+}
+
+/// [`rewrite_slide_with_pics`] where pasted and duplicated shapes are written from the pristine
+/// source nodes in `clones` instead of being rebuilt from the edit model.
+pub fn rewrite_slide_with_clones(
+    xml: &str,
+    slide: &EditableSlide,
+    next_id: &mut i64,
+    pic_rels: &HashMap<String, String>,
+    clones: &CloneSources,
+) -> Result<String, String> {
     let mut doc = parse_xml_str(xml).map_err(|e| e.to_string())?;
-    rewrite_document(&mut doc, slide, next_id, pic_rels)?;
+    rewrite_document(&mut doc, slide, next_id, pic_rels, clones)?;
     Ok(format!("{XML_HEADER}{}", write_xml(&doc.root)))
+}
+
+/// Top-level shapes of a slide part in `p:spTree` order: the index space of
+/// `EditableElement::source_sp_index`.
+pub(crate) fn source_nodes(xml: &str) -> Result<Vec<Element>, String> {
+    let mut doc = parse_xml_str(xml).map_err(|e| e.to_string())?;
+    let sp_tree = sp_tree_mut(&mut doc.root).ok_or_else(|| "p:spTree missing".to_string())?;
+    Ok(split_shapes(sp_tree).1)
 }
 
 fn rewrite_document(
@@ -65,6 +88,7 @@ fn rewrite_document(
     slide: &EditableSlide,
     next_id: &mut i64,
     pic_rels: &HashMap<String, String>,
+    clones: &CloneSources,
 ) -> Result<(), String> {
     let sp_tree = sp_tree_mut(&mut doc.root).ok_or_else(|| "p:spTree missing".to_string())?;
     let (prefix, mut nodes, suffix) = split_shapes(sp_tree);
@@ -77,6 +101,23 @@ fn rewrite_document(
 
     let mut order: Vec<usize> = Vec::new();
     for el in &slide.elements {
+        // A copy keeps its source's XML verbatim, group or not; only the position is the model's.
+        if let (true, Some(origin)) = (el.clone_xml, el.clone_origin.as_ref()) {
+            let mut shape = clones
+                .node(origin)
+                .ok_or_else(|| format!("source XML of {} is not available", el.id))?;
+            if shape.local == "grpSp" {
+                move_group(&mut shape, el);
+            } else {
+                if shape.local != "graphicFrame" {
+                    ensure_own_xfrm(&mut shape);
+                }
+                apply_element(&mut shape, el)?;
+            }
+            nodes.push(shape);
+            order.push(nodes.len() - 1);
+            continue;
+        }
         if el.type_ == "group" {
             let id = *next_id;
             *next_id += 1;
@@ -111,11 +152,17 @@ fn rewrite_document(
             continue;
         }
         if let Some(idx) = el.source_sp_index {
-            if idx < nodes.len() {
-                apply_element(&mut nodes[idx], el)?;
-                order.push(idx);
-                continue;
+            // A shape with a source node is never rebuilt: that drops its verbatim XML.
+            if idx >= nodes.len() {
+                return Err(format!(
+                    "shape {} points at source node {idx}, but the slide part has {} shapes",
+                    el.id,
+                    nodes.len()
+                ));
             }
+            apply_element(&mut nodes[idx], el)?;
+            order.push(idx);
+            continue;
         }
         push_fresh(&mut nodes, &mut order, el, next_id, pic_rels)?;
     }
@@ -163,6 +210,18 @@ fn rewrite_document(
         .extend(units.into_iter().map(Node::Element));
     sp_tree.children.extend(suffix);
     Ok(())
+}
+
+/// Point a cloned `p:grpSp` at the model's position; its children stay as authored.
+fn move_group(group: &mut Element, el: &EditableElement) {
+    let emu = EMU_PER_PIXEL as f64;
+    let x = resolve_xfrm_emu(el.x, el.x_emu, emu);
+    let y = resolve_xfrm_emu(el.y, el.y_emu, emu);
+    if let Some(xfrm) = child_mut(group, "grpSpPr", ns::P).and_then(|p| child_mut(p, "xfrm", ns::A))
+    {
+        set_axis(xfrm, "off", "x", x);
+        set_axis(xfrm, "off", "y", y);
+    }
 }
 
 fn index_source_nodes(el: &EditableElement, nodes_len: usize, map: &mut HashMap<String, usize>) {
@@ -313,6 +372,10 @@ fn is_shape(el: &Element) -> bool {
 }
 
 fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
+    // First-paragraph properties as authored in the node: only what the model changed is written,
+    // so an untouched `a:pPr` keeps its children, order and values.
+    let para_before = ParaProps::of_node(shape);
+    let segments_before = node_segments(shape);
     apply_xfrm(shape, el);
     if let Some(mode) = el.fill_mode.as_deref() {
         apply_fill(shape, mode, el.fill_color.as_deref());
@@ -367,9 +430,19 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
             }
         }
     }
-    apply_paragraph_align(shape, el);
-    apply_paragraph_bullet(shape, el);
-    apply_paragraph_metrics(shape, el);
+    if !el.text_painted {
+        apply_run_styles(shape, el, &segments_before);
+    }
+    let now = ParaProps::of_segments(&el.text_segments);
+    if now.align != para_before.align {
+        apply_paragraph_align(shape, el);
+    }
+    if now.bullet != para_before.bullet {
+        apply_paragraph_bullet(shape, el);
+    }
+    if now.indent != para_before.indent || now.spacing != para_before.spacing {
+        apply_paragraph_metrics(shape, el);
+    }
     apply_table(shape, el);
     Ok(())
 }
@@ -486,6 +559,139 @@ fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash
     sp_pr.children.push(Node::Element(ln));
 }
 
+fn node_segments(shape: &Element) -> Vec<crate::edit::shapes::TextSegmentSnap> {
+    child_ref(shape, "txBody", ns::P)
+        .map(|tx| crate::edit::text::parse_editor_text(tx).segments)
+        .unwrap_or_default()
+}
+
+fn segment_style(seg: &crate::edit::shapes::TextSegmentSnap) -> TextStyleSnap {
+    TextStyleSnap {
+        bold: seg.bold,
+        italic: seg.italic,
+        font_size: seg.font_size,
+        color: seg.color.clone(),
+        underline: Some(seg.underline),
+        strike: Some(seg.strike),
+        double_strike: Some(seg.double_strike),
+        small_caps: Some(seg.small_caps),
+        all_caps: Some(seg.all_caps),
+        baseline: seg.baseline,
+        typeface: seg.typeface.clone(),
+        ..TextStyleSnap::default()
+    }
+}
+
+/// Per-run style edits (`setShapeRunStyle`): a segment whose style differs from what the node
+/// had when the shape was opened or copied is written onto that run's `a:rPr` in place. Runs the
+/// edit did not touch keep their bytes. Skipped when the run structure no longer lines up with
+/// the model (a text edit that added or removed runs), where the text writer has already copied
+/// the neighbouring run's properties.
+fn apply_run_styles(
+    shape: &mut Element,
+    el: &EditableElement,
+    before: &[crate::edit::shapes::TextSegmentSnap],
+) {
+    let segs = &el.text_segments;
+    if before.len() != segs.len() {
+        return;
+    }
+    let changed: Vec<usize> = (0..segs.len())
+        .filter(|&i| {
+            !segs[i].is_paragraph_break
+                && !segs[i].is_line_break
+                && segment_style(&segs[i]) != segment_style(&before[i])
+        })
+        .collect();
+    if changed.is_empty() {
+        return;
+    }
+    let after = node_segments(shape);
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    // Segment order: paragraphs separated by a break segment, one segment per run (or one
+    // placeholder for a paragraph without runs).
+    let mut slots: Vec<Option<(usize, usize)>> = Vec::new();
+    let mut para = 0usize;
+    for (ci, child) in tx.children.iter().enumerate() {
+        let Node::Element(p) = child else { continue };
+        if !is_a(p, "p") {
+            continue;
+        }
+        if para > 0 {
+            slots.push(None);
+        }
+        para += 1;
+        let runs: Vec<usize> = p
+            .children
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| matches!(n, Node::Element(r) if matches!(r.local.as_str(), "r" | "fld" | "br") && r.ns.as_deref() == Some(ns::A)))
+            .map(|(ri, _)| ri)
+            .collect();
+        if runs.is_empty() {
+            slots.push(None);
+        }
+        slots.extend(runs.into_iter().map(|ri| Some((ci, ri))));
+    }
+    if slots.len() != segs.len() || after.len() != segs.len() {
+        return;
+    }
+    for i in changed {
+        let Some((ci, ri)) = slots[i] else { continue };
+        if let Node::Element(p) = &mut tx.children[ci] {
+            if let Node::Element(run) = &mut p.children[ri] {
+                if run.local != "br" {
+                    upsert_rpr(
+                        run,
+                        &segment_style(&segs[i]),
+                        Some(&segment_style(&before[i])),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The first-paragraph properties the writer can change, as the editor model carries them.
+struct ParaProps {
+    align: Option<String>,
+    bullet: Option<BulletInfoSnap>,
+    indent: Option<i64>,
+    spacing: Option<i32>,
+}
+
+impl ParaProps {
+    fn of_segments(segments: &[crate::edit::shapes::TextSegmentSnap]) -> Self {
+        let first = segments
+            .iter()
+            .find(|s| !s.is_paragraph_break && !s.is_line_break);
+        Self {
+            align: segments.iter().find_map(|s| s.align.clone()),
+            bullet: segments.iter().find_map(|s| s.bullet_info.clone()),
+            indent: first.and_then(|s| s.indent_left_emu),
+            spacing: first.and_then(|s| s.line_spacing_pct),
+        }
+    }
+
+    fn of_node(shape: &Element) -> Self {
+        match child_ref(shape, "txBody", ns::P) {
+            Some(tx) => Self::of_segments(&crate::edit::text::parse_editor_text(tx).segments),
+            None => Self::of_segments(&[]),
+        }
+    }
+}
+
+/// The first paragraph's `a:pPr`, created as its first child when missing.
+fn first_ppr(shape: &mut Element) -> Option<&mut Element> {
+    let p = child_mut(shape, "txBody", ns::P).and_then(|tx| child_mut(tx, "p", ns::A))?;
+    if child_index(p, "pPr", ns::A).is_none() {
+        p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+    }
+    child_mut(p, "pPr", ns::A)
+}
+
 /// First paragraph `a:pPr/@algn`. Editor tokens (`center`) become OOXML (`ctr`).
 fn apply_paragraph_align(shape: &mut Element, el: &EditableElement) {
     let Some(align) = el.text_segments.iter().find_map(|s| s.align.as_deref()) else {
@@ -494,13 +700,9 @@ fn apply_paragraph_align(shape: &mut Element, el: &EditableElement) {
     let Some(token) = ooxml_algn_token(align) else {
         return;
     };
-    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+    let Some(p_pr) = first_ppr(shape) else {
         return;
     };
-    let Some(p) = child_mut(tx, "p", ns::A) else {
-        return;
-    };
-    let p_pr = ensure_child(p, "pPr", ns::A);
     set_attr(p_pr, "algn", token);
 }
 
@@ -510,15 +712,21 @@ fn apply_paragraph_bullet(shape: &mut Element, el: &EditableElement) {
     let Some(info) = el.text_segments.iter().find_map(|s| s.bullet_info.as_ref()) else {
         return;
     };
-    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+    let Some(p_pr) = first_ppr(shape) else {
         return;
     };
-    let Some(p) = child_mut(tx, "p", ns::A) else {
-        return;
-    };
-    let p_pr = ensure_child(p, "pPr", ns::A);
-    remove_children(p_pr, ns::A, &["buNone", "buChar", "buAutoNum"]);
-    p_pr.children.insert(0, Node::Element(bullet_marker(info)));
+    // The marker sits after buClr/buSz/buFont and before tabLst/defRPr/extLst.
+    let at = p_pr
+        .children
+        .iter()
+        .position(|c| matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::A) && matches!(e.local.as_str(), "buNone" | "buAutoNum" | "buChar" | "buBlip")))
+        .or_else(|| {
+            p_pr.children.iter().position(|c| matches!(c, Node::Element(e) if e.ns.as_deref() == Some(ns::A) && matches!(e.local.as_str(), "tabLst" | "defRPr" | "extLst")))
+        })
+        .unwrap_or(p_pr.children.len());
+    remove_children(p_pr, ns::A, &["buNone", "buChar", "buAutoNum", "buBlip"]);
+    let at = at.min(p_pr.children.len());
+    p_pr.children.insert(at, Node::Element(bullet_marker(info)));
 }
 
 /// First paragraph `marL` and `a:lnSpc/a:spcPct`. Absent fields leave the file's values alone.
@@ -532,13 +740,9 @@ fn apply_paragraph_metrics(shape: &mut Element, el: &EditableElement) {
     if indent.is_none() && spacing.is_none() {
         return;
     }
-    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+    let Some(p_pr) = first_ppr(shape) else {
         return;
     };
-    let Some(p) = child_mut(tx, "p", ns::A) else {
-        return;
-    };
-    let p_pr = ensure_child(p, "pPr", ns::A);
     if let Some(emu) = indent {
         if emu <= 0 {
             remove_attr(p_pr, "marL");
@@ -552,7 +756,8 @@ fn apply_paragraph_metrics(shape: &mut Element, el: &EditableElement) {
         set_attr(&mut spc_pct, "val", &pct.to_string());
         let mut ln = elem(ns::A, "lnSpc");
         ln.children.push(Node::Element(spc_pct));
-        p_pr.children.push(Node::Element(ln));
+        // `a:lnSpc` is the first child of `a:pPr`.
+        p_pr.children.insert(0, Node::Element(ln));
     }
 }
 
@@ -1827,14 +2032,16 @@ fn walk(el: &Element, f: &mut impl FnMut(&Element)) {
 
 fn write_xml(root: &Element) -> String {
     let mut out = String::new();
-    write_el(root, &mut out, true);
+    write_el(root, &mut out, true, &mut Vec::new());
     out
 }
 
-fn write_el(el: &Element, out: &mut String, is_root: bool) {
-    let pfx = prefix(el.ns.as_deref());
+fn write_el(el: &Element, out: &mut String, is_root: bool, scope: &mut Vec<String>) {
+    let mark = scope.len();
+    let mut decls = String::new();
+    let pfx = prefix(el.ns.as_deref(), scope, &mut decls);
     out.push('<');
-    out.push_str(pfx);
+    out.push_str(&pfx);
     out.push_str(&el.local);
     if is_root {
         out.push_str(" xmlns:a=\"");
@@ -1845,12 +2052,18 @@ fn write_el(el: &Element, out: &mut String, is_root: bool) {
         out.push_str(ns::P);
         out.push('"');
     }
-    for attr in &el.attrs {
+    let attr_prefixes: Vec<String> = el
+        .attrs
+        .iter()
+        .map(|attr| prefix(attr.ns.as_deref(), scope, &mut decls))
+        .collect();
+    out.push_str(&decls);
+    for (attr, apfx) in el.attrs.iter().zip(&attr_prefixes) {
         if attr.local.starts_with("xmlns") {
             continue;
         }
         out.push(' ');
-        out.push_str(prefix(attr.ns.as_deref()));
+        out.push_str(apfx);
         out.push_str(&attr.local);
         out.push_str("=\"");
         push_escaped(&attr.value, out, true);
@@ -1862,29 +2075,66 @@ fn write_el(el: &Element, out: &mut String, is_root: bool) {
     });
     if !has_child {
         out.push_str("/>");
+        scope.truncate(mark);
         return;
     }
     out.push('>');
     for child in &el.children {
         match child {
             Node::Text(t) => push_escaped(t, out, false),
-            Node::Element(e) => write_el(e, out, false),
+            Node::Element(e) => write_el(e, out, false, scope),
         }
     }
     out.push_str("</");
-    out.push_str(pfx);
+    out.push_str(&pfx);
     out.push_str(&el.local);
     out.push('>');
+    scope.truncate(mark);
 }
 
-fn prefix(uri: Option<&str>) -> &'static str {
-    match uri {
-        Some(ns::P) => "p:",
-        Some(ns::A) => "a:",
-        Some(ns::R) => "r:",
-        Some(ns::MC) => "mc:",
+/// Prefix (with its colon) for a namespace. The slide root declares `a`, `r` and `p`; any other
+/// namespace (`a16:creationId`, `p14:`, `a14:` extension content) is declared on the first element
+/// that uses it, so a verbatim copy of a shape keeps its extension elements in their namespace.
+fn prefix(uri: Option<&str>, scope: &mut Vec<String>, decls: &mut String) -> String {
+    let uri = match uri {
+        None => return String::new(),
+        Some(ns::P) => return "p:".into(),
+        Some(ns::A) => return "a:".into(),
+        Some(ns::R) => return "r:".into(),
+        Some("http://www.w3.org/XML/1998/namespace") => return "xml:".into(),
+        Some(uri) => uri,
+    };
+    let name = match uri {
+        ns::MC => "mc",
+        "http://schemas.microsoft.com/office/drawing/2014/main" => "a16",
+        "http://schemas.microsoft.com/office/drawing/2010/main" => "a14",
+        "http://schemas.microsoft.com/office/drawing/2012/main" => "a15",
+        "http://schemas.microsoft.com/office/powerpoint/2010/main" => "p14",
+        "http://schemas.microsoft.com/office/powerpoint/2012/main" => "p15",
+        "http://schemas.microsoft.com/office/powerpoint/2015/main" => "p153",
+        "http://schemas.microsoft.com/office/powerpoint/2017/10/main" => "p1710",
+        "http://schemas.microsoft.com/office/drawing/2018/sketchyshapes" => "ask",
+        "http://schemas.openxmlformats.org/drawingml/2006/diagram" => "dgm",
+        "http://schemas.openxmlformats.org/drawingml/2006/chart" => "c",
+        "http://schemas.openxmlformats.org/drawingml/2006/picture" => "pic",
+        "urn:schemas-microsoft-com:vml" => "v",
+        "urn:schemas-microsoft-com:office:office" => "o",
         _ => "",
+    };
+    let name = if name.is_empty() {
+        // FNV-1a keeps the generated prefix stable for a given uri.
+        let hash = uri.bytes().fold(0x811c_9dc5u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
+        format!("n{:06x}", hash & 0x00ff_ffff)
+    } else {
+        name.to_owned()
+    };
+    if !scope.contains(&name) {
+        decls.push_str(&format!(" xmlns:{name}=\"{uri}\""));
+        scope.push(name.clone());
     }
+    format!("{name}:")
 }
 
 fn push_escaped(text: &str, out: &mut String, attr: bool) {

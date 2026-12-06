@@ -294,7 +294,8 @@ export function patch(WorkerDocument) {
       const r = await origSa.call(this, op, arg);
       // Undo/redo rewrite cells behind the sticky `_nxPainted` grid (set by an earlier applyEdit
       // mut-frame); without this the next tick short-circuits and the old values stay on screen.
-      if (op === "cmd" && /^edit\./.test(arg)) this._nxPainted = 0;
+      // Insert Chart adds a drawing behind the same sticky grid.
+      if (op === "cmd" && /^(edit\.|insert\.chart-)/.test(arg)) this._nxPainted = 0;
       return r;
     }
     const result = await mutFrameAndPaint(this, {

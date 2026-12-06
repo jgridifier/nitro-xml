@@ -88,11 +88,20 @@ pub fn paint<I: StringIntern>(
     workbook: &WorkbookSlice,
     sheet: &ActiveWorksheet,
     metrics: &GridMetrics,
+    selected_chart: Option<&str>,
 ) {
     if sheet.drawings.is_empty() {
         return;
     }
-    paint_drawings_body(buf, intern, measures, workbook, sheet, metrics);
+    paint_drawings_body(
+        buf,
+        intern,
+        measures,
+        workbook,
+        sheet,
+        metrics,
+        selected_chart,
+    );
 }
 
 #[inline(never)]
@@ -103,6 +112,7 @@ fn paint_drawings_body<I: StringIntern>(
     workbook: &WorkbookSlice,
     sheet: &ActiveWorksheet,
     metrics: &GridMetrics,
+    selected_chart: Option<&str>,
 ) {
     let div = intern.intern("div");
     let img_tag = intern.intern("img");
@@ -157,13 +167,20 @@ fn paint_drawings_body<I: StringIntern>(
             }
             DrawingObject::Chart {
                 chart_xml,
+                part_name,
                 name,
                 axis_font_size_pt,
                 legend_font_size_pt,
                 title_font_size_pt,
                 ..
             } => {
-                set_attr(buf, intern, id, "class", "xg-obj xg-chart");
+                let selected = selected_chart == Some(part_name.as_str());
+                let class = if selected {
+                    "xg-obj xg-chart xg-obj-sel"
+                } else {
+                    "xg-obj xg-chart"
+                };
+                set_attr(buf, intern, id, "class", class);
                 set_attr(buf, intern, id, "role", "img");
                 let aria = name.clone().unwrap_or_else(|| "Chart".into());
                 set_attr(buf, intern, id, "aria-label", &aria);
@@ -195,6 +212,19 @@ fn paint_drawings_body<I: StringIntern>(
                     )
                 };
                 buf.set_inner_markup(id, intern.intern(&svg));
+                if selected {
+                    // Resize grip (bottom-right); the box is moved by dragging its body.
+                    let grip = id + 20_000;
+                    buf.create_element(grip, div, id);
+                    set_attr(buf, intern, grip, "class", "xg-grip");
+                    set_attr(
+                        buf,
+                        intern,
+                        grip,
+                        "style",
+                        "right:-5px;bottom:-5px;cursor:nwse-resize",
+                    );
+                }
             }
         }
     }

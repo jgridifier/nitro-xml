@@ -145,6 +145,7 @@ export const ICONS = {
   numFmtSci: '<path d="M5 16V8h5M5 12h4"/><path class="a" d="M14 10h6M17 7v6"/>',
   numFmtDate: '<rect x="4" y="5" width="16" height="15" rx="2"/><path class="a" d="M4 10h16M8 3v4M16 3v4"/>',
   numFmtTime: '<circle cx="12" cy="12" r="8"/><path class="a" d="M12 7v5l3 2"/>',
+  chart: '<path d="M4 20h16M4 4v16"/><path class="a" d="M8 20v-7M12 20V8M16 20v-5"/>',
   condFormat: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.3h18M3 14.7h18M9 4v16"/><path class="a" d="M11.5 7.2h6M11.5 12.2h4M11.5 17.4h7"/>',
   condFormatBar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path class="a" d="M6 8h11M6 12h8M6 16h5"/>',
   condFormatScale: '<rect x="3" y="4" width="18" height="16" rx="2"/><path class="a" d="M3 9.3h18M3 14.7h18"/>',

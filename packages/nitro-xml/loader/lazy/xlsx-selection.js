@@ -1025,7 +1025,10 @@ export function attach(el) {
       if (el._readonly === false) {
         e.preventDefault();
         e.stopPropagation();
-        void clearRanges(state.ranges);
+        // A selected chart (#606) takes the key: Delete removes it, not the cells under the outline.
+        if (sr.querySelector(".xg-chart.xg-obj-sel")) {
+          el.shellAction("cmd", "chart.delete").catch((error) => el._emitError(error));
+        } else void clearRanges(state.ranges);
       }
       return;
     }

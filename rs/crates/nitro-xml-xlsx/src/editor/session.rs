@@ -12,9 +12,9 @@ use std::sync::Mutex;
 
 use crate::address::{format_address, format_range};
 use crate::edit::{
-    fill_area, register_border_commands, register_cell_commands, register_fill_commands,
-    register_merge_commands, register_replace_commands, register_shift_cells_commands,
-    register_shift_commands, register_structure_commands, XlsxHost,
+    fill_area, register_border_commands, register_cell_commands, register_chart_commands,
+    register_fill_commands, register_merge_commands, register_replace_commands,
+    register_shift_cells_commands, register_shift_commands, register_structure_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::model::CellAddress;
@@ -88,6 +88,7 @@ impl EditorSession {
         register_shift_cells_commands(&mut registry);
         register_merge_commands(&mut registry);
         register_replace_commands(&mut registry);
+        register_chart_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -198,6 +199,7 @@ impl EditorSession {
                     );
                 }
                 self.cell.cancel();
+                self.session.host.refresh_charts();
                 Ok(ChromeEffect::Applied { structure: true })
             }
             MappedCommand::Redo => {
@@ -216,6 +218,7 @@ impl EditorSession {
                     );
                 }
                 self.cell.cancel();
+                self.session.host.refresh_charts();
                 Ok(ChromeEffect::Applied { structure: true })
             }
             MappedCommand::Unmapped => Ok(ChromeEffect::Unmapped),
@@ -417,12 +420,23 @@ impl EditorSession {
                 StepMode::Apply,
             );
         }
+        // Chart caches follow the cells, including values the calculator just recomputed.
+        self.session.host.refresh_charts();
         Ok(())
     }
 }
 
 fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScope>) {
     let sheet = args.get("sheet").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    if matches!(id, "insertChart" | "setChartBox" | "deleteChart") {
+        return (
+            ChangeKind::Other,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::CHARTS_SCOPE.to_owned()],
+            }],
+        );
+    }
     if structure
         || matches!(
             id,

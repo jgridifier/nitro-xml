@@ -29,6 +29,20 @@ use serde_json::Value;
 const DEFAULT_W: i32 = 800;
 const DEFAULT_H: i32 = 600;
 
+/// Pointer drag of an inserted chart (#606): move from the body, resize from the bottom-right grip.
+struct ChartDrag {
+    id: u32,
+    resize: bool,
+    start: (i32, i32),
+    /// Plane box `(x, y, w, h)` at 100% zoom when the drag began.
+    orig: (i64, i64, i64, i64),
+    /// Box the pointer has dragged it to; `None` until it moves.
+    now: Option<(i64, i64, i64, i64)>,
+}
+
+/// Square (px) at the chart's bottom-right corner that resizes instead of moves.
+const CHART_GRIP_PX: i32 = 12;
+
 /// Fill-handle drag: `src` is the selection being extended, `to` the pending extension.
 struct FillDrag {
     src: CellRange,
@@ -66,6 +80,9 @@ pub struct XlsxState {
     point_drag: bool,
     /// In-flight fill-handle drag (#fill): the source block and the area it will cover.
     fill: Option<FillDrag>,
+    /// The inserted chart (by id) drawn as selected; Delete removes it.
+    pub(crate) selected_chart: Option<u32>,
+    chart_drag: Option<ChartDrag>,
     /// Viewport-sized workbook. `None` after a search or hyperlink lookup upgrades to the full
     /// full materialise path (those need every cell, not the painted window).
     lazy: Option<FirstView>,
@@ -132,6 +149,8 @@ impl XlsxState {
                 drag: None,
                 point_drag: false,
                 fill: None,
+                selected_chart: None,
+                chart_drag: None,
                 lazy: Some(first),
                 edit: None,
                 // Apply after the host Resize so reveal uses the real stage size.
@@ -206,6 +225,7 @@ impl XlsxState {
     /// Apply an A1 selection ref to the active sheet view (paints `.xg-outline`).
     /// Returns the normalized ref string (`A1` / `A1:B2`) for shell UI parity.
     pub fn apply_selection_ref(&mut self, range_ref: &str) -> Result<String, String> {
+        self.selected_chart = None;
         let _ = self.ensure_merges_ready();
         let range = parse_range(range_ref).ok_or_else(|| format!("invalid range {range_ref}"))?;
         let sheet = self
@@ -263,11 +283,8 @@ impl XlsxState {
 
     /// Scroll so `(row, col)` is fully visible (upstream `GridView.reveal` / `scrollToReveal`).
     pub fn scroll_to_cell(&mut self, row: u32, col: u32) {
-        let Some((metrics, header, frozen_rows, frozen_cols)) = self
-            .sheets
-            .get(self.active)
-            .and_then(|s| s.as_ref())
-            .map(|sheet| {
+        let Some((metrics, header, frozen_rows, frozen_cols)) =
+            self.sheet_ref(self.active).map(|sheet| {
                 let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
                 let header = header_sizes(sheet, &metrics, metrics.last_row);
                 let (frozen_rows, frozen_cols) = sheet
@@ -401,7 +418,7 @@ impl XlsxState {
     }
 
     fn current_cell_rect(&self) -> ViewportRect {
-        let Some(sheet) = self.sheets.get(self.active).and_then(|s| s.as_ref()) else {
+        let Some(sheet) = self.sheet_ref(self.active) else {
             return default_cell_rect();
         };
         let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
@@ -468,11 +485,8 @@ impl XlsxState {
     }
 
     pub fn viewport(&self) -> GridPaintViewport {
-        let sheet = self.sheets[self.active].as_ref();
-        let (frozen_rows, frozen_cols) = sheet
-            .and_then(|s| s.view.freeze.as_ref())
-            .map(|f| (f.rows, f.cols))
-            .unwrap_or((0, 0));
+        // The edit host owns the grid once it is open (`grid_in_host`), so ask for the live sheet.
+        let (frozen_rows, frozen_cols) = self.frozen_counts();
         GridPaintViewport {
             scroll_x: self.scroll_x,
             scroll_y: self.scroll_y,
@@ -582,8 +596,16 @@ impl XlsxState {
             .active_sheet()
             .and_then(|s| s.view.selection.as_ref())
             .is_some_and(|sel| sel.ranges.len() == 1);
+        let selected_chart = self.selected_chart.and_then(|id| {
+            edit.host()
+                .charts
+                .iter()
+                .find(|c| c.id == id)
+                .map(nitro_xml_xlsx::edit::chart::InsertedChart::session_part)
+        });
         EditorPaintHints {
             stale,
+            selected_chart,
             edit: edit_overlay,
             fill_handle: single,
             fill_preview: self
@@ -672,6 +694,13 @@ impl XlsxState {
                         return None;
                     }
                 }
+                if let Some(chart) = self.chart_hit(px, py) {
+                    self.selected_chart = Some(chart.id);
+                    self.chart_drag = Some(chart);
+                    self.drag = None;
+                    return self.selection_text();
+                }
+                self.selected_chart = None;
                 if let Some(src) = self.fill_handle_at(px, py) {
                     self.fill = Some(FillDrag { src, to: None });
                     self.drag = None;
@@ -699,6 +728,9 @@ impl XlsxState {
                 self.drag = Some((at.row, at.col));
                 self.commit_selection(at, mods & MOD_SHIFT != 0)
             }
+            1 if self.chart_drag.is_some() => self.chart_move(px, py),
+            2 if self.chart_drag.is_some() => self.chart_finish(),
+            3 if self.chart_drag.is_some() => self.chart_cancel(),
             1 if self.point_drag => {
                 if let Some(at) = self.clamped_cell_at(px, py) {
                     if let Some(edit) = self.edit.as_mut() {
@@ -742,6 +774,112 @@ impl XlsxState {
             }
             _ => None,
         }
+    }
+
+    /// Inserted chart under `(px, py)` of the active sheet, topmost first. Sheets with frozen panes
+    /// are not hit-tested: their drawings sit on a scrolled plane this does not model.
+    fn chart_hit(&self, px: i32, py: i32) -> Option<ChartDrag> {
+        let host = self.edit.as_ref()?.host();
+        if host.charts.is_empty() {
+            return None;
+        }
+        let sheet = self.active_sheet()?;
+        let metrics = grid_metrics(sheet, self.zoom_pct, self.headings);
+        let input = grid_hit_input(
+            &metrics,
+            sheet,
+            self.scroll_x,
+            self.scroll_y,
+            self.viewport_w,
+            self.viewport_h,
+        );
+        if input.frozen_rows > 0 || input.frozen_cols > 0 {
+            return None;
+        }
+        if px < input.header_w || py < input.header_h {
+            return None;
+        }
+        let sheet_id = sheet.sheet_id;
+        for chart in host.charts.iter().rev().filter(|c| c.sheet_id == sheet_id) {
+            let b = nitro_xml_xlsx::view::anchors::anchor_to_pixel_box(&chart.anchor, &metrics);
+            let vx = input.header_w + b.x - self.scroll_x.max(0);
+            let vy = input.header_h + b.y - self.scroll_y.max(0);
+            if px >= vx && px < vx + b.w && py >= vy && py < vy + b.h {
+                return Some(ChartDrag {
+                    id: chart.id,
+                    resize: px >= vx + b.w - CHART_GRIP_PX && py >= vy + b.h - CHART_GRIP_PX,
+                    start: (px, py),
+                    orig: host.chart_box_px(chart)?,
+                    now: None,
+                });
+            }
+        }
+        None
+    }
+
+    /// Live preview: the drawing follows the pointer; the model changes only on release.
+    fn chart_move(&mut self, px: i32, py: i32) -> Option<String> {
+        let zoom = self.zoom_pct.unwrap_or(100.0).max(1.0);
+        let (id, resize, start, (x, y, w, h)) = {
+            let d = self.chart_drag.as_ref()?;
+            (d.id, d.resize, d.start, d.orig)
+        };
+        let dx = (f64::from(px - start.0) * 100.0 / zoom).round() as i64;
+        let dy = (f64::from(py - start.1) * 100.0 / zoom).round() as i64;
+        if dx == 0 && dy == 0 && self.chart_drag.as_ref()?.now.is_none() {
+            return None;
+        }
+        let next = if resize {
+            (x, y, w + dx, h + dy)
+        } else {
+            ((x + dx).max(0), (y + dy).max(0), w, h)
+        };
+        let active = self.active;
+        let sheet = self.sheet_mut(active)?;
+        let anchor =
+            nitro_xml_xlsx::edit::chart::anchor_for_box(sheet, next.0, next.1, next.2, next.3);
+        let part = format!("{}{id}", nitro_xml_xlsx::edit::chart::SESSION_PART_PREFIX);
+        for d in &mut sheet.drawings {
+            if let nitro_xml_xlsx::model::DrawingObject::Chart {
+                part_name,
+                anchor: a,
+                ..
+            } = d
+            {
+                if *part_name == part {
+                    *a = anchor.clone();
+                }
+            }
+        }
+        self.chart_drag.as_mut()?.now = Some(next);
+        self.selection_text()
+    }
+
+    /// Release: one `setChartBox` command (one undo step). A click without movement changes nothing.
+    fn chart_finish(&mut self) -> Option<String> {
+        let d = self.chart_drag.take()?;
+        let (x, y, w, h) = d.now?;
+        let args = serde_json::json!({
+            "command": "setChartBox", "id": d.id, "x": x, "y": y, "w": w, "h": h,
+        });
+        if self.apply_raw_edit(&args.to_string()).is_err() {
+            // The model refused: put the drawing back where the model has it.
+            self.restore_chart_preview();
+        }
+        self.selection_text()
+    }
+
+    fn chart_cancel(&mut self) -> Option<String> {
+        self.chart_drag = None;
+        self.restore_chart_preview();
+        self.selection_text()
+    }
+
+    fn restore_chart_preview(&mut self) {
+        if let Some(edit) = self.edit.as_mut() {
+            edit.host_mut().refresh_charts();
+        }
+        self.sync_drawings_from_edit();
     }
 
     /// The grid cell under `(px, py)`, or `None` over headers and blank chrome.
@@ -904,6 +1042,10 @@ impl XlsxState {
         if mods & MOD_ALT != 0 {
             return None;
         }
+        // Moving the cell cursor leaves the chart: Delete is the cell's again.
+        if Arrow::from_key(key).is_some() || key == "Home" || key == "End" {
+            self.selected_chart = None;
+        }
         let ctrl = mods & (MOD_CTRL | MOD_META) != 0;
         let shift = mods & MOD_SHIFT != 0;
         if ctrl && !shift && (key == "a" || key == "A") {
@@ -959,10 +1101,16 @@ impl XlsxState {
         }
         let active = self.active;
         let sheet = self.sheet_mut(active)?;
+        // Home is the first cell of the scrolling pane: below and right of the frozen band, as in Excel.
         let to = if end {
             last_used_cell(sheet)
         } else {
-            CellAddress { row: 0, col: 0 }
+            let (row, col) = sheet
+                .view
+                .freeze
+                .as_ref()
+                .map_or((0, 0), |f| (f.rows, f.cols));
+            CellAddress { row, col }
         };
         let next = if shift {
             let current = sheet
@@ -1070,6 +1218,20 @@ impl XlsxState {
         self.active_sheet().map_or((false, None), |s| {
             (s.view.show_formulas == Some(true), s.view.grid_color_id)
         })
+    }
+
+    /// Frozen `(rows, cols)` of the active sheet; `(0, 0)` when nothing is frozen.
+    pub fn frozen_counts(&self) -> (u32, u32) {
+        self.active_sheet()
+            .and_then(|s| s.view.freeze.as_ref())
+            .map_or((0, 0), |f| (f.rows, f.cols))
+    }
+
+    /// The active sheet has frozen rows or columns.
+    pub fn active_view_frozen(&self) -> bool {
+        self.active_sheet()
+            .and_then(|s| s.view.freeze.as_ref())
+            .is_some_and(|f| f.rows > 0 || f.cols > 0)
     }
 
     fn active_sheet(&self) -> Option<&ActiveWorksheet> {

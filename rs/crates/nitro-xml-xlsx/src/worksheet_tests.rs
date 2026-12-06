@@ -73,6 +73,30 @@ fn hidden_column_and_freeze_in_view_dump() {
 }
 
 #[test]
+fn only_frozen_panes_freeze_and_a_row_only_split_has_no_columns() {
+    // Catches: a movable split (state="split") treated as a freeze, or a ySplit-only pane reading back
+    // with a phantom frozen column.
+    let view_of = |pane: &str| {
+        let xml = format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView>{pane}</sheetView></sheetViews></worksheet>"#
+        );
+        let doc = parse_xml_str(&xml).expect("xml");
+        let views = doc.root.children.iter().find_map(|n| match n {
+            nitro_xml_opc::xml::Node::Element(e) if e.local == "sheetViews" => Some(e),
+            _ => None,
+        });
+        read_sheet_view(views)
+    };
+    assert_eq!(
+        view_of(r#"<pane xSplit="2400" ySplit="1200" state="split"/>"#).freeze,
+        None
+    );
+    let row_only = view_of(r#"<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>"#);
+    let freeze = row_only.freeze.expect("frozen");
+    assert_eq!((freeze.rows, freeze.cols), (1, 0));
+}
+
+#[test]
 fn catches_max_depth_worksheet_shell_open_and_paint() {
     // Catches: a worksheet sibling tree at MAX_XML_DEPTH blowing Drop/Clone/paint on open.
     use crate::model::DumpCellValue;

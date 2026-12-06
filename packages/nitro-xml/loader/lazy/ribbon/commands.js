@@ -298,6 +298,25 @@ const view = (format, edit) => [
       : {}),
   },
   ...(format === "docx" ? [nav("Page")] : format === "pptx" ? [nav("Slide")] : []),
+  // Excel's View > Window > Freeze Panes. The first entry flips to Unfreeze Panes while the sheet is frozen
+  // (ribbon/index.js, from the active tab's data-vz); a read-only viewer has no ribbon, so it cannot change panes.
+  ...(format === "xlsx" && edit
+    ? [
+        {
+          g: "Window",
+          big: [
+            {
+              ...menu("freeze", "Freeze Panes", [
+                it("view.freeze-panes", "freeze", "Freeze Panes", "Keep the rows above and the columns left of the selected cell visible while you scroll"),
+                it("view.freeze-top-row", "freeze", "Freeze Top Row", "Keep the top row visible while you scroll"),
+                it("view.freeze-first-column", "freeze", "Freeze First Column", "Keep the first column visible while you scroll"),
+              ]),
+              freeze: 1,
+            },
+          ],
+        },
+      ]
+    : []),
 ];
 
 /** Number formats the engine really applies (`home.format-*`). */
@@ -318,6 +337,18 @@ export const QAT = [
   it("file.save", "save", "Save", "Save (Ctrl+S): download the edited file"),
   it("edit.undo", "undo", "Undo", "Undo (Ctrl+Z)"),
   it("edit.redo", "redo", "Redo", "Redo (Ctrl+Y)"),
+];
+
+/** Insert Chart gallery: clustered column and bar, line, pie over the selected range (#606). */
+export const CHART_TYPES = [
+  it("insert.chart-column", "chart", "Column", "Clustered column chart of the selected range"),
+  it("insert.chart-bar", "chart", "Bar", "Clustered bar chart of the selected range"),
+  it("insert.chart-line", "chart", "Line", "Line chart of the selected range"),
+  it("insert.chart-pie", "chart", "Pie", "Pie chart of the selected range"),
+];
+
+const XLSX_INSERT = [
+  { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: CHART_TYPES }] },
 ];
 
 /** Conditional Formatting presets (`home.cf-*`): each writes a real `cfRule` over the selection. */
@@ -528,7 +559,7 @@ export function tabsFor(format, unit, edit) {
   }
   const tabs =
     format === "xlsx" && edit
-      ? { Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]] }
+      ? { Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]], Insert: XLSX_INSERT }
       : format === "pptx" && edit
         ? {
             Home: [editorClip, pptxSlides, pptxFont, pptxParagraph, drawing, arrange, find],

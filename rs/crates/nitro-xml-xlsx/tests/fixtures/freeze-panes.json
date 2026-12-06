@@ -1,0 +1,7 @@
+[
+  {"command":"view.freeze-top-row","row":0,"col":0,"rows":1,"cols":0,"pane":"bottomLeft","topLeft":"A2"},
+  {"command":"view.freeze-first-column","row":8,"col":9,"rows":0,"cols":1,"pane":"topRight","topLeft":"B1"},
+  {"command":"view.freeze-panes","row":2,"col":3,"rows":2,"cols":3,"pane":"bottomRight","topLeft":"D3"},
+  {"command":"view.unfreeze-panes","row":2,"col":3,"rows":0,"cols":0},
+  {"command":"view.freeze-panes","row":0,"col":0,"rows":0,"cols":0}
+]

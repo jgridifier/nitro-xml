@@ -110,6 +110,9 @@
       ]
     },
     "xlsx": {
+      "Insert": [
+        "ribbon-command-insert-chart"
+      ],
       "Home": [
         "ribbon-command-home.cut",
         "ribbon-command-copy",

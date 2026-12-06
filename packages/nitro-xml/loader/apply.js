@@ -12,6 +12,7 @@ SetText: 8,
 SetStyle: 9,
 SetInnerMarkup: 10,
 PlaceBox: 11,
+Overlay: 12,
 });
 export function applyCommandBuffer(bytes, target) {
 const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -19,7 +20,9 @@ const nodes = target.nodes || (target.nodes = new Map());
 const images = target.images || (target.images = new Map());
 const ctx = target.canvas || null;
 const root = target.root || null;
-if (root) { root.replaceChildren(); nodes.clear(); }
+// A frame led by Overlay repaints only what follows it (selection, headers); the grid already on the page stays.
+const part = bytes[0] === Op.Overlay;
+if (root && !part) { root.replaceChildren(); nodes.clear(); nodes.ov = null; }
 let i = 0;
 let ops = 0;
 const need = (n) => i + n <= bytes.byteLength;
@@ -100,6 +103,7 @@ if (typeof document !== "undefined") {
 const tagName = target.resolve(tagId) || "div";
 const el = tagName==="svg"?document.createElementNS("http://www.w3.org/2000/svg",tagName):document.createElement(tagName);
 nodes.set(id, el);
+if (nodes.ov) nodes.ov.push(id);
 const parent = parentId === 0 ? root : nodes.get(parentId);
 if (parent) parent.appendChild(el);
 }
@@ -181,6 +185,16 @@ while (tpl.firstChild) parent.appendChild(tpl.firstChild);
 ops++;
 break;
 }
+case Op.Overlay: {
+for (const id of nodes.ov || []) {
+const n = nodes.get(id);
+if (n) n.remove();
+nodes.delete(id);
+}
+nodes.ov = [];
+ops++;
+break;
+}
 case Op.PlaceBox: {
 if (!need(20)) return { ops, error: "truncated PlaceBox" };
 const id = view.getUint32(i, true);
@@ -204,7 +218,7 @@ default:
 return { ops, error: `unknown opcode ${tag}` };
 }
 }
-return { ops };
+return { ops, part };
 }
 export function cssColor(argb) {
 const a = ((argb >>> 24) & 0xff) / 255;

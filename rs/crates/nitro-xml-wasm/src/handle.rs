@@ -1045,6 +1045,26 @@ impl Handle {
             return self.docx_sel_replace_op(arg);
         }
         if op == "ui" || op.is_empty() {
+            // `arg` "f" / "b": a JS frame took over the ribbon / handed it back (see `ShellState::frame_chrome`).
+            let frame = match arg {
+                "f" => Some(true),
+                "b" => Some(false),
+                _ => None,
+            };
+            if frame == Some(self.shell.frame_chrome) {
+                // Already in that mode: nothing to rebuild or resend.
+                return Ok("{}".into());
+            }
+            if let Some(on) = frame {
+                self.shell.frame_chrome = on;
+                // Only an xlsx editor's chrome differs between the two (see `chrome_rest_html`).
+                if self.xlsx.is_some() {
+                    self.shell.touch_chrome_rest();
+                    self.last_chrome_html = None;
+                    self.last_chrome_rest = None;
+                    self.last_formula_html = None;
+                }
+            }
             self.refresh_formula_bar();
             let ui = ShellUi::to_json(&self.shell, &self.editor);
             let mut out = serde_json::Map::new();
@@ -1381,6 +1401,9 @@ impl Handle {
     /// Take the current frame's command bytes (loader applies them in one pass).
     #[wasm_bindgen(js_name = takeFrameCommands)]
     pub fn take_frame_commands(&mut self) -> Vec<u8> {
+        if let Some(xlsx) = self.xlsx.as_mut() {
+            xlsx.frame_taken();
+        }
         self.commands.take()
     }
 

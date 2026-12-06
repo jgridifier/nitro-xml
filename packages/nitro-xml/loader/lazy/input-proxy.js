@@ -140,7 +140,12 @@ export function attach(el) {
   // Excel: double-clicking a cell edits it in place with the caret after the existing text (the second
   // click only re-selects the cell, so it must not replace the content). Same path as F2.
   if (el.localName === "nitro-xlsx") {
+    // Opt-in test trace (window.__nxTraceOn): which dblclick steps ran. A no-op otherwise.
+    const tr = (k, d) => {
+      if (window.__nxTraceOn) (window.__nxTrace ||= []).push({ k, t: Math.round(performance.now()), ...d });
+    };
     listen(v, "dblclick", (e) => {
+      tr("loader.dblclick", { editable: editable(), button: e.button, detail: e.detail });
       if (!editable() || e.button !== 0) return;
       // Cells sit under the pointer-transparent grid layer, so hit-test by point (headers are not cells).
       const onCell = sr.elementsFromPoint(e.clientX, e.clientY).some((n) => n.classList.contains("xg-c") || n.classList.contains("xg-tx"));
@@ -149,12 +154,15 @@ export function attach(el) {
       // order, or F2 can open the previously selected cell (an empty editor in WebKit).
       const plain = !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey;
       const inEditor = plain && sr.elementsFromPoint(e.clientX, e.clientY).some((n) => n.classList.contains("xg-edit"));
+      tr("loader.dblclick.hit", { onCell, plain, inEditor });
       if (onCell) void enqueue(async () => {
         if (el._nxSel) {
           await el._nxSel.settled();
-          if (plain && !inEditor) await el._nxSel.selectCellAt(e.clientX, e.clientY);
+          tr("loader.settled", {});
+          if (plain && !inEditor) tr("loader.selectCellAt", { ok: await el._nxSel.selectCellAt(e.clientX, e.clientY) });
         }
-        await key("F2");
+        const r = await key("F2");
+        tr("loader.F2", { handled: !!(r && r.handled), editorMounted: !!sr.querySelector(".xg-edit") });
         el._tick();
       });
     });

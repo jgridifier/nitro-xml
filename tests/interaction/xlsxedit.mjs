@@ -70,12 +70,34 @@ const editorText = (page) => inEl(page, 'xlsx', (el, sr) => [...sr.querySelector
  */
 const waitEditing = (page, want) => until(page, async () => (await editorText(page)) === want, 5000);
 
+/** Opt-in event trace for the double-click checks: raw pointer/mouse events, the editor mounting, focus moves, and the loader's own steps (window.__nxTrace). */
+const traceOn = (page) =>
+	inEl(page, 'xlsx', (el, sr) => {
+		window.__nxTraceOn = true;
+		window.__nxTrace = [];
+		if (window.__nxTraceInstalled) return;
+		window.__nxTraceInstalled = true;
+		const t = (k, d) => window.__nxTrace.push({ k, t: Math.round(performance.now()), nm: sr.querySelector('.xfb-name')?.textContent?.trim() ?? '', ...d });
+		const desc = (n) => (n && n.tagName ? `${n.tagName.toLowerCase()}.${String(n.className || '').split(' ').join('.')}` : String(n));
+		for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick']) {
+			const f = (e) => t(`dom.${type}`, { detail: e.detail, pt: e.pointerType, b: e.button, tg: desc(e.composedPath()[0]) });
+			sr.addEventListener(type, f, true);
+		}
+		for (const type of ['focusin', 'focusout']) sr.addEventListener(type, (e) => t(`dom.${type}`, { tg: desc(e.composedPath()[0]) }), true);
+		let n = 0;
+		new MutationObserver(() => { const m = sr.querySelectorAll('.xg-edit').length; if (m !== n) { n = m; t('dom.edit', { editors: m }); } }).observe(sr, { childList: true, subtree: true });
+	});
+const traceDump = async (page) => {
+	const tr = await page.evaluate(() => window.__nxTrace || []);
+	return ' trace=' + tr.slice(0, 80).map((e) => { const { k, t, ...r } = e; return `${t} ${k} ${JSON.stringify(r)}`; }).join(' | ');
+};
 /** Why a double-click did not open the editor on the clicked cell: the engine's selection and what the editor holds instead. */
 const dblclickWhy = async (page, label, want) => {
+	const trace = await traceDump(page);
 	const shown = await editorText(page);
 	const sel = await selection(page);
 	return `double-click did not open the in-cell editor on "${label}": editor shows "${shown}" (want "${want}"), engine selection ${sel}, ` +
-		(shown === '' ? 'no editor is open' : 'the editor opened on a different cell than the one double-clicked');
+		(shown === '' ? 'no editor is open' : 'the editor opened on a different cell than the one double-clicked') + trace;
 };
 /** The first keystroke mounts the formula bar and shifts the grid; prime it, then return the settled geometry. */
 async function settledGrid(page) {
@@ -562,6 +584,7 @@ const CHECKS = [
 			const g = await settledGrid(page);
 			const c = at(g, 0, 1);
 			const orig = (await text(page, c)).split('|')[0];
+			await traceOn(page);
 			await page.mouse.dblclick(c.x, c.y);
 			if (!(await waitEditing(page, orig))) return dblclickWhy(page, orig, orig);
 			await page.keyboard.type('Z');
@@ -570,6 +593,7 @@ const CHECKS = [
 			// Escape cancels the in-place edit and keeps the original.
 			const d = at(g, 0, 2);
 			const origD = await text(page, d);
+			await traceOn(page);
 			await page.mouse.dblclick(d.x, d.y);
 			if (!(await waitEditing(page, origD.split('|')[0]))) return dblclickWhy(page, origD, origD.split('|')[0]);
 			await page.keyboard.type('QQ');

@@ -811,6 +811,7 @@ export function attach(el) {
   v.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || !el.document) return;
     wrapDoc(el.document);
+    if (window.__nxTraceOn) (window.__nxTrace ||= []).push({ k: "loader.pointerdown", t: Math.round(performance.now()), editorOpen: editorOpen(), mounted: gridEditorMounted(), opens: state.opensInFlight, commits: state.commitsInFlight });
     if (editorOpen()) return;
     // Drawing objects and overlay widgets (the validation ▾ and its list) take their own clicks.
     if (e.target && e.target.closest && e.target.closest(".xg-obj,[data-nx-ui]")) return;

@@ -9,23 +9,30 @@
 //! Moved with the cells: values, formulas, styles and merges that lie wholly inside the band. Formulas anywhere
 //! (every sheet, defined names, hyperlink locations) follow a reference that lies wholly inside the band.
 //!
+//! Conditional formats and data validations follow the cells like Excel's: the part of each area inside the band
+//! moves (an area partly inside is split in two or three), the part deleted is gone and a rule left with no area is
+//! removed. The model is updated here; the carried `sqref`s and formulas are rewritten at save from the band shift
+//! recorded on the host (see [`super::shift::BandedShift`]), so both use the same function ([`super::shift::shift_range_banded`]).
+//!
 //! Refused, with a message naming the object (see [`refuse_objects`]): a shift whose moved cells or the cells it
-//! pushes reach a table, the autofilter, a conditional format, a data validation, a hyperlink, a comment, a drawing,
-//! or a defined name / print area that straddles the band. Those are copied from the source part on save, so moving
-//! cells under them would leave the file out of step with its cells.
+//! pushes reach a table, the autofilter, a hyperlink, a comment, a drawing, or a defined name / print area that
+//! straddles the band. Those are copied from the source part on save, so moving cells under them would leave the
+//! file out of step with its cells.
 
 use std::collections::HashSet;
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 
 use crate::address::{parse_range, MAX_COL, MAX_ROW};
-use crate::model::{ActiveWorksheet, CellRange, DumpCell};
+use crate::model::{
+    ActiveWorksheet, CellRange, ConditionalFormat, ConditionalRule, DataValidation, DumpCell,
+};
 
-use super::host::XlsxHost;
+use super::host::{AxisShiftRecord, CfShiftEntry, XlsxHost};
 use super::shift::{
     arg_u32, blank_styled, cell_blocks_insert, formula_straddles, host_mut, point_in_range,
-    pushed_off, ranges_intersect, rewrite_formulas_in, sheet_err, shift_index, shift_range, Axis,
-    AxisShift, ShiftSpec,
+    pushed_off, ranges_intersect, rewrite_formulas_in, sheet_err, shift_formula_in, shift_index,
+    shift_range, shift_range_banded, Axis, AxisShift, BandedShift, ShiftSpec,
 };
 
 /// Which way the neighbouring cells move.
@@ -198,32 +205,6 @@ fn refuse_objects(
             return Err(no(format!("a {}", c.describe())));
         }
     }
-    if let Some(cf) = sheet
-        .conditional_formats
-        .iter()
-        .find(|cf| cf.ranges.iter().any(|r| ranges_intersect(r, area)))
-    {
-        let at = cf
-            .ranges
-            .iter()
-            .map(crate::address::format_range)
-            .collect::<Vec<_>>()
-            .join(" ");
-        return Err(no(format!("a conditional format ({at})")));
-    }
-    if let Some(dv) = sheet
-        .data_validations
-        .iter()
-        .find(|dv| dv.ranges.iter().any(|r| ranges_intersect(r, area)))
-    {
-        let at = dv
-            .ranges
-            .iter()
-            .map(crate::address::format_range)
-            .collect::<Vec<_>>()
-            .join(" ");
-        return Err(no(format!("a data validation ({at})")));
-    }
     if let Some(link) = sheet
         .hyperlinks
         .iter()
@@ -271,6 +252,175 @@ fn refuse_objects(
         }
     }
     Ok(())
+}
+
+/// The most areas one rule may be split into before the shift is refused instead.
+const MAX_SPLIT_AREAS: usize = 64;
+
+fn refuse_code(code: &'static str, message: &str) -> EditError {
+    EditError::refused(code, message)
+}
+
+/// A sheet's conditional formats and data validations after the shift.
+struct Moved {
+    sheet: usize,
+    conditional_formats: Vec<ConditionalFormat>,
+    data_validations: Vec<DataValidation>,
+}
+
+fn move_areas(ranges: &[CellRange], banded: &BandedShift) -> Result<Vec<CellRange>, EditError> {
+    let moved: Vec<CellRange> = ranges
+        .iter()
+        .flat_map(|r| shift_range_banded(r, banded))
+        .collect();
+    if moved.len() > MAX_SPLIT_AREAS {
+        return Err(refuse_code(
+            "shift_cells_split_too_far",
+            "You can't do that here: it would split a conditional format or data validation into too many areas.",
+        ));
+    }
+    Ok(moved)
+}
+
+/// A rule's formulas after the shift; a `cfvo` formula threshold (kept as an attribute in the carried part, which a
+/// cell shift does not rewrite) that would change refuses.
+fn move_rule(
+    rule: &ConditionalRule,
+    holder: &str,
+    spec: &ShiftSpec,
+    band: (i32, i32),
+) -> Result<ConditionalRule, EditError> {
+    let f = |text: &String| shift_formula_in(text, holder, spec, Some(band));
+    let thresholds = |list: &[crate::model::CfvoThreshold]| -> Result<(), EditError> {
+        for t in list {
+            if let (true, Some(value)) = (t.kind == "formula", t.value.as_ref()) {
+                if f(value) != *value {
+                    return Err(refuse_code(
+                        "shift_cells_cf_threshold_formula",
+                        "You can't do that here: a conditional format uses a formula for a colour scale, data bar or icon set value that refers to the cells that would move.",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    };
+    let mut next = rule.clone();
+    match &mut next {
+        ConditionalRule::CellIs { formulas, .. } => {
+            *formulas = formulas.iter().map(f).collect();
+        }
+        ConditionalRule::Expression { formula, .. } => *formula = f(formula),
+        ConditionalRule::ColorScale { thresholds: t, .. }
+        | ConditionalRule::IconSet { thresholds: t, .. } => thresholds(t)?,
+        ConditionalRule::DataBar { min, max, .. } => {
+            thresholds(std::slice::from_ref(min))?;
+            thresholds(std::slice::from_ref(max))?;
+        }
+        _ => {}
+    }
+    Ok(next)
+}
+
+/// What every sheet's conditional formats and data validations become, or the reason to refuse. Nothing is changed.
+fn moved_cf_dv(
+    host: &XlsxHost,
+    sheet_index: u32,
+    banded: &BandedShift,
+    spec: &ShiftSpec,
+) -> Result<Vec<Moved>, EditError> {
+    let band = banded
+        .band
+        .ok_or_else(|| refuse("a cell shift has a band"))?;
+    let band = (band.0 as i32, band.1 as i32);
+    let mut out = Vec::new();
+    for (index, sheet) in host.sheets.iter().enumerate() {
+        let own = index == sheet_index as usize;
+        let mut cfs = Vec::new();
+        for block in &sheet.conditional_formats {
+            let ranges = if own {
+                move_areas(&block.ranges, banded)?
+            } else {
+                block.ranges.clone()
+            };
+            if ranges != block.ranges
+                && block.rules.iter().any(|r| {
+                    matches!(
+                        r,
+                        ConditionalRule::DataBar {
+                            extension_id: Some(_),
+                            ..
+                        }
+                    )
+                })
+            {
+                return Err(refuse_code(
+                    "shift_cells_ext_conditional_format",
+                    "You can't do that here: a data bar defined in the file's extension data would not follow the cells.",
+                ));
+            }
+            if ranges.is_empty() {
+                continue;
+            }
+            let rules = block
+                .rules
+                .iter()
+                .map(|r| move_rule(r, &sheet.name, spec, band))
+                .collect::<Result<Vec<_>, _>>()?;
+            cfs.push(ConditionalFormat { ranges, rules });
+        }
+        let mut dvs = Vec::new();
+        for rule in &sheet.data_validations {
+            let ranges = if own {
+                move_areas(&rule.ranges, banded)?
+            } else {
+                rule.ranges.clone()
+            };
+            if rule.from_ext && ranges != rule.ranges {
+                return Err(refuse_code(
+                    "shift_cells_ext_validation",
+                    "You can't do that here: a data validation defined in the file's extension data would not follow the cells.",
+                ));
+            }
+            if ranges.is_empty() {
+                continue;
+            }
+            let mut next = rule.clone();
+            next.ranges = ranges;
+            for f in [&mut next.formula1, &mut next.formula2]
+                .into_iter()
+                .flatten()
+            {
+                *f = shift_formula_in(f, &sheet.name, spec, Some(band));
+            }
+            dvs.push(next);
+        }
+        let changed_cf = cfs != sheet.conditional_formats;
+        let changed_dv = dvs != sheet.data_validations;
+        if !(changed_cf || changed_dv) {
+            continue;
+        }
+        if changed_cf
+            && (host.cf_base.contains_key(&sheet.sheet_id)
+                || host.cf_ops.contains_key(&sheet.sheet_id))
+        {
+            return Err(refuse_code(
+                "shift_cells_cf_authored",
+                "You can't do that here: this sheet's conditional formats were edited in this session and would not follow the cells. Save and reopen the file first.",
+            ));
+        }
+        if !host.sheet_renames.is_empty() {
+            return Err(refuse_code(
+                "shift_cells_cfdv_after_rename",
+                "You can't do that here: a sheet was renamed in this session, so the references in conditional formats and data validations cannot be followed. Save and reopen the file first.",
+            ));
+        }
+        out.push(Moved {
+            sheet: index,
+            conditional_formats: cfs,
+            data_validations: dvs,
+        });
+    }
+    Ok(out)
 }
 
 /// Moves the band's cells; `None` from the index map means the cell was deleted.
@@ -384,6 +534,12 @@ pub fn shift_cell_block(
         at: shift.at as i32,
         count: shift.count,
     };
+    let banded = BandedShift {
+        shift,
+        band: Some(band),
+    };
+    // Everything that can refuse has run before the first change.
+    let moved = moved_cf_dv(host, sheet_index, &banded, &spec)?;
     rewrite_formulas_in(host, &spec, Some((band.0 as i32, band.1 as i32)));
     let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;
     move_cells(sheet, &shift, band);
@@ -391,6 +547,29 @@ pub fn shift_cell_block(
     if insert {
         inherit_formats(sheet, axis, line.0, n as u32, band);
     }
+    for m in moved {
+        let id = host.sheets[m.sheet].sheet_id;
+        if m.conditional_formats != host.sheets[m.sheet].conditional_formats {
+            let entry = CfShiftEntry {
+                sheet_id: id,
+                before: host.sheets[m.sheet].conditional_formats.clone(),
+                after: m.conditional_formats.clone(),
+            };
+            host.cf_shift_log.push(entry);
+            host.cf_shift_applied.push(host.cf_shift_log.len() - 1);
+        }
+        let target = &mut host.sheets[m.sheet];
+        target.conditional_formats = m.conditional_formats;
+        target.data_validations = m.data_validations;
+        host.dirty_sheets.insert(m.sheet as u32);
+    }
+    host.axis_shifts.push(AxisShiftRecord {
+        sheet: sheet_index,
+        row: axis == Axis::Row,
+        at: shift.at,
+        count: shift.count,
+        band: Some(band),
+    });
     host.dirty_sheets.insert(sheet_index);
     Ok(())
 }
@@ -590,37 +769,16 @@ mod tests {
 
     #[test]
     fn catches_shift_cells_moving_under_carried_markup_or_straddling_names() {
-        // Catches: Insert/Delete Cells leaving a conditional format, data validation, hyperlink, comment, drawing or defined name (print area) behind that no longer matches its cells.
+        // Catches: Insert/Delete Cells leaving a hyperlink, comment, drawing or defined name (print area) behind that no longer matches its cells.
         use crate::model::{
-            CellAddress, ConditionalFormat, DataValidation, DefinedName, DrawingAnchor,
-            DrawingMarker, DrawingObject, HyperlinkInfo,
+            CellAddress, DefinedName, DrawingAnchor, DrawingMarker, DrawingObject, HyperlinkInfo,
         };
         let rng = |t: &str| parse_range(t).expect("range");
         let base = || host_with(&[("A1", "1")]);
-        let mut h = base();
-        h.sheet_mut(0)
-            .expect("s")
-            .conditional_formats
-            .push(ConditionalFormat {
-                ranges: vec![rng("B5:B9")],
-                rules: vec![],
-            });
         assert!(
-            refused(&mut h, 0, "B2", CellShift::Down, true).contains("conditional format (B5:B9)")
+            shift_cell_block(&mut base(), 0, &rng("C2"), CellShift::Down, true).is_ok(),
+            "an unrelated column is free"
         );
-        assert!(
-            shift_cell_block(&mut h, 0, &rng("C2"), CellShift::Down, true).is_ok(),
-            "another column is free"
-        );
-        let mut h = base();
-        h.sheet_mut(0)
-            .expect("s")
-            .data_validations
-            .push(DataValidation {
-                ranges: vec![rng("B5:B9")],
-                ..Default::default()
-            });
-        assert!(refused(&mut h, 0, "B2", CellShift::Down, true).contains("data validation (B5:B9)"));
         let mut h = base();
         h.sheet_mut(0).expect("s").hyperlinks.push(HyperlinkInfo {
             range: rng("B5"),
@@ -680,5 +838,152 @@ mod tests {
             h.workbook.defined_names[0].formula,
             format!("'{name}'!$B$4:$B$21")
         );
+    }
+
+    /// cells_1k with a CF over B1:T10, an expression CF over D12:E13 (`D12>D20`), and two validations (D30:D31 a
+    /// list over A1:A5, D40:D41 a whole number between D2 and 100) in its sheet XML.
+    fn cf_dv_fixture() -> Vec<u8> {
+        let original = fixture("generated/xlsx/cells_1k.xlsx");
+        let mut package = nitro_xml_opc::opc::Package::open(&original).expect("package");
+        let xml = package
+            .text("xl/worksheets/sheet1.xml")
+            .expect("read")
+            .expect("sheet part")
+            .to_owned();
+        let extra = "<conditionalFormatting sqref=\"D12:E13\"><cfRule type=\"expression\" priority=\"2\"><formula>D12&gt;D20</formula></cfRule></conditionalFormatting><dataValidations count=\"2\"><dataValidation type=\"list\" sqref=\"D30:D31\"><formula1>$A$1:$A$5</formula1></dataValidation><dataValidation type=\"whole\" operator=\"between\" sqref=\"D40:D41\"><formula1>D2</formula1><formula2>100</formula2></dataValidation></dataValidations>";
+        let patched = xml.replace("<pageMargins", &format!("{extra}<pageMargins"));
+        assert_ne!(patched, xml);
+        let mut writer = nitro_xml_opc::write::PackageWriter::open(&original).expect("writer");
+        writer.replace("xl/worksheets/sheet1.xml", patched.into_bytes());
+        writer.finish().expect("finish")
+    }
+
+    fn open_cf_dv() -> (Vec<u8>, XlsxHost) {
+        let bytes = cf_dv_fixture();
+        let mut host = XlsxHost::open(&bytes).expect("open");
+        host.load_carried(&bytes).expect("carried");
+        host.carried = Some(Default::default());
+        (bytes, host)
+    }
+
+    fn cf_ranges(host: &XlsxHost) -> Vec<String> {
+        host.sheet(0)
+            .expect("sheet")
+            .conditional_formats
+            .iter()
+            .map(|b| {
+                b.ranges
+                    .iter()
+                    .map(crate::address::format_range)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect()
+    }
+
+    fn saved_sheet(host: &XlsxHost, bytes: &[u8]) -> String {
+        let saved = crate::write::save_xlsx(host, bytes).expect("save");
+        nitro_xml_opc::opc::Package::open(&saved)
+            .expect("package")
+            .text("xl/worksheets/sheet1.xml")
+            .expect("read")
+            .expect("sheet part")
+            .to_owned()
+    }
+
+    #[test]
+    fn catches_cf_wholly_in_the_band_staying_put_or_a_partly_covered_one_not_splitting() {
+        // Catches: Insert Cells (shift down) leaving a conditional format that sits in the shifted columns behind, or moving the whole of one that only partly lies in them instead of splitting it.
+        let (_, mut host) = open_cf_dv();
+        assert_eq!(cf_ranges(&host), ["B1:T10", "D12:E13"]);
+        let range = parse_range("D2:E3").expect("range");
+        shift_cell_block(&mut host, 0, &range, CellShift::Down, true).expect("insert");
+        assert_eq!(
+            cf_ranges(&host),
+            ["B1:C10 D1:E12 F1:T10", "D14:E15"],
+            "the wide one is split at the band, the one inside moves"
+        );
+    }
+
+    #[test]
+    fn catches_a_validation_over_deleted_cells_surviving_with_no_cells_to_guard() {
+        // Catches: Delete Cells (shift up) keeping a data validation whose cells were all deleted (saved as sqref="", which Excel rejects) or dropping the one beside it.
+        let (bytes, mut host) = open_cf_dv();
+        let range = parse_range("D40:E41").expect("range");
+        shift_cell_block(&mut host, 0, &range, CellShift::Up, false).expect("delete");
+        let rules = &host.sheet(0).expect("sheet").data_validations;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].formula1.as_deref(), Some("$A$1:$A$5"));
+        let xml = saved_sheet(&host, &bytes);
+        assert!(!xml.contains("sqref=\"\""), "{xml}");
+        assert!(xml.contains("<dataValidations count=\"1\">"), "{xml}");
+        assert!(xml.contains("sqref=\"D30:D31\""), "{xml}");
+    }
+
+    #[test]
+    fn catches_cf_and_validation_formulas_not_following_the_moved_cells() {
+        // Catches: Insert Cells moving a conditional format or validation but leaving its formula pointing at the old cells, in the model or in the saved XML.
+        let (bytes, mut host) = open_cf_dv();
+        let range = parse_range("D2:E3").expect("range");
+        shift_cell_block(&mut host, 0, &range, CellShift::Down, true).expect("insert");
+        let sheet = host.sheet(0).expect("sheet");
+        match &sheet.conditional_formats[1].rules[0] {
+            crate::model::ConditionalRule::Expression { formula, .. } => {
+                assert_eq!(formula, "D14>D22")
+            }
+            other => panic!("expected an expression rule, got {other:?}"),
+        }
+        assert_eq!(sheet.data_validations[1].formula1.as_deref(), Some("D4"));
+        assert_eq!(
+            sheet.data_validations[0].formula1.as_deref(),
+            Some("$A$1:$A$5"),
+            "column A is outside the band"
+        );
+        let xml = saved_sheet(&host, &bytes);
+        assert!(xml.contains("<formula>D14&gt;D22</formula>"), "{xml}");
+        assert!(xml.contains("<formula1>D4</formula1>"), "{xml}");
+        assert!(xml.contains("<formula1>$A$1:$A$5</formula1>"), "{xml}");
+        assert!(xml.contains("sqref=\"B1:C10 D1:E12 F1:T10\""), "{xml}");
+        assert!(xml.contains("sqref=\"D14:E15\""), "{xml}");
+        assert!(xml.contains("sqref=\"D32:D33\""), "{xml}");
+        let reopened =
+            XlsxHost::open(&crate::write::save_xlsx(&host, &bytes).expect("save")).expect("reopen");
+        assert_eq!(
+            cf_ranges(&reopened),
+            cf_ranges(&host),
+            "the saved file reads back as the edited model"
+        );
+        assert_eq!(
+            reopened.sheet(0).expect("sheet").data_validations,
+            host.sheet(0).expect("sheet").data_validations
+        );
+    }
+
+    #[test]
+    fn catches_undo_of_a_cell_shift_not_restoring_cf_and_dv_ranges_and_formulas() {
+        // Catches: undoing Insert Cells putting the cells back but leaving the conditional format and validation areas or formulas where the shift moved them (or redo losing them again).
+        use nitro_xml_opc::edit::EditHost;
+        let (bytes, mut host) = open_cf_dv();
+        let before = host.sheet(0).expect("sheet").clone();
+        let snap = host.capture(&[]);
+        let range = parse_range("D2:E3").expect("range");
+        shift_cell_block(&mut host, 0, &range, CellShift::Down, true).expect("insert");
+        let after = host.sheet(0).expect("sheet").clone();
+        let after_snap = host.capture(&[]);
+        assert_ne!(after.conditional_formats, before.conditional_formats);
+        host.restore(&snap);
+        let undone = host.sheet(0).expect("sheet");
+        assert_eq!(undone.conditional_formats, before.conditional_formats);
+        assert_eq!(undone.data_validations, before.data_validations);
+        assert!(
+            host.axis_shifts.is_empty(),
+            "the save no longer shifts sqrefs"
+        );
+        let xml = saved_sheet(&host, &bytes);
+        assert!(xml.contains("<formula>D12&gt;D20</formula>"), "{xml}");
+        host.restore(&after_snap);
+        let redone = host.sheet(0).expect("sheet");
+        assert_eq!(redone.conditional_formats, after.conditional_formats);
+        assert_eq!(redone.data_validations, after.data_validations);
     }
 }

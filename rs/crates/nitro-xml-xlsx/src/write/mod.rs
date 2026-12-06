@@ -282,12 +282,32 @@ pub fn save_xlsx_with_options(
             .axis_shifts
             .iter()
             .filter(|rec| rec.sheet == index as u32)
-            .map(|rec| crate::edit::shift::AxisShift {
-                axis: if rec.row { Axis::Row } else { Axis::Col },
-                at: rec.at,
-                count: rec.count,
+            .map(|rec| crate::edit::shift::BandedShift {
+                shift: crate::edit::shift::AxisShift {
+                    axis: if rec.row { Axis::Row } else { Axis::Col },
+                    at: rec.at,
+                    count: rec.count,
+                },
+                band: rec.band,
             })
             .collect();
+        let mut formula_shifts = Vec::new();
+        for rec in &host.axis_shifts {
+            let Some((b0, b1)) = rec.band else { continue };
+            let shifted = host
+                .sheets
+                .get(rec.sheet as usize)
+                .ok_or_else(|| format!("cell shift recorded for missing sheet {}", rec.sheet))?;
+            formula_shifts.push((
+                crate::edit::shift::ShiftSpec {
+                    sheet: shifted.name.clone(),
+                    axis: if rec.row { Axis::Row } else { Axis::Col },
+                    at: rec.at as i32,
+                    count: rec.count,
+                },
+                (b0 as i32, b1 as i32),
+            ));
+        }
         worksheet_xml(
             &host.sheets[index],
             index as u32 == active,
@@ -296,6 +316,7 @@ pub fn save_xlsx_with_options(
             sheet_sources.get(part).map(String::as_str),
             SheetWriteExtra {
                 shifts: &shifts,
+                formula_shifts: &formula_shifts,
                 dynamic_cm,
                 dynamic_used,
                 new_drawing_rid: chart_plans

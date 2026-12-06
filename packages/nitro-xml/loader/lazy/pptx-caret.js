@@ -923,6 +923,28 @@ export function attach(el) {
     return r;
   };
 
+  /** Select `[from, to)` (code points) of a shape's text, as if dragged: Find Next shows its match this way. */
+  el._nxPptxSelectRange = async (shapeId, from, to) => {
+    // A slide change draws on the next frames; wait for the shape rather than for a fixed time.
+    for (const t0 = performance.now(); !shapeElOf(shapeId) && performance.now() - t0 < 5000; ) await new Promise((ok) => requestAnimationFrame(ok));
+    if (!shapeElOf(shapeId)) throw new Error(`The slide has not drawn shape ${shapeId}.`);
+    const mySeq = ++syncSeq;
+    anchor = { shapeId, offset: from };
+    anchorK = null;
+    caret = { shapeId, offset: to };
+    caretK = null;
+    editing = true; // the found text is selected: typing replaces it, arrows move the caret
+    updateSel(); place(true); drawHighlights();
+    const [ra, rc] = await Promise.all([
+      el.shellAction("pptx-caret", `${shapeId}:${from}`),
+      el.shellAction("pptx-caret", `${shapeId}:${to}`),
+    ]);
+    if (syncSeq !== mySeq) return;
+    anchorK = ra && ra.k;
+    if (rc && rc.k) { caretK = rc.k; const [, o] = rc.k; caret = { shapeId, offset: o }; }
+    updateSel(); drawHighlights();
+  };
+
   // Spelling squiggles (#685) ride the editable surface; lazy, so no eager bytes.
   void import("./spell.js").then((m) => m.attach(el)).catch((e) => el._emitError && el._emitError(e));
 
@@ -933,6 +955,6 @@ export function attach(el) {
     listeners.abort(); mo.disconnect(); resize?.disconnect();
     st.remove(); bar.remove(); hl.remove();
     el.shellAction = originalAction;
-    el._nxpc = 0; el._nxPptxSel = null;
+    el._nxpc = 0; el._nxPptxSel = null; el._nxPptxSelectRange = null;
   };
 }

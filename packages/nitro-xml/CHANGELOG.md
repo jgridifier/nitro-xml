@@ -40,6 +40,16 @@ Ships as **0.3.0** (breaking; not a patch release).
 
 ### Added
 
+- **Find and Replace for Excel and PowerPoint** (Part of #542). In an editable `<nitro-xlsx>` or
+  `<nitro-pptx>`, Ctrl+F and Ctrl+H (and the ribbon's Find button) open a Find and Replace dialog.
+  Excel: Within sheet or workbook, Search by rows or columns, Look in formulas or values, Match case,
+  Match entire cell contents, Find Next, Find All (click a row to go there), Replace and Replace All
+  (one undo step, with a count; Replace edits the cell's input, so formula text when looking in
+  formulas). PowerPoint: Match case and whole words over every slide's shape text; Find Next selects
+  the slide and the text range; Replace and Replace All (one undo step) keep the formatting of the
+  replaced text's first run. Read-only documents and `mode="view"` keep the find bar. Word Replace,
+  Excel wildcards, and PowerPoint notes, tables and grouped shapes are not searched yet.
+
 - Excel View tab: Show Formulas, per-sheet Gridline color (`colorId`), per-sheet saved zoom
   (`zoomScale`) from the ribbon / status bar, and a `headings="hide" | "show"` host attribute
   (React `headings` prop) matching `gridlines`.

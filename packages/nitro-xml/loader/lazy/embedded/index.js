@@ -87,7 +87,8 @@ function build(host, spec) {
   function sync(forceLayout) {
     const tb = tabs();
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
-    const findOpen = !!q(".f") && !q(".f").hidden;
+    const dlg = host.shadowRoot && host.shadowRoot.querySelector(".nx-fr");
+    const findOpen = (!!q(".f") && !q(".f").hidden) || (!!dlg && !dlg.hidden);
     const hide = host._ribbonCfg && host._ribbonCfg.hide;
     btns.forEach((it, k) => {
       const el = els[k];
@@ -295,6 +296,7 @@ function build(host, spec) {
 
   // The Rust chrome is re-rendered with innerHTML on every action: re-sync after each swap.
   const mo = new MutationObserver(() => sync());
+  host.addEventListener("nx-find-dialog", () => sync());
   mo.observe(chrome, { childList: true });
   const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => fit());
   ro && ro.observe(bar);

@@ -573,7 +573,8 @@ impl Handle {
             .xlsx
             .as_mut()
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
-        let opts = search_options_from_json(opts_json);
+        let opts = search_options_from_json(opts_json)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)))?;
         let v = xlsx
             .search(&self.bytes, query, opts)
             .map_err(|e| JsValue::from(OoxmlError::with_code("search_failed", e)))?;
@@ -943,6 +944,9 @@ impl Handle {
         }
         if op.starts_with("validation-") {
             return self.validation_shell_op(op, arg);
+        }
+        if let Some(r) = self.find_replace_op(op, arg) {
+            return r;
         }
         if op == "cmd" {
             if self.pptx.is_some() && self.events.len() > 0 {
@@ -1742,7 +1746,7 @@ impl Handle {
         ChromeDelta::Full(full.to_owned())
     }
 
-    fn refresh_formula_bar(&mut self) {
+    pub(crate) fn refresh_formula_bar(&mut self) {
         if self.editor.read_only() || !self.editor.loaded() {
             self.editor.set_formula_html(String::new());
             self.editor.set_office_ribbon(String::new());
@@ -2600,13 +2604,14 @@ impl Handle {
             let bytes = std::sync::Arc::clone(&self.bytes);
             let mut completed = false;
             if let Some(docx) = self.docx.as_mut() {
-                completed = docx.flush_pending_body(bytes.as_ref()).unwrap_or(false);
+                completed = docx
+                    .flush_pending_body(bytes.as_ref())
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
                 if docx.session.body_truncated {
-                    completed = docx
+                    completed |= docx
                         .session
                         .ensure_body_complete(bytes.as_ref())
-                        .unwrap_or(false)
-                        || completed;
+                        .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
                 }
             }
             if completed {
@@ -2643,29 +2648,46 @@ impl Handle {
         let v = xlsx
             .search(&self.bytes, query, opts)
             .map_err(|e| JsValue::from(OoxmlError::with_code("search_failed", e)))?;
-        let mut matches = Vec::new();
-        if let Some(arr) = v.as_array() {
-            for item in arr {
-                let sheet = item.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-                let row = item.get("row").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-                let col = item.get("col").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-                let text = item
-                    .get("text")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_owned();
-                matches.push(FindMatch {
-                    sheet,
-                    row,
-                    col,
-                    text,
-                });
-            }
+        let arr = v.as_array().ok_or_else(|| {
+            JsValue::from(OoxmlError::with_code(
+                "search_failed",
+                "the workbook search did not return a list",
+            ))
+        })?;
+        let field = |item: &serde_json::Value, key: &str| -> Result<u32, JsValue> {
+            item.get(key)
+                .and_then(|x| x.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| {
+                    JsValue::from(OoxmlError::with_code(
+                        "search_failed",
+                        format!("a search hit has no numeric `{key}`"),
+                    ))
+                })
+        };
+        let mut matches = Vec::with_capacity(arr.len());
+        for item in arr {
+            let text = item
+                .get("text")
+                .and_then(|x| x.as_str())
+                .ok_or_else(|| {
+                    JsValue::from(OoxmlError::with_code(
+                        "search_failed",
+                        "a search hit has no `text`",
+                    ))
+                })?
+                .to_owned();
+            matches.push(FindMatch {
+                sheet: field(item, "sheet")?,
+                row: field(item, "row")?,
+                col: field(item, "col")?,
+                text,
+            });
         }
         Ok(matches)
     }
 
-    fn install_find_matches(&mut self, matches: Vec<FindMatch>) {
+    pub(crate) fn install_find_matches(&mut self, matches: Vec<FindMatch>) {
         self.shell.find.matches = matches;
         self.shell.find.index = if self.shell.find.matches.is_empty() {
             None

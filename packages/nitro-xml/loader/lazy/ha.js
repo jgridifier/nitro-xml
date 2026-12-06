@@ -18,6 +18,7 @@ export async function attach(el) {
   if (!el._readonly) await (await import("./input-proxy.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-validation.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-cell-shift.js")).attach(el);
+  if ((el.localName === "nitro-xlsx" || el.localName === "nitro-pptx") && !el._readonly) (await import("./find-replace.js")).attach(el);
   await (await import("./host-ribbon.js")).attachRibbon(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-header-resize.js")).attach(el);
 }

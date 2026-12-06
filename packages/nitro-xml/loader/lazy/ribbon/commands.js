@@ -24,7 +24,7 @@ const nav = (unit) => ({
     { i: "next", l: "Next", t: `Next ${unit.toLowerCase()}`, o: "nav-next", n: 1 },
   ],
 });
-const find = { g: "Editing", big: [{ i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", x: "find-close", p: 1 }] };
+const find = { g: "Editing", big: [{ i: "find", l: "Find", t: "Find (Ctrl+F)", o: "find-open", a: "dialog", x: "find-close", p: 1 }] };
 /** The chevron half of a split button: opens a menu of this-change / all-changes commands. */
 const splitMenu = (id, l, items) => ({ i: "chevDown", l: "", tid: `${id}-options`, o: `${id}-options`, t: `${l} options: this change or all changes`, m: items });
 /** Revision count; its label is refreshed from the engine (`rc`). Opens the Reviewing Pane. */

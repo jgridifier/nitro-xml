@@ -200,12 +200,12 @@ pub fn find_cells(workbook: &WorkbookSlice, sheets: AllSheetsRef, spec: &FindSpe
 
 /// The hit that follows (`forward`) or precedes `from` in search order, wrapping at the ends.
 /// `from` need not be a hit. `None` when there are no hits.
-pub fn step_from<'a>(
-    hits: &'a [FindHit],
+pub fn step_from(
+    hits: &[FindHit],
     from: (u32, u32, u32),
     by_columns: bool,
     forward: bool,
-) -> Option<&'a FindHit> {
+) -> Option<&FindHit> {
     let key = |h: &FindHit| {
         if by_columns {
             (h.sheet, h.col, h.row)

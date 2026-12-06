@@ -2,6 +2,7 @@
 //! PPTX package writer (#87): identity shortcut for clean hosts; dirty saves
 //! rewrite only the slide parts marked by shape commands.
 
+pub(crate) mod clones;
 mod notes;
 mod pictures;
 pub(crate) mod slide_xml;
@@ -17,9 +18,10 @@ use nitro_xml_opc::write::PackageWriter;
 
 use crate::edit::host::PptxHost;
 
+use self::clones::CloneSources;
 use self::notes::NotesWriter;
 use self::pictures::{attach_pictures, plan_pictures, rels_xml, retarget_slide_layout};
-use self::slide_xml::{max_numeric_id, rewrite_slide_with_pics};
+use self::slide_xml::{max_numeric_id, rewrite_slide_with_clones};
 
 /// Options for [`save_pptx_with_options`].
 #[derive(Debug, Clone, Default)]
@@ -50,6 +52,26 @@ pub fn save_pptx_with_options(
     original: &[u8],
     options: &PptxSaveOptions,
 ) -> Result<Vec<u8>, String> {
+    save_impl(host, original, options, original)
+}
+
+/// [`save_pptx`] for a session that already saved once: `original` is the latest saved package
+/// the slides are rewritten over, `sources` the package as first opened. Pasted and duplicated
+/// shapes are copied from `sources`, which their `clone_origin` indexes into.
+pub fn save_pptx_with_sources(
+    host: &PptxHost,
+    original: &[u8],
+    sources: &[u8],
+) -> Result<Vec<u8>, String> {
+    save_impl(host, original, &PptxSaveOptions::default(), sources)
+}
+
+fn save_impl(
+    host: &PptxHost,
+    original: &[u8],
+    options: &PptxSaveOptions,
+    sources: &[u8],
+) -> Result<Vec<u8>, String> {
     if !host.is_dirty() || options.skip_slide_rewrite {
         return PackageWriter::open(original)
             .map_err(|e| e.to_string())?
@@ -57,10 +79,11 @@ pub fn save_pptx_with_options(
             .map_err(|e| e.to_string());
     }
     if host.structure_dirty {
-        return structure::save_with_structure(host, original);
+        return structure::save_with_structure(host, original, sources);
     }
 
     let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
+    let mut source_pkg = Package::open(sources).map_err(|e| e.to_string())?;
     let mut used_parts: BTreeSet<String> = pkg.part_names().map(str::to_owned).collect();
     let mut max_id = 0i64;
     let mut sources: HashMap<String, String> = HashMap::new();
@@ -116,8 +139,15 @@ pub fn save_pptx_with_options(
             }
         }
         if content_dirty {
+            let (clone_sources, added) = CloneSources::prepare(slide, &mut current, &mut |part| {
+                clones::load_part(&mut source_pkg, part)
+            })?;
+            rels_changed |= added;
             let (map, planned) = plan_pictures(slide, &current, &mut used_parts);
-            pic_plans.insert(slide.path.clone(), (current.clone(), map, planned));
+            pic_plans.insert(
+                slide.path.clone(),
+                (current.clone(), map, planned, clone_sources),
+            );
             sources.insert(slide.path.clone(), xml);
         }
         if rels_changed {
@@ -135,10 +165,11 @@ pub fn save_pptx_with_options(
             let src = sources
                 .get(&slide.path)
                 .ok_or_else(|| format!("missing dirty part {}", slide.path))?;
-            let (rels, map, planned) = pic_plans
+            let (rels, map, planned, clone_sources) = pic_plans
                 .get(&slide.path)
                 .ok_or_else(|| format!("missing picture plan {}", slide.path))?;
-            let rewritten = rewrite_slide_with_pics(src, slide, &mut next_id, map)?;
+            let rewritten =
+                rewrite_slide_with_clones(src, slide, &mut next_id, map, clone_sources)?;
             // `replace` keeps content types. Picture saves also add media and a slide rel.
             writer.replace(&slide.path, rewritten.into_bytes());
             let rels_out = layout_rels.get(&slide.path).unwrap_or(rels);

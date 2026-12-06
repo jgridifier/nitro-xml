@@ -432,7 +432,7 @@ impl PptxState {
             .elements
             .iter()
             .filter(|el| edit.selection.element_ids.contains(&el.id))
-            .cloned()
+            .map(|el| slide.clip_copy(el))
             .collect();
         let text = clip
             .iter()

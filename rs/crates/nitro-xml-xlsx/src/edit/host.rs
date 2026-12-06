@@ -91,6 +91,10 @@ pub struct XlsxHost {
     pub charts: Vec<super::chart::InsertedChart>,
     /// Next id for [`Self::charts`]; ids are never reused within a session.
     pub next_chart_id: u32,
+    /// Worksheets that left the workbook (Delete Sheet, or an undo of an Insert), whole and by sheet id.
+    /// The undo snapshot lists only what the editor models, so a sheet coming back is taken from here:
+    /// that keeps its drawing (charts, pictures), sparklines, extensions and every other field.
+    pub removed_sheets: BTreeMap<u32, ActiveWorksheet>,
 }
 
 impl XlsxHost {
@@ -166,6 +170,7 @@ impl XlsxHost {
             ref_cache: Default::default(),
             charts: Vec::new(),
             next_chart_id: 1,
+            removed_sheets: BTreeMap::new(),
         })
     }
 
@@ -201,6 +206,7 @@ impl XlsxHost {
             ref_cache: Default::default(),
             charts: Vec::new(),
             next_chart_id: 1,
+            removed_sheets: BTreeMap::new(),
         })
     }
 
@@ -957,7 +963,12 @@ impl XlsxHost {
                 .get("cells")
                 .and_then(|x| x.as_array())
                 .ok_or_else(|| format!("snapshot sheet {i} missing cells"))?;
-            let mut ws = if let Some(existing) = self.sheets.get(i) {
+            let known = self
+                .sheets
+                .iter()
+                .chain(self.removed_sheets.get(&sheet_id))
+                .find(|s| s.sheet_id == sheet_id);
+            let mut ws = if let Some(existing) = known {
                 let mut clone = existing.clone();
                 clone.name = name;
                 clone.sheet_id = sheet_id;
@@ -1060,7 +1071,13 @@ impl XlsxHost {
             }
             restored.push(ws);
         }
-        self.sheets = restored;
+        for gone in std::mem::replace(&mut self.sheets, restored) {
+            if !self.sheets.iter().any(|s| s.sheet_id == gone.sheet_id) {
+                self.removed_sheets.insert(gone.sheet_id, gone);
+            }
+        }
+        self.removed_sheets
+            .retain(|id, _| !self.sheets.iter().any(|s| s.sheet_id == *id));
         self.apply_cf_ops_json(cf_ops)?;
         self.apply_cf_shifts_json(v)?;
         self.workbook.sheets = self
@@ -1321,8 +1338,8 @@ impl EditHost for XlsxHost {
             } else if kind == Some("cells") {
                 let _ = self.apply_cells_scope_json(&v);
             } else {
-                let r = self.apply_state_json(&v);
-                eprintln!("DBG restore {r:?}");
+                let applied = self.apply_state_json(&v);
+                debug_assert!(applied.is_ok(), "state snapshot unreadable: {applied:?}");
             }
         }
     }

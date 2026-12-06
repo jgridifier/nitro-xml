@@ -35,9 +35,53 @@ use crate::slide::DumpElement;
 use super::shapes::{self, BulletInfoSnap, TextSegmentSnap, TextStyleSnap};
 use super::table::TableModel;
 
+/// Refusal code (and message prefix) for a host-supplied duplicate id that is already used.
+pub(crate) const DUPLICATE_ID_IN_USE: &str = "duplicate_shape_id_in_use";
+
+/// Whether `id` names an element on the slide or any group descendant.
+pub(crate) fn element_id_in_use(elements: &[EditableElement], id: &str) -> bool {
+    elements
+        .iter()
+        .any(|el| el.id == id || element_id_in_use(&el.children, id))
+}
+
+/// Give every group descendant of a copied element a fresh editor id, keeping its source XML
+/// node reachable through `xml_share_of`, so the copy never repeats a child id of the original.
+fn rekey_children(
+    children: &mut [EditableElement],
+    slide: &[EditableElement],
+    allocated: &mut Vec<String>,
+) {
+    for child in children {
+        let old = child.id.clone();
+        if child.source_sp_index.is_some() || child.xml_share_of.is_some() {
+            child.xml_share_of = child.xml_share_of.clone().or_else(|| Some(old.clone()));
+            child.source_sp_index = None;
+        }
+        let mut n = 1;
+        let fresh = loop {
+            let candidate = format!(
+                "{old}-copy{}",
+                if n > 1 {
+                    format!("-{n}")
+                } else {
+                    String::new()
+                }
+            );
+            if !element_id_in_use(slide, &candidate) && !allocated.contains(&candidate) {
+                break candidate;
+            }
+            n += 1;
+        };
+        allocated.push(fresh.clone());
+        child.id = fresh;
+        rekey_children(&mut child.children, slide, allocated);
+    }
+}
+
 /// `base`, or `base-2`, `base-3`, ... so a duplicate or paste never reuses a live element id.
 pub(crate) fn unused_element_id(elements: &[EditableElement], base: &str) -> String {
-    let taken = |id: &str| elements.iter().any(|el| el.id == id);
+    let taken = |id: &str| element_id_in_use(elements, id);
     if !taken(base) {
         return base.to_owned();
     }
@@ -902,6 +946,13 @@ impl PptxHost {
     ) -> Result<(), String> {
         let slide = self.slide_mut(slide_index)?;
         let idx = Self::resolve_index(slide, element_id, element_index)?;
+        if let Some(id) = new_id {
+            if element_id_in_use(&slide.elements, id) {
+                return Err(format!(
+                    "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
+                ));
+            }
+        }
         let mut copy = slide.elements[idx].clone();
         let source_id = copy.id.clone();
         // Upstream `cloneElement` shares `rawXml`. A shape that came from the
@@ -917,6 +968,7 @@ impl PptxHost {
         };
         copy.source_sp_index = None;
         copy.xml_share_of = share;
+        rekey_children(&mut copy.children, &slide.elements, &mut Vec::new());
         copy.x += shapes::DUPLICATE_OFFSET_PX;
         copy.y += shapes::DUPLICATE_OFFSET_PX;
         copy.sync_emus();
@@ -942,6 +994,7 @@ impl PptxHost {
             copy.clone_xml = true;
         }
         copy.id = unused_element_id(&slide.elements, &format!("paste-{source_id}"));
+        rekey_children(&mut copy.children, &slide.elements, &mut Vec::new());
         // Step the stored EMU box by the same exact amount: the px box is rounded.
         let nudge_emu = (nudge_px * EMU_PER_PIXEL as f64).round() as i64;
         copy.x_emu = copy.x_emu.map(|e| e + nudge_emu);

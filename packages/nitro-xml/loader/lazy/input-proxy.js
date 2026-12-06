@@ -113,7 +113,7 @@ export function attach(el) {
     return r;
   };
   const enqueue = (fn) => {
-    queue = queue.then(fn, fn).catch(() => {});
+    queue = queue.then(fn, fn).catch((err) => (el._fail ? el._fail(err) : el._emitError(err)));
     return queue;
   };
   const typeText = (text) =>

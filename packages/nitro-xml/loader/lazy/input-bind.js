@@ -32,7 +32,9 @@ el._v.setPointerCapture(e.pointerId);
 el._tick();
 };
 const t = el._v;
-t.addEventListener("pointerdown", p(0));
+// pptx: capture. At the target, capture listeners run first, so the press is queued before any bubble-phase handler
+// (pptx-caret) sends a shell action that flushes the queue; otherwise that action's frame misses the press.
+t.addEventListener("pointerdown", p(0), el.localName === "nitro-pptx");
 t.addEventListener("pointermove", p(1));
 t.addEventListener("pointerup", p(2));
 const keyEv = (type) => (e) => {

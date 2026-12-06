@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use nitro_xml_opc::xml::ns;
 
 use crate::cf::author::{max_priority, rewrite_blocks, CfOp};
-use crate::edit::shift::{rewrite_carried_sqrefs, AxisShift};
+use crate::edit::shift::{
+    rewrite_carried_formulas, rewrite_carried_sqrefs, BandedShift, FormulaShift,
+};
 use crate::model::ActiveWorksheet;
 
 use super::fragments::direct_child_xml;
@@ -78,7 +80,9 @@ const OWNED: &[&str] = &[
 
 /// Shift log and dynamic-array flag threaded through one worksheet write.
 pub struct SheetWriteExtra<'a> {
-    pub shifts: &'a [AxisShift],
+    pub shifts: &'a [BandedShift],
+    /// Band shifts of every sheet: references in carried CF / DV formulas follow them.
+    pub formula_shifts: &'a [FormulaShift],
     pub dynamic_cm: u32,
     pub dynamic_used: &'a mut bool,
     /// Relationship id of a drawing part the writer just created for this sheet (Insert Chart).
@@ -165,10 +169,34 @@ pub fn worksheet_xml(
             }
         } else if let Some(chunks) = grouped.get(*name) {
             for chunk in chunks {
-                if extra.shifts.is_empty() || !chunk.contains("sqref") {
-                    body.push_str(chunk);
-                } else if let Some(next) = rewrite_carried_sqrefs(chunk, extra.shifts) {
-                    body.push_str(&next);
+                let kept = if extra.shifts.is_empty() || !chunk.contains("sqref") {
+                    Some(chunk.clone())
+                } else {
+                    rewrite_carried_sqrefs(chunk, extra.shifts)
+                };
+                let Some(kept) = kept else { continue };
+                if !extra.formula_shifts.is_empty()
+                    && *name == "extLst"
+                    && (kept.contains("<xm:sqref></xm:sqref>") || kept.contains("<xm:sqref/>"))
+                {
+                    return Err(
+                        "An Insert / Delete Cells left an extension conditional format or validation with no cells; it cannot be saved."
+                            .into(),
+                    );
+                }
+                if extra.formula_shifts.is_empty()
+                    || !matches!(
+                        *name,
+                        "conditionalFormatting" | "dataValidations" | "extLst"
+                    )
+                {
+                    body.push_str(&kept);
+                } else {
+                    body.push_str(&rewrite_carried_formulas(
+                        &kept,
+                        &sheet.name,
+                        extra.formula_shifts,
+                    ));
                 }
             }
         }

@@ -69,6 +69,8 @@ pub struct PptxState {
     pub(crate) clip_nudge: u32,
     /// The text box just placed by Insert > Text Box; it goes again if the user clicks away empty.
     pub(crate) fresh_box: Option<String>,
+    /// The page is editing the selected shape's text (caret in it): its outline is drawn dashed.
+    pub(crate) text_edit: bool,
     /// The deck is editable, so selections draw handles and drags commit.
     pub(crate) interactive: bool,
     pub(crate) drag: Option<crate::pptx_drag::Drag>,
@@ -124,6 +126,7 @@ impl PptxState {
             format_clip: None,
             clip_nudge: 1,
             fresh_box: None,
+            text_edit: false,
             interactive: false,
             drag: None,
             live: Vec::new(),
@@ -141,6 +144,7 @@ impl PptxState {
     pub fn set_presenting(&mut self, on: bool) {
         if on {
             self.selected_ids.clear();
+            self.text_edit = false;
             self.text_caret = None;
             self.typing = None;
             self.drag = None;
@@ -156,6 +160,7 @@ impl PptxState {
         }
         if self.active != index {
             self.selected_ids.clear();
+            self.text_edit = false;
             self.text_caret = None;
             self.typing = None;
         }
@@ -273,6 +278,7 @@ impl PptxState {
             guides: self.guides.clone(),
             marquee: self.marquee_box(),
             handles: self.interactive && !self.presenting,
+            text_edit: self.text_edit,
             margin: self.margin(),
         }
     }

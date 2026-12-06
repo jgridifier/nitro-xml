@@ -1100,6 +1100,17 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
       if (view !== "sorter") {
         // Normal view, focus on a rail thumbnail: arrows step the active slide and the canvas follows.
         const rb = e.target.closest && e.target.closest(".pane button[data-g]");
+        // Undo and redo work wherever focus is: right after a rail reorder it still sits on the thumbnail.
+        if (rb && edit && !e.altKey && (e.ctrlKey || e.metaKey)) {
+          const k = typeof e.key === "string" ? e.key.toLowerCase() : "";
+          const cmd = k === "z" ? (e.shiftKey ? "edit.redo" : "edit.undo") : k === "y" && !e.shiftKey ? "edit.redo" : null;
+          if (cmd) {
+            e.preventDefault();
+            e.stopPropagation();
+            act("cmd", cmd);
+            return;
+          }
+        }
         if (rb && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
           const items = [...$(".pl").children];
           const at = items.indexOf(rb);

@@ -10,6 +10,8 @@
  * Selection state is exposed on the element as `el._nxPptxSel = { anchorPos, caretPos, text }`
  * so s.js can assemble the getSelection() payload.
  */
+// A press this close (screen px) to a shape's outline grabs the shape instead of placing a caret.
+const BORDER_PX = 6;
 const STYLE =
   ".nxpc{position:absolute;z-index:5;pointer-events:none;width:1.5px;margin-left:-.75px;background:#fff;mix-blend-mode:difference;" +
   "animation:nxpcb 1.06s steps(1) infinite;display:none}@keyframes nxpcb{50%{opacity:0}}" +
@@ -45,9 +47,10 @@ export function attach(el) {
   v.appendChild(hl);
 
   let caret = null; // { shapeId, offset } — code-point offset in shape flat text
-  // Text-editing mode: true once the user enters text edit (double/triple-click,
-  // Shift+click, or typing). A single click only selects the shape, so plain
-  // Arrow keys fall through to the wasm nudge instead of moving the caret (#619).
+  // PowerPoint's two states of a selected shape. EDIT: the caret is in its text, arrows move it and the outline
+  // is dashed (a click on a glyph or in a text box's text, a double/triple-click, Shift+click, typing). SELECT:
+  // solid outline, no caret, arrows nudge and Delete deletes the shape (a click on the border or a non-text area,
+  // a shape without text, Esc from edit; #619). Esc again, or a click on the empty slide, selects nothing.
   let editing = false;
   // The viewer's input layer and the placement code ask this: true while keys act on text, false while a shape is selected.
   el._nxPptxEditing = () => editing;
@@ -55,12 +58,18 @@ export function attach(el) {
   const setEditing = (on) => {
     if (editing === !!on) return;
     editing = !!on;
+    // The engine draws the outline (dashed in edit, solid in select), so it needs to know.
+    if (el.readonly === false && el.document) setMode(editing ? "edit" : "select");
     place(true);
+  };
+  const setMode = (mode) => {
+    el.shellAction("pptx-mode", mode).catch((err) => el._fail && el._fail(err));
   };
   el._nxPptxEdit = setEditing;
   let anchor = null; // { shapeId, offset } — null = collapsed
   let caretK = null; // [shapeId, offset] from last Rust response
   let anchorK = null;
+  let held = false; // a pointer is down on the slide (Esc then cancels the drag, not the selection)
   let dragStarted = false; // true once pointermove fires during a drag
   let textDragActive = false; // true when drag started directly on text (suppresses shape move)
   let handleDrag = false; // true while a resize / rotate handle is held: the caret layer stays out of it
@@ -245,6 +254,9 @@ export function attach(el) {
     const { span, shapeEl } = best;
     // Beside the glyphs but inside the shape places the caret; a point on no shape (empty slide, the desk) is no text hit.
     if (!hits.some((h) => shapeEl.contains(h))) return null;
+    // A shape stacked above the text (a picture, a shape with no text) takes the press: its text is not under the pointer.
+    const top = hits.find((h) => dom.contains(h) && h.closest && h.closest("[data-pptx-element]"));
+    if (top && top.closest("[data-pptx-element]") !== shapeEl.closest("[data-pptx-element]")) return null;
     const shapeId = shapeEl.dataset.elementId;
     if (!shapeId) return null;
     const r = span.getBoundingClientRect();
@@ -329,7 +341,8 @@ export function attach(el) {
 
   let placeTries = 0;
   const place = (fresh) => {
-    if (el.readonly || listeners.signal.aborted || !editing) { bar.style.display = "none"; return; }
+    // A multi-selection has no caret: its shapes show handles and nudge together.
+    if (el.readonly || listeners.signal.aborted || !editing || sr.querySelectorAll(".pptx-sel")[1]) { bar.style.display = "none"; return; }
     // Hide caret bar during non-collapsed selection (#561 highlight clarity).
     if (anchor && caret && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset) {
       bar.style.display = "none";
@@ -548,6 +561,7 @@ export function attach(el) {
     // A handle sits on top of the shape's text; its press belongs to the engine, never to a caret placement.
     handleDrag = !!(e.target.closest && e.target.closest(".pptx-handle"));
     if (handleDrag) return;
+    held = true;
     // Wrap editorKey now so the selection-aware path is live before any
     // beforeinput/insertText event that follows a click (soft keyboard, IME).
     wrapDoc();
@@ -566,7 +580,12 @@ export function attach(el) {
     const detail = e.detail || clickCount;
 
     const hit = hitAt(e.clientX, e.clientY);
-    if (!hit) { clearSel(); caret = null; caretK = null; editing = false; place(true); return; }
+    // Empty slide, a shape without text, or a Shift/Ctrl multi-select toggle: no caret, the engine selects.
+    const extend = hit && e.shiftKey && editing && caret && caret.shapeId === hit.shapeId;
+    if (!hit || ((e.shiftKey || e.ctrlKey || e.metaKey) && !extend)) {
+      clearSel(); caret = null; caretK = null; setEditing(false); place(true);
+      return;
+    }
 
     dragStarted = false; // reset for this new click/drag sequence
 
@@ -586,7 +605,7 @@ export function attach(el) {
       anchorK = null;
       caret = { shapeId: hit.shapeId, offset: total };
       caretK = null;
-      editing = true; // triple-click selects text: arrows move the caret
+      setEditing(true); // triple-click selects text: arrows move the caret
       v.setPointerCapture(e.pointerId);
       updateSel(); place(true); drawHighlights();
       void (async () => {
@@ -624,7 +643,7 @@ export function attach(el) {
       anchorK = null;
       caret = { shapeId: hit.shapeId, offset: end };
       caretK = null;
-      editing = true; // double-click selects a word: arrows move the caret
+      setEditing(true); // double-click selects a word: arrows move the caret
       v.setPointerCapture(e.pointerId);
       updateSel(); place(true); drawHighlights();
       void (async () => {
@@ -647,19 +666,29 @@ export function attach(el) {
       el._nxpTa?.focus({ preventScroll: true });
       if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
       caret = { shapeId: hit.shapeId, offset: hit.offset };
-      editing = true; // Shift+click extends a text selection: arrows move the caret
+      setEditing(true); // Shift+click extends a text selection: arrows move the caret
       updateSel(); drawHighlights(); place(true);
       void syncModel(hit).then(() => { drawHighlights(); updateSel(); });
       return;
     }
 
-    // Single click: set anchor optimistically
+    // Single click: a glyph, or the text area of a text box, edits (caret at the click); its border, a non-text
+    // area or a press that goes on to drag only selects the shape.
+    const shapeEl = shapeElOf(hit.shapeId);
+    const box = shapeEl.getBoundingClientRect();
+    const onBorder = Math.min(e.clientX - box.left, box.right - e.clientX, e.clientY - box.top, box.bottom - e.clientY) < BORDER_PX;
+    const inText = parasOf(shapeEl).some((p) => {
+      const r = p.getBoundingClientRect();
+      return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    });
+    // Format Painter armed: the click picks a paint target (the whole shape), never a text position to edit.
+    const edit = !el.hasAttribute("data-painter") && (!!hit.direct || (!onBorder && (shapeEl.dataset.pptxKind === "text" || inText)));
     textDragActive = !!hit.direct;
     anchor = { shapeId: hit.shapeId, offset: hit.offset };
     anchorK = null;
     el._nxPptxSel = null;
     caret = { shapeId: hit.shapeId, offset: hit.offset };
-    editing = false; // single click selects the shape: plain arrows nudge it
+    setEditing(edit);
     v.setPointerCapture(e.pointerId);
     place(true);
     const clickSeq = syncSeq + 1;
@@ -676,8 +705,12 @@ export function attach(el) {
   listen(v, "pointermove", (e) => {
     if (handleDrag || !v.hasPointerCapture(e.pointerId) || !editable()) return;
     dragStarted = true; // a drag is in progress
-    // A drag that began off a glyph moves or resizes the shape: leave the text position alone.
-    if (!textDragActive) return;
+    // A drag that began off a glyph moves or resizes the shape: leave the text position alone, and the caret
+    // behind (the shape is just selected while it travels).
+    if (!textDragActive) {
+      if (editing && Math.hypot(e.clientX - lastDownX, e.clientY - lastDownY) > 4) setEditing(false);
+      return;
+    }
     e.stopPropagation();
     const hit = hitAt(e.clientX, e.clientY);
     if (!hit || !anchor || hit.shapeId !== anchor.shapeId) return;
@@ -686,8 +719,10 @@ export function attach(el) {
     void syncModel(hit);
   }, true);
 
+  listen(v, "pointercancel", () => { held = false; }, true);
   listen(v, "pointerup", (e) => {
     handleDrag = false;
+    held = false;
     if (!v.hasPointerCapture(e.pointerId)) return;
     textDragActive = false;
     v.releasePointerCapture(e.pointerId);
@@ -804,7 +839,18 @@ export function attach(el) {
   listen(v, "keydown", (e) => {
     if (!editable()) return;
     wrapDoc();
-    if (e.key === "Escape") setEditing(false); // leave text editing: the shape stays selected
+    if (e.key === "Escape" && !held) {
+      if (editing) {
+        // Edit -> select: the shape stays selected, solid outline, no caret.
+        clearSel();
+        setEditing(false);
+      } else if (sr.querySelector(".pptx-sel")) {
+        // Select -> none.
+        clearSel(); caret = null; caretK = null;
+        setMode("none");
+        place(true);
+      }
+    }
 
     // Handle caret navigation within a text box directly (pptx type_key treats
     // Arrow keys as slide navigation and ignores Home/End). Plain arrows move the
@@ -864,7 +910,7 @@ export function attach(el) {
     if (!el._nxFreshBox || !editable()) return;
     el.shellAction("pptx-discard-empty").then((r) => {
       if (!r || !r.k) el._nxFreshBox = false;
-      if (r && r.d) { editing = false; caret = null; caretK = null; anchor = null; anchorK = null; place(true); }
+      if (r && r.d) { setEditing(false); caret = null; caretK = null; anchor = null; anchorK = null; place(true); }
     }, (err) => el._fail && el._fail(err));
   }, true);
 
@@ -945,6 +991,22 @@ export function attach(el) {
     return r;
   };
 
+  /**
+   * A shape or text box was just inserted and is the selection (Insert > Shape / Text Box): older text selections go,
+   * so the first typed letter cannot land in another shape, and a new text box takes the caret.
+   */
+  el._nxPptxInserted = async (textBox) => {
+    const mySeq = ++syncSeq;
+    clearSel();
+    caret = null;
+    caretK = null;
+    if (!textBox) { setEditing(false); place(true); return; }
+    const r = await origAction("pptx-caret", "@selected");
+    if (syncSeq !== mySeq) return;
+    setFromK(r && r.k);
+    setEditing(true);
+  };
+
   /** Select `[from, to)` (code points) of a shape's text, as if dragged: Find Next shows its match this way. */
   el._nxPptxSelectRange = async (shapeId, from, to) => {
     // A slide change draws on the next frames; wait for the shape rather than for a fixed time.
@@ -955,7 +1017,7 @@ export function attach(el) {
     anchorK = null;
     caret = { shapeId, offset: to };
     caretK = null;
-    editing = true; // the found text is selected: typing replaces it, arrows move the caret
+    setEditing(true); // the found text is selected: typing replaces it, arrows move the caret
     updateSel(); place(true); drawHighlights();
     const [ra, rc] = await Promise.all([
       el.shellAction("pptx-caret", `${shapeId}:${from}`),
@@ -977,6 +1039,6 @@ export function attach(el) {
     listeners.abort(); mo.disconnect(); resize?.disconnect();
     st.remove(); bar.remove(); hl.remove();
     el.shellAction = originalAction;
-    el._nxpc = 0; el._nxPptxSel = null; el._nxPptxSelectRange = null;
+    el._nxpc = 0; el._nxPptxSel = null; el._nxPptxSelectRange = null; el._nxPptxInserted = null;
   };
 }

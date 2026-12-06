@@ -161,6 +161,9 @@ export async function runPptxContextMenuChecks() {
 		await until(page, async () => (await selCount(page)) === 0);
 		await page.mouse.click(title.x, title.y);
 		await until(page, async () => (await selCount(page)) === 1);
+		// A click on text edits it; Escape leaves the shape selected, which is what the shape menu acts on.
+		await page.keyboard.press('Escape');
+		await until(page, () => page.evaluate(() => !!document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel[data-mode=select]')));
 		await page.keyboard.press('Shift+F10');
 		m = await until(page, () => menuState(page));
 		check(!!m && m.label === 'Shape', `Shift+F10 on a selected shape: menu ${JSON.stringify(m)}`);

@@ -189,9 +189,11 @@ try {
 	check(xmlAfter === xmlBefore, 'refused ribbon paste changed the package');
 
 	// An in-deck shape copy still pastes when the clipboard read is refused.
-	// A click selects the title shape (no text caret), so Ctrl+C copies the shape.
+	// A click on the title edits its text; Escape leaves the shape selected (no text caret), so Ctrl+C copies the shape.
 	await page2.mouse.click(rect2.x + rect2.w * 0.5, rect2.y + rect2.h * 0.41);
-	await page2.waitForFunction(() => !!document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel'), null, T);
+	await page2.waitForFunction(() => !!document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel[data-mode=edit]'), null, T);
+	await page2.keyboard.press('Escape');
+	await page2.waitForFunction(() => !!document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel[data-mode=select]'), null, T);
 	await page2.evaluate(() => {
 		window.__copied = false;
 		document.querySelector('nitro-pptx').addEventListener('nitro-copy', () => (window.__copied = true), { once: true });

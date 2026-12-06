@@ -96,6 +96,8 @@ try {
 		if (opts && opts.shift) await page.keyboard.down('Shift');
 		await page.mouse.click(x, y);
 		if (opts && opts.shift) await page.keyboard.up('Shift');
+		// A plain click on text edits it (PowerPoint); Escape leaves the shape selected, which is what these steps mean.
+		else await page.keyboard.press('Escape');
 		await settle();
 	};
 	const count = async (text) => (await shapes()).filter((s) => s.text === text).length;

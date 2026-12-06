@@ -14,6 +14,7 @@ import { CF_PRESETS, CONTEXT_TABS, QAT, officeCommandHidden, tabsFor } from "./c
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
 import { attachThumbDrag } from "./thumb-drag.js";
+import { attachThumbMenu } from "./thumb-menu.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
@@ -1167,6 +1168,17 @@ ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="
     true,
   );
   thumbs && $(".pl") && attachThumbDrag($(".pl"), { enabled: () => edit && !!o.el._d, move: (a, b) => void moveSlide(a, b).catch((e) => console.error("moveSlide", e && e.message || e)) });
+  thumbs &&
+    edit &&
+    $(".pl") &&
+    attachThumbMenu({
+      pl: $(".pl"),
+      root,
+      act,
+      ch,
+      fallback: () => ($(".pl [aria-current=true]") || host()._v || host()).focus({ preventScroll: true }),
+      onError: (e) => o.el._emitError(e),
+    });
   const thumbSize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => thumbs && $$(".pl .th[data-live]").forEach((b) => thumbs.fit(b)));
   thumbs && $(".pl") && thumbSize && thumbSize.observe($(".pl"));
 

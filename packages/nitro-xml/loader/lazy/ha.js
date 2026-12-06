@@ -21,4 +21,6 @@ export async function attach(el) {
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-cell-shift.js")).attach(el);
   await (await import("./host-ribbon.js")).attachRibbon(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-header-resize.js")).attach(el);
+  if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-ctxmenu.js")).attach(el);
+  if (el.localName === "nitro-pptx" && !el._readonly) (await import("./pptx-ctxmenu.js")).attach(el);
 }

@@ -632,6 +632,9 @@ impl PptxCommandSurface {
                     vec![EditScope::Workbook],
                     |host| -> Result<Vec<String>, EditError> {
                         let mut copies = Vec::with_capacity(ids.len());
+                        let group = host
+                            .new_copy_group(slide)
+                            .map_err(|message| EditError::Other { message })?;
                         for id in &ids {
                             let new_id = {
                                 let slide_ref = host
@@ -642,7 +645,7 @@ impl PptxCommandSurface {
                                     &format!("dup-{id}"),
                                 )
                             };
-                            host.duplicate_shape(slide, Some(id), None, Some(&new_id))
+                            host.duplicate_shape_in(slide, Some(id), None, Some(&new_id), group)
                                 .map_err(|message| EditError::Other { message })?;
                             // The scripted `duplicateShape` op shares the source node (the upstream
                             // quirk the differential pins); the editor's copy gets its own XML node,
@@ -778,6 +781,16 @@ impl PptxCommandSurface {
                 let slide = selection.slide_index;
                 let (x, y, width, height) = placement(args, (80.0, 80.0, 240.0, 80.0));
                 let id = unused_id(session, slide, "text-box");
+                // Pasting external text creates the box already filled, in the same undo step.
+                let text = match args.get("text") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(text)) => Some(text.as_str()),
+                    Some(_) => {
+                        return Err(EditError::Other {
+                            message: "insert.text-box `text` must be a string".into(),
+                        })
+                    }
+                };
                 session.run(
                     "insert.text-box",
                     ChangeKind::Structure,
@@ -785,6 +798,10 @@ impl PptxCommandSurface {
                     |host| -> Result<(), EditError> {
                         host.add_text_box(slide, &id, x, y, width, height)
                             .map_err(|e| EditError::Other { message: e })?;
+                        if let Some(text) = text {
+                            host.set_shape_text(slide, Some(&id), None, text)
+                                .map_err(|e| EditError::Other { message: e })?;
+                        }
                         Ok(())
                     },
                 )?;
@@ -1192,7 +1209,7 @@ fn unused_id(session: &EditSession<PptxHost, EditHistory>, slide: u32, prefix: &
         session
             .host
             .slide(slide)
-            .map(|s| s.elements.iter().any(|el| el.id == id))
+            .map(|s| crate::edit::host::element_id_in_use(&s.elements, id))
             .unwrap_or(false)
     };
     (0..)

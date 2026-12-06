@@ -479,7 +479,31 @@ const XLSX_HOME = [
         it("home.autosum-min", "sum", "Min"),
       ], "AutoSum (Alt+=)"),
       it("home.clear-contents", "clear", "Clear", "Clear contents"),
+      menu("filter", "Sort & Filter", [
+        it("data.sort-asc", "sortAsc", "Sort A to Z"),
+        it("data.sort-desc", "sortDesc", "Sort Z to A"),
+        it("data.sort-custom", "sortCustom", "Custom Sort...", "Sort by several columns"),
+        it("data.filter", "filter", "Filter", "Filter (Ctrl+Shift+L)"),
+        it("data.filter-clear", "filterClear", "Clear", "Clear filter"),
+        it("data.filter-reapply", "filterReapply", "Reapply", "Reapply filter"),
+      ], "Sort & Filter"),
       find.big[0],
+    ],
+  },
+];
+
+const XLSX_DATA = [
+  {
+    g: "Sort & Filter",
+    big: [
+      it("data.sort-asc", "sortAsc", "Sort A to Z"),
+      it("data.sort-desc", "sortDesc", "Sort Z to A"),
+      it("data.sort-custom", "sortCustom", "Custom Sort", "Custom Sort: sort by several columns"),
+      it("data.filter", "filter", "Filter", "Filter (Ctrl+Shift+L)", { p: 1 }),
+    ],
+    rows: [
+      [it("data.filter-clear", "filterClear", "Clear", "Clear filter", { lbl: 1 })],
+      [it("data.filter-reapply", "filterReapply", "Reapply", "Reapply filter", { lbl: 1 })],
     ],
   },
 ];
@@ -567,7 +591,11 @@ export function tabsFor(format, unit, edit) {
   }
   const tabs =
     format === "xlsx" && edit
-      ? { Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]], Insert: XLSX_INSERT }
+      ? {
+          Home: [...XLSX_HOME.slice(0, 7), nav(unit), XLSX_HOME[7]],
+          Insert: XLSX_INSERT,
+          Data: XLSX_DATA,
+        }
       : format === "pptx" && edit
         ? {
             Home: [{ ...editorClip, big: [...editorClip.big, formatPainter] }, pptxSlides, pptxFont, pptxParagraph, drawing, arrange, find],

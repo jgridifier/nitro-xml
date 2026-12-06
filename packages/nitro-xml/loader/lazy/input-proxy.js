@@ -161,6 +161,11 @@ export function attach(el) {
       return;
     }
     keyOwned = !!OWNED[e.key];
+    // The shell resolves Ctrl+Z / Ctrl+Y asynchronously (matchShortcut), after the browser's default action has
+    // already run. WebKit's default is a frame-wide native undo that replays text typed into a closed menu's
+    // search box and moves focus into that hidden input (focus falls to <body>), so cancel it here, synchronously.
+    // The engine still gets the key: preventDefault does not stop the shell's listener.
+    if (el.localName === "nitro-xlsx" && CMD_KEY(e) && /^[zy]$/i.test(e.key)) e.preventDefault();
     if (CMD_KEY(e) && (e.key === "x" || e.key === "X")) cutKeyAt = performance.now();
     // A textarea with nothing selected may fire no copy / cut event, so the shape clipboard keys are taken here.
     if (CMD_KEY(e) && !e.shiftKey && /^[cx]$/i.test(e.key) && editable() && shapeSelected()) {
@@ -183,8 +188,15 @@ export function attach(el) {
 
   // ---- beforeinput: soft keyboards, dictation, autocorrect, native edit commands ----
   listen(ta, "beforeinput", (e) => {
-    if (!editable()) return;
     const t = e.inputType;
+    // Undo / redo belong to the engine (Ctrl+Z reaches it through the key path). WebKit's native undo is frame-wide:
+    // it replays text typed earlier into any input on the page (a closed menu's search box) and moves the selection,
+    // and so the focus, into that now-hidden input, which drops focus to <body> and kills every later shortcut.
+    if (t === "historyUndo" || t === "historyRedo") {
+      e.preventDefault();
+      return;
+    }
+    if (!editable()) return;
     if (e.isComposing || composing) return; // composition is committed at compositionend
     if (t === "insertText" || t === "insertReplacementText" || t === "insertFromDrop") {
       e.preventDefault();
@@ -285,13 +297,25 @@ export function attach(el) {
   const editingText = () => !!(el._nxPptxEditing && el._nxPptxEditing());
   const shapeSelected = () => isPptx && !editingText() && !!sr.querySelector(".pptx-sel");
   let shapeText = null; // plain text of the last in-deck shape copy, to tell it from text copied elsewhere
+  let pptxRaw = null; // the engine's own shellAction, under the ribbon-paste clipboard read below
   const shapeCmd = (id) =>
     enqueue(async () => {
       try {
         el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
-        const r = await el.shellAction("cmd", id);
+        const r = await (pptxRaw || el.shellAction.bind(el))("cmd", id);
         if (id !== "home.paste") shapeText = (r && r.t) || "";
         el._tick();
+      } catch (err) {
+        el._fail ? el._fail(err) : el._emitError(err);
+      }
+    });
+  const inDeckClip = (text) => shapeText !== null && (text === shapeText || shapeText === "");
+  /** Text from outside the deck pasted onto the slide: a new text box (blank text does nothing). */
+  const pasteExternal = (text) =>
+    enqueue(async () => {
+      if (!text.trim()) return;
+      try {
+        await (await import("./pptx-paste-text.js")).pasteTextBox(el, text);
       } catch (err) {
         el._fail ? el._fail(err) : el._emitError(err);
       }
@@ -319,7 +343,8 @@ export function attach(el) {
     e.preventDefault();
     const text = (e.clipboardData && e.clipboardData.getData("text/plain")) || (isXlsx ? lastCopy : "");
     // Shapes copied in this deck paste as shapes (the system clipboard only carries their text).
-    if (isPptx && !editingText() && (!text || (shapeText !== null && (text === shapeText || shapeText === "")))) return void shapeCmd("home.paste");
+    if (isPptx && !editingText() && (!text || inDeckClip(text))) return void shapeCmd("home.paste");
+    if (isPptx && !editingText()) return void pasteExternal(text);
     if (text || (isXlsx && lastCells)) void pasteText(text);
   });
   const pasteText = (text) =>
@@ -362,6 +387,29 @@ export function attach(el) {
       }
       const r = await shell(op, arg);
       return op === "copy" ? rememberCopy(r) : r;
+    };
+  }
+
+  // Every shape copy or cut (keys, ribbon, menu) announces its text here, whichever path ran it.
+  if (isPptx) el.addEventListener("nitro-copy", (e) => (shapeText = e.detail || ""), { signal: listeners.signal });
+  if (isPptx) {
+    // Ribbon / context-menu Paste read the system clipboard themselves; Copy and Cut tell which text is ours.
+    const shell = (pptxRaw = el.shellAction.bind(el));
+    el.shellAction = async (op, arg) => {
+      if (op !== "cmd" || editingText()) return shell(op, arg);
+      if (arg === "home.paste") {
+        let text;
+        try {
+          text = await navigator.clipboard.readText();
+        } catch (err) {
+          // Denied or unsupported: a shape copied in this deck still pastes; with none, say so.
+          if (shapeText === null) return void (await import("./clipboard-denied.js")).report(el, err, "paste");
+          return shell(op, arg);
+        }
+        if (!text || inDeckClip(text)) return shell(op, arg);
+        return void (await pasteExternal(text));
+      }
+      return shell(op, arg);
     };
   }
 

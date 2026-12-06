@@ -915,6 +915,54 @@ impl Handle {
                     .to_string(),
             );
         }
+        if op == "host-autofilter-menu" {
+            // `arg` is a column id, or empty for the active cell's column (Alt+Down).
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            let col_id = match arg.trim() {
+                "" | "active" => None,
+                n => Some(n.parse::<u32>().map_err(|_| {
+                    JsValue::from(OoxmlError::with_code("bad_col", "invalid colId"))
+                })?),
+            };
+            let sheet_idx = x.active;
+            return x
+                .autofilter_menu(&self.bytes, sheet_idx, col_id)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("autofilter_error", e)));
+        }
+        if op == "host-sort-dialog" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            return x
+                .sort_dialog()
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("sort_failed", e)));
+        }
+        if op == "view-filter" {
+            // Filtering in a read-only viewer: shown, never saved, never dirty.
+            if !self.editor.read_only() {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "bad_shell_action",
+                    "view-filter is for read-only viewers; an editable one filters with applyEdit",
+                )));
+            }
+            let spec: serde_json::Value = serde_json::from_str(arg)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e.to_string())))?;
+            let bytes = std::sync::Arc::clone(&self.bytes);
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "filtering reads spreadsheets only",
+                )));
+            };
+            x.view_filter(&bytes, &spec)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("filter_failed", e)))?;
+            process_frame(self);
+            return self.shell_action("ui", "");
+        }
         if op == "host-scroll" {
             let p: serde_json::Value =
                 serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -1842,6 +1890,13 @@ impl Handle {
         if let Some(pptx) = self.pptx.as_mut() {
             pptx.refresh_view(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("save_failed", e)))?;
+            // An edit can change the selection (a new text box, a paste, a duplicate): the shell
+            // label `getSelection()` reads must follow the painted selection, not wait for a click.
+            let label = pptx.selection_label();
+            if self.shell.selection_ref != label {
+                self.shell.selection_ref = label;
+                self.shell.dirty_ui = true;
+            }
         } else if let Some(docx) = self.docx.as_mut() {
             docx.refresh_view(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("save_failed", e)))?;
@@ -2514,6 +2569,14 @@ impl Handle {
                             "cf_failed",
                             e.to_string(),
                         )));
+                    }
+                    // A sort Excel would refuse (merged cells of differing sizes, an array): the
+                    // loader shows the message in an alert.
+                    Err(e) if id.starts_with("data.sort") => {
+                        return Err(JsValue::from(OoxmlError::with_code("sort_failed", e)));
+                    }
+                    Err(e) if id.starts_with("data.filter") => {
+                        return Err(JsValue::from(OoxmlError::with_code("filter_failed", e)));
                     }
                     // A rename the name rules refuse, a hide of the last sheet: the tab bar shows why.
                     Err(e) if id.starts_with("sheet.do:") => {

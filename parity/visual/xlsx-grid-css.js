@@ -36,10 +36,10 @@ export const GRID_CSS = `
 .xg-er{position:absolute;left:0;top:0;width:0;height:0;border-right:6px solid transparent;border-top:6px solid #107c41;z-index:2}
 .xg-overlay{pointer-events:none;z-index:3}
 .xg-shade{position:absolute;background:var(--xve-selection,rgba(33,115,70,.12))}
-.xg-outline{position:absolute;box-sizing:border-box;border:2px solid var(--xve-selection-border,#217346)}
-.xg-active{position:absolute;box-sizing:border-box;border:1px solid var(--xve-selection-border,#217346)}
-.xg-handle{position:absolute;box-sizing:border-box;background:var(--xve-selection-border,#217346);border:1px solid #fff;pointer-events:auto;cursor:crosshair}
-.xg-ants{position:absolute;box-sizing:border-box;--a:var(--xve-selection-border,#217346);
+.xg-outline{position:absolute;box-sizing:border-box;border:2px solid var(--nx-accent,#217346)}
+.xg-active{position:absolute;box-sizing:border-box;border:1px solid var(--nx-accent,#217346)}
+.xg-handle{position:absolute;box-sizing:border-box;background:var(--nx-accent,#217346);border:1px solid #fff;pointer-events:auto;cursor:crosshair}
+.xg-ants{position:absolute;box-sizing:border-box;--a:var(--nx-accent,#217346);
 	background-image:linear-gradient(90deg,var(--a) 50%,transparent 50%),linear-gradient(90deg,var(--a) 50%,transparent 50%),linear-gradient(0deg,var(--a) 50%,transparent 50%),linear-gradient(0deg,var(--a) 50%,transparent 50%);
 	background-repeat:repeat-x,repeat-x,repeat-y,repeat-y;background-size:8px 2px,8px 2px,2px 8px,2px 8px;
 	background-position:0 0,0 100%,0 0,100% 0;animation:xg-ants .5s linear infinite}
@@ -60,9 +60,9 @@ export const GRID_CSS = `
 	color:var(--xve-header-fg,#444444);border-right:1px solid var(--xve-header-line,#d4d4d4);border-bottom:1px solid var(--xve-header-line,#d4d4d4);overflow:hidden;white-space:nowrap}
 .xg-hdr-col .xg-hd{top:0;height:100%}
 .xg-hdr-row .xg-hd{left:0;width:100%}
-.xg-hd-sel{background:var(--xve-header-active-bg,#d3e9dc);color:var(--xve-selection-border,#217346);font-weight:600}
-.xg-hdr-col .xg-hd-sel{box-shadow:inset 0 -2px 0 var(--xve-selection-border,#217346)}
-.xg-hdr-row .xg-hd-sel{box-shadow:inset -2px 0 0 var(--xve-selection-border,#217346)}
+.xg-hd-sel{background:var(--nx-sel,#d3e9dc);color:var(--nx-accent,#217346);font-weight:600}
+.xg-hdr-col .xg-hd-sel{box-shadow:inset 0 -2px 0 var(--nx-accent,#217346)}
+.xg-hdr-row .xg-hd-sel{box-shadow:inset -2px 0 0 var(--nx-accent,#217346)}
 .xg-hd-full{background:var(--xve-header-full-bg,#cde6d7);color:var(--xve-selection-border,#185c37);font-weight:600}
 .xg-hdr-col{cursor:s-resize}.xg-hdr-row{cursor:e-resize}
 .xg-hdr-col .xg-hd,.xg-hdr-row .xg-hd{cursor:inherit}
@@ -74,7 +74,7 @@ export const GRID_CSS = `
 .xg-resize-guide{position:absolute;z-index:8;border:0 dashed #666;pointer-events:none}
 .xg-editor-host{position:absolute;z-index:7;box-sizing:border-box;opacity:0;overflow:hidden;pointer-events:none;background:#fff;color:#000;line-height:1.25}
 .xg-editor-host.xg-editing{opacity:1;pointer-events:auto;overflow:visible;cursor:text;
-	box-shadow:0 0 0 2px var(--xve-selection-border,#217346),0 2px 6px rgba(0,0,0,.25)}
+	box-shadow:0 0 0 2px var(--nx-accent,#217346),0 2px 6px rgba(0,0,0,.25)}
 .xg-editor-host .xg-field-backdrop,.xg-editor-host .xg-field-input{padding:1px 3px}
 .xg-sink{position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;padding:0;border:0;resize:none;overflow:hidden;pointer-events:none}
 .xg-field{position:relative}
@@ -89,11 +89,15 @@ export const GRID_CSS = `
 .xg-dd{position:absolute;z-index:6;width:17px;height:17px;box-sizing:border-box;border:1px solid #c8c8c8;background:#f3f3f3;
 	display:flex;align-items:center;justify-content:center;cursor:default;pointer-events:auto}
 .xg-dd::before{content:"";border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid #444}
+.xg-dd.xg-af{padding:0;border-radius:2px;cursor:pointer}
+.xg-dd.xg-af:hover,.xg-dd.xg-af[aria-expanded=true]{border-color:var(--nx-accent,#217346);background:var(--nx-bg-subtle,#e1efe6)}
+.xg-dd.xg-af-on{border-color:var(--nx-accent,#217346);background:var(--nx-sel,#d3e9dc)}
+.xg-dd.xg-af-on::before{border-top-color:var(--nx-accent,#217346)}
 .xg-popup{position:absolute;z-index:20;background:var(--xve-popover,#fff);color:var(--xve-popover-foreground,#222);
 	border:1px solid var(--xve-border,#c8c8c8);box-shadow:0 4px 12px rgba(0,0,0,.18);font-size:13px;border-radius:4px}
 .xg-list{max-height:220px;overflow:auto;min-width:120px;padding:2px 0;margin:0;list-style:none}
 .xg-list [role=option]{padding:3px 10px;cursor:default;white-space:nowrap}
-.xg-list [aria-selected=true]{background:var(--xve-accent,#e1efe6)}
+.xg-list [aria-selected=true]{background:var(--nx-bg-subtle,#e1efe6)}
 .xg-tip{padding:6px 8px;max-width:260px;white-space:pre-wrap;background:#fffbe6;color:#222;pointer-events:none}
 .xg-tip b{display:block;margin-bottom:2px}
 .xg-alert{padding:12px 14px;max-width:340px}
@@ -101,7 +105,7 @@ export const GRID_CSS = `
 .xg-alert p{margin:0 0 10px;white-space:pre-wrap}
 .xg-alert .xg-actions{display:flex;gap:6px;justify-content:flex-end}
 .xg-alert button{min-width:64px;padding:4px 10px;border:1px solid var(--xve-border,#c8c8c8);border-radius:3px;background:var(--xve-secondary,#f3f3f3);color:inherit;font:inherit}
-.xg-alert button:first-child{background:var(--xve-selection-border,#217346);color:#fff;border-color:transparent}
+.xg-alert button:first-child{background:var(--nx-accent,#217346);color:#fff;border-color:transparent}
 .xg-drawings{z-index:4}
 .xg-obj{position:absolute;box-sizing:border-box;pointer-events:auto;cursor:default}
 .xg-obj img,.xg-obj svg{display:block;width:100%;height:100%;pointer-events:none}

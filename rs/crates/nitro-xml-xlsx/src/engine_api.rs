@@ -69,10 +69,60 @@ pub fn cell_text_tsv_in(
     all_sheets: AllSheetsRef,
     range_ref: &str,
 ) -> Result<String, String> {
+    range_tsv(workbook, sheet, sheet_index, all_sheets, range_ref, false)
+}
+
+/// Copy-path TSV that skips hidden rows (rows an AutoFilter hid), over a sparse sheet list.
+pub fn visible_cell_text_tsv(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: &[Option<ActiveWorksheet>],
+    range_ref: &str,
+) -> Result<String, String> {
+    range_tsv(
+        workbook,
+        sheet,
+        sheet_index,
+        AllSheetsRef::Sparse(all_sheets),
+        range_ref,
+        true,
+    )
+}
+
+/// [`visible_cell_text_tsv`] over the edit host's dense grid.
+pub fn visible_cell_text_tsv_dense(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: &[ActiveWorksheet],
+    range_ref: &str,
+) -> Result<String, String> {
+    range_tsv(
+        workbook,
+        sheet,
+        sheet_index,
+        AllSheetsRef::Dense(all_sheets),
+        range_ref,
+        true,
+    )
+}
+
+fn range_tsv(
+    workbook: &WorkbookSlice,
+    sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: AllSheetsRef,
+    range_ref: &str,
+    skip_hidden_rows: bool,
+) -> Result<String, String> {
     let range = parse_range(range_ref).ok_or_else(|| format!("invalid range {}", range_ref))?;
     let index = CellIndex::build(sheet);
     let mut lines = Vec::new();
     for row in range.start.row..=range.end.row {
+        if skip_hidden_rows && sheet.row_info.get(&row).and_then(|r| r.hidden) == Some(true) {
+            continue;
+        }
         let mut cols = Vec::new();
         for col in range.start.col..=range.end.col {
             cols.push(displayed_text(

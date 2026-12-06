@@ -123,11 +123,44 @@ fn rewrite_document(
     // Two passes live inside `repair_shape_ids_mut`: a shared rawXml node is one
     // object, so the first renumber updates every alias, and the structural-id
     // gate renumbers that new duplicate again (upstream save of `duplicateShape`).
-    repair_shape_ids_mut(sp_tree, &mut nodes, &order);
+    // Per top-level shape: its copy group and the cNvPr id of the XML node it was copied from.
+    let copy_info: Vec<(Option<u64>, Option<i64>)> = slide
+        .elements
+        .iter()
+        .map(|el| {
+            let idx = el
+                .source_sp_index
+                .or_else(|| {
+                    el.xml_share_of
+                        .as_deref()
+                        .and_then(|s| id_to_node.get(s).copied())
+                })
+                .filter(|&i| i < nodes.len());
+            let src = idx
+                .and_then(|i| cnv_pr_ref(&nodes[i]))
+                .and_then(|c| attr(c, "id"))
+                .and_then(parse_shape_id);
+            (el.copy_group, src)
+        })
+        .collect();
+    let mut renames = repair_shape_ids_mut(sp_tree, &mut nodes, &order);
 
-    for idx in order {
-        sp_tree.children.push(Node::Element(nodes[idx].clone()));
-    }
+    // The repair above only sees top-level shapes. A duplicated or pasted group copies its
+    // children's ids, so walk every nested shape too, then point copied connectors at the copies.
+    let mut units: Vec<Element> = order.iter().map(|&idx| nodes[idx].clone()).collect();
+    // A scripted `duplicateShape` aliases the source node (upstream `cloneElement` shares `rawXml`);
+    // upstream's save leaves that pair on one id and the edit-parity gate pins it, so aliases are
+    // left to the top-level repair above. Editor duplicates and pastes clone the node instead.
+    let aliased: Vec<bool> = slide
+        .elements
+        .iter()
+        .map(|el| el.xml_share_of.is_some() && !el.clone_xml && el.source_sp_index.is_none())
+        .collect();
+    dedupe_nested_ids(sp_tree, &mut units, &mut renames, &aliased);
+    remap_copied_connectors(&mut units, &renames, &copy_info);
+    sp_tree
+        .children
+        .extend(units.into_iter().map(Node::Element));
     sp_tree.children.extend(suffix);
     Ok(())
 }
@@ -1094,12 +1127,20 @@ enum IdTarget {
 ///
 /// Two passes: the first renumber writes through a shared node (every alias sees
 /// the new id); the second pass treats that repeated id as a duplicate again.
-fn repair_shape_ids_mut(sp_tree: &mut Element, nodes: &mut [Element], order: &[usize]) {
+fn repair_shape_ids_mut(
+    sp_tree: &mut Element,
+    nodes: &mut [Element],
+    order: &[usize],
+) -> Vec<IdRename> {
+    let mut renames = Vec::new();
     for _ in 0..2 {
         let reads = collect_ids(sp_tree, nodes, order);
         let assignments = plan_repairs(&reads);
-        for (target, id) in assignments {
+        for (entry, target, id) in assignments {
             let text = id.to_string();
+            if let (Some(unit), Some(old)) = (entry.checked_sub(1), reads[entry].id) {
+                renames.push(IdRename { unit, old, new: id });
+            }
             match target {
                 IdTarget::Group => {
                     if let Some(c) = grp_cnv_mut(sp_tree) {
@@ -1112,6 +1153,172 @@ fn repair_shape_ids_mut(sp_tree: &mut Element, nodes: &mut [Element], order: &[u
                     }
                 }
             }
+        }
+    }
+    renames
+}
+
+/// A shape id changed on save: `unit` is the top-level shape (index into the saved order).
+struct IdRename {
+    unit: usize,
+    old: i64,
+    new: i64,
+}
+
+/// Renumber any `p:cNvPr/@id` (nested group children included) that is missing, zero or
+/// already used earlier in document order. Fresh ids continue from the largest id on the slide.
+fn dedupe_nested_ids(
+    sp_tree: &Element,
+    units: &mut [Element],
+    renames: &mut Vec<IdRename>,
+    aliased: &[bool],
+) {
+    fn visit(
+        el: &mut Element,
+        unit: usize,
+        used: &mut HashSet<i64>,
+        max_id: &mut i64,
+        renames: &mut Vec<IdRename>,
+        alias: bool,
+    ) {
+        if let Some(c) = cnv_pr_mut(el) {
+            let id = attr(c, "id").and_then(parse_shape_id);
+            match id {
+                Some(id) if id != 0 && used.insert(id) => {}
+                Some(id) if id != 0 && alias => {}
+                other => {
+                    *max_id += 1;
+                    used.insert(*max_id);
+                    set_attr(c, "id", &max_id.to_string());
+                    if let Some(old) = other {
+                        renames.push(IdRename {
+                            unit,
+                            old,
+                            new: *max_id,
+                        });
+                    }
+                }
+            }
+        }
+        if el.local == "grpSp" {
+            for child in &mut el.children {
+                if let Node::Element(c) = child {
+                    visit(c, unit, used, max_id, renames, alias);
+                }
+            }
+        }
+    }
+    fn max_of(el: &Element, max_id: &mut i64) {
+        if let Some(id) = cnv_pr_ref(el)
+            .and_then(|c| attr(c, "id"))
+            .and_then(parse_shape_id)
+        {
+            *max_id = (*max_id).max(id);
+        }
+        if el.local == "grpSp" {
+            for child in &el.children {
+                if let Node::Element(c) = child {
+                    max_of(c, max_id);
+                }
+            }
+        }
+    }
+    let mut used: HashSet<i64> = HashSet::new();
+    let mut max_id = 0i64;
+    if let Some(id) = child_ref(sp_tree, "nvGrpSpPr", ns::P)
+        .and_then(|nv| child_ref(nv, "cNvPr", ns::P))
+        .and_then(|c| attr(c, "id"))
+        .and_then(parse_shape_id)
+    {
+        used.insert(id);
+        max_id = id;
+    }
+    for unit in units.iter() {
+        max_of(unit, &mut max_id);
+    }
+    for (i, unit) in units.iter_mut().enumerate() {
+        let alias = aliased.get(i).copied().unwrap_or(false);
+        visit(unit, i, &mut used, &mut max_id, renames, alias);
+    }
+}
+
+/// A copied connector keeps `a:stCxn` / `a:endCxn` on the shapes it was glued to. Point a reference
+/// at the copy of that shape only when both were copied by the same duplicate or paste (same copy
+/// group at the top level; the same group copy for connectors nested in a copied group). A shape that
+/// was not copied alongside keeps the original reference.
+fn remap_copied_connectors(
+    units: &mut [Element],
+    renames: &[IdRename],
+    copy_info: &[(Option<u64>, Option<i64>)],
+) {
+    fn set_refs(el: &mut Element, mut resolve: impl FnMut(i64) -> Option<i64>) {
+        let Some(nv) = child_mut(el, "nvCxnSpPr", ns::P) else {
+            return;
+        };
+        let Some(c_cxn) = child_mut(nv, "cNvCxnSpPr", ns::P) else {
+            return;
+        };
+        for tag in ["stCxn", "endCxn"] {
+            let Some(r) = child_mut(c_cxn, tag, ns::A) else {
+                continue;
+            };
+            let Some(target) = attr(r, "id").and_then(parse_shape_id) else {
+                continue;
+            };
+            if let Some(new) = resolve(target) {
+                set_attr(r, "id", &new.to_string());
+            }
+        }
+    }
+    /// Connectors inside a copied group: the group is one copy set, so a rename of X in this
+    /// unit is the copy of X.
+    fn nested(el: &mut Element, unit: usize, renames: &[IdRename]) {
+        if el.local == "grpSp" {
+            for child in &mut el.children {
+                if let Node::Element(c) = child {
+                    nested(c, unit, renames);
+                }
+            }
+            return;
+        }
+        if el.local != "cxnSp" {
+            return;
+        }
+        let own = cnv_pr_ref(el)
+            .and_then(|c| attr(c, "id"))
+            .and_then(parse_shape_id);
+        if !own.is_some_and(|id| renames.iter().any(|rn| rn.unit == unit && rn.new == id)) {
+            return;
+        }
+        set_refs(el, |x| {
+            renames
+                .iter()
+                .find(|rn| rn.unit == unit && rn.old == x)
+                .map(|rn| rn.new)
+        });
+    }
+    let finals: Vec<Option<i64>> = units
+        .iter()
+        .map(|u| {
+            cnv_pr_ref(u)
+                .and_then(|c| attr(c, "id"))
+                .and_then(parse_shape_id)
+        })
+        .collect();
+    for (i, unit) in units.iter_mut().enumerate() {
+        if unit.local == "grpSp" {
+            nested(unit, i, renames);
+        } else if unit.local == "cxnSp" {
+            let Some((Some(group), _)) = copy_info.get(i).copied() else {
+                continue;
+            };
+            set_refs(unit, |x| {
+                copy_info
+                    .iter()
+                    .enumerate()
+                    .find(|(j, (g, src))| *j != i && *g == Some(group) && *src == Some(x))
+                    .and_then(|(j, _)| finals.get(j).copied().flatten())
+            });
         }
     }
 }
@@ -1141,7 +1348,7 @@ fn collect_ids(sp_tree: &Element, nodes: &[Element], order: &[usize]) -> Vec<IdR
     out
 }
 
-fn plan_repairs(entries: &[IdRead]) -> Vec<(IdTarget, i64)> {
+fn plan_repairs(entries: &[IdRead]) -> Vec<(usize, IdTarget, i64)> {
     let mut used: HashSet<i64> = HashSet::new();
     let mut max_id = 0i64;
     let mut invalid: Vec<usize> = Vec::new();
@@ -1157,7 +1364,7 @@ fn plan_repairs(entries: &[IdRead]) -> Vec<(IdTarget, i64)> {
     for i in invalid {
         max_id += 1;
         used.insert(max_id);
-        assigned.push((entries[i].target, max_id));
+        assigned.push((i, entries[i].target, max_id));
     }
     assigned
 }

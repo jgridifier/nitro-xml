@@ -17,7 +17,8 @@ use super::fragments::direct_child_xml;
 use super::shared_strings::SharedStringTable;
 use super::sheet_data::sheet_data_xml;
 use super::sheet_props::{
-    carry_view_attrs, cols_xml, dimension_xml, merge_cells_xml, sheet_format_xml, sheet_views_xml,
+    auto_filter_xml, carry_view_attrs, cols_xml, dimension_xml, merge_cells_xml, sheet_format_xml,
+    sheet_views_xml,
 };
 use super::xml_out::XML_HEADER;
 
@@ -73,6 +74,7 @@ const OWNED: &[&str] = &[
     "sheetFormatPr",
     "cols",
     "sheetData",
+    "autoFilter",
     "mergeCells",
 ];
 
@@ -122,6 +124,7 @@ pub fn worksheet_xml(
             sheet,
         ),
     );
+    generated.insert("autoFilter", auto_filter_xml(sheet));
     generated.insert("mergeCells", merge_cells_xml(sheet));
     let mut grouped: HashMap<String, Vec<String>> = HashMap::new();
     for (name, xml) in source {

@@ -315,10 +315,9 @@ export function patch(WorkerDocument) {
       // engine selection before the last click or drag lands (Insert Chart took A1:D5 for an A1:D6 drag).
       if (this._events && typeof this._events.flushNow === "function") this._events.flushNow();
       const r = await origSa.call(this, op, arg);
-      // Undo/redo rewrite cells behind the sticky `_nxPainted` grid (set by an earlier applyEdit
-      // mut-frame); without this the next tick short-circuits and the old values stay on screen.
-      // Insert Chart adds a drawing behind the same sticky grid.
-      if (op === "cmd" && /^(edit\.|insert\.chart-)/.test(arg)) this._nxPainted = 0;
+      // Ribbon / formula commands rewrite cells or grid state behind the sticky `_nxPainted` grid
+      // (set by an earlier applyEdit mut-frame); without this the next tick short-circuits.
+      if (op === "cmd" || op === "formula-commit" || op === "formula-cancel") this._nxPainted = 0;
       return r;
     }
     // Pointer / key events batch until the next animation frame; a command sent ahead of them (Ctrl+A right

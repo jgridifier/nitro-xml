@@ -94,6 +94,10 @@ export const GRID_CSS = `
 .xg-dd{position:absolute;z-index:6;width:17px;height:17px;box-sizing:border-box;border:1px solid var(--nx-border,#c8c8c8);background:var(--nx-bg-subtle,#f3f3f3);
 	display:flex;align-items:center;justify-content:center;cursor:default;pointer-events:auto}
 .xg-dd::before{content:"";border-left:4px solid transparent;border-right:4px solid transparent;border-top:5px solid var(--nx-ink-muted,#444)}
+.xg-dd.xg-af{padding:0;border-radius:2px;cursor:pointer}
+.xg-dd.xg-af:hover,.xg-dd.xg-af[aria-expanded=true]{border-color:var(--nx-accent,#217346);background:var(--nx-bg-subtle,#e1efe6)}
+.xg-dd.xg-af-on{border-color:var(--nx-accent,#217346);background:var(--nx-sel,#d3e9dc)}
+.xg-dd.xg-af-on::before{border-top-color:var(--nx-accent,#217346)}
 .xg-popup{position:absolute;z-index:20;background:var(--nx-bg,#fff);color:var(--nx-ink,#222);
 	border:1px solid var(--nx-border,#c8c8c8);box-shadow:var(--nx-shadow,0 4px 12px rgba(0,0,0,.18));font-size:13px;border-radius:var(--nx-radius,4px)}
 .xg-list{max-height:220px;overflow:auto;min-width:120px;padding:2px 0;margin:0;list-style:none}

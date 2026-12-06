@@ -119,13 +119,13 @@ try {
 	const actions = () => page.evaluate(() => window.__caretActions);
 	const selected = () => q((el, sr) => ({ sel: sr.querySelectorAll('.pptx-sel').length, hl: sr.querySelectorAll('.nxph-r').length, text: !!el._nxPptxSel }));
 
-	// Single click on a glyph selects the shape: no caret while it is not being edited.
+	// A click on a glyph edits (caret, dashed outline); Esc leaves the shape selected: no caret while it is not being edited.
 	await page.mouse.click(pts.glyph.x, pts.glyph.y);
-	await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel').length === 1, null, { ...T, polling: 'raf' });
+	await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel[data-mode=edit]').length === 1, null, { ...T, polling: 'raf' });
 	const caretShown = () => q((el, sr) => getComputedStyle(sr.querySelector('.nxpc')).display !== 'none');
-	check(!(await caretShown()), 'the caret shows on a shape that is selected but not being edited');
 	await page.keyboard.press('Escape');
-
+	await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel[data-mode=select]').length === 1, null, { ...T, polling: 'raf' });
+	check(!(await caretShown()), 'the caret shows on a shape that is selected but not being edited');
 	// Control: dragging across glyphs is a text drag and reports positions.
 	await page.mouse.move(pts.glyph.x - 20, pts.glyph.y);
 	const before = await actions();

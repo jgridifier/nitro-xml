@@ -63,10 +63,10 @@ export function armPlacement(el, kind, touched) {
     patch && el._ch && applyChromePatch(el._ch, JSON.parse(patch));
     el._tick();
     touched();
-    // The new text box is the selection: put the caret where typing reaches it.
+    // The new shape is the selection: older text selections go, and a new text box takes the caret.
+    if (el._nxPptxInserted) await el._nxPptxInserted(isBox);
     if (isBox) {
       // Typing starts at once: Backspace edits the box's text, and the box goes if left empty.
-      el._nxPptxEdit && el._nxPptxEdit(true);
       el._nxFreshBox = true;
       el._nxpTa && el._nxpTa.focus({ preventScroll: true });
     }

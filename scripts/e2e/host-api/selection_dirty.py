@@ -22,8 +22,14 @@ def _chrome_path():
     env = os.environ.get("HOST_API_CHROME")
     if env:
         return env
-    default = "/home/box/.cache/ms-playwright/chromium_headless_shell-1254/chrome-headless-shell-linux64/chrome-headless-shell"
-    return default if os.path.exists(default) else None
+    # The box's Playwright cache revision drifts (1254, 1255, ...) and may not match the
+    # revision the venv's playwright expects; use the newest installed headless shell.
+    cache = Path.home() / ".cache/ms-playwright"
+    found = sorted(
+        cache.glob("chromium_headless_shell-*/chrome-headless-shell-linux64/chrome-headless-shell"),
+        key=lambda p: int(p.parts[-3].rsplit("-", 1)[1]),
+    )
+    return str(found[-1]) if found else None
 
 
 CHROME = _chrome_path()

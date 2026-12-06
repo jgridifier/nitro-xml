@@ -22,4 +22,10 @@ describe("mut-frame result lightening", () => {
     assert.equal(light.ui, undefined);
     assert.deepEqual(chromeFromResult(raw), { h: "<div class=\"f\">find</div>" });
   });
+
+  it("keeps a Format Painter refusal so a pptx paint can say why it did nothing", () => {
+    // Catches: lightMutResult dropping `pe`, so a refused pptx paint (nothing copied, no text) is silent.
+    const raw = JSON.stringify({ save: false, pe: { code: "painter_nothing_copied", message: "Copy formatting first" } });
+    assert.deepEqual(JSON.parse(lightMutResult(raw)).pe, { code: "painter_nothing_copied", message: "Copy formatting first" });
+  });
 });

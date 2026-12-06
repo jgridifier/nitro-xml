@@ -10,6 +10,7 @@ pub mod fill;
 pub mod filter;
 pub mod host;
 pub mod merge;
+pub mod painter;
 pub mod replace;
 pub mod sheet_refs;
 pub mod shift;
@@ -25,6 +26,7 @@ pub use fill::{fill_area, register_fill_commands};
 pub use filter::{autofilter_menu_json, register_filter_commands};
 pub use host::XlsxHost;
 pub use merge::register_merge_commands;
+pub use painter::register_painter_commands;
 pub use replace::register_replace_commands;
 pub use shift::register_shift_commands;
 pub use shift_cells::register_shift_cells_commands;
@@ -147,6 +149,7 @@ fn open_xlsx_edit(
     register_shift_cells_commands(&mut registry);
     register_merge_commands(&mut registry);
     register_chart_commands(&mut registry);
+    register_painter_commands(&mut registry);
     Ok((EditSession::new(host, EditHistory::new()), registry, calc))
 }
 

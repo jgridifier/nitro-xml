@@ -291,7 +291,16 @@ fn apply_element(shape: &mut Element, el: &EditableElement) {
         );
     }
     let authored = el.text_style.as_ref().is_some_and(style_authored);
-    if el.text.is_some() || authored {
+    if el.text_painted {
+        // Format Painter: the style goes on every run below, so the first run's own rewrite
+        // (which would drop its language tag and hyperlink) only carries the text.
+        if el.text.is_some() {
+            update_text(shape, el.text.as_deref(), None);
+        }
+        if let Some(style) = el.text_style.as_ref() {
+            paint_runs(shape, style);
+        }
+    } else if el.text.is_some() || authored {
         update_text(shape, el.text.as_deref(), el.text_style.as_ref());
     }
     apply_paragraph_align(shape, el);
@@ -544,6 +553,84 @@ fn update_text(shape: &mut Element, text: Option<&str>, style: Option<&TextStyle
         }
     }
     false
+}
+
+/// Format Painter: the shape's text style is the formatting of every run, so each run's
+/// `a:rPr` is rebuilt from it (a hyperlink and the language tag stay).
+fn paint_runs(node: &mut Element, style: &TextStyleSnap) {
+    if node.local == "r" && node.ns.as_deref() == Some(ns::A) {
+        paint_rpr(node, style);
+        return;
+    }
+    for child in &mut node.children {
+        if let Node::Element(el) = child {
+            paint_runs(el, style);
+        }
+    }
+}
+
+fn paint_rpr(run: &mut Element, style: &TextStyleSnap) {
+    let lang = child_ref(run, "rPr", ns::A)
+        .and_then(|rpr| attr(rpr, "lang"))
+        .map(str::to_owned);
+    let link = child_ref(run, "rPr", ns::A)
+        .and_then(|rpr| child_ref(rpr, "hlinkClick", ns::A))
+        .cloned();
+    remove_children(run, ns::A, &["rPr"]);
+    let mut rpr = elem(ns::A, "rPr");
+    if let Some(lang) = lang {
+        set_attr(&mut rpr, "lang", &lang);
+    }
+    if let Some(size) = style.font_size {
+        let sz = (size * (72.0 / 96.0) * 100.0).round() as i64;
+        set_attr(&mut rpr, "sz", &sz.to_string());
+    }
+    if style.bold {
+        set_attr(&mut rpr, "b", "1");
+    }
+    if style.italic {
+        set_attr(&mut rpr, "i", "1");
+    }
+    if style.underline == Some(true) {
+        set_attr(&mut rpr, "u", "sng");
+    }
+    if style.double_strike == Some(true) {
+        set_attr(&mut rpr, "strike", "dblStrike");
+    } else if style.strike == Some(true) {
+        set_attr(&mut rpr, "strike", "sngStrike");
+    }
+    if style.all_caps == Some(true) {
+        set_attr(&mut rpr, "cap", "all");
+    } else if style.small_caps == Some(true) {
+        set_attr(&mut rpr, "cap", "small");
+    }
+    if let Some(n) = style.baseline.filter(|n| *n != 0) {
+        set_attr(&mut rpr, "baseline", &n.to_string());
+    }
+    // Schema order: fill, then typeface, then the hyperlink.
+    if let Some(color) = style.color.as_deref() {
+        let mut fill = elem(ns::A, "solidFill");
+        let mut clr = elem(ns::A, "srgbClr");
+        set_attr(&mut clr, "val", &hex_val(color));
+        fill.children.push(Node::Element(clr));
+        rpr.children.push(Node::Element(fill));
+    }
+    if let Some(face) = style.typeface.as_deref().filter(|s| !s.is_empty()) {
+        let mut latin = elem(ns::A, "latin");
+        set_attr(&mut latin, "typeface", face);
+        rpr.children.push(Node::Element(latin));
+    }
+    if let Some(link) = link {
+        rpr.children.push(Node::Element(link));
+    }
+    let at = run.children.iter().position(|c| match c {
+        Node::Element(el) => el.local == "t" && el.ns.as_deref() == Some(ns::A),
+        _ => false,
+    });
+    match at {
+        Some(i) => run.children.insert(i, Node::Element(rpr)),
+        None => run.children.insert(0, Node::Element(rpr)),
+    }
 }
 
 fn style_authored(style: &TextStyleSnap) -> bool {

@@ -578,6 +578,19 @@ impl XlsxState {
             ) {
                 // Fill writes every selected cell (and, for a one-line selection, the line it copies).
                 self.sync_model_from_edit();
+            } else if id == nitro_xml_xlsx::editor::FORMAT_PASTE_ID {
+                // Format Painter paints the copied block's extent, which a single-cell click grows past
+                // the selection, and whole rows or columns carry their sizes: re-read what it wrote.
+                let painted = self
+                    .edit
+                    .as_ref()
+                    .and_then(|e| e.last_paint())
+                    .map(nitro_xml_xlsx::format_range)
+                    .and_then(|range| coords_for_style_range(&range));
+                match painted {
+                    Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
+                    None => self.sync_model_from_edit(),
+                }
             } else if id.starts_with("home.border") {
                 // Borders draw on every cell of the selection (the engine caps it like other formats).
                 let coords = coords_for_style_range(&target.range)

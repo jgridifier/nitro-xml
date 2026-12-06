@@ -256,7 +256,7 @@ fn bullet_from_ppr(p_pr: Option<&Element>) -> Option<BulletInfoSnap> {
     None
 }
 
-fn has_text_properties(el: &EditableElement) -> bool {
+pub(crate) fn has_text_properties(el: &EditableElement) -> bool {
     matches!(el.type_.as_str(), "text" | "shape" | "connector")
 }
 
@@ -608,7 +608,7 @@ pub fn set_run_style(
     Ok(())
 }
 
-fn is_content_segment(seg: &TextSegmentSnap) -> bool {
+pub(crate) fn is_content_segment(seg: &TextSegmentSnap) -> bool {
     !seg.is_paragraph_break && seg.text != "\n" && !seg.text.is_empty() && !is_bullet_marker(seg)
 }
 

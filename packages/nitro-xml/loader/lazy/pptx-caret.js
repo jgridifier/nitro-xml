@@ -463,6 +463,21 @@ export function attach(el) {
     return `${anchor.shapeId}:${anchor.offset}:${caret.offset}`;
   };
 
+  /** True when the selection spans the whole text of its shape (offsets count paragraphs joined by one newline). */
+  const wholeTextSelected = () => {
+    if (!anchor || !caret || anchor.shapeId !== caret.shapeId || anchor.offset === caret.offset) return false;
+    const shapeEl = shapeElOf(anchor.shapeId);
+    if (!shapeEl) return false;
+    let total = 0;
+    let first = true;
+    for (const para of parasOf(shapeEl)) {
+      if (!first) total += 1;
+      first = false;
+      for (const sp of spansOf(para)) total += cpLen(sp.firstChild.data);
+    }
+    return Math.min(anchor.offset, caret.offset) === 0 && Math.max(anchor.offset, caret.offset) === total;
+  };
+
   const updateSel = () => {
     if (!anchor || !caret || anchor.shapeId !== caret.shapeId ||
         anchor.offset === caret.offset) {
@@ -526,6 +541,8 @@ export function attach(el) {
     } else {
       clickCount = 1;
     }
+    // Format Painter armed: every click picks a paint target (the shape), so two quick paints are not a word select.
+    if (el.hasAttribute("data-painter")) clickCount = 1;
     lastDownAt = now;
     lastDownX = e.clientX;
     lastDownY = e.clientY;
@@ -887,8 +904,16 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
+    // Format Painter paints whole shapes: a text selection that is only part of the text would silently restyle it all.
+    if (op === "cmd" && editing && arg === "home.format-paste" && !wholeTextSelected()) {
+      return {
+        save: false,
+        ribbonAction: null,
+        pe: { code: "painter_text_range_unsupported", message: "Format Painter can't yet paint part of a text box. Select the whole shape instead." },
+      };
+    }
     // While text is edited, Cut / Copy / Paste act on the shape's text; otherwise on the shapes.
-    const textClip = op === "cmd" && editing && /^home\.(cut|copy|paste)$/.test(arg);
+    const textClip = op === "cmd" && editing && /^home\.(cut|copy|paste|format-painter|format-copy)$/.test(arg);
     if (op === "cmd" && /^home\.(delete|cut|paste|duplicate)$/.test(arg)) editing = false;
     const r = await origAction(op, textClip ? arg + "@text" : arg);
     if (r && r.t != null) void clipOut(r.t); // shapes copied or cut: their text goes to the system clipboard

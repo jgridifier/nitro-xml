@@ -17,6 +17,7 @@ export const ICONS = {
   alignSel: '<path d="M4 4h5v5H4zM15 15h5v5h-5z"/><path class="a" d="M12 4v16M4 12h16" stroke-dasharray="2 2"/>',
   paste: '<rect x="5" y="5" width="14" height="16" rx="2"/><path class="a" d="M9 5V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v1M9 5h6"/><path d="M8.5 11h7M8.5 14.5h7M8.5 18h4"/>',
   cut: '<circle cx="6" cy="7" r="2"/><circle cx="6" cy="17" r="2"/><path d="M8 8.2L20 18M8 15.8L20 6"/>',
+  formatPainter: '<rect x="4" y="3" width="12" height="5" rx="1"/><path class="a" d="M16 5.5h3v5H11v3"/><rect x="9" y="13.5" width="4" height="7" rx="1"/>',
   copy: '<rect x="8" y="8" width="12" height="13" rx="2"/><path class="a" d="M4 16V5a2 2 0 0 1 2-2h8"/>',
   prev: '<path d="M15 6l-6 6 6 6"/>',
   next: '<path d="M9 6l6 6-6 6"/>',

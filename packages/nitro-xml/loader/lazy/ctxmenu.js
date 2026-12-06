@@ -5,12 +5,14 @@
 // ribbon/thumb-menu.js).
 
 const STYLE = `
-.nx-cx{position:fixed;z-index:60;box-sizing:border-box;min-width:200px;max-width:min(320px,94vw);display:flex;flex-direction:column;padding:4px;background:var(--bg,var(--nx-bg,#fff));color:var(--fg,var(--nx-ink,#242424));border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.25);font:13px/1.3 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
+.nx-cx{position:fixed;z-index:60;box-sizing:border-box;min-width:200px;max-width:min(320px,94vw);display:flex;flex-direction:column;padding:4px;background:var(--nx-surface-2,var(--bg,var(--nx-bg,#fff)));color:var(--fg,var(--nx-ink,#242424));border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:var(--r2,var(--nx-radius-lg,6px));box-shadow:var(--sh,var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22)));animation:nx-in var(--d2,var(--nx-dur-2,150ms)) var(--ez-out,var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)));font:var(--t-md,var(--nx-text-md,13px))/1.3 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
 .nx-cx:focus{outline:none}
-.nx-cx [role=menuitem]{all:unset;box-sizing:border-box;padding:6px 12px;cursor:pointer;border-radius:3px;white-space:nowrap}
-.nx-cx [role=menuitem]:hover:not([aria-disabled=true]),.nx-cx [role=menuitem]:focus-visible{background:var(--hov,rgba(0,0,0,.08));outline:none}
+.nx-cx [role=menuitem]{all:unset;box-sizing:border-box;padding:6px 12px;cursor:pointer;border-radius:var(--rs,var(--nx-radius-sm,2px));white-space:nowrap;transition:background-color var(--d1,var(--nx-dur-1,80ms)) linear}
+.nx-cx [role=menuitem]:hover:not([aria-disabled=true]),.nx-cx [role=menuitem]:focus-visible{background:var(--hov,var(--nx-hover,color-mix(in srgb,currentcolor 8%,transparent)));outline:none}
 .nx-cx [role=menuitem][aria-disabled=true]{opacity:.45;cursor:default}
 .nx-cx [role=separator]{height:1px;margin:4px 2px;background:var(--bd,var(--nx-border,#e1dfdd))}
+@keyframes nx-in{from{opacity:0;transform:translateY(-4px)}}
+@media(prefers-reduced-motion:reduce){.nx-cx{animation-duration:.01ms}.nx-cx [role=menuitem]{transition-duration:.01ms}}
 `;
 
 /** The element that has focus now, looking through open shadow roots. */

@@ -10,21 +10,25 @@
 //         Replace and Replace All keep the formatting of the replaced text's first run.
 
 const STYLE = `
-.nx-fr{position:absolute;top:8px;right:24px;z-index:50;box-sizing:border-box;width:min(440px,calc(100% - 32px));max-height:calc(100% - 16px);overflow:auto;background:var(--bg,var(--nx-bg,#fff));color:var(--fg,var(--nx-ink,#242424));border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:var(--r2,6px);box-shadow:var(--sh,0 8px 24px rgba(0,0,0,.28));font:13px/1.4 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
+.nx-fr{position:absolute;top:8px;right:24px;z-index:50;box-sizing:border-box;width:min(440px,calc(100% - 32px));max-height:calc(100% - 16px);overflow:auto;background:var(--nx-surface-3,var(--bg,var(--nx-bg,#fff)));color:var(--fg,var(--nx-ink,#242424));border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:var(--r2,var(--nx-radius-lg,6px));box-shadow:var(--sh4,var(--nx-elev-4,0 8px 24px rgba(0,0,0,.28)));font:var(--t-md,var(--nx-text-md,13px))/1.4 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
 .nx-fr[hidden]{display:none}
+@keyframes nx-in{from{opacity:0;transform:translateY(-4px)}}
+.nx-fr:not([hidden]){animation:nx-in var(--d2,var(--nx-dur-2,150ms)) var(--ez-out,var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)))}
+.nx-fr-tabs button,.nx-fr-btns button,.nx-fr-list tbody tr{transition:background-color var(--d1,var(--nx-dur-1,80ms)) linear,border-color var(--d1,var(--nx-dur-1,80ms)) linear}
+@media(prefers-reduced-motion:reduce){.nx-fr:not([hidden]){animation-duration:.01ms}.nx-fr-tabs button,.nx-fr-btns button,.nx-fr-list tbody tr{transition-duration:.01ms}}
 .nx-fr-tabs{display:flex;align-items:center;gap:2px;padding:6px 8px 0;border-bottom:1px solid var(--bd,var(--nx-border,#e1dfdd))}
 .nx-fr-tabs button{font:inherit;color:inherit;background:none;border:0;border-bottom:2px solid transparent;padding:4px 10px;cursor:pointer}
 .nx-fr-tabs button[aria-selected=true]{border-bottom-color:var(--acc,var(--nx-accent,#185abd));font-weight:600}
 .nx-fr-tabs .nx-fr-x{margin-left:auto;font-size:16px;line-height:1}
 .nx-fr-body{display:grid;gap:8px;padding:10px 12px 12px}
 .nx-fr-body label.nx-fr-f{display:grid;grid-template-columns:96px 1fr;align-items:center;gap:8px}
-.nx-fr-body input[type=text],.nx-fr-body select{font:inherit;box-sizing:border-box;min-width:0;padding:3px 6px;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886));border-radius:var(--r,3px)}
+.nx-fr-body input[type=text],.nx-fr-body select{font:inherit;box-sizing:border-box;min-width:0;padding:3px 6px;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886));border-radius:var(--r,var(--nx-radius,4px))}
 .nx-fr:not([data-mode=replace]) [data-r]{display:none}
 .nx-fr-opts{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px}
 .nx-fr-opts label{display:flex;align-items:center;gap:6px}
 .nx-fr-opts label.nx-fr-s{display:grid;grid-template-columns:auto 1fr;gap:6px}
 .nx-fr-btns{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
-.nx-fr-btns button{min-width:84px;padding:4px 10px;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886));border-radius:var(--r,3px);cursor:pointer}
+.nx-fr-btns button{min-width:84px;padding:4px 10px;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886));border-radius:var(--r,var(--nx-radius,4px));cursor:pointer}
 .nx-fr-btns button[data-primary]{background:var(--acc,var(--nx-accent,#185abd));border-color:var(--acc,var(--nx-accent,#185abd));color:var(--acf,var(--nx-accent-contrast,#fff))}
 .nx-fr button:focus-visible,.nx-fr input:focus-visible,.nx-fr select:focus-visible,.nx-fr-list tr:focus-visible{outline:2px solid var(--acc,var(--nx-accent,#185abd));outline-offset:1px}
 .nx-fr-status{min-height:1.4em;color:var(--mut,var(--nx-ink-muted,#605e5c));overflow-wrap:anywhere}
@@ -33,7 +37,7 @@ const STYLE = `
 .nx-fr-list th{position:sticky;top:0;text-align:left;background:var(--bg,var(--nx-bg,#f3f2f1));padding:2px 6px;border-bottom:1px solid var(--bd,var(--nx-border,#e1dfdd))}
 .nx-fr-list td{padding:2px 6px;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nx-fr-list tbody tr{cursor:pointer}
-.nx-fr-list tbody tr:hover,.nx-fr-list tbody tr[aria-selected=true]{background:var(--sel,rgba(24,90,189,.14))}
+.nx-fr-list tbody tr:hover,.nx-fr-list tbody tr[aria-selected=true]{background:var(--sel,var(--nx-sel,color-mix(in srgb,var(--nx-accent,var(--acc,#185abd)) 14%,transparent)))}
 `;
 
 const XLSX_OPTS = `

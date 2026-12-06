@@ -25,6 +25,7 @@ mod docx_review;
 mod edit;
 mod edit_spec;
 mod events;
+mod find_replace;
 mod handle;
 mod host_content;
 mod office_edit;

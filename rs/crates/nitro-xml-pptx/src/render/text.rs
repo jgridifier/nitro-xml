@@ -10,7 +10,6 @@ use super::dom::{
 };
 use super::field_substitution;
 use super::font_substitution::substitute_font_family_stack;
-use super::shape_autofit_resize::queue_sp_autofit_scroll_height;
 use crate::east_asian_breaks::{split_east_asian_breaks, EastAsianBreakOptions};
 use crate::slide::DumpElement;
 use crate::text_body_rect::{resolve_text_body_rect_padding, TextBodyRectPadding};
@@ -112,20 +111,17 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     set_attr(ctx, id, "data-pptx-element", "true");
     set_attr(ctx, id, "data-element-id", &el.id);
     set_attr(ctx, id, "data-pptx-kind", "text");
+    // Upstream `getContainerStyle` (render/element-style.ts) rotates every text/shape
+    // container by `xfrm/@rot`; the text block is a child, so it turns with the box.
+    if let Some(rot) = el.rotation.filter(|rot| *rot != 0.0) {
+        set_style(ctx, id, "transform", &format!("rotate({rot}deg)"));
+    }
     let text = el.text.as_deref().unwrap_or("");
 
     // Dispatch: if text warp preset is present and supported, render via SVG textPath.
     if let Some(preset) = el.text_warp_preset.as_deref() {
         if super::wordart::should_use_svg_warp(preset) {
             let block = paint_warped_text_body(ctx, id, text, el);
-            queue_sp_autofit_scroll_height(
-                ctx.layout_reads,
-                &mut ctx.layout_read_records,
-                &el.id,
-                el.auto_fit_mode,
-                block,
-                painted_h,
-            );
             let font_size_prop = ctx.intern.intern("font-size");
             ctx.push_layout_read(block, LayoutReadKind::ComputedStyle, font_size_prop, None);
             ctx.view_ir.push_painted("text", el, None);
@@ -134,14 +130,6 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
     }
 
     let block = paint_text_body(ctx, id, text, TextBodyPaint::from_element(el));
-    queue_sp_autofit_scroll_height(
-        ctx.layout_reads,
-        &mut ctx.layout_read_records,
-        &el.id,
-        el.auto_fit_mode,
-        block,
-        painted_h,
-    );
     // TODO(#27): normAutofit shrink uses ComputedStyle + iterative steps.
     let font_size_prop = ctx.intern.intern("font-size");
     ctx.push_layout_read(block, LayoutReadKind::ComputedStyle, font_size_prop, None);

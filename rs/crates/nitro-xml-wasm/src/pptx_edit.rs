@@ -1544,4 +1544,63 @@ mod tests {
         );
         assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(0));
     }
+
+    /// Every string the first paint of `state` interns (style values, tags, text).
+    fn painted_strings(state: &mut PptxState) -> Vec<String> {
+        let mut strings = crate::transport::StringTable::new();
+        let mut commands = nitro_xml_render::CommandBuffer::new();
+        let mut measures = nitro_xml_render::measure::MeasureBatch::default();
+        let mut outlines = nitro_xml_render::measure::OutlineBatch::default();
+        let mut reads = nitro_xml_render::LayoutReadBatch::default();
+        state.paint(
+            &mut strings,
+            &mut commands,
+            &mut measures,
+            &mut outlines,
+            &mut reads,
+        );
+        (0..strings.len())
+            .filter_map(|id| strings.resolve(id).map(str::to_owned))
+            .collect()
+    }
+
+    #[test]
+    fn catches_rotated_text_box_unrotated_and_autofit_height_changing_after_a_geometry_edit() {
+        // Catches: a rotated text box painted without `rotate(..)` (the text kept its
+        // unrotated pose after the rotate handle was released, and on reopen), and a
+        // spAutoFit box painted at the measured height on open but at another height after an
+        // edit, so the in-session view and a reopen of the saved bytes disagree.
+        let (mut state, shape_id) = deck_state();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let opened = painted_strings(&mut PptxState::open(Arc::from(original.clone())).unwrap());
+        assert!(
+            opened.iter().any(|s| s == "154px"),
+            "spAutoFit title keeps its authored a:ext height on open"
+        );
+        assert!(!opened.iter().any(|s| s.starts_with("rotate(")));
+
+        let spec = serde_json::json!({
+            "command": "patchShapeGeometry",
+            "slideIndex": 0,
+            "elementId": shape_id,
+            "rotation": 30.0,
+        });
+        state.apply_raw_edit(&spec.to_string()).expect("rotate");
+        state.refresh_view(&original).expect("refresh_view");
+        state.selected_ids.clear();
+        let in_session = painted_strings(&mut state);
+        let saved = state.save_bytes(&original).expect("save");
+        let reopened = painted_strings(&mut PptxState::open(Arc::from(saved)).unwrap());
+
+        assert!(
+            in_session.iter().any(|s| s == "rotate(30deg)"),
+            "rotated text box must paint a rotate transform"
+        );
+        assert!(in_session.iter().any(|s| s == "154px"));
+        assert_eq!(
+            in_session, reopened,
+            "in-session paint must equal a reopen of the saved bytes"
+        );
+    }
 }

@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/ui/src/pptx/render/shape-autofit-resize.ts; changes in PROVENANCE.md.
 
-use nitro_xml_render::measure::{LayoutReadBatch, LayoutReadKind, LAYOUT_RESULT_LANES};
+//! Upstream resizes an `a:spAutoFit` shape only when an inline text edit commits
+//! (`resolveInlineEditAutoFitHeight`); `renderSlideStage` paints the authored `a:ext/@cy`.
+//! The painters therefore queue no layout read for it: resizing at view time made a
+//! reopened deck paint a different height than upstream, and an edit repaint flash back to
+//! the authored one.
+
+use nitro_xml_render::measure::{LayoutReadBatch, LAYOUT_RESULT_LANES};
 
 use crate::text_layout::TextAutoFitMode;
 
@@ -94,32 +100,6 @@ impl SpAutofitPaintState {
     pub fn slide_mut(&mut self, slide_index: usize) -> &mut SpAutofitSlideState {
         self.by_slide.entry(slide_index).or_default()
     }
-}
-
-pub fn queue_sp_autofit_scroll_height(
-    layout_reads: &mut LayoutReadBatch,
-    records: &mut Vec<LayoutReadRecord>,
-    element_id: &str,
-    auto_fit_mode: Option<TextAutoFitMode>,
-    text_block_node_id: u32,
-    current_height_px: f64,
-) {
-    if auto_fit_mode != Some(TextAutoFitMode::Shrink) {
-        return;
-    }
-    // Do not queue layout reads for shapes with authored height 0 (cy=0).
-    // Matches upstream TS oracle, which keeps authored height and allows overflow.
-    if current_height_px <= 0.0 {
-        return;
-    }
-    layout_reads.push(text_block_node_id, LayoutReadKind::ScrollHeight, 0);
-    records.push(LayoutReadRecord {
-        autofit: Some((
-            element_id.to_owned(),
-            current_height_px,
-            TextAutoFitMode::Shrink,
-        )),
-    });
 }
 
 #[cfg(test)]

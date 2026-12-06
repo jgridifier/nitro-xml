@@ -11,3 +11,8 @@ if [ "$rc" -ne 0 ]; then
   echo "selection: pptx shape edit FAIL" >&2
   exit 1
 fi
+echo "selection: pptx rotated text box keeps rotation and autofit height; reopen matches (chromium)"
+( cd tests/interaction && bun ./pptx-rotate-text.mjs ) || {
+  echo "selection: pptx rotate text FAIL" >&2
+  exit 1
+}

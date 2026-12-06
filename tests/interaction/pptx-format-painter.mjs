@@ -252,6 +252,30 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'pptx.painting-part-of-a-text-box-is-refused',
+		// Catches: a partial text selection silently restyling the whole target text, a refusal with no message or no
+		// painter_text_range_unsupported error event, and a select-all target no longer being painted.
+		fn: async (page) => {
+			await select(page, TITLE, 0.5, 0.5);
+			await page.keyboard.press('Control+Shift+C');
+			await waitCommand(page, 'home.format-copy');
+			let p = await shapePoint(page, SUBTITLE, 0.1, 0.5);
+			await page.mouse.dblclick(p.x, p.y);
+			await step('text caret in the subtitle', page.waitForFunction(() => !!document.querySelector('nitro-pptx')._nxPptxEditing && document.querySelector('nitro-pptx')._nxPptxEditing(), null, { timeout: TIMEOUT, polling: 'raf' }));
+			await page.keyboard.press('Control+Shift+V');
+			await waitCommand(page, 'home.format-paste');
+			await waitMessage(page, "part of a text box");
+			if (!(await page.evaluate(() => window.__errors)).some((e) => e.code === 'painter_text_range_unsupported')) return 'no painter_text_range_unsupported error event';
+			if (!isSubtitleStyle(spOf(await slideXml(page), SUB))) return 'a partial text selection restyled the text';
+			// The whole text selected: painted.
+			await page.keyboard.press('Home');
+			await page.keyboard.press('Shift+End');
+			await page.keyboard.press('Control+Shift+V');
+			await waitSaved(page, 'a whole-text selection is painted', (x) => isTitleStyle(spOf(x, SUB)));
+			return null;
+		},
+	},
 ];
 
 export async function runPptxFormatPainterChecks(browserNames) {

@@ -6,8 +6,6 @@ use super::dom::{create_child, position_box, set_attr, set_style};
 use crate::presentation::Slide;
 use crate::slide::DumpElement;
 
-const STAGE_ROOT_ID: u32 = 1;
-
 pub fn hit_top_level(slide: &Slide, x: f64, y: f64) -> Option<String> {
     let mut found = None;
     for el in &slide.elements {
@@ -124,6 +122,20 @@ pub struct SelectionBox {
     pub rotation: f64,
 }
 
+impl SelectionBox {
+    /// The painted geometry of top-level element `el`.
+    pub fn of(el: &DumpElement) -> Self {
+        Self {
+            id: el.id.clone(),
+            x: el.x,
+            y: el.y,
+            width: el.width,
+            height: el.height,
+            rotation: el.rotation.unwrap_or(0.0),
+        }
+    }
+}
+
 /// A smart guide drawn while a shape is dragged (slide pixels).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Guide {
@@ -174,9 +186,11 @@ pub fn handle_centers(b: &SelectionBox, scale: f64) -> Vec<(&'static str, f64, f
 
 /// Outline every selected top-level shape. With `handles` and a single selection the box also
 /// carries eight resize handles and a rotate handle (`data-handle`), sized in screen pixels.
-/// `live` overrides a shape's geometry while it is being dragged.
+/// `live` overrides a shape's geometry while it is being dragged. Everything is a child of the
+/// overlay `layer`, a sibling of the slide, so the slide's `overflow: hidden` never clips it.
 pub fn paint<I: StringIntern>(
     ctx: &mut PaintContext<'_, I>,
+    layer: u32,
     slide: &Slide,
     selected: &[String],
     live: &[SelectionBox],
@@ -195,15 +209,8 @@ pub fn paint<I: StringIntern>(
             .iter()
             .find(|l| l.id == el.id)
             .cloned()
-            .unwrap_or_else(|| SelectionBox {
-                id: el.id.clone(),
-                x: el.x,
-                y: el.y,
-                width: el.width,
-                height: el.height,
-                rotation: el.rotation.unwrap_or(0.0),
-            });
-        let id = create_child(ctx, STAGE_ROOT_ID, "div");
+            .unwrap_or_else(|| SelectionBox::of(el));
+        let id = create_child(ctx, layer, "div");
         position_box(ctx, id, b.x, b.y, b.width, b.height);
         set_attr(ctx, id, "class", "pptx-sel");
         // Blue stroke with a white hairline on both sides so it reads on dark and light fills.
@@ -270,20 +277,72 @@ pub fn paint<I: StringIntern>(
     }
 }
 
+/// Rubber-band rectangle (slide pixels) of a marquee drag, 1 screen pixel wide with a light fill.
+pub fn paint_marquee<I: StringIntern>(
+    ctx: &mut PaintContext<'_, I>,
+    layer: u32,
+    (x, y, w, h): (f64, f64, f64, f64),
+) {
+    let scale = ctx.scale.max(f64::EPSILON);
+    let id = create_child(ctx, layer, "div");
+    set_attr(ctx, id, "class", "pptx-marquee");
+    set_style(ctx, id, "position", "absolute");
+    set_style(ctx, id, "box-sizing", "border-box");
+    set_style(ctx, id, "left", &format!("{x:.3}px"));
+    set_style(ctx, id, "top", &format!("{y:.3}px"));
+    set_style(ctx, id, "width", &format!("{w:.3}px"));
+    set_style(ctx, id, "height", &format!("{h:.3}px"));
+    set_style(
+        ctx,
+        id,
+        "border",
+        &format!("{:.3}px solid #1a73e8", 1.0 / scale),
+    );
+    set_style(ctx, id, "background", "rgba(26,115,232,.12)");
+    set_style(ctx, id, "pointer-events", "none");
+}
+
+/// CSS matrix (slide pixels, origin top-left) that carries a shape painted at `o` onto the geometry
+/// `l` of a drag in progress: translate for a move, scale about the fixed edge for a resize, turn
+/// about the centre for a rotate. `None` when the geometry did not change.
+pub fn preview_transform(o: &SelectionBox, l: &SelectionBox) -> Option<String> {
+    // Shapes are painted at whole slide pixels (`position_box`), so the preview maps those boxes: the
+    // commit then lands on the very pixels the preview ended on.
+    let snap = |b: &SelectionBox| (b.x.round(), b.y.round(), b.width.round(), b.height.round());
+    let ((ox, oy, ow, oh), (lx, ly, lw, lh)) = (snap(o), snap(l));
+    if (ox, oy, ow, oh, o.rotation) == (lx, ly, lw, lh, l.rotation) {
+        return None;
+    }
+    // A zero-width line or connector cannot be scaled; it keeps its size until the commit.
+    let ratio = |new: f64, old: f64| if old > 1e-9 { new / old } else { 1.0 };
+    let (sx, sy) = (ratio(lw, ow), ratio(lh, oh));
+    let (s0, c0) = (-o.rotation).to_radians().sin_cos();
+    let (s1, c1) = l.rotation.to_radians().sin_cos();
+    // A = R(new) * S * R(-old); a point p maps to c_new + A (p - c_old).
+    let (m00, m01) = (sx * c0, -sx * s0);
+    let (m10, m11) = (sy * s0, sy * c0);
+    let (a, c) = (c1 * m00 - s1 * m10, c1 * m01 - s1 * m11);
+    let (b, d) = (s1 * m00 + c1 * m10, s1 * m01 + c1 * m11);
+    let (cox, coy) = (ox + ow / 2.0, oy + oh / 2.0);
+    let (cnx, cny) = (lx + lw / 2.0, ly + lh / 2.0);
+    let (e, f) = (cnx - (a * cox + c * coy), cny - (b * cox + d * coy));
+    Some(format!("matrix({a:.6},{b:.6},{c:.6},{d:.6},{e:.3},{f:.3})"))
+}
+
 const GUIDE_COLOR: &str = "#e5322d";
 /// Length of an equal-gap marker's end ticks, in screen pixels.
 const GAP_TICK_PX: f64 = 8.0;
 
 /// Dashed alignment lines and equal-gap markers for the drag in progress. They sit above the
 /// shapes, ignore the pointer, and stay one screen pixel wide at any zoom.
-pub fn paint_guides<I: StringIntern>(ctx: &mut PaintContext<'_, I>, guides: &[Guide]) {
+pub fn paint_guides<I: StringIntern>(ctx: &mut PaintContext<'_, I>, layer: u32, guides: &[Guide]) {
     let scale = ctx.scale.max(f64::EPSILON);
     let line = 1.0 / scale;
     for g in guides {
         let (x, y) = (g.x1.min(g.x2), g.y1.min(g.y2));
         let (w, h) = ((g.x2 - g.x1).abs(), (g.y2 - g.y1).abs());
         let vertical = w < h;
-        let id = create_child(ctx, STAGE_ROOT_ID, "div");
+        let id = create_child(ctx, layer, "div");
         let (bx, by, bw, bh) = if vertical {
             (x - line / 2.0, y, line, h)
         } else {
@@ -323,6 +382,58 @@ pub fn paint_guides<I: StringIntern>(ctx: &mut PaintContext<'_, I>, guides: &[Gu
             set_style(ctx, t, "top", &format!("{tp:.3}px"));
             set_style(ctx, t, "width", &format!("{tw:.3}px"));
             set_style(ctx, t, "height", &format!("{th:.3}px"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catches_resize_preview_that_moves_the_anchor_corner_of_a_rotated_shape() {
+        // Catches: the preview matrix of a rotated shape that is resized scaling about the wrong
+        // origin, so the shape slides while dragging and jumps back when the commit lands.
+        let o = SelectionBox {
+            id: "a".into(),
+            x: 100.0,
+            y: 50.0,
+            width: 200.0,
+            height: 80.0,
+            rotation: 30.0,
+        };
+        // The nw corner stays put on the slide; the box grows to 300 x 120 from there.
+        let corner = |b: &SelectionBox, fx: f64, fy: f64| {
+            rotate_about(
+                b.x + fx * b.width,
+                b.y + fy * b.height,
+                b.x + b.width / 2.0,
+                b.y + b.height / 2.0,
+                b.rotation,
+            )
+        };
+        let (ax, ay) = corner(&o, 0.0, 0.0);
+        let (ncx, ncy) = rotate_about(ax + 150.0, ay + 60.0, ax, ay, 30.0);
+        let l = SelectionBox {
+            x: ncx - 150.0,
+            y: ncy - 60.0,
+            width: 300.0,
+            height: 120.0,
+            ..o.clone()
+        };
+        let m = preview_transform(&o, &l).expect("geometry changed");
+        let v: Vec<f64> = m
+            .trim_start_matches("matrix(")
+            .trim_end_matches(')')
+            .split(',')
+            .map(|n| n.parse().unwrap())
+            .collect();
+        let apply = |(x, y): (f64, f64)| (v[0] * x + v[2] * y + v[4], v[1] * x + v[3] * y + v[5]);
+        for (fx, fy) in [(0.0, 0.0), (1.0, 1.0), (1.0, 0.0)] {
+            let (px, py) = apply(corner(&o, fx, fy));
+            let (qx, qy) = corner(&l, fx, fy);
+            // Whole-pixel rounding of the painted boxes and the 3-decimal matrix bound the error.
+            assert!((px - qx).abs() < 2.0 && (py - qy).abs() < 2.0, "{fx},{fy}");
         }
     }
 }

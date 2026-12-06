@@ -103,7 +103,7 @@ pub fn stage_root_styles<I: StringIntern>(
     }
 }
 
-fn format_scale(scale: f64) -> String {
+pub fn format_scale(scale: f64) -> String {
     if (scale - 1.0).abs() < 0.0001 {
         "1".to_owned()
     } else {

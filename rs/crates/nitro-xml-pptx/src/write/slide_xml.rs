@@ -80,7 +80,7 @@ fn rewrite_document(
         if el.type_ == "group" {
             let id = *next_id;
             *next_id += 1;
-            let group = new_group_xml(&nodes, &id_to_node, el, id, next_id, pic_rels);
+            let group = new_group_xml(&nodes, &id_to_node, el, id, next_id, pic_rels)?;
             nodes.push(group);
             order.push(nodes.len() - 1);
             continue;
@@ -91,33 +91,33 @@ fn rewrite_document(
                     if idx < nodes.len() {
                         let mut shape = nodes[idx].clone();
                         ensure_own_xfrm(&mut shape);
-                        apply_element(&mut shape, el);
+                        apply_element(&mut shape, el)?;
                         nodes.push(shape);
                         order.push(nodes.len() - 1);
                         continue;
                     }
                 }
             }
-            push_fresh(&mut nodes, &mut order, el, next_id, pic_rels);
+            push_fresh(&mut nodes, &mut order, el, next_id, pic_rels)?;
             continue;
         }
         if let Some(share) = el.xml_share_of.as_deref() {
             let Some(&idx) = id_to_node.get(share) else {
-                push_fresh(&mut nodes, &mut order, el, next_id, pic_rels);
+                push_fresh(&mut nodes, &mut order, el, next_id, pic_rels)?;
                 continue;
             };
-            apply_element(&mut nodes[idx], el);
+            apply_element(&mut nodes[idx], el)?;
             order.push(idx);
             continue;
         }
         if let Some(idx) = el.source_sp_index {
             if idx < nodes.len() {
-                apply_element(&mut nodes[idx], el);
+                apply_element(&mut nodes[idx], el)?;
                 order.push(idx);
                 continue;
             }
         }
-        push_fresh(&mut nodes, &mut order, el, next_id, pic_rels);
+        push_fresh(&mut nodes, &mut order, el, next_id, pic_rels)?;
     }
 
     // Two passes live inside `repair_shape_ids_mut`: a shared rawXml node is one
@@ -185,7 +185,7 @@ fn new_group_xml(
     id: i64,
     next_id: &mut i64,
     pic_rels: &HashMap<String, String>,
-) -> Element {
+) -> Result<Element, String> {
     let emu = EMU_PER_PIXEL as f64;
     let x = resolve_xfrm_emu(el.x, el.x_emu, emu);
     let y = resolve_xfrm_emu(el.y, el.y_emu, emu);
@@ -226,9 +226,9 @@ fn new_group_xml(
     for child in &el.children {
         grp.children.push(Node::Element(grouped_child(
             nodes, id_to_node, child, next_id, pic_rels,
-        )));
+        )?));
     }
-    grp
+    Ok(grp)
 }
 
 fn grouped_child(
@@ -237,7 +237,7 @@ fn grouped_child(
     child: &EditableElement,
     next_id: &mut i64,
     pic_rels: &HashMap<String, String>,
-) -> Element {
+) -> Result<Element, String> {
     if child.type_ == "group" {
         let id = *next_id;
         *next_id += 1;
@@ -252,8 +252,8 @@ fn grouped_child(
     if let Some(idx) = idx {
         if idx < nodes.len() && nodes[idx].local != "grpSp" {
             let mut shape = nodes[idx].clone();
-            apply_element(&mut shape, child);
-            return shape;
+            apply_element(&mut shape, child)?;
+            return Ok(shape);
         }
     }
     let id = *next_id;
@@ -267,13 +267,15 @@ fn push_fresh(
     el: &EditableElement,
     next_id: &mut i64,
     pic_rels: &HashMap<String, String>,
-) {
+) -> Result<(), String> {
     let id = *next_id;
     *next_id += 1;
-    let mut shape = new_shape_xml(el, id, pic_rels);
-    apply_element(&mut shape, el);
+    let el = &without_baseline(el);
+    let mut shape = new_shape_xml(el, id, pic_rels)?;
+    apply_element(&mut shape, el)?;
     nodes.push(shape);
     order.push(nodes.len() - 1);
+    Ok(())
 }
 
 fn sp_tree_mut(root: &mut Element) -> Option<&mut Element> {
@@ -310,7 +312,7 @@ fn is_shape(el: &Element) -> bool {
     el.ns.as_deref() == Some(ns::P) && SHAPE_LOCALS.contains(&el.local.as_str())
 }
 
-fn apply_element(shape: &mut Element, el: &EditableElement) {
+fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     apply_xfrm(shape, el);
     if let Some(mode) = el.fill_mode.as_deref() {
         apply_fill(shape, mode, el.fill_color.as_deref());
@@ -328,22 +330,29 @@ fn apply_element(shape: &mut Element, el: &EditableElement) {
     let text_changed = el.text.is_some() && el.text != el.orig_text;
     let style_changed = el.text_style != el.orig_text_style;
     let authored = el.text_style.as_ref().is_some_and(style_authored);
-    if text_changed {
-        write_text(shape, el);
-    }
     if el.text_painted {
+        if text_changed {
+            write_text(shape, el)?;
+        }
         if let Some(style) = el.text_style.as_ref() {
             paint_runs(shape, style);
         }
-    } else if style_changed && authored {
-        if let Some(style) = el.text_style.as_ref() {
-            style_first_run(shape, style, el.orig_text_style.as_ref());
+    } else {
+        // Style first: a paragraph the text edit adds copies the first run's `a:rPr`.
+        if style_changed && authored {
+            if let Some(style) = el.text_style.as_ref() {
+                style_first_run(shape, style, el.orig_text_style.as_ref());
+            }
+        }
+        if text_changed {
+            write_text(shape, el)?;
         }
     }
     apply_paragraph_align(shape, el);
     apply_paragraph_bullet(shape, el);
     apply_paragraph_metrics(shape, el);
     apply_table(shape, el);
+    Ok(())
 }
 
 /// Write `a:off` / `a:ext` with [`resolve_xfrm_emu`]. An explicit geometry edit
@@ -603,9 +612,13 @@ fn is_separator(seg: &crate::edit::shapes::TextSegmentSnap) -> bool {
 /// the paragraph when there are more segments than runs), and the paragraph keeps its `a:pPr`
 /// and `a:endParaRPr`. A paragraph the edit added is built from the last existing paragraph.
 /// No run is dropped unless its text was edited away.
-fn write_text(shape: &mut Element, el: &EditableElement) {
+fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     let Some(tx) = child_mut(shape, "txBody", ns::P) else {
-        return;
+        return Err(format!(
+            "{}: shape {} has no p:txBody to hold the edited text",
+            crate::edit::host::TEXT_BODY_MISSING,
+            el.id
+        ));
     };
     let mut groups: Vec<Vec<&crate::edit::shapes::TextSegmentSnap>> = vec![Vec::new()];
     for seg in &el.text_segments {
@@ -644,6 +657,7 @@ fn write_text(shape: &mut Element, el: &EditableElement) {
         .retain(|n| !matches!(n, Node::Element(p) if is_a(p, "p")));
     let at = first_p.min(tx.children.len());
     tx.children.splice(at..at, rebuilt);
+    Ok(())
 }
 
 fn rewrite_paragraph(mut p: Element, group: &[&crate::edit::shapes::TextSegmentSnap]) -> Element {
@@ -987,17 +1001,31 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
     }
 }
 
-fn new_shape_xml(el: &EditableElement, id: i64, pic_rels: &HashMap<String, String>) -> Element {
+/// A shape written as fresh XML has no package text or run properties to preserve, so the whole
+/// model is written: drop the baseline a pasted or duplicated copy carries from its source.
+fn without_baseline(el: &EditableElement) -> EditableElement {
+    let mut fresh = el.clone();
+    fresh.orig_text = None;
+    fresh.orig_text_style = None;
+    fresh
+}
+
+fn new_shape_xml(
+    el: &EditableElement,
+    id: i64,
+    pic_rels: &HashMap<String, String>,
+) -> Result<Element, String> {
+    let el = &without_baseline(el);
     if el.type_ == "picture" {
         let rel = pic_rels.get(&el.id).map(String::as_str).unwrap_or("");
         let mut pic = new_picture_xml(el, id, rel);
-        apply_element(&mut pic, el);
-        return pic;
+        apply_element(&mut pic, el)?;
+        return Ok(pic);
     }
     if el.type_ == "table" {
         let mut frame = new_table_frame(el, id);
-        apply_element(&mut frame, el);
-        return frame;
+        apply_element(&mut frame, el)?;
+        return Ok(frame);
     }
     let emu = EMU_PER_PIXEL as f64;
     let x = resolve_xfrm_emu(el.x, el.x_emu, emu);
@@ -1090,10 +1118,10 @@ fn new_shape_xml(el: &EditableElement, id: i64, pic_rels: &HashMap<String, Strin
     sp.children.push(Node::Element(nv));
     sp.children.push(Node::Element(sp_pr));
     sp.children.push(Node::Element(tx));
-    apply_element(&mut sp, el);
+    apply_element(&mut sp, el)?;
     // apply_element may rewrite xfrm rot again; new shapes already carry it.
     // A second apply_fill runs when fill_mode is set — new shapes from addShape are.
-    sp
+    Ok(sp)
 }
 
 fn new_picture_xml(el: &EditableElement, id: i64, rel_id: &str) -> Element {

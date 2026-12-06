@@ -1955,4 +1955,23 @@ mod rpr_save_tests {
         );
         assert!(paras[1].contains("<a:endParaRPr"), "{}", paras[1]);
     }
+
+    #[test]
+    fn set_text_on_a_shape_without_a_text_body_is_refused() {
+        // Catches: setShapeText on a p:sp with no p:txBody being accepted and then dropped on save, so the typed text vanishes without an error.
+        let slide = String::from_utf8(PARAS_SLIDE.to_vec())
+            .expect("utf8")
+            .replace(
+                r#"<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" b="1"/><a:t>Hello </a:t></a:r><a:r><a:rPr lang="fr-FR" i="1" kern="1200"/><a:t>world</a:t></a:r></a:p><a:p><a:pPr marL="285750" indent="-285750"/><a:r><a:rPr lang="de-DE" cap="small"/><a:t>Tail</a:t></a:r><a:endParaRPr lang="de-DE"/></a:p></p:txBody>"#,
+                "",
+            );
+        assert!(!slide.contains("txBody"), "fixture still has a text body");
+        let bytes = package_with_slide(slide.as_bytes());
+        let mut host = PptxHost::open(bytes.as_slice()).expect("open");
+        let err = host
+            .set_shape_text(0, None, Some(0), "typed")
+            .expect_err("a shape without a text body must refuse text");
+        assert!(err.starts_with("text_body_missing"), "{err}");
+        assert!(!host.is_dirty());
+    }
 }

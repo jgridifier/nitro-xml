@@ -154,6 +154,37 @@ impl PptxState {
             .collect()
     }
 
+    /// A painted-deck shape id as the edit session names it (unchanged when it is already one).
+    pub(crate) fn host_shape_id(&mut self, slide: usize, painted: &str) -> String {
+        self.editor_ids(slide, &[painted.to_owned()], true)
+            .pop()
+            .unwrap_or_else(|| painted.to_owned())
+    }
+
+    /// An edit-session shape id as the painted deck names it (unchanged when it is already one).
+    pub(crate) fn painted_shape_id(&mut self, slide: usize, host: &str) -> String {
+        self.editor_ids(slide, &[host.to_owned()], false)
+            .pop()
+            .unwrap_or_else(|| host.to_owned())
+    }
+
+    /// The text caret as the viewer sees it: `[painted shape id, offset]`.
+    pub(crate) fn caret_for_viewer(&mut self) -> Option<serde_json::Value> {
+        let (shape_id, offset) = self
+            .text_caret
+            .as_ref()
+            .map(|c| (c.shape_id.clone(), c.offset))?;
+        let slide = self
+            .edit
+            .as_ref()
+            .map(|e| e.selection.slide_index as usize)
+            .unwrap_or(self.active);
+        Some(serde_json::json!([
+            self.painted_shape_id(slide, &shape_id),
+            offset
+        ]))
+    }
+
     fn ensure_shape_target(&mut self) {
         self.sync_editor_selection();
         let Some(edit) = self.edit.as_mut() else {
@@ -747,6 +778,9 @@ impl PptxState {
             .as_ref()
             .map(|e| e.selection.slide_index)
             .unwrap_or(self.active as u32);
+        let painted = shape_id;
+        let host = self.host_shape_id(slide as usize, painted);
+        let shape_id = host.as_str();
         let text = self
             .shape_text_on_slide(slide, shape_id)
             .ok_or_else(|| format!("shape {} not found", shape_id))?;
@@ -771,7 +805,7 @@ impl PptxState {
             shape_id: shape_id.to_owned(),
             offset: new_offset,
         });
-        Ok(serde_json::json!([shape_id, new_offset]))
+        Ok(serde_json::json!([painted, new_offset]))
     }
 
     pub fn ribbon_html(&self) -> String {
@@ -1160,12 +1194,13 @@ impl PptxState {
             .as_ref()
             .map(|e| e.selection.slide_index)
             .unwrap_or(self.active as u32);
-        let text = self
-            .shape_text_on_slide(slide, shape_id)
-            .unwrap_or_default();
+        // The viewer names shapes as painted; the edit session may name the same shape differently
+        // (a pasted or duplicated shape), so the caret is kept in session ids.
+        let host = self.host_shape_id(slide as usize, shape_id);
+        let text = self.shape_text_on_slide(slide, &host).unwrap_or_default();
         let clamped = offset.min(text.chars().count());
         self.text_caret = Some(crate::pptx::PptxTextCaret {
-            shape_id: shape_id.to_owned(),
+            shape_id: host,
             offset: clamped,
         });
         serde_json::json!([shape_id, clamped])
@@ -1184,6 +1219,9 @@ impl PptxState {
             .as_ref()
             .map(|e| e.selection.slide_index)
             .unwrap_or(self.active as u32);
+        let painted = shape_id;
+        let host = self.host_shape_id(slide as usize, painted);
+        let shape_id = host.as_str();
         let text = self
             .shape_text_on_slide(slide, shape_id)
             .ok_or_else(|| format!("shape {} not found", shape_id))?;
@@ -1202,7 +1240,7 @@ impl PptxState {
             shape_id: shape_id.to_owned(),
             offset: from,
         });
-        Ok(serde_json::json!([shape_id, from]))
+        Ok(serde_json::json!([painted, from]))
     }
 }
 
@@ -1270,6 +1308,31 @@ mod tests {
             .history
             .done()
             .len()
+    }
+
+    #[test]
+    fn catches_caret_on_a_pasted_shape_landing_in_another_shape() {
+        // Catches: the viewer's painted shape id ("...-shape-2" after a cut and paste moved the title last) being used as an edit-session id, so the caret clamps to 0 on the empty rectangle that owns that id and typing goes to the end of the title.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).expect("deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        state.selected_ids = vec!["ppt/slides/slide1.xml-shape-0".to_owned()];
+        state.dispatch_chrome("home.cut").expect("cut");
+        state.dispatch_chrome("home.paste").expect("paste");
+        state.refresh_view(&original).expect("refresh");
+        let painted_title = "ppt/slides/slide1.xml-shape-2";
+        let k = state.set_text_caret(painted_title, 5);
+        assert_eq!(k, serde_json::json!([painted_title, 5]));
+        let caret = state.text_caret.as_ref().expect("caret");
+        assert_eq!(caret.offset, 5);
+        assert_eq!(
+            state.shape_text_on_slide(0, &caret.shape_id).as_deref(),
+            Some("Nitro XML"),
+            "the caret must be on the title, not on {}",
+            caret.shape_id
+        );
     }
 
     #[test]

@@ -37,6 +37,16 @@ use super::table::TableModel;
 
 /// Refusal code (and message prefix) for a host-supplied duplicate id that is already used.
 pub(crate) const DUPLICATE_ID_IN_USE: &str = "duplicate_shape_id_in_use";
+/// `setShapeText` on a shape that has no `p:txBody` (picture, table, group, a bare `p:sp`).
+pub(crate) const TEXT_BODY_MISSING: &str = "text_body_missing";
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
 
 /// Whether `id` names an element on the slide or any group descendant.
 pub(crate) fn element_id_in_use(elements: &[EditableElement], id: &str) -> bool {
@@ -226,6 +236,10 @@ pub struct EditableElement {
     /// every run, not just the first, and drops the run properties it replaces (#589).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub text_painted: bool,
+    /// The shape has a `p:txBody` to hold text. False for a picture, table, group or a bare
+    /// `p:sp` read from the package; shapes made in the session always have one.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub text_body: bool,
     /// `text` as parsed from the package. Save rewrites a run's text only when `text` differs
     /// from this; `None` (a shape authored this session) counts as changed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -263,9 +277,11 @@ pub struct PlaceholderSnap {
 
 impl EditableElement {
     pub fn blank(id: impl Into<String>, type_: impl Into<String>) -> Self {
+        let type_ = type_.into();
+        let text_body = !matches!(type_.as_str(), "picture" | "table" | "group");
         Self {
             id: id.into(),
-            type_: type_.into(),
+            type_,
             x: 0.0,
             y: 0.0,
             width: 0.0,
@@ -292,6 +308,7 @@ impl EditableElement {
             clone_xml: false,
             copy_group: None,
             text_painted: false,
+            text_body,
             orig_text: None,
             orig_text_style: None,
             table: None,
@@ -573,6 +590,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         clone_xml: false,
         copy_group: None,
         text_painted: false,
+        text_body: editor.is_some(),
         orig_text: el.text.clone(),
         orig_text_style: text_style_orig,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
@@ -744,6 +762,12 @@ impl PptxHost {
         let slide = self.slide_mut(slide_index)?;
         let idx = Self::resolve_index(slide, element_id, element_index)?;
         let el = &mut slide.elements[idx];
+        if !el.text_body {
+            return Err(format!(
+                "{TEXT_BODY_MISSING}: shape {} has no text body to hold text",
+                el.id
+            ));
+        }
         let segments =
             shapes::remap_text_to_segments(text, &el.text_segments, el.text_style.as_ref());
         el.text = Some(text.to_owned());

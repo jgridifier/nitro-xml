@@ -598,7 +598,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.cp) return void toggleCommentsPane();
       if (it.cs) return void stepComments(it.cs);
       if (it.cm) return void commentCommand(it.cm);
-      if (it.tc) return void ((o.el.trackChanges = !o.el.trackChanges), sync());
+      if (it.tc) return void (o.el._tcToggle(), sync());
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
       if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : it.ss === "presenter" ? { from: 0, presenter: true } : {}).catch((x) => o.el._emitError(x)));

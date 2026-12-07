@@ -5,7 +5,7 @@ export function apply(el) {
   if (!el._tkL) {
     el._tkL = 1;
     // A host may set trackChanges / reviewAuthor before the document is ready.
-    el.addEventListener("nitro-parse-complete", () => (el._tc || el._ra) && apply(el));
+    el.addEventListener("nitro-parse-complete", () => (el._tc !== undefined || el._ra) && apply(el));
   }
   const d = el._d;
   if (el._readonly || !d) return;

@@ -788,6 +788,15 @@ export function attach(el) {
   // Saved pre-replace state for single-step undo restoration (#561).
   let preReplaceState = null;
 
+  // Navigation and edits must share the queue: visual boundaries are valid only
+  // after the preceding edit's frame has reached the DOM.
+  let keyChain = Promise.resolve();
+  const enqueueKey = (run) => {
+    const next = keyChain.then(run);
+    keyChain = next.catch(() => {});
+    return next;
+  };
+
   const wrapDoc = () => {
     const d = el.document;
     if (!d || d._nxpc) return;
@@ -880,12 +889,7 @@ export function attach(el) {
     };
     // Serialize keys: the selection-replace path awaits the worker before it clears the selection, so a
     // second keystroke arriving in that window used to replace the already-replaced text and drop characters.
-    let keyChain = Promise.resolve();
-    d.editorKey = (ev, mac) => {
-      const run = keyChain.then(() => inner(ev, mac));
-      keyChain = run.catch(() => {});
-      return run;
-    };
+    d.editorKey = (ev, mac) => enqueueKey(() => inner(ev, mac));
   };
 
   listen(v, "keydown", (e) => {
@@ -921,40 +925,43 @@ export function attach(el) {
     e.preventDefault();
     e.stopImmediatePropagation(); // prevent slide navigation via editorKey
 
-    const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
-    let newOff;
-    if (isArrow) {
-      if (hasSel && !e.shiftKey) {
-        // Plain Left/Right collapses to the selection edge without moving further.
-        const lo = Math.min(anchor.offset, caret.offset);
-        const hi = Math.max(anchor.offset, caret.offset);
-        newOff = e.key === "ArrowLeft" ? lo : hi;
+    void enqueueKey(async () => {
+      if (!caret) return;
+      const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
+      let newOff;
+      if (isArrow) {
+        if (hasSel && !e.shiftKey) {
+          // Plain Left/Right collapses to the selection edge without moving further.
+          const lo = Math.min(anchor.offset, caret.offset);
+          const hi = Math.max(anchor.offset, caret.offset);
+          newOff = e.key === "ArrowLeft" ? lo : hi;
+        } else {
+          const len = cpLen(shapeTextOf(caret.shapeId));
+          newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
+        }
       } else {
-        const len = cpLen(shapeTextOf(caret.shapeId));
-        newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
+        newOff = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey);
       }
-    } else {
-      newOff = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey);
-    }
 
-    if (e.shiftKey) {
-      // Shift+nav: extend selection
-      if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
-      if (newOff !== caret.offset) {
-        caret = { shapeId: caret.shapeId, offset: newOff };
-        void syncModel(caret);
-        updateSel(); drawHighlights(); place(true);
+      if (e.shiftKey) {
+        // Shift+nav: extend selection
+        if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
+        if (newOff !== caret.offset) {
+          caret = { shapeId: caret.shapeId, offset: newOff };
+          await syncModel(caret);
+          updateSel(); drawHighlights(); place(true);
+        }
+      } else {
+        // Plain nav: move caret, clear selection
+        const hadSel = !!anchor;
+        if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
+        if (newOff !== caret.offset || hadSel) {
+          caret = { shapeId: caret.shapeId, offset: newOff };
+          await syncModel(caret);
+          place(true);
+        }
       }
-    } else {
-      // Plain nav: move caret, clear selection
-      const hadSel = !!anchor;
-      if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
-      if (newOff !== caret.offset || hadSel) {
-        caret = { shapeId: caret.shapeId, offset: newOff };
-        void syncModel(caret);
-        place(true);
-      }
-    }
+    }).catch((err) => el._fail && el._fail(err));
   }, true);
 
   // A fresh, still empty Insert > Text Box is taken back out when the user clicks elsewhere.

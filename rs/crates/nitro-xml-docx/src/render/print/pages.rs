@@ -330,7 +330,7 @@ fn paint_line<I: StringIntern>(
     dom.class(line_el, "dve-print-line");
     dom.px(line_el, "top", line.y_px);
     dom.px(line_el, "height", line.height_px);
-    for fragment in &line.fragments {
+    for (index, fragment) in line.fragments.iter().enumerate() {
         if let Some(object) = &fragment.object {
             let picture = paint_picture(
                 dom,
@@ -362,6 +362,15 @@ fn paint_line<I: StringIntern>(
         }
         let span = dom.el(line_el, "span");
         dom.attr(span, "data-run", &fragment.run_index.to_string());
+        // Layout omits wrap spaces from paint, but they still occupy caret positions.
+        if index + 1 == line.fragments.len() {
+            let tail = line
+                .source_end
+                .saturating_sub(fragment.source_end.unwrap_or(line.source_end));
+            if tail > 0 {
+                dom.attr(span, "data-tail", &tail.to_string());
+            }
+        }
         style_fragment(dom, span, fragment);
     }
 }

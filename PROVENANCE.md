@@ -362,7 +362,7 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `rs/crates/nitro-xml-docx/src/layout/adapter.rs` | `src/core/docx/layout/adapter.ts` @ e66aaec | `DocumentModel` → layout input. |
 | `rs/crates/nitro-xml-docx/src/layout/layout.rs` | `src/core/docx/layout/layout.ts` @ e66aaec | `layout_document` / `layout_document_model` take `&dyn TextMeasurer`; measured-cache loop. |
 | `rs/crates/nitro-xml-docx/src/layout/page_fields.rs` | `src/core/docx/layout/page-fields.ts` @ e66aaec | PAGE/NUMPAGES field helpers, used by Print Layout headers and footers. |
-| `rs/crates/nitro-xml-docx/src/render/print/pages.rs` | `src/ui/src/docx/print-layout.ts` @ e66aaec | Expose source run indices for host hyperlink events (#573). Print Layout pages, columns, paragraphs and footnotes as one command buffer per frame. Run highlight paints as a background colour. |
+| `rs/crates/nitro-xml-docx/src/render/print/pages.rs` | `src/ui/src/docx/print-layout.ts` @ e66aaec | Expose source run indices for host hyperlink events (#573) and omitted trailing-space counts for caret positions (#1044). Print Layout pages, columns, paragraphs and footnotes as one command buffer per frame. Run highlight paints as a background colour. |
 | `rs/crates/nitro-xml-docx/src/render/print/styles.rs` | `src/ui/src/docx/styles/print.css` @ e66aaec | `.dve-print-*` stylesheet injected once per frame. |
 | `rs/crates/nitro-xml-docx/src/render/print/table.rs` | `src/ui/src/docx/print-table.ts` @ e66aaec | Table, row and cell DOM. |
 | `rs/crates/nitro-xml-docx/src/render/print/picture.rs` | `src/ui/src/docx/print-picture.ts` @ e66aaec | Inline and floating pictures; chart SVG when a chart part is present. |

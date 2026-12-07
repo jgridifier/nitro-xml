@@ -83,6 +83,8 @@ struct PaintStamp {
     key: PaintKey,
     pages: usize,
     stack: PageStack,
+    /// The page total every painted page's "Page N of M" label reads, when they all agree.
+    labeled_total: Option<usize>,
 }
 
 impl DocxState {
@@ -238,6 +240,9 @@ impl DocxState {
                 || p.pages < self.page_count()
                 || !self.session.changed_pages().is_empty()
                 || (p.pages > self.page_count() && self.session.layout_complete())
+                || (p.pages == self.page_count()
+                    && self.session.layout_complete()
+                    && p.labeled_total != Some(self.page_count()))
         })
     }
 
@@ -361,6 +366,7 @@ impl DocxState {
                     PageEdits {
                         replace: &replace,
                         remove: &remove,
+                        relabel: &[],
                     },
                 );
                 for ((i, _), span) in replace.iter().zip(spans) {
@@ -371,6 +377,7 @@ impl DocxState {
                     key,
                     pages: drop_from,
                     stack,
+                    labeled_total: prev.labeled_total,
                 });
                 edited = true;
             }
@@ -408,13 +415,64 @@ impl DocxState {
             },
         );
         self.painted_spans.extend(spans);
+        // Pages painted now read the current total; the ones painted before read the total of their frame.
+        let labeled_total = match append {
+            Some(p) => p.labeled_total.filter(|t| *t == total),
+            None => Some(total),
+        };
         self.painted = Some(PaintStamp {
             key,
             pages: to,
             stack,
+            labeled_total,
         });
         self.painted_floor = 0;
-        append.is_some() || edited
+        let relabeled = self.relabel_pages(key, total, strings, commands);
+        append.is_some() || edited || relabeled
+    }
+
+    /// Once the layout is whole and every page is in the DOM, tell the pages painted under an older page
+    /// total (an edit added or removed a page, or the document grew while it loaded) the final one: one
+    /// attribute per page, not a repaint.
+    fn relabel_pages(
+        &mut self,
+        key: PaintKey,
+        total: usize,
+        strings: &mut StringTable,
+        commands: &mut nitro_xml_render::CommandBuffer,
+    ) -> bool {
+        let Some(prev) = self.painted else {
+            return false;
+        };
+        if !self.session.layout_complete()
+            || prev.pages != total
+            || self.painted_spans.len() != total
+            || prev.labeled_total == Some(total)
+        {
+            return false;
+        }
+        let relabel: Vec<(usize, PageSpan)> =
+            self.painted_spans.iter().copied().enumerate().collect();
+        let (stack, _) = self.session.paint_page_edits(
+            commands,
+            strings,
+            self.zoom,
+            Some(self.active),
+            print_now(),
+            prev.stack,
+            PageEdits {
+                replace: &[],
+                remove: &[],
+                relabel: &relabel,
+            },
+        );
+        self.painted = Some(PaintStamp {
+            key,
+            pages: total,
+            stack,
+            labeled_total: Some(total),
+        });
+        true
     }
 
     pub fn process_events(&mut self, events: &[Event], strings: &StringTable) {

@@ -151,6 +151,9 @@ pub struct PageEdits<'a> {
     pub replace: &'a [(usize, PageSpan)],
     /// Pages past the end of the document: removed.
     pub remove: &'a [PageSpan],
+    /// `(page index, the node ids the page was painted with)`: pages that stay as they are, but whose
+    /// "Page N of M" label is told the current total.
+    pub relabel: &'a [(usize, PageSpan)],
 }
 
 /// Repaint single pages of the stack `stack` in place (the document is edited, the pages around them are
@@ -193,6 +196,14 @@ pub fn paint_print_page_edits<I: StringIntern>(
     for old in edits.remove {
         dom.replace_child(old.first, 0, old.end);
     }
+    for &(page_index, old) in edits.relabel {
+        // A span starts with its page's sheet element.
+        dom.attr(
+            old.first,
+            "aria-label",
+            &page_label(page_index, result.pages.len()),
+        );
+    }
     (
         PageStack {
             container: stack.container,
@@ -200,6 +211,10 @@ pub fn paint_print_page_edits<I: StringIntern>(
         },
         spans,
     )
+}
+
+fn page_label(page_index: usize, total: usize) -> String {
+    format!("Page {} of {}", page_index + 1, total)
 }
 
 /// One page of `result` as the next child of `container`; returns its sheet element.
@@ -221,7 +236,7 @@ fn paint_page<I: StringIntern>(
     dom.attr(
         sheet,
         "aria-label",
-        &format!("Page {} of {}", page_index + 1, result.pages.len()),
+        &page_label(page_index, result.pages.len()),
     );
     if options.current_page == Some(page_index) {
         dom.attr(sheet, "data-nitro-current", "1");

@@ -9,6 +9,16 @@
   ],
   "headline": ["first_paint_ms", "tti_ms", "parse_ms", "tbt_ms", "peak_heap_used_bytes", "step_median_ms"],
   "disarmed": [
-    { "fixture_id": "xlsx-M", "mode": "warm", "cpu_throttle": 1, "metric": "tti_ms", "reason": "do-not-arm: bimodal and unexplained (see perf/BASELINE.md)" }
+    { "fixture_id": "xlsx-M", "mode": "warm", "cpu_throttle": 1, "metric": "tti_ms", "reason": "do-not-arm: bimodal and unexplained (see perf/BASELINE.md)" },
+    { "fixture_id": "large-docx-book", "mode": "large", "cpu_throttle": 1, "reason": "large-file track: informational until ~2 weeks of history settle the baselines (scripts/ci/perf_large.sh)" },
+    { "fixture_id": "large-xlsx-100kx20", "mode": "large", "cpu_throttle": 1, "reason": "large-file track: informational until ~2 weeks of history settle the baselines (scripts/ci/perf_large.sh)" },
+    { "fixture_id": "large-xlsx-50sheets", "mode": "large", "cpu_throttle": 1, "reason": "large-file track: informational until ~2 weeks of history settle the baselines (scripts/ci/perf_large.sh)" },
+    { "fixture_id": "large-xlsx-1m", "mode": "large", "cpu_throttle": 1, "reason": "large-file track: informational until ~2 weeks of history settle the baselines (scripts/ci/perf_large.sh)" },
+    { "fixture_id": "large-pptx-200", "mode": "large", "cpu_throttle": 1, "reason": "large-file track: informational until ~2 weeks of history settle the baselines (scripts/ci/perf_large.sh)" },
+    { "fixture_id": "large-smoke-docx-book", "mode": "large", "cpu_throttle": 1, "reason": "large-file track: informational until ~2 weeks of history settle the baselines (scripts/ci/perf_large.sh)" },
+    { "fixture_id": "large-smoke-xlsx-100kx20", "mode": "large", "cpu_throttle": 1, "reason": "large-file track: informational until ~2 weeks of history settle the baselines (scripts/ci/perf_large.sh)" },
+    { "fixture_id": "large-smoke-xlsx-50sheets", "mode": "large", "cpu_throttle": 1, "reason": "large-file track: informational until ~2 weeks of history settle the baselines (scripts/ci/perf_large.sh)" },
+    { "fixture_id": "large-smoke-xlsx-1m", "mode": "large", "cpu_throttle": 1, "reason": "large-file track: informational until ~2 weeks of history settle the baselines (scripts/ci/perf_large.sh)" },
+    { "fixture_id": "large-smoke-pptx-200", "mode": "large", "cpu_throttle": 1, "reason": "large-file track: informational until ~2 weeks of history settle the baselines (scripts/ci/perf_large.sh)" }
   ]
 }

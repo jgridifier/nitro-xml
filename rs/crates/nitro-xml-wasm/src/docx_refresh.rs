@@ -1,0 +1,584 @@
+// SPDX-License-Identifier: MIT
+//! Rebuild only what an edit changed in the docx view (the Word per-keystroke refresh).
+//!
+//! The painted view is `parse(save(host))`, which `DocxState::refresh_view` computes by zipping the
+//! whole package and opening it again. [`DocxState::refresh_view_incremental`] gives the same
+//! view without the package: when the edit changed only top-level paragraphs, each is written and
+//! parsed on its own (`nitro_xml_docx::view_refresh`). Anything it cannot prove it reproduces
+//! exactly (any other changed state, a table or section, a field, comment, bookmark, picture or
+//! hyperlink in or around the paragraph, a changed paragraph count) declines, and the caller takes
+//! the full path.
+
+use std::hash::{DefaultHasher, Hasher};
+
+use nitro_xml_docx::edit::host::DocxHost;
+use nitro_xml_docx::view_refresh::{
+    plain_block_flags, view_paragraph_is_context_free, SourceBlocks,
+};
+use serde_json::Value;
+
+use crate::docx::DocxState;
+
+/// What the painted view was last built from.
+pub(crate) struct ViewSync {
+    /// Fingerprint of each top-level host block when the view was last rebuilt.
+    block_fps: Vec<u64>,
+    /// Fingerprint of everything else the saved package depends on.
+    rest_fp: u64,
+    /// Whether each view block is a plain paragraph (see `element_is_plain`), read from the saved
+    /// document on first use and kept current after that.
+    plain: Option<Vec<bool>>,
+    /// The package's original block elements (they never change within a session).
+    source: Option<SourceBlocks>,
+    /// Identity of the open-time blocks `source` was built from.
+    base_key: (usize, usize),
+    /// Fingerprint of each open-time block (what `is_dirty` compares the live blocks with).
+    base_fps: Vec<u64>,
+    /// Whether the saver rewrote the document when the view was last built. A clean host saves the
+    /// original package, which differs from a rewritten one beyond the paragraphs (page margins).
+    rewritten: bool,
+    /// The part of `is_dirty` that does not come from the blocks.
+    other_dirty: bool,
+}
+
+fn hash_value(v: &Value, h: &mut DefaultHasher) {
+    match v {
+        Value::Null => h.write_u8(0),
+        Value::Bool(b) => {
+            h.write_u8(1);
+            h.write_u8(u8::from(*b));
+        }
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                h.write_u8(2);
+                h.write_i64(i);
+            } else if let Some(u) = n.as_u64() {
+                h.write_u8(3);
+                h.write_u64(u);
+            } else {
+                h.write_u8(4);
+                h.write_u64(n.as_f64().map_or(0, f64::to_bits));
+            }
+        }
+        Value::String(s) => {
+            h.write_u8(5);
+            h.write_usize(s.len());
+            h.write(s.as_bytes());
+        }
+        Value::Array(a) => {
+            h.write_u8(6);
+            h.write_usize(a.len());
+            for x in a {
+                hash_value(x, h);
+            }
+        }
+        Value::Object(o) => {
+            h.write_u8(7);
+            h.write_usize(o.len());
+            for (k, x) in o {
+                h.write_usize(k.len());
+                h.write(k.as_bytes());
+                hash_value(x, h);
+            }
+        }
+    }
+}
+
+fn block_fingerprint(block: &Value) -> u64 {
+    let mut h = DefaultHasher::new();
+    hash_value(block, &mut h);
+    h.finish()
+}
+
+/// The two paragraph objects hold the same properties; only `runs` (and the id) may differ.
+fn same_but_runs(a: &Value, b: &Value) -> bool {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+        return false;
+    };
+    let keys = |o: &serde_json::Map<String, Value>| {
+        o.keys().filter(|k| *k != "runs" && *k != "id").count()
+    };
+    keys(a) == keys(b)
+        && a.iter()
+            .filter(|(k, _)| *k != "runs" && *k != "id")
+            .all(|(k, v)| b.get(k) == Some(v))
+}
+
+fn base_key(host: &DocxHost) -> (usize, usize) {
+    (host.base_blocks.as_ptr() as usize, host.base_blocks.len())
+}
+
+/// `DocxHost::is_dirty` without its block comparison.
+fn other_dirty(host: &DocxHost) -> bool {
+    !host.revision_ops.is_empty()
+        || host.page != host.base_page
+        || host.sections != host.base_sections
+        || host.comments.as_deref().unwrap_or(&[]) != host.base_comments.as_deref().unwrap_or(&[])
+}
+
+/// Everything besides the top-level blocks that the saved package depends on. The original
+/// document text and the open-time blocks are compared by identity: they are assigned once and
+/// replaced whole (undo restore), never edited in place.
+fn rest_fingerprint(host: &DocxHost) -> u64 {
+    let mut h = DefaultHasher::new();
+    let opt = |v: &Option<Value>, h: &mut DefaultHasher| match v {
+        Some(v) => {
+            h.write_u8(1);
+            hash_value(v, h);
+        }
+        None => h.write_u8(0),
+    };
+    h.write(host.format.as_bytes());
+    opt(&host.sections, &mut h);
+    opt(&host.base_sections, &mut h);
+    opt(&host.page, &mut h);
+    opt(&host.base_page, &mut h);
+    opt(&host.paragraph_styles, &mut h);
+    opt(&host.character_styles, &mut h);
+    opt(&host.numbering_catalog, &mut h);
+    h.write_u8(u8::from(host.even_and_odd_headers));
+    h.write_u8(u8::from(host.comments_touched));
+    match &host.base_comments {
+        Some(c) => {
+            h.write_usize(c.len() + 1);
+            for x in c {
+                hash_value(x, &mut h);
+            }
+        }
+        None => h.write_usize(0),
+    }
+    match &host.comments {
+        Some(c) => {
+            h.write_usize(c.len() + 1);
+            for x in c {
+                hash_value(x, &mut h);
+            }
+        }
+        None => h.write_usize(0),
+    }
+    for (id, accept) in &host.revision_ops {
+        h.write(id.as_bytes());
+        h.write_u8(u8::from(*accept));
+    }
+    h.write_usize(host.source_document_xml.as_ptr() as usize);
+    h.write_usize(host.source_document_xml.len());
+    let (ptr, len) = base_key(host);
+    h.write_usize(ptr);
+    h.write_usize(len);
+    h.write_u8(u8::from(host.base_blocks_ready));
+    h.finish()
+}
+
+impl ViewSync {
+    /// Record `host` as what the view currently shows.
+    pub(crate) fn capture(host: &DocxHost, previous: Option<ViewSync>) -> Self {
+        let base_key = base_key(host);
+        let (source, base_fps) = match previous.filter(|p| p.base_key == base_key) {
+            Some(p) => (p.source, p.base_fps),
+            None => (
+                None,
+                host.base_blocks.iter().map(block_fingerprint).collect(),
+            ),
+        };
+        Self {
+            block_fps: host.blocks.iter().map(block_fingerprint).collect(),
+            rest_fp: rest_fingerprint(host),
+            plain: None,
+            source,
+            base_key,
+            base_fps,
+            rewritten: host.is_dirty(),
+            other_dirty: other_dirty(host),
+        }
+    }
+}
+
+impl DocxState {
+    /// Re-sync the incremental bookkeeping with the edit session after the view was rebuilt in
+    /// full from the saved package.
+    pub(crate) fn capture_view_sync(&mut self) {
+        let previous = self.view_sync.take();
+        self.view_sync = self
+            .edit
+            .as_ref()
+            .map(|e| ViewSync::capture(&e.session.host, previous));
+    }
+
+    /// Bring the view up to date with the edit session by re-parsing only the paragraphs it
+    /// changed. `Ok(false)` means the edit is not one this can reproduce exactly; nothing was
+    /// changed and the caller must rebuild in full. `Err` is a failure the full path would hit too.
+    pub(crate) fn refresh_view_incremental(&mut self) -> Result<bool, String> {
+        let Some(edit) = self.edit.as_ref() else {
+            return Ok(false);
+        };
+        let host = &edit.session.host;
+        let Some(sync) = self.view_sync.as_mut() else {
+            return Ok(false);
+        };
+        let model = &self.session.model;
+        if self.session.body_truncated
+            || model.blocks.len() != host.blocks.len()
+            || sync.block_fps.len() != host.blocks.len()
+            || !host.base_blocks_ready
+            || !host.revision_ops.is_empty()
+            || host.comments_touched
+            || host.comments.as_ref().is_some_and(|c| !c.is_empty())
+            || rest_fingerprint(host) != sync.rest_fp
+        {
+            return Ok(false);
+        }
+        let now_fps: Vec<u64> = host.blocks.iter().map(block_fingerprint).collect();
+        let blocks_dirty = now_fps != sync.base_fps;
+        if !sync.rewritten || !(blocks_dirty || sync.other_dirty) {
+            return Ok(false);
+        }
+        let dirty: Vec<usize> = now_fps
+            .iter()
+            .zip(&sync.block_fps)
+            .enumerate()
+            .filter(|(_, (now, was))| now != was)
+            .map(|(i, _)| i)
+            .collect();
+        let numbering_part_exists = model.numbering_catalog.is_some();
+        let mut patches: Vec<(usize, Value)> = Vec::with_capacity(dirty.len());
+        if !dirty.is_empty() {
+            if sync.plain.is_none() {
+                let Some(xml) = model.source_document_xml.as_deref() else {
+                    return Ok(false);
+                };
+                let flags = plain_block_flags(xml, numbering_part_exists)?;
+                if flags.len() != model.blocks.len() {
+                    return Ok(false);
+                }
+                sync.plain = Some(flags);
+            }
+            if sync.source.is_none() {
+                sync.source = SourceBlocks::from_host(host)?;
+            }
+            let (Some(plain), Some(source)) = (sync.plain.as_ref(), sync.source.as_ref()) else {
+                return Ok(false);
+            };
+            for &i in &dirty {
+                let old = &model.blocks[i];
+                let new = &host.blocks[i];
+                // Paragraph properties (style, list, ...) can add definitions to `word/styles.xml` and
+                // `word/numbering.xml` on save: only the runs may differ.
+                if !plain[i] || !view_paragraph_is_context_free(old) || !same_but_runs(old, new) {
+                    return Ok(false);
+                }
+                let Some(view_id) = old.get("id").and_then(|v| v.as_str()) else {
+                    return Ok(false);
+                };
+                match source.view_paragraph(host, new, view_id, numbering_part_exists)? {
+                    Some(block) => patches.push((i, block)),
+                    None => return Ok(false),
+                }
+            }
+        }
+        // Everything is proven: commit.
+        let fps: Vec<(usize, u64)> = dirty.iter().map(|&i| (i, now_fps[i])).collect();
+        self.session.replace_paragraph_blocks(patches)?;
+        self.reset_unkept_view_fields();
+        if let Some(sync) = self.view_sync.as_mut() {
+            for (i, fp) in fps {
+                sync.block_fps[i] = fp;
+            }
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::StringTable;
+    use nitro_xml_render::MeasureBatch;
+    use serde_json::json;
+    use std::path::{Path, PathBuf};
+
+    /// Lay the view out the way `process_frame` does, answering every probe with a deterministic
+    /// width, until the whole document is laid out.
+    fn settle(state: &mut DocxState) {
+        let mut strings = StringTable::new();
+        let mut measures = MeasureBatch::new();
+        for _ in 0..200_000 {
+            if state.session.layout_complete() {
+                return;
+            }
+            state.session.tick_measure(&mut measures, &mut strings);
+            if !measures.is_empty() {
+                let (_fonts, sizes, texts) = measures.take_requests();
+                let widths: Vec<f64> = sizes
+                    .iter()
+                    .zip(&texts)
+                    .map(|(&size, &t)| match size {
+                        -1.0 => 18.0,
+                        -2.0 => 14.0,
+                        s => {
+                            strings.resolve(t).map_or(0, |x| x.chars().count()) as f64
+                                * f64::from(s)
+                                * 0.5
+                        }
+                    })
+                    .collect();
+                measures.set_results(&widths).expect("widths");
+            }
+        }
+        panic!("layout did not finish");
+    }
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n.max(1) as u64) as usize
+        }
+    }
+
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+    }
+
+    fn open_edit(bytes: &[u8]) -> Option<DocxState> {
+        let mut state = DocxState::open(bytes).ok()?;
+        state.flush_pending_body(bytes).ok()?;
+        state.ensure_edit(bytes).ok()?;
+        Some(state)
+    }
+
+    #[derive(Debug, Clone)]
+    enum Op {
+        Key(&'static str),
+        Chrome(&'static str),
+        Caret(usize, usize),
+        Replace(&'static str, &'static str),
+    }
+
+    const LETTERS: &[&str] = &["a", "b", "e", "t", " ", "Q", "7", "é", "-"];
+    const CHROME: &[&str] = &[
+        "home.bold",
+        "home.italic",
+        "home.underline",
+        "home.strikethrough",
+        "home.caps",
+        "home.indent",
+        "home.outdent",
+        "home.bullets",
+        "home.numbering",
+        "home.style-apply=Heading1",
+        "home.style-apply=Normal",
+        "review.track-on",
+        "review.track-off",
+        "edit.undo",
+        "edit.redo",
+        "tablelayout.row-below",
+        "tablelayout.col-right",
+        "tablelayout.delete-row",
+        "review.view-final",
+        "review.view-all",
+    ];
+
+    fn random_op(rng: &mut Rng, paragraphs: usize) -> Op {
+        match rng.below(100) {
+            0..=44 => Op::Key(LETTERS[rng.below(LETTERS.len())]),
+            45..=54 => Op::Key("Backspace"),
+            55..=57 => Op::Key("Delete"),
+            58..=61 => Op::Key("Enter"),
+            62..=67 => Op::Key(if rng.below(2) == 0 {
+                "ArrowLeft"
+            } else {
+                "ArrowRight"
+            }),
+            68..=79 => Op::Caret(rng.below(paragraphs.max(1)), rng.below(12)),
+            80..=95 => Op::Chrome(CHROME[rng.below(CHROME.len())]),
+            _ => Op::Replace(
+                ["the", "a", "e"][rng.below(3)],
+                ["X", "", "yy"][rng.below(3)],
+            ),
+        }
+    }
+
+    /// Apply `op`; true when the key or command changed the view (the handle refreshes then).
+    fn apply(state: &mut DocxState, op: &Op) -> Result<bool, String> {
+        match op {
+            Op::Key(k) => state.type_key(k, false, false, false, false).map(|o| {
+                o != crate::docx_edit::KeyOutcome::Moved
+                    && o != crate::docx_edit::KeyOutcome::Ignored
+            }),
+            Op::Chrome(id) => state.dispatch_chrome(id).map(|_| true),
+            Op::Caret(bi, off) => {
+                let n = state
+                    .edit
+                    .as_ref()
+                    .map_or(0, |e| e.session.host.blocks.len());
+                if n > 0 {
+                    state.set_caret(bi % n, *off);
+                }
+                Ok(false)
+            }
+            Op::Replace(find, with) => {
+                let edit = state.edit.as_mut().ok_or("no edit")?;
+                edit.dispatch_command("search.find", &json!({ "query": find }))
+                    .map_err(|e| e.to_string())?;
+                edit.dispatch_command("search.replaceAll", &json!({ "replacement": with }))
+                    .map_err(|e| e.to_string())?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Run `ops` on two sessions of `bytes`, one refreshing incrementally where it can and one
+    /// always in full. Returns how many refreshes were incremental and how many ran.
+    fn compare_script(
+        name: &str,
+        bytes: &[u8],
+        seed: u64,
+        ops: usize,
+        layout_every: usize,
+    ) -> (usize, usize) {
+        let (Some(mut inc), Some(mut full)) = (open_edit(bytes), open_edit(bytes)) else {
+            return (0, 0);
+        };
+        let mut rng = Rng(seed | 1);
+        let (mut incremental, mut refreshes) = (0, 0);
+        for step in 0..ops {
+            let paragraphs = full
+                .edit
+                .as_ref()
+                .map_or(1, |e| e.session.host.blocks.len());
+            let op = random_op(&mut rng, paragraphs);
+            let (a, b) = (apply(&mut inc, &op), apply(&mut full, &op));
+            assert_eq!(
+                a.is_ok(),
+                b.is_ok(),
+                "{name} step {step} {op:?}: edit outcome diverged: {a:?} vs {b:?}"
+            );
+            if !matches!(a, Ok(true)) {
+                continue;
+            }
+            refreshes += 1;
+            let mut took = false;
+            let r_inc = match inc.refresh_view_incremental() {
+                Ok(true) => {
+                    took = true;
+                    incremental += 1;
+                    Ok(())
+                }
+                Ok(false) => inc.refresh_view_full(bytes),
+                Err(e) => Err(e),
+            };
+            let r_full = full.refresh_view_full(bytes);
+            assert_eq!(
+                r_inc, r_full,
+                "{name} step {step} {op:?}: refresh outcome diverged"
+            );
+            if layout_every > 0 && step % layout_every == layout_every - 1 {
+                settle(&mut inc);
+                settle(&mut full);
+            }
+            let (di, df) = (inc.view_dump(), full.view_dump());
+            if di != df {
+                let diff = ["model", "session", "state"]
+                    .iter()
+                    .flat_map(|part| {
+                        let (di, df) = (&di, &df);
+                        di[part].as_object().into_iter().flat_map(move |o| {
+                            o.iter()
+                                .filter(|(k, v)| df[part][k.as_str()] != **v)
+                                .map(|(k, _)| format!("{part}.{k}"))
+                                .collect::<Vec<_>>()
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(first) = diff.first() {
+                    let (part, key) = first.split_once('.').unwrap_or(("", first));
+                    eprintln!(
+                        "incremental: {}\nfull:        {}",
+                        di[part][key], df[part][key]
+                    );
+                }
+                panic!("{name} step {step} {op:?} (incremental={took}): views differ in {diff:?}");
+            }
+        }
+        (incremental, refreshes)
+    }
+
+    #[test]
+    fn incremental_refresh_matches_full_refresh_after_random_edits() {
+        // Catches: an incremental view refresh that differs from the save-and-reopen one (stale or
+        // wrongly re-parsed paragraph, warnings, layout state), whatever the edit script.
+        let corpus = [
+            "fixtures/generated/docx/pages_10.docx",
+            "fixtures/generated/docx/review_kinds.docx",
+            "demo/samples/paged.docx",
+            "demo/samples/sample.docx",
+            "fixtures/real/docx/python-docx-tbl-cell-access.docx",
+        ];
+        let mut incremental = 0;
+        for (n, rel) in corpus.iter().enumerate() {
+            let bytes = std::fs::read(root().join(rel)).expect(rel);
+            let (i, _) = compare_script(rel, &bytes, 0x9E37_79B9 + n as u64 * 7919, 60, 15);
+            incremental += i;
+        }
+        assert!(
+            incremental > 20,
+            "only {incremental} refreshes were incremental: the gate is too tight"
+        );
+    }
+
+    /// The whole docx corpus, longer scripts: `NITRO_DOCX_REFRESH_SWEEP=<ops> cargo test -p
+    /// nitro-xml-wasm docx_refresh_sweep -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn docx_refresh_sweep() {
+        let ops: usize = std::env::var("NITRO_DOCX_REFRESH_SWEEP")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(80);
+        let mut files = Vec::new();
+        for dir in ["fixtures", "demo/samples"] {
+            let mut stack = vec![root().join(dir)];
+            while let Some(d) = stack.pop() {
+                for e in std::fs::read_dir(&d).expect("dir").flatten() {
+                    let p = e.path();
+                    if p.is_dir() {
+                        stack.push(p);
+                    } else if p
+                        .extension()
+                        .is_some_and(|x| x == "docx" || x == "docm" || x == "dotx")
+                        && !p.to_string_lossy().contains("repeated-paragraphs")
+                        && std::fs::metadata(&p).is_ok_and(|m| m.len() < 900_000)
+                    {
+                        files.push(p);
+                    }
+                }
+            }
+        }
+        files.sort();
+        let (mut inc, mut all) = (0, 0);
+        for (n, p) in files.iter().enumerate() {
+            let bytes = std::fs::read(p).expect("read");
+            let (i, a) = compare_script(
+                &p.display().to_string(),
+                &bytes,
+                0xC0FFEE + n as u64 * 104_729,
+                ops,
+                20,
+            );
+            println!(
+                "{:>4}/{:<4} {:<70} refreshes {a:>3} incremental {i:>3}",
+                n + 1,
+                files.len(),
+                p.strip_prefix(root()).unwrap_or(p).display()
+            );
+            inc += i;
+            all += a;
+        }
+        println!("total refreshes {all}, incremental {inc}");
+    }
+}

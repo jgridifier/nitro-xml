@@ -38,14 +38,14 @@ fn open_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     Some(&xml[at..at + end])
 }
 
-/// Table and autofilter ranges per sheet index.
+/// Table and autofilter ranges per sheet id (not index: Delete, Insert and Move Sheet reorder the list).
 pub fn scan(
     bytes: &[u8],
     sheets: &[ActiveWorksheet],
 ) -> Result<BTreeMap<u32, Vec<Carried>>, String> {
     let mut package = Package::open(bytes).map_err(|e| e.to_string())?;
     let mut out: BTreeMap<u32, Vec<Carried>> = BTreeMap::new();
-    for (index, sheet) in sheets.iter().enumerate() {
+    for sheet in sheets {
         let Some(part) = sheet.part_name.as_deref() else {
             continue;
         };
@@ -98,7 +98,7 @@ pub fn scan(
             }
         }
         if !found.is_empty() {
-            out.insert(index as u32, found);
+            out.insert(sheet.sheet_id, found);
         }
     }
     Ok(out)

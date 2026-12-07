@@ -9,7 +9,7 @@ const CSS = `
 .ox .stage>.nts{flex:none;min-width:0;display:flex;flex-direction:column;border-top:1px solid var(--bd);background:var(--bg)}
 .ox .stage>.nts[hidden]{display:none}
 .nts .ntr{flex:none;display:flex;align-items:center;justify-content:center;height:9px;margin-top:-5px;z-index:2;cursor:row-resize;touch-action:none;outline:0}
-.nts .ntr::before{content:"";width:40px;height:3px;border-radius:2px;background:color-mix(in srgb,var(--fg) 32%,transparent);transition:background var(--nx-dur-1,100ms) linear}
+.nts .ntr::before{content:"";width:40px;height:3px;border-radius:var(--rs,var(--nx-radius-sm,2px));background:color-mix(in srgb,var(--fg) 32%,transparent);transition:background var(--nx-dur-1,80ms) linear}
 .nts .ntr:hover::before,.nts .ntr:active::before,.nts .ntr:focus-visible::before{background:var(--acc)}
 .nts .ntr:focus-visible{box-shadow:0 0 0 2px var(--acc)}
 .nts[data-anim=in]{animation:nts-in var(--nx-dur-3,200ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1))}
@@ -17,7 +17,7 @@ const CSS = `
 @keyframes nts-in{from{transform:translateY(100%)}}
 @keyframes nts-out{to{transform:translateY(100%)}}
 @media(prefers-reduced-motion:reduce){.nts[data-anim]{animation:none}.nts .ntr::before{transition:none}}
-.nts textarea{flex:1;min-height:0;box-sizing:border-box;width:100%;resize:none;border:0;outline:0;padding:8px 12px;background:var(--bg);color:var(--fg);font:13px/1.45 system-ui,sans-serif}
+.nts textarea{flex:1;min-height:0;box-sizing:border-box;width:100%;resize:none;border:0;outline:0;padding:8px 12px;background:var(--bg);color:var(--fg);font:var(--t-md,var(--nx-text-md,13px))/1.45 var(--fnt,var(--nx-font-sans,system-ui,sans-serif))}
 .nts textarea:focus-visible{box-shadow:inset 0 0 0 2px var(--acc)}
 `;
 const MIN = 60;

@@ -200,7 +200,7 @@ fn refuse_objects(
         .carried
         .as_ref()
         .ok_or_else(|| refuse("The tables and autofilter of the source file were not read."))?;
-    for c in carried.get(&sheet_index).into_iter().flatten() {
+    for c in carried.get(&sheet.sheet_id).into_iter().flatten() {
         if ranges_intersect(&c.range, area) {
             return Err(no(format!("a {}", c.describe())));
         }
@@ -721,13 +721,18 @@ mod tests {
         let bytes = fixture("real/xlsx/poi-DataTableCities.xlsx");
         let mut host = XlsxHost::open(&bytes).expect("open");
         host.load_carried(&bytes).expect("carried");
-        let sheet = *host
+        let id = *host
             .carried
             .as_ref()
             .expect("loaded")
             .keys()
             .next()
             .expect("a sheet with a table");
+        let sheet = host
+            .sheets
+            .iter()
+            .position(|s| s.sheet_id == id)
+            .expect("sheet") as u32;
         let before = host.sheet(sheet).expect("sheet").cells.clone();
         let msg = refused(&mut host, sheet, "C3", CellShift::Down, true);
         assert!(msg.contains("table \"BigCity\""), "{msg}");
@@ -750,7 +755,7 @@ mod tests {
         let bytes = fixture("upstream/xlsx/2f38830758e8_openpyxl-features.xlsx");
         let mut host = XlsxHost::open(&bytes).expect("open");
         host.load_carried(&bytes).expect("carried");
-        let sheet = host
+        let id = host
             .carried
             .as_ref()
             .expect("loaded")
@@ -758,6 +763,11 @@ mod tests {
             .find(|(_, v)| v.iter().any(|c| c.what == "autofilter"))
             .map(|(k, _)| *k)
             .expect("a sheet with an autofilter");
+        let sheet = host
+            .sheets
+            .iter()
+            .position(|s| s.sheet_id == id)
+            .expect("sheet") as u32;
         assert!(
             refused(&mut host, sheet, "A2", CellShift::Down, true).contains("autofilter (A1:B10)")
         );

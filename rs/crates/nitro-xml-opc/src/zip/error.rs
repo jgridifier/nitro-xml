@@ -34,6 +34,14 @@ pub enum ZipError {
     EocdMissing,
     /// The central directory extends past the source or is shorter than its entry count needs.
     CdTruncated,
+    /// Two entries share a name (exact, or equal ignoring case).
+    DuplicatePart { name: String },
+    /// An entry name could escape a directory when extracted (`..`, backslash, absolute path).
+    UnsafePartName { name: String, reason: &'static str },
+    /// An entry is encrypted; the viewer has no password path.
+    EncryptedEntry { name: String },
+    /// An entry's stored bytes overlap another entry's.
+    OverlappingEntries { name: String },
     /// A [`RangeSource`](super::RangeSource) read failed or returned the wrong number of bytes.
     SourceRead(String),
 }
@@ -64,6 +72,10 @@ impl ZipError {
             Self::EocdMissing => "zip_eocd_missing",
             Self::CdTruncated => "zip_cd_truncated",
             Self::SourceRead(_) => "source_read",
+            Self::DuplicatePart { .. } => "duplicate_part",
+            Self::UnsafePartName { .. } => "unsafe_part_name",
+            Self::EncryptedEntry { .. } => "encrypted_entry",
+            Self::OverlappingEntries { .. } => "overlapping_entries",
         }
     }
 }
@@ -89,6 +101,21 @@ impl fmt::Display for ZipError {
             Self::EocdMissing => write!(f, "zip end-of-central-directory record not found"),
             Self::CdTruncated => write!(f, "zip central directory is truncated"),
             Self::SourceRead(msg) => write!(f, "package source read failed: {msg}"),
+            Self::DuplicatePart { name } => {
+                write!(
+                    f,
+                    "duplicate part name {name}: refusing an ambiguous package"
+                )
+            }
+            Self::UnsafePartName { name, reason } => {
+                write!(f, "unsafe part name {name:?} {reason}")
+            }
+            Self::EncryptedEntry { name } => {
+                write!(f, "part {name} is encrypted and cannot be opened")
+            }
+            Self::OverlappingEntries { name } => {
+                write!(f, "part {name} overlaps another part's stored bytes")
+            }
             Self::SizeMismatch { name } => {
                 write!(f, "part {name} does not inflate to its declared size")
             }

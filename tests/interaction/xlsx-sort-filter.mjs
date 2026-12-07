@@ -73,7 +73,7 @@ function zip(files) {
 }
 const X = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
 /** `rows`: arrays of strings / numbers / `=formulas`; row 0 is the bold header. */
-function workbook(rows, { autoFilter = '', hidden = [] } = {}) {
+export function workbook(rows, { autoFilter = '', hidden = [] } = {}) {
 	const col = (i) => String.fromCharCode(65 + i);
 	const sheetRows = rows
 		.map((r, ri) => {
@@ -100,7 +100,7 @@ function workbook(rows, { autoFilter = '', hidden = [] } = {}) {
 	});
 }
 
-const TABLE = [
+export const TABLE = [
 	['Name', 'Region', 'Sales', 'Bonus'],
 	['Ann', 'East', 120, '=C2*0.1'],
 	['Bob', 'West', 80, '=C3*0.1'],

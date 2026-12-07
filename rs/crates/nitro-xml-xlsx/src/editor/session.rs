@@ -572,7 +572,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     // A filter changes one sheet's row visibility and AutoFilter, never its cells.
     if matches!(
         id,
-        "toggleAutoFilter" | "applyColumnFilter" | "clearAutoFilter"
+        "toggleAutoFilter" | "applyColumnFilter" | "clearAutoFilter" | "filterByCellValue"
     ) {
         return (
             ChangeKind::Structure,

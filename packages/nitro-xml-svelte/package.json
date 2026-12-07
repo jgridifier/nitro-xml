@@ -1,6 +1,6 @@
 {
   "name": "@nitro-xml/svelte",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "SSR-safe Svelte 5 <NitroViewer> for Nitro XML (xlsx/docx/pptx).",
   "license": "MIT",
   "author": "Nitro XML contributors",
@@ -41,6 +41,6 @@
     "test": "node --test test/*.mjs"
   },
   "dependencies": {
-    "nitro-xml": "^0.3.0"
+    "nitro-xml": "^0.4.0"
   }
 }

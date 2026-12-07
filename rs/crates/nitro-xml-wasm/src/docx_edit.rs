@@ -8,8 +8,8 @@ use nitro_xml_docx::{is_run_hidden_for_review, save_docx, DocxEditor};
 use serde_json::Value;
 
 use crate::docx::DocxState;
-use crate::docx_word_nav::VisibleText;
 use crate::office_edit::{command_ribbon, esc, is_text_key, OfficeEffect, RibbonItem};
+use crate::word_nav::VisibleText;
 
 /// What a key did at the caret: nothing, moved it (no relayout), or changed the document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

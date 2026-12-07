@@ -1480,11 +1480,42 @@ impl PptxState {
     }
 }
 
+const LINE_BREAK: char = '\u{b}';
+
+/// The shape's flat text: paragraphs joined by `\n`, a soft line break (`a:br`) one `U+000B`, so a
+/// line break is one code point that is not a paragraph edge. The loader's caret offsets count the
+/// same way. Text already edited carries its `U+000B` and is returned as it is.
 fn shape_plain(el: &nitro_xml_pptx::edit::host::EditableElement) -> String {
     if let Some(text) = el.text.as_deref() {
-        return text.to_owned();
+        if text.contains(LINE_BREAK) {
+            return text.to_owned();
+        }
+        let mut breaks = el
+            .text_segments
+            .iter()
+            .filter(|s| s.text == "\n")
+            .map(|s| s.is_line_break);
+        if !el.text_segments.iter().any(|s| s.is_line_break) {
+            return text.to_owned();
+        }
+        return text
+            .chars()
+            .map(|c| match c {
+                '\n' if breaks.next().unwrap_or(false) => LINE_BREAK,
+                c => c,
+            })
+            .collect();
     }
-    el.text_segments.iter().map(|s| s.text.as_str()).collect()
+    el.text_segments
+        .iter()
+        .map(|s| {
+            if s.is_line_break {
+                "\u{b}"
+            } else {
+                s.text.as_str()
+            }
+        })
+        .collect()
 }
 
 impl PptxState {
@@ -2202,5 +2233,55 @@ mod tests {
             want,
             "slide 0 cy matches a direct edit"
         );
+    }
+
+    #[test]
+    fn catches_typing_after_a_line_break_turning_it_into_a_paragraph_break() {
+        // Catches: any edit of a shape holding an `a:br` rewriting the break as a new paragraph
+        // (the flat text had one `\n` for both), so a title split with Shift+Enter fell in two.
+        let (mut state, shape_id) = deck_state();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).unwrap();
+        {
+            let edit = state.edit.as_mut().unwrap();
+            let slide = edit.session.host.slide_mut(0).unwrap();
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == shape_id)
+                .unwrap();
+            let mut a = el.text_segments[0].clone();
+            a.text = "Nitro".into();
+            let mut br = a.clone();
+            br.text = "\n".into();
+            br.is_line_break = true;
+            let mut b = a.clone();
+            b.text = " XML".into();
+            el.text_segments = vec![a, br, b];
+            el.text = Some("Nitro\n XML".into());
+        }
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro\u{b} XML"),
+            "a line break is one U+000B, not a paragraph edge"
+        );
+        state.set_text_caret(shape_id, 6);
+        type_str(&mut state, &["Q"]);
+        let saved = state.save_bytes(&original).unwrap();
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).unwrap();
+        let xml = String::from_utf8(zip.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+        let body = &xml[xml.find("<p:txBody>").unwrap()..];
+        let body = &body[..body.find("</p:txBody>").unwrap()];
+        assert_eq!(
+            body.matches("<a:p>").count(),
+            1,
+            "still one paragraph: {body}"
+        );
+        assert_eq!(
+            body.matches("<a:br").count(),
+            1,
+            "the line break survives: {body}"
+        );
+        assert!(body.contains("<a:t>Q XML</a:t>") && body.contains("<a:t>Nitro</a:t>"));
     }
 }

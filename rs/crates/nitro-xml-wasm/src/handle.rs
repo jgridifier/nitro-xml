@@ -709,6 +709,13 @@ impl Handle {
         Ok(nitro_xml_xlsx::stringify_json(&v))
     }
 
+    /// True when the shell op may change the document (so a save must serialise it and the editor
+    /// chrome must be live); false for view and chrome ops such as zoom, find, the repair notice.
+    #[wasm_bindgen(js_name = shellOpEdits)]
+    pub fn shell_op_edits(&self, op: &str) -> bool {
+        crate::shell::shell_op_edits(op)
+    }
+
     /// Apply a shell action (`zoom-in`, `find-query`, `sheet`, `copy`, `ui`, …).
     /// Returns JSON: `{ h?, c?, p?, copyText?, pendingHyperlink?, ui }`.
     /// Short keys (`h` chromeHtml, `c` copyText, `p` pendingHyperlink) keep the

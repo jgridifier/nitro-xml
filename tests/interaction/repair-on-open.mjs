@@ -143,6 +143,38 @@ const shot = async (page, name) => {
 	}
 };
 
+
+/** How many times the unsaved-changes tracker has asked the worker about the document (a `save` or an `edit-pos` request). */
+const POSTS = `window.__posts = [];
+const post = Worker.prototype.postMessage;
+Worker.prototype.postMessage = function (m, ...r) { if (m && m.type) window.__posts.push(m.type); return post.call(this, m, ...r); };`;
+const trackerAsks = (page) => page.evaluate(() => window.__posts.filter((t) => t === 'save' || t === 'edit-pos').length);
+const DAMAGED_URL = { 'nitro-xlsx': './damaged.xlsx', 'nitro-docx': './damaged.docx', 'nitro-pptx': './damaged.pptx' };
+async function dirtyAfter(page, act, tag = 'nitro-xlsx') {
+	if ((await page.evaluate(([u, t]) => window.__load(u, t), [DAMAGED_URL[tag], tag])) !== 'ok') throw new Error(`${tag}: the damaged file did not open`);
+	await untilNotice(page, `${tag} repair notice`, (v) => !!v, tag);
+	await pollUntil(page, (t) => document.querySelector(t).dirty === true, tag, (v) => v, { timeout: 15_000, label: `${tag}: repaired file starts dirty` });
+	await page.evaluate(async (t) => { await document.querySelector(t).save(); }, tag);
+	await pollUntil(page, (t) => document.querySelector(t).dirty === false, tag, (v) => v, { timeout: 15_000, label: `${tag}: clean after save` });
+	// The editor chrome swaps in a round trip after open and would take a click that lands before it: let the DOM settle.
+	let last = -1;
+	for (let still = 0; still < 10; ) {
+		await frame(page);
+		const n = await page.evaluate((t) => document.querySelector(t).shadowRoot.innerHTML.length, tag);
+		still = n === last ? still + 1 : 0;
+		last = n;
+	}
+	await act();
+	const asked = await trackerAsks(page);
+	await page.evaluate((t) => document.querySelector(t).dispatchEvent(new Event('pointerup', { bubbles: true })), tag);
+	await pollUntil(page, () => window.__posts.filter((t) => t === 'save' || t === 'edit-pos').length, null, (n) => n > asked, { timeout: 15_000, label: `${tag}: the tracker looks again` });
+	return page.evaluate(async (t) => {
+		const el = document.querySelector(t);
+		await el.shellAction('ui');
+		return el.dirty;
+	}, tag);
+}
+
 const CHECKS = [
 	{
 		id: 'repair.notice-shows-and-lists-what-was-repaired',
@@ -195,6 +227,24 @@ const CHECKS = [
 			await page.locator('[data-a="zoom-in"]').first().click();
 			for (let i = 0; i < 5; i++) await frame(page);
 			if (await readNotice(page)) return 'the dismissed notice came back';
+			return null;
+		},
+	},
+	{
+		id: 'repair.details-toggle-and-dismiss-are-not-edits',
+		// Catches: opening or closing Details, or dismissing the notice, counted as an edit, so a user who only looked gets a "save changes?" prompt.
+		fn: async (page) => {
+			for (const tag of ['nitro-xlsx', 'nitro-docx', 'nitro-pptx']) {
+				const dirty = await dirtyAfter(page, async () => {
+					await page.locator(`${tag} ${NOTICE} [data-a="repair-details"]`).click();
+					await untilNotice(page, `${tag} details expanded`, (v) => v && v.expanded === 'true', tag);
+					await page.locator(`${tag} ${NOTICE} [data-a="repair-details"]`).click();
+					await untilNotice(page, `${tag} details collapsed`, (v) => v && v.expanded === 'false', tag);
+					await page.locator(`${tag} ${NOTICE} [data-a="repair-dismiss"]`).click();
+					await untilNotice(page, `${tag} notice dismissed`, (v) => v === null, tag);
+				}, tag);
+				if (dirty) return `${tag}: toggling Details and dismissing the notice marked the document changed`;
+			}
 			return null;
 		},
 	},
@@ -270,6 +320,7 @@ export async function runRepairOnOpenChecks(browserNames) {
 				for (const c of CHECKS) {
 					const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
 					const page = await context.newPage();
+					await page.addInitScript(POSTS);
 					await page.route('**/repair.html', (r) => r.fulfill({ contentType: 'text/html', body: PAGE }));
 					for (const [path, body] of Object.entries(FILES)) await page.route(`**${path}`, (r) => r.fulfill({ contentType: 'application/octet-stream', body }));
 					let msg;

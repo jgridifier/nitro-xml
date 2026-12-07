@@ -33,6 +33,7 @@ pub mod password_hash;
 pub mod pivot;
 pub mod pivot_style;
 pub mod pivot_view;
+pub mod print;
 pub mod read_api;
 pub mod render;
 pub mod row_blocks;

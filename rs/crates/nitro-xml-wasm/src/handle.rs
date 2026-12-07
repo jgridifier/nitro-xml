@@ -352,6 +352,20 @@ impl Handle {
         self.shell.touch_chrome_rest();
     }
 
+    /// Build the xlsx calculation engine for about `budget_ms` (idle ticks, so the first commit is
+    /// quick): -1 when nothing is left to build, -2 when that is so and edits taken during the build were just calculated, else the percent done.
+    #[wasm_bindgen(js_name = warmCalc)]
+    pub fn warm_calc(&mut self, budget_ms: f64) -> Result<i32, JsValue> {
+        if !budget_ms.is_finite() || budget_ms < 0.0 {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "bad_argument",
+                "warmCalc budget must be a non-negative number of milliseconds",
+            )));
+        }
+        let budget = std::time::Duration::from_secs_f64(budget_ms.min(1000.0) / 1000.0);
+        Ok(self.xlsx.as_mut().map_or(-1, |xlsx| xlsx.warm_calc(budget)))
+    }
+
     /// Lazy-load editor chrome: register command stubs and enable ribbon HTML.
     #[wasm_bindgen(js_name = loadEditorChrome)]
     pub fn load_editor_chrome(&mut self) {
@@ -1029,6 +1043,9 @@ impl Handle {
                     )))
                 }
             });
+        }
+        if matches!(op, "host-print-plan" | "host-print-page" | "host-print-end") {
+            return self.print_op(op, arg);
         }
         if op == "headings" {
             let Some(x) = self.xlsx.as_mut() else {
@@ -2477,6 +2494,55 @@ impl Handle {
             serde_json::json!(self.editor.commands.last_ribbon_action),
         );
         serde_json::Value::Object(out).to_string()
+    }
+
+    /// Print path (`host-print-plan`, `host-print-page <n>`, `host-print-end`): the plan of what a printout holds, then
+    /// one page painted in place of the view (xlsx), then the view back. pptx has only a plan (slide
+    /// size and hidden slides); the host steps through the slides itself.
+    fn print_op(&mut self, op: &str, arg: &str) -> Result<String, JsValue> {
+        let coded = |code: &'static str, message: String| {
+            JsValue::from(OoxmlError::with_code(code, message))
+        };
+        if let Some(p) = self.pptx.as_mut() {
+            if op != "host-print-plan" {
+                return Err(coded(
+                    "bad_shell_action",
+                    format!("{op} is for spreadsheets"),
+                ));
+            }
+            return p
+                .print_plan()
+                .map(|v| v.to_string())
+                .map_err(|e| coded("open_failed", e));
+        }
+        let Some(x) = self.xlsx.as_mut() else {
+            return Err(coded(
+                "unsupported",
+                format!("{op}: only spreadsheets and presentations are planned in the engine"),
+            ));
+        };
+        match op {
+            "host-print-plan" => {
+                let bytes = std::sync::Arc::clone(&self.bytes);
+                x.print_plan(&bytes)
+                    .map(|v| v.to_string())
+                    .map_err(|e| coded(e.code, e.message))
+            }
+            "host-print-page" => {
+                let i: usize = arg.trim().parse().map_err(|_| {
+                    coded("bad_argument", "host-print-page takes a page number".into())
+                })?;
+                x.print_page(Some(i))
+                    .map_err(|e| coded("bad_argument", e))?;
+                process_frame(self);
+                self.shell_action("ui", "")
+            }
+            _ => {
+                x.print_end();
+                process_frame(self);
+                self.shell_action("ui", "")
+            }
+        }
     }
 
     fn editor_chrome_op(&mut self, op: &str) -> Result<String, JsValue> {

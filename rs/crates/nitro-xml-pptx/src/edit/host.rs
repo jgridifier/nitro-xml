@@ -832,7 +832,12 @@ impl PptxHost {
         }
         let segments =
             shapes::remap_text_to_segments(text, &el.text_segments, el.text_style.as_ref());
-        el.text = Some(text.to_owned());
+        // A field's one code point in `text` is stored as its cached text.
+        el.text = Some(if segments.iter().any(|s| s.field.is_some()) {
+            shapes::stored_text_of(&segments)
+        } else {
+            text.to_owned()
+        });
         el.text_segments = segments;
         self.touch(slide_index)
     }

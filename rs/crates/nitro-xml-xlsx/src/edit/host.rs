@@ -62,6 +62,12 @@ pub struct XlsxHost {
     pub workbook_dirty: bool,
     /// Every formula cell is stale after a structure edit.
     pub all_formulas_stale: bool,
+    /// See [`Self::set_defer_stale`].
+    defer_stale: bool,
+    /// Value edits were taken while stale marking was deferred and not yet marked.
+    stale_deferred: bool,
+    /// Stale marking was deferred at some point, so history snapshots taken since may lack marks.
+    deferred_marks_ever: bool,
     /// Value edits. Formula cells that read these addresses are stale.
     pub dirty_precedents: BTreeSet<(u32, u32, u32)>,
     /// Formula cells marked stale, keyed by sheet index.
@@ -90,6 +96,9 @@ pub struct XlsxHost {
     pub carried: Option<BTreeMap<u32, Vec<super::carried::Carried>>>,
     /// Parsed references per formula text, for the stale scan.
     ref_cache: crate::write::RefCache,
+    /// What every formula reads, so one edit marks its readers without a scan of every formula.
+    /// Anything that rewrites formulas other than [`Self::note_value_edit`] must reset it.
+    stale_table: crate::write::StaleTable,
     /// Charts made by Insert Chart this session (#606); save writes them as chart parts.
     pub charts: Vec<super::chart::InsertedChart>,
     /// Next id for [`Self::charts`]; ids are never reused within a session.
@@ -176,6 +185,9 @@ impl XlsxHost {
             styles_dirty: false,
             workbook_dirty: false,
             all_formulas_stale: false,
+            defer_stale: false,
+            stale_deferred: false,
+            deferred_marks_ever: false,
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
@@ -188,6 +200,7 @@ impl XlsxHost {
             tab_color_base: BTreeMap::new(),
             carried: None,
             ref_cache: Default::default(),
+            stale_table: Default::default(),
             charts: Vec::new(),
             next_chart_id: 1,
             removed_sheets: BTreeMap::new(),
@@ -214,6 +227,9 @@ impl XlsxHost {
             styles_dirty: false,
             workbook_dirty: false,
             all_formulas_stale: false,
+            defer_stale: false,
+            stale_deferred: false,
+            deferred_marks_ever: false,
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
@@ -226,6 +242,7 @@ impl XlsxHost {
             tab_color_base: BTreeMap::new(),
             carried: None,
             ref_cache: Default::default(),
+            stale_table: Default::default(),
             charts: Vec::new(),
             next_chart_id: 1,
             removed_sheets: BTreeMap::new(),
@@ -286,17 +303,136 @@ impl XlsxHost {
     pub fn note_value_edit(&mut self, sheet: u32, row: u32, col: u32) {
         self.dirty_sheets.insert(sheet);
         self.dirty_precedents.insert((sheet, row, col));
-        self.recompute_stale();
+        if self.defer_stale {
+            self.stale_deferred = true;
+            self.deferred_marks_ever = true;
+            return;
+        }
+        if self.all_formulas_stale || !self.stale_table.is_complete() {
+            self.recompute_stale();
+        } else {
+            self.mark_readers_stale((sheet, row, col));
+        }
+    }
+
+    /// While set, value edits are recorded as dirty but the formulas that read them are not
+    /// marked stale; [`Self::settle_deferred_stale`] does that later. For edits taken while the
+    /// calculation engine is still being built, when the table of what formulas read is not yet
+    /// complete and scanning every formula would cost the edit seconds.
+    pub fn set_defer_stale(&mut self, on: bool) {
+        self.defer_stale = on;
+    }
+
+    /// After undo or redo: history snapshots of edits taken while marking was deferred hold no
+    /// marks, so what the restore brought back is rescanned.
+    pub fn restale_after_restore(&mut self) {
+        if self.deferred_marks_ever {
+            self.recompute_stale();
+        }
+    }
+
+    /// Mark the readers of the cells edited while stale marking was deferred. With `edited`
+    /// empty (the cells are not known) every formula is rescanned.
+    pub fn settle_deferred_stale(&mut self, edited: &[(u32, u32, u32)]) {
+        if !self.stale_deferred {
+            return;
+        }
+        self.stale_deferred = false;
+        if edited.is_empty() || self.all_formulas_stale || !self.stale_table.is_complete() {
+            self.recompute_stale();
+            return;
+        }
+        // Every edited cell first, so no formula that was itself edited is read by its old text.
+        for at in edited {
+            self.refresh_edited(*at);
+        }
+        for at in edited {
+            self.mark_readers(*at);
+        }
+    }
+
+    /// Build the table of what each formula reads, until the clock ([`crate::clock::now_ms`]) passes `deadline_ms`; true once it is complete.
+    /// The idle ticks drive this so the first edit does not pay for it. An edit that finds it
+    /// half built finishes it first ([`Self::finish_stale_table`]).
+    pub fn warm_stale_table(&mut self, deadline_ms: f64) -> bool {
+        if self.stale_table.is_complete() {
+            return true;
+        }
+        let names: Vec<&str> = self.sheets.iter().map(|s| s.name.as_str()).collect();
+        let sheets = &self.sheets;
+        self.stale_table.build_step(
+            &mut self.ref_cache,
+            &names,
+            sheets.len(),
+            |i| &sheets[i].cells,
+            deadline_ms,
+        )
+    }
+
+    /// Forget what each formula reads: formulas changed in a way the table was not told about.
+    pub fn reset_stale_table(&mut self) {
+        self.stale_table.reset();
+    }
+
+    /// Complete a half-built table now, from the workbook as it is.
+    pub fn finish_stale_table(&mut self) {
+        if self.stale_table.is_partial() {
+            while !self.warm_stale_table(f64::INFINITY) {}
+        }
+    }
+
+    /// The edited cell holds a formula or not; formulas that read it are stale. Equal to
+    /// [`Self::recompute_stale`] when the stale set was current before this edit.
+    fn mark_readers_stale(&mut self, at: (u32, u32, u32)) {
+        self.refresh_edited(at);
+        self.mark_readers(at);
+    }
+
+    /// The edited cell's own entry in the table and in the stale marks.
+    fn refresh_edited(&mut self, at: (u32, u32, u32)) {
+        let (sheet, row, col) = at;
+        let formula = self.sheets.get_mut(sheet as usize).and_then(|grid| {
+            grid.ensure_cell_pos();
+            let found = grid.find_cell_pos(row, col)?;
+            grid.cells[found].formula.clone()
+        });
+        let names: Vec<&str> = self.sheets.iter().map(|s| s.name.as_str()).collect();
+        self.stale_table
+            .replace(&mut self.ref_cache, &names, at, formula.as_deref());
+        match formula {
+            Some(_) => {
+                self.stale.entry(sheet).or_default().insert((row, col));
+            }
+            None => {
+                if let Some(set) = self.stale.get_mut(&sheet) {
+                    set.remove(&(row, col));
+                    if set.is_empty() {
+                        self.stale.remove(&sheet);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Mark the formulas that read the edited cell.
+    fn mark_readers(&mut self, at: (u32, u32, u32)) {
+        let mut readers = Vec::new();
+        self.stale_table.readers_of(at, &mut readers);
+        for (sheet, row, col) in readers {
+            self.stale.entry(sheet).or_default().insert((row, col));
+        }
     }
 
     /// Sheet add, delete, move, or rename: the workbook part is dirty and every formula is stale.
     pub fn mark_structure_dirty(&mut self) {
+        self.stale_table.reset();
         self.workbook_dirty = true;
         self.all_formulas_stale = true;
     }
 
     /// Shift dirty and stale indexes the same way sheet structure commands shift `touched`.
     pub fn remap_sheet_indexes(&mut self, mut map: impl FnMut(u32) -> Option<u32>) {
+        self.stale_table.reset();
         self.dirty_sheets = self.dirty_sheets.iter().filter_map(|s| map(*s)).collect();
         self.dirty_precedents = self
             .dirty_precedents
@@ -334,6 +470,31 @@ impl XlsxHost {
         set.into_iter().collect()
     }
 
+    /// The stale marks by scanning every formula, the way [`Self::note_value_edit`] would without
+    /// its table. A check for the incremental marks, not a way to read them.
+    pub fn stale_by_scan(&self) -> BTreeMap<u32, BTreeSet<(u32, u32)>> {
+        let names: Vec<&str> = self.sheets.iter().map(|s| s.name.as_str()).collect();
+        let formulas = self.sheets.iter().enumerate().flat_map(|(index, sheet)| {
+            sheet.cells.iter().filter_map(move |cell| {
+                cell.formula
+                    .as_deref()
+                    .map(|formula| (index as u32, cell.row, cell.col, formula))
+            })
+        });
+        let found = crate::write::stale_formula_cells(
+            &mut Default::default(),
+            &names,
+            formulas,
+            &self.dirty_precedents,
+            None,
+        );
+        let mut out: BTreeMap<u32, BTreeSet<(u32, u32)>> = BTreeMap::new();
+        for (sheet, row, col) in found {
+            out.entry(sheet).or_default().insert((row, col));
+        }
+        out
+    }
+
     fn recompute_stale(&mut self) {
         let names: Vec<&str> = self.sheets.iter().map(|s| s.name.as_str()).collect();
         let formulas = self.sheets.iter().enumerate().flat_map(|(index, sheet)| {
@@ -348,6 +509,8 @@ impl XlsxHost {
             &names,
             formulas,
             &self.dirty_precedents,
+            // With every formula stale the marks no longer depend on what each reads.
+            (!self.all_formulas_stale).then_some(&mut self.stale_table),
         );
         self.stale.clear();
         for (sheet, row, col) in stale {
@@ -1350,6 +1513,7 @@ impl XlsxHost {
     fn apply_book_state(&mut self, book: BookState) {
         self.touched = book.touched;
         self.style_cache.clear();
+        self.stale_table.reset();
         self.dirty_sheets = book.dirty_sheets;
         self.styles_dirty = book.styles_dirty;
         self.workbook_dirty = book.workbook_dirty;

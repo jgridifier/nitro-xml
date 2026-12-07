@@ -786,6 +786,7 @@ impl XlsxState {
         } else if matches!(
             command.as_str(),
             "toggleAutoFilter"
+                | "filterByCellValue"
                 | "applyColumnFilter"
                 | "clearAutoFilter"
                 | "reapplyAutoFilter"

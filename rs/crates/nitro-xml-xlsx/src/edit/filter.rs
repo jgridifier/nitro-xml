@@ -496,6 +496,75 @@ pub fn apply_column_filter(
     })
 }
 
+/// Excel's "Filter by Selected Cell's Value": filter the active cell's column to that cell's displayed text
+/// (blank cell: blanks only). With no AutoFilter on the sheet one is switched on over the current region first,
+/// so the whole gesture is one command and one undo step.
+pub fn filter_by_cell_value(
+    host: &mut XlsxHost,
+    sheet_idx: u32,
+    row: u32,
+    col: u32,
+    range_str: Option<&str>,
+) -> Result<(), EditError> {
+    let had_filter = host
+        .sheet(sheet_idx)
+        .map_err(sheet_err)?
+        .auto_filter
+        .is_some();
+    if !had_filter {
+        toggle_auto_filter(host, sheet_idx, row, col, range_str)?;
+    }
+    let outcome = filter_active_column(host, sheet_idx, row, col);
+    if outcome.is_err() && !had_filter {
+        // Refused after the arrows went on: leave the sheet as it was.
+        host.sheet_mut(sheet_idx).map_err(sheet_err)?.auto_filter = None;
+    }
+    outcome
+}
+
+fn filter_active_column(
+    host: &mut XlsxHost,
+    sheet_idx: u32,
+    row: u32,
+    col: u32,
+) -> Result<(), EditError> {
+    let (col_id, text) = {
+        let sheet = host.sheet(sheet_idx).map_err(sheet_err)?;
+        let af = sheet
+            .auto_filter
+            .as_ref()
+            .ok_or_else(|| EditError::refused("filter_no_data", "There is no data to filter."))?;
+        let r = af.range.clone();
+        if col < r.start.col || col > r.end.col || row <= r.start.row || row > r.end.row {
+            return Err(EditError::refused(
+                "filter_refused",
+                "Select a cell in the data below the header row to filter by its value.",
+            ));
+        }
+        let index = CellIndex::build(sheet);
+        let ctx = FilterCtx {
+            workbook: &host.workbook,
+            sheet,
+            index: &index,
+            sheet_index: sheet_idx as usize,
+            all_sheets: Some(AllSheetsRef::Dense(&host.sheets)),
+        };
+        (col - r.start.col, ctx.cell(row, col).0)
+    };
+    let criteria = if text.is_empty() {
+        ColumnCriteria::Values {
+            blank: true,
+            values: Vec::new(),
+        }
+    } else {
+        ColumnCriteria::Values {
+            blank: false,
+            values: vec![text],
+        }
+    };
+    apply_column_filter(host, sheet_idx, col_id, criteria)
+}
+
 /// Clear all column filters while keeping the arrows on.
 pub fn clear_auto_filter(host: &mut XlsxHost, sheet_idx: u32) -> Result<(), EditError> {
     let sheet = host.sheet_mut(sheet_idx).map_err(sheet_err)?;
@@ -627,6 +696,12 @@ pub fn header_col_id(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<u32>
     let af = sheet.auto_filter.as_ref()?;
     (row == af.range.start.row && col >= af.range.start.col && col <= af.range.end.col)
         .then(|| col - af.range.start.col)
+}
+
+/// The column (`colId`) of the AutoFilter that sheet column `col` falls in, on any row.
+pub fn column_id_at(sheet: &ActiveWorksheet, col: u32) -> Option<u32> {
+    let af = sheet.auto_filter.as_ref()?;
+    (col >= af.range.start.col && col <= af.range.end.col).then(|| col - af.range.start.col)
 }
 
 fn bad_arg(m: impl AsRef<str>) -> EditError {
@@ -762,6 +837,17 @@ pub fn register_filter_commands(registry: &mut CommandRegistry) {
             let criteria = criteria_from_args(args)?;
             apply_column_filter(h, sheet, col_id, criteria)?;
             Ok(ChangeSet::new(ChangeKind::Structure, "applyColumnFilter").with_sheet(sheet))
+        }),
+    );
+    registry.register(
+        Command::stub("filterByCellValue", "filterByCellValue").with_runner(|host, args| {
+            let h = host_mut(host)?;
+            let sheet = req_u32(args, "sheet")?;
+            let row = req_u32(args, "row")?;
+            let col = req_u32(args, "col")?;
+            let range = opt_str(args, "range")?;
+            filter_by_cell_value(h, sheet, row, col, range)?;
+            Ok(ChangeSet::new(ChangeKind::Structure, "filterByCellValue").with_sheet(sheet))
         }),
     );
     registry.register(

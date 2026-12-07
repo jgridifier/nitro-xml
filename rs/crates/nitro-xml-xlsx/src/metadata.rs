@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use nitro_xml_opc::xml::parse_xml_str;
 
-use crate::xml_util::{att, elements, x_children, x_first};
+use crate::xml_util::{att, elements, x_children};
 
 pub const DYNAMIC_ARRAY_TYPE: &str = "XLDAPR";
 
@@ -52,7 +52,7 @@ pub fn parse_dynamic_array_metadata(xml: Option<&str>) -> HashSet<u32> {
             x_children(f, "bk")
                 .into_iter()
                 .map(|bk| {
-                    let props = x_first(Some(bk), "dynamicArrayProperties");
+                    let props = descendant(bk, "dynamicArrayProperties");
                     let flag = att(props, "fDynamic");
                     flag == Some("1") || flag == Some("true")
                 })
@@ -76,6 +76,21 @@ pub fn parse_dynamic_array_metadata(xml: Option<&str>) -> HashSet<u32> {
         }
     }
     out
+}
+
+/// First descendant named `local` in any namespace: Excel nests the properties under
+/// `<extLst><ext>` in the `xda` namespace (upstream reads them with `getElementsByTagNameNS('*')`).
+fn descendant<'a>(
+    parent: &'a nitro_xml_opc::xml::Element,
+    local: &str,
+) -> Option<&'a nitro_xml_opc::xml::Element> {
+    elements(parent).find_map(|child| {
+        if child.local == local {
+            Some(child)
+        } else {
+            descendant(child, local)
+        }
+    })
 }
 
 fn num_attr(element: &nitro_xml_opc::xml::Element, name: &str) -> Option<f64> {

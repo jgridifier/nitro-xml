@@ -206,9 +206,11 @@ pub fn remap_text_to_segments(
         return vec![TextSegmentSnap::from_style(new_text, element_style)];
     }
 
+    // A paragraph separator is a `\n` segment that is not an `a:br`; a soft line break is
+    // `U+000B` in the new text.
     let mut original_paras: Vec<Vec<&TextSegmentSnap>> = vec![Vec::new()];
     for seg in original {
-        if seg.text == "\n" {
+        if seg.text == "\n" && !seg.is_line_break {
             original_paras.push(Vec::new());
         } else {
             original_paras.last_mut().expect("para").push(seg);
@@ -240,12 +242,55 @@ pub fn remap_text_to_segments(
             });
         }
         let orig = original_paras.get(pi).map(Vec::as_slice).unwrap_or(&[]);
-        output.extend(remap_paragraph(para, orig, element_style));
+        output.extend(remap_lines(para, orig, element_style));
     }
     if output.is_empty() {
         output.push(TextSegmentSnap::from_style("", element_style));
     }
     output
+}
+
+/// One paragraph: its lines (split at `U+000B`) map onto the original lines when the counts agree,
+/// so text typed after an `a:br` stays on its own side of it; the break segments are kept.
+fn remap_lines(
+    para_new: &str,
+    orig: &[&TextSegmentSnap],
+    element_style: Option<&TextStyleSnap>,
+) -> Vec<TextSegmentSnap> {
+    let lines: Vec<&str> = para_new.split('\u{b}').collect();
+    let mut orig_lines: Vec<Vec<&TextSegmentSnap>> = vec![Vec::new()];
+    let mut breaks: Vec<&TextSegmentSnap> = Vec::new();
+    for seg in orig {
+        if seg.is_line_break {
+            orig_lines.push(Vec::new());
+            breaks.push(seg);
+        } else {
+            orig_lines.last_mut().expect("line").push(seg);
+        }
+    }
+    if lines.len() == 1 && breaks.is_empty() {
+        return remap_paragraph(para_new, orig, element_style);
+    }
+    let flat: Vec<&TextSegmentSnap> = orig.iter().copied().filter(|s| !s.is_line_break).collect();
+    let same = lines.len() == orig_lines.len();
+    let mut out = Vec::new();
+    for (li, line) in lines.iter().enumerate() {
+        if li > 0 {
+            let src = breaks.get(li - 1).copied().or(flat.first().copied());
+            let mut br = src.cloned().unwrap_or_default();
+            br.text = "\n".to_owned();
+            br.is_line_break = true;
+            br.is_paragraph_break = false;
+            out.push(br);
+        }
+        let seg_src = if same {
+            orig_lines[li].as_slice()
+        } else {
+            flat.as_slice()
+        };
+        out.extend(remap_paragraph(line, seg_src, element_style));
+    }
+    out
 }
 
 fn remap_paragraph(

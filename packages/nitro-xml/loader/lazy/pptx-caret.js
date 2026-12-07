@@ -3,7 +3,7 @@
  * Pptx text-box caret + selection (lazy; off the eager budget): hit-test within
  * `.pptxv-para` spans, blinking caret overlay, visible selection highlights (#561).
  *
- * Pptx shape text is a flat string with '\n' between paragraphs. The DOM maps it as
+ * Pptx shape text is a flat string with '\n' between paragraphs and U+000B for an `a:br` line break. The DOM maps it as
  * `[data-pptx-kind="text"] .pptxv-para > span` (normal inline flow, no print-line
  * wrappers). Char offsets are code-point counts in that flat string.
  *
@@ -111,11 +111,24 @@ export function attach(el) {
 
   const parasOf = (shapeEl) => Array.from(shapeEl.querySelectorAll(".pptxv-para"));
 
-  /** All text spans in a paragraph (excluding generated bullet markers). */
-  const spansOf = (paraEl) =>
-    Array.from(paraEl.querySelectorAll("span")).filter(
-      (s) => !s.hasAttribute("data-pptx-bullet-marker") && s.firstChild && s.firstChild.nodeType === 3
-    );
+  /**
+   * The text atoms of a paragraph in order: its spans (not the generated bullet markers) and its `a:br` line breaks,
+   * which count as one code point (U+000B) like the engine's flat text. A paragraph without text has only its
+   * placeholder <br>, which is no break.
+   */
+  const spansOf = (paraEl) => {
+    const out = [];
+    let text = false;
+    for (const n of paraEl.querySelectorAll("span, br")) {
+      if (n.localName === "br") {
+        out.push({ br: true, firstChild: { data: "\u000b", nodeType: 3 }, hasAttribute: () => false, getBoundingClientRect: () => n.getBoundingClientRect() });
+      } else if (!n.hasAttribute("data-pptx-bullet-marker") && n.firstChild && n.firstChild.nodeType === 3) {
+        out.push(n);
+        text = true;
+      }
+    }
+    return text ? out : [];
+  };
 
   /** Count code points in UTF-16 string s up to utf16Off. */
   const cpCount = (s, utf16Off) => {
@@ -173,6 +186,7 @@ export function attach(el) {
       for (const span of spansOf(para)) {
         const tn = span.firstChild;
         const n = cpLen(tn.data);
+        if (span.br) { rem -= 1; continue; } // the caret after a line break is the next run's start
         if (rem <= n) {
           return { node: tn, utf16Off: cpToUtf16(tn.data, rem) };
         }
@@ -181,7 +195,7 @@ export function attach(el) {
       // past newline
       if (rem === 0) {
         // position at end of last span of this para
-        const spans = spansOf(para);
+        const spans = spansOf(para).filter((s) => !s.br);
         if (spans.length) {
           const tn = spans[spans.length - 1].firstChild;
           return { node: tn, utf16Off: tn.data.length };
@@ -813,6 +827,15 @@ export function attach(el) {
   // Saved pre-replace state for single-step undo restoration (#561).
   let preReplaceState = null;
 
+  // Word / paragraph targets come from the engine (UAX #29, shared with docx): code points in, code points out.
+  const mac = /mac|iphone|ipad|ipod/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "");
+  /** Ctrl (Option on macOS) held for a word / paragraph step. */
+  const wordMod = (e) => !e.metaKey && (e.ctrlKey ? !e.altKey : mac && e.altKey);
+  const wordTarget = async (c, k) => {
+    const r = await el.shellAction("pptx-word-nav", JSON.stringify({ text: shapeTextOf(c.shapeId), at: c.offset, k }));
+    return r && typeof r.o === "number" ? r.o : c.offset;
+  };
+
   const wrapDoc = () => {
     const d = el.document;
     if (!d || d._nxpc) return;
@@ -876,6 +899,16 @@ export function attach(el) {
         }
       }
 
+      // Ctrl+Backspace / Ctrl+Delete (Option on macOS): one undo step, through the same range delete as a selection.
+      if (isDelete && !hasSelection && editing && caret && wordMod(ev)) {
+        const to = await wordTarget(caret, ev.key === "Backspace" ? "dl" : "dr");
+        const [lo, hi] = [Math.min(to, caret.offset), Math.max(to, caret.offset)];
+        preReplaceState = null;
+        if (lo === hi) return { handled: true };
+        const dr = await el.shellAction("pptx-sel-delete", `${caret.shapeId}:${lo}:${hi}`);
+        if (dr && dr.k) setFromK(dr.k);
+        return { handled: true, k: dr && dr.k };
+      }
       if (hasSelection && (isDelete || isEnter)) {
         const arg = selArg();
         if (arg) {
@@ -945,11 +978,12 @@ export function attach(el) {
     // arrows fall through to the wasm nudge instead. Shift+Arrow is always a
     // text-selection gesture, so it moves the caret (and enters text edit) even
     // from a single-click selection.
-    if (!caret || e.metaKey || e.altKey) return;
-    const isArrow = e.key === "ArrowLeft" || e.key === "ArrowRight";
+    const word = wordMod(e) && e.key.startsWith("Arrow");
+    if (!caret || e.metaKey || (e.altKey && !word)) return;
+    const vert = word && (e.key === "ArrowUp" || e.key === "ArrowDown"); // paragraph steps
+    const isArrow = e.key === "ArrowLeft" || e.key === "ArrowRight" || vert;
     const isHomeEnd = e.key === "Home" || e.key === "End";
     if (!isArrow && !isHomeEnd) return;
-    if (e.ctrlKey && isArrow) return; // word movement is not handled here
     if (isArrow && !editing && !e.shiftKey) return;
     if (isArrow && e.shiftKey) setEditing(true);
 
@@ -957,11 +991,13 @@ export function attach(el) {
     e.stopImmediatePropagation(); // prevent slide navigation via editorKey
 
     // Typed characters still on their way to the engine move the caret when they land: move after them.
-    const move = () => {
+    const move = async () => {
       if (!caret) return;
       const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
       let newOff;
-      if (isArrow) {
+      if (word && isArrow) {
+        newOff = await wordTarget(caret, vert ? (e.key === "ArrowUp" ? "pu" : "pd") : (e.key === "ArrowLeft" ? "wl" : "wr"));
+      } else if (isArrow) {
         if (hasSel && !e.shiftKey) {
           // Plain Left/Right collapses to the selection edge without moving further.
           const lo = Math.min(anchor.offset, caret.offset);
@@ -994,7 +1030,8 @@ export function attach(el) {
         }
       }
     };
-    if (el._nxPptxKeys) el._nxPptxKeys.after(move); else move();
+    const run = el._nxPptxKeys ? el._nxPptxKeys.order(move) : move();
+    run.catch((err) => el._fail && el._fail(err));
   }, true);
 
   // A fresh, still empty Insert > Text Box is taken back out when the user clicks elsewhere.

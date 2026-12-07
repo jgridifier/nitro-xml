@@ -8,7 +8,7 @@
  * Shrink mut-frame apply JSON so the host does not retain a second copy of the
  * chrome HTML alongside the command buffer (xlsx S heap regression). Keep the
  * short keys the element shell path needs: copy text (`c`; pptx shape copy `t`), hyperlink (`p`),
- * save / ribbon / key handled, the new comment's `id`, its caret `k` / selection start `a`, a Format Painter refusal (`pe`), Find & Replace's answer `fr`, a paste's count of removed control characters (`removedControlChars`), and the word range `w` (double-click). Nested `ui` / `h` are dropped — chrome HTML is
+ * save / ribbon / key handled, the new comment's `id`, its caret `k` / selection start `a`, a Format Painter refusal (`pe`), Find & Replace's answer `fr`, a paste's count of removed control characters (`removedControlChars`), the word range `w` (double-click), and the pptx word-nav target `o`. Nested `ui` / `h` are dropped — chrome HTML is
  * delivered once via the frame's `h` field (see promote below).
  */
 export function lightMutResult(result) {
@@ -24,6 +24,7 @@ export function lightMutResult(result) {
       id: o.id,
       fr: o.fr,
       w: o.w,
+      o: o.o,
       c: o.c ?? o.copyText ?? null,
       t: o.t ?? null,
       p: o.p ?? o.pendingHyperlink ?? null,

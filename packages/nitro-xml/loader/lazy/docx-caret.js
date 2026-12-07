@@ -61,7 +61,8 @@ export function attach(el) {
   let goalX = null;
   let reveal = false;
 
-  const spanText = (s) => (s.firstChild && s.firstChild.nodeType === 3 ? s.firstChild.data : "");
+  // Trailing wrap spaces have source positions but no painted glyphs.
+  const spanText = (s) => (s.firstChild && s.firstChild.nodeType === 3 ? s.firstChild.data + " ".repeat(Number(s.dataset.tail || 0)) : "");
   const cpLen = (s) => {
     let n = 0;
     for (const _ of s) n++;

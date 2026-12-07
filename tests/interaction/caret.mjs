@@ -72,6 +72,25 @@ const CHECKS = [
 	})),
 
 	{
+		id: 'docx.line-end-after-typing',
+		// Catches: navigation immediately after typing reading the previous line's offsets (#1044).
+		fn: async (page) => {
+			const texts = await inEl(page, 'docx', (el, sr) => [...sr.querySelectorAll('.dve-print-line')].map(l => l.textContent));
+			const i = texts.findIndex(t => t.startsWith('WebAssembly'));
+			if (i < 0) return 'fixture has no wrapped WebAssembly line';
+			const r = await line(page, i);
+			await page.mouse.click(r.x + 100, midY(r));
+			await waitCaret(page);
+			await press(page, 'Home');
+			await page.keyboard.type('A');
+			await page.keyboard.press('End');
+			await page.keyboard.type('Z');
+			await sleep(page, 500);
+			const ps = await docxModelParas(page);
+			return ps.some(p => p.includes('Rust and AWebAssembly') && p.endsWith('no upload.Z')) ? null : `unexpected saved text: ${JSON.stringify(ps)}`;
+		},
+	},
+	{
 		id: 'docx.caret-click-type',
 		// Catches: clicks never placing a caret, so typed text always landed at the start of the first paragraph.
 		fn: async (page) => {

@@ -12,6 +12,7 @@ mod options;
 mod page_borders;
 mod pages;
 mod picture;
+mod semantics;
 mod styles;
 mod table;
 

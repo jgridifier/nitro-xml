@@ -328,6 +328,7 @@ mod tests {
             drawings: Vec::new(),
             conditional_formats: Vec::new(),
             auto_filter: None,
+            pivot_tables: Vec::new(),
             dimension: None,
         }
     }
@@ -354,6 +355,7 @@ mod tests {
             zoom_pct: None,
             gridlines: None,
             headings: None,
+            hide_pivots: false,
         };
         let mut buf = CommandBuffer::new();
         let mut strings: Vec<String> = Vec::new();

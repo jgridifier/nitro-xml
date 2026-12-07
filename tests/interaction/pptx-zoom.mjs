@@ -169,7 +169,7 @@ try {
 		p.evaluate(() => {
 			const sr = document.querySelector('nitro-pptx').shadowRoot;
 			const v = sr.querySelector('.v');
-			return { on: sr.activeElement && sr.activeElement.classList.contains('nxp'), attr: v.hasAttribute('data-nxkb'), shadow: getComputedStyle(v, '::after').boxShadow };
+			return { on: sr.activeElement && sr.activeElement.classList.contains('nxp'), attr: v.hasAttribute('data-nxkb'), shadow: (({ content, borderTopStyle: st, borderTopWidth: w }) => (content === 'none' || st === 'none' ? 'none' : w))(getComputedStyle(v, '::after')) };
 		});
 	await page.evaluate(() => document.querySelector('.prs').focus());
 	await page.keyboard.press('Tab');

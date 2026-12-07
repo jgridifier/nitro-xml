@@ -20,6 +20,7 @@ use crate::xml_util::{descendant_ns, first_ns, get_r, text_content, ElementExt};
 
 const WP_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const A16_DECORATIVE_NS: &str = "http://schemas.microsoft.com/office/drawing/2017/decorative";
 const VML_NS: &str = "urn:schemas-microsoft-com:vml";
 const DGM_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/diagram";
 const PICTURE_GRAPHIC_URI: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
@@ -248,6 +249,10 @@ fn parse_modern_drawing(node: &Element, context: &DrawingContext) -> Value {
                 .map(|a| a.value.clone())
         })
         .filter(|s| !s.is_empty());
+    let decorative = doc_pr
+        .and_then(|d| descendant_ns(Some(d), A16_DECORATIVE_NS, "decorative"))
+        .and_then(|e| e.attrs.iter().find(|a| a.local == "val"))
+        .is_some_and(|a| matches!(a.value.as_str(), "1" | "true"));
     let anchored = inline.is_none() && anchor_only.is_some();
     let graphic_data = descendant_ns(Some(anchor), A_NS, "graphicData");
     let uri = graphic_data
@@ -279,6 +284,9 @@ fn parse_modern_drawing(node: &Element, context: &DrawingContext) -> Value {
             }
             if let Some(t) = title {
                 obj.insert("title".into(), json!(t));
+            }
+            if decorative {
+                obj.insert("decorative".into(), json!(true));
             }
             if anchored {
                 obj.insert("anchored".into(), json!(true));

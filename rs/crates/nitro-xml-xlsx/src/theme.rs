@@ -60,8 +60,16 @@ pub fn parse_theme(xml: Option<&str>) -> ThemePalette {
     let Some(xml) = xml else {
         return palette;
     };
-    let Ok(doc) = parse_xml_str(xml) else {
-        return palette;
+    let doc = match parse_xml_str(xml) {
+        Ok(doc) => doc,
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note(
+                "theme",
+                nitro_xml_opc::opc::repair::What::Defaulted,
+                format!("the theme could not be parsed ({e}); the default theme was used"),
+            );
+            return palette;
+        }
     };
     let holder = a_first(Some(&doc.root), "themeElements").unwrap_or(&doc.root);
     if let Some(scheme) = a_first(Some(holder), "clrScheme") {

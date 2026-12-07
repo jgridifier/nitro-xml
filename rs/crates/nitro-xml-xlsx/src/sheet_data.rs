@@ -145,7 +145,13 @@ fn read_sheet_data_xml_dom(
     );
     let doc = match parse_xml_str(&wrapped) {
         Ok(d) => d,
-        Err(_) => return,
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note_in_context(
+                nitro_xml_opc::opc::repair::What::Dropped,
+                format!("the rows could not be parsed ({e}); they were dropped"),
+            );
+            return;
+        }
     };
     read_sheet_data_element_with_state(ctx, &doc.root, store, row_info, state);
 }
@@ -729,7 +735,13 @@ fn flush_stream_cell(
                 }
             }
         }
-        _ => {
+        other => {
+            if !matches!(other, "n" | "") {
+                nitro_xml_opc::opc::repair::note_in_context(
+                    nitro_xml_opc::opc::repair::What::Defaulted,
+                    format!("<c t=\"{other}\"> is not a valid cell type; the cell was read as a number or text"),
+                );
+            }
             if !raw.trim().is_empty() {
                 if let Ok(n) = raw.parse::<f64>() {
                     if n.is_finite() {
@@ -1015,7 +1027,13 @@ fn read_value(
                 }
             }
         }
-        _ => {
+        other => {
+            if other != "n" {
+                nitro_xml_opc::opc::repair::note_in_context(
+                    nitro_xml_opc::opc::repair::What::Defaulted,
+                    format!("<c t=\"{other}\"> is not a valid cell type; the cell was read as a number or text"),
+                );
+            }
             if let Some(raw) = raw {
                 if raw.trim().is_empty() {
                     return;

@@ -14,4 +14,13 @@ export {
   type NitroRevisions,
   type NitroPosition,
   type NitroPositionInput,
+  type NitroCommandDef,
+  type NitroContextItemDef,
+  type NitroPaneDef,
+  type NitroCommandId,
+  type NitroCommandResult,
+  type NitroCommandState,
+  type NitroSelectionChangeDetail,
+  type NitroCommandExecutedDetail,
+  type NitroPaneDetail,
 } from "./nitro-viewer.component.js";

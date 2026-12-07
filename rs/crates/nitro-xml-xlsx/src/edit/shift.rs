@@ -953,6 +953,12 @@ fn apply_axis_shift(
 ) -> Result<(), EditError> {
     let sheet_name = host.sheet(sheet_index).map_err(sheet_err)?.name.clone();
     assert_insert_fits(host.sheet(sheet_index).map_err(sheet_err)?, &shift)?;
+    crate::pivot::refuse_pivot_shift(
+        host.sheet(sheet_index).map_err(sheet_err)?,
+        shift.axis == Axis::Row,
+        shift.at,
+        None,
+    )?;
     // Charts follow the rows and columns too; every chart that cannot refuses before anything changes.
     let charts = if flags.rewrite_formulas {
         Some(super::chart_refs::plan_shift(

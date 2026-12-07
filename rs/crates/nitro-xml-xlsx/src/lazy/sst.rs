@@ -100,11 +100,21 @@ pub(crate) fn resolve_shared_strings(
         done: false,
         bom_checked: false,
     };
-    pkg.stream_part(part, |chunk| {
+    match pkg.stream_part(part, |chunk| {
         parser.push_bytes(chunk);
         !parser.done
-    })
-    .map_err(|e| e.to_string())?;
+    }) {
+        Ok(_) => {}
+        // Damaged stored data: the strings read before the damage stay; later ones are empty.
+        Err(e) if nitro_xml_opc::opc::repair::is_damaged(&e) => {
+            nitro_xml_opc::opc::repair::note(
+                part,
+                nitro_xml_opc::opc::repair::What::Truncated,
+                format!("the shared strings are damaged ({e}); strings after the damage are empty"),
+            );
+        }
+        Err(e) => return Err(e.to_string()),
+    }
     parser.finish();
     Ok(parser.out)
 }
@@ -255,11 +265,19 @@ fn parse_si(xml: &str, palette: Option<&[String]>) -> SharedString {
     let wrapped = format!(
         "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">{xml}</sst>"
     );
-    let Ok(doc) = parse_xml_str(&wrapped) else {
-        return SharedString {
-            text: String::new(),
-            runs: None,
-        };
+    let doc = match parse_xml_str(&wrapped) {
+        Ok(doc) => doc,
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note(
+                "shared strings",
+                nitro_xml_opc::opc::repair::What::Defaulted,
+                format!("a shared string could not be parsed ({e}); it is empty"),
+            );
+            return SharedString {
+                text: String::new(),
+                runs: None,
+            };
+        }
     };
     match x_children(&doc.root, "si").into_iter().next() {
         Some(el) => parse_rich_string(el, palette),

@@ -6,7 +6,10 @@
  * copy / cut / paste (including the context menu and the iOS/Android selection toolbar).
  *
  * Plain printable keys and Backspace/Delete/Enter still take the existing keydown -> `editorKey`
- * path (the proxy cancels their default so the textarea never sees them twice). Everything the
+ * path (the proxy cancels their default so the textarea never sees them twice). Typed text keeps the
+ * order the browser fired it in: the keydown path calls `editorKey` synchronously from the event, so every
+ * key the proxy replays is also dispatched synchronously from its event (`sendKeys`), never one await at a
+ * time, or a following ASCII keydown would overtake the characters still being replayed. Everything the
  * keydown path cannot express arrives here as `beforeinput` / `compositionend` / `paste` and is
  * replayed as `editorKey` calls through the same `document.editorKey` the keydown path uses (so
  * the docx caret wrapper sees it). The textarea is parked at the caret / active cell so the IME
@@ -86,7 +89,12 @@ export function attach(el) {
   let composing = false;
   let keyOwned = false; // the last keydown was a key the keydown path handles itself
   let cutKeyAt = 0;
+  const report = (err) => (el._fail ? el._fail(err) : el._emitError(err));
+  // Jobs that must wait before they can dispatch anything (clipboard reads, F2 after the selection sync): one at a time.
   let queue = Promise.resolve();
+  let slowJobs = 0;
+  // Everything dispatched so far (never rejects): a slow job starts only after those keys were answered.
+  let sent = Promise.resolve();
 
   /** Where the text cursor is, in client px: docx caret bar, xlsx active cell, else top-left of the view. */
   const anchor = () => {
@@ -113,14 +121,33 @@ export function attach(el) {
     return r;
   };
   const enqueue = (fn) => {
-    queue = queue.then(fn, fn).catch((err) => (el._fail ? el._fail(err) : el._emitError(err)));
+    slowJobs++;
+    queue = queue
+      .then(async () => {
+        await sent;
+        return fn();
+      })
+      .catch(report)
+      .then(() => {
+        slowJobs--;
+      });
     return queue;
   };
-  const typeText = (text) =>
-    enqueue(async () => {
-      for (const k of keysOf(text)) await key(k);
-      el._tick();
-    });
+  /**
+   * Dispatch editor keys in call order. All of them reach `editorKey` now, synchronously, exactly as a keydown does
+   * (the engine and the caret wrappers keep call order); only when a slow job is still waiting do they queue behind it.
+   */
+  const sendKeys = (ks) => {
+    const dispatch = () => {
+      const p = Promise.all(ks.map((k) => key(k)))
+        .then(() => el._tick())
+        .catch(report);
+      sent = Promise.all([sent, p]);
+      return p;
+    };
+    return slowJobs ? enqueue(() => void dispatch()) : dispatch();
+  };
+  const typeText = (text) => sendKeys(keysOf(text));
 
   // ---- focus ----
   const focus = (touch) => {
@@ -250,7 +277,7 @@ export function attach(el) {
       if (!keyOwned) void typeText("\n");
     } else if (t === "deleteContentBackward" || t === "deleteContentForward") {
       e.preventDefault();
-      if (!keyOwned) void enqueue(() => key(t === "deleteContentBackward" ? "Backspace" : "Delete").then(() => el._tick()));
+      if (!keyOwned) void sendKeys([t === "deleteContentBackward" ? "Backspace" : "Delete"]);
     } else if (t === "insertFromPaste" || t === "deleteByCut") {
       e.preventDefault(); // paste/cut events own these
     }
@@ -260,17 +287,14 @@ export function attach(el) {
   // ---- IME composition: the preedit is written into the document live (like Word) and replaced
   // by diff on every update, so Android keyboards (which compose every word) look immediate. ----
   let pre = ""; // preedit text currently in the document
-  const replacePre = (next) =>
-    enqueue(async () => {
-      const a = Array.from(pre);
-      const b = Array.from(next);
-      let n = 0;
-      while (n < a.length && n < b.length && a[n] === b[n]) n++;
-      for (let i = n; i < a.length; i++) await key("Backspace");
-      for (const k of keysOf(b.slice(n).join(""))) await key(k);
-      pre = next;
-      el._tick();
-    });
+  const replacePre = (next) => {
+    const a = Array.from(pre);
+    const b = Array.from(next);
+    let n = 0;
+    while (n < a.length && n < b.length && a[n] === b[n]) n++;
+    pre = next; // the document holds `next` once these keys land; the next update diffs against it at once
+    return sendKeys([...a.slice(n).map(() => "Backspace"), ...keysOf(b.slice(n).join(""))]);
+  };
   listen(ta, "compositionstart", () => {
     composing = true;
     pre = "";
@@ -284,7 +308,10 @@ export function attach(el) {
   listen(ta, "compositionend", (e) => {
     composing = false;
     ta.value = "";
-    if (editable()) void replacePre(e.data || "").then(() => (pre = ""));
+    if (editable()) {
+      void replacePre(e.data || "");
+      pre = "";
+    }
   });
 
   // ---- clipboard ----
@@ -315,7 +342,15 @@ export function attach(el) {
   const writeBlock = async (sheet, row, col, rows, from) => {
     const d = el.document;
     if (!d || !d.applyEdit) return;
-    const last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col }));
+    let last;
+    try {
+      last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col }));
+    } catch (e) {
+      // Paste or Cut into a PivotTable: nothing changed; say why in Excel's words.
+      if (!(e && e.code === "pivot_cell_read_only")) throw e;
+      await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e);
+      return;
+    }
     let patch = null;
     try {
       patch = last && JSON.parse(last);
@@ -380,7 +415,7 @@ export function attach(el) {
       return;
     }
     const viaKey = performance.now() - cutKeyAt < 400; // Ctrl+X already reached the keydown path
-    void copyOut().then(() => !viaKey && enqueue(() => key("Delete").then(() => el._tick())));
+    void copyOut().then(() => !viaKey && sendKeys(["Delete"]));
   });
   listen(ta, "paste", (e) => {
     if (!editable()) return;
@@ -391,14 +426,10 @@ export function attach(el) {
     if (isPptx && !editingText()) return void pasteExternal(text);
     if (text || (isXlsx && lastCells)) void pasteText(text);
   });
-  const pasteText = (text) =>
-    enqueue(async () => {
-      if (isXlsx) {
-        if (editingCell()) {
-          for (const k of keysOf(text.replace(/\r?\n[\s\S]*$/, ""))) await key(k);
-          el._tick();
-          return;
-        }
+  // Text paste (docx, pptx, a cell being edited) dispatches at once like typed text; only xlsx's range paste waits (clipboard / selection reads).
+  const pasteText = (text) => {
+    if (isXlsx && !editingCell()) {
+      return enqueue(async () => {
         const { rg, sheet } = await sel();
         if (!rg) return;
         // The clipboard still holds our own copy: paste its formulas (relative references shift
@@ -408,12 +439,12 @@ export function attach(el) {
           return;
         }
         await writeBlock(sheet, rg.r0, rg.c0, parseTsv(text));
-        return;
-      }
-      if (el.localName === "nitro-docx") return pasteDocx(text);
-      for (const k of keysOf(text)) await key(k);
-      el._tick();
-    });
+      });
+    }
+    if (isXlsx) return sendKeys(keysOf(text.replace(/\r?\n[\s\S]*$/, "")));
+    if (el.localName === "nitro-docx") return slowJobs ? enqueue(() => pasteDocx(text)) : pasteDocx(text).catch(report);
+    return sendKeys(keysOf(text));
+  };
   /** Word: the whole text replaces the selection as ONE engine command (one undo step, one repaint). */
   const pasteDocx = async (text) => {
     el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();

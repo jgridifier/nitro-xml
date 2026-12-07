@@ -97,6 +97,15 @@ pub struct XlsxHost {
     pub removed_sheets: BTreeMap<u32, ActiveWorksheet>,
 }
 
+/// Loaded charts' XML and anchor by part name, read from a snapshot before a restore mutates.
+type LoadedChartsPlan = std::collections::HashMap<String, (String, crate::model::DrawingAnchor)>;
+
+/// Inserted charts, next chart id and (compact snapshot only) dirty sheets, read before a restore mutates.
+type ChartsPlan = (Vec<super::chart::InsertedChart>, u32, Option<BTreeSet<u32>>);
+
+/// Conditional-format ops per sheet id with the blocks they produce, resolved before a restore mutates.
+type CfOpsPlan = Vec<(u32, Vec<CfOp>, Vec<crate::model::ConditionalFormat>)>;
+
 impl XlsxHost {
     /// Read the table / autofilter ranges from the source package; a cell shift needs them.
     pub fn load_carried(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -349,20 +358,11 @@ impl XlsxHost {
 
     /// Put each sheet's conditional-format model back to what the cell shifts in force left (or, with none in force,
     /// to what it was before the first one).
-    fn apply_cf_shifts_json(&mut self, v: &Value) -> Result<(), String> {
-        let applied: Vec<usize> = match v.get("cfShifts") {
-            Some(Value::Array(list)) => list
-                .iter()
-                .map(|x| {
-                    x.as_u64()
-                        .and_then(|n| usize::try_from(n).ok())
-                        .filter(|n| *n < self.cf_shift_log.len())
-                        .ok_or_else(|| "cfShifts entry is not a logged cell shift".to_owned())
-                })
-                .collect::<Result<_, _>>()?,
-            None if self.cf_shift_log.is_empty() => Vec::new(),
-            _ => return Err("snapshot missing cfShifts".into()),
-        };
+    ///
+    /// Split in two so a restore can validate before it mutates: [`Self::parse_cf_shifts`] is the
+    /// only step that can fail (it reads the snapshot and the shift log, neither of which a
+    /// restore changes), and this one cannot.
+    fn apply_cf_shifts(&mut self, applied: Vec<usize>) {
         let mut ids: Vec<u32> = self.cf_shift_log.iter().map(|e| e.sheet_id).collect();
         ids.sort_unstable();
         ids.dedup();
@@ -374,11 +374,10 @@ impl XlsxHost {
             {
                 Some(i) => self.cf_shift_log[*i].after.clone(),
                 None => {
-                    let first = self
-                        .cf_shift_log
-                        .iter()
-                        .find(|e| e.sheet_id == id)
-                        .ok_or_else(|| format!("no cell shift logged for sheet {id}"))?;
+                    // `id` came from the log, so an entry for it always exists.
+                    let Some(first) = self.cf_shift_log.iter().find(|e| e.sheet_id == id) else {
+                        continue;
+                    };
                     // A rule authored after the shift is gone with it, and so is its stale base.
                     if self.cf_ops.get(&id).is_none_or(Vec::is_empty) {
                         self.cf_base.remove(&id);
@@ -392,7 +391,23 @@ impl XlsxHost {
             }
         }
         self.cf_shift_applied = applied;
-        Ok(())
+    }
+
+    /// The cell shifts in force a snapshot records, as indexes into `cf_shift_log`.
+    fn parse_cf_shifts(&self, v: &Value) -> Result<Vec<usize>, String> {
+        match v.get("cfShifts") {
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|x| {
+                    x.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .filter(|n| *n < self.cf_shift_log.len())
+                        .ok_or_else(|| "cfShifts entry is not a logged cell shift".to_owned())
+                })
+                .collect(),
+            None if self.cf_shift_log.is_empty() => Ok(Vec::new()),
+            _ => Err("snapshot missing cfShifts".into()),
+        }
     }
 
     /// Snapshot of the authored edits, keyed by sheet id.
@@ -410,8 +425,9 @@ impl XlsxHost {
         )
     }
 
-    /// Restore authored edits from a snapshot and rebuild each edited sheet's model from them.
-    fn apply_cf_ops_json(&mut self, v: Option<&Value>) -> Result<(), String> {
+    /// Read authored edits from a snapshot and rebuild each edited sheet's model from them,
+    /// without touching the host. [`Self::apply_cf_ops`] puts the result in place and cannot fail.
+    fn plan_cf_ops(&self, v: Option<&Value>) -> Result<CfOpsPlan, String> {
         let empty = serde_json::Map::new();
         let snap = v.and_then(|x| x.as_object()).unwrap_or(&empty);
         let mut ops_by_id: BTreeMap<u32, Vec<CfOp>> = BTreeMap::new();
@@ -423,19 +439,26 @@ impl XlsxHost {
                 list.iter().map(CfOp::from_json).collect::<Result<_, _>>()?,
             );
         }
-        let ids: Vec<u32> = self.cf_base.keys().copied().collect();
-        for id in ids {
+        let mut plan = Vec::new();
+        for id in self.cf_base.keys().copied() {
             let ops = ops_by_id.remove(&id).unwrap_or_default();
+            // `apply_ops` reads only the base model, which a restore does not touch.
             let blocks = cf_author::apply_ops(&self.cf_base[&id], &ops)?;
+            plan.push((id, ops, blocks));
+        }
+        if let Some(id) = ops_by_id.keys().next() {
+            return Err(format!("cf ops for sheet {id} that was never authored"));
+        }
+        Ok(plan)
+    }
+
+    fn apply_cf_ops(&mut self, plan: CfOpsPlan) {
+        for (id, ops, blocks) in plan {
             if let Some(sheet) = self.sheets.iter_mut().find(|s| s.sheet_id == id) {
                 sheet.conditional_formats = blocks;
             }
             self.cf_ops.insert(id, ops);
         }
-        if let Some(id) = ops_by_id.keys().next() {
-            return Err(format!("cf ops for sheet {id} that was never authored"));
-        }
-        Ok(())
     }
 
     pub fn sheet_mut(&mut self, index: u32) -> Result<&mut ActiveWorksheet, String> {
@@ -690,9 +713,8 @@ impl XlsxHost {
         })
     }
 
-    /// Parses the whole snapshot before touching the host, so a corrupt or partial snapshot is
-    /// refused without half applying. Only the conditional-format ops (applied last) can still
-    /// fail after the first mutation.
+    /// Parses the whole snapshot, including the conditional-format ops, before touching the host,
+    /// so a corrupt or partial snapshot is refused without half applying.
     fn apply_cells_scope_json(&mut self, v: &Value) -> Result<(), String> {
         let styles = match v.get("styles").and_then(|x| x.as_array()) {
             Some(styles) => Some(
@@ -764,6 +786,7 @@ impl XlsxHost {
         }
         let touched = parse_touched(v)?;
         let axis_shifts = parse_axis_shifts(v)?;
+        let cf_plan = self.plan_cf_ops(v.get("cfOps"))?;
         if let Some(styles) = styles {
             self.workbook.styles = styles;
         }
@@ -844,7 +867,8 @@ impl XlsxHost {
             }
         }
         self.axis_shifts = axis_shifts;
-        self.apply_cf_ops_json(v.get("cfOps"))
+        self.apply_cf_ops(cf_plan);
+        Ok(())
     }
 
     fn state_json(&self) -> Value {
@@ -907,7 +931,6 @@ impl XlsxHost {
     }
 
     fn apply_state_json(&mut self, v: &Value) -> Result<(), String> {
-        let cf_ops = v.get("cfOps");
         let styles = v
             .get("styles")
             .and_then(|x| x.as_array())
@@ -927,6 +950,10 @@ impl XlsxHost {
         };
         let touched = parse_touched(v)?;
         let axis_shifts = parse_axis_shifts(v)?;
+        let cf_plan = self.plan_cf_ops(v.get("cfOps"))?;
+        let cf_shifts = self.parse_cf_shifts(v)?;
+        let loaded_charts = Self::parse_loaded_charts(v)?;
+        let charts = Self::parse_charts(v)?;
         let sheets = v
             .get("sheets")
             .and_then(|x| x.as_array())
@@ -1105,8 +1132,8 @@ impl XlsxHost {
         }
         self.removed_sheets
             .retain(|id, _| !self.sheets.iter().any(|s| s.sheet_id == *id));
-        self.apply_cf_ops_json(cf_ops)?;
-        self.apply_cf_shifts_json(v)?;
+        self.apply_cf_ops(cf_plan);
+        self.apply_cf_shifts(cf_shifts);
         self.workbook.sheets = self
             .sheets
             .iter()
@@ -1181,8 +1208,9 @@ impl XlsxHost {
             }
         }
         self.axis_shifts = axis_shifts;
-        self.apply_loaded_charts_json(v)?;
-        self.apply_charts_json(v)
+        self.apply_loaded_charts(loaded_charts);
+        self.apply_charts(charts);
+        Ok(())
     }
 
     /// Charts read from the file keep their XML and anchor in the drawing model, and a row or column shift rewrites
@@ -1211,7 +1239,7 @@ impl XlsxHost {
         Value::Array(out)
     }
 
-    fn apply_loaded_charts_json(&mut self, v: &Value) -> Result<(), String> {
+    fn parse_loaded_charts(v: &Value) -> Result<LoadedChartsPlan, String> {
         let list = v
             .get("loadedCharts")
             .and_then(Value::as_array)
@@ -1231,8 +1259,12 @@ impl XlsxHost {
                     .get("anchor")
                     .ok_or("loaded chart snapshot lacks anchor")?,
             )?;
-            by_part.insert(part.to_owned(), (xml, anchor));
+            by_part.insert(part.to_owned(), (xml.to_owned(), anchor));
         }
+        Ok(by_part)
+    }
+
+    fn apply_loaded_charts(&mut self, by_part: LoadedChartsPlan) {
         for sheet in &mut self.sheets {
             for drawing in &mut sheet.drawings {
                 if let crate::model::DrawingObject::Chart {
@@ -1243,13 +1275,12 @@ impl XlsxHost {
                 } = drawing
                 {
                     if let Some((xml, saved)) = by_part.get(part_name.as_str()) {
-                        *chart_xml = (*xml).to_owned();
+                        chart_xml.clone_from(xml);
                         *anchor = saved.clone();
                     }
                 }
             }
         }
-        Ok(())
     }
 
     fn charts_json(&self) -> Value {
@@ -1269,6 +1300,13 @@ impl XlsxHost {
     /// Put the chart list back from a snapshot; `dirtySheets` is restored only by the compact
     /// chart snapshot (the full one restores it with the rest of the workbook state).
     fn apply_charts_json(&mut self, v: &Value) -> Result<(), String> {
+        let plan = Self::parse_charts(v)?;
+        self.apply_charts(plan);
+        Ok(())
+    }
+
+    /// Read the chart list out of a snapshot without touching the host.
+    fn parse_charts(v: &Value) -> Result<ChartsPlan, String> {
         let list = v
             .get("charts")
             .and_then(Value::as_array)
@@ -1281,24 +1319,32 @@ impl XlsxHost {
             .and_then(Value::as_u64)
             .and_then(|n| u32::try_from(n).ok())
             .ok_or("snapshot missing nextChartId")?;
-        if v.get("kind").and_then(Value::as_str) == Some("charts") {
-            let dirty = v
-                .get("dirtySheets")
-                .and_then(Value::as_array)
-                .ok_or("snapshot missing dirtySheets")?
-                .iter()
-                .map(|x| {
-                    x.as_u64()
-                        .and_then(|n| u32::try_from(n).ok())
-                        .ok_or("snapshot dirtySheets entry is not a number")
-                })
-                .collect::<Result<BTreeSet<u32>, _>>()?;
+        let dirty = if v.get("kind").and_then(Value::as_str) == Some("charts") {
+            Some(
+                v.get("dirtySheets")
+                    .and_then(Value::as_array)
+                    .ok_or("snapshot missing dirtySheets")?
+                    .iter()
+                    .map(|x| {
+                        x.as_u64()
+                            .and_then(|n| u32::try_from(n).ok())
+                            .ok_or("snapshot dirtySheets entry is not a number")
+                    })
+                    .collect::<Result<BTreeSet<u32>, _>>()?,
+            )
+        } else {
+            None
+        };
+        Ok((list, next, dirty))
+    }
+
+    fn apply_charts(&mut self, (list, next, dirty): ChartsPlan) {
+        if let Some(dirty) = dirty {
             self.dirty_sheets = dirty;
         }
         self.charts = list;
         self.next_chart_id = next;
         self.refresh_charts();
-        Ok(())
     }
 }
 
@@ -1358,19 +1404,25 @@ fn parse_touched(v: &Value) -> Result<BTreeSet<(u32, u32, u32)>, String> {
 }
 
 impl EditHost for XlsxHost {
-    fn capture(&self, scopes: &[EditScope]) -> HostSnapshot {
+    fn capture(&self, scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
         // ADR 0003: xlsx history is scoped before/after. Full-workbook JSON per
         // setCellInput was ~64MiB×2 on cells_1m and trapped the WASM 4GiB ceiling
         // by edit ~22. Cell-scoped snaps keep undo correct without cloning the grid.
-        if scopes_are_chart_only(scopes) {
-            HostSnapshot::bytes(serde_json::to_vec(&self.charts_scope_json()).unwrap_or_default())
+        let json = if scopes_are_chart_only(scopes) {
+            self.charts_scope_json()
         } else if scopes_are_cell_local(scopes) {
-            HostSnapshot::bytes(
-                serde_json::to_vec(&self.cells_scope_json(scopes)).unwrap_or_default(),
-            )
+            self.cells_scope_json(scopes)
         } else {
-            HostSnapshot::bytes(serde_json::to_vec(&self.state_json()).unwrap_or_default())
-        }
+            self.state_json()
+        };
+        serde_json::to_vec(&json)
+            .map(HostSnapshot::bytes)
+            .map_err(|e| {
+                EditError::refused(
+                    "snapshot_failed",
+                    format!("workbook snapshot not taken: {e}"),
+                )
+            })
     }
 
     fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
@@ -2024,7 +2076,7 @@ mod tests {
             .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
         let host = XlsxHost::open(&std::fs::read(path).expect("fixture")).expect("open");
         let cells = host.sheets[0].cells.len();
-        let good = host.capture(&[EditScope::Workbook]);
+        let good = host.capture(&[EditScope::Workbook]).expect("capture");
         let mut session = EditSession::new(host, EditHistory::new());
         session.history.push(HistoryStep {
             label: "edit".into(),
@@ -2074,5 +2126,28 @@ mod tests {
         let err = session.redo().expect_err("redo");
         assert_eq!(err.kind(), "restore_failed");
         assert!(session.can_redo() && !session.can_undo());
+    }
+
+    #[test]
+    fn catches_failed_restore_leaving_the_workbook_half_restored() {
+        // Catches: a state snapshot whose late sections (loaded charts, cf shifts) are bad
+        // failing after the sheets, styles and active sheet were already replaced.
+        let (session, _, good) = session_with_corrupt_before(Vec::new());
+        let mut host = session.host;
+        let mut v: Value = serde_json::from_slice(&good.0).expect("state json");
+        v["activeSheet"] = json!(7);
+        v["sheets"][0]["name"] = json!("Renamed");
+        v["styles"] = json!([]);
+        v.as_object_mut().expect("object").remove("loadedCharts");
+        let active = host.workbook.active_sheet;
+        let name = host.sheets[0].name.clone();
+        let styles = host.workbook.styles.len();
+        let err = host
+            .restore(&HostSnapshot::bytes(serde_json::to_vec(&v).expect("json")))
+            .expect_err("loadedCharts missing");
+        assert_eq!(err.kind(), "restore_failed");
+        assert_eq!(host.workbook.active_sheet, active);
+        assert_eq!(host.sheets[0].name, name);
+        assert_eq!(host.workbook.styles.len(), styles);
     }
 }

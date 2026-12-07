@@ -251,8 +251,8 @@ mod tests {
     }
 
     impl EditHost for CounterHost {
-        fn capture(&self, _scopes: &[EditScope]) -> HostSnapshot {
-            HostSnapshot::bytes(self.value.to_le_bytes().to_vec())
+        fn capture(&self, _scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
+            Ok(HostSnapshot::bytes(self.value.to_le_bytes().to_vec()))
         }
 
         fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {

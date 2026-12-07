@@ -55,7 +55,9 @@ impl Eq for HostSnapshot {}
 
 /// Document host the session snapshots around a mutation.
 pub trait EditHost: Any {
-    fn capture(&self, scopes: &[EditScope]) -> HostSnapshot;
+    /// Snapshot the state `scopes` cover. A snapshot that cannot be taken is an error, never an
+    /// empty snapshot: an edit with no usable undo step must not commit.
+    fn capture(&self, scopes: &[EditScope]) -> Result<HostSnapshot, EditError>;
     /// Put the host back to `snap`. An unreadable snapshot is an error, not a silent no-op, and
     /// should leave the host unchanged where the format can parse before it mutates.
     fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError>;
@@ -68,8 +70,8 @@ pub trait EditHost: Any {
 pub struct NullHost;
 
 impl EditHost for NullHost {
-    fn capture(&self, _scopes: &[EditScope]) -> HostSnapshot {
-        HostSnapshot::bytes(Vec::new())
+    fn capture(&self, _scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
+        Ok(HostSnapshot::bytes(Vec::new()))
     }
 
     fn restore(&mut self, _snap: &HostSnapshot) -> Result<(), EditError> {
@@ -128,7 +130,8 @@ impl<H: EditHost, Hist: HistoryHooks> EditSession<H, Hist> {
         let label = label.into();
         let nested = self.open.is_some();
         if !nested {
-            let before = self.host.capture(&scopes);
+            // Refused before anything runs: nothing to roll back.
+            let before = self.host.capture(&scopes)?;
             let sheet = scopes.iter().find_map(|s| match s {
                 EditScope::Cells { sheet, .. }
                 | EditScope::Parts { sheet, .. }
@@ -177,7 +180,23 @@ impl<H: EditHost, Hist: HistoryHooks> EditSession<H, Hist> {
                     return Ok((value, change));
                 }
                 let step = self.open.take().expect("open step");
-                let after = self.host.capture(&step.scopes);
+                let after = match self.host.capture(&step.scopes) {
+                    Ok(after) => after,
+                    Err(capture_err) => {
+                        // The edit ran but cannot be undone: take it back rather than commit it.
+                        let restored = self.host.restore(&step.before);
+                        self.history.on_rollback(&step.label);
+                        let cause = match restored {
+                            Ok(()) => capture_err.to_string(),
+                            Err(e) => format!("{capture_err}; rollback failed: {e}"),
+                        };
+                        return Err(EditError::Rollback {
+                            label: step.label,
+                            cause,
+                            code: None,
+                        });
+                    }
+                };
                 let mut change = ChangeSet::new(step.kind, step.label.clone());
                 change.sheet = step.sheet;
                 change.ranges = step.ranges.clone();
@@ -272,8 +291,8 @@ mod tests {
     }
 
     impl EditHost for CounterHost {
-        fn capture(&self, _scopes: &[EditScope]) -> HostSnapshot {
-            HostSnapshot::bytes(self.value.to_le_bytes().to_vec())
+        fn capture(&self, _scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
+            Ok(HostSnapshot::bytes(self.value.to_le_bytes().to_vec()))
         }
 
         fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
@@ -291,6 +310,66 @@ mod tests {
 
         fn as_any_ref(&self) -> &dyn Any {
             self
+        }
+    }
+
+    /// Host whose snapshot fails after `ok_captures` successful ones.
+    #[derive(Debug, Default)]
+    struct FlakyHost {
+        value: i32,
+        ok_captures: std::cell::Cell<u32>,
+    }
+
+    impl EditHost for FlakyHost {
+        fn capture(&self, _scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
+            let left = self.ok_captures.get();
+            if left == 0 {
+                return Err(EditError::refused("snapshot_failed", "no snapshot"));
+            }
+            self.ok_captures.set(left - 1);
+            Ok(HostSnapshot::bytes(self.value.to_le_bytes().to_vec()))
+        }
+
+        fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
+            self.value = i32::from_le_bytes(snap.0[..4].try_into().expect("4 bytes"));
+            Ok(())
+        }
+
+        fn as_any(&mut self) -> &mut dyn Any {
+            self
+        }
+
+        fn as_any_ref(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    #[test]
+    fn catches_edit_committing_without_a_usable_undo_snapshot() {
+        // Catches: a snapshot that cannot be taken becoming an empty one, so the edit commits
+        // with no undo step and the failure only shows up when the user presses undo.
+        for (ok_captures, ran) in [(0, false), (1, true)] {
+            let host = FlakyHost {
+                ok_captures: ok_captures.into(),
+                ..Default::default()
+            };
+            let mut session = EditSession::new(host, RecordingHistory::new());
+            let mut closure_ran = false;
+            let err = session
+                .run("bump", ChangeKind::Cells, vec![EditScope::Meta], |host| {
+                    closure_ran = true;
+                    host.value = 7;
+                    Ok(())
+                })
+                .unwrap_err();
+            assert_eq!(
+                closure_ran, ran,
+                "before-capture refuses before the edit runs"
+            );
+            assert!(err.to_string().contains("no snapshot"), "{err}");
+            assert_eq!(session.host.value, 0, "the edit is taken back");
+            assert!(session.history.committed.is_empty());
+            assert!(!session.is_open());
         }
     }
 

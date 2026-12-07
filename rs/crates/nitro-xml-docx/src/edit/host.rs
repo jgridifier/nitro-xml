@@ -476,9 +476,10 @@ impl DocxHost {
 }
 
 impl EditHost for DocxHost {
-    fn capture(&self, _scopes: &[EditScope]) -> HostSnapshot {
+    /// Infallible: the snapshot shares the host's blocks by `Arc`, nothing is serialised.
+    fn capture(&self, _scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
         let snap = self.snapshots.lock().capture(self, self.local_edit);
-        HostSnapshot::shared(snap)
+        Ok(HostSnapshot::shared(snap))
     }
 
     fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {

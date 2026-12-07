@@ -990,11 +990,11 @@ mod tests {
         use nitro_xml_opc::edit::EditHost;
         let (bytes, mut host) = open_cf_dv();
         let before = host.sheet(0).expect("sheet").clone();
-        let snap = host.capture(&[]);
+        let snap = host.capture(&[]).expect("capture");
         let range = parse_range("D2:E3").expect("range");
         shift_cell_block(&mut host, 0, &range, CellShift::Down, true).expect("insert");
         let after = host.sheet(0).expect("sheet").clone();
-        let after_snap = host.capture(&[]);
+        let after_snap = host.capture(&[]).expect("capture");
         assert_ne!(after.conditional_formats, before.conditional_formats);
         host.restore(&snap).expect("restore");
         let undone = host.sheet(0).expect("sheet");

@@ -1389,8 +1389,15 @@ fn reassign_element_id(el: &mut EditableElement, prefix: &str) {
 }
 
 impl EditHost for PptxHost {
-    fn capture(&self, _scopes: &[EditScope]) -> HostSnapshot {
-        HostSnapshot::bytes(serde_json::to_vec(self).unwrap_or_default())
+    fn capture(&self, _scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
+        serde_json::to_vec(self)
+            .map(HostSnapshot::bytes)
+            .map_err(|e| {
+                EditError::refused(
+                    "snapshot_failed",
+                    format!("presentation snapshot not taken: {e}"),
+                )
+            })
     }
 
     fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {

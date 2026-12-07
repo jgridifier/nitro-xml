@@ -119,6 +119,7 @@ const CHROME_META = [
   { id: "data.sort-desc",          label: "Sort Z to A",                     shortcut: null,            editing: true  },
   { id: "data.sort-custom",        label: "Custom Sort...",                  shortcut: null,            editing: true  },
   { id: "data.filter",             label: "Filter",                          shortcut: "Ctrl+Shift+L",  editing: true  },
+  { id: "data.filter-cell-value",  label: "Filter by Selected Cell's Value", shortcut: null,            editing: true  },
   { id: "data.filter-clear",       label: "Clear",                           shortcut: null,            editing: true  },
   { id: "data.filter-reapply",     label: "Reapply",                         shortcut: null,            editing: true  },
   { id: "home.find",               label: "Find...",                         shortcut: "Ctrl+F",        editing: false },

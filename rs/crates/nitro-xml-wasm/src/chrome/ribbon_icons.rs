@@ -199,7 +199,9 @@ pub fn command_icon(command: &str) -> Option<&'static str> {
         "data.sort-asc" => icon_path("sortAsc"),
         "data.sort-desc" => icon_path("sortDesc"),
         "data.sort-custom" => icon_path("sortFilter"),
-        "data.filter" | "data.filter-clear" | "data.filter-reapply" => icon_path("filter"),
+        "data.filter" | "data.filter-cell-value" | "data.filter-clear" | "data.filter-reapply" => {
+            icon_path("filter")
+        }
         "home.find" | "home.replace" | "home.go-to" => icon_path("find"),
         "home.go-to-special" => icon_path("goTo"),
         "home.select-comments" => icon_path("comment"),

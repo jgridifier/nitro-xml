@@ -333,13 +333,40 @@ export function attach(el) {
 
   // ---- Caret placement ----
 
+  /** The empty placeholder of `shapeId`, as the engine marks it in its overlay (prompt text, hidden while edited). */
+  const phBoxOf = (shapeId) => sr.querySelector(`.pptx-ph-box[data-ph-for="${CSS.escape(shapeId)}"]`);
+
+  /** Caret rect of an empty placeholder: where its prompt starts (where the first typed letter will land). */
+  const promptCaretRect = (shapeId) => {
+    const para = phBoxOf(shapeId)?.querySelector(".pptxv-para");
+    const sp = para && para.querySelector("span");
+    if (!sp) return null;
+    const rg = document.createRange();
+    rg.selectNodeContents(para);
+    const line = rg.getBoundingClientRect();
+    const h = sp.getBoundingClientRect();
+    if (!h.height) return null;
+    const a = getComputedStyle(para).textAlign;
+    const x = a === "center" ? (line.left + line.right) / 2 : a === "right" || a === "end" ? line.right : line.left;
+    return { x, top: h.top, h: h.height };
+  };
+
+  /** The empty placeholder under a press, when the press is on one (it has no glyph to hit). */
+  const emptyPhAt = (e) => {
+    for (const t of sr.elementsFromPoint(e.clientX, e.clientY)) {
+      const shape = dom.contains(t) && t.closest && t.closest("[data-element-id]");
+      if (shape) return phBoxOf(shape.dataset.elementId) ? shape.dataset.elementId : null;
+    }
+    return null;
+  };
+
   /** Convert shape flat-text offset to a {x, top, h} client rect for caret rendering. */
   const caretRect = () => {
     if (!caret) return null;
     const shapeEl = shapeElOf(caret.shapeId);
     if (!shapeEl) return null;
     const pos = shapeToDomPos(shapeEl, caret.offset);
-    if (!pos) return null;
+    if (!pos) return promptCaretRect(caret.shapeId);
     try {
       const r = document.createRange();
       r.setStart(pos.node, pos.utf16Off);
@@ -601,6 +628,21 @@ export function attach(el) {
     const detail = e.detail || clickCount;
 
     const hit = hitAt(e.clientX, e.clientY);
+    // A click in an empty placeholder puts the caret at its start: its prompt goes and typing fills it in.
+    const phId = !hit && !e.shiftKey && !e.ctrlKey && !e.metaKey && !el.hasAttribute("data-painter") ? emptyPhAt(e) : null;
+    if (phId) {
+      dragStarted = false;
+      textDragActive = false;
+      anchor = null;
+      anchorK = null;
+      el._nxPptxSel = null;
+      caret = { shapeId: phId, offset: 0 };
+      setEditing(true);
+      v.setPointerCapture(e.pointerId);
+      place(true);
+      void syncModel(caret);
+      return;
+    }
     // Empty slide, a shape without text, or a Shift/Ctrl multi-select toggle: no caret, the engine selects.
     const extend = hit && e.shiftKey && editing && caret && caret.shapeId === hit.shapeId;
     if (!hit || ((e.shiftKey || e.ctrlKey || e.metaKey) && !extend)) {

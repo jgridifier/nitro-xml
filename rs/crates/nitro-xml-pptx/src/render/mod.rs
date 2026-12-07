@@ -27,6 +27,7 @@ mod ole;
 mod pattern_tile;
 mod picture;
 mod placeholder;
+pub(crate) mod placeholder_prompt;
 mod print;
 mod prst_geom;
 pub(crate) use prst_geom::canonical_preset;
@@ -92,6 +93,8 @@ pub struct SlidePaintViewport {
     pub handles: bool,
     /// The selected shape's text is being edited: its outline is dashed (`data-mode=edit`), else solid (`select`).
     pub text_edit: bool,
+    /// Mark empty placeholders with their prompt (editable deck in Normal view; never Slide Show or a viewer).
+    pub prompts: bool,
     /// Desk margin in CSS px kept clear on every side of the slide at fit (0 for Slide Show).
     pub margin: f64,
 }
@@ -109,6 +112,7 @@ impl Default for SlidePaintViewport {
             marquee: None,
             handles: false,
             text_edit: false,
+            prompts: false,
             margin: 0.0,
         }
     }
@@ -200,6 +204,7 @@ pub fn paint_slide_frame<I: StringIntern>(
             selection::Chrome {
                 handles: viewport.handles,
                 text_edit: viewport.text_edit,
+                prompts: viewport.prompts,
             },
             &viewport.guides,
             viewport.marquee,
@@ -340,6 +345,8 @@ mod tests {
             path_width: None,
             path_height: None,
             fill_image_rot_with_shape: None,
+            empty_placeholder: false,
+            custom_prompt: None,
         };
         let mut c = ViewIrCollector::default();
         c.push_painted("element", &el, None);

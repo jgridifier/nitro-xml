@@ -69,12 +69,59 @@ Inline values from `theme` win over page CSS on the same element; set one or the
 | `--nx-ok`, `--nx-warn`, `--nx-danger` | Status colours: saved dot, unsaved dot / pending, error banner | `#9be4b4` / `#ffd166` / `#d13438` | `#2e8b57` / `#b86e00` / `#c4262b` | `#6fcf97` / `#f2c94c` / `#ff6b6b` |
 | `--nx-caret` | Text caret drawn over the docx page (paper is never themed, so it stays dark in every theme) | `#000000` | `#000000` | `#000000` |
 | `--nx-canvas-select`, `--nx-canvas-handle-fill`, `--nx-canvas-handle-border`, `--nx-canvas-guide`, `--nx-canvas-text-sel` | PowerPoint canvas overlay (editor chrome over the slide, never document paint): selection outline and marquee, handle dot and its border, smart guides, translucent text-selection highlight. The outline, handle border and guides keep at least 3:1 against white and the theme canvas | `#0f6cbd` / `#fff` / `#767676` / `#d13438` / 30% blue | same | `#2f7fe0` / `#fff` / `#767676` / `#e5322d` / 38% blue |
-| `--nx-shadow` | Popup shadow (optional) | soft | soft | soft |
+| `--nx-shadow` | Popup shadow (optional; defaults to `--nx-elev-3`) | soft | soft | soft |
+| `--nx-text-xl` | Largest heading step (new) | `20px` | `20px` | `20px` |
+| `--nx-lh`, `--nx-lh-tight` | Body and compact line height | `1.35` / `1.25` | `1.35` / `1.25` | `1.35` / `1.25` |
+| `--nx-w-regular`, `--nx-w-semibold` | Font weights | `400` / `600` | `400` / `600` | `400` / `600` |
+| `--nx-sp-1` … `--nx-sp-8` | 4 px spacing grid: `calc(--nx-space * 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4)` | `2 4 6 8 12 16 24 32px` | same | same |
+| `--nx-radius-sm` | Chips, checkbox boxes, menu rows (`--nx-radius` is the md step) | `2px` | `2px` | `2px` |
+| `--nx-radius-lg` | Menus, popovers, dialogs, toasts (default `--nx-radius + 2px`) | `6px` | `4px` | `4px` |
+| `--nx-radius-full` | Pills | `999px` | `999px` | `999px` |
+| `--nx-surface-1`, `-2`, `-3` | Layers: ribbon / toolbar, menu / popover, dialog | `#ffffff` ×3 | `#ffffff` ×3 | `#161618` ×3 (a later dark lane raises 2 and 3) |
+| `--nx-ink-disabled` | Disabled text (exempt from contrast) | `#a19f9d` | `#a3a6ad` | `#6b6b6b` |
+| `--nx-border-strong` | Input and control outlines, at least 3:1 on the surface | `#8a8886` | `#8a8d94` | `#8a8a8a` |
+| `--nx-hover` | Hover fill: ink 8% over bg | derived | derived | derived |
+| `--nx-pressed` | Pressed fill: hover 70% over accent | derived | derived | derived |
+| `--nx-checked` | Toggled-on fill (alias of `--nx-sel`) | `--nx-sel` | `--nx-sel` | `--nx-sel` |
+| `--nx-accent-hover`, `--nx-accent-pressed` | Accent fills: accent 88% / 80% over black | derived | derived | derived |
+| `--nx-focus` | Focus ring colour (2 px, at least 3:1 on the control and the surface) | accent | accent | accent |
+| `--nx-focus-inner` | 1 px inner halo drawn inside the ring so it separates from accent-filled controls | `#ffffff` | `#ffffff` | `#161618` |
+| `--nx-elev-1` | Thumbnails, cards | `0 1px 2px` ink 16% | same | same |
+| `--nx-elev-2` | Tooltips, hover lift | `0 0 2px rgba(0,0,0,.12), 0 2px 4px rgba(0,0,0,.14)` | same | same |
+| `--nx-elev-3` | Menus, dropdowns, context menus (`--nx-shadow` is its alias) | `0 8px 24px rgba(0,0,0,.22)` | same | same |
+| `--nx-elev-4` | Dialogs (Find & Replace, Insert cells, Word Count, Conditional Formatting) | `0 8px 24px rgba(0,0,0,.28)` | same | same |
+| `--nx-scrim` | Modal backdrop | `rgba(0,0,0,.25)` | same | same |
+| `--nx-dur-1` … `--nx-dur-4` | Motion durations: hover and press, menus and panels, large panes, reflow | `80 150 200 300ms` | same | same |
+| `--nx-ease`, `--nx-ease-out`, `--nx-ease-in` | Moving, entering (decelerate), leaving (accelerate) | `cubic-bezier(.33,0,.67,1)`, `(.1,.9,.2,1)`, `(.9,.1,1,.2)` | same | same |
 | `--nx-view-*` | `mode="view"` bar, desk and skeleton (all optional; see [view-mode.md](view-mode.md)) | from the tokens above | from the tokens above | from the tokens above |
 
 Excel grid popups, tooltips, dropdown buttons and row/column headers read the same tokens (`--nx-bg`, `--nx-ink`, `--nx-border`, `--nx-bg-subtle`, `--nx-ink-muted`, `--nx-sel`); a host-set `--xve-*` variable still wins. The sheet surface, grid lines, selection outline, charts and cell paint are document and are never themed. Status colours (dirty/clean dot, error) and the live slide thumbnail's white page are intentional constants. The WASM core renders the ribbon, formula bar, find/status bars and the pptx/docx edit ribbon with its own hard-coded styles; while a `theme` is set the loader adopts a small sheet (`CORE_CHROME_CSS` in `loader/lazy/theme.js`) that re-points them at these tokens. Tokens set only from page CSS or React's `style` prop inherit into the viewer but do not reach that core chrome: `theme` is the supported path.
 
 Hover fills derive from `--nx-ink` and `--nx-bg` with `color-mix()`, so the minimal custom theme is `accent`, `ink`, `bg` and `font-sans`. The old embedded-toolbar variable `--nx-fg` still works as a fallback for `--nx-ink`; `--nx-bg` for the embedded bar is now `--nx-bg-subtle`.
+
+## Design tokens v2
+
+One shared set for the Excel, Word and PowerPoint chrome. Every token above is optional and host-overridable; the public API only grew (no name was removed or renamed). Office values are what the chrome computed before the tokens existed, so the `office` preset looks the same. `quiet` and `dark` map their existing values onto the new names; a later lane reworks them (dark layering, quiet accent roles).
+
+**Spacing.** `--nx-sp-1`..`--nx-sp-8` are `calc(var(--nx-space) * n)`, so a host that changes `--nx-space` rescales the ramp. Control sizes follow Office web: title bar 40, tab row 36, ribbon body 92 (small button 24 to 26), status bar 24 to 26, menu row about 30.
+
+**Radii.** `--nx-radius-sm` (2) for chips and menu rows, `--nx-radius` (the md step, 4 office / 2 quiet and dark) for buttons and inputs, `--nx-radius-lg` for menus and dialogs, `--nx-radius-full` for pills.
+
+**Colour roles.**
+- Surfaces: `--nx-bg-subtle` (recessed), `--nx-surface-1` (ribbon), `--nx-surface-2` (menu), `--nx-surface-3` (dialog), `--nx-canvas` (desk).
+- Text: `--nx-ink` (primary), `--nx-ink-muted` (secondary), `--nx-ink-disabled`.
+- Lines: `--nx-border` (hairline), `--nx-border-strong` (controls).
+- Accent and states: `--nx-accent` with `-hover`, `-pressed`; `--nx-hover`, `--nx-pressed`, `--nx-sel` / `--nx-checked`.
+
+**Focus.** Keyboard focus draws `outline: 2px solid var(--nx-focus)` inside the control plus a 1 px `--nx-focus-inner` halo (`box-shadow: inset 0 0 0 3px`, the outer 2 px being the ring), on `:focus-visible` only. The default ring is the app accent (at least 3:1 on every surface); `tests/a11y/ribbon-focus.mjs` enforces it in the three presets.
+
+**Motion.**
+- Controls (ribbon buttons, tabs, menu items, rail and sheet buttons) fade `background-color`, `border-color` and `color` over `--nx-dur-1`; press is instant.
+- Dropdowns, the File menu, context menus, popup groups, the Find & Replace panel and the embedded More menu enter with `opacity 0` and `translateY(-4px)` to rest over `--nx-dur-2` with `--nx-ease-out`. Entrances never set `pointer-events` or `visibility`, so an item clicked mid-animation still runs. There is no exit animation yet (menus hide at once).
+- Selection, handles, caret, drags and zoom by wheel are never animated.
+- `@media (prefers-reduced-motion: reduce)` collapses every duration to `0.01ms` (the chrome reads private copies, so a theme that sets `--nx-dur-*` inline cannot defeat it) and stops the loading spinner.
+
+**Alias families.** Private and legacy variables stay and now resolve from the tokens, so nothing is renamed in consumers: `--acc`, `--sp`, `--bd`, `--hov`, `--sel`, `--sh`, `--r`, `--r2` in `ribbon/style.js` read `--nx-accent`, `--nx-space`, `--nx-border`, `--nx-hover`, `--nx-sel`, `--nx-shadow` / `--nx-elev-3`, `--nx-radius`, `--nx-radius-lg`; `--ox-*` mirrors them for the injected shadow sheet; `--xve-*` header and selection variables derive from them; `--nx-view-*` falls back to the `--nx-*` tokens and `--vw-*` reads `--nx-view-*` (see [view-mode.md](view-mode.md)).
 
 ## Type scale & iconography
 
@@ -96,5 +143,6 @@ Icons share one `24×24` stroke set (`loader/lazy/ribbon/icons.js`, re-exported 
 3. A new token is added to `loader/lazy/theme.js` (`TOKENS`, presets), this table and the theme test.
 4. `scripts/e2e/host-api/theme_audit.py` walks every shadow root in the dark theme and fails on any chrome element whose computed colour is not one of the resolved `--nx-*` token values (or a `color-mix()` derivation). Painted document content (`canvas`, slide thumbnails `.th`, `.dve-print-pages`) is the only allow-list.
 5. UI PRs attach a screenshot under the default and one non-default theme.
+6. `loader/test/theme-literals.test.mjs` fails on literal `border-radius:<n>px`, `box-shadow` with a literal colour or a hex colour in the migrated chrome CSS (fallbacks inside `var()` are fine). Add a token instead, or a justified entry to its allow-list.
 
 See also [embedded-mode.md](embedded-mode.md) (toolbar parts: `::part(embedded-toolbar|embedded-group|embedded-button)`) and [ux-revision.md](ux-revision.md).

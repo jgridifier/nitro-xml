@@ -108,15 +108,52 @@ async function walk(page, theme) {
 	return stops;
 }
 
+/** Bound for each stage of the save (cold first run under CI load); a stage that never happens fails by name. */
+const STAGE_MS = 60_000;
+
+/**
+ * Click a ribbon tab, press Ctrl+S and wait on state, stage by stage: keydown reached the page, the element
+ * produced the save bytes (`nitro-save`), the browser got the download. Returns { ok, stage, diag }.
+ */
 async function saveAfterRibbonClick(page) {
+	await page.evaluate(() => {
+		const t = { keydown: null, saved: null, path: null, active: null, prevented: null };
+		window.__ctrlS = t;
+		const host = document.querySelector('nitro-xlsx');
+		const deep = (r) => (r && r.activeElement && r.activeElement.shadowRoot ? deep(r.activeElement.shadowRoot) : r && r.activeElement);
+		const desc = (n) => (n && n.tagName ? `${n.tagName.toLowerCase()}${n.className ? '.' + String(n.className).split(' ')[0] : ''}` : String(n));
+		document.addEventListener(
+			'keydown',
+			(e) => {
+				if (!(e.ctrlKey && e.key.toLowerCase() === 's')) return;
+				t.keydown = performance.now();
+				t.active = desc(deep(document));
+				t.path = e.composedPath().slice(0, 4).map(desc).join('>');
+				setTimeout(() => (t.prevented = e.defaultPrevented), 0);
+			},
+			true,
+		);
+		host.addEventListener('nitro-save', () => (t.saved = performance.now()));
+	});
 	const tab = page.locator('.ox .tabs [role=tab][data-t]').nth(1);
 	await tab.click();
-	const downloaded = page.waitForEvent('download', { timeout: 5000 }).then(
+	const download = page.waitForEvent('download', { timeout: STAGE_MS * 2 }).then(
 		() => true,
 		() => false,
 	);
+	const t0 = Date.now();
 	await page.keyboard.press('Control+s');
-	return downloaded;
+	const snap = () => page.evaluate(() => window.__ctrlS);
+	const wait = (key) =>
+		page
+			.waitForFunction((k) => window.__ctrlS[k] !== null, key, { timeout: STAGE_MS })
+			.then(() => true, () => false);
+	let stage = 'ok';
+	if (!(await wait('keydown'))) stage = 'Ctrl+S keydown never reached the document';
+	else if (!(await wait('saved'))) stage = 'keydown arrived but the element never produced a save (nitro-save)';
+	else if (!(await download)) stage = 'save bytes produced but the browser never got a download';
+	const diag = { ...(await snap()), ms: Date.now() - t0 };
+	return { ok: stage === 'ok', stage, diag };
 }
 
 export async function runRibbonFocusChecks() {
@@ -148,11 +185,12 @@ export async function runRibbonFocusChecks() {
 					const stops = await walk(page, theme);
 					const failed = stops.filter((s) => s.problems.length);
 					const need = stops.some((s) => s.label.includes('[File]') || s.tag === 'button');
-					const pass = stops.length >= 8 && need && !failed.length && saved;
+					const pass = stops.length >= 8 && need && !failed.length && saved.ok;
 					ok &&= pass;
 					lines.push(
-						`[${name}/${theme}] ${pass ? 'OK' : 'FAIL'}: ${stops.length} tab stops, ${failed.length} without a >=${MIN_RING}:1 ring; Ctrl+S after ribbon click ${saved ? 'saves' : 'DID NOT SAVE'}`,
+						`[${name}/${theme}] ${pass ? 'OK' : 'FAIL'}: ${stops.length} tab stops, ${failed.length} without a >=${MIN_RING}:1 ring; Ctrl+S after ribbon click ${saved.ok ? 'saves' : 'DID NOT SAVE'}`,
 					);
+					if (!saved.ok) lines.push(`    - ${saved.stage}; diag ${JSON.stringify(saved.diag)}`);
 					for (const f of failed) lines.push(`    - ${f.tag} "${f.label}": ${f.problems.join('; ')}`);
 					if (stops.length < 8) lines.push(`    - only ${stops.length} stops reached; ribbon not walkable`);
 					await ctx.close();

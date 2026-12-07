@@ -38,6 +38,20 @@ COLOUR_TOKENS = ["ink", "ink-muted", "bg", "bg-subtle", "border", "accent", "acc
 SENTINELS = ["#ff0001", "#00ff02", "#0003ff", "#ff04ff", "#05ffff", "#ffff06", "#07a000", "#0800a0",
              "#a009a0", "#0a0aa1", "#b0b0b2", "#c0c0c3", "#d0d0d4", "#e0e0e5", "#f0f0f6"]
 
+# v2 tokens (docs/theme.md "Design tokens v2"): each must resolve to a non-empty value on the frame root in every preset.
+V2_TOKENS = ["sp-1", "sp-8", "radius-sm", "radius-lg", "radius-full", "text-xl", "surface-1", "surface-2", "surface-3",
+             "ink-disabled", "border-strong", "hover", "pressed", "checked", "accent-hover", "accent-pressed", "focus",
+             "focus-inner", "elev-1", "elev-2", "elev-3", "elev-4", "scrim", "dur-1", "dur-2", "dur-3", "dur-4",
+             "ease", "ease-out", "ease-in"]
+
+RESOLVE = """
+(tokens) => {
+  const ox = document.querySelector('.ox');
+  const cs = getComputedStyle(ox);
+  return tokens.filter((t) => !cs.getPropertyValue('--nx-' + t).trim());
+}
+"""
+
 SNAPSHOT = """
 () => {
   const ALLOW = 'canvas,.dom,.dom *,.th,.th *,.dve-print-pages,.dve-print-pages *,svg *';
@@ -108,6 +122,11 @@ with sync_playwright() as p:
         pg.goto(f"http://127.0.0.1:{PORT}/demo/{name}-full.html?theme=dark")
         pg.wait_for_selector("#app [role=tab]", timeout=30000)
         pg.wait_for_timeout(4000)
+        missing = pg.evaluate(RESOLVE, V2_TOKENS)
+        if missing:
+            fail(f"{name}: v2 tokens unresolved in dark: {missing}")
+        else:
+            ok(f"{name}: {len(V2_TOKENS)} v2 tokens resolve in dark")
         before = pg.evaluate(SNAPSHOT)
         swapped = pg.evaluate(SWAP, [COLOUR_TOKENS, SENTINELS])
         if swapped == 0:
@@ -136,6 +155,20 @@ with sync_playwright() as p:
                     fail(f"{name}: not token-derived: {line}")
         else:
             ok(f"{name}: {len(before)} chrome elements, every colour follows --nx-* tokens")
+        b.close()
+
+# The other presets: the same tokens must resolve (xlsx only; the preset table is shared by the three apps).
+with sync_playwright() as p:
+    for preset in ("office", "quiet"):
+        b = p.chromium.launch(**({"executable_path": CHROME} if CHROME else {}), args=["--no-sandbox"])
+        pg = b.new_context(viewport={"width": 1440, "height": 900}).new_page()
+        pg.goto(f"http://127.0.0.1:{PORT}/demo/xlsx-full.html?theme={preset}")
+        pg.wait_for_selector(".ox [role=tab]", timeout=30000)
+        missing = pg.evaluate(RESOLVE, V2_TOKENS)
+        if missing:
+            fail(f"xlsx: v2 tokens unresolved in {preset}: {missing}")
+        else:
+            ok(f"xlsx: {len(V2_TOKENS)} v2 tokens resolve in {preset}")
         b.close()
 
 httpd.shutdown()

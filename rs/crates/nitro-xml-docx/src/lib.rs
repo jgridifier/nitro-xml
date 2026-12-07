@@ -108,4 +108,4 @@ pub use render::{
     PrintLineNumbering, PrintNow, PrintSession, StringIntern as PrintStringIntern,
     FIRST_VIEW_BLOCK_CAP,
 };
-pub use review_formatting_display::ReviewDisplayMode;
+pub use review_formatting_display::{is_run_hidden_for_review, ReviewDisplayMode};

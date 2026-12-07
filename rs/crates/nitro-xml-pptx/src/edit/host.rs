@@ -157,7 +157,7 @@ pub struct NewShape<'a> {
 }
 
 /// One slide's editable element list (layout/master decorations are not included).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EditableSlide {
     /// Stable rail id. Loaded slides use the part path (`ppt/slides/slide1.xml`).
     pub id: String,
@@ -221,7 +221,7 @@ impl EditableSlide {
 }
 
 /// Slim editor element. Snapshot fields match `parity/undo/snapshot.mjs` `snapshotPptx`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EditableElement {
     pub id: String,
     #[serde(rename = "type")]
@@ -323,7 +323,7 @@ pub struct EditableElement {
 }
 
 /// Layout placeholder a fresh element materializes on save (#528).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaceholderSnap {
     /// Placeholder type as written to `p:ph/@type` (`title`, `ctrTitle`, `body`).
     #[serde(rename = "type")]

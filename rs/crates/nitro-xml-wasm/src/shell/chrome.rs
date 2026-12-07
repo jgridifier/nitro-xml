@@ -257,7 +257,7 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool, zoom_keys: bool) 
 /// The notes also ride along as JSON (`data-repair`) for the host's `nitro-repaired` event.
 fn repair_bar_html(state: &ShellState) -> String {
     let repairs = &state.diagnostics.repairs;
-    if repairs.is_empty() || state.repair_dismissed {
+    if repairs.is_empty() || state.repair_dismissed || state.hold_repair {
         return String::new();
     }
     let json = serde_json::to_string(

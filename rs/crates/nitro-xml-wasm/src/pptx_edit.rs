@@ -87,6 +87,10 @@ impl PptxState {
         edit.commands.set_canvas(cw, ch);
         let slide = self.active as u32;
         let _ = edit.set_slide(slide);
+        self.incr = Some(crate::pptx_incr::IncrView::new(
+            self.package_arc(),
+            &edit.session.host,
+        ));
         self.edit = Some(edit);
         self.sync_editor_selection();
         Ok(())
@@ -215,6 +219,17 @@ impl PptxState {
         let slide = edit.selection.slide_index as usize;
         if slide < self.pres.slide_count() {
             self.active = slide;
+        }
+    }
+
+    /// [`PptxState::save_bytes`], and how the save numbered new shapes (for the incremental refresh).
+    fn save_bytes_reporting(
+        &self,
+        original: &[u8],
+    ) -> Result<(Vec<u8>, Option<nitro_xml_pptx::SaveIds>), String> {
+        match &self.edit {
+            Some(edit) => nitro_xml_pptx::save_pptx_reporting(&edit.session.host, original),
+            None => Ok((original.to_vec(), None)),
         }
     }
 
@@ -613,9 +628,87 @@ impl PptxState {
         }
     }
 
-    /// Re-parse the painted deck from the bytes a save would produce, keeping the edit session.
+    /// Bring the painted deck up to the edit session: what a save would reopen to, keeping the
+    /// edit session. Rebuilds only the slides the edit changed when it can prove that is the same
+    /// view (see `pptx_incr`), else [`PptxState::refresh_view_full`].
     pub fn refresh_view(&mut self, original: &[u8]) -> Result<(), String> {
-        let bytes = self.save_bytes(original)?;
+        match self.refresh_view_incremental(original) {
+            Ok(true) => Ok(()),
+            // Not an edit the incremental refresh proves the same: the full refresh rebuilds
+            // everything.
+            Ok(false) => {
+                if let Some(incr) = self.incr.as_mut() {
+                    incr.misses += 1;
+                }
+                self.refresh_view_full(original)
+            }
+            // It failed to build the slides: keep the reason (counted, see `incr_stats`), and let
+            // the full refresh rebuild everything and report its own failure.
+            Err(error) => {
+                if let Some(incr) = self.incr.as_mut() {
+                    incr.failed(error);
+                }
+                self.refresh_view_full(original)
+            }
+        }
+    }
+
+    /// Incremental refresh counters `(hits, misses, errors)` and the last build failure, for
+    /// diagnostics and tests. `None` before the first edit session.
+    #[cfg(test)]
+    pub(crate) fn incr_stats(&self) -> Option<((u32, u32, u32), Option<String>)> {
+        self.incr
+            .as_ref()
+            .map(|i| (i.stats().0, i.stats().1.map(str::to_owned)))
+    }
+
+    /// Splice the slides the edit changed into the view. `Ok(false)` leaves the view untouched
+    /// and means the full refresh must run.
+    fn refresh_view_incremental(&mut self, original: &[u8]) -> Result<bool, String> {
+        let (Some(edit), Some(incr)) = (self.edit.as_ref(), self.incr.as_mut()) else {
+            return Ok(false);
+        };
+        if !incr.is_over(original) {
+            return Ok(false);
+        }
+        let host = &edit.session.host;
+        let Some(plan) = incr.plan(host, self.pres.slide_paths(), original)? else {
+            return Ok(false);
+        };
+        let slides = crate::pptx_incr::parse_plan(&mut self.pres, &plan)?;
+        // The view is rebuilt: nothing below fails.
+        let texts_before = if std::mem::take(&mut self.text_edited) {
+            self.autofit_texts()
+        } else {
+            Vec::new()
+        };
+        for (i, slide) in slides {
+            self.pres.install_slide(i, slide);
+        }
+        if let (Some(edit), Some(incr)) = (self.edit.as_ref(), self.incr.as_mut()) {
+            incr.commit(&edit.session.host, plan);
+        }
+        let selected = self.selected_ids.clone();
+        let text_caret = self.text_caret.take();
+        self.reset_transient_view_state();
+        self.settle_after_refresh(self.active, selected, text_caret, texts_before);
+        Ok(true)
+    }
+
+    /// What a reopened view starts with: no drag, guides, text-edit outline or slide show.
+    fn reset_transient_view_state(&mut self) {
+        self.text_edit = false;
+        self.presenting = false;
+        self.drag = None;
+        self.live = Vec::new();
+        self.pending_edits = Vec::new();
+        self.guides = Vec::new();
+        self.desk_margin = crate::pptx::VIEW_MARGIN_PX;
+    }
+
+    /// Re-parse the painted deck from the bytes a save would produce, keeping the edit session.
+    pub fn refresh_view_full(&mut self, original: &[u8]) -> Result<(), String> {
+        let (bytes, save_ids) = self.save_bytes_reporting(original)?;
         let texts_before = if std::mem::take(&mut self.text_edited) {
             self.autofit_texts()
         } else {
@@ -637,6 +730,7 @@ impl PptxState {
         let text_caret = self.text_caret.take();
         let typing = self.typing.take();
         let notes_run = self.notes_run.take();
+        let mut incr = self.incr.take();
         let opened = Self::open(std::sync::Arc::<[u8]>::from(bytes));
         let mut next = match opened {
             Ok(state) => state,
@@ -645,6 +739,7 @@ impl PptxState {
                 self.text_caret = text_caret;
                 self.typing = typing;
                 self.notes_run = notes_run;
+                self.incr = incr;
                 return Err(e);
             }
         };
@@ -654,6 +749,11 @@ impl PptxState {
         next.refit_commits = self.refit_commits;
         next.measure_return = self.measure_return;
         next.edit = edit;
+        // The view is now the save of this host: the slides' rebuilds start from there.
+        if let (Some(edit), Some(incr)) = (next.edit.as_ref(), incr.as_mut()) {
+            incr.rebase(&edit.session.host, save_ids.as_ref());
+        }
+        next.incr = incr;
         next.text_clip = clip;
         next.shape_clip = shape_clip;
         next.format_clip = format_clip;
@@ -666,16 +766,30 @@ impl PptxState {
         next.viewport_w = vw;
         next.viewport_h = vh;
         next.scale = scale;
-        let n = next.pres.slide_count();
-        if n > 0 {
-            next.active = active.min(n - 1);
-        }
-        next.selected_ids = next.editor_ids(next.active, &selected, false);
         next.typing = typing;
         next.notes_run = notes_run;
-        next.text_caret = text_caret.and_then(|mut tc| {
-            let slide = next.active as u32;
-            let len = next
+        next.settle_after_refresh(active, selected, text_caret, texts_before);
+        *self = next;
+        Ok(())
+    }
+
+    /// The last steps of a refresh, over the rebuilt view: keep the active slide, selection and
+    /// caret, and ask the shapes whose text changed for a measurement.
+    fn settle_after_refresh(
+        &mut self,
+        active: usize,
+        selected: Vec<String>,
+        text_caret: Option<crate::pptx::PptxTextCaret>,
+        texts_before: Vec<(String, String)>,
+    ) {
+        let n = self.pres.slide_count();
+        if n > 0 {
+            self.active = active.min(n - 1);
+        }
+        self.selected_ids = self.editor_ids(self.active, &selected, false);
+        self.text_caret = text_caret.and_then(|mut tc| {
+            let slide = self.active as u32;
+            let len = self
                 .shape_text_on_slide(slide, &tc.shape_id)?
                 .chars()
                 .count();
@@ -684,7 +798,7 @@ impl PptxState {
         });
         // Upstream refits an `a:spAutoFit` box when a text edit commits: ask the shapes whose
         // text just changed for a measurement (the painter queues the read, the host applies it).
-        let edited: Vec<String> = next
+        let edited: Vec<String> = self
             .autofit_texts()
             .into_iter()
             .filter(|(id, text)| {
@@ -694,19 +808,17 @@ impl PptxState {
             })
             .map(|(id, _)| id)
             .collect();
-        let done = next.done_len().unwrap_or(0);
-        let texts_now = next.autofit_texts();
+        let done = self.done_len().unwrap_or(0);
+        let texts_now = self.autofit_texts();
         for id in edited {
             let text = texts_now
                 .iter()
                 .find(|(now_id, _)| *now_id == id)
                 .map(|(_, text)| text.clone())
                 .unwrap_or_default();
-            next.sp_autofit.slide_mut(next.active).request_refit(&id);
-            next.refit_marks.insert((next.active, id), (done, text));
+            self.sp_autofit.slide_mut(self.active).request_refit(&id);
+            self.refit_marks.insert((self.active, id), (done, text));
         }
-        *self = next;
-        Ok(())
     }
 
     /// `(id, text)` of the active slide's `a:spAutoFit` shapes as painted.

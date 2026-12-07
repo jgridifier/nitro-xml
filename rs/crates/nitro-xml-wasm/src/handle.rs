@@ -337,7 +337,7 @@ impl Handle {
     }
 
     /// Build the xlsx calculation engine for about `budget_ms` (idle ticks, so the first commit is
-    /// quick): -1 when nothing is left to build, else the percent done.
+    /// quick): -1 when nothing is left to build, -2 when that is so and edits taken during the build were just calculated, else the percent done.
     #[wasm_bindgen(js_name = warmCalc)]
     pub fn warm_calc(&mut self, budget_ms: f64) -> Result<i32, JsValue> {
         if !budget_ms.is_finite() || budget_ms < 0.0 {

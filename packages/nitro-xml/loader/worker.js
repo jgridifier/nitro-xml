@@ -22,8 +22,10 @@ self.onmessage = (ev) => {
 const msg = ev.data || {};
 chain = chain
 .then(async () => {
-if (self._calcWarmIntent && (msg.type === "editor-key" || msg.type === "apply-edit" || (msg.type === "mut-frame" && (!msg.op || msg.op === "a" || msg.op === "k" || /paste/.test(msg.sa || ""))))) self._calcWarmIntent();
-if (self._calcWarmCommit && (msg.type === "apply-edit" || msg.op === "a" || /^(Enter|Tab)$/.test(msg.key))) await self._calcWarmCommit();
+if (self._calcWarmIntent) {
+if (msg.type === "editor-key" || msg.type === "mut-frame") self._calcWarmIntent();
+if (msg.type === "apply-edit" || (msg.type === "mut-frame" && msg.op !== "k") || /^(Enter|Tab|Delete|Backspace)$/.test(msg.key)) self._calcWarmCommit();
+}
 switch (msg.type) {
 case "prewarm": {
 if (msg.module) {

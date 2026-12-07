@@ -69,12 +69,15 @@ export function patch(WorkerDocument) {
   WorkerDocument.prototype._onMessage = function (msg) {
     if (msg && msg.type === "calc") {
       // A commit is waiting on the calculation engine: "Calculating (n%)" in the status bar.
-      const root = this._root && this._root.getRootNode && this._root.getRootNode();
-      const span = root && root.querySelector && root.querySelector("[data-calc]");
+      // The status bar is in the ribbon around the viewer element, not inside the element's own shadow root.
+      const viewer = this._root && this._root.getRootNode && this._root.getRootNode().host;
+      const span = viewer && viewer.getRootNode().querySelector("[data-calc]");
       if (span) {
         span.hidden = msg.p < 0;
         span.textContent = msg.p < 0 ? "" : `Calculating (${msg.p}%)`;
       }
+      // Edits taken during the build were just calculated: paint the values that depend on them.
+      if (msg.r) void this.tick().catch((error) => this.onError?.(error));
       return;
     }
     if (msg && msg.type === "er") {

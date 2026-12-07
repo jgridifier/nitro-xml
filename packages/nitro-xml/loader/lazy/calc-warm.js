@@ -1,55 +1,53 @@
 // SPDX-License-Identifier: MIT
-// Builds the xlsx calculation engine in idle slices once the user shows edit intent (a key, a paste), so
-// the first commit (Enter) finds it ready, and a document that is only read never pays for the engine
-// (it is a few hundred MiB on a large workbook). Typing a cell takes a second or more, which is the head
-// start. Cooperative: each slice is a few milliseconds of wasm, then the worker yields so
-// scrolling, typing and paint messages run between slices. A commit that arrives early drives the
-// remaining slices itself ([`self._calcWarmCommit`], awaited by worker.js before an edit) and, once that takes more
-// than a second, reports "Calculating (n%)" for the status bar, as Excel does for a long recalculation.
+// Builds the xlsx calculation engine in idle slices once an editable document is open, so the first commit
+// (Enter) finds it ready. Viewers never get here (frame-build starts this only after the editable-ready
+// signal), so reading a workbook costs no engine memory. Cooperative: each slice is a few milliseconds of
+// wasm, then the worker yields so scrolling, typing and paint messages run between slices.
+//
+// A commit that arrives before the build is done is not made to wait: the cell is written and painted at
+// once, and what depends on it is calculated when the build finishes. Once that wait passes a second,
+// "Calculating (n%)" is shown in the status bar, as Excel does for a long recalculation, and the document
+// is repainted when the dependent values land.
 const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
 const IDLE_SLICE_MS = 8;
-const COMMIT_SLICE_MS = 40;
+const EAGER_SLICE_MS = 30; // after edit intent or a commit: finish sooner
 const SHOW_AFTER_MS = 1000;
 
 export function startCalcWarm(handle, worker) {
-  const run = { done: false };
+  const run = { done: false, applied: false, eager: false, committedAt: 0 };
   worker._calcWarmRun = run;
-  const slice = (ms) => {
-    const percent = handle.warmCalc(ms);
-    if (percent < 0) run.done = true;
-    return percent;
-  };
-  worker._calcWarmCommit = async () => {
-    const began = performance.now();
-    let shown = false;
-    while (!run.done && worker._calcWarmRun === run) {
-      const percent = slice(COMMIT_SLICE_MS);
-      if (run.done) break;
-      if (performance.now() - began > SHOW_AFTER_MS) {
-        shown = true;
-        worker.postMessage({ type: "calc", p: percent });
-      }
-      await turn();
-    }
-    if (shown) worker.postMessage({ type: "calc", p: -1 });
-  };
-  let started = false;
-  // Edit intent: begin the idle slices (once).
+  // Edit intent (a key, a paste): the build is wanted soon.
   worker._calcWarmIntent = () => {
-    if (started) return;
-    started = true;
-    (async () => {
-      await turn();
-      try {
-        while (!run.done && worker._calcWarmRun === run) {
-          slice(IDLE_SLICE_MS);
-          if (!run.done) await turn();
-        }
-      } catch (err) {
-        // The first commit then builds the engine itself and reports whatever fails there.
-        run.done = true;
-        console.error("nitro-xml: building the calculation engine in the background failed", err);
-      }
-    })();
+    run.eager = true;
   };
+  // An edit was committed: note when, so the status appears only if the wait is long.
+  worker._calcWarmCommit = () => {
+    run.eager = true;
+    if (!run.done && !run.committedAt) run.committedAt = performance.now();
+  };
+  (async () => {
+    await turn();
+    let shown = false;
+    try {
+      while (!run.done && worker._calcWarmRun === run) {
+        const percent = handle.warmCalc(run.eager ? EAGER_SLICE_MS : IDLE_SLICE_MS);
+        if (percent < 0) {
+          run.done = true;
+          run.applied = percent === -2;
+          break;
+        }
+        if (run.committedAt && performance.now() - run.committedAt > SHOW_AFTER_MS) {
+          shown = true;
+          worker.postMessage({ type: "calc", p: percent });
+        }
+        await turn();
+      }
+    } catch (err) {
+      // The next edit that needs the engine builds it itself and reports whatever fails there.
+      run.done = true;
+      console.error("nitro-xml: building the calculation engine in the background failed", err);
+    }
+    // Clear the status, and repaint when edits taken during the build were just calculated.
+    if (shown || run.applied) worker.postMessage({ type: "calc", p: -1, r: run.applied ? 1 : 0 });
+  })();
 }

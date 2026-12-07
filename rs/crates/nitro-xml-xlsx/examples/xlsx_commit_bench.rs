@@ -21,7 +21,8 @@ static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::ne
 static PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let now = LIVE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed) + layout.size();
+        let now =
+            LIVE.fetch_add(layout.size(), std::sync::atomic::Ordering::Relaxed) + layout.size();
         PEAK.fetch_max(now, std::sync::atomic::Ordering::Relaxed);
         unsafe { System.alloc(layout) }
     }
@@ -48,7 +49,9 @@ fn main() {
     let commits: u32 = args.get(2).map_or(20, |s| s.parse().expect("commits"));
     let sheet: u32 = args.get(3).map_or(0, |s| s.parse().expect("sheet"));
     let col: u32 = args.get(4).map_or(4, |s| s.parse().expect("col"));
-    let warm = args.get(5).is_none_or(|s| s == "1");
+    let warm = args.get(5).is_none_or(|s| s != "0");
+    // warm=2: three commits are made after the first slices, while the engine is still building.
+    let early = args.get(5).is_some_and(|s| s == "2");
     let opened = Instant::now();
     let mut session = EditorSession::open(&bytes).expect("open");
     println!("open_ms={:.1}", opened.elapsed().as_secs_f64() * 1e3);
@@ -59,6 +62,21 @@ fn main() {
         let mut slices = 0u32;
         let mut last_pct = 255u8;
         let mut longest = Duration::ZERO;
+        if early {
+            for _ in 0..3 {
+                session.warm_calc(Duration::from_millis(10));
+            }
+            for i in 0..3u32 {
+                let t = Instant::now();
+                session
+                    .apply_raw(
+                        "setCellInput",
+                        serde_json::json!({"sheet": sheet, "row": 10 + i, "col": col, "text": format!("{}", 7000 + i)}),
+                    )
+                    .expect("early commit");
+                println!("early_commit_ms={:.1}", t.elapsed().as_secs_f64() * 1e3);
+            }
+        }
         loop {
             let slice = Instant::now();
             let progress = session.warm_calc(Duration::from_millis(10));
@@ -73,7 +91,11 @@ fn main() {
                 last_pct = pct;
             }
             slices += 1;
-            if progress == WarmProgress::Ready {
+            if !matches!(progress, WarmProgress::Working(_)) {
+                println!(
+                    "build ended with {progress:?} after {:.0} ms",
+                    started.elapsed().as_secs_f64() * 1e3
+                );
                 break;
             }
         }

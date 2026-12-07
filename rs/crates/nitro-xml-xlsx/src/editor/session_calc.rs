@@ -70,6 +70,9 @@ pub struct SessionCalculator {
     /// The next write-back copies every formula value, not only the changed ones. The engine of
     /// [`Self::open`] is seeded from the file, not from the host, so the two may differ cell by cell.
     export_all: bool,
+    /// Cells edited while the engine was still being built, in order. The edits are in the host
+    /// and not yet in the engine; [`Self::take_pending`] hands them over when the build is done.
+    pending: Vec<CellPos>,
 }
 
 /// Where a background engine build stands: the grid is copied cell by cell, then the dependency
@@ -105,6 +108,8 @@ impl Warming {
 pub enum WarmProgress {
     /// Nothing left to build.
     Ready,
+    /// Nothing left to build, and edits made meanwhile were calculated just now: repaint.
+    Applied,
     /// Percent complete, 0 to 99.
     Working(u8),
 }
@@ -122,6 +127,7 @@ impl SessionCalculator {
             calculated: None,
             warming: None,
             export_all: true,
+            pending: Vec::new(),
         })
     }
 
@@ -156,6 +162,7 @@ impl SessionCalculator {
                 graph: !is_manual(host),
             }),
             export_all: false,
+            pending: Vec::new(),
         }
     }
 
@@ -205,6 +212,40 @@ impl SessionCalculator {
         was
     }
 
+    /// Whether edits taken during the build are waiting for it.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Whether the engine is still being built.
+    pub fn is_warming(&self) -> bool {
+        self.warming.is_some()
+    }
+
+    /// Take an edit step without waiting for the build. The cells it touched are calculated once
+    /// the build is done ([`Self::take_pending`]); until then the host holds the new values and
+    /// the formulas that read them hold their old ones. Returns false when the step cannot be
+    /// deferred (it touches more cells than can be listed): the caller recalculates as usual.
+    pub fn defer_step(&mut self, step: &EditorStep) -> bool {
+        if self.warming.is_none() || step.structural {
+            return false;
+        }
+        let Some(cells) = touched_cells(step) else {
+            return false;
+        };
+        self.pending.extend(cells);
+        true
+    }
+
+    /// The edits deferred during the build, each cell once, in the order first edited.
+    pub fn take_pending(&mut self) -> Vec<CellPos> {
+        let mut seen = std::collections::BTreeSet::new();
+        std::mem::take(&mut self.pending)
+            .into_iter()
+            .filter(|cell| seen.insert((cell.sheet, cell.row, cell.col)))
+            .collect()
+    }
+
     /// A build begun from a host that has changed since cannot be completed from it: the
     /// first recalculation rebuilds the engine instead.
     fn settle(&mut self, host: &XlsxHost) {
@@ -213,8 +254,11 @@ impl SessionCalculator {
         }
         if host.is_dirty() {
             self.warming = None;
+            self.pending.clear();
             self.stale_graph = true;
         } else {
+            // Undone back to the workbook the build began from: nothing is left to calculate.
+            self.pending.clear();
             self.finish_warm(host);
         }
     }
@@ -308,6 +352,7 @@ impl SessionCalculator {
     /// Rebuilds the dependency graph and recalculates every formula.
     pub fn full(&mut self, host: &mut XlsxHost) {
         self.warming = None;
+        self.pending.clear();
         self.stale_graph = false;
         self.dirty.clear();
         self.reload(host);

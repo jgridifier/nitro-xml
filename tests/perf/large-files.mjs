@@ -20,6 +20,7 @@
  *                        thumbnail rail, so slide switching is the pptx scroll test.
  *   peak_heap_used_bytes main-thread JS heap peak (CDP Runtime.getHeapUsage every 20 ms, whole run; the document lives in
  *                        the worker, so this is the DOM/JS side only)
+ *   early_commit_ms         xlsx: paint latency of the session's first commit, made straight after open (engine possibly still building)
  *   wasm_memory_open_bytes / wasm_memory_commit_bytes  the same, right after open and after the commits
  *   peak_wasm_memory_bytes  linear memory of the loader's wasm instance at the end (it only grows)
  *   commit_first_ms, commit_p50_ms, commit_p95_ms, commit_unpainted
@@ -130,12 +131,14 @@ async function measure(browser, origin, id, fxBytes) {
   const T0 = Date.now();
   const phase = (what) => console.log(`  ${id} ${what} (+${((Date.now() - T0) / 1000).toFixed(1)} s)`);
   const kind = KIND[id];
+  const early = kind.tag === 'nitro-xlsx' ? await earlyRun(browser, origin, id) : null;
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
   await cdp.send('Runtime.enable');
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e.message).slice(0, 200)));
+  if (process.env.LF_CONSOLE) page.on('console', (msg) => console.log(`  [page ${msg.type()}] ${msg.text().slice(0, 300)}`));
   let peakHeap = 0, sampling = true;
   const sampler = (async () => {
     while (sampling) {
@@ -144,6 +147,7 @@ async function measure(browser, origin, id, fxBytes) {
     }
   })();
   const m = { fixture_bytes: fxBytes };
+  if (early != null) m.early_commit_ms = early;
   try {
     await page.goto(`${origin}/host.html?tag=${kind.tag}&paint=${encodeURIComponent(kind.paint)}&fx=${encodeURIComponent(`/fx/${id}.${FIXTURES[id].ext}`)}`, { waitUntil: 'commit' });
     await until(page, () => window.__lf && (window.__lf.phase === 'open' || window.__lf.error), null, `${id} open`);
@@ -274,6 +278,42 @@ async function commits(page, m) {
   m.commit_first_ms = cens[0];
   m.commit_p50_ms = pct(cens.slice(1), 0.5);
   m.commit_p95_ms = pct(cens.slice(1), 0.95);
+}
+
+/**
+ * The first commit of the session, straight after open: the cell is typed and Enter pressed while a calculation
+ * engine, if the build has one, is still being made. Records how long the committed cell takes to paint.
+ */
+async function earlyCommit(page) {
+  const spot = await page.evaluate(() => {
+    const sr = window.__el.shadowRoot;
+    const e = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => h.textContent.trim() === 'E');
+    const cells = [...sr.querySelectorAll('.xg-c')].map((c) => c.getBoundingClientRect()).filter((r) => r.y > 250 && r.width > 20);
+    if (!e || !cells.length) return null;
+    const r = e.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: cells[0].y + cells[0].height / 2 + 6 * cells[0].height };
+  });
+  if (!spot) throw new Error('earlyCommit: no column E header or grid cell to click');
+  await page.evaluate(() => window.__lfCommitArm());
+  await page.mouse.click(spot.x, spot.y);
+  await page.keyboard.type('Z0', { delay: KEY_GAP_MS });
+  await page.keyboard.press('Enter');
+  const ok = await page.waitForFunction(() => window.__lf.commit.painted.length >= 1, null, { timeout: COMMIT_BUDGET_MS, polling: 20 }).then(() => true, () => false);
+  const C = await page.evaluate(() => ({ enter: window.__lf.commit.enters[0], painted: window.__lf.commit.painted[0] }));
+  return ok ? C.painted - C.enter : COMMIT_BUDGET_MS;
+}
+
+/** The early commit on a page of its own: an edited document is slow to save, which would colour everything after it. */
+async function earlyRun(browser, origin, id) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
+  try {
+    const page = await ctx.newPage();
+    await page.goto(`${origin}/host.html?tag=${KIND[id].tag}&paint=${encodeURIComponent(KIND[id].paint)}&fx=${encodeURIComponent(`/fx/${id}.${FIXTURES[id].ext}`)}`, { waitUntil: 'commit' });
+    await until(page, () => window.__lf && (window.__lf.phase === 'open' || window.__lf.error), null, `${id} early open`);
+    return await earlyCommit(page);
+  } finally {
+    await ctx.close().catch(() => {});
+  }
 }
 
 async function saveTime(page, m, key) {

@@ -59,6 +59,12 @@ pub struct XlsxHost {
     pub workbook_dirty: bool,
     /// Every formula cell is stale after a structure edit.
     pub all_formulas_stale: bool,
+    /// See [`Self::set_defer_stale`].
+    defer_stale: bool,
+    /// Value edits were taken while stale marking was deferred and not yet marked.
+    stale_deferred: bool,
+    /// Stale marking was deferred at some point, so history snapshots taken since may lack marks.
+    deferred_marks_ever: bool,
     /// Value edits. Formula cells that read these addresses are stale.
     pub dirty_precedents: BTreeSet<(u32, u32, u32)>,
     /// Formula cells marked stale, keyed by sheet index.
@@ -159,6 +165,9 @@ impl XlsxHost {
             styles_dirty: false,
             workbook_dirty: false,
             all_formulas_stale: false,
+            defer_stale: false,
+            stale_deferred: false,
+            deferred_marks_ever: false,
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
@@ -196,6 +205,9 @@ impl XlsxHost {
             styles_dirty: false,
             workbook_dirty: false,
             all_formulas_stale: false,
+            defer_stale: false,
+            stale_deferred: false,
+            deferred_marks_ever: false,
             dirty_precedents: BTreeSet::new(),
             stale: BTreeMap::new(),
             axis_shifts: Vec::new(),
@@ -231,10 +243,57 @@ impl XlsxHost {
     pub fn note_value_edit(&mut self, sheet: u32, row: u32, col: u32) {
         self.dirty_sheets.insert(sheet);
         self.dirty_precedents.insert((sheet, row, col));
+        if self.defer_stale {
+            self.stale_deferred = true;
+            self.deferred_marks_ever = true;
+            return;
+        }
         if self.all_formulas_stale || !self.stale_table.is_complete() {
             self.recompute_stale();
         } else {
             self.mark_readers_stale((sheet, row, col));
+        }
+    }
+
+    /// While set, value edits are recorded as dirty but the formulas that read them are not
+    /// marked stale; [`Self::settle_deferred_stale`] does that later. For edits taken while the
+    /// calculation engine is still being built, when the table of what formulas read is not yet
+    /// complete and scanning every formula would cost the edit seconds.
+    pub fn set_defer_stale(&mut self, on: bool) {
+        self.defer_stale = on;
+    }
+
+    /// Edits wait for their stale marks (see [`Self::set_defer_stale`]): the file must say its
+    /// formula values are not current even though no cell is marked yet.
+    pub fn stale_marks_pending(&self) -> bool {
+        self.stale_deferred
+    }
+
+    /// After undo or redo: history snapshots of edits taken while marking was deferred hold no
+    /// marks, so what the restore brought back is rescanned.
+    pub fn restale_after_restore(&mut self) {
+        if self.deferred_marks_ever {
+            self.recompute_stale();
+        }
+    }
+
+    /// Mark the readers of the cells edited while stale marking was deferred. With `edited`
+    /// empty (the cells are not known) every formula is rescanned.
+    pub fn settle_deferred_stale(&mut self, edited: &[(u32, u32, u32)]) {
+        if !self.stale_deferred {
+            return;
+        }
+        self.stale_deferred = false;
+        if edited.is_empty() || self.all_formulas_stale || !self.stale_table.is_complete() {
+            self.recompute_stale();
+            return;
+        }
+        // Every edited cell first, so no formula that was itself edited is read by its old text.
+        for at in edited {
+            self.refresh_edited(*at);
+        }
+        for at in edited {
+            self.mark_readers(*at);
         }
     }
 
@@ -271,6 +330,12 @@ impl XlsxHost {
     /// The edited cell holds a formula or not; formulas that read it are stale. Equal to
     /// [`Self::recompute_stale`] when the stale set was current before this edit.
     fn mark_readers_stale(&mut self, at: (u32, u32, u32)) {
+        self.refresh_edited(at);
+        self.mark_readers(at);
+    }
+
+    /// The edited cell's own entry in the table and in the stale marks.
+    fn refresh_edited(&mut self, at: (u32, u32, u32)) {
         let (sheet, row, col) = at;
         let formula = self.sheets.get_mut(sheet as usize).and_then(|grid| {
             grid.ensure_cell_pos();
@@ -293,6 +358,10 @@ impl XlsxHost {
                 }
             }
         }
+    }
+
+    /// Mark the formulas that read the edited cell.
+    fn mark_readers(&mut self, at: (u32, u32, u32)) {
         let mut readers = Vec::new();
         self.stale_table.readers_of(at, &mut readers);
         for (sheet, row, col) in readers {

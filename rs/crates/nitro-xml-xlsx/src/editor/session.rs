@@ -68,6 +68,9 @@ pub struct EditorSession {
     cell: CellEditor,
     // Box keeps the unopened session small; Mutex preserves Sync for the Python host.
     calculator: Option<Box<Mutex<SessionCalculator>>>,
+    /// The host calls [`Self::warm_calc`] on idle ticks, so an edit may leave the engine build to
+    /// them instead of finishing it first.
+    driven: bool,
     /// Pen colour (`RRGGBB`) the Borders presets draw with; `None` is automatic (Excel's "Border colour").
     border_color: Option<String>,
     /// Last Borders preset applied: what a click on the Borders button itself repeats.
@@ -113,6 +116,7 @@ impl EditorSession {
             registry,
             cell: CellEditor::default(),
             calculator: None,
+            driven: false,
             border_color: None,
             last_border: None,
             format_clip: None,
@@ -124,6 +128,7 @@ impl EditorSession {
     /// does not pay for it. Does nothing for a workbook without formulas (the engine is built
     /// when an edit first needs it).
     pub fn warm_calc(&mut self, budget: Duration) -> WarmProgress {
+        self.driven = true;
         let deadline_ms = crate::clock::now_ms() + budget.as_secs_f64() * 1000.0;
         if self.calculator.is_none() {
             let has_formulas = self
@@ -146,11 +151,56 @@ impl EditorSession {
                 return WarmProgress::Working((u32::from(percent) * 9 / 10) as u8);
             }
         }
-        if self.session.host.warm_stale_table(deadline_ms) {
-            WarmProgress::Ready
-        } else {
-            WarmProgress::Working(95)
+        if !self.session.host.warm_stale_table(deadline_ms) {
+            return WarmProgress::Working(95);
         }
+        if self.apply_deferred() {
+            WarmProgress::Applied
+        } else {
+            WarmProgress::Ready
+        }
+    }
+
+    /// Finish the engine build now, and calculate the edits taken during it. For what restores
+    /// an earlier workbook (undo, redo), which needs the stale marks and values of those edits.
+    fn flush_deferred(&mut self) {
+        let Some(calc) = self.calculator.as_mut() else {
+            return;
+        };
+        let calc = calc.get_mut().expect("calculator lock");
+        if !calc.has_pending() {
+            return;
+        }
+        calc.finish_warm(&self.session.host);
+        self.session.host.finish_stale_table();
+        self.apply_deferred();
+    }
+
+    /// Calculate the edits taken while the engine was being built. True when there were any.
+    fn apply_deferred(&mut self) -> bool {
+        let Some(calc) = self.calculator.as_mut() else {
+            return false;
+        };
+        let calc = calc.get_mut().expect("calculator lock");
+        let pending = calc.take_pending();
+        if pending.is_empty() {
+            return false;
+        }
+        let edited: Vec<(u32, u32, u32)> = pending
+            .iter()
+            .map(|cell| (cell.sheet, cell.row, cell.col))
+            .collect();
+        self.session.host.settle_deferred_stale(&edited);
+        calc.after_external(&mut self.session.host, false, &pending);
+        self.session.host.refresh_charts();
+        true
+    }
+
+    /// Whether edits are waiting for the engine build to finish.
+    pub fn calc_pending(&self) -> bool {
+        self.calculator
+            .as_ref()
+            .is_some_and(|calc| calc.lock().expect("calculator lock").is_warming())
     }
 
     pub fn host(&self) -> &XlsxHost {
@@ -252,6 +302,7 @@ impl EditorSession {
                     .done()
                     .last()
                     .map(crate::edit::editor_step_from_history);
+                self.flush_deferred();
                 self.session.undo();
                 if let (Some(calc), Some(step)) = (&mut self.calculator, step) {
                     calc.get_mut().expect("calculator lock").after_step(
@@ -260,6 +311,7 @@ impl EditorSession {
                         StepMode::Undo,
                     );
                 }
+                self.session.host.restale_after_restore();
                 self.cell.cancel();
                 self.session.host.refresh_charts();
                 Ok(ChromeEffect::Applied { structure: true })
@@ -271,6 +323,7 @@ impl EditorSession {
                     .undone()
                     .last()
                     .map(crate::edit::editor_step_from_history);
+                self.flush_deferred();
                 self.session.redo();
                 if let (Some(calc), Some(step)) = (&mut self.calculator, step) {
                     calc.get_mut().expect("calculator lock").after_step(
@@ -279,6 +332,7 @@ impl EditorSession {
                         StepMode::Redo,
                     );
                 }
+                self.session.host.restale_after_restore();
                 self.cell.cancel();
                 self.session.host.refresh_charts();
                 Ok(ChromeEffect::Applied { structure: true })
@@ -513,35 +567,71 @@ impl EditorSession {
             op_meta(id, &args, structure)
         };
         // No engine at open: allocate only when a command first needs calculation.
+        let existed = self.calculator.is_some();
         let calc = self.calculator.get_or_insert_with(|| {
             Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
         });
-        // A build the idle ticks have not finished completes now, from the workbook as it was
-        // before this edit; only what is left of it costs the edit anything.
-        calc.get_mut()
-            .expect("calculator lock")
-            .finish_warm(&self.session.host);
-        self.session.host.finish_stale_table();
         // Commands that rewrite formulas other than cell by cell (a cell shift, a sort, a sheet
         // rename) leave the stale-mark table describing formulas that are gone.
         let rewrites_formulas = !matches!(
             kind,
             ChangeKind::Cells | ChangeKind::Format | ChangeKind::Meta
         );
+        // An engine the idle ticks are still building is not waited for: the edit lands in the
+        // host (and paints) now, and what depends on it is calculated when the build is done.
+        let defer = self.driven
+            && existed
+            && !rewrites_formulas
+            && calc.get_mut().expect("calculator lock").is_warming();
+        // Cells are only ever appended while a build is under way; a removal would shift the ones
+        // the build has yet to copy, so an edit that removes cells is calculated in full instead.
+        let lens: Vec<usize> = if defer {
+            self.session.host.set_defer_stale(true);
+            self.session
+                .host
+                .sheets
+                .iter()
+                .map(|s| s.cells.len())
+                .collect()
+        } else {
+            // A build the idle ticks have not finished completes now, from the workbook as it was
+            // before this edit; only what is left of it costs the edit anything.
+            calc.get_mut()
+                .expect("calculator lock")
+                .finish_warm(&self.session.host);
+            self.session.host.finish_stale_table();
+            Vec::new()
+        };
         let registry = &self.registry;
         let ran = self.session.run(label, kind, scopes, |host| {
             registry.run(id, host.as_any(), &args).map(|_| ())
         });
+        if defer {
+            self.session.host.set_defer_stale(false);
+        }
         if rewrites_formulas {
             self.session.host.reset_stale_table();
         }
         ran?;
         if let Some(step) = self.session.history.done().last() {
-            calc.get_mut().expect("calculator lock").after_step(
-                &mut self.session.host,
-                &crate::edit::editor_step_from_history(step),
-                StepMode::Apply,
-            );
+            let step = crate::edit::editor_step_from_history(step);
+            let calc = calc.get_mut().expect("calculator lock");
+            let shrank = defer
+                && self
+                    .session
+                    .host
+                    .sheets
+                    .iter()
+                    .zip(&lens)
+                    .any(|(sheet, &before)| sheet.cells.len() < before);
+            if defer && !shrank && calc.defer_step(&step) {
+                // Marked stale, with the calculation, when the build is done.
+            } else {
+                if defer {
+                    self.session.host.settle_deferred_stale(&[]);
+                }
+                calc.after_step(&mut self.session.host, &step, StepMode::Apply);
+            }
         }
         // Chart caches follow the cells, including values the calculator just recomputed.
         self.session.host.refresh_charts();

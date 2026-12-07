@@ -131,7 +131,14 @@ fn without_rand(values: Value) -> Vec<Value> {
         .as_array()
         .expect("array")
         .iter()
-        .filter(|cell| !cell["f"].as_str().unwrap_or("").contains("RAND("))
+        .filter(|cell| {
+            let formula = cell["f"].as_str().unwrap_or("");
+            // A range written into the free columns may cover the RAND cell, which a fresh engine
+            // draws differently.
+            let free_range =
+                cell["col"].as_u64().unwrap_or(0) >= u64::from(C0 + 7) && formula.contains("SUM(");
+            !formula.contains("RAND(") && !free_range
+        })
         .cloned()
         .collect()
 }
@@ -210,7 +217,10 @@ fn random_edit(s: &mut EditorSession, rng: &mut Lcg) -> bool {
 fn run(seed: u64, warm: bool) {
     let mut s = EditorSession::open(&build()).expect("reopen");
     if warm {
-        while s.warm_calc(Duration::from_millis(5)) != WarmProgress::Ready {}
+        while matches!(
+            s.warm_calc(Duration::from_millis(5)),
+            WarmProgress::Working(_)
+        ) {}
     }
     let mut rng = Lcg(seed);
     let mut rand_before = rand_cell(s.host());
@@ -239,6 +249,60 @@ fn run(seed: u64, warm: bool) {
             "seed {seed} step {step}: incremental stale marks differ from a scan"
         );
     }
+}
+
+/// Edits made while the engine is still being built wait for it; once it is done every formula
+/// has what a full recalculation gives, and the stale marks are what a scan finds.
+fn run_during_build(seed: u64) -> u32 {
+    static BOOK: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let mut s = EditorSession::open(BOOK.get_or_init(build)).expect("reopen");
+    // The first slice creates the engine and starts the build; a zero budget leaves most of it.
+    let _ = s.warm_calc(Duration::ZERO);
+    let mut rng = Lcg(seed);
+    let mut deferred = 0;
+    // Short sessions: an edit that cannot wait (a cell removed, an undo) ends the build early.
+    for step in 0..8 {
+        random_edit(&mut s, &mut rng);
+        if s.calc_pending() {
+            deferred += 1;
+        }
+        if rng.next(12) == 0 {
+            let _ = s.warm_calc(Duration::ZERO);
+        }
+        if !s.calc_pending() {
+            assert_eq!(
+                without_rand(formula_cells_json(s.host())),
+                without_rand(full_values(s.host())),
+                "seed {seed} step {step}: values differ from a full recalculation after the build"
+            );
+        }
+    }
+    while matches!(
+        s.warm_calc(Duration::from_millis(5)),
+        WarmProgress::Working(_)
+    ) {}
+    assert_eq!(
+        without_rand(formula_cells_json(s.host())),
+        without_rand(full_values(s.host())),
+        "seed {seed}: values differ from a full recalculation once the build finished"
+    );
+    assert_eq!(
+        s.host().stale,
+        s.host().stale_by_scan(),
+        "seed {seed}: stale marks differ from a scan once the build finished"
+    );
+    deferred
+}
+
+#[test]
+fn edits_taken_during_the_build_equal_a_full_recalculation_once_it_is_done() {
+    // Catches: an edit made while the engine is still being built being dropped or applied to a
+    // grid that is only partly copied, leaving formulas that read it with their old values.
+    let deferred: u32 = (1..=40).map(run_during_build).sum();
+    assert!(
+        deferred > 60,
+        "only {deferred} edits were taken during a build"
+    );
 }
 
 #[test]

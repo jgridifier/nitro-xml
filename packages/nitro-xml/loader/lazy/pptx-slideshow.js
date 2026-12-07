@@ -30,6 +30,8 @@ const STYLE =
 
 /** Pptx elements with a live show. */
 const shows = new WeakMap();
+/** Shows that are closing, by element: a new show waits for them. */
+const ending = new WeakMap();
 
 const err = (code, message) => Object.assign(new Error(message), { code });
 
@@ -77,6 +79,10 @@ export function attach(el) {
  */
 export async function start(el, opts = {}) {
   if (!el.document) throw err("no_document", "Slide show needs a loaded presentation");
+  // A show still closing (leaving fullscreen, restoring the editor paint) must finish first: its late fullscreenchange
+  // and "present 0" would otherwise land on the show starting now and end it.
+  const closing = ending.get(el);
+  if (closing) await closing.catch(() => {});
   if (shows.has(el)) return;
   const sr = el.shadowRoot;
   const { count, at } = await slides(el);
@@ -375,12 +381,21 @@ function advance(el, show, click) {
   }
   if (fx && fx.hasNext()) {
     const done = fx.next();
+    const step = { index: fx.index, animations: fx.played };
     sync(show);
-    void done.then(() => sync(show));
+    void done.then(() => {
+      sync(show);
+      built(el, show, fx, step);
+    });
     return;
   }
   if (click && show.cur && show.cur.transition && show.cur.transition.advClick === false) return;
   go(el, show, show.at + 1);
+}
+
+/** A build step settled (played to its end or undone): the state a script can wait on instead of a transient animation. */
+function built(el, show, fx, step) {
+  if (shows.get(el) === show && show.fx === fx) emit(el, "build", show.at, { index: step.index, count: fx.count, animations: step.animations });
 }
 
 /** Back: undo the last build step, else the previous slide in its finished state. */
@@ -391,6 +406,7 @@ function retreat(el, show) {
   if (fx && fx.index > 0) {
     fx.back();
     sync(show);
+    built(el, show, fx, { index: fx.index, animations: 0 });
     return;
   }
   go(el, show, show.at - 1, { back: true, end: true });
@@ -470,9 +486,17 @@ function key(el, show, e) {
 }
 
 /** End the show; the editor stays on the slide that was showing. */
-export async function end(el) {
+export function end(el) {
   const show = shows.get(el);
-  if (!show || show.ending) return;
+  if (!show || show.ending) return Promise.resolve();
+  const p = endShow(el, show);
+  ending.set(el, p);
+  const done = () => ending.get(el) === p && ending.delete(el);
+  p.then(done, done);
+  return p;
+}
+
+async function endShow(el, show) {
   // Slide changes already queued (a key just before Esc) land first, so the editor ends on the slide shown.
   show.ending = true;
   clearTimeout(show.timer);

@@ -103,8 +103,9 @@ pub use layout::{
     PendingMeasure, TickStatus,
 };
 pub use render::{
-    line_numbering_from_section, page_borders_from_section, paint_print_layout,
-    suppressed_line_number_ids, PageBorders, PrintLayoutOptions, PrintLineNumbering, PrintNow,
-    PrintSession, StringIntern as PrintStringIntern, FIRST_VIEW_BLOCK_CAP,
+    line_numbering_from_section, page_borders_from_section, paint_print_layout, paint_print_pages,
+    suppressed_line_number_ids, PageBorders, PagePaint, PageStack, PrintLayoutOptions,
+    PrintLineNumbering, PrintNow, PrintSession, StringIntern as PrintStringIntern,
+    FIRST_VIEW_BLOCK_CAP,
 };
-pub use review_formatting_display::ReviewDisplayMode;
+pub use review_formatting_display::{is_run_hidden_for_review, ReviewDisplayMode};

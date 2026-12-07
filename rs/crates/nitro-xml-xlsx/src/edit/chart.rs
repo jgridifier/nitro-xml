@@ -430,7 +430,7 @@ fn text_at(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<String> {
         DumpCellValue::Null => None,
         DumpCellValue::Number(n) => Some(js_number_string(*n)),
         DumpCellValue::NumberRaw(s) | DumpCellValue::String(s) | DumpCellValue::Error(s) => {
-            Some(s.clone())
+            Some(s.to_string())
         }
         DumpCellValue::Bool(b) => Some(if *b { "TRUE" } else { "FALSE" }.into()),
     }

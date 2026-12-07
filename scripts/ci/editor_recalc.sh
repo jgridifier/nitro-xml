@@ -34,9 +34,9 @@ const { FUNCTION_CATALOG } = await import(process.env.UPSTREAM_DIR + "/src/core/
 for (const info of FUNCTION_CATALOG) console.log(info.name + "\t" + info.category);
 ' > "$WORK/ts-names.tsv"
 
-python3 - "$WORK/ts-names.tsv" "$WORK/rust-names.tsv" "$ROOT/docs/formula-coverage.md" << 'PY'
+python3 - "$WORK/ts-names.tsv" "$WORK/rust-names.tsv" "$ROOT/docs/formula-coverage.md" "$ROOT/scripts/formula_coverage/rust_extensions.txt" << 'PY'
 import sys
-ts_path, rust_path, doc_path = sys.argv[1:]
+ts_path, rust_path, doc_path, ext_path = sys.argv[1:]
 def load(path):
     rows = {}
     for line in open(path, encoding="utf-8"):
@@ -49,8 +49,12 @@ def load(path):
 ts, rust = load(ts_path), load(rust_path)
 missing = sorted(set(ts) - set(rust))
 extra = sorted(set(rust) - set(ts))
-if extra:
-    print("editor-recalc: Rust registry has names absent from FUNCTION_CATALOG:", extra)
+# Extensions are functions Excel has and upstream's catalog lacks; the list must match exactly.
+declared = sorted(
+    w for line in open(ext_path, encoding="utf-8") if not line.startswith("#") for w in line.split()
+)
+if extra != declared:
+    print("editor-recalc: Rust registry names absent from FUNCTION_CATALOG differ from rust_extensions.txt:", extra, declared)
     sys.exit(1)
 if missing:
     print("editor-recalc: catalog names missing from the Rust registry:", missing)
@@ -59,8 +63,9 @@ doc = open(doc_path, encoding="utf-8").read()
 if "481" not in doc or "gap is **0**" not in doc or "Database | 12 | 12" not in doc:
     print("editor-recalc: coverage doc is missing the 481/481 Database row or gap 0")
     sys.exit(1)
-print(f"editor-recalc: catalog {len(ts)} rust {len(rust)} gap {len(missing)}")
+print(f"editor-recalc: catalog {len(ts)} rust {len(rust)} gap {len(missing)} extensions {len(extra)}")
 PY
+python3 "$ROOT/scripts/formula_coverage/generate.py" --names "$WORK/rust-names.tsv" --check
 
 MANIFEST="$ROOT/fixtures/manifest.json"
 python3 - "$MANIFEST" "$ROOT" << 'PY' > "$WORK/fixtures.tsv"

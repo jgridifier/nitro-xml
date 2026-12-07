@@ -22,6 +22,19 @@ impl<'a, I: StringIntern> Dom<'a, I> {
         }
     }
 
+    /// Continue numbering after an earlier frame whose last node id was `next_id - 1`.
+    pub fn resume(buf: &'a mut CommandBuffer, intern: &'a mut I, next_id: u32) -> Self {
+        Self {
+            buf,
+            intern,
+            next: next_id,
+        }
+    }
+
+    pub fn next_id(&self) -> u32 {
+        self.next
+    }
+
     pub fn el(&mut self, parent: u32, tag: &str) -> u32 {
         let id = self.next;
         self.next += 1;

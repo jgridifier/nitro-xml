@@ -840,13 +840,7 @@ mod tests {
                     type_tag: None,
                     formula: Some("A1+1".into()),
                     style_id: None,
-                    rich_text: None,
-                    array_range: None,
-                    legacy_formula: None,
-                    dynamic_array: None,
-                    spill_anchor: None,
-                    cell_metadata: None,
-                    value_metadata: None,
+                    ext: None,
                 });
             }
         }
@@ -892,13 +886,7 @@ mod tests {
                 type_tag: None,
                 formula: Some("A1+1".into()),
                 style_id: None,
-                rich_text: None,
-                array_range: None,
-                legacy_formula: None,
-                dynamic_array: None,
-                spill_anchor: None,
-                cell_metadata: None,
-                value_metadata: None,
+                ext: None,
             });
         }
         write_input(&mut host, 0, 0, 0, "99").expect("edit");

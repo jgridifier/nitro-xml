@@ -2,7 +2,7 @@
 # Releasing Nitro XML (npm · crates.io · PyPI · GitHub Releases)
 
 Single version source: repo-root [`VERSION`](../VERSION). Git tags must be
-`v$(cat VERSION)` (for example `v0.3.0`), every package manifest must match
+`v$(cat VERSION)` (for example `v0.4.0`), every package manifest must match
 `VERSION`, and [`CHANGELOG.md`](../CHANGELOG.md) must have a `## <VERSION>`
 section before tagging or releasing.
 
@@ -10,8 +10,10 @@ section before tagging or releasing.
 
 - **Latest published (npm):** `0.2.0` (`nitro-xml@0.2.0`, `@nitro-xml/react@0.2.0`,
   tagged at `ee9789c`, documented in `CHANGELOG.md` under `## 0.2.0 — 2026-11-20`).
-- **Staged next release line:** `0.3.0` (`VERSION` = `0.3.0`, release plan in
-  `CHANGELOG.md` under `## 0.3.0 — upcoming`, #761).
+- **Tagged, never published:** `v0.3.0` (Dec 3, dry-run only; the real attempt failed with npm
+  `EOTP`). It has no GitHub Release and no package on any registry.
+- **Next release line:** `0.4.0` (`VERSION` = `0.4.0`, `CHANGELOG.md` under `## 0.4.0`). It is the
+  first release carrying the 0.3.0 changes plus everything merged since.
 - **Why `v0.2.0` workflow run `45022603413` failed and had 0 GitHub assets:**
   1. Commit `ee9789c` bumped `packages/*/package.json` to `0.2.0` but left
      `VERSION` at `0.1.0`, so `scripts/ci/release_publish.sh` exited with

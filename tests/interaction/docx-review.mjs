@@ -9,7 +9,7 @@
  * the Track Changes toggle not surviving save and reopen (w:trackRevisions in word/settings.xml).
  */
 import { createServer } from 'node:http';
-import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
+import { cpSync, createReadStream, readFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { zipEntries } from './lib.mjs';
@@ -426,6 +426,35 @@ try {
 	await pressed(false);
 	check(!/trackRevisions/.test(await savedSettings()), 'the host trackChanges=false override did not turn off a tracked document');
 	await multi.close();
+
+	// Catches: seeding the Track Changes toggle from the file sending an engine command, so a document that was only opened reads as edited.
+	// 14. A tracked file opened and not touched: the ribbon is pressed, no Track Changes command went to the engine, nothing reads dirty, and Save returns the input bytes.
+	const clean = await context.newPage();
+	await clean.goto(`${base}/docx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await sampleShown(clean);
+	await clean.evaluate(() => {
+		const el = document.querySelector('nitro-docx');
+		const inner = el.shellAction.bind(el);
+		window.__cmds = [];
+		el.shellAction = (op, arg) => (op === 'cmd' && window.__cmds.push(String(arg)), inner(op, arg));
+	});
+	await open(clean, ['./fixtures/delins.docx', 'delins.docx', null]);
+	await clean.locator('[role=tab][data-t="Review"]').click();
+	await clean.locator(`${trackBtn}[aria-pressed="true"]`).waitFor({ timeout: 30_000 });
+	// Let the edit session settle and a worker round trip finish, so a command the seed would send has been sent.
+	await clean.evaluate(async () => {
+		const el = document.querySelector('nitro-docx');
+		await el.document.whenEditReady();
+		await el.shellAction('ui');
+	});
+	// The ribbon's own markup-view command is not ours; any track or author command from the seed would be.
+	const sent = await clean.evaluate(() => window.__cmds.filter((c) => /^review\.(track|author)/.test(c)));
+	check(sent.length === 0, 'opening a tracked file sent engine commands: ' + sent.join());
+	check(await clean.evaluate(() => !document.querySelector('nitro-docx').dirty), 'a tracked file that was only opened reads dirty');
+	check(await clean.evaluate(() => !document.querySelector('nitro-docx').shadowRoot.querySelector('[data-dirty]')), 'the ribbon shows unsaved changes on a tracked file that was only opened');
+	const cleanSaved = Buffer.from(await clean.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
+	check(cleanSaved.equals(readFileSync(join(ROOT, 'fixtures/real/docx/poi-delins.docx'))), 'saving an untouched tracked file changed its bytes');
+	await clean.close();
 } finally {
 	await browser.close();
 	server.close();

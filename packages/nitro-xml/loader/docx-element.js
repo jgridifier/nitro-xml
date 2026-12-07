@@ -21,9 +21,9 @@ export class NitroDocxElement extends ShellViewerElement {
     this._tcHost = 1;
     this._tcToggle(!!v);
   }
-  _tcToggle(v = !this._tc) {
+  _tcToggle(v = !this._tc, quiet) {
     this._tc = v;
-    this._tk();
+    quiet || this._tk();
   }
   get reviewAuthor() {
     return this._ra || "Author";

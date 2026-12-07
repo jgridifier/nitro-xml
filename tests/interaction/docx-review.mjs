@@ -395,23 +395,20 @@ try {
 		const bytes = Buffer.from(await multi.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
 		return zipEntries(bytes)['word/settings.xml']?.().toString('utf8') || '';
 	};
-	const armApplied = () =>
-		multi.evaluate(() => {
-			window.__trackApplied = new Promise((r) => document.querySelector('nitro-docx').addEventListener('nitro-track-changes', r, { once: true }));
-		});
-	// Setting the property also applies it to the open document; let that finish so its event is not taken for the next load's.
-	const setOverride = async (v) => {
-		await armApplied();
-		await multi.evaluate((on) => (document.querySelector('nitro-docx').trackChanges = on), v);
-		await multi.evaluate(() => window.__trackApplied);
-	};
+	// The engine has the mode once `nitro-track-changes` fires for the document now showing.
+	await multi.evaluate(() => {
+		const el = document.querySelector('nitro-docx');
+		el.addEventListener('nitro-track-changes', (e) => (window.__trackSeen = { on: e.detail.on, doc: el.document }));
+	});
+	const trackedAs = (on) =>
+		multi.waitForFunction((v) => window.__trackSeen && window.__trackSeen.on === v && window.__trackSeen.doc === document.querySelector('nitro-docx').document, on, { timeout: 30_000 });
+	const setOverride = (v) => multi.evaluate((on) => (document.querySelector('nitro-docx').trackChanges = on), v);
 	await open(multi, ['./fixtures/flat.docx', 'flat.docx', null]);
 	await multi.locator('[role=tab][data-t="Review"]').click();
 	await pressed(false);
-	await armApplied();
 	await multi.locator(trackBtn).click();
 	await pressed(true);
-	await multi.evaluate(() => window.__trackApplied);
+	await trackedAs(true);
 	await open(multi, ['./fixtures/two.docx', 'two.docx', null]);
 	await pressed(false);
 	check(!/trackRevisions/.test(await savedSettings()), 'a second untracked document inherited Track Changes from the first');
@@ -419,15 +416,13 @@ try {
 	await pressed(true);
 	// A host-set property is a standing override, saved when it differs from the file.
 	await setOverride(true);
-	await armApplied();
 	await open(multi, ['./fixtures/two.docx', 'two.docx', null]);
-	await multi.evaluate(() => window.__trackApplied);
+	await trackedAs(true);
 	await pressed(true);
 	check(/<w:trackRevisions\/>/.test(await savedSettings()), 'the host trackChanges override was not saved into the next document');
 	await setOverride(false);
-	await armApplied();
 	await open(multi, ['./fixtures/delins.docx', 'delins.docx', null]);
-	await multi.evaluate(() => window.__trackApplied);
+	await trackedAs(false);
 	await pressed(false);
 	check(!/trackRevisions/.test(await savedSettings()), 'the host trackChanges=false override did not turn off a tracked document');
 	await multi.close();

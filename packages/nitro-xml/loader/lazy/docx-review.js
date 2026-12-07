@@ -14,7 +14,7 @@ async function read(el, op, arg = "") {
 export async function listChanges(el) {
   const r = await read(el, "review-changes");
   // The file's own Track Changes setting seeds the toggle until the host sets one (#1073).
-  if (r.tracking) el._tcSeed(true);
+  if (r.tracking && el._tc === undefined) el._tcToggle(true);
   return r.changes || [];
 }
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
-# Catches: @nitro-xml/vue drifting from the wrapper contract, exceeding its 3 KB
+# Catches: @nitro-xml/vue drifting from the wrapper contract, exceeding its 3.5 KB
 # brotli budget, or shipping a broken tarball; then the Vite+Vue open/edit/save e2e.
 # Called from react_e2e.sh (roundtrip job). Never publishes.
 set -euo pipefail
@@ -11,11 +11,11 @@ PKG=packages/nitro-xml-vue
 node --input-type=module - "$PKG/dist" <<'JS'
 import { readdirSync, readFileSync } from "node:fs";
 import { brotliCompressSync } from "node:zlib";
-const dir = process.argv[2], LIMIT = 3072;
+const dir = process.argv[2], LIMIT = 3584; // 3 KB until the extension API props, events and handle methods (#557) added ~0.55 KB
 let total = 0;
 for (const f of readdirSync(dir).filter((f) => f.endsWith(".js"))) total += brotliCompressSync(readFileSync(`${dir}/${f}`)).length;
 console.log(`vue-wrapper: dist brotli ${total} B / ${LIMIT} B`);
-if (total >= LIMIT) { console.error("vue-wrapper: over the 3 KB brotli budget"); process.exit(1); }
+if (total >= LIMIT) { console.error("vue-wrapper: over the 3.5 KB brotli budget"); process.exit(1); }
 JS
 ( cd "$PKG" && npm pack --dry-run )
 EXAMPLE="$ROOT/examples/vite-vue"

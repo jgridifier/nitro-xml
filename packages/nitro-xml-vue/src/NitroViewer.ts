@@ -9,6 +9,20 @@ type Theme = import("nitro-xml/loader").NitroTheme;
 type Pos = import("nitro-xml/loader").NitroPosition;
 type PosIn = import("nitro-xml/loader").NitroPositionInput;
 type Sel = import("nitro-xml/loader").NitroSelection;
+type CmdDef = import("nitro-xml/loader").NitroCommandDef;
+type CtxDef = import("nitro-xml/loader").NitroContextItemDef;
+type PaneDef = import("nitro-xml/loader").NitroPaneDef;
+type CmdId = import("nitro-xml/loader").NitroCommandId;
+type CmdResult = import("nitro-xml/loader").NitroCommandResult;
+type CmdState = import("nitro-xml/loader").NitroCommandState;
+export type NitroCommandDef = CmdDef;
+export type NitroContextItemDef = CtxDef;
+export type NitroPaneDef = PaneDef;
+export type NitroCommandResult = CmdResult;
+export type NitroCommandState = CmdState;
+export type NitroSelectionChangeDetail = import("nitro-xml/loader").NitroSelectionChangeDetail;
+export type NitroCommandExecutedDetail = import("nitro-xml/loader").NitroCommandExecutedDetail;
+export type NitroPaneDetail = import("nitro-xml/loader").NitroPaneDetail;
 type ContentOpts = import("nitro-xml/loader").NitroContentOptions;
 type RangeOpts = import("nitro-xml/loader").NitroRangeOptions;
 export type NitroContent = import("nitro-xml/loader").NitroContent;
@@ -52,6 +66,11 @@ export type NitroViewerHandle = {
     opts?: { keepPosition?: boolean; name?: string },
   ) => Promise<void>;
   isDirty: () => boolean;
+  // Extension API (docs/extension-api.md). Built-in commands take no `args`.
+  executeCommand: (id: CmdId | (string & {}), args?: unknown) => Promise<CmdResult>;
+  queryCommandState: (id: CmdId | (string & {})) => Promise<CmdState>;
+  openPane: (id: string) => Promise<void>;
+  closePane: (id?: string) => Promise<void>;
   // Pptx only; other formats reject with `unsupported_format`.
   startSlideShow: (opts?: { from?: number }) => Promise<void>;
   endSlideShow: () => Promise<void>;
@@ -93,6 +112,10 @@ type NitroEl = HTMLElement & {
   dirty?: boolean;
   startSlideShow?: (opts?: { from?: number }) => Promise<void>;
   endSlideShow?: () => Promise<void>;
+  executeCommand?: NitroViewerHandle["executeCommand"];
+  queryCommandState?: NitroViewerHandle["queryCommandState"];
+  openPane?: NitroViewerHandle["openPane"];
+  closePane?: NitroViewerHandle["closePane"];
   setHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
   addHighlights?: (list: NitroHighlight[]) => Promise<NitroHighlightsResult>;
   removeHighlight?: (id: string) => Promise<boolean>;
@@ -143,9 +166,20 @@ export const NitroViewer = defineComponent({
     gridlines: { type: String as PropType<"show" | "hide">, default: undefined },
     // Excel sheets: "hide" paints no row/column headings, "show" forces them on; unset follows each sheet's View setting. View-only.
     headings: { type: String as PropType<"show" | "hide">, default: undefined },
+    // Extension API: declarative lists, diffed by `id`; a re-render that changes only a closure re-registers nothing.
+    // Registration errors surface through the `error` event.
+    commands: { type: Array as PropType<CmdDef[]>, default: undefined },
+    contextItems: { type: Array as PropType<CtxDef[]>, default: undefined },
+    panes: { type: Array as PropType<PaneDef[]>, default: undefined },
+    // Id of the extension pane to show; `null` closes it.
+    activePane: { type: String as PropType<string | null>, default: undefined },
+    hideCommands: { type: Array as PropType<CmdId[]>, default: undefined },
+    disableCommands: { type: Array as PropType<CmdId[]>, default: undefined },
   },
   emits: [
     "ready", "progress", "load", "slide-show", "comment-change", "error", "change", "edit", "dirty-change", "hyperlink", "spell-add", "mode-change", "highlight-click",
+    // Extension API events: `nitro-selectionchange`, `nitro-commandexecuted`, `nitro-pane`.
+    "selection-change", "command-executed", "pane-change",
     // `mode="view"`: "Open in editor" was chosen.
     "request-edit",
     // Dormant until the element ships `nitro-command` (#590).
@@ -171,8 +205,26 @@ export const NitroViewer = defineComponent({
       return el;
     };
 
+    // Extension API: the shared registrar is a lazy chunk, fetched once a list is used.
+    let sync: { update: (s: object) => void; dispose: () => void } | null = null;
+    const syncExt = () => {
+      const node = el, p = props;
+      const x = { commands: p.commands, contextItems: p.contextItems, panes: p.panes, openPane: p.activePane, hide: p.hideCommands, disable: p.disableCommands };
+      if (!node || (!sync && !Object.values(x).some((v) => v && (typeof v === "string" || v.length)))) return;
+      (async () => {
+        if (!sync) {
+          const m = await import("nitro-xml/loader/lazy/ext-sync.js");
+          if (el !== node || sync) return;
+          sync = m.createExtensionSync(node, report);
+        }
+        if (el === node) sync.update(x);
+      })().catch(report);
+    };
+
     function teardown() {
       gen++;
+      sync?.dispose();
+      sync = null;
       el?.remove();
       el = null;
       host.value?.replaceChildren();
@@ -218,9 +270,13 @@ export const NitroViewer = defineComponent({
         node.addEventListener("nitro-mode", (ev) => emit("mode-change", (ev as CustomEvent).detail));
         node.addEventListener("nitro-highlight-click", (ev) => emit("highlight-click", (ev as CustomEvent).detail));
         node.addEventListener("nitro-command", (ev) => emit("command", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-selectionchange", (ev) => emit("selection-change", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-commandexecuted", (ev) => emit("command-executed", (ev as CustomEvent).detail));
+        node.addEventListener("nitro-pane", (ev) => emit("pane-change", (ev as CustomEvent).detail));
         node.addEventListener("nitro-request-edit", () => emit("request-edit", node));
         wrap.replaceChildren(node);
         el = node;
+        syncExt();
         if (typeof src === "string") await node.loadUrl(src);
         else if (src instanceof Blob) await node.loadFile(src, name || undefined);
         else await node.loadBuffer(src, name);
@@ -235,6 +291,7 @@ export const NitroViewer = defineComponent({
     onMounted(open);
     onBeforeUnmount(teardown);
     watch(() => [props.src, props.fileName, props.mode], open);
+    watch(() => [props.commands, props.contextItems, props.panes, props.activePane, props.hideCommands, props.disableCommands], syncExt);
     watch(() => props.editable, (v) => {
       if (el && el.readonly === v) el.readonly = !v;
     });
@@ -286,8 +343,8 @@ export const NitroViewer = defineComponent({
       return (fn as (...a: never[]) => unknown).bind(node) as NonNullable<NitroEl[K]>;
     };
 
-    // A host-highlight method the element lacks (not ready / not wired) rejects like React's `call`.
-    const hl = <K extends "setHighlights" | "addHighlights" | "removeHighlight" | "clearHighlights" | "revealHighlight">(
+    // A host-highlight or extension method the element lacks (not ready / not wired) rejects like React's `call`.
+    const hl = <K extends "setHighlights" | "addHighlights" | "removeHighlight" | "clearHighlights" | "revealHighlight" | "executeCommand" | "queryCommandState" | "openPane" | "closePane">(
       name: K,
     ): NonNullable<NitroEl[K]> => {
       const fn = live()[name];
@@ -326,6 +383,10 @@ export const NitroViewer = defineComponent({
       setPosition: (pos) => live().setPosition(pos),
       reload: (bytes, opts) => live().reload(bytes, opts),
       isDirty: () => el?.dirty ?? false,
+      executeCommand: async (id, args) => hl("executeCommand")(id, args),
+      queryCommandState: async (id) => hl("queryCommandState")(id),
+      openPane: async (id) => hl("openPane")(id),
+      closePane: async (id) => hl("closePane")(id),
       startSlideShow: async (opts) => {
         const node = live();
         if (!node.startSlideShow) throw fail("unsupported_format", "startSlideShow needs a .pptx presentation");

@@ -11,6 +11,18 @@ const run = g(b.dataset.a, b.dataset.g);
 // Like Office's message bar, dismissing the repair notice hands focus back to the document.
 if (b.dataset.a == "repair-dismiss") Promise.resolve(run).then(() => this._v && this._v.focus({ preventScroll: true }));
 };
+// The chrome is rebuilt now and then (the editor chrome loads right after open). A press that straddles a rebuild
+// loses its click (the pressed button is gone, so no engine sends one): run the action on release instead.
+let dn;
+ch.onpointerdown = (e) => {
+dn = e.target.closest && e.target.closest("[data-a]");
+};
+ch.onpointerup = (e) => {
+const d = dn;
+dn = null;
+const b = e.target.closest && e.target.closest("[data-a]");
+if (d && !d.isConnected && b && b.dataset.a == d.dataset.a && b.dataset.g == d.dataset.g) ch.onclick({ target: b });
+};
 ch.oninput = (e) => {
 e.target.classList.contains("q") && g("find-query", e.target.value);
 };

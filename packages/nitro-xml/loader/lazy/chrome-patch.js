@@ -12,7 +12,13 @@ export function applyChromePatch(ch, patch) {
   }
   const h = patch.h;
   if (h == null) return;
+  // A rebuild drops keyboard focus from a chrome button (the repair notice's Details toggle re-renders on every
+  // press): put it back on the same action.
+  const root = ch.getRootNode();
+  const at = ch.contains(root.activeElement) && root.activeElement.dataset.a;
   ch.innerHTML = h;
+  const b = at && ch.querySelector(`.rp [data-a="${at}"]`);
+  b && b.focus({ preventScroll: true });
   // Ribbon, tabs, find and overlay changed (a formula-bar-only `hf` patch changes none of them).
   const host = ch.getRootNode().host;
   if (host) host.dispatchEvent(new Event("nx-chrome"));

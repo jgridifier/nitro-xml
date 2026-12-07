@@ -3,7 +3,7 @@
  * Repair on open in Chromium (Office's "We found a problem with some content ... recover as much as we can").
  * The damaged workbook is built here in memory (a real fixture with its sheet cut off mid-row) and served by a
  * route. Checks: the yellow notice appears with its details, `nitro-repaired` fires once with the notes, the
- * notice is dismissible and keyboard operable, and save then reopen is clean (no notice, no event, valid sheet).
+ * notice is dismissible, Details works by click (also across a chrome rebuild) and by keyboard, and save then reopen is clean (no notice, no event, valid sheet).
  * Waits on state only (a node-side poll, one animation frame at a time): never an async waitForFunction, no sleeps.
  * Run: node tests/interaction/repair-on-open.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  * REPAIR_SHOTS=<dir> also writes DPR 1 screenshots of the notice there.
@@ -84,6 +84,12 @@ window.__load = async (url, tag = 'nitro-xlsx') => {
   el.style.display = '';
   const buf = await (await fetch(url)).arrayBuffer();
   return el.loadBuffer(buf, 'x.' + tag.slice(6)).then(() => 'ok', (e) => 'rejected:' + (e && e.code));
+};
+// Re-render the chrome the way the product does when the editor chrome or a frame replaces it.
+window.__refreshChrome = async (tag) => {
+  const { applyChromePatch } = await import('./nitro-xml/loader/lazy/chrome-patch.js');
+  const ch = document.querySelector(tag)._ch;
+  applyChromePatch(ch, { h: ch.innerHTML });
 };
 window.__ready = true;
 </script>`;
@@ -179,6 +185,45 @@ const CHECKS = [
 			if (events.length !== 1) return `${events.length} nitro-repaired events, want 1: ${JSON.stringify(events)}`;
 			const hit = events[0].notes.find((x) => x.part === 'xl/worksheets/sheet1.xml' && x.what === 'truncated');
 			if (!hit || !hit.detail) return `no truncated note for sheet1: ${JSON.stringify(events[0])}`;
+			return null;
+		},
+	},
+	{
+		id: 'repair.details-click-survives-a-chrome-refresh',
+		// Catches: a click on Details lost because the chrome was re-rendered between press and release (WebKit and Firefox send no click when the pressed node is gone; Chromium timing hid it).
+		fn: async (page) => {
+			await page.evaluate(() => window.__load('./damaged.xlsx'));
+			await untilNotice(page, 'repair notice');
+			const box = await page.locator(`${NOTICE} [data-a="repair-details"]`).boundingBox();
+			await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+			await page.mouse.down();
+			await page.evaluate(() => window.__refreshChrome('nitro-xlsx'));
+			await page.mouse.up();
+			await untilNotice(page, 'details expanded by a press across a refresh', (v) => v && v.expanded === 'true' && v.listShown);
+			return null;
+		},
+	},
+	{
+		id: 'repair.details-toggles-from-the-keyboard-and-keeps-focus',
+		// Catches: Space not toggling Details, aria-expanded not following, or focus dropping to the page when the notice re-renders.
+		fn: async (page) => {
+			await page.evaluate(() => window.__load('./damaged.xlsx'));
+			await untilNotice(page, 'repair notice');
+			const btn = page.locator(`${NOTICE} [data-a="repair-details"]`);
+			const focusedAction = () => {
+				const a = document.querySelector('nitro-xlsx').shadowRoot.activeElement;
+				return a && a.dataset ? a.dataset.a || '' : '';
+			};
+			await btn.focus();
+			await page.keyboard.press('Space');
+			await untilNotice(page, 'details expanded by Space', (v) => v && v.expanded === 'true' && v.listShown);
+			await pollUntil(page, focusedAction, null, (v) => v === 'repair-details', { timeout: 15_000, label: 'focus stays on Details after it toggles' });
+			await page.keyboard.press('Space');
+			await untilNotice(page, 'details collapsed by Space', (v) => v && v.expanded === 'false' && !v.listShown);
+			await pollUntil(page, focusedAction, null, (v) => v === 'repair-details', { timeout: 15_000, label: 'focus stays on Details after it collapses' });
+			// A refresh that changes nothing in the notice leaves focus on the button too.
+			await page.evaluate(() => window.__refreshChrome('nitro-xlsx'));
+			if ((await page.evaluate(focusedAction)) !== 'repair-details') return 'a chrome refresh moved focus off Details';
 			return null;
 		},
 	},

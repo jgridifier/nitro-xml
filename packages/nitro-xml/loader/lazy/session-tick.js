@@ -76,6 +76,7 @@ root: this._root,
 resolve: (id) => this._handle.resolve(id),
 images: this._images,
 nodes: this._nodes,
+append: this._handle.frameAppend,
 });
 takeLayoutAfterApply(this);
 this._events.flushNow();

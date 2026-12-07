@@ -64,8 +64,8 @@ with `<script type="importmap">` and no build step (see
 <script type="importmap">
 {
   "imports": {
-    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.3.0/loader/index.js",
-    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.3.0/styles/xlsx-grid-css.js"
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.4.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.4.0/styles/xlsx-grid-css.js"
   }
 }
 </script>

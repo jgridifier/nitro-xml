@@ -1,0 +1,503 @@
+# Excel function reference list (Microsoft Office "Excel functions by category"), name<TAB>category.
+# Web-only / cloud-connected / add-in functions (STOCKHISTORY, IMAGE, TRANSLATE, DETECTLANGUAGE, COPILOT, RTD, CUBE*, WEBSERVICE, FILTERXML, ENCODEURL, CALL, REGISTER.ID, EUROCONVERT, SQL.REQUEST) are listed under their category with a trailing "*" in the category column and are excluded from the totals.
+ABS	Math & Trig
+ACOS	Math & Trig
+ACOSH	Math & Trig
+ACOT	Math & Trig
+ACOTH	Math & Trig
+AGGREGATE	Math & Trig
+ARABIC	Math & Trig
+ASIN	Math & Trig
+ASINH	Math & Trig
+ATAN	Math & Trig
+ATAN2	Math & Trig
+ATANH	Math & Trig
+BASE	Math & Trig
+CEILING	Math & Trig
+CEILING.MATH	Math & Trig
+CEILING.PRECISE	Math & Trig
+COMBIN	Math & Trig
+COMBINA	Math & Trig
+COS	Math & Trig
+COSH	Math & Trig
+COT	Math & Trig
+COTH	Math & Trig
+CSC	Math & Trig
+CSCH	Math & Trig
+DECIMAL	Math & Trig
+DEGREES	Math & Trig
+EVEN	Math & Trig
+EXP	Math & Trig
+FACT	Math & Trig
+FACTDOUBLE	Math & Trig
+FLOOR	Math & Trig
+FLOOR.MATH	Math & Trig
+FLOOR.PRECISE	Math & Trig
+GCD	Math & Trig
+INT	Math & Trig
+ISO.CEILING	Math & Trig
+LCM	Math & Trig
+LET	Logical
+LN	Math & Trig
+LOG	Math & Trig
+LOG10	Math & Trig
+MDETERM	Math & Trig
+MINVERSE	Math & Trig
+MMULT	Math & Trig
+MOD	Math & Trig
+MROUND	Math & Trig
+MULTINOMIAL	Math & Trig
+MUNIT	Math & Trig
+ODD	Math & Trig
+PI	Math & Trig
+POWER	Math & Trig
+PRODUCT	Math & Trig
+QUOTIENT	Math & Trig
+RADIANS	Math & Trig
+RAND	Math & Trig
+RANDARRAY	Math & Trig
+RANDBETWEEN	Math & Trig
+ROMAN	Math & Trig
+ROUND	Math & Trig
+ROUNDDOWN	Math & Trig
+ROUNDUP	Math & Trig
+SEC	Math & Trig
+SECH	Math & Trig
+SERIESSUM	Math & Trig
+SEQUENCE	Math & Trig
+SIGN	Math & Trig
+SIN	Math & Trig
+SINH	Math & Trig
+SQRT	Math & Trig
+SQRTPI	Math & Trig
+SUBTOTAL	Math & Trig
+SUM	Math & Trig
+SUMIF	Math & Trig
+SUMIFS	Math & Trig
+SUMPRODUCT	Math & Trig
+SUMSQ	Math & Trig
+SUMX2MY2	Math & Trig
+SUMX2PY2	Math & Trig
+SUMXMY2	Math & Trig
+TAN	Math & Trig
+TANH	Math & Trig
+TRUNC	Math & Trig
+AVEDEV	Statistical
+AVERAGE	Statistical
+AVERAGEA	Statistical
+AVERAGEIF	Statistical
+AVERAGEIFS	Statistical
+BETA.DIST	Statistical
+BETA.INV	Statistical
+BETADIST	Statistical
+BETAINV	Statistical
+BINOM.DIST	Statistical
+BINOM.DIST.RANGE	Statistical
+BINOM.INV	Statistical
+BINOMDIST	Statistical
+CHIDIST	Statistical
+CHIINV	Statistical
+CHISQ.DIST	Statistical
+CHISQ.DIST.RT	Statistical
+CHISQ.INV	Statistical
+CHISQ.INV.RT	Statistical
+CHISQ.TEST	Statistical
+CHITEST	Statistical
+CONFIDENCE	Statistical
+CONFIDENCE.NORM	Statistical
+CONFIDENCE.T	Statistical
+CORREL	Statistical
+COUNT	Statistical
+COUNTA	Statistical
+COUNTBLANK	Statistical
+COUNTIF	Statistical
+COUNTIFS	Statistical
+COVAR	Statistical
+COVARIANCE.P	Statistical
+COVARIANCE.S	Statistical
+CRITBINOM	Statistical
+DEVSQ	Statistical
+EXPON.DIST	Statistical
+EXPONDIST	Statistical
+F.DIST	Statistical
+F.DIST.RT	Statistical
+F.INV	Statistical
+F.INV.RT	Statistical
+F.TEST	Statistical
+FDIST	Statistical
+FINV	Statistical
+FISHER	Statistical
+FISHERINV	Statistical
+FORECAST	Statistical
+FORECAST.ETS	Statistical
+FORECAST.ETS.CONFINT	Statistical
+FORECAST.ETS.SEASONALITY	Statistical
+FORECAST.ETS.STAT	Statistical
+FORECAST.LINEAR	Statistical
+FREQUENCY	Statistical
+FTEST	Statistical
+GAMMA	Statistical
+GAMMA.DIST	Statistical
+GAMMA.INV	Statistical
+GAMMADIST	Statistical
+GAMMAINV	Statistical
+GAMMALN	Statistical
+GAMMALN.PRECISE	Statistical
+GAUSS	Statistical
+GEOMEAN	Statistical
+GROWTH	Statistical
+HARMEAN	Statistical
+HYPGEOM.DIST	Statistical
+HYPGEOMDIST	Statistical
+INTERCEPT	Statistical
+KURT	Statistical
+LARGE	Statistical
+LINEST	Statistical
+LOGEST	Statistical
+LOGINV	Statistical
+LOGNORM.DIST	Statistical
+LOGNORM.INV	Statistical
+LOGNORMDIST	Statistical
+MAX	Statistical
+MAXA	Statistical
+MAXIFS	Statistical
+MEDIAN	Statistical
+MIN	Statistical
+MINA	Statistical
+MINIFS	Statistical
+MODE	Statistical
+MODE.MULT	Statistical
+MODE.SNGL	Statistical
+NEGBINOM.DIST	Statistical
+NEGBINOMDIST	Statistical
+NORM.DIST	Statistical
+NORM.INV	Statistical
+NORM.S.DIST	Statistical
+NORM.S.INV	Statistical
+NORMDIST	Statistical
+NORMINV	Statistical
+NORMSDIST	Statistical
+NORMSINV	Statistical
+PEARSON	Statistical
+PERCENTILE	Statistical
+PERCENTILE.EXC	Statistical
+PERCENTILE.INC	Statistical
+PERCENTRANK	Statistical
+PERCENTRANK.EXC	Statistical
+PERCENTRANK.INC	Statistical
+PERMUT	Statistical
+PERMUTATIONA	Statistical
+PHI	Statistical
+POISSON	Statistical
+POISSON.DIST	Statistical
+PROB	Statistical
+QUARTILE	Statistical
+QUARTILE.EXC	Statistical
+QUARTILE.INC	Statistical
+RANK	Statistical
+RANK.AVG	Statistical
+RANK.EQ	Statistical
+RSQ	Statistical
+SKEW	Statistical
+SKEW.P	Statistical
+SLOPE	Statistical
+SMALL	Statistical
+STANDARDIZE	Statistical
+STDEV	Statistical
+STDEV.P	Statistical
+STDEV.S	Statistical
+STDEVA	Statistical
+STDEVP	Statistical
+STDEVPA	Statistical
+STEYX	Statistical
+T.DIST	Statistical
+T.DIST.2T	Statistical
+T.DIST.RT	Statistical
+T.INV	Statistical
+T.INV.2T	Statistical
+T.TEST	Statistical
+TDIST	Statistical
+TINV	Statistical
+TREND	Statistical
+TRIMMEAN	Statistical
+TTEST	Statistical
+VAR	Statistical
+VAR.P	Statistical
+VAR.S	Statistical
+VARA	Statistical
+VARP	Statistical
+VARPA	Statistical
+WEIBULL	Statistical
+WEIBULL.DIST	Statistical
+Z.TEST	Statistical
+ZTEST	Statistical
+ADDRESS	Lookup & Reference
+AREAS	Lookup & Reference
+CHOOSE	Lookup & Reference
+CHOOSECOLS	Lookup & Reference
+CHOOSEROWS	Lookup & Reference
+COLUMN	Lookup & Reference
+COLUMNS	Lookup & Reference
+DROP	Lookup & Reference
+EXPAND	Lookup & Reference
+FILTER	Lookup & Reference
+FORMULATEXT	Lookup & Reference
+GETPIVOTDATA	Lookup & Reference
+GROUPBY	Lookup & Reference
+HLOOKUP	Lookup & Reference
+HSTACK	Lookup & Reference
+HYPERLINK	Lookup & Reference
+INDEX	Lookup & Reference
+INDIRECT	Lookup & Reference
+LOOKUP	Lookup & Reference
+MATCH	Lookup & Reference
+OFFSET	Lookup & Reference
+PIVOTBY	Lookup & Reference
+ROW	Lookup & Reference
+ROWS	Lookup & Reference
+RTD*	Lookup & Reference
+SORT	Lookup & Reference
+SORTBY	Lookup & Reference
+TAKE	Lookup & Reference
+TOCOL	Lookup & Reference
+TOROW	Lookup & Reference
+TRANSPOSE	Lookup & Reference
+UNIQUE	Lookup & Reference
+VLOOKUP	Lookup & Reference
+VSTACK	Lookup & Reference
+WRAPCOLS	Lookup & Reference
+WRAPROWS	Lookup & Reference
+XLOOKUP	Lookup & Reference
+XMATCH	Lookup & Reference
+ARRAYTOTEXT	Text
+ASC	Text
+BAHTTEXT	Text
+CHAR	Text
+CLEAN	Text
+CODE	Text
+CONCAT	Text
+CONCATENATE	Text
+DBCS	Text
+DOLLAR	Text
+EXACT	Text
+FIND	Text
+FINDB	Text
+FIXED	Text
+LEFT	Text
+LEFTB	Text
+LEN	Text
+LENB	Text
+LOWER	Text
+MID	Text
+MIDB	Text
+NUMBERVALUE	Text
+PHONETIC	Text
+PROPER	Text
+REGEXEXTRACT	Text
+REGEXREPLACE	Text
+REGEXTEST	Text
+REPLACE	Text
+REPLACEB	Text
+REPT	Text
+RIGHT	Text
+RIGHTB	Text
+SEARCH	Text
+SEARCHB	Text
+SUBSTITUTE	Text
+T	Text
+TEXT	Text
+TEXTAFTER	Text
+TEXTBEFORE	Text
+TEXTJOIN	Text
+TEXTSPLIT	Text
+TRIM	Text
+UNICHAR	Text
+UNICODE	Text
+UPPER	Text
+VALUE	Text
+VALUETOTEXT	Text
+AND	Logical
+BYCOL	Logical
+BYROW	Logical
+FALSE	Logical
+IF	Logical
+IFERROR	Logical
+IFNA	Logical
+IFS	Logical
+LAMBDA	Logical
+MAKEARRAY	Logical
+MAP	Logical
+NOT	Logical
+OR	Logical
+REDUCE	Logical
+SCAN	Logical
+SWITCH	Logical
+TRUE	Logical
+XOR	Logical
+DATE	Date & Time
+DATEDIF	Date & Time
+DATEVALUE	Date & Time
+DAY	Date & Time
+DAYS	Date & Time
+DAYS360	Date & Time
+EDATE	Date & Time
+EOMONTH	Date & Time
+HOUR	Date & Time
+ISOWEEKNUM	Date & Time
+MINUTE	Date & Time
+MONTH	Date & Time
+NETWORKDAYS	Date & Time
+NETWORKDAYS.INTL	Date & Time
+NOW	Date & Time
+SECOND	Date & Time
+TIME	Date & Time
+TIMEVALUE	Date & Time
+TODAY	Date & Time
+WEEKDAY	Date & Time
+WEEKNUM	Date & Time
+WORKDAY	Date & Time
+WORKDAY.INTL	Date & Time
+YEAR	Date & Time
+YEARFRAC	Date & Time
+ACCRINT	Financial
+ACCRINTM	Financial
+AMORDEGRC	Financial
+AMORLINC	Financial
+COUPDAYBS	Financial
+COUPDAYS	Financial
+COUPDAYSNC	Financial
+COUPNCD	Financial
+COUPNUM	Financial
+COUPPCD	Financial
+CUMIPMT	Financial
+CUMPRINC	Financial
+DB	Financial
+DDB	Financial
+DISC	Financial
+DOLLARDE	Financial
+DOLLARFR	Financial
+DURATION	Financial
+EFFECT	Financial
+FV	Financial
+FVSCHEDULE	Financial
+INTRATE	Financial
+IPMT	Financial
+IRR	Financial
+ISPMT	Financial
+MDURATION	Financial
+MIRR	Financial
+NOMINAL	Financial
+NPER	Financial
+NPV	Financial
+ODDFPRICE	Financial
+ODDFYIELD	Financial
+ODDLPRICE	Financial
+ODDLYIELD	Financial
+PDURATION	Financial
+PMT	Financial
+PPMT	Financial
+PRICE	Financial
+PRICEDISC	Financial
+PRICEMAT	Financial
+PV	Financial
+RATE	Financial
+RECEIVED	Financial
+RRI	Financial
+SLN	Financial
+SYD	Financial
+TBILLEQ	Financial
+TBILLPRICE	Financial
+TBILLYIELD	Financial
+VDB	Financial
+XIRR	Financial
+XNPV	Financial
+YIELD	Financial
+YIELDDISC	Financial
+YIELDMAT	Financial
+CELL	Information
+ERROR.TYPE	Information
+INFO	Information
+ISBLANK	Information
+ISERR	Information
+ISERROR	Information
+ISEVEN	Information
+ISFORMULA	Information
+ISLOGICAL	Information
+ISNA	Information
+ISNONTEXT	Information
+ISNUMBER	Information
+ISODD	Information
+ISOMITTED	Information
+ISREF	Information
+ISTEXT	Information
+N	Information
+NA	Information
+SHEET	Information
+SHEETS	Information
+TYPE	Information
+BESSELI	Engineering
+BESSELJ	Engineering
+BESSELK	Engineering
+BESSELY	Engineering
+BIN2DEC	Engineering
+BIN2HEX	Engineering
+BIN2OCT	Engineering
+BITAND	Engineering
+BITLSHIFT	Engineering
+BITOR	Engineering
+BITRSHIFT	Engineering
+BITXOR	Engineering
+COMPLEX	Engineering
+CONVERT	Engineering
+DEC2BIN	Engineering
+DEC2HEX	Engineering
+DEC2OCT	Engineering
+DELTA	Engineering
+ERF	Engineering
+ERF.PRECISE	Engineering
+ERFC	Engineering
+ERFC.PRECISE	Engineering
+GESTEP	Engineering
+HEX2BIN	Engineering
+HEX2DEC	Engineering
+HEX2OCT	Engineering
+IMABS	Engineering
+IMAGINARY	Engineering
+IMARGUMENT	Engineering
+IMCONJUGATE	Engineering
+IMCOS	Engineering
+IMCOSH	Engineering
+IMCOT	Engineering
+IMCSC	Engineering
+IMCSCH	Engineering
+IMDIV	Engineering
+IMEXP	Engineering
+IMLN	Engineering
+IMLOG10	Engineering
+IMLOG2	Engineering
+IMPOWER	Engineering
+IMPRODUCT	Engineering
+IMREAL	Engineering
+IMSEC	Engineering
+IMSECH	Engineering
+IMSIN	Engineering
+IMSINH	Engineering
+IMSQRT	Engineering
+IMSUB	Engineering
+IMSUM	Engineering
+IMTAN	Engineering
+OCT2BIN	Engineering
+OCT2DEC	Engineering
+OCT2HEX	Engineering
+DAVERAGE	Database
+DCOUNT	Database
+DCOUNTA	Database
+DGET	Database
+DMAX	Database
+DMIN	Database
+DPRODUCT	Database
+DSTDEV	Database
+DSTDEVP	Database
+DSUM	Database
+DVAR	Database
+DVARP	Database

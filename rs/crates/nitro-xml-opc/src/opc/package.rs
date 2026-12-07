@@ -187,9 +187,14 @@ impl<'a> Package<'a> {
         let Some(bytes) = zip.read(part_name)? else {
             return Ok(None);
         };
-        let mut text = String::from_utf8_lossy(&bytes).into_owned();
+        // `from_utf8` adopts the inflated buffer: `from_utf8_lossy(..).into_owned()` copied it, so a
+        // 83 MB worksheet part was resident twice at the peak of the load.
+        let mut text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        };
         if text.starts_with('\u{feff}') {
-            text = text['\u{feff}'.len_utf8()..].to_owned();
+            text.drain(..'\u{feff}'.len_utf8());
         }
         Ok(Some(text))
     }

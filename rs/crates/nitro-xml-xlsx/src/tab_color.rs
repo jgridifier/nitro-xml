@@ -61,12 +61,22 @@ pub fn read_tab_colors(
             continue;
         };
         let mut head: Vec<u8> = Vec::new();
-        pkg.stream_part(part, |chunk| {
+        match pkg.stream_part(part, |chunk| {
             head.extend_from_slice(chunk);
             let text = String::from_utf8_lossy(&head);
             head.len() < HEAD_LIMIT && !text.contains("<sheetData") && !text.contains("</sheetPr>")
-        })
-        .map_err(|e| e.to_string())?;
+        }) {
+            Ok(_) => {}
+            // The sheet loader reports damage in the part itself; here only the tab colour is lost.
+            Err(e) if nitro_xml_opc::opc::repair::is_damaged(&e) => {
+                nitro_xml_opc::opc::repair::note(
+                    part,
+                    nitro_xml_opc::opc::repair::What::Defaulted,
+                    format!("the sheet is damaged ({e}); the tab colour was not read"),
+                );
+            }
+            Err(e) => return Err(e.to_string()),
+        }
         let text = String::from_utf8_lossy(&head);
         if let Some(color) = parse_tab_color(&text, &workbook.theme, &palette) {
             out.insert(stub.sheet_id, color);

@@ -13,6 +13,17 @@ Pixelmatch harness: upstream TS oracle vs Rust at **DPR 1 and 2**, plus **print-
 | `pptx-viewer` | Live `<nitro-pptx>` vs upstream `renderSlideStage` | Corpus from `pptx-corpus.mjs` (S/M redistributable); **≤0.5% hard + tile guard** (no 32 px tile, scaled by DPR, over 20% mismatched at DPR1 / 12% at DPR2) for allow-listed fixtures (`PPTX_HARD_FIXTURE_IDS`), rest informational; Liberation `#121` mirror; DPR 1/2; print skipped until painters converge |
 | `docx` | — | `ready: false` — add a registry row when hosted |
 
+### Exception: PivotTables are compared as plain cells (PR #1054)
+
+The upstream TS oracle never paints PivotTables: it draws a pivot's cached cells as ordinary cells.
+Excel draws them in the pivot's built-in style (`PivotStyleLight16` for the default: tinted bold header
+band over a rule, bold grand total, field buttons), and Nitro does the same. So the `xlsx-viewer` page
+(`pages/xlsx-viewer.html`) switches the Rust side to plain cached cells before it paints
+(`shellAction('xlsx-pivots', 'hide')`, a test-only worker switch, never set by the viewer), and every
+`xlsx-viewer` case stays a hard 0.10% gate for everything else on the sheet. The pivot look itself is
+gated by `rs/crates/nitro-xml-xlsx/tests/pivot_look.rs` and `tests/interaction/xlsx-pivot.mjs`
+(`selection_parity.d/105-xlsx-pivot.sh`). The view-IR dump does the same with `hide_pivots`.
+
 The headless static server + Playwright runner is the minimal host slice of #6 (no perf metrics). See the note on issue #6.
 
 `xlsx-viewer` / `pptx-viewer` prepare builds upstream `ooxml-core` + `ooxml-ui` when their `dist/` is missing, then `bun build`s the host entry into `out/bundles/`. Nitro side needs `bash scripts/build-wasm.sh` (already run by `scripts/ci/parity.sh`).

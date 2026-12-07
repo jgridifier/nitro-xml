@@ -45,11 +45,16 @@ pub fn parse_worksheet(
 ) -> ActiveWorksheet {
     // Take ownership (no text_cache retain). Keep one full-part buffer and borrow
     // sheetData from it — avoid cloning the cell XML alongside the cache + shell.
-    let xml_owned = pkg.take_text(part_name).ok().flatten();
+    let xml_owned = nitro_xml_opc::opc::repair::ok_or_note(part_name, pkg.take_text(part_name));
     let mut store = CellStore::new();
     let mut row_info: HashMap<u32, crate::model::RowInfo> = HashMap::new();
 
     if xml_owned.is_none() {
+        nitro_xml_opc::opc::repair::note(
+            part_name,
+            nitro_xml_opc::opc::repair::What::Dropped,
+            format!("sheet \"{name}\" could not be read; it was loaded empty"),
+        );
         push_warn(
             &mut ctx.warnings,
             format!("Sheet \"{name}\" has no part {part_name}; it was loaded empty."),
@@ -71,7 +76,12 @@ pub fn parse_worksheet(
     };
     let doc = match parse_xml_str(shell) {
         Ok(d) => d,
-        Err(_) => {
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note(
+                part_name,
+                nitro_xml_opc::opc::repair::What::Dropped,
+                format!("sheet \"{name}\" could not be parsed ({e}); it was loaded empty"),
+            );
             return empty_worksheet(
                 name,
                 sheet_id,
@@ -116,6 +126,7 @@ pub fn parse_worksheet(
         let possible = (xml.len() / 8) as u64;
         store.reserve(claimed.min(possible) as usize);
     }
+    nitro_xml_opc::opc::repair::set_context(part_name);
     let mut cell_ctx = CellContext {
         shared_strings: &ctx.shared_strings,
         xf_map: &ctx.xf_map,
@@ -161,6 +172,7 @@ pub fn parse_worksheet(
     let mut conditional_formats =
         read_conditional_formats(&cf_blocks, &ctx.dxfs, ctx.palette.as_deref(), &mut warn);
     crate::cf::link_data_bar_extensions(&mut conditional_formats, &ext_lst);
+    let pivot_tables = crate::pivot::read_pivot_tables(pkg, part_name, &mut warn);
     ActiveWorksheet {
         name: name.to_owned(),
         sheet_id,
@@ -185,6 +197,7 @@ pub fn parse_worksheet(
         drawings,
         conditional_formats,
         auto_filter,
+        pivot_tables,
         dimension: None,
     }
 }
@@ -220,6 +233,7 @@ fn empty_worksheet(
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
         auto_filter: None,
+        pivot_tables: Vec::new(),
         dimension: None,
     }
 }
@@ -238,7 +252,7 @@ pub fn load_dynamic_cells(pkg: &mut Package, workbook_part: &str) -> HashSet<u32
         )
         .ok()
         .flatten();
-    let xml = metadata.and_then(|p| pkg.text(&p).ok().flatten());
+    let xml = metadata.and_then(|p| nitro_xml_opc::opc::repair::ok_or_note(&p, pkg.text(&p)));
     parse_dynamic_array_metadata(xml)
 }
 

@@ -744,7 +744,20 @@ export function attach(el) {
         requestAnimationFrame(() => d._nxReCaret());
       }
     };
+    // A selection replace / delete awaits the engine before it clears the selection. Keys dispatched meanwhile (text
+    // replayed by the input proxy arrives as a burst of calls) must see the cleared selection, not replace it again.
+    let selectionEdit = null;
+    const holdKeys = () => {
+      let release;
+      const gate = new Promise((r) => (release = r));
+      selectionEdit = gate;
+      return () => {
+        if (selectionEdit === gate) selectionEdit = null;
+        release();
+      };
+    };
     d.editorKey = async (ev, mac) => {
+      while (selectionEdit) await selectionEdit;
       const hasSelection = anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown);
       const isShiftArrow = ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
       const isNavKey = !ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
@@ -786,10 +799,16 @@ export function attach(el) {
             caretRuns,
             nxSel: el._nxSel ? { ...el._nxSel } : null,
           };
-          const cr = await el.shellAction("docx-sel-replace", `${arg}:${ev.key.codePointAt(0)}`);
-          anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
-          drawHighlights();
-          if (cr && cr.k) { caretK = cr.k; setFromK(cr.k, false); }
+          const release = holdKeys();
+          let cr;
+          try {
+            cr = await el.shellAction("docx-sel-replace", `${arg}:${ev.key.codePointAt(0)}`);
+            anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
+            drawHighlights();
+            if (cr && cr.k) { caretK = cr.k; setFromK(cr.k, false); }
+          } finally {
+            release();
+          }
           return { handled: true, k: cr && cr.k };
         }
       }
@@ -807,10 +826,16 @@ export function attach(el) {
             caretRuns,
             nxSel: el._nxSel ? { ...el._nxSel } : null,
           } : null;
-          const dr = await el.shellAction("docx-sel-delete", arg);
-          anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
-          drawHighlights();
-          if (dr && dr.k) { caretK = dr.k; setFromK(dr.k, false); }
+          const release = holdKeys();
+          let dr;
+          try {
+            dr = await el.shellAction("docx-sel-delete", arg);
+            anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
+            drawHighlights();
+            if (dr && dr.k) { caretK = dr.k; setFromK(dr.k, false); }
+          } finally {
+            release();
+          }
           if (isDelete) return { handled: true, k: dr && dr.k };
           // For enter: fall through so Enter creates a paragraph break at the new caret
         }

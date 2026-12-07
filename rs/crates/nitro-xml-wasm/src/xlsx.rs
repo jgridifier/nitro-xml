@@ -106,6 +106,8 @@ pub struct XlsxState {
     pub gridlines: Option<bool>,
     /// Host `headings` option (`Some(false)` = hide), paint-only like `gridlines`.
     pub headings: Option<bool>,
+    /// Paint pivots as plain cells (visual parity harness only), see `GridPaintViewport::hide_pivots`.
+    pub hide_pivots: bool,
     /// `sheetPr/tabColor` by sheet id, read once at open (#765).
     tab_colors: HashMap<u32, String>,
     /// `(origin col, row, col)` of the last Tab move. Enter returns to the origin column while
@@ -166,6 +168,7 @@ impl XlsxState {
                 next_base: None,
                 grid_in_host: false,
                 gridlines: None,
+                hide_pivots: false,
                 headings: None,
                 tab_colors,
                 tab_trail: None,
@@ -487,20 +490,24 @@ impl XlsxState {
         Ok(())
     }
 
-    /// Set absolute host scroll offsets, bounded by the rendered grid extent.
-    pub fn set_host_scroll(&mut self, left: Option<f64>, top: Option<f64>) {
-        if let Some(sheet) = self.sheets[self.active].as_ref() {
-            let m = grid_metrics(sheet, self.zoom_pct, self.headings);
-            let max_x = (m.col_left(m.last_col + 1) - self.viewport_w).max(0);
-            let max_y = (m.row_top(m.last_row + 1) - self.viewport_h).max(0);
-            if let Some(v) = left {
-                self.scroll_x = (v as i32).clamp(0, max_x);
-            }
-            if let Some(v) = top {
-                self.scroll_y = (v as i32).clamp(0, max_y);
-            }
-            self.pending_view_scroll = false;
+    /// Set absolute host scroll offsets, bounded by the rendered grid extent. Refused (not dropped)
+    /// when the active sheet is unreachable.
+    pub fn set_host_scroll(&mut self, left: Option<f64>, top: Option<f64>) -> Result<(), String> {
+        // The edit host owns the grid once it is open, so `sheets[active]` is empty there.
+        let Some(sheet) = self.sheet_ref(self.active) else {
+            return Err(format!("no active sheet {} to scroll", self.active));
+        };
+        let m = grid_metrics(sheet, self.zoom_pct, self.headings);
+        let max_x = (m.col_left(m.last_col + 1) - self.viewport_w).max(0);
+        let max_y = (m.row_top(m.last_row + 1) - self.viewport_h).max(0);
+        if let Some(v) = left {
+            self.scroll_x = (v as i32).clamp(0, max_x);
         }
+        if let Some(v) = top {
+            self.scroll_y = (v as i32).clamp(0, max_y);
+        }
+        self.pending_view_scroll = false;
+        Ok(())
     }
 
     pub fn viewport(&self) -> GridPaintViewport {
@@ -516,6 +523,7 @@ impl XlsxState {
             zoom_pct: self.zoom_pct,
             gridlines: self.gridlines,
             headings: self.headings,
+            hide_pivots: self.hide_pivots,
         }
     }
 
@@ -1910,5 +1918,23 @@ fn split_sheet_address(address: &str) -> (Option<String>, &str) {
     match a.rsplit_once('!') {
         Some((name, range)) => (Some(name.to_owned()), range),
         None => (None, a),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_scroll_refuses_when_active_sheet_unreachable() {
+        // Catches: setPosition scroll silently dropped when the sheet slot is empty (editable xlsx, #606).
+        let bytes: Arc<[u8]> =
+            Arc::from(&include_bytes!("../../../../demo/samples/sample.xlsx")[..]);
+        let (mut x, _) = XlsxState::open(bytes).unwrap();
+        assert!(x.set_host_scroll(None, Some(0.0)).is_ok());
+        let active = x.active;
+        x.sheets[active] = None;
+        x.lazy = None;
+        assert!(x.set_host_scroll(None, Some(80.0)).is_err());
     }
 }

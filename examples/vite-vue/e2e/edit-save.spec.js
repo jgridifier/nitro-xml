@@ -35,3 +35,18 @@ test("@error fires when the document fails to load", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByTestId("status")).toContainText("error:", { timeout: 15_000 });
 });
+
+test("extension API: Send to review button runs and the headings pane opens", async ({ page }) => {
+  // Catches: the wrapper's commands/panes props never reaching the element (no ribbon button, no pane,
+  // or onClick / pane-change not wired back into Vue state).
+  await page.goto("/");
+  await expect(page.getByTestId("status")).toContainText("ready=yes", { timeout: 90_000 });
+  const send = page.locator('[data-ext="acme.send-review"], [data-hcmd="acme.send-review"]').first();
+  await expect(send).toBeVisible({ timeout: 15_000 });
+  await send.click();
+  await expect(page.getByTestId("status")).toContainText("sent=1");
+  await page.getByTestId("toggle-headings").click();
+  await expect(page.locator('.xp[data-pane="acme.headings"]')).toBeVisible({ timeout: 15_000 });
+  await page.getByTestId("toggle-headings").click();
+  await expect(page.locator('.xp[data-pane="acme.headings"]')).toHaveCount(0);
+});

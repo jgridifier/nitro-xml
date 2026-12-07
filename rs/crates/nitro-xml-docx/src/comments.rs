@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 
-use nitro_xml_opc::xml::{parse_xml_str, Element};
+use nitro_xml_opc::xml::Element;
 
 use crate::json_util::insert_str;
 use crate::xml_util::{by_name_w, get_w, text_content, ElementExt};
@@ -12,7 +12,7 @@ const W14_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordml";
 const W15_NS: &str = "http://schemas.microsoft.com/office/word/2012/wordml";
 
 pub fn parse_comments(comments_xml: &str, extended_xml: Option<&str>) -> Vec<Value> {
-    let doc = parse_xml_str(comments_xml).expect("comments xml");
+    let doc = crate::xml_util::parse_part(comments_xml, "word/comments.xml");
     let comment_elements = by_name_w(&doc.root, "comment");
     let mut last_to_comment = std::collections::HashMap::new();
     let mut first_to_comment = std::collections::HashMap::new();
@@ -63,7 +63,7 @@ pub fn parse_comments(comments_xml: &str, extended_xml: Option<&str>) -> Vec<Val
         .collect();
 
     if let Some(ext_xml) = extended_xml {
-        let extended = parse_xml_str(ext_xml).expect("comments extended xml");
+        let extended = crate::xml_util::parse_part(ext_xml, "word/commentsExtended.xml");
         let entries = elements_by_ns_local(&extended.root, W15_NS, "commentEx");
         // Comments that have an entry keyed on their last paragraph: the fallback must not
         // override those.

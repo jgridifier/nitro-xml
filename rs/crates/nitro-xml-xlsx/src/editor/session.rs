@@ -470,6 +470,13 @@ impl EditorSession {
         target: &SelectionTarget,
         seed: Option<String>,
     ) -> Result<(), EditError> {
+        // A PivotTable cell cannot be changed: refuse before an editor opens, so nothing is typed into it.
+        crate::edit::cells::refuse_in_pivot(
+            &self.session.host,
+            target.sheet,
+            target.row,
+            target.col,
+        )?;
         if self.cell.is_editing()
             && (self.cell.sheet() != target.sheet
                 || self.cell.row() != target.row
@@ -1053,6 +1060,7 @@ mod tests {
             zoom_pct: None,
             gridlines: None,
             headings: None,
+            hide_pivots: false,
         };
         let hints = EditorPaintHints {
             stale: stale.clone(),

@@ -137,6 +137,17 @@ pub(super) fn sheet_err(e: String) -> EditError {
     EditError::Other { message: e }
 }
 
+/// A PivotTable's cells are read-only: typing into one is refused with Excel's own message.
+pub fn refuse_in_pivot(
+    host: &XlsxHost,
+    sheet_index: u32,
+    row: u32,
+    col: u32,
+) -> Result<(), EditError> {
+    let sheet = host.sheet(sheet_index).map_err(sheet_err)?;
+    crate::pivot::refuse_pivot_cell(sheet, row, col)
+}
+
 /// Writes typed text into a cell without opening an undo step.
 pub fn write_input(
     host: &mut XlsxHost,
@@ -145,6 +156,7 @@ pub fn write_input(
     col: u32,
     text: &str,
 ) -> Result<(), EditError> {
+    refuse_in_pivot(host, sheet_index, row, col)?;
     host.mark_touched(sheet_index, row, col);
     let date1904 = host.workbook.date1904;
     let format = {
@@ -234,6 +246,7 @@ pub fn write_value(
     col: u32,
     value: &CellValue,
 ) -> Result<(), EditError> {
+    refuse_in_pivot(host, sheet_index, row, col)?;
     host.mark_touched(sheet_index, row, col);
     {
         let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;

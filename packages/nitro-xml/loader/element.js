@@ -302,7 +302,7 @@ this._tick();
 return r;
 }
 }
-for(const n of"setHighlights addHighlights removeHighlight clearHighlights revealHighlight registerCommand registerContextItem registerPane openPane closePane configureCommands executeCommand queryCommandState".split(" "))ShellViewerElement.prototype[n]=function(...a){return import("./lazy/ext.js").then(m=>m[n](this,...a))};
+for(const n of"setHighlights addHighlights removeHighlight clearHighlights revealHighlight registerCommand registerContextItem registerPane openPane closePane configureCommands executeCommand queryCommandState print exportPdf whenPrintReady".split(" "))ShellViewerElement.prototype[n]=function(...a){return import("./lazy/ext.js").then(m=>m[n](this,...a))};
 ShellViewerElement.prototype.extensionApiVersion=1;
 export function defineNitroXml() {
 defineTag("nitro-xml", NitroXmlElement);

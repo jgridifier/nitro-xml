@@ -806,7 +806,7 @@ export function attach(el) {
       if (isDelete && !editing && !hasSelection && sr.querySelector(".pptx-sel")) {
         preReplaceState = null;
         try {
-          await el.shellAction("cmd", "home.delete");
+          await cmdAction("cmd", "home.delete");
         } catch (err) {
           el._fail && el._fail(err);
           return { handled: false };
@@ -1017,7 +1017,7 @@ export function attach(el) {
     }
   };
   const origAction = el.shellAction.bind(el);
-  el.shellAction = async (op, arg) => {
+  const cmdAction = async (op, arg) => {
     if (op === "cmd" && editable() && arg === "edit.undo" && preReplaceState) {
       const saved = preReplaceState;
       preReplaceState = null;
@@ -1053,6 +1053,8 @@ export function attach(el) {
     }
     return r;
   };
+  // A command reads the caret and the selection the keys before it made (Home, Shift+End, typing): it waits for them.
+  el.shellAction = (op, arg) => (op === "cmd" && el._nxPptxKeys ? el._nxPptxKeys.order(() => cmdAction(op, arg)) : cmdAction(op, arg));
 
   /**
    * A shape or text box was just inserted and is the selection (Insert > Shape / Text Box): older text selections go,

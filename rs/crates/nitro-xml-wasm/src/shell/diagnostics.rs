@@ -8,6 +8,8 @@ pub struct DiagnosticItem {
     pub code: String,
     pub message: String,
     pub part: Option<String>,
+    pub limit: Option<u64>,
+    pub actual: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -31,11 +33,27 @@ impl DiagnosticsState {
         has(&self.warnings) || has(&self.font_substitutions) || has(&self.unsupported)
     }
 
+    /// A structural limit that truncated the open or a recalculation: `{code, part, limit, actual}`.
+    pub fn ingest_limit(&mut self, note: &nitro_xml::opc::opc::limits::LimitNote) {
+        if self.has_message(&note.message) {
+            return;
+        }
+        self.warnings.push(DiagnosticItem {
+            code: note.code.into(),
+            message: note.message.clone(),
+            part: Some(note.part.clone()),
+            limit: Some(note.limit),
+            actual: Some(note.actual),
+        });
+    }
+
     pub fn ingest_warning(&mut self, code: &str, message: &str, part: Option<&str>) {
         let item = DiagnosticItem {
             code: code.into(),
             message: message.into(),
             part: part.map(str::to_owned),
+            limit: None,
+            actual: None,
         };
         if code == "font_substitution" {
             self.font_substitutions.push(item);
@@ -53,6 +71,12 @@ impl DiagnosticsState {
             m.insert("message".into(), Value::String(i.message.clone()));
             if let Some(p) = &i.part {
                 m.insert("part".into(), Value::String(p.clone()));
+            }
+            if let Some(n) = i.limit {
+                m.insert("limit".into(), Value::from(n));
+            }
+            if let Some(n) = i.actual {
+                m.insert("actual".into(), Value::from(n));
             }
             Value::Object(m)
         };

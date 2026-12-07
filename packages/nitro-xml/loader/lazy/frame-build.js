@@ -104,7 +104,13 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   const known = workerSelf._strs || (workerSelf._strs = []);
   const exported = handle.exportStrings(known.length);
   for (let i = 0; i < exported.length; i++) known.push(exported[i]);
-  const strings = known.slice();
+  // The host keeps the table too: a frame carries only the strings it has not been sent (from index `sb`), so a long
+  // document's frame does not clone tens of thousands of strings that never changed.
+  if (workerSelf._strsOf !== known) {
+    workerSelf._strsOf = known;
+    workerSelf._strsSent = 0;
+  }
+  let sent = workerSelf._strsSent;
   let layoutReqs = null;
   let layoutCount = 0;
   if ((handle.layoutCount | 0) > 0) {
@@ -114,9 +120,15 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
     workerSelf._layoutGen = (workerSelf._layoutGen | 0) + 1;
     for (let i = 0; i < layoutCount; i++) {
       const p = layoutReqs.props[i];
-      if (p && strings[p] === undefined) strings[p] = handle.resolve(p) || "";
+      if (p && known[p] === undefined) {
+        known[p] = handle.resolve(p) || "";
+        // A string the host would have to patch into what it already holds: send the table again.
+        if (p < sent) sent = 0;
+      }
     }
   }
+  const strings = known.slice(sent);
+  workerSelf._strsSent = known.length;
   const commands = handle.takeFrameCommands();
   const transfer = [commands.buffer];
   if (measureReqs) {
@@ -158,6 +170,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
       layoutCount,
       layoutGen: workerSelf._layoutGen | 0,
       strings,
+      sb: sent,
       t: handle.t !== false,
       m: handle.more,
     },

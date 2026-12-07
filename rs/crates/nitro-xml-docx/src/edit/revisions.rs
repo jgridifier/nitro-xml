@@ -3,8 +3,10 @@
 // PROVENANCE.md.
 
 use std::any::Any;
+use std::sync::Arc;
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
+
 use serde_json::{json, Value};
 
 use super::host::DocxHost;
@@ -570,7 +572,7 @@ fn resolve_and_record(
     // Clean paragraphs: the baseline gets the same resolution as the live model (including a
     // paragraph merge), so the writer sees "no change" and copies the XML resolved at save.
     if clean && find_revision(&host.base_blocks, id).is_some() {
-        resolve_linked(&mut host.base_blocks, id, resolve)
+        resolve_linked(Arc::make_mut(&mut host.base_blocks), id, resolve)
             .map_err(|e| EditError::Other { message: e })?;
     }
     resolve_linked(&mut host.blocks, id, resolve).map_err(|e| EditError::Other { message: e })?;

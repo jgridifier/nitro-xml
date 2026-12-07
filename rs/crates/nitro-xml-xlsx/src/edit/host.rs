@@ -1399,11 +1399,13 @@ impl EditHost for XlsxHost {
         // setCellInput was ~64MiB×2 on cells_1m and trapped the WASM 4GiB ceiling
         // by edit ~22. Cell-scoped snaps keep undo correct without cloning the grid.
         if scopes_are_chart_only(scopes) {
-            HostSnapshot(serde_json::to_vec(&self.charts_scope_json()).unwrap_or_default())
+            HostSnapshot::bytes(serde_json::to_vec(&self.charts_scope_json()).unwrap_or_default())
         } else if scopes_are_cell_local(scopes) {
-            HostSnapshot(serde_json::to_vec(&self.cells_scope_json(scopes)).unwrap_or_default())
+            HostSnapshot::bytes(
+                serde_json::to_vec(&self.cells_scope_json(scopes)).unwrap_or_default(),
+            )
         } else {
-            HostSnapshot(serde_json::to_vec(&self.state_json()).unwrap_or_default())
+            HostSnapshot::bytes(serde_json::to_vec(&self.state_json()).unwrap_or_default())
         }
     }
 

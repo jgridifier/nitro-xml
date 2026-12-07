@@ -49,8 +49,34 @@ pub(crate) struct IncrView {
     /// Refreshes served without rebuilding the package (diagnostics, and the oracle's proof that
     /// the incremental path is the one under test).
     pub(crate) hits: u32,
-    /// Why the last refresh was the full one (diagnostics).
+    /// Why the last refresh that was not provably incremental was the full one (diagnostics).
     pub(crate) miss: Option<&'static str>,
+    /// Refreshes the full path served because the edit was not provably incremental.
+    pub(crate) misses: u32,
+    /// Refreshes where building the incremental view failed (the full path served them).
+    pub(crate) errors: u32,
+    /// The last such failure.
+    pub(crate) last_error: Option<String>,
+}
+
+impl IncrView {
+    /// `(hits, misses, errors)` of the refreshes so far, and the last failure.
+    #[cfg(test)]
+    pub(crate) fn stats(&self) -> ((u32, u32, u32), Option<&str>) {
+        (
+            (self.hits, self.misses, self.errors),
+            self.last_error.as_deref(),
+        )
+    }
+
+    /// Building the incremental view failed with `error`: keep the reason, and drop the cached
+    /// slide sources so the next edit starts from the package again.
+    pub(crate) fn failed(&mut self, error: String) {
+        self.errors += 1;
+        self.miss = Some("incremental build failed");
+        self.last_error = Some(error);
+        self.src.clear();
+    }
 }
 
 /// Slides to rebuild and the id bookkeeping to keep once they are in.
@@ -82,6 +108,9 @@ impl IncrView {
             src: HashMap::new(),
             hits: 0,
             miss: None,
+            misses: 0,
+            errors: 0,
+            last_error: None,
         };
         view.rebase(host, None);
         view
@@ -274,6 +303,8 @@ mod tests {
         original: Arc<[u8]>,
         edits: usize,
         misses: std::collections::BTreeMap<&'static str, usize>,
+        /// A build failure of the incremental refresh is the point of the test.
+        expect_errors: bool,
     }
 
     impl Twin {
@@ -290,6 +321,7 @@ mod tests {
                 original,
                 edits: 0,
                 misses: Default::default(),
+                expect_errors: false,
             }
         }
 
@@ -346,6 +378,14 @@ mod tests {
             self.full
                 .refresh_view_full(&original)
                 .expect("full refresh");
+            if !self.expect_errors {
+                let stats = self.inc.incr_stats();
+                assert_eq!(
+                    stats.as_ref().map(|s| s.1.clone()),
+                    Some(None),
+                    "the incremental refresh failed and the full one hid it: {stats:?}"
+                );
+            }
             self.same(false);
         }
 
@@ -655,6 +695,50 @@ mod tests {
         );
     }
 
+    // Catches: a failed incremental build (a slide source that does not rewrite, or a slide that does
+    // not parse) leaving the view stale, hiding behind the fallback, or leaving the incremental
+    // state unusable so every later edit pays the full refresh.
+    #[test]
+    fn a_failed_incremental_build_falls_back_is_counted_and_the_next_edit_is_incremental_again() {
+        let broken = [
+            // Does not parse as XML: fails while the slide is rewritten.
+            "<not xml".to_owned(),
+            // Rewrites, but is no slide: fails while the rewritten slide is parsed.
+            r#"<p:notSld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree/></p:cSld></p:notSld>"#.to_owned(),
+        ];
+        for bad in broken {
+            let mut twin = Twin::open("demo/samples/deck.pptx");
+            let id = shapes(&mut twin.inc)
+                .into_iter()
+                .find(|(_, text)| *text)
+                .expect("a text shape")
+                .0;
+            let key = |c: &str| Op::Key(c.to_owned());
+            twin.apply(&Op::Select(id, Some(0)));
+            twin.apply(&key("a"));
+            let hits = twin.inc.incr.as_ref().map_or(0, |i| i.hits);
+            assert_eq!(hits, 1, "{:?}", twin.misses);
+            let path = twin.inc.pres.slide_paths()[0].clone();
+            twin.expect_errors = true;
+            twin.inc
+                .incr
+                .as_mut()
+                .expect("incr")
+                .src
+                .insert(path, bad.clone());
+            // The full refresh serves the edit (the twins still agree) and the failure is kept.
+            twin.apply(&key("b"));
+            let (counts, last) = twin.inc.incr_stats().expect("stats");
+            assert_eq!(counts, (1, 0, 1), "{bad}");
+            assert!(last.is_some(), "the failure reason is kept");
+            // The next edit starts clean: incremental again, no new error.
+            twin.apply(&key("c"));
+            let (counts, _) = twin.inc.incr_stats().expect("stats");
+            assert_eq!(counts, (2, 0, 1), "{bad}");
+            twin.same(true);
+        }
+    }
+
     fn run_script(rel: &str, seed: u64, steps: usize, structure: bool) -> (u32, usize) {
         let mut twin = Twin::open(rel);
         let mut rng = Rng(seed);
@@ -674,6 +758,11 @@ mod tests {
             }
         }
         twin.same(true);
+        assert_eq!(
+            twin.inc.incr_stats().map(|s| s.1),
+            Some(None),
+            "the incremental refresh failed in a script"
+        );
         (twin.inc.incr.as_ref().map_or(0, |i| i.hits), twin.edits)
     }
 

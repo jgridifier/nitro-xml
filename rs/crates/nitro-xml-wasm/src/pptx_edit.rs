@@ -587,10 +587,32 @@ impl PptxState {
     pub fn refresh_view(&mut self, original: &[u8]) -> Result<(), String> {
         match self.refresh_view_incremental(original) {
             Ok(true) => Ok(()),
-            // Not an edit the incremental refresh proves the same, or it failed to build the
-            // slides: the full refresh rebuilds everything, and reports its own failure.
-            Ok(false) | Err(_) => self.refresh_view_full(original),
+            // Not an edit the incremental refresh proves the same: the full refresh rebuilds
+            // everything.
+            Ok(false) => {
+                if let Some(incr) = self.incr.as_mut() {
+                    incr.misses += 1;
+                }
+                self.refresh_view_full(original)
+            }
+            // It failed to build the slides: keep the reason (counted, see `incr_stats`), and let
+            // the full refresh rebuild everything and report its own failure.
+            Err(error) => {
+                if let Some(incr) = self.incr.as_mut() {
+                    incr.failed(error);
+                }
+                self.refresh_view_full(original)
+            }
         }
+    }
+
+    /// Incremental refresh counters `(hits, misses, errors)` and the last build failure, for
+    /// diagnostics and tests. `None` before the first edit session.
+    #[cfg(test)]
+    pub(crate) fn incr_stats(&self) -> Option<((u32, u32, u32), Option<String>)> {
+        self.incr
+            .as_ref()
+            .map(|i| (i.stats().0, i.stats().1.map(str::to_owned)))
     }
 
     /// Splice the slides the edit changed into the view. `Ok(false)` leaves the view untouched

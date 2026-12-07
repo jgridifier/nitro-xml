@@ -1393,7 +1393,7 @@ mod tests {
             r#"<row r="2">"#,
             r#"<c r="XFD2"><v/></c>"#,
             r#"<c r="A2" t="str"><v>line&#13;one</v></c>"#,
-            r#"<c r="B2" s="1" s="3"><v>7</v></c>"#,
+            r#"<c r="B2" s="1" t="n" cm="1"><v>7</v></c>"#,
             r#"<c r="C2"></c>"#,
             r#"<c r="D2" t="n"><v>1e3</v><f>A2</f></c>"#,
             r#"<c r="E2"><v>007</v></c>"#,
@@ -1403,7 +1403,12 @@ mod tests {
         let dump = |dom: bool| {
             let mut store = CellStore::new();
             let mut row_info = HashMap::new();
-            let sst: Vec<SharedString> = Vec::new();
+            let sst: Vec<SharedString> = (0..5)
+                .map(|n| SharedString {
+                    text: format!("shared{n}"),
+                    runs: None,
+                })
+                .collect();
             let xf_map: Vec<u32> = (0..8).collect();
             let dynamic = HashSet::new();
             let mut warnings = Vec::new();

@@ -1047,6 +1047,11 @@ impl Handle {
                 ))
             });
         }
+        if op == "xlsx-pivots" {
+            // Test-only (visual parity harness): paint pivots as plain cached cells, like the oracle.
+            nitro_xml_xlsx::pivot::set_pivots_hidden(arg == "hide");
+            return Ok("{}".into());
+        }
         if op == "view-filter" {
             // Filtering in a read-only viewer: shown, never saved, never dirty.
             if !self.editor.read_only() {

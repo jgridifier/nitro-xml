@@ -47,7 +47,7 @@ pub fn paint<I: StringIntern>(
     metrics: &GridMetrics,
     viewport: &GridPaintViewport,
 ) {
-    if sheet.pivot_tables.is_empty() {
+    if sheet.pivot_tables.is_empty() || crate::pivot::pivots_hidden() {
         return;
     }
     // Status bar: the active cell is inside a PivotTable (read-only).

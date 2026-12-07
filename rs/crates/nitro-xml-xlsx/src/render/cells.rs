@@ -33,6 +33,8 @@ const ICON_BASE: u32 = 50_000;
 const DATA_BAR_BASE: u32 = 55_000;
 const DATA_BAR_AXIS_BASE: u32 = 56_000;
 const STALE_BASE: u32 = 60_000;
+/// `role=row` wrappers (one per painted row per pane); `display: contents` keeps cell geometry plane-relative.
+const ROW_BASE: u32 = 700_000;
 const EDITOR_BOX: u32 = 70_000;
 const EDITOR_BEFORE: u32 = 70_001;
 const EDITOR_CARET: u32 = 70_002;
@@ -77,6 +79,9 @@ struct PaintKeys {
     overflow: u32,
     padding: u32,
     display: u32,
+    role: u32,
+    aria_rowindex: u32,
+    aria_colindex: u32,
 }
 
 impl PaintKeys {
@@ -115,6 +120,9 @@ impl PaintKeys {
             overflow: intern.intern("overflow"),
             padding: intern.intern("padding"),
             display: intern.intern("display"),
+            role: intern.intern("role"),
+            aria_rowindex: intern.intern("aria-rowindex"),
+            aria_colindex: intern.intern("aria-colindex"),
         }
     }
 }
@@ -252,6 +260,22 @@ fn paint_one_cell<I: StringIntern>(
     let fill = fill_paint(item.view.fill.as_ref());
     let has_fill = fill.is_some() || item.merged;
     buf.create_element(cell_id, div, parent);
+    // Grid semantics for screen readers: the 1-based sheet position, not the painted window index.
+    set_attr_v(buf, intern, cell_id, keys.role, "gridcell");
+    set_attr_v(
+        buf,
+        intern,
+        cell_id,
+        keys.aria_rowindex,
+        &(item.row + 1).to_string(),
+    );
+    set_attr_v(
+        buf,
+        intern,
+        cell_id,
+        keys.aria_colindex,
+        &(item.col + 1).to_string(),
+    );
     let test_id = intern.intern("data-testid");
     set_attr_v(
         buf,
@@ -715,13 +739,36 @@ pub fn paint<I: StringIntern>(
     let mut style_buf = String::with_capacity(256);
     let mut style_memo = StyleInternMemo::new();
     let mut font_memo = FontCssMemo::new();
+    // Open `role=row` wrapper: (pane layer, sheet row, element id). Items arrive row-major, so a row
+    // splits in two only where a frozen-column pane meets the main pane.
+    let mut open_row: Option<(u32, u32, u32)> = None;
+    let mut rows_made = 0u32;
     for item in &items {
         let is_stale = stale.contains(&(item.row, item.col));
         // Use item.text (live paint takes view.text into item.text); is_blank_view alone drops text-only cells.
         if !item.merged && item.is_blank() && !is_stale {
             continue;
         }
-        let parent = cell_layer(viewport, item.row, item.col);
+        let layer = cell_layer(viewport, item.row, item.col);
+        let parent = match open_row {
+            Some((l, r, el)) if l == layer && r == item.row => el,
+            _ => {
+                let el = ROW_BASE + rows_made;
+                rows_made += 1;
+                buf.create_element(el, div, layer);
+                set_attr_v(buf, intern, el, keys.role, "row");
+                set_attr_v(
+                    buf,
+                    intern,
+                    el,
+                    keys.aria_rowindex,
+                    &(item.row + 1).to_string(),
+                );
+                set_style_v(buf, intern, el, keys.display, "contents");
+                open_row = Some((layer, item.row, el));
+                el
+            }
+        };
         paint_one_cell(
             buf,
             intern,

@@ -5,6 +5,15 @@ use serde_json::Value;
 
 use super::input::LayoutFloat;
 
+/// `wp:docPr@descr`, else `@title`, as parsed onto the picture JSON.
+pub(super) fn image_alt(image: &Value) -> Option<String> {
+    ["altText", "title"]
+        .iter()
+        .find_map(|k| image.get(*k).and_then(|v| v.as_str()))
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 pub fn paragraph_floats(paragraph: &Value) -> Vec<LayoutFloat> {
     let mut floats = Vec::new();
     if let Some(runs) = paragraph.get("runs").and_then(|v| v.as_array()) {
@@ -72,6 +81,11 @@ pub fn paragraph_floats(paragraph: &Value) -> Vec<LayoutFloat> {
                     .and_then(|p| p.get("wrap"))
                     .and_then(|v| v.as_str())
                     .map(str::to_string),
+                alt_text: image_alt(image),
+                decorative: image
+                    .get("decorative")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             });
         }
     }

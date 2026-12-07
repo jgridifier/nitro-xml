@@ -80,7 +80,9 @@ function contentKeys(nodes, side, c) {
 		if (n.role === 'rowheader' || n.role === 'columnheader') {
 			keys.push(`${n.role}:${n.name}`);
 		} else if (isSlide) {
-			keys.push(`region:slide:${n.name || 'Slide'}`);
+			// Nitro names the slide "Slide n of m, <title>" (screen-reader.mjs asserts that); upstream says "Slide".
+			// Compare the role and the roledescription, not the part Nitro adds.
+			keys.push(`region:slide:${/^Slide( \d+ of \d+(, .*)?)?$/.test(n.name || 'Slide') ? 'Slide' : n.name}`);
 		} else if (n.role === 'tab') {
 			// Sheet tab labels may differ; require presence, not cardinality.
 			keys.push('tab');

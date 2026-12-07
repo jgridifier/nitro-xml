@@ -2,6 +2,7 @@
 // Pointer, key and wheel forwarding. Loaded after connect; the surface and first paint do not need it.
 import { EventKind as EK, KeyId } from "../events.js";
 export function bindInput(el) {
+import("./sr-live.js").then((m) => m.attach(el)).catch((e) => el._emitError(e));
 const keys = (e) => ({
 shiftKey: !!e.shiftKey,
 ctrlKey: !!e.ctrlKey,

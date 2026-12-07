@@ -162,6 +162,7 @@ fn paint_header_footer<I: StringIntern>(
 ) -> u32 {
     let element = dom.el(parent, "div");
     dom.class(element, &format!("dve-print-{kind}"));
+    dom.attr(element, "role", "group");
     dom.attr(
         element,
         "aria-label",
@@ -393,6 +394,7 @@ fn paint_floating_pictures<I: StringIntern>(
                     height_px: float.height_px,
                     chart: None,
                     alt: "",
+                    decorative: false,
                 },
                 options.picture_urls,
                 options.chart_spaces,

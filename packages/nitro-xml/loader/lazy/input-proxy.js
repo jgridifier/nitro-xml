@@ -410,9 +410,19 @@ export function attach(el) {
         await writeBlock(sheet, rg.r0, rg.c0, parseTsv(text));
         return;
       }
+      if (el.localName === "nitro-docx") return pasteDocx(text);
       for (const k of keysOf(text)) await key(k);
       el._tick();
     });
+  /** Word: the whole text replaces the selection as ONE engine command (one undo step, one repaint). */
+  const pasteDocx = async (text) => {
+    el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
+    const s = el._nxSelectionArg && el._nxSelectionArg();
+    const r = await el.shellAction("docx-paste", JSON.stringify({ text, sel: (s && s.selection) || null }));
+    if (el._ch) applyChromePatch(el._ch, r);
+    if (el._nxAfterPaste) el._nxAfterPaste(r && r.k);
+    el._tick();
+  };
   el._nxpPaste = pasteText;
   if (isXlsx) {
     // Ribbon / embedded toolbar Cut and Paste arrive as shellAction("cmd", id); they need the browser clipboard.

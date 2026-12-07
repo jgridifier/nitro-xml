@@ -8,6 +8,9 @@
  * leaving the body; Ctrl+Shift+Right not extending the selection; Ctrl+Backspace taking more than one undo step.
  * With an a:br and a field in the title: Ctrl+Down / Up skip the line break, Ctrl+Right crosses it like a space, a field is one
  * word, and a click then typing after the break lands at the right offset without turning the break into a paragraph.
+ * A slide-number field whose cached text ("12") differs from the value the viewer paints on slide 1 ("1") is one code point in
+ * both the engine and the caret DOM: Ctrl+Arrow stops before and after it, and a click after it then typing lands after it,
+ * leaving the a:fld element, its attributes and its cached text untouched.
  * Not covered: table cells (the viewer places no caret in them) and the notes pane (a native <textarea>).
  */
 import { execFileSync } from 'node:child_process';
@@ -28,7 +31,7 @@ cpSync(join(ROOT, 'demo'), SITE, { recursive: true });
 rmSync(join(SITE, 'nitro-xml'), { recursive: true, force: true });
 cpSync(join(ROOT, 'packages/nitro-xml/loader'), join(SITE, 'nitro-xml/loader'), { recursive: true, filter: (s) => !s.split(/[/\\]/).includes('test') });
 cpSync(join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
-// The demo deck with its title rewritten to hold a soft line break (a:br) and a slide-number field (a:fld).
+// The demo deck with its title rewritten to hold a soft line break (a:br) and slide-number fields (a:fld) whose cached text "12" differs from the "1" painted on slide 1.
 execFileSync('python3', ['-I', '-c', `
 import sys, zipfile
 src, dst = sys.argv[1:3]
@@ -42,7 +45,8 @@ with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:
             b = s.index('</p:txBody>', a)
             rpr = '<a:rPr sz="2400"/>'
             body = ('<a:p><a:r>' + rpr + '<a:t>Alpha</a:t></a:r><a:br>' + rpr + '</a:br><a:r>' + rpr + '<a:t>beta gamma</a:t></a:r></a:p>'
-                    + '<a:p><a:r>' + rpr + '<a:t>one </a:t></a:r><a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum">' + rpr + '<a:t>1</a:t></a:fld><a:r>' + rpr + '<a:t> two</a:t></a:r></a:p>')
+                    + '<a:p><a:r>' + rpr + '<a:t>one </a:t></a:r><a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum">' + rpr + '<a:t>12</a:t></a:fld><a:r>' + rpr + '<a:t> two</a:t></a:r></a:p>'
+                    + '<a:p><a:r>' + rpr + '<a:t>go</a:t></a:r><a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2C}" type="slidenum">' + rpr + '<a:t>12</a:t></a:fld></a:p>')
             data = (s[:a] + body + s[b:]).encode()
         zout.writestr(item, data)
 `, join(ROOT, 'demo/samples/deck.pptx'), join(SITE, 'samples/brdeck.pptx')]);
@@ -196,7 +200,8 @@ try {
 	check(ordered[2] === 'Xab', `type "ab", Ctrl+Left, type "X": want "Xab", got ${JSON.stringify(ordered[2])}`);
 
 	// A deck whose title holds a soft line break and a field. Flat text: "Alpha\vbeta gamma\none 1 two" (the break is
-	// one code point, U+000B): word starts 0 6 11 / 17 21 (the field, one word) 23; the paragraph starts are 0 and 17.
+	// one code point, U+000B; a field is one code point, U+FFFC, whatever it shows): word starts 0 6 11 / 17 21 (the field,
+	// one word) 23 / 27 29 (the field right after "go"); the paragraph starts are 0, 17 and 27.
 	await page.evaluate(async () => {
 		const el = document.querySelector('nitro-pptx');
 		const done = new Promise((r) => el.addEventListener('nitro-parse-complete', r, { once: true }));
@@ -243,14 +248,40 @@ try {
 	await at(6);
 	await step('Control+ArrowUp', 0, 'br: paragraph up from the second line goes to the paragraph start');
 
+	// A field right after a word is a stop of its own (the painted "1" must not join "go" into "go1").
+	await page.keyboard.press('Control+End');
+	await at(30);
+	await step('Control+ArrowLeft', 29, 'fld: left onto a field right after a word');
+	await step('Control+ArrowLeft', 27, 'fld: left past the field to the word before it');
+	await step('Control+ArrowRight', 29, 'fld: right stops at the field, not the end of "go" plus the field');
+	await step('Control+ArrowRight', 30, 'fld: right past the field');
+
+	// Catches: a click after a field whose cached text ("12") differs from its painted value ("1") landing inside the cached
+	// text, so the typed character went between "1" and "2" (or the field was rewritten) instead of right after the field.
+	const fld = await page.evaluate(() => {
+		const s = document.querySelector('nitro-pptx').shadowRoot.querySelector('span[data-pptx-field="1"]');
+		const b = s.getBoundingClientRect();
+		return { text: s.textContent, x: b.right - 1, y: b.top + b.height / 2 };
+	});
+	check(fld.text === '1', `the field paints the live slide number, got ${JSON.stringify(fld.text)}`);
+	await page.mouse.click(fld.x, fld.y);
+	check((await at(22)) === 22, 'a click after the field should put the caret at 22');
+	await page.keyboard.type('Q');
+	const afterFld = await until(titleXml, (x) => x.includes('Q'));
+	check(
+		/<a:t>one <\/a:t><\/a:r><a:fld id="\{B6F15528-21DE-4FAA-801E-634DDDAF4B2B\}" type="slidenum">(?:(?!<\/a:fld>)[\s\S])*<a:t>12<\/a:t><\/a:fld><a:r>(?:(?!<\/a:r>)[\s\S])*<a:t>Q two<\/a:t>/.test(afterFld),
+		`Q must land right after the field, the field keeping its id, type and cached text: ${afterFld}`,
+	);
+	check((afterFld.match(/<a:fld /g) ?? []).length === 2, `both fields must survive the edit: ${afterFld}`);
+
 	// A click on the second line lands on the same offset the engine counts, so typing there goes to the right spot.
 	const g = await spanPoint('gamma', 0);
 	await page.mouse.click(g.x, g.y);
 	check((await at(11)) === 11, 'a click on "gamma" after a line break should put the caret at 11');
-	await page.keyboard.type('Q');
-	const typed = await until(titleXml, (x) => x.includes('Q'));
-	check(typed.includes('<a:br') && typed.split('<a:p>').length === 3, `typing after a line break must keep it a line break: ${typed}`);
-	check(/<a:br[\s\S]*<a:t>beta Qgamma<\/a:t>/.test(typed), `Q must land inside the second line: ${typed}`);
+	await page.keyboard.type('Z');
+	const typed = await until(titleXml, (x) => x.includes('Z'));
+	check(typed.includes('<a:br') && typed.split('<a:p>').length === 4, `typing after a line break must keep it a line break: ${typed}`);
+	check(/<a:br[\s\S]*<a:t>beta Zgamma<\/a:t>/.test(typed), `Z must land inside the second line: ${typed}`);
 } finally {
 	await browser.close();
 	server.close();

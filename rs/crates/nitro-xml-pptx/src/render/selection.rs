@@ -52,6 +52,9 @@ pub fn shape_paragraph_run_lens(slide: &Slide, id: &str) -> Vec<Vec<usize>> {
                     .map(|r| {
                         if r.line_break {
                             0
+                        } else if r.is_field {
+                            // One code point in the flat text, whatever the cached or painted text.
+                            1
                         } else {
                             r.text.chars().count()
                         }
@@ -68,6 +71,8 @@ pub fn shape_paragraph_run_lens(slide: &Slide, id: &str) -> Vec<Vec<usize>> {
             } else {
                 let len = if seg.is_line_break {
                     0
+                } else if seg.field.is_some() {
+                    1
                 } else {
                     seg.text.chars().count()
                 };

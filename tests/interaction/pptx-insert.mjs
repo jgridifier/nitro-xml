@@ -80,6 +80,29 @@ try {
 	await page.getByRole('tab', { name: 'Insert', exact: true }).click();
 	const r = await slideRect();
 
+	// Catches #1047: armed placement routing letters into the existing title/subtitle.
+	const original = await slideXml();
+	const originalShapes = original.match(/<p:sp>[\s\S]*?<\/p:sp>/g) || [];
+	const unchanged = async (label) => {
+		const saved = await slideXml();
+		for (const shape of originalShapes) check(saved.includes(shape), `${label}: existing shape changed in saved slide1.xml`);
+		check(saved.includes('<a:t>Nitro XML</a:t>'), `${label}: saved slide-1 title changed`);
+	};
+	await page.getByRole('button', { name: 'Text Box', exact: true }).click();
+	await page.keyboard.type('Box', { delay: 30 });
+	await unchanged('typing before placement');
+	check((await slideXml()).split('<p:sp>').length === original.split('<p:sp>').length, 'letters unexpectedly placed a box');
+	await page.keyboard.press('Escape');
+	check(await page.evaluate(() => !document.querySelector('nitro-pptx').dataset.placing), 'Escape did not disarm placement');
+	await unchanged('cancelled placement');
+
+	// The original repro includes Space, the documented default-placement shortcut.
+	await page.getByRole('button', { name: 'Text Box', exact: true }).click();
+	await page.keyboard.type('Box text', { delay: 30 });
+	await until(async () => (await slideXml()).includes('txBox="1"'));
+	await unchanged('Space placement');
+	await shot('armed-text-box-typing.png');
+
 	// Text Box: drag a box, type straight away, no click in between.
 	await page.getByRole('button', { name: 'Text Box', exact: true }).click();
 	await page.mouse.move(r.x + 300, r.y + 120);

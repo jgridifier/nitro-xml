@@ -1130,7 +1130,11 @@ impl Handle {
             return self.docx_caret(arg);
         }
         if op == "docx-word-at" {
-            return crate::docx_word_nav::word_at_json(arg)
+            return crate::word_nav::word_at_json(arg)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)));
+        }
+        if op == "pptx-word-nav" {
+            return crate::word_nav::pptx_nav_json(arg)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)));
         }
         if op == "docx-sel-delete" {

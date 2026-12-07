@@ -788,6 +788,17 @@ export function attach(el) {
   // Saved pre-replace state for single-step undo restoration (#561).
   let preReplaceState = null;
 
+  // Word / paragraph targets come from the engine (UAX #29, shared with docx): code points in, code points out.
+  const mac = /mac|iphone|ipad|ipod/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "");
+  /** Ctrl (Option on macOS) held for a word / paragraph step. */
+  const wordMod = (e) => !e.metaKey && (e.ctrlKey ? !e.altKey : mac && e.altKey);
+  const wordTarget = async (c, k) => {
+    const r = await el.shellAction("pptx-word-nav", JSON.stringify({ text: shapeTextOf(c.shapeId), at: c.offset, k }));
+    return r && typeof r.o === "number" ? r.o : c.offset;
+  };
+
+  let wordChain = Promise.resolve();
+
   const wrapDoc = () => {
     const d = el.document;
     if (!d || d._nxpc) return;
@@ -850,6 +861,16 @@ export function attach(el) {
         }
       }
 
+      // Ctrl+Backspace / Ctrl+Delete (Option on macOS): one undo step, through the same range delete as a selection.
+      if (isDelete && !hasSelection && editing && caret && wordMod(ev)) {
+        const to = await wordTarget(caret, ev.key === "Backspace" ? "dl" : "dr");
+        const [lo, hi] = [Math.min(to, caret.offset), Math.max(to, caret.offset)];
+        preReplaceState = null;
+        if (lo === hi) return { handled: true };
+        const dr = await el.shellAction("pptx-sel-delete", `${caret.shapeId}:${lo}:${hi}`);
+        if (dr && dr.k) setFromK(dr.k);
+        return { handled: true, k: dr && dr.k };
+      }
       if (hasSelection && (isDelete || isEnter)) {
         const arg = selArg();
         if (arg) {
@@ -910,51 +931,59 @@ export function attach(el) {
     // arrows fall through to the wasm nudge instead. Shift+Arrow is always a
     // text-selection gesture, so it moves the caret (and enters text edit) even
     // from a single-click selection.
-    if (!caret || e.metaKey || e.altKey) return;
-    const isArrow = e.key === "ArrowLeft" || e.key === "ArrowRight";
+    const word = wordMod(e) && e.key.startsWith("Arrow");
+    if (!caret || e.metaKey || (e.altKey && !word)) return;
+    const vert = word && (e.key === "ArrowUp" || e.key === "ArrowDown"); // paragraph steps
+    const isArrow = e.key === "ArrowLeft" || e.key === "ArrowRight" || vert;
     const isHomeEnd = e.key === "Home" || e.key === "End";
     if (!isArrow && !isHomeEnd) return;
-    if (e.ctrlKey && isArrow) return; // word movement is not handled here
     if (isArrow && !editing && !e.shiftKey) return;
     if (isArrow && e.shiftKey) setEditing(true);
 
     e.preventDefault();
     e.stopImmediatePropagation(); // prevent slide navigation via editorKey
 
-    const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
-    let newOff;
-    if (isArrow) {
-      if (hasSel && !e.shiftKey) {
-        // Plain Left/Right collapses to the selection edge without moving further.
-        const lo = Math.min(anchor.offset, caret.offset);
-        const hi = Math.max(anchor.offset, caret.offset);
-        newOff = e.key === "ArrowLeft" ? lo : hi;
+    const move = async () => {
+      const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
+      let newOff;
+      if (word && isArrow) {
+        newOff = await wordTarget(caret, vert ? (e.key === "ArrowUp" ? "pu" : "pd") : (e.key === "ArrowLeft" ? "wl" : "wr"));
+      } else if (isArrow) {
+        if (hasSel && !e.shiftKey) {
+          // Plain Left/Right collapses to the selection edge without moving further.
+          const lo = Math.min(anchor.offset, caret.offset);
+          const hi = Math.max(anchor.offset, caret.offset);
+          newOff = e.key === "ArrowLeft" ? lo : hi;
+        } else {
+          const len = cpLen(shapeTextOf(caret.shapeId));
+          newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
+        }
       } else {
-        const len = cpLen(shapeTextOf(caret.shapeId));
-        newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
+        newOff = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey);
       }
-    } else {
-      newOff = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey);
-    }
 
-    if (e.shiftKey) {
-      // Shift+nav: extend selection
-      if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
-      if (newOff !== caret.offset) {
-        caret = { shapeId: caret.shapeId, offset: newOff };
-        void syncModel(caret);
-        updateSel(); drawHighlights(); place(true);
+      if (e.shiftKey) {
+        // Shift+nav: extend selection
+        if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
+        if (newOff !== caret.offset) {
+          caret = { shapeId: caret.shapeId, offset: newOff };
+          void syncModel(caret);
+          updateSel(); drawHighlights(); place(true);
+        }
+      } else {
+        // Plain nav: move caret, clear selection
+        const hadSel = !!anchor;
+        if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
+        if (newOff !== caret.offset || hadSel) {
+          caret = { shapeId: caret.shapeId, offset: newOff };
+          void syncModel(caret);
+          place(true);
+        }
       }
-    } else {
-      // Plain nav: move caret, clear selection
-      const hadSel = !!anchor;
-      if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
-      if (newOff !== caret.offset || hadSel) {
-        caret = { shapeId: caret.shapeId, offset: newOff };
-        void syncModel(caret);
-        place(true);
-      }
-    }
+    };
+    // Word steps ask the engine, so they queue behind each other and finish in key order.
+    if (word) wordChain = wordChain.then(move).catch((err) => el._fail && el._fail(err));
+    else void move();
   }, true);
 
   // A fresh, still empty Insert > Text Box is taken back out when the user clicks elsewhere.

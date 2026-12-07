@@ -290,15 +290,24 @@ impl PrintSession {
                 return self.flush_discovered(measures, intern);
             }
         }
+        if !self.discovered.is_empty() {
+            if let Some(session) = self.layout_session.as_mut() {
+                // Past the first miss this pass only collects probes; its pages are never shown.
+                session.discard_committed_blocks();
+            }
+        }
 
         // Pages committed before this pass's first miss used only measured widths, so they are
         // final; anything laid out after a miss used stand-in widths and is never shown.
         if self.discovered.is_empty() {
+            // Without floats the layout is final once committed, so the pages move here instead of being
+            // copied (the float pass at the end is the only reader of pages already shown).
+            let release = !self.has_floats;
             let (fresh, notes) = self
                 .layout_session
-                .as_ref()
+                .as_mut()
                 .expect("layout session")
-                .committed_since(self.result.pages.len());
+                .committed_since(self.result.pages.len(), release);
             self.result.pages.extend(fresh);
             self.merge_notes(&notes);
             if !self.result.pages.is_empty() {
@@ -313,12 +322,19 @@ impl PrintSession {
             if !self.discovered.is_empty() {
                 return self.flush_discovered(measures, intern);
             }
-            if let Some(result) = self
-                .layout_session
-                .as_mut()
-                .and_then(|session| session.take_result())
-            {
-                self.result = result;
+            if let Some(mut session) = self.layout_session.take() {
+                if self.has_floats {
+                    if let Some(result) = session.take_result() {
+                        self.result = result;
+                    }
+                } else {
+                    // The pages shown so far are final; only the notes and any pages not yet committed remain.
+                    let (rest, _) = session.committed_since(self.result.pages.len(), true);
+                    self.result.pages.extend(rest);
+                    if let Some(result) = session.take_result() {
+                        self.merge_notes(&result.approximations);
+                    }
+                }
             }
             self.layout_session = None;
             if self.truncated_by_block_cap && self.result.pages.len() > 1 {
@@ -887,6 +903,8 @@ mod incremental_layout_tests {
         rounds: usize,
         /// Page count after each frame (valid pages only), for count-up checks.
         counts: Vec<usize>,
+        /// Each page as it first appeared in `session.result`.
+        shown: Vec<serde_json::Value>,
     }
 
     /// One `tick_measure` per frame, like the WASM `process_frame` loop, until `stop` is true.
@@ -897,12 +915,17 @@ mod incremental_layout_tests {
             frames: 0,
             rounds: 0,
             counts: Vec::new(),
+            shown: Vec::new(),
         };
         while !stop(session) {
             out.frames += 1;
             assert!(out.frames < 20_000, "layout did not settle");
             session.tick_measure(&mut measures, &mut intern);
             out.counts.push(session.result.pages.len());
+            // The first look at each page, as a host that paints pages the moment they appear would have it.
+            for page in session.result.pages.iter().skip(out.shown.len()) {
+                out.shown.push(serde_json::to_value(page).unwrap());
+            }
             if answer_probes(&mut measures, &intern) > 0 {
                 out.rounds += 1;
             }
@@ -984,6 +1007,18 @@ mod incremental_layout_tests {
                 serde_json::to_value(&eager.pages).unwrap(),
                 "{name}: pages differ from the eager layout"
             );
+            if !session.has_floats {
+                // Catches: a page handed out while layout was still running changing before the end of it
+                // (a continuous section carrying on in the last page of the one before), which a host that
+                // paints each page once, as it appears, would leave stale on screen.
+                for (i, shown) in run.shown.iter().enumerate() {
+                    assert_eq!(
+                        shown,
+                        &serde_json::to_value(&eager.pages[i]).unwrap(),
+                        "{name}: page {i} changed after it was first handed out"
+                    );
+                }
+            }
             checked += 1;
         }
         assert!(checked >= 30, "only {checked} fixtures checked");

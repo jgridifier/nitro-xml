@@ -56,7 +56,8 @@ pub fn paint_print_layout<I: StringIntern>(
 }
 
 /// Paint pages `paint.from..paint.to` of `result`. Appending keeps what earlier frames put in the
-/// DOM (node ids continue from `append.next_id`), so a growing document costs O(new pages) a frame.
+/// DOM (node ids continue from `append.next_id`) and the commands still pending in `buf`, so a growing
+/// document costs O(new pages) a frame.
 /// Returns the page stack to append to next.
 pub fn paint_print_pages<I: StringIntern>(
     buf: &mut CommandBuffer,
@@ -65,7 +66,10 @@ pub fn paint_print_pages<I: StringIntern>(
     options: &PrintLayoutOptions<'_>,
     paint: PagePaint,
 ) -> PageStack {
-    buf.begin();
+    // An append extends whatever an earlier frame left pending, so it must not clear the buffer.
+    if paint.append.is_none() {
+        buf.begin();
+    }
     let to = paint.to.min(result.pages.len());
     let from = paint.from.min(to);
     let (mut dom, container) = match paint.append {
@@ -793,5 +797,188 @@ mod tests {
         assert!(intern.0.iter().any(|s| s == "line-through"));
         assert!(intern.0.iter().any(|s| s == "text-decoration-style"));
         assert!(intern.0.iter().any(|s| s == "double"));
+    }
+    #[test]
+    fn appended_page_slices_paint_the_same_as_one_pass() {
+        // Catches: a long document painted in page slices diverging from one whole paint (node ids restarting, or the
+        // footer's page number taken from the slice instead of the document), which no short corpus file exercises.
+        let page = |i: usize| LayoutPageBox {
+            index: i,
+            section_index: 0,
+            section_indices: None,
+            page_in_section: i,
+            width_px: 100.0,
+            height_px: 100.0,
+            margin_top_px: 10.0,
+            margin_right_px: 10.0,
+            margin_bottom_px: 10.0,
+            margin_left_px: 10.0,
+            columns: vec![crate::layout::LayoutColumnBox {
+                x_px: 0.0,
+                width_px: 80.0,
+                blocks: vec![json!({
+                    "kind": "paragraph", "blockId": format!("p{i}"), "yPx": 0.0, "heightPx": 20.0,
+                    "lines": [{ "yPx": 0.0, "heightPx": 20.0, "sourceStart": 0, "sourceEnd": 2,
+                        "fragments": [{ "text": format!("T{i}"), "xPx": 1.0, "widthPx": 12.0, "runIndex": 0 }] }]
+                })],
+                section_index: None,
+                start_y_px: None,
+                end_y_px: None,
+                separator: None,
+            }],
+            column_separator: None,
+            floats: None,
+            footnotes: None,
+        };
+        let result = LayoutResult {
+            pages: (0..20).map(page).collect(),
+            approximations: Vec::new(),
+        };
+        let model = crate::body::DocumentModel {
+            format: "docx".into(),
+            blocks: Vec::new(),
+            page: json!({}),
+            warnings: Vec::new(),
+            paragraph_styles: None,
+            character_styles: None,
+            table_styles: None,
+            numbering_catalog: None,
+            theme: None,
+            sections: Some(vec![json!({
+                "footers": { "default": { "blocks": [{ "type": "paragraph",
+                    "runs": [{ "text": "x", "field": { "instr": "PAGE" } }] }] } }
+            })]),
+            footnotes: None,
+            endnotes: None,
+            footnote_num_fmt: None,
+            endnote_num_fmt: None,
+            even_and_odd_headers: false,
+            auto_hyphenation: false,
+            comments: None,
+            track_changes: None,
+            track_formatting: None,
+            track_moves: None,
+            media_part_names: Vec::new(),
+            source_document_xml: None,
+        };
+        let (lines, borders, suppressed) = (Vec::new(), Vec::new(), HashSet::new());
+        let (urls, charts, palettes, svg) = (
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
+        let bars = HashMap::new();
+        let options = PrintLayoutOptions {
+            line_numbers: &lines,
+            page_borders: &borders,
+            suppressed_line_number_paragraphs: &suppressed,
+            picture_urls: &urls,
+            chart_spaces: &charts,
+            chart_color_palettes: &palettes,
+            model: Some(&model),
+            review_mode: ReviewDisplayMode::All,
+            change_bars: &bars,
+            now: PrintNow::default(),
+            page_color: None,
+            zoom: 1.0,
+            current_page: Some(0),
+            chart_svg_cache: &svg,
+        };
+        let mut whole = CommandBuffer::new();
+        let mut intern = Rec(Vec::new());
+        paint_print_layout(&mut whole, &mut intern, &result, &options);
+        let whole = whole.take();
+
+        let mut buf = CommandBuffer::new();
+        let mut first = |from, to, append| {
+            let stack = paint_print_pages(
+                &mut buf,
+                &mut intern,
+                &result,
+                &options,
+                PagePaint { from, to, append },
+            );
+            (stack, buf.take())
+        };
+        let (stack, head) = first(0, 8, None);
+        let (stack, mid) = first(8, 14, Some(stack));
+        let (_, tail) = first(14, 20, Some(stack));
+        let sliced: Vec<u8> = [head, mid, tail].concat();
+
+        // The DOM the commands build, ids dropped: tag, attributes, styles, text, children in creation order.
+        fn dom(bytes: &[u8], strings: &[String]) -> String {
+            use std::collections::BTreeMap;
+            #[derive(Default)]
+            struct Node {
+                tag: String,
+                attrs: BTreeMap<String, String>,
+                text: String,
+                kids: Vec<u32>,
+            }
+            let u32_at = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
+            let str_at = |i: usize| strings[u32_at(i) as usize].clone();
+            let mut nodes: BTreeMap<u32, Node> = BTreeMap::new();
+            let mut roots = Vec::new();
+            let mut i = 0;
+            while i < bytes.len() {
+                match bytes[i] {
+                    5 => {
+                        let (id, parent) = (u32_at(i + 1), u32_at(i + 9));
+                        let tag = str_at(i + 5);
+                        nodes.insert(
+                            id,
+                            Node {
+                                tag,
+                                ..Node::default()
+                            },
+                        );
+                        match nodes.get_mut(&parent) {
+                            Some(p) => p.kids.push(id),
+                            None => roots.push(id),
+                        }
+                        i += 13;
+                    }
+                    6 | 9 => {
+                        let key = format!("{}{}", bytes[i], str_at(i + 5));
+                        let val = str_at(i + 9);
+                        nodes
+                            .get_mut(&u32_at(i + 1))
+                            .unwrap()
+                            .attrs
+                            .insert(key, val);
+                        i += 13;
+                    }
+                    8 => {
+                        let text = str_at(i + 5);
+                        nodes.get_mut(&u32_at(i + 1)).unwrap().text = text;
+                        i += 9;
+                    }
+                    op => panic!("unexpected opcode {op}"),
+                }
+            }
+            fn walk(nodes: &BTreeMap<u32, Node>, id: u32, out: &mut String) {
+                let n = &nodes[&id];
+                out.push_str(&format!("<{} {:?} {:?}>", n.tag, n.attrs, n.text));
+                for k in &n.kids {
+                    walk(nodes, *k, out);
+                }
+                out.push_str("</>");
+            }
+            let mut out = String::new();
+            for r in roots {
+                walk(&nodes, r, &mut out);
+            }
+            out
+        }
+        let (whole_dom, sliced_dom) = (dom(&whole, &intern.0), dom(&sliced, &intern.0));
+        assert!(
+            whole_dom.contains("20"),
+            "the last page's footer number is missing"
+        );
+        assert!(
+            whole_dom == sliced_dom,
+            "sliced paint builds a different DOM than the whole paint"
+        );
     }
 }

@@ -786,7 +786,6 @@ fn print_now() -> PrintNow {
 }
 
 pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
-    handle.frame_append = false;
     let events: Vec<Event> = handle.events.pending_snapshot();
     if let Some(ref mut docx) = handle.docx {
         docx.process_events(&events, &handle.strings);
@@ -832,11 +831,12 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
 
     if !layout_ready || !paint_ready {
         handle.commands.begin();
+        handle.frame_append = false;
         return;
     }
 
+    // Nothing new to paint: commands an earlier pass left pending stay for the next take.
     if handle.docx.as_ref().is_some_and(|d| d.skip_paint()) {
-        handle.commands.begin();
         return;
     }
 
@@ -852,7 +852,14 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
                 new_warnings.push(w.clone());
             }
         }
-        handle.frame_append = docx.paint(&mut handle.strings, &mut handle.commands);
+        let pending = !handle.commands.is_empty();
+        let appended = docx.paint(&mut handle.strings, &mut handle.commands);
+        // Appended to commands still pending: the frame is as much an append as the pending part was.
+        handle.frame_append = if pending && appended {
+            handle.frame_append
+        } else {
+            appended
+        };
     }
     if let Some((tabs, idx)) = tabs {
         handle.shell.set_tabs(tabs, idx);

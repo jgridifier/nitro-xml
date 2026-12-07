@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
-## 0.4.0 — 2026-12-06
+## 0.4.0 — 2026-12-07
 
 **0.3.0 was tagged (Dec 3, `v0.3.0`) but never published to npm, crates.io or PyPI, and has no
 GitHub Release. 0.4.0 is the first release that carries the changes below and the 0.3.0 notes
@@ -20,13 +20,14 @@ Added since the `v0.3.0` tag (merged PR titles, grouped):
   (Sort, Filter, Insert Chart); Show Formulas, gridline colour, saved zoom and headings option;
   Insert/Delete Cells that move conditional formats and data validations; undo of Delete Sheet
   restores charts and drawings; the formula bar is reserved from first paint.
-- **Word**: comments (view, add, reply, resolve, delete in a pane); Review tab with tracked-change
+- **Word**: paste is one engine command, not one key per character; comments (view, add, reply, resolve, delete in a pane); Review tab with tracked-change
   markup, Accept/Reject and a revision host API; editable tables (cell caret, navigation, edits);
   Styles gallery driven by the engine; word count and Word Count dialog; spelling squiggles,
   suggestions and a host hook; page-1-first open for long documents; edit view refreshes
   paragraph by paragraph instead of saving and reopening the package (#557).
 - **PowerPoint**: Slide Show (F5 / Shift+F5, Slide Show ribbon tab, `startSlideShow` and
   `endSlideShow`, `nitro-slideshow`), now playing the file's transitions and build animations;
+  Presenter View (popup with notes, next slide and timer, with an in-page fallback);
   speaker notes pane and notes writer; Insert > Shape preset gallery; live move, resize and rotate
   preview with marquee selection; PowerPoint selection and text-edit model; slide rail with live
   thumbnails, drag-reorder and keyboard navigation; true zoom percent and Fit to Window; Format

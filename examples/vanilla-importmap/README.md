@@ -21,9 +21,9 @@ Replace the relative paths in the `<script type="importmap">` with CDN URLs
 <script type="importmap">
 {
   "imports": {
-    "nitro-xml": "https://unpkg.com/nitro-xml@0.3.0/index.js",
-    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.3.0/loader/index.js",
-    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.3.0/styles/xlsx-grid-css.js"
+    "nitro-xml": "https://unpkg.com/nitro-xml@0.4.0/index.js",
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.4.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.4.0/styles/xlsx-grid-css.js"
   }
 }
 </script>

@@ -24,6 +24,8 @@ const STYLE =
   // The slide stage shows a frame while the text-input proxy holds keyboard focus (never after a click).
   ".v[data-nxkb]::after{content:'';position:absolute;inset:0;z-index:7;pointer-events:none;box-shadow:inset 0 0 0 2px var(--nx-focus,var(--acc,#0f6cbd)),inset 0 0 0 3px rgba(255,255,255,.65)}";
 
+import { keyQueue } from "./pptx-keys.js";
+
 export function attach(el) {
   if (el._nxpc) return;
   const sr = el.shadowRoot;
@@ -754,7 +756,8 @@ export function attach(el) {
     const inner = async (ev, mac) => {
       const hasSelection = anchor && caret && anchor.shapeId === caret.shapeId &&
         anchor.offset !== caret.offset;
-      const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.length === 1;
+      // A multi-character key is a run of plain characters the key queue folded together (pptx-keys.js).
+      const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key.length === 1 || ev.run === true);
       const isDelete = ev.key === "Backspace" || ev.key === "Delete";
       const isEnter = ev.key === "Enter";
       // Delete / Backspace on a selected shape (not text editing) remove the shape, as the ribbon Delete does.
@@ -838,12 +841,11 @@ export function attach(el) {
     };
     // Serialize keys: the selection-replace path awaits the worker before it clears the selection, so a
     // second keystroke arriving in that window used to replace the already-replaced text and drop characters.
-    let keyChain = Promise.resolve();
-    d.editorKey = (ev, mac) => {
-      const run = keyChain.then(() => inner(ev, mac));
-      keyChain = run.catch(() => {});
-      return run;
-    };
+    // The queue also folds characters (and arrow nudges) that pile up behind a slow commit into one send.
+    const kq = keyQueue(el, inner, () => anchor && caret && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset,
+      () => !editing && !!sr.querySelector(".pptx-sel"));
+    el._nxPptxKeys = kq;
+    d.editorKey = (ev, mac) => kq.key(ev, mac);
   };
 
   listen(v, "keydown", (e) => {
@@ -879,40 +881,45 @@ export function attach(el) {
     e.preventDefault();
     e.stopImmediatePropagation(); // prevent slide navigation via editorKey
 
-    const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
-    let newOff;
-    if (isArrow) {
-      if (hasSel && !e.shiftKey) {
-        // Plain Left/Right collapses to the selection edge without moving further.
-        const lo = Math.min(anchor.offset, caret.offset);
-        const hi = Math.max(anchor.offset, caret.offset);
-        newOff = e.key === "ArrowLeft" ? lo : hi;
+    // Typed characters still on their way to the engine move the caret when they land: move after them.
+    const move = () => {
+      if (!caret) return;
+      const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
+      let newOff;
+      if (isArrow) {
+        if (hasSel && !e.shiftKey) {
+          // Plain Left/Right collapses to the selection edge without moving further.
+          const lo = Math.min(anchor.offset, caret.offset);
+          const hi = Math.max(anchor.offset, caret.offset);
+          newOff = e.key === "ArrowLeft" ? lo : hi;
+        } else {
+          const len = cpLen(shapeTextOf(caret.shapeId));
+          newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
+        }
       } else {
-        const len = cpLen(shapeTextOf(caret.shapeId));
-        newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
+        newOff = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey);
       }
-    } else {
-      newOff = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey);
-    }
 
-    if (e.shiftKey) {
-      // Shift+nav: extend selection
-      if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
-      if (newOff !== caret.offset) {
-        caret = { shapeId: caret.shapeId, offset: newOff };
-        void syncModel(caret);
-        updateSel(); drawHighlights(); place(true);
+      if (e.shiftKey) {
+        // Shift+nav: extend selection
+        if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
+        if (newOff !== caret.offset) {
+          caret = { shapeId: caret.shapeId, offset: newOff };
+          void syncModel(caret);
+          updateSel(); drawHighlights(); place(true);
+        }
+      } else {
+        // Plain nav: move caret, clear selection
+        const hadSel = !!anchor;
+        if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
+        if (newOff !== caret.offset || hadSel) {
+          caret = { shapeId: caret.shapeId, offset: newOff };
+          void syncModel(caret);
+          place(true);
+        }
       }
-    } else {
-      // Plain nav: move caret, clear selection
-      const hadSel = !!anchor;
-      if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
-      if (newOff !== caret.offset || hadSel) {
-        caret = { shapeId: caret.shapeId, offset: newOff };
-        void syncModel(caret);
-        place(true);
-      }
-    }
+    };
+    if (el._nxPptxKeys) el._nxPptxKeys.after(move); else move();
   }, true);
 
   // A fresh, still empty Insert > Text Box is taken back out when the user clicks elsewhere.
@@ -926,7 +933,11 @@ export function attach(el) {
 
   // ---- Observers ----
 
-  const mo = new MutationObserver(() => { updateSel(); place(true); drawHighlights(); });
+  // One pass per frame, however many DOM patches the paint made (it ran once per patch, ~11 times per keystroke).
+  // The patch lands in a worker-message task, so this frame callback runs before the paint that shows it.
+  let moRaf = 0;
+  const settle = () => { moRaf = 0; updateSel(); place(true); drawHighlights(); };
+  const mo = new MutationObserver(() => { moRaf ||= requestAnimationFrame(settle); });
   mo.observe(dom, { childList: true, subtree: true });
   listen(dom, "scroll", () => { place(true); drawHighlights(); }, { passive: true });
   const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => { place(true); drawHighlights(); }) : null;
@@ -1046,7 +1057,7 @@ export function attach(el) {
 
   el._detachPptxCaret = () => {
     el._detachSpell && el._detachSpell();
-    listeners.abort(); mo.disconnect(); resize?.disconnect();
+    listeners.abort(); mo.disconnect(); cancelAnimationFrame(moRaf); resize?.disconnect();
     st.remove(); bar.remove(); hl.remove();
     el.shellAction = originalAction;
     el._nxpc = 0; el._nxPptxSel = null; el._nxPptxSelectRange = null; el._nxPptxInserted = null;

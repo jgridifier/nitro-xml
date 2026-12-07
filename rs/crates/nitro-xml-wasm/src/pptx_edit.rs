@@ -753,6 +753,27 @@ impl PptxState {
         alt: bool,
     ) -> Result<bool, String> {
         if !meta && !alt && key.starts_with("Arrow") {
+            // `ArrowRight*3`: the loader folds arrow presses that piled up behind a slow commit into one key.
+            // Each press is still its own edit (own undo step), exactly as if the keys had arrived one by one.
+            let (key, reps) = match key.split_once('*') {
+                None => (key, 1),
+                Some((k, n)) => match n.parse::<usize>() {
+                    Ok(n) if n > 1 => (k, n),
+                    _ => return Ok(false),
+                },
+            };
+            if reps > 1 {
+                // The view is not rebuilt between presses, so press `i` is aimed `i` nudges from where it stands.
+                for i in 1..=reps {
+                    let Some(specs) = self.nudge_by(key, ctrl, i) else {
+                        return Ok(false);
+                    };
+                    for spec in &specs {
+                        self.apply_raw_edit(spec)?;
+                    }
+                }
+                return Ok(true);
+            }
             let Some(specs) = self.nudge(key, ctrl) else {
                 // Nothing to nudge: Left/Right keep turning slides.
                 let step: isize = match key {
@@ -775,7 +796,13 @@ impl PptxState {
         // wrapper already treats it as typing, but `edit_plain` drops it, so pasting two
         // paragraphs used to concatenate them — and undo them one character at a time.
         let is_enter = key == "Enter";
-        if ctrl || meta || alt || (!is_text_key(key) && !is_enter) {
+        // The loader folds characters typed while an earlier key is still in flight into one `text:` key (a name
+        // no real key has); it lands exactly as the same characters typed one by one: one undo run, the caret
+        // after the last of them.
+        let run = key
+            .strip_prefix("text:")
+            .filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()));
+        if ctrl || meta || alt || (!is_text_key(key) && !is_enter && run.is_none()) {
             return Ok(false);
         }
         self.ensure_shape_target();
@@ -812,9 +839,9 @@ impl PptxState {
             .nth(caret_cp)
             .map(|(i, _)| i)
             .unwrap_or(text.len());
-        let (kind, next) = if is_enter {
+        let (kind, next) = if is_enter || run.is_some() {
             let mut s = text.clone();
-            s.insert(byte_off, '\n');
+            s.insert_str(byte_off, run.unwrap_or("\n"));
             ("ins", s)
         } else {
             let Some(next) = edit_plain(&text, byte_off, key) else {
@@ -832,6 +859,7 @@ impl PptxState {
         let new_cp = match key {
             "Backspace" => caret_cp.saturating_sub(1),
             "Delete" => caret_cp.min(next.chars().count()),
+            _ if run.is_some() => caret_cp + run.map_or(0, |t| t.chars().count()),
             _ => caret_cp + 1,
         };
         // Consecutive typing / deleting in the same shape at the adjacent caret folds
@@ -1696,6 +1724,52 @@ mod tests {
             Some("Nitro XMLRo")
         );
         assert_eq!(done_len(&state), 1);
+    }
+
+    #[test]
+    fn catches_coalesced_run_key_splitting_the_undo_run_or_misplacing_the_caret() {
+        // Catches: the loader's folded `text:` key (characters typed while a key is in flight) becoming a second
+        // undo step, leaving the caret one code point after the run, or a typed word such as "Home" being
+        // read as the Home key (or the reverse).
+        let (mut state, shape_id) = deck_state();
+        type_str(&mut state, &["R"]);
+        type_str(&mut state, &["text:ab\u{e9}", "c"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XMLRab\u{e9}c")
+        );
+        assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(14));
+        assert_eq!(done_len(&state), 1);
+        assert!(!state.type_key("Home", false, false, false).expect("Home"));
+    }
+
+    #[test]
+    fn catches_folded_nudge_key_not_matching_the_same_presses_one_by_one() {
+        // Catches: `ArrowRight*3` aiming all three edits from the same unrefreshed view (one nudge in total), or
+        // recording fewer undo steps than three single presses (one Ctrl+Z must still revert one nudge).
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("deck.pptx"));
+        let (mut folded, id) = deck_state();
+        let (mut single, _) = deck_state();
+        let x_of = |st: &mut PptxState| {
+            let slide = st.pres.slide(0).expect("slide");
+            slide.elements.iter().find(|e| e.id == id).expect("shape").x
+        };
+        let x0 = x_of(&mut folded);
+        assert!(folded
+            .type_key("ArrowRight*3", false, false, false)
+            .expect("folded"));
+        folded.refresh_view(&bytes).expect("refresh");
+        for _ in 0..3 {
+            assert!(single
+                .type_key("ArrowRight", false, false, false)
+                .expect("single"));
+            single.refresh_view(&bytes).expect("refresh");
+        }
+        let (a, b) = (x_of(&mut folded), x_of(&mut single));
+        assert_eq!(a, b);
+        assert!((a - (x0 + 24.0)).abs() < 0.01, "moved {} px", a - x0);
+        assert_eq!(done_len(&folded), done_len(&single));
     }
 
     #[test]

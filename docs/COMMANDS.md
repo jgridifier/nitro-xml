@@ -182,6 +182,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | chart.type-line | Change to Line Chart | — | no |
 | chart.type-pie | Change to Pie Chart | — | no |
 | data.filter | Filter | — | no |
+| data.filter-cell-value | Filter by Selected Cell's Value | — | no |
 | data.filter-clear | Clear | — | no |
 | data.filter-reapply | Reapply | — | no |
 | data.sort-asc | Sort A to Z | — | no |

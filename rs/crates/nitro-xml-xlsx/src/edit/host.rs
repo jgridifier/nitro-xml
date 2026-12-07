@@ -263,12 +263,6 @@ impl XlsxHost {
         self.defer_stale = on;
     }
 
-    /// Edits wait for their stale marks (see [`Self::set_defer_stale`]): the file must say its
-    /// formula values are not current even though no cell is marked yet.
-    pub fn stale_marks_pending(&self) -> bool {
-        self.stale_deferred
-    }
-
     /// After undo or redo: history snapshots of edits taken while marking was deferred hold no
     /// marks, so what the restore brought back is rescanned.
     pub fn restale_after_restore(&mut self) {

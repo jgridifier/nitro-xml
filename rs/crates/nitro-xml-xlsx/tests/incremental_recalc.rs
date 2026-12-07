@@ -315,3 +315,74 @@ fn incremental_recalculation_equals_full_recalculation_after_random_edits() {
         run(seed, true);
     }
 }
+
+fn value_at(host: &XlsxHost, row: u32, col: u32) -> Value {
+    formula_cells_json(host)
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|cell| cell["sheet"] == 0 && cell["row"] == row && cell["col"] == col)
+        .expect("the formula cell")["v"]
+        .clone()
+}
+
+fn finish_build(s: &mut EditorSession) {
+    while matches!(
+        s.warm_calc(Duration::from_millis(5)),
+        WarmProgress::Working(_)
+    ) {}
+}
+
+#[test]
+fn a_save_during_the_build_writes_calculated_values() {
+    // Catches: a save made while the engine is still being built writing the dependents of the
+    // edits taken meanwhile with their old cached values, which a reader that does not recalculate
+    // (a viewer, pandas, a diff of the XML) takes for the truth.
+    let book = build();
+    let mut s = EditorSession::open(&book).expect("open");
+    let _ = s.warm_calc(Duration::ZERO);
+    set(&mut s, 0, 3, C0, "500");
+    set(&mut s, 0, 7, C0, "250");
+    assert!(
+        s.calc_pending(),
+        "the edits must have been taken during the build"
+    );
+    let saved = s.save_settled(&book).expect("save");
+    // The host alone, not a session: opening a session fills in cached values that are missing,
+    // which would hide a save that wrote none.
+    let reopened = XlsxHost::open(&saved).expect("reopen");
+    // Sheet 0 only: the writer keeps the original XML of a sheet no edit touched, so the cached
+    // values of S2 (which read S1) are the file's old ones with or without the build.
+    let on_edited_sheet = |values: Vec<Value>| -> Vec<Value> {
+        values
+            .into_iter()
+            .filter(|cell| cell["sheet"] == 0)
+            .collect()
+    };
+    assert_eq!(
+        on_edited_sheet(without_rand(formula_cells_json(&reopened))),
+        on_edited_sheet(without_rand(full_values(s.host()))),
+        "cached values in the saved file differ from a full recalculation"
+    );
+}
+
+#[test]
+fn a_formula_typed_during_the_build_shows_its_result_when_it_reads_only_plain_values() {
+    // Catches: a new formula showing its previous result for the whole build when everything it
+    // reads is already known, or showing a result worked out from values a queued edit is about
+    // to change.
+    let mut s = EditorSession::open(&build()).expect("open");
+    let _ = s.warm_calc(Duration::ZERO);
+    let free = C0 + 7;
+    // AE3 holds 3 and no queued edit touched it: the result is known at once.
+    set(&mut s, 0, 20, free, "=AE3*2");
+    assert!(s.calc_pending());
+    assert_eq!(value_at(s.host(), 20, free), json!(6));
+    // AE5 is being changed by a queued edit: the formula waits for the build.
+    set(&mut s, 0, 4, C0, "100");
+    set(&mut s, 0, 21, free, "=AE5*2");
+    assert_ne!(value_at(s.host(), 21, free), json!(200));
+    finish_build(&mut s);
+    assert_eq!(value_at(s.host(), 21, free), json!(200));
+    assert_eq!(value_at(s.host(), 20, free), json!(6));
+}

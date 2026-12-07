@@ -3857,6 +3857,53 @@ pub fn load_calc_engine(bytes: &[u8]) -> Result<CalcEngine, String> {
 static REGEX: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Regex>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
+/// The value a formula would have, worked out from the constants it reads and nothing else, for
+/// when the engine that would calculate it is still being built. `None` when it cannot be known
+/// that way: the formula does not parse, is volatile, calls a function the engine lacks, builds its
+/// references at run time, spills, or reads a cell `constants` refuses (it returns the cells of an
+/// area, or `None` when any of them is not a plain host value).
+pub(crate) fn lone_formula_value(
+    seed: impl Fn() -> CalcBookSeed,
+    sheet: u32,
+    cell: &crate::model::DumpCell,
+    mut constants: impl FnMut(u32, &CellRange) -> Option<Vec<crate::model::DumpCell>>,
+) -> Option<DumpCellValue> {
+    let mut probe = CalcEngine::from_book(seed());
+    probe.seed_cell(sheet, cell);
+    // Trusting what is stored lets `prepare` build the graph without calculating anything.
+    probe.finish_seeding(true);
+    probe.prepare(None);
+    let id = *probe.by_cell.get(&(sheet, cell.row, cell.col))?;
+    let node = &probe.nodes[id as usize];
+    if !node.parsed
+        || node.volatile
+        || node.unsupported
+        || node.has_call
+        || !node.dynamic_deps.is_empty()
+        || node.array_range.is_some()
+    {
+        return None;
+    }
+    let areas = node.deps.clone();
+    let mut engine = CalcEngine::from_book(seed());
+    engine.seed_cell(sheet, cell);
+    for area in &areas {
+        for seeded in constants(area.sheet, &area.range)? {
+            engine.seed_cell(area.sheet, &seeded);
+        }
+    }
+    engine.finish_seeding(false);
+    engine.recalculate_all();
+    let id = *engine.by_cell.get(&(sheet, cell.row, cell.col))?;
+    let node = &engine.nodes[id as usize];
+    if node.spill.is_some() || node.blocked_spill.is_some() {
+        return None;
+    }
+    Some(scalar_to_dump(
+        &engine.cell_scalar(sheet, cell.row, cell.col),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

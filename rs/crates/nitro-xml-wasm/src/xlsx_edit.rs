@@ -576,9 +576,9 @@ impl XlsxState {
         nitro_xml_xlsx::editor::formula_bar_html(&view)
     }
 
-    pub fn save_bytes(&self, original: &[u8]) -> Result<Vec<u8>, String> {
-        match &self.edit {
-            Some(edit) => edit.save(original),
+    pub fn save_bytes(&mut self, original: &[u8]) -> Result<Vec<u8>, String> {
+        match &mut self.edit {
+            Some(edit) => edit.save_settled(original),
             None => Ok(original.to_vec()),
         }
     }

@@ -11,7 +11,8 @@ use serde_json::{json, Value};
 
 use crate::edit::host::XlsxHost;
 use crate::formula::{
-    CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell, CellPos,
+    lone_formula_value, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell,
+    CellPos,
 };
 use crate::model::{DumpCell, DumpCellValue};
 
@@ -36,6 +37,9 @@ pub enum CalcHint {
         to: String,
     },
 }
+
+/// The most cells a formula typed during the build may read for its result to be worked out alone.
+const LONE_MAX_CELLS: u64 = 4096;
 
 /// Apply, undo, or redo of one history step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -226,15 +230,73 @@ impl SessionCalculator {
     /// the build is done ([`Self::take_pending`]); until then the host holds the new values and
     /// the formulas that read them hold their old ones. Returns false when the step cannot be
     /// deferred (it touches more cells than can be listed): the caller recalculates as usual.
-    pub fn defer_step(&mut self, step: &EditorStep) -> bool {
+    pub fn defer_step(&mut self, step: &EditorStep) -> Option<Vec<CellPos>> {
         if self.warming.is_none() || step.structural {
-            return false;
+            return None;
         }
-        let Some(cells) = touched_cells(step) else {
-            return false;
-        };
-        self.pending.extend(cells);
-        true
+        let cells = touched_cells(step)?;
+        self.pending.extend(cells.iter().copied());
+        Some(cells)
+    }
+
+    /// A formula typed during the build shows its own result when that is known without the
+    /// engine: every cell it reads is a plain host value no queued edit has touched. Otherwise
+    /// it keeps showing what it showed until the build is done.
+    pub fn show_lone_results(&self, host: &mut XlsxHost, cells: &[CellPos]) {
+        let meta = book_meta(host);
+        let queued: std::collections::BTreeSet<(u32, u32, u32)> = self
+            .pending
+            .iter()
+            .map(|cell| (cell.sheet, cell.row, cell.col))
+            .collect();
+        for at in cells {
+            let Some(grid) = host.sheets.get_mut(at.sheet as usize) else {
+                continue;
+            };
+            grid.ensure_cell_pos();
+            let Some(found) = grid.find_cell_pos(at.row, at.col) else {
+                continue;
+            };
+            let cell = grid.cells[found].clone();
+            if cell.formula.is_none() {
+                continue;
+            }
+            let value = lone_formula_value(
+                || meta.clone(),
+                at.sheet,
+                &cell,
+                |sheet, range| {
+                    let cells = (range.end.row - range.start.row + 1) as u64
+                        * (range.end.col - range.start.col + 1) as u64;
+                    if cells > LONE_MAX_CELLS {
+                        return None;
+                    }
+                    let grid = host.sheets.get_mut(sheet as usize)?;
+                    grid.ensure_cell_pos();
+                    let mut found = Vec::new();
+                    for row in range.start.row..=range.end.row {
+                        for col in range.start.col..=range.end.col {
+                            let Some(i) = grid.find_cell_pos(row, col) else {
+                                continue;
+                            };
+                            let held = &grid.cells[i];
+                            if held.formula.is_some() || queued.contains(&(sheet, row, col)) {
+                                return None;
+                            }
+                            found.push(held.clone());
+                        }
+                    }
+                    Some(found)
+                },
+            );
+            if let Some(value) = value {
+                if let Some(grid) = host.sheets.get_mut(at.sheet as usize) {
+                    if let Some(i) = grid.find_cell_pos(at.row, at.col) {
+                        grid.cells[i].value = value;
+                    }
+                }
+            }
+        }
     }
 
     /// The edits deferred during the build, each cell once, in the order first edited.

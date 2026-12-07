@@ -261,6 +261,15 @@ impl EditorSession {
         save_xlsx(&self.session.host, original)
     }
 
+    /// [`Self::save`] after finishing the engine build and calculating the edits taken during it,
+    /// as Excel calculates before it saves: the cached values written are current, not stale
+    /// values for a reader to recalculate. The host's idle ticks drive the build ahead of this
+    /// (and show its progress); this finishes whatever is left.
+    pub fn save_settled(&mut self, original: &[u8]) -> Result<Vec<u8>, String> {
+        self.flush_deferred();
+        self.save(original)
+    }
+
     /// Ribbon, shortcut, and headless chrome ids.
     pub fn dispatch_chrome(
         &mut self,
@@ -624,8 +633,15 @@ impl EditorSession {
                     .iter()
                     .zip(&lens)
                     .any(|(sheet, &before)| sheet.cells.len() < before);
-            if defer && !shrank && calc.defer_step(&step) {
-                // Marked stale, with the calculation, when the build is done.
+            let deferred = if defer && !shrank {
+                calc.defer_step(&step)
+            } else {
+                None
+            };
+            if let Some(cells) = deferred {
+                // Marked stale, with the calculation, when the build is done; a formula that
+                // reads only plain values shows its result now.
+                calc.show_lone_results(&mut self.session.host, &cells);
             } else {
                 if defer {
                     self.session.host.settle_deferred_stale(&[]);

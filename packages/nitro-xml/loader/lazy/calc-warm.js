@@ -11,6 +11,7 @@
 const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
 const IDLE_SLICE_MS = 8;
 const EAGER_SLICE_MS = 30; // after edit intent or a commit: finish sooner
+const SAVE_SLICE_MS = 200;
 const SHOW_AFTER_MS = 1000;
 
 export function startCalcWarm(handle, worker) {
@@ -25,17 +26,34 @@ export function startCalcWarm(handle, worker) {
     run.eager = true;
     if (!run.done && !run.committedAt) run.committedAt = performance.now();
   };
+  const slice = (ms) => {
+    const percent = handle.warmCalc(ms);
+    if (percent < 0) {
+      run.done = true;
+      run.applied = percent === -2;
+    }
+    return percent;
+  };
+  // A save is made from calculated values, as Excel calculates before it saves: finish the build now, at
+  // full speed and with the status showing, then the save finds the edits taken during it calculated.
+  worker._calcWarmFinish = async () => {
+    let shown = false;
+    while (!run.done && run.committedAt && worker._calcWarmRun === run) {
+      const percent = slice(SAVE_SLICE_MS);
+      if (run.done) break;
+      shown = true;
+      worker.postMessage({ type: "calc", p: percent });
+      await turn();
+    }
+    if (shown) worker.postMessage({ type: "calc", p: -1, r: run.applied ? 1 : 0 });
+  };
   (async () => {
     await turn();
     let shown = false;
     try {
       while (!run.done && worker._calcWarmRun === run) {
-        const percent = handle.warmCalc(run.eager ? EAGER_SLICE_MS : IDLE_SLICE_MS);
-        if (percent < 0) {
-          run.done = true;
-          run.applied = percent === -2;
-          break;
-        }
+        const percent = slice(run.eager ? EAGER_SLICE_MS : IDLE_SLICE_MS);
+        if (run.done) break;
         if (run.committedAt && performance.now() - run.committedAt > SHOW_AFTER_MS) {
           shown = true;
           worker.postMessage({ type: "calc", p: percent });

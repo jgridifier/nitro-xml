@@ -196,9 +196,7 @@ pub fn save_xlsx_with_options(
             .unwrap_or(0) as u32;
     }
 
-    let has_stale = host.stale.values().any(|cells| !cells.is_empty())
-        || host.all_formulas_stale
-        || host.stale_marks_pending();
+    let has_stale = host.stale.values().any(|cells| !cells.is_empty()) || host.all_formulas_stale;
     let full_calc = options.full_calc_on_load && has_stale;
 
     let mut claimed: HashSet<String> = HashSet::new();

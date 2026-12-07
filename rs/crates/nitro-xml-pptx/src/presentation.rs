@@ -1814,6 +1814,14 @@ fn tiff_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     if width == 0 || height == 0 {
         return None;
     }
+    // The header alone claims the size; decoding a 100000x100000 TIFF would allocate it.
+    let max_pixels = nitro_xml_opc::opc::limits::current().max_image_pixels;
+    if u64::from(width) * u64::from(height) > max_pixels {
+        nitro_xml_opc::opc::limits::note(format!(
+            "A TIFF picture claims {width}x{height} pixels; it was not decoded (host limit maxImagePixels {max_pixels})."
+        ));
+        return None;
+    }
     let color = decoder.colortype().ok()?;
     let decoded = decoder.read_image().ok()?;
     let rgba = match (color, decoded) {

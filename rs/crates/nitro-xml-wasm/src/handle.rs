@@ -162,6 +162,19 @@ pub(crate) fn classify_open_error(message: &str) -> &'static str {
     }
 }
 
+/// Replace the safety limits for opens in this worker. `json` is an object such as
+/// `{"maxParts":5000,"maxCfBlocks":10000}`; `""` restores the documented defaults. Unknown keys
+/// are an `invalid_limits` error so a typo cannot silently leave a limit at its default.
+#[wasm_bindgen(js_name = setLimits)]
+pub fn set_limits(json: &str) -> Result<(), JsValue> {
+    if json.is_empty() {
+        nitro_xml::opc::opc::limits::reset();
+        return Ok(());
+    }
+    nitro_xml::opc::opc::limits::set_from_json(json)
+        .map_err(|m| JsValue::from(OoxmlError::with_code("invalid_limits", m)))
+}
+
 fn js_open_err(message: impl Into<String>) -> JsValue {
     let message = message.into();
     let code = classify_open_error(&message);
@@ -492,19 +505,28 @@ impl Handle {
             }
             JsValue::from(error)
         })?;
-        if is_xlsx_extension(name) {
-            return self.open_xlsx_document();
+        nitro_xml::opc::opc::limits::take_notes();
+        let opened = if is_xlsx_extension(name) {
+            self.open_xlsx_document()
+        } else if is_pptx_extension(name) {
+            self.open_pptx_document()
+        } else if is_docx_extension(name) {
+            self.open_docx_document()
+        } else {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "unsupported_format",
+                format!("viewer open not implemented for {}", name),
+            )));
+        };
+        opened?;
+        // A host limit made a format crate load less than the file holds: say so.
+        for note in nitro_xml::opc::opc::limits::take_notes() {
+            self.shell
+                .diagnostics
+                .ingest_warning("limit_truncated", &note, None);
+            self.push_warning("limit_truncated".into(), note, None);
         }
-        if is_pptx_extension(name) {
-            return self.open_pptx_document();
-        }
-        if is_docx_extension(name) {
-            return self.open_docx_document();
-        }
-        Err(JsValue::from(OoxmlError::with_code(
-            "unsupported_format",
-            format!("viewer open not implemented for {}", name),
-        )))
+        Ok(())
     }
 
     /// Request cooperative cancel of an open. The flag is checked at part-read, inflate-chunk

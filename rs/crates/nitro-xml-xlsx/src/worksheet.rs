@@ -92,6 +92,17 @@ pub fn parse_worksheet(
             by_name.insert(node.local.clone(), node);
         }
     }
+    let max_cf = nitro_xml_opc::opc::limits::current().max_cf_blocks;
+    if cf_blocks.len() > max_cf {
+        push_warn(
+            &mut ctx.warnings,
+            format!(
+                "Sheet \"{name}\" ({part_name}) has {} conditional formatting blocks; only the first {max_cf} were loaded (host limit maxCfBlocks).",
+                cf_blocks.len()
+            ),
+        );
+        cf_blocks.truncate(max_cf);
+    }
     let view = read_sheet_view(by_name.get("sheetViews").copied());
     let (default_row_height, default_col_width, format) =
         read_sheet_format(by_name.get("sheetFormatPr").copied());
@@ -109,7 +120,11 @@ pub fn parse_worksheet(
     {
         let rows = dim.end.row.saturating_sub(dim.start.row) + 1;
         let cols = dim.end.col.saturating_sub(dim.start.col) + 1;
-        store.reserve(rows.saturating_mul(cols) as usize);
+        // `<dimension>` is attacker-controlled: A1:XFD1048576 would reserve 17 billion cells and
+        // abort the worker. A cell takes at least 8 bytes of XML, so the part length bounds it.
+        let claimed = u64::from(rows) * u64::from(cols);
+        let possible = (xml.len() / 8) as u64;
+        store.reserve(claimed.min(possible) as usize);
     }
     let mut cell_ctx = CellContext {
         shared_strings: &ctx.shared_strings,

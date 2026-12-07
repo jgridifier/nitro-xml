@@ -4,7 +4,7 @@
 // PptxGraphicFrameParser.ts, PptxHandlerRuntimeBackgroundParsing.ts and
 // src/core/pptx/core/utils/vml-ole-preview.ts; changes in PROVENANCE.md.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use nitro_xml_opc::drawingml::{
     emu_to_pixels, hex_to_rgb_channels, parse_drawing_color_in, parse_drawing_fill,
@@ -449,15 +449,35 @@ pub fn parse_sp_tree(
     ctx: &ParseCtx,
     options: &SpTreeOptions,
 ) -> ParsedSpTree {
-    let order = extract_sp_tree_child_order(raw_xml, sp_tree, "p:spTree");
+    let mut order = extract_sp_tree_child_order(raw_xml, sp_tree, "p:spTree");
+    let max_shapes = nitro_xml_opc::opc::limits::current().max_shapes_per_slide;
+    if order.len() > max_shapes {
+        nitro_xml_opc::opc::limits::note(format!(
+            "{} has {} shapes in one shape tree; only the first {max_shapes} were loaded (host limit maxShapesPerSlide).",
+            ctx.slide_path,
+            order.len()
+        ));
+        order.truncate(max_shapes);
+    }
     let mut parsed = ParsedSpTree {
         elements: Vec::new(),
         other_kinds: Vec::new(),
         other_kind_seq: Vec::new(),
     };
     let mut seq = 1u32;
+    // One scan per child type: re-filtering all siblings for every child made a 100k-shape slide
+    // take minutes (quadratic).
+    let mut by_type: HashMap<String, Vec<&Element>> = HashMap::new();
     for entry in order {
-        match parse_sp_tree_child(&entry, sp_tree, raw_xml, id_prefix, ctx, options) {
+        match parse_sp_tree_child(
+            &entry,
+            sp_tree,
+            &mut by_type,
+            raw_xml,
+            id_prefix,
+            ctx,
+            options,
+        ) {
             Some(SpTreeParseOutcome::Element(mut el)) => {
                 el.seq = seq;
                 parsed.elements.push(el);
@@ -568,9 +588,10 @@ fn collect_sp_tree_entries(
     }
 }
 
-fn parse_sp_tree_child(
+fn parse_sp_tree_child<'a>(
     entry: &SpTreeEntry,
-    sp_tree: &Element,
+    sp_tree: &'a Element,
+    by_type: &mut HashMap<String, Vec<&'a Element>>,
     raw_xml: Option<&str>,
     id_prefix: &str,
     ctx: &ParseCtx,
@@ -580,7 +601,9 @@ fn parse_sp_tree_child(
         return Some(SpTreeParseOutcome::Other("unknown".to_owned()));
     }
     let local = entry.tag.strip_prefix("p:").unwrap_or(&entry.tag);
-    let nodes = children_local(sp_tree, local, ns::P);
+    let nodes = by_type
+        .entry(local.to_owned())
+        .or_insert_with(|| children_local(sp_tree, local, ns::P));
     let node = nodes.get(entry.index_in_type)?;
     match local {
         "sp" => {

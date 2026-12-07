@@ -518,6 +518,20 @@ export interface NitroProgressDetail {
   loaded: number;
   total: number;
 }
+/** Host-configurable open limits. Defaults: maxInputBytes 50 MiB, maxParts 10000, maxPartBytes 200 MiB,
+ * maxTotalBytes 300 MiB, maxCompressionRatio 1000, maxCfBlocks 50000, maxShapesPerSlide 50000,
+ * maxImagePixels 67108864, maxCalcWork 50000000. */
+export interface NitroLimits {
+  maxInputBytes?: number;
+  maxParts?: number;
+  maxPartBytes?: number;
+  maxTotalBytes?: number;
+  maxCompressionRatio?: number;
+  maxCfBlocks?: number;
+  maxShapesPerSlide?: number;
+  maxImagePixels?: number;
+  maxCalcWork?: number;
+}
 /** Stable host-facing failure codes. Other loader codes (e.g. `unsupported_format`, `worker_crashed`) pass through unchanged. */
 export type NitroLoadErrorCode = "password_protected" | "corrupt" | "over_limit" | (string & {});
 /** Detail of `nitro-error`. */
@@ -705,6 +719,10 @@ export class ShellViewerElement extends ViewerElement {
    * No request to fonts.googleapis.com / fonts.gstatic.com is made when set.
    * Set before calling loadBuffer / loadFile / loadUrl. */
   fonts: FontEntry[] | null;
+  /** Safety limits for opening untrusted files; unset keys keep the documented defaults
+   * (docs/security/hostile-files.md). Set before loadBuffer / loadFile / loadUrl. An unknown key rejects the load
+   * with code `invalid_limits`. Example: `{ maxParts: 5000, maxCfBlocks: 10000 }`. */
+  limits: NitroLimits | null;
   /** Replace active highlights (xlsx only in phase 1). Never marks the document dirty or modifies saved bytes. */
   setHighlights(list: NitroHighlight[]): Promise<NitroHighlightsResult>;
   /** Add or update highlights (xlsx only in phase 1). */

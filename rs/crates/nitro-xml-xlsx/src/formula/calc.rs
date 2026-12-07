@@ -319,6 +319,11 @@ pub struct CalcEngine {
     parsed: HashMap<String, Result<FormulaAst, FormulaError>>,
     /// Seeded `RAND` / `RANDBETWEEN`, matching the function harness.
     rand_seed: Cell<u64>,
+    /// Cell reads and dependency edges spent in the current run (hostile-file budget).
+    work: u64,
+    work_limit: u64,
+    /// The run hit its budget: remaining formulas keep their stored values.
+    budget_hit: bool,
 }
 
 impl CalcEngine {
@@ -440,6 +445,9 @@ impl CalcEngine {
             footprint_changes: Vec::new(),
             parsed: HashMap::new(),
             rand_seed: Cell::new(42),
+            work: 0,
+            work_limit: u64::MAX,
+            budget_hit: false,
         }
     }
 
@@ -931,6 +939,19 @@ impl CalcEngine {
     }
 
     fn run(&mut self, seeds: Vec<u32>, everything: bool) {
+        self.work = 0;
+        self.budget_hit = false;
+        self.work_limit = nitro_xml_opc::opc::limits::current().max_calc_work;
+        self.run_rounds(seeds, everything);
+        if self.budget_hit {
+            nitro_xml_opc::opc::limits::note(format!(
+                "Recalculation stopped after {} cell reads (host limit maxCalcWork {}); formulas not reached keep their stored values.",
+                self.work, self.work_limit
+            ));
+        }
+    }
+
+    fn run_rounds(&mut self, seeds: Vec<u32>, everything: bool) {
         let mut current: HashSet<u32> = seeds.into_iter().collect();
         for round in 0..MAX_ROUNDS {
             if current.is_empty() {
@@ -1003,9 +1024,15 @@ impl CalcEngine {
             let footprints = build_footprints(&self.nodes);
             let mut cache: HashMap<u32, Vec<u32>> = HashMap::new();
             let nodes = &self.nodes;
+            let mut edges = 0u64;
+            let edge_limit = self.work_limit;
+            let over = &mut self.budget_hit;
             formula_order(&order_ids, &mut |id| {
                 if let Some(cached) = cache.get(&id) {
                     return cached.clone();
+                }
+                if *over {
+                    return Vec::new();
                 }
                 let mut found = Vec::new();
                 let mut anchors = InsSet::default();
@@ -1019,6 +1046,11 @@ impl CalcEngine {
                         found.push(*anchor);
                     }
                 }
+                edges = edges.saturating_add(found.len() as u64);
+                if edges > edge_limit {
+                    *over = true;
+                    return Vec::new();
+                }
                 let mut seen = InsSet::default();
                 let mut out = Vec::new();
                 for candidate in found {
@@ -1031,6 +1063,12 @@ impl CalcEngine {
             })
             .0
         };
+        if self.budget_hit {
+            // The dependency graph alone is over budget: evaluating in a partial order would
+            // store wrong values, so nothing is recalculated.
+            self.work = self.work_limit.saturating_add(1);
+            return;
+        }
         if full && !self.ranked {
             self.ranked = true;
             for (rank, component) in components.iter().enumerate() {
@@ -1067,6 +1105,9 @@ impl CalcEngine {
         let mut stack = vec![root];
         let mut waiting = HashSet::from([root]);
         while let Some(&node) = stack.last() {
+            if self.budget_hit {
+                return;
+            }
             if !self.pending.contains(&node) {
                 if let Some(done) = stack.pop() {
                     waiting.remove(&done);
@@ -1455,6 +1496,10 @@ impl CalcEngine {
     }
 
     fn read_cell(&mut self, sheet: u32, row: u32, col: u32) -> Result<Scalar, Halt> {
+        self.work += 1;
+        if self.work > self.work_limit {
+            self.budget_hit = true;
+        }
         let anchor = self
             .sheets
             .get(sheet as usize)
@@ -3783,6 +3828,9 @@ mod tests {
             bounds_cache: vec![None],
             parsed: HashMap::new(),
             rand_seed: Cell::new(42),
+            work: 0,
+            work_limit: u64::MAX,
+            budget_hit: false,
         }
     }
 

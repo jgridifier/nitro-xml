@@ -157,6 +157,7 @@ pub fn paint<I: StringIntern>(
     place_style_attr(buf, intern, keys, HBOX_COL_ID, sizes.w, 0, cells_w, sizes.h);
     buf.create_element(HDR_COL_ID, div, HBOX_COL_ID);
     buf.set_attr(HDR_COL_ID, keys.class, class_hdr_col);
+    buf.set_attr(HDR_COL_ID, keys.role, intern.intern("row"));
     buf.set_style(HDR_COL_ID, keys.height, intern_px(intern, sizes.h));
     buf.set_style(
         HDR_COL_ID,
@@ -199,6 +200,7 @@ pub fn paint<I: StringIntern>(
         apply_header_sel(col_selected(&selection, *col), &mut hdr_class);
         set_attr_v(buf, intern, id, keys.class, &hdr_class);
         buf.set_attr(id, keys.role, role_col);
+        set_attr_v(buf, intern, id, keys.aria_colindex, &(col + 1).to_string());
         set_attr_v(buf, intern, id, keys.data_index, &col.to_string());
         // Keep unitless 1.35 when font-size is set (matches upstream inherited shell LH).
         buf.set_attr(
@@ -231,6 +233,7 @@ pub fn paint<I: StringIntern>(
         apply_header_sel(row_selected(&selection, *row), &mut hdr_class);
         set_attr_v(buf, intern, id, keys.class, &hdr_class);
         buf.set_attr(id, keys.role, role_row);
+        set_attr_v(buf, intern, id, keys.aria_rowindex, &(row + 1).to_string());
         set_attr_v(buf, intern, id, keys.data_index, &row.to_string());
         buf.set_attr(
             id,

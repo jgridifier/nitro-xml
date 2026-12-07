@@ -186,6 +186,15 @@ try {
 	await page.keyboard.press('Control+Delete');
 	const fwd = await until(paras, (p) => p[0] !== 'Nitro XML alpha, beta');
 	check(fwd.join('|') === 'XML alpha, beta|next para', `Ctrl+Delete: got ${JSON.stringify(fwd)}`);
+	// Word moves stay ordered with typed characters: "ab", Ctrl+Left, "X" with no wait in between gives "Xab".
+	await page.keyboard.press('Control+End');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('ab');
+	await page.keyboard.press('Control+ArrowLeft');
+	await page.keyboard.type('X');
+	const ordered = await until(paras, (p) => p.length === 3 && p[2].length >= 3);
+	check(ordered[2] === 'Xab', `type "ab", Ctrl+Left, type "X": want "Xab", got ${JSON.stringify(ordered[2])}`);
+
 	// A deck whose title holds a soft line break and a field. Flat text: "Alpha\vbeta gamma\none 1 two" (the break is
 	// one code point, U+000B): word starts 0 6 11 / 17 21 (the field, one word) 23; the paragraph starts are 0 and 17.
 	await page.evaluate(async () => {

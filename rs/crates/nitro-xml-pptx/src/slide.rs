@@ -58,6 +58,12 @@ pub struct DumpElement {
     pub shape_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// `p:cNvPr/@descr`, else `@title`: the alt text assistive tech reads (paint only).
+    #[serde(skip)]
+    pub alt_text: Option<String>,
+    /// `adec:decorative val=1` on `p:cNvPr`: the shape is hidden from assistive tech (paint only).
+    #[serde(skip)]
+    pub alt_decorative: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1359,6 +1365,21 @@ fn parse_connector(cxn: &Element, id: String, ctx: &ParseCtx) -> Option<DumpElem
     )
 }
 
+/// `p:cNvPr/a:extLst/a:ext/adec:decorative@val` (Office "Mark as decorative").
+fn is_marked_decorative(c_nv_pr: &Element) -> bool {
+    let Some(ext_list) = child_any_local(c_nv_pr, "extLst") else {
+        return false;
+    };
+    ext_list
+        .children
+        .iter()
+        .filter_map(|n| match n {
+            Node::Element(e) if e.local == "ext" => child_any_local(e, "decorative"),
+            _ => None,
+        })
+        .any(|d| matches!(attr(d, "val"), Some("1" | "true")))
+}
+
 fn child_any_local<'a>(parent: &'a Element, local: &str) -> Option<&'a Element> {
     parent.children.iter().find_map(|n| match n {
         Node::Element(e) if e.local == local => Some(e),
@@ -2015,11 +2036,20 @@ fn build_dump(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let alt_text = ["descr", "title"]
+        .iter()
+        .find_map(|k| c_nv_pr.and_then(|n| attr(n, k)))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let alt_decorative = c_nv_pr.is_some_and(is_marked_decorative);
     Some(DumpElement {
         type_: type_.to_owned(),
         id,
         shape_id,
         name,
+        alt_text,
+        alt_decorative,
         placeholder_type: ph_info.as_ref().and_then(|p| p.type_.clone()),
         placeholder_sz: ph_info.as_ref().and_then(|p| p.sz.clone()),
         x,

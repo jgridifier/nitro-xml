@@ -276,6 +276,7 @@ pub fn sort_range(
         let Some((range, header)) = resolve(&host.workbook, sheet, req) else {
             return Err(refuse("sort_no_data", "There is no data to sort."));
         };
+        crate::pivot::refuse_pivot_range(sheet, &range)?;
         let first_data = range.start.row + u32::from(header);
         if first_data > range.end.row {
             return Err(refuse(

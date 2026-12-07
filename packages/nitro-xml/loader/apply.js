@@ -12,6 +12,7 @@ SetText: 8,
 SetStyle: 9,
 SetInnerMarkup: 10,
 PlaceBox: 11,
+ReplaceChild: 13,
 });
 export function applyCommandBuffer(bytes, target) {
 const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -19,7 +20,8 @@ const nodes = target.nodes || (target.nodes = new Map());
 const images = target.images || (target.images = new Map());
 const ctx = target.canvas || null;
 const root = target.root || null;
-if (root && !target.append) { root.replaceChildren(); nodes.clear(); }
+const part = bytes[0] === 12;
+if (root && !part && !target.append) { root.replaceChildren(); nodes.clear(); nodes.ov = null; }
 let i = 0;
 let ops = 0;
 const need = (n) => i + n <= bytes.byteLength;
@@ -100,6 +102,7 @@ if (typeof document !== "undefined") {
 const tagName = target.resolve(tagId) || "div";
 const el = tagName==="svg"?document.createElementNS("http://www.w3.org/2000/svg",tagName):document.createElement(tagName);
 nodes.set(id, el);
+if (nodes.ov) nodes.ov.push(id);
 const parent = parentId === 0 ? root : nodes.get(parentId);
 if (parent) parent.appendChild(el);
 }
@@ -181,6 +184,13 @@ while (tpl.firstChild) parent.appendChild(tpl.firstChild);
 ops++;
 break;
 }
+case 12:
+for (const id of nodes.ov || []) {
+nodes.get(id)?.remove();
+nodes.delete(id);
+}
+nodes.ov = [];
+break;
 case Op.PlaceBox: {
 if (!need(20)) return { ops, error: "truncated PlaceBox" };
 const id = view.getUint32(i, true);
@@ -200,11 +210,24 @@ s.height = h + "px";
 ops++;
 break;
 }
+case Op.ReplaceChild: {
+if (!need(12)) return { ops, error: "truncated ReplaceChild" };
+const oldId = view.getUint32(i, true);
+const newId = view.getUint32(i + 4, true);
+const endId = view.getUint32(i + 8, true);
+i += 12;
+const old = nodes.get(oldId);
+const fresh = newId === 0 ? null : nodes.get(newId);
+if (old) { if (fresh) old.replaceWith(fresh); else old.remove(); }
+for (let k = oldId; k < endId; k++) nodes.delete(k);
+ops++;
+break;
+}
 default:
 return { ops, error: `unknown opcode ${tag}` };
 }
 }
-return { ops };
+return { ops, part };
 }
 export function cssColor(argb) {
 const a = ((argb >>> 24) & 0xff) / 255;

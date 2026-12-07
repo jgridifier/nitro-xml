@@ -47,6 +47,10 @@ pub enum ShellAction {
     /// Desk margin in CSS px around the pptx slide at fit (default 24; 0 fills the viewport).
     SlideMargin(f64),
     DiagnosticsToggle,
+    /// Expand or collapse the details of the repair notice.
+    RepairDetails,
+    /// Dismiss the repair notice.
+    RepairDismiss,
     SelectRef(String),
     /// Activate a hyperlink. Xlsx uses sheet cell coordinates. Docx uses
     /// `(row, col)` as paragraph ordinal and run index. Pptx has no link model
@@ -108,6 +112,8 @@ impl ShellAction {
                 .filter(|m| m.is_finite() && *m >= 0.0)
                 .map(Self::SlideMargin),
             "diagnostics-toggle" => Some(Self::DiagnosticsToggle),
+            "repair-details" => Some(Self::RepairDetails),
+            "repair-dismiss" => Some(Self::RepairDismiss),
             "select" => Some(Self::SelectRef(if arg.is_empty() {
                 "A1".into()
             } else {
@@ -231,6 +237,8 @@ pub fn apply_action(state: &mut ShellState, action: &ShellAction) -> ShellAction
             // Presenting state lives on the pptx view; handle applies it.
         }
         ShellAction::DiagnosticsToggle => state.toggle_diagnostics(),
+        ShellAction::RepairDetails => state.toggle_repair_details(),
+        ShellAction::RepairDismiss => state.dismiss_repair(),
         ShellAction::SelectRef(r) => {
             state.selection_ref = r.clone();
             state.touch_ui();

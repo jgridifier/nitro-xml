@@ -82,7 +82,7 @@ const slideBytes = async (page) => {
 async function select(page, id) {
 	const r = await rectOf(page, id);
 	await page.mouse.click(r.x + r.w - 14, r.y + r.h / 2);
-	await step('select', page.waitForFunction(() => window.__t.sel().length === 1 && !!window.__t.handle('e'), null, WAIT));
+	await step('select', page.waitForFunction(() => window.__t.sel().length === 1 && !!window.__t.handle('se'), null, WAIT));
 	return rectOf(page, id);
 }
 /** Wait until the preview has stopped moving: four frames in a row at the same place. */

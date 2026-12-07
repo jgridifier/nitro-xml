@@ -389,6 +389,8 @@ mod tests {
             id: "shp-1".to_owned(),
             shape_id: None,
             name: None,
+            alt_text: None,
+            alt_decorative: false,
             placeholder_type: None,
             placeholder_sz: None,
             x: 0.0,

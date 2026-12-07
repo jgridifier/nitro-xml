@@ -234,6 +234,8 @@ impl DocxState {
             author,
             date: now_iso(),
         });
+        // Word marks the document modified on this toggle; it is not an undo step.
+        edit.session.history.note_persisted_change();
         Ok(OfficeEffect::Applied)
     }
     /// `review.*` chrome commands. `None` when `id` is not a review command.

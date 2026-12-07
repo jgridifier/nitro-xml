@@ -3,7 +3,7 @@
  * Unsaved-changes state, each format, Chromium. The engine names the document state its undo history is at;
  * "dirty" is that name differing from the one taken at the last save, so it never serialises the document.
  * Per format: typing marks dirty, undo back to the saved state reads clean, redo dirty again, Save clean, undo
- * past the save dirty; zoom and a selection change stay clean; and no `save` request reaches the worker while
+ * past the save dirty; a selection change stays clean (docx zoom too; a docx Track Changes toggle and an xlsx zoom change are saved or Word-dirty settings outside the undo stack, so they go dirty until saved); and no `save` request reaches the worker while
  * typing 20 keys (counted on `Worker.prototype.postMessage`). xlsx also drags a header border (a resize is an edit).
  * Run: node tests/interaction/dirty-state.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  */
@@ -100,11 +100,19 @@ const FORMATS = {
 				await typedLanded(page, 'xlsx');
 			},
 			view: async () => {
-				await page.evaluate(async () => { await document.querySelector('nitro-xlsx').shellAction('zoom-set', '1.5'); });
 				const p = await at(2, 4);
 				await page.mouse.click(p.x, p.y);
 			},
 		});
+		// The sheet is saved with its zoomScale, a change outside the undo stack that a save writes: modified until saved.
+		await page.evaluate(async () => {
+			const el = document.querySelector('nitro-xlsx');
+			await el.shellAction('zoom-set', '150');
+			await el.shellAction('zoom-save');
+		});
+		await expectDirty(page, 'xlsx', true, 'a zoom change (saved as zoomScale)');
+		await save(page, 'xlsx');
+		await expectDirty(page, 'xlsx', false, 'save after the zoom change');
 		// A header drag is an edit that no key or clipboard event announces.
 		const hdr = await inEl(page, 'xlsx', (el, sr) => {
 			const hd = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => +h.dataset.index === 3);
@@ -130,7 +138,7 @@ const FORMATS = {
 		await script(page, 'docx', {
 			click: async () => {
 				const p = await line();
-				await page.mouse.click(p.x, p.y);
+				await page.mouse.click(p.x + 200, p.y); // apart from the edit's click, so the two are not a double-click
 			},
 			edit: async () => {
 				const p = await line();
@@ -145,6 +153,11 @@ const FORMATS = {
 				await page.mouse.click(p.x + 40, p.y);
 			},
 		});
+		// Word marks the document modified when Track Changes is toggled; it is not an undo step.
+		await page.evaluate(async () => { await document.querySelector('nitro-docx').shellAction('cmd', 'review.track-toggle'); });
+		await expectDirty(page, 'docx', true, 'toggling Track Changes');
+		await save(page, 'docx');
+		await expectDirty(page, 'docx', false, 'save after toggling Track Changes');
 	},
 	pptx: async (page) => {
 		const word = () => page.evaluate(() => {
@@ -201,6 +214,7 @@ export async function runDirtyStateChecks(browserNames) {
 						};
 					});
 					const page = await context.newPage();
+					if (process.env.DIRTY_DEBUG) { page.on('console', (m) => console.log('console', m.type(), m.text().slice(0, 200))); page.on('pageerror', (e) => console.log('pageerror', String(e).slice(0, 300))); }
 					let msg = '';
 					try {
 						await openDemo(page, server.url, fmt);

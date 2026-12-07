@@ -127,9 +127,14 @@ impl EditorSession {
         &mut self.session.host
     }
 
-    /// Names the document state the undo history is at (see `EditHistory::position`).
-    pub fn history_position(&self) -> u64 {
-        self.session.history.position()
+    /// Names the document state the undo history is at, with persisted settings (see `EditHistory::stamp`).
+    pub fn history_stamp(&self) -> f64 {
+        self.session.history.stamp()
+    }
+
+    /// A change a save writes that is not an undo step (see `EditHistory::note_persisted_change`).
+    pub fn note_persisted_change(&mut self) {
+        self.session.history.note_persisted_change();
     }
 
     pub fn cell(&self) -> &CellEditor {

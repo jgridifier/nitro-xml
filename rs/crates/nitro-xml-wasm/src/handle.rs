@@ -1497,16 +1497,16 @@ impl Handle {
     #[wasm_bindgen(js_name = editPosition)]
     pub fn edit_position(&self) -> f64 {
         let id = if let Some(x) = self.xlsx.as_ref() {
-            x.edit.as_ref().map(|e| e.history_position())
+            x.edit.as_ref().map(|e| e.history_stamp())
         } else if let Some(p) = self.pptx.as_ref() {
-            p.edit.as_ref().map(|e| e.session.history.position())
+            p.edit.as_ref().map(|e| e.session.history.stamp())
         } else {
             self.docx
                 .as_ref()
                 .and_then(|d| d.edit.as_ref())
-                .map(|e| e.session.history.position())
+                .map(|e| e.session.history.stamp())
         };
-        id.unwrap_or(0) as f64
+        id.unwrap_or(0.0)
     }
 
     /// Copy of the held package bytes (for host crash recovery / edit journal).

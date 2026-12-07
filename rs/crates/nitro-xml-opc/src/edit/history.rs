@@ -57,6 +57,8 @@ pub struct EditHistory {
     /// oldest step moves it to that step's id, so the opened state is no longer reachable.
     floor_id: u64,
     next_id: u64,
+    /// Bumped by changes to what a save writes that are not undo steps (see [`Self::note_persisted_change`]).
+    persisted_gen: u64,
     /// Labels of rolled-back (failed) transactions — test/debug only.
     pub rolled_back: Vec<String>,
 }
@@ -71,6 +73,7 @@ impl EditHistory {
             undone_ids: Vec::new(),
             floor_id: 0,
             next_id: 1,
+            persisted_gen: 0,
             rolled_back: Vec::new(),
         }
     }
@@ -87,6 +90,19 @@ impl EditHistory {
     /// `position() != position at save`, with no serialising.
     pub fn position(&self) -> u64 {
         self.done_ids.last().copied().unwrap_or(self.floor_id)
+    }
+
+    /// Record a change that a save writes but that is not an undo step (a sheet's zoom, the track-changes
+    /// setting). It moves [`Self::stamp`] and no undo or redo moves it back, so the document stays modified
+    /// until it is saved (Word does the same when such a setting is toggled back).
+    pub fn note_persisted_change(&mut self) {
+        self.persisted_gen += 1;
+    }
+
+    /// [`Self::position`] together with the persisted-change count, as one number a host compares for
+    /// equality (both parts stay far below 2^32 and 2^21, so it is exact in an f64).
+    pub fn stamp(&self) -> f64 {
+        self.position() as f64 + self.persisted_gen as f64 * 4_294_967_296.0
     }
 
     pub fn with_limit(mut self, limit: usize) -> Self {
@@ -370,6 +386,21 @@ mod tests {
             hist.position(),
             saved,
             "the merged step holds more than was saved"
+        );
+
+        let at = hist.stamp();
+        hist.note_persisted_change();
+        assert_ne!(
+            hist.stamp(),
+            at,
+            "a setting saved outside the undo stack is a change"
+        );
+        hist.undo(&mut host);
+        hist.redo(&mut host);
+        assert_ne!(
+            hist.stamp(),
+            at,
+            "undo and redo do not take the setting back"
         );
 
         let mut small = EditHistory::new().with_limit(1);

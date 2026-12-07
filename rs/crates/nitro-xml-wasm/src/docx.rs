@@ -7,7 +7,10 @@ use crate::events::Event;
 use crate::shell::{push_text_hits, FindMatch, PendingHyperlink, ZoomFit};
 use crate::transport::StringTable;
 use nitro_xml::opc::opc::hyperlink_policy;
-use nitro_xml_docx::{PrintNow, PrintSession, PrintStringIntern, FIRST_VIEW_BLOCK_CAP};
+use nitro_xml_docx::{
+    PagePaint, PageStack, PrintNow, PrintSession, PrintStringIntern, ReviewDisplayMode,
+    FIRST_VIEW_BLOCK_CAP,
+};
 use serde_json::Value;
 
 impl PrintStringIntern for StringTable {
@@ -47,15 +50,31 @@ pub struct DocxState {
     pub(crate) key_anchor: Option<Value>,
 }
 
-/// Smallest page-count growth that repaints a still-laying-out viewer.
+/// Smallest page-count growth that repaints a whole-document viewer while its layout is still growing.
 const PAINT_GROWTH_MIN_PAGES: usize = 32;
 
-/// Inputs that decide a Print Layout frame while background layout is still adding pages.
+/// Most pages one frame paints while the DOM is still being filled, so a long document reaches the
+/// screen in slices a few milliseconds apiece instead of one multi-hundred-millisecond apply.
+const PAINT_PAGES_PER_FRAME: usize = 8;
+
+/// What decides how the pages already in the DOM were painted. Pages painted under one key stay right
+/// as later pages are appended; any other key repaints the page stack from the first page.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct PaintStamp {
-    pages: usize,
+struct PaintKey {
     zoom_bits: u64,
     active: usize,
+    epoch: u32,
+    review_mode: ReviewDisplayMode,
+    review_markup: bool,
+    review_comments: bool,
+}
+
+/// The pages a frame left in the DOM.
+#[derive(Clone, Copy)]
+struct PaintStamp {
+    key: PaintKey,
+    pages: usize,
+    stack: PageStack,
 }
 
 impl DocxState {
@@ -106,33 +125,51 @@ impl DocxState {
         self.session.layout_ready && self.session.charts_measured()
     }
 
-    fn paint_stamp(&self) -> PaintStamp {
-        PaintStamp {
-            pages: self.page_count(),
+    fn paint_key(&self) -> PaintKey {
+        PaintKey {
             zoom_bits: self.zoom.to_bits(),
             active: self.active,
+            epoch: self.session.epoch,
+            review_mode: self.session.review_mode,
+            review_markup: self.session.review_markup,
+            review_comments: self.session.review_comments,
         }
     }
 
-    /// A read-only viewer whose layout is still growing repaints when the page count has grown by
-    /// a quarter (at least a screenful of pages), so painting every page costs O(pages) in total
-    /// instead of O(pages) per frame. It never shrinks the DOM below what is already painted: the
-    /// full-body relayout rebuilds from page 1 and must not blank pages that are on screen.
-    pub(crate) fn skip_paint_while_growing(&self) -> bool {
-        if self.edit.is_some() || self.session.layout_complete() {
-            return false;
-        }
+    /// True while laid-out pages remain that the DOM has not been given.
+    pub(crate) fn paint_pending(&self) -> bool {
+        self.painted
+            .is_none_or(|p| p.key != self.paint_key() || p.pages < self.page_count())
+    }
+
+    /// True when the DOM holds every page of the current layout.
+    pub(crate) fn paint_caught_up(&self) -> bool {
+        !self.paint_pending()
+    }
+
+    /// Nothing to paint this frame. A page-by-page viewer is done once the DOM holds every laid-out page; it
+    /// never shrinks the DOM below what is already painted either (the full-body relayout rebuilds from
+    /// page 1 and must not blank pages on screen). A document that has to repaint whole (see
+    /// `pages_paint_independently`) waits for a quarter more pages while the layout is still growing.
+    pub(crate) fn skip_paint(&self) -> bool {
         let Some(prev) = self.painted else {
             return false;
         };
-        let now = self.paint_stamp();
-        if now.pages < prev.pages {
-            return true;
+        let n = self.page_count();
+        if self.session.pages_paint_independently() {
+            if n < prev.pages && prev.key.epoch != self.session.epoch {
+                return true;
+            }
+            return !self.paint_pending() && n == prev.pages;
         }
-        if now.zoom_bits != prev.zoom_bits || now.active != prev.active {
+        if self.edit.is_some() || self.session.layout_complete() {
             return false;
         }
-        now.pages < prev.pages + (prev.pages / 4).max(PAINT_GROWTH_MIN_PAGES)
+        if n < prev.pages {
+            return true;
+        }
+        prev.key == self.paint_key()
+            && n < prev.pages + (prev.pages / 4).max(PAINT_GROWTH_MIN_PAGES)
     }
 
     pub fn set_active_page(&mut self, index: usize) -> Result<(), String> {
@@ -181,14 +218,50 @@ impl DocxState {
         Ok((ratio * 100.0).clamp(10.0, 400.0))
     }
 
+    /// Paint the next slice of pages. Returns true when the commands append to the page stack already
+    /// in the DOM (the loader keeps its nodes) and false when they replace it.
     pub fn paint(
         &mut self,
         strings: &mut StringTable,
         commands: &mut nitro_xml_render::CommandBuffer,
-    ) {
-        self.session
-            .paint(commands, strings, self.zoom, Some(self.active), print_now());
-        self.painted = Some(self.paint_stamp());
+    ) -> bool {
+        let key = self.paint_key();
+        let total = self.page_count();
+        let independent = self.session.pages_paint_independently();
+        let append = self
+            .painted
+            .filter(|p| independent && p.key == key && p.pages <= total);
+        let (from, to, stack) = match append {
+            Some(p) => (
+                p.pages,
+                total.min(p.pages + PAINT_PAGES_PER_FRAME),
+                Some(p.stack),
+            ),
+            None if independent => {
+                // A repaint never leaves fewer pages on screen than before (zoom on a loaded document).
+                let keep = self.painted.map_or(0, |p| p.pages);
+                (0, total.min(keep.max(PAINT_PAGES_PER_FRAME)), None)
+            }
+            None => (0, total, None),
+        };
+        let stack = self.session.paint_pages(
+            commands,
+            strings,
+            self.zoom,
+            Some(self.active),
+            print_now(),
+            PagePaint {
+                from,
+                to,
+                append: stack,
+            },
+        );
+        self.painted = Some(PaintStamp {
+            key,
+            pages: to,
+            stack,
+        });
+        append.is_some()
     }
 
     pub fn process_events(&mut self, events: &[Event], strings: &StringTable) {
@@ -713,6 +786,7 @@ fn print_now() -> PrintNow {
 }
 
 pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
+    handle.frame_append = false;
     let events: Vec<Event> = handle.events.pending_snapshot();
     if let Some(ref mut docx) = handle.docx {
         docx.process_events(&events, &handle.strings);
@@ -761,11 +835,7 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
         return;
     }
 
-    if handle
-        .docx
-        .as_ref()
-        .is_some_and(|d| d.skip_paint_while_growing())
-    {
+    if handle.docx.as_ref().is_some_and(|d| d.skip_paint()) {
         handle.commands.begin();
         return;
     }
@@ -782,7 +852,7 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
                 new_warnings.push(w.clone());
             }
         }
-        docx.paint(&mut handle.strings, &mut handle.commands);
+        handle.frame_append = docx.paint(&mut handle.strings, &mut handle.commands);
     }
     if let Some((tabs, idx)) = tabs {
         handle.shell.set_tabs(tabs, idx);

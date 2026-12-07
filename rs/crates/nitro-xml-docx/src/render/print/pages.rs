@@ -21,6 +21,25 @@ use crate::layout::{
 
 const LEADER_CHARACTERS: &[(&str, &str)] = &[("dot", "."), ("hyphen", "-"), ("middleDot", "·")];
 
+/// Where a paint call puts its pages: the whole document (replace the DOM root), or the next run of
+/// pages appended to the page stack an earlier frame created.
+#[derive(Clone, Copy, Debug)]
+pub struct PagePaint {
+    /// First page to paint.
+    pub from: usize,
+    /// One past the last page to paint.
+    pub to: usize,
+    /// `Some` appends under that earlier frame's page stack instead of starting a new root.
+    pub append: Option<PageStack>,
+}
+
+/// The page stack a frame left in the DOM: its node id and the next free node id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageStack {
+    pub container: u32,
+    pub next_id: u32,
+}
+
 /// Paint one Print Layout frame into `buf` (caller-owned; this begins the buffer).
 pub fn paint_print_layout<I: StringIntern>(
     buf: &mut CommandBuffer,
@@ -28,20 +47,46 @@ pub fn paint_print_layout<I: StringIntern>(
     result: &LayoutResult,
     options: &PrintLayoutOptions<'_>,
 ) {
-    buf.begin();
-    let mut dom = Dom::new(buf, intern);
-    inject_print_styles(&mut dom, 0);
-    let container = dom.el(0, "div");
-    dom.class(container, "dve-print-pages");
-    let zoom = if options.zoom.is_finite() && options.zoom > 0.0 {
-        options.zoom
-    } else {
-        1.0
+    let all = PagePaint {
+        from: 0,
+        to: result.pages.len(),
+        append: None,
     };
-    dom.style(container, "--dve-zoom", &js_num(zoom));
-    if let Some(color) = options.page_color {
-        dom.style(container, "--dve-page-color", color);
-    }
+    paint_print_pages(buf, intern, result, options, all);
+}
+
+/// Paint pages `paint.from..paint.to` of `result`. Appending keeps what earlier frames put in the
+/// DOM (node ids continue from `append.next_id`), so a growing document costs O(new pages) a frame.
+/// Returns the page stack to append to next.
+pub fn paint_print_pages<I: StringIntern>(
+    buf: &mut CommandBuffer,
+    intern: &mut I,
+    result: &LayoutResult,
+    options: &PrintLayoutOptions<'_>,
+    paint: PagePaint,
+) -> PageStack {
+    buf.begin();
+    let to = paint.to.min(result.pages.len());
+    let from = paint.from.min(to);
+    let (mut dom, container) = match paint.append {
+        Some(stack) => (Dom::resume(buf, intern, stack.next_id), stack.container),
+        None => {
+            let mut dom = Dom::new(buf, intern);
+            inject_print_styles(&mut dom, 0);
+            let container = dom.el(0, "div");
+            dom.class(container, "dve-print-pages");
+            let zoom = if options.zoom.is_finite() && options.zoom > 0.0 {
+                options.zoom
+            } else {
+                1.0
+            };
+            dom.style(container, "--dve-zoom", &js_num(zoom));
+            if let Some(color) = options.page_color {
+                dom.style(container, "--dve-page-color", color);
+            }
+            (dom, container)
+        }
+    };
     dom.attr(
         container,
         "data-page-count",
@@ -49,8 +94,8 @@ pub fn paint_print_layout<I: StringIntern>(
     );
 
     let mut counter = LineCounter::default();
-    let mut sheets = Vec::with_capacity(result.pages.len());
-    for (page_index, page) in result.pages.iter().enumerate() {
+    let mut sheets = Vec::with_capacity(to - from);
+    for (page_index, page) in result.pages.iter().enumerate().take(to).skip(from) {
         let sheet = dom.el(container, "div");
         sheets.push(sheet);
         dom.class(sheet, "dve-print-page");
@@ -155,7 +200,11 @@ pub fn paint_print_layout<I: StringIntern>(
             }
         }
     }
-    decorate_pages(&mut dom, &sheets, &result.pages, options);
+    decorate_pages(&mut dom, &sheets, from, &result.pages, options);
+    PageStack {
+        container,
+        next_id: dom.next_id(),
+    }
 }
 
 fn paint_column_rule<I: StringIntern>(

@@ -54,6 +54,7 @@ export async function paintFrame(doc, frame) {
           resolve,
           images: doc._images,
           nodes: doc._nodes,
+          append: frame.a,
         });
     if (typeof doc._hlPaint === "function") doc._hlPaint();
     doc._queueLayout(layoutReqs, layoutCount || 0, frame.layoutGen);

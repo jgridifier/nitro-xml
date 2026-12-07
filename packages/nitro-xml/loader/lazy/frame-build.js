@@ -98,9 +98,12 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
     outlineMod = await import("./outline-worker.js");
     ({ outlineReqs, outlineCount } = outlineMod.takeOutlineFrame(handle));
   }
-  const exported = handle.exportStrings();
-  const strings = {};
-  for (let i = 0; i < exported.length; i++) strings[i] = exported[i];
+  // The table only grows: the worker keeps what it has exported and asks for the new tail, so a frame costs the
+  // strings it added, not every string the document ever interned.
+  const known = workerSelf._strs || (workerSelf._strs = []);
+  const exported = handle.exportStrings(known.length);
+  for (let i = 0; i < exported.length; i++) known.push(exported[i]);
+  const strings = known.slice();
   let layoutReqs = null;
   let layoutCount = 0;
   if ((handle.layoutCount | 0) > 0) {
@@ -139,6 +142,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   workerSelf.postMessage(
     {
       type,
+      a: handle.frameAppend,
       position: snapshot, positionReady,
       result,
       h: chromeHtml,

@@ -129,6 +129,42 @@ impl LayoutSession {
         }
     }
 
+    /// Committed pages from index `start` on, and the notes so far. Cloning only the pages a host has not
+    /// seen keeps a long document's background layout linear (the whole-result clone is quadratic).
+    pub fn committed_since(&self, start: usize) -> (Vec<LayoutPageBox>, Vec<String>) {
+        let pages: Vec<LayoutPageBox> = match &self.phase {
+            _ if self.complete => self.result_pages.iter().skip(start).cloned().collect(),
+            Phase::InSection { flow, .. } => flow
+                .cursor
+                .pages
+                .iter()
+                .take(self.committed_count())
+                .skip(start)
+                .cloned()
+                .collect(),
+            Phase::Finalize => self.pending_pages.iter().skip(start).cloned().collect(),
+            Phase::Done => self.result_pages.iter().skip(start).cloned().collect(),
+        };
+        (pages, self.notes.iter().cloned().collect())
+    }
+
+    /// Give the input back (the pass is abandoned).
+    pub fn into_input(self) -> LayoutDocumentInput {
+        self.input
+    }
+
+    /// Move the finished result out (a complete session only); the session keeps nothing of it.
+    pub fn take_result(&mut self) -> Option<LayoutResult> {
+        if !self.complete {
+            return None;
+        }
+        self.visual_pages = None;
+        Some(LayoutResult {
+            pages: std::mem::take(&mut self.result_pages),
+            approximations: std::mem::take(&mut self.result_approximations),
+        })
+    }
+
     /// Logical pages. Matches eager [`super::layout::layout_document`] once complete.
     pub fn result(&self) -> Option<LayoutResult> {
         if !self.complete {
@@ -265,7 +301,9 @@ impl LayoutSession {
                     } else {
                         None
                     };
-                    let pages = flow.cursor.pages.clone();
+                    // The finished section's flow ends here, so its pages move on instead of being cloned
+                    // (a clone per section is quadratic in pages for a document of many sections).
+                    let pages = std::mem::take(&mut flow.cursor.pages);
                     let next = SectionFlow::new(
                         next_section,
                         pages,

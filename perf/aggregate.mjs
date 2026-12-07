@@ -48,7 +48,7 @@ export function sourceHost(raw) {
 
 /**
  * Collapse raw run rows into history entries (#8): one per (engine, fixture, mode, cpu_throttle) with
- * {median, p95, min, max} per metric. `meta` carries commit, date, branch, runner, host, fixture_sha256 (id -> sha).
+ * {median, p95, min, max} per metric, plus median_ci95 when n>=10. `meta` carries commit, date, branch, runner, host, fixture_sha256 (id -> sha).
  * `meta.host` is the IMPORTING machine and never becomes the entry's host: the entry's host is the source run's
  * (sourceHost), unknown fields stay UNKNOWN, and the importer's host is kept in `host_import_recorded` only when it differs.
  */
@@ -56,7 +56,12 @@ export function toHistoryEntries(rows, meta) {
   return aggregate(rows).map((g) => {
     const raw = rows.find((r) => r.fixture === g.fixture && r.engine === g.engine && r.mode === g.mode && (r.cpuThrottle ?? 1) === g.cpuThrottle);
     const metrics = {};
-    for (const [k, s] of Object.entries(g.metrics)) metrics[k] = { median: s.median, p95: s.p95, min: s.min, max: s.max };
+    for (const [k, s] of Object.entries(g.metrics)) {
+      // 95% CI is only meaningful (and only shown) at n>=10. Never pad or invent an interval.
+      const m = { median: s.median, p95: s.p95, min: s.min, max: s.max };
+      if (g.iterations >= 10 && Array.isArray(s.median_ci95) && s.median_ci95.length === 2) m.median_ci95 = s.median_ci95;
+      metrics[k] = m;
+    }
     const host = sourceHost(raw);
     const importer = meta.host ? { ...meta.host } : null;
     const same = importer && HOST_FIELDS.filter((f) => f !== 'chrome_version').every((f) => JSON.stringify(host[f]) === JSON.stringify(importer[f]));

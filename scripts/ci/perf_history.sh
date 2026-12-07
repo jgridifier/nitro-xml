@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: MIT
 # History + regression gate (#8). Called by perf.sh. Usage: perf_history.sh gate|record <out_dir>
 #   gate   PR: measure S/M at 1x, compare to the last 5 main entries (perf-data branch), never append.
-#   record main/nightly/dispatch: measure (S/M at 1x and 4x, L at 1x), append to history.jsonl on perf-data.
+#   record main/nightly/dispatch: measure (S/M at 1x and 4x, L at 1x only), append to history.jsonl on perf-data.
 # Env: PERF_HISTORY_FIXTURES (default xlsx-S,xlsx-M,docx-S,docx-M,pptx-S,pptx-M), PERF_ITER, PERF_TIMEOUT_MS (1x, default 120000),
-#      record only: PERF_HISTORY_L_FIXTURES (xlsx-L,docx-L,pptx-L), PERF_ITER_L (5), PERF_L_TIMEOUT_MS (360000), PERF_LARGE=0 (skip the large-file track, perf_large.sh),
+#      record only: PERF_HISTORY_L_FIXTURES (xlsx-L,docx-L,pptx-L), PERF_ITER_L (10), PERF_L_TIMEOUT_MS (360000), PERF_LARGE=0 (skip the large-file track, perf_large.sh),
 #      PERF_LABELS / PR_BODY (override, see perf/gate.mjs). Never edits .github/workflows/.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -38,8 +38,10 @@ if [ "${PERF_LARGE:-1}" = 1 ]; then
   bash scripts/ci/perf_large.sh "$mode" "$OUT"
   [ -f "$OUT/large/large.jsonl" ] && cat "$OUT/large/large.jsonl" >>"$RUNS"
 fi
-# Per-load harness timeout (run.mjs --timeout; a wall-clock limit for one page load, not a perf bar).
-# 120 s at 1x, scaled by the CPU throttle: a 4x-throttled load takes ~4x as long (#1057).
+# Per-load harness timeout (run.mjs --timeout): how long Playwright waits for window.__perf.done on
+# one page load. It is not a nitro-xml pass/fail limit and does not change gate.mjs, budgets.json,
+# or perf_beats_ts.sh thresholds (#1057). 120 s at 1x, scaled by the CPU throttle (a 4x-throttled
+# load takes ~4x as long).
 PERF_TIMEOUT_MS="${PERF_TIMEOUT_MS:-120000}"
 pass() { # pass <fixtures> <throttle> <cold|warm> <iterations> <timeout ms> <tag>
   node perf/run.mjs --engine ts,wasm --mode "$3" --cpu-throttle "$2" --fixtures "$1" \
@@ -52,14 +54,20 @@ for t in "${throttles[@]}"; do
     pass "$FIX" "$t" "$m" "${PERF_ITER:-$([ "$m" = cold ] && echo 10 || echo 20)}" $((PERF_TIMEOUT_MS * t)) ""
   done
 done
-# record: the canonical L fixtures (#1057). On the CI runner one L full render takes 93-118 s (docx-L TS,
-# pptx-L TS, xlsx-L WASM), so under the 120 s per-load timeout one of them timed out on every record run
-# since L joined it, and at the S/M iteration counts the L tier alone is ~3.5 h at 1x. L therefore runs at
-# 1x with its own per-load timeout and iteration count; L at 4x CPU is not recorded (tracked in #1057).
+# record: canonical L fixtures at 1x only (#1057). Symmetric TS and WASM, same host, same fixture
+# bytes, cold and warm. Default 10 iterations per side so each history row can carry a 95% CI
+# (toHistoryEntries keeps median_ci95 only when n>=10; fewer runs would record the real n and no CI).
+# CI runner full_render (runs 47786122714, 47732338277, 47358443068): xlsx-L ts ~13s / wasm ~110s,
+# docx-L ts ~118s / wasm ~2s, pptx-L ts ~105s / wasm ~42s → ~6.5 min per combined iteration.
+# 10 cold + 10 warm ≈ 2.2 h (about 2.6 h with cold-context overhead). L at 4x is not recorded
+# (~4 h) and must render as "not yet measured", never a blank or an S/M value.
+# Whole record job estimate, under the 6 h GitHub limit:
+#   wasm+beats+playwright+large 0.5–0.7 h; S/M 1x ~0.4 h; S/M 4x 1.4–1.7 h; L 1x 2.2–2.6 h;
+#   compare_wasm_ts (Node openDocument, not this harness) ~0.5 h. Central 5.0–5.5 h, ceiling ~5.8 h.
 if [ "$mode" = record ]; then
   LFIX="${PERF_HISTORY_L_FIXTURES:-xlsx-L,docx-L,pptx-L}"
   for m in cold warm; do
-    pass "$LFIX" 1 "$m" "${PERF_ITER_L:-5}" "${PERF_L_TIMEOUT_MS:-360000}" "-L"
+    pass "$LFIX" 1 "$m" "${PERF_ITER_L:-10}" "${PERF_L_TIMEOUT_MS:-360000}" "-L"
   done
 fi
 

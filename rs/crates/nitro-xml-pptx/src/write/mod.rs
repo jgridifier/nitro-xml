@@ -2258,6 +2258,38 @@ mod paste_tests {
     }
 
     #[test]
+    fn paste_counts_a_field_as_one_code_point_and_keeps_its_element() {
+        // Catches: a paste measuring an a:fld by its cached text ("12" is two characters, the caret counts one), so text pasted after a slide-number field landed one character off, or the field was cut or duplicated.
+        let slide = String::from_utf8(SLIDE.to_vec()).unwrap().replace(
+            "<a:r><a:rPr lang=\"en-US\" b=\"1\"/><a:t>Hello </a:t></a:r><a:r><a:rPr lang=\"fr-FR\" i=\"1\" kern=\"1200\"/><a:t>world</a:t></a:r>",
+            "<a:r><a:rPr lang=\"en-US\"/><a:t>Page </a:t></a:r><a:fld id=\"{B0F4B4A1-0000-4000-8000-000000000001}\" type=\"slidenum\"><a:rPr lang=\"en-US\"/><a:t>12</a:t></a:fld><a:r><a:rPr lang=\"en-US\"/><a:t> end</a:t></a:r>",
+        );
+        assert!(slide.contains("<a:fld"), "fixture edit did not apply");
+        let bytes = package_with_slide(slide.as_bytes());
+        let mut ed = PptxEditor::open(&bytes).expect("open");
+        // "Page " is 0..5, the field is the one code point 5..6, " end" follows.
+        paste(&mut ed, 6, None, "X\nY");
+        let xml = slide_xml(&ed, &bytes);
+        assert_eq!(xml.matches("<a:fld").count(), 1, "{xml}");
+        let p = paragraphs(&xml);
+        assert_eq!(p.len(), 3, "{xml}");
+        assert!(
+            p[0].contains("<a:t>Page </a:t>")
+                && p[0].contains("<a:fld")
+                && p[0].contains("<a:t>X</a:t>"),
+            "{}",
+            p[0]
+        );
+        assert!(
+            p[1].contains("<a:t>Y</a:t>")
+                && p[1].contains("<a:t> end</a:t>")
+                && !p[1].contains("<a:fld"),
+            "{}",
+            p[1]
+        );
+    }
+
+    #[test]
     fn paste_in_the_middle_of_the_body_keeps_every_paragraph_its_own_properties() {
         // Catches: a pasted paragraph (or the one after it) taking the pPr and rPr of the paragraph at the same position instead of the one it was split from, so "Tail" lost its indent and the split-off tail of the italic run turned bold.
         let (mut ed, bytes) = open();

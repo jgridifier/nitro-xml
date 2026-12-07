@@ -8,7 +8,7 @@ use regex::Regex;
 use std::sync::OnceLock;
 
 use crate::address::parse_address;
-use crate::model::CellRange;
+use crate::model::{CellRange, DumpCell};
 
 #[derive(Debug)]
 pub struct FormulaRef {
@@ -65,6 +65,11 @@ impl RefCache {
         parsed
     }
 
+    /// Drop every entry and give the memory back.
+    pub fn clear(&mut self) {
+        self.0 = HashMap::new();
+    }
+
     /// Drop entries once the cache holds far more texts than the workbook has formulas.
     fn trim(&mut self, live: usize) {
         if self.0.len() > live.saturating_mul(2) + 64 {
@@ -73,17 +78,25 @@ impl RefCache {
     }
 }
 
-/// Formula cells (sheet, row, col) that are edited themselves or read an edited cell.
+/// Formula cells (sheet, row, col) that are edited themselves or read an edited cell. With
+/// `table`, the scan also leaves behind what it read, so the next edit need not repeat it.
 pub fn stale_formula_cells<'a>(
     cache: &mut RefCache,
     sheet_names: &[&str],
     formulas: impl Iterator<Item = (u32, u32, u32, &'a str)>,
     precedents: &BTreeSet<(u32, u32, u32)>,
+    mut table: Option<&mut StaleTable>,
 ) -> BTreeSet<(u32, u32, u32)> {
     let mut stale = BTreeSet::new();
     let mut live = 0;
+    if let Some(table) = table.as_deref_mut() {
+        table.reset();
+    }
     for (sheet, row, col, formula) in formulas {
         live += 1;
+        if let Some(table) = table.as_deref_mut() {
+            table.push(cache, sheet_names, (sheet, row, col), formula);
+        }
         let edited = precedents.contains(&(sheet, row, col));
         if edited
             || cache
@@ -95,7 +108,192 @@ pub fn stale_formula_cells<'a>(
         }
     }
     cache.trim(live);
+    if let Some(table) = table {
+        table.complete();
+    }
     stale
+}
+
+/// One reference of a formula, its sheet already resolved to an index.
+#[derive(Debug, Clone, Copy)]
+struct TableRef {
+    sheet: u32,
+    rows: (u32, u32),
+    cols: (u32, u32),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TableFormula {
+    at: (u32, u32, u32),
+    first: u32,
+    count: u32,
+    alive: bool,
+}
+
+/// What every formula reads, flat, so the formulas that read one edited cell are found with a
+/// pass over compact records rather than a regex scan of every formula's text. It is only as
+/// current as the last [`Self::push`] / [`Self::replace`]: whatever changes formulas without
+/// going through those must [`Self::reset`] it.
+#[derive(Debug, Default, Clone)]
+pub struct StaleTable {
+    formulas: Vec<TableFormula>,
+    refs: Vec<TableRef>,
+    complete: bool,
+    /// Where an incremental build stopped: the sheet and the cell index within it.
+    cursor: (usize, usize),
+}
+
+impl StaleTable {
+    /// Whether the table covers every formula.
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Whether a build was begun and not finished.
+    pub fn is_partial(&self) -> bool {
+        !self.complete && self.cursor != (0, 0)
+    }
+
+    /// Forget everything; the next scan rebuilds it.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn complete(&mut self) {
+        self.complete = true;
+    }
+
+    fn push(&mut self, cache: &mut RefCache, names: &[&str], at: (u32, u32, u32), formula: &str) {
+        let found = cache.refs(formula);
+        self.push_refs(names, at, &found);
+    }
+
+    fn push_refs(&mut self, names: &[&str], at: (u32, u32, u32), refs: &[FormulaRef]) {
+        let first = self.refs.len() as u32;
+        for found in refs {
+            let sheet = match &found.sheet_name {
+                Some(name) => match names.iter().position(|n| n.eq_ignore_ascii_case(name)) {
+                    Some(index) => index as u32,
+                    None => continue,
+                },
+                None => at.0,
+            };
+            let (start, end) = (found.range.start, found.range.end);
+            self.refs.push(TableRef {
+                sheet,
+                rows: (start.row.min(end.row), start.row.max(end.row)),
+                cols: (start.col.min(end.col), start.col.max(end.col)),
+            });
+        }
+        self.formulas.push(TableFormula {
+            at,
+            first,
+            count: self.refs.len() as u32 - first,
+            alive: true,
+        });
+    }
+
+    /// Continue an incremental build over the cells of each sheet until `deadline`. Returns
+    /// whether the table is now complete.
+    pub fn build_step<'a>(
+        &mut self,
+        cache: &mut RefCache,
+        names: &[&str],
+        sheets: usize,
+        cells_of: impl Fn(usize) -> &'a [DumpCell],
+        deadline_ms: f64,
+    ) -> bool {
+        if self.cursor == (0, 0) && self.formulas.is_empty() {
+            let count: usize = (0..sheets)
+                .map(|sheet| {
+                    cells_of(sheet)
+                        .iter()
+                        .filter(|c| c.formula.is_some())
+                        .count()
+                })
+                .sum();
+            self.formulas.reserve(count);
+            self.refs.reserve(count.saturating_mul(2));
+        }
+        while self.cursor.0 < sheets {
+            let sheet = self.cursor.0;
+            let cells = cells_of(sheet);
+            while self.cursor.1 < cells.len() {
+                let cell = &cells[self.cursor.1];
+                self.cursor.1 += 1;
+                if let Some(formula) = cell.formula.as_deref() {
+                    self.push_refs(
+                        names,
+                        (sheet as u32, cell.row, cell.col),
+                        &formula_refs(formula),
+                    );
+                }
+                if self.cursor.1.is_multiple_of(2048) && crate::clock::now_ms() >= deadline_ms {
+                    return false;
+                }
+            }
+            self.cursor = (sheet + 1, 0);
+        }
+        // The build parsed straight into the table, not through the cache (a parse of every
+        // formula in the workbook held there doubled the table's cost).
+        cache.clear();
+        self.complete = true;
+        true
+    }
+
+    /// The formula at `at` is now `formula` (or gone). Call only on a complete table.
+    pub fn replace(
+        &mut self,
+        cache: &mut RefCache,
+        names: &[&str],
+        at: (u32, u32, u32),
+        formula: Option<&str>,
+    ) {
+        for old in &mut self.formulas {
+            if old.alive && old.at == at {
+                old.alive = false;
+            }
+        }
+        if let Some(formula) = formula {
+            self.push(cache, names, at, formula);
+        }
+        // Dead records pile up one per formula edit; drop them once they outnumber the live.
+        let dead = self.formulas.iter().filter(|f| !f.alive).count();
+        if dead > 1024 && dead * 2 > self.formulas.len() {
+            self.compact();
+        }
+    }
+
+    fn compact(&mut self) {
+        let mut refs = Vec::with_capacity(self.refs.len());
+        let mut formulas = Vec::with_capacity(self.formulas.len());
+        for old in self.formulas.iter().filter(|f| f.alive) {
+            let first = refs.len() as u32;
+            refs.extend_from_slice(
+                &self.refs[old.first as usize..(old.first + old.count) as usize],
+            );
+            formulas.push(TableFormula { first, ..*old });
+        }
+        self.refs = refs;
+        self.formulas = formulas;
+    }
+
+    /// Every formula that reads the cell `at`.
+    pub fn readers_of(&self, at: (u32, u32, u32), out: &mut Vec<(u32, u32, u32)>) {
+        let (sheet, row, col) = at;
+        for formula in self.formulas.iter().filter(|f| f.alive) {
+            let refs = &self.refs[formula.first as usize..(formula.first + formula.count) as usize];
+            if refs.iter().any(|r| {
+                r.sheet == sheet
+                    && r.rows.0 <= row
+                    && row <= r.rows.1
+                    && r.cols.0 <= col
+                    && col <= r.cols.1
+            }) {
+                out.push(formula.at);
+            }
+        }
+    }
 }
 
 fn ref_hits(

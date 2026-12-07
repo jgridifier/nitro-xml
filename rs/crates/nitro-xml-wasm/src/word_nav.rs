@@ -83,10 +83,14 @@ enum Class {
     Space,
     Word,
     Punct,
+    /// A pptx field (`U+FFFC`): one stop of its own, never merged with its neighbours.
+    Field,
 }
 
 fn classify(segment: &str) -> Class {
-    if segment.chars().all(char::is_whitespace) {
+    if segment == "\u{fffc}" {
+        Class::Field
+    } else if segment.chars().all(char::is_whitespace) {
         Class::Space
     } else if segment.chars().any(char::is_alphanumeric) {
         Class::Word
@@ -103,7 +107,9 @@ fn runs(text: &str) -> Vec<(usize, usize, Class)> {
         let class = classify(segment);
         let end = i + segment.len();
         match out.last_mut() {
-            Some(last) if class != Class::Word && last.2 == class => last.1 = end,
+            Some(last) if !matches!(class, Class::Word | Class::Field) && last.2 == class => {
+                last.1 = end
+            }
             _ => out.push((i, end, class)),
         }
     }
@@ -131,7 +137,7 @@ pub(crate) fn word_range(text: &str, at: usize) -> (usize, usize) {
     let after = run_at(to_byte(at));
     let before = at.checked_sub(1).and_then(|p| run_at(to_byte(p)));
     let rank = |class: Class| match class {
-        Class::Word => 0,
+        Class::Word | Class::Field => 0,
         Class::Punct => 1,
         Class::Space => 2,
     };
@@ -372,5 +378,13 @@ mod tests {
         assert_eq!(pptx_walk(t, "wr", 0), vec![3, 6, 9, 11, 12, 16]);
         assert_eq!(pptx_target(t, 6, "wl"), Ok(3));
         assert_eq!(pptx_target(t, 6, "dl"), Ok(3));
+    }
+
+    #[test]
+    fn catches_a_field_merging_with_the_punctuation_or_word_beside_it() {
+        // Catches: a pptx field (U+FFFC in the flat text) joining the punctuation run next to it, or
+        // Ctrl+Right running through it, so the field was not one stop.
+        let t = "see,\u{fffc}\u{fffc} ab\u{fffc}";
+        assert_eq!(pptx_walk(t, "wr", 0), vec![3, 4, 5, 7, 9, 10]);
     }
 }

@@ -1544,8 +1544,12 @@ const LINE_BREAK: char = '\u{b}';
 
 /// The shape's flat text: paragraphs joined by `\n`, a soft line break (`a:br`) one `U+000B`, so a
 /// line break is one code point that is not a paragraph edge. The loader's caret offsets count the
-/// same way. Text already edited carries its `U+000B` and is returned as it is.
+/// same way. A field is one `U+FFFC` whatever its cached or painted text, so a caret never lands
+/// inside it. Text already edited carries its `U+000B` and is returned as it is.
 fn shape_plain(el: &nitro_xml_pptx::edit::host::EditableElement) -> String {
+    if el.text_segments.iter().any(|s| s.field.is_some()) {
+        return nitro_xml_pptx::edit::shapes::flat_text_of(&el.text_segments);
+    }
     if let Some(text) = el.text.as_deref() {
         if text.contains(LINE_BREAK) {
             return text.to_owned();

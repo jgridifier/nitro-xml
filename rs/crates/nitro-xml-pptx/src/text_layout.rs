@@ -379,6 +379,8 @@ pub struct TextPaintRun {
     pub ruby: Option<TextPaintRuby>,
     /// `a:fld/@type` or inherited header/footer field tag (paint substitution).
     pub field_type: Option<String>,
+    /// The run is an `a:fld` (its text is the cached value; the painter shows the live one).
+    pub is_field: bool,
     pub run_font_family: Option<String>,
     pub run_font_size_px: Option<f64>,
     pub run_font_bold: Option<bool>,
@@ -925,6 +927,7 @@ fn collect_paint_runs(
                         double_strike: false,
                         ruby: None,
                         field_type: None,
+                        is_field: false,
                         run_font_family: None,
                         run_font_size_px: None,
                         run_font_bold: None,
@@ -969,6 +972,7 @@ fn collect_paint_runs(
                     double_strike: false,
                     ruby: None,
                     field_type: None,
+                    is_field: false,
                     run_font_family: resolved.font_family,
                     run_font_size_px: resolved.font_size_px,
                     run_font_bold: resolved.font_bold,
@@ -1041,6 +1045,7 @@ fn collect_paint_runs(
                     double_strike,
                     ruby,
                     field_type,
+                    is_field: el.local == "fld",
                     run_font_family: resolved.font_family,
                     run_font_size_px: resolved.font_size_px,
                     run_font_bold: resolved.font_bold,

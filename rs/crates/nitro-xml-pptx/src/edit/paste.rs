@@ -4,7 +4,8 @@
 //! so the loader sends the whole clipboard text once instead of one key per character.
 //!
 //! Offsets are code points of the body's flat text, the same unit the caret uses: paragraphs are
-//! joined by one `\n` and a line break (`a:br`) counts as one `\n`.
+//! joined by one `\n`, a line break (`a:br`) counts as one code point and so does a field (`a:fld`),
+//! which a caret never lands inside and a paste never splits.
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::Value;
@@ -100,7 +101,16 @@ struct Para {
 
 impl Para {
     fn len(&self) -> usize {
-        self.segs.iter().map(|s| s.text.chars().count()).sum()
+        self.segs.iter().map(seg_len).sum()
+    }
+}
+
+/// Code points a segment takes in the body's flat text: a field is one, whatever text it caches.
+fn seg_len(s: &TextSegmentSnap) -> usize {
+    if s.field.is_some() {
+        1
+    } else {
+        s.text.chars().count()
     }
 }
 
@@ -175,7 +185,7 @@ fn split_segs(
     let (mut pre, mut post) = (Vec::new(), Vec::new());
     let mut acc = 0;
     for s in segs {
-        let n = s.text.chars().count();
+        let n = seg_len(s);
         if acc + n <= within {
             pre.push(s.clone());
         } else if acc >= within {
@@ -206,6 +216,8 @@ fn split_segs(
 fn same_run(a: &TextSegmentSnap, b: &TextSegmentSnap) -> bool {
     !a.is_line_break
         && !b.is_line_break
+        && a.field.is_none()
+        && b.field.is_none()
         && a.src == b.src
         && (a.bold, a.italic, a.underline, a.strike, a.double_strike)
             == (b.bold, b.italic, b.underline, b.strike, b.double_strike)
@@ -246,7 +258,11 @@ fn text_of(paras: &[Para]) -> String {
     let mut out = String::new();
     for p in paras {
         for s in &p.segs {
-            out.push_str(&s.text);
+            if s.is_line_break {
+                out.push('\u{B}');
+            } else {
+                out.push_str(&s.text);
+            }
         }
         if let Some(sep) = &p.sep {
             out.push_str(&sep.text);
@@ -274,7 +290,7 @@ fn splice(
     let (_, suffix) = split_segs(&paras[p2].segs, w2);
     let keep = |v: Vec<TextSegmentSnap>| -> Vec<TextSegmentSnap> {
         v.into_iter()
-            .filter(|s| s.is_line_break || !s.text.is_empty())
+            .filter(|s| s.is_line_break || s.field.is_some() || !s.text.is_empty())
             .collect()
     };
     let (prefix, suffix) = (keep(prefix), keep(suffix));

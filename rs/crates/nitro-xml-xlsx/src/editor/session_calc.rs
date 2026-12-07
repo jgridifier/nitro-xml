@@ -5,11 +5,14 @@
 //! structural edits. Rust [`CalcEngine`] has no `shift_cells` / `rename_sheet`, so a
 //! shift or rename hint reloads the host grid, invalidates, and recalculates everything.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 
 use crate::edit::host::XlsxHost;
 use crate::formula::{
-    CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell, CellPos,
+    lone_formula_value, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell,
+    CellPos,
 };
 use crate::model::{DumpCell, DumpCellValue};
 
@@ -34,6 +37,9 @@ pub enum CalcHint {
         to: String,
     },
 }
+
+/// The most cells a formula typed during the build may read for its result to be worked out alone.
+const LONE_MAX_CELLS: u64 = 4096;
 
 /// Apply, undo, or redo of one history step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,33 +69,264 @@ pub struct SessionCalculator {
     dirty: Vec<CellPos>,
     /// Settings at the last calculation; `None` before the first.
     calculated: Option<String>,
+    /// The engine is still being built from the host, a slice at a time.
+    warming: Option<Warming>,
+    /// The next write-back copies every formula value, not only the changed ones. The engine of
+    /// [`Self::open`] is seeded from the file, not from the host, so the two may differ cell by cell.
+    export_all: bool,
+    /// Cells edited while the engine was still being built, in order. The edits are in the host
+    /// and not yet in the engine; [`Self::take_pending`] hands them over when the build is done.
+    pending: Vec<CellPos>,
     /// Set while [`Self::calculate_on_open`] runs: its results are not edits, so save does not
     /// patch them into parts it keeps.
     opening: bool,
 }
 
+/// Where a background engine build stands: the grid is copied cell by cell, then the dependency
+/// graph is built formula by formula.
+struct Warming {
+    sheet: usize,
+    cell: usize,
+    /// Cells copied so far, over all sheets.
+    seeded: usize,
+    total_cells: usize,
+    grid_done: bool,
+    /// Edits the host took before the build began: the stored values cannot be trusted.
+    trust_stored: bool,
+    /// The graph is built once the grid is complete, unless calculation is manual.
+    graph: bool,
+}
+
+impl Warming {
+    /// Seeding the grid is the first 60 percent, the dependency graph the rest.
+    fn percent(&self, engine: &CalcEngine) -> u8 {
+        let done = if !self.grid_done {
+            self.seeded * 60 / self.total_cells.max(1)
+        } else {
+            let (built, total) = engine.prepare_progress();
+            60 + built * 39 / total.max(1)
+        };
+        u8::try_from(done.min(99)).unwrap_or(99)
+    }
+}
+
+/// How far a background build has come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WarmProgress {
+    /// Nothing left to build.
+    Ready,
+    /// Nothing left to build, and edits made meanwhile were calculated just now: repaint.
+    Applied,
+    /// Percent complete, 0 to 99.
+    Working(u8),
+}
+
 impl SessionCalculator {
     /// Load a calc engine from the same package bytes as the edit host.
     pub fn open(bytes: &[u8], enabled: bool) -> Result<Self, String> {
+        let mut engine = CalcEngine::load(bytes)?;
+        engine.track_changes(true);
         Ok(Self {
-            engine: CalcEngine::load(bytes)?,
+            engine,
             enabled,
             stale_graph: false,
             dirty: Vec::new(),
             calculated: None,
+            warming: None,
+            export_all: true,
+            pending: Vec::new(),
             opening: false,
         })
     }
 
-    /// Seed lazily from the live editor, including edits made before calculation.
+    /// Seed from the live editor, including edits made before calculation, in one go.
     pub fn from_host(host: &XlsxHost) -> Self {
+        let mut calc = Self::begin(host);
+        calc.finish_warm(host);
+        calc
+    }
+
+    /// Start building an engine from the live editor. Drive it with [`Self::warm_step`], or let
+    /// the first edit finish it ([`Self::finish_warm`]).
+    pub fn begin(host: &XlsxHost) -> Self {
+        let mut engine = CalcEngine::from_book(book_meta(host));
+        engine.track_changes(true);
+        for (index, sheet) in host.sheets.iter().enumerate() {
+            engine.reserve_cells(index as u32, sheet.cells.len());
+        }
         Self {
-            engine: CalcEngine::from_book(book_seed(host)),
+            engine,
             enabled: true,
             stale_graph: false,
             dirty: Vec::new(),
             calculated: None,
+            warming: Some(Warming {
+                sheet: 0,
+                cell: 0,
+                seeded: 0,
+                grid_done: false,
+                total_cells: host.sheets.iter().map(|sheet| sheet.cells.len()).sum(),
+                trust_stored: !host.is_dirty(),
+                graph: !is_manual(host),
+            }),
+            export_all: false,
+            pending: Vec::new(),
             opening: false,
+        }
+    }
+
+    /// Build for about `budget` more, then yield. The host must not change in between; the
+    /// first edit calls [`Self::finish_warm`] before it touches the host.
+    pub fn warm_step(&mut self, host: &XlsxHost, budget: Duration) -> WarmProgress {
+        let Some(mut warming) = self.warming.take() else {
+            return WarmProgress::Ready;
+        };
+        let deadline_ms = crate::clock::now_ms() + budget.as_secs_f64() * 1000.0;
+        let sheets = &host.sheets;
+        while warming.sheet < sheets.len() {
+            let cells = &sheets[warming.sheet].cells;
+            while warming.cell < cells.len() {
+                self.engine
+                    .seed_cell(warming.sheet as u32, &cells[warming.cell]);
+                warming.cell += 1;
+                warming.seeded += 1;
+                if warming.seeded.is_multiple_of(4096) && crate::clock::now_ms() >= deadline_ms {
+                    let percent = warming.percent(&self.engine);
+                    self.warming = Some(warming);
+                    return WarmProgress::Working(percent);
+                }
+            }
+            warming.sheet += 1;
+            warming.cell = 0;
+        }
+        if !warming.grid_done {
+            self.engine.finish_seeding(warming.trust_stored);
+            warming.grid_done = true;
+        }
+        if warming.graph {
+            let remaining = || deadline_ms - crate::clock::now_ms();
+            if !self.engine.prepare(Some(&remaining)) {
+                let percent = warming.percent(&self.engine);
+                self.warming = Some(warming);
+                return WarmProgress::Working(percent);
+            }
+        }
+        WarmProgress::Ready
+    }
+
+    /// Complete a build in progress now. Returns whether the engine was still being built.
+    pub fn finish_warm(&mut self, host: &XlsxHost) -> bool {
+        let was = self.warming.is_some();
+        while self.warm_step(host, Duration::from_secs(3600)) != WarmProgress::Ready {}
+        was
+    }
+
+    /// Whether edits taken during the build are waiting for it.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Whether the engine is still being built.
+    pub fn is_warming(&self) -> bool {
+        self.warming.is_some()
+    }
+
+    /// Take an edit step without waiting for the build. The cells it touched are calculated once
+    /// the build is done ([`Self::take_pending`]); until then the host holds the new values and
+    /// the formulas that read them hold their old ones. Returns false when the step cannot be
+    /// deferred (it touches more cells than can be listed): the caller recalculates as usual.
+    pub fn defer_step(&mut self, step: &EditorStep) -> Option<Vec<CellPos>> {
+        if self.warming.is_none() || step.structural {
+            return None;
+        }
+        let cells = touched_cells(step)?;
+        self.pending.extend(cells.iter().copied());
+        Some(cells)
+    }
+
+    /// A formula typed during the build shows its own result when that is known without the
+    /// engine: every cell it reads is a plain host value no queued edit has touched. Otherwise
+    /// it keeps showing what it showed until the build is done.
+    pub fn show_lone_results(&self, host: &mut XlsxHost, cells: &[CellPos]) {
+        let meta = book_meta(host);
+        let queued: std::collections::BTreeSet<(u32, u32, u32)> = self
+            .pending
+            .iter()
+            .map(|cell| (cell.sheet, cell.row, cell.col))
+            .collect();
+        for at in cells {
+            let Some(grid) = host.sheets.get_mut(at.sheet as usize) else {
+                continue;
+            };
+            grid.ensure_cell_pos();
+            let Some(found) = grid.find_cell_pos(at.row, at.col) else {
+                continue;
+            };
+            let cell = grid.cells[found].clone();
+            if cell.formula.is_none() {
+                continue;
+            }
+            let value = lone_formula_value(
+                || meta.clone(),
+                at.sheet,
+                &cell,
+                |sheet, range| {
+                    let cells = (range.end.row - range.start.row + 1) as u64
+                        * (range.end.col - range.start.col + 1) as u64;
+                    if cells > LONE_MAX_CELLS {
+                        return None;
+                    }
+                    let grid = host.sheets.get_mut(sheet as usize)?;
+                    grid.ensure_cell_pos();
+                    let mut found = Vec::new();
+                    for row in range.start.row..=range.end.row {
+                        for col in range.start.col..=range.end.col {
+                            let Some(i) = grid.find_cell_pos(row, col) else {
+                                continue;
+                            };
+                            let held = &grid.cells[i];
+                            if held.formula.is_some() || queued.contains(&(sheet, row, col)) {
+                                return None;
+                            }
+                            found.push(held.clone());
+                        }
+                    }
+                    Some(found)
+                },
+            );
+            if let Some(value) = value {
+                if let Some(grid) = host.sheets.get_mut(at.sheet as usize) {
+                    if let Some(i) = grid.find_cell_pos(at.row, at.col) {
+                        grid.cells[i].value = value;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The edits deferred during the build, each cell once, in the order first edited.
+    pub fn take_pending(&mut self) -> Vec<CellPos> {
+        let mut seen = std::collections::BTreeSet::new();
+        std::mem::take(&mut self.pending)
+            .into_iter()
+            .filter(|cell| seen.insert((cell.sheet, cell.row, cell.col)))
+            .collect()
+    }
+
+    /// A build begun from a host that has changed since cannot be completed from it: the
+    /// first recalculation rebuilds the engine instead.
+    fn settle(&mut self, host: &XlsxHost) {
+        if self.warming.is_none() {
+            return;
+        }
+        if host.is_dirty() {
+            self.warming = None;
+            self.pending.clear();
+            self.stale_graph = true;
+        } else {
+            // Undone back to the workbook the build began from: nothing is left to calculate.
+            self.pending.clear();
+            self.finish_warm(host);
         }
     }
 
@@ -99,6 +336,7 @@ impl SessionCalculator {
 
     /// Recalculates after an applied, undone, or redone step.
     pub fn after_step(&mut self, host: &mut XlsxHost, step: &EditorStep, mode: StepMode) {
+        self.settle(host);
         if !self.enabled {
             self.engine.discard_preparation();
             return;
@@ -141,6 +379,7 @@ impl SessionCalculator {
 
     /// Recalculates after a change applied outside the history.
     pub fn after_external(&mut self, host: &mut XlsxHost, structural: bool, cells: &[CellPos]) {
+        self.settle(host);
         if !self.enabled || is_manual(host) {
             self.engine.discard_preparation();
             if !self.enabled {
@@ -162,6 +401,7 @@ impl SessionCalculator {
 
     /// Builds the dependency graph ahead of the first edit.
     pub fn prepare(&mut self, host: &XlsxHost) -> bool {
+        self.settle(host);
         if !self.enabled || is_manual(host) || self.stale_graph {
             return true;
         }
@@ -178,6 +418,8 @@ impl SessionCalculator {
 
     /// Rebuilds the dependency graph and recalculates every formula.
     pub fn full(&mut self, host: &mut XlsxHost) {
+        self.warming = None;
+        self.pending.clear();
         self.stale_graph = false;
         self.dirty.clear();
         self.reload(host);
@@ -191,6 +433,7 @@ impl SessionCalculator {
     /// into the host without marking anything dirty, so an unedited save still returns
     /// the original bytes (#68).
     pub fn calculate_on_open(&mut self, host: &mut XlsxHost) {
+        self.settle(host);
         if !self.enabled {
             return;
         }
@@ -208,6 +451,7 @@ impl SessionCalculator {
 
     /// Calculate Now: dirty cells since the last calculation, or everything when `full`.
     pub fn now(&mut self, host: &mut XlsxHost, full: bool) {
+        self.settle(host);
         if !self.enabled {
             return;
         }
@@ -224,6 +468,7 @@ impl SessionCalculator {
 
     /// Recalculates one sheet's formulas and their dependents.
     pub fn sheet(&mut self, host: &mut XlsxHost, sheet: u32) -> Result<(), String> {
+        self.settle(host);
         if host.sheets.get(sheet as usize).is_none() {
             return Err(format!("No sheet at index {sheet}"));
         }
@@ -251,6 +496,7 @@ impl SessionCalculator {
 
     /// Shift/rename cannot move the Rust graph. Reload and invalidate instead.
     fn follow(&mut self, host: &mut XlsxHost) {
+        self.warming = None;
         self.reload(host);
         self.engine.invalidate();
     }
@@ -272,8 +518,15 @@ impl SessionCalculator {
     }
 
     fn finish(&mut self, host: &mut XlsxHost) {
-        let calculated = self.engine.export_calculated();
-        write_results(host, &calculated, !self.opening);
+        // Only what the recalculation changed is copied back, except where the engine and the host
+        // were seeded apart (see `export_all`).
+        let changed = self.engine.take_changed();
+        if self.export_all {
+            self.export_all = false;
+            write_results(host, &self.engine.export_calculated(), !self.opening);
+        } else {
+            write_results(host, &changed, !self.opening);
+        }
         for warning in self.engine.warnings() {
             if !host.workbook.warnings.iter().any(|have| have == warning) {
                 host.workbook.warnings.push(warning.clone());
@@ -378,7 +631,9 @@ fn parse_rc(text: &str) -> Option<(u32, u32)> {
     Some((row.parse().ok()?, col.parse().ok()?))
 }
 
-fn book_seed(host: &XlsxHost) -> CalcBookSeed {
+/// Everything of the workbook the engine needs apart from its cells, which
+/// [`SessionCalculator::warm_step`] copies in slices.
+fn book_meta(host: &XlsxHost) -> CalcBookSeed {
     CalcBookSeed {
         sheet_names: host.sheets.iter().map(|sheet| sheet.name.clone()).collect(),
         date1904: host.workbook.date1904,
@@ -400,32 +655,41 @@ fn book_seed(host: &XlsxHost) -> CalcBookSeed {
                     .filter(|(_, info)| info.hidden == Some(true))
                     .map(|(row, _)| *row)
                     .collect(),
-                cells: sheet
-                    .cells
-                    .iter()
-                    .map(|cell| CalcCellSeed {
-                        row: cell.row,
-                        col: cell.col,
-                        value: cell.value.clone(),
-                        formula: cell.formula.clone(),
-                        spill_anchor: cell.spill_anchor().cloned(),
-                        legacy: cell.legacy_formula() == Some(true) && cell.array_range().is_none(),
-                        array_range: cell.array_range().cloned(),
-                    })
-                    .collect(),
+                cells: Vec::new(),
             })
             .collect(),
     }
 }
 
-fn sync_host_cell(engine: &mut CalcEngine, host: &XlsxHost, pos: CellPos) {
-    let Some(sheet) = host.sheets.get(pos.sheet as usize) else {
+fn book_seed(host: &XlsxHost) -> CalcBookSeed {
+    let mut seed = book_meta(host);
+    for (sheet, grid) in seed.sheets.iter_mut().zip(&host.sheets) {
+        sheet.cells = grid
+            .cells
+            .iter()
+            .map(|cell| CalcCellSeed {
+                row: cell.row,
+                col: cell.col,
+                value: cell.value.clone(),
+                formula: cell.formula.clone(),
+                spill_anchor: cell.spill_anchor().cloned(),
+                legacy: cell.legacy_formula() == Some(true) && cell.array_range().is_none(),
+                array_range: cell.array_range().cloned(),
+            })
+            .collect();
+    }
+    seed
+}
+
+fn sync_host_cell(engine: &mut CalcEngine, host: &mut XlsxHost, pos: CellPos) {
+    let Some(sheet) = host.sheets.get_mut(pos.sheet as usize) else {
         return;
     };
+    // The position index, not a scan: a commit deep in a 100,000-row sheet must not walk the rows above it.
+    sheet.ensure_cell_pos();
     let found = sheet
-        .cells
-        .iter()
-        .find(|cell| cell.row == pos.row && cell.col == pos.col);
+        .find_cell_pos(pos.row, pos.col)
+        .map(|at| &sheet.cells[at]);
     let input = match found {
         Some(cell) => CalcCellSeed {
             row: pos.row,

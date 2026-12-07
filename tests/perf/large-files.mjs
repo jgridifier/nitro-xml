@@ -20,14 +20,24 @@
  *                        thumbnail rail, so slide switching is the pptx scroll test.
  *   peak_heap_used_bytes main-thread JS heap peak (CDP Runtime.getHeapUsage every 20 ms, whole run; the document lives in
  *                        the worker, so this is the DOM/JS side only)
+ *   early_commit_ms         xlsx: paint latency of the session's first commit, made straight after open (engine possibly still building)
+ *   wasm_memory_open_bytes / wasm_memory_commit_bytes  the same, right after open and after the commits
  *   peak_wasm_memory_bytes  linear memory of the loader's wasm instance at the end (it only grows)
+ *   commit_first_ms, commit_p50_ms, commit_p95_ms, commit_unpainted
+ *                        xlsx: Enter keydown -> second animation frame after the DOM mutation that shows the committed cell.
+ *                        The first commit is the cell typed above (it builds the calc engine unless the idle ticks did);
+ *                        12 more follow, each a number typed into a cell of column E (which the sheet's formulas read) at
+ *                        a new row, 90 ms apart. A commit that never paints counts at 25 s.
  *   save_ms, save_edited_ms  el.save() before and after the typed edit
  *
  * State waits only: the harness never passes an async function to waitForFunction; every wait polls a synchronous
  * predicate over state the page writes from its own callbacks (events, rAF, observers). The only timers are Playwright's
  * typing cadence and the 20 ms heap sampler.
  *
- *   node tests/perf/large-files.mjs [--size smoke|full] [--only id,id] [--out dir] [--chrome path] [--keep]
+ *   node tests/perf/large-files.mjs [--size smoke|full] [--only id,id] [--out dir] [--chrome path] [--root dir] [--keep]
+ *
+ * `--root dir` serves another checkout's packages/nitro-xml (a built pkg and loader) in place of this one's, for an
+ * interleaved A/B of two builds with the same harness and the same fixtures.
  *
  * Writes <out>/large.{json,jsonl,md}. large.jsonl has rows in the perf/run.mjs shape (mode "large", engine "wasm"), which
  * scripts/ci/perf_history.sh appends to the history. Needs packages/nitro-xml/pkg (scripts/build-wasm.sh) and
@@ -44,11 +54,13 @@ import { hostFingerprint } from '../../perf/host.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '../..');
+const argv = process.argv.slice(2);
+const flag = (n) => (argv.includes(n) ? argv[argv.indexOf(n) + 1] : null);
+// Playwright and the fixtures come from this checkout; the served build can come from another.
+const SERVE_ROOT = flag('--root') ?? ROOT;
 // Playwright comes from perf/ (the same pinned playwright-core the history runs use).
 const { chromium } = createRequire(join(ROOT, 'perf/package.json'))('playwright-core');
 
-const argv = process.argv.slice(2);
-const flag = (n) => (argv.includes(n) ? argv[argv.indexOf(n) + 1] : null);
 const SIZE = flag('--size') ?? 'full';
 const ONLY = flag('--only')?.split(',') ?? null;
 const OUT = flag('--out') ?? join(tmpdir(), `nitro-large-${process.pid}`);
@@ -57,6 +69,8 @@ const KEYS = 20;
 const KEY_GAP_MS = 90;
 const TIMEOUT = 240_000;
 const TYPE_BUDGET_MS = 40_000; // after the last key is sent, how long to wait for the remaining keys to paint
+const COMMITS = 12; // xlsx commits after the first
+const COMMIT_BUDGET_MS = 25_000; // how long a commit may take to paint before it is recorded as stalled
 const FIRST_KEY_BUDGET_MS = 25_000; // how long the first key may take to paint before typing is recorded as stalled
 const SLOW_KEY_MS = 2_000; // a first key slower than this cuts the plan to SLOW_KEYS keys
 const SLOW_KEYS = 5;
@@ -81,7 +95,7 @@ function startServer(fxDir) {
       let f = null;
       if (p === '/host.html') { rsp.writeHead(200, { 'content-type': 'text/html' }).end(HOST_HTML); return; }
       if (p.startsWith('/fx/')) f = join(fxDir, p.slice(4));
-      else if (p.startsWith('/packages/nitro-xml/') || p.startsWith('/perf/pages/')) f = join(ROOT, p);
+      else if (p.startsWith('/packages/nitro-xml/') || p.startsWith('/perf/pages/')) f = join(SERVE_ROOT, p);
       f = f && normalize(f);
       try {
         if (!f || f.includes('..') || !statSync(f).isFile()) throw new Error('404');
@@ -102,6 +116,13 @@ const pct = (xs, p) => {
 };
 const round = (x) => (x == null ? x : Math.round(x * 100) / 100);
 
+/** Linear memory of the loader's wasm instance now (it only grows). */
+async function wasmMemory(page) {
+  await page.evaluate(() => { window.__lf.wasmMemory = undefined; return window.__wasmMemory(); });
+  await until(page, () => window.__lf.wasmMemory !== undefined, null, 'wasm memory');
+  return page.evaluate(() => window.__lf.wasmMemory);
+}
+
 /** Wait until a synchronous page predicate holds. `fn` must not be async. */
 const until = (page, fn, arg, what) =>
   page.waitForFunction(fn, arg, { timeout: TIMEOUT, polling: 100 }).catch((e) => { throw new Error(`${what}: ${e.message.split('\n')[0]}`); });
@@ -110,12 +131,14 @@ async function measure(browser, origin, id, fxBytes) {
   const T0 = Date.now();
   const phase = (what) => console.log(`  ${id} ${what} (+${((Date.now() - T0) / 1000).toFixed(1)} s)`);
   const kind = KIND[id];
+  const early = kind.tag === 'nitro-xlsx' ? await earlyRun(browser, origin, id) : null;
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
   const page = await ctx.newPage();
   const cdp = await ctx.newCDPSession(page);
   await cdp.send('Runtime.enable');
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e.message).slice(0, 200)));
+  if (process.env.LF_CONSOLE) page.on('console', (msg) => console.log(`  [page ${msg.type()}] ${msg.text().slice(0, 300)}`));
   let peakHeap = 0, sampling = true;
   const sampler = (async () => {
     while (sampling) {
@@ -124,6 +147,7 @@ async function measure(browser, origin, id, fxBytes) {
     }
   })();
   const m = { fixture_bytes: fxBytes };
+  if (early != null) m.early_commit_ms = early;
   try {
     await page.goto(`${origin}/host.html?tag=${kind.tag}&paint=${encodeURIComponent(kind.paint)}&fx=${encodeURIComponent(`/fx/${id}.${FIXTURES[id].ext}`)}`, { waitUntil: 'commit' });
     await until(page, () => window.__lf && (window.__lf.phase === 'open' || window.__lf.error), null, `${id} open`);
@@ -132,6 +156,7 @@ async function measure(browser, origin, id, fxBytes) {
     Object.assign(m, { first_paint_ms: L.events.first_paint, ready_ms: L.events.ready, loaded_ms: L.events.loaded, tti_ms: L.events.tti });
 
     phase('open');
+    m.wasm_memory_open_bytes = await wasmMemory(page);
     await probe(page, kind.tag, m);
     await saveTime(page, m, 'save_ms');
     phase('saved');
@@ -139,6 +164,11 @@ async function measure(browser, origin, id, fxBytes) {
     phase('scrolled');
     await typing(page, kind.tag, m);
     phase('typed');
+    if (kind.tag === 'nitro-xlsx') {
+      await commits(page, m);
+      phase('committed');
+      m.wasm_memory_commit_bytes = await wasmMemory(page);
+    }
     await saveTime(page, m, 'save_edited_ms');
     await page.evaluate(() => window.__wasmMemory());
     await until(page, () => window.__lf.wasmMemory !== undefined, null, 'wasm memory');
@@ -219,6 +249,73 @@ async function typing(page, tag, m) {
   m.typing_total_ms = Date.now() - t0;
 }
 
+/** xlsx commits: Enter on the cell typed by `typing`, then COMMITS numbers typed into column E, one cell lower each time. */
+async function commits(page, m) {
+  const spot = await page.evaluate(() => {
+    const sr = window.__el.shadowRoot;
+    const e = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => h.textContent.trim() === 'E');
+    const cells = [...sr.querySelectorAll('.xg-c')].map((c) => c.getBoundingClientRect()).filter((r) => r.y > 250 && r.width > 20);
+    if (!e || !cells.length) return null;
+    const r = e.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: cells[0].y + cells[0].height / 2 + 2 * cells[0].height, h: cells[0].height };
+  });
+  if (!spot) throw new Error('commits: no column E header or grid cell to click');
+  await page.evaluate(() => window.__lfCommitArm());
+  const painted = (n) => page.waitForFunction((k) => window.__lf.commit.painted.length >= k, n, { timeout: COMMIT_BUDGET_MS, polling: 20 }).then(() => true, () => false);
+  await page.keyboard.press('Enter');
+  let ok = await painted(1);
+  for (let k = 1; ok && k <= COMMITS; k++) {
+    await page.mouse.click(spot.x, spot.y + k * spot.h);
+    await page.keyboard.type(`Z${k}`, { delay: KEY_GAP_MS });
+    await page.keyboard.press('Enter');
+    ok = await painted(k + 1);
+  }
+  const C = await page.evaluate(() => ({ enters: window.__lf.commit.enters, painted: window.__lf.commit.painted }));
+  const lat = C.painted.map((p, i) => p - C.enters[i]);
+  const planned = COMMITS + 1;
+  m.commit_unpainted = planned - lat.length;
+  const cens = [...lat, ...Array(planned - lat.length).fill(COMMIT_BUDGET_MS)];
+  m.commit_first_ms = cens[0];
+  m.commit_p50_ms = pct(cens.slice(1), 0.5);
+  m.commit_p95_ms = pct(cens.slice(1), 0.95);
+}
+
+/**
+ * The first commit of the session, straight after open: the cell is typed and Enter pressed while a calculation
+ * engine, if the build has one, is still being made. Records how long the committed cell takes to paint.
+ */
+async function earlyCommit(page) {
+  const spot = await page.evaluate(() => {
+    const sr = window.__el.shadowRoot;
+    const e = [...sr.querySelectorAll('.xg-hdr-col .xg-hd')].find((h) => h.textContent.trim() === 'E');
+    const cells = [...sr.querySelectorAll('.xg-c')].map((c) => c.getBoundingClientRect()).filter((r) => r.y > 250 && r.width > 20);
+    if (!e || !cells.length) return null;
+    const r = e.getBoundingClientRect();
+    return { x: r.x + r.width / 2, y: cells[0].y + cells[0].height / 2 + 6 * cells[0].height };
+  });
+  if (!spot) throw new Error('earlyCommit: no column E header or grid cell to click');
+  await page.evaluate(() => window.__lfCommitArm());
+  await page.mouse.click(spot.x, spot.y);
+  await page.keyboard.type('Z0', { delay: KEY_GAP_MS });
+  await page.keyboard.press('Enter');
+  const ok = await page.waitForFunction(() => window.__lf.commit.painted.length >= 1, null, { timeout: COMMIT_BUDGET_MS, polling: 20 }).then(() => true, () => false);
+  const C = await page.evaluate(() => ({ enter: window.__lf.commit.enters[0], painted: window.__lf.commit.painted[0] }));
+  return ok ? C.painted - C.enter : COMMIT_BUDGET_MS;
+}
+
+/** The early commit on a page of its own: an edited document is slow to save, which would colour everything after it. */
+async function earlyRun(browser, origin, id) {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
+  try {
+    const page = await ctx.newPage();
+    await page.goto(`${origin}/host.html?tag=${KIND[id].tag}&paint=${encodeURIComponent(KIND[id].paint)}&fx=${encodeURIComponent(`/fx/${id}.${FIXTURES[id].ext}`)}`, { waitUntil: 'commit' });
+    await until(page, () => window.__lf && (window.__lf.phase === 'open' || window.__lf.error), null, `${id} early open`);
+    return await earlyCommit(page);
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
 async function saveTime(page, m, key) {
   const r = await page.evaluate(() => window.__lfSave());
   m[key] = r.ms;
@@ -270,10 +367,10 @@ writeFileSync(join(OUT, 'large.jsonl'), rows.map((r) => JSON.stringify(r)).join(
 const f0 = (x) => (x == null ? '-' : Math.round(x).toLocaleString('en-US'));
 const mib = (x) => (x == null ? '-' : (x / 1048576).toFixed(0));
 const md = [`### Large-file perf (${SIZE}, informational: no gate yet)`, '',
-  '| document | size MiB | first paint ms | loaded ms | TTI ms | key p50 / p95 ms | keys unpainted | scroll frame p95 ms | scroll long tasks | switch p50 / p95 ms | save ms | peak JS heap MiB | wasm mem MiB |',
-  '|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|'];
+  '| document | size MiB | first paint ms | loaded ms | TTI ms | key p50 / p95 ms | keys unpainted | commit first / p50 / p95 ms | scroll frame p95 ms | scroll long tasks | switch p50 / p95 ms | save ms | peak JS heap MiB | wasm mem MiB |',
+  '|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|'];
 for (const [id, m] of Object.entries(results)) {
-  md.push(`| ${histId(id)} | ${mib(m.fixture_bytes)} | ${f0(m.first_paint_ms)} | ${f0(m.loaded_ms)} | ${f0(m.tti_ms)} | ${f0(m.key_p50_ms)} / ${f0(m.key_p95_ms)} | ${m.key_unpainted ?? '-'} | ${f0(m.scroll_frame_p95_ms)} | ${m.scroll_long_tasks ?? '-'} | ${m.switch_p50_ms == null ? '-' : `${f0(m.switch_p50_ms)} / ${f0(m.switch_p95_ms)}`} | ${f0(m.save_ms)} | ${mib(m.peak_heap_used_bytes)} | ${mib(m.peak_wasm_memory_bytes)} |`);
+  md.push(`| ${histId(id)} | ${mib(m.fixture_bytes)} | ${f0(m.first_paint_ms)} | ${f0(m.loaded_ms)} | ${f0(m.tti_ms)} | ${f0(m.key_p50_ms)} / ${f0(m.key_p95_ms)} | ${m.key_unpainted ?? '-'} | ${m.commit_first_ms == null ? '-' : `${f0(m.commit_first_ms)} / ${f0(m.commit_p50_ms)} / ${f0(m.commit_p95_ms)}`} | ${f0(m.scroll_frame_p95_ms)} | ${m.scroll_long_tasks ?? '-'} | ${m.switch_p50_ms == null ? '-' : `${f0(m.switch_p50_ms)} / ${f0(m.switch_p95_ms)}`} | ${f0(m.save_ms)} | ${mib(m.peak_heap_used_bytes)} | ${mib(m.peak_wasm_memory_bytes)} |`);
 }
 writeFileSync(join(OUT, 'large.md'), md.join('\n') + '\n');
 console.log(`wrote ${join(OUT, 'large.jsonl')} (${rows.length} rows)`);

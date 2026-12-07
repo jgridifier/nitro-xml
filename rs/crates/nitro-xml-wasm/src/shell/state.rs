@@ -85,6 +85,10 @@ pub struct ShellState {
     pub repair_open: bool,
     /// The user dismissed the repair notice (a later repair shows it again).
     pub repair_dismissed: bool,
+    /// An editable open whose editor chrome has not loaded yet: the repair notice waits for it, so it shows
+    /// once, in its final place (the ribbon that loads later pushes everything below it down, and a click in
+    /// flight lands on the wrong control).
+    pub hold_repair: bool,
     /// Active sheet / page / slide index (format-specific meaning).
     pub nav_index: u32,
     /// Visible tab labels for the chrome (xlsx sheets; later pages/slides).
@@ -122,6 +126,7 @@ impl Default for ShellState {
             diagnostics_open: false,
             repair_open: false,
             repair_dismissed: false,
+            hold_repair: false,
             nav_index: 0,
             tabs: Vec::new(),
             hidden_tabs: Vec::new(),

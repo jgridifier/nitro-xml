@@ -190,5 +190,8 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
       handle.loadEditorChrome();
     }
     workerSelf.postMessage({ type: "er" });
+    if (typeof handle.documentFormat === "function" && handle.documentFormat() === "xlsx") {
+      (await import("./calc-warm.js")).startCalcWarm(handle, workerSelf);
+    }
   }
 }

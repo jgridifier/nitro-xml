@@ -336,6 +336,20 @@ impl Handle {
         self.shell.touch_chrome_rest();
     }
 
+    /// Build the xlsx calculation engine for about `budget_ms` (idle ticks, so the first commit is
+    /// quick): -1 when nothing is left to build, -2 when that is so and edits taken during the build were just calculated, else the percent done.
+    #[wasm_bindgen(js_name = warmCalc)]
+    pub fn warm_calc(&mut self, budget_ms: f64) -> Result<i32, JsValue> {
+        if !budget_ms.is_finite() || budget_ms < 0.0 {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "bad_argument",
+                "warmCalc budget must be a non-negative number of milliseconds",
+            )));
+        }
+        let budget = std::time::Duration::from_secs_f64(budget_ms.min(1000.0) / 1000.0);
+        Ok(self.xlsx.as_mut().map_or(-1, |xlsx| xlsx.warm_calc(budget)))
+    }
+
     /// Lazy-load editor chrome: register command stubs and enable ribbon HTML.
     #[wasm_bindgen(js_name = loadEditorChrome)]
     pub fn load_editor_chrome(&mut self) {

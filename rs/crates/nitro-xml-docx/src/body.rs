@@ -1005,6 +1005,19 @@ impl<'a> ParseState<'a> {
     }
 }
 
+/// Parse one paragraph element the way the whole-body parse does when no comment range, field or
+/// tracked move is open around it and it holds no drawing or hyperlink (see
+/// [`crate::view_refresh`], which checks those conditions before calling).
+pub(crate) fn parse_isolated_paragraph(node: &Element, id: String) -> Value {
+    ParseState { context: None }.parse_paragraph(
+        node,
+        id,
+        &HashMap::new(),
+        &mut Vec::new(),
+        &mut OpenMoves::default(),
+    )
+}
+
 struct DocumentPartsResult {
     sections: Option<Vec<Value>>,
     footnotes: Option<Vec<Value>>,

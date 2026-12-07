@@ -174,3 +174,41 @@ void revisionApi;
 void hostData;
 void elementApi;
 void listeners;
+// Extension API v1: typed registrations, context, events and the rejected shapes.
+import type { NitroCommandDef, NitroExtensionContext, NitroSelectionChangeDetail } from "nitro-xml/loader";
+async function extensionApi(x: NitroXlsxElement, d: NitroDocxElement): Promise<void> {
+  const def: NitroCommandDef = {
+    id: "acme.send-review",
+    label: "Send to review",
+    icon: '<svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16z"/></svg>',
+    shortcut: "Mod+Alt+R",
+    pressed: (ctx) => ctx.readonly,
+    onClick: (ctx: NitroExtensionContext) => void ctx.element.getSelection(),
+  };
+  const reg = await x.registerCommand(def);
+  reg.dispose();
+  await x.registerContextItem({ id: "acme.quote", label: "Quote", area: ["cell", "row"], when: (c) => !!c.selection && !c.selection.collapsed, onClick() {} });
+  const pane = await d.registerPane({ id: "acme.heads", title: "Headings", width: 320, render: (box) => { box.textContent = "x"; return () => {}; } });
+  await pane.open();
+  await d.executeCommand("home.bold");
+  const st = await d.queryCommandState("home.bold");
+  const on: boolean = st.pressed && st.enabled;
+  const v: string | null = st.value;
+  await d.configureCommands({ disable: ["home.bold"], hide: ["home.italic"] });
+  const one: 1 = d.extensionApiVersion;
+  d.addEventListener("nitro-selectionchange", (e) => {
+    const detail: NitroSelectionChangeDetail = e.detail;
+    void detail.format;
+  });
+  d.addEventListener("nitro-commandexecuted", (e) => void (e.detail.custom && e.detail.id.length));
+  d.addEventListener("nitro-edit", (e) => void e.detail.seq);
+  d.addEventListener("nitro-command", (e) => e.preventDefault());
+  // @ts-expect-error a command is a button or a menu; id and label are required
+  void x.registerCommand({ onClick() {} });
+  // @ts-expect-error built-in ids are strings
+  void d.executeCommand(3);
+  // @ts-expect-error tabs other than home do not exist
+  void x.registerCommand({ id: "acme.t", label: "T", tab: "insert", onClick() {} });
+  void [on, v, one];
+}
+void extensionApi;

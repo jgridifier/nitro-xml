@@ -16,7 +16,7 @@ function editEvent(sel) {
 
 // Snapshot synchronously on the first key/clipboard event of a burst so the worker reads the
 // selection before that edit is applied.
-function armEdit(el, e) {
+export function armEdit(el, e) {
   if (!el._eA) {
     el._eA = getSel(el, false);
     el._eC = "edit";

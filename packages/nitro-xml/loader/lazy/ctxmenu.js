@@ -28,13 +28,16 @@ const deepActive = () => {
 
 /**
  * Open a context menu inside `root` (a shadow root or an element) and focus its first enabled row.
- * `items`: `{ label, run, disabled?, reason?, id?, shortcut?, sub? }` rows (`reason` is the tooltip of a disabled row; `sub` is a list of rows opening a submenu) and `"-"` separators. Choosing an enabled row closes the menu,
+ * `items`: `{ label, run, disabled?, reason?, id?, shortcut?, sub? }` rows (`reason` is the tooltip of a disabled row; `sub` is a list of rows opening a submenu) and `"-"` separators; `area` names the menu for host rows (cell, row, col, shape, slide). Choosing an enabled row closes the menu,
  * returns focus to where it was (or `fallback()`) and runs `run`; a rejected `run` goes to `onError`.
  * Esc and Tab close and restore focus; a press outside, a resize and a window blur just close.
  * @returns {{ close: (restore?: boolean) => void }}
  */
-export function openMenu({ root, x, y, label, items, fallback, onError }) {
+export function openMenu({ root, x, y, label, items, fallback, onError, area }) {
   if (root._nxCx) root._nxCx.close(false);
+  // Extension API: host rows (registerContextItem) whose predicate holds for this area, after the built-in ones.
+  const host = area && root.host && root.host._ext && root.host._ext.ctx(area);
+  if (host && host.length) items = [...items, "-", ...host];
   if (!root.querySelector("style[data-nx-cx]")) {
     const st = document.createElement("style");
     st.dataset.nxCx = "1";

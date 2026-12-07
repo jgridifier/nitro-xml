@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ROOT, readSources, render } from './gen_commands.mjs';
+import { ROOT, IDS_PATH, readSources, render, renderIds } from './gen_commands.mjs';
 
 const GEN = join(ROOT, 'scripts/docs/gen_commands.mjs');
 const committed = {
@@ -23,6 +23,11 @@ test('CLI output matches the committed docs', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the extension API id list matches the command tables', () => {
+	// Catches: the loader's built-in id and shortcut list (validation for executeCommand and custom shortcuts) drifting from the tables
+	assert.equal(readFileSync(join(ROOT, IDS_PATH), 'utf8'), renderIds(readSources()));
 });
 
 test('known commands and shortcuts are documented', () => {

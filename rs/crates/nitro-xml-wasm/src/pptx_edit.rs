@@ -576,6 +576,7 @@ impl PptxState {
         };
         let active = self.active;
         let selected = self.selected_ids.clone();
+        let text_edit = self.text_edit;
         let vw = self.viewport_w;
         let vh = self.viewport_h;
         let scale = self.scale;
@@ -612,6 +613,9 @@ impl PptxState {
         next.clip_nudge = clip_nudge;
         next.fresh_box = fresh_box;
         next.interactive = interactive;
+        // The reopened view is still the same text edit: the caret stays in the shape, its outline stays dashed,
+        // and an emptied placeholder keeps its prompt hidden until the user leaves.
+        next.text_edit = text_edit;
         next.viewport_w = vw;
         next.viewport_h = vh;
         next.scale = scale;

@@ -292,6 +292,7 @@ impl PptxState {
             marquee: self.marquee_box(),
             handles: self.interactive && !self.presenting,
             text_edit: self.text_edit,
+            prompts: self.interactive && !self.presenting,
             margin: self.margin(),
         }
     }
@@ -578,6 +579,10 @@ mod tests {
             .join("../../../fixtures/generated/pptx/slides_10.pptx");
         let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("fixture"));
         let mut state = PptxState::open(bytes).expect("open");
+        assert!(
+            !state.viewport().prompts,
+            "a read-only viewer shows no prompts"
+        );
         state.interactive = true;
         state.viewport_w = 3840;
         state.viewport_h = 2160;
@@ -590,6 +595,10 @@ mod tests {
         let id = state.first_text_element_id().expect("text shape");
         assert!(state.select_element_id(&id));
         assert!(state.viewport().handles && !state.viewport().selected_ids.is_empty());
+        assert!(
+            state.viewport().prompts,
+            "the editor in Normal view shows prompts"
+        );
 
         state.set_presenting(true);
         state.apply_shell_zoom(400.0);
@@ -602,8 +611,8 @@ mod tests {
         );
         let vp = state.viewport();
         assert!(
-            !vp.handles && vp.selected_ids.is_empty(),
-            "selection chrome must be gone"
+            !vp.handles && !vp.prompts && vp.selected_ids.is_empty(),
+            "selection chrome and placeholder prompts must be gone"
         );
 
         state.set_presenting(false);

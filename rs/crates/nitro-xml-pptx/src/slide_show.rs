@@ -138,14 +138,19 @@ fn parse_flag(value: &str) -> Option<bool> {
     }
 }
 
-fn read_u32(el: &Element, name: &str, what: &str, notes: &mut Vec<String>) -> Option<u32> {
+fn read_u32(
+    el: &Element,
+    name: &str,
+    what: &str,
+    notes: &mut Vec<String>,
+    bad: &mut bool,
+) -> Option<u32> {
     let v = attr_any(el, name)?;
     match v.trim().parse::<u32>() {
         Ok(n) => Some(n),
         Err(_) => {
-            notes.push(format!(
-                "{what}: {name}=\"{v}\" is not a millisecond count; ignored"
-            ));
+            notes.push(format!("{what}: {name}=\"{v}\" is not a number; ignored"));
+            *bad = true;
             None
         }
     }
@@ -207,8 +212,8 @@ fn parse_transition(t: &Element, notes: &mut Vec<String>) -> Option<Transition> 
             }
         },
     };
-    let adv_tm_ms = read_u32(t, "advTm", "transition", notes);
-    let dur_attr = read_u32(t, "dur", "transition", notes);
+    let adv_tm_ms = read_u32(t, "advTm", "transition", notes, &mut false);
+    let dur_attr = read_u32(t, "dur", "transition", notes, &mut false);
     let dur_ms = match (dur_attr, speed.as_deref()) {
         (Some(d), _) => d,
         (None, Some("slow")) => SPEED_SLOW_MS,
@@ -243,7 +248,7 @@ fn parse_transition(t: &Element, notes: &mut Vec<String>) -> Option<Transition> 
         tr.orient = attr(fx, "orient").map(str::to_owned);
         tr.pattern = attr(fx, "pattern").map(str::to_owned);
         tr.morph_option = attr_any(fx, "option").map(str::to_owned);
-        tr.spokes = read_u32(fx, "spokes", "transition", notes);
+        tr.spokes = read_u32(fx, "spokes", "transition", notes, &mut false);
         tr.thru_blk = match attr(fx, "thruBlk").map(parse_flag) {
             None => false,
             Some(Some(b)) => b,
@@ -379,12 +384,17 @@ fn parse_effect(par: &Element, base: u32, step: &mut Step, notes: &mut Vec<Strin
             return;
         }
     };
+    let mut bad = false; // a present but unreadable value: the effect is skipped, not guessed
     let mut fx = Effect {
         spid: String::new(),
         para: None,
-        class: attr(ctn, "presetClass").unwrap_or("").to_owned(),
-        preset_id: read_u32(ctn, "presetID", "effect", notes),
-        preset_sub: read_u32(ctn, "presetSubtype", "effect", notes),
+        // No presetClass is a custom effect (not a preset): it is not played, and says so.
+        class: match attr(ctn, "presetClass") {
+            Some(c) => c.to_owned(),
+            None => "custom".to_owned(),
+        },
+        preset_id: read_u32(ctn, "presetID", "effect", notes, &mut bad),
+        preset_sub: read_u32(ctn, "presetSubtype", "effect", notes, &mut bad),
         node_type: attr(ctn, "nodeType").map(str::to_owned),
         start_ms: base.saturating_add(delay),
         dur_ms: 0,
@@ -408,9 +418,12 @@ fn parse_effect(par: &Element, base: u32, step: &mut Step, notes: &mut Vec<Strin
                 None | Some("indefinite") => {}
                 Some(v) => match v.trim().parse::<u32>() {
                     Ok(d) => fx.dur_ms = fx.dur_ms.max(d),
-                    Err(_) => notes.push(format!(
-                        "effect: dur=\"{v}\" is not a millisecond count; ignored"
-                    )),
+                    Err(_) => {
+                        notes.push(format!(
+                            "effect: dur=\"{v}\" is not a millisecond count; effect skipped"
+                        ));
+                        bad = true;
+                    }
                 },
             }
             if attr(bctn, "autoRev").and_then(parse_flag) == Some(true) {
@@ -426,13 +439,15 @@ fn parse_effect(par: &Element, base: u32, step: &mut Step, notes: &mut Vec<Strin
                     if let Some(r) =
                         child_local(sp, "txEl", ns::P).and_then(|t| child_local(t, "pRg", ns::P))
                     {
-                        let st = attr(r, "st").and_then(|v| v.parse::<u32>().ok());
-                        let end = attr(r, "end").and_then(|v| v.parse::<u32>().ok());
-                        match (st, end) {
+                        let num = |n: &str| attr(r, n).and_then(|v| v.parse::<u32>().ok());
+                        match (num("st"), num("end")) {
                             (Some(s), Some(e)) => fx.para = Some((s, e)),
-                            _ => notes.push(
-                                "effect: p:pRg st/end unreadable; whole shape used".to_owned(),
-                            ),
+                            _ => {
+                                notes.push(
+                                    "effect: p:pRg st/end unreadable; effect skipped".to_owned(),
+                                );
+                                bad = true;
+                            }
                         }
                     }
                 }
@@ -442,12 +457,13 @@ fn parse_effect(par: &Element, base: u32, step: &mut Step, notes: &mut Vec<Strin
             "animEffect" => fx.filter = attr(b, "filter").map(str::to_owned),
             "animScale" => {
                 if let Some(by) = child_local(b, "by", ns::P) {
-                    let x = attr(by, "x").and_then(|v| v.parse::<f64>().ok());
-                    let y = attr(by, "y").and_then(|v| v.parse::<f64>().ok());
-                    if let (Some(x), Some(y)) = (x, y) {
+                    let num = |n: &str| attr(by, n).and_then(|v| v.parse::<f64>().ok());
+                    if let (Some(x), Some(y)) = (num("x"), num("y")) {
                         fx.scale_by = Some((x / 1000.0, y / 1000.0));
                     } else {
-                        notes.push("effect: p:animScale/p:by unreadable; ignored".to_owned());
+                        notes
+                            .push("effect: p:animScale/p:by unreadable; effect skipped".to_owned());
+                        bad = true;
                     }
                 }
             }
@@ -456,13 +472,19 @@ fn parse_effect(par: &Element, base: u32, step: &mut Step, notes: &mut Vec<Strin
                     match v.parse::<f64>() {
                         Ok(n) => fx.rot_by = Some(n / 60000.0),
                         Err(_) => {
-                            notes.push(format!("effect: animRot by=\"{v}\" unreadable; ignored"))
+                            notes.push(format!(
+                                "effect: animRot by=\"{v}\" unreadable; effect skipped"
+                            ));
+                            bad = true;
                         }
                     }
                 }
             }
             _ => {}
         }
+    }
+    if bad {
+        return;
     }
     if fx.spid.is_empty() {
         notes.push(
@@ -559,6 +581,95 @@ mod tests {
                 && s.notes.iter().any(|n| n.contains("delay")),
             "{:?}",
             s.notes
+        );
+    }
+
+    fn one_effect(preset: &str, behaviour: &str) -> SlideShow {
+        parse(&format!(
+            r#"<p:timing><p:tnLst><p:par><p:cTn id="1"><p:childTnLst><p:seq><p:cTn id="2" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="4"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="5" {preset}><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst>{behaviour}</p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#
+        ))
+    }
+
+    #[test]
+    fn present_but_invalid_values_skip_the_effect_instead_of_widening_it() {
+        // Catches: a garbage paragraph range, scale, rotation, duration or preset id read as "absent",
+        // which animates the whole shape or plays the wrong effect instead of skipping it.
+        let tgt =
+            |extra: &str| format!(r#"<p:tgtEl><p:spTgt spid="3">{extra}</p:spTgt></p:tgtEl>"#);
+        let ok = r#"presetID="10" presetClass="entr""#;
+        let cases = [
+            (
+                ok,
+                format!(
+                    r#"<p:set><p:cBhvr><p:cTn id="6" dur="1"/>{}</p:cBhvr></p:set>"#,
+                    tgt(r#"<p:txEl><p:pRg st="a" end="1"/></p:txEl>"#)
+                ),
+                "pRg",
+            ),
+            (
+                ok,
+                format!(
+                    r#"<p:animScale><p:cBhvr><p:cTn id="6" dur="1"/>{}</p:cBhvr><p:by x="oops" y="1"/></p:animScale>"#,
+                    tgt("")
+                ),
+                "animScale",
+            ),
+            (
+                ok,
+                format!(
+                    r#"<p:animRot by="x"><p:cBhvr><p:cTn id="6" dur="1"/>{}</p:cBhvr></p:animRot>"#,
+                    tgt("")
+                ),
+                "animRot",
+            ),
+            (
+                ok,
+                format!(
+                    r#"<p:set><p:cBhvr><p:cTn id="6" dur="soon"/>{}</p:cBhvr></p:set>"#,
+                    tgt("")
+                ),
+                "dur",
+            ),
+            (
+                r#"presetID="ten" presetClass="entr""#,
+                format!(
+                    r#"<p:set><p:cBhvr><p:cTn id="6" dur="1"/>{}</p:cBhvr></p:set>"#,
+                    tgt("")
+                ),
+                "presetID",
+            ),
+        ];
+        for (preset, beh, what) in cases {
+            let s = one_effect(preset, &beh);
+            assert!(
+                s.steps.is_empty(),
+                "{what}: invalid value must skip the effect: {:?}",
+                s.steps
+            );
+            assert!(
+                s.notes.iter().any(|n| n.contains(what)),
+                "{what}: no debug note: {:?}",
+                s.notes
+            );
+        }
+    }
+
+    #[test]
+    fn effect_without_a_preset_class_is_custom_and_invalid_transition_numbers_are_noted() {
+        // Catches: a custom effect (no presetClass) being filed as an entrance, and a bad advTm / p14:dur
+        // vanishing without a trace.
+        let s = one_effect(
+            "",
+            r#"<p:set><p:cBhvr><p:cTn id="6" dur="1"/><p:tgtEl><p:spTgt spid="3"/></p:tgtEl></p:cBhvr></p:set>"#,
+        );
+        assert_eq!(s.steps[0].effects[0].class, "custom");
+        let t = parse(
+            r#"<p:transition spd="med" advTm="-5" p14:dur="x" advClick="maybe"><p:fade/></p:transition>"#,
+        );
+        let n = t.notes.join("|");
+        assert!(
+            n.contains("advTm") && n.contains("dur") && n.contains("advClick"),
+            "{n}"
         );
     }
 }

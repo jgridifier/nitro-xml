@@ -190,6 +190,7 @@ const FUTURE_FUNCTIONS: &[&str] = &[
     "XLOOKUP",
     "XMATCH",
     "XOR",
+    "Z.TEST",
 ];
 
 /// Adds `_xlfn.` prefixes to post-2007 functions, as Excel stores them.

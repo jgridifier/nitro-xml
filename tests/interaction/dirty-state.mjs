@@ -12,6 +12,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
 import { openDemo, inEl, pollUntil, TAGS } from './lib.mjs';
+import { DAMAGED, DAMAGED_DOCX, DAMAGED_PPTX } from './repair-on-open.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TYPED = 'abcdefghijklmnopqrst'; // 20 keys
@@ -279,6 +280,40 @@ const editThenReopen = (fmt) => async (page) => {
 	if (errs.length) throw new Error(`nitro-error after reopening: ${errs.join('; ')}`);
 };
 
+const DAMAGED_FILES = { xlsx: DAMAGED, docx: DAMAGED_DOCX, pptx: DAMAGED_PPTX };
+const SAMPLE = { xlsx: 'sample.xlsx', docx: 'notes.docx', pptx: 'deck.pptx' };
+const reopenDamaged = (page, fmt) =>
+	page.evaluate(async ([t, b64, name]) => {
+		const bin = atob(b64);
+		const u8 = new Uint8Array(bin.length);
+		for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+		await document.querySelector(t).loadBuffer(u8.buffer, name);
+	}, [TAGS[fmt], DAMAGED_FILES[fmt].toString('base64'), `damaged.${fmt}`]);
+
+/**
+ * Catches: a repaired file (Office: needs a save) reading "No changes" in the ribbon frame while the element reads dirty, on the first open (the frame's own
+ * rebase after the load wiped the forced state) and on a loadBuffer reopen after edits (the reopen's rebase of the frame did), or either staying dirty after the save.
+ * The sample is served damaged; element and frame must agree, and keep agreeing once every tracker has looked again.
+ */
+const repairedReadsDirty = (fmt) => async (page) => {
+	await expectDirty(page, fmt, true, 'the repaired file on first open');
+	await stillState(page, fmt, true, 'the repaired file, every tracker having looked again');
+	await save(page, fmt);
+	await expectDirty(page, fmt, false, 'save of the repaired file');
+	await stillState(page, fmt, false, 'the saved repaired file');
+	if (fmt !== 'xlsx') return;
+	await EDIT.xlsx(page);
+	await expectDirty(page, fmt, true, 'an edit after the repair was saved');
+	await stillState(page, fmt, true, 'the edit, settled in every tracker');
+	await reopenDamaged(page, fmt);
+	await pollUntil(page, (t) => !!document.querySelector(t).shadowRoot.querySelector('.xg-c'), TAGS[fmt], Boolean, { label: 'the reopened damaged workbook', timeout: 60_000 });
+	await expectDirty(page, fmt, true, 'a repaired file reopened after edits');
+	await stillState(page, fmt, true, 'the reopened repaired file, every tracker having looked again');
+	await save(page, fmt);
+	await expectDirty(page, fmt, false, 'save of the reopened repaired file');
+	await stillState(page, fmt, false, 'the saved reopened repaired file');
+};
+
 export async function runDirtyStateChecks(browserNames) {
 	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
 	const server = await startServer();
@@ -287,7 +322,7 @@ export async function runDirtyStateChecks(browserNames) {
 		for (const name of browserNames) {
 			const browser = await pw[name].launch();
 			try {
-				for (const [fmt, run] of Object.entries({ ...FORMATS, 'xlsx-reopen': editThenReopen('xlsx'), 'docx-reopen': editThenReopen('docx'), 'pptx-reopen': editThenReopen('pptx') })) {
+				for (const [fmt, run] of Object.entries({ ...FORMATS, 'xlsx-reopen': editThenReopen('xlsx'), 'docx-reopen': editThenReopen('docx'), 'pptx-reopen': editThenReopen('pptx'), 'xlsx-repair': repairedReadsDirty('xlsx'), 'docx-repair': repairedReadsDirty('docx'), 'pptx-repair': repairedReadsDirty('pptx') })) {
 					if (process.env.DIRTY_ONLY && process.env.DIRTY_ONLY !== fmt) continue;
 					const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
 					await context.addInitScript(() => {
@@ -302,6 +337,10 @@ export async function runDirtyStateChecks(browserNames) {
 					if (process.env.DIRTY_DEBUG) { page.on('console', (m) => console.log('console', m.type(), m.text().slice(0, 200))); page.on('pageerror', (e) => console.log('pageerror', String(e).slice(0, 300))); }
 					let msg = '';
 					try {
+						if (fmt.endsWith('-repair')) {
+							const f = fmt.split('-')[0];
+							await page.route(`**/samples/${SAMPLE[f]}`, (r) => r.fulfill({ contentType: 'application/octet-stream', body: DAMAGED_FILES[f] }));
+						}
 						await openDemo(page, server.url, fmt.split('-')[0]);
 						await run(page);
 					} catch (e) {

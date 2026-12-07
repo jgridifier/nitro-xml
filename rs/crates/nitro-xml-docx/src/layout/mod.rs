@@ -5,6 +5,7 @@ mod adapt_drop_cap;
 mod adapt_floats;
 mod adapt_notes;
 mod adapt_paragraph_box;
+mod adapt_patch;
 mod adapt_table;
 mod adapter;
 mod balance_columns;
@@ -27,6 +28,7 @@ mod paragraph_fragments;
 mod paragraph_layout;
 mod paragraph_tokens;
 mod result;
+mod resume;
 mod review_display;
 pub mod review_markup;
 mod section_flow;
@@ -38,17 +40,22 @@ mod units;
 mod util;
 mod wrap;
 
+pub use adapt_patch::{adapt_paragraph_patch, PatchDecline};
+pub use adapter::AdaptContext;
 pub use bidi::{apply_uax9_result, reorder_line_fragments_uax9};
 pub use incremental::{relayout_incremental, relayout_incremental_model, DirtyHint};
 pub use layout::{
     layout_document, layout_document_model, layout_document_model_cached, layout_until_measured,
-    prepare_layout_document_input, CachedLayout,
+    prepare_layout_document_input_with_context, CachedLayout,
 };
 pub use measure::{
     create_fake_measurer, measure_font_css, CachedMeasurer, MeasureCache, MeasureKey,
     MeasureSample, PendingKind, PendingMeasure,
 };
+pub(crate) use page_cursor::CursorState;
 pub use result::{strip_layout_ir_chart_part_names, LayoutResult};
+pub(crate) use resume::{Convergence, StepKind, BLOCK_STEP};
+pub use resume::{StepKey, StepTable};
 pub use review_display::LayoutReviewOptions;
 pub use session::{LayoutSession, TickStatus};
 

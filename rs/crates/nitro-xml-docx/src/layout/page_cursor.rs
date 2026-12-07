@@ -19,10 +19,24 @@ pub struct BalanceHint {
     pub height_px: f64,
 }
 
-struct PendingFootnotes {
+#[derive(Clone, Debug)]
+pub(crate) struct PendingFootnotes {
     block_id: String,
     notes: Vec<LayoutFootnoteBox>,
     height_px: f64,
+}
+
+/// The scalar state of a [`PageCursor`] between two blocks: with the open page it is everything the
+/// rest of the flow depends on (see `resume.rs`).
+#[derive(Clone, Debug)]
+pub(crate) struct CursorState {
+    column_base: usize,
+    column_top_px: f64,
+    column_index: usize,
+    y_px: f64,
+    page_in_section: usize,
+    reserved_px: f64,
+    pending: Option<PendingFootnotes>,
 }
 
 pub struct PageCursor {
@@ -435,5 +449,75 @@ impl PageCursor {
                 top += height_px;
             }
         }
+    }
+
+    /// The cursor's scalar state, to restart the flow from this point.
+    pub(crate) fn state(&self) -> CursorState {
+        CursorState {
+            column_base: self.column_base,
+            column_top_px: self.column_top_px,
+            column_index: self.column_index,
+            y_px: self.y_px,
+            page_in_section: self.page_in_section,
+            reserved_px: self.reserved_px,
+            pending: self.pending.clone(),
+        }
+    }
+
+    /// A cursor in the middle of a section: `pages` ends with the open page, `state` is what
+    /// [`Self::state`] returned when the flow was at the point to restart from.
+    pub(crate) fn from_state(
+        pages: Vec<LayoutPageBox>,
+        geometry: LayoutPageGeometry,
+        columns: LayoutColumns,
+        section_index: usize,
+        state: CursorState,
+    ) -> Self {
+        let content_width = geometry.width_px - geometry.margin_left_px - geometry.margin_right_px;
+        let equal_column_width_px = ((content_width
+            - columns.gap_px * (columns.count as f64 - 1.0))
+            / columns.count as f64)
+            .max(1.0);
+        Self {
+            pages,
+            equal_column_width_px,
+            column_base: state.column_base,
+            column_top_px: state.column_top_px,
+            geometry,
+            columns,
+            column_index: state.column_index,
+            y_px: state.y_px,
+            section_index,
+            page_in_section: state.page_in_section,
+            reserved_px: state.reserved_px,
+            pending: state.pending,
+            balance: None,
+        }
+    }
+
+    /// A fingerprint of the scalar state and the open page. Two flows with equal fingerprints at the
+    /// same block place every later block identically.
+    pub(crate) fn state_signature(&self) -> u64 {
+        use std::hash::Hasher;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        h.write_usize(self.column_base);
+        h.write_u64(self.column_top_px.to_bits());
+        h.write_usize(self.column_index);
+        h.write_u64(self.y_px.to_bits());
+        h.write_usize(self.section_index);
+        h.write_usize(self.page_in_section);
+        h.write_u64(self.reserved_px.to_bits());
+        h.write_u8(u8::from(self.balance.is_some()));
+        match &self.pending {
+            Some(p) => {
+                h.write_u8(1);
+                h.write(p.block_id.as_bytes());
+                h.write_u64(p.height_px.to_bits());
+                h.write_usize(p.notes.len());
+            }
+            None => h.write_u8(0),
+        }
+        h.write(&serde_json::to_vec(self.page()).expect("open page serialises"));
+        h.finish()
     }
 }

@@ -43,11 +43,11 @@ fn cell_type_value(value: &DumpCellValue) -> Option<(&'static str, String)> {
     match value {
         DumpCellValue::Null => None,
         DumpCellValue::Number(n) => Some(("n", format!("{n:?}"))),
-        DumpCellValue::NumberRaw(s) => Some(("n", s.clone())),
+        DumpCellValue::NumberRaw(s) => Some(("n", s.to_string())),
         DumpCellValue::String(s) if s.is_empty() => None,
-        DumpCellValue::String(s) => Some(("s", s.clone())),
+        DumpCellValue::String(s) => Some(("s", s.to_string())),
         DumpCellValue::Bool(b) => Some(("b", b.to_string())),
-        DumpCellValue::Error(e) => Some(("e", e.clone())),
+        DumpCellValue::Error(e) => Some(("e", e.to_string())),
     }
 }
 

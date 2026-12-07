@@ -1,0 +1,6 @@
+# Registered but not full Excel behaviour. name<TAB>what is missing.
+CELL	info types address, row, col, contents, type, sheet only; `filename` returns the sheet name (no path or [book]); no format, color, parentheses, prefix, protect, width (needs cell styles)
+INFO	release, system, osversion, recalc, origin, numfile only; directory is #N/A (no file system in the viewer)
+ASC	returns the text unchanged, as Excel does without a double-byte language installed
+DBCS	returns the text unchanged, as Excel does without a double-byte language installed
+PHONETIC	returns the cell text; phonetic (furigana) strings are not read from the file

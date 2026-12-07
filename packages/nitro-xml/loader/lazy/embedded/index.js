@@ -85,7 +85,7 @@ function build(host, spec) {
   const tabs = () => [...chrome.querySelectorAll(".t button")];
   // The engine renders no ribbon under this toolbar: it sends the command state `cmdReader` reads (the first
   // `ui` call below tells it), so a chrome change costs this toolbar one pass over its own buttons.
-  host._fc || (host._d && host.shellAction("ui", "f").catch((e) => host._emitError(e)));
+  host._frameChrome || (host._d && host.shellAction("ui", "f").catch((e) => host._emitError(e)));
 
   function sync(forceLayout) {
     const rd = cmdReader(chrome);
@@ -313,7 +313,7 @@ function build(host, spec) {
     destroy() {
       host.removeEventListener("nx-find-dialog", onChrome);
       host.removeEventListener("nx-chrome", onChrome);
-      host._fc || (host._d && host.shellAction("ui", "b").catch((e) => host._emitError(e)));
+      host._frameChrome || (host._d && host.shellAction("ui", "b").catch((e) => host._emitError(e)));
       ro && ro.disconnect();
       document.removeEventListener("pointerdown", outside);
       bar.remove();

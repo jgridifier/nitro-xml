@@ -171,8 +171,8 @@ fn cell_value_json(cell: Option<&crate::model::DumpCell>) -> Value {
     match cell.map(|c| &c.value) {
         None | Some(V::Null) => Value::Null,
         Some(V::Number(n)) => json!(n),
-        Some(V::NumberRaw(s)) => s.parse::<f64>().map(|n| json!(n)).unwrap_or(json!(s)),
-        Some(V::String(s)) | Some(V::Error(s)) => json!(s),
+        Some(V::NumberRaw(s)) => s.parse::<f64>().map(|n| json!(n)).unwrap_or(json!(&**s)),
+        Some(V::String(s)) | Some(V::Error(s)) => json!(&**s),
         Some(V::Bool(b)) => json!(b),
     }
 }

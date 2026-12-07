@@ -36,7 +36,7 @@ async function open(browser, base, file) {
 	await page.waitForFunction(() => {
 		const el = document.querySelector('nitro-xlsx');
 		const sr = el && el.shadowRoot;
-		return !!(sr && el.document && el._nxSel && el._nxCtxMenu && el._ch && sr.querySelector('.xg-c'));
+		return !!(sr && el.document && el._nxGridSel && el._nxCtxMenu && el._ch && sr.querySelector('.xg-c'));
 	}, null, { timeout: 60_000 });
 	return page;
 }

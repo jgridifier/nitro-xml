@@ -20,7 +20,7 @@ const images = target.images || (target.images = new Map());
 const ctx = target.canvas || null;
 const root = target.root || null;
 const part = bytes[0] === 12;
-if (root && !part) { root.replaceChildren(); nodes.clear(); nodes.ov = null; }
+if (root && !part && !target.append) { root.replaceChildren(); nodes.clear(); nodes.ov = null; }
 let i = 0;
 let ops = 0;
 const need = (n) => i + n <= bytes.byteLength;

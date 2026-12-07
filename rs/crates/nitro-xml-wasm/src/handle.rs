@@ -251,6 +251,9 @@ pub struct Handle {
     font_source_resolver: Option<Function>,
     pub(crate) strings: StringTable,
     pub(crate) commands: CommandBuffer,
+    /// The pending commands extend the DOM the previous frame left (docx paints a long document in slices)
+    /// instead of replacing it.
+    pub(crate) frame_append: bool,
     pub(crate) measures: MeasureBatch,
     pub(crate) outlines: OutlineBatch,
     pub(crate) layout_reads: LayoutReadBatch,
@@ -296,6 +299,7 @@ impl Handle {
             font_source_resolver: None,
             strings,
             commands: CommandBuffer::new(),
+            frame_append: false,
             measures: MeasureBatch::new(),
             outlines: OutlineBatch::new(),
             layout_reads: LayoutReadBatch::new(),
@@ -753,10 +757,11 @@ impl Handle {
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
-            p["_ready"] =
-                serde_json::json!(self.docx.as_ref().is_none_or(|d| d.viewer_model_complete()
-                    && d.paint_ready()
-                    && d.session.layout_complete()));
+            p["_ready"] = serde_json::json!(self.docx.as_ref().is_none_or(|d| d
+                .viewer_model_complete()
+                && d.paint_ready()
+                && d.session.layout_complete()
+                && d.paint_caught_up()));
             let key = match self.shell.format.as_str() {
                 "xlsx" => "sheet",
                 "docx" => "page",
@@ -1084,8 +1089,10 @@ impl Handle {
         }
         // Pointer events flushed just before a selection read (copy, ui) must act first, as in
         // editorKey: Ctrl+V right after a click would otherwise paste at the old selection.
-        if matches!(op, "copy" | "ui" | "" | "zoom-fit-width" | "zoom-fit-page")
-            && self.events.len() > 0
+        if matches!(
+            op,
+            "copy" | "ui" | "" | "zoom-fit-width" | "zoom-fit-page" | "docx-paste"
+        ) && self.events.len() > 0
         {
             process_frame(self);
         }
@@ -1122,6 +1129,10 @@ impl Handle {
         if op == "docx-caret" {
             return self.docx_caret(arg);
         }
+        if op == "docx-word-at" {
+            return crate::docx_word_nav::word_at_json(arg)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)));
+        }
         if op == "docx-sel-delete" {
             return self.docx_sel_delete(arg);
         }
@@ -1145,6 +1156,9 @@ impl Handle {
         }
         if op == "docx-sel-replace" {
             return self.docx_sel_replace_op(arg);
+        }
+        if op == "docx-paste" {
+            return self.docx_paste_op(arg);
         }
         if op == "ui" || op.is_empty() {
             // `arg` "f" / "b": a JS frame took over the ribbon / handed it back (see `ShellState::frame_chrome`).
@@ -1370,12 +1384,12 @@ impl Handle {
         Ok(serde_json::Value::Object(out).to_string())
     }
 
-    /// Copy interned strings for the loader (`resolve` on the main thread / worker).
+    /// Copy interned strings `from..` for the loader (`resolve` on the main thread / worker). The table only
+    /// grows, so a caller that keeps what it already has asks for the new tail alone.
     #[wasm_bindgen(js_name = exportStrings)]
-    pub fn export_strings(&self) -> Array {
+    pub fn export_strings(&self, from: u32) -> Array {
         let out = Array::new();
-        let n = self.strings.len();
-        for i in 0..n {
+        for i in from..self.strings.len() {
             out.push(&JsValue::from(self.strings.resolve(i).unwrap_or("")));
         }
         out
@@ -1505,6 +1519,21 @@ impl Handle {
     /// Resolve an interned string id, or `undefined` if unknown.
     pub fn resolve(&self, id: u32) -> Option<String> {
         self.strings.resolve(id).map(str::to_owned)
+    }
+
+    /// True while a docx still has pages to lay out or paint: the loader ticks again next frame, so a view
+    /// rebuilt after an edit fills back in without waiting for input.
+    #[wasm_bindgen(getter)]
+    pub fn more(&self) -> bool {
+        self.docx
+            .as_ref()
+            .is_some_and(|d| !d.paint_caught_up() || !d.session.layout_complete())
+    }
+
+    /// True when the pending frame appends to the DOM already painted (the loader keeps its nodes).
+    #[wasm_bindgen(getter, js_name = frameAppend)]
+    pub fn frame_append(&self) -> bool {
+        self.frame_append
     }
 
     /// Take the current frame's command bytes (loader applies them in one pass).
@@ -1839,7 +1868,7 @@ impl Handle {
             process_frame(self);
         }
         if self.xlsx.is_none() {
-            return self.editor_key_office(key, ctrl, meta, alt, shift);
+            return self.editor_key_office(key, ctrl, meta, alt, shift, mac);
         }
         let xlsx = self
             .xlsx
@@ -1909,6 +1938,7 @@ fn docx_edit_error(e: String) -> JsValue {
     let code = nitro_xml_docx::edit::table_ops::TABLE_REFUSAL_CODES
         .iter()
         .chain(nitro_xml_docx::edit::comment_ops::COMMENT_REFUSAL_CODES.iter())
+        .chain(nitro_xml_docx::edit::paste::PASTE_REFUSAL_CODES.iter())
         .find(|c| e.strip_prefix(**c).is_some_and(|r| r.starts_with(": ")));
     match code {
         Some(c) => JsValue::from(OoxmlError::with_code(c, e[c.len() + 2..].to_owned())),
@@ -2109,6 +2139,7 @@ impl Handle {
         meta: bool,
         alt: bool,
         shift: bool,
+        mac: bool,
     ) -> Result<String, JsValue> {
         let mut moved = false;
         let handled = if let Some(pptx) = self.pptx.as_mut() {
@@ -2119,6 +2150,17 @@ impl Handle {
         } else if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            // Option+Arrow is Word's word / paragraph move on macOS, as Ctrl+Arrow elsewhere.
+            let option_nav = mac
+                && alt
+                && !ctrl
+                && !meta
+                && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown");
+            let (ctrl, alt) = if option_nav {
+                (true, false)
+            } else {
+                (ctrl, alt)
+            };
             match docx
                 .type_key(key, ctrl, meta, alt, shift)
                 .map_err(docx_edit_error)?
@@ -2701,6 +2743,55 @@ impl Handle {
         } else {
             Ok("{}".into())
         }
+    }
+
+    /// Paste plain text over the selection (or at the caret) as one undo step and one repaint.
+    /// arg: JSON `{"text": "...", "sel": "bid1:shown1:total1:bid2:shown2:total2" | null}`.
+    /// A vertical tab pastes as a line break and a form feed as a page break; other control
+    /// characters are removed and counted in the reply's `removedControlChars`.
+    fn docx_paste_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let bad = |m: &str| JsValue::from(OoxmlError::with_code("paste_bad_argument", m));
+        let v: serde_json::Value = serde_json::from_str(arg).map_err(|e| bad(&e.to_string()))?;
+        let text = v
+            .get("text")
+            .and_then(|t| t.as_str())
+            .ok_or_else(|| bad("text must be a string"))?;
+        let sel = match v.get("sel").and_then(|s| s.as_str()) {
+            None => None,
+            Some(s) => {
+                let p: Vec<&str> = s.splitn(6, ':').collect();
+                let n = |i: usize| p.get(i).and_then(|x| x.parse::<usize>().ok());
+                match (p.len() == 6, n(1), n(2), n(4), n(5)) {
+                    (true, Some(s1), Some(t1), Some(s2), Some(t2)) => {
+                        Some(((p[0], s1, t1), (p[3], s2, t2)))
+                    }
+                    _ => return Err(bad("sel must be bid:shown:total:bid:shown:total")),
+                }
+            }
+        };
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        docx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let (k, removed) = docx.paste_text(sel, text).map_err(docx_edit_error)?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let k = self.docx.as_mut().and_then(|d| d.caret_json()).or(k);
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let (Some(k_val), Some(obj)) = (k, payload.as_object_mut()) {
+            obj.insert("k".into(), k_val);
+        }
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("removedControlChars".into(), removed.into());
+        }
+        Ok(payload.to_string())
     }
 
     /// Palette pick from the Fill/Font Color popover (#588). `color` is 6-char hex, "none" or "auto".

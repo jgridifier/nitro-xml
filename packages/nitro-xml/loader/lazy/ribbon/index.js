@@ -517,9 +517,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     });
   };
   // While this frame owns the ribbon, the engine renders no ribbon of its own (only the command state read above).
-  // A document opened later gets the flag from `_fc` (element.js); one already open is told now.
+  // A document opened later gets the flag from `_frameChrome` (element.js); one already open is told now.
   const frameChrome = (on) => {
-    o.el._fc = on;
+    o.el._frameChrome = on;
     if (o.el._d && o.el.shellAction)
       o.el.shellAction("ui", on ? "f" : "b").catch((e) => {
         // A document swapped under the call is re-armed by its own open; anything else is real.
@@ -592,7 +592,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.tc) return void ((o.el.trackChanges = !o.el.trackChanges), sync());
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
-      if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : {}).catch((x) => o.el._emitError(x)));
+      if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : it.ss === "presenter" ? { from: 0, presenter: true } : {}).catch((x) => o.el._emitError(x)));
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
       if (it.c === "home.format-painter" && painter) return void (group(null), painter.press(e.detail), back(e));

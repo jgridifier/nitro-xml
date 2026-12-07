@@ -54,7 +54,7 @@ pub(crate) fn formula_bar_text(workbook: &WorkbookSlice, cell: Option<&DumpCell>
         DumpCellValue::Null => String::new(),
         DumpCellValue::Bool(true) => "TRUE".into(),
         DumpCellValue::Bool(false) => "FALSE".into(),
-        DumpCellValue::Error(e) => e.clone(),
+        DumpCellValue::Error(e) => e.to_string(),
         DumpCellValue::Number(n) => {
             let style = style_at(&workbook.styles, cell.style_id);
             number_input_text(*n, &style.num_fmt, workbook.date1904)
@@ -69,11 +69,11 @@ pub(crate) fn formula_bar_text(workbook: &WorkbookSlice, cell: Option<&DumpCell>
                     let style = style_at(&workbook.styles, cell.style_id);
                     number_input_text(n, &style.num_fmt, workbook.date1904)
                 }
-                _ => s.clone(),
+                _ => s.to_string(),
             }
         }
         DumpCellValue::String(_) => {
-            let text = if let Some(runs) = &cell.rich_text {
+            let text = if let Some(runs) = &cell.rich_text() {
                 if runs.is_empty() {
                     string_value(&cell.value)
                 } else {
@@ -89,7 +89,7 @@ pub(crate) fn formula_bar_text(workbook: &WorkbookSlice, cell: Option<&DumpCell>
 
 fn string_value(value: &DumpCellValue) -> String {
     match value {
-        DumpCellValue::String(s) => s.clone(),
+        DumpCellValue::String(s) => s.to_string(),
         _ => String::new(),
     }
 }
@@ -233,13 +233,7 @@ mod tests {
             type_tag: None,
             formula: None,
             style_id: None,
-            rich_text: None,
-            array_range: None,
-            legacy_formula: None,
-            dynamic_array: None,
-            spill_anchor: None,
-            cell_metadata: None,
-            value_metadata: None,
+            ext: None,
         }
     }
 

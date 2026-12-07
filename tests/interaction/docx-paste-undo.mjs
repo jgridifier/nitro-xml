@@ -6,6 +6,9 @@
  * Catches: pasting `hello\nworld` into a docx recording 3 undo steps (insert
  * "hello", splitParagraph, insert "world") instead of one, so one Ctrl+Z
  * removes only "world" instead of the whole paste.
+ *
+ * Also: a ~5,000 character, 50 line paste lands in under 1 s and undoes as one step (the loader
+ * once sent one editor key, with a re-layout and repaint, per character).
  */
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -108,6 +111,36 @@ try {
 	xml = await docXml();
 	check(!xml.includes('hello') && !xml.includes('world'), 'Ctrl+Z after pasting two paragraphs did not remove the whole paste');
 	check(xml.includes('This sample document'), 'Ctrl+Z after pasting removed the original paragraph text');
+
+	// Big paste: one engine command, not one key per character.
+	await page.mouse.click(point.x, point.y);
+	await page.waitForTimeout(350);
+	const lines = Array.from({ length: 50 }, (_, i) => `LINE${String(i + 1).padStart(2, '0')} ` + 'abcdefghij'.repeat(9));
+	const big = lines.join('\n');
+	await page.evaluate((t) => navigator.clipboard.writeText(t), big);
+	const t0 = Date.now();
+	await page.keyboard.press('Control+v');
+	await page.waitForFunction(() => {
+		const e = document.querySelector('nitro-docx');
+		return !!e && e.shadowRoot.textContent.includes('LINE50');
+	}, null, { timeout: 30_000 });
+	const ms = Date.now() - t0;
+	console.log(`docx paste of ${big.length} chars over ${lines.length} lines: paste->paint ${ms} ms`);
+	check(ms < 1000, `a ${big.length} character paste took ${ms} ms (limit 1000)`);
+	xml = await docXml();
+	check(lines.every((l) => xml.includes(l)), 'the big paste did not land in the document');
+	check(
+		lines.every((l) => parasWith(xml, l) === 1),
+		'the big paste did not land as one paragraph per line',
+	);
+	await page.keyboard.press('Control+z');
+	await page.waitForFunction(() => {
+		const e = document.querySelector('nitro-docx');
+		return !!e && !e.shadowRoot.textContent.includes('LINE01');
+	}, null, { timeout: 30_000 });
+	xml = await docXml();
+	check(!xml.includes('LINE01') && !xml.includes('LINE50'), 'Ctrl+Z after the big paste did not remove all of it');
+	check(xml.includes('This sample document'), 'Ctrl+Z after the big paste removed the original text');
 } finally {
 	await browser.close();
 	server.close();

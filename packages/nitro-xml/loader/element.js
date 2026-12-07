@@ -247,7 +247,7 @@ getHighlights(){return(this._hl||[]).map(h=>({...h}))}
 async _ao() {
 await this._boundShell;
 if (this._d && this._ch) this._d._chromeEl = this._ch;
-await this.shellAction("ui", this._fc || this.mode == "embedded" ? "f" : "");
+await this.shellAction("ui", this._frameChrome || this.mode == "embedded" ? "f" : "");
 const z=this.getAttribute("zoom");if(z)await this.shellAction("zoom-set",z);
 await this._em();
 await (await import("./lazy/ha.js")).attach(this);

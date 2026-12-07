@@ -300,7 +300,7 @@ pub fn build_items(input: &BuildInput, measure: &mut dyn TextMeasure) -> Vec<Cel
             ));
         }
         if let Some(stored) = input.index.row_cols(row) {
-            for &col in stored.keys() {
+            for col in stored {
                 if col >= first_col && col <= last_col {
                     continue;
                 }

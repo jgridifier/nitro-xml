@@ -129,6 +129,95 @@ impl LayoutSession {
         }
     }
 
+    /// Committed pages from index `start` on, and the notes so far. Cloning only the pages a host has not
+    /// seen keeps a long document's background layout linear (the whole-result clone is quadratic).
+    ///
+    /// With `release` the block content moves to the returned pages and the session keeps the page boxes
+    /// without it: the host then holds the only copy of a long document's layout. Later steps only read the
+    /// open (last) page, so a committed page's blocks are never needed again; callers that run the float
+    /// pass at the end (which reads every page) must not release.
+    pub fn committed_since(
+        &mut self,
+        start: usize,
+        release: bool,
+    ) -> (Vec<LayoutPageBox>, Vec<String>) {
+        let n = self.stable_count();
+        let complete = self.complete;
+        let source: &mut [LayoutPageBox] = if complete {
+            &mut self.result_pages
+        } else {
+            match &mut self.phase {
+                Phase::InSection { flow, .. } => &mut flow.cursor.pages[..],
+                Phase::Finalize => &mut self.pending_pages,
+                Phase::Done => &mut self.result_pages,
+            }
+        };
+        let end = n.min(source.len());
+        let mut out = Vec::with_capacity(end.saturating_sub(start));
+        for page in source.iter_mut().take(end).skip(start) {
+            if release {
+                let blocks: Vec<Vec<serde_json::Value>> = page
+                    .columns
+                    .iter_mut()
+                    .map(|c| std::mem::take(&mut c.blocks))
+                    .collect();
+                let mut copy = page.clone();
+                for (column, blocks) in copy.columns.iter_mut().zip(blocks) {
+                    column.blocks = blocks;
+                }
+                out.push(copy);
+            } else {
+                out.push(page.clone());
+            }
+        }
+        (out, self.notes.iter().cloned().collect())
+    }
+
+    /// Free the block content of every committed page. For a pass whose pages will be thrown away (it is
+    /// only finding which text still needs measuring) this keeps the pass from holding the whole document's
+    /// layout; the page boxes stay, so numbering and the open page are untouched. Only the last, still open,
+    /// page can change after it is committed past, so nothing the flow reads goes missing.
+    pub fn discard_committed_blocks(&mut self) {
+        if self.complete {
+            return;
+        }
+        let n = self.stable_count();
+        match &mut self.phase {
+            Phase::InSection { flow, .. } => {
+                for page in flow.cursor.pages.iter_mut().take(n) {
+                    for column in &mut page.columns {
+                        column.blocks = Vec::new();
+                    }
+                }
+            }
+            Phase::Finalize => {
+                for page in &mut self.pending_pages {
+                    for column in &mut page.columns {
+                        column.blocks = Vec::new();
+                    }
+                }
+            }
+            Phase::Done => {}
+        }
+    }
+
+    /// Give the input back (the pass is abandoned).
+    pub fn into_input(self) -> LayoutDocumentInput {
+        self.input
+    }
+
+    /// Move the finished result out (a complete session only); the session keeps nothing of it.
+    pub fn take_result(&mut self) -> Option<LayoutResult> {
+        if !self.complete {
+            return None;
+        }
+        self.visual_pages = None;
+        Some(LayoutResult {
+            pages: std::mem::take(&mut self.result_pages),
+            approximations: std::mem::take(&mut self.result_approximations),
+        })
+    }
+
     /// Logical pages. Matches eager [`super::layout::layout_document`] once complete.
     pub fn result(&self) -> Option<LayoutResult> {
         if !self.complete {
@@ -208,6 +297,20 @@ impl LayoutSession {
         }
     }
 
+    /// Pages no later step will touch. The last page of a finished section is still open while another
+    /// section follows: a continuous break carries on in it, so it only counts once the document ends.
+    fn stable_count(&self) -> usize {
+        let committed = self.committed_count();
+        match &self.phase {
+            Phase::InSection { index, .. }
+                if !self.complete && index + 1 < self.input.sections.len() =>
+            {
+                committed.saturating_sub(1)
+            }
+            _ => committed,
+        }
+    }
+
     fn committed_count(&self) -> usize {
         if self.complete {
             return self.result_pages.len();
@@ -265,7 +368,9 @@ impl LayoutSession {
                     } else {
                         None
                     };
-                    let pages = flow.cursor.pages.clone();
+                    // The finished section's flow ends here, so its pages move on instead of being cloned
+                    // (a clone per section is quadratic in pages for a document of many sections).
+                    let pages = std::mem::take(&mut flow.cursor.pages);
                     let next = SectionFlow::new(
                         next_section,
                         pages,

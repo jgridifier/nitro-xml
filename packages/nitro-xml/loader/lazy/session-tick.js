@@ -76,6 +76,7 @@ root: this._root,
 resolve: (id) => this._handle.resolve(id),
 images: this._images,
 nodes: this._nodes,
+append: this._handle.frameAppend,
 });
 if (part) this._root.dispatchEvent(new Event("nx-frame"));
 takeLayoutAfterApply(this);

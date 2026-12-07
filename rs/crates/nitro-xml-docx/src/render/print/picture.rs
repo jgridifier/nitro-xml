@@ -19,6 +19,8 @@ pub struct PicturePaint<'a> {
     pub height_px: f64,
     pub chart: Option<&'a LayoutChart>,
     pub alt: &'a str,
+    /// Marked decorative: hidden from assistive tech.
+    pub decorative: bool,
 }
 
 pub fn paint_picture<I: StringIntern>(
@@ -52,9 +54,14 @@ pub fn paint_picture<I: StringIntern>(
     let el = dom.el(parent, tag);
     if let Some(url) = url {
         dom.attr(el, "src", url);
-        dom.attr(el, "alt", picture.alt);
+        // An empty `alt` already marks the image presentational; `aria-hidden` covers the flagged case.
+        dom.attr(el, "alt", if picture.decorative { "" } else { picture.alt });
     } else {
         dom.class(el, "dve-print-picture-missing dve-print-picture");
+        mark_missing_picture(dom, el, picture);
+    }
+    if picture.decorative {
+        dom.attr(el, "aria-hidden", "true");
     }
     if url.is_some() {
         dom.class(el, "dve-print-picture");
@@ -62,6 +69,20 @@ pub fn paint_picture<I: StringIntern>(
     size_picture(dom, el, picture.width_px, picture.height_px);
     let _ = picture.content_type;
     el
+}
+
+/// A picture whose bytes did not load is a plain box: give it the image role when it has a description.
+fn mark_missing_picture<I: StringIntern>(
+    dom: &mut Dom<'_, I>,
+    el: u32,
+    picture: &PicturePaint<'_>,
+) {
+    if picture.decorative || picture.alt.is_empty() {
+        dom.attr(el, "aria-hidden", "true");
+    } else {
+        dom.attr(el, "role", "img");
+        dom.attr(el, "aria-label", picture.alt);
+    }
 }
 
 fn paint_chart<I: StringIntern>(
@@ -75,6 +96,9 @@ fn paint_chart<I: StringIntern>(
     docx_theme: Option<&Value>,
 ) -> u32 {
     let el = dom.el(parent, "div");
+    // A chart reads as one labelled image; its SVG text is not exposed piece by piece.
+    dom.attr(el, "role", "img");
+    dom.attr(el, "aria-label", &chart.label);
     let chart_part = chart
         .part_name
         .as_deref()

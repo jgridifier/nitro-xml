@@ -122,11 +122,11 @@ ${
   <button type="button" role="menuitem" data-f="close">${svg("close")}Close<small>Close this file</small></button>
 </div>
 <div class="dm" role="menu" hidden></div>
-<div class="rbn" id="ox-p" role="tabpanel" aria-labelledby="ox-t-Home"><div class="rbn-in" style="display:contents"></div></div><button type="button" class="col" aria-label="Collapse the ribbon" aria-expanded="true" title="Collapse the ribbon">${svg("chevUp")}</button></div>`
+<div class="rbn" id="ox-p" role="tabpanel" aria-labelledby="ox-t-Home"><div class="rbn-in" role="toolbar" aria-labelledby="ox-t-Home" style="display:contents"></div></div><button type="button" class="col" aria-label="Collapse the ribbon" aria-expanded="true" title="Collapse the ribbon">${svg("chevUp")}</button></div>`
     : ""
 }
 <div class="body" role="main" aria-label="${esc(app.name)} document">
-  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><h2>Slides</h2><div class="pl" role="list"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><h2>Slides</h2><div class="pl" role="listbox" aria-label="Slides"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div></div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
@@ -416,7 +416,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         // Rebuilding the rail would drop keyboard focus from the thumbnail that had it.
         railFocus = pane.contains(root.getRootNode().activeElement);
         pane.innerHTML = tb
-          .map((b, i) => `<button type="button" role="listitem" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
+          .map((b, i) => `<button type="button" role="option" aria-selected="${i === at}" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
           .join("");
         // A thumbnail that has already rendered mounts in the same frame, so a rebuilt rail never flashes its labels.
         if (thumbs) for (const b of pane.children) thumbs.mount(b.querySelector(".th"), thumbs.peek(b.dataset.g), false);
@@ -426,6 +426,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       [...pane.children].forEach((b, i) => {
         if (i === at) b.setAttribute("aria-current", "true");
         else b.removeAttribute("aria-current");
+        b.setAttribute("aria-selected", String(i === at));
         b.tabIndex = i === (at < 0 ? 0 : at) ? 0 : -1;
       });
       if (railFocus && pane.children[at < 0 ? 0 : at]) pane.children[at < 0 ? 0 : at].focus({ preventScroll: true });
@@ -828,6 +829,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     const p = $("#ox-p");
     p.setAttribute("aria-labelledby", "ox-t-" + name.replace(/\s+/g, "-"));
+    $(".rbn-in").setAttribute("aria-labelledby", p.getAttribute("aria-labelledby"));
     $(".rbn-in").innerHTML = panel(name) + (edit || name !== "Home" ? "" : `<div class="rn" role="note">${svg("info")}<span><b>View only.</b> ${app.name} editing isn’t connected to the browser engine yet. <a href="./xlsx-full.html">Try the Excel demo</a> to edit.</span></div>`);
     previewStyles($(".rbn-in"), byKey);
     renderRibbon();

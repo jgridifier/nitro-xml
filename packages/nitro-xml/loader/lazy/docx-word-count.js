@@ -100,9 +100,10 @@ ${stats.lines != null ? row("Lines", stats.lines) : ""}
   closeBtn.addEventListener("click", close);
   trap.addEventListener("click", (e) => { if (e.target === trap) close(); });
 
-  // Minimal focus trap — only the Close button is focusable here
+  // Focus trap: the Close button is the only focusable control, so Tab (either way) stays on it.
   dialog.addEventListener("keydown", (e) => {
     if (e.key === "Escape") { e.preventDefault(); close(); }
+    else if (e.key === "Tab") { e.preventDefault(); closeBtn.focus(); }
   });
 }
 

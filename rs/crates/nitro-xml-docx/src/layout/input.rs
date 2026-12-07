@@ -39,6 +39,12 @@ pub struct LayoutObject {
     pub height_px: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chart: Option<LayoutChart>,
+    /// Picture description for assistive tech (`wp:docPr@descr`, else `@title`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_text: Option<String>,
+    /// Marked decorative (`a16:decorative`): hidden from assistive tech.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decorative: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -64,6 +70,12 @@ pub struct LayoutFloat {
     pub behind_text: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrap: Option<String>,
+    /// Picture description for assistive tech (`wp:docPr@descr`, else `@title`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_text: Option<String>,
+    /// Marked decorative (`a16:decorative`): hidden from assistive tech.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decorative: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

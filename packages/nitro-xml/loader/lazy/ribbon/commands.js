@@ -410,6 +410,7 @@ export const CF_PRESETS = [
   { i: "condFormat", l: "New Rule…", t: "New Rule…", o: "cf-new-rule", cf: "new" },
   it("home.cf-clear-selection", "condFormatClear", "Clear Rules from Selected Cells"),
   it("home.cf-clear-sheet", "condFormatClear", "Clear Rules from Entire Sheet"),
+  it("home.cf-manage", "condFormat", "Manage Rules…"),
 ];
 
 /** Home > Borders: the face button repeats the last preset (Excel starts at Bottom Border); the caret lists the presets and the pen colour. */
@@ -515,6 +516,7 @@ const slideShow = {
   big: [
     { i: "slideShowStart", l: "From Beginning", t: "Start the slide show from the first slide (F5)", ss: "begin" },
     { i: "slideShowCurrent", l: "From Current Slide", t: "Start the slide show from the current slide (Shift+F5)", ss: "current" },
+    { i: "slideShowPresenter", l: "Presenter View", t: "Start the slide show with Presenter View: notes, next slide and a timer in a second window (Alt+F5: in this window)", ss: "presenter" },
   ],
 };
 /**

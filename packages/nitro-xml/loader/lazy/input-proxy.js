@@ -156,10 +156,10 @@ export function attach(el) {
       const inEditor = plain && sr.elementsFromPoint(e.clientX, e.clientY).some((n) => n.classList.contains("xg-edit"));
       tr("loader.dblclick.hit", { onCell, plain, inEditor });
       if (onCell) void enqueue(async () => {
-        if (el._nxSel) {
-          await el._nxSel.settled();
+        if (el._nxGridSel) {
+          await el._nxGridSel.settled();
           tr("loader.settled", {});
-          if (plain && !inEditor) tr("loader.selectCellAt", { ok: await el._nxSel.selectCellAt(e.clientX, e.clientY) });
+          if (plain && !inEditor) tr("loader.selectCellAt", { ok: await el._nxGridSel.selectCellAt(e.clientX, e.clientY) });
         }
         const r = await key("F2");
         tr("loader.F2", { handled: !!(r && r.handled), editorMounted: !!sr.querySelector(".xg-edit") });
@@ -410,9 +410,22 @@ export function attach(el) {
         await writeBlock(sheet, rg.r0, rg.c0, parseTsv(text));
         return;
       }
+      if (el.localName === "nitro-docx") return pasteDocx(text);
       for (const k of keysOf(text)) await key(k);
       el._tick();
     });
+  /** Word: the whole text replaces the selection as ONE engine command (one undo step, one repaint). */
+  const pasteDocx = async (text) => {
+    el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
+    const s = el._nxSelectionArg && el._nxSelectionArg();
+    const r = await el.shellAction("docx-paste", JSON.stringify({ text, sel: (s && s.selection) || null }));
+    if (el._ch) applyChromePatch(el._ch, r);
+    // Word maps VT to a line break and FF to a page break; other control characters are dropped, and said so.
+    const n = (r && r.removedControlChars) || 0;
+    if (n > 0) el.dispatchEvent(new CustomEvent("warning", { detail: { code: "paste_control_chars_removed", removedControlChars: n, message: `${n} control character(s) were removed from the pasted text` }, bubbles: true, composed: true }));
+    if (el._nxAfterPaste) el._nxAfterPaste(r && r.k);
+    el._tick();
+  };
   el._nxpPaste = pasteText;
   if (isXlsx) {
     // Ribbon / embedded toolbar Cut and Paste arrive as shellAction("cmd", id); they need the browser clipboard.

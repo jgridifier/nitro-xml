@@ -1,6 +1,6 @@
 {
   "name": "@nitro-xml/react",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "SSR-safe React <NitroViewer> for Nitro XML (xlsx/docx/pptx).",
   "license": "MIT",
   "author": "Nitro XML contributors",
@@ -62,6 +62,6 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "nitro-xml": "^0.3.0"
+    "nitro-xml": "^0.4.0"
   }
 }

@@ -415,13 +415,13 @@ fn style_nonempty(style: &DifferentialStyle) -> bool {
 fn cell_text_value(value: Option<&DumpCellValue>) -> Option<String> {
     match value {
         Some(DumpCellValue::Error(_)) | None => None,
-        Some(DumpCellValue::String(s)) => Some(s.clone()),
+        Some(DumpCellValue::String(s)) => Some(s.to_string()),
         Some(DumpCellValue::Number(n)) => Some(if n.fract() == 0.0 {
             format!("{n:.0}")
         } else {
             n.to_string()
         }),
-        Some(DumpCellValue::NumberRaw(s)) => Some(s.clone()),
+        Some(DumpCellValue::NumberRaw(s)) => Some(s.to_string()),
         Some(DumpCellValue::Bool(b)) => Some(if *b { "TRUE".into() } else { "FALSE".into() }),
         Some(DumpCellValue::Null) => Some(String::new()),
     }
@@ -937,13 +937,7 @@ mod tests {
             type_tag: None,
             formula: None,
             style_id: None,
-            rich_text: None,
-            array_range: None,
-            legacy_formula: None,
-            dynamic_array: None,
-            spill_anchor: None,
-            cell_metadata: None,
-            value_metadata: None,
+            ext: None,
         })
         .collect();
         ActiveWorksheet {
@@ -968,6 +962,7 @@ mod tests {
             sparkline_groups: vec![],
             drawings: vec![],
             conditional_formats: vec![ConditionalFormat {
+                uid: 0,
                 ranges: vec![CellRange {
                     start: CellAddress { row: 3, col: 1 },
                     end: CellAddress { row: 10, col: 1 },
@@ -1039,13 +1034,7 @@ mod tests {
                 type_tag: None,
                 formula: None,
                 style_id: None,
-                rich_text: None,
-                array_range: None,
-                legacy_formula: None,
-                dynamic_array: None,
-                spill_anchor: None,
-                cell_metadata: None,
-                value_metadata: None,
+                ext: None,
             }],
             cell_pos: Default::default(),
             data_validations: vec![],
@@ -1055,6 +1044,7 @@ mod tests {
             sparkline_groups: vec![],
             drawings: vec![],
             conditional_formats: vec![ConditionalFormat {
+                uid: 0,
                 ranges: vec![CellRange {
                     start: CellAddress { row: 0, col: 0 },
                     end: CellAddress { row: 0, col: 0 },

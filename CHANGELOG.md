@@ -1,18 +1,71 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Changelog
 
-## 0.3.0 — upcoming
+## 0.4.0 — 2026-12-07
+
+**0.3.0 was tagged (Dec 3, `v0.3.0`) but never published to npm, crates.io or PyPI, and has no
+GitHub Release. 0.4.0 is the first release that carries the changes below and the 0.3.0 notes
+that follow them; there is no 0.3.0 package to upgrade from. The last published version is 0.2.0.**
+
+Added since the `v0.3.0` tag (merged PR titles, grouped):
+
+- **View mode** for embedding: a calm, read-first viewer with find, outline and a theming
+  playground; `mode="view"`, `viewActions`, `fileName` and `onRequestEdit` on the React and Vue
+  wrappers; docx fit-width and fit-page zoom; a landing-page hero that uses it (#935 series).
+- **Excel**: conditional formatting Rules Manager; Sort & Filter (Data tab sort, Custom Sort,
+  AutoFilter); data-validation dropdowns and enforcement; edit existing charts and Insert > Chart
+  (column, bar, line, pie); Freeze Panes, Top Row and First Column; AutoSum and Alt+=; fill and
+  font colour, borders and Merge & Center; sheet tab add, rename, reorder, colour and hide;
+  header drag-resize, hide and AutoFit; Format Painter; Find & Replace; cell right-click menu
+  (Sort, Filter, Insert Chart); Show Formulas, gridline colour, saved zoom and headings option;
+  Insert/Delete Cells that move conditional formats and data validations; undo of Delete Sheet
+  restores charts and drawings; the formula bar is reserved from first paint.
+- **Word**: paste is one engine command, not one key per character; comments (view, add, reply, resolve, delete in a pane); Review tab with tracked-change
+  markup, Accept/Reject and a revision host API; editable tables (cell caret, navigation, edits);
+  Styles gallery driven by the engine; word count and Word Count dialog; spelling squiggles,
+  suggestions and a host hook; page-1-first open for long documents; edit view refreshes
+  paragraph by paragraph instead of saving and reopening the package (#557).
+- **PowerPoint**: Slide Show (F5 / Shift+F5, Slide Show ribbon tab, `startSlideShow` and
+  `endSlideShow`, `nitro-slideshow`), now playing the file's transitions and build animations;
+  Presenter View (popup with notes, next slide and timer, with an in-page fallback);
+  speaker notes pane and notes writer; Insert > Shape preset gallery; live move, resize and rotate
+  preview with marquee selection; PowerPoint selection and text-edit model; slide rail with live
+  thumbnails, drag-reorder and keyboard navigation; true zoom percent and Fit to Window; Format
+  Painter and Find & Replace; rotated text boxes paint rotated; save keeps run properties and
+  stays anchored to the opened package.
+- **Ribbon and chrome**: Office-style ribbon collapse (Ctrl+F1, tab double-click); ribbon toggles
+  reflect the selection; Tab from a tab lands in the panel; right-click / Shift+F10 context menus
+  for Excel and PowerPoint; design tokens v2, base motion and typography/icon consistency; empty,
+  loading and error states in all three apps; dark-theme audit; focus rings and focus return.
+- **Host API and wrappers**: `@nitro-xml/angular`, `@nitro-xml/svelte` (with a SvelteKit
+  example) and `@nitro-xml/vue` adapters; vanilla web component packaging with global DOM types
+  and an import-map example; `getContent()` and `getRange()` read the document as data; ribbon
+  option, `execCommand` and the cancelable `nitro-command` event; highlights for cells (xlsx);
+  React `onDirtyChange` / `isDirty`; load events, progress and `{signal}` abort; request hook for
+  URL sources; Vue `onProgress` / `onLoad`; saveAs returns named OOXML Blobs; `@nitro-xml/node`
+  save receiver with signed webhook; typed `applyEdit` command union; Slide Show in the wrapper
+  contract; generated command-ID and shortcut reference.
+- **Security and loading**: hostile-file threat model, zip audit, host limits and bounded recalc
+  (part 1 of 3, #1020); loader moves input binding, wasm cache and download to lazy chunks.
+- **Quality gates** (CI only, no runtime change): large-file benchmarks on every commit
+  (300-page docx, 100k x 20 sheet, 50 sheets, 1M cells, 200 slides), selection-parity stage
+  files, flake fixes, and heavy jobs skipped on docs-only PRs.
+
+### 0.3.0 notes (tagged, never published; included in 0.4.0)
+
+- **Extension API v1** (`docs/extension-api.md`): `registerCommand` (ribbon buttons and dropdowns with icon, tooltip, shortcut, enabled/pressed callbacks), `registerContextItem`, `registerPane`/`openPane`/`closePane`, `configureCommands` (hide or disable built-ins by id), `executeCommand`, `queryCommandState`, and the `nitro-selectionchange`, `nitro-commandexecuted` and `nitro-pane` events. Lazy chunk; no change to the eager loader size. Types in `loader/extension.d.ts`.
 
 - **`nitro-edit`** event and React `onEdit`: debounced (350 ms) typed payload `{format, kind, target}` (xlsx sheet + range, docx paragraph range, pptx slide + shapeId); no values, silent on load/selection/`reload()` (#755).
 - `nitro-edit` payload gains `cause` (`edit` | `undo` | `redo`, from keyboard shortcuts) and a per-element monotonic `seq` (#755).
 
-- **New packages** (not yet published; every package shares the 0.3.0 version
+- **New packages** (not yet published; every package shares the 0.4.0 version
   and passes the same dry-run gates, `scripts/ci/npm_pack_check.mjs` and
   `scripts/ci/pypi_build_dry_run.sh`): `@nitro-xml/node`, `@nitro-xml/server`,
   `@nitro-xml/vue`, `@nitro-xml/angular`, `@nitro-xml/svelte`, and the
   `nitro-xml` on PyPI wheel (`import nitro_xml`). `nitro-xml`,
   `@nitro-xml/react`, the Rust workspace crates and the Python wheel all move
-  to 0.3.0 (#761).
+  to 0.4.0 (#761). `@nitro-xml/server` is listed in the publish manifest but its package
+  is not in the tree yet, so it is not part of 0.4.0.
 
 - **Breaking:** `nitro-hyperlink` now bubbles and is `composed`, and its detail
   changes. Before (0.2.0): `{ target?: string, location?: string, open: boolean,

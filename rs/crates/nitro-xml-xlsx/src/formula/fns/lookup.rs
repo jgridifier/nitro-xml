@@ -659,7 +659,8 @@ fn fn_match(ctx: &CallCtx<'_>, args: &[Value]) -> Fx<Value> {
     } else {
         1.0
     };
-    let kind = kind.signum();
+    // `f64::signum(0.0)` is 1.0, so an exact match (0) needs its own arm (JS `Math.sign(0)` is 0).
+    let kind = if kind == 0.0 { 0.0 } else { kind.signum() };
     let vector = vector_of(
         ctx,
         &lookup_array(ctx, args.get(1).unwrap_or(&Value::blank()))?,

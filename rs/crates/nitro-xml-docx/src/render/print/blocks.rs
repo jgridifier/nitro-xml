@@ -6,14 +6,17 @@
 //! directly (tag and field share the name `kind`), so we branch on `kind` and
 //! decode the concrete structs instead.
 
+use serde::Deserialize;
+
 use crate::layout::{LayoutBlockBox, LayoutParagraphBox, LayoutTableBox};
 
 pub fn parse_block(value: &serde_json::Value) -> Option<LayoutBlockBox> {
+    // `&Value` is itself a deserializer: decode in place instead of cloning the whole block tree first.
     match value.get("kind").and_then(|k| k.as_str())? {
-        "paragraph" => serde_json::from_value::<LayoutParagraphBox>(value.clone())
+        "paragraph" => LayoutParagraphBox::deserialize(value)
             .ok()
             .map(LayoutBlockBox::Paragraph),
-        "table" => serde_json::from_value::<LayoutTableBox>(value.clone())
+        "table" => LayoutTableBox::deserialize(value)
             .ok()
             .map(LayoutBlockBox::Table),
         _ => None,

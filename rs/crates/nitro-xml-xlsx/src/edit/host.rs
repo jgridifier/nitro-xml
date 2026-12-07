@@ -314,6 +314,38 @@ impl XlsxHost {
         Ok(())
     }
 
+    /// What a multi-step conditional-format command must put back if one of its steps is refused.
+    pub fn cf_checkpoint(&self, index: u32) -> Result<CfCheckpoint, String> {
+        let sheet = self.sheet(index)?;
+        let id = sheet.sheet_id;
+        Ok(CfCheckpoint {
+            index,
+            id,
+            base: self.cf_base.get(&id).cloned(),
+            ops: self.cf_ops.get(&id).cloned(),
+            model: sheet.conditional_formats.clone(),
+            dirty: self.dirty_sheets.contains(&index),
+        })
+    }
+
+    /// Undo everything since `cp`: nothing of a refused batch stays behind.
+    pub fn cf_rollback(&mut self, cp: CfCheckpoint) {
+        match cp.base {
+            Some(b) => self.cf_base.insert(cp.id, b),
+            None => self.cf_base.remove(&cp.id),
+        };
+        match cp.ops {
+            Some(o) => self.cf_ops.insert(cp.id, o),
+            None => self.cf_ops.remove(&cp.id),
+        };
+        if let Some(sheet) = self.sheets.get_mut(cp.index as usize) {
+            sheet.conditional_formats = cp.model;
+        }
+        if !cp.dirty {
+            self.dirty_sheets.remove(&cp.index);
+        }
+    }
+
     /// Put each sheet's conditional-format model back to what the cell shifts in force left (or, with none in force,
     /// to what it was before the first one).
     fn apply_cf_shifts_json(&mut self, v: &Value) -> Result<(), String> {
@@ -1377,6 +1409,16 @@ fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
 }
 
 /// `EditScope::Parts` tag for an edit of one sheet's row visibility and AutoFilter only.
+/// See [`XlsxHost::cf_checkpoint`].
+pub struct CfCheckpoint {
+    index: u32,
+    id: u32,
+    base: Option<Vec<crate::model::ConditionalFormat>>,
+    ops: Option<Vec<CfOp>>,
+    model: Vec<crate::model::ConditionalFormat>,
+    dirty: bool,
+}
+
 pub const FILTER_PART: &str = "autoFilter";
 
 /// Parses `R{row}C{col}` (replay scopes) or A1-style ranges.
@@ -1408,7 +1450,7 @@ fn dump_value_for_edit_snap(value: &DumpCellValue) -> Value {
         DumpCellValue::NumberRaw(s) => s
             .parse::<f64>()
             .map(crate::model::js_num)
-            .unwrap_or_else(|_| Value::String(s.clone())),
+            .unwrap_or_else(|_| Value::String(s.to_string())),
         other => other.to_json(),
     }
 }
@@ -1435,16 +1477,16 @@ fn dump_cell_from_snap(v: &Value) -> Result<DumpCell, String> {
         Some(Value::Number(n)) => DumpCellValue::Number(n.as_f64().unwrap_or(0.0)),
         Some(Value::String(s)) => {
             if let Some(raw) = s.strip_prefix("__NUM__:") {
-                DumpCellValue::NumberRaw(raw.to_owned())
+                DumpCellValue::NumberRaw(raw.into())
             } else {
-                DumpCellValue::String(s.clone())
+                DumpCellValue::String(s.as_str().into())
             }
         }
         Some(Value::Object(m)) if m.contains_key("error") => DumpCellValue::Error(
             m.get("error")
                 .and_then(|x| x.as_str())
                 .unwrap_or("#VALUE!")
-                .to_owned(),
+                .into(),
         ),
         Some(other) => return Err(format!("unsupported cell value {other}")),
     };
@@ -1460,30 +1502,29 @@ fn dump_cell_from_snap(v: &Value) -> Result<DumpCell, String> {
         row,
         col,
         value,
-        type_tag: match obj.get("t").and_then(|x| x.as_str()) {
-            Some("s") => Some("s"),
-            Some("b") => Some("b"),
-            Some("e") => Some("e"),
-            Some("str") => Some("str"),
-            Some("inlineStr") => Some("inlineStr"),
-            Some("n") => Some("n"),
-            _ => None,
-        },
+        type_tag: obj
+            .get("t")
+            .and_then(|x| x.as_str())
+            .and_then(crate::model::DumpTypeTag::from_attr),
         formula: obj.get("f").and_then(|x| x.as_str()).map(str::to_owned),
         style_id: obj.get("s").and_then(|x| x.as_u64()).map(|n| n as u32),
-        rich_text: None, // rich text not required for #66 cell/style scripts
-        array_range,
-        legacy_formula: obj.get("legacyFormula").and_then(|x| x.as_bool()),
-        dynamic_array: obj.get("dynamicArray").and_then(|x| x.as_bool()),
-        spill_anchor,
-        cell_metadata: obj
-            .get("cellMetadata")
-            .and_then(|x| x.as_u64())
-            .map(|n| n as u32),
-        value_metadata: obj
-            .get("valueMetadata")
-            .and_then(|x| x.as_u64())
-            .map(|n| n as u32),
+        ext: crate::model::DumpCellExt {
+            // rich text not required for #66 cell/style scripts
+            rich_text: None,
+            array_range,
+            legacy_formula: obj.get("legacyFormula").and_then(|x| x.as_bool()),
+            dynamic_array: obj.get("dynamicArray").and_then(|x| x.as_bool()),
+            spill_anchor,
+            cell_metadata: obj
+                .get("cellMetadata")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as u32),
+            value_metadata: obj
+                .get("valueMetadata")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as u32),
+        }
+        .into_box(),
     })
 }
 

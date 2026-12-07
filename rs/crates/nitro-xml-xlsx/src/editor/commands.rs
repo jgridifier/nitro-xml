@@ -149,6 +149,9 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         // Cut and Paste need the browser clipboard; the loader runs them (setCellBlock) and
         // this arm only records that the ids are known to the editor.
         "home.cut" | "home.paste" => return MappedCommand::Unmapped,
+        // Dialogs the loader owns (Manage Rules, Data Validation): the id opens a dialog, and the dialog's OK sends
+        // the engine commands (`updateCfRule`, `setDataValidation`, ...) through `applyEdit`.
+        "home.cf-manage" | "data.validation" => return MappedCommand::Unmapped,
         // Format Painter copy and paste need the session's clip: `EditorSession::dispatch_chrome` runs them
         // before this map, so they are known here and never reach it.
         "home.format-painter" | "home.format-copy" | "home.format-paste" => {

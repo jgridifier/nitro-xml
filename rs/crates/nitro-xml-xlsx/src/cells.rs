@@ -22,6 +22,25 @@ pub enum CellTypeTag {
     Error,
 }
 
+/// Side-map attributes of one cell, moved out of the store.
+pub(crate) struct StoredFlags {
+    pub array_range: Option<CellRange>,
+    pub legacy_formula: bool,
+    pub dynamic_array: bool,
+    pub spill_anchor: Option<CellAddress>,
+    pub cell_metadata: Option<u32>,
+    pub value_metadata: Option<u32>,
+}
+
+/// How many entries of each value column are still needed.
+#[derive(Clone, Copy)]
+pub(crate) struct ValueCounts {
+    pub numbers: usize,
+    pub strings: usize,
+    pub bools: usize,
+    pub errors: usize,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellStore {
     rows: Vec<u32>,
@@ -199,10 +218,87 @@ impl CellStore {
         self.dynamic_array.remove(&idx);
     }
 
-    pub fn iter_sorted(&self) -> Vec<usize> {
+    /// Cell indices in (row, col) order. Sheet XML is row-major, so the store is almost always
+    /// already sorted and this is just `0..len` with no index vector (16 MB on 2M cells).
+    pub fn iter_sorted(&self) -> Box<dyn Iterator<Item = usize> + '_> {
+        if self.is_sorted() {
+            return Box::new(0..self.len());
+        }
         let mut indices: Vec<usize> = (0..self.len()).collect();
         indices.sort_by_key(|&i| (self.rows[i], self.cols[i]));
-        indices
+        Box::new(indices.into_iter())
+    }
+
+    /// True when cells are stored in (row, col) order, as row-major sheet XML produces.
+    pub fn is_sorted(&self) -> bool {
+        (1..self.len())
+            .all(|i| (self.rows[i - 1], self.cols[i - 1]) <= (self.rows[i], self.cols[i]))
+    }
+
+    // Consuming access for `sheet_data::store_into_dump_cells`: move values out instead of cloning
+    // them, so the store and the dump are never both fully resident.
+
+    pub(crate) fn value_index(&self, i: usize) -> usize {
+        self.value_indices[i] as usize
+    }
+
+    pub(crate) fn numbers_len(&self) -> usize {
+        self.numbers.len()
+    }
+
+    pub(crate) fn strings_len(&self) -> usize {
+        self.strings.len()
+    }
+
+    pub(crate) fn bools_len(&self) -> usize {
+        self.bools.len()
+    }
+
+    pub(crate) fn errors_len(&self) -> usize {
+        self.errors.len()
+    }
+
+    pub(crate) fn take_string(&mut self, i: usize) -> String {
+        std::mem::take(&mut self.strings[self.value_indices[i] as usize])
+    }
+
+    pub(crate) fn take_error(&mut self, i: usize) -> String {
+        std::mem::take(&mut self.errors[self.value_indices[i] as usize])
+    }
+
+    pub(crate) fn take_formula(&mut self, i: usize) -> Option<String> {
+        self.formulas.remove(&i)
+    }
+
+    pub(crate) fn take_rich_text(&mut self, i: usize) -> Option<Vec<RichTextRun>> {
+        self.rich_text.remove(&i)
+    }
+
+    /// Side-map entries for cell `i` that `store_into_dump_cells` has no consuming accessor for.
+    pub(crate) fn take_flags(&mut self, i: usize) -> StoredFlags {
+        StoredFlags {
+            array_range: self.array_range.remove(&i),
+            legacy_formula: self.legacy_formula.remove(&i).unwrap_or(false),
+            dynamic_array: self.dynamic_array.remove(&i).unwrap_or(false),
+            spill_anchor: self.spill_anchor.remove(&i),
+            cell_metadata: self.cell_metadata.remove(&i),
+            value_metadata: self.value_metadata.remove(&i),
+        }
+    }
+
+    /// Cut every column back to the first `cells` cells and the given per-kind value counts, handing
+    /// the memory of the tail back to the allocator.
+    pub(crate) fn release_tail(&mut self, cells: usize, counts: ValueCounts) {
+        self.rows.truncate(cells);
+        self.cols.truncate(cells);
+        self.types.truncate(cells);
+        self.value_indices.truncate(cells);
+        self.style_indices.truncate(cells);
+        self.numbers.truncate(counts.numbers);
+        self.strings.truncate(counts.strings);
+        self.bools.truncate(counts.bools);
+        self.errors.truncate(counts.errors);
+        self.shrink_to_fit();
     }
 
     pub fn row(&self, i: usize) -> u32 {

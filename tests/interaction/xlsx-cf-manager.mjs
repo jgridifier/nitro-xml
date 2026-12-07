@@ -184,6 +184,16 @@ const CHECKS = [
 			await page.locator(tid('cfm-ok')).click();
 			await gone(page);
 			await waitFill(page, 'A8', NONE);
+			// Each manager session is one undo step: one Ctrl+Z puts the deleted rule back, a second reverts the edit, range and stop of the first Apply together.
+			await page.keyboard.press('Control+z');
+			await waitFill(page, 'A8', RED);
+			await page.keyboard.press('Control+z');
+			await waitFill(page, 'A6', RED);
+			await waitFill(page, 'A8', RED);
+			await page.keyboard.press('Control+Shift+z');
+			await waitFill(page, 'A6', NONE);
+			await page.keyboard.press('Control+Shift+z');
+			await waitFill(page, 'A8', NONE);
 			// The saved file reopens with what the manager showed.
 			const bytes = await savedBytes(page);
 			await load(page, bytes);
@@ -229,7 +239,9 @@ const CHECKS = [
 			await first.press('Tab');
 			await page.locator(tid('cfm-apply')).click();
 			await page.waitForFunction(() => /not a valid range/.test(document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cfm-error]')?.textContent ?? ''), undefined, { timeout: T, polling: 50 });
-			await waitRows(page, ['Cell Value < 3 | A1:A3 | false', R1, R2]);
+			// Nothing was applied, and the working copy keeps the refused range for the user to fix.
+			await waitRows(page, ['Cell Value < 3 | A1:A3 | false', 'Cell Value > 5 | A1:Q | false', R2]);
+			if ((await fill(page, 'A9')) !== RED) return 'a refused Apply changed the grid';
 			return null;
 		},
 	},

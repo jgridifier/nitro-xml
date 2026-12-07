@@ -591,7 +591,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     // Manage Rules edits a sheet's conditional-format ops; the compact undo snapshot carries them.
     if matches!(
         id,
-        "updateCfRule" | "deleteCfRule" | "moveCfRule" | "setCfRuleRange"
+        "updateCfRule" | "deleteCfRule" | "moveCfRule" | "setCfRuleRange" | "applyCfChanges"
     ) {
         return (
             ChangeKind::Format,

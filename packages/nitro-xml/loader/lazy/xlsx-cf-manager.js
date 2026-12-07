@@ -332,49 +332,39 @@ export async function open(el) {
     focusRow();
   };
 
-  /** Send the working copy to the engine, one command at a time, then re-read what the sheet now has. */
+  /** Send the working copy to the engine as one batch (one undo step), then re-read what the sheet now has. */
   const apply = async () => {
     err.textContent = "";
-    const cmd = (c) => runEdit(el, { sheet, ...c });
-    const fresh = async () => asJson(await hostAction(el, "host-cf-rules", JSON.stringify({ sheet }))).rules;
     try {
+      // `at` is a position in the engine's priority-ordered list as it stands when that change runs.
+      const changes = [];
       const keep = rows.filter((r) => r.orig).sort((a, b) => a.orig.idx - b.orig.idx);
       for (const r of keep) {
-        if (r.specDirty || r.stop !== r.orig.stop) {
-          const rule = r.specDirty ? { ...r.spec, stopIfTrue: r.stop } : { stopIfTrue: r.stop };
-          await cmd({ command: "updateCfRule", id: (await fresh())[r.orig.idx].id, rule });
-        }
-        if (r.sqref !== r.orig.sqref) await cmd({ command: "setCfRuleRange", id: (await fresh())[r.orig.idx].id, sqref: r.sqref });
+        if (r.specDirty || r.stop !== r.orig.stop) changes.push({ op: "update", at: r.orig.idx, rule: r.specDirty ? { ...r.spec, stopIfTrue: r.stop } : { stopIfTrue: r.stop } });
+        if (r.sqref !== r.orig.sqref) changes.push({ op: "setRange", at: r.orig.idx, sqref: r.sqref });
       }
-      for (const r of [...gone].sort((a, b) => b.orig.idx - a.orig.idx)) await cmd({ command: "deleteCfRule", id: (await fresh())[r.orig.idx].id });
+      for (const r of [...gone].sort((a, b) => b.orig.idx - a.orig.idx)) changes.push({ op: "delete", at: r.orig.idx });
       const added = rows.filter((r) => !r.orig);
-      for (const r of added) {
-        await cmd(r.spec.preset ? { command: "addConditionalFormat", range: r.sqref, preset: r.spec.preset } : { command: "addConditionalFormat", range: r.sqref, rule: r.spec });
-        if (r.spec.preset && r.stop) {
-          const all = await fresh();
-          await cmd({ command: "updateCfRule", id: all[all.length - 1].id, rule: { stopIfTrue: true } });
-        }
-      }
+      for (const r of added) changes.push(r.spec.preset ? { op: "add", range: r.sqref, preset: r.spec.preset, stopIfTrue: !!r.stop } : { op: "add", range: r.sqref, rule: r.spec });
       // The engine now lists the kept rules in their old order, then the added ones; bubble each row up to its place.
       const have = [...keep, ...added].map((r) => r.key);
       const want = rows.map((r) => r.key);
       for (let i = 0; i < want.length; i++) {
         let p = have.indexOf(want[i]);
         while (p > i) {
-          await cmd({ command: "moveCfRule", id: (await fresh())[p].id, direction: "up" });
+          changes.push({ op: "move", at: p, direction: "up" });
           [have[p - 1], have[p]] = [have[p], have[p - 1]];
           p--;
         }
       }
+      if (changes.length) await runEdit(el, { command: "applyCfChanges", sheet, changes });
       edited(el);
       await load();
       render();
       return true;
     } catch (e) {
       err.textContent = cleanMessage(e);
-      // Some commands may have run: show what the sheet has now rather than a stale copy.
-      edited(el);
-      await load().catch(() => {});
+      // The batch is all or nothing: the sheet is as it was, so the working copy stays for the user to fix.
       render();
       return false;
     }

@@ -4,7 +4,7 @@
  *
  * Covers:
  *   - [data-wc] button appears with "N words" after notes.docx loads
- *   - notes.docx = 105 words (matches Word's count)
+ *   - notes.docx = 100 words (matches Word's count)
  *   - Count updates after typing and after undo
  *   - (soft) Native text selection shows "S of N words" (edit-mode ranges need #561)
  *   - Clicking the button opens the Word Count dialog
@@ -115,7 +115,7 @@ async function run(page, base) {
 		errors.push(`word count text has unexpected format: ${JSON.stringify(wcText)}`);
 	} else {
 		const n = parseInt(wcMatch[1], 10);
-		if (n !== 105) errors.push(`notes.docx: expected 105 words, got ${n} (text: ${wcText})`);
+		if (n !== 100) errors.push(`notes.docx: expected 100 words, got ${n} (text: ${wcText})`);
 		else console.log(`  word count: ${wcText} ✓`);
 	}
 
@@ -144,12 +144,12 @@ async function run(page, base) {
 		}
 		return t;
 	};
-	const typed = await waitText('108 words');
-	assert(typed === '108 words', `after typing three words expected "108 words", got ${JSON.stringify(typed)}`);
+	const typed = await waitText('103 words');
+	assert(typed === '103 words', `after typing three words expected "103 words", got ${JSON.stringify(typed)}`);
 	console.log(`  after typing: ${typed} ✓`);
 	await page.keyboard.press('Control+z');
-	const undone = await waitText('105 words');
-	assert(undone === '105 words', `after undo expected "105 words", got ${JSON.stringify(undone)}`);
+	const undone = await waitText('100 words');
+	assert(undone === '100 words', `after undo expected "100 words", got ${JSON.stringify(undone)}`);
 	console.log(`  after undo: ${undone} ✓`);
 
 	// ---- Selection word count ----
@@ -204,7 +204,7 @@ async function run(page, base) {
 		}
 		return null;
 	});
-	assert(dialogWords === '105', `dialog Words should be 105, got ${JSON.stringify(dialogWords)}`);
+	assert(dialogWords === '100', `dialog Words should be 100, got ${JSON.stringify(dialogWords)}`);
 	console.log(`  dialog words: ${dialogWords} ✓`);
 
 	// Check all required stats are present

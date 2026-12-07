@@ -936,6 +936,30 @@ impl<'a> Presentation<'a> {
             .package
             .take_text(&path)?
             .ok_or_else(|| missing_part(&path))?;
+        let slide = self.parse_slide_xml(index, raw)?;
+        self.slides[index] = Some(slide);
+        Ok(())
+    }
+
+    /// Parse slide `index` from `raw`, the slide part's XML, while everything else the parse reads
+    /// (the slide's relationships, its layout, notes, media) comes from the package this
+    /// presentation was opened on. This is what [`Presentation::slide`] would parse over a package
+    /// whose slide part is `raw`, for an edit that left the slide's relationships alone. The
+    /// presentation is unchanged until [`Presentation::install_slide`].
+    pub fn parse_slide_from_xml(&mut self, index: usize, raw: String) -> Result<Slide, Error> {
+        if index >= self.slide_paths.len() {
+            return Err(missing_part("slide index"));
+        }
+        self.parse_slide_xml(index, raw)
+    }
+
+    /// Replace slide `index` with `slide` from [`Presentation::parse_slide_from_xml`].
+    pub fn install_slide(&mut self, index: usize, slide: Slide) {
+        self.slides[index] = Some(slide);
+    }
+
+    fn parse_slide_xml(&mut self, index: usize, raw: String) -> Result<Slide, Error> {
+        let path = self.slide_paths[index].clone();
         let doc = parse_xml_str(&raw)?;
         let sld = part_root(&doc.root, "sld").ok_or_else(|| missing_part("p:sld"))?;
         let show_master_shapes = attr(sld, "showMasterSp").map(parse_bool_attr_val);
@@ -1037,8 +1061,7 @@ impl<'a> Presentation<'a> {
             background_image,
             scheme_colors: theme_colors.clone(),
         };
-        self.slides[index] = Some(slide);
-        Ok(())
+        Ok(slide)
     }
 
     /// Master's `p:clrMap`. An empty map means PowerPoint alias defaults.

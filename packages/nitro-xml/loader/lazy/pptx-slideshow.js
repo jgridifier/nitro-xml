@@ -58,13 +58,15 @@ export function attach(el) {
       el._nxss = 0;
       return;
     }
-    if (shows.has(el) || e.key !== "F5" || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (shows.has(el) || e.key !== "F5" || e.ctrlKey || e.metaKey) return;
     const path = e.composedPath();
     const frame = el.closest(".ox");
     if (!path.includes(el) && !(frame && path.includes(frame))) return;
     e.preventDefault();
     e.stopPropagation();
-    start(el, e.shiftKey ? {} : { from: 0 }).catch((x) => el._emitError(x));
+    // Alt+F5: Presenter View in this window (PowerPoint's monitor-less mode), from the first slide.
+    const o = e.altKey ? { from: 0, presenter: "inline" } : e.shiftKey ? {} : { from: 0 };
+    start(el, o).catch((x) => el._emitError(x));
   };
   document.addEventListener("keydown", onKey, true);
 }
@@ -85,7 +87,7 @@ export async function start(el, opts = {}) {
   const slide = sr.querySelector("[aria-roledescription=slide]");
   const sb = slide && slide.getBoundingClientRect();
   if (!sb || !sb.width || !sb.height) throw err("slide_not_painted", "Slide show needs the first slide painted");
-  const show = { aspect: sb.width / sb.height, at: Math.max(0, Math.min(count - 1, Math.trunc(from))), count, num: "", chain: Promise.resolve(), peek: 0, models: new Map(), fx: null, tr: null, cur: null, timer: 0, reducedOverride: opts && opts.reducedMotion != null ? !!opts.reducedMotion : null, debug: [] };
+  const show = { aspect: sb.width / sb.height, at: Math.max(0, Math.min(count - 1, Math.trunc(from))), count, num: "", chain: Promise.resolve(), peek: 0, models: new Map(), pvLive: false, pv: null, fx: null, tr: null, cur: null, timer: 0, reducedOverride: opts && opts.reducedMotion != null ? !!opts.reducedMotion : null, debug: [] };
   shows.set(el, show);
 
   const style = document.createElement("style");
@@ -107,6 +109,8 @@ export async function start(el, opts = {}) {
   sr.appendChild(ov);
   Object.assign(show, { style, ov, live, prevFocus: sr.activeElement || document.activeElement });
 
+  // Presenter View first: a popup opened after the audience window went fullscreen would end the fullscreen.
+  if (opts && opts.presenter) await openPv(el, show, opts.presenter === "inline" ? "inline" : "popup");
   // Fullscreen when the browser allows it, otherwise a fixed full-viewport element (the overlay fallback).
   let mode = "fullscreen";
   let fullscreenError = null;
@@ -117,8 +121,7 @@ export async function start(el, opts = {}) {
     // Refused (no user activation, iframe without allow=fullscreen, policy): present in the fixed overlay and say so.
     mode = "overlay";
     fullscreenError = { code: (x && x.code) || (x && x.name) || "fullscreen_refused", message: (x && x.message) || String(x) };
-    show.styled = ["position", "inset", "width", "height", "margin", "z-index"];
-    el.style.cssText += ";position:fixed;inset:0;width:100vw;height:100vh;margin:0;z-index:2147483000";
+    toOverlay(el, show);
   }
   show.mode = mode;
   el.setAttribute("data-slideshow", mode);
@@ -130,7 +133,13 @@ export async function start(el, opts = {}) {
   document.addEventListener("keydown", keys, true);
   const onFs = () => {
     // The browser left fullscreen itself (Esc, F11, tab switch): the show ends where it stands.
-    if (show.mode === "fullscreen" && document.fullscreenElement !== el && shows.get(el) === show) void end(el);
+    if (show.mode !== "fullscreen" || document.fullscreenElement === el || shows.get(el) !== show) return;
+    // A presenter popup taking focus also leaves fullscreen: the show carries on in the overlay, and Esc ends it.
+    if (show.pv && show.pv.mode === "popup") {
+      show.mode = "overlay";
+      toOverlay(el, show);
+      el.setAttribute("data-slideshow", "overlay");
+    } else void end(el);
   };
   document.addEventListener("fullscreenchange", onFs);
   ov.addEventListener("click", (e) => {
@@ -164,6 +173,14 @@ export async function start(el, opts = {}) {
   const first = await model(el, show, show.at);
   mountBuilds(el, show, show.at, first, {});
   await arrive(el, show, show.at, {}, first);
+  show.pvLive = true;
+  sync(show);
+}
+
+/** The fixed full-viewport element that stands in for fullscreen. */
+function toOverlay(el, show) {
+  show.styled = ["position", "inset", "width", "height", "margin", "z-index"];
+  el.style.cssText += ";position:fixed;inset:0;width:100vw;height:100vh;margin:0;z-index:2147483000";
 }
 
 /** Centre the viewer in the full-viewport host at the slide's aspect ratio (black bars, like PowerPoint). */
@@ -227,6 +244,33 @@ function go(el, show, to, o = {}) {
   if (show.tr) show.tr.finish();
   show.chain = show.chain.then(() => change(el, show, from, next, o)).catch((x) => el._emitError(x));
   emit(el, "slide", next, { from });
+  sync(show, true);
+}
+
+const sync = (show, light) => show.pv && show.pvLive && show.pv.update(light);
+
+/** Open Presenter View (a popup, or in-page when blocked / asked for) and report which. */
+async function openPv(el, show, mode) {
+  const { openPresenter } = await import("./pptx-presenter.js");
+  if (shows.get(el) !== show) return;
+  const ctl = {
+    live: () => !!show.pvLive,
+    at: () => show.at,
+    count: () => show.count,
+    read: (i) => model(el, show, i),
+    blank: () => show.ov.getAttribute("data-blank"),
+    builds: () => (show.fx && show.fx.count ? { index: show.fx.index, count: show.fx.count } : null),
+    cmd(name, n) {
+      if (name === "next") advance(el, show, false);
+      else if (name === "prev") retreat(el, show);
+      else if (name === "goto") go(el, show, Math.min(n, show.count - 1));
+      else if (name === "black" || name === "white") blank(show, name);
+      else if (name === "end") void end(el).catch((x) => el._emitError(x));
+      else throw new Error(`Presenter View sent an unknown command "${name}"`);
+    },
+  };
+  show.pv = openPresenter(el, ctl, { mode });
+  emit(el, "presenter", show.at, { mode: show.pv.mode, reason: show.pv.reason });
 }
 
 /** A fresh layer showing the current paint (a DOM snapshot: the same slide, the same fonts). */
@@ -311,13 +355,14 @@ function mountBuilds(el, show, index, m, o) {
 async function arrive(el, show, index, o, m) {
   if (shows.get(el) !== show || show.at !== index) return;
   const fx = show.fx;
-  if (!o.end && fx.firstStepAuto()) void fx.next();
+  if (!o.end && fx.firstStepAuto()) void fx.next().then(() => sync(show));
   const t = m.transition;
   if (t && t.advTmMs != null && index < show.count - 1) {
     show.timer = setTimeout(() => {
       if (shows.get(el) === show && show.at === index) go(el, show, index + 1);
     }, t.advTmMs);
   }
+  sync(show);
 }
 
 /** Next click: finish a build in flight, else play the next build, else the next slide. */
@@ -329,7 +374,9 @@ function advance(el, show, click) {
     return;
   }
   if (fx && fx.hasNext()) {
-    void fx.next();
+    const done = fx.next();
+    sync(show);
+    void done.then(() => sync(show));
     return;
   }
   if (click && show.cur && show.cur.transition && show.cur.transition.advClick === false) return;
@@ -343,6 +390,7 @@ function retreat(el, show) {
   if (fx && fx.busy) fx.finish();
   if (fx && fx.index > 0) {
     fx.back();
+    sync(show);
     return;
   }
   go(el, show, show.at - 1, { back: true, end: true });
@@ -360,6 +408,7 @@ function blank(show, color) {
   else show.ov.setAttribute("data-blank", color);
   show.ov.style.setProperty("--nxss-blank", color === "white" ? "#fff" : "#000");
   announceBlank(show, !on);
+  sync(show);
 }
 function announceBlank(show, on) {
   show.live.textContent = on ? "Screen blanked" : `Slide ${show.at + 1} of ${show.count}`;
@@ -387,6 +436,7 @@ function key(el, show, e) {
     // Any other key returns to the slide and is spent doing so.
     show.ov.removeAttribute("data-blank");
     announceBlank(show, false);
+    sync(show);
     e.preventDefault();
     e.stopImmediatePropagation();
     return;
@@ -434,6 +484,7 @@ export async function end(el) {
   show.mo && show.mo.disconnect();
   clearTimeout(show.peek);
   clearTimeout(show.timer);
+  if (show.pv) show.pv.close();
   if (show.tr) show.tr.cancel();
   for (const b of el._v ? el._v.parentNode.querySelectorAll("[data-nxss-transition]") : []) b.remove();
   if (el._v) el._v.style.visibility = "";

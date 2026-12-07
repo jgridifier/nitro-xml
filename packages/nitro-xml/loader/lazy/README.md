@@ -18,6 +18,7 @@ same way it skips `loader/test/`.
 | `pptx-live.js` | Imported by `pptx-caret.js` for editable `<nitro-pptx>`: move / handle cursors, no browser text selection while dragging, Escape sends a pointer-cancel (type 3) so the engine drops a drag in progress. The live move / resize / rotate preview and the marquee are painted by the engine (`pptx_drag.rs`, `render/stage.rs`), not here. |
 | `pptx-slideshow.js` | `<nitro-pptx>` after open (F5 / Shift+F5 listener) and on `startSlideShow()` / `endSlideShow()` / the Slide Show ribbon tab: full-viewport overlay, keys, aria-live counter (#921). Document logic (current slide, presenting mode) stays in Rust (`present` shell action). |
 | `pptx-show-transition.js`, `pptx-show-builds.js` | Imported by `pptx-slideshow.js`: the file's `p:transition` (two stacked DOM-snapshot layers, WAAPI on opacity / transform / clip-path) and `p:timing` build steps (entrance, emphasis and exit effects, click order, Back). Data comes from the `host-slideshow` shell action (Rust `slide_show.rs`). Morph and the p14/p15 types without a player fall back to a cross-fade with a debug note; `prefers-reduced-motion` gives a 150 ms fade and instant builds. |
+| `pptx-presenter.js`, `pptx-presenter-view.js` | `startSlideShow({ presenter: true })`, the ribbon's Presenter View, Alt+F5 (in-page): a same-origin popup whose page script is `pptx-presenter-view.js` (current slide, next slide, speaker notes with a font-size control, timer with pause / reset, counter, prev / next, B / W, number + Enter, Esc). State goes out and commands come in over `postMessage`; the next-slide preview reuses `ribbon/thumbs.js`. A blocked popup falls back to the same view in-page (`presenter` event reports `mode` and `reason`). |
 | `pptx-zoom.js` | pptx ribbon status bar (full mode): true-percent readout, Fit to Window, button zoom around the viewport centre (150 ms compositor tween), Ctrl+wheel and pinch around the pointer; repaints crisply through one `zoom-set` and swaps the preview in the same task. |
 | `theme.js` | Element `theme` attribute/property or `mountOffice({ theme })`: applies `data-theme` + `--nx-*` tokens to the host (`docs/theme.md`). |
 | `preload.js` | Host `preload()` — compile+cache wasm, hand Module to worker, prewarm (no host `initCore`; React embed). |
@@ -28,3 +29,11 @@ same way it skips `loader/test/`.
 | `wd-layout.js` | `WorkerDocument` layout read-back and measure-canvas methods; installed on the prototype by `wp.js` `patch()` at first tick, before any caller (`tickBody`, `paint-frame.js`) runs. |
 
 Keep this directory for on-demand host work that must not grow the initial loader.
+
+## Private properties on the element
+
+Modules keep state on the viewer element as `_name` properties (`el._nxPrint`, ...). All of them share one namespace, and a collision breaks things silently (#1016 `_ra` clobbered the docx comment-author getter; #1035 `_nxp` clobbered the input proxy so `el.print()` threw in every editor). `loader/test/private-props.test.mjs` scans every loader file for such writes and fails on a collision, with both file and line.
+
+- Use a descriptive name with the feature in it (`_nxPrint`, `_rbAdds`). New names of 3 characters or fewer, `_` included, fail; the existing short ones are frozen in `SHORT_FROZEN`.
+- One module owns a name. If another module must write it (reset, wrap, hand-off), register it in `SHARED` in that test with the owner and the other writers, each with a reason. Reads are not checked.
+- `this` means a different object per file (element, `WorkerDocument`, `DocumentSession`); the test groups names per object kind. A file that patches a class prototype or uses `this` for a new object kind needs an entry in `KIND_BY_FILE`.

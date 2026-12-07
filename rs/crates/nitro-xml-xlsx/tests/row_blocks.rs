@@ -290,7 +290,7 @@ fn shared_formulas_and_spills_cross_block_boundaries() {
     );
     assert!(
         want.iter()
-            .any(|c| c.row == 4 && c.col == 2 && c.spill_anchor.is_some()),
+            .any(|c| c.row == 4 && c.col == 2 && c.spill_anchor().is_some()),
         "fixture must exercise a spill into a later row"
     );
     for block_rows in [1, 2, 3, 100] {

@@ -139,7 +139,7 @@ fn validate(
         if !point_in_range(cell.row, cell.col, &area) {
             continue;
         }
-        if cell.array_range.is_some() || cell.spill_anchor.is_some() {
+        if cell.array_range().is_some() || cell.spill_anchor().is_some() {
             return Err(refuse("You can't change part of an array."));
         }
         if shift.count > 0
@@ -368,7 +368,11 @@ fn moved_cf_dv(
                 .iter()
                 .map(|r| move_rule(r, &sheet.name, spec, band))
                 .collect::<Result<Vec<_>, _>>()?;
-            cfs.push(ConditionalFormat { ranges, rules });
+            cfs.push(ConditionalFormat {
+                uid: block.uid,
+                ranges,
+                rules,
+            });
         }
         let mut dvs = Vec::new();
         for rule in &sheet.data_validations {

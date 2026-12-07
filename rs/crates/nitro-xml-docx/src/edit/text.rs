@@ -357,6 +357,91 @@ pub fn insert_text(
     Ok(())
 }
 
+/// Insert a zero-width break run (`kind`: "page") at a byte `offset`, after the text before it and
+/// with that text's formatting. Tracked, it is an insertion by the author.
+pub fn insert_break_run(
+    host: &mut DocxHost,
+    block_index: usize,
+    offset: usize,
+    kind: &str,
+) -> Result<(), EditError> {
+    ensure_rewritable(host, block_index)?;
+    let rev = host
+        .tracking
+        .is_some()
+        .then(|| revision_json(host, "insert"));
+    let block = host
+        .paragraph_mut(block_index)
+        .map_err(|e| EditError::Other { message: e })?;
+    if block.get("runs").and_then(|r| r.as_array()).is_none() {
+        if let Some(obj) = block.as_object_mut() {
+            obj.insert("runs".into(), json!([]));
+        }
+    }
+    let runs = runs_mut(block)?;
+    let mut pos = 0usize;
+    let mut hit: Option<(usize, usize)> = None;
+    for (i, run) in runs.iter().enumerate() {
+        let Some(t) = run_text(run) else { continue };
+        if offset > pos && offset <= pos + t.len() {
+            hit = Some((i, offset - pos));
+            break;
+        }
+        if offset <= pos {
+            hit = Some((i, 0));
+            break;
+        }
+        hit = Some((i, t.len()));
+        pos += t.len();
+    }
+    let mut brk = match hit {
+        None => json!({}),
+        Some((i, at)) => {
+            let len = run_text(&runs[i]).map_or(0, str::len);
+            if at > 0 && at < len {
+                split_run(runs, i, at)?;
+            }
+            let mut fresh = runs[i].clone();
+            if let Some(obj) = fresh.as_object_mut() {
+                for k in RUN_ONLY_KEYS {
+                    obj.remove(*k);
+                }
+            }
+            let place = if at == 0 { i } else { i + 1 };
+            fresh["text"] = json!("");
+            fresh["break"] = json!(kind);
+            if let Some(rev) = rev {
+                fresh["revision"] = rev;
+            }
+            runs.insert(place, fresh);
+            host.mark_touched(block_index);
+            return Ok(());
+        }
+    };
+    brk["text"] = json!("");
+    brk["break"] = json!(kind);
+    if let Some(rev) = rev {
+        brk["revision"] = rev;
+    }
+    runs.push(brk);
+    host.mark_touched(block_index);
+    Ok(())
+}
+
+/// Keys of a run that belong to that run alone and must not follow into a new run beside it.
+const RUN_ONLY_KEYS: &[&str] = &[
+    "revision",
+    "formatRevision",
+    "commentIds",
+    "image",
+    "break",
+    "field",
+    "fieldChar",
+    "fieldCode",
+    "noteReference",
+    "equation",
+];
+
 /// Delete the byte range `start..end` of the paragraph plain text across runs. Runs that become
 /// empty are dropped (one empty run is kept so the paragraph keeps its formatting).
 pub fn delete_text(

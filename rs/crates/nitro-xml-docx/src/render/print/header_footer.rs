@@ -20,20 +20,22 @@ use super::options::PrintLayoutOptions;
 pub fn decorate_pages<I: StringIntern>(
     dom: &mut Dom<'_, I>,
     sheets: &[u32],
+    first: usize,
     pages: &[LayoutPageBox],
     options: &PrintLayoutOptions<'_>,
 ) {
     let Some(model) = options.model else {
         return;
     };
-    if sheets.len() != pages.len() {
+    if first + sheets.len() > pages.len() {
         return;
     }
     let numbers = page_numbers(model, pages);
     let numeric = page_number_values(model, pages);
     let counts = section_page_counts(pages);
-    for (index, page) in pages.iter().enumerate() {
-        let sheet = sheets[index];
+    for (offset, &sheet) in sheets.iter().enumerate() {
+        let index = first + offset;
+        let page = &pages[index];
         let label = numbers
             .get(index)
             .cloned()

@@ -5,9 +5,11 @@
 //! Conditional formatting read + evaluate + icon SVG (#150 soft / #18 leftover).
 
 pub mod author;
+pub mod edit;
 mod eval;
 mod expr;
 mod icon_sets;
+pub mod manage;
 mod read;
 
 pub use eval::{cf_at, cf_at_cached, cf_icon_at, CfApplied, CfIcon, CfPaintCache};

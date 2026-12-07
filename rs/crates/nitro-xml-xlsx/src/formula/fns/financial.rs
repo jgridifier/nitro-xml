@@ -103,7 +103,7 @@ fn ipmt(rate: f64, per: f64, nper: f64, present: f64, future: f64, typ: f64) -> 
 }
 
 /// Newton's method, then bisection. `#NUM!` when no root is found.
-fn solve(f: impl Fn(f64) -> f64, guess: f64) -> Fx<f64> {
+pub(super) fn solve(f: impl Fn(f64) -> f64, guess: f64) -> Fx<f64> {
     let mut x = guess;
     for _ in 0..100 {
         let y = f(x);

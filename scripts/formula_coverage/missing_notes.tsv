@@ -1,0 +1,9 @@
+# Missing functions and why. name<TAB>reason.
+FORECAST.ETS	AAA exponential smoothing; Excel's optimiser is not published, so results cannot be matched
+FORECAST.ETS.CONFINT	same as FORECAST.ETS
+FORECAST.ETS.SEASONALITY	same as FORECAST.ETS
+FORECAST.ETS.STAT	same as FORECAST.ETS
+GETPIVOTDATA	needs pivot tables in the calc engine
+GROUPBY	365 only; needs the eta-reduced LAMBDA aggregate forms and a header/total layout engine
+PIVOTBY	365 only; same as GROUPBY
+ISOMITTED	LAMBDA optional parameters ([x]) are not parsed, so no parameter can be omitted

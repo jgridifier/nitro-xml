@@ -16,6 +16,36 @@ const NATIVE_ARRAY: &[&str] = &[
     "MATCH",
 ];
 
+/// Functions Excel stores as dynamic-array formulas (`cm` + `t="array"`) because they can return
+/// more than one value. Without the flag Excel reads the formula as legacy and shows `@`.
+const ARRAY_RETURNING: &[&str] = &[
+    "BYCOL",
+    "BYROW",
+    "CHOOSECOLS",
+    "CHOOSEROWS",
+    "DROP",
+    "EXPAND",
+    "FILTER",
+    "HSTACK",
+    "MAKEARRAY",
+    "MAP",
+    "RANDARRAY",
+    "REGEXEXTRACT",
+    "SCAN",
+    "SEQUENCE",
+    "SORT",
+    "SORTBY",
+    "TAKE",
+    "TEXTSPLIT",
+    "TOCOL",
+    "TOROW",
+    "UNIQUE",
+    "VSTACK",
+    "WRAPCOLS",
+    "WRAPROWS",
+    "XLOOKUP",
+];
+
 struct Scan {
     multi: bool,
     needs: bool,
@@ -78,7 +108,7 @@ fn scan(node: &FormulaAst, native: bool) -> Scan {
             // Parameter kinds need the function registry (#72). Unknown calls only
             // propagate `needs` from their arguments, which matches a missing spec.
             let inner = native || NATIVE_ARRAY.contains(&name.as_str());
-            let mut needs = false;
+            let mut needs = ARRAY_RETURNING.contains(&name.to_ascii_uppercase().as_str());
             for arg in args {
                 needs |= scan(arg, inner).needs;
             }

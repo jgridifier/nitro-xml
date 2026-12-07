@@ -8,8 +8,8 @@
  * from the open view to the edited one) on its own.
  *
  * Run: node tests/interaction/docx-typing-latency.mjs [--fixture <docx>] [--rounds N]
- *        [--book smoke|full] [--caret-page P] [--max-p50 MS] [--max-p95 MS] [--pkg label=<dir with the wasm pkg>]...
- *        (several --pkg values run interleaved, A/B; --max-p50 / --max-p95 fail when the last --pkg's p95 over the
+ *        [--book smoke|full] [--caret-page P] [--max-first MS] [--max-p50 MS] [--max-p95 MS] [--pkg label=<dir with the wasm pkg>]...
+ *        (several --pkg values run interleaved, A/B; --max-first / --max-p50 / --max-p95 fail when the last --pkg's p95 over the
  *        keys after the first exceeds MS)
  * Needs scripts/build-wasm.sh output in packages/nitro-xml/pkg unless --pkg is given.
  *
@@ -39,6 +39,7 @@ const fixture = book
 	: resolve(opt('--fixture', join(ROOT, 'demo/samples/sample.docx')));
 const rounds = Number(opt('--rounds', '3'));
 const caretPage = Number(opt('--caret-page', '0'));
+const maxFirst = opt('--max-first', '') === '' ? null : Number(opt('--max-first', ''));
 const maxP50 = opt('--max-p50', '') === '' ? null : Number(opt('--max-p50', ''));
 const maxP95 = opt('--max-p95', '') === '' ? null : Number(opt('--max-p95', ''));
 const pkgs = args.flatMap((a, i) => (args[i - 1] === '--pkg' ? [a] : [])).map((s) => {
@@ -235,6 +236,13 @@ try {
 		console.log(
 			`${p.label}: re-layout edits=${sum('edits')} incremental=${sum('incremental')} converged=${sum('converged')} ranToEnd=${sum('ranToEnd')} pagesRelaid=${sum('pagesRelaid')} probeRestarts=${sum('probeRestarts')} fallbacks=${JSON.stringify(fallbacks)}`,
 		);
+	}
+	if (maxFirst !== null) {
+		const last = pkgs[pkgs.length - 1].label;
+		const firsts = samples[last].filter((_, i) => i % CHARS === 0);
+		const median = pct(firsts, 0.5);
+		console.log(`${last}: first key median ${median.toFixed(1)}ms (bound ${maxFirst}ms)`);
+		if (!(median <= maxFirst)) failures.push(`${last}: median first key ${median.toFixed(1)}ms exceeds ${maxFirst}ms`);
 	}
 	if (maxP50 !== null) {
 		const last = pkgs[pkgs.length - 1].label;

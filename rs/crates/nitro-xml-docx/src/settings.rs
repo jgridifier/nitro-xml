@@ -4,14 +4,14 @@
 
 use serde_json::{json, Value};
 
-use nitro_xml_opc::xml::{parse_xml_str, Element};
+use nitro_xml_opc::xml::Element;
 
 use crate::simple_types::on_off_element;
 use crate::xml_util::{first_w, get_w};
 
 /// Matches upstream `parseTrackChangesSetting` + `parseReviewPreferences` (always booleans).
 pub fn parse_track_review(xml: &str) -> (bool, bool, bool) {
-    let document = parse_xml_str(xml).expect("settings xml");
+    let document = crate::xml_util::parse_part(xml, "word/settings.xml");
     let root = &document.root;
     let track_changes = on_off_element(
         first_w(Some(root), "trackRevisions").or_else(|| first_w(Some(root), "trackChanges")),
@@ -29,7 +29,7 @@ pub fn parse_settings(xml: Option<&str>) -> Value {
             "autoHyphenation": false
         });
     }
-    let document = parse_xml_str(xml.unwrap()).expect("settings xml");
+    let document = crate::xml_util::parse_part(xml.unwrap_or_default(), "word/settings.xml");
     let root = &document.root;
     json!({
         "evenAndOddHeaders": on_off_element(first_w(Some(root), "evenAndOddHeaders")) == Some(true),

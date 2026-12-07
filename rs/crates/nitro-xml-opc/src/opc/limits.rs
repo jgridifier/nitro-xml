@@ -122,6 +122,7 @@ impl LimitNote {
 
 thread_local! {
     static NOTES: std::cell::RefCell<Vec<LimitNote>> = const { std::cell::RefCell::new(Vec::new()) };
+    static OMITTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Most notes kept per open; a hostile file must not turn the notice into the memory problem.
@@ -134,11 +135,40 @@ pub fn note(note: LimitNote) {
         let mut n = n.borrow_mut();
         if n.len() < MAX_NOTES {
             n.push(note);
+        } else {
+            OMITTED.with(|o| o.set(o.get() + 1));
         }
     });
 }
 
 /// Take (and clear) the notes recorded since the last call.
 pub fn take_notes() -> Vec<LimitNote> {
-    NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()))
+    let mut notes = NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()));
+    let omitted = OMITTED.with(|o| o.replace(0));
+    if omitted > 0 {
+        notes.push(LimitNote::new(
+            "(package)",
+            MAX_NOTES as u64,
+            MAX_NOTES as u64 + omitted,
+            format!("{omitted} more limit notes were not listed"),
+        ));
+    }
+    notes
+}
+
+#[cfg(test)]
+mod note_cap_tests {
+    use super::*;
+
+    #[test]
+    fn limit_notes_past_the_cap_are_counted_not_lost() {
+        // Catches: limit notes beyond the cap vanishing without a trace.
+        take_notes();
+        for i in 0..150 {
+            note(LimitNote::new(format!("p{i}"), 1, 2, "m".into()));
+        }
+        let notes = take_notes();
+        assert_eq!(notes.len(), 101);
+        assert!(notes[100].message.starts_with("50 more"));
+    }
 }

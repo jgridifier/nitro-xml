@@ -401,9 +401,9 @@ fn book_seed(host: &XlsxHost) -> CalcBookSeed {
                         col: cell.col,
                         value: cell.value.clone(),
                         formula: cell.formula.clone(),
-                        spill_anchor: cell.spill_anchor,
-                        legacy: cell.legacy_formula == Some(true) && cell.array_range.is_none(),
-                        array_range: cell.array_range.clone(),
+                        spill_anchor: cell.spill_anchor().cloned(),
+                        legacy: cell.legacy_formula() == Some(true) && cell.array_range().is_none(),
+                        array_range: cell.array_range().cloned(),
                     })
                     .collect(),
             })
@@ -425,9 +425,9 @@ fn sync_host_cell(engine: &mut CalcEngine, host: &XlsxHost, pos: CellPos) {
             col: pos.col,
             value: cell.value.clone(),
             formula: cell.formula.clone(),
-            spill_anchor: cell.spill_anchor,
-            legacy: cell.legacy_formula == Some(true) && cell.array_range.is_none(),
-            array_range: cell.array_range.clone(),
+            spill_anchor: cell.spill_anchor().cloned(),
+            legacy: cell.legacy_formula() == Some(true) && cell.array_range().is_none(),
+            array_range: cell.array_range().cloned(),
         },
         None => CalcCellSeed {
             row: pos.row,
@@ -465,7 +465,7 @@ fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell]) {
             let existing = &mut sheet.cells[i];
             existing.value = cell.value.clone();
             existing.formula = None;
-            existing.spill_anchor = cell.spill_anchor;
+            existing.set_spill_anchor(cell.spill_anchor);
             continue;
         }
         sheet.push_cell(DumpCell {
@@ -475,13 +475,12 @@ fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell]) {
             type_tag: None,
             formula: None,
             style_id: None,
-            rich_text: None,
-            array_range: None,
-            legacy_formula: None,
-            dynamic_array: None,
-            spill_anchor: cell.spill_anchor,
-            cell_metadata: None,
-            value_metadata: None,
+            ext: cell.spill_anchor.map(|a| {
+                Box::new(crate::model::DumpCellExt {
+                    spill_anchor: Some(a),
+                    ..Default::default()
+                })
+            }),
         });
     }
 }

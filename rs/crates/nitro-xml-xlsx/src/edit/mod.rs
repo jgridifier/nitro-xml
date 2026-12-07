@@ -640,13 +640,7 @@ mod tests {
                         type_tag: None,
                         formula: None,
                         style_id: None,
-                        rich_text: None,
-                        array_range: None,
-                        legacy_formula: None,
-                        dynamic_array: None,
-                        spill_anchor: None,
-                        cell_metadata: None,
-                        value_metadata: None,
+                        ext: None,
                     });
                 }
                 h.sheets[0].replace_cells(cells);
@@ -721,7 +715,7 @@ mod tests {
             .iter()
             .find(|c| c.row == 0 && c.col == 0);
         let text0 = cell0.and_then(|c| match &c.value {
-            crate::model::DumpCellValue::String(s) => Some(s.as_str()),
+            crate::model::DumpCellValue::String(s) => Some(&**s),
             _ => None,
         });
         assert_ne!(

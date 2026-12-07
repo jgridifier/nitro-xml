@@ -29,14 +29,14 @@ fn stored_error(code: &str) -> &str {
 }
 
 fn is_dynamic_formula(cell: &DumpCell) -> bool {
-    if cell.array_range.is_some() || cell.legacy_formula == Some(true) {
+    if cell.array_range().is_some() || cell.legacy_formula() == Some(true) {
         return false;
     }
-    if cell.dynamic_array == Some(true) {
+    if cell.dynamic_array() == Some(true) {
         return true;
     }
     if let DumpCellValue::Error(code) = &cell.value {
-        if code == "#SPILL!" {
+        if &**code == "#SPILL!" {
             return true;
         }
     }
@@ -63,7 +63,7 @@ fn cell_xml(
             *dynamic_used = true;
             cm = Some(dynamic_cm);
             f = format!("<f t=\"array\" ref=\"{addr}\" aca=\"false\">{formula}</f>");
-        } else if let Some(range) = &cell.array_range {
+        } else if let Some(range) = &cell.array_range() {
             f = format!(
                 "<f t=\"array\" ref=\"{}\">{formula}</f>",
                 format_range(range)
@@ -84,14 +84,14 @@ fn cell_xml(
                 v = "#NUM!".into();
             }
         }
-        DumpCellValue::NumberRaw(raw) => v = raw.clone(),
+        DumpCellValue::NumberRaw(raw) => v = raw.to_string(),
         DumpCellValue::Bool(b) => {
             t = Some("b");
             v = if *b { "1" } else { "0" }.into();
         }
         DumpCellValue::String(text) => {
             let text = if text.chars().count() > MAX_CELL_TEXT {
-                text.chars().take(MAX_CELL_TEXT).collect()
+                text.chars().take(MAX_CELL_TEXT).collect::<String>().into()
             } else {
                 text.clone()
             };
@@ -100,10 +100,10 @@ fn cell_xml(
                 v = escape_text(&encode_escapes(&text));
             } else if strings.inline {
                 t = Some("inlineStr");
-                inline = Some(rich_string_xml(&text, cell.rich_text.as_deref()));
+                inline = Some(rich_string_xml(&text, cell.rich_text().map(Vec::as_slice)));
             } else {
                 t = Some("s");
-                let id = strings.id(&text, cell.rich_text.as_deref());
+                let id = strings.id(&text, cell.rich_text().map(Vec::as_slice));
                 v = id.to_string();
             }
         }

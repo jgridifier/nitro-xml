@@ -160,7 +160,9 @@ fn read_sheet_data_xml_stream(
     state: &mut SheetDataState,
 ) -> bool {
     // Reject the rare cases the stream path does not handle yet.
-    if sheet_data_inner.contains("inlineStr") || sheet_data_inner.contains("<is") {
+    // SIMD substring search: `str::contains` (two-way `StrSearcher`) cost ~0.6 s over the 100k x 20 sheet.
+    let hay = sheet_data_inner.as_bytes();
+    if memchr::memmem::find(hay, b"inlineStr").is_some() || memchr::memmem::find(hay, b"<is").is_some() {
         return false;
     }
 
@@ -1011,7 +1013,7 @@ impl crate::model::ActiveWorksheet {
             return;
         }
         if let Some(store) = self.cell_store.take() {
-            self.cells = store_to_dump_cells_with_sst(&store, sst);
+            self.cells = store_into_dump_cells(store, sst);
             self.rebuild_cell_pos();
         }
     }
@@ -1071,26 +1073,119 @@ impl crate::model::ActiveWorksheet {
     }
 }
 
+/// Same cells as [`store_to_dump_cells_with_sst`], but consumes the store and releases its memory
+/// as it goes: the dump of a 2,000,000-cell sheet is built from the end towards the start, and
+/// after every chunk the store's tail is returned to the allocator, so the store and the dump are
+/// never both fully resident (that overlap set the peak of the whole load).
+pub fn store_into_dump_cells(mut store: CellStore, sst: &[SharedString]) -> Vec<DumpCell> {
+    use crate::cells::ValueCounts;
+    if !store.is_sorted() {
+        return store_to_dump_cells_with_sst(&store, sst);
+    }
+    const CHUNK: usize = 1 << 16;
+    let n = store.len();
+    let mut out: Vec<DumpCell> = Vec::with_capacity(n);
+    let mut interned: Vec<Option<std::sync::Arc<str>>> = vec![None; sst.len()];
+    let mut counts = ValueCounts {
+        numbers: store.numbers_len(),
+        strings: store.strings_len(),
+        bools: store.bools_len(),
+        errors: store.errors_len(),
+    };
+    for i in (0..n).rev() {
+        let tag = store.cell_type(i);
+        let value_at = store.value_index(i);
+        let value = match tag {
+            CellTypeTag::Empty => DumpCellValue::Null,
+            CellTypeTag::Number => {
+                counts.numbers = value_at;
+                DumpCellValue::Number(store.number(i))
+            }
+            CellTypeTag::String => {
+                counts.strings = value_at;
+                DumpCellValue::String(store.take_string(i).into())
+            }
+            CellTypeTag::Shared => {
+                let at = store.shared_index(i) as usize;
+                match sst.get(at) {
+                    Some(entry) => DumpCellValue::String(std::sync::Arc::clone(
+                        interned[at].get_or_insert_with(|| entry.text.as_str().into()),
+                    )),
+                    None => DumpCellValue::Null,
+                }
+            }
+            CellTypeTag::Bool => {
+                counts.bools = value_at;
+                DumpCellValue::Bool(store.bool_val(i))
+            }
+            CellTypeTag::Error => {
+                counts.errors = value_at;
+                DumpCellValue::Error(store.take_error(i).into())
+            }
+        };
+        let flags = store.take_flags(i);
+        out.push(DumpCell {
+            row: store.row(i),
+            col: store.col(i),
+            value,
+            type_tag: dump_type_tag(tag),
+            formula: store.take_formula(i),
+            style_id: if store.style(i) > 0 {
+                Some(store.style(i))
+            } else {
+                None
+            },
+            ext: crate::model::DumpCellExt {
+                rich_text: store.take_rich_text(i),
+                array_range: flags.array_range,
+                legacy_formula: flags.legacy_formula.then_some(true),
+                dynamic_array: flags.dynamic_array.then_some(true),
+                spill_anchor: flags.spill_anchor,
+                cell_metadata: flags.cell_metadata,
+                value_metadata: flags.value_metadata,
+            }
+            .into_box(),
+        });
+        if i % CHUNK == 0 {
+            store.release_tail(i, counts);
+        }
+    }
+    out.reverse();
+    out
+}
+
+fn dump_type_tag(tag: CellTypeTag) -> Option<crate::model::DumpTypeTag> {
+    match tag {
+        CellTypeTag::String | CellTypeTag::Shared => Some(crate::model::DumpTypeTag::Shared),
+        CellTypeTag::Bool => Some(crate::model::DumpTypeTag::Bool),
+        CellTypeTag::Error => Some(crate::model::DumpTypeTag::Error),
+        _ => None,
+    }
+}
+
 pub fn store_to_dump_cells_with_sst(store: &CellStore, sst: &[SharedString]) -> Vec<DumpCell> {
-    let mut out = Vec::new();
+    // Exact capacity: growing by doubling reallocs a ~340 MB vec on the 100k x 20 sheet (peak 1.5x).
+    let mut out = Vec::with_capacity(store.len());
+    // One allocation per distinct shared string, however many cells point at it.
+    let mut interned: Vec<Option<std::sync::Arc<str>>> = vec![None; sst.len()];
     for i in store.iter_sorted() {
         let value = match store.cell_type(i) {
             CellTypeTag::Empty => DumpCellValue::Null,
             CellTypeTag::Number => DumpCellValue::Number(store.number(i)),
-            CellTypeTag::String => DumpCellValue::String(store.string(i).to_owned()),
-            CellTypeTag::Shared => match sst.get(store.shared_index(i) as usize) {
-                Some(entry) => DumpCellValue::String(entry.text.clone()),
-                None => DumpCellValue::Null,
-            },
+            CellTypeTag::String => DumpCellValue::String(store.string(i).into()),
+            CellTypeTag::Shared => {
+                let at = store.shared_index(i) as usize;
+                match sst.get(at) {
+                    Some(entry) => DumpCellValue::String(std::sync::Arc::clone(
+                        interned[at].get_or_insert_with(|| entry.text.as_str().into()),
+                    )),
+                    None => DumpCellValue::Null,
+                }
+            }
             CellTypeTag::Bool => DumpCellValue::Bool(store.bool_val(i)),
-            CellTypeTag::Error => DumpCellValue::Error(store.error(i).to_owned()),
+            CellTypeTag::Error => DumpCellValue::Error(store.error(i).into()),
         };
-        let type_tag = match store.cell_type(i) {
-            CellTypeTag::String | CellTypeTag::Shared => Some("s"),
-            CellTypeTag::Bool => Some("b"),
-            CellTypeTag::Error => Some("e"),
-            _ => None,
-        };
+        let type_tag = dump_type_tag(store.cell_type(i));
         out.push(DumpCell {
             row: store.row(i),
             col: store.col(i),
@@ -1102,13 +1197,16 @@ pub fn store_to_dump_cells_with_sst(store: &CellStore, sst: &[SharedString]) -> 
             } else {
                 None
             },
-            rich_text: store.rich_text(i).map(|r| r.to_vec()),
-            array_range: store.array_range(i).cloned(),
-            legacy_formula: store.legacy_formula(i).then_some(true),
-            dynamic_array: store.dynamic_array(i).then_some(true),
-            spill_anchor: store.spill_anchor(i).cloned(),
-            cell_metadata: store.cell_metadata(i),
-            value_metadata: store.value_metadata(i),
+            ext: crate::model::DumpCellExt {
+                rich_text: store.rich_text(i).map(|r| r.to_vec()),
+                array_range: store.array_range(i).cloned(),
+                legacy_formula: store.legacy_formula(i).then_some(true),
+                dynamic_array: store.dynamic_array(i).then_some(true),
+                spill_anchor: store.spill_anchor(i).cloned(),
+                cell_metadata: store.cell_metadata(i),
+                value_metadata: store.value_metadata(i),
+            }
+            .into_box(),
         });
     }
     out
@@ -1174,9 +1272,9 @@ mod tests {
         let d1 = dumps.iter().find(|c| c.row == 0 && c.col == 3).expect("D1");
         assert_eq!(
             d1.value,
-            DumpCellValue::String(String::new()),
+            DumpCellValue::String("".into()),
             "empty str+v must dump empty string, got {d1:?}"
         );
-        assert_eq!(d1.type_tag, Some("s"));
+        assert_eq!(d1.type_tag, Some(crate::model::DumpTypeTag::Shared));
     }
 }

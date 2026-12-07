@@ -373,9 +373,9 @@ impl CalcEngine {
                     let host = HostCell {
                         value: scalar_from_dump(&cell.value),
                         formula: cell.formula.clone(),
-                        spill_anchor: cell.spill_anchor,
-                        legacy: cell.legacy_formula == Some(true) && cell.array_range.is_none(),
-                        array_range: cell.array_range.clone(),
+                        spill_anchor: cell.spill_anchor().cloned(),
+                        legacy: cell.legacy_formula() == Some(true) && cell.array_range().is_none(),
+                        array_range: cell.array_range().cloned(),
                     };
                     if host.formula.is_some() {
                         formula_locs.push((index as u32, cell.row, cell.col));
@@ -2782,9 +2782,9 @@ fn scalar_from_dump(value: &DumpCellValue) -> Scalar {
             Ok(n) if n.is_finite() => Scalar::Number(n),
             _ => Scalar::Number(0.0),
         },
-        DumpCellValue::String(text) => Scalar::Text(text.clone()),
+        DumpCellValue::String(text) => Scalar::Text(text.to_string()),
         DumpCellValue::Bool(value) => Scalar::Bool(*value),
-        DumpCellValue::Error(code) => Scalar::Error(code.clone()),
+        DumpCellValue::Error(code) => Scalar::Error(code.to_string()),
     }
 }
 
@@ -2792,9 +2792,9 @@ fn scalar_to_dump(value: &Scalar) -> DumpCellValue {
     match value {
         Scalar::Empty => DumpCellValue::Null,
         Scalar::Number(n) => DumpCellValue::Number(*n),
-        Scalar::Text(text) => DumpCellValue::String(text.clone()),
+        Scalar::Text(text) => DumpCellValue::String(text.as_str().into()),
         Scalar::Bool(value) => DumpCellValue::Bool(*value),
-        Scalar::Error(code) => DumpCellValue::Error(code.clone()),
+        Scalar::Error(code) => DumpCellValue::Error(code.as_str().into()),
     }
 }
 

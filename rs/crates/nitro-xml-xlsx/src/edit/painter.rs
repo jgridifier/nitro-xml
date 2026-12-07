@@ -714,7 +714,7 @@ fn drop_empty_cells(ws: &mut crate::model::ActiveWorksheet, extent: &CellRange) 
         let empty = matches!(c.value, DumpCellValue::Null)
             && c.formula.is_none()
             && c.style_id.is_none()
-            && c.rich_text.is_none();
+            && c.rich_text().is_none();
         !(inside && empty)
     });
     if ws.cells.len() != before {

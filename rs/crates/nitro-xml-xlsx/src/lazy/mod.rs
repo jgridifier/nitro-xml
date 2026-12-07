@@ -952,7 +952,7 @@ mod tests {
         assert!(
             sheet2.cells.iter().any(|c| matches!(
                 &c.value,
-                DumpCellValue::String(s) if s == "only-sheet2"
+                DumpCellValue::String(s) if &**s == "only-sheet2"
             )),
             "parse_all_worksheets must still materialise sheet2"
         );

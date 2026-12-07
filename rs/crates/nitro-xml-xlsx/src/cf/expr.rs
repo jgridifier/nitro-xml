@@ -514,6 +514,7 @@ mod tests {
             drawings: vec![],
             conditional_formats: vec![],
             auto_filter: None,
+            pivot_tables: Vec::new(),
             dimension: None,
         }
     }
@@ -552,6 +553,7 @@ mod tests {
             drawings: vec![],
             conditional_formats: vec![],
             auto_filter: None,
+            pivot_tables: Vec::new(),
             dimension: None,
         };
         let index = CellIndex::build(&sheet);

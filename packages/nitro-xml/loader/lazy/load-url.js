@@ -11,6 +11,7 @@ import { applyChromePatch } from "./chrome-patch.js";
 import { wasmSupported as ws, unsupportedBrowserError as ube } from "../bootstrap.js";
 import { WorkerDocument as WD } from "../worker-host.js";
 import { _fd } from "../font-source.js";
+import { announce, resetRepairState } from "./repair-event.js";
 // Host-facing load events (nitro-loadstart / -progress / -ready / -load / -error). Lazy: never in the eager loader.
 const CORRUPT = ["invalid_archive", "size_mismatch", "missing_part", "parse", "duplicate_part", "unsafe_part_name", "overlapping_entries"];
 const emit = (el, type, detail) => el.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
@@ -212,6 +213,9 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
     const fl = el.limits ? [...(el.fonts ?? _fd.f ?? []), { limits: el.limits }] : el.fonts;
     const d = new WD({ canvas: el._c, root: el._r, name: n, fonts: fl });
     d.onError = (e) => { if (d === el._d) el._fail(e); };
+    resetRepairState(el);
+    // The chrome is replaced from several paths (frames, shell actions, position); watch it rather than hook each.
+    if (el._ch && !el._rpo) (el._rpo = new MutationObserver(() => announce(el._ch))).observe(el._ch, { childList: true, subtree: true });
     d.onChrome = (h) => {
       if (el._ch && h) applyChromePatch(el._ch, { h });
     };

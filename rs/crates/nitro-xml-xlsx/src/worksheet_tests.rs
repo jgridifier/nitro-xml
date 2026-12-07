@@ -137,6 +137,7 @@ fn catches_max_depth_worksheet_shell_open_and_paint() {
         zoom_pct: None,
         gridlines: None,
             headings: None,
+            hide_pivots: false,
     };
     let cmds = crate::render::paint_grid_frame_vec(&mut intern, &wb, sheet, 0, &sheets, &viewport);
     assert!(

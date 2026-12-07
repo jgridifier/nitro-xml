@@ -226,6 +226,8 @@ pub fn paint<I: StringIntern>(
         let id = create_child(ctx, layer, "div");
         position_box(ctx, id, b.x, b.y, b.width, b.height);
         set_attr(ctx, id, "class", "pptx-sel");
+        // The shape this outline marks: the loader moves both ahead of the engine's repaint (nudge preview).
+        set_attr(ctx, id, "data-for", &el.id);
         let editing = text_edit && selected.len() == 1;
         set_attr(
             ctx,

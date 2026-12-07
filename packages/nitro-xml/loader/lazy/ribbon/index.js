@@ -119,6 +119,8 @@ ${
   <button type="button" role="menuitem" data-f="open">${svg("open")}Open…<small>Browse for a ${app.ext.split(",")[0]} file on your device</small></button>
   <button type="button" role="menuitem" data-f="sample">${svg("sample")}Open sample ${app.noun}<small>Load the built-in example ${app.noun}</small></button>
   ${edit ? `<button type="button" role="menuitem" data-f="save">${svg("save")}Save a copy<small>Download a copy to your device</small></button>` : ""}
+  <button type="button" role="menuitem" data-f="print">${svg("print")}Print…<small>Open the print dialog (Ctrl+P)</small></button>
+  <button type="button" role="menuitem" data-f="pdf">${svg("pdf")}Export › Save as PDF…<small>Open the print dialog and choose “Save as PDF”</small></button>
   <button type="button" role="menuitem" data-f="close">${svg("close")}Close<small>Close this file</small></button>
 </div>
 <div class="dm" role="menu" hidden></div>
@@ -136,7 +138,7 @@ ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role
 ${
   full
     ? `<div class="sb"><span data-pos></span>${o.format === "docx" ? `<button type="button" class="wc" data-wc hidden aria-label="Word count"></button>` : ""}<span data-find></span><span data-track></span><span class="grow"></span>
-${o.format === "xlsx" ? `<span data-af-found role="status" hidden></span><span data-pivot-hint role="status" hidden></span><span data-sel-stats hidden></span>` : ""}
+${o.format === "xlsx" ? `<span data-af-found role="status" hidden></span><span data-pivot-hint role="status" hidden></span><span data-calc role="status" hidden></span><span data-sel-stats hidden></span>` : ""}
 ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
 ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="status-notes" aria-pressed="false" disabled title="Show or hide the speaker notes pane">${svg("notes")}Notes</button>` : ""}
 ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><button type="button" class="ib" data-sv="normal" aria-pressed="true" aria-label="Normal view" title="Normal view">${svg("normalView")}</button><button type="button" class="ib" data-sv="sorter" aria-pressed="false" aria-label="Slide Sorter view" title="Slide Sorter view">${svg("sorter")}</button><button type="button" class="ib" data-sv="show" aria-label="Slide Show from current slide" title="Slide Show from current slide (Shift+F5)" disabled>${svg("slideShowCurrent")}</button></span><span class="vh" role="status" aria-live="polite" data-zlive></span>` : ""}
@@ -635,6 +637,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (t.dataset.f === "open") pick.click();
       else if (t.dataset.f === "sample") o.onSample();
       else if (t.dataset.f === "save") act("cmd", "file.save");
+      else if (t.dataset.f === "print" || t.dataset.f === "pdf") act("cmd", t.dataset.f === "pdf" ? "file.export-pdf" : "file.print").catch((x) => o.el._emitError(x));
       else o.onClose && o.onClose();
     }
   });

@@ -168,7 +168,16 @@ function gridlineRows(pngBuf) {
 }
 
 // ---------- the cases ----------
-const browser = await chromium.launch();
+// A PDF carries unhinted, grayscale-antialiased outlines. On-screen text follows the host's fontconfig, and a stock CI
+// runner hints (slightly) while some dev machines do not, so the same page differs from its PDF by glyph-edge pixels
+// on one host and not on another (xlsx 0.15%, pptx 1.4% on a runner; 0.06% and 0.02% here). Pin the rasteriser to what
+// a PDF is: this Chromium sees the host's fontconfig plus one override, and the limits stay as they are.
+const fontConf = join(OUT, 'fonts-unhinted.conf');
+writeFileSync(
+	fontConf,
+	`<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "fonts.dtd"><fontconfig><include ignore_missing="yes">/etc/fonts/fonts.conf</include><match target="pattern"><edit name="antialias" mode="assign"><bool>true</bool></edit><edit name="hinting" mode="assign"><bool>false</bool></edit><edit name="hintstyle" mode="assign"><const>hintnone</const></edit><edit name="autohint" mode="assign"><bool>false</bool></edit><edit name="rgba" mode="assign"><const>none</const></edit><edit name="lcdfilter" mode="assign"><const>lcdnone</const></edit></match></fontconfig>`,
+);
+const browser = await chromium.launch({ env: { ...process.env, FONTCONFIG_FILE: fontConf } });
 const opts = { browser, nitroXmlDir: NITRO };
 const docx = readFileSync(join(ROOT, 'fixtures/real/docx/python-docx-sct-section-props.docx'));
 const pptx = readFileSync(join(ROOT, 'fixtures/real/pptx/poi-60810.pptx'));

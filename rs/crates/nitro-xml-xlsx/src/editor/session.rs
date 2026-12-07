@@ -218,7 +218,7 @@ impl EditorSession {
                     .done()
                     .last()
                     .map(crate::edit::editor_step_from_history);
-                self.session.undo();
+                self.session.undo()?;
                 if let (Some(calc), Some(step)) = (&mut self.calculator, step) {
                     calc.get_mut().expect("calculator lock").after_step(
                         &mut self.session.host,
@@ -237,7 +237,7 @@ impl EditorSession {
                     .undone()
                     .last()
                     .map(crate::edit::editor_step_from_history);
-                self.session.redo();
+                self.session.redo()?;
                 if let (Some(calc), Some(step)) = (&mut self.calculator, step) {
                     calc.get_mut().expect("calculator lock").after_step(
                         &mut self.session.host,

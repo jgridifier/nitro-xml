@@ -1813,7 +1813,7 @@ mod tests {
             .expect("duplicate");
         assert_eq!(count(&editor), before + 2);
         assert_eq!(editor.selection.element_ids.len(), 2, "copies are selected");
-        editor.session.undo();
+        editor.session.undo().expect("undo");
         assert_eq!(count(&editor), before, "one undo takes back both copies");
         editor.select_elements(ids.clone());
         editor
@@ -1844,7 +1844,7 @@ mod tests {
             (last.x - src.x - 19.2).abs() < 1e-6,
             "second paste steps a further 0.1in"
         );
-        editor.session.undo();
+        editor.session.undo().expect("undo");
         assert_eq!(
             count(&editor),
             before + 4 + 2,
@@ -1890,7 +1890,7 @@ mod tests {
             .dispatch_command("home.delete", &null)
             .expect("delete");
         assert_eq!(count(&editor), n - 2);
-        editor.session.undo();
+        editor.session.undo().expect("undo");
         assert_eq!(count(&editor), n, "one undo restores every deleted shape");
     }
 

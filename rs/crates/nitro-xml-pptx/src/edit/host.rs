@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use nitro_xml_opc::drawingml::{
     patch_shape_fill, patch_shape_line, resolve_xfrm_emu, EMU_PER_PIXEL,
 };
-use nitro_xml_opc::edit::{EditHost, EditScope, HostSnapshot};
+use nitro_xml_opc::edit::{EditError, EditHost, EditScope, HostSnapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Number, Value};
 
@@ -1393,13 +1393,22 @@ impl EditHost for PptxHost {
         HostSnapshot::bytes(serde_json::to_vec(self).unwrap_or_default())
     }
 
-    fn restore(&mut self, snap: &HostSnapshot) {
+    fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
         if snap.0.is_empty() {
-            return;
+            return Err(EditError::refused(
+                "restore_failed",
+                "presentation snapshot unreadable: empty snapshot",
+            ));
         }
-        if let Ok(restored) = serde_json::from_slice::<PptxHost>(&snap.0) {
-            *self = restored;
-        }
+        // Parse first: a corrupt snapshot leaves the host untouched.
+        let restored = serde_json::from_slice::<PptxHost>(&snap.0).map_err(|e| {
+            EditError::refused(
+                "restore_failed",
+                format!("presentation snapshot unreadable: {e}"),
+            )
+        })?;
+        *self = restored;
+        Ok(())
     }
 
     fn as_any(&mut self) -> &mut dyn Any {
@@ -1429,6 +1438,35 @@ mod tests {
         for (a, b) in from_pres.slides.iter().zip(from_open.slides.iter()) {
             assert_eq!(a.path, b.path);
             assert_eq!(a.elements.len(), b.elements.len());
+        }
+    }
+
+    #[test]
+    fn catches_undo_of_an_unreadable_snapshot_succeeding_and_moving_history() {
+        // Catches: restore ignoring a corrupt snapshot, so undo reports success and the step
+        // moves to redo while the deck is unchanged.
+        use nitro_xml_opc::edit::{
+            ChangeKind, ChangeSet, EditHistory, EditSession, HistoryEntry, HistoryStep,
+        };
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/pptx/slides_10.pptx");
+        let host = PptxHost::open(&std::fs::read(&path).expect("fixture")).expect("open");
+        let slides = host.slides.len();
+        for corrupt in [&b"\0not json"[..], b"", b"{}"] {
+            let mut session = EditSession::new(host.clone(), EditHistory::new());
+            session.history.push(HistoryStep {
+                label: "edit".into(),
+                structural: false,
+                entries: vec![HistoryEntry {
+                    before: HostSnapshot::bytes(corrupt.to_vec()),
+                    after: HostSnapshot::bytes(Vec::new()),
+                }],
+                change: ChangeSet::new(ChangeKind::Cells, "edit"),
+            });
+            let err = session.undo().expect_err("undo");
+            assert_eq!(err.kind(), "restore_failed");
+            assert!(session.can_undo() && !session.can_redo());
+            assert_eq!(session.host.slides.len(), slides);
         }
     }
 }

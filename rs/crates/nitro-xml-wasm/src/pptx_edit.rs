@@ -2076,7 +2076,13 @@ mod tests {
             reopened.iter().any(|s| s == "200px"),
             "saved cy carries the refit"
         );
-        state.edit.as_mut().expect("edit").session.undo();
+        state
+            .edit
+            .as_mut()
+            .expect("edit")
+            .session
+            .undo()
+            .expect("undo");
         let undone = state.save_bytes(&original).expect("save");
         let undone = painted_strings(&mut PptxState::open(Arc::from(undone)).unwrap());
         assert!(undone.iter().any(|s| s == "154px") && !undone.iter().any(|s| s == "200px"));

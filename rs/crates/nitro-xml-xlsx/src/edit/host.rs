@@ -4,7 +4,7 @@
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use nitro_xml_opc::edit::{EditHost, EditScope, HostSnapshot};
+use nitro_xml_opc::edit::{EditError, EditHost, EditScope, HostSnapshot};
 use serde_json::{json, Map, Value};
 
 use crate::cf::author::{self as cf_author, CfOp};
@@ -690,52 +690,51 @@ impl XlsxHost {
         })
     }
 
+    /// Parses the whole snapshot before touching the host, so a corrupt or partial snapshot is
+    /// refused without half applying. Only the conditional-format ops (applied last) can still
+    /// fail after the first mutation.
     fn apply_cells_scope_json(&mut self, v: &Value) -> Result<(), String> {
-        self.apply_cf_ops_json(v.get("cfOps"))?;
-        if let Some(styles) = v.get("styles").and_then(|x| x.as_array()) {
-            self.workbook.styles = styles
-                .iter()
-                .map(cell_style_from_json)
-                .collect::<Result<Vec<_>, _>>()?;
-        }
-        if let Some(a) = v.get("activeSheet").and_then(|x| x.as_u64()) {
-            self.workbook.active_sheet = a as u32;
-        }
-        if let Some(patches) = v.get("cellPatches").and_then(|x| x.as_array()) {
-            for patch in patches {
-                let obj = patch
-                    .as_object()
-                    .ok_or_else(|| "cell patch must be an object".to_owned())?;
-                let sheet = obj
-                    .get("sheet")
+        let styles = match v.get("styles").and_then(|x| x.as_array()) {
+            Some(styles) => Some(
+                styles
+                    .iter()
+                    .map(cell_style_from_json)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            None => None,
+        };
+        let mut patches = Vec::new();
+        for patch in v
+            .get("cellPatches")
+            .and_then(|x| x.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            let obj = patch
+                .as_object()
+                .ok_or_else(|| "cell patch must be an object".to_owned())?;
+            let sheet =
+                obj.get("sheet")
                     .and_then(|x| x.as_u64())
-                    .ok_or_else(|| "cell patch missing sheet".to_owned())?
-                    as u32;
-                let row = obj
-                    .get("row")
-                    .and_then(|x| x.as_u64())
-                    .ok_or_else(|| "cell patch missing row".to_owned())?
-                    as u32;
-                let col = obj
-                    .get("col")
-                    .and_then(|x| x.as_u64())
-                    .ok_or_else(|| "cell patch missing col".to_owned())?
-                    as u32;
-                let ws = self
-                    .sheets
-                    .get_mut(sheet as usize)
-                    .ok_or_else(|| format!("cell patch sheet {sheet} out of range"))?;
-                match obj.get("cell") {
-                    None | Some(Value::Null) => {
-                        ws.remove_cell_at_coord(row, col);
-                    }
-                    Some(cell_v) => {
-                        let cell = dump_cell_from_snap(cell_v)?;
-                        ws.upsert_dump_cell(cell);
-                    }
-                }
+                    .ok_or_else(|| "cell patch missing sheet".to_owned())? as usize;
+            let row = obj
+                .get("row")
+                .and_then(|x| x.as_u64())
+                .ok_or_else(|| "cell patch missing row".to_owned())? as u32;
+            let col = obj
+                .get("col")
+                .and_then(|x| x.as_u64())
+                .ok_or_else(|| "cell patch missing col".to_owned())? as u32;
+            if sheet >= self.sheets.len() {
+                return Err(format!("cell patch sheet {sheet} out of range"));
             }
+            let cell = match obj.get("cell") {
+                None | Some(Value::Null) => None,
+                Some(cell_v) => Some(dump_cell_from_snap(cell_v)?),
+            };
+            patches.push((sheet, row, col, cell));
         }
+        let mut metas = Vec::new();
         for meta in v
             .get("sheetMeta")
             .and_then(|x| x.as_array())
@@ -746,38 +745,46 @@ impl XlsxHost {
                 .get("sheet")
                 .and_then(|x| x.as_u64())
                 .ok_or("sheetMeta sheet")? as usize;
-            let ws = self
-                .sheets
-                .get_mut(sheet)
-                .ok_or_else(|| format!("sheetMeta sheet {sheet} out of range"))?;
-            ws.row_info = meta
+            if sheet >= self.sheets.len() {
+                return Err(format!("sheetMeta sheet {sheet} out of range"));
+            }
+            let rows = meta
                 .get("rowInfo")
                 .and_then(|x| x.as_array())
                 .map(Vec::as_slice)
                 .unwrap_or_default()
                 .iter()
                 .map(row_info_from_json)
-                .collect::<Result<_, _>>()?;
-            ws.auto_filter = match meta.get("autoFilter") {
+                .collect::<Result<Vec<_>, _>>()?;
+            let auto_filter = match meta.get("autoFilter") {
                 Some(af) if !af.is_null() => Some(auto_filter_from_snap(af)?),
                 _ => None,
             };
+            metas.push((sheet, rows, auto_filter));
         }
-        self.touched.clear();
-        if let Some(touched) = v.get("touched").and_then(|x| x.as_array()) {
-            for t in touched {
-                let arr = t
-                    .as_array()
-                    .ok_or_else(|| "touched entry must be [sheet,r,c]".to_owned())?;
-                if arr.len() != 3 {
-                    return Err("touched entry must be [sheet,r,c]".into());
+        let touched = parse_touched(v)?;
+        let axis_shifts = parse_axis_shifts(v)?;
+        if let Some(styles) = styles {
+            self.workbook.styles = styles;
+        }
+        if let Some(a) = v.get("activeSheet").and_then(|x| x.as_u64()) {
+            self.workbook.active_sheet = a as u32;
+        }
+        for (sheet, row, col, cell) in patches {
+            let ws = &mut self.sheets[sheet];
+            match cell {
+                None => {
+                    ws.remove_cell_at_coord(row, col);
                 }
-                let s = arr[0].as_u64().ok_or("touched sheet")? as u32;
-                let r = arr[1].as_u64().ok_or("touched row")? as u32;
-                let c = arr[2].as_u64().ok_or("touched col")? as u32;
-                self.touched.insert((s, r, c));
+                Some(cell) => ws.upsert_dump_cell(cell),
             }
         }
+        for (sheet, rows, auto_filter) in metas {
+            let ws = &mut self.sheets[sheet];
+            ws.row_info = rows.into_iter().collect();
+            ws.auto_filter = auto_filter;
+        }
+        self.touched = touched;
         self.style_cache.clear();
         self.dirty_sheets.clear();
         self.dirty_precedents.clear();
@@ -836,31 +843,8 @@ impl XlsxHost {
                 }
             }
         }
-        self.axis_shifts.clear();
-        if let Some(list) = v.get("axisShifts").and_then(|x| x.as_array()) {
-            for entry in list {
-                let Some(obj) = entry.as_object() else {
-                    continue;
-                };
-                let Some(sheet) = obj.get("sheet").and_then(|x| x.as_u64()) else {
-                    continue;
-                };
-                let Some(at) = obj.get("at").and_then(|x| x.as_u64()) else {
-                    continue;
-                };
-                let Some(count) = obj.get("count").and_then(|x| x.as_i64()) else {
-                    continue;
-                };
-                self.axis_shifts.push(AxisShiftRecord {
-                    sheet: sheet as u32,
-                    row: obj.get("row").and_then(|x| x.as_bool()).unwrap_or(true),
-                    at: at as u32,
-                    count: count as i32,
-                    band: band_from_json(obj.get("band"))?,
-                });
-            }
-        }
-        Ok(())
+        self.axis_shifts = axis_shifts;
+        self.apply_cf_ops_json(v.get("cfOps"))
     }
 
     fn state_json(&self) -> Value {
@@ -928,42 +912,21 @@ impl XlsxHost {
             .get("styles")
             .and_then(|x| x.as_array())
             .ok_or_else(|| "snapshot missing styles".to_owned())?;
-        self.workbook.styles = styles
+        let new_styles = styles
             .iter()
             .map(cell_style_from_json)
             .collect::<Result<Vec<_>, _>>()?;
-        if let Some(a) = v.get("activeSheet").and_then(|x| x.as_u64()) {
-            self.workbook.active_sheet = a as u32;
-        }
-        self.sheet_renames = v
-            .get("sheetRenames")
-            .and_then(|x| x.as_array())
-            .map(|a| {
-                a.iter()
-                    .filter_map(|p| {
-                        Some((
-                            p.get(0)?.as_str()?.to_owned(),
-                            p.get(1)?.as_str()?.to_owned(),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        self.tab_color_edits = v
-            .get("tabColors")
-            .and_then(|x| x.as_object())
-            .map(|m| {
-                m.iter()
-                    .filter_map(|(k, c)| Some((k.parse().ok()?, c.as_str().map(str::to_owned))))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some(names) = v.get("definedNames").and_then(|x| x.as_array()) {
-            self.workbook.defined_names = names
-                .iter()
-                .map(defined_name_from_json)
-                .collect::<Result<Vec<_>, _>>()?;
-        }
+        let new_defined_names = match v.get("definedNames").and_then(|x| x.as_array()) {
+            Some(names) => Some(
+                names
+                    .iter()
+                    .map(defined_name_from_json)
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            None => None,
+        };
+        let touched = parse_touched(v)?;
+        let axis_shifts = parse_axis_shifts(v)?;
         let sheets = v
             .get("sheets")
             .and_then(|x| x.as_array())
@@ -1105,6 +1068,36 @@ impl XlsxHost {
             }
             restored.push(ws);
         }
+        self.workbook.styles = new_styles;
+        if let Some(a) = v.get("activeSheet").and_then(|x| x.as_u64()) {
+            self.workbook.active_sheet = a as u32;
+        }
+        self.sheet_renames = v
+            .get("sheetRenames")
+            .and_then(|x| x.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| {
+                        Some((
+                            p.get(0)?.as_str()?.to_owned(),
+                            p.get(1)?.as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.tab_color_edits = v
+            .get("tabColors")
+            .and_then(|x| x.as_object())
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, c)| Some((k.parse().ok()?, c.as_str().map(str::to_owned))))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(names) = new_defined_names {
+            self.workbook.defined_names = names;
+        }
         for gone in std::mem::replace(&mut self.sheets, restored) {
             if !self.sheets.iter().any(|s| s.sheet_id == gone.sheet_id) {
                 self.removed_sheets.insert(gone.sheet_id, gone);
@@ -1125,21 +1118,7 @@ impl XlsxHost {
                 page_setup: None,
             })
             .collect();
-        self.touched.clear();
-        if let Some(touched) = v.get("touched").and_then(|x| x.as_array()) {
-            for t in touched {
-                let arr = t
-                    .as_array()
-                    .ok_or_else(|| "touched entry must be [sheet,r,c]".to_owned())?;
-                if arr.len() != 3 {
-                    return Err("touched entry must be [sheet,r,c]".into());
-                }
-                let s = arr[0].as_u64().ok_or("touched sheet")? as u32;
-                let r = arr[1].as_u64().ok_or("touched row")? as u32;
-                let c = arr[2].as_u64().ok_or("touched col")? as u32;
-                self.touched.insert((s, r, c));
-            }
-        }
+        self.touched = touched;
         self.style_cache.clear();
         self.dirty_sheets.clear();
         self.styles_dirty = false;
@@ -1201,30 +1180,7 @@ impl XlsxHost {
                 }
             }
         }
-        self.axis_shifts.clear();
-        if let Some(list) = v.get("axisShifts").and_then(|x| x.as_array()) {
-            for entry in list {
-                let Some(obj) = entry.as_object() else {
-                    continue;
-                };
-                let Some(sheet) = obj.get("sheet").and_then(|x| x.as_u64()) else {
-                    continue;
-                };
-                let Some(at) = obj.get("at").and_then(|x| x.as_u64()) else {
-                    continue;
-                };
-                let Some(count) = obj.get("count").and_then(|x| x.as_i64()) else {
-                    continue;
-                };
-                self.axis_shifts.push(AxisShiftRecord {
-                    sheet: sheet as u32,
-                    row: obj.get("row").and_then(|x| x.as_bool()).unwrap_or(true),
-                    at: at as u32,
-                    count: count as i32,
-                    band: band_from_json(obj.get("band"))?,
-                });
-            }
-        }
+        self.axis_shifts = axis_shifts;
         self.apply_loaded_charts_json(v)?;
         self.apply_charts_json(v)
     }
@@ -1346,6 +1302,61 @@ impl XlsxHost {
     }
 }
 
+/// Reads the snapshot's `axisShifts` list; entries missing a field are skipped, a bad band is an error.
+fn parse_axis_shifts(v: &Value) -> Result<Vec<AxisShiftRecord>, String> {
+    let mut out = Vec::new();
+    for entry in v
+        .get("axisShifts")
+        .and_then(|x| x.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let Some(sheet) = obj.get("sheet").and_then(|x| x.as_u64()) else {
+            continue;
+        };
+        let Some(at) = obj.get("at").and_then(|x| x.as_u64()) else {
+            continue;
+        };
+        let Some(count) = obj.get("count").and_then(|x| x.as_i64()) else {
+            continue;
+        };
+        out.push(AxisShiftRecord {
+            sheet: sheet as u32,
+            row: obj.get("row").and_then(|x| x.as_bool()).unwrap_or(true),
+            at: at as u32,
+            count: count as i32,
+            band: band_from_json(obj.get("band"))?,
+        });
+    }
+    Ok(out)
+}
+
+/// Reads the snapshot's `touched` list of `[sheet, row, col]` triples.
+fn parse_touched(v: &Value) -> Result<BTreeSet<(u32, u32, u32)>, String> {
+    let mut out = BTreeSet::new();
+    for t in v
+        .get("touched")
+        .and_then(|x| x.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        let arr = t
+            .as_array()
+            .ok_or_else(|| "touched entry must be [sheet,r,c]".to_owned())?;
+        if arr.len() != 3 {
+            return Err("touched entry must be [sheet,r,c]".into());
+        }
+        let s = arr[0].as_u64().ok_or("touched sheet")? as u32;
+        let r = arr[1].as_u64().ok_or("touched row")? as u32;
+        let c = arr[2].as_u64().ok_or("touched col")? as u32;
+        out.insert((s, r, c));
+    }
+    Ok(out)
+}
+
 impl EditHost for XlsxHost {
     fn capture(&self, scopes: &[EditScope]) -> HostSnapshot {
         // ADR 0003: xlsx history is scoped before/after. Full-workbook JSON per
@@ -1362,21 +1373,24 @@ impl EditHost for XlsxHost {
         }
     }
 
-    fn restore(&mut self, snap: &HostSnapshot) {
+    fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
+        let refuse = |what: &str, why: String| {
+            EditError::refused(
+                "restore_failed",
+                format!("{what} snapshot unreadable: {why}"),
+            )
+        };
         if snap.0.is_empty() {
-            return;
+            return Err(refuse("workbook", "empty snapshot".into()));
         }
-        if let Ok(v) = serde_json::from_slice::<Value>(&snap.0) {
-            let kind = v.get("kind").and_then(|k| k.as_str());
-            if kind == Some("charts") {
-                let applied = self.apply_charts_json(&v);
-                debug_assert!(applied.is_ok(), "chart snapshot unreadable: {applied:?}");
-            } else if kind == Some("cells") {
-                let _ = self.apply_cells_scope_json(&v);
-            } else {
-                let applied = self.apply_state_json(&v);
-                debug_assert!(applied.is_ok(), "state snapshot unreadable: {applied:?}");
-            }
+        let v = serde_json::from_slice::<Value>(&snap.0)
+            .map_err(|e| refuse("workbook", e.to_string()))?;
+        match v.get("kind").and_then(|k| k.as_str()) {
+            Some("charts") => self.apply_charts_json(&v).map_err(|e| refuse("chart", e)),
+            Some("cells") => self
+                .apply_cells_scope_json(&v)
+                .map_err(|e| refuse("cell", e)),
+            _ => self.apply_state_json(&v).map_err(|e| refuse("state", e)),
         }
     }
 
@@ -1994,4 +2008,71 @@ fn auto_filter_from_snap(v: &Value) -> Result<AutoFilter, String> {
         filter_columns,
         sort_state,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nitro_xml_opc::edit::{
+        ChangeKind, ChangeSet, EditHistory, EditSession, HistoryEntry, HistoryStep,
+    };
+
+    fn session_with_corrupt_before(
+        corrupt: Vec<u8>,
+    ) -> (EditSession<XlsxHost, EditHistory>, usize, HostSnapshot) {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let host = XlsxHost::open(&std::fs::read(path).expect("fixture")).expect("open");
+        let cells = host.sheets[0].cells.len();
+        let good = host.capture(&[EditScope::Workbook]);
+        let mut session = EditSession::new(host, EditHistory::new());
+        session.history.push(HistoryStep {
+            label: "edit".into(),
+            structural: false,
+            entries: vec![HistoryEntry {
+                before: HostSnapshot::bytes(corrupt),
+                after: good.clone(),
+            }],
+            change: ChangeSet::new(ChangeKind::Cells, "edit"),
+        });
+        (session, cells, good)
+    }
+
+    #[test]
+    fn catches_undo_of_an_unreadable_snapshot_succeeding_and_moving_history() {
+        // Catches: restore dropping a corrupt or partial snapshot (`let _ =`, debug_assert only),
+        // so undo reports success, the step moves to redo, and the workbook is left half restored.
+        let partial_cells = br#"{"kind":"cells","cellPatches":[
+            {"sheet":0,"row":0,"col":0,"cell":null},
+            {"sheet":99,"row":0,"col":0,"cell":null}]}"#;
+        let cases: [(&str, &[u8]); 4] = [
+            ("not json", b"\x00not json"),
+            ("empty", b""),
+            ("state missing sheets", br#"{"styles":[]}"#),
+            ("cells patch after a bad one", partial_cells),
+        ];
+        for (name, corrupt) in cases {
+            let (mut session, cells, _) = session_with_corrupt_before(corrupt.to_vec());
+            let err = session.undo().expect_err(name);
+            assert_eq!(err.kind(), "restore_failed", "{name}");
+            assert!(session.can_undo() && !session.can_redo(), "{name}");
+            assert_eq!(session.undo_label(), Some("edit"), "{name}");
+            assert_eq!(session.host.sheets[0].cells.len(), cells, "{name}");
+        }
+    }
+
+    #[test]
+    fn catches_redo_of_an_unreadable_snapshot_succeeding_and_moving_history() {
+        // Catches: redo ignoring a restore failure and moving the step back onto the undo stack.
+        let (session, _, good) = session_with_corrupt_before(b"x".to_vec());
+        let mut step = session.history.done()[0].clone();
+        step.entries[0].before = good;
+        step.entries[0].after = HostSnapshot::bytes(b"x".to_vec());
+        let mut session = EditSession::new(session.host, EditHistory::new());
+        session.history.push(step);
+        session.undo().expect("undo restores the good snapshot");
+        let err = session.redo().expect_err("redo");
+        assert_eq!(err.kind(), "restore_failed");
+        assert!(session.can_redo() && !session.can_undo());
+    }
 }

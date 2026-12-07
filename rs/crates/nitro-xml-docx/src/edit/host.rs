@@ -8,7 +8,7 @@ use std::any::Any;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use nitro_xml_opc::edit::{EditHost, EditScope, HostSnapshot};
+use nitro_xml_opc::edit::{EditError, EditHost, EditScope, HostSnapshot};
 use serde_json::{json, Map, Value};
 
 use nitro_xml_opc::opc::Package;
@@ -481,13 +481,21 @@ impl EditHost for DocxHost {
         HostSnapshot::shared(snap)
     }
 
-    fn restore(&mut self, snap: &HostSnapshot) {
-        let Some(shared) = snap.shared_value() else {
-            return;
+    fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
+        let unreadable = |why: &str| {
+            EditError::refused(
+                "restore_failed",
+                format!("document snapshot unreadable: {why}"),
+            )
         };
-        if let Ok(snapshot) = Arc::clone(shared).downcast::<super::snapshot::DocxSnapshot>() {
-            self.restore_snapshot(&snapshot);
-        }
+        let shared = snap
+            .shared_value()
+            .ok_or_else(|| unreadable("not a document snapshot"))?;
+        let snapshot = Arc::clone(shared)
+            .downcast::<super::snapshot::DocxSnapshot>()
+            .map_err(|_| unreadable("wrong snapshot type"))?;
+        self.restore_snapshot(&snapshot);
+        Ok(())
     }
 
     fn as_any(&mut self) -> &mut dyn Any {
@@ -629,4 +637,39 @@ pub fn make_run(text: &str, attrs: &Map<String, Value>) -> Value {
         }
     }
     Value::Object(run)
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    use nitro_xml_opc::edit::{
+        ChangeKind, ChangeSet, EditHistory, EditSession, HistoryEntry, HistoryStep,
+    };
+
+    #[test]
+    fn catches_undo_of_an_unreadable_snapshot_succeeding_and_moving_history() {
+        // Catches: restore ignoring a snapshot that is not a document snapshot, so undo reports
+        // success and the step moves to redo while the document is unchanged.
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/pages_10.docx");
+        let host = DocxHost::open(&std::fs::read(path).expect("fixture")).expect("open");
+        let blocks = host.blocks.len();
+        let wrong_type = HostSnapshot::shared(Arc::new(7_u32));
+        for corrupt in [HostSnapshot::bytes(Vec::new()), wrong_type] {
+            let mut session = EditSession::new(host.clone(), EditHistory::new());
+            session.history.push(HistoryStep {
+                label: "edit".into(),
+                structural: false,
+                entries: vec![HistoryEntry {
+                    before: corrupt,
+                    after: HostSnapshot::bytes(Vec::new()),
+                }],
+                change: ChangeSet::new(ChangeKind::Cells, "edit"),
+            });
+            let err = session.undo().expect_err("undo");
+            assert_eq!(err.kind(), "restore_failed");
+            assert!(session.can_undo() && !session.can_redo());
+            assert_eq!(session.host.blocks.len(), blocks);
+        }
+    }
 }

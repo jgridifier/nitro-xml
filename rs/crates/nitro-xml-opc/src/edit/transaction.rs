@@ -56,7 +56,9 @@ impl Eq for HostSnapshot {}
 /// Document host the session snapshots around a mutation.
 pub trait EditHost: Any {
     fn capture(&self, scopes: &[EditScope]) -> HostSnapshot;
-    fn restore(&mut self, snap: &HostSnapshot);
+    /// Put the host back to `snap`. An unreadable snapshot is an error, not a silent no-op, and
+    /// should leave the host unchanged where the format can parse before it mutates.
+    fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError>;
     fn as_any(&mut self) -> &mut dyn Any;
     fn as_any_ref(&self) -> &dyn Any;
 }
@@ -70,7 +72,9 @@ impl EditHost for NullHost {
         HostSnapshot::bytes(Vec::new())
     }
 
-    fn restore(&mut self, _snap: &HostSnapshot) {}
+    fn restore(&mut self, _snap: &HostSnapshot) -> Result<(), EditError> {
+        Ok(())
+    }
 
     fn as_any(&mut self) -> &mut dyn Any {
         self
@@ -198,15 +202,19 @@ impl<H: EditHost, Hist: HistoryHooks> EditSession<H, Hist> {
                     return Err(err);
                 }
                 let step = self.open.take().expect("open step");
-                self.host.restore(&step.before);
+                let restored = self.host.restore(&step.before);
                 self.history.on_rollback(&step.label);
                 let code = match &err {
                     EditError::Refused { code, .. } => Some(*code),
                     _ => None,
                 };
+                let cause = match restored {
+                    Ok(()) => err.to_string(),
+                    Err(restore_err) => format!("{err}; rollback failed: {restore_err}"),
+                };
                 Err(EditError::Rollback {
                     label: step.label,
-                    cause: err.to_string(),
+                    cause,
                     code,
                 })
             }
@@ -241,13 +249,15 @@ impl<H: EditHost> EditSession<H, EditHistory> {
     }
 
     /// Undo one step; restores host snapshots. Returns the step label when something undid.
-    pub fn undo(&mut self) -> Option<String> {
-        self.history.undo(&mut self.host).map(|s| s.label)
+    /// A snapshot that cannot be restored refuses the undo and leaves the step on the undo stack.
+    pub fn undo(&mut self) -> Result<Option<String>, EditError> {
+        Ok(self.history.undo(&mut self.host)?.map(|s| s.label))
     }
 
     /// Redo one step; restores host snapshots. Returns the step label when something redid.
-    pub fn redo(&mut self) -> Option<String> {
-        self.history.redo(&mut self.host).map(|s| s.label)
+    /// A snapshot that cannot be restored refuses the redo and leaves the step on the redo stack.
+    pub fn redo(&mut self) -> Result<Option<String>, EditError> {
+        Ok(self.history.redo(&mut self.host)?.map(|s| s.label))
     }
 }
 
@@ -266,12 +276,13 @@ mod tests {
             HostSnapshot::bytes(self.value.to_le_bytes().to_vec())
         }
 
-        fn restore(&mut self, snap: &HostSnapshot) {
+        fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
             if snap.0.len() == 4 {
                 let mut buf = [0u8; 4];
                 buf.copy_from_slice(&snap.0);
                 self.value = i32::from_le_bytes(buf);
             }
+            Ok(())
         }
 
         fn as_any(&mut self) -> &mut dyn Any {
@@ -324,9 +335,9 @@ mod tests {
             })
             .unwrap();
         assert_eq!(session.host.value, 9);
-        assert_eq!(session.undo().as_deref(), Some("bump"));
+        assert_eq!(session.undo().unwrap().as_deref(), Some("bump"));
         assert_eq!(session.host.value, 0);
-        assert_eq!(session.redo().as_deref(), Some("bump"));
+        assert_eq!(session.redo().unwrap().as_deref(), Some("bump"));
         assert_eq!(session.host.value, 9);
     }
 }

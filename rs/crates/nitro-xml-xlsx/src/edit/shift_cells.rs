@@ -996,7 +996,7 @@ mod tests {
         let after = host.sheet(0).expect("sheet").clone();
         let after_snap = host.capture(&[]);
         assert_ne!(after.conditional_formats, before.conditional_formats);
-        host.restore(&snap);
+        host.restore(&snap).expect("restore");
         let undone = host.sheet(0).expect("sheet");
         assert_eq!(undone.conditional_formats, before.conditional_formats);
         assert_eq!(undone.data_validations, before.data_validations);
@@ -1006,7 +1006,7 @@ mod tests {
         );
         let xml = saved_sheet(&host, &bytes);
         assert!(xml.contains("<formula>D12&gt;D20</formula>"), "{xml}");
-        host.restore(&after_snap);
+        host.restore(&after_snap).expect("restore");
         let redone = host.sheet(0).expect("sheet");
         assert_eq!(redone.conditional_formats, after.conditional_formats);
         assert_eq!(redone.data_validations, after.data_validations);

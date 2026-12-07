@@ -112,11 +112,11 @@ pub fn replay_formula_checkpoints(
         push("do", &session);
     }
     while session.can_undo() {
-        undo_with_calc(&mut session, &mut calc);
+        undo_with_calc(&mut session, &mut calc)?;
         push("undo", &session);
     }
     while session.can_redo() {
-        redo_with_calc(&mut session, &mut calc);
+        redo_with_calc(&mut session, &mut calc)?;
         push("redo", &session);
     }
     Ok(json!({ "checkpoints": checkpoints }))
@@ -216,9 +216,12 @@ fn apply_op_with_calc(
     Ok(report)
 }
 
-fn undo_with_calc(session: &mut EditSession<XlsxHost, EditHistory>, calc: &mut SessionCalculator) {
+fn undo_with_calc(
+    session: &mut EditSession<XlsxHost, EditHistory>,
+    calc: &mut SessionCalculator,
+) -> Result<(), EditError> {
     let step = session.history.done().last().cloned();
-    session.undo();
+    session.undo()?;
     if let Some(step) = step {
         calc.after_step(
             &mut session.host,
@@ -226,11 +229,15 @@ fn undo_with_calc(session: &mut EditSession<XlsxHost, EditHistory>, calc: &mut S
             StepMode::Undo,
         );
     }
+    Ok(())
 }
 
-fn redo_with_calc(session: &mut EditSession<XlsxHost, EditHistory>, calc: &mut SessionCalculator) {
+fn redo_with_calc(
+    session: &mut EditSession<XlsxHost, EditHistory>,
+    calc: &mut SessionCalculator,
+) -> Result<(), EditError> {
     let step = session.history.undone().last().cloned();
-    session.redo();
+    session.redo()?;
     if let Some(step) = step {
         calc.after_step(
             &mut session.host,
@@ -238,6 +245,7 @@ fn redo_with_calc(session: &mut EditSession<XlsxHost, EditHistory>, calc: &mut S
             StepMode::Redo,
         );
     }
+    Ok(())
 }
 
 pub(crate) fn editor_step_from_history(step: &HistoryStep) -> EditorStep {
@@ -345,13 +353,13 @@ pub fn undo_parity_checkpoints(bytes: &[u8], script_json: &str) -> Result<Vec<Va
 
     while session.can_undo() {
         let label = session.undo_label().unwrap_or("undo").to_owned();
-        undo_with_calc(&mut session, &mut calc);
+        undo_with_calc(&mut session, &mut calc)?;
         push("undo", &label, &session);
     }
 
     while session.can_redo() {
         let label = session.redo_label().unwrap_or("redo").to_owned();
-        redo_with_calc(&mut session, &mut calc);
+        redo_with_calc(&mut session, &mut calc)?;
         push("redo", &label, &session);
     }
 
@@ -707,7 +715,7 @@ mod tests {
         );
 
         while session.can_undo() {
-            session.undo();
+            session.undo().expect("undo");
         }
         assert!(!session.can_undo());
         let cell0 = session.host.sheets[0]

@@ -10,6 +10,7 @@
 //! 6. Failed `run`/`batch` rolls back and records nothing.
 
 use crate::edit::change_set::ChangeSet;
+use crate::edit::error::EditError;
 use crate::edit::transaction::{EditHost, HostSnapshot};
 
 /// One scope's before/after host snapshots inside a history step.
@@ -133,23 +134,42 @@ impl EditHistory {
     }
 
     /// Restore each entry's `before` in reverse order; move step to redo stack.
-    pub fn undo<H: EditHost>(&mut self, host: &mut H) -> Option<HistoryStep> {
-        let step = self.done.pop()?;
-        for entry in step.entries.iter().rev() {
-            host.restore(&entry.before);
+    /// `Ok(None)` when there is nothing to undo. When a restore fails the step stays on the undo
+    /// stack, the entries already restored are put back (best effort), and the error is returned.
+    pub fn undo<H: EditHost>(&mut self, host: &mut H) -> Result<Option<HistoryStep>, EditError> {
+        let Some(step) = self.done.pop() else {
+            return Ok(None);
+        };
+        for (n, entry) in step.entries.iter().rev().enumerate() {
+            if let Err(err) = host.restore(&entry.before) {
+                for applied in step.entries.iter().rev().take(n).rev() {
+                    let _ = host.restore(&applied.after);
+                }
+                self.done.push(step);
+                return Err(err);
+            }
         }
         self.undone.push(step.clone());
-        Some(step)
+        Ok(Some(step))
     }
 
-    /// Restore each entry's `after` in order; move step back to undo stack.
-    pub fn redo<H: EditHost>(&mut self, host: &mut H) -> Option<HistoryStep> {
-        let step = self.undone.pop()?;
-        for entry in &step.entries {
-            host.restore(&entry.after);
+    /// Restore each entry's `after` in order; move step back to undo stack. A failed restore
+    /// leaves the step on the redo stack, like [`Self::undo`].
+    pub fn redo<H: EditHost>(&mut self, host: &mut H) -> Result<Option<HistoryStep>, EditError> {
+        let Some(step) = self.undone.pop() else {
+            return Ok(None);
+        };
+        for (n, entry) in step.entries.iter().enumerate() {
+            if let Err(err) = host.restore(&entry.after) {
+                for applied in step.entries.iter().take(n).rev() {
+                    let _ = host.restore(&applied.before);
+                }
+                self.undone.push(step);
+                return Err(err);
+            }
         }
         self.done.push(step.clone());
-        Some(step)
+        Ok(Some(step))
     }
 }
 
@@ -235,12 +255,13 @@ mod tests {
             HostSnapshot::bytes(self.value.to_le_bytes().to_vec())
         }
 
-        fn restore(&mut self, snap: &HostSnapshot) {
+        fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
             if snap.0.len() == 4 {
                 let mut buf = [0u8; 4];
                 buf.copy_from_slice(&snap.0);
                 self.value = i32::from_le_bytes(buf);
             }
+            Ok(())
         }
 
         fn as_any(&mut self) -> &mut dyn Any {
@@ -275,16 +296,16 @@ mod tests {
         host.value = 2;
 
         assert!(hist.can_undo());
-        hist.undo(&mut host);
+        hist.undo(&mut host).unwrap();
         assert_eq!(host.value, 1);
-        hist.undo(&mut host);
+        hist.undo(&mut host).unwrap();
         assert_eq!(host.value, 0);
         assert!(!hist.can_undo());
         assert!(hist.can_redo());
 
-        hist.redo(&mut host);
+        hist.redo(&mut host).unwrap();
         assert_eq!(host.value, 1);
-        hist.redo(&mut host);
+        hist.redo(&mut host).unwrap();
         assert_eq!(host.value, 2);
         assert!(!hist.can_redo());
     }
@@ -296,7 +317,7 @@ mod tests {
         let mut host = NullHost;
         hist.push(step("a", 0, 1));
         hist.push(step("b", 1, 2));
-        hist.undo(&mut host);
+        hist.undo(&mut host).unwrap();
         assert!(hist.can_redo());
         hist.push(step("c", 1, 3));
         assert!(!hist.can_redo());

@@ -1916,6 +1916,39 @@ mod tests {
     }
 
     #[test]
+    fn catches_undo_of_an_unreadable_snapshot_reaching_js_as_success() {
+        // Catches: a failed restore being swallowed, so the loader's undo resolves as success
+        // and the history moves while the document is unchanged.
+        use nitro_xml::opc::edit::{
+            ChangeKind, ChangeSet, HistoryEntry, HistoryStep, HostSnapshot,
+        };
+        let mut state = doc_state();
+        state
+            .edit
+            .as_mut()
+            .unwrap()
+            .session
+            .history
+            .push(HistoryStep {
+                label: "edit".into(),
+                structural: false,
+                entries: vec![HistoryEntry {
+                    before: HostSnapshot::bytes(Vec::new()),
+                    after: HostSnapshot::bytes(Vec::new()),
+                }],
+                change: ChangeSet::new(ChangeKind::Cells, "edit"),
+            });
+        let err = state
+            .dispatch_chrome("edit.undo")
+            .expect_err("undo refused");
+        assert!(
+            err.contains("restore_failed") || err.contains("unreadable"),
+            "{err}"
+        );
+        assert_eq!(done_len(&state), 1);
+    }
+
+    #[test]
     fn catches_cell_click_leaving_the_caret_in_the_previous_paragraph() {
         // Catches: #522, a pointer hit on a table-cell paragraph found no block (only top-level
         // paragraphs were searched), so the caret stayed put and typing went into the old paragraph.

@@ -69,13 +69,25 @@ async function run(page, base, shotDir, tag) {
 
 	// Reorder by drag: slide 1 after slide 3.
 	const a = l[0].r, b = l[2].r;
+	await page.evaluate(() => {
+		window.__nxTraceOn = true;
+		window.__nxTrace = [];
+		const pl = document.querySelector('.pl');
+		for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'lostpointercapture', 'dragstart', 'click'])
+			pl.addEventListener(type, (e) => { if (type !== 'pointermove' || window.__nxTrace.filter((x) => x.k === 'dom.pointermove').length < 3) window.__nxTrace.push({ k: 'dom.' + type, t: Math.round(performance.now()), tg: e.target && e.target.className, b: e.buttons }); }, true);
+	});
 	await page.mouse.move(a.x + a.w / 2, a.y + a.h / 2);
 	await page.mouse.down();
 	await page.mouse.move(b.x + b.w * 0.8, b.y + b.h / 2, { steps: 12 });
 	await page.screenshot({ path: join(shotDir, `${tag}-sorter-drag.png`) });
 	await page.mouse.up();
 	const moved = [orig[1], orig[2], orig[0], ...orig.slice(3)];
-	await orderIs(page, moved, 'drag did not reorder the package');
+	try {
+		await orderIs(page, moved, 'drag did not reorder the package');
+	} catch (e) {
+		const tr = await page.evaluate(() => (window.__nxTrace || []).map((x) => { const { k, t, ...r } = x; return `${t} ${k} ${JSON.stringify(r)}`; }));
+		throw new Error(`${e.message} trace=${tr.join(' | ')}`);
+	}
 	l = await items(page);
 	if (!eq(l.map((i) => i.t).slice(0, 3), moved.slice(0, 3).map((_, k) => l[k].t)) || l[2].n !== '3' || !l[2].cur) throw new Error(`moved slide not followed: ${JSON.stringify(l.map((i) => i.cur))}`);
 

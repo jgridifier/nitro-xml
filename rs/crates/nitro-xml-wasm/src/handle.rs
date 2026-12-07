@@ -1055,6 +1055,30 @@ impl Handle {
                     .to_string(),
             );
         }
+        if op == "host-slideshow" {
+            // Slide Show data of one slide (`arg` = zero-based rail index, empty = active):
+            // `{slide, notes, transition, steps, targets, debug}`. Read-only.
+            let Some(p) = self.pptx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "slide shows exist only in presentations",
+                )));
+            };
+            let slide = if arg.trim().is_empty() {
+                p.active
+            } else {
+                arg.trim().parse::<usize>().map_err(|_| {
+                    JsValue::from(OoxmlError::with_code(
+                        "bad_argument",
+                        "slide index must be a whole number",
+                    ))
+                })?
+            };
+            return p
+                .slide_show(slide)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
+        }
         if op == "host-autofilter-menu" {
             // `arg` is a column id, or empty for the active cell's column (Alt+Down).
             let Some(x) = self.xlsx.as_mut() else {

@@ -212,7 +212,32 @@ ${tableRows}
 </table></div>`;
 }
 
-const sections = FORMATS.map(fmtSection).join('\n');
+// Large-file track (tests/perf/large-files.mjs, mode "large", wasm only): full-size rows, latest per document.
+function largeSection() {
+  const ids = allFixtures.filter(f => f.startsWith('large-') && !f.startsWith('large-smoke-')).sort();
+  if (!ids.length) return '';
+  const cols = [
+    ['first_paint_ms', 'first paint (ms)', fmtMs], ['loaded_ms', 'fully loaded (ms)', fmtMs], ['tti_ms', 'TTI (ms)', fmtMs],
+    ['key_p50_ms', 'key&rarr;paint p50 (ms)', fmtMs], ['key_p95_ms', 'key&rarr;paint p95 (ms)', fmtMs],
+    ['scroll_frame_p95_ms', 'scroll frame p95 (ms)', fmtMs], ['scroll_long_tasks', 'scroll long tasks', fmtMs],
+    ['switch_p50_ms', 'sheet/slide switch p50 (ms)', fmtMs], ['save_ms', 'save (ms)', fmtMs],
+    ['peak_heap_used_bytes', 'peak JS heap (MiB)', fmtMiB], ['peak_wasm_memory_bytes', 'wasm memory (MiB)', fmtMiB],
+  ];
+  const body = ids.map(fid => {
+    const r = get(fid, 'wasm', 'large');
+    return `<tr><td>${h(fid.replace(/^large-/, ''))}</td>${cols.map(([k,, f]) => `<td class="r">${f(mv(r, k))}</td>`).join('')}` +
+      `<td>${sparkSvg(trendPoints(fid, 'wasm', 'loaded_ms', 'large'), `${fid} fully loaded`)}</td></tr>`;
+  }).join('\n');
+  return `
+<h2>Large files (wasm, release build)</h2>
+<p class="note note-sm">Generated 300-page document, 100,000&times;20 sheet, 50-sheet workbook, 1,000,000-cell sheet and 200-slide deck, opened in Chromium (<code>tests/perf/large-files.mjs</code>). Informational: not gated yet. Keys: 20 at 90&nbsp;ms; a stalled editor shows the budget (25&ndash;40&nbsp;s).</p>
+<div class="scroll"><table><thead><tr><th>Document</th>${cols.map(([, t]) => `<th>${t}</th>`).join('')}<th>Trend (fully loaded)</th></tr></thead>
+<tbody>
+${body}
+</tbody></table></div>`;
+}
+
+const sections = FORMATS.map(fmtSection).join('\n') + largeSection();
 
 const chrome = latestRow?.chrome_version ?? latestRow?.host?.chrome_version ?? 'unknown';
 const hostDesc = latestRow?.host

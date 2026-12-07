@@ -144,7 +144,7 @@ export function attach(el) {
     const tr = (k, d) => {
       if (window.__nxTraceOn) (window.__nxTrace ||= []).push({ k, t: Math.round(performance.now()), ...d });
     };
-    listen(v, "dblclick", (e) => {
+    const openAtPoint = (e) => {
       tr("loader.dblclick", { editable: editable(), button: e.button, detail: e.detail });
       if (!editable() || e.button !== 0) return;
       // Cells sit under the pointer-transparent grid layer, so hit-test by point (headers are not cells).
@@ -165,6 +165,36 @@ export function attach(el) {
         tr("loader.F2", { handled: !!(r && r.handled), editorMounted: !!sr.querySelector(".xg-edit") });
         el._tick();
       });
+    };
+    // WebKit drops the second click and the dblclick when the pressed node (the cell's text span) is replaced by a
+    // repaint between press and release (#918): the press (detail 2) and release still arrive. So the double-click is
+    // taken from the second press and acted on at its release, after the selection sync the release queues; the
+    // native dblclick that follows in Chromium and Firefox is then ignored (one open per gesture).
+    let dblArm = null;
+    let dblOpened = false;
+    listen(v, "mousedown", (e) => {
+      dblOpened = false;
+      // The press already focused the proxy (pointerdown). Letting the default run moves focus to `.v` and the focus
+      // listener moves it back: a blur/focus round trip per press (the double focus churn seen in WebKit traces).
+      if (e.button === 0 && editable() && el.shadowRoot.activeElement === ta && !(e.target.closest && e.target.closest(".xg-edit,[data-nx-ui],input,textarea,select,button,[contenteditable]"))) e.preventDefault();
+      dblArm = e.button === 0 && e.detail === 2 ? { button: e.button, detail: e.detail, clientX: e.clientX, clientY: e.clientY, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey } : null;
+    }, true);
+    listen(v, "mouseup", (e) => {
+      const a = dblArm;
+      dblArm = null;
+      // A press-drag-release is a selection, not a double-click.
+      if (!a || e.button !== 0 || Math.abs(e.clientX - a.clientX) > 4 || Math.abs(e.clientY - a.clientY) > 4) return;
+      dblOpened = true;
+      openAtPoint(a);
+    }, true);
+    listen(v, "pointercancel", () => { dblArm = null; }, true);
+    listen(v, "dblclick", (e) => {
+      if (dblOpened) {
+        dblOpened = false;
+        tr("loader.dblclick.dup", {});
+        return;
+      }
+      openAtPoint(e);
     });
   }
 

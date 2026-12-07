@@ -7,15 +7,15 @@
 // a message box. Insert Chart refusals (`chart_*`: empty selection, no numbers to chart) use the same box.
 
 const STYLE = `
-.nx-cs-trap{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.25)}
-.nx-cs-dlg{box-sizing:border-box;min-width:260px;max-width:min(420px,92%);background:var(--bg,var(--nx-bg,#fff));color:var(--fg,var(--nx-ink,#242424));border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:var(--r2,6px);box-shadow:var(--sh,0 8px 24px rgba(0,0,0,.28));font:13px/1.4 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
-.nx-cs-dlg h2{margin:0;padding:8px 12px;font-size:14px;font-weight:600;border-bottom:1px solid var(--bd,var(--nx-border,#e1dfdd))}
+.nx-cs-trap{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:var(--scrim,var(--nx-scrim,rgba(0,0,0,.25)))}
+.nx-cs-dlg{box-sizing:border-box;min-width:260px;max-width:min(420px,92%);background:var(--nx-surface-3,var(--bg,var(--nx-bg,#fff)));color:var(--fg,var(--nx-ink,#242424));border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:var(--r2,var(--nx-radius-lg,6px));box-shadow:var(--sh4,var(--nx-elev-4,0 8px 24px rgba(0,0,0,.28)));font:var(--t-md,var(--nx-text-md,13px))/1.4 var(--fnt,var(--nx-font-sans,"Segoe UI",system-ui,sans-serif))}
+.nx-cs-dlg h2{margin:0;padding:8px 12px;font-size:var(--t-md,var(--nx-text-md,13px));font-weight:600;border-bottom:1px solid var(--bd,var(--nx-border,#e1dfdd))}
 .nx-cs-body{display:grid;gap:4px;margin:0;padding:10px 14px;border:0;min-width:0}
 .nx-cs-body legend{padding:0 0 4px;color:var(--mut,var(--nx-ink-muted,#605e5c))}
 .nx-cs-body label{display:flex;align-items:center;gap:8px;padding:2px 0;cursor:default}
 .nx-cs-msg{padding:12px 14px;white-space:pre-wrap;overflow-wrap:anywhere}
 .nx-cs-foot{display:flex;justify-content:flex-end;gap:8px;padding:6px 12px 12px}
-.nx-cs-foot button{min-width:72px;padding:4px 12px;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886));border-radius:var(--r,3px);cursor:pointer}
+.nx-cs-foot button{min-width:72px;padding:4px 12px;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886));border-radius:var(--r,var(--nx-radius,4px));cursor:pointer;transition:background-color var(--d1,var(--nx-dur-1,80ms)) linear}
 .nx-cs-foot button[data-ok]{background:var(--acc,var(--nx-accent,#185abd));border-color:var(--acc,var(--nx-accent,#185abd));color:var(--acf,var(--nx-accent-contrast,#fff))}
 .nx-cs-foot button:focus-visible,.nx-cs-body input:focus-visible{outline:2px solid var(--acc,var(--nx-accent,#185abd));outline-offset:1px}
 `;

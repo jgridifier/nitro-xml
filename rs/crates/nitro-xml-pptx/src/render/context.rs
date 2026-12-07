@@ -33,6 +33,8 @@ pub struct PaintContext<'a, I> {
     pub(crate) layout_read_records: Vec<LayoutReadRecord>,
     /// Desk margin around the slide (see `SlidePaintViewport::margin`).
     pub view_margin: f64,
+    /// Slides in the deck, for the "Slide 3 of 12" label (0 when unknown).
+    pub slide_count: usize,
     next_id: u32,
 }
 
@@ -69,6 +71,7 @@ impl<'a, I> PaintContext<'a, I> {
             sp_autofit,
             layout_read_records: Vec::new(),
             view_margin: 0.0,
+            slide_count: 0,
             next_id: 2,
         }
     }
@@ -82,6 +85,11 @@ impl<'a, I> PaintContext<'a, I> {
     ) {
         self.layout_reads.push(node_id, kind, prop_id);
         self.layout_read_records.push(LayoutReadRecord { autofit });
+    }
+
+    /// The id the next [`Self::alloc_id`] returns: painters create their root element first.
+    pub fn peek_next_id(&self) -> u32 {
+        self.next_id
     }
 
     pub fn alloc_id(&mut self) -> u32 {

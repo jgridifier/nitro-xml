@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Accessibility gate (#42): differential axe-core (zero new serious/critical vs
 # upstream TS), CDP Accessibility.getFullAXTree role/name diff (Chromium), and
-# keyboard reachability of Stage-6 shell controls (job: a11y).
+# keyboard reachability of Stage-6 shell controls, and screen-reader checks on the Word/Excel/PowerPoint editors
+# (tests/a11y/screen-reader.mjs: ariaSnapshot + AX tree + live-region text after key presses; Chromium) (job: a11y).
 # axe + keyboard run on Chromium, WebKit and Firefox (#29 cross-browser AC).
 #
 # Definition of done for #42: this script no longer prints NOT IMPLEMENTED.
@@ -53,7 +54,7 @@ echo "a11y: installing axe-core"
 echo "a11y: preparing upstream viewer bundles + font mirror"
 ( cd parity/visual && bun ./prepare.mjs )
 
-echo "a11y: running differential axe + AX-tree + keyboard + edit surface (#59)"
+echo "a11y: running differential axe + AX-tree + keyboard + screen-reader tree/live-region + edit surface (#59)"
 set +e
 ( cd tests/a11y && bun ./run.mjs )
 rc=$?

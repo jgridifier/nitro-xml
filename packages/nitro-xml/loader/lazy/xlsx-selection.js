@@ -3,6 +3,7 @@
 // size tip, and multi-range controller (#612). Lazy chunk: off eager brotli budget.
 import { EventKind as EK } from "../events.js";
 import { applyChromePatch } from "./chrome-patch.js";
+import { announceSelection } from "./sr-xlsx.js";
 
 const MAX_ROW = 1_048_575;
 const MAX_COL = 16_383;
@@ -196,6 +197,7 @@ export function attach(el) {
     toastTimer: 0,
     lastDoc: null,
     syncSeq: 0,
+    spoken: "A1|0,0", // selection key last handed to the screen-reader announcer
     keysChained: 0, // editor keys put on the selection-sync chain so far
     syncPending: Promise.resolve(),
     localGen: 0, // bumped by every local selection change (press, key, explicit select); an engine answer that predates it is stale
@@ -469,14 +471,24 @@ export function attach(el) {
     state.anchors = parsed.map((r) => ({ row: r.r0, col: r.c0 }));
   }
 
+  /** Speak the selection when it moved: the cell for one cell (a merge counts as one), the range for more. */
+  function speakSelection() {
+    const key = selectionText() + "|" + state.active.row + "," + state.active.col;
+    if (state.spoken === key) return;
+    state.spoken = key;
+    const { row, col } = state.active;
+    const only = state.ranges.length === 1 ? rangeRef(state.ranges[0]) : "";
+    const m = mergeAt(row, col);
+    const single = only === formatAddr(row, col) || only === rangeRef(m);
+    announceSelection(el, formatAddr(row, col), single ? null : state.ranges.map(rangeRef).join(", "));
+  }
+
   function updateNameBox() {
+    speakSelection();
     const nb = el._ch && el._ch.querySelector(".xfb-name");
     if (!nb) return;
     const txt = selectionText();
-    if (nb.textContent !== txt) {
-      nb.textContent = txt;
-      nb.setAttribute("aria-label", "Name Box " + txt);
-    }
+    if (nb.textContent !== txt) nb.textContent = txt;
   }
 
   function updateHeaderClasses() {

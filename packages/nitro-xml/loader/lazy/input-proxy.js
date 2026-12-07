@@ -156,10 +156,10 @@ export function attach(el) {
       const inEditor = plain && sr.elementsFromPoint(e.clientX, e.clientY).some((n) => n.classList.contains("xg-edit"));
       tr("loader.dblclick.hit", { onCell, plain, inEditor });
       if (onCell) void enqueue(async () => {
-        if (el._nxSel) {
-          await el._nxSel.settled();
+        if (el._nxGridSel) {
+          await el._nxGridSel.settled();
           tr("loader.settled", {});
-          if (plain && !inEditor) tr("loader.selectCellAt", { ok: await el._nxSel.selectCellAt(e.clientX, e.clientY) });
+          if (plain && !inEditor) tr("loader.selectCellAt", { ok: await el._nxGridSel.selectCellAt(e.clientX, e.clientY) });
         }
         const r = await key("F2");
         tr("loader.F2", { handled: !!(r && r.handled), editorMounted: !!sr.querySelector(".xg-edit") });

@@ -117,14 +117,21 @@ export function attach(el) {
         });
       });
       v.appendChild(trap);
-      // Focus lands only on a laid-out element. A dialog appended straight after the previous one was removed (or after the
-      // engine's rollback repaint) was seen to refuse focus() until style and layout were flushed, so flush them first, and
-      // check once the frame is out: a refused focus() is retried there instead of leaving the keyboard on <body>.
-      void dlg.getBoundingClientRect();
-      first().focus({ preventScroll: true });
-      requestAnimationFrame(() => {
-        if (trap.isConnected && !dlg.contains(sr.activeElement)) first().focus({ preventScroll: true });
-      });
+      // Focus lands only on a laid-out element: a dialog inside a hidden viewer (the error screen, a repaint) has no box and
+      // focus() on it is a no-op. Place focus now when it has one; otherwise wait frame by frame on that state (not on time),
+      // and when the dialog never gets a box say so through the viewer's error event instead of leaving the keyboard on <body>.
+      const laidOut = () => {
+        const r = dlg.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      };
+      const place = (left) => {
+        if (!trap.isConnected || dlg.contains(sr.activeElement)) return;
+        if (laidOut()) first().focus({ preventScroll: true });
+        if (dlg.contains(sr.activeElement)) return;
+        if (left > 0) requestAnimationFrame(() => place(left - 1));
+        else el._emitError(new Error("The message box could not take focus: it has no layout box"));
+      };
+      place(120);
     });
 
   el._nxModal = modal; // the right-click menu's Row Height / Column Width prompts reuse it (xlsx-ctxmenu.js)

@@ -89,6 +89,48 @@ const pressButton = (page, text) =>
 		return true;
 	}, text);
 
+/**
+ * Opt-in focus trace for a focus failure: records focusin / focusout / blur (capture, composed) with targets and timestamps, every
+ * HTMLElement.focus() call (target, connected, laid out, activeElement after) and removals of dialog nodes. Read back by `focusTrace`.
+ */
+const traceFocus = (page) =>
+	inEl(page, 'xlsx', (el, sr) => {
+		if (window.__nxFt) return;
+		const log = (window.__nxFt = []);
+		const t0 = performance.now();
+		const tag = (n) => (n && n.localName ? `${n.localName}${n.className ? '.' + String(n.className).split(' ')[0] : ''}${n.dataset?.testid ? '[' + n.dataset.testid + ']' : ''}${n.textContent && n.localName === 'button' ? '"' + n.textContent + '"' : ''}` : String(n));
+		const at = () => `${(performance.now() - t0).toFixed(1)}ms`;
+		const act = () => `doc=${tag(document.activeElement)} shadow=${tag(sr.activeElement)}`;
+		for (const ev of ['focusin', 'focusout', 'blur', 'focus']) {
+			window.addEventListener(ev, (e) => log.push(`${at()} ${ev} target=${tag(e.composedPath()[0])} related=${tag(e.relatedTarget)} ${act()}`), true);
+		}
+		const orig = HTMLElement.prototype.focus;
+		HTMLElement.prototype.focus = function (...a) {
+			const dlg = sr.querySelector('.nx-cs-dlg');
+			const r = this.getBoundingClientRect();
+			orig.apply(this, a);
+			let hid = 'none';
+			for (let n = this; n; n = n.parentNode instanceof ShadowRoot ? n.parentNode.host : n.parentElement) {
+				const c = getComputedStyle(n);
+				if (c.display === 'none' || c.visibility === 'hidden' || c.contentVisibility === 'hidden') { hid = `${tag(n)} display=${c.display} visibility=${c.visibility} cv=${c.contentVisibility}`; break; }
+			}
+			log.push(`${at()} focus() ${tag(this)} hiddenBy=${hid} connected=${this.isConnected} inDialog=${!!dlg && dlg.contains(this)} laidOut=${r.width > 0 && r.height > 0} -> ${act()}`);
+		};
+		new MutationObserver((ms) => {
+			for (const m of ms) for (const n of m.removedNodes) if (n.nodeType === 1 && (n.classList.contains('nx-cs-trap') || n.querySelector?.('.nx-cs-dlg'))) log.push(`${at()} removed ${tag(n)} ${act()}`);
+			for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1 && n.classList.contains('nx-cs-trap')) log.push(`${at()} added ${tag(n)} role=${n.firstChild?.getAttribute('role')} ${act()}`);
+		}).observe(sr, { childList: true, subtree: true });
+		for (const k of ['_show', '_clr', '_fail', '_st']) {
+			const f = el[k];
+			el[k] = function (...a) {
+				log.push(`${at()} el.${k}(${a.map((x) => (x && x.code) || (typeof x === 'string' ? x.slice(0, 40) : '')).join(',')}) v.display=${JSON.stringify(el._v?.style?.display)}${k === '_fail' ? ' at ' + (new Error().stack.split('\n').slice(2, 6).map((l) => l.trim().replace(/^at /, '').replace(/\(?https?:[^)]*\/([^/)]*)\)?$/, '$1')).join(' < ')) : ''}`);
+				return f.apply(this, a);
+			};
+		}
+		requestAnimationFrame(() => log.push(`${at()} raf ${act()}`));
+	});
+const focusTrace = (page) => inEl(page, 'xlsx', () => (window.__nxFt || []).join('\n  '));
+
 /** Click D7 (col 3, row 6) and let the first keystroke's formula bar settle the grid before measuring. */
 async function start(page) {
 	await sleep(page, 400);
@@ -370,6 +412,7 @@ const CHECKS = [
 			await clickCell(page, 0, 0);
 			const sheet = await peek(page, 'A1:H14');
 			const last = await peek(page, 'A1048576');
+			await traceFocus(page);
 			await page.keyboard.press('Control+Shift+Equal');
 			await until(page, () => dialog(page), 3000);
 			await chooseRadio(page, 'Shift cells down');
@@ -381,7 +424,10 @@ const CHECKS = [
 			}), 3000);
 			if (!box) return 'a refused Insert showed no message box';
 			if (!/pushed off the sheet/.test(box.text)) return `message does not give the reason: ${box.text}`;
-			if (!box.focusInside) return `focus is not in the message box (${box.where})`;
+			if (!box.focusInside) {
+				const now = await inEl(page, 'xlsx', (el, sr) => { const d = sr.querySelector('.nx-cs-dlg'); const r = d?.getBoundingClientRect(); return `dialog connected=${!!d?.isConnected} visible=${!!r && r.width > 0 && r.height > 0} hasFocus=${document.hasFocus()}`; });
+				return `focus is not in the message box (${box.where}); ${now}\n  ${await focusTrace(page)}`;
+			}
 			await pressButton(page, 'OK');
 			if ((await until(page, async () => !(await inEl(page, 'xlsx', (el, sr) => !!sr.querySelector('.nx-cs-dlg'))), 2000)) !== true) return 'OK did not close the message box';
 			if ((await peek(page, 'A1:H14')) !== sheet || (await peek(page, 'A1048576')) !== last) return 'the refused insert changed the sheet';
@@ -404,6 +450,8 @@ export async function runXlsxKeyboardChecks(browserNames) {
 				for (const c of CHECKS.filter((x) => x.id.includes(only))) {
 					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 					const page = await context.newPage();
+					const rate = Number(process.env.XLSXKB_THROTTLE || 0);
+					if (rate > 1 && name === 'chromium') await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate }); // opt-in stress: slow the page to widen races
 					let msg;
 					try {
 						await openDemo(page, server.url, 'xlsx');

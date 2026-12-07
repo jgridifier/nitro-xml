@@ -368,7 +368,11 @@ fn moved_cf_dv(
                 .iter()
                 .map(|r| move_rule(r, &sheet.name, spec, band))
                 .collect::<Result<Vec<_>, _>>()?;
-            cfs.push(ConditionalFormat { ranges, rules });
+            cfs.push(ConditionalFormat {
+                uid: block.uid,
+                ranges,
+                rules,
+            });
         }
         let mut dvs = Vec::new();
         for rule in &sheet.data_validations {

@@ -134,6 +134,45 @@ export function render(sources) {
   return { commands, shortcuts };
 }
 
+// Lazy loader module the extension API validates against: `COMMANDS[id] = [label, editing, formats]` (formats
+// are the letters x, d, p for the apps whose table declares the id; the shared chrome table is every app) and
+// `SHORTCUTS["Mod+Shift+L"] = [command, formats]` for conflict checks on custom shortcuts. Same parsers as the docs.
+export function renderIds(sources) {
+  const commands = {};
+  const add = (rows, formats) => {
+    for (const r of rows) {
+      const c = commands[r.id] || (commands[r.id] = [r.label, r.editing ? 1 : 0, '']);
+      for (const f of formats) if (!c[2].includes(f)) c[2] += f;
+      c[2] = [...c[2]].sort().join('');
+    }
+  };
+  add(parseCommandTable(sources.pptx, 'PPTX_EDITOR_COMMANDS'), 'p');
+  add(parseCommandTable(sources.docx, 'DOCX_EDITOR_COMMANDS'), 'd');
+  add(parseCommandTable(sources.chrome, 'CHROME_COMMANDS'), 'xdp');
+  const shortcuts = {};
+  const apps = [['SHORTCUTS', 'x'], ['OFFICE_SHORTCUTS', 'dp'], ['WORD_SHORTCUTS', 'd'], ['PPTX_SHORTCUTS', 'p']];
+  for (const [table, formats] of apps) {
+    for (const r of parseShortcutTable(sources.shortcuts, table)) {
+      for (const k of r.keys) {
+        const e = shortcuts[k] || (shortcuts[k] = [r.command, '']);
+        for (const f of formats) if (!e[1].includes(f)) e[1] += f;
+        e[1] = [...e[1]].sort().join('');
+      }
+    }
+  }
+  const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  return [
+    '// SPDX-License-Identifier: MIT',
+    `// ${GENERATED}`,
+    '// Built-in command ids and shortcuts for the extension API (lazy chunk; off the first-load budget).',
+    `export const COMMANDS = ${JSON.stringify(sorted(commands))};`,
+    `export const SHORTCUTS = ${JSON.stringify(sorted(shortcuts))};`,
+    '',
+  ].join('\n');
+}
+
+export const IDS_PATH = 'packages/nitro-xml/loader/lazy/command-ids.js';
+
 export function readSources(root = ROOT) {
   return Object.fromEntries(
     Object.entries(SOURCES).map(([k, rel]) => [k, readFileSync(join(root, rel), 'utf8')]),
@@ -145,6 +184,8 @@ function main(outDir) {
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, 'COMMANDS.md'), out.commands);
   writeFileSync(join(outDir, 'SHORTCUTS.md'), out.shortcuts);
+  // The loader module is written only when regenerating the repo's own docs, never for a scratch directory.
+  if (outDir === join(ROOT, 'docs')) writeFileSync(join(ROOT, IDS_PATH), renderIds(readSources()));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

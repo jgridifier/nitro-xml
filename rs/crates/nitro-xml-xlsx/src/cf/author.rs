@@ -17,6 +17,7 @@ use crate::model::{CellAddress, CellRange, ConditionalFormat, ConditionalRule, D
 use crate::sheet_props::parse_sqref;
 use crate::styles::parse_dxf;
 
+use super::edit::{self, RuleSpec};
 use super::read::read_rule;
 
 /// Excel's "Light Red Fill with Dark Red Text".
@@ -31,6 +32,12 @@ const DXF_RED_FILL: &str =
     "<dxf><fill><patternFill><bgColor rgb=\"FFFFC7CE\"/></patternFill></fill></dxf>";
 /// Excel's "Red Text".
 const DXF_RED_TEXT: &str = "<dxf><font><color rgb=\"FF9C0006\"/></font></dxf>";
+
+/// First [`ConditionalFormat::uid`] of a block authored this session (read blocks count up from 0).
+pub const AUTHORED_UID_BASE: u32 = 1_000_000;
+
+/// Style name that keeps the format a rule already has (rule edits only).
+pub const STYLE_KEEP: &str = "keep";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
@@ -137,6 +144,44 @@ pub fn preset(id: &str) -> Option<Preset> {
     Some(Preset { kind })
 }
 
+/// Every preset id [`preset`] knows, for matching a rule back to the preset it came from.
+pub const PRESET_IDS: &[&str] = &[
+    "top10-items",
+    "top10-percent",
+    "bottom10-items",
+    "bottom10-percent",
+    "above-average",
+    "below-average",
+    "duplicate",
+    "unique",
+    "bar-blue",
+    "bar-green",
+    "bar-red",
+    "bar-orange",
+    "bar-lightblue",
+    "bar-purple",
+    "scale-gyr",
+    "scale-ryg",
+    "scale-gwr",
+    "scale-rwg",
+    "scale-bwr",
+    "scale-rwb",
+    "scale-wr",
+    "scale-rw",
+    "scale-wg",
+    "scale-gw",
+    "scale-gy",
+    "scale-yg",
+    "icons-3arrows",
+    "icons-3lights",
+    "icons-3symbols",
+    "icons-3flags",
+    "icons-4arrows",
+    "icons-5arrows",
+    "icons-5rating",
+    "icons-5quarters",
+];
+
 /// Excel's built-in colour-scale palette: green, yellow, red, white, blue.
 fn scale_color(code: char) -> &'static str {
     match code {
@@ -151,12 +196,14 @@ fn scale_color(code: char) -> &'static str {
 impl Preset {
     /// The `dxf` this preset needs in `styles.xml`, for rules that format with a style.
     pub fn dxf_xml(&self) -> Option<&'static str> {
-        match self.kind {
-            Kind::Top10 { .. } | Kind::AboveAverage { .. } | Kind::Duplicates { .. } => {
-                Some(DXF_LIGHT_RED)
-            }
-            _ => None,
-        }
+        self.styled().then_some(DXF_LIGHT_RED)
+    }
+
+    pub(super) fn styled(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Top10 { .. } | Kind::AboveAverage { .. } | Kind::Duplicates { .. }
+        )
     }
 
     /// `cfRule` markup; `dxf_id` is only read by presets that have a [`Self::dxf_xml`].
@@ -205,13 +252,16 @@ impl Preset {
     }
 
     /// The rule as the painter reads it, parsed from the same markup that is saved.
-    fn model_rule(&self, priority: i32) -> Result<ConditionalRule, String> {
+    pub(super) fn model_rule(&self, priority: i32) -> Result<ConditionalRule, String> {
         parse_generated(&self.rule_xml(priority, 0), self.dxf_xml())
     }
 }
 
 /// Parse generated `cfRule` (and optional `dxf`) markup with the reader the file path uses.
-fn parse_generated(rule_xml: &str, dxf: Option<&str>) -> Result<ConditionalRule, String> {
+pub(super) fn parse_generated(
+    rule_xml: &str,
+    dxf: Option<&str>,
+) -> Result<ConditionalRule, String> {
     let xml = rule_xml.replacen("<cfRule", &format!("<cfRule xmlns=\"{}\"", ns::X), 1);
     let doc = parse_xml_str(&xml).map_err(|e| format!("generated cfRule: {e:?}"))?;
     let dxfs: Vec<DifferentialStyle> = match dxf {
@@ -257,6 +307,13 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+/// Refuses formula text the formula parser cannot read, so a bad rule never reaches the sheet.
+fn check_formula(formula: &str) -> Result<(), String> {
+    crate::formula::parse_formula(formula)
+        .map(|_| ())
+        .map_err(|e| format!("`{formula}` is not a valid formula: {e}"))
+}
+
 /// A `cellIs` operand as formula text: `=expr` → `expr`, a number as is, otherwise a string literal.
 fn operand(value: &str) -> String {
     let v = value.trim();
@@ -270,33 +327,54 @@ fn operand(value: &str) -> String {
 }
 
 impl Highlight {
-    fn dxf_xml(&self) -> Result<&'static str, String> {
+    pub(super) fn dxf_xml(&self) -> Result<&'static str, String> {
         match self.style.as_str() {
             "light-red" => Ok(DXF_LIGHT_RED),
             "yellow" => Ok(DXF_YELLOW),
             "green" => Ok(DXF_GREEN),
             "red-fill" => Ok(DXF_RED_FILL),
             "red-text" => Ok(DXF_RED_TEXT),
+            // A kept format has no `dxf` to write: the rule keeps the one it had.
+            STYLE_KEEP => Err("a kept format has no dxf".to_owned()),
             other => Err(format!("unknown highlight style {other:?}")),
         }
     }
 
     /// `cfRule` markup. Text rules carry Excel's formula anchored on `anchor`, the range's first cell.
-    fn rule_xml(&self, priority: i32, dxf_id: usize, anchor: &str) -> Result<String, String> {
+    pub(super) fn rule_xml(
+        &self,
+        priority: i32,
+        dxf_id: usize,
+        anchor: &str,
+    ) -> Result<String, String> {
         let stop = if self.stop_if_true {
             " stopIfTrue=\"1\""
         } else {
             ""
         };
+        if self.kind == "expression" {
+            let formula = match self.values.as_slice() {
+                [f] => f.trim().strip_prefix('=').unwrap_or(f.trim()).trim(),
+                _ => return Err("a formula rule needs one formula".to_owned()),
+            };
+            check_formula(formula)?;
+            return Ok(format!(
+                "<cfRule type=\"expression\" dxfId=\"{dxf_id}\" priority=\"{priority}\"{stop}><formula>{}</formula></cfRule>",
+                xml_escape(formula)
+            ));
+        }
         if CELL_IS_OPERATORS.contains(&self.kind.as_str()) {
             let want = if self.kind.ends_with("etween") { 2 } else { 1 };
             if self.values.len() != want || self.values.iter().any(|v| v.trim().is_empty()) {
                 return Err(format!("{} needs {want} value(s)", self.kind));
             }
-            let formulas: String = self
-                .values
+            let operands: Vec<String> = self.values.iter().map(|v| operand(v)).collect();
+            for o in &operands {
+                check_formula(o)?;
+            }
+            let formulas: String = operands
                 .iter()
-                .map(|v| format!("<formula>{}</formula>", xml_escape(&operand(v))))
+                .map(|o| format!("<formula>{}</formula>", xml_escape(o)))
                 .collect();
             return Ok(format!(
                 "<cfRule type=\"cellIs\" dxfId=\"{dxf_id}\" priority=\"{priority}\"{stop} operator=\"{}\">{formulas}</cfRule>",
@@ -331,11 +409,15 @@ impl Highlight {
         Err(format!("unknown highlight rule {:?}", self.kind))
     }
 
-    fn model_rule(&self, priority: i32, anchor: &str) -> Result<ConditionalRule, String> {
+    pub(super) fn model_rule(
+        &self,
+        priority: i32,
+        anchor: &str,
+    ) -> Result<ConditionalRule, String> {
         parse_generated(&self.rule_xml(priority, 0, anchor)?, Some(self.dxf_xml()?))
     }
 
-    fn to_json(&self) -> Value {
+    pub(super) fn to_json(&self) -> Value {
         json!({"kind": self.kind, "values": self.values, "style": self.style, "stopIfTrue": self.stop_if_true})
     }
 
@@ -369,7 +451,7 @@ impl Highlight {
 }
 
 /// First cell of `range`, the cell a text rule's formula is written against.
-fn anchor_of(ranges: &[CellRange]) -> String {
+pub(super) fn anchor_of(ranges: &[CellRange]) -> String {
     let (row, col) = top_left(ranges).unwrap_or((0, 0));
     format_address(&CellAddress { row, col })
 }
@@ -383,6 +465,22 @@ pub enum CfOp {
     Highlight { range: String, rule: Highlight },
     /// Remove rules from `range`, or from the whole sheet when `None`.
     Clear { range: Option<String> },
+    /// Replace rule `rule` of block `uid` (Manage Rules > Edit Rule); it keeps its priority.
+    Update {
+        uid: u32,
+        rule: usize,
+        spec: RuleSpec,
+    },
+    /// Remove rule `rule` of block `uid`.
+    Delete { uid: u32, rule: usize },
+    /// Swap the priorities of two rules, as Move Up / Move Down do.
+    SwapPriority { a: (u32, usize), b: (u32, usize) },
+    /// Change the cells one rule applies to.
+    SetRange {
+        uid: u32,
+        rule: usize,
+        range: String,
+    },
 }
 
 impl CfOp {
@@ -393,6 +491,16 @@ impl CfOp {
                 json!({"op": "highlight", "range": range, "rule": rule.to_json()})
             }
             CfOp::Clear { range } => json!({"op": "clear", "range": range}),
+            CfOp::Update { uid, rule, spec } => {
+                json!({"op": "update", "uid": uid, "rule": rule, "spec": spec.to_json()})
+            }
+            CfOp::Delete { uid, rule } => json!({"op": "delete", "uid": uid, "rule": rule}),
+            CfOp::SwapPriority { a, b } => {
+                json!({"op": "swap", "a": [a.0, a.1], "b": [b.0, b.1]})
+            }
+            CfOp::SetRange { uid, rule, range } => {
+                json!({"op": "setRange", "uid": uid, "rule": rule, "range": range})
+            }
         }
     }
 
@@ -410,9 +518,53 @@ impl CfOp {
             Some("clear") => Ok(CfOp::Clear {
                 range: text("range"),
             }),
+            Some("update") => Ok(CfOp::Update {
+                uid: num_u32(v, "uid")?,
+                rule: num_u32(v, "rule")? as usize,
+                spec: RuleSpec::from_json(v.get("spec").ok_or("cf update op missing spec")?)?,
+            }),
+            Some("delete") => Ok(CfOp::Delete {
+                uid: num_u32(v, "uid")?,
+                rule: num_u32(v, "rule")? as usize,
+            }),
+            Some("swap") => {
+                let pair = |k: &str| -> Result<(u32, usize), String> {
+                    let a = v
+                        .get(k)
+                        .and_then(Value::as_array)
+                        .ok_or("cf swap op missing pair")?;
+                    match a.as_slice() {
+                        [u, r] => Ok((
+                            u.as_u64()
+                                .and_then(|n| u32::try_from(n).ok())
+                                .ok_or("bad cf swap uid")?,
+                            r.as_u64()
+                                .and_then(|n| usize::try_from(n).ok())
+                                .ok_or("bad cf swap rule")?,
+                        )),
+                        _ => Err("cf swap pair must have two numbers".to_owned()),
+                    }
+                };
+                Ok(CfOp::SwapPriority {
+                    a: pair("a")?,
+                    b: pair("b")?,
+                })
+            }
+            Some("setRange") => Ok(CfOp::SetRange {
+                uid: num_u32(v, "uid")?,
+                rule: num_u32(v, "rule")? as usize,
+                range: text("range").ok_or("cf setRange op missing range")?,
+            }),
             other => Err(format!("unknown cf op {other:?}")),
         }
     }
+}
+
+fn num_u32(v: &Value, key: &str) -> Result<u32, String> {
+    v.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| format!("cf op missing number {key}"))
 }
 
 fn rule_priority(rule: &ConditionalRule) -> i32 {
@@ -475,7 +627,7 @@ fn subtract(range: &CellRange, cut: &CellRange) -> Vec<CellRange> {
     out
 }
 
-fn top_left(ranges: &[CellRange]) -> Option<(u32, u32)> {
+pub(super) fn top_left(ranges: &[CellRange]) -> Option<(u32, u32)> {
     ranges
         .iter()
         .map(|r| r.start.row)
@@ -493,7 +645,7 @@ fn clip(ranges: &[CellRange], cut: Option<&[CellRange]>) -> Option<Vec<CellRange
     (!left.is_empty()).then_some(left)
 }
 
-fn sqref_of(ranges: &[CellRange]) -> String {
+pub(super) fn sqref_of(ranges: &[CellRange]) -> String {
     ranges
         .iter()
         .map(format_range)
@@ -510,7 +662,7 @@ fn parse_target(range: &str) -> Result<Vec<CellRange>, String> {
     }
 }
 
-fn is_anchored(rule: &ConditionalRule) -> bool {
+pub(super) fn is_anchored(rule: &ConditionalRule) -> bool {
     matches!(
         rule,
         ConditionalRule::Expression { .. } | ConditionalRule::Text { .. }
@@ -532,6 +684,7 @@ pub fn apply_ops(
     ops: &[CfOp],
 ) -> Result<Vec<ConditionalFormat>, String> {
     let mut blocks = base.to_vec();
+    let mut next_uid = AUTHORED_UID_BASE;
     for op in ops {
         match op {
             CfOp::Add { range, preset: id } => {
@@ -540,18 +693,22 @@ pub fn apply_ops(
                 let ranges = parse_target(range)?;
                 let priority = next_priority(&blocks);
                 blocks.push(ConditionalFormat {
+                    uid: next_uid,
                     ranges,
                     rules: vec![preset.model_rule(priority)?],
                 });
+                next_uid += 1;
             }
             CfOp::Highlight { range, rule } => {
                 let ranges = parse_target(range)?;
                 let priority = next_priority(&blocks);
                 let anchor = anchor_of(&ranges);
                 blocks.push(ConditionalFormat {
+                    uid: next_uid,
                     ranges,
                     rules: vec![rule.model_rule(priority, &anchor)?],
                 });
+                next_uid += 1;
             }
             CfOp::Clear { range } => {
                 let cut = range.as_deref().map(parse_target).transpose()?;
@@ -570,12 +727,14 @@ pub fn apply_ops(
                         );
                     }
                     next.push(ConditionalFormat {
+                        uid: block.uid,
                         ranges: left,
                         rules: block.rules,
                     });
                 }
                 blocks = next;
             }
+            edit_op => edit::apply(&mut blocks, edit_op, &mut next_uid)?,
         }
     }
     Ok(blocks)
@@ -601,12 +760,16 @@ pub fn dxfs_for(ops: &[CfOp]) -> Vec<&'static str> {
         .filter_map(|op| match op {
             CfOp::Add { preset: id, .. } => preset(id).and_then(|p| p.dxf_xml()),
             CfOp::Highlight { rule, .. } => rule.dxf_xml().ok(),
-            CfOp::Clear { .. } => None,
+            CfOp::Update { spec, .. } => spec.adds_dxf(),
+            CfOp::Clear { .. }
+            | CfOp::Delete { .. }
+            | CfOp::SwapPriority { .. }
+            | CfOp::SetRange { .. } => None,
         })
         .collect()
 }
 
-fn block_sqref(block: &str) -> Option<(usize, usize)> {
+pub(super) fn block_sqref(block: &str) -> Option<(usize, usize)> {
     let tag_end = block.find('>')?;
     let at = block[..tag_end].find(" sqref=\"")? + " sqref=\"".len();
     let len = block[at..tag_end].find('"')?;
@@ -622,8 +785,14 @@ pub fn rewrite_blocks(
     first_dxf: usize,
     base_priority: i32,
 ) -> Result<Vec<String>, String> {
-    let mut blocks = blocks;
+    // Each block carries the uid the model gave it: its position in the part as read.
+    let mut blocks: Vec<(u32, String)> = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(i, b)| (i as u32, b))
+        .collect();
     let (mut next_dxf, mut priority) = (first_dxf, base_priority);
+    let mut next_uid = AUTHORED_UID_BASE;
     for op in ops {
         match op {
             CfOp::Add { range, preset: id } => {
@@ -631,11 +800,15 @@ pub fn rewrite_blocks(
                     .ok_or_else(|| format!("unknown conditional-format preset {id:?}"))?;
                 let ranges = parse_target(range)?;
                 priority += 1;
-                blocks.push(format!(
-                    "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>",
-                    sqref_of(&ranges),
-                    preset.rule_xml(priority, next_dxf)
+                blocks.push((
+                    next_uid,
+                    format!(
+                        "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>",
+                        sqref_of(&ranges),
+                        preset.rule_xml(priority, next_dxf)
+                    ),
                 ));
+                next_uid += 1;
                 if preset.dxf_xml().is_some() {
                     next_dxf += 1;
                 }
@@ -643,38 +816,41 @@ pub fn rewrite_blocks(
             CfOp::Highlight { range, rule } => {
                 let ranges = parse_target(range)?;
                 priority += 1;
-                blocks.push(format!(
-                    "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>",
-                    sqref_of(&ranges),
-                    rule.rule_xml(priority, next_dxf, &anchor_of(&ranges))?
+                blocks.push((
+                    next_uid,
+                    format!(
+                        "<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>",
+                        sqref_of(&ranges),
+                        rule.rule_xml(priority, next_dxf, &anchor_of(&ranges))?
+                    ),
                 ));
+                next_uid += 1;
                 next_dxf += 1;
             }
             CfOp::Clear { range } => {
                 let cut = range.as_deref().map(parse_target).transpose()?;
                 let mut next = Vec::with_capacity(blocks.len());
-                for block in blocks {
+                for (uid, block) in blocks {
                     let Some((from, to)) = block_sqref(&block) else {
-                        next.push(block);
+                        next.push((uid, block));
                         continue;
                     };
                     let ranges = parse_sqref(&block[from..to]);
                     match clip(&ranges, cut.as_deref()) {
                         None => {}
-                        Some(left) if left == ranges => next.push(block),
-                        Some(left) => next.push(format!(
-                            "{}{}{}",
-                            &block[..from],
-                            sqref_of(&left),
-                            &block[to..]
+                        Some(left) if left == ranges => next.push((uid, block)),
+                        Some(left) => next.push((
+                            uid,
+                            format!("{}{}{}", &block[..from], sqref_of(&left), &block[to..]),
                         )),
                     }
                 }
                 blocks = next;
             }
+            edit_op => edit::rewrite(&mut blocks, edit_op, &mut next_dxf, &mut next_uid)?,
         }
     }
-    Ok(blocks)
+    Ok(blocks.into_iter().map(|(_, b)| b).collect())
 }
 
 #[cfg(test)]

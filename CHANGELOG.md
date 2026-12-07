@@ -3,6 +3,8 @@
 
 ## 0.3.0 — upcoming
 
+- **Extension API v1** (`docs/extension-api.md`): `registerCommand` (ribbon buttons and dropdowns with icon, tooltip, shortcut, enabled/pressed callbacks), `registerContextItem`, `registerPane`/`openPane`/`closePane`, `configureCommands` (hide or disable built-ins by id), `executeCommand`, `queryCommandState`, and the `nitro-selectionchange`, `nitro-commandexecuted` and `nitro-pane` events. Lazy chunk; no change to the eager loader size. Types in `loader/extension.d.ts`.
+
 - **`nitro-edit`** event and React `onEdit`: debounced (350 ms) typed payload `{format, kind, target}` (xlsx sheet + range, docx paragraph range, pptx slide + shapeId); no values, silent on load/selection/`reload()` (#755).
 - `nitro-edit` payload gains `cause` (`edit` | `undo` | `redo`, from keyboard shortcuts) and a per-element monotonic `seq` (#755).
 

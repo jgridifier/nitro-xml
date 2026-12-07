@@ -7,8 +7,13 @@
  * fixed full-viewport fallback when the browser refuses) with its ribbon chrome hidden. Rust owns the
  * document logic: the current slide (`sheet` shell action; `ui.tabs[].active` reads it back) and the
  * presenting mode (`present` shell action: slide fills the viewport past 100%, no selection chrome, no
- * editing input). This module owns only the overlay, the letterbox box, the keys and the focus.
+ * editing input). This module owns the overlay, the letterbox box, the keys and the focus, plus playing
+ * the file's own transitions (`pptx-show-transition.js`) and build steps (`pptx-show-builds.js`).
+ * Rust parses `p:transition` / `p:timing` (`host-slideshow` shell action); nothing here edits the file.
  */
+import { createBuilds } from "./pptx-show-builds.js";
+import { plan, play } from "./pptx-show-transition.js";
+
 const STYLE =
   ":host([data-slideshow]){background:#000!important}" +
   ":host([data-slideshow]) .chrome{display:none!important}" +
@@ -19,7 +24,9 @@ const STYLE =
   ".nxss{position:absolute;inset:0;z-index:2147483000;outline:none;cursor:default;background:transparent}" +
   ".nxss-n{position:absolute;right:12px;bottom:10px;padding:2px 8px;border-radius:4px;background:rgba(0,0,0,.55);" +
   "color:#fff;font:12px/1.4 system-ui,sans-serif;opacity:0;transition:opacity .2s;pointer-events:none}" +
-  ".nxss[data-peek] .nxss-n{opacity:1}";
+  ".nxss[data-peek] .nxss-n{opacity:1}" +
+  ".nxss[data-blank]{background:var(--nxss-blank,#000)}" +
+  ".nxss-tr{background:#000}";
 
 /** Pptx elements with a live show. */
 const shows = new WeakMap();
@@ -51,13 +58,15 @@ export function attach(el) {
       el._nxss = 0;
       return;
     }
-    if (shows.has(el) || e.key !== "F5" || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (shows.has(el) || e.key !== "F5" || e.ctrlKey || e.metaKey) return;
     const path = e.composedPath();
     const frame = el.closest(".ox");
     if (!path.includes(el) && !(frame && path.includes(frame))) return;
     e.preventDefault();
     e.stopPropagation();
-    start(el, e.shiftKey ? {} : { from: 0 }).catch((x) => el._emitError(x));
+    // Alt+F5: Presenter View in this window (PowerPoint's monitor-less mode), from the first slide.
+    const o = e.altKey ? { from: 0, presenter: "inline" } : e.shiftKey ? {} : { from: 0 };
+    start(el, o).catch((x) => el._emitError(x));
   };
   document.addEventListener("keydown", onKey, true);
 }
@@ -78,7 +87,7 @@ export async function start(el, opts = {}) {
   const slide = sr.querySelector("[aria-roledescription=slide]");
   const sb = slide && slide.getBoundingClientRect();
   if (!sb || !sb.width || !sb.height) throw err("slide_not_painted", "Slide show needs the first slide painted");
-  const show = { aspect: sb.width / sb.height, at: Math.max(0, Math.min(count - 1, Math.trunc(from))), count, num: "", chain: Promise.resolve(), peek: 0 };
+  const show = { aspect: sb.width / sb.height, at: Math.max(0, Math.min(count - 1, Math.trunc(from))), count, num: "", chain: Promise.resolve(), peek: 0, models: new Map(), pvLive: false, pv: null, fx: null, tr: null, cur: null, timer: 0, reducedOverride: opts && opts.reducedMotion != null ? !!opts.reducedMotion : null, debug: [] };
   shows.set(el, show);
 
   const style = document.createElement("style");
@@ -100,6 +109,8 @@ export async function start(el, opts = {}) {
   sr.appendChild(ov);
   Object.assign(show, { style, ov, live, prevFocus: sr.activeElement || document.activeElement });
 
+  // Presenter View first: a popup opened after the audience window went fullscreen would end the fullscreen.
+  if (opts && opts.presenter) await openPv(el, show, opts.presenter === "inline" ? "inline" : "popup");
   // Fullscreen when the browser allows it, otherwise a fixed full-viewport element (the overlay fallback).
   let mode = "fullscreen";
   let fullscreenError = null;
@@ -110,8 +121,7 @@ export async function start(el, opts = {}) {
     // Refused (no user activation, iframe without allow=fullscreen, policy): present in the fixed overlay and say so.
     mode = "overlay";
     fullscreenError = { code: (x && x.code) || (x && x.name) || "fullscreen_refused", message: (x && x.message) || String(x) };
-    show.styled = ["position", "inset", "width", "height", "margin", "z-index"];
-    el.style.cssText += ";position:fixed;inset:0;width:100vw;height:100vh;margin:0;z-index:2147483000";
+    toOverlay(el, show);
   }
   show.mode = mode;
   el.setAttribute("data-slideshow", mode);
@@ -123,17 +133,23 @@ export async function start(el, opts = {}) {
   document.addEventListener("keydown", keys, true);
   const onFs = () => {
     // The browser left fullscreen itself (Esc, F11, tab switch): the show ends where it stands.
-    if (show.mode === "fullscreen" && document.fullscreenElement !== el && shows.get(el) === show) void end(el);
+    if (show.mode !== "fullscreen" || document.fullscreenElement === el || shows.get(el) !== show) return;
+    // A presenter popup taking focus also leaves fullscreen: the show carries on in the overlay, and Esc ends it.
+    if (show.pv && show.pv.mode === "popup") {
+      show.mode = "overlay";
+      toOverlay(el, show);
+      el.setAttribute("data-slideshow", "overlay");
+    } else void end(el);
   };
   document.addEventListener("fullscreenchange", onFs);
   ov.addEventListener("click", (e) => {
     e.stopPropagation();
-    if (e.button === 0) go(el, show, show.at + 1);
+    if (e.button === 0) advance(el, show, true);
   });
   ov.addEventListener("contextmenu", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    go(el, show, show.at - 1);
+    retreat(el, show);
   });
   for (const t of ["pointerdown", "pointerup", "dblclick", "wheel"]) ov.addEventListener(t, swallow);
   show.off = () => {
@@ -150,7 +166,21 @@ export async function start(el, opts = {}) {
   show.ro = new ResizeObserver(() => letterbox(el, show));
   show.ro.observe(el);
   letterbox(el, show);
+  // A replaced paint (resize, repaint) loses inline build states: put them back.
+  show.mo = new MutationObserver(() => show.fx && show.fx.sync());
+  show.mo.observe(el._v, { childList: true, subtree: true });
   emit(el, "start", show.at, { mode, fullscreenError });
+  const first = await model(el, show, show.at);
+  mountBuilds(el, show, show.at, first, {});
+  await arrive(el, show, show.at, {}, first);
+  show.pvLive = true;
+  sync(show);
+}
+
+/** The fixed full-viewport element that stands in for fullscreen. */
+function toOverlay(el, show) {
+  show.styled = ["position", "inset", "width", "height", "margin", "z-index"];
+  el.style.cssText += ";position:fixed;inset:0;width:100vw;height:100vh;margin:0;z-index:2147483000";
 }
 
 /** Centre the viewer in the full-viewport host at the slide's aspect ratio (black bars, like PowerPoint). */
@@ -172,13 +202,198 @@ function announce(show) {
   show.peek = setTimeout(() => show.ov.removeAttribute("data-peek"), 1600);
 }
 
+const reducedMotion = (show) => (show.reducedOverride != null ? show.reducedOverride : matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+/** One read-only engine snapshot (`host-slideshow`): raw JSON, so the chrome-result handling of `shellAction` is skipped. */
+export async function read(el, arg) {
+  const d = el._d;
+  if (d._worker && d._request && d._events) {
+    d._events.flushNow();
+    const msg = await d._request("sa", () => d._worker.postMessage({ type: "sa", op: "host-slideshow", arg }));
+    return JSON.parse(msg.result);
+  }
+  return JSON.parse(d._handle.shellAction("host-slideshow", arg));
+}
+
+/** The slide's transition and build model (cached per show). */
+function model(el, show, index) {
+  let m = show.models.get(index);
+  if (!m) {
+    m = read(el, String(index));
+    show.models.set(index, m);
+  }
+  return m;
+}
+
+/** Debug notes: what Rust skipped and which transition types fell back (never silent). */
+function debugNote(el, show, slide, notes) {
+  if (!notes.length) return;
+  show.debug.push(...notes);
+  console.debug("nitro-xml slide show:", `slide ${slide + 1}:`, notes.join("; "));
+  emit(el, "debug", slide, { notes });
+}
+
 /** Queue a slide change in order; the counter updates at once, the paint follows the worker. */
-function go(el, show, to) {
+function go(el, show, to, o = {}) {
   const next = Math.max(0, Math.min(show.count - 1, to));
-  if (next === show.at) return;
+  if (next === show.at || show.ending) return;
+  const from = show.at;
   show.at = next;
   announce(show);
-  show.chain = show.chain.then(() => goto(el, show, next)).catch((x) => el._emitError(x));
+  clearTimeout(show.timer);
+  if (show.tr) show.tr.finish();
+  show.chain = show.chain.then(() => change(el, show, from, next, o)).catch((x) => el._emitError(x));
+  emit(el, "slide", next, { from });
+  sync(show, true);
+}
+
+const sync = (show, light) => show.pv && show.pvLive && show.pv.update(light);
+
+/** Open Presenter View (a popup, or in-page when blocked / asked for) and report which. */
+async function openPv(el, show, mode) {
+  const { openPresenter } = await import("./pptx-presenter.js");
+  if (shows.get(el) !== show) return;
+  const ctl = {
+    live: () => !!show.pvLive,
+    at: () => show.at,
+    count: () => show.count,
+    read: (i) => model(el, show, i),
+    blank: () => show.ov.getAttribute("data-blank"),
+    builds: () => (show.fx && show.fx.count ? { index: show.fx.index, count: show.fx.count } : null),
+    cmd(name, n) {
+      if (name === "next") advance(el, show, false);
+      else if (name === "prev") retreat(el, show);
+      else if (name === "goto") go(el, show, Math.min(n, show.count - 1));
+      else if (name === "black" || name === "white") blank(show, name);
+      else if (name === "end") void end(el).catch((x) => el._emitError(x));
+      else throw new Error(`Presenter View sent an unknown command "${name}"`);
+    },
+  };
+  show.pv = openPresenter(el, ctl, { mode });
+  emit(el, "presenter", show.at, { mode: show.pv.mode, reason: show.pv.reason });
+}
+
+/** A fresh layer showing the current paint (a DOM snapshot: the same slide, the same fonts). */
+function layer(el) {
+  const dom = el._v.querySelector(".dom");
+  const l = document.createElement("div");
+  l.setAttribute("data-nxss-layer", "");
+  l.setAttribute("aria-hidden", "true");
+  l.inert = true;
+  l.style.cssText = "position:absolute;inset:0;overflow:hidden;will-change:transform,opacity,clip-path";
+  const c = dom.cloneNode(true);
+  for (const n of c.querySelectorAll("[id]")) n.removeAttribute("id");
+  l.appendChild(c);
+  return l;
+}
+
+const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+
+async function change(el, show, from, to, o) {
+  if (shows.get(el) !== show) return;
+  show.fx = null;
+  const m = await model(el, show, to);
+  const reduced = reducedMotion(show);
+  const p = o.back || show.ending ? null : plan(m.transition, reduced);
+  let box = null;
+  let old = null;
+  if (p && p.dur > 0 && el._v) {
+    // Old slide stays on top of the live paint while the worker swaps the slide underneath.
+    const v = el._v;
+    box = document.createElement("div");
+    box.className = "nxss-tr";
+    box.setAttribute("data-nxss-transition", m.transition.type);
+    box.style.cssText = `position:absolute;overflow:hidden;z-index:3;pointer-events:none;left:${v.style.left};top:${v.style.top};width:${v.style.width};height:${v.style.height}`;
+    old = layer(el);
+    box.appendChild(old);
+    v.parentNode.appendChild(box);
+  }
+  await goto(el, show, to);
+  if (shows.get(el) !== show) {
+    if (box) box.remove();
+    return;
+  }
+  if (show.ending) return;
+  mountBuilds(el, show, to, m, o);
+  await frame();
+  await frame();
+  if (box) {
+    const fresh = layer(el);
+    box.appendChild(fresh);
+    el._v.style.visibility = "hidden";
+    const notes = [];
+    if (p.unsupported) notes.push(`transition "${p.unsupported}" is not drawn; cross-fade used`);
+    if (p.approx && !reduced) notes.push(`transition "${p.approx}" is approximated`);
+    debugNote(el, show, to, notes);
+    const tr = play(box, old, fresh, p);
+    show.tr = tr;
+    emit(el, "transition-start", to, { type: m.transition.type, dur: p.dur, animations: tr.count });
+    await tr.finished;
+    emit(el, "transition-end", to, { type: m.transition.type, animations: tr.count, states: tr.states });
+    tr.cancel();
+    box.remove();
+    el._v.style.visibility = "";
+    if (show.tr === tr) show.tr = null;
+    if (shows.get(el) !== show) return;
+  }
+  await arrive(el, show, to, o, m);
+}
+
+/** Put the slide's builds in their starting state at once, before anything is drawn from it (no flash of the finished slide). */
+function mountBuilds(el, show, index, m, o) {
+  show.cur = m;
+  const notes = [...(m.debug || [])];
+  show.fx = createBuilds(() => el._v && el._v.querySelector("[aria-roledescription=slide]"), m, {
+    reduced: reducedMotion(show),
+    debug: (s) => notes.push(s),
+  });
+  if (o.end) show.fx.jump();
+  debugNote(el, show, index, notes);
+}
+
+/** The slide is showing: the first automatic step, the advance-after timer. */
+async function arrive(el, show, index, o, m) {
+  if (shows.get(el) !== show || show.at !== index) return;
+  const fx = show.fx;
+  if (!o.end && fx.firstStepAuto()) void fx.next().then(() => sync(show));
+  const t = m.transition;
+  if (t && t.advTmMs != null && index < show.count - 1) {
+    show.timer = setTimeout(() => {
+      if (shows.get(el) === show && show.at === index) go(el, show, index + 1);
+    }, t.advTmMs);
+  }
+  sync(show);
+}
+
+/** Next click: finish a build in flight, else play the next build, else the next slide. */
+function advance(el, show, click) {
+  if (show.tr) show.tr.finish();
+  const fx = show.fx;
+  if (fx && fx.busy) {
+    fx.finish();
+    return;
+  }
+  if (fx && fx.hasNext()) {
+    const done = fx.next();
+    sync(show);
+    void done.then(() => sync(show));
+    return;
+  }
+  if (click && show.cur && show.cur.transition && show.cur.transition.advClick === false) return;
+  go(el, show, show.at + 1);
+}
+
+/** Back: undo the last build step, else the previous slide in its finished state. */
+function retreat(el, show) {
+  if (show.tr) show.tr.finish();
+  const fx = show.fx;
+  if (fx && fx.busy) fx.finish();
+  if (fx && fx.index > 0) {
+    fx.back();
+    sync(show);
+    return;
+  }
+  go(el, show, show.at - 1, { back: true, end: true });
 }
 
 async function goto(el, show, index) {
@@ -186,8 +401,27 @@ async function goto(el, show, index) {
   await el.shellAction("sheet", String(index));
 }
 
+/** B / . black screen, W / , white screen; again (or any key) returns to the slide. */
+function blank(show, color) {
+  const on = show.ov.getAttribute("data-blank") === color;
+  if (on) show.ov.removeAttribute("data-blank");
+  else show.ov.setAttribute("data-blank", color);
+  show.ov.style.setProperty("--nxss-blank", color === "white" ? "#fff" : "#000");
+  announceBlank(show, !on);
+  sync(show);
+}
+function announceBlank(show, on) {
+  show.live.textContent = on ? "Screen blanked" : `Slide ${show.at + 1} of ${show.count}`;
+}
+
 function key(el, show, e) {
   if (shows.get(el) !== show) return;
+  if (show.ending) {
+    // The show is closing: its keys are spent, and the editor must not see them.
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    return;
+  }
   if (e.key === "Escape") {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -197,12 +431,25 @@ function key(el, show, e) {
   // Browser and OS chords (Ctrl+R, Alt+Tab, ...) keep their meaning.
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   const k = e.key;
+  const lk = k.toLowerCase();
+  if (show.ov.hasAttribute("data-blank") && !["b", "w", ".", ","].includes(lk)) {
+    // Any other key returns to the slide and is spent doing so.
+    show.ov.removeAttribute("data-blank");
+    announceBlank(show, false);
+    sync(show);
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    return;
+  }
   let to = null;
+  let step = 0; // +1 next build or slide, -1 previous build or slide
   let own = true; // the key is the show's: no browser default (F5 reload, Tab, Space scroll)
-  if (k === "ArrowRight" || k === "ArrowDown" || k === " " || k === "Spacebar" || k === "PageDown") to = show.at + 1;
-  else if (k === "ArrowLeft" || k === "ArrowUp" || k === "PageUp") to = show.at - 1;
+  if (k === "ArrowRight" || k === "ArrowDown" || k === " " || k === "Spacebar" || k === "PageDown" || lk === "n") step = 1;
+  else if (k === "ArrowLeft" || k === "ArrowUp" || k === "PageUp" || lk === "p") step = -1;
   else if (k === "Home") to = 0;
   else if (k === "End") to = show.count - 1;
+  else if (lk === "b" || k === ".") blank(show, "black");
+  else if (lk === "w" || k === ",") blank(show, "white");
   else if (/^[0-9]$/.test(k)) {
     show.num = (show.num + k).slice(0, 4);
     announce(show);
@@ -210,23 +457,38 @@ function key(el, show, e) {
     show.num = show.num.slice(0, -1);
     announce(show);
   } else if (k === "Enter") {
-    to = show.num ? Number(show.num) - 1 : show.at + 1;
+    if (show.num) to = Number(show.num) - 1;
+    else step = 1;
     show.num = "";
   } else own = k === "F5" || k === "Tab";
   // Whatever the key, the ribbon and the editor underneath never see it.
   e.stopImmediatePropagation();
   if (own) e.preventDefault();
-  if (to !== null) go(el, show, to);
+  if (step > 0) advance(el, show, false);
+  else if (step < 0) retreat(el, show);
+  else if (to !== null) go(el, show, to);
 }
 
 /** End the show; the editor stays on the slide that was showing. */
 export async function end(el) {
   const show = shows.get(el);
-  if (!show) return;
+  if (!show || show.ending) return;
+  // Slide changes already queued (a key just before Esc) land first, so the editor ends on the slide shown.
+  show.ending = true;
+  clearTimeout(show.timer);
+  if (show.tr) show.tr.finish();
+  await show.chain;
   shows.delete(el);
   show.off();
   show.ro && show.ro.disconnect();
+  show.mo && show.mo.disconnect();
   clearTimeout(show.peek);
+  clearTimeout(show.timer);
+  if (show.pv) show.pv.close();
+  if (show.tr) show.tr.cancel();
+  for (const b of el._v ? el._v.parentNode.querySelectorAll("[data-nxss-transition]") : []) b.remove();
+  if (el._v) el._v.style.visibility = "";
+  if (show.fx) show.fx.clear();
   show.ov.remove();
   show.style.remove();
   el.removeAttribute("data-slideshow");
@@ -240,7 +502,6 @@ export async function end(el) {
       fsError = x;
     }
   }
-  await show.chain;
   // Back to the editor paint: selection chrome and the 100% fit return, sized to the restored viewport.
   await el.shellAction("present", "0");
   const prev = show.prevFocus;

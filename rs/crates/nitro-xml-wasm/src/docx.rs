@@ -48,6 +48,9 @@ pub struct DocxState {
     /// Selection start a key handler set for the loader (Tab selects the cell it enters); the
     /// caret is the other end. Taken once by the next key response.
     pub(crate) key_anchor: Option<Value>,
+    /// What the painted view was last built from, so the next refresh can rebuild only what an edit
+    /// changed (see `docx_refresh`). `None` until a full refresh has set it.
+    pub(crate) view_sync: Option<crate::docx_refresh::ViewSync>,
 }
 
 /// Smallest page-count growth that repaints a whole-document viewer while its layout is still growing.
@@ -99,6 +102,72 @@ impl DocxState {
             review_author: String::new(),
             painted: None,
             pending_resync: false,
+            view_sync: None,
+        })
+    }
+
+    /// The fields a fresh [`Self::open`] starts with that a refresh does not carry over (it keeps
+    /// the zoom, the edit session, the typing run, the text clipboard and the review author).
+    pub(crate) fn reset_unkept_view_fields(&mut self) {
+        self.active = 0;
+        self.viewport_w = 0.0;
+        self.viewport_h = 0.0;
+        self.fit = None;
+        self.pending_body_complete = false;
+        self.painted = None;
+        self.pending_resync = false;
+        self.key_anchor = None;
+    }
+
+    /// Everything the painted view is built from, as JSON, for the refresh oracle.
+    #[cfg(test)]
+    pub(crate) fn view_dump(&self) -> Value {
+        let m = &self.session.model;
+        let sorted = |s: &std::collections::HashSet<String>| {
+            let mut v: Vec<_> = s.iter().cloned().collect();
+            v.sort();
+            v
+        };
+        serde_json::json!({
+            "model": {
+                "format": m.format, "blocks": m.blocks, "page": m.page, "warnings": m.warnings,
+                "paragraphStyles": m.paragraph_styles, "characterStyles": m.character_styles,
+                "tableStyles": m.table_styles, "numberingCatalog": m.numbering_catalog,
+                "theme": m.theme, "sections": m.sections, "footnotes": m.footnotes,
+                "endnotes": m.endnotes, "footnoteNumFmt": m.footnote_num_fmt,
+                "endnoteNumFmt": m.endnote_num_fmt, "evenOdd": m.even_and_odd_headers,
+                "autoHyphenation": m.auto_hyphenation, "comments": m.comments,
+                "trackChanges": m.track_changes, "trackFormatting": m.track_formatting,
+                "trackMoves": m.track_moves, "media": m.media_part_names,
+            },
+            "session": {
+                "pictureUrls": self.session.picture_urls.iter().collect::<std::collections::BTreeMap<_, _>>(),
+                "charts": self.session.chart_spaces.keys().collect::<std::collections::BTreeSet<_>>(),
+                "palettes": self.session.chart_color_palettes.iter().collect::<std::collections::BTreeMap<_, _>>(),
+                "lineNumbers": format!("{:?}", self.session.line_numbers),
+                "pageBorders": format!("{:?}", self.session.page_borders),
+                "suppressed": sorted(&self.session.suppressed),
+                "warnings": self.session.warnings,
+                "bodyTruncated": self.session.body_truncated,
+                "blocksParsed": self.session.blocks_parsed,
+                "reviewMode": format!("{:?}", self.session.review_mode),
+                "reviewMarkup": self.session.review_markup,
+                "reviewComments": self.session.review_comments,
+                "layoutReady": self.session.layout_ready,
+                "layoutComplete": self.session.layout_complete(),
+                "pages": self.session.result.pages,
+                "approximations": self.session.result.approximations,
+            },
+            "state": {
+                "active": self.active, "zoom": self.zoom,
+                "viewport": [self.viewport_w, self.viewport_h],
+                "fit": format!("{:?}", self.fit),
+                "pendingBody": self.pending_body_complete,
+                "typing": self.typing.is_some(),
+                "clip": self.text_clip, "author": self.review_author,
+                "painted": self.painted.is_some(), "resync": self.pending_resync,
+                "anchor": self.key_anchor,
+            },
         })
     }
 

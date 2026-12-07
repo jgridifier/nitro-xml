@@ -162,6 +162,19 @@ pub(crate) fn classify_open_error(message: &str) -> &'static str {
     }
 }
 
+/// Replace the safety limits for opens in this worker. `json` is an object such as
+/// `{"maxParts":5000,"maxCfBlocks":10000}`; `""` restores the documented defaults. Unknown keys
+/// are an `invalid_limits` error so a typo cannot silently leave a limit at its default.
+#[wasm_bindgen(js_name = setLimits)]
+pub fn set_limits(json: &str) -> Result<(), JsValue> {
+    if json.is_empty() {
+        nitro_xml::opc::opc::limits::reset();
+        return Ok(());
+    }
+    nitro_xml::opc::opc::limits::set_from_json(json)
+        .map_err(|m| JsValue::from(OoxmlError::with_code("invalid_limits", m)))
+}
+
 fn js_open_err(message: impl Into<String>) -> JsValue {
     let message = message.into();
     let code = classify_open_error(&message);
@@ -175,6 +188,8 @@ pub struct Warning {
     code: String,
     message: String,
     part: Option<String>,
+    limit: Option<f64>,
+    actual: Option<f64>,
 }
 
 #[wasm_bindgen]
@@ -185,7 +200,19 @@ impl Warning {
             code,
             message,
             part,
+            limit: None,
+            actual: None,
         }
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn limit(&self) -> Option<f64> {
+        self.limit
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn actual(&self) -> Option<f64> {
+        self.actual
     }
 
     #[wasm_bindgen(getter)]
@@ -496,19 +523,23 @@ impl Handle {
             }
             JsValue::from(error)
         })?;
-        if is_xlsx_extension(name) {
-            return self.open_xlsx_document();
-        }
-        if is_pptx_extension(name) {
-            return self.open_pptx_document();
-        }
-        if is_docx_extension(name) {
-            return self.open_docx_document();
-        }
-        Err(JsValue::from(OoxmlError::with_code(
-            "unsupported_format",
-            format!("viewer open not implemented for {}", name),
-        )))
+        nitro_xml::opc::opc::limits::take_notes();
+        let opened = if is_xlsx_extension(name) {
+            self.open_xlsx_document()
+        } else if is_pptx_extension(name) {
+            self.open_pptx_document()
+        } else if is_docx_extension(name) {
+            self.open_docx_document()
+        } else {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "unsupported_format",
+                format!("viewer open not implemented for {}", name),
+            )));
+        };
+        opened?;
+        // A host limit made a format crate load less than the file holds: say so.
+        self.drain_limit_notes();
+        Ok(())
     }
 
     /// Request cooperative cancel of an open. The flag is checked at part-read, inflate-chunk
@@ -522,6 +553,8 @@ impl Handle {
     #[wasm_bindgen(js_name = prepareFrame)]
     pub fn prepare_frame(&mut self) {
         process_frame(self);
+        // An edit's recalculation may have stopped at its safety net.
+        self.drain_limit_notes();
     }
 
     /// Drain successful pointer commits exactly once for host crash recovery.
@@ -936,6 +969,30 @@ impl Handle {
                     .to_string(),
             );
         }
+        if op == "host-slideshow" {
+            // Slide Show data of one slide (`arg` = zero-based rail index, empty = active):
+            // `{slide, notes, transition, steps, targets, debug}`. Read-only.
+            let Some(p) = self.pptx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "slide shows exist only in presentations",
+                )));
+            };
+            let slide = if arg.trim().is_empty() {
+                p.active
+            } else {
+                arg.trim().parse::<usize>().map_err(|_| {
+                    JsValue::from(OoxmlError::with_code(
+                        "bad_argument",
+                        "slide index must be a whole number",
+                    ))
+                })?
+            };
+            return p
+                .slide_show(slide)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)));
+        }
         if op == "host-autofilter-menu" {
             // `arg` is a column id, or empty for the active cell's column (Alt+Down).
             let Some(x) = self.xlsx.as_mut() else {
@@ -954,6 +1011,30 @@ impl Handle {
                 .autofilter_menu(&self.bytes, sheet_idx, col_id, any_row)
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("autofilter_error", e)));
+        }
+        if op == "host-cf-rules" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .cf_rules(&self.bytes, arg)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("cf_rules_failed", e)));
+        }
+        if op == "host-cf-describe" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .cf_describe(&self.bytes, arg)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("cf_rules_failed", e)));
         }
         if op == "host-sort-dialog" {
             let Some(x) = self.xlsx.as_mut() else {
@@ -1830,6 +1911,22 @@ enum ChromeDelta {
 }
 
 impl Handle {
+    /// Move structural-limit notes (open truncation, a stopped recalculation) into the
+    /// diagnostics and warnings, each with `{code, part, limit, actual}`.
+    fn drain_limit_notes(&mut self) {
+        for note in nitro_xml::opc::opc::limits::take_notes() {
+            if self.shell.diagnostics.has_message(&note.message) {
+                continue;
+            }
+            self.shell.diagnostics.ingest_limit(&note);
+            let mut warning = Warning::new(note.code.into(), note.message, Some(note.part));
+            warning.limit = Some(note.limit as f64);
+            warning.actual = Some(note.actual as f64);
+            self.warnings.push(warning);
+            self.shell.touch_chrome_rest();
+        }
+    }
+
     /// Append a warning (used by parsers).
     pub fn push_warning(&mut self, code: String, message: String, part: Option<String>) {
         self.warnings.push(Warning::new(code, message, part));
@@ -2121,6 +2218,7 @@ impl Handle {
     }
 
     fn build_chrome_payload(&mut self, save: bool, refresh_formula: bool) -> String {
+        self.drain_limit_notes();
         if refresh_formula {
             self.refresh_formula_bar();
         }

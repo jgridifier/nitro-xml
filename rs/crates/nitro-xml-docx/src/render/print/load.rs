@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use nitro_xml_opc::chart::{parse_chart_space_xml, ChartSpace};
 use nitro_xml_opc::xml::parse_xml_str;
 use nitro_xml_render::{CommandBuffer, MeasureBatch};
+use serde_json::Value;
 
 use super::chart_cache::chart_measure_specs;
 use super::dom::StringIntern;
@@ -126,6 +127,52 @@ impl PrintSession {
         self.epoch = epoch;
         self.measure_cache = cache;
         Ok(true)
+    }
+
+    /// The text-width cache. Widths are keyed by font and text, not by the document, so a session
+    /// that replaces another one (an edit's re-layout) starts with the cache of the one it replaces.
+    pub fn take_measure_cache(&mut self) -> MeasureCache {
+        std::mem::replace(&mut self.measure_cache, MeasureCache::new())
+    }
+
+    pub fn set_measure_cache(&mut self, cache: MeasureCache) {
+        self.measure_cache = cache;
+    }
+
+    /// Replace top-level blocks of a fully parsed model and return the session to the state a fresh
+    /// [`Self::open`] of the changed document starts in (nothing laid out), keeping the text-width
+    /// cache and the review display. Only for blocks whose replacement changes nothing else the
+    /// open derives from the body: pictures, charts, warnings, sections and line-number
+    /// suppression (the caller guarantees that, see [`crate::view_refresh`]).
+    pub fn replace_paragraph_blocks(&mut self, patches: Vec<(usize, Value)>) -> Result<(), String> {
+        if self.body_truncated {
+            return Err("cannot patch a truncated body".into());
+        }
+        if let Some((i, _)) = patches.iter().find(|(i, _)| *i >= self.model.blocks.len()) {
+            return Err(format!("block {i} out of range"));
+        }
+        if !patches.is_empty() {
+            // The full-body parse keeps `word/document.xml` text; a patched model no longer matches it.
+            self.model.source_document_xml = None;
+        }
+        for (i, block) in patches {
+            self.model.blocks[i] = block;
+        }
+        self.result = LayoutResult {
+            pages: Vec::new(),
+            approximations: Vec::new(),
+        };
+        self.warnings = self.model.warnings.clone();
+        self.measure_pending = Vec::new();
+        self.discovered = Vec::new();
+        self.discovered_keys = HashSet::new();
+        self.layout_input = None;
+        self.layout_session = None;
+        self.layout_ready = false;
+        self.layout_complete = false;
+        self.chart_svg_cache = HashMap::new();
+        self.charts_measured = false;
+        Ok(())
     }
 
     fn from_loaded(mut loaded: LoadedDocument<'_>, stats: BodyParseStats) -> Result<Self, String> {

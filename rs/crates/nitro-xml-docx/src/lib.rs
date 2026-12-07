@@ -61,6 +61,7 @@ mod table_styles;
 mod table_visuals;
 mod theme;
 mod theme_color;
+pub mod view_refresh;
 mod warnings;
 mod watermark;
 pub mod write;

@@ -75,4 +75,38 @@ describe("trackDirty", () => {
     assert.deepEqual(events, [true]);
     t.destroy();
   });
+
+  it("a query in flight when the document is disposed or replaced is dropped, not reported or applied", async () => {
+    // Catches: loadBuffer disposing the old worker handle under an in-flight edit-pos, whose "document disposed" rejection surfaced as a nitro-error (and whose late answer could rebase the new document).
+    const el = makeEl();
+    const errors = [];
+    const events = [];
+    const t = trackDirty(el, (d) => events.push(d), null, (e) => errors.push(e));
+    await t.rebase();
+    const old = el._d;
+    let reject;
+    old._request = () => new Promise((_, r) => (reject = r));
+    t.touch();
+    await wait(400);
+    // The document is replaced: the old handle is disposed (as WorkerHost.dispose does) and its pending request rejected.
+    el._d = { ...makeEl()._d, _request: async () => ({ ep: 0 }) };
+    old._worker = null;
+    reject(new Error("document disposed"));
+    await wait(10);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(events, []);
+    // A late answer for the old document does not become the new document's position.
+    let answer;
+    old._worker = { postMessage() {} };
+    old._request = () => new Promise((r) => (answer = r));
+    el._d = old;
+    t.touch();
+    await wait(400);
+    el._d = { ...makeEl()._d, _request: async () => ({ ep: 0 }) };
+    answer({ ep: 7 });
+    await wait(10);
+    assert.deepEqual(events, []);
+    assert.deepEqual(errors, []);
+    t.destroy();
+  });
 });

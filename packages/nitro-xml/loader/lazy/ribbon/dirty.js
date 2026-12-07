@@ -6,15 +6,20 @@
 // never serialised to find out, so a large workbook's commit queue is not stalled behind a probe.
 // A save reports the position it serialised at (`ep` on the worker's reply), keyed by its bytes.
 
+// A query belongs to the document (the worker handle `el._d`) it was asked of. If that document is replaced or
+// disposed while the query is in flight, its answer, or its "document disposed" rejection, is stale: it is dropped
+// and never applied to, or reported against, the document that replaced it. A failure on the live document is reported.
 async function position(el, onError) {
   const d = el._d;
   if (!d || !d._worker || !d._request) return null;
+  const stale = () => el._d !== d || !d._worker;
   try {
     const msg = await d._request("edit-pos", () => d._worker.postMessage({ type: "edit-pos" }));
+    if (stale()) return null;
     if (!msg || typeof msg.ep !== "number") throw new Error("unsaved-changes: the worker sent no edit position");
     return msg.ep;
   } catch (e) {
-    onError(e);
+    if (!stale()) onError(e);
     return null;
   }
 }

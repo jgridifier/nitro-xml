@@ -12,7 +12,10 @@ async function read(el, op, arg = "") {
 }
 
 export async function listChanges(el) {
-  return (await read(el, "review-changes")).changes || [];
+  const r = await read(el, "review-changes");
+  // The file's own Track Changes setting seeds the toggle until the host sets one (#1073).
+  if (r.tracking) el._tcSeed(true);
+  return r.changes || [];
 }
 
 /** Scroll the page DOM to the block holding a change (no caret needed, so it works read-only). */

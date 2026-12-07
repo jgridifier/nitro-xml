@@ -271,8 +271,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (o.format !== "docx" || countBusy || !o.el.document) return;
     countBusy = true;
     try {
+      const tc = o.el._tc;
       const n = (await (await import("../docx-review.js")).listChanges(o.el)).length;
-      if (n !== reviewCount) {
+      if (n !== reviewCount || tc !== o.el._tc) {
         reviewCount = n;
         sync();
       }

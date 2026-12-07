@@ -84,6 +84,17 @@ impl DocxState {
         };
         let mut host = host;
         host.guard_redlines = true;
+        // A file saved with Track Changes on opens with it on (#1073).
+        if host.base_track_revisions {
+            host.tracking = Some(nitro_xml_docx::edit::host::Tracking {
+                author: if self.review_author.is_empty() {
+                    "Author".to_owned()
+                } else {
+                    self.review_author.clone()
+                },
+                date: crate::docx_review::now_iso(),
+            });
+        }
         let mut edit = DocxEditor::from_host(host);
         edit.set_read_only(false);
         self.edit = Some(edit);
@@ -2485,9 +2496,10 @@ mod tests {
         // or splitting the insertion into one revision per line.
         let bytes = fixture_bytes();
         let mut state = doc_state();
-        let saved_before = state.save_bytes(&bytes).unwrap();
         state.dispatch_chrome("review.author=Ada").unwrap();
         state.dispatch_chrome("review.track-on").unwrap();
+        // The toggle itself is saved (w:trackRevisions); one undo only removes the paste.
+        let saved_before = state.save_bytes(&bytes).unwrap();
         let id0 = block_id_at(&state, 0);
         let t0 = para_texts(&state)[0].chars().count();
         // Select "seed" in "Page 1 seed=4".

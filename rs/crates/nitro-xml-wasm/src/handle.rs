@@ -771,7 +771,8 @@ impl Handle {
                 })
                 .to_string());
             }
-            return Ok(serde_json::json!({ "changes": changes }).to_string());
+            let tracking = self.docx.as_ref().is_some_and(|d| d.tracking_setting());
+            return Ok(serde_json::json!({ "changes": changes, "tracking": tracking }).to_string());
         }
         // acceptRevision / rejectRevision / acceptAll / rejectAll (#628): validate and name the
         // chrome command the loader then runs (one undo step, same path as the ribbon).

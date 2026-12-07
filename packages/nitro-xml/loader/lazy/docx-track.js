@@ -12,7 +12,8 @@ export function apply(el) {
   (d.whenEditReady ? d.whenEditReady() : Promise.resolve())
     .then(async () => {
       await el.shellAction("cmd", "review.author=" + el.reviewAuthor);
-      await el.shellAction("cmd", el._tc ? "review.track-on" : "review.track-off");
+      // Unset means "whatever the file says" (w:trackRevisions), so leave the engine's mode alone.
+      if (el._tc !== undefined) await el.shellAction("cmd", el._tc ? "review.track-on" : "review.track-off");
       el.dispatchEvent(new CustomEvent("nitro-track-changes", { detail: { on: !!el._tc, author: el.reviewAuthor }, bubbles: true }));
     })
     .catch((e) => el._emitError(e));

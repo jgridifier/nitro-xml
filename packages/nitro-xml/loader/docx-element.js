@@ -20,6 +20,9 @@ export class NitroDocxElement extends ShellViewerElement {
     this._tc = !!v;
     this._tk();
   }
+  _tcSeed(on) {
+    if (this._tc === undefined) this._tc = !!on;
+  }
   get reviewAuthor() {
     return this._ra || "Author";
   }

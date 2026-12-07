@@ -5,7 +5,8 @@
  *
  * Catches: tracked deletions and insertions painting run together with no markup; the
  * All Markup / No Markup / Original views showing both texts; Accept / Reject not resolving
- * the change (or not being one undo step); Accept All leaving w:ins / w:del in the saved file.
+ * the change (or not being one undo step); Accept All leaving w:ins / w:del in the saved file;
+ * the Track Changes toggle not surviving save and reopen (w:trackRevisions in word/settings.xml).
  */
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -335,6 +336,52 @@ try {
 	await page.waitForTimeout(500);
 	xml = await docXml();
 	check(!/<w:pPr><w:rPr><w:ins [^>]*w:author="Carol"/.test(xml), 'Backspace over your own tracked Enter left the mark behind');
+
+	// Catches: Track Changes living only in the session (#1073), so a saved file reopens with the toggle off.
+	// 12. Toggling writes w:trackRevisions; a fresh viewer opening the saved bytes shows it pressed. Waits are on state only.
+	const trackBtn = 'button.rb[data-testid="ribbon-command-track-changes"]';
+	const fresh = await context.newPage();
+	await fresh.goto(`${base}/docx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	// The demo loads its own sample first; wait for that so its parse-complete is not taken for ours.
+	const sampleShown = (pg) =>
+		pg.waitForFunction(() => {
+			const e = document.querySelector('nitro-docx');
+			return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('.dve-print-line');
+		}, null, { timeout: 60_000 });
+	const open = (pg, args) =>
+		pg.evaluate(async ([u, n, arr]) => {
+			const el = document.querySelector('nitro-docx');
+			const ready = new Promise((r) => el.addEventListener('nitro-parse-complete', r, { once: true }));
+			const buf = arr ? new Uint8Array(arr).buffer : await (await fetch(u)).arrayBuffer();
+			await el.loadBuffer(buf, n);
+			await ready;
+		}, args);
+	await sampleShown(fresh);
+	await open(fresh, ['./fixtures/flat.docx', 'flat.docx', null]);
+	await fresh.locator('[role=tab][data-t="Review"]').click();
+	await fresh.locator(`${trackBtn}[aria-pressed="false"]`).waitFor({ timeout: 30_000 });
+	// The pressed state flips at once; `nitro-track-changes` fires once the engine has the mode, so save after it.
+	await fresh.evaluate(() => {
+		const el = document.querySelector('nitro-docx');
+		window.__trackApplied = new Promise((r) => el.addEventListener('nitro-track-changes', r, { once: true }));
+	});
+	await fresh.locator(trackBtn).click();
+	await fresh.locator(`${trackBtn}[aria-pressed="true"]`).waitFor({ timeout: 30_000 });
+	await fresh.evaluate(() => window.__trackApplied);
+	const savedTrack = await fresh.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save()));
+	const settings = zipEntries(Buffer.from(savedTrack))['word/settings.xml']?.().toString('utf8') || '';
+	check(/<w:trackRevisions\/>/.test(settings), 'toggling Track Changes did not write w:trackRevisions to word/settings.xml');
+	const reopened = await context.newPage();
+	await reopened.goto(`${base}/docx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await sampleShown(reopened);
+	await open(reopened, [null, 'saved.docx', savedTrack]);
+	await reopened.locator('[role=tab][data-t="Review"]').click();
+	await reopened
+		.locator(`${trackBtn}[aria-pressed="true"]`)
+		.waitFor({ timeout: 30_000 })
+		.catch(() => check(false, 'a saved file with w:trackRevisions did not open with Track Changes pressed'));
+	await reopened.close();
+	await fresh.close();
 } finally {
 	await browser.close();
 	server.close();

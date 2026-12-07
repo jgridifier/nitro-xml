@@ -544,7 +544,9 @@ pub(crate) struct FormulaNode {
     pub row: u32,
     pub col: u32,
     pub formula: String,
-    pub ast: Option<FormulaAst>,
+    /// The formula parsed. The tree is not kept (it was a third of a node's memory); `compute`
+    /// parses the text again.
+    pub parsed: bool,
     pub deps: Vec<Area>,
     pub dynamic_deps: Vec<Area>,
     pub volatile: bool,
@@ -572,7 +574,7 @@ impl FormulaNode {
             row,
             col,
             formula,
-            ast: None,
+            parsed: false,
             deps: Vec::new(),
             dynamic_deps: Vec::new(),
             volatile: false,

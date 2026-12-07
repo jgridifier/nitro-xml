@@ -7,6 +7,7 @@
 mod ast;
 mod calc;
 mod graph;
+mod grid;
 pub(crate) use graph::function_names;
 mod lexer;
 mod parser;

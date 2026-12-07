@@ -56,11 +56,6 @@ pub fn formula_refs(formula: &str) -> Vec<FormulaRef> {
 pub struct RefCache(HashMap<String, Arc<[FormulaRef]>>);
 
 impl RefCache {
-    /// Make room for `count` more formula texts.
-    pub fn reserve(&mut self, count: usize) {
-        self.0.reserve(count);
-    }
-
     fn refs(&mut self, formula: &str) -> Arc<[FormulaRef]> {
         if let Some(hit) = self.0.get(formula) {
             return Arc::clone(hit);
@@ -68,6 +63,11 @@ impl RefCache {
         let parsed: Arc<[FormulaRef]> = formula_refs(formula).into();
         self.0.insert(formula.to_owned(), Arc::clone(&parsed));
         parsed
+    }
+
+    /// Drop every entry and give the memory back.
+    pub fn clear(&mut self) {
+        self.0 = HashMap::new();
     }
 
     /// Drop entries once the cache holds far more texts than the workbook has formulas.
@@ -164,8 +164,13 @@ impl StaleTable {
     }
 
     fn push(&mut self, cache: &mut RefCache, names: &[&str], at: (u32, u32, u32), formula: &str) {
+        let found = cache.refs(formula);
+        self.push_refs(names, at, &found);
+    }
+
+    fn push_refs(&mut self, names: &[&str], at: (u32, u32, u32), refs: &[FormulaRef]) {
         let first = self.refs.len() as u32;
-        for found in cache.refs(formula).iter() {
+        for found in refs {
             let sheet = match &found.sheet_name {
                 Some(name) => match names.iter().position(|n| n.eq_ignore_ascii_case(name)) {
                     Some(index) => index as u32,
@@ -207,7 +212,6 @@ impl StaleTable {
                         .count()
                 })
                 .sum();
-            cache.reserve(count);
             self.formulas.reserve(count);
             self.refs.reserve(count.saturating_mul(2));
         }
@@ -218,7 +222,11 @@ impl StaleTable {
                 let cell = &cells[self.cursor.1];
                 self.cursor.1 += 1;
                 if let Some(formula) = cell.formula.as_deref() {
-                    self.push(cache, names, (sheet as u32, cell.row, cell.col), formula);
+                    self.push_refs(
+                        names,
+                        (sheet as u32, cell.row, cell.col),
+                        &formula_refs(formula),
+                    );
                 }
                 if self.cursor.1.is_multiple_of(2048) && crate::clock::now_ms() >= deadline_ms {
                     return false;
@@ -226,7 +234,9 @@ impl StaleTable {
             }
             self.cursor = (sheet + 1, 0);
         }
-        cache.trim(self.formulas.len());
+        // The build parsed straight into the table, not through the cache (a parse of every
+        // formula in the workbook held there doubled the table's cost).
+        cache.clear();
         self.complete = true;
         true
     }

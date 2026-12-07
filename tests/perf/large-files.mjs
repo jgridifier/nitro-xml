@@ -20,6 +20,7 @@
  *                        thumbnail rail, so slide switching is the pptx scroll test.
  *   peak_heap_used_bytes main-thread JS heap peak (CDP Runtime.getHeapUsage every 20 ms, whole run; the document lives in
  *                        the worker, so this is the DOM/JS side only)
+ *   wasm_memory_open_bytes / wasm_memory_commit_bytes  the same, right after open and after the commits
  *   peak_wasm_memory_bytes  linear memory of the loader's wasm instance at the end (it only grows)
  *   commit_first_ms, commit_p50_ms, commit_p95_ms, commit_unpainted
  *                        xlsx: Enter keydown -> second animation frame after the DOM mutation that shows the committed cell.
@@ -114,6 +115,13 @@ const pct = (xs, p) => {
 };
 const round = (x) => (x == null ? x : Math.round(x * 100) / 100);
 
+/** Linear memory of the loader's wasm instance now (it only grows). */
+async function wasmMemory(page) {
+  await page.evaluate(() => { window.__lf.wasmMemory = undefined; return window.__wasmMemory(); });
+  await until(page, () => window.__lf.wasmMemory !== undefined, null, 'wasm memory');
+  return page.evaluate(() => window.__lf.wasmMemory);
+}
+
 /** Wait until a synchronous page predicate holds. `fn` must not be async. */
 const until = (page, fn, arg, what) =>
   page.waitForFunction(fn, arg, { timeout: TIMEOUT, polling: 100 }).catch((e) => { throw new Error(`${what}: ${e.message.split('\n')[0]}`); });
@@ -144,6 +152,7 @@ async function measure(browser, origin, id, fxBytes) {
     Object.assign(m, { first_paint_ms: L.events.first_paint, ready_ms: L.events.ready, loaded_ms: L.events.loaded, tti_ms: L.events.tti });
 
     phase('open');
+    m.wasm_memory_open_bytes = await wasmMemory(page);
     await probe(page, kind.tag, m);
     await saveTime(page, m, 'save_ms');
     phase('saved');
@@ -154,6 +163,7 @@ async function measure(browser, origin, id, fxBytes) {
     if (kind.tag === 'nitro-xlsx') {
       await commits(page, m);
       phase('committed');
+      m.wasm_memory_commit_bytes = await wasmMemory(page);
     }
     await saveTime(page, m, 'save_edited_ms');
     await page.evaluate(() => window.__wasmMemory());

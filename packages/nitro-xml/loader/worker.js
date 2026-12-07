@@ -22,7 +22,8 @@ self.onmessage = (ev) => {
 const msg = ev.data || {};
 chain = chain
 .then(async () => {
-if (self._wm && (msg.type === "apply-edit" || msg.op === "a" || /^(Enter|Tab)$/.test(msg.key))) await self._wm();
+if (self._calcWarmIntent && (msg.type === "editor-key" || msg.type === "apply-edit" || (msg.type === "mut-frame" && (!msg.op || msg.op === "a" || msg.op === "k" || /paste/.test(msg.sa || ""))))) self._calcWarmIntent();
+if (self._calcWarmCommit && (msg.type === "apply-edit" || msg.op === "a" || /^(Enter|Tab)$/.test(msg.key))) await self._calcWarmCommit();
 switch (msg.type) {
 case "prewarm": {
 if (msg.module) {
@@ -34,7 +35,7 @@ self.postMessage({type:"ready"});
 break;
 }
 case "open": {
-self._wc = self._wm = null;
+self._calcWarmRun = self._calcWarmCommit = self._calcWarmIntent = null;
 if (msg.name && !isSupportedExtension(msg.name)) {
 throw unsupportedFormatError();
 }
@@ -174,7 +175,7 @@ unlockChrome();
 self.postMessage({type:"apply-edit",result:handle.applyEdit(msg.spec||"")});
 break;
 case "dispose": {
-self._wc = self._wm = null;
+self._calcWarmRun = self._calcWarmCommit = self._calcWarmIntent = null;
 self._pendingEditorChrome = 0;
 self._erOwed = 0;
 _isDirty = false;

@@ -9,6 +9,8 @@
 #   DRY_RUN=1              (default) — npm pack --dry-run / cargo publish -n / pypi dry-run
 #   DRY_RUN=0              — real publish (requires secrets / OIDC); never set in PRs
 #   SKIP_NPM=1 SKIP_CRATES=1 SKIP_PYPI=1 — skip a registry
+#   Real publishes (DRY_RUN=0) preflight NODE_AUTH_TOKEN, CARGO_REGISTRY_TOKEN, and
+#   MATURIN_PYPI_TOKEN or ACTIONS_ID_TOKEN_REQUEST_URL for every registry not skipped.
 #   SYNC_VERSIONS=1        — patch manifests in-place to match VERSION (default 0: fail on drift)
 #   PACK_ASSETS=1          — pack .tgz / .whl / SHA256SUMS.txt into RELEASE_OUT_DIR (default 1 when DRY_RUN=0)
 #   UPLOAD_GITHUB_ASSETS=1 — upload packed assets to GitHub Release v<VERSION> via gh (requires contents:write)
@@ -158,6 +160,29 @@ PY
 
 check_or_sync_versions
 
+# Fail fast on missing credentials before any registry publish. Dry-runs skip this
+# (they never upload). A missing crates token must not leave npm already published.
+if [[ "$DRY_RUN" != "1" ]]; then
+  missing=()
+  if [[ "${SKIP_NPM:-0}" != "1" && -z "${NODE_AUTH_TOKEN:-}" ]]; then
+    missing+=("NODE_AUTH_TOKEN (npm; repo secret NPM_TOKEN)")
+  fi
+  if [[ "${SKIP_CRATES:-0}" != "1" && -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+    missing+=("CARGO_REGISTRY_TOKEN (crates.io)")
+  fi
+  if [[ "${SKIP_PYPI:-0}" != "1" && -z "${MATURIN_PYPI_TOKEN:-}" && -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]]; then
+    missing+=("MATURIN_PYPI_TOKEN or GitHub OIDC (ACTIONS_ID_TOKEN_REQUEST_URL) for PyPI")
+  fi
+  if ((${#missing[@]} > 0)); then
+    echo "release_publish: missing credentials for a real publish (set SKIP_* to omit a registry):" >&2
+    for item in "${missing[@]}"; do
+      echo "  - $item" >&2
+    done
+    exit 1
+  fi
+  echo "release_publish: credentials present for enabled registries"
+fi
+
 if [[ "$PACK_ASSETS" == "1" ]]; then
   mkdir -p "$RELEASE_OUT_DIR"
 fi
@@ -182,12 +207,21 @@ if [[ "${SKIP_NPM:-0}" != "1" ]]; then
   )
   # Wrapper packages from scripts/ci/publish_packages.json (those not in the tree yet are skipped here and
   # reported PENDING by npm_pack_check.mjs).
-  for dir in $(node -e 'for (const e of JSON.parse(require("fs").readFileSync("scripts/ci/publish_packages.json")).npm) if (e.kind !== "core") console.log(e.dir)'); do
+  while IFS=$'\t' read -r dir shipsSource; do
     [[ -f "packages/$dir/package.json" ]] || continue
     (
       cd "packages/$dir"
       npm install --ignore-scripts
-      npm run build
+      # shipsSource packages (e.g. @nitro-xml/svelte) ship source and have no build script.
+      if [[ "$shipsSource" == "true" ]]; then
+        echo "release_publish: skipping npm run build for $dir (shipsSource)"
+      else
+        if ! node -e 'const s = require("./package.json").scripts || {}; process.exit(s.build ? 0 : 1)'; then
+          echo "release_publish: packages/$dir has no build script (add one, or mark shipsSource in scripts/ci/publish_packages.json)" >&2
+          exit 1
+        fi
+        npm run build
+      fi
       if [[ "$DRY_RUN" == "1" ]]; then
         npm pack --dry-run
       else
@@ -197,7 +231,13 @@ if [[ "${SKIP_NPM:-0}" != "1" ]]; then
         npm pack --pack-destination "$RELEASE_OUT_DIR"
       fi
     )
-  done
+  done < <(node -e '
+    const m = JSON.parse(require("fs").readFileSync("scripts/ci/publish_packages.json", "utf8"));
+    for (const e of m.npm) {
+      if (e.kind === "core") continue;
+      process.stdout.write(e.dir + "\t" + (e.shipsSource === true ? "true" : "false") + "\n");
+    }
+  ')
   if [[ -f scripts/ci/npm_pack_check.mjs ]]; then
     if [[ "$PACK_ASSETS" == "1" ]]; then
       node scripts/ci/npm_pack_check.mjs "${RELEASE_OUT_DIR}/pack-check"

@@ -141,8 +141,8 @@ fn csv_field(v: &DumpCellValue) -> String {
                 format!("{n}")
             }
         }
-        DumpCellValue::NumberRaw(raw) => raw.clone(),
-        DumpCellValue::String(s) | DumpCellValue::Error(s) => s.clone(),
+        DumpCellValue::NumberRaw(raw) => raw.to_string(),
+        DumpCellValue::String(s) | DumpCellValue::Error(s) => s.to_string(),
         DumpCellValue::Bool(true) => "TRUE".into(),
         DumpCellValue::Bool(false) => "FALSE".into(),
     };

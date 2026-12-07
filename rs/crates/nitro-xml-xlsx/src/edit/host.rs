@@ -1452,7 +1452,7 @@ fn dump_value_for_edit_snap(value: &DumpCellValue) -> Value {
         DumpCellValue::NumberRaw(s) => s
             .parse::<f64>()
             .map(crate::model::js_num)
-            .unwrap_or_else(|_| Value::String(s.clone())),
+            .unwrap_or_else(|_| Value::String(s.to_string())),
         other => other.to_json(),
     }
 }
@@ -1479,16 +1479,16 @@ fn dump_cell_from_snap(v: &Value) -> Result<DumpCell, String> {
         Some(Value::Number(n)) => DumpCellValue::Number(n.as_f64().unwrap_or(0.0)),
         Some(Value::String(s)) => {
             if let Some(raw) = s.strip_prefix("__NUM__:") {
-                DumpCellValue::NumberRaw(raw.to_owned())
+                DumpCellValue::NumberRaw(raw.into())
             } else {
-                DumpCellValue::String(s.clone())
+                DumpCellValue::String(s.as_str().into())
             }
         }
         Some(Value::Object(m)) if m.contains_key("error") => DumpCellValue::Error(
             m.get("error")
                 .and_then(|x| x.as_str())
                 .unwrap_or("#VALUE!")
-                .to_owned(),
+                .into(),
         ),
         Some(other) => return Err(format!("unsupported cell value {other}")),
     };
@@ -1504,30 +1504,29 @@ fn dump_cell_from_snap(v: &Value) -> Result<DumpCell, String> {
         row,
         col,
         value,
-        type_tag: match obj.get("t").and_then(|x| x.as_str()) {
-            Some("s") => Some("s"),
-            Some("b") => Some("b"),
-            Some("e") => Some("e"),
-            Some("str") => Some("str"),
-            Some("inlineStr") => Some("inlineStr"),
-            Some("n") => Some("n"),
-            _ => None,
-        },
+        type_tag: obj
+            .get("t")
+            .and_then(|x| x.as_str())
+            .and_then(crate::model::DumpTypeTag::from_attr),
         formula: obj.get("f").and_then(|x| x.as_str()).map(str::to_owned),
         style_id: obj.get("s").and_then(|x| x.as_u64()).map(|n| n as u32),
-        rich_text: None, // rich text not required for #66 cell/style scripts
-        array_range,
-        legacy_formula: obj.get("legacyFormula").and_then(|x| x.as_bool()),
-        dynamic_array: obj.get("dynamicArray").and_then(|x| x.as_bool()),
-        spill_anchor,
-        cell_metadata: obj
-            .get("cellMetadata")
-            .and_then(|x| x.as_u64())
-            .map(|n| n as u32),
-        value_metadata: obj
-            .get("valueMetadata")
-            .and_then(|x| x.as_u64())
-            .map(|n| n as u32),
+        ext: crate::model::DumpCellExt {
+            // rich text not required for #66 cell/style scripts
+            rich_text: None,
+            array_range,
+            legacy_formula: obj.get("legacyFormula").and_then(|x| x.as_bool()),
+            dynamic_array: obj.get("dynamicArray").and_then(|x| x.as_bool()),
+            spill_anchor,
+            cell_metadata: obj
+                .get("cellMetadata")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as u32),
+            value_metadata: obj
+                .get("valueMetadata")
+                .and_then(|x| x.as_u64())
+                .map(|n| n as u32),
+        }
+        .into_box(),
     })
 }
 

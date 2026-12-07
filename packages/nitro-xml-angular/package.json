@@ -1,6 +1,6 @@
 {
   "name": "@nitro-xml/angular",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "SSR-safe standalone Angular <nitro-viewer> for Nitro XML (xlsx/docx/pptx).",
   "license": "MIT",
   "author": "Nitro XML contributors",
@@ -34,7 +34,7 @@
   "peerDependencies": {
     "@angular/common": ">=17",
     "@angular/core": ">=17",
-    "nitro-xml": "^0.3.0"
+    "nitro-xml": "^0.4.0"
   },
   "devDependencies": {
     "@angular/common": "^17.3.12",
@@ -55,6 +55,6 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "nitro-xml": "^0.3.0"
+    "nitro-xml": "^0.4.0"
   }
 }

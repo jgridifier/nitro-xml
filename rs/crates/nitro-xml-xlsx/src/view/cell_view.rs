@@ -97,7 +97,7 @@ fn display_text(
         return (if *b { "TRUE" } else { "FALSE" }.into(), None);
     }
     if let DumpCellValue::Error(e) = value {
-        return (e.clone(), None);
+        return (e.to_string(), None);
     }
     let cv = dump_value_to_cell_value(value);
     let formatted = format_value(
@@ -427,7 +427,7 @@ pub fn cell_view_with_cf_cache(
 
     if !hide_value {
         if let Some(c) = cell {
-            if let Some(rt) = &c.rich_text {
+            if let Some(rt) = &c.rich_text() {
                 if matches!(value_ref, DumpCellValue::String(_)) {
                     let base_font = font_for_view
                         .as_ref()
@@ -523,13 +523,7 @@ mod tests {
                     type_tag: None,
                     formula: None,
                     style_id: None,
-                    rich_text: None,
-                    array_range: None,
-                    legacy_formula: None,
-                    dynamic_array: None,
-                    spill_anchor: None,
-                    cell_metadata: None,
-                    value_metadata: None,
+                    ext: None,
                 },
                 DumpCell {
                     row: 8,
@@ -538,13 +532,7 @@ mod tests {
                     type_tag: None,
                     formula: None,
                     style_id: Some(1),
-                    rich_text: None,
-                    array_range: None,
-                    legacy_formula: None,
-                    dynamic_array: None,
-                    spill_anchor: None,
-                    cell_metadata: None,
-                    value_metadata: None,
+                    ext: None,
                 },
             ],
             cell_pos: Default::default(),

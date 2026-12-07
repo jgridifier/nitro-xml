@@ -64,7 +64,7 @@ function colIndex(label) {
 
 // Excel resizes every selected whole column/row when the dragged one is part of the selection.
 function targetLines(el, kind, index) {
-  const refs = el._nxSel ? el._nxSel.getRangeRefs() : [];
+  const refs = el._nxGridSel ? el._nxGridSel.getRangeRefs() : [];
   const re = kind === 'col' ? /^([A-Za-z]+):([A-Za-z]+)$/ : /^(\d+):(\d+)$/;
   const out = new Set();
   let inside = false;

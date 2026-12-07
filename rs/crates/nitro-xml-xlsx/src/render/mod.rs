@@ -11,6 +11,7 @@ mod gridlines;
 mod headers;
 mod navigate;
 mod paint_encode;
+mod pivot;
 mod selection;
 mod selection_ops;
 mod viewport;
@@ -130,6 +131,7 @@ pub fn paint_grid_frame<I: StringIntern>(
     );
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
+    pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
 }
@@ -185,6 +187,7 @@ pub fn paint_grid_frame_host<I: StringIntern>(
     );
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
+    pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
 }

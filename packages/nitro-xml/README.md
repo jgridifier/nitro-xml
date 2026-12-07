@@ -612,6 +612,17 @@ sets the saved flags from code (`showFormulas` and `gridColorId` (an indexed col
 automatic) work the same way). The View tab also has Show Formulas, a per-sheet Gridline color,
 and zoom changes made from the ribbon or status bar are kept per sheet and saved as `zoomScale`.
 
+### Excel PivotTables (read-only)
+
+A PivotTable is shown the way Excel shows it: its stored cells painted in the pivot's built-in style
+(`PivotStyleLight1` to `PivotStyleDark28`: header band, subheadings, subtotals, grand totals, stripes),
+compact-form row labels indented by level, drawn field buttons on the header cells and expand/collapse
+boxes beside row items. The status bar names the PivotTable while the active cell is inside it. The
+pivot cannot be changed yet: typing, Delete, paste or Cut over it is refused with Excel's message
+("We can't change this part of the PivotTable.", a `nitro-error` with code `pivot_cell_read_only`), and
+the pivot parts are kept byte for byte on save. Refresh, filtering and drag-to-rearrange are not
+supported.
+
 ### Authenticated document URLs
 
 `loadUrl(url, { headers })` adds headers to every request; `headers` may be a function

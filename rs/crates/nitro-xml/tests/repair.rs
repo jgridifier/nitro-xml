@@ -193,6 +193,110 @@ fn xlsx_repairs() {
     assert!(got <= want, "{got} vs {want}");
 }
 
+fn zip_part(bytes: &[u8], name: &str) -> Option<String> {
+    let mut ar = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut e = ar.by_name(name).ok()?;
+    let mut s = String::new();
+    e.read_to_string(&mut s).unwrap();
+    Some(s)
+}
+
+/// Build a three-sheet workbook; sheet n holds the number n in A1, and a name is scoped to sheet 3.
+fn three_sheets() -> Vec<u8> {
+    let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default();
+    let mut put = |name: &str, body: String| {
+        out.start_file(name, opts).unwrap();
+        out.write_all(body.as_bytes()).unwrap();
+    };
+    let ws = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
+    put(
+        "[Content_Types].xml",
+        format!(
+            "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>{}</Types>",
+            (1..=3)
+                .map(|n| format!("<Override PartName=\"/xl/worksheets/sheet{n}.xml\" ContentType=\"{ws}\"/>"))
+                .collect::<String>()
+        ),
+    );
+    put(
+        "_rels/.rels",
+        format!("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"{rel}/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"),
+    );
+    put(
+        "xl/workbook.xml",
+        format!("<workbook xmlns=\"{ns}\" xmlns:r=\"{rel}\"><bookViews><workbookView activeTab=\"2\"/></bookViews><sheets><sheet name=\"One\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Two\" sheetId=\"2\" r:id=\"rId2\"/><sheet name=\"Three\" sheetId=\"3\" r:id=\"rId3\"/></sheets><definedNames><definedName name=\"Mine\" localSheetId=\"2\">Three!$A$1</definedName></definedNames></workbook>"),
+    );
+    put(
+        "xl/_rels/workbook.xml.rels",
+        format!(
+            "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">{}</Relationships>",
+            (1..=3)
+                .map(|n| format!("<Relationship Id=\"rId{n}\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet{n}.xml\"/>"))
+                .collect::<String>()
+        ),
+    );
+    for n in 1..=3 {
+        put(
+            &format!("xl/worksheets/sheet{n}.xml"),
+            format!("<worksheet xmlns=\"{ns}\"><sheetData><row r=\"1\"><c r=\"A1\"><v>{n}</v></c></row></sheetData></worksheet>"),
+        );
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn missing_sheet_keeps_every_sheet_index() {
+    // Catches: removing a sheet whose part is missing shifts the later sheets, so a name scoped to
+    // sheet 3 (localSheetId 2) and the active tab silently point at the wrong sheet.
+    let whole = three_sheets();
+    assert_eq!(xlsx_sheet(&whole, 2), Ok(1));
+    let broken = remove_part_from(&whole, "xl/worksheets/sheet2.xml");
+    repair::take_notes();
+    let fixed = repair::repair_package(&broken)
+        .unwrap()
+        .expect("a missing sheet part must be repaired");
+    let notes = repair::take_notes();
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.part.contains("sheet2.xml") && n.what == What::Defaulted),
+        "{}",
+        names(&notes)
+    );
+    let book = zip_part(&fixed, "xl/workbook.xml").unwrap();
+    assert_eq!(book.matches("<sheet ").count(), 3, "{book}");
+    assert!(book.contains("localSheetId=\"2\""), "{book}");
+    assert!(book.contains("activeTab=\"2\""), "{book}");
+    assert_eq!(xlsx_sheet(&fixed, 0), Ok(1));
+    assert_eq!(xlsx_sheet(&fixed, 1), Ok(0), "the placeholder is empty");
+    assert_eq!(xlsx_sheet(&fixed, 2), Ok(1), "sheet 3 keeps its data");
+    let third = zip_part(&fixed, "xl/worksheets/sheet3.xml").unwrap();
+    assert!(third.contains("<v>3</v>"), "{third}");
+    repair::take_notes();
+    assert!(repair::repair_package(&fixed).unwrap().is_none());
+}
+
+fn remove_part_from(bytes: &[u8], part: &str) -> Vec<u8> {
+    let mut ar = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default();
+    for i in 0..ar.len() {
+        let mut e = ar.by_index(i).unwrap();
+        let name = e.name().unwrap().into_owned();
+        if name == part {
+            continue;
+        }
+        let mut b = Vec::new();
+        e.read_to_end(&mut b).unwrap();
+        out.start_file(name, opts).unwrap();
+        out.write_all(&b).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
 #[test]
 fn docx_repairs() {
     let clean = docx(&fixture(D)).unwrap();
@@ -238,6 +342,31 @@ fn docx_repairs() {
 
     let no_image = remove_part(DI, "word/media/image1.png");
     repaired(docx, &no_image, "word/", What::Dropped);
+}
+
+#[test]
+fn oversized_part_with_unknown_entity_does_not_panic() {
+    // Catches: a part over the 1 MiB vetting limit reaches a parser that refuses it, and an
+    // `expect` on the parse result aborts the open instead of ignoring the part.
+    let pad = format!("<!--{}-->", "x".repeat(1_200_000));
+    for part in [
+        "word/styles.xml",
+        "word/theme/theme1.xml",
+        "word/settings.xml",
+    ] {
+        let bad = edit_part(DI, part, |s| {
+            let at = s.rfind("</").expect("a closing tag");
+            format!("{}<w:bogus>&nope;</w:bogus>{pad}{}", &s[..at], &s[at..])
+        });
+        repair::take_notes();
+        docx(&bad).unwrap_or_else(|e| panic!("{part} must not stop the open: {e}"));
+        let notes = repair::take_notes();
+        assert!(
+            notes.iter().any(|n| n.part == part),
+            "want a note for {part}, got:\n{}",
+            names(&notes)
+        );
+    }
 }
 
 #[test]

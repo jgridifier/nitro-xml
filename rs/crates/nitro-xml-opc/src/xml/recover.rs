@@ -15,12 +15,9 @@ use quick_xml::reader::{NsReader, Reader};
 use quick_xml::writer::Writer;
 use quick_xml::XmlVersion;
 
+use super::decode::{decode_entities, normalize_attribute_value};
 use super::parse::contains_dtd_or_entity;
-use super::{parse_xml_str, MAX_XML_DEPTH};
-
-/// Parts at most this long are also run through the real tree parser, so entity and depth
-/// errors count as damage (the scan alone cannot see them).
-const FULL_PARSE_BYTES: usize = 1 << 20;
+use super::MAX_XML_DEPTH;
 
 /// Namespace of `r:id`, `r:embed`, `r:link` and the other relationship-id attributes.
 pub const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -62,6 +59,10 @@ pub fn scan(xml: &str) -> Scan {
         let pos = usize::try_from(reader.buffer_position()).unwrap_or(xml.len());
         match event {
             Event::Start(e) => {
+                if let Some(bad) = bad_attribute_entity(&e) {
+                    out.error = Some(bad);
+                    break;
+                }
                 if root_closed {
                     out.error = Some("only one root element allowed".into());
                     break;
@@ -75,7 +76,11 @@ pub fn scan(xml: &str) -> Scan {
                     .push(String::from_utf8_lossy(e.name().as_ref()).into_owned());
                 out.good_end = pos;
             }
-            Event::Empty(_) => {
+            Event::Empty(e) => {
+                if let Some(bad) = bad_attribute_entity(&e) {
+                    out.error = Some(bad);
+                    break;
+                }
                 if out.open.is_empty() {
                     if root_closed {
                         out.error = Some("only one root element allowed".into());
@@ -104,6 +109,12 @@ pub fn scan(xml: &str) -> Scan {
                 }
             }
             Event::GeneralRef(_) | Event::CData(_) => {
+                if let Event::GeneralRef(r) = &event {
+                    if !known_entity(r.as_ref()) {
+                        out.error = Some("unknown or malformed entity".into());
+                        break;
+                    }
+                }
                 if out.open.is_empty() {
                     out.error = Some("content outside the root element".into());
                     break;
@@ -128,6 +139,93 @@ pub fn scan(xml: &str) -> Scan {
     out
 }
 
+/// The same verdict as `scan(xml).error.is_none()`, without recording the open elements (so no
+/// allocation per element). The healthy path of every open runs this once per part.
+fn reads_cleanly(xml: &str) -> bool {
+    let mut reader = Reader::from_str(xml);
+    let config = reader.config_mut();
+    config.trim_text(false);
+    config.check_end_names = true;
+    let mut depth = 0usize;
+    let mut saw_root = false;
+    let mut root_closed = false;
+    loop {
+        let Ok(event) = reader.read_event() else {
+            return false;
+        };
+        match event {
+            Event::Start(e) => {
+                if root_closed || depth >= MAX_XML_DEPTH || bad_attribute_entity(&e).is_some() {
+                    return false;
+                }
+                saw_root = true;
+                depth += 1;
+            }
+            Event::Empty(e) => {
+                if bad_attribute_entity(&e).is_some() {
+                    return false;
+                }
+                if depth == 0 {
+                    if root_closed {
+                        return false;
+                    }
+                    saw_root = true;
+                    root_closed = true;
+                }
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    root_closed = true;
+                }
+            }
+            Event::Text(t) => {
+                if depth == 0 && t.iter().any(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r')) {
+                    return false;
+                }
+            }
+            Event::GeneralRef(r) => {
+                if depth == 0 || !known_entity(r.as_ref()) {
+                    return false;
+                }
+            }
+            Event::CData(_) => {
+                if depth == 0 {
+                    return false;
+                }
+            }
+            Event::Eof => return depth == 0 && saw_root,
+            Event::Comment(_) | Event::PI(_) | Event::Decl(_) | Event::DocType(_) => {}
+        }
+    }
+}
+
+/// The body of an `&...;` reference (`amp`, `#x41`) is one the tree parser decodes.
+fn known_entity(body: &[u8]) -> bool {
+    if matches!(body, b"amp" | b"lt" | b"gt" | b"quot" | b"apos") {
+        return true;
+    }
+    let Ok(body) = std::str::from_utf8(body) else {
+        return false;
+    };
+    decode_entities(&format!("&{body};")).is_some()
+}
+
+/// An attribute value whose entity the tree parser would refuse, so a part with one is damaged.
+fn bad_attribute_entity(start: &BytesStart<'_>) -> Option<String> {
+    memchr::memchr(b'&', start.as_ref())?;
+    for attr in start.attributes() {
+        let Ok(attr) = attr else {
+            return Some("malformed attribute".into());
+        };
+        let raw = std::str::from_utf8(attr.value.as_ref()).ok()?;
+        if normalize_attribute_value(raw).is_none() {
+            return Some("unknown or malformed entity in attribute".into());
+        }
+    }
+    None
+}
+
 /// Why a part is not usable as it stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Damage {
@@ -137,22 +235,19 @@ pub struct Damage {
     pub hostile: bool,
 }
 
-/// Why a part is not usable as it stands, or `None` when it parses. Small parts take the real
-/// tree parser (one pass, so entity and depth errors count); large ones take the allocation-free
-/// scan plus the DTD check.
+/// Why a part is not usable as it stands, or `None` when it reads. One allocation-free pass (the
+/// scan, which also checks entities and depth) plus the DTD check: parsing the tree here would
+/// make every open parse every small part twice.
 pub fn damage_of(xml: &str) -> Option<Damage> {
     let xml = xml.strip_prefix('\u{feff}').unwrap_or(xml);
-    if xml.len() <= FULL_PARSE_BYTES {
-        return parse_xml_str(xml).err().map(|e| Damage {
-            hostile: matches!(e.kind(), "dtd" | "depth"),
-            reason: e.to_string(),
-        });
-    }
     if contains_dtd_or_entity(xml) {
         return Some(Damage {
             reason: "it declares a DTD or entity, which is not supported".into(),
             hostile: true,
         });
+    }
+    if reads_cleanly(xml) {
+        return None;
     }
     scan(xml).error.map(|reason| Damage {
         hostile: reason.contains("depth limit"),

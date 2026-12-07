@@ -125,6 +125,16 @@ async function untilNotice(page, label, ok = (n) => !!n, tag = 'nitro-xlsx') {
 	if (!ok(v)) throw new Error(`${label}: last seen ${JSON.stringify(v)}`);
 	return v;
 }
+/** Where keyboard focus is inside the element: the document surface (or its input proxy), the chrome, or nowhere. */
+const whereIsFocus = (tag) => {
+	const el = document.querySelector(tag);
+	const a = el.shadowRoot.activeElement;
+	if (!a) return 'nowhere';
+	return el._ch && el._ch.contains(a) ? 'chrome' : 'document';
+};
+/** After Dismiss, focus goes back to the document (grid, body caret or slide), as in Office's message bar. */
+const untilFocusInDocument = (page, tag) =>
+	pollUntil(page, whereIsFocus, tag, (v) => v === 'document', { timeout: 15_000, label: `${tag}: focus returns to the document` });
 const saveBytes = (page) => page.evaluate(async () => Array.from(await document.querySelector('nitro-xlsx').save()));
 const shot = async (page, name) => {
 	if (process.env.REPAIR_SHOTS) {
@@ -174,12 +184,13 @@ const CHECKS = [
 	},
 	{
 		id: 'repair.notice-is-dismissible',
-		// Catches: a notice that cannot be closed, or one that comes back on the next refresh.
+		// Catches: a notice that cannot be closed, one that comes back on the next refresh, or focus left on the removed button.
 		fn: async (page) => {
 			await page.evaluate(() => window.__load('./damaged.xlsx'));
 			await untilNotice(page, 'repair notice');
 			await page.locator(`${NOTICE} [data-a="repair-dismiss"]`).click();
 			await untilNotice(page, 'notice dismissed', (v) => v === null);
+			await untilFocusInDocument(page, 'nitro-xlsx');
 			// A zoom click refreshes the chrome: the dismissed notice must stay away.
 			await page.locator('[data-a="zoom-in"]').first().click();
 			for (let i = 0; i < 5; i++) await frame(page);
@@ -226,6 +237,9 @@ const CHECKS = [
 				if (!n.shown || n.text !== "This file was repaired. Some content couldn't be read.") return `${tag}: notice ${JSON.stringify(n)}`;
 				const events = await page.evaluate(() => window.__repaired);
 				if (events.length !== 1 || !events[0].notes.some((x) => x.part === part && x.what === 'truncated')) return `${tag}: events ${JSON.stringify(events)}`;
+				await page.locator(`${tag} ${NOTICE} [data-a="repair-dismiss"]`).click();
+				await untilNotice(page, `${tag} notice dismissed`, (v) => v === null, tag);
+				await untilFocusInDocument(page, tag);
 			}
 			return null;
 		},

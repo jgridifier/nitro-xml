@@ -1127,7 +1127,7 @@ fn parse_doc_settings(xml: Option<&str>) -> DocSettings {
             endnote_num_fmt: None,
         };
     }
-    let document = parse_xml_str(xml.unwrap()).expect("settings");
+    let document = crate::xml_util::parse_part(xml.unwrap_or_default(), "word/settings.xml");
     let root = &document.root;
     DocSettings {
         even_and_odd_headers: on_off_element(first_w(Some(root), "evenAndOddHeaders"))

@@ -21,7 +21,7 @@ boundary drains both after the open into diagnostics `warnings` (code `repaired`
 | Main document part unreadable or not XML (`xl/workbook.xml`, `word/document.xml`, `ppt/presentation.xml`), or the package's `officeDocument` relationship points nowhere | **Fatal.** Refused with a named error (`missing_part`, `parse`), as before. |
 | Main part cut off | **Recoverable.** The readable prefix opens, noted `truncated`. |
 | A worksheet, slide, styles, theme, master, layout, comments, header or footer, chart, picture, drawing, shared strings or metadata part that is cut off, garbled or missing | **Recoverable.** Prefix kept (`truncated`), or the part is dropped and the sheet or slide is shown empty (`dropped`). |
-| A relationship whose target part is missing | **Recoverable.** The relationship is removed, and so is every element that used it (`dropped`). |
+| A relationship whose target part is missing | **Recoverable.** The relationship is removed, and so is every element that used it (`dropped`). A missing worksheet or slide is the exception: an empty one takes its place (`defaulted`), so the sheet and slide positions stay as they were. |
 | An enumerated attribute with an invalid value | **Recoverable.** The attribute is removed so the default applies (`defaulted`). |
 | A DTD, entity declaration or nesting bomb | **Refused by the parser, as the hostile-file policy says.** In a main part or slide the open is refused with the named `dtd` or `depth` error. In an optional part the loader notes that it fell back to defaults, and saving drops the part. |
 | Zip safety limits (`part_too_large`, `compression_ratio`, ...) | **Never a repair.** The file is refused with the named code. |
@@ -78,7 +78,8 @@ package stays as it was) does not mark it dirty.
 
 - A damaged part that is never read (a sheet the user never opens) is found when something reads it, or by the one
   scan after the first late note. Opening and saving a file whose only damage sits in an unread sheet changes nothing.
-- XML parts above 1 MiB get the scan, which does not see unknown entity references; those fail in the loader's own
-  parse, which notes the fallback where it has a default.
-- Removing a worksheet's `sheet` element (only when its relationship is missing) shifts later sheet indexes; defined
-  names with `localSheetId` are not renumbered.
+- Every XML part gets one allocation-free scan on open (well-formedness, depth, entity references, DTD), not a second
+  tree parse. It does not see an unbound namespace prefix or a duplicate attribute; those fail in the loader's own
+  parse, which notes the fallback where it has a default (docx optional parts) and otherwise refuses the open.
+- A missing sheet or slide part is replaced by an empty one rather than removed, which is what keeps `localSheetId`,
+  `activeTab`, pivot caches and custom shows pointing at the right sheet or slide.

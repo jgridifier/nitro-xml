@@ -216,6 +216,24 @@ fn default_part(name: &str) -> Option<&'static str> {
     None
 }
 
+/// The empty part and content type for a missing sheet or slide target.
+fn placeholder_for(rel_type: &str, target: &str) -> Option<(&'static str, &'static str)> {
+    let empty = default_part(target)?;
+    if rel_type.ends_with("/worksheet") {
+        Some((
+            empty,
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml",
+        ))
+    } else if rel_type == relationship_types::SLIDE {
+        Some((
+            empty,
+            "application/vnd.openxmlformats-officedocument.presentationml.slide+xml",
+        ))
+    } else {
+        None
+    }
+}
+
 const EMPTY_WORKSHEET: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>";
 const EMPTY_SLIDE: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sld>";
 
@@ -457,6 +475,7 @@ pub fn repair_package(bytes: &[u8]) -> Result<Option<Vec<u8>>, RepairError> {
     // Pass 2: relationships whose target is missing or was dropped.
     let mut drop_ids: HashMap<String, HashSet<String>> = HashMap::new();
     let mut gone: HashSet<String> = HashSet::new();
+    let mut placeholders: HashMap<String, (&'static str, &'static str)> = HashMap::new();
     let rels_parts: Vec<String> = texts
         .keys()
         .filter(|k| k.ends_with(".rels"))
@@ -494,6 +513,20 @@ pub fn repair_package(bytes: &[u8]) -> Result<Option<Vec<u8>>, RepairError> {
             };
             if owner.is_empty() && rel.type_ == relationship_types::OFFICE_DOCUMENT {
                 return Err(RepairError::MainPartUnreadable(target));
+            }
+            // A sheet or slide that is missing is replaced by an empty one, as Office does, so the
+            // later sheets and slides keep their positions: defined-name sheet scopes, the active
+            // tab, custom shows and pivot caches all index by position.
+            if lacking == "is missing" && !removed.contains(&target) {
+                if let Some((empty, content_type)) = placeholder_for(&rel.type_, &target) {
+                    note(
+                        &target,
+                        What::Defaulted,
+                        "the part is missing; an empty one stands in so the rest keeps its place",
+                    );
+                    placeholders.insert(target, (empty, content_type));
+                    continue;
+                }
             }
             if !is_ignorable_rel(&rel.type_) {
                 let shown = if owner.is_empty() { "package" } else { &owner };
@@ -572,7 +605,7 @@ pub fn repair_package(bytes: &[u8]) -> Result<Option<Vec<u8>>, RepairError> {
         texts.insert(key, rewritten.text);
     }
 
-    if replaced.is_empty() && removed.is_empty() && gone.is_empty() {
+    if replaced.is_empty() && removed.is_empty() && gone.is_empty() && placeholders.is_empty() {
         return Ok(None);
     }
     let mut writer = PackageWriter::open(bytes).map_err(RepairError::Write)?;
@@ -582,6 +615,9 @@ pub fn repair_package(bytes: &[u8]) -> Result<Option<Vec<u8>>, RepairError> {
             .content_types_mut()
             .overrides
             .remove(&format!("/{key}"));
+    }
+    for (key, (empty, content_type)) in &placeholders {
+        writer.add_text(key, empty, Some(content_type));
     }
     for key in &replaced {
         if removed.contains(key) {

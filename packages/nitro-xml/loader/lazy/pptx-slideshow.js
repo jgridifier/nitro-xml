@@ -236,7 +236,7 @@ function debugNote(el, show, slide, notes) {
 /** Queue a slide change in order; the counter updates at once, the paint follows the worker. */
 function go(el, show, to, o = {}) {
   const next = Math.max(0, Math.min(show.count - 1, to));
-  if (next === show.at) return;
+  if (next === show.at || show.ending) return;
   const from = show.at;
   show.at = next;
   announce(show);
@@ -294,7 +294,7 @@ async function change(el, show, from, to, o) {
   show.fx = null;
   const m = await model(el, show, to);
   const reduced = reducedMotion(show);
-  const p = o.back ? null : plan(m.transition, reduced);
+  const p = o.back || show.ending ? null : plan(m.transition, reduced);
   let box = null;
   let old = null;
   if (p && p.dur > 0 && el._v) {
@@ -313,6 +313,7 @@ async function change(el, show, from, to, o) {
     if (box) box.remove();
     return;
   }
+  if (show.ending) return;
   mountBuilds(el, show, to, m, o);
   await frame();
   await frame();
@@ -415,6 +416,12 @@ function announceBlank(show, on) {
 
 function key(el, show, e) {
   if (shows.get(el) !== show) return;
+  if (show.ending) {
+    // The show is closing: its keys are spent, and the editor must not see them.
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    return;
+  }
   if (e.key === "Escape") {
     e.preventDefault();
     e.stopImmediatePropagation();
@@ -465,7 +472,12 @@ function key(el, show, e) {
 /** End the show; the editor stays on the slide that was showing. */
 export async function end(el) {
   const show = shows.get(el);
-  if (!show) return;
+  if (!show || show.ending) return;
+  // Slide changes already queued (a key just before Esc) land first, so the editor ends on the slide shown.
+  show.ending = true;
+  clearTimeout(show.timer);
+  if (show.tr) show.tr.finish();
+  await show.chain;
   shows.delete(el);
   show.off();
   show.ro && show.ro.disconnect();
@@ -490,7 +502,6 @@ export async function end(el) {
       fsError = x;
     }
   }
-  await show.chain;
   // Back to the editor paint: selection chrome and the 100% fit return, sized to the restored viewport.
   await el.shellAction("present", "0");
   const prev = show.prevFocus;

@@ -1070,10 +1070,15 @@ impl Handle {
         if op == "host-scroll" {
             let p: serde_json::Value =
                 serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            if let Some(x) = self.xlsx.as_mut() {
-                x.set_host_scroll(p["scrollLeft"].as_f64(), p["scrollTop"].as_f64());
-                process_frame(self);
-            }
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "host-scroll is for spreadsheets",
+                )));
+            };
+            x.set_host_scroll(p["scrollLeft"].as_f64(), p["scrollTop"].as_f64())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_shell_action", e)))?;
+            process_frame(self);
             return self.shell_action("host-position", "");
         }
         if matches!(

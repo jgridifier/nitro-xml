@@ -13,6 +13,7 @@ mod datetime;
 mod dist;
 mod engineering;
 mod eval;
+mod extra;
 mod financial;
 mod helpers;
 mod host;
@@ -57,6 +58,7 @@ fn registry() -> &'static HashMap<String, FunctionSpec> {
             .chain(financial::specs())
             .chain(engineering::specs())
             .chain(database::specs())
+            .chain(extra::specs())
         {
             map.insert(spec.name.to_ascii_uppercase(), spec);
         }

@@ -45,10 +45,11 @@ export async function open(el, { hostAction, showAlert, withBusy, focusGrid }) {
   dlg.innerHTML = `
     <h2 id="xg-sd-t">Sort</h2>
     <label><input type="checkbox" data-s="hdr" data-testid="sort-header" /> My data has headers</label>
-    <table><thead><tr><th scope="col">Level</th><th scope="col">Column</th><th scope="col">Order</th></tr></thead><tbody></tbody></table>
+    <table><thead><tr><th scope="col">Level</th><th scope="col">Column</th><th scope="col">Sort On</th><th scope="col">Order</th></tr></thead><tbody></tbody></table>
     <div class="bar" role="group" aria-label="Levels">
       <button type="button" data-s="add" data-testid="sort-add">Add Level</button>
       <button type="button" data-s="del" data-testid="sort-del">Delete Level</button>
+      <button type="button" data-s="copy" data-testid="sort-copy">Copy Level</button>
       <button type="button" data-s="up" aria-label="Move level up" data-testid="sort-up">Move Up</button>
       <button type="button" data-s="down" aria-label="Move level down" data-testid="sort-down">Move Down</button>
     </div>
@@ -83,6 +84,11 @@ export async function open(el, { hostAction, showAlert, withBusy, focusGrid }) {
       colSel.dataset.testid = `sort-col-${i}`;
       for (const c of data.columns) colSel.add(new Option(label(c), String(c.col), false, c.col === lv.col));
       colSel.addEventListener("change", () => (lv.col = Number(colSel.value)));
+      // The engine sorts by cell value only (no cell colour, font colour or icon), so that is the one choice.
+      const onSel = document.createElement("select");
+      onSel.setAttribute("aria-label", `Sort on, level ${i + 1}`);
+      onSel.dataset.testid = `sort-on-${i}`;
+      onSel.add(new Option("Cell Values", "value"));
       const ordSel = document.createElement("select");
       ordSel.setAttribute("aria-label", `Order, level ${i + 1}`);
       ordSel.dataset.testid = `sort-order-${i}`;
@@ -92,8 +98,10 @@ export async function open(el, { hostAction, showAlert, withBusy, focusGrid }) {
       const td1 = document.createElement("td");
       td1.append(colSel);
       const td2 = document.createElement("td");
-      td2.append(ordSel);
-      tr.append(th, td1, td2);
+      td2.append(onSel);
+      const td3 = document.createElement("td");
+      td3.append(ordSel);
+      tr.append(th, td1, td2, td3);
       body.append(tr);
     });
     dlg.querySelector('[data-s="del"]').disabled = levels.length < 2;
@@ -113,6 +121,12 @@ export async function open(el, { hostAction, showAlert, withBusy, focusGrid }) {
       const next = data.columns.find((c) => !used.has(c.col)) || data.columns[0];
       levels.push({ col: next.col, asc: true });
       at = levels.length - 1;
+      render();
+      dlg.querySelector(`[data-testid="sort-col-${at}"]`)?.focus();
+    } else if (k === "copy") {
+      // Excel copies the selected level just below it; the column then has to be changed before OK.
+      levels.splice(at + 1, 0, { ...levels[at] });
+      at += 1;
       render();
       dlg.querySelector(`[data-testid="sort-col-${at}"]`)?.focus();
     } else if (k === "del" && levels.length > 1) {
@@ -158,7 +172,14 @@ export async function open(el, { hostAction, showAlert, withBusy, focusGrid }) {
       }
     }
   });
-  dlg.addEventListener("keydown", (e) => e.stopPropagation());
+  dlg.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    // Enter accepts from anywhere but a button (which Enter presses) and the level radios.
+    if (e.key === "Enter" && !e.target.closest("button") && e.target.type !== "radio") {
+      e.preventDefault();
+      dlg.querySelector('[data-s="ok"]').click();
+    }
+  });
   dlg.showModal();
   dlg.querySelector(`[data-testid="sort-col-0"]`).focus();
   await done;

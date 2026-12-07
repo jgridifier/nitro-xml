@@ -1458,6 +1458,7 @@ impl XlsxState {
         bytes: &[u8],
         sheet_index: usize,
         col_id: Option<u32>,
+        any_row: bool,
     ) -> Result<Value, String> {
         if self.edit.is_none() {
             self.materialise_full(bytes)?;
@@ -1479,7 +1480,12 @@ impl XlsxState {
                 let Some(at) = active else {
                     return Ok(serde_json::json!({}));
                 };
-                match nitro_xml_xlsx::edit::filter::header_col_id(sheet, at.row, at.col) {
+                let found = if any_row {
+                    nitro_xml_xlsx::edit::filter::column_id_at(sheet, at.col)
+                } else {
+                    nitro_xml_xlsx::edit::filter::header_col_id(sheet, at.row, at.col)
+                };
+                match found {
                     Some(c) => c,
                     None => return Ok(serde_json::json!({})),
                 }

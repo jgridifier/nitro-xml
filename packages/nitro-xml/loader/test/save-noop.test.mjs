@@ -79,6 +79,7 @@ describe("noop save (worker dirty tracking)", () => {
       openDocument() {}
       documentFormat() { return "docx"; }
       setReadOnly() {}
+      holdRepair() {}
       loadEditorChrome() {}
       applyEdit() {}
       editorKey() {}

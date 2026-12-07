@@ -125,7 +125,7 @@ break;
 case "measure-results": {
 if (!handle) throw new Error("no document");
 // Drop replies for older takes.
-if (msg.gen === undefined || msg.gen === (self._measureGen | 0)) handle.setMeasureResults(msg.widths);
+handle.setMeasureResults(msg.widths, msg.gen);
 self.postMessage({type:"measure-acked",count:msg.widths.length});
 break;
 }
@@ -137,7 +137,7 @@ break;
 }
 case "layout-results": {
 if (!handle) throw new Error("no document");
-if (msg.gen === undefined || msg.gen === (self._layoutGen | 0)) handle.setLayoutResults(msg.values);
+handle.setLayoutResults(msg.values, msg.gen);
 self.postMessage({type:"layout-acked",count:msg.values.length});
 break;
 }

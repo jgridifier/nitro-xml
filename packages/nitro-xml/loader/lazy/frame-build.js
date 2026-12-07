@@ -79,6 +79,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   // only adds a dead worker round-trip on every novel cell string. Drop pending
   // so the queue does not grow; a later take-frame can re-request on scroll/resize.
   let measureReqs = null;
+  let measureGen = 0;
   let measureCount = 0;
   const frameType = extra.type || "frame";
   const skipXlsxMutMeasures =
@@ -87,7 +88,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
     handle.documentFormat() === "xlsx";
   if ((handle.measureCount | 0) > 0) {
     const t = handle.takeMeasureReqs();
-    workerSelf._measureGen = (workerSelf._measureGen | 0) + 1;
+    measureGen = t[3];
     if (!skipXlsxMutMeasures) {
       measureReqs = { fonts: t[0], sizes: t[1], texts: t[2] };
       measureCount = measureReqs.fonts.length;
@@ -114,11 +115,12 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   let sent = workerSelf._strsSent;
   let layoutReqs = null;
   let layoutCount = 0;
+  let layoutGen = 0;
   if ((handle.layoutCount | 0) > 0) {
     const taken = handle.takeLayoutReqs();
     layoutReqs = { nodes: taken[0], kinds: taken[1], props: taken[2] };
     layoutCount = layoutReqs.nodes.length;
-    workerSelf._layoutGen = (workerSelf._layoutGen | 0) + 1;
+    layoutGen = taken[3];
     for (let i = 0; i < layoutCount; i++) {
       const p = layoutReqs.props[i];
       if (p && known[p] === undefined) {
@@ -164,12 +166,13 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
       commands,
       measureReqs,
       measureCount,
-      measureGen: workerSelf._measureGen | 0,
+      measureGen,
       outlineReqs,
       outlineCount,
+      outlineGen: outlineReqs ? outlineReqs.gen : 0,
       layoutReqs,
       layoutCount,
-      layoutGen: workerSelf._layoutGen | 0,
+      layoutGen,
       strings,
       sb: sent,
       t: handle.t !== false,

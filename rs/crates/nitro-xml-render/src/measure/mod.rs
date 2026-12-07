@@ -383,6 +383,11 @@ impl LayoutReadBatch {
     }
 
     pub fn set_results(&mut self, values: &[f64]) -> Result<(), LayoutReadError> {
+        // A reply for a batch nobody awaits any more (answered already, or a late reply that overlapped
+        // another tick) is stale: ignore it, as the measure and outline batches do.
+        if self.awaiting == 0 {
+            return Ok(());
+        }
         let expected = self.awaiting * LAYOUT_RESULT_LANES;
         if values.len() != expected {
             return Err(LayoutReadError {
@@ -474,6 +479,20 @@ mod tests {
         assert!(m.set_results(&[1.0, 2.0, 3.0]).is_ok());
         assert_eq!(m.awaiting(), 0);
         assert_eq!(m.widths, vec![3.5]);
+    }
+
+    #[test]
+    fn layout_read_ignores_stale_results_when_idle() {
+        // Catches: a layout reply landing after its batch was answered (overlapping ticks) failed with
+        // "expected 0 layout values, got 28", rejecting the Presenter View next-slide render at random.
+        let mut b = LayoutReadBatch::new();
+        b.push(7, LayoutReadKind::ScrollHeight, 0);
+        let _ = b.take_requests();
+        let ok = [10.0, 0.0, 0.0, 0.0];
+        assert!(b.set_results(&ok).is_ok());
+        assert!(b.set_results(&[1.0; 28]).is_ok());
+        assert_eq!(b.awaiting(), 0);
+        assert_eq!(b.values, ok);
     }
 
     #[test]

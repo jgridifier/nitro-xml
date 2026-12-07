@@ -207,6 +207,17 @@ impl XlsxState {
         Ok(out.to_string())
     }
 
+    /// Build the calculation engine for about `budget`: -1 when there is nothing left to build, -2
+    /// when that is so and edits taken during the build were just calculated, else the percent done. Does nothing before the edit session exists.
+    pub fn warm_calc(&mut self, budget: std::time::Duration) -> i32 {
+        use nitro_xml_xlsx::editor::WarmProgress;
+        match self.edit.as_mut().map(|edit| edit.warm_calc(budget)) {
+            Some(WarmProgress::Working(percent)) => i32::from(percent),
+            Some(WarmProgress::Ready) | None => -1,
+            Some(WarmProgress::Applied) => -2,
+        }
+    }
+
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
             return Ok(());
@@ -567,9 +578,9 @@ impl XlsxState {
         nitro_xml_xlsx::editor::formula_bar_html(&view)
     }
 
-    pub fn save_bytes(&self, original: &[u8]) -> Result<Vec<u8>, String> {
-        match &self.edit {
-            Some(edit) => edit.save(original),
+    pub fn save_bytes(&mut self, original: &[u8]) -> Result<Vec<u8>, String> {
+        match &mut self.edit {
+            Some(edit) => edit.save_settled(original),
             None => Ok(original.to_vec()),
         }
     }

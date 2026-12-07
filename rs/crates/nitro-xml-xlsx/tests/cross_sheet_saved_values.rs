@@ -30,6 +30,11 @@ fn sheet(rows: &[String]) -> String {
 /// Five sheets as Excel would save them. `cached: false` drops every formula's `<v>`, so opening
 /// the workbook calculates it in full: the reference the saved cached values must equal.
 fn workbook(a1: &str, cached: bool) -> Vec<u8> {
+    workbook_with(a1, cached, 0)
+}
+
+/// [`workbook`] with `filler` plain numbers on the Names sheet, to make the engine build long.
+fn workbook_with(a1: &str, cached: bool, filler: u32) -> Vec<u8> {
     let c = |r: &str, f: &str, v: &str, t: &str| {
         if cached {
             cell(r, f, v, t)
@@ -72,7 +77,11 @@ fn workbook(a1: &str, cached: bool) -> Vec<u8> {
         c("A1", &fx("Sheet1!A1*0"), "0", ""),
         c("B1", &fx("Sheet1!A1-Sheet1!A1"), "0", ""),
     ]);
-    let names = sheet(&[c("A1", &fx("Rate*3"), "6", "")]);
+    let mut names_cells = vec![c("A1", &fx("Rate*3"), "6", "")];
+    names_cells.extend(
+        (0..filler).map(|i| format!("</row><row r=\"{0}\"><c r=\"Z{0}\"><v>1</v></c>", i + 2)),
+    );
+    let names = sheet(&names_cells);
     let ct = "application/vnd.openxmlformats-officedocument.spreadsheetml";
     let overrides: String = (1..=5)
         .map(|i| format!("<Override PartName=\"/xl/worksheets/sheet{i}.xml\" ContentType=\"{ct}.worksheet+xml\"/>"))
@@ -310,4 +319,23 @@ fn a_spill_that_changes_shape_is_rendered_and_matches_a_full_recalculation() {
     assert!(after.contains("<c r=\"C10\"><v>6</v></c>"));
     assert_eq!(values(&saved), full_recalc(&saved));
     assert_eq!(values(&saved), host_values(session.host()));
+}
+
+#[test]
+fn a_save_before_the_idle_build_finishes_patches_untouched_sheets() {
+    // Catches: dependents calculated by the deferred path (edits taken during the idle build, flushed
+    // by `save_settled`) not being recorded for the save, so untouched sheets kept old cached values.
+    // Enough filler cells that a zero-budget slice cannot finish the build.
+    let original = workbook_with("2", true, 5000);
+    let mut s = EditorSession::open(&original).unwrap();
+    let _ = s.warm_calc(std::time::Duration::ZERO);
+    s.apply_raw(
+        "setCellInput",
+        json!({ "sheet": 0, "row": 0, "col": 0, "text": "7" }),
+    )
+    .unwrap();
+    assert!(s.calc_pending(), "the edit must be taken during the build");
+    let saved = s.save_settled(&original).unwrap();
+    assert_eq!(values(&saved), full_recalc(&saved));
+    assert!(part(&saved, "xl/worksheets/sheet3.xml").contains("<v>29</v>"));
 }

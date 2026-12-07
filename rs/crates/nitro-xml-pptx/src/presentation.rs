@@ -382,6 +382,8 @@ pub struct Slide {
     pub layout_path: Option<String>,
     pub master_path: Option<String>,
     pub show_master_shapes: Option<bool>,
+    /// `p:sld/@show="0"`: the slide is hidden from the show and from the default print.
+    pub hidden: bool,
     pub has_notes: bool,
     /// Speaker-notes body text (`slide.notes`). Empty notes stay `None`.
     pub notes_text: Option<String>,
@@ -1001,6 +1003,7 @@ impl<'a> Presentation<'a> {
         nitro_xml_opc::opc::repair::note_invalid_enums(&path, &doc.root);
         let sld = part_root(&doc.root, "sld").ok_or_else(|| missing_part("p:sld"))?;
         let show_master_shapes = attr(sld, "showMasterSp").map(parse_bool_attr_val);
+        let hidden = attr(sld, "show").map(parse_bool_attr_val) == Some(false);
         let layout_path = self.find_layout_for_slide(&path)?;
         if let Some(ref lp) = layout_path {
             if !self.layout_xml.contains_key(lp) {
@@ -1089,6 +1092,7 @@ impl<'a> Presentation<'a> {
             layout_path,
             master_path,
             show_master_shapes,
+            hidden,
             has_notes,
             notes_text,
             show: crate::slide_show::parse_slide_show(sld),

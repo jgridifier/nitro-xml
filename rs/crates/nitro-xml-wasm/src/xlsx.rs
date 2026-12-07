@@ -121,6 +121,8 @@ pub struct XlsxState {
     pub(crate) pending_validation: Option<crate::xlsx_edit::PendingValidation>,
     /// The user accepted a Warning/Information alert: the next commit skips the check.
     pub(crate) validation_allow: bool,
+    /// Print pass: the plan of the active sheet and the page being painted in place of the grid view.
+    print: Option<(nitro_xml_xlsx::print::PrintPlan, Option<usize>)>,
 }
 
 impl XlsxState {
@@ -176,6 +178,7 @@ impl XlsxState {
                 last_font_color: "FF0000".to_string(),
                 pending_validation: None,
                 validation_allow: false,
+                print: None,
             },
             warnings,
         ))
@@ -527,6 +530,45 @@ impl XlsxState {
         }
     }
 
+    /// Plan the active sheet's printout and keep the plan for [`Self::print_page`]. Parses the whole
+    /// sheet: the viewer's first view holds only the rows near the screen.
+    pub fn print_plan(&mut self, bytes: &[u8]) -> Result<Value, nitro_xml_xlsx::print::PrintError> {
+        self.materialise_full(bytes)
+            .map_err(|message| nitro_xml_xlsx::print::PrintError {
+                code: "open_failed",
+                message,
+            })?;
+        let active = self.active;
+        let sheet = self
+            .sheet_ref(active)
+            .ok_or_else(|| nitro_xml_xlsx::print::PrintError {
+                code: "print_empty",
+                message: "the active sheet is not loaded".into(),
+            })?;
+        let plan = nitro_xml_xlsx::print::plan_sheet(bytes, &self.workbook, active, sheet)?;
+        let json = plan.to_json(&sheet.name);
+        self.print = Some((plan, None));
+        Ok(json)
+    }
+
+    /// Paint page `index` of the plan in place of the grid view; `None` goes back to the view.
+    pub fn print_page(&mut self, index: Option<usize>) -> Result<(), String> {
+        let Some((plan, page)) = self.print.as_mut() else {
+            return Err("host-print-plan has not run".into());
+        };
+        if let Some(i) = index {
+            if i >= plan.pages.len() {
+                return Err(format!("print page {i} of {}", plan.pages.len()));
+            }
+        }
+        *page = index;
+        Ok(())
+    }
+
+    pub fn print_end(&mut self) {
+        self.print = None;
+    }
+
     pub fn paint(
         &mut self,
         bytes: &[u8],
@@ -534,6 +576,29 @@ impl XlsxState {
         commands: &mut nitro_xml_render::CommandBuffer,
         measures: &mut nitro_xml_render::MeasureBatch,
     ) {
+        if let Some((plan, Some(page))) = &self.print {
+            let active = self.active;
+            if let Some(sheet) = self.sheet_ref(active) {
+                let all = if self.grid_in_host {
+                    AllSheetsRef::Dense(&self.edit.as_ref().expect("grid_in_host").host().sheets)
+                } else {
+                    AllSheetsRef::Sparse(&self.sheets)
+                };
+                let mut intern = |s: &str| strings.intern(s);
+                nitro_xml_xlsx::render::paint_print_page(
+                    commands,
+                    &mut intern,
+                    measures,
+                    &self.workbook,
+                    sheet,
+                    active,
+                    all,
+                    &plan.setup,
+                    &plan.pages[*page],
+                );
+                return;
+            }
+        }
         if self.lazy.is_some() {
             // Inert lazy while editing: paint uses the edit-synced grid + cell_pos without
             // re-stream/replace (cells_1m edit-tick outliers).

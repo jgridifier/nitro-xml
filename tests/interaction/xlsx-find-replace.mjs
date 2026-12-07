@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { openDemo, inEl, pollUntil } from './lib.mjs';
+import { openDemo, inEl, pollUntil, trackErrors, findDiag } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const T = 15_000;
@@ -316,11 +316,13 @@ export async function runXlsxFindReplaceChecks(browserNames) {
 					const page = await context.newPage();
 					let msg;
 					try {
+						await trackErrors(page);
 						await openDemo(page, server.url, 'xlsx');
 						msg = await c.fn(page, server);
 					} catch (e) {
 						msg = `error: ${String(e.message || e).split('\n').slice(0, 3).join(' | ')}`;
 					}
+					if (msg) msg += ` | diag ${await findDiag(page, 'xlsx')}`;
 					rows.push({ case: `${c.id}@${name}`, ok: !msg, detail: msg || '' });
 					await context.close();
 				}

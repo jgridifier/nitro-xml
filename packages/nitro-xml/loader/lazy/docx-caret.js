@@ -490,21 +490,9 @@ export function attach(el) {
   const selectWord = async (hit) => {
     const { list, total } = shownIndex(hit.bid);
     const text = list.map((e) => spanText(e.s)).join("");
-    const cps = Array.from(text);
-    const pos = Math.min(hit.shown, cps.length);
-    const isW = (ch) => /\w/.test(ch);
-    let start = pos, end = pos;
-    // extend backward then forward over the word class at the cursor
-    const ch = pos < cps.length ? cps[pos] : (pos > 0 ? cps[pos - 1] : "");
-    const inWord = isW(ch);
-    if (inWord || (pos > 0 && isW(cps[pos - 1]))) {
-      let s = pos > 0 && isW(cps[pos - 1]) ? pos - 1 : pos;
-      while (s > 0 && isW(cps[s - 1])) s--;
-      start = s;
-      end = pos > 0 && isW(cps[pos - 1]) ? pos : pos;
-      while (end < cps.length && isW(cps[end])) end++;
-    }
-    if (start === end && start < cps.length) end = start + 1;
+    const pos = Math.min(hit.shown, Array.from(text).length);
+    // The engine's word rules (UAX #29, the same list Ctrl+Arrow walks), trailing spaces left out.
+    const { w: [start, end] } = await el.shellAction("docx-word-at", JSON.stringify({ text, at: pos }));
     return selectSpan(hit.bid, start, end, total);
   };
 

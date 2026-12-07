@@ -95,24 +95,70 @@ fn classify(segment: &str) -> Class {
     }
 }
 
-/// Byte offsets where a word begins: every letter/digit segment, the first segment of a punctuation
-/// run, and a leading run of spaces.
-fn word_starts(text: &str) -> Vec<usize> {
-    let mut starts = Vec::new();
-    let mut prev: Option<Class> = None;
+/// The caret-stop units of `text` as `(start, end, class)`: each letter/digit segment, each run of
+/// punctuation, each run of spaces. Ctrl+Arrow stops and double-click both read this one list.
+fn runs(text: &str) -> Vec<(usize, usize, Class)> {
+    let mut out: Vec<(usize, usize, Class)> = Vec::new();
     for (i, segment) in text.split_word_bound_indices() {
         let class = classify(segment);
-        let starts_word = match class {
-            Class::Word => true,
-            Class::Punct => prev != Some(Class::Punct),
-            Class::Space => prev.is_none(),
-        };
-        if starts_word {
-            starts.push(i);
+        let end = i + segment.len();
+        match out.last_mut() {
+            Some(last) if class != Class::Word && last.2 == class => last.1 = end,
+            _ => out.push((i, end, class)),
         }
-        prev = Some(class);
     }
-    starts
+    out
+}
+
+/// Byte offsets where a word begins: every run except spaces after the first run (they trail the
+/// word before them).
+fn word_starts(text: &str) -> Vec<usize> {
+    runs(text)
+        .into_iter()
+        .enumerate()
+        .filter(|&(n, (_, _, class))| class != Class::Space || n == 0)
+        .map(|(_, (start, _, _))| start)
+        .collect()
+}
+
+/// Double-click: the word (without its trailing spaces) around code point `at`, as code point
+/// offsets. `at` is a boundary between two characters, so the run on either side may be meant: a
+/// word wins over punctuation, punctuation over spaces, and the run after `at` wins a tie.
+pub(crate) fn word_range(text: &str, at: usize) -> (usize, usize) {
+    let to_byte = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    let runs = runs(text);
+    let run_at = |byte: usize| runs.iter().find(|&&(s, e, _)| s <= byte && byte < e);
+    let after = run_at(to_byte(at));
+    let before = at.checked_sub(1).and_then(|p| run_at(to_byte(p)));
+    let rank = |class: Class| match class {
+        Class::Word => 0,
+        Class::Punct => 1,
+        Class::Space => 2,
+    };
+    let hit = match (after, before) {
+        (Some(a), Some(b)) => Some(if rank(b.2) < rank(a.2) { b } else { a }),
+        (a, b) => a.or(b),
+    };
+    let Some(&(s, e, _)) = hit else {
+        return (0, 0);
+    };
+    (text[..s].chars().count(), text[..e].chars().count())
+}
+
+/// The `docx-word-at` shell op: `{"text": "...", "at": <code points>}` in, `{"w": [start, end]}` out.
+pub(crate) fn word_at_json(arg: &str) -> Result<String, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(arg).map_err(|e| format!("docx-word-at: {e}"))?;
+    let text = v
+        .get("text")
+        .and_then(|t| t.as_str())
+        .ok_or("docx-word-at: text must be a string")?;
+    let at = v
+        .get("at")
+        .and_then(|t| t.as_u64())
+        .ok_or("docx-word-at: at must be a non-negative integer")? as usize;
+    let (start, end) = word_range(text, at);
+    Ok(serde_json::json!({ "w": [start, end] }).to_string())
 }
 
 #[cfg(test)]
@@ -189,5 +235,29 @@ mod tests {
         // Original / All Markup shows the struck text, so it is walked like any other.
         let all = VisibleText::new([("keep ", false), ("gone words ", false), ("next", false)]);
         assert_eq!(rights(&all), vec![5, 10, 16, 20]);
+    }
+
+    #[test]
+    fn catches_double_click_and_ctrl_arrow_disagreeing_on_a_word() {
+        // Catches: double-click using an ASCII `\w` class, so "café" / "Straße" / Cyrillic words
+        // were cut short, or taking the trailing spaces Ctrl+Arrow keeps with the word.
+        let text = "café, naïve Привет  don't ok!? 日本";
+        let v = visible(text);
+        let chars: Vec<char> = text.chars().collect();
+        for (at, c) in chars.iter().enumerate() {
+            let (s, e) = word_range(text, at);
+            let byte = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+            let picked: String = chars[s..e].iter().collect();
+            assert!(s <= at && at <= e, "{c:?} at {at} outside {s}..{e}");
+            if !c.is_whitespace() {
+                assert_eq!(picked, picked.trim_end(), "no trailing spaces at {at}");
+                // Ctrl+Left lands on the picked word's start and Ctrl+Right past it on the next.
+                assert_eq!(v.left(byte(e)), Some(byte(s)), "word {picked:?}");
+            }
+        }
+        assert_eq!(word_range(text, 2), (0, 4));
+        assert_eq!(word_range("a, b", 2), (1, 2));
+        assert_eq!(word_range("a, b", 1), (0, 1), "a word wins at a boundary");
+        assert_eq!(word_range("Straße x", 3), (0, 6));
     }
 }

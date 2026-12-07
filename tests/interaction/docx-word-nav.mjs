@@ -4,7 +4,8 @@
  * Run: node tests/interaction/docx-word-nav.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  *
  * Catches: Ctrl+Arrow doing nothing in the docx editor (screen-reader audit, #557); Ctrl+Right stopping at the end of a word
- * instead of the start of the next; Ctrl+Shift+Left not extending the selection; Ctrl+Up / Down not landing on paragraph starts.
+ * instead of the start of the next; Ctrl+Shift+Left not extending the selection; Ctrl+Up / Down not landing on paragraph starts;
+ * double-click cutting "café" or a Cyrillic word short (ASCII-only `\\w`), or disagreeing with Ctrl+Arrow about where a word ends.
  * Fixture paragraph 1 is "Page 1 seed=4": word starts at 0, 5, 7, 11 ("="), 12 ("4").
  */
 import { createServer } from 'node:http';
@@ -122,6 +123,64 @@ try {
 	check(next && next[0] !== first && next[1] === 0, `Ctrl+Down should land at the start of the next paragraph, got ${JSON.stringify(next)}`);
 	await pressTo('Control+ArrowUp', 0, first);
 	check((await selection()) === '', `Ctrl+Up should collapse the selection, got ${JSON.stringify(await selection())}`);
+
+	// Double-click uses the same word rules as Ctrl+Arrow (Unicode letters, punctuation runs, no trailing spaces).
+	await page.mouse.click(pt.x, pt.y);
+	await page.keyboard.press('Home');
+	await until(caret, (c) => c && c[1] === 0);
+	const typed = "café, Привет don't!? ";
+	// One character at a time, each waited for, so the typing queue cannot reorder them.
+	const firstLine = () => page.evaluate(() => (document.querySelector('nitro-docx').shadowRoot.querySelector('.dve-print-line')?.textContent || '').replace(/\u00a0/g, ' '));
+	let done = '';
+	for (const ch of typed) {
+		await page.keyboard.type(ch);
+		done += ch;
+		const t = await until(firstLine, (t) => t.startsWith(done));
+		check(t.startsWith(done), `typed ${JSON.stringify(done)}, the line reads ${JSON.stringify(t)}`);
+	}
+	/** Centre of the character `index` of the first rendered text span containing `needle`. */
+	const charPoint = (needle, index, frac = 0.5) => page.evaluate(([n, i, f]) => {
+		for (const span of document.querySelector('nitro-docx').shadowRoot.querySelectorAll('.dve-print-line > span')) {
+			const at = (span.textContent || '').indexOf(n);
+			if (at < 0 || !span.firstChild) continue;
+			const range = document.createRange();
+			range.setStart(span.firstChild, at + i);
+			range.setEnd(span.firstChild, at + i + 1);
+			const r = range.getBoundingClientRect();
+			return { x: r.x + r.width * f, y: r.y + r.height / 2 };
+		}
+		return null;
+	}, [needle, index, frac]);
+	const dbl = async (needle, index, expected, frac) => {
+		const p = await charPoint(needle, index, frac);
+		check(p !== null, `no "${needle}" on the first line`);
+		if (!p) return;
+		await page.mouse.dblclick(p.x, p.y);
+		const got = await until(selection, (t) => t === expected);
+		check(got === expected, `double-click on char ${index} of "${needle}" should select ${JSON.stringify(expected)}, got ${JSON.stringify(got)}`);
+	};
+	await dbl('café', 3, 'café');
+	await dbl('Привет', 2, 'Привет');
+	await dbl("don't", 4, "don't");
+	await dbl('!?', 1, '!?', 0.7);
+	await dbl('café,', 4, ',', 0.7);
+	// For a few words: double-click == click mid-word, Ctrl+Left, Ctrl+Shift+Right, minus the trailing spaces.
+	for (const [needle, index] of [['café', 2], ['Привет', 3], ["don't", 2]]) {
+		const p = await charPoint(needle, index);
+		await page.mouse.dblclick(p.x, p.y);
+		const viaDouble = await until(selection, (t) => t.length > 0);
+		// Click elsewhere first so the next click is not counted as part of a triple-click.
+		await page.mouse.click(pt.x + 600, pt.y + 60);
+		await until(selection, (t) => t === '');
+		await page.mouse.click(p.x, p.y);
+		await until(caret, (c) => c && c[1] > 0);
+		const before = await caret();
+		await page.keyboard.press('Control+ArrowLeft');
+		await until(caret, (c) => c && c[1] < before[1]);
+		await page.keyboard.press('Control+Shift+ArrowRight');
+		const viaKeys = await until(selection, (t) => t.length > 0);
+		check(viaDouble === viaKeys.trimEnd(), `double-click ${JSON.stringify(viaDouble)} should equal Ctrl+Left, Ctrl+Shift+Right ${JSON.stringify(viaKeys)} without trailing spaces`);
+	}
 } finally {
 	await browser.close();
 	server.close();

@@ -1124,6 +1124,10 @@ impl Handle {
         if op == "docx-caret" {
             return self.docx_caret(arg);
         }
+        if op == "docx-word-at" {
+            return crate::docx_word_nav::word_at_json(arg)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)));
+        }
         if op == "docx-sel-delete" {
             return self.docx_sel_delete(arg);
         }

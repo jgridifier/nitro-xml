@@ -1131,10 +1131,21 @@ impl Handle {
             let Some(x) = self.xlsx.as_mut() else {
                 return Ok("{}".into());
             };
-            return x
-                .sort_dialog()
-                .map(|v| v.to_string())
-                .map_err(|e| JsValue::from(OoxmlError::with_code("sort_failed", e)));
+            return x.sort_dialog().map(|v| v.to_string()).map_err(|e| {
+                JsValue::from(OoxmlError::with_code(
+                    "sort_failed",
+                    plain_pivot_message(e.to_string()),
+                ))
+            });
+        }
+        if op == "xlsx-pivots" {
+            // Test-only (visual parity harness): paint pivots as plain cached cells, like the oracle.
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            x.hide_pivots = arg == "hide";
+            process_frame(self);
+            return self.shell_action("ui", "");
         }
         if op == "view-filter" {
             // Filtering in a read-only viewer: shown, never saved, never dirty.
@@ -1153,8 +1164,12 @@ impl Handle {
                     "filtering reads spreadsheets only",
                 )));
             };
-            x.view_filter(&bytes, &spec)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("filter_failed", e)))?;
+            x.view_filter(&bytes, &spec).map_err(|e| {
+                JsValue::from(OoxmlError::with_code(
+                    "filter_failed",
+                    plain_pivot_message(e.to_string()),
+                ))
+            })?;
             process_frame(self);
             return self.shell_action("ui", "");
         }
@@ -1988,9 +2003,20 @@ impl Handle {
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-        let effect = xlsx
-            .editor_key(key, shift, ctrl, meta, alt, mac)
-            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        let effect = match xlsx.editor_key(key, shift, ctrl, meta, alt, mac) {
+            Ok(effect) => effect,
+            // Typing into a PivotTable: nothing changed; say why in the result, like Format Painter does.
+            Err(e) => match pivot_refusal(&e) {
+                Some((code, message)) => {
+                    let mut payload: serde_json::Value =
+                        serde_json::from_str(&editor_key_json(EditorKeyEffect::Ignored, None))
+                            .unwrap_or(serde_json::json!({}));
+                    payload["pe"] = serde_json::json!({ "code": code, "message": message });
+                    return Ok(payload.to_string());
+                }
+                None => return Err(JsValue::from(OoxmlError::with_code("edit_failed", e))),
+            },
+        };
         if !matches!(effect, EditorKeyEffect::Ignored) {
             if let Some(sel) = self.xlsx.as_ref().and_then(|x| x.selection_ref_now()) {
                 self.shell.selection_ref = sel;
@@ -2021,6 +2047,7 @@ fn xlsx_edit_error(e: String) -> JsValue {
     let refusal = nitro_xml_xlsx::edit::chart::CHART_REFUSAL_CODES
         .iter()
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some((*code, e[at + code.len() + 2..].to_owned()))
@@ -2042,6 +2069,25 @@ fn painter_refusal(e: &str) -> Option<(String, String)> {
             let at = e.find(&format!("{code}: "))?;
             Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
         })
+}
+
+/// A refusal for typing into a PivotTable cell (`pivot_cell_read_only: We can't change this part of
+/// the PivotTable.`, possibly wrapped by the history's `rolled back ...: `) as `(code, message)`. It is
+/// an answer, not a failure: it travels in the key's or command's result (`pe`), so it cannot reject
+/// whatever else the worker has in flight.
+fn pivot_refusal(e: &str) -> Option<(String, String)> {
+    nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES
+        .iter()
+        .find_map(|code| {
+            let at = e.find(&format!("{code}: "))?;
+            Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
+        })
+}
+
+/// A PivotTable refusal's message without its code and history wrapper, so the alert reads as Excel's
+/// own wording; any other message is returned unchanged.
+fn plain_pivot_message(e: String) -> String {
+    pivot_refusal(&e).map_or(e, |(_, message)| message)
 }
 
 /// A docx edit error for the loader: a table refusal (`table_merge_ambiguous: ...`) carries its own
@@ -2417,8 +2463,16 @@ impl Handle {
             match op {
                 "formula-cancel" => xlsx.formula_cancel(),
                 "formula-commit" => {
-                    xlsx.formula_commit()
-                        .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+                    if let Err(e) = xlsx.formula_commit() {
+                        let Some((code, message)) = pivot_refusal(&e) else {
+                            return Err(JsValue::from(OoxmlError::with_code("edit_failed", e)));
+                        };
+                        let mut payload: serde_json::Value =
+                            serde_json::from_str(&self.chrome_payload(false))
+                                .unwrap_or(serde_json::json!({}));
+                        payload["pe"] = serde_json::json!({ "code": code, "message": message });
+                        return Ok(payload.to_string());
+                    }
                 }
                 "formula-fx" => {
                     xlsx.formula_fx()
@@ -3009,7 +3063,7 @@ impl Handle {
                     Err(e) if id.starts_with("cells.") => {
                         return Err(JsValue::from(OoxmlError::with_code(
                             "cells_failed",
-                            e.to_string(),
+                            plain_pivot_message(e.to_string()),
                         )));
                     }
                     // Insert Chart on a range with nothing to chart: the refusal's code reaches the host.
@@ -3028,7 +3082,8 @@ impl Handle {
                             None => return Err(xlsx_edit_error(e)),
                         }
                     }
-                    Err(_) => {}
+                    // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
+                    Err(e) => refusal = pivot_refusal(&e.to_string()),
                 }
             } else if self.pptx.is_some() || self.docx.is_some() {
                 match self.dispatch_office_command(id)? {

@@ -172,6 +172,7 @@ pub fn parse_worksheet(
     let mut conditional_formats =
         read_conditional_formats(&cf_blocks, &ctx.dxfs, ctx.palette.as_deref(), &mut warn);
     crate::cf::link_data_bar_extensions(&mut conditional_formats, &ext_lst);
+    let pivot_tables = crate::pivot::read_pivot_tables(pkg, part_name, &mut warn);
     ActiveWorksheet {
         name: name.to_owned(),
         sheet_id,
@@ -196,6 +197,7 @@ pub fn parse_worksheet(
         drawings,
         conditional_formats,
         auto_filter,
+        pivot_tables,
         dimension: None,
     }
 }
@@ -231,6 +233,7 @@ fn empty_worksheet(
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
         auto_filter: None,
+        pivot_tables: Vec::new(),
         dimension: None,
     }
 }

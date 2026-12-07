@@ -1360,6 +1360,9 @@ pub struct ActiveWorksheet {
     pub conditional_formats: Vec<ConditionalFormat>,
     /// Active AutoFilter range and column filter state (`<autoFilter>`). Omitted from [`Self::to_json`].
     pub auto_filter: Option<AutoFilter>,
+    /// PivotTable layouts, read-only: the cells are shown as pivots and edits to them are refused;
+    /// the pivot parts are never rewritten. Omitted from [`Self::to_json`].
+    pub pivot_tables: Vec<crate::pivot::PivotTable>,
     /// Full grid extent for metrics. `None` on the full-fidelity load path (extent comes from
     /// stored cells). The lazy first view sets this from `<dimension>` or the streamed row
     /// prefix plus a stub so the grid does not collapse to the loaded window. Omitted from

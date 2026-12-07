@@ -106,6 +106,8 @@ pub struct XlsxState {
     pub gridlines: Option<bool>,
     /// Host `headings` option (`Some(false)` = hide), paint-only like `gridlines`.
     pub headings: Option<bool>,
+    /// Paint pivots as plain cells (visual parity harness only), see `GridPaintViewport::hide_pivots`.
+    pub hide_pivots: bool,
     /// `sheetPr/tabColor` by sheet id, read once at open (#765).
     tab_colors: HashMap<u32, String>,
     /// `(origin col, row, col)` of the last Tab move. Enter returns to the origin column while
@@ -166,6 +168,7 @@ impl XlsxState {
                 next_base: None,
                 grid_in_host: false,
                 gridlines: None,
+                hide_pivots: false,
                 headings: None,
                 tab_colors,
                 tab_trail: None,
@@ -520,6 +523,7 @@ impl XlsxState {
             zoom_pct: self.zoom_pct,
             gridlines: self.gridlines,
             headings: self.headings,
+            hide_pivots: self.hide_pivots,
         }
     }
 

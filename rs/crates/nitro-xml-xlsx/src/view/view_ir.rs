@@ -87,6 +87,8 @@ fn sheet_view_ir(
         enable_number_fit: false,
         skip_blank_items: false,
         include_item_keys: true,
+        // The TS oracle this dump is compared with never paints PivotTables.
+        hide_pivots: true,
     };
     let items: Vec<Value> = build_items(&input, &mut measure)
         .iter()

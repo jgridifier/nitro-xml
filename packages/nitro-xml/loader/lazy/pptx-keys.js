@@ -153,9 +153,14 @@ export function keyQueue(el, inner, hasSel, canNudge) {
     },
     /** Like `after`, but resolves with `fn`'s result: a command (a shortcut such as Ctrl+Shift+V reads the caret and selection) runs in order with the keys pressed before it. */
     order(fn) {
-      if (!busy) return fn();
       open = null;
-      return chain(fn);
+      if (busy) return chain(fn);
+      const r = fn();
+      if (!r || typeof r.then !== "function") return r;
+      // An async `fn` that starts at once still holds the queue until it settles: the next key or move waits for it.
+      busy++;
+      tail = r.then(settled, settled);
+      return r;
     },
     /** True while keys are still on their way to the engine. */
     get busy() { return busy > 0; },

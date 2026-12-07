@@ -18,3 +18,9 @@ export function apply(el) {
     })
     .catch((e) => el._emitError(e));
 }
+
+/** The ribbon's toggle: this document only, not a host override (#1073). */
+export function toggle(el) {
+  el._tc = !el._tc;
+  apply(el);
+}

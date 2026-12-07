@@ -36,6 +36,7 @@ const ELEMENT_CLASS_FILES = ['element.js', 'docx-element.js', 'xlsx-element.js',
  * Key: `<kind>:<name>`.
  */
 const SHARED = {
+  'element:_tc': { owner: 'element.js', writers: [{ file: 'lazy/load-url.js', why: 'each document starts from its own file setting' }, { file: 'lazy/docx-track.js', why: 'ribbon toggle changes this document only' }, { file: 'lazy/docx-review.js', why: 'seeds the toggle from the file' }] },
   'element:_d': { owner: 'element.js', writers: [{ file: 'lazy/load-url.js', why: 'swaps the document on loadUrl()' }] },
   'element:_raf': { owner: 'element.js', writers: [{ file: 'lazy/load-url.js', why: 'resets the paint scheduler on a new document' }, { file: 'lazy/host-position.js', why: 'cancels the pending frame on reload' }] },
   'element:_rd': { owner: 'element.js', writers: [{ file: 'lazy/load-url.js', why: 'resets the paint scheduler on a new document' }] },

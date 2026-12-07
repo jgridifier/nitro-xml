@@ -9,7 +9,6 @@ export class NitroDocxElement extends ShellViewerElement {
     return !!n && P.test(n);
   }
   async _ao() {
-    if (this._tcDoc !== (this._tcDoc = this._d) && !this._tcHost) this._tc = void 0;
     if (!this._readonly) (await import("./lazy/docx-caret.js")).attach(this);
     import("./lazy/docx-pages.js").then((m) => m.virtualize(this), (e) => this._emitError(e));
     await super._ao();
@@ -18,12 +17,9 @@ export class NitroDocxElement extends ShellViewerElement {
     return !!this._tc;
   }
   set trackChanges(v) {
+    this._tc = !!v;
     this._tcHost = 1;
-    this._tcToggle(!!v);
-  }
-  _tcToggle(v = !this._tc, quiet) {
-    this._tc = v;
-    quiet || this._tk();
+    this._tk();
   }
   get reviewAuthor() {
     return this._ra || "Author";

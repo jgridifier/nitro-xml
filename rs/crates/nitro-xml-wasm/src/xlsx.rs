@@ -482,7 +482,8 @@ impl XlsxState {
 
     /// Set absolute host scroll offsets, bounded by the rendered grid extent.
     pub fn set_host_scroll(&mut self, left: Option<f64>, top: Option<f64>) {
-        if let Some(sheet) = self.sheets[self.active].as_ref() {
+        // The edit host owns the grid once it is open, so `sheets[active]` is empty there.
+        if let Some(sheet) = self.sheet_ref(self.active) {
             let m = grid_metrics(sheet, self.zoom_pct, self.headings);
             let max_x = (m.col_left(m.last_col + 1) - self.viewport_w).max(0);
             let max_y = (m.row_top(m.last_row + 1) - self.viewport_h).max(0);

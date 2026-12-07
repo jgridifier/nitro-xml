@@ -398,8 +398,8 @@ export function attachRibbon(el) {
     mo.observe(ch, { childList: true });
     el._ribbonMo = mo;
     el._ribbonSync = () => applyRibbonToChrome(ch, el._ribbonCfg, el);
-    el._ra = () => addsOf(el);
-    el._rh = () => new Set([...(el._ribbonCfg ? el._ribbonCfg.hide : []), ...(el._ext ? el._ext.hide : [])]);
+    el._rbAdds = () => addsOf(el);
+    el._rbHide = () => new Set([...(el._ribbonCfg ? el._ribbonCfg.hide : []), ...(el._ext ? el._ext.hide : [])]);
   }
 
   // ---- ribbon property ----

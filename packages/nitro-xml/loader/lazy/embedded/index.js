@@ -89,7 +89,7 @@ function build(host, spec) {
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     const dlg = host.shadowRoot && host.shadowRoot.querySelector(".nx-fr");
     const findOpen = (!!q(".f") && !q(".f").hidden) || (!!dlg && !dlg.hidden);
-    const hide = host._rh && host._rh();
+    const hide = host._rbHide && host._rbHide();
     btns.forEach((it, k) => {
       const el = els[k];
       let on = true;
@@ -316,7 +316,7 @@ function build(host, spec) {
       host._emb = null;
     },
     syncRibbon() {
-      applyHostBtns(host._ra ? host._ra() : null);
+      applyHostBtns(host._rbAdds ? host._rbAdds() : null);
       sync(true);
     },
     addHostBtns(addList) {

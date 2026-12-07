@@ -251,6 +251,9 @@ pub struct Handle {
     font_source_resolver: Option<Function>,
     pub(crate) strings: StringTable,
     pub(crate) commands: CommandBuffer,
+    /// The pending commands extend the DOM the previous frame left (docx paints a long document in slices)
+    /// instead of replacing it.
+    pub(crate) frame_append: bool,
     pub(crate) measures: MeasureBatch,
     pub(crate) outlines: OutlineBatch,
     pub(crate) layout_reads: LayoutReadBatch,
@@ -296,6 +299,7 @@ impl Handle {
             font_source_resolver: None,
             strings,
             commands: CommandBuffer::new(),
+            frame_append: false,
             measures: MeasureBatch::new(),
             outlines: OutlineBatch::new(),
             layout_reads: LayoutReadBatch::new(),
@@ -753,10 +757,11 @@ impl Handle {
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
-            p["_ready"] =
-                serde_json::json!(self.docx.as_ref().is_none_or(|d| d.viewer_model_complete()
-                    && d.paint_ready()
-                    && d.session.layout_complete()));
+            p["_ready"] = serde_json::json!(self.docx.as_ref().is_none_or(|d| d
+                .viewer_model_complete()
+                && d.paint_ready()
+                && d.session.layout_complete()
+                && d.paint_caught_up()));
             let key = match self.shell.format.as_str() {
                 "xlsx" => "sheet",
                 "docx" => "page",
@@ -1355,12 +1360,12 @@ impl Handle {
         Ok(serde_json::Value::Object(out).to_string())
     }
 
-    /// Copy interned strings for the loader (`resolve` on the main thread / worker).
+    /// Copy interned strings `from..` for the loader (`resolve` on the main thread / worker). The table only
+    /// grows, so a caller that keeps what it already has asks for the new tail alone.
     #[wasm_bindgen(js_name = exportStrings)]
-    pub fn export_strings(&self) -> Array {
+    pub fn export_strings(&self, from: u32) -> Array {
         let out = Array::new();
-        let n = self.strings.len();
-        for i in 0..n {
+        for i in from..self.strings.len() {
             out.push(&JsValue::from(self.strings.resolve(i).unwrap_or("")));
         }
         out
@@ -1490,6 +1495,21 @@ impl Handle {
     /// Resolve an interned string id, or `undefined` if unknown.
     pub fn resolve(&self, id: u32) -> Option<String> {
         self.strings.resolve(id).map(str::to_owned)
+    }
+
+    /// True while a docx still has pages to lay out or paint: the loader ticks again next frame, so a view
+    /// rebuilt after an edit fills back in without waiting for input.
+    #[wasm_bindgen(getter)]
+    pub fn more(&self) -> bool {
+        self.docx
+            .as_ref()
+            .is_some_and(|d| !d.paint_caught_up() || !d.session.layout_complete())
+    }
+
+    /// True when the pending frame appends to the DOM already painted (the loader keeps its nodes).
+    #[wasm_bindgen(getter, js_name = frameAppend)]
+    pub fn frame_append(&self) -> bool {
+        self.frame_append
     }
 
     /// Take the current frame's command bytes (loader applies them in one pass).

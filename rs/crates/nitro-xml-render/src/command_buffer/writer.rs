@@ -15,6 +15,11 @@ impl CommandBuffer {
         Self { buf: Vec::new() }
     }
 
+    /// True when no commands are pending (nothing written since the last [`Self::take`] / [`Self::begin`]).
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
     pub fn begin(&mut self) {
         self.buf.clear();
     }

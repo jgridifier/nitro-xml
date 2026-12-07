@@ -21,3 +21,6 @@ export interface NitroExtensionSync {
 
 /** Wrapper plumbing: diffs the spec by id, keeps handlers fresh, reports failures to `onError`. */
 export function createExtensionSync(el: HTMLElement, onError: (e: Error) => void): NitroExtensionSync;
+
+/** `createExtensionSync` once per element, then `update(spec)`; the sync is released with the element. */
+export function syncExtension(el: HTMLElement, spec: NitroExtensionSpec, onError: (e: Error) => void): void;

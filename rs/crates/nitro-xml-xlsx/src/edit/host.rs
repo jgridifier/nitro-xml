@@ -81,7 +81,7 @@ pub struct XlsxHost {
     pub sheet_renames: Vec<(String, String)>,
     /// Tab colours as read from the file (`RRGGBB`, by sheet id): Duplicate inherits them.
     pub tab_color_base: BTreeMap<u32, String>,
-    /// Table and autofilter ranges per sheet index, read from the source package (they are copied, not modelled).
+    /// Table and autofilter ranges per sheet id (stable across Delete, Insert and Move Sheet), read from the source package (they are copied, not modelled).
     /// A cell shift refuses to move cells under them. See [`super::carried`].
     /// `None` until [`Self::load_carried`] reads them (it re-reads the sheet parts, so it waits for the first cell shift).
     pub carried: Option<BTreeMap<u32, Vec<super::carried::Carried>>>,

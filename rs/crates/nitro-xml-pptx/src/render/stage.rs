@@ -47,7 +47,12 @@ pub fn paint_slide_stage<I: StringIntern>(
     // Reading-surface a11y (upstream slide-stage.ts when reading/interactive).
     set_attr(ctx, STAGE_ROOT_ID, "role", "region");
     set_attr(ctx, STAGE_ROOT_ID, "aria-roledescription", "slide");
-    set_attr(ctx, STAGE_ROOT_ID, "aria-label", "Slide");
+    let label = slide_label(
+        ctx.slide_index,
+        ctx.slide_count,
+        ctx.field_ctx.slide_title.as_deref(),
+    );
+    set_attr(ctx, STAGE_ROOT_ID, "aria-label", &label);
     for (i, el) in slide.elements.iter().enumerate() {
         // A shape mid-drag is painted as usual inside a zero-size wrapper that carries the preview
         // transform; the commit repaints it at its new geometry without the wrapper in the same frame.
@@ -107,6 +112,21 @@ pub fn paint_slide_stage<I: StringIntern>(
     if let Some(m) = marquee {
         selection::paint_marquee(ctx, OVERLAY_LAYER_ID, m);
     }
+}
+
+/// "Slide 3 of 12, Quarterly results": position first, then the title placeholder's text. A deck
+/// whose size is unknown (0) keeps the position alone, and an untitled slide drops the comma part.
+pub fn slide_label(index: usize, count: usize, title: Option<&str>) -> String {
+    let mut label = if count > 0 {
+        format!("Slide {} of {count}", index + 1)
+    } else {
+        format!("Slide {}", index + 1)
+    };
+    if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        label.push_str(", ");
+        label.push_str(t);
+    }
+    label
 }
 
 /// Same box and scale as the slide, drawn above it and never clipped; hit-test transparent except for

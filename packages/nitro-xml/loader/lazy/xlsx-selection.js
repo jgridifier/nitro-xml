@@ -3,6 +3,7 @@
 // size tip, and multi-range controller (#612). Lazy chunk: off eager brotli budget.
 import { EventKind as EK } from "../events.js";
 import { applyChromePatch } from "./chrome-patch.js";
+import { announceSelection } from "./sr-xlsx.js";
 
 const MAX_ROW = 1_048_575;
 const MAX_COL = 16_383;
@@ -196,6 +197,7 @@ export function attach(el) {
     toastTimer: 0,
     lastDoc: null,
     syncSeq: 0,
+    spoken: "A1|0,0", // selection key last handed to the screen-reader announcer
     keysChained: 0, // editor keys put on the selection-sync chain so far
     syncPending: Promise.resolve(),
     localGen: 0, // bumped by every local selection change (press, key, explicit select); an engine answer that predates it is stale
@@ -469,14 +471,24 @@ export function attach(el) {
     state.anchors = parsed.map((r) => ({ row: r.r0, col: r.c0 }));
   }
 
+  /** Speak the selection when it moved: the cell for one cell (a merge counts as one), the range for more. */
+  function speakSelection() {
+    const key = selectionText() + "|" + state.active.row + "," + state.active.col;
+    if (state.spoken === key) return;
+    state.spoken = key;
+    const { row, col } = state.active;
+    const only = state.ranges.length === 1 ? rangeRef(state.ranges[0]) : "";
+    const m = mergeAt(row, col);
+    const single = only === formatAddr(row, col) || only === rangeRef(m);
+    announceSelection(el, formatAddr(row, col), single ? null : state.ranges.map(rangeRef).join(", "));
+  }
+
   function updateNameBox() {
+    speakSelection();
     const nb = el._ch && el._ch.querySelector(".xfb-name");
     if (!nb) return;
     const txt = selectionText();
-    if (nb.textContent !== txt) {
-      nb.textContent = txt;
-      nb.setAttribute("aria-label", "Name Box " + txt);
-    }
+    if (nb.textContent !== txt) nb.textContent = txt;
   }
 
   function updateHeaderClasses() {
@@ -1215,7 +1227,7 @@ export function attach(el) {
   };
 
   // Observe `.dom` replacements (scroll, zoom, edit, sheet switch) to keep overlay glued
-  const mo = new MutationObserver(() => {
+  const onFrame = () => {
     readGridMetrics();
     if (state.awaitFrame && !state.dragging && !suppressViewer) {
       state.awaitFrame = false;
@@ -1223,8 +1235,11 @@ export function attach(el) {
       if (state.ranges.length === 1) setLive(false);
     }
     paintOverlayNow();
-  });
+  };
+  const mo = new MutationObserver(onFrame);
   mo.observe(el._r, { childList: true });
+  // A frame that repaints only the overlay keeps the grid nodes, so `.dom` sees no change: it says so itself.
+  el._r.addEventListener("nx-frame", onFrame);
 
   // Observe `.chrome` patches so Name Box keeps normalized header/multi-range refs
   // Keys the viewer handles itself (Ctrl+Home, Ctrl+arrows, a commit that moves on, ...) change the engine's selection

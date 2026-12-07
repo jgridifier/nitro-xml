@@ -189,6 +189,12 @@ pub struct LayoutFloatBox {
     pub behind_text: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrap: Option<String>,
+    /// Picture description for assistive tech (`wp:docPr@descr`, else `@title`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt_text: Option<String>,
+    /// Marked decorative (`a16:decorative`): hidden from assistive tech.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub decorative: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -351,6 +357,9 @@ pub fn strip_layout_ir_chart_part_names(result: &mut LayoutResult) {
 fn strip_chart_part_names_value(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(map) => {
+            // Print-only a11y metadata on picture objects; the upstream layout IR has none.
+            map.remove("altText");
+            map.remove("decorative");
             if let Some(chart) = map.get_mut("chart") {
                 if let Some(chart_map) = chart.as_object_mut() {
                     chart_map.remove("partName");

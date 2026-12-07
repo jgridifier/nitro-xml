@@ -62,8 +62,14 @@ pub fn chrome_rest_html(state: &ShellState, editor: &EditorChrome) -> String {
     #[cfg(test)]
     CHROME_REST_HTML_CALLS.fetch_add(1, Ordering::Relaxed);
     // Empty office ribbon keeps the xlsx Home ribbon byte-for-byte.
+    // While the JS Office frame (or the embedded toolbar) owns the chrome it hides this ribbon anyway, so an
+    // xlsx editor sends only the command state it reads from it (`frame_chrome`; bare mode never sets it).
     let ribbon = if editor.office_ribbon().is_empty() {
-        editor.ribbon_html()
+        if state.frame_chrome && state.format == FormatKind::Xlsx {
+            editor.ribbon_state_html()
+        } else {
+            editor.ribbon_html()
+        }
     } else {
         editor.office_ribbon().to_owned()
     };

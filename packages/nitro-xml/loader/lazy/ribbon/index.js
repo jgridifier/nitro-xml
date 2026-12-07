@@ -20,6 +20,7 @@ import { attachThumbMenu } from "./thumb-menu.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
+import { cmdReader, ready } from "../cmd-state.js";
 import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
 
 const APPS = {
@@ -121,11 +122,11 @@ ${
   <button type="button" role="menuitem" data-f="close">${svg("close")}Close<small>Close this file</small></button>
 </div>
 <div class="dm" role="menu" hidden></div>
-<div class="rbn" id="ox-p" role="tabpanel" aria-labelledby="ox-t-Home"><div class="rbn-in" style="display:contents"></div></div><button type="button" class="col" aria-label="Collapse the ribbon" aria-expanded="true" title="Collapse the ribbon">${svg("chevUp")}</button></div>`
+<div class="rbn" id="ox-p" role="tabpanel" aria-labelledby="ox-t-Home"><div class="rbn-in" role="toolbar" aria-labelledby="ox-t-Home" style="display:contents"></div></div><button type="button" class="col" aria-label="Collapse the ribbon" aria-expanded="true" title="Collapse the ribbon">${svg("chevUp")}</button></div>`
     : ""
 }
 <div class="body" role="main" aria-label="${esc(app.name)} document">
-  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><h2>Slides</h2><div class="pl" role="list"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><h2>Slides</h2><div class="pl" role="listbox" aria-label="Slides"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div></div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}
@@ -253,6 +254,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   let view = "normal"; // pptx: "normal" (rail + slide) | "sorter" (grid of every slide)
 
   // ---- state mirrored from the Rust chrome ----
+  // Command state comes from the engine's chrome through `cmdReader`: a state map the engine sends while this frame
+  // owns the ribbon, so nothing here queries a hidden ribbon.
   const ch = () => o.el._ch;
   const q = (s) => ch() && ch().querySelector(s);
   let page = { at: 0, n: 0 };
@@ -339,6 +342,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (pivotHint.textContent !== t) pivotHint.textContent = t;
       pivotHint.hidden = !t;
     }
+    const rd = cmdReader(ch());
     for (const b of [...$$(".rbn .rb"), ...$$(".qat .ib")]) {
       const it = byKey.get(b.dataset.k);
       if (it.freeze) {
@@ -356,15 +360,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         // Mirror the Rust ribbon's own enabled state where it has a control for the command.
         // PowerPoint and Word hide a button the strip does not emit, so a dead command
         // cannot stay clickable after the editor drops it.
-        const m = q(`[data-a="cmd"][data-g="${it.c}"]`);
+        const m = rd(it.c);
         dis =
           dis ||
-          !!(m && m.disabled) ||
+          !ready(ch()) ||
+          m.dis ||
           (it.c === "sheet.delete" && tb.length < 2) ||
           (it.c === "data.filter-clear" && !afFiltered) ||
           (it.c === "data.filter-reapply" && !afOn);
-        b.hidden = officeCommandHidden(o.format, !!ch()?.querySelector('[data-a="cmd"]'), !!m);
-        on = it.c === "data.filter" ? afOn : !!m && m.getAttribute("aria-pressed") === "true";
+        b.hidden = officeCommandHidden(o.format, ready(ch()), m.has);
+        on = it.c === "data.filter" ? afOn : m.on;
         if (it.c === "home.format-painter") on = !!painter && painter.armed;
       } else if (it.rc) {
         const text = reviewCount === 1 ? "1 change" : `${reviewCount} changes`;
@@ -418,7 +423,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         // Rebuilding the rail would drop keyboard focus from the thumbnail that had it.
         railFocus = pane.contains(root.getRootNode().activeElement);
         pane.innerHTML = tb
-          .map((b, i) => `<button type="button" role="listitem" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
+          .map((b, i) => `<button type="button" role="option" aria-selected="${i === at}" data-g="${b.dataset.g}" aria-label="${app.unit} ${i + 1}: ${esc(b.textContent)}"><span class="n" aria-hidden="true">${i + 1}</span><span class="th"><span class="ph">${esc(b.textContent)}</span></span><span class="tt">${esc(b.textContent)}</span></button>`)
           .join("");
         // A thumbnail that has already rendered mounts in the same frame, so a rebuilt rail never flashes its labels.
         if (thumbs) for (const b of pane.children) thumbs.mount(b.querySelector(".th"), thumbs.peek(b.dataset.g), false);
@@ -428,6 +433,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       [...pane.children].forEach((b, i) => {
         if (i === at) b.setAttribute("aria-current", "true");
         else b.removeAttribute("aria-current");
+        b.setAttribute("aria-selected", String(i === at));
         b.tabIndex = i === (at < 0 ? 0 : at) ? 0 : -1;
       });
       if (railFocus && pane.children[at < 0 ? 0 : at]) pane.children[at < 0 ? 0 : at].focus({ preventScroll: true });
@@ -480,13 +486,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
   }
   o.el.addEventListener("nx-find-dialog", sync);
-  let watched = null;
   let watchedDom = null;
   let watchedXg = null;
-  // The chrome observer is main's: a chrome change re-syncs the ribbon. The grid observer only follows the
-  // AutoFilter attributes on `.xg-root`; a frame's DOM swap re-binds it but does not re-sync (that ran the whole
-  // ribbon sync on every key paint and delayed the paint that follows the chrome update).
-  const mo = new MutationObserver(sync);
+  // The grid observer only follows the AutoFilter attributes on `.xg-root`; a frame's DOM swap re-binds it but does
+  // not re-sync (that ran the whole ribbon sync on every key paint and delayed the paint that follows).
   const bindGrid = () => {
     const dom = o.el.shadowRoot?.querySelector(".dom");
     if (dom && watchedDom !== dom) {
@@ -505,15 +508,35 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const rebound = bindGrid();
     if (rebound || recs.some((r) => r.type === "attributes")) sync();
   });
+  // The engine announces a chrome change (`nx-chrome`, after a full ribbon / shell / overlay patch; a formula-bar-only
+  // patch changes none of what sync reads) and the document announces its loads and first paint: no poll, no chrome
+  // observer. One microtask per burst, so a sync sees the grid frame that arrived with its chrome.
+  let queued = false;
   const watch = () => {
-    if (ch() && watched !== ch()) {
-      watched = ch();
-      mo.observe(watched, { childList: true });
-    }
     bindGrid();
     sync();
   };
-  const poll = setInterval(watch, 400);
+  const kick = () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      watch();
+    });
+  };
+  // While this frame owns the ribbon, the engine renders no ribbon of its own (only the command state read above).
+  // A document opened later gets the flag from `_frameChrome` (element.js); one already open is told now.
+  const frameChrome = (on) => {
+    o.el._frameChrome = on;
+    if (o.el._d && o.el.shellAction)
+      o.el.shellAction("ui", on ? "f" : "b").catch((e) => {
+        // A document swapped under the call is re-armed by its own open; anything else is real.
+        if (!/disposed/.test(String(e && e.message))) o.el._emitError && o.el._emitError(e);
+      });
+  };
+  if (full) frameChrome(true);
+  const WATCH_EVENTS = ["nx-chrome", "nitro-load", "nitro-parse-complete", "nitro-first-paint"];
+  for (const ev of WATCH_EVENTS) o.el.addEventListener(ev, kick);
   watch();
 
   if (o.format === "xlsx" && full) {
@@ -644,7 +667,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const afOn = xg?.dataset.af === "1";
     const afFiltered = xg?.dataset.afFiltered === "1";
     // A mode item whose Rust control carries aria-pressed is a radio: the active mode shows a check.
-    const mode = (m) => (m.c && q(`[data-a="cmd"][data-g="${m.c}"]`)?.getAttribute("aria-pressed")) || null;
+    const rdm = cmdReader(ch());
+    const mode = (m) => {
+      const c = m.c && rdm(m.c);
+      return c && c.pr ? String(c.on) : null;
+    };
     dm.innerHTML = it.m
       .map((m) => {
         const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn);
@@ -809,6 +836,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     const p = $("#ox-p");
     p.setAttribute("aria-labelledby", "ox-t-" + name.replace(/\s+/g, "-"));
+    $(".rbn-in").setAttribute("aria-labelledby", p.getAttribute("aria-labelledby"));
     $(".rbn-in").innerHTML = panel(name) + (edit || name !== "Home" ? "" : `<div class="rn" role="note">${svg("info")}<span><b>View only.</b> ${app.name} editing isn’t connected to the browser engine yet. <a href="./xlsx-full.html">Try the Excel demo</a> to edit.</span></div>`);
     previewStyles($(".rbn-in"), byKey);
     renderRibbon();
@@ -1450,7 +1478,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     error: (m) => drop("error", m),
     ready: () => (over.hidden = true),
     destroy() {
-      clearInterval(poll);
+      for (const ev of WATCH_EVENTS) o.el.removeEventListener(ev, kick);
+      if (full) frameChrome(false);
       track && track.destroy();
       io && io.disconnect();
       thumbSize && thumbSize.disconnect();
@@ -1463,7 +1492,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       document.removeEventListener("pointerdown", onRibbonPointer);
       root._ctrlFCleanup && root._ctrlFCleanup();
       navController && navController.destroy();
-      mo.disconnect();
+      moGrid.disconnect();
       rv.disconnect();
       o.el._nxWcDetach && o.el._nxWcDetach();
       root.remove();

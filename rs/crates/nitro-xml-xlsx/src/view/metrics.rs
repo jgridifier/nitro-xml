@@ -28,6 +28,8 @@ pub struct GridMetricsOptions {
     pub extra_rows: Option<u32>,
     pub extra_cols: Option<u32>,
     pub headers: Option<bool>,
+    /// Lay out as if the sheet had no frozen panes (print: paper has none, so no row or column is hidden behind one).
+    pub ignore_freeze: bool,
 }
 
 pub fn zoom_percent(zoom: Option<f64>) -> f64 {
@@ -78,7 +80,12 @@ pub fn create_grid_metrics(sheet: &ActiveWorksheet, options: GridMetricsOptions)
         .map(|(c, px)| (c, scale(px)))
         .collect();
     // Columns scrolled out of view before the frozen band stay hidden behind the pane.
-    let hidden_cols = sheet.view.freeze.as_ref().map_or(0, |f| f.origin_col);
+    let freeze = sheet
+        .view
+        .freeze
+        .as_ref()
+        .filter(|_| !options.ignore_freeze);
+    let hidden_cols = freeze.map_or(0, |f| f.origin_col);
     let cols = AxisMetrics::new(scale(default_col_px), MAX_COL + 1, col_overrides)
         .with_hidden_prefix(hidden_cols);
 
@@ -92,7 +99,7 @@ pub fn create_grid_metrics(sheet: &ActiveWorksheet, options: GridMetricsOptions)
         }
     }
     // Rows scrolled out of view before the frozen band stay hidden behind the pane.
-    let hidden_rows = sheet.view.freeze.as_ref().map_or(0, |f| f.origin_row);
+    let hidden_rows = freeze.map_or(0, |f| f.origin_row);
     let rows = AxisMetrics::new(scale(default_row_px), MAX_ROW + 1, row_overrides)
         .with_hidden_prefix(hidden_rows);
 

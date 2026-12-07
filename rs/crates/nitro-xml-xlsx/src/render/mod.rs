@@ -11,6 +11,7 @@ mod gridlines;
 mod headers;
 mod navigate;
 mod paint_encode;
+mod print_page;
 mod selection;
 mod selection_ops;
 mod viewport;
@@ -19,6 +20,7 @@ pub use geometry::{
     clamped_hit, col_at_x, header_sizes, hit, row_at_y, scroll_to_reveal, Hit, HitArea, HitInput,
 };
 pub use navigate::{arrow_origin, navigate_arrow, Arrow};
+pub use print_page::paint_print_page;
 pub use selection::FILL_HANDLE_PX;
 pub use selection_ops::{
     all_range, ctrl_arrow_target, current_region, current_region_or_all, extend_selection,

@@ -29,20 +29,6 @@ pub const PIVOT_WOULD_MOVE_MESSAGE: &str =
 /// Excel's own wording for typing into a PivotTable.
 pub const PIVOT_READ_ONLY_MESSAGE: &str = "We can't change this part of the PivotTable.";
 
-static PIVOTS_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Show pivots as plain cached cells (no pivot style, indent, buttons or status hint) in this
-/// process. A test-only switch for the visual parity harness, whose upstream oracle never paints
-/// pivots; it is never set by the viewer itself.
-pub fn set_pivots_hidden(hidden: bool) {
-    PIVOTS_HIDDEN.store(hidden, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether [`set_pivots_hidden`] is on.
-pub fn pivots_hidden() -> bool {
-    PIVOTS_HIDDEN.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// How the row fields of a pivot share columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PivotLayout {

@@ -50,6 +50,10 @@ pub struct GridPaintViewport {
     pub gridlines: Option<bool>,
     /// Host `headings` option, as `gridlines` is for the gridlines.
     pub headings: Option<bool>,
+    /// Paint PivotTables as plain cached cells: no pivot style, indent, buttons or status hint. A
+    /// per-document, paint-only switch for the visual parity harness (the upstream oracle never
+    /// paints pivots); never saved and never set by the viewer itself.
+    pub hide_pivots: bool,
 }
 
 /// In-cell editor overlay drawn on top of the active cell (#69).

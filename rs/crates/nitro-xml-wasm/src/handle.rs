@@ -1049,8 +1049,12 @@ impl Handle {
         }
         if op == "xlsx-pivots" {
             // Test-only (visual parity harness): paint pivots as plain cached cells, like the oracle.
-            nitro_xml_xlsx::pivot::set_pivots_hidden(arg == "hide");
-            return Ok("{}".into());
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            x.hide_pivots = arg == "hide";
+            process_frame(self);
+            return self.shell_action("ui", "");
         }
         if op == "view-filter" {
             // Filtering in a read-only viewer: shown, never saved, never dirty.

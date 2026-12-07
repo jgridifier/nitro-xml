@@ -703,7 +703,7 @@ pub fn paint<I: StringIntern>(
             enable_number_fit: true,
             skip_blank_items: true,
             include_item_keys: false,
-            hide_pivots: false,
+            hide_pivots: viewport.hide_pivots,
         };
         build_items(&input, &mut canvas_measure)
     };

@@ -904,6 +904,7 @@ mod tests {
             zoom_pct: None,
             gridlines: None,
             headings: None,
+            hide_pivots: false,
         };
         let hints = EditorPaintHints {
             stale: stale.clone(),

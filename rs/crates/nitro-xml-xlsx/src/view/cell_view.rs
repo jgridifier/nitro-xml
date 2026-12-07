@@ -248,12 +248,11 @@ pub fn cell_view_with_cf_cache(
     };
     // A PivotTable's look underlies the cell's own formatting, and conditional formatting wins over
     // both: it is laid down as the base of the differential style the conditional format merges onto.
-    let pivot =
-        if options.hide_pivots || crate::pivot::pivots_hidden() || sheet.pivot_tables.is_empty() {
-            None
-        } else {
-            crate::pivot_view::pivot_cell_paint(sheet, row, col)
-        };
+    let pivot = if options.hide_pivots || sheet.pivot_tables.is_empty() {
+        None
+    } else {
+        crate::pivot_view::pivot_cell_paint(sheet, row, col)
+    };
     let cf = match pivot.as_ref().and_then(|p| p.style.as_ref()) {
         Some(pivot_style) => {
             let base = crate::pivot_view::under_cell_style(pivot_style, style);

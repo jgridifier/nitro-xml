@@ -355,6 +355,7 @@ mod tests {
             zoom_pct: None,
             gridlines: None,
             headings: None,
+            hide_pivots: false,
         };
         let mut buf = CommandBuffer::new();
         let mut strings: Vec<String> = Vec::new();

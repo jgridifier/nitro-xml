@@ -95,6 +95,13 @@ pub struct XlsxHost {
     /// The undo snapshot lists only what the editor models, so a sheet coming back is taken from here:
     /// that keeps its drawing (charts, pictures), sparklines, extensions and every other field.
     pub removed_sheets: BTreeMap<u32, ActiveWorksheet>,
+    /// Formula cells (by sheet id) whose value a recalculation changed this session. Save patches
+    /// their cached `<v>` into worksheet parts no edit rewrote (#1077).
+    pub recalculated: BTreeMap<u32, BTreeSet<(u32, u32)>>,
+    /// A whole-workbook snapshot was restored: it can carry values no recalculation of this
+    /// session recorded, so every formula and spill cell is a save candidate. The patch skips the
+    /// ones whose part already holds the value, so untouched parts stay byte for byte.
+    pub recalc_all: bool,
 }
 
 impl XlsxHost {
@@ -172,6 +179,8 @@ impl XlsxHost {
             charts: Vec::new(),
             next_chart_id: 1,
             removed_sheets: BTreeMap::new(),
+            recalculated: BTreeMap::new(),
+            recalc_all: false,
         })
     }
 
@@ -208,7 +217,45 @@ impl XlsxHost {
             charts: Vec::new(),
             next_chart_id: 1,
             removed_sheets: BTreeMap::new(),
+            recalculated: BTreeMap::new(),
+            recalc_all: false,
         })
+    }
+
+    /// A recalculation changed the cached value of the formula cell at `(row, col)` on sheet `index`.
+    pub fn note_recalculated(&mut self, index: u32, row: u32, col: u32) {
+        if let Some(sheet) = self.sheets.get(index as usize) {
+            self.recalculated
+                .entry(sheet.sheet_id)
+                .or_default()
+                .insert((row, col));
+        }
+    }
+
+    /// Cells of the sheet at `index` whose cached value a save must check against the part it
+    /// keeps; `None` when there are none.
+    pub fn recalc_candidates(
+        &self,
+        index: usize,
+    ) -> Option<std::borrow::Cow<'_, BTreeSet<(u32, u32)>>> {
+        let sheet = self.sheets.get(index)?;
+        if self.recalc_all {
+            let all: BTreeSet<(u32, u32)> = sheet
+                .cells
+                .iter()
+                .filter(|c| c.formula.is_some() || c.spill_anchor().is_some())
+                .map(|c| (c.row, c.col))
+                .collect();
+            return if all.is_empty() {
+                None
+            } else {
+                Some(std::borrow::Cow::Owned(all))
+            };
+        }
+        self.recalculated
+            .get(&sheet.sheet_id)
+            .filter(|w| !w.is_empty())
+            .map(std::borrow::Cow::Borrowed)
     }
 
     pub fn mark_touched(&mut self, sheet: u32, row: u32, col: u32) {
@@ -1352,11 +1399,13 @@ impl EditHost for XlsxHost {
         // setCellInput was ~64MiB×2 on cells_1m and trapped the WASM 4GiB ceiling
         // by edit ~22. Cell-scoped snaps keep undo correct without cloning the grid.
         if scopes_are_chart_only(scopes) {
-            HostSnapshot(serde_json::to_vec(&self.charts_scope_json()).unwrap_or_default())
+            HostSnapshot::bytes(serde_json::to_vec(&self.charts_scope_json()).unwrap_or_default())
         } else if scopes_are_cell_local(scopes) {
-            HostSnapshot(serde_json::to_vec(&self.cells_scope_json(scopes)).unwrap_or_default())
+            HostSnapshot::bytes(
+                serde_json::to_vec(&self.cells_scope_json(scopes)).unwrap_or_default(),
+            )
         } else {
-            HostSnapshot(serde_json::to_vec(&self.state_json()).unwrap_or_default())
+            HostSnapshot::bytes(serde_json::to_vec(&self.state_json()).unwrap_or_default())
         }
     }
 
@@ -1374,6 +1423,7 @@ impl EditHost for XlsxHost {
             } else {
                 let applied = self.apply_state_json(&v);
                 debug_assert!(applied.is_ok(), "state snapshot unreadable: {applied:?}");
+                self.recalc_all = true;
             }
         }
     }

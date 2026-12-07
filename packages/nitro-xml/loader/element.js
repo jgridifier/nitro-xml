@@ -284,10 +284,7 @@ return (await import("./lazy/download.js")).download(this, name);
 async shellAction(op, arg = "") {
 if (!this._d) return null;
 const r = await this._d.shellAction(op, arg);
-if (this._ch && r.h != null) {
-this._ch.innerHTML = r.h;
-this.dispatchEvent(new Event("nx-chrome"));
-}
+r.h!=null&&this._ch&&(await import("./lazy/chrome-patch.js")).applyChromePatch(this._ch,{h:r.h});
 if (r.save && !this._readonly && this._d?.save) {
 const bytes = await this.save();
 this.dispatchEvent(new CustomEvent("nitro-save", { detail: bytes, bubbles: !0 }));

@@ -26,6 +26,9 @@ use super::review_display::{review_source_length, LayoutReviewOptions};
 use super::units::twips_to_px;
 use crate::review_formatting_display::{is_run_hidden_for_review, ReviewDisplayMode};
 
+/// The clock the adapter reads for date fields (fixed, so a layout is reproducible).
+pub(super) const ADAPT_NOW: (i32, u32, u32, u32, u32) = (2026, 9, 7, 14, 5);
+
 const TABLE_ROW_NOTE: &str =
     "Table rows with an exact height clip content that does not fit; text in them is not shrunk.";
 const VERTICAL_MERGE_NOTE: &str =
@@ -96,6 +99,33 @@ pub fn adapt_document_model(
     note: &mut dyn FnMut(String),
     options: &LayoutReviewOptions,
 ) -> LayoutDocumentInput {
+    adapt_document_model_with_context(model, note, options).0
+}
+
+impl AdaptContext {
+    /// Where model block `index` ended up: `(section, index in the section's blocks)`.
+    pub fn slot(&self, index: usize) -> Option<(usize, usize)> {
+        self.slots.get(index).copied().flatten()
+    }
+}
+
+/// What an edit to one paragraph needs from the whole-document adaptation (see `adapt_patch`).
+#[derive(Debug, Default)]
+pub struct AdaptContext {
+    /// List labels by paragraph id (the label depends on the paragraphs before it).
+    pub(super) labels: BTreeMap<String, Value>,
+    /// Where each model block ended up: `(section, index in the section's blocks)`; `None` for a
+    /// block the adaptation folded away or dropped.
+    pub(super) slots: Vec<Option<(usize, usize)>>,
+    /// Ids of the paragraphs that end a section followed by a continuous one (adapted specially).
+    pub(super) end_markers: HashSet<String>,
+}
+
+pub fn adapt_document_model_with_context(
+    model: &DocumentModel,
+    note: &mut dyn FnMut(String),
+    options: &LayoutReviewOptions,
+) -> (LayoutDocumentInput, AdaptContext) {
     let review_mode = options
         .review_display_mode
         .unwrap_or(ReviewDisplayMode::All);
@@ -106,7 +136,7 @@ pub fn adapt_document_model(
             note(message);
         }
     };
-    let now = (2026, 9, 7, 14, 5);
+    let now = ADAPT_NOW;
     let theme = model.theme.as_ref();
     // Upstream `computeListLabels` walks `flattenParagraphs(model.blocks)` (tables included).
     let paragraph_props: Vec<crate::styles::ParagraphProps> = flatten_paragraphs(&model.blocks)
@@ -167,9 +197,18 @@ pub fn adapt_document_model(
         report(DROP_CAP_NOTE.into());
     }
     let sections = model.sections.clone();
+    let mut slots: Vec<Option<(usize, usize)>> = vec![None; model.blocks.len()];
+    let mut end_markers: HashSet<String> = HashSet::new();
     if sections.as_ref().map(|s| s.is_empty()).unwrap_or(true) {
         let page = &model.page;
-        return LayoutDocumentInput {
+        let mut position = 0usize;
+        for (i, slot) in slots.iter_mut().enumerate() {
+            if !folded.contains(&i) {
+                *slot = Some((0, position));
+                position += 1;
+            }
+        }
+        let input = LayoutDocumentInput {
             sections: vec![LayoutSectionSerde {
                 page: super::input::LayoutPageGeometry {
                     width_px: page.get("width").and_then(|v| v.as_f64()).unwrap_or(612.0),
@@ -202,6 +241,14 @@ pub fn adapt_document_model(
                 vertical_align: None,
             }],
         };
+        return (
+            input,
+            AdaptContext {
+                labels,
+                slots,
+                end_markers,
+            },
+        );
     }
     let sections = sections.unwrap();
     let index_by_id: HashMap<String, usize> = model
@@ -259,6 +306,12 @@ pub fn adapt_document_model(
             .and_then(|s| s.get("type"))
             .and_then(|v| v.as_str())
             == Some("continuous");
+        if next_is_continuous {
+            if let Some(id) = ends_at {
+                end_markers.insert(id.to_string());
+            }
+        }
+        let mut kept: Vec<usize> = Vec::new();
         let section_blocks: Vec<Value> = slice
             .iter()
             .enumerate()
@@ -296,15 +349,23 @@ pub fn adapt_document_model(
                             if prev_is_table {
                                 let mut marked = paragraph.clone();
                                 marked.after_table_section_break = Some(true);
+                                kept.push(absolute);
                                 return Some(block_to_layout_json(&LayoutBlock::Paragraph(marked)));
                             }
                             return None;
                         }
                     }
                 }
+                kept.push(absolute);
                 Some(block_to_layout_json(block))
             })
             .collect();
+        for (position, absolute) in kept.into_iter().enumerate() {
+            // Endnote paragraphs appended after the model's blocks have no model block to patch.
+            if let Some(slot) = slots.get_mut(absolute) {
+                *slot = Some((index, position));
+            }
+        }
         result.push(LayoutSectionSerde {
             page: super::input::LayoutPageGeometry {
                 width_px: twips_to_px(page_width as i64),
@@ -359,7 +420,14 @@ pub fn adapt_document_model(
             blocks: section_blocks,
         });
     }
-    LayoutDocumentInput { sections: result }
+    (
+        LayoutDocumentInput { sections: result },
+        AdaptContext {
+            labels,
+            slots,
+            end_markers,
+        },
+    )
 }
 
 fn section_break(section_type: Option<&str>, note: &mut dyn FnMut(String)) -> Option<String> {
@@ -373,7 +441,7 @@ fn section_break(section_type: Option<&str>, note: &mut dyn FnMut(String)) -> Op
     }
 }
 
-fn adapt_block(
+pub(super) fn adapt_block(
     block: &Value,
     model: &DocumentModel,
     catalog: &Option<Value>,

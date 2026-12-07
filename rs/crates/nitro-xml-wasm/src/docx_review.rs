@@ -246,8 +246,8 @@ impl DocxState {
             _ => None,
         };
         if let Some(mode) = mode {
-            self.session.review_mode = mode;
-            self.session.review_markup = true;
+            let comments = self.session.review_comments;
+            self.session.set_review_options(mode, true, comments);
             return Some(Ok(OfficeEffect::Applied));
         }
         if let Some(name) = id.strip_prefix("review.author=") {
@@ -263,7 +263,9 @@ impl DocxState {
         }
         match id {
             "review.comments-on" | "review.comments-off" => {
-                self.session.review_comments = id == "review.comments-on";
+                let (mode, markup) = (self.session.review_mode, self.session.review_markup);
+                self.session
+                    .set_review_options(mode, markup, id == "review.comments-on");
                 return Some(Ok(OfficeEffect::Applied));
             }
             _ => {}

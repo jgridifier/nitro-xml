@@ -100,7 +100,9 @@ pub struct PptxState {
     /// chrome, and pointer and key events no longer edit. Same painter as the editor view.
     pub(crate) presenting: bool,
     /// Desk margin around the slide in the Normal view (CSS px).
-    desk_margin: f64,
+    pub(crate) desk_margin: f64,
+    /// What the view last showed, so a refresh can rebuild only the slides an edit changed.
+    pub(crate) incr: Option<crate::pptx_incr::IncrView>,
 }
 
 impl PptxState {
@@ -150,6 +152,7 @@ impl PptxState {
             notes_run: None,
             presenting: false,
             desk_margin: VIEW_MARGIN_PX,
+            incr: None,
         })
     }
 

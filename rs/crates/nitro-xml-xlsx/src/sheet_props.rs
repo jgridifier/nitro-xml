@@ -151,7 +151,25 @@ pub fn read_sheet_view(sheet_views: Option<&Element>) -> SheetView {
         let rows = num_attr(pane, "ySplit").unwrap_or(0.0).round().max(0.0) as u32;
         let cols = num_attr(pane, "xSplit").unwrap_or(0.0).round().max(0.0) as u32;
         if rows > 0 || cols > 0 {
-            view.freeze = Some(FreezePane { rows, cols });
+            // The sheetView's own topLeftCell is where the frozen band starts; what is above or left
+            // of it is scrolled out of view and stays hidden behind the pane.
+            let band = att(Some(node), "topLeftCell").and_then(parse_address);
+            let origin_row = if rows > 0 {
+                band.map_or(0, |a| a.row)
+            } else {
+                0
+            };
+            let origin_col = if cols > 0 {
+                band.map_or(0, |a| a.col)
+            } else {
+                0
+            };
+            view.freeze = Some(FreezePane {
+                rows: origin_row + rows,
+                cols: origin_col + cols,
+                origin_row,
+                origin_col,
+            });
         }
     }
     let top_left_ref = if frozen {

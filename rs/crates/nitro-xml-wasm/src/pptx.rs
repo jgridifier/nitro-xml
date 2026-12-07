@@ -69,6 +69,8 @@ pub struct PptxState {
     pub(crate) clip_nudge: u32,
     /// The text box just placed by Insert > Text Box; it goes again if the user clicks away empty.
     pub(crate) fresh_box: Option<String>,
+    /// The page is editing the selected shape's text (caret in it): its outline is drawn dashed.
+    pub(crate) text_edit: bool,
     /// The deck is editable, so selections draw handles and drags commit.
     pub(crate) interactive: bool,
     pub(crate) drag: Option<crate::pptx_drag::Drag>,
@@ -82,6 +84,15 @@ pub struct PptxState {
     pub(crate) text_caret: Option<PptxTextCaret>,
     /// Last coalescible edit (typing / deleting), see `pptx_edit`.
     pub(crate) typing: Option<crate::pptx_edit::PptxTyping>,
+    /// A text edit just ran: the next `refresh_view` asks the shapes whose text changed to refit.
+    pub(crate) text_edited: bool,
+    /// `(slide, painted id)` of an `a:spAutoFit` shape awaiting its measured height, with the
+    /// history length right after the text edit that asked for it.
+    /// Refits committed to the model since open.
+    pub(crate) refit_commits: u32,
+    /// Slide to return to once an off-screen measurement paint of another slide is done.
+    pub(crate) measure_return: Option<usize>,
+    pub(crate) refit_marks: std::collections::BTreeMap<(usize, String), (usize, String)>,
     /// Last `setNotesText` edit `(slide, history length after it)`, so a typing burst in the
     /// notes pane folds into one undo step (#541).
     pub(crate) notes_run: Option<(u32, usize)>,
@@ -124,6 +135,7 @@ impl PptxState {
             format_clip: None,
             clip_nudge: 1,
             fresh_box: None,
+            text_edit: false,
             interactive: false,
             drag: None,
             live: Vec::new(),
@@ -131,6 +143,10 @@ impl PptxState {
             guides: Vec::new(),
             text_caret: None,
             typing: None,
+            text_edited: false,
+            refit_marks: std::collections::BTreeMap::new(),
+            refit_commits: 0,
+            measure_return: None,
             notes_run: None,
             presenting: false,
             desk_margin: VIEW_MARGIN_PX,
@@ -141,6 +157,7 @@ impl PptxState {
     pub fn set_presenting(&mut self, on: bool) {
         if on {
             self.selected_ids.clear();
+            self.text_edit = false;
             self.text_caret = None;
             self.typing = None;
             self.drag = None;
@@ -156,6 +173,7 @@ impl PptxState {
         }
         if self.active != index {
             self.selected_ids.clear();
+            self.text_edit = false;
             self.text_caret = None;
             self.typing = None;
         }
@@ -273,6 +291,8 @@ impl PptxState {
             guides: self.guides.clone(),
             marquee: self.marquee_box(),
             handles: self.interactive && !self.presenting,
+            text_edit: self.text_edit,
+            prompts: self.interactive && !self.presenting,
             margin: self.margin(),
         }
     }
@@ -503,6 +523,29 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
             &mut handle.layout_reads,
         );
     }
+    // A measured `a:spAutoFit` height lands in the model as part of the text edit's undo step.
+    let refits = handle
+        .pptx
+        .as_mut()
+        .map(PptxState::commit_resolved_refits)
+        .unwrap_or_else(|| Ok(Vec::new()));
+    match refits {
+        Ok(specs) if !specs.is_empty() => {
+            handle.committed_geometry.extend(specs);
+            if let Err(error) = handle.refresh_office_view() {
+                handle.geometry_error = Some(error);
+                return;
+            }
+            handle.sync_office_tabs();
+            process_frame(handle);
+        }
+        Ok(_) => {}
+        Err(error) => {
+            handle.geometry_error = Some(wasm_bindgen::JsValue::from(
+                crate::handle::OoxmlError::with_code("edit_failed", error),
+            ));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -536,6 +579,10 @@ mod tests {
             .join("../../../fixtures/generated/pptx/slides_10.pptx");
         let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("fixture"));
         let mut state = PptxState::open(bytes).expect("open");
+        assert!(
+            !state.viewport().prompts,
+            "a read-only viewer shows no prompts"
+        );
         state.interactive = true;
         state.viewport_w = 3840;
         state.viewport_h = 2160;
@@ -548,6 +595,10 @@ mod tests {
         let id = state.first_text_element_id().expect("text shape");
         assert!(state.select_element_id(&id));
         assert!(state.viewport().handles && !state.viewport().selected_ids.is_empty());
+        assert!(
+            state.viewport().prompts,
+            "the editor in Normal view shows prompts"
+        );
 
         state.set_presenting(true);
         state.apply_shell_zoom(400.0);
@@ -560,8 +611,8 @@ mod tests {
         );
         let vp = state.viewport();
         assert!(
-            !vp.handles && vp.selected_ids.is_empty(),
-            "selection chrome must be gone"
+            !vp.handles && !vp.prompts && vp.selected_ids.is_empty(),
+            "selection chrome and placeholder prompts must be gone"
         );
 
         state.set_presenting(false);

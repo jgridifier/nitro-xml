@@ -81,7 +81,7 @@ pub struct XlsxHost {
     pub sheet_renames: Vec<(String, String)>,
     /// Tab colours as read from the file (`RRGGBB`, by sheet id): Duplicate inherits them.
     pub tab_color_base: BTreeMap<u32, String>,
-    /// Table and autofilter ranges per sheet index, read from the source package (they are copied, not modelled).
+    /// Table and autofilter ranges per sheet id (stable across Delete, Insert and Move Sheet), read from the source package (they are copied, not modelled).
     /// A cell shift refuses to move cells under them. See [`super::carried`].
     /// `None` until [`Self::load_carried`] reads them (it re-reads the sheet parts, so it waits for the first cell shift).
     pub carried: Option<BTreeMap<u32, Vec<super::carried::Carried>>>,
@@ -91,6 +91,10 @@ pub struct XlsxHost {
     pub charts: Vec<super::chart::InsertedChart>,
     /// Next id for [`Self::charts`]; ids are never reused within a session.
     pub next_chart_id: u32,
+    /// Worksheets that left the workbook (Delete Sheet, or an undo of an Insert), whole and by sheet id.
+    /// The undo snapshot lists only what the editor models, so a sheet coming back is taken from here:
+    /// that keeps its drawing (charts, pictures), sparklines, extensions and every other field.
+    pub removed_sheets: BTreeMap<u32, ActiveWorksheet>,
 }
 
 impl XlsxHost {
@@ -166,6 +170,7 @@ impl XlsxHost {
             ref_cache: Default::default(),
             charts: Vec::new(),
             next_chart_id: 1,
+            removed_sheets: BTreeMap::new(),
         })
     }
 
@@ -201,6 +206,7 @@ impl XlsxHost {
             ref_cache: Default::default(),
             charts: Vec::new(),
             next_chart_id: 1,
+            removed_sheets: BTreeMap::new(),
         })
     }
 
@@ -957,7 +963,12 @@ impl XlsxHost {
                 .get("cells")
                 .and_then(|x| x.as_array())
                 .ok_or_else(|| format!("snapshot sheet {i} missing cells"))?;
-            let mut ws = if let Some(existing) = self.sheets.get(i) {
+            let known = self
+                .sheets
+                .iter()
+                .chain(self.removed_sheets.get(&sheet_id))
+                .find(|s| s.sheet_id == sheet_id);
+            let mut ws = if let Some(existing) = known {
                 let mut clone = existing.clone();
                 clone.name = name;
                 clone.sheet_id = sheet_id;
@@ -1060,7 +1071,13 @@ impl XlsxHost {
             }
             restored.push(ws);
         }
-        self.sheets = restored;
+        for gone in std::mem::replace(&mut self.sheets, restored) {
+            if !self.sheets.iter().any(|s| s.sheet_id == gone.sheet_id) {
+                self.removed_sheets.insert(gone.sheet_id, gone);
+            }
+        }
+        self.removed_sheets
+            .retain(|id, _| !self.sheets.iter().any(|s| s.sheet_id == *id));
         self.apply_cf_ops_json(cf_ops)?;
         self.apply_cf_shifts_json(v)?;
         self.workbook.sheets = self
@@ -1321,8 +1338,8 @@ impl EditHost for XlsxHost {
             } else if kind == Some("cells") {
                 let _ = self.apply_cells_scope_json(&v);
             } else {
-                let r = self.apply_state_json(&v);
-                eprintln!("DBG restore {r:?}");
+                let applied = self.apply_state_json(&v);
+                debug_assert!(applied.is_ok(), "state snapshot unreadable: {applied:?}");
             }
         }
     }
@@ -1478,7 +1495,15 @@ fn view_to_snap(view: &SheetView) -> Value {
     m.insert("rightToLeft".into(), Value::Bool(view.right_to_left));
     m.insert("zoom".into(), crate::model::js_num(view.zoom));
     if let Some(freeze) = &view.freeze {
-        m.insert("freeze".into(), freeze.to_json());
+        m.insert(
+            "freeze".into(),
+            json!({
+                "rows": freeze.rows,
+                "cols": freeze.cols,
+                "originRow": freeze.origin_row,
+                "originCol": freeze.origin_col,
+            }),
+        );
     }
     if let Some(top) = &view.top_left {
         m.insert("topLeft".into(), json!({ "row": top.row, "col": top.col }));
@@ -1526,9 +1551,17 @@ fn view_from_snap(v: &Value) -> Result<SheetView, String> {
         let f = freeze
             .as_object()
             .ok_or_else(|| "freeze must be an object".to_owned())?;
+        let count = |key: &str| -> Result<u32, String> {
+            f.get(key)
+                .and_then(|x| x.as_u64())
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| format!("freeze.{key} must be a count"))
+        };
         view.freeze = Some(FreezePane {
-            rows: f.get("rows").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
-            cols: f.get("cols").and_then(|x| x.as_u64()).unwrap_or(0) as u32,
+            rows: count("rows")?,
+            cols: count("cols")?,
+            origin_row: count("originRow")?,
+            origin_col: count("originCol")?,
         });
     }
     if let Some(top) = obj.get("topLeft") {

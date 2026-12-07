@@ -27,6 +27,17 @@ const activeBox = (page) =>
 		const r = a.getBoundingClientRect();
 		return { x: r.x, y: r.y, w: r.width, h: r.height };
 	});
+/** Box of the selection outline the user sees: the overlay's while a press is live (the engine's is display:none then, a zero rect), else the engine's. */
+const visibleOutline = (page) =>
+	inEl(page, 'xlsx', (el, sr) => {
+		for (const q of ['.nx-sel-outline', '.xg-outline:not([hidden])']) {
+			for (const a of sr.querySelectorAll(q)) {
+				const r = a.getBoundingClientRect();
+				if (r.width && r.height) return { x: r.x, y: r.y, w: r.width, h: r.height };
+			}
+		}
+		return null;
+	});
 /** Value of cell D7 in the saved workbook (any worksheet part), or null if absent. */
 const savedD7 = async (page) => {
 	const arr = await inEl(page, 'xlsx', async (el) => Array.from(await el.save()));
@@ -59,6 +70,36 @@ const editorText = (page) => inEl(page, 'xlsx', (el, sr) => [...sr.querySelector
  */
 const waitEditing = (page, want) => until(page, async () => (await editorText(page)) === want, 5000);
 
+/** Opt-in event trace for the double-click checks: raw pointer/mouse events, the editor mounting, focus moves, and the loader's own steps (window.__nxTrace). */
+const traceOn = (page) =>
+	inEl(page, 'xlsx', (el, sr) => {
+		window.__nxTraceOn = true;
+		window.__nxTrace = [];
+		if (window.__nxTraceInstalled) return;
+		window.__nxTraceInstalled = true;
+		const t = (k, d) => window.__nxTrace.push({ k, t: Math.round(performance.now()), nm: sr.querySelector('.xfb-name')?.textContent?.trim() ?? '', ...d });
+		const desc = (n) => (n && n.tagName ? `${n.tagName.toLowerCase()}.${String(n.className || '').split(' ').join('.')}` : String(n));
+		for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick']) {
+			const f = (e) => t(`dom.${type}`, { detail: e.detail, pt: e.pointerType, b: e.button, tg: desc(e.composedPath()[0]) });
+			sr.addEventListener(type, f, true);
+		}
+		for (const type of ['focusin', 'focusout']) sr.addEventListener(type, (e) => t(`dom.${type}`, { tg: desc(e.composedPath()[0]) }), true);
+		let n = 0;
+		new MutationObserver(() => { const m = sr.querySelectorAll('.xg-edit').length; if (m !== n) { n = m; t('dom.edit', { editors: m }); } }).observe(sr, { childList: true, subtree: true });
+	});
+const traceDump = async (page) => {
+	const tr = await page.evaluate(() => window.__nxTrace || []);
+	const focus = await inEl(page, 'xlsx', (el, sr) => { const a = sr.activeElement; return a ? `${a.tagName.toLowerCase()}.${String(a.className || '').split(' ').join('.')}` : 'none'; });
+	return ` focus=${focus} trace=` + tr.slice(0, 80).map((e) => { const { k, t, ...r } = e; return `${t} ${k} ${JSON.stringify(r)}`; }).join(' | ');
+};
+/** Why a double-click did not open the editor on the clicked cell: the engine's selection and what the editor holds instead. */
+const dblclickWhy = async (page, label, want) => {
+	const trace = await traceDump(page);
+	const shown = await editorText(page);
+	const sel = await selection(page);
+	return `double-click did not open the in-cell editor on "${label}": editor shows "${shown}" (want "${want}"), engine selection ${sel}, ` +
+		(shown === '' ? 'no editor is open' : 'the editor opened on a different cell than the one double-clicked') + trace;
+};
 /** The first keystroke mounts the formula bar and shifts the grid; prime it, then return the settled geometry. */
 async function settledGrid(page) {
 	const g0 = await untilGeom(page, 13, 11);
@@ -171,19 +212,48 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.click-then-type-lands-in-clicked-cell',
+		// Catches: keys typed right after a click being applied before the press's selection reached the worker, so the value lands in the PREVIOUS cell (silent wrong data).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const cells = [[1, 2, '111'], [2, 3, '222'], [3, 4, '333'], [1, 5, '444'], [2, 6, '555'], [3, 2, '666']];
+			const snap = async () => { const o = {}; for (let r = 1; r <= 8; r++) for (let c = 0; c <= 4; c++) o[`${c},${r}`] = await text(page, at(g, c, r)); return o; };
+			const before = await snap();
+			for (const [c, r, v] of cells) {
+				const p = at(g, c, r);
+				await page.mouse.click(p.x, p.y);
+				await page.keyboard.type(v); // no wait: a user types straight after the click
+				await page.keyboard.press('Enter');
+			}
+			const want = { ...before };
+			for (const [c, r, v] of cells) want[`${c},${r}`] = v;
+			let got;
+			await until(page, async () => { got = await snap(); return Object.keys(want).every((k) => got[k] === want[k]); }, 8000);
+			const bad = Object.keys(want).filter((k) => got[k] !== want[k]).map((k) => `col${k.split(',')[0]}/row${k.split(',')[1]}="${got[k]}" want "${want[k]}"`);
+			return bad.length ? `typed values landed in the wrong cell: ${bad.join('; ')}` : null;
+		},
+	},
+	{
 		id: 'xlsx.autosum-alt-equals-and-menu',
 		// Catches: Alt+= and the AutoSum menu doing nothing, summing past a blank, or needing two undos (issue #613).
 		fn: async (page) => {
 			const g = await settledGrid(page);
-			const click = async (c, r) => { const p = at(g, c, r); await page.mouse.click(p.x, p.y); await sleep(page, 150); };
-			const put = async (c, r, v) => { await click(c, r); await page.keyboard.type(v); await page.keyboard.press('Enter'); };
+			const click = async (c, r) => { const p = at(g, c, r); await page.mouse.click(p.x, p.y); };
+			const put = async (c, r, v) => {
+				await click(c, r);
+				await page.keyboard.type(v);
+				await page.keyboard.press('Enter');
+				// State wait: the commit must have landed before the next cell is touched (WebKit once summed unsettled cells).
+				if (!(await until(page, async () => (await text(page, at(g, c, r))) === v))) throw new Error(`typing "${v}" into row ${r + 1} never committed: shows "${await text(page, at(g, c, r))}"`);
+			};
+			const column = async () => { const o = []; for (let r = 1; r <= 6; r++) o.push(`B${r + 1}=${await text(page, at(g, 1, r))}`); return `${o.join(' ')} sel=${await selection(page)}`; };
 			// Column B (overwritten): 5, text stops the run, then 10, 20, 30.
 			await put(1, 1, '5'); await put(1, 2, 'stop');
 			await put(1, 3, '10'); await put(1, 4, '20'); await put(1, 5, '30');
 			await click(1, 6);
 			await page.keyboard.press('Alt+=');
 			const sum = at(g, 1, 6);
-			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank)`;
+			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank); ${await column()}`;
 			await page.keyboard.press('Control+z');
 			if (!(await until(page, async () => !(await text(page, sum)).includes('60')))) return 'one Ctrl+Z did not remove the AutoSum total';
 			await click(1, 6);
@@ -544,21 +614,45 @@ const CHECKS = [
 			const g = await settledGrid(page);
 			const c = at(g, 0, 1);
 			const orig = (await text(page, c)).split('|')[0];
+			await traceOn(page);
 			await page.mouse.dblclick(c.x, c.y);
-			if (!(await waitEditing(page, orig))) return `double-click did not open the in-cell editor on "${orig}": editor shows "${await editorText(page)}"`;
+			if (!(await waitEditing(page, orig))) return dblclickWhy(page, orig, orig);
 			await page.keyboard.type('Z');
 			await page.keyboard.press('Enter');
 			if (!(await until(page, async () => (await text(page, c)).includes(orig + 'Z')))) return `"${orig}" -> "${await text(page, c)}", want "${orig}Z"`;
 			// Escape cancels the in-place edit and keeps the original.
 			const d = at(g, 0, 2);
 			const origD = await text(page, d);
+			await traceOn(page);
 			await page.mouse.dblclick(d.x, d.y);
-			if (!(await waitEditing(page, origD.split('|')[0]))) return `double-click did not open the in-cell editor on "${origD}": editor shows "${await editorText(page)}"`;
+			if (!(await waitEditing(page, origD.split('|')[0]))) return dblclickWhy(page, origD, origD.split('|')[0]);
 			await page.keyboard.type('QQ');
 			if (!(await waitEditing(page, origD.split('|')[0] + 'QQ'))) return `typed QQ not shown in the editor: "${await editorText(page)}"`;
 			await page.keyboard.press('Escape');
 			if (!(await until(page, async () => (await editorText(page)) === ''))) return `Escape left the in-cell editor open: "${await editorText(page)}"`;
 			return (await text(page, d)) === origD ? null : `Escape after dblclick-edit changed "${origD}" to "${await text(page, d)}"`;
+		},
+	},
+	{
+		id: 'xlsx.commit-then-click-selects-clicked-cell',
+		// Catches: a press right after an Enter/Tab/click-away commit being ignored (the editor looked still open) or overwritten by the engine's older selection, leaving the engine and outline on a cell other than the one clicked (#918).
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const a2 = at(g, 0, 1), c5 = at(g, 2, 4);
+			const onC5 = (b) => b && b.x <= c5.x && c5.x <= b.x + b.w && b.y <= c5.y && c5.y <= b.y + b.h;
+			for (const how of ['Enter', 'Tab', 'click-away']) {
+				for (let i = 0; i < 10; i++) {
+					await page.mouse.click(a2.x, a2.y);
+					await page.keyboard.type('q');
+					if (how === 'click-away') { if (!(await waitEditing(page, 'q'))) return `click-away #${i}: typed q never reached the editor: "${await editorText(page)}"`; }
+					else await page.keyboard.press(how);
+					await page.mouse.click(c5.x, c5.y);
+					const landed = await until(page, async () => (await selection(page)) === 'C5' && (await nameBox(page)) === 'C5' && onC5(await visibleOutline(page)), 5000);
+					if (!landed) return `${how} #${i}: after the commit and an immediate click on C5 the engine selection is ${await selection(page)}, name box "${await nameBox(page)}", visible outline ${JSON.stringify(await visibleOutline(page))} (want C5 at ${JSON.stringify(c5)})`;
+					if (!(await until(page, async () => (await editorText(page)) === '', 5000))) return `${how} #${i}: editor still open on "${await editorText(page)}"`;
+				}
+			}
+			return null;
 		},
 	},
 	{
@@ -1234,6 +1328,7 @@ export async function runXlsxEditChecks(browserNames) {
 					const page = await context.newPage(); if (process.env.XLSXEDIT_DEBUG) { page.on('console', (m) => console.log('console:', m.text())); page.on('pageerror', (e) => console.log('pageerror:', String(e).slice(0, 300))); }
 					let msg;
 					try {
+						if (process.env.XLSXEDIT_THROTTLE && name === 'chromium') await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.XLSXEDIT_THROTTLE) });
 						await openDemo(page, server.url, 'xlsx');
 						msg = await c.fn(page);
 					} catch (e) {

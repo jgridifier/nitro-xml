@@ -2,7 +2,7 @@
 // Embedded toolbar skin: a single-row "simplified ribbon" (icon buttons, thin dividers, More menu).
 // Theme with --nx-* custom properties (docs/theme.md) or ::part(embedded-*).
 export const CSS = `
-.nx{--a:var(--nx-accent,#c43e1c);--bg:var(--nx-bg-subtle,#f3f2f1);--surf:var(--nx-bg,#fff);--fg:var(--nx-ink,var(--nx-fg,#242424));--mut:var(--nx-ink-muted,#605e5c);--bd:var(--nx-border,#d1d1d1);--r:var(--nx-radius,4px);--sp:var(--nx-space,8px);--sh:var(--nx-shadow,0 8px 24px rgba(0,0,0,.22));--fnt:var(--nx-font-sans,"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);--t-xs:var(--nx-text-xs,11px);--t-sm:var(--nx-text-sm,12px);--xve-header-bg:var(--bg);--xve-header-fg:color-mix(in srgb,var(--fg) 65%,var(--bg));--xve-header-line:var(--bd);--xve-header-active-bg:color-mix(in srgb,var(--a) 14%,var(--bg));--xve-header-full-bg:color-mix(in srgb,var(--a) 22%,var(--bg));--xve-selection-border:var(--a);--xve-selection:color-mix(in srgb,var(--a) 14%,transparent);--hv:color-mix(in srgb,var(--fg) 9%,transparent);position:relative;display:flex;align-items:center;flex:none;overflow:visible;gap:2px;height:40px;padding:0 calc(var(--sp) * 0.75);background:var(--bg);color:var(--fg);border-bottom:1px solid var(--bd);font:var(--t-sm)/1.35 var(--fnt);min-width:0}
+.nx{--a:var(--nx-accent,#c43e1c);--bg:var(--nx-bg-subtle,#f3f2f1);--surf:var(--nx-bg,#fff);--fg:var(--nx-ink,var(--nx-fg,#242424));--mut:var(--nx-ink-muted,#605e5c);--bd:var(--nx-border,#d1d1d1);--r:var(--nx-radius,4px);--r2:var(--nx-radius-lg,calc(var(--r) + 2px));--d1:var(--nx-dur-1,80ms);--d2:var(--nx-dur-2,150ms);--ez-out:var(--nx-ease-out,cubic-bezier(.1,.9,.2,1));--focus:var(--nx-focus,var(--a));--fi:var(--nx-focus-inner,var(--bg));--sp:var(--nx-space,8px);--sh:var(--nx-shadow,var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22)));--fnt:var(--nx-font-sans,"Segoe UI","Segoe UI Variable Text",system-ui,-apple-system,"Helvetica Neue",Arial,sans-serif);--t-xs:var(--nx-text-xs,11px);--t-sm:var(--nx-text-sm,12px);--xve-header-bg:var(--bg);--xve-header-fg:color-mix(in srgb,var(--fg) 65%,var(--bg));--xve-header-line:var(--bd);--xve-header-active-bg:color-mix(in srgb,var(--a) 14%,var(--bg));--xve-header-full-bg:color-mix(in srgb,var(--a) 22%,var(--bg));--xve-selection-border:var(--a);--xve-selection:color-mix(in srgb,var(--a) 14%,transparent);--hv:color-mix(in srgb,var(--fg) 9%,transparent);position:relative;display:flex;align-items:center;flex:none;overflow:visible;gap:2px;height:40px;padding:0 calc(var(--sp) * 0.75);background:var(--bg);color:var(--fg);border-bottom:1px solid var(--bd);font:var(--t-sm)/1.35 var(--fnt);min-width:0}
 .nx[data-fmt=docx]{--a:var(--nx-accent,#185abd)}.nx[data-fmt=xlsx]{--a:var(--nx-accent,#107c41)}
 .nx-g{display:flex;align-items:center;flex:none;gap:1px;padding:0 calc(var(--sp) * 0.5) 0 0;margin-right:calc(var(--sp) * 0.5);position:relative}
 .nx-g:not(:last-of-type)::after{content:"";position:absolute;right:0;top:9px;bottom:9px;width:1px;background:var(--bd)}
@@ -19,13 +19,18 @@ export const CSS = `
 .nx-b:hover:not(:disabled){background:var(--hv)}
 .nx-b:active:not(:disabled){background:color-mix(in srgb,var(--fg) 16%,transparent)}
 .nx-b[aria-pressed=true]{background:color-mix(in srgb,var(--a) 16%,var(--bg));border-color:var(--a)}
-.nx-b:focus-visible{outline:2px solid var(--a);outline-offset:-1px}
+.nx-b:focus-visible{outline:2px solid var(--focus);outline-offset:-1px;box-shadow:inset 0 0 0 2px var(--fi)}
 .nx-b:disabled{opacity:.4;cursor:default}
+@keyframes nx-in{from{opacity:0;transform:translateY(-4px)}}
+.nx-b,.chrome .t button{transition:background-color var(--d1,80ms) linear,border-color var(--d1,80ms) linear,color var(--d1,80ms) linear}
+.nx-b:active{transition-duration:0s}
+.nx-pop:not([hidden]){animation:nx-in var(--d2) var(--ez-out)}
+@media(prefers-reduced-motion:reduce){.nx{--d1:.01ms;--d2:.01ms}.chrome .t button{transition-duration:.01ms}}
 .nx-r{min-width:3.2em;text-align:center;font-variant-numeric:tabular-nums;padding:0 2px}
 .nx[data-size=compact] .nx-b{min-width:28px;padding:0 calc(var(--sp) * 0.5)}
 .nx[data-size=compact] .nx-r{min-width:2.8em}
 .nx-more{position:relative;display:flex;align-items:center;margin-left:auto}
-.nx-pop{position:absolute;right:0;top:100%;z-index:10;display:flex;flex-direction:column;gap:calc(var(--sp) * 0.75);padding:calc(var(--sp) * 0.75);background:var(--surf);border:1px solid var(--bd);border-radius:calc(var(--r) + 2px);box-shadow:var(--sh)}
+.nx-pop{position:absolute;right:0;top:100%;z-index:10;display:flex;flex-direction:column;gap:calc(var(--sp) * 0.75);padding:calc(var(--sp) * 0.75);background:var(--nx-surface-2,var(--surf));border:1px solid var(--bd);border-radius:var(--r2);box-shadow:var(--sh)}
 .nx-pop .nx-g{padding:0;margin:0;flex-direction:column;align-items:stretch}
 .nx-pop .nx-g::after{display:none}
 .nx-pop .nx-cap{display:block;text-align:left;color:var(--mut);font-size:var(--t-xs);padding:0 0 2px}

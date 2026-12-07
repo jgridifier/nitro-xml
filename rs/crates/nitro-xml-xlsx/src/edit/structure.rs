@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::Value;
 
-use crate::model::{ActiveWorksheet, ColumnInfo, FreezePane, RowInfo, SheetState, SheetStub};
+use crate::model::{
+    ActiveWorksheet, CellAddress, ColumnInfo, FreezePane, RowInfo, SheetState, SheetStub,
+};
 use crate::sheet_props::default_sheet_view;
 
 use super::host::XlsxHost;
@@ -358,13 +360,23 @@ pub struct SheetViewPatch {
     /// `Some(None)` restores the automatic gridline colour.
     pub grid_color_id: Option<Option<u32>>,
     pub zoom: Option<f64>,
-    /// Frozen `(rows, cols)` from the sheet origin; `(0, 0)` removes the pane.
-    pub freeze: Option<(u32, u32)>,
+    pub freeze: Option<FreezeRequest>,
+}
+
+/// A freeze at the viewer's scroll position: `rows` / `cols` frozen from the first visible row /
+/// column `(top_row, top_col)`, the way Excel freezes. `rows == 0 && cols == 0` removes the pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FreezeRequest {
+    pub rows: u32,
+    pub cols: u32,
+    pub top_row: u32,
+    pub top_col: u32,
 }
 
 /// `freezeRows` / `freezeCols` of a `setSheetView` edit: absent means "leave the pane", present means
 /// the new split (a missing half is 0). A value that is not a count is an error, never an unfreeze.
-fn freeze_arg(args: &Value) -> Result<Option<(u32, u32)>, EditError> {
+/// A freeze must also say where the view is scrolled to (`topLeftRow` / `topLeftCol`, 0-based).
+fn freeze_arg(args: &Value) -> Result<Option<FreezeRequest>, EditError> {
     let count = |key: &str| -> Result<Option<u32>, EditError> {
         match args.get(key) {
             None => Ok(None),
@@ -378,7 +390,20 @@ fn freeze_arg(args: &Value) -> Result<Option<(u32, u32)>, EditError> {
         }
     };
     let (rows, cols) = (count("freezeRows")?, count("freezeCols")?);
-    Ok((rows.is_some() || cols.is_some()).then(|| (rows.unwrap_or(0), cols.unwrap_or(0))))
+    if rows.is_none() && cols.is_none() {
+        return Ok(None);
+    }
+    let top = |key: &str| -> Result<u32, EditError> {
+        count(key)?.ok_or_else(|| EditError::Other {
+            message: format!("{key} is required to freeze panes"),
+        })
+    };
+    Ok(Some(FreezeRequest {
+        rows: rows.unwrap_or(0),
+        cols: cols.unwrap_or(0),
+        top_row: top("topLeftRow")?,
+        top_col: top("topLeftCol")?,
+    }))
 }
 
 /// View > Show / Zoom for the sheet at `index`: only that sheet's `sheetView` attributes change.
@@ -403,10 +428,18 @@ pub fn set_sheet_view(
             });
         }
     }
-    if let Some((rows, cols)) = patch.freeze {
-        if rows > crate::address::MAX_ROW || cols > crate::address::MAX_COL {
+    if let Some(f) = patch.freeze {
+        // The split is the first scrolling row / column, so it must still be a cell.
+        if f.top_row > crate::address::MAX_ROW
+            || f.top_col > crate::address::MAX_COL
+            || u64::from(f.top_row) + u64::from(f.rows) > u64::from(crate::address::MAX_ROW)
+            || u64::from(f.top_col) + u64::from(f.cols) > u64::from(crate::address::MAX_COL)
+        {
             return Err(EditError::Other {
-                message: format!("cannot freeze {rows} rows and {cols} columns"),
+                message: format!(
+                    "cannot freeze {} rows and {} columns from row {} / column {} (0-based)",
+                    f.rows, f.cols, f.top_row, f.top_col
+                ),
             });
         }
     }
@@ -430,10 +463,30 @@ pub fn set_sheet_view(
     if let Some(c) = patch.grid_color_id {
         sheet.view.grid_color_id = c;
     }
-    if let Some((rows, cols)) = patch.freeze {
-        sheet.view.freeze = (rows > 0 || cols > 0).then_some(FreezePane { rows, cols });
-        // The saved pane origin described the old split; the writer re-derives it from the new one.
-        sheet.view.top_left = None;
+    if let Some(f) = patch.freeze {
+        if f.rows > 0 || f.cols > 0 {
+            // Rows scrolled out of view above the band stay hidden behind it, as in Excel. An axis
+            // that is not frozen keeps scrolling from the view's first visible row / column.
+            let origin_row = if f.rows > 0 { f.top_row } else { 0 };
+            let origin_col = if f.cols > 0 { f.top_col } else { 0 };
+            let rows = if f.rows > 0 { f.top_row + f.rows } else { 0 };
+            let cols = if f.cols > 0 { f.top_col + f.cols } else { 0 };
+            sheet.view.freeze = Some(FreezePane {
+                rows,
+                cols,
+                origin_row,
+                origin_col,
+            });
+            // The scrolling pane starts right after the band.
+            sheet.view.top_left = Some(CellAddress {
+                row: if f.rows > 0 { rows } else { f.top_row },
+                col: if f.cols > 0 { cols } else { f.top_col },
+            });
+        } else {
+            sheet.view.freeze = None;
+            // The saved pane origin described the old split.
+            sheet.view.top_left = None;
+        }
     }
     host.dirty_sheets.insert(index);
     Ok(())
@@ -456,6 +509,8 @@ pub fn delete_sheet(host: &mut XlsxHost, index: u32) -> Result<(), EditError> {
     let removed = host.sheets.remove(idx);
     // Charts go with their sheet (undo brings both back from the snapshot).
     host.charts.retain(|c| c.sheet_id != removed.sheet_id);
+    host.removed_sheets
+        .insert(removed.sheet_id, removed.clone());
     sync_workbook_stubs(host);
     let mut ref_dirty: Vec<u32> = Vec::new();
     {

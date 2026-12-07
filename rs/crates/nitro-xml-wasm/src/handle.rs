@@ -701,6 +701,22 @@ impl Handle {
             let styles = styles.map_or(serde_json::Value::Null, serde_json::Value::Array);
             return Ok(serde_json::json!({ "styles": styles }).to_string());
         }
+        // Off-screen measurement paint for a save: show slide `arg` (empty: go back) and report
+        // its pending refits and the commit count.
+        if op == "pptx-measure-slide" {
+            let Some(p) = self.pptx.as_mut() else {
+                return Ok("{}".into());
+            };
+            match arg.parse::<usize>() {
+                Ok(k) => p.begin_measure_slide(k),
+                Err(_) => p.end_measure_slide(),
+            }
+            return Ok(serde_json::json!({
+                "p": p.sp_autofit.pending_refits(p.active),
+                "c": p.refit_commits,
+            })
+            .to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
@@ -1031,6 +1047,9 @@ impl Handle {
         }
         if op == "pptx-caret" {
             return self.pptx_caret_op(arg);
+        }
+        if op == "pptx-mode" {
+            return self.pptx_mode_op(arg);
         }
         if op == "pptx-discard-empty" {
             return self.pptx_discard_empty_op();
@@ -1517,6 +1536,35 @@ impl Handle {
         self.outlines
             .set_results(parsed)
             .map_err(|e| JsValue::from(OoxmlError::with_code("outline_len_mismatch", e)))
+    }
+
+    /// `a:spAutoFit` text boxes whose measured height is not yet in the model. A save waits
+    /// for this to reach 0 so it never writes a stale `a:ext/@cy`.
+    #[wasm_bindgen(getter, js_name = refitPending)]
+    pub fn refit_pending(&self) -> u32 {
+        self.pptx
+            .as_ref()
+            .map_or(0, |p| p.sp_autofit.pending_refits(p.active) as u32)
+    }
+
+    /// Slides other than the shown one with unmeasured autofit shapes, comma separated.
+    #[wasm_bindgen(getter, js_name = refitOtherSlides)]
+    pub fn refit_other_slides(&self) -> String {
+        self.pptx.as_ref().map_or_else(String::new, |p| {
+            p.sp_autofit
+                .pending_other_slides(p.active)
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+    }
+
+    /// Refits written into the model so far: a save that keeps seeing new commits is following
+    /// live typing, not stuck.
+    #[wasm_bindgen(getter, js_name = refitCommits)]
+    pub fn refit_commits(&self) -> u32 {
+        self.pptx.as_ref().map_or(0, |p| p.refit_commits)
     }
 
     /// Pending layout requests not yet taken for a frame.
@@ -2015,9 +2063,9 @@ impl Handle {
             }
         }
         // Return pptx text-caret position so the JS overlay can advance (#561).
-        if let (Some(pptx), Some(obj)) = (self.pptx.as_ref(), payload.as_object_mut()) {
-            if let Some(tc) = &pptx.text_caret {
-                obj.insert("k".into(), serde_json::json!([tc.shape_id, tc.offset]));
+        if let (Some(pptx), Some(obj)) = (self.pptx.as_mut(), payload.as_object_mut()) {
+            if let Some(k) = pptx.caret_for_viewer() {
+                obj.insert("k".into(), k);
             }
         }
         Ok(payload.to_string())
@@ -2327,10 +2375,18 @@ impl Handle {
             return Ok("{}".into());
         };
         if arg.is_empty() {
-            let k = pptx
-                .text_caret
-                .as_ref()
-                .map(|c| serde_json::json!([c.shape_id, c.offset]));
+            let k = pptx.caret_for_viewer();
+            return Ok(serde_json::json!({ "k": k }).to_string());
+        }
+        if arg == "@selected" {
+            // The caret goes to the start of the selected shape's text (a shape just inserted).
+            let Some(id) = pptx.selected_ids.first().cloned() else {
+                pptx.text_caret = None;
+                return Ok(serde_json::json!({ "k": null }).to_string());
+            };
+            pptx.ensure_edit(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            let k = pptx.set_text_caret(&id, 0);
             return Ok(serde_json::json!({ "k": k }).to_string());
         }
         // "element_id:offset" — element IDs contain "ppt/slides/slideN.xml-shape-N" (no colons after the last hyphen)
@@ -2345,6 +2401,39 @@ impl Handle {
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
         let k = pptx.set_text_caret(shape_id, offset);
         Ok(serde_json::json!({ "k": k }).to_string())
+    }
+
+    /// Set what the selection outline shows: `edit` (dashed, the caret is in the selected shape's text),
+    /// `select` (solid, the shape is selected) or `none` (drop the selection). Repaints when it changed.
+    fn pptx_mode_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        let (edit, clear) = match arg {
+            "edit" => (true, false),
+            "select" => (false, false),
+            "none" => (false, true),
+            _ => {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "bad_shell_action",
+                    format!("unknown pptx-mode {arg}"),
+                )))
+            }
+        };
+        // Only an outline on screen needs repainting; a press about to select paints the new mode itself.
+        let changed = !pptx.selected_ids.is_empty() && (pptx.text_edit != edit || clear);
+        pptx.text_edit = edit;
+        if clear {
+            pptx.selected_ids.clear();
+            pptx.text_caret = None;
+            if let Some(e) = pptx.edit.as_mut() {
+                e.selection.clear();
+            }
+        }
+        if changed {
+            process_frame(self);
+        }
+        Ok("{}".into())
     }
 
     /// After a click away from a fresh, still empty Insert > Text Box: remove the box.

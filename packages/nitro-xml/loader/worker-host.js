@@ -141,9 +141,11 @@ mac: !!mac,
 try { return JSON.parse(msg.result || "{}"); } catch { return {}; }
 }
 async save() {
-const bytes = (await this._request("saved", () => {
+let r = await this._request("saved", () => {
 this._worker.postMessage({ type: "save" });
-})).bytes;
+});
+if (r.rp || r.rs) r = await (await import("./lazy/save-settled.js")).settle(this, r);
+const bytes = r.bytes;
 if (this._journal && bytes) this._journal.markSave(bytes);
 return bytes;
 }
@@ -203,6 +205,13 @@ return;
 if (msg.type === "error") {
 const error = Object.assign(new Error(msg.message), { code: msg.code, limit: msg.limit, actual: msg.actual, part: msg.part });
 if (!this._pending.size) this.onError?.(error);
+// The worker answers in order, so a refused shell command belongs to the oldest request alone: a tick in flight beside it
+// must not inherit the refusal (it would put the whole viewer on the error screen under the message box).
+const [oid, oldest] = this._pending.entries().next().value || [];
+if (oldest && oldest.expect === "sa") {
+this._pending.get(oid).reject(error);
+return;
+}
 for (const [, p] of this._pending) {
 p.reject(error);
 }

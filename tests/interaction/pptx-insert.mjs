@@ -35,7 +35,7 @@ const server = createServer((req, rsp) => {
 		rsp.writeHead(404).end();
 	}
 });
-await new Promise((r) => server.listen(0, '127.0.0.1', r));
+await new Promise((r) => server.listen(Number(process.env.PPTX_INSERT_PORT || 0), '127.0.0.1', r));
 const base = `http://127.0.0.1:${server.address().port}/demo`;
 
 const pw = await import(pathToFileURL(join(ROOT, 'parity/visual/node_modules/playwright/index.mjs')).href);
@@ -79,6 +79,61 @@ try {
 	};
 	await page.getByRole('tab', { name: 'Insert', exact: true }).click();
 	const r = await slideRect();
+
+	// Catches #1047: armed placement routing letters into the existing title/subtitle.
+	const original = await slideXml();
+	const shapeTexts = (xml) => new Map((xml.match(/<p:sp>[\s\S]*?<\/p:sp>/g) || []).map((shape) => [
+		/<p:cNvPr id="(\d+)"/.exec(shape)?.[1],
+		[...shape.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((m) => m[1]).join(''),
+	]));
+	const originalShapes = shapeTexts(original);
+	const unchanged = async (label) => {
+		const saved = await slideXml();
+		for (const [id, text] of originalShapes) check(shapeTexts(saved).get(id) === text, `${label}: existing shape ${id} text changed in saved slide1.xml`);
+		check(saved.includes('<a:t>Nitro XML</a:t>'), `${label}: saved slide-1 title changed`);
+	};
+	await page.getByRole('button', { name: 'Text Box', exact: true }).click();
+	await page.keyboard.type('Box', { delay: 30 });
+	const cdp = await page.context().newCDPSession(page);
+	await cdp.send('Input.insertText', { text: 'Mobile' });
+	await cdp.send('Input.imeSetComposition', { text: '文', selectionStart: 1, selectionEnd: 1 });
+	await cdp.send('Input.insertText', { text: '文' });
+	await unchanged('typing before placement');
+	check((await slideXml()).split('<p:sp>').length === original.split('<p:sp>').length, 'letters unexpectedly placed a box');
+	await page.keyboard.press('Escape');
+	check(await page.evaluate(() => !document.querySelector('nitro-pptx').dataset.placing), 'Escape did not disarm placement');
+	await unchanged('cancelled placement');
+
+	// The original repro includes Space, the documented default-placement shortcut.
+	await page.getByRole('button', { name: 'Text Box', exact: true }).click();
+	await page.keyboard.type('Box text', { delay: 30 });
+	check(await until(async () => [...shapeTexts(await slideXml())].some(([id, text]) => !originalShapes.has(id) && text === 'text')), 'Space did not place a box and enter typing');
+	await unchanged('Space placement');
+	await shot('armed-text-box-typing.png');
+
+	// Hold insertion in flight: fast keys must not escape to the previous selection.
+	await page.evaluate(() => {
+		const e = document.querySelector('nitro-pptx');
+		const apply = e._d.applyEdit.bind(e._d);
+		e._d.applyEdit = async (spec) => {
+			if (JSON.parse(spec).command === 'insert.text-box') {
+				e._d.applyEdit = apply;
+				await new Promise((resolve) => { window.releasePlacement = resolve; });
+			}
+			return apply(spec);
+		};
+	});
+	await page.getByRole('button', { name: 'Text Box', exact: true }).click();
+	await page.keyboard.press('Enter');
+	await page.waitForFunction(() => !!window.releasePlacement);
+	const beforePendingKeys = shapeTexts(await slideXml());
+	await page.keyboard.type('Pending');
+	for (const [id, text] of beforePendingKeys) check(shapeTexts(await slideXml()).get(id) === text, `pending placement edited shape ${id}`);
+	await page.evaluate(() => window.releasePlacement());
+	await page.waitForFunction(() => !document.querySelector('nitro-pptx').dataset.placing);
+	await page.keyboard.type('Placed');
+	check(await until(async () => (await slideXml()).includes('Placed')), 'Enter placement did not enter typing');
+	await unchanged('Enter placement');
 
 	// Text Box: drag a box, type straight away, no click in between.
 	await page.getByRole('button', { name: 'Text Box', exact: true }).click();

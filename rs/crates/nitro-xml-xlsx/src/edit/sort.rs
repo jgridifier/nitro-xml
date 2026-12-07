@@ -101,7 +101,7 @@ pub fn sort_key_from_cell(cell: Option<&DumpCell>, display_text: &str) -> SortKe
             _ => text(s),
         },
         DumpCellValue::Bool(b) => SortKey::Bool(*b),
-        DumpCellValue::Error(e) => SortKey::Error(e.clone()),
+        DumpCellValue::Error(e) => SortKey::Error(e.to_string()),
         DumpCellValue::String(s) => text(s),
     }
 }
@@ -314,7 +314,7 @@ pub fn sort_range(
                 && c.row <= range.end.row
                 && c.col >= range.start.col
                 && c.col <= range.end.col
-                && c.array_range.is_some()
+                && c.array_range().is_some()
         }) {
             return Err(refuse("sort_array", "You can't change part of an array."));
         }
@@ -440,7 +440,7 @@ fn move_rows(
                         if let Some(f) = &cell.formula {
                             cell.formula = Some(translate_formula(f, d_row, 0));
                         }
-                        cell.spill_anchor = None;
+                        cell.set_spill_anchor(None);
                     }
                 }
             }
@@ -572,9 +572,9 @@ pub fn sort_dialog_json(
         .map(|c| {
             let head = get_cell(sheet, &index, r.start.row, c)
                 .map(|cell| match &cell.value {
-                    DumpCellValue::String(s) => s.clone(),
+                    DumpCellValue::String(s) => s.to_string(),
                     DumpCellValue::Number(n) => n.to_string(),
-                    DumpCellValue::NumberRaw(s) => s.clone(),
+                    DumpCellValue::NumberRaw(s) => s.to_string(),
                     _ => String::new(),
                 })
                 .unwrap_or_default();

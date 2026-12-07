@@ -518,7 +518,7 @@ impl XlsxState {
         for (index, source) in host.sheets.iter().enumerate() {
             if let Some(Some(view)) = self.sheets.get_mut(index) {
                 for cell in &source.cells {
-                    if cell.formula.is_some() || cell.spill_anchor.is_some() {
+                    if cell.formula.is_some() || cell.spill_anchor().is_some() {
                         view.upsert_dump_cell(cell.clone());
                     }
                 }
@@ -1576,7 +1576,7 @@ mod tests {
                 .map(|i| &viewer.cells[i])
                 .expect("viewer cell");
             match &cell.value {
-                DumpCellValue::String(s) => assert_eq!(s, text),
+                DumpCellValue::String(s) => assert_eq!(&**s, text),
                 other => panic!("expected string at {row}:{col}, got {other:?}"),
             }
         }
@@ -1616,7 +1616,7 @@ mod tests {
             .find(|c| c.row == 0 && c.col == 0)
             .expect("A1");
         match &cell.value {
-            DumpCellValue::String(s) => assert_eq!(s, "sync-probe"),
+            DumpCellValue::String(s) => assert_eq!(&**s, "sync-probe"),
             other => panic!("expected string at A1, got {other:?}"),
         }
     }

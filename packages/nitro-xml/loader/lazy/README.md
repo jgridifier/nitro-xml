@@ -30,3 +30,11 @@ same way it skips `loader/test/`.
 | `wd-layout.js` | `WorkerDocument` layout read-back and measure-canvas methods; installed on the prototype by `wp.js` `patch()` at first tick, before any caller (`tickBody`, `paint-frame.js`) runs. |
 
 Keep this directory for on-demand host work that must not grow the initial loader.
+
+## Private properties on the element
+
+Modules keep state on the viewer element as `_name` properties (`el._nxPrint`, ...). All of them share one namespace, and a collision breaks things silently (#1016 `_ra` clobbered the docx comment-author getter; #1035 `_nxp` clobbered the input proxy so `el.print()` threw in every editor). `loader/test/private-props.test.mjs` scans every loader file for such writes and fails on a collision, with both file and line.
+
+- Use a descriptive name with the feature in it (`_nxPrint`, `_rbAdds`). New names of 3 characters or fewer, `_` included, fail; the existing short ones are frozen in `SHORT_FROZEN`.
+- One module owns a name. If another module must write it (reset, wrap, hand-off), register it in `SHARED` in that test with the owner and the other writers, each with a reason. Reads are not checked.
+- `this` means a different object per file (element, `WorkerDocument`, `DocumentSession`); the test groups names per object kind. A file that patches a class prototype or uses `this` for a new object kind needs an entry in `KIND_BY_FILE`.

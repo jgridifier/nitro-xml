@@ -47,14 +47,19 @@ pub fn paint<I: StringIntern>(
     metrics: &GridMetrics,
     viewport: &GridPaintViewport,
 ) {
-    if sheet.pivot_tables.is_empty() || viewport.hide_pivots {
-        return;
-    }
-    // Status bar: the active cell is inside a PivotTable (read-only).
+    // Status bar: the active cell is inside a PivotTable (read-only). Always written, empty outside a
+    // pivot: a selection-only frame redraws just the overlay, so the attribute must be set to clear it.
+    let hidden = sheet.pivot_tables.is_empty() || viewport.hide_pivots;
     let active = paint_selection(sheet).active;
-    if let Some(p) = pivot_covering(sheet, active.row, active.col) {
-        let key = intern.intern("data-pivot");
-        set_attr_v(buf, intern, ROOT_ID, key, &p.name);
+    let name = if hidden {
+        ""
+    } else {
+        pivot_covering(sheet, active.row, active.col).map_or("", |p| p.name.as_str())
+    };
+    let key = intern.intern("data-pivot");
+    set_attr_v(buf, intern, ROOT_ID, key, name);
+    if hidden {
+        return;
     }
 
     let sizes = header_sizes(sheet, metrics, metrics.last_row);

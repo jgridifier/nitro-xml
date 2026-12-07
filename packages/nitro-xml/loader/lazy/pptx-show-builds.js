@@ -122,6 +122,7 @@ export function createBuilds(root, model, o) {
   let idx = 0;
   let running = [];
   let doneP = Promise.resolve();
+  let played = 0;
   const unsupportedNoted = (fx) => {
     const known = fx.cls === "emph" ? [6, 8, 26] : fx.cls === "entr" || fx.cls === "exit" ? [1, 2, 7, 10, 16, 22, 23, 29, 30, 42, 47, 51, 53] : [];
     if (!known.includes(fx.preset)) note(`${fx.cls} preset ${fx.preset} is not drawn; ${fx.cls === "emph" ? "no change" : "fade at its time"}`);
@@ -196,6 +197,7 @@ export function createBuilds(root, model, o) {
       }
     }
     const mine = running.slice();
+    played = mine.length;
     doneP = Promise.all(mine.map((a) => a.finished)).then(
       () => {
         // Only commit if nothing else rewound or replaced this step meanwhile.
@@ -242,7 +244,13 @@ export function createBuilds(root, model, o) {
     },
     /** Re-apply the current state after the paint was replaced. */
     sync() {
-      if (!running.length) settle(idx);
+      // A step in flight whose shapes were swapped out lost its animations with them: take its end state now,
+      // so the step is over for the next key as well as for the eye (it would otherwise stay "busy" unseen).
+      if (!running.length || running.some((a) => !a.effect.target.isConnected)) settle(idx);
+    },
+    /** Animations the last played step started. */
+    get played() {
+      return played;
     },
     /** Remove every inline build style (the show ended; the editor shows the slide as authored). */
     clear() {

@@ -67,6 +67,16 @@ function encodePlaceBox(id, x, y, w, h) {
   return u8;
 }
 
+function encodeReplaceChild(oldId, newId, endId) {
+  const u8 = new Uint8Array(13);
+  const v = new DataView(u8.buffer);
+  u8[0] = Op.ReplaceChild;
+  v.setUint32(1, oldId, true);
+  v.setUint32(5, newId, true);
+  v.setUint32(9, endId, true);
+  return u8;
+}
+
 describe("formats allow-list", () => {
   it("rejects legacy and non-OOXML extensions the component must not open", () => {
     // Catches: component accept/file checks drifting to allow .doc/.xls/.csv (PRODUCT_SPEC OUT list).
@@ -163,6 +173,24 @@ describe("command buffer applier", () => {
     assert.equal(el.style.top, "22px");
     assert.equal(el.style.width, "33px");
     assert.equal(el.style.height, "44px");
+  });
+
+  it("replaces a page in place and frees every node id it was made with", () => {
+    // Catches: a replaced docx page leaving its subtree in the node map, so every key an editor types keeps
+    // another page of detached elements alive.
+    const log = [];
+    const mk = (name) => ({ name, replaceWith(n) { log.push(["replace", name, n.name]); }, remove() { log.push(["remove", name]); } });
+    const nodes = new Map([[10, mk("old")], [11, mk("child")], [12, mk("leaf")], [13, mk("kept")], [20, mk("new")]]);
+    const first = encodeReplaceChild(10, 20, 13);
+    const second = encodeReplaceChild(13, 0, 14);
+    const bytes = new Uint8Array(first.length + second.length);
+    bytes.set(first, 0);
+    bytes.set(second, first.length);
+    const { ops, error } = applyCommandBuffer(bytes, { nodes, resolve: () => "" });
+    assert.equal(error, undefined);
+    assert.equal(ops, 2);
+    assert.deepEqual(log, [["replace", "old", "new"], ["remove", "kept"]]);
+    assert.deepEqual([...nodes.keys()], [20]);
   });
 
   it("writes CSS custom properties with setProperty", () => {

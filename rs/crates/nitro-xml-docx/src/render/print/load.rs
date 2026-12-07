@@ -8,6 +8,8 @@ use nitro_xml_opc::xml::parse_xml_str;
 use nitro_xml_render::{CommandBuffer, MeasureBatch};
 use serde_json::Value;
 
+mod incremental;
+
 use super::chart_cache::chart_measure_specs;
 use super::dom::StringIntern;
 use super::line_numbers::{
@@ -15,15 +17,18 @@ use super::line_numbers::{
 };
 use super::options::{PrintLayoutOptions, PrintNow};
 use super::page_borders::{page_borders_from_section, PageBorders};
-use super::pages::{paint_print_layout, paint_print_pages, PagePaint, PageStack};
+use super::pages::{
+    paint_print_layout, paint_print_page_edits, paint_print_pages_spans, PageEdits, PagePaint,
+    PageSpan, PageStack,
+};
 use crate::body::{
     read_package_first_view, read_package_with_opts, BodyParseStats, BodyViewOpts, DocumentModel,
     LoadedDocument,
 };
 use crate::layout::{
-    measure_font_css, prepare_layout_document_input, CachedMeasurer, LayoutDocumentInput,
-    LayoutResult, LayoutReviewOptions, LayoutSession, MeasureCache, MeasureSample, PendingKind,
-    PendingMeasure,
+    measure_font_css, prepare_layout_document_input_with_context, CachedMeasurer,
+    LayoutDocumentInput, LayoutResult, LayoutReviewOptions, LayoutSession, MeasureCache,
+    MeasureSample, PendingKind, PendingMeasure,
 };
 use crate::review_formatting_display::ReviewDisplayMode;
 
@@ -41,6 +46,8 @@ const DISCOVERY_FLUSH: usize = 20_000;
 /// MeasureBatch sizePx sentinels (loader `fillMeasureWidths`; createCanvasMeasurer).
 const SIZE_LINE_HEIGHT: f32 = -1.0;
 const SIZE_ASCENT: f32 = -2.0;
+
+pub use incremental::{Relayout, RelayoutStats};
 
 pub struct PrintSession {
     pub model: DocumentModel,
@@ -87,6 +94,8 @@ pub struct PrintSession {
     /// Some paragraph carries anchored floats: finishing the layout positions them and may re-flow pages
     /// already shown, so such a document repaints whole instead of appending pages.
     has_floats: bool,
+    /// Edit-time re-layout bookkeeping (see [`incremental`]).
+    incr: incremental::Incremental,
 }
 
 impl PrintSession {
@@ -158,20 +167,7 @@ impl PrintSession {
         for (i, block) in patches {
             self.model.blocks[i] = block;
         }
-        self.result = LayoutResult {
-            pages: Vec::new(),
-            approximations: Vec::new(),
-        };
-        self.warnings = self.model.warnings.clone();
-        self.measure_pending = Vec::new();
-        self.discovered = Vec::new();
-        self.discovered_keys = HashSet::new();
-        self.layout_input = None;
-        self.layout_session = None;
-        self.layout_ready = false;
-        self.layout_complete = false;
-        self.chart_svg_cache = HashMap::new();
-        self.charts_measured = false;
+        self.reset_layout();
         Ok(())
     }
 
@@ -218,6 +214,7 @@ impl PrintSession {
             epoch: 0,
             totals_in_chrome: std::cell::OnceCell::new(),
             has_floats: false,
+            incr: incremental::Incremental::default(),
         })
     }
 
@@ -279,13 +276,23 @@ impl PrintSession {
             markup: self.review_markup,
             comments: self.review_comments,
         };
+        if self.incr.resume_pending() {
+            self.tick_resume(measures, intern);
+            if self.layout_complete {
+                self.tick_chart_measures(measures);
+            }
+            return self.layout_ready;
+        }
         if self.layout_complete {
             // The layout is final and its input freed; only the chart bookkeeping is left.
             self.tick_chart_measures(measures);
             return self.layout_ready;
         }
         if self.layout_input.is_none() && self.layout_session.is_none() {
-            let (input, review_notes) = prepare_layout_document_input(&self.model, options.clone());
+            let (input, review_notes, context) =
+                prepare_layout_document_input_with_context(&self.model, options.clone());
+            self.incr.context = Some(context);
+            self.incr.simple_sections = incremental::simple_sections(&input);
             for note in review_notes {
                 if !self.warnings.iter().any(|w| w == &note) {
                     self.warnings.push(note);
@@ -307,6 +314,7 @@ impl PrintSession {
             // Page 1 first; once it is paintable the budget alone sets each slice.
             session.set_priority(0, if self.result.pages.is_empty() { 1 } else { 0 });
             session.set_uax9(false);
+            session.record_steps();
             self.layout_session = Some(session);
         }
 
@@ -370,6 +378,7 @@ impl PrintSession {
                 return self.flush_discovered(measures, intern);
             }
             if let Some(mut session) = self.layout_session.take() {
+                self.incr.steps = session.take_steps().unwrap_or_default();
                 if self.has_floats {
                     if let Some(result) = session.take_result() {
                         self.result = result;
@@ -381,6 +390,9 @@ impl PrintSession {
                     if let Some(result) = session.take_result() {
                         self.merge_notes(&result.approximations);
                     }
+                }
+                if self.incr.retain_input {
+                    self.layout_input = Some(session.into_input());
                 }
             }
             self.layout_session = None;
@@ -503,10 +515,27 @@ impl PrintSession {
         current_page: Option<usize>,
         now: PrintNow,
         paint: PagePaint,
-    ) -> PageStack {
+    ) -> (PageStack, Vec<PageSpan>) {
         let bars = self.change_bars();
         let options = self.paint_options(&bars, zoom, current_page, now);
-        paint_print_pages(buf, intern, &self.result, &options, paint)
+        paint_print_pages_spans(buf, intern, &self.result, &options, paint)
+    }
+
+    /// Repaint pages of the stack a frame left in the DOM in place, and drop the ones past the end of
+    /// the document. Returns the stack and the new node ids of each page in `edits.replace`.
+    pub fn paint_page_edits<I: StringIntern>(
+        &self,
+        buf: &mut CommandBuffer,
+        intern: &mut I,
+        zoom: f64,
+        current_page: Option<usize>,
+        now: PrintNow,
+        stack: PageStack,
+        edits: PageEdits<'_>,
+    ) -> (PageStack, Vec<PageSpan>) {
+        let bars = self.change_bars();
+        let options = self.paint_options(&bars, zoom, current_page, now);
+        paint_print_page_edits(buf, intern, &self.result, &options, stack, edits)
     }
 
     /// True when a page painted once stays right as later pages arrive. Line numbers carry a counter
@@ -789,6 +818,7 @@ mod incremental_layout_tests {
             epoch: 0,
             totals_in_chrome: std::cell::OnceCell::new(),
             has_floats: false,
+            incr: incremental::Incremental::default(),
         }
     }
 
@@ -1031,7 +1061,7 @@ mod incremental_layout_tests {
                 run.counts
             );
 
-            let (input, _) = prepare_layout_document_input(
+            let (input, _, _) = prepare_layout_document_input_with_context(
                 &session.model,
                 LayoutReviewOptions {
                     review_display_mode: None,
@@ -1101,5 +1131,94 @@ mod incremental_layout_tests {
             "count must grow over several frames, not jump to the end: {:?}",
             run.counts
         );
+    }
+
+    fn prose_model(paragraphs: usize) -> DocumentModel {
+        let mut model = multi_page_model();
+        model.blocks = (0..paragraphs)
+            .map(|i| prose_block(i, prose_words(i)))
+            .collect();
+        model
+    }
+
+    fn prose_words(index: usize) -> usize {
+        20 + (index * 7) % 90
+    }
+
+    fn prose_block(index: usize, words: usize) -> serde_json::Value {
+        let text: Vec<String> = (0..words)
+            .map(|w| format!("word{}x{}", index % 13, w % 7))
+            .collect();
+        json!({
+            "type": "paragraph",
+            "id": format!("p{index}"),
+            "runs": [{ "text": text.join(" ") }]
+        })
+    }
+
+    #[test]
+    fn incremental_relayout_after_random_edits_is_the_full_relayout() {
+        // Catches: a restarted layout pass that stops too early, or restarts from a stale page, so
+        // pages after an edit differ from laying the edited document out from page 1.
+        let mut session = test_session(prose_model(150));
+        // The browser demo runs with redlines and comment tints on; they must not push edits off the fast path.
+        session.review_markup = true;
+        session.review_comments = true;
+        session.retain_layout_input();
+        drive(&mut session, |s| s.layout_complete);
+        let first_pages = session.result.pages.len();
+        assert!(first_pages > 10, "{first_pages} pages");
+        let mut words: Vec<usize> = (0..150).map(prose_words).collect();
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = |bound: usize| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((seed >> 33) as usize) % bound
+        };
+        for round in 0..24 {
+            let count = 1 + next(2);
+            let mut patches = Vec::new();
+            for _ in 0..count {
+                let index = next(150);
+                if patches.iter().any(|(i, _)| *i == index) {
+                    continue;
+                }
+                // Mostly a few words more or fewer (typing); now and then a rewrite that moves the page breaks.
+                words[index] = if next(5) == 0 {
+                    1 + next(260)
+                } else {
+                    (words[index] + next(5)).saturating_sub(2).max(1)
+                };
+                patches.push((index, prose_block(index, words[index])));
+            }
+            session.edit_paragraph_blocks(patches).expect("edit");
+            drive(&mut session, |s| s.layout_complete);
+            let mut model = prose_model(0);
+            model.blocks = session.model.blocks.clone();
+            let mut fresh = test_session(model);
+            drive(&mut fresh, |s| s.layout_complete);
+            assert_eq!(
+                session.result.pages.len(),
+                fresh.result.pages.len(),
+                "round {round}: page count"
+            );
+            for (i, (a, b)) in session
+                .result
+                .pages
+                .iter()
+                .zip(&fresh.result.pages)
+                .enumerate()
+            {
+                assert_eq!(
+                    serde_json::to_value(a).unwrap(),
+                    serde_json::to_value(b).unwrap(),
+                    "round {round}: page {i}"
+                );
+            }
+        }
+        let stats = session.relayout_stats();
+        assert!(stats.fallbacks.is_empty(), "{:?}", stats.fallbacks);
+        assert!(stats.converged >= 8, "{stats:?}");
     }
 }

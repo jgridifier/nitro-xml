@@ -1,24 +1,35 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/docx/layout/section-flow.ts; changes listed in PROVENANCE.md.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
+
+use serde_json::Value;
 
 use super::flow_paragraph::place_paragraph;
 use super::flow_table::place_table;
 use super::input::{parse_block, LayoutBlock, LayoutSectionSerde};
 use super::keep_rules::{suppresses_spacing, ParagraphSpacingCtx};
 use super::measure::TextMeasurer;
-use super::page_cursor::{BalanceHint, PageCursor};
+use super::page_cursor::{BalanceHint, CursorState, PageCursor};
 use super::paragraph_layout::{layout_paragraph, ParagraphLayoutResult};
 use super::result::{LayoutFootnoteBox, LayoutPageBox};
 use super::table_layout::{layout_row, stack_paragraphs};
 use super::wrap::Exclusion;
 
+/// How far past the next block a step reads: the keep-with-next chain stops at depth 64.
+const KEEP_CHAIN_LOOKAHEAD: usize = 66;
+
 pub struct SectionFlow {
     pub cursor: PageCursor,
     pub balance_valid: bool,
     pub balanced: bool,
-    blocks: Vec<LayoutBlock>,
+    /// Layout JSON of each block; `Null` for a block not supplied yet (see [`Self::supply`]).
+    raw: Vec<Value>,
+    /// `raw` parsed on first use.
+    blocks: Vec<OnceCell<LayoutBlock>>,
+    /// Blocks before this index of `raw` are supplied (all of them for an eager flow).
+    supplied_to: usize,
     paragraph_cache: HashMap<String, ParagraphLayoutResult>,
     first_row_height_cache: HashMap<String, f64>,
     block_index: usize,
@@ -56,7 +67,7 @@ impl SectionFlow {
         start_block_index: usize,
         resume_same_section: bool,
     ) -> Self {
-        let blocks = section.blocks.iter().map(parse_block).collect();
+        let raw = section.blocks;
         let columns = section.columns.unwrap_or(super::input::LayoutColumns {
             count: 1,
             gap_px: 0.0,
@@ -83,15 +94,87 @@ impl SectionFlow {
         } else {
             PageCursor::new(pages, section.page, columns, section_index, None, balance)
         };
+        let supplied_to = raw.len();
         Self {
             cursor,
             balance_valid: true,
             balanced: false,
-            blocks,
+            blocks: raw.iter().map(|_| OnceCell::new()).collect(),
+            raw,
+            supplied_to,
             paragraph_cache: HashMap::new(),
             first_row_height_cache: HashMap::new(),
             block_index: start_block_index,
         }
+    }
+
+    /// A flow over `section` that copies its blocks from the caller as it reaches them (see
+    /// [`Self::supply`]) instead of owning a copy of the whole section. With `state` it continues in
+    /// the middle of the section from block `start_block_index`: `pages` ends with the open page and
+    /// `state` is what [`PageCursor::state`] returned there. Without it, it starts the section on a
+    /// new page after `pages`.
+    pub(crate) fn lazy(
+        section: &LayoutSectionSerde,
+        pages: Vec<LayoutPageBox>,
+        section_index: usize,
+        start_block_index: usize,
+        state: Option<CursorState>,
+        continue_at: Option<f64>,
+    ) -> Self {
+        let columns = section
+            .columns
+            .clone()
+            .unwrap_or(super::input::LayoutColumns {
+                count: 1,
+                gap_px: 0.0,
+                separator: None,
+                widths: None,
+            });
+        let cursor = match state {
+            Some(state) => {
+                PageCursor::from_state(pages, section.page.clone(), columns, section_index, state)
+            }
+            None => PageCursor::new(
+                pages,
+                section.page.clone(),
+                columns,
+                section_index,
+                continue_at,
+                None,
+            ),
+        };
+        let n = section.blocks.len();
+        Self {
+            cursor,
+            balance_valid: true,
+            balanced: false,
+            raw: vec![Value::Null; n],
+            blocks: (0..n).map(|_| OnceCell::new()).collect(),
+            supplied_to: start_block_index.saturating_sub(1),
+            paragraph_cache: HashMap::new(),
+            first_row_height_cache: HashMap::new(),
+            block_index: start_block_index,
+        }
+    }
+
+    /// Copy from `source` (the section's blocks) every block the next step can look at: the one
+    /// before the next block (spacing between paragraphs), the next block, and the keep-with-next
+    /// chain after it.
+    pub(crate) fn supply(&mut self, source: &[Value]) {
+        let to = (self.block_index + KEEP_CHAIN_LOOKAHEAD).min(self.raw.len());
+        while self.supplied_to < to {
+            self.raw[self.supplied_to] = source[self.supplied_to].clone();
+            self.supplied_to += 1;
+        }
+    }
+
+    pub(crate) fn block_index(&self) -> usize {
+        self.block_index
+    }
+
+    fn block(&self, index: usize) -> Option<&LayoutBlock> {
+        let cell = self.blocks.get(index)?;
+        Some(cell.get_or_init(|| parse_block(&self.raw[index])))
     }
 
     pub fn is_finished(&self) -> bool {
@@ -107,8 +190,8 @@ impl SectionFlow {
         if let Some(cached) = self.paragraph_cache.get(&key) {
             return cached.clone();
         }
-        let paragraph = match &self.blocks[index] {
-            LayoutBlock::Paragraph(p) => p.clone(),
+        let paragraph = match self.block(index) {
+            Some(LayoutBlock::Paragraph(p)) => p.clone(),
             _ => panic!("not paragraph"),
         };
         let mut noop = |_message: &str| {};
@@ -129,8 +212,8 @@ impl SectionFlow {
         if let Some(cached) = self.first_row_height_cache.get(&key) {
             return *cached;
         }
-        let table = match &self.blocks[index] {
-            LayoutBlock::Table(t) => t,
+        let table = match self.block(index) {
+            Some(LayoutBlock::Table(t)) => t,
             _ => return 0.0,
         };
         let cached = table
@@ -153,14 +236,14 @@ impl SectionFlow {
     }
 
     fn spacing_before_for(&mut self, index: usize, measurer: &dyn TextMeasurer) -> f64 {
-        if !matches!(self.blocks.get(index), Some(LayoutBlock::Paragraph(_))) {
+        if !matches!(self.block(index), Some(LayoutBlock::Paragraph(_))) {
             return 0.0;
         }
         let layout = self.paragraph_layout(index, measurer);
         let previous = index > 0;
         if previous {
             if let (Some(LayoutBlock::Paragraph(prev)), Some(LayoutBlock::Paragraph(cur))) =
-                (self.blocks.get(index - 1), self.blocks.get(index))
+                (self.block(index - 1), self.block(index))
             {
                 if suppresses_spacing(
                     Some(&ParagraphSpacingCtx {
@@ -188,7 +271,7 @@ impl SectionFlow {
         if index >= self.blocks.len() || depth > 64 {
             return 0.0;
         }
-        match &self.blocks[index] {
+        match self.block(index).expect("index checked") {
             LayoutBlock::Table(_) => self.first_row_height(index, measurer),
             LayoutBlock::Paragraph(paragraph) => {
                 let keep_lines = paragraph.keep_lines.unwrap_or(false);
@@ -217,7 +300,7 @@ impl SectionFlow {
         }
         let index = self.block_index;
         let pages_before = self.cursor.pages.len();
-        match self.blocks[index].clone() {
+        match self.block(index).expect("flow is not finished").clone() {
             LayoutBlock::Table(table) => {
                 place_table(&mut self.cursor, &table, measurer, note);
             }

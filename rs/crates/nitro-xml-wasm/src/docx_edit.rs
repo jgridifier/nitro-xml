@@ -86,6 +86,7 @@ impl DocxState {
         let mut edit = DocxEditor::from_host(host);
         edit.set_read_only(false);
         self.edit = Some(edit);
+        self.session.retain_layout_input();
         Ok(())
     }
 
@@ -1193,6 +1194,15 @@ impl DocxState {
     /// The view from the bytes a save would produce: the reference the incremental path matches.
     pub(crate) fn refresh_view_full(&mut self, original: &[u8]) -> Result<(), String> {
         let bytes = self.save_bytes(original)?;
+        // process_frame calls flush_pending_body with handle.bytes (the original pre-edit
+        // bytes), which would overwrite the edited view session.  Complete the body now
+        // using the edited bytes so the deferred load never fires with wrong bytes.
+        // flush_pending_body is a no-op when body_truncated is already false.
+        let mut next = Self::open(&bytes)?;
+        next.flush_pending_body(&bytes)?;
+        if self.adopt_edited_paragraphs(&mut next)? {
+            return Ok(());
+        }
         let active = self.active;
         let zoom = self.zoom;
         let review_mode = self.session.review_mode;
@@ -1204,32 +1214,13 @@ impl DocxState {
         let author = self.review_author.clone();
         let sync = self.view_sync.take();
         let floor = self.painted_pages();
-        let opened = Self::open(&bytes);
-        let mut next = match opened {
-            Ok(state) => state,
-            Err(e) => {
-                self.edit = edit;
-                self.typing = typing;
-                self.view_sync = sync;
-                return Err(e);
-            }
-        };
-        // process_frame calls flush_pending_body with handle.bytes (the original pre-edit
-        // bytes), which would overwrite the edited view session.  Complete the body now
-        // using the edited bytes so the deferred load never fires with wrong bytes.
-        // flush_pending_body is a no-op when body_truncated is already false.
-        if let Err(e) = next.flush_pending_body(&bytes) {
-            self.edit = edit;
-            self.typing = typing;
-            self.view_sync = sync;
-            return Err(e);
-        }
         // Widths depend on font and text, not on the document: the next layout starts warm.
         let cache = self.session.take_measure_cache();
         next.session.set_measure_cache(cache);
         next.session.review_mode = review_mode;
         next.session.review_markup = review_markup;
         next.session.review_comments = review_comments;
+        next.session.retain_layout_input();
         next.edit = edit;
         next.typing = typing;
         next.text_clip = clip;

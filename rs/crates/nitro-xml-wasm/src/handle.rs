@@ -711,6 +711,18 @@ impl Handle {
                 .map_err(|(code, m)| err(code, m))?;
             return Ok(serde_json::json!({ "cmd": cmd }).to_string());
         }
+        // How the docx edit path re-laid the document out (diagnostics for the typing-latency harness).
+        if op == "docx-relayout-stats" {
+            let stats = self.docx.as_ref().map(|d| d.session.relayout_stats());
+            return Ok(serde_json::json!({
+                "stats": stats.map(|s| serde_json::json!({
+                    "edits": s.edits, "incremental": s.incremental, "converged": s.converged,
+                    "ranToEnd": s.ran_to_end, "pagesRelaid": s.pages_relaid,
+                    "probeRestarts": s.probe_restarts, "fallbacks": s.fallbacks,
+                })),
+            })
+            .to_string());
+        }
         // Comment threads for the comments pane and getComments(); works read-only.
         if op == "comments" {
             self.complete_docx_model()?;
@@ -2792,8 +2804,12 @@ impl Handle {
             // Review display modes (#628) need no edit session: a read-only embed still shows redlines.
             if let (Some(docx), Some(mode)) = (self.docx.as_mut(), id.strip_prefix("review.view-"))
             {
-                docx.session.review_mode = nitro_xml_docx::ReviewDisplayMode::parse(mode);
-                docx.session.review_markup = true;
+                let comments = docx.session.review_comments;
+                docx.session.set_review_options(
+                    nitro_xml_docx::ReviewDisplayMode::parse(mode),
+                    true,
+                    comments,
+                );
                 office_applied = true;
             }
             // Comment highlights are display only, so a read-only viewer toggles them too.
@@ -2801,7 +2817,9 @@ impl Handle {
                 self.docx.as_mut(),
                 id == "review.comments-on" || id == "review.comments-off",
             ) {
-                docx.session.review_comments = id == "review.comments-on";
+                let (mode, markup) = (docx.session.review_mode, docx.session.review_markup);
+                docx.session
+                    .set_review_options(mode, markup, id == "review.comments-on");
                 office_applied = true;
             }
         }

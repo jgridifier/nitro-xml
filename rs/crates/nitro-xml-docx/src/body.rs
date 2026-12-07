@@ -68,6 +68,33 @@ pub struct DocumentModel {
     pub source_document_xml: Option<String>,
 }
 
+impl DocumentModel {
+    /// Whether `other` is this model with, at most, different top-level blocks and a different raw
+    /// document text.
+    pub fn same_apart_from_blocks(&self, other: &DocumentModel) -> bool {
+        self.format == other.format
+            && self.page == other.page
+            && self.warnings == other.warnings
+            && self.paragraph_styles == other.paragraph_styles
+            && self.character_styles == other.character_styles
+            && self.table_styles == other.table_styles
+            && self.numbering_catalog == other.numbering_catalog
+            && self.theme == other.theme
+            && self.sections == other.sections
+            && self.footnotes == other.footnotes
+            && self.endnotes == other.endnotes
+            && self.footnote_num_fmt == other.footnote_num_fmt
+            && self.endnote_num_fmt == other.endnote_num_fmt
+            && self.even_and_odd_headers == other.even_and_odd_headers
+            && self.auto_hyphenation == other.auto_hyphenation
+            && self.comments == other.comments
+            && self.track_changes == other.track_changes
+            && self.track_formatting == other.track_formatting
+            && self.track_moves == other.track_moves
+            && self.media_part_names == other.media_part_names
+    }
+}
+
 pub struct LoadedDocument<'a> {
     pub model: DocumentModel,
     pub(crate) package: Package<'a>,
@@ -1326,7 +1353,7 @@ mod tests {
             &[],
         )
         .expect("host without zip bytes when xml cached");
-        assert_eq!(host.source_document_xml, xml);
+        assert_eq!(&*host.source_document_xml, xml);
     }
 
     fn scan_all(xml: &str, keep: usize, step: usize) -> CutScan {

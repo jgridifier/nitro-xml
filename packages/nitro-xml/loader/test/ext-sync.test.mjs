@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { createExtensionSync } from "../lazy/ext-sync.js";
+import { createExtensionSync, syncExtension } from "../lazy/ext-sync.js";
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 function fakeEl() {
@@ -66,5 +66,18 @@ describe("createExtensionSync", () => {
     await flush();
     assert.deepEqual(errors, ["bad"]);
     assert.ok(el.log.findIndex((l) => l[0] === "registerPane") < el.log.findIndex((l) => l[0] === "open"));
+  });
+});
+
+describe("syncExtension", () => {
+  it("keeps one sync per element across calls", async () => {
+    // Catches: the Vue wrapper's per-call helper creating a fresh sync each time (every prop change re-registering, duplicate_id)
+    const el = fakeEl();
+    const spec = { commands: [{ id: "acme.a", label: "A", onClick() {} }] };
+    syncExtension(el, spec, (e) => assert.fail(e));
+    await flush();
+    syncExtension(el, { ...spec }, (e) => assert.fail(e));
+    await flush();
+    assert.equal(el.log.filter((l) => l[0] === "registerCommand").length, 1);
   });
 });

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-/** Patch `.chrome` from a full `h` or formula-only `hf` edit payload. */
+/** Patch `.chrome` from a full `h` or formula-only `hf` edit payload; a full one tells the frame with `nx-chrome`. */
 
 export function applyChromePatch(ch, patch) {
   if (!ch || !patch) return;
@@ -11,5 +11,9 @@ export function applyChromePatch(ch, patch) {
     return;
   }
   const h = patch.h;
-  if (h != null) ch.innerHTML = h;
+  if (h == null) return;
+  ch.innerHTML = h;
+  // Ribbon, tabs, find and overlay changed (a formula-bar-only `hf` patch changes none of them).
+  const host = ch.getRootNode().host;
+  if (host) host.dispatchEvent(new Event("nx-chrome"));
 }

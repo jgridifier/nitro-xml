@@ -10,6 +10,7 @@
  * Selection state is exposed on the element as `el._nxSel = { anchorK, text }` so s.js can
  * assemble the getSelection() payload without re-reading the DOM.
  */
+import { announceCaret, NAV_KEYS } from "./sr-docx.js";
 import { linesNear } from "./docx-pages.js";
 
 const STYLE =
@@ -467,6 +468,39 @@ export function attach(el) {
     for (const a of bar.getAnimations()) { a.cancel(); a.play(); }
   };
 
+  /** The line the caret is on and its offset in it (code points), for the screen-reader speech. */
+  const caretLine = () => {
+    const { list } = shownIndex(caret.bid);
+    if (!list.length) return { line: "", offset: 0 };
+    const hit = list.find((e) => caret.shown < e.start + e.n) || list[list.length - 1];
+    const own = spansOf(hit.s.parentElement);
+    let line = "";
+    let offset = 0;
+    for (const s of own) {
+      if (s === hit.s) offset = cpLen(line) + Math.max(0, Math.min(hit.n, caret.shown - hit.start));
+      line += spanText(s);
+    }
+    return { line, offset };
+  };
+  /**
+   * Navigation keys pressed and not yet answered. Keys are pipelined to the engine, so each caret reply
+   * speaks for the oldest unanswered key; a key the engine never answers expires.
+   */
+  const moves = [];
+  listen(
+    v,
+    "keydown",
+    (e) => {
+      if (NAV_KEYS.has(e.key)) moves.push({ key: e.key, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, at: performance.now() });
+    },
+    true,
+  );
+  const speakCaret = () => {
+    while (moves.length && performance.now() - moves[0].at > 2000) moves.shift();
+    const move = moves.shift();
+    if (move && caret) announceCaret(el, move, caretLine(), selText());
+  };
+
   const setFromK = (k, keepGoal, runs) => {
     caretK = k || null;
     if (runs !== undefined) caretRuns = runs || null;
@@ -485,6 +519,7 @@ export function attach(el) {
     updateSel();
     drawHighlights();
     place(true);
+    speakCaret();
   };
 
   const syncModel = async (hit) => {

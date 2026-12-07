@@ -41,7 +41,7 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
 .xfb-caret[hidden]{{display:none}}
 .xfb-save{{margin-left:calc(var(--nx-space,8px)*0.5);font:inherit;padding:0 calc(var(--nx-space,8px)*0.75)}}
 </style>
-<div class="xfb-name" part="name-box" aria-label="Name Box {name}">{name}</div>
+<div class="xfb-name" part="name-box" role="textbox" aria-readonly="true" aria-label="Name Box">{name}</div>
 <div class="xfb-actions">
 <button type="button" class="xfb-btn xfb-cancel" data-a="formula-cancel" aria-label="Cancel" title="Cancel"><span aria-hidden="true">✕</span></button>
 <button type="button" class="xfb-btn xfb-enter" data-a="formula-commit" aria-label="Enter" title="Enter"><span aria-hidden="true">✓</span></button>
@@ -142,7 +142,7 @@ mod tests {
             expanded: false,
         };
         let html = formula_bar_html(&view);
-        assert!(html.contains("aria-label=\"Name Box B2\""));
+        assert!(html.contains("aria-label=\"Name Box\">B2<"));
         assert!(html.contains("<span aria-hidden=\"true\">✕</span>"));
         assert!(html.contains("<span aria-hidden=\"true\">✓</span>"));
         assert!(html.contains("<i aria-hidden=\"true\">fx</i>"));

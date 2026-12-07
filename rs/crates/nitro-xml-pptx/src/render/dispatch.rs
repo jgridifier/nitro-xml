@@ -5,6 +5,7 @@ use super::chart;
 use super::connector;
 use super::content_part;
 use super::context::{PaintContext, StringIntern};
+use super::dom::set_attr;
 use super::group;
 use super::ink;
 use super::ole;
@@ -21,6 +22,52 @@ pub fn paint_element<I: StringIntern>(
     el: &DumpElement,
     parent: u32,
 ) {
+    // Every painter creates its element first, so this is the node the shape's a11y attrs belong on.
+    let root = ctx.peek_next_id();
+    paint_kind(ctx, el, parent);
+    apply_a11y(ctx, el, root);
+}
+
+/// Screen-reader semantics from `p:cNvPr` (spTree order is already the DOM order, as in PowerPoint's
+/// reading order): alt text becomes an image or group name, decoration and wordless filler are hidden,
+/// text is left to expose itself.
+fn apply_a11y<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, root: u32) {
+    let has_text = el.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+        || el.table_row_count.is_some()
+        || el.children.is_some();
+    let alt = el.alt_text.as_deref();
+    if el.alt_decorative {
+        set_attr(ctx, root, "aria-hidden", "true");
+        return;
+    }
+    match (alt, has_text) {
+        (Some(alt), false) => {
+            set_attr(ctx, root, "role", "img");
+            set_attr(ctx, root, "aria-label", alt);
+        }
+        (Some(alt), true) => {
+            set_attr(ctx, root, "role", "group");
+            set_attr(ctx, root, "aria-label", alt);
+        }
+        (None, false) => match el.type_.as_str() {
+            // A picture without a description is read by its name, as Office does.
+            "picture" | "image" => {
+                if let Some(name) = el.name.as_deref() {
+                    set_attr(ctx, root, "role", "img");
+                    set_attr(ctx, root, "aria-label", name);
+                }
+            }
+            // Charts, SmartArt, media and OLE objects carry their own labels or are interactive.
+            "chart" | "smartArt" | "video" | "audio" | "ole" | "model3d" | "ink"
+            | "contentPart" => {}
+            // Lines and text-less shapes are visual filler.
+            _ => set_attr(ctx, root, "aria-hidden", "true"),
+        },
+        (None, true) => {}
+    }
+}
+
+fn paint_kind<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, parent: u32) {
     match el.type_.as_str() {
         "shape" => shape::paint(ctx, el, parent),
         "text" => text::paint(ctx, el, parent),

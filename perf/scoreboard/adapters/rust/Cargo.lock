@@ -738,7 +738,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "nitro-xml-docx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "indexmap",
  "nitro-xml-opc",
@@ -751,7 +751,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-opc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "indexmap",
  "memchr",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-pptx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "indexmap",
  "nitro-xml-opc",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-render"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "nitro-xml-opc",
@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-xlsx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "js-sys",
  "libc",

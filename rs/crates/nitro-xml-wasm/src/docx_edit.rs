@@ -67,6 +67,9 @@ fn next_boundary(text: &str, mut off: usize) -> usize {
     off.min(text.len())
 }
 
+/// A view position: `(block id, rendered chars before it, rendered chars in the block)`.
+type ViewPos<'a> = (&'a str, usize, usize);
+
 impl DocxState {
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
@@ -1103,6 +1106,78 @@ impl DocxState {
                 .merge_last_into_previous();
         }
         self.caret_json()
+    }
+
+    /// Paste plain text at the caret, or over the selection `start..end` (view positions), as ONE
+    /// `pasteText` command: line breaks become paragraph breaks, one undo step. The caller runs
+    /// `refresh_view` once afterwards. Returns the caret JSON after the pasted text.
+    pub fn paste_text(
+        &mut self,
+        sel: Option<(ViewPos, ViewPos)>,
+        text: &str,
+    ) -> Result<(Option<serde_json::Value>, usize), String> {
+        self.stamp_track_date();
+        self.typing = None;
+        let pasted = nitro_xml_docx::edit::paste::paste_lines(text).map_err(edit_err)?;
+        let (from, to) = match sel {
+            Some((a, b)) => {
+                let a = self.view_to_block(a.0, a.1, a.2).ok_or_else(|| {
+                    "paste_bad_range: selection start is not in the document".to_string()
+                })?;
+                let b = self.view_to_block(b.0, b.1, b.2).ok_or_else(|| {
+                    "paste_bad_range: selection end is not in the document".to_string()
+                })?;
+                let (from, to) = if a <= b { (a, b) } else { (b, a) };
+                (from, (from != to).then_some(to))
+            }
+            None => {
+                let (bi, off, _) = self.caret_paragraph().ok_or("no paragraph")?;
+                ((bi, off), None)
+            }
+        };
+        let mut args = serde_json::json!({
+            "blockIndex": from.0, "offset": from.1, "text": text,
+        });
+        if let (Some(to), Some(obj)) = (to, args.as_object_mut()) {
+            obj.insert("endBlockIndex".into(), to.0.into());
+            obj.insert("endOffset".into(), to.1.into());
+        }
+        // Tracked over a selection the text lands after the struck range (see `paste_text` in the
+        // docx crate), and the caret is found from the end: nothing after the insertion moves.
+        let tracked_range = to.is_some() && self.tracking_on();
+        let land = match to {
+            Some(t) if tracked_range => t,
+            _ => from,
+        };
+        let host = &self.edit.as_ref().ok_or("no edit session")?.session.host;
+        let land_cell = host.cell_path(land.0);
+        let from_end = host.blocks.len().saturating_sub(land.0 + 1);
+        let tail = self.paragraph_len(land.0).saturating_sub(land.1);
+        let edit = self.edit.as_mut().ok_or("no edit session")?;
+        edit.dispatch_command("pasteText", &args)
+            .map_err(edit_err)?;
+        let n = pasted.lines.len() - 1;
+        let host = &self.edit.as_ref().ok_or("no edit session")?.session.host;
+        let caret = match land_cell {
+            Some(p) => host
+                .cell_index(CellPath {
+                    para: p.para + n,
+                    ..p
+                })
+                .ok_or("the table cell lost a paragraph")?,
+            None if tracked_range => host.blocks.len().saturating_sub(from_end + 1),
+            None => land.0 + n,
+        };
+        let last = pasted.tail_len();
+        let off = if tracked_range {
+            self.paragraph_len(caret).saturating_sub(tail)
+        } else if n == 0 {
+            from.1 + last
+        } else {
+            last
+        };
+        self.set_caret(caret, off);
+        Ok((self.caret_json(), pasted.removed))
     }
 
     /// Re-layout the painted document from the bytes a save would produce. Rebuilds only the
@@ -2157,5 +2232,246 @@ mod tests {
             again.edit.as_ref().unwrap().session.host.blocks[0]["style"],
             "Quote"
         );
+    }
+
+    fn fixture_bytes() -> Vec<u8> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/pages_10.docx");
+        std::fs::read(path).expect("pages_10.docx fixture")
+    }
+
+    fn zip_document_xml(bytes: &[u8]) -> String {
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(bytes).expect("zip");
+        let xml = zip.read("word/document.xml").expect("read").expect("part");
+        String::from_utf8(xml).expect("utf8")
+    }
+
+    fn block_id_at(state: &DocxState, i: usize) -> String {
+        state.edit.as_ref().unwrap().session.host.blocks[i]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn catches_paste_not_being_one_undo_step_or_dropping_paragraph_properties() {
+        // Catches: a multi-line paste taking several undo steps, losing the paragraph's alignment on
+        // the new paragraphs, keeping CR/CRLF as text, or dropping a tab; undo not restoring the
+        // exact saved bytes.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        state.edit.as_mut().unwrap().session.host.blocks[0]["align"] = serde_json::json!("center");
+        let saved_before = state.save_bytes(&bytes).unwrap();
+        let before = para_texts(&state);
+        state.paste_text(None, "a\tb\r\nc\rd\n").unwrap();
+        let after = para_texts(&state);
+        assert_eq!(&after[..4], ["Page 1 a\tb", "c", "d", "seed=4"]);
+        assert_eq!(after.len(), before.len() + 3);
+        let blocks = &state.edit.as_ref().unwrap().session.host.blocks;
+        assert!((0..4).all(|i| blocks[i]["align"] == "center"));
+        assert_eq!(done_len(&state), 1);
+        assert_eq!(
+            caret_bid(&mut state),
+            block_id_at(&state, 3),
+            "caret lands in the paragraph holding the rest of the old text"
+        );
+        assert_eq!(state.caret_json().unwrap()[1], 0);
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(para_texts(&state), before);
+        assert_eq!(state.save_bytes(&bytes).unwrap(), saved_before);
+    }
+
+    #[test]
+    fn catches_paste_over_a_cross_paragraph_selection_keeping_the_old_text() {
+        // Catches: pasting over a selection that spans paragraphs leaving part of the selected
+        // text or joining the wrong paragraphs, or recording more than one undo step.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        let before = para_texts(&state);
+        let saved_before = state.save_bytes(&bytes).unwrap();
+        let (id0, id2) = (block_id_at(&state, 0), block_id_at(&state, 2));
+        let t0 = before[0].chars().count();
+        let t2 = before[2].chars().count();
+        // From after "Page 1 " in paragraph 0 to 2 chars into paragraph 2.
+        let sel = Some(((id0.as_str(), 7, t0), (id2.as_str(), 2, t2)));
+        state.paste_text(sel, "X\nY").unwrap();
+        let after = para_texts(&state);
+        let tail: String = before[2].chars().skip(2).collect();
+        assert_eq!(after[0], "Page 1 X");
+        assert_eq!(after[1], format!("Y{tail}"));
+        assert_eq!(after.len(), before.len() - 1);
+        assert_eq!(done_len(&state), 1);
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(state.save_bytes(&bytes).unwrap(), saved_before);
+    }
+
+    #[test]
+    fn catches_tracked_paste_not_being_one_insertion_with_the_selection_struck() {
+        // Catches: a tracked paste writing plain text with no w:ins, losing the struck selection,
+        // or splitting the insertion into one revision per line.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        let saved_before = state.save_bytes(&bytes).unwrap();
+        state.dispatch_chrome("review.author=Ada").unwrap();
+        state.dispatch_chrome("review.track-on").unwrap();
+        let id0 = block_id_at(&state, 0);
+        let t0 = para_texts(&state)[0].chars().count();
+        // Select "seed" in "Page 1 seed=4".
+        let sel = Some(((id0.as_str(), 7, t0), (id0.as_str(), 11, t0)));
+        state.paste_text(sel, "one\ntwo").unwrap();
+        assert_eq!(done_len(&state), 1);
+        let saved = state.save_bytes(&bytes).unwrap();
+        let reopened = DocxState::open(&saved).unwrap();
+        let blocks = &reopened.session.model.blocks;
+        let kinds = |i: usize| -> Vec<(String, String)> {
+            blocks[i]["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| {
+                    (
+                        r["revision"]["kind"].as_str().unwrap_or("").to_owned(),
+                        r["text"].as_str().unwrap_or("").to_owned(),
+                    )
+                })
+                .collect()
+        };
+        assert!(
+            kinds(0).contains(&("insert".into(), "one".into())),
+            "{:?}",
+            kinds(0)
+        );
+        assert!(
+            kinds(1).iter().any(|(k, t)| k == "insert" && t == "two"),
+            "{:?}",
+            kinds(1)
+        );
+        let all: Vec<_> = (0..2).flat_map(kinds).collect();
+        assert!(all.contains(&("delete".into(), "seed".into())), "{all:?}");
+        // Word: the struck selection first, the insertion after it, the caret after the insertion.
+        let k0 = kinds(0);
+        let del = k0.iter().position(|e| e.0 == "delete" && e.1 == "seed");
+        let ins = k0.iter().position(|e| e.0 == "insert" && e.1 == "one");
+        assert!(del < ins, "deleted text comes before the insertion: {k0:?}");
+        assert_eq!(caret_bid(&mut state), block_id_at(&state, 1));
+        assert_eq!(
+            state.caret_json().unwrap()[1],
+            3,
+            "caret ends the insertion"
+        );
+        state.dispatch_chrome("edit.undo").unwrap();
+        assert_eq!(
+            state.save_bytes(&bytes).unwrap(),
+            saved_before,
+            "one undo removes the tracked paste"
+        );
+    }
+
+    #[test]
+    fn catches_paste_accepting_invalid_arguments() {
+        // Catches: an empty, control-only or half-specified paste changing the document or
+        // recording history instead of being refused with its code.
+        let mut state = doc_state();
+        for text in ["", "\u{0}\u{1b}"] {
+            let err = state.paste_text(None, text).unwrap_err();
+            assert!(err.starts_with("paste_bad_argument: "), "{err}");
+        }
+        let edit = state.edit.as_mut().unwrap();
+        let half =
+            serde_json::json!({ "blockIndex": 0, "offset": 0, "text": "x", "endBlockIndex": 1 });
+        let err = edit.dispatch_command("pasteText", &half).unwrap_err();
+        assert!(err.to_string().contains("paste_bad_argument"), "{err}");
+        let past_end = serde_json::json!({ "blockIndex": 0, "offset": 999, "text": "x" });
+        let err = edit.dispatch_command("pasteText", &past_end).unwrap_err();
+        assert!(err.to_string().contains("paste_bad_range"), "{err}");
+        assert_eq!(done_len(&state), 0, "a refused paste leaves no history");
+    }
+
+    #[test]
+    fn catches_tracked_paste_over_paragraphs_ordering_or_caret() {
+        // Catches: a tracked paste over a multi-paragraph selection putting the insertion before
+        // the struck text, or leaving the caret inside the struck range instead of after the paste.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        state.dispatch_chrome("review.track-on").unwrap();
+        let before = para_texts(&state);
+        let (id0, id1) = (block_id_at(&state, 0), block_id_at(&state, 1));
+        let (t0, t1) = (before[0].chars().count(), before[1].chars().count());
+        let sel = Some(((id0.as_str(), 7, t0), (id1.as_str(), 3, t1)));
+        state.paste_text(sel, "NEW").unwrap();
+        assert_eq!(done_len(&state), 1);
+        let reopened = DocxState::open(&state.save_bytes(&bytes).unwrap()).unwrap();
+        let runs: Vec<(String, String)> = reopened.session.model.blocks[0]["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(reopened.session.model.blocks[1]["runs"].as_array().unwrap())
+            .map(|r| {
+                (
+                    r["revision"]["kind"].as_str().unwrap_or("").to_owned(),
+                    r["text"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect();
+        let ins = runs.iter().position(|r| r.1 == "NEW").expect("NEW pasted");
+        assert!(
+            runs[..ins].iter().any(|r| r.0 == "delete"),
+            "struck text precedes the insertion: {runs:?}"
+        );
+        assert!(runs[ins..]
+            .iter()
+            .all(|r| r.0 != "delete" || r.1.is_empty()));
+        let k = state.caret_json().unwrap();
+        let tail: String = before[1].chars().skip(3).collect();
+        let at = para_texts(&state)
+            .iter()
+            .position(|t| t.ends_with(&format!("NEW{tail}")))
+            .expect("paragraph holding the paste");
+        assert_eq!(k[0], block_id_at(&state, at));
+        let shown = para_texts(&state)[at].chars().count();
+        assert_eq!(k[1], shown - tail.chars().count(), "caret right after NEW");
+    }
+
+    #[test]
+    fn catches_paste_control_chars_dropped_silently_or_written_as_invalid_xml() {
+        // Catches: VT/FF/NUL in pasted text being lost without a trace or reaching document.xml
+        // (a NUL or VT in w:t makes Word refuse the file); Word maps VT to a line break and FF to
+        // a page break.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        let (_, removed) = state.paste_text(None, "a\u{B}b\u{C}c\0d").unwrap();
+        assert_eq!(removed, 1, "only the NUL is removed and counted");
+        let runs = state.edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        let flat: Vec<(String, String)> = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["text"].as_str().unwrap().to_owned(),
+                    r["break"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect();
+        let text: String = flat.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(text, "Page 1 a\nbcdseed=4");
+        let at = flat
+            .iter()
+            .position(|r| r.1 == "page")
+            .expect("page break run");
+        let before: String = flat[..at].iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(before, "Page 1 a\nb", "the page break sits between b and c");
+        assert_eq!(
+            state.caret_json().unwrap()[1],
+            12,
+            "caret after the pasted text"
+        );
+        let saved = state.save_bytes(&bytes).unwrap();
+        let xml = zip_document_xml(&saved);
+        assert!(
+            xml.contains("<w:br w:type=\"page\"/>") && xml.contains("<w:br/>"),
+            "{xml}"
+        );
+        assert!(!xml.contains('\u{B}') && !xml.contains('\0'));
     }
 }

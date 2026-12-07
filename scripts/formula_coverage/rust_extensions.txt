@@ -1,0 +1,16 @@
+# Functions the Rust registry has that upstream FUNCTION_CATALOG does not (scripts/ci/editor_recalc.sh
+# requires this list to match the registry difference exactly). Source: rs/.../formula/fns/extra.rs.
+AMORDEGRC
+ASC
+BAHTTEXT
+BESSELI
+BESSELJ
+BESSELK
+BESSELY
+DBCS
+INFO
+ODDFPRICE
+ODDFYIELD
+ODDLPRICE
+ODDLYIELD
+PHONETIC

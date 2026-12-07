@@ -30,14 +30,14 @@ else
   echo "test_check_publish_names: skip live registry probe (offline)"
 fi
 
-# --- Packaging readiness (#761): version alignment, 0.3.0 changelog, dry-run only, pack-check gates ---
+# --- Packaging readiness (#761): version alignment, current-version changelog, dry-run only, pack-check gates ---
 cd "$ROOT"
 ver="$(tr -d '[:space:]' < VERSION)"
 python3 - <<'PY'
 import json, re, sys, tomllib
 from pathlib import Path
 ver = Path("VERSION").read_text().strip()
-assert ver == "0.3.0", f"VERSION is {ver}; the new-package release line is 0.3.0"
+assert re.fullmatch(r"\d+\.\d+\.\d+", ver), f"VERSION {ver!r} is not X.Y.Z"
 manifest = json.loads(Path("scripts/ci/publish_packages.json").read_text())
 names = {e["name"] for e in manifest["npm"]}
 errs = []
@@ -62,13 +62,13 @@ for c in Path("rs/crates").glob("*/Cargo.toml"):
 py = tomllib.loads(Path(manifest["pypi"]["dir"], "pyproject.toml").read_text())["project"]
 if py["version"] != ver: errs.append(f"pyproject version {py['version']}")
 if py["name"] != manifest["pypi"]["name"] or not py.get("license") or not py.get("readme"): errs.append("pyproject name/license/readme")
-# CHANGELOG: a 0.3.0 section that names every new package.
+# CHANGELOG: a section for the current VERSION that names every new package.
 log = Path("CHANGELOG.md").read_text()
-m = re.search(r"^## 0\.3\.0\b.*?(?=^## )", log, re.S | re.M)
-if not m: errs.append("CHANGELOG.md has no 0.3.0 section")
+m = re.search(rf"^## {re.escape(ver)}\b.*?(?=^## )", log, re.S | re.M)
+if not m: errs.append(f"CHANGELOG.md has no {ver} section")
 else:
     for n in sorted(names - {"nitro-xml", "@nitro-xml/react"}) + ["nitro-xml` on PyPI"]:
-        if n not in m.group(0): errs.append(f"CHANGELOG 0.3.0 does not mention {n}")
+        if n not in m.group(0): errs.append(f"CHANGELOG {ver} does not mention {n}")
 if errs:
     sys.exit("test_check_publish_names: " + "\n  ".join(errs))
 print("test_check_publish_names: versions aligned at", ver)

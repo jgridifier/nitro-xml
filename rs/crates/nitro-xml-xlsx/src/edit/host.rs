@@ -95,6 +95,9 @@ pub struct XlsxHost {
     /// The undo snapshot lists only what the editor models, so a sheet coming back is taken from here:
     /// that keeps its drawing (charts, pictures), sparklines, extensions and every other field.
     pub removed_sheets: BTreeMap<u32, ActiveWorksheet>,
+    /// Formula cells (by sheet id) whose value a recalculation changed this session. Save patches
+    /// their cached `<v>` into worksheet parts no edit rewrote (#1077).
+    pub recalculated: BTreeMap<u32, BTreeSet<(u32, u32)>>,
 }
 
 impl XlsxHost {
@@ -171,6 +174,7 @@ impl XlsxHost {
             charts: Vec::new(),
             next_chart_id: 1,
             removed_sheets: BTreeMap::new(),
+            recalculated: BTreeMap::new(),
         })
     }
 
@@ -207,7 +211,18 @@ impl XlsxHost {
             charts: Vec::new(),
             next_chart_id: 1,
             removed_sheets: BTreeMap::new(),
+            recalculated: BTreeMap::new(),
         })
+    }
+
+    /// A recalculation changed the cached value of the formula cell at `(row, col)` on sheet `index`.
+    pub fn note_recalculated(&mut self, index: u32, row: u32, col: u32) {
+        if let Some(sheet) = self.sheets.get(index as usize) {
+            self.recalculated
+                .entry(sheet.sheet_id)
+                .or_default()
+                .insert((row, col));
+        }
     }
 
     pub fn mark_touched(&mut self, sheet: u32, row: u32, col: u32) {

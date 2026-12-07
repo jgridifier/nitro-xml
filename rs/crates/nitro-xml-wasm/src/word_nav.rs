@@ -360,4 +360,17 @@ mod tests {
         let t = "caf\u{e9}, \u{1f600}x... y";
         assert_eq!(pptx_walk(t, "wr", 0), vec![4, 6, 7, 8, 12, 13]);
     }
+
+    #[test]
+    fn catches_a_soft_line_break_acting_as_a_paragraph_edge() {
+        // Catches: an `a:br` (U+000B in the flat text) treated like the `\n` between paragraphs, so
+        // Ctrl+Down stopped on the second line of a split title and Ctrl+Up on its first line start.
+        let t = "ab cd\u{b}ef gh\nnext";
+        assert_eq!(pptx_walk(t, "pd", 0), vec![12, 16]);
+        assert_eq!(pptx_walk(t, "pu", 14), vec![12, 0]);
+        // The break is a gap between words: Ctrl+Right lands after it, Ctrl+Left before the word.
+        assert_eq!(pptx_walk(t, "wr", 0), vec![3, 6, 9, 11, 12, 16]);
+        assert_eq!(pptx_target(t, 6, "wl"), Ok(3));
+        assert_eq!(pptx_target(t, 6, "dl"), Ok(3));
+    }
 }

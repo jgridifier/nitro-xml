@@ -6,8 +6,11 @@
  * Catches: Ctrl+Arrow doing nothing (or a slide change / nudge) in a PowerPoint text body; Ctrl+Right stopping at the end of
  * a word instead of the start of the next; punctuation not a stop of its own; Ctrl+Up / Down missing paragraph starts or
  * leaving the body; Ctrl+Shift+Right not extending the selection; Ctrl+Backspace taking more than one undo step.
+ * With an a:br and a field in the title: Ctrl+Down / Up skip the line break, Ctrl+Right crosses it like a space, a field is one
+ * word, and a click then typing after the break lands at the right offset without turning the break into a paragraph.
  * Not covered: table cells (the viewer places no caret in them) and the notes pane (a native <textarea>).
  */
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, extname, join, normalize } from 'node:path';
@@ -25,6 +28,24 @@ cpSync(join(ROOT, 'demo'), SITE, { recursive: true });
 rmSync(join(SITE, 'nitro-xml'), { recursive: true, force: true });
 cpSync(join(ROOT, 'packages/nitro-xml/loader'), join(SITE, 'nitro-xml/loader'), { recursive: true, filter: (s) => !s.split(/[/\\]/).includes('test') });
 cpSync(join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
+// The demo deck with its title rewritten to hold a soft line break (a:br) and a slide-number field (a:fld).
+execFileSync('python3', ['-I', '-c', `
+import sys, zipfile
+src, dst = sys.argv[1:3]
+zin = zipfile.ZipFile(src)
+with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:
+    for item in zin.infolist():
+        data = zin.read(item.filename)
+        if item.filename == 'ppt/slides/slide1.xml':
+            s = data.decode()
+            a = s.index('<a:p>', s.index('<p:txBody>'))
+            b = s.index('</p:txBody>', a)
+            rpr = '<a:rPr sz="2400"/>'
+            body = ('<a:p><a:r>' + rpr + '<a:t>Alpha</a:t></a:r><a:br>' + rpr + '</a:br><a:r>' + rpr + '<a:t>beta gamma</a:t></a:r></a:p>'
+                    + '<a:p><a:r>' + rpr + '<a:t>one </a:t></a:r><a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum">' + rpr + '<a:t>1</a:t></a:fld><a:r>' + rpr + '<a:t> two</a:t></a:r></a:p>')
+            data = (s[:a] + body + s[b:]).encode()
+        zout.writestr(item, data)
+`, join(ROOT, 'demo/samples/deck.pptx'), join(SITE, 'samples/brdeck.pptx')]);
 const server = createServer((req, rsp) => {
 	const f = normalize(join(SITE, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/demo\/?/, '')));
 	try {
@@ -86,6 +107,11 @@ try {
 		const xml = zipEntries(bytes)['ppt/slides/slide1.xml']().toString('utf8');
 		const sp = /<p:txBody>([\s\S]*?)<\/p:txBody>/.exec(xml);
 		return sp ? [...sp[1].matchAll(/<a:p>([\s\S]*?)<\/a:p>/g)].map((p) => [...p[1].matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((t) => t[1]).join('')) : [];
+	};
+	const titleXml = async () => {
+		const bytes = Buffer.from(await page.evaluate(async () => Array.from(await document.querySelector('nitro-pptx').save())));
+		const xml = zipEntries(bytes)['ppt/slides/slide1.xml']().toString('utf8');
+		return /<p:txBody>([\s\S]*?)<\/p:txBody>/.exec(xml)?.[1] ?? '';
 	};
 	const at = (want) => until(caret, (c) => c === want);
 	const step = async (key, want, label) => {
@@ -160,6 +186,62 @@ try {
 	await page.keyboard.press('Control+Delete');
 	const fwd = await until(paras, (p) => p[0] !== 'Nitro XML alpha, beta');
 	check(fwd.join('|') === 'XML alpha, beta|next para', `Ctrl+Delete: got ${JSON.stringify(fwd)}`);
+	// A deck whose title holds a soft line break and a field. Flat text: "Alpha\vbeta gamma\none 1 two" (the break is
+	// one code point, U+000B): word starts 0 6 11 / 17 21 (the field, one word) 23; the paragraph starts are 0 and 17.
+	await page.evaluate(async () => {
+		const el = document.querySelector('nitro-pptx');
+		const done = new Promise((r) => el.addEventListener('nitro-parse-complete', r, { once: true }));
+		await el.loadBuffer(await (await fetch('./samples/brdeck.pptx')).arrayBuffer(), 'brdeck.pptx');
+		await done;
+	});
+	await page.waitForFunction(() => {
+		for (const s of document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para span')) {
+			if (s.firstChild?.data === 'Alpha') {
+				const r = document.createRange();
+				r.selectNodeContents(s);
+				return r.getBoundingClientRect().width > 0;
+			}
+		}
+		return false;
+	}, null, { timeout: 60_000 });
+	const spanPoint = (text, k) => page.evaluate(([text, k]) => {
+		for (const s of document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para span')) {
+			if (s.firstChild?.data === text) {
+				const rng = document.createRange();
+				rng.setStart(s.firstChild, k);
+				rng.setEnd(s.firstChild, k + 1);
+				const b = rng.getBoundingClientRect();
+				return { x: b.left + 1, y: b.top + b.height / 2 };
+			}
+		}
+		return null;
+	}, [text, k]);
+	const alpha = await spanPoint('Alpha', 1);
+	await page.mouse.dblclick(alpha.x, alpha.y);
+	await page.keyboard.press('Control+Home');
+	await at(0);
+	await step('Control+ArrowRight', 6, 'br: right crosses the line break as a word gap');
+	await step('Control+ArrowRight', 11, 'br: right');
+	await step('Control+ArrowRight', 16, 'br: right to the paragraph end');
+	await step('Control+ArrowRight', 17, 'br: right into the next paragraph');
+	await step('Control+ArrowRight', 21, 'fld: a field is one word, the run before it is no stop');
+	await step('Control+ArrowRight', 23, 'fld: right past the field');
+	await step('Control+ArrowLeft', 21, 'fld: left onto the field');
+	await step('Control+Home', 0, 'br: home');
+	await step('Control+ArrowDown', 17, 'br: paragraph down skips the line break');
+	await step('Control+ArrowUp', 0, 'br: paragraph up skips the line break');
+	await page.keyboard.press('Control+ArrowRight');
+	await at(6);
+	await step('Control+ArrowUp', 0, 'br: paragraph up from the second line goes to the paragraph start');
+
+	// A click on the second line lands on the same offset the engine counts, so typing there goes to the right spot.
+	const g = await spanPoint('gamma', 0);
+	await page.mouse.click(g.x, g.y);
+	check((await at(11)) === 11, 'a click on "gamma" after a line break should put the caret at 11');
+	await page.keyboard.type('Q');
+	const typed = await until(titleXml, (x) => x.includes('Q'));
+	check(typed.includes('<a:br') && typed.split('<a:p>').length === 3, `typing after a line break must keep it a line break: ${typed}`);
+	check(/<a:br[\s\S]*<a:t>beta Qgamma<\/a:t>/.test(typed), `Q must land inside the second line: ${typed}`);
 } finally {
 	await browser.close();
 	server.close();

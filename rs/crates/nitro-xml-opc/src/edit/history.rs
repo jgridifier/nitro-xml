@@ -142,11 +142,16 @@ impl EditHistory {
         };
         for (n, entry) in step.entries.iter().rev().enumerate() {
             if let Err(err) = host.restore(&entry.before) {
-                for applied in step.entries.iter().rev().take(n).rev() {
-                    let _ = host.restore(&applied.after);
-                }
+                let unwind = step
+                    .entries
+                    .iter()
+                    .rev()
+                    .take(n)
+                    .rev()
+                    .map(|applied| host.restore(&applied.after))
+                    .collect::<Vec<_>>();
                 self.done.push(step);
-                return Err(err);
+                return Err(with_unwind_failures(err, unwind));
             }
         }
         self.undone.push(step.clone());
@@ -161,15 +166,39 @@ impl EditHistory {
         };
         for (n, entry) in step.entries.iter().enumerate() {
             if let Err(err) = host.restore(&entry.after) {
-                for applied in step.entries.iter().take(n).rev() {
-                    let _ = host.restore(&applied.before);
-                }
+                let unwind = step
+                    .entries
+                    .iter()
+                    .take(n)
+                    .rev()
+                    .map(|applied| host.restore(&applied.before))
+                    .collect::<Vec<_>>();
                 self.undone.push(step);
-                return Err(err);
+                return Err(with_unwind_failures(err, unwind));
             }
         }
         self.done.push(step.clone());
         Ok(Some(step))
+    }
+}
+
+/// `err` with the failures of putting the already-restored entries back appended, so the caller
+/// learns the host may be inconsistent. `err` is returned as is when the unwind succeeded.
+fn with_unwind_failures(err: EditError, unwind: Vec<Result<(), EditError>>) -> EditError {
+    let failures: Vec<String> = unwind
+        .into_iter()
+        .filter_map(|r| r.err().map(|e| e.to_string()))
+        .collect();
+    if failures.is_empty() {
+        return err;
+    }
+    EditError::Rollback {
+        label: "undo/redo".into(),
+        cause: format!(
+            "{err}; putting back the entries already restored also failed, the document may be inconsistent: {}",
+            failures.join("; ")
+        ),
+        code: Some(err.kind()),
     }
 }
 
@@ -343,5 +372,48 @@ mod tests {
             change: ChangeSet::new(ChangeKind::Other, "noop"),
         });
         assert!(!hist.can_undo());
+    }
+
+    #[test]
+    fn catches_unwind_failure_being_dropped_from_a_refused_undo() {
+        // Catches: the best-effort put-back after a failed undo swallowing its own error, so the
+        // caller is told only the first failure and never that the document may be inconsistent.
+        #[derive(Debug, Default)]
+        struct Fussy;
+        impl EditHost for Fussy {
+            fn capture(&self, _s: &[EditScope]) -> Result<HostSnapshot, EditError> {
+                Ok(HostSnapshot::bytes(Vec::new()))
+            }
+            fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
+                match snap.0.as_slice() {
+                    b"ok" => Ok(()),
+                    b"bad" => Err(EditError::refused("restore_failed", "bad before")),
+                    _ => Err(EditError::refused("restore_failed", "bad after")),
+                }
+            }
+            fn as_any(&mut self) -> &mut dyn Any {
+                self
+            }
+            fn as_any_ref(&self) -> &dyn Any {
+                self
+            }
+        }
+        let entry = |before: &[u8], after: &[u8]| HistoryEntry {
+            before: HostSnapshot::bytes(before.to_vec()),
+            after: HostSnapshot::bytes(after.to_vec()),
+        };
+        let mut hist = EditHistory::new();
+        let mut s = step("multi", 0, 0);
+        // Undo runs the last entry first (restores `ok`), then fails on the first one.
+        s.entries = vec![entry(b"bad", b"x"), entry(b"ok", b"unwind-fails")];
+        hist.push(s);
+        let err = hist.undo(&mut Fussy).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("bad before") && msg.contains("inconsistent"),
+            "{msg}"
+        );
+        assert!(msg.contains("bad after"), "{msg}");
+        assert!(hist.can_undo() && !hist.can_redo());
     }
 }

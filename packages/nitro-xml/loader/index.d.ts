@@ -372,6 +372,8 @@ export type NitroEditTarget =
   | { format: "docx"; kind: "paragraph-range"; target: { startParagraph: number; endParagraph: number } }
   | { format: "pptx"; kind: "shape"; target: { slide: number; shapeId: string } };
 export type NitroEditKind = NitroEditEvent["kind"];
+export * from "./extension.js";
+import type { NitroCommandDef, NitroContextItemDef, NitroPaneDef, NitroPaneRegistration, NitroRegistration, NitroCommandConfig, NitroCommandResult, NitroCommandState, NitroSelectionChangeEvent, NitroCommandExecutedEvent, NitroPaneEvent, NitroCommandEvent } from "./extension.js";
 
 export function defineNitroXml(): void;
 export function defineTag(tag: string, ctor: CustomElementConstructor): void;
@@ -703,7 +705,7 @@ export class ShellViewerElement extends ViewerElement {
    * (`collapsed: false`, `text` filled, `start`/`end` offsets). PPTX returns the
    * clicked shape and, when text is drag-selected, a `textRange` with text and offsets.
    * XLSX: stored cell values of the range, at most 10,000 cells (`truncated` past it).
-   * Call after load completes. Never marks the document dirty; no nitro-selectionchange event.
+   * Call after load completes. Never marks the document dirty. `nitro-selectionchange` signals a change (coarse detail); this is the full snapshot.
    */
   getSelection(): Promise<NitroSelection | null>;
   /**
@@ -765,6 +767,21 @@ export class ShellViewerElement extends ViewerElement {
    * Available after the first `loadBuffer`/`loadFile`/`loadUrl`.
    */
   readonly commands: NitroCommandEntry[];
+  readonly extensionApiVersion: 1;
+  /** Add a ribbon button or dropdown (extension API v1, docs/extension-api.md). Rejects with a `NitroError` when invalid. */
+  registerCommand(def: NitroCommandDef): Promise<NitroRegistration>;
+  /** Add a right-click row, shown when `when(ctx)` holds. docx has no menu of its own: the browser's stays unless a row applies. */
+  registerContextItem(def: NitroContextItemDef): Promise<NitroRegistration>;
+  /** Register a side pane (same chrome as Comments). Only one extension pane is open at a time. */
+  registerPane(def: NitroPaneDef): Promise<NitroPaneRegistration>;
+  openPane(id: string): Promise<void>;
+  closePane(id?: string): Promise<void>;
+  /** Hide or disable built-in commands by id; replaces the previous sets. */
+  configureCommands(config: NitroCommandConfig): Promise<void>;
+  /** Run a built-in or registered command; fires `nitro-command` (cancelable) and `nitro-commandexecuted`. */
+  executeCommand(id: NitroCommandId | (string & {}), args?: unknown): Promise<NitroCommandResult>;
+  /** Enabled, pressed and value of a command, from the live ribbon. */
+  queryCommandState(id: NitroCommandId | (string & {})): Promise<NitroCommandState>;
 }
 export class NitroXmlElement extends ShellViewerElement {}
 
@@ -918,5 +935,11 @@ declare global {
     "nitro-validation": NitroValidationEvent;
     "nitro-slideshow": NitroSlideShowEvent;
     "nitro-comment-change": NitroCommentChangeEvent;
+    "nitro-edit": CustomEvent<NitroEditEvent>;
+    "nitro-command": NitroCommandEvent;
+    "nitro-commandexecuted": NitroCommandExecutedEvent;
+    "nitro-selectionchange": NitroSelectionChangeEvent;
+    "nitro-pane": NitroPaneEvent;
   }
+  interface HTMLElementEventMap extends NitroLoadEventMap {}
 }

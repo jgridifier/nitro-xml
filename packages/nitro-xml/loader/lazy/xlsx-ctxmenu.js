@@ -222,6 +222,7 @@ export function attach(el) {
       x,
       y,
       label: kind === "row" ? "Row" : kind === "col" ? "Column" : "Cell",
+      area: kindOf(kind),
       items: items(kind, fc),
       fallback: refocus,
       onError: fail,

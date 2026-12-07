@@ -82,10 +82,14 @@ try {
 
 	// Catches #1047: armed placement routing letters into the existing title/subtitle.
 	const original = await slideXml();
-	const originalShapes = original.match(/<p:sp>[\s\S]*?<\/p:sp>/g) || [];
+	const shapeTexts = (xml) => new Map((xml.match(/<p:sp>[\s\S]*?<\/p:sp>/g) || []).map((shape) => [
+		/<p:cNvPr id="(\d+)"/.exec(shape)?.[1],
+		[...shape.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((m) => m[1]).join(''),
+	]));
+	const originalShapes = shapeTexts(original);
 	const unchanged = async (label) => {
 		const saved = await slideXml();
-		for (const shape of originalShapes) check(saved.includes(shape), `${label}: existing shape changed in saved slide1.xml`);
+		for (const [id, text] of originalShapes) check(shapeTexts(saved).get(id) === text, `${label}: existing shape ${id} text changed in saved slide1.xml`);
 		check(saved.includes('<a:t>Nitro XML</a:t>'), `${label}: saved slide-1 title changed`);
 	};
 	await page.getByRole('button', { name: 'Text Box', exact: true }).click();

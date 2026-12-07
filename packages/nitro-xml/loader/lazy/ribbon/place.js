@@ -26,6 +26,7 @@ export function armPlacement(el, kind, touched) {
   const on = (t, type, fn, opts) => t.addEventListener(type, fn, { ...opts, signal: ac.signal });
   let band = null;
   let start = null;
+  let pending = false;
   const prevCursor = el.style.cursor;
   el.style.cursor = "crosshair";
   el.dataset.placing = kind;
@@ -72,6 +73,19 @@ export function armPlacement(el, kind, touched) {
     }
   };
   const fail = (e) => console.error("insert placement", (e && e.message) || e);
+  const place = (...box) => {
+    pending = true;
+    // Keep input blocked until the new shape owns the selection and caret.
+    void commit(...box).catch(fail).finally(end);
+  };
+  const swallow = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  // Soft keyboards, IME and paste bypass keydown but must not edit the old selection either.
+  for (const type of ["beforeinput", "compositionstart", "compositionupdate", "compositionend", "paste", "cut"]) {
+    on(el, type, swallow, { capture: true });
+  }
 
   // Capture on the host runs before the viewer's own pointer handling inside its shadow root.
   on(
@@ -79,7 +93,7 @@ export function armPlacement(el, kind, touched) {
     "pointerdown",
     (e) => {
       const s = stage();
-      if (e.button !== 0 || !s) return;
+      if (pending || e.button !== 0 || !s) return;
       const r = s.getBoundingClientRect();
       if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
       e.preventDefault();
@@ -96,7 +110,7 @@ export function armPlacement(el, kind, touched) {
     el,
     "pointermove",
     (e) => {
-      if (!start) return;
+      if (pending || !start) return;
       const left = Math.min(start.cx, e.clientX);
       const top = Math.min(start.cy, e.clientY);
       band.style.left = left + "px";
@@ -110,13 +124,12 @@ export function armPlacement(el, kind, touched) {
     el,
     "pointerup",
     (e) => {
-      if (!start) return;
+      if (pending || !start) return;
       e.preventDefault();
       e.stopPropagation();
       const a = start;
       const b = toSlide(e.clientX, e.clientY);
-      end();
-      void commit(a.x, a.y, b.x, b.y).catch(fail);
+      place(a.x, a.y, b.x, b.y);
     },
     { capture: true },
   );
@@ -124,13 +137,16 @@ export function armPlacement(el, kind, touched) {
     document,
     "keydown",
     (e) => {
-      if (e.key === "Escape") return void end();
-      if ((e.key === "Enter" || e.key === " ") && !start && sr.activeElement === el._nxpTa) {
-        e.preventDefault();
-        e.stopPropagation();
-        end();
-        void commit(80, 80, 80, 80).catch(fail);
+      if (e.key === "Escape") {
+        swallow(e);
+        if (!pending) end();
+        return;
       }
+      if (sr.activeElement !== el._nxpTa) return;
+      // Tab can leave the tool; all editing keys belong to placement until it finishes.
+      if (e.key === "Tab" && !pending) return;
+      swallow(e);
+      if (!pending && !start && (e.key === "Enter" || e.key === " ")) place(80, 80, 80, 80);
     },
     { capture: true },
   );

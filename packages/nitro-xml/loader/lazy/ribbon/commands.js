@@ -515,6 +515,7 @@ const slideShow = {
   big: [
     { i: "slideShowStart", l: "From Beginning", t: "Start the slide show from the first slide (F5)", ss: "begin" },
     { i: "slideShowCurrent", l: "From Current Slide", t: "Start the slide show from the current slide (Shift+F5)", ss: "current" },
+    { i: "slideShowPresenter", l: "Presenter View", t: "Start the slide show with Presenter View: notes, next slide and a timer in a second window (Alt+F5: in this window)", ss: "presenter" },
   ],
 };
 /**

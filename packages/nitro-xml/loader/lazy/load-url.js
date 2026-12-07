@@ -7,6 +7,7 @@ import {
   UNSUPPORTED_FORMAT_MESSAGE as UF,
 } from "../formats.js";
 import { makeRequest } from "./request.js";
+import { applyChromePatch } from "./chrome-patch.js";
 import { wasmSupported as ws, unsupportedBrowserError as ube } from "../bootstrap.js";
 import { WorkerDocument as WD } from "../worker-host.js";
 import { _fd } from "../font-source.js";
@@ -212,7 +213,7 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
     const d = new WD({ canvas: el._c, root: el._r, name: n, fonts: fl });
     d.onError = (e) => { if (d === el._d) el._fail(e); };
     d.onChrome = (h) => {
-      if (el._ch && h) el._ch.innerHTML = h;
+      if (el._ch && h) applyChromePatch(el._ch, { h });
     };
     d.onProgress = (m) => ev.progress(m);
     // With a signal, WorkerDocument.open terminates the worker on abort, even while it is busy parsing.

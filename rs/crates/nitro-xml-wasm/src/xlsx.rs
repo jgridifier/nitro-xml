@@ -95,6 +95,11 @@ pub struct XlsxState {
     /// Defer `ensure_sheet_complete` until the next frame so first paint stays O(viewport).
     /// Set after the first paint when the active sheet is still truncated.
     pending_tail_complete: bool,
+    /// The grid part (everything before the overlay) of the last frame the host took: what its page holds.
+    painted_base: Vec<u8>,
+    /// The grid part of the last frame painted, when it differs from `painted_base`; the host holds it once the
+    /// frame is taken. `None`: the same grid as `painted_base`.
+    next_base: Option<Vec<u8>>,
     /// Edit host owns the full grid; viewer `sheets` slots stay empty until a structure sync.
     pub(crate) grid_in_host: bool,
     /// Host `gridlines` option (`Some(false)` = hide): paint-only, never saved.
@@ -157,6 +162,8 @@ impl XlsxState {
                 // Apply after the host Resize so reveal uses the real stage size.
                 pending_view_scroll: true,
                 pending_tail_complete: false,
+                painted_base: Vec::new(),
+                next_base: None,
                 grid_in_host: false,
                 gridlines: None,
                 headings: None,
@@ -545,7 +552,7 @@ impl XlsxState {
         let active = self.active;
         let workbook = &self.workbook;
         let mut intern = |s: &str| strings.intern(s);
-        if self.grid_in_host {
+        let overlay = if self.grid_in_host {
             let host_sheets = &self.edit.as_ref().expect("grid_in_host").host().sheets;
             paint_grid_frame_host(
                 commands,
@@ -556,7 +563,7 @@ impl XlsxState {
                 active,
                 &viewport,
                 &hints,
-            );
+            )
         } else {
             let sheets_ref = &self.sheets;
             let sheet = sheets_ref[active].as_ref().expect("parsed");
@@ -570,7 +577,28 @@ impl XlsxState {
                 sheets_ref,
                 &viewport,
                 &hints,
-            );
+            )
+        };
+        self.mark_overlay(commands, overlay);
+    }
+
+    /// A frame that differs from the last one the host took only in its overlay (a selection or active-cell move)
+    /// carries just that overlay: the grid is byte-identical, so the loader keeps the cells it already built.
+    /// Anything else, including a first frame, is a whole frame with the overlay marked for the next one.
+    fn mark_overlay(&mut self, commands: &mut nitro_xml_render::CommandBuffer, at: usize) {
+        let same = commands.as_slice()[..at] == self.painted_base[..];
+        self.next_base = if same {
+            None
+        } else {
+            Some(commands.as_slice()[..at].to_vec())
+        };
+        commands.mark_overlay(at, same);
+    }
+
+    /// The host took the last frame: its page now holds that frame's grid.
+    pub fn frame_taken(&mut self) {
+        if let Some(base) = self.next_base.take() {
+            self.painted_base = base;
         }
     }
 

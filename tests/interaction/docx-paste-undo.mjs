@@ -52,7 +52,18 @@ try {
 		const e = document.querySelector('nitro-docx');
 		return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('.dve-print-line');
 	}, null, { timeout: 60_000 });
-	await page.waitForTimeout(500);
+
+	// Bounded poll on a synchronous page predicate (never a sleep as the synchronisation): the paste and
+	// the undo are queued behind one editor key per character, so their landing time depends on the machine.
+	const until = async (pred, arg, what) => {
+		const end = Date.now() + 20_000;
+		while (Date.now() < end) {
+			if (await page.evaluate(pred, arg)) return true;
+			await page.waitForTimeout(25);
+		}
+		failures.push(`timed out waiting for ${what}`);
+		return false;
+	};
 
 	const shot = async (name) => {
 		if (!SHOTS) return;
@@ -76,12 +87,13 @@ try {
 	});
 	if (!point) throw new Error('no text target');
 	await page.mouse.click(point.x, point.y);
-	await page.waitForTimeout(350);
+	// The input proxy takes focus once the click reaches the editor.
+	await until(() => !!document.querySelector('nitro-docx').shadowRoot.activeElement, null, 'the editor input to take focus');
 
 	// Paste undo: one Ctrl+Z removes the whole two-paragraph paste.
 	await page.evaluate(() => navigator.clipboard.writeText('hello\nworld'));
 	await page.keyboard.press('Control+v');
-	await page.waitForTimeout(400);
+	await until(() => (document.querySelector('nitro-docx').shadowRoot.textContent || '').includes('world'), null, 'the pasted text to land');
 	await shot('after-paste.png');
 	let xml = await docXml();
 	check(xml.includes('hello') && xml.includes('world'), 'paste of two paragraphs did not land in the document');
@@ -91,7 +103,7 @@ try {
 		'paste did not split into two paragraphs',
 	);
 	await page.keyboard.press('Control+z');
-	await page.waitForTimeout(400);
+	await until(() => !(document.querySelector('nitro-docx').shadowRoot.textContent || '').includes('world'), null, 'the undo to remove the paste');
 	await shot('after-paste-undo.png');
 	xml = await docXml();
 	check(!xml.includes('hello') && !xml.includes('world'), 'Ctrl+Z after pasting two paragraphs did not remove the whole paste');

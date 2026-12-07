@@ -75,7 +75,7 @@ One `Uint8Array` of opcodes per frame, taken with `takeFrameCommands()` and appl
 | SetStyle | 9 | `u32 id, prop_id, val_id` |
 | SetInnerMarkup | 10 | `u32 parent, markup` — parse SVG/HTML fragment into `parent` in one pass (#28 charts) |
 | PlaceBox | 11 | `u32 id` `i32 x,y,w,h` — CSSOM `left/top/width/height` without style-string intern (#30 xlsx S) |
-| ReplaceChild | 12 | `u32 old` `u32 new` `u32 end` — node `new` takes `old`'s place (`new` 0 removes `old`); node ids `old..end` are forgotten (docx page replaced after an edit) |
+| ReplaceChild | 13 | `u32 old` `u32 new` `u32 end` — node `new` takes `old`'s place (`new` 0 removes `old`); node ids `old..end` are forgotten (docx page replaced after an edit) |
 
 Opcodes **8–9** (xlsx grid #18) cover DOM `textContent` and `style` property writes for the cell layer. Opcode **10** (`SetInnerMarkup`) is **trusted, Rust-generated markup only** (chart S1 SVG writer in `nitro-xml-render`). Opcode **11** (`PlaceBox`) places grid/chrome boxes via CSSOM so first-frame paint skips unique geometry style strings. Remaining gaps below still apply to SVG NS creates, etc. Keep this table aligned with `rs/crates/nitro-xml-render/src/command_buffer/ops.rs` and `packages/nitro-xml/loader/apply.js` — that Rust module is the single source of truth for tag numbers.
 

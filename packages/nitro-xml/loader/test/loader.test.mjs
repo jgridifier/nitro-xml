@@ -193,6 +193,15 @@ describe("command buffer applier", () => {
     assert.deepEqual([...nodes.keys()], [20]);
   });
 
+  it("gives every opcode its own byte, apart from the overlay part opcode", () => {
+    // Catches: two PRs adding an opcode with the same number (ReplaceChild and the overlay part reset both 12), which
+    // makes whichever lands second misread the other's commands.
+    const OVERLAY_PART_RESET = 12;
+    const values = Object.values(Op);
+    assert.equal(new Set(values).size, values.length);
+    assert.ok(!values.includes(OVERLAY_PART_RESET));
+  });
+
   it("writes CSS custom properties with setProperty", () => {
     // Catches: Word zoom storing --dve-zoom via style['--dve-zoom'], which Chromium and WebKit ignore so the page stays at 100%.
     const calls = [];

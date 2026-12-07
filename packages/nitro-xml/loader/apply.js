@@ -12,7 +12,7 @@ SetText: 8,
 SetStyle: 9,
 SetInnerMarkup: 10,
 PlaceBox: 11,
-ReplaceChild: 12,
+ReplaceChild: 13,
 });
 export function applyCommandBuffer(bytes, target) {
 const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);

@@ -8,8 +8,8 @@
  * from the open view to the edited one) on its own.
  *
  * Run: node tests/interaction/docx-typing-latency.mjs [--fixture <docx>] [--rounds N]
- *        [--book smoke|full] [--caret-page P] [--max-p95 MS] [--pkg label=<dir with the wasm pkg>]...
- *        (several --pkg values run interleaved, A/B; --max-p95 fails when the last --pkg's p95 over the
+ *        [--book smoke|full] [--caret-page P] [--max-p50 MS] [--max-p95 MS] [--pkg label=<dir with the wasm pkg>]...
+ *        (several --pkg values run interleaved, A/B; --max-p50 / --max-p95 fail when the last --pkg's p95 over the
  *        keys after the first exceeds MS)
  * Needs scripts/build-wasm.sh output in packages/nitro-xml/pkg unless --pkg is given.
  *
@@ -39,6 +39,7 @@ const fixture = book
 	: resolve(opt('--fixture', join(ROOT, 'demo/samples/sample.docx')));
 const rounds = Number(opt('--rounds', '3'));
 const caretPage = Number(opt('--caret-page', '0'));
+const maxP50 = opt('--max-p50', '') === '' ? null : Number(opt('--max-p50', ''));
 const maxP95 = opt('--max-p95', '') === '' ? null : Number(opt('--max-p95', ''));
 const pkgs = args.flatMap((a, i) => (args[i - 1] === '--pkg' ? [a] : [])).map((s) => {
 	const [label, dir] = s.split('=');
@@ -234,6 +235,11 @@ try {
 		console.log(
 			`${p.label}: re-layout edits=${sum('edits')} incremental=${sum('incremental')} converged=${sum('converged')} ranToEnd=${sum('ranToEnd')} pagesRelaid=${sum('pagesRelaid')} probeRestarts=${sum('probeRestarts')} fallbacks=${JSON.stringify(fallbacks)}`,
 		);
+	}
+	if (maxP50 !== null) {
+		const last = pkgs[pkgs.length - 1].label;
+		const rest = samples[last].filter((_, i) => i % CHARS !== 0);
+		if (!(pct(rest, 0.5) <= maxP50)) failures.push(`${last}: p50 after the first key ${pct(rest, 0.5).toFixed(1)}ms exceeds ${maxP50}ms`);
 	}
 	if (maxP95 !== null) {
 		const last = pkgs[pkgs.length - 1].label;

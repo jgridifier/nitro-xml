@@ -1221,4 +1221,142 @@ mod incremental_layout_tests {
         assert!(stats.fallbacks.is_empty(), "{:?}", stats.fallbacks);
         assert!(stats.converged >= 8, "{stats:?}");
     }
+    /// 100 paragraphs in three sections (next-page breaks after p39 and p79), with a page break before
+    /// p20, p60 and p90: every restart point near those is anchored to a page start.
+    fn sectioned_model(paragraphs: usize) -> DocumentModel {
+        let mut model = prose_model(paragraphs);
+        for index in [20, 60, 90] {
+            if let Some(block) = model.blocks.get_mut(index) {
+                block["pageBreakBefore"] = json!(true);
+            }
+        }
+        model.sections = Some(vec![
+            json!({ "endsAtBlockId": "p39" }),
+            json!({ "type": "nextPage", "endsAtBlockId": "p79" }),
+            json!({ "type": "nextPage" }),
+        ]);
+        model
+    }
+
+    /// The edited paragraph as the editor would send it: new text, same id and paragraph properties.
+    fn reworded(session: &PrintSession, index: usize, words: usize) -> serde_json::Value {
+        let mut block = prose_block(index, words);
+        if let Some(true) = session.model.blocks[index]
+            .get("pageBreakBefore")
+            .and_then(|v| v.as_bool())
+        {
+            block["pageBreakBefore"] = json!(true);
+        }
+        block
+    }
+
+    fn assert_is_the_full_layout(session: &PrintSession, label: &str) {
+        let mut model = sectioned_model(0);
+        model.blocks = session.model.blocks.clone();
+        let mut fresh = test_session(model);
+        drive(&mut fresh, |s| s.layout_complete);
+        assert_eq!(
+            session.result.pages.len(),
+            fresh.result.pages.len(),
+            "{label}: page count"
+        );
+        for (i, (a, b)) in session
+            .result
+            .pages
+            .iter()
+            .zip(&fresh.result.pages)
+            .enumerate()
+        {
+            assert_eq!(
+                serde_json::to_value(a).unwrap(),
+                serde_json::to_value(b).unwrap(),
+                "{label}: page {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn incremental_relayout_restarts_correctly_around_section_and_page_breaks() {
+        // Catches: a restart anchored on a section start or a page-break-before paragraph resuming with
+        // the wrong open page or section state, or converging across the break onto stale pages.
+        let mut session = test_session(sectioned_model(100));
+        session.retain_layout_input();
+        drive(&mut session, |s| s.layout_complete);
+        // Paragraphs just before, at and after each break, grown, shrunk and put back.
+        let edits: [(usize, usize); 14] = [
+            (39, 70),
+            (40, 70),
+            (19, 5),
+            (20, 90),
+            (21, 3),
+            (59, 120),
+            (60, 2),
+            (79, 60),
+            (80, 60),
+            (89, 200),
+            (90, 40),
+            (39, 1),
+            (20, 30),
+            (0, 150),
+        ];
+        for (round, (index, words)) in edits.into_iter().enumerate() {
+            let patch = reworded(&session, index, words);
+            session
+                .edit_paragraph_blocks(vec![(index, patch)])
+                .expect("edit");
+            drive(&mut session, |s| s.layout_complete);
+            assert_is_the_full_layout(&session, &format!("round {round} (p{index})"));
+        }
+        let stats = session.relayout_stats();
+        assert!(stats.fallbacks.is_empty(), "{:?}", stats.fallbacks);
+        assert!(stats.converged >= 3, "{stats:?}");
+    }
+
+    #[test]
+    fn an_edit_made_while_the_restarted_pass_is_running_never_adopts_the_pages_it_handed_over() {
+        // Catches: a second edit that lands while the first edit's restarted pass is still running
+        // converging onto a page the first pass already replaced, so the document ends with pages of the
+        // first edit that the second edit (here: undoing it) should have removed.
+        for ticks_before_second_edit in 1..=2 {
+            for undo in [true, false] {
+                let mut session = test_session(prose_model(400));
+                session.retain_layout_input();
+                drive(&mut session, |s| s.layout_complete);
+                let original = session.model.blocks[8].clone();
+                // A long rewrite early in the document moves every later page break: the pass runs to the end.
+                let big = reworded(&session, 8, 400);
+                session
+                    .edit_paragraph_blocks(vec![(8, big)])
+                    .expect("first edit");
+                let seen = std::cell::Cell::new(0);
+                drive(&mut session, |_| {
+                    seen.set(seen.get() + 1);
+                    seen.get() > ticks_before_second_edit
+                });
+                assert!(
+                    !session.layout_complete,
+                    "the first pass finished before the second edit: the test needs a longer document"
+                );
+                let second = if undo {
+                    original
+                } else {
+                    reworded(&session, 9, 3)
+                };
+                let at = if undo { 8 } else { 9 };
+                session
+                    .edit_paragraph_blocks(vec![(at, second)])
+                    .expect("second edit");
+                drive(&mut session, |s| s.layout_complete);
+                let mut model = prose_model(0);
+                model.blocks = session.model.blocks.clone();
+                let mut fresh = test_session(model);
+                drive(&mut fresh, |s| s.layout_complete);
+                assert_eq!(
+                    serde_json::to_value(&session.result.pages).unwrap(),
+                    serde_json::to_value(&fresh.result.pages).unwrap(),
+                    "{ticks_before_second_edit} ticks, undo={undo}"
+                );
+            }
+        }
+    }
 }

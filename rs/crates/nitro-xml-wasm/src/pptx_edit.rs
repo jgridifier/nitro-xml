@@ -542,6 +542,53 @@ impl PptxState {
         Ok(OfficeEffect::Applied)
     }
 
+    /// Slide Show data for `slide` (the position in the rail): its transition, build steps, the
+    /// DOM element id of every build target and the speaker notes. After edits the slide's source
+    /// part is looked up by path, so a reordered or duplicated slide keeps its own transition and
+    /// builds; a slide without a source part (added this session) has none.
+    pub fn slide_show(&mut self, slide: usize) -> Result<serde_json::Value, String> {
+        let source = match self.edit.as_ref() {
+            Some(edit) => {
+                let s = edit.session.host.slide(slide as u32)?;
+                match s.origin_part() {
+                    Some(part) => Some(
+                        self.pres
+                            .slide_paths()
+                            .iter()
+                            .position(|p| p == part)
+                            .ok_or_else(|| format!("slide part {part} is not in the package"))?,
+                    ),
+                    None => None,
+                }
+            }
+            None => Some(slide),
+        };
+        let notes = self.notes_text(slide)?.unwrap_or_default();
+        let mut out = serde_json::json!({ "slide": slide, "notes": notes, "targets": {} });
+        let Some(idx) = source else {
+            out["transition"] = serde_json::Value::Null;
+            out["steps"] = serde_json::json!([]);
+            out["debug"] = serde_json::json!([]);
+            return Ok(out);
+        };
+        let s = self.pres.slide(idx).map_err(|e| e.to_string())?;
+        let mut json = s.show.to_json();
+        let targets: serde_json::Map<String, serde_json::Value> = s
+            .elements
+            .iter()
+            .filter_map(|e| {
+                e.shape_id
+                    .as_ref()
+                    .map(|id| (id.clone(), serde_json::json!(e.id)))
+            })
+            .collect();
+        out["targets"] = serde_json::Value::Object(targets);
+        out["transition"] = json["transition"].take();
+        out["steps"] = json["steps"].take();
+        out["debug"] = json["notes"].take();
+        Ok(out)
+    }
+
     /// Speaker notes of `slide` as the editor sees them (edits and undo included), else
     /// as parsed from the package. `None` when the slide has no notes text.
     pub fn notes_text(&mut self, slide: usize) -> Result<Option<String>, String> {

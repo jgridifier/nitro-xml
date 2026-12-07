@@ -382,6 +382,8 @@ pub struct Slide {
     pub has_notes: bool,
     /// Speaker-notes body text (`slide.notes`). Empty notes stay `None`.
     pub notes_text: Option<String>,
+    /// `p:transition` and the main-sequence build list, for Slide Show.
+    pub show: crate::slide_show::SlideShow,
     pub elements: Vec<DumpElement>,
     /// Kinds not parsed as elements (paint bands). Chart and SmartArt are elements.
     pub other_kinds: Vec<String>,
@@ -1029,6 +1031,7 @@ impl<'a> Presentation<'a> {
             show_master_shapes,
             has_notes,
             notes_text,
+            show: crate::slide_show::parse_slide_show(sld),
             elements: parsed.elements,
             other_kinds: parsed.other_kinds,
             other_kind_seq: parsed.other_kind_seq,

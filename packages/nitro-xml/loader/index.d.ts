@@ -372,6 +372,8 @@ export type NitroEditTarget =
   | { format: "docx"; kind: "paragraph-range"; target: { startParagraph: number; endParagraph: number } }
   | { format: "pptx"; kind: "shape"; target: { slide: number; shapeId: string } };
 export type NitroEditKind = NitroEditEvent["kind"];
+export * from "./extension.js";
+import type { NitroCommandDef, NitroContextItemDef, NitroPaneDef, NitroPaneRegistration, NitroRegistration, NitroCommandConfig, NitroCommandResult, NitroCommandState, NitroSelectionChangeEvent, NitroCommandExecutedEvent, NitroPaneEvent, NitroCommandEvent } from "./extension.js";
 
 export function defineNitroXml(): void;
 export function defineTag(tag: string, ctor: CustomElementConstructor): void;
@@ -517,6 +519,31 @@ export interface NitroProgressDetail {
   phase: "download" | "init" | "parse" | "fonts" | "layout";
   loaded: number;
   total: number;
+}
+/** Host-configurable open limits. Defaults: maxInputBytes 50 MiB, maxParts 10000, maxPartBytes 200 MiB,
+ * maxTotalBytes 300 MiB, maxCompressionRatio 1000, maxCfBlocks 50000, maxShapesPerTree 50000,
+ * maxImagePixels 67108864, maxCalcWork 20000000 (dependency edges, not evaluation reads). */
+export interface NitroLimits {
+  maxInputBytes?: number;
+  maxParts?: number;
+  maxPartBytes?: number;
+  maxTotalBytes?: number;
+  maxCompressionRatio?: number;
+  maxCfBlocks?: number;
+  maxShapesPerTree?: number;
+  maxImagePixels?: number;
+  maxCalcWork?: number;
+}
+/** A structural limit that made the viewer load or calculate less than the file asks for. Appears in the
+ * shell diagnostics `warnings` (code `limit_truncated`) and as a visible notice in the toolbar. `part` is the
+ * package part (or `"recalculation"`, or `"picture"`), `limit` the configured value, `actual` what the file needs.
+ * After a stopped recalculation the stored values stay on screen; nothing is overwritten. */
+export interface NitroLimitWarning {
+  code: "limit_truncated";
+  message: string;
+  part: string;
+  limit: number;
+  actual: number;
 }
 /** Stable host-facing failure codes. Other loader codes (e.g. `unsupported_format`, `worker_crashed`) pass through unchanged. */
 export type NitroLoadErrorCode = "password_protected" | "corrupt" | "over_limit" | (string & {});
@@ -678,7 +705,7 @@ export class ShellViewerElement extends ViewerElement {
    * (`collapsed: false`, `text` filled, `start`/`end` offsets). PPTX returns the
    * clicked shape and, when text is drag-selected, a `textRange` with text and offsets.
    * XLSX: stored cell values of the range, at most 10,000 cells (`truncated` past it).
-   * Call after load completes. Never marks the document dirty; no nitro-selectionchange event.
+   * Call after load completes. Never marks the document dirty. `nitro-selectionchange` signals a change (coarse detail); this is the full snapshot.
    */
   getSelection(): Promise<NitroSelection | null>;
   /**
@@ -705,6 +732,10 @@ export class ShellViewerElement extends ViewerElement {
    * No request to fonts.googleapis.com / fonts.gstatic.com is made when set.
    * Set before calling loadBuffer / loadFile / loadUrl. */
   fonts: FontEntry[] | null;
+  /** Safety limits for opening untrusted files; unset keys keep the documented defaults
+   * (docs/security/hostile-files.md). Set before loadBuffer / loadFile / loadUrl. An unknown key rejects the load
+   * with code `invalid_limits`. Example: `{ maxParts: 5000, maxCfBlocks: 10000 }`. */
+  limits: NitroLimits | null;
   /** Replace active highlights (xlsx only in phase 1). Never marks the document dirty or modifies saved bytes. */
   setHighlights(list: NitroHighlight[]): Promise<NitroHighlightsResult>;
   /** Add or update highlights (xlsx only in phase 1). */
@@ -736,6 +767,21 @@ export class ShellViewerElement extends ViewerElement {
    * Available after the first `loadBuffer`/`loadFile`/`loadUrl`.
    */
   readonly commands: NitroCommandEntry[];
+  readonly extensionApiVersion: 1;
+  /** Add a ribbon button or dropdown (extension API v1, docs/extension-api.md). Rejects with a `NitroError` when invalid. */
+  registerCommand(def: NitroCommandDef): Promise<NitroRegistration>;
+  /** Add a right-click row, shown when `when(ctx)` holds. docx has no menu of its own: the browser's stays unless a row applies. */
+  registerContextItem(def: NitroContextItemDef): Promise<NitroRegistration>;
+  /** Register a side pane (same chrome as Comments). Only one extension pane is open at a time. */
+  registerPane(def: NitroPaneDef): Promise<NitroPaneRegistration>;
+  openPane(id: string): Promise<void>;
+  closePane(id?: string): Promise<void>;
+  /** Hide or disable built-in commands by id; replaces the previous sets. */
+  configureCommands(config: NitroCommandConfig): Promise<void>;
+  /** Run a built-in or registered command; fires `nitro-command` (cancelable) and `nitro-commandexecuted`. */
+  executeCommand(id: NitroCommandId | (string & {}), args?: unknown): Promise<NitroCommandResult>;
+  /** Enabled, pressed and value of a command, from the live ribbon. */
+  queryCommandState(id: NitroCommandId | (string & {})): Promise<NitroCommandState>;
 }
 export class NitroXmlElement extends ShellViewerElement {}
 
@@ -889,5 +935,11 @@ declare global {
     "nitro-validation": NitroValidationEvent;
     "nitro-slideshow": NitroSlideShowEvent;
     "nitro-comment-change": NitroCommentChangeEvent;
+    "nitro-edit": CustomEvent<NitroEditEvent>;
+    "nitro-command": NitroCommandEvent;
+    "nitro-commandexecuted": NitroCommandExecutedEvent;
+    "nitro-selectionchange": NitroSelectionChangeEvent;
+    "nitro-pane": NitroPaneEvent;
   }
+  interface HTMLElementEventMap extends NitroLoadEventMap {}
 }

@@ -322,18 +322,24 @@ function injectChromeButtons(ch, addList, ro) {
 
 /** Re-apply ribbon config to the Rust chrome element (called by MutationObserver). */
 function applyRibbonToChrome(ch, cfg, el) {
-  if (!cfg) return;
-  for (const id of cfg.hide) removeControl(ch, id);
-  injectChromeButtons(ch, cfg.add, isReadOnly(el));
+  if (cfg) {
+    for (const id of cfg.hide) removeControl(ch, id);
+    injectChromeButtons(ch, cfg.add, isReadOnly(el));
+  }
+  // Extension API commands (registerCommand) and hidden / disabled built-ins: lazy, only once something is registered.
+  if (el._ext) import("./ext-ui.js").then((u) => u.inject(el)).catch((e) => el._emitError(e));
 }
+
+/** Host buttons from `el.ribbon.add` plus the extension API's commands. */
+const addsOf = (el) => [...(el._ribbonCfg ? el._ribbonCfg.add : []), ...(el._ext ? el._ext.adds() : [])];
 
 /** Build the commands array for el.commands. */
 function buildCommands(el) {
   const ro = isReadOnly(el);
-  const hostAdded = (el._ribbonCfg ? el._ribbonCfg.add : []).map((a) => ({
+  const hostAdded = addsOf(el).map((a) => ({
     id: a.id,
     label: a.label,
-    shortcut: null,
+    shortcut: a.shortcut || null,
     enabled: !(ro && a.editing !== false),
   }));
   const builtin = CHROME_META.map((m) => ({
@@ -355,8 +361,8 @@ function buildCommands(el) {
 export function attachRibbon(el) {
   // ---- nitro-command event wrapper ----
   // Wraps shellAction to intercept all "cmd" dispatches (ribbon clicks, shortcuts, execCommand).
-  const origShellAction = el.shellAction.bind(el);
-  el.shellAction = async function shellActionWithRibbonHook(op, arg) {
+  const origShellAction = el._rbW ? null : el.shellAction.bind(el);
+  if (!el._rbW) el.shellAction = el._rbW = async function shellActionWithRibbonHook(op, arg) {
     if (op === "cmd") {
       const id = arg;
       const ev = new CustomEvent("nitro-command", {
@@ -365,10 +371,17 @@ export function attachRibbon(el) {
         composed: true,
         detail: { id, format: formatOf(el) },
       });
-      if (!el.dispatchEvent(ev)) return {};
-      // Host-added commands fire nitro-command only; Rust has no handler for them.
-      const cfg = el._ribbonCfg;
-      if (cfg && cfg.add.some((a) => a.id === id)) return {};
+      if (!el.dispatchEvent(ev) || (el._ext && el._ext.dis.has(id))) return { cancelled: true };
+      // Host-added commands have no Rust handler: the extension API runs its callback, `ribbon.add` ones fire nitro-command only.
+      const x = el._ext && el._ext.cmds.has(id);
+      if (x || addsOf(el).some((a) => a.id === id)) {
+        const r = x ? await (await import("./ext.js")).run(el, id) : {};
+        el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
+        return r;
+      }
+      const r = await origShellAction(op, arg);
+      el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok: !(r && r.pe) }, bubbles: true, composed: true }));
+      return r;
     }
     return origShellAction(op, arg);
   };
@@ -378,13 +391,16 @@ export function attachRibbon(el) {
   if (ch) {
     let busy = false;
     const mo = new MutationObserver(() => {
-      if (busy || !el._ribbonCfg) return;
+      if (busy || !(el._ribbonCfg || el._ext)) return;
       busy = true;
       applyRibbonToChrome(ch, el._ribbonCfg, el);
       busy = false;
     });
     mo.observe(ch, { childList: true });
     el._ribbonMo = mo;
+    el._ribbonSync = () => applyRibbonToChrome(ch, el._ribbonCfg, el);
+    el._rbAdds = () => addsOf(el);
+    el._rbHide = () => new Set([...(el._ribbonCfg ? el._ribbonCfg.hide : []), ...(el._ext ? el._ext.hide : [])]);
   }
 
   // ---- ribbon property ----
@@ -439,10 +455,10 @@ export function attachRibbon(el) {
 
   // ---- el.execCommand(id, args?) ----
   el.execCommand = function execCommand(id) {
-    const cfg = el._ribbonCfg;
-    const isHostAdded = cfg && cfg.add.some((a) => a.id === id);
+    const adds = addsOf(el);
+    const isHostAdded = adds.some((a) => a.id === id);
     if (!META_MAP.has(id) && !isHostAdded) {
-      const valid = [...META_MAP.keys(), ...(cfg ? cfg.add.map((a) => a.id) : [])];
+      const valid = [...META_MAP.keys(), ...adds.map((a) => a.id)];
       console.error(
         `nitro-xml: execCommand: unknown id "${id}". Valid ids:\n  ${valid.join(", ")}`,
       );

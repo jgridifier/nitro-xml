@@ -50,7 +50,7 @@ export function attach(el) {
       : [cmd("Paste", "home.paste"), "-", cmd("Layout", "home.layout")];
   const open = (x, y) => {
     const onShape = selected().length > 0;
-    openMenu({ root: sr, x, y, label: onShape ? "Shape" : "Slide", items: items(onShape), fallback: refocus, onError: fail });
+    openMenu({ root: sr, x, y, label: onShape ? "Shape" : "Slide", area: onShape ? "shape" : "slide", items: items(onShape), fallback: refocus, onError: fail });
   };
 
   /** Shift+F10 / Menu key: at the selected shape, else the top-left of the slide. */

@@ -63,6 +63,9 @@ pub struct SessionCalculator {
     dirty: Vec<CellPos>,
     /// Settings at the last calculation; `None` before the first.
     calculated: Option<String>,
+    /// Set while [`Self::calculate_on_open`] runs: its results are not edits, so save does not
+    /// patch them into parts it keeps.
+    opening: bool,
 }
 
 impl SessionCalculator {
@@ -74,6 +77,7 @@ impl SessionCalculator {
             stale_graph: false,
             dirty: Vec::new(),
             calculated: None,
+            opening: false,
         })
     }
 
@@ -85,6 +89,7 @@ impl SessionCalculator {
             stale_graph: false,
             dirty: Vec::new(),
             calculated: None,
+            opening: false,
         }
     }
 
@@ -189,6 +194,7 @@ impl SessionCalculator {
         if !self.enabled {
             return;
         }
+        self.opening = true;
         if host.workbook.full_calc_on_load == Some(true) {
             self.full(host);
         } else {
@@ -197,6 +203,7 @@ impl SessionCalculator {
             self.engine.recalculate_unvalued();
             self.finish(host);
         }
+        self.opening = false;
     }
 
     /// Calculate Now: dirty cells since the last calculation, or everything when `full`.
@@ -266,7 +273,7 @@ impl SessionCalculator {
 
     fn finish(&mut self, host: &mut XlsxHost) {
         let calculated = self.engine.export_calculated();
-        write_results(host, &calculated);
+        write_results(host, &calculated, !self.opening);
         for warning in self.engine.warnings() {
             if !host.workbook.warnings.iter().any(|have| have == warning) {
                 host.workbook.warnings.push(warning.clone());
@@ -442,7 +449,7 @@ fn sync_host_cell(engine: &mut CalcEngine, host: &XlsxHost, pos: CellPos) {
     engine.sync_input(pos.sheet, input);
 }
 
-fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell]) {
+fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell], record: bool) {
     for cell in cells {
         let Some(sheet) = host.sheets.get_mut(cell.sheet as usize) else {
             continue;
@@ -450,36 +457,45 @@ fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell]) {
         // One index lookup per cell: the linear `cells.iter_mut().find` this replaces made every
         // commit O(formula cells x cells) (minutes on the 100,000 x 20 sheet).
         sheet.ensure_cell_pos();
+        let mut changed = false;
         if cell.has_formula {
             if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
-                sheet.cells[i].value = cell.value.clone();
+                if sheet.cells[i].value != cell.value {
+                    sheet.cells[i].value = cell.value.clone();
+                    changed = true;
+                }
             }
-            continue;
+        } else if cell.spill_anchor.is_some() {
+            if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
+                let existing = &mut sheet.cells[i];
+                changed = existing.value != cell.value
+                    || existing.formula.is_some()
+                    || existing.spill_anchor() != cell.spill_anchor.as_ref();
+                existing.value = cell.value.clone();
+                existing.formula = None;
+                existing.set_spill_anchor(cell.spill_anchor);
+            } else {
+                changed = true;
+                sheet.push_cell(DumpCell {
+                    row: cell.row,
+                    col: cell.col,
+                    value: cell.value.clone(),
+                    type_tag: None,
+                    formula: None,
+                    style_id: None,
+                    ext: cell.spill_anchor.map(|a| {
+                        Box::new(crate::model::DumpCellExt {
+                            spill_anchor: Some(a),
+                            ..Default::default()
+                        })
+                    }),
+                });
+            }
         }
-        if cell.spill_anchor.is_none() {
-            continue;
+        // A save patches these cached values into worksheet parts no edit rewrote (#1077).
+        if changed && record {
+            host.note_recalculated(cell.sheet, cell.row, cell.col);
         }
-        if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
-            let existing = &mut sheet.cells[i];
-            existing.value = cell.value.clone();
-            existing.formula = None;
-            existing.set_spill_anchor(cell.spill_anchor);
-            continue;
-        }
-        sheet.push_cell(DumpCell {
-            row: cell.row,
-            col: cell.col,
-            value: cell.value.clone(),
-            type_tag: None,
-            formula: None,
-            style_id: None,
-            ext: cell.spill_anchor.map(|a| {
-                Box::new(crate::model::DumpCellExt {
-                    spill_anchor: Some(a),
-                    ..Default::default()
-                })
-            }),
-        });
     }
 }
 

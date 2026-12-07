@@ -23,7 +23,7 @@ mod docx_comments;
 mod docx_edit;
 mod docx_refresh;
 mod docx_review;
-mod docx_word_nav;
+
 mod edit;
 mod edit_spec;
 mod events;
@@ -34,11 +34,13 @@ mod office_edit;
 mod pptx;
 mod pptx_drag;
 mod pptx_edit;
+mod pptx_incr;
 mod save;
 mod shell;
 mod spell_ops;
 mod text;
 mod transport;
+mod word_nav;
 mod xlsx;
 mod xlsx_edit;
 

@@ -13,7 +13,7 @@ const STYLE = `
 .nx-dv-list [role=option]{padding:2px 8px;white-space:nowrap;cursor:default}
 .nx-dv-list [role=option][aria-selected=true]{background:#cde6d7}
 .nx-dv-list [role=option]:hover{background:#e4f1ea}
-.nx-dv-tip{position:absolute;z-index:8;display:none;max-width:240px;box-sizing:border-box;padding:5px 8px;background:#ffffe1;color:#222;border:1px solid #767676;font:12px/1.35 system-ui,sans-serif;pointer-events:none;white-space:pre-wrap}
+.nx-dv-tip{position:absolute;z-index:8;display:none;max-width:240px;box-sizing:border-box;padding:5px 8px;background:var(--nx-tip-bg,#ffffe1);color:var(--nx-tip-ink,#222);border:1px solid var(--nx-border-strong,var(--nx-border,#767676));border-radius:var(--nx-radius,2px);box-shadow:var(--nx-elev-2,0 2px 6px rgba(0,0,0,.2));font:var(--nx-text-sm,12px)/1.35 var(--nx-font-sans,system-ui,sans-serif);pointer-events:none;white-space:pre-wrap}
 .nx-dv-tip b{display:block}
 .nx-dv-trap{position:absolute;inset:0;z-index:50;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.25)}
 .nx-dv-dlg{box-sizing:border-box;min-width:280px;max-width:min(420px,92%);background:#fff;color:#222;border:1px solid #8a8a8a;box-shadow:0 6px 20px rgba(0,0,0,.35);font:13px/1.4 system-ui,sans-serif}
@@ -64,6 +64,7 @@ export function attach(el) {
   const tip = document.createElement("div");
   tip.className = "nx-dv-tip";
   tip.setAttribute("role", "tooltip");
+  tip.id = "nx-dv-tip";
   v.append(btn, list, tip);
 
   const editable = () => el.readonly === false && !!el._d;
@@ -105,9 +106,17 @@ export function attach(el) {
   let open = false;
   let hi = 0;
 
+  // The input message is the active cell's description for assistive tech, whether or not it is on screen.
+  const describe = (on) => {
+    const t = el._nxpTa;
+    if (!t) return;
+    if (on) t.setAttribute("aria-describedby", tip.id);
+    else if (t.getAttribute("aria-describedby") === tip.id) t.removeAttribute("aria-describedby");
+  };
   const hideAll = () => {
     btn.style.display = "none";
     tip.style.display = "none";
+    describe(false);
   };
   const closeList = (refocus) => {
     if (!open) return;
@@ -140,7 +149,11 @@ export function attach(el) {
       }
       tip.appendChild(document.createTextNode(cell.info.prompt));
       tip.style.cssText = `display:block;left:${Math.round(left + 4)}px;top:${Math.round(top + box.height + 4)}px`;
-    } else tip.style.display = "none";
+      describe(true);
+    } else {
+      tip.style.display = "none";
+      describe(false);
+    }
     if (open) {
       list.style.left = Math.round(left) + "px";
       list.style.top = Math.round(top + box.height) + "px";

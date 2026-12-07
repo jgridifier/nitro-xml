@@ -21,7 +21,8 @@ use super::cells::host_mut;
 use super::filter::{opt_bool_opt, opt_str, req_u32};
 use super::host::XlsxHost;
 
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
+    "any",
     "whole",
     "decimal",
     "list",
@@ -142,15 +143,25 @@ fn parse_spec(spec: &Value, date1904: bool) -> Result<DataValidation, EditError>
                 OPERATORS.join(", ")
             )));
         }
-        if matches!(kind, "list" | "custom") {
-            return Err(refuse(format!("A {kind} rule has no operator.")));
+        if matches!(kind, "list" | "custom" | "any") {
+            return Err(refuse(format!("`{kind}` has no operator.")));
         }
     }
     let op = operator.unwrap_or("between");
     let two = matches!(op, "between" | "notBetween") && !matches!(kind, "list" | "custom");
-    let f1 = opt_str(spec, "formula1")?.ok_or_else(|| refuse("`spec.formula1` is required."))?;
+    let f1 = opt_str(spec, "formula1")?;
     let f2 = opt_str(spec, "formula2")?;
-    let (formula1, formula2) = if kind == "list" {
+    if kind == "any" && (f1.is_some() || f2.is_some()) {
+        return Err(refuse("An any-value rule has no values."));
+    }
+    let f1 = match (kind, f1) {
+        ("any", _) => "",
+        (_, Some(f)) => f,
+        (_, None) => return Err(refuse("`spec.formula1` is required.")),
+    };
+    let (formula1, formula2) = if kind == "any" {
+        (String::new(), None)
+    } else if kind == "list" {
         if f2.is_some() {
             return Err(refuse("A list rule has one source."));
         }
@@ -209,10 +220,10 @@ fn parse_spec(spec: &Value, date1904: bool) -> Result<DataValidation, EditError>
     let error = text_of(spec, "error", MESSAGE_MAX)?;
     Ok(DataValidation {
         ranges: Vec::new(),
-        validation_type: kind.to_owned(),
+        validation_type: if kind == "any" { "none" } else { kind }.to_owned(),
         // Parsed model: `Some(false)` hides the arrow (file `showDropDown="1"`).
         show_drop_down: (kind == "list").then(|| arrow.unwrap_or(true)),
-        operator: (!matches!(kind, "list" | "custom")).then(|| op.to_owned()),
+        operator: (!matches!(kind, "list" | "custom" | "any")).then(|| op.to_owned()),
         allow_blank: opt_bool_opt(spec, "allowBlank")?.unwrap_or(true),
         show_input_message: opt_bool_opt(spec, "showInputMessage")?.unwrap_or(true),
         show_error_message: opt_bool_opt(spec, "showErrorMessage")?.unwrap_or(true),
@@ -221,7 +232,7 @@ fn parse_spec(spec: &Value, date1904: bool) -> Result<DataValidation, EditError>
         error,
         prompt_title,
         prompt,
-        formula1: Some(formula1),
+        formula1: (kind != "any").then_some(formula1),
         formula2,
         from_ext: false,
     })
@@ -361,6 +372,19 @@ pub fn set_validation(
 ) -> Result<(), EditError> {
     let ranges = disjoint(parse_sqref_strict(sqref).map_err(refuse)?);
     let mut rule = parse_spec(spec, h.workbook.date1904)?;
+    // Excel keeps an any-value rule only for the message it carries; with none, it is no rule at all.
+    if rule.validation_type == "none"
+        && [
+            &rule.prompt_title,
+            &rule.prompt,
+            &rule.error_title,
+            &rule.error,
+        ]
+        .iter()
+        .all(|t| t.is_none())
+    {
+        return clear_validation(h, sheet, sqref);
+    }
     let mut rules = without(&h.sheet(sheet).map_err(refuse)?.data_validations, &ranges)?;
     rule.ranges = ranges;
     rules.push(rule);
@@ -381,7 +405,14 @@ pub fn get_json(host: &XlsxHost, sheet: u32, row: u32, col: u32) -> Result<Value
         return Ok(json!({ "rule": Value::Null }));
     };
     let mut m = Map::new();
-    m.insert("type".into(), json!(rule.validation_type));
+    m.insert(
+        "type".into(),
+        json!(if rule.validation_type == "none" {
+            "any"
+        } else {
+            rule.validation_type.as_str()
+        }),
+    );
     m.insert(
         "operator".into(),
         json!(rule.operator.as_deref().unwrap_or("between")),

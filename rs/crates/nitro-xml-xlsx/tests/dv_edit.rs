@@ -230,3 +230,43 @@ fn refused_rules_change_nothing() {
         "refusals leave the saved sheet untouched"
     );
 }
+
+#[test]
+fn any_value_keeps_its_input_message_and_without_one_is_no_rule() {
+    // Catches: an any-value cell whose help text (input message) is dropped on save, a type="none" written out (Excel
+    // omits the attribute), and an any-value rule with no messages left behind as an empty rule.
+    let bytes = workbook(CARRIED);
+    let mut s = EditorSession::open(&bytes).expect("open");
+    set(
+        &mut s,
+        "A1:A3",
+        json!({"type":"any","promptTitle":"Count","prompt":"Type how many.","showInputMessage":true}),
+    )
+    .unwrap();
+    let rule = at(s.host(), (1, 0));
+    assert_eq!(rule["type"], json!("any"));
+    assert_eq!(rule["prompt"], json!("Type how many."));
+    // Nothing is enforced: no value is refused.
+    assert!(matches!(
+        nitro_xml_xlsx::validation::validate(s.host(), 0, 0, 0, "anything"),
+        nitro_xml_xlsx::validation::Verdict::Valid
+    ));
+    let saved = s.save(&bytes).expect("save");
+    let sheet = part(&saved, "xl/worksheets/sheet1.xml");
+    assert!(
+        sheet.contains("promptTitle=\"Count\" prompt=\"Type how many.\" sqref=\"A1:A3\""),
+        "{sheet}"
+    );
+    assert!(
+        !sheet.contains("type=\"none\""),
+        "Excel writes no type for an any-value rule: {sheet}"
+    );
+    let reopened = XlsxHost::open(&saved).expect("reopen");
+    assert_eq!(at(&reopened, (1, 0))["prompt"], json!("Type how many."));
+    assert_eq!(at(&reopened, (1, 0))["type"], json!("any"));
+
+    // No message, no rule.
+    set(&mut s, "A1:A3", json!({"type":"any"})).unwrap();
+    assert_eq!(sqrefs(s.host()), [("list".into(), "B1:B10".into())]);
+    assert!(refused(set(&mut s, "A1", json!({"type":"any","formula1":"1"}))).contains("no values"));
+}

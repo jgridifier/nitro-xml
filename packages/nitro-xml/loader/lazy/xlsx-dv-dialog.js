@@ -182,8 +182,8 @@ export async function open(el) {
     const kind = $("dv-allow").value;
     const two = ["between", "notBetween"].includes($("dv-op").value);
     const s = { type: kind, allowBlank: $("dv-blank").checked };
-    s.formula1 = kind === "list" ? sourceFormula($("dv-f1").value.trim()) : $("dv-f1").value;
-    if (kind !== "list" && kind !== "custom") {
+    if (kind !== "any") s.formula1 = kind === "list" ? sourceFormula($("dv-f1").value.trim()) : $("dv-f1").value;
+    if (!["list", "custom", "any"].includes(kind)) {
       s.operator = $("dv-op").value;
       if (two) s.formula2 = $("dv-f2").value;
     }
@@ -203,9 +203,8 @@ export async function open(el) {
     const at = $("dv-at").value.trim();
     const sqref = all.checked && rule ? `${rule.sqref} ${at}` : at;
     try {
-      // "Any value" lifts the rule, as in Excel; its messages are not kept without a rule to carry them.
-      if ($("dv-allow").value === "any") await runEdit(el, { command: "clearDataValidation", sheet, sqref });
-      else await runEdit(el, { command: "setDataValidation", sheet, sqref, spec: spec() });
+      // "Any value" keeps its input message (Excel's in-sheet help text); with no message it lifts the rule, as the engine decides.
+      await runEdit(el, { command: "setDataValidation", sheet, sqref, spec: spec() });
     } catch (e) {
       err.textContent = cleanMessage(e);
       showTab(0, false);

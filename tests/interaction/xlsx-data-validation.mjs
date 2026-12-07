@@ -41,6 +41,17 @@ async function openDialog(page) {
 	await page.locator('[data-testid="ribbon-command-data.validation"]').click();
 	await page.locator(DLG).waitFor({ state: 'visible', timeout: T });
 }
+/** The dialog closes; if it stays, the engine's refusal is the failure. */
+async function closed(page) {
+	const deadline = Date.now() + T;
+	for (;;) {
+		if (!(await page.locator(DLG).count())) return;
+		const e = await el(page, (x, sr) => sr.querySelector('[data-testid=dv-error]')?.textContent ?? '');
+		if (e) throw new Error(`the dialog stayed open: ${e}`);
+		if (Date.now() > deadline) throw new Error('the dialog did not close');
+		await new Promise((r) => setTimeout(r, 50));
+	}
+}
 const savedBytes = async (page) => Buffer.from(await el(page, async (e) => Array.from(await e.save())));
 const savedSheet = async (page) => zipEntries(await savedBytes(page))['xl/worksheets/sheet1.xml']().toString('utf8');
 const focusInGrid = (page) =>
@@ -71,7 +82,7 @@ const CHECKS = [
 			await page.locator(tid('dv-f1')).fill('Red,Green,Blue');
 			await page.locator(tid('dv-applies')).fill('B2:B4');
 			await page.locator(tid('dv-cancel')).click();
-			await page.locator(DLG).waitFor({ state: 'detached', timeout: T });
+			await closed(page);
 			if ((await savedSheet(page)).includes('<dataValidation')) return 'Cancel changed the sheet';
 			if (!(await focusInGrid(page))) return 'focus did not return to the grid after Cancel';
 
@@ -83,7 +94,7 @@ const CHECKS = [
 			await page.locator(tid('dv-error-title')).fill('Colour');
 			await page.locator(tid('dv-error-message')).fill('Pick red, green or blue.');
 			await page.locator(tid('dv-ok')).click();
-			await page.locator(DLG).waitFor({ state: 'detached', timeout: T });
+			await closed(page);
 			if (!(await focusInGrid(page))) return 'focus did not return to the grid after OK';
 			await until(page, 'the dropdown arrow on B2', () => arrow(page).isVisible());
 
@@ -139,7 +150,7 @@ const CHECKS = [
 			await page.getByRole('tab', { name: 'Error Alert' }).click();
 			await page.locator(tid('dv-error-message')).fill('One to five.');
 			await page.locator(tid('dv-ok')).click();
-			await page.locator(DLG).waitFor({ state: 'detached', timeout: T });
+			await closed(page);
 			const sheet = await savedSheet(page);
 			if (!/type="whole"[^>]*sqref="A1:A3"><formula1>1<\/formula1><formula2>5<\/formula2>/.test(sheet)) return `saved rule: ${sheet.slice(sheet.indexOf('<dataValidations'), sheet.indexOf('<dataValidations') + 400)}`;
 
@@ -163,8 +174,54 @@ const CHECKS = [
 			await page.locator(tid('dv-clear')).click();
 			await page.locator(tid('dv-all')).check();
 			await page.locator(tid('dv-ok')).click();
-			await page.locator(DLG).waitFor({ state: 'detached', timeout: T });
+			await closed(page);
 			if ((await savedSheet(page)).includes('<dataValidation')) return 'Clear All + OK left the rule';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.data-validation.any-value-input-message-shows-and-survives-save',
+		// Catches: "Any value" dropping its input message (Excel's in-sheet help text), the message not showing beside the selected cell,
+		// not being the cell's accessible description, refusing what is typed, and a saved type="none" or lost message after reopen.
+		async fn(page) {
+			await load(page, fixture());
+			await pick(page, 'A2');
+			await openDialog(page);
+			await page.locator(tid('dv-applies')).fill('A2:A3');
+			await page.getByRole('tab', { name: 'Input Message' }).click();
+			await page.locator(tid('dv-input-title')).fill('Count');
+			await page.locator(tid('dv-input-message')).fill('Type how many.');
+			await page.locator(tid('dv-ok')).click();
+			await closed(page);
+			const tip = page.locator('.nx-dv-tip');
+			await until(page, 'the input message', async () => (await tip.isVisible()) && /Count/.test(await tip.innerText()) && /Type how many\./.test(await tip.innerText()));
+			const described = await el(page, (e, sr) => {
+				const t = e._nxpTa;
+				const id = t && t.getAttribute('aria-describedby');
+				return id ? sr.getElementById ? sr.getElementById(id)?.textContent : sr.querySelector('#' + id)?.textContent : null;
+			});
+			if (!/Type how many\./.test(described || '')) return `the cell has no description: ${described}`;
+			await pick(page, 'A5');
+			await until(page, 'the message hidden away from A2:A3', async () => !(await tip.isVisible()));
+			await pick(page, 'A3');
+			await until(page, 'the message on A3', () => tip.isVisible());
+			await page.keyboard.type('anything');
+			await page.keyboard.press('Enter');
+			await until(page, 'the typed value', async () => (await cell(page, 'A3')) === 'anything');
+			if (await alertBox(page).isVisible()) return 'an any-value cell refused an entry';
+			const sheet = await savedSheet(page);
+			const dv = sheet.slice(sheet.indexOf('<dataValidation '), sheet.indexOf('</dataValidations>'));
+			if (!/promptTitle="Count" prompt="Type how many\." sqref="A2:A3"/.test(dv) || /type=/.test(dv)) return `saved rule: ${dv}`;
+			await load(page, await savedBytes(page));
+			await pick(page, 'A2');
+			await until(page, 'the message after reopen', async () => (await tip.isVisible()) && /Type how many\./.test(await tip.innerText()));
+			// With no message at all, "Any value" is no rule.
+			await openDialog(page);
+			await page.locator(tid('dv-clear')).click();
+			await page.locator(tid('dv-all')).check();
+			await page.locator(tid('dv-ok')).click();
+			await closed(page);
+			if ((await savedSheet(page)).includes('<dataValidation')) return 'Any value with no message left a rule';
 			return null;
 		},
 	},

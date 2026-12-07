@@ -274,6 +274,10 @@ pub struct Handle {
     last_formula_html: Option<String>,
     /// Formula-only delta stashed for `takeFormulaChromeIfDirty` after `takeChromeIfDirty`.
     pending_formula_chrome: Option<String>,
+    /// The whole package was scanned for damage once (a later note does not rescan).
+    repair_scanned: bool,
+    /// Damage was found after open: saving must rewrite the package without it.
+    repair_late: bool,
     #[cfg(feature = "bench")]
     pub(crate) grid: crate::bench::SyntheticGrid,
 }
@@ -314,6 +318,8 @@ impl Handle {
             last_chrome_rest: None,
             last_formula_html: None,
             pending_formula_chrome: None,
+            repair_scanned: false,
+            repair_late: false,
             #[cfg(feature = "bench")]
             grid: crate::bench::SyntheticGrid::new(),
         }
@@ -524,22 +530,107 @@ impl Handle {
             JsValue::from(error)
         })?;
         nitro_xml::opc::opc::limits::take_notes();
-        let opened = if is_xlsx_extension(name) {
+        nitro_xml::opc::opc::repair::take_notes();
+        self.repair_scanned = false;
+        self.repair_late = false;
+        self.open_by_name(name)?;
+        self.repair_after_open(name)?;
+        // A host limit made a format crate load less than the file holds: say so.
+        self.drain_limit_notes();
+        Ok(())
+    }
+
+    fn open_by_name(&mut self, name: &str) -> Result<(), JsValue> {
+        if is_xlsx_extension(name) {
             self.open_xlsx_document()
         } else if is_pptx_extension(name) {
             self.open_pptx_document()
         } else if is_docx_extension(name) {
             self.open_docx_document()
         } else {
-            return Err(JsValue::from(OoxmlError::with_code(
+            Err(JsValue::from(OoxmlError::with_code(
                 "unsupported_format",
                 format!("viewer open not implemented for {}", name),
-            )));
-        };
-        opened?;
-        // A host limit made a format crate load less than the file holds: say so.
-        self.drain_limit_notes();
+            )))
+        }
+    }
+
+    /// Office's "we found a problem with some content" step. If the open had to repair anything,
+    /// rewrite the package without the unreadable content and open that, so what is shown is what
+    /// saving writes. The repairs are listed in the notice; the file counts as changed.
+    fn repair_after_open(&mut self, name: &str) -> Result<(), JsValue> {
+        use nitro_xml::opc::opc::repair;
+        let mut notes = repair::take_notes();
+        if notes.is_empty() {
+            return Ok(());
+        }
+        self.repair_scanned = true;
+        let mut saves = false;
+        match repair::repair_package(&self.bytes) {
+            Ok(Some(fixed)) => {
+                notes.extend(repair::take_notes());
+                self.bytes = std::sync::Arc::<[u8]>::from(fixed);
+                self.warnings.clear();
+                nitro_xml::opc::opc::limits::take_notes();
+                self.open_by_name(name)?;
+                notes.extend(repair::take_notes());
+                saves = true;
+            }
+            Ok(None) => notes.extend(repair::take_notes()),
+            Err(e) => notes.push(repair::RepairNote {
+                code: "repaired",
+                part: "package".into(),
+                what: repair::What::Dropped,
+                detail: format!("the file cannot be rewritten without the damaged content ({e}); it is saved as it was"),
+            }),
+        }
+        self.shell.diagnostics.repair_saves = saves;
+        self.record_repairs(&notes);
         Ok(())
+    }
+
+    /// Keep repair notes for the notice and the event; each also lands in the warnings.
+    fn record_repairs(&mut self, notes: &[nitro_xml::opc::opc::repair::RepairNote]) {
+        let before = self.shell.diagnostics.repairs.len();
+        self.shell.diagnostics.ingest_repairs(notes);
+        let fresh: Vec<_> = self.shell.diagnostics.repairs[before..].to_vec();
+        for item in fresh {
+            let message = format!("{}: {}", item.what, item.detail);
+            self.shell
+                .diagnostics
+                .ingest_warning("repaired", &message, Some(&item.part));
+            self.warnings
+                .push(Warning::new("repaired".into(), message, Some(item.part)));
+        }
+        if self.shell.diagnostics.repairs.len() > before {
+            // A later repair shows the notice again even after a dismissal.
+            self.shell.repair_dismissed = false;
+            self.shell.touch_chrome_rest();
+        }
+    }
+
+    /// Damage met after the open (a sheet scrolled into view, a slide visited). Scan the whole
+    /// package once so every damaged part is named and saving can rewrite them.
+    fn late_repairs(&mut self, mut notes: Vec<nitro_xml::opc::opc::repair::RepairNote>) {
+        use nitro_xml::opc::opc::repair;
+        if !self.repair_scanned {
+            self.repair_scanned = true;
+            match repair::repair_package(&self.bytes) {
+                Ok(Some(_)) => {
+                    self.repair_late = true;
+                    self.shell.diagnostics.repair_saves = true;
+                    notes.extend(repair::take_notes());
+                }
+                Ok(None) => notes.extend(repair::take_notes()),
+                Err(e) => notes.push(repair::RepairNote {
+                    code: "repaired",
+                    part: "package".into(),
+                    what: repair::What::Dropped,
+                    detail: format!("the file cannot be rewritten without the damaged content ({e}); it is saved as it was"),
+                }),
+            }
+        }
+        self.record_repairs(&notes);
     }
 
     /// Request cooperative cancel of an open. The flag is checked at part-read, inflate-chunk
@@ -1040,10 +1131,21 @@ impl Handle {
             let Some(x) = self.xlsx.as_mut() else {
                 return Ok("{}".into());
             };
-            return x
-                .sort_dialog()
-                .map(|v| v.to_string())
-                .map_err(|e| JsValue::from(OoxmlError::with_code("sort_failed", e)));
+            return x.sort_dialog().map(|v| v.to_string()).map_err(|e| {
+                JsValue::from(OoxmlError::with_code(
+                    "sort_failed",
+                    plain_pivot_message(e.to_string()),
+                ))
+            });
+        }
+        if op == "xlsx-pivots" {
+            // Test-only (visual parity harness): paint pivots as plain cached cells, like the oracle.
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            x.hide_pivots = arg == "hide";
+            process_frame(self);
+            return self.shell_action("ui", "");
         }
         if op == "view-filter" {
             // Filtering in a read-only viewer: shown, never saved, never dirty.
@@ -1062,18 +1164,27 @@ impl Handle {
                     "filtering reads spreadsheets only",
                 )));
             };
-            x.view_filter(&bytes, &spec)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("filter_failed", e)))?;
+            x.view_filter(&bytes, &spec).map_err(|e| {
+                JsValue::from(OoxmlError::with_code(
+                    "filter_failed",
+                    plain_pivot_message(e.to_string()),
+                ))
+            })?;
             process_frame(self);
             return self.shell_action("ui", "");
         }
         if op == "host-scroll" {
             let p: serde_json::Value =
                 serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            if let Some(x) = self.xlsx.as_mut() {
-                x.set_host_scroll(p["scrollLeft"].as_f64(), p["scrollTop"].as_f64());
-                process_frame(self);
-            }
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "host-scroll is for spreadsheets",
+                )));
+            };
+            x.set_host_scroll(p["scrollLeft"].as_f64(), p["scrollTop"].as_f64())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_shell_action", e)))?;
+            process_frame(self);
             return self.shell_action("host-position", "");
         }
         if matches!(
@@ -1161,6 +1272,26 @@ impl Handle {
             return self.docx_paste_op(arg);
         }
         if op == "ui" || op.is_empty() {
+            // `arg` "f" / "b": a JS frame took over the ribbon / handed it back (see `ShellState::frame_chrome`).
+            let frame = match arg {
+                "f" => Some(true),
+                "b" => Some(false),
+                _ => None,
+            };
+            if frame == Some(self.shell.frame_chrome) {
+                // Already in that mode: nothing to rebuild or resend.
+                return Ok("{}".into());
+            }
+            if let Some(on) = frame {
+                self.shell.frame_chrome = on;
+                // Only an xlsx editor's chrome differs between the two (see `chrome_rest_html`).
+                if self.xlsx.is_some() {
+                    self.shell.touch_chrome_rest();
+                    self.last_chrome_html = None;
+                    self.last_chrome_rest = None;
+                    self.last_formula_html = None;
+                }
+            }
             self.refresh_formula_bar();
             let mut ui = ShellUi::to_json(&self.shell, &self.editor);
             // The selected chart (id, type, source range, title) for the loader's chart menu and ribbon tab.
@@ -1519,6 +1650,9 @@ impl Handle {
     /// Take the current frame's command bytes (loader applies them in one pass).
     #[wasm_bindgen(js_name = takeFrameCommands)]
     pub fn take_frame_commands(&mut self) -> Vec<u8> {
+        if let Some(xlsx) = self.xlsx.as_mut() {
+            xlsx.frame_taken();
+        }
         self.commands.take()
     }
 
@@ -1746,6 +1880,22 @@ impl Handle {
     /// Save the open document. Unedited documents return the original bytes (#68).
     #[wasm_bindgen(js_name = saveDocument)]
     pub fn save_document(&mut self) -> Result<Vec<u8>, JsValue> {
+        let saved = self.save_document_model()?;
+        if !self.repair_late {
+            return Ok(saved);
+        }
+        // Damage found after the open: the saved package must not carry it.
+        match nitro_xml::opc::opc::repair::repair_package(&saved) {
+            Ok(Some(fixed)) => Ok(fixed),
+            Ok(None) => Ok(saved),
+            Err(e) => Err(JsValue::from(OoxmlError::with_code(
+                "save_failed",
+                e.to_string(),
+            ))),
+        }
+    }
+
+    fn save_document_model(&mut self) -> Result<Vec<u8>, JsValue> {
         if self.xlsx.is_some() {
             let xlsx = self
                 .xlsx
@@ -1853,9 +2003,20 @@ impl Handle {
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-        let effect = xlsx
-            .editor_key(key, shift, ctrl, meta, alt, mac)
-            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        let effect = match xlsx.editor_key(key, shift, ctrl, meta, alt, mac) {
+            Ok(effect) => effect,
+            // Typing into a PivotTable: nothing changed; say why in the result, like Format Painter does.
+            Err(e) => match pivot_refusal(&e) {
+                Some((code, message)) => {
+                    let mut payload: serde_json::Value =
+                        serde_json::from_str(&editor_key_json(EditorKeyEffect::Ignored, None))
+                            .unwrap_or(serde_json::json!({}));
+                    payload["pe"] = serde_json::json!({ "code": code, "message": message });
+                    return Ok(payload.to_string());
+                }
+                None => return Err(JsValue::from(OoxmlError::with_code("edit_failed", e))),
+            },
+        };
         if !matches!(effect, EditorKeyEffect::Ignored) {
             if let Some(sel) = self.xlsx.as_ref().and_then(|x| x.selection_ref_now()) {
                 self.shell.selection_ref = sel;
@@ -1886,6 +2047,7 @@ fn xlsx_edit_error(e: String) -> JsValue {
     let refusal = nitro_xml_xlsx::edit::chart::CHART_REFUSAL_CODES
         .iter()
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some((*code, e[at + code.len() + 2..].to_owned()))
@@ -1907,6 +2069,25 @@ fn painter_refusal(e: &str) -> Option<(String, String)> {
             let at = e.find(&format!("{code}: "))?;
             Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
         })
+}
+
+/// A refusal for typing into a PivotTable cell (`pivot_cell_read_only: We can't change this part of
+/// the PivotTable.`, possibly wrapped by the history's `rolled back ...: `) as `(code, message)`. It is
+/// an answer, not a failure: it travels in the key's or command's result (`pe`), so it cannot reject
+/// whatever else the worker has in flight.
+fn pivot_refusal(e: &str) -> Option<(String, String)> {
+    nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES
+        .iter()
+        .find_map(|code| {
+            let at = e.find(&format!("{code}: "))?;
+            Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
+        })
+}
+
+/// A PivotTable refusal's message without its code and history wrapper, so the alert reads as Excel's
+/// own wording; any other message is returned unchanged.
+fn plain_pivot_message(e: String) -> String {
+    pivot_refusal(&e).map_or(e, |(_, message)| message)
 }
 
 /// A docx edit error for the loader: a table refusal (`table_merge_ambiguous: ...`) carries its own
@@ -1933,6 +2114,10 @@ impl Handle {
     /// Move structural-limit notes (open truncation, a stopped recalculation) into the
     /// diagnostics and warnings, each with `{code, part, limit, actual}`.
     fn drain_limit_notes(&mut self) {
+        let late = nitro_xml::opc::opc::repair::take_notes();
+        if !late.is_empty() {
+            self.late_repairs(late);
+        }
         for note in nitro_xml::opc::opc::limits::take_notes() {
             if self.shell.diagnostics.has_message(&note.message) {
                 continue;
@@ -2278,8 +2463,16 @@ impl Handle {
             match op {
                 "formula-cancel" => xlsx.formula_cancel(),
                 "formula-commit" => {
-                    xlsx.formula_commit()
-                        .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+                    if let Err(e) = xlsx.formula_commit() {
+                        let Some((code, message)) = pivot_refusal(&e) else {
+                            return Err(JsValue::from(OoxmlError::with_code("edit_failed", e)));
+                        };
+                        let mut payload: serde_json::Value =
+                            serde_json::from_str(&self.chrome_payload(false))
+                                .unwrap_or(serde_json::json!({}));
+                        payload["pe"] = serde_json::json!({ "code": code, "message": message });
+                        return Ok(payload.to_string());
+                    }
                 }
                 "formula-fx" => {
                     xlsx.formula_fx()
@@ -2870,7 +3063,7 @@ impl Handle {
                     Err(e) if id.starts_with("cells.") => {
                         return Err(JsValue::from(OoxmlError::with_code(
                             "cells_failed",
-                            e.to_string(),
+                            plain_pivot_message(e.to_string()),
                         )));
                     }
                     // Insert Chart on a range with nothing to chart: the refusal's code reaches the host.
@@ -2889,7 +3082,8 @@ impl Handle {
                             None => return Err(xlsx_edit_error(e)),
                         }
                     }
-                    Err(_) => {}
+                    // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
+                    Err(e) => refusal = pivot_refusal(&e.to_string()),
                 }
             } else if self.pptx.is_some() || self.docx.is_some() {
                 match self.dispatch_office_command(id)? {

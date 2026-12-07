@@ -80,7 +80,12 @@ function contentKeys(nodes, side, c) {
 		if (n.role === 'rowheader' || n.role === 'columnheader') {
 			keys.push(`${n.role}:${n.name}`);
 		} else if (isSlide) {
-			keys.push(`region:slide:${n.name || 'Slide'}`);
+			// Upstream names the slide "Slide"; Nitro names it "Slide n of m[, <title>]". Each side must meet its own
+			// exact name rule and carry role region + roledescription "slide"; a name outside the rule stays in the key
+			// and so shows up as a diff.
+			const rule = side === 'rust' ? /^Slide \d+ of \d+(, .+)?$/ : /^Slide$/;
+			const name = n.name || (side === 'rust' ? '' : 'Slide');
+			keys.push(`region:slide(${n.roledescription || 'no-roledescription'}):${rule.test(name) ? 'Slide' : name}`);
 		} else if (n.role === 'tab') {
 			// Sheet tab labels may differ; require presence, not cardinality.
 			keys.push('tab');

@@ -120,7 +120,15 @@ pub(crate) fn parse_workbook_part(xml: &str) -> Result<WorkbookPart, String> {
         let state = match att(Some(node), "state") {
             Some("hidden") => SheetState::Hidden,
             Some("veryHidden") => SheetState::VeryHidden,
-            _ => SheetState::Visible,
+            Some("visible") | None => SheetState::Visible,
+            Some(other) => {
+                nitro_xml_opc::opc::repair::note(
+                    "xl/workbook.xml",
+                    nitro_xml_opc::opc::repair::What::Defaulted,
+                    format!("<sheet state=\"{other}\"> is not a valid state; the sheet is shown"),
+                );
+                SheetState::Visible
+            }
         };
         sheets.push(SheetEntry {
             name: att(Some(node), "name")
@@ -547,6 +555,7 @@ pub(crate) fn stub_worksheet(stub: &SheetStub) -> crate::model::ActiveWorksheet 
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
         auto_filter: None,
+        pivot_tables: Vec::new(),
         dimension: None,
     }
 }

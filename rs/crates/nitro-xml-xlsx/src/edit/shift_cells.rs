@@ -525,6 +525,12 @@ pub fn shift_cell_block(
         at: line.0,
         count: if insert { n } else { -n },
     };
+    crate::pivot::refuse_pivot_shift(
+        host.sheet(sheet_index).map_err(sheet_err)?,
+        axis == Axis::Row,
+        line.0,
+        Some(band),
+    )?;
     let sheet_name = host.sheet(sheet_index).map_err(sheet_err)?.name.clone();
     validate(
         host,

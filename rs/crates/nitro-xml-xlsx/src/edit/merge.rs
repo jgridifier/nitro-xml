@@ -36,6 +36,7 @@ fn apply_merge(
     range: &CellRange,
     center: bool,
 ) -> Result<(), EditError> {
+    crate::pivot::refuse_pivot_range(host.sheet(sheet).map_err(sheet_err)?, range)?;
     for row in range.start.row..=range.end.row {
         for col in range.start.col..=range.end.col {
             host.mark_touched(sheet, row, col);

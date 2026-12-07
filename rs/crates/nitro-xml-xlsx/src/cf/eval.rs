@@ -1007,6 +1007,7 @@ mod tests {
                 ],
             }],
             auto_filter: None,
+            pivot_tables: Vec::new(),
             dimension: None,
         }
     }
@@ -1073,6 +1074,7 @@ mod tests {
                 }],
             }],
             auto_filter: None,
+            pivot_tables: Vec::new(),
             dimension: None,
         };
         let index = CellIndex::build(&sheet);

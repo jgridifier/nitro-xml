@@ -5,7 +5,7 @@ Build on `<nitro-xlsx>`, `<nitro-docx>` and `<nitro-pptx>` without forking them:
 
 Everything is loaded on demand: the first call fetches one small chunk, so the eager loader budget is unchanged. For that reason **every method returns a Promise**. An invalid registration **rejects with a `NitroError`** whose `code` and message name the problem; nothing is ignored silently. Await the call (or `.catch` it) in your own code.
 
-Runnable example: [`demo/host-api/extension-api.html`](../demo/host-api/extension-api.html) (vanilla; `?f=docx|xlsx|pptx`).
+Runnable examples, each a "Send to review" ribbon button plus a headings pane: [`demo/host-api/extension-api.html`](../demo/host-api/extension-api.html) (vanilla; `?f=docx|xlsx|pptx`), [`examples/vite-react`](../examples/vite-react), [`examples/vite-vue`](../examples/vite-vue), [`examples/sveltekit`](../examples/sveltekit) and [`examples/angular`](../examples/angular).
 
 ```js
 const el = document.querySelector("nitro-docx");          // readonly="false" for editing commands
@@ -128,6 +128,22 @@ All bubble and are composed; `detail` is typed in `NitroElementEventMap` and in 
 | commandexecuted | `nitro-commandexecuted` | `{ id, format, custom, ok }` | after any command ran, from the ribbon, a shortcut, a menu or `executeCommand` |
 | (before) | `nitro-command` | `{ id, format }`, cancelable | before any command; `preventDefault()` stops it |
 | pane | `nitro-pane` | `{ id, open }` | an extension pane opened or closed |
+
+## Wrappers
+
+The React, Vue, Svelte and Angular wrappers expose the same API declaratively. Pass lists; the wrapper registers new entries, disposes removed ones, and diffs by `id`, so a re-render that only changes a closure registers nothing again and the ribbon does not flicker. Handlers always run the latest closure. Registration errors reach the wrapper's error callback. The shared registrar (`nitro-xml/loader/lazy/ext-sync.js`) is a lazy chunk, fetched only once a list is used.
+
+| Contract name | React | Vue | Svelte | Angular |
+| --- | --- | --- | --- | --- |
+| `commands`, `contextItems`, `panes` | props | props | props | inputs |
+| `activePane` (`null` closes) | prop | `active-pane` | prop | input |
+| `hideCommands`, `disableCommands` | props | `hide-commands`, `disable-commands` | props | inputs |
+| `onSelectionChange` | prop | `@selection-change` | prop | `(nitroSelectionChange)` |
+| `onCommandExecuted` | prop | `@command-executed` | prop | `(nitroCommandExecuted)` |
+| `onPaneChange` | prop | `@pane-change` | prop | `(nitroPaneChange)` |
+| `executeCommand`, `queryCommandState`, `openPane`, `closePane` | ref handle | template ref | `bind:this` | component methods |
+
+`activePane` is controlled by the host; a pane the user closes with its close button stays closed until the value changes, so mirror `onPaneChange` back into your state as the examples do. Types (`NitroCommandDef`, `NitroContextItemDef`, `NitroPaneDef`, `NitroCommandResult`, `NitroCommandState` and the three event details) are re-exported from each wrapper.
 
 ## What the engine does not do
 

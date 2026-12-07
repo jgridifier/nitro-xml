@@ -16,7 +16,16 @@ pub fn parse_dynamic_array_metadata(xml: Option<&str>) -> HashSet<u32> {
     let Some(xml) = xml else { return out };
     let doc = match parse_xml_str(xml) {
         Ok(d) => d,
-        Err(_) => return out,
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note(
+                "metadata",
+                nitro_xml_opc::opc::repair::What::Dropped,
+                format!(
+                    "the cell metadata could not be parsed ({e}); dynamic-array marks were dropped"
+                ),
+            );
+            return out;
+        }
     };
     let root = &doc.root;
     let mut top: std::collections::HashMap<String, Vec<&nitro_xml_opc::xml::Element>> =

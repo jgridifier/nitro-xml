@@ -237,6 +237,30 @@ impl ElementExt for Element {
     }
 }
 
+/// Parse a part's text. A part the parser refuses (a DTD, an entity it does not know, nesting that
+/// is too deep) is ignored with a repair note, as an empty document, so opening never panics on
+/// file input.
+pub fn parse_part(xml: &str, part: &str) -> nitro_xml_opc::xml::Document {
+    match nitro_xml_opc::xml::parse_xml_str(xml) {
+        Ok(doc) => doc,
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note(
+                part,
+                nitro_xml_opc::opc::repair::What::Dropped,
+                format!("the part could not be read ({e}); it was ignored"),
+            );
+            nitro_xml_opc::xml::Document {
+                root: Element {
+                    ns: None,
+                    local: String::new(),
+                    attrs: Vec::new(),
+                    children: Vec::new(),
+                },
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

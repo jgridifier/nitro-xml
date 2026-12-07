@@ -72,6 +72,7 @@ pub fn visible_cells_for_host(
         zoom_pct: viewport.zoom_pct,
         gridlines: viewport.gridlines,
         headings: viewport.headings,
+        hide_pivots: viewport.hide_pivots,
     };
     visible_cells(metrics, &vp)
 }

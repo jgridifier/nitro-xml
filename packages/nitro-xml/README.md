@@ -64,8 +64,8 @@ with `<script type="importmap">` and no build step (see
 <script type="importmap">
 {
   "imports": {
-    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.3.0/loader/index.js",
-    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.3.0/styles/xlsx-grid-css.js"
+    "nitro-xml/loader": "https://unpkg.com/nitro-xml@0.4.0/loader/index.js",
+    "nitro-xml/xlsx-grid-css.js": "https://unpkg.com/nitro-xml@0.4.0/styles/xlsx-grid-css.js"
   }
 }
 </script>
@@ -245,8 +245,9 @@ For hosts embedding Nitro inside a chat UI or agent harness — full docs in
 ### `getSelection(): Promise<NitroSelection | null>`
 
 Returns a snapshot of the current selection (#561). Call after loading
-completes and after the user's selection gesture. No `nitro-selectionchange`
-event is emitted, and reading the selection never marks the document dirty.
+completes and after the user's selection gesture. The coarse
+`nitro-selectionchange` event says when to call it; reading the selection never
+marks the document dirty.
 
 - **DOCX**: the caret position or a text range. Returns `start`/`end`
   `{paragraph, run, offset}` (zero-based paragraph, run within that paragraph,
@@ -666,3 +667,9 @@ and ribbon commands by format/tab. `testids.py` guards all three formats in full
 and embedded modes, including chrome replacement. The sample host is
 `demo/host-api/csp.html`; its external scripts also drive the generated-fixture
 round trips. `agent_fixtures.py` and `csp.py` exit non-zero on any failed check.
+
+### Extension API
+
+Custom ribbon commands, context-menu rows, side panes, `executeCommand` /
+`queryCommandState` and typed events, versioned and lazily loaded: see
+[docs/extension-api.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/extension-api.md).

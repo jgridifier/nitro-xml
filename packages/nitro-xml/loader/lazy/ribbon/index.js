@@ -554,7 +554,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (m && m.pl) return void place(m.pl);
       dropdown(false, true);
       if (m && m.cf) {
-        const presets = CF_PRESETS.filter((x) => !x.cf && !/^home\.cf-clear/.test(x.c)).map((x) => [x.c, x.l]);
+        const presets = CF_PRESETS.filter((x) => !x.cf && !/^home\.cf-(clear|manage)/.test(x.c)).map((x) => [x.c, x.l]);
         return void openCfDialog(root, m.cf, presets, (id) => act("cmd", id), opener);
       }
       return void (m && (act("cmd", m.c), back(e)));
@@ -570,7 +570,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.tc) return void ((o.el.trackChanges = !o.el.trackChanges), sync());
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
-      if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : {}).catch((x) => o.el._emitError(x)));
+      if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : it.ss === "presenter" ? { from: 0, presenter: true } : {}).catch((x) => o.el._emitError(x)));
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
       if (it.c === "home.format-painter" && painter) return void (group(null), painter.press(e.detail), back(e));

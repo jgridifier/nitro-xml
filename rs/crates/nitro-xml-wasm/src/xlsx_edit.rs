@@ -77,6 +77,65 @@ impl XlsxState {
         Some(self.validation_op_inner(op, arg))
     }
 
+    /// Manage Rules list (`host-cf-rules`). The arg names what to list: `{"scope":"selection"}` (rules
+    /// touching the selection), `{"scope":"sheet"}` (every rule of the active sheet) or an explicit
+    /// `{"sheet": n, "range"?: "A1:B2"}`. A read: it opens the edit session but changes nothing and
+    /// adds no undo step. The answer also says which sheet and selection it was asked about.
+    pub fn cf_rules(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
+        let spec: serde_json::Value =
+            serde_json::from_str(arg).map_err(|e| format!("bad host-cf-rules argument: {e}"))?;
+        let target = self.selection_target();
+        let (sheet, range) = match spec.get("scope") {
+            Some(serde_json::Value::String(s)) if s == "selection" => {
+                (target.sheet, Some(target.range.clone()))
+            }
+            Some(serde_json::Value::String(s)) if s == "sheet" => (target.sheet, None),
+            Some(_) => return Err("`scope` must be \"selection\" or \"sheet\"".into()),
+            None => {
+                let sheet = spec
+                    .get("sheet")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("host-cf-rules needs a `scope` or a `sheet` number")?;
+                let range = match spec.get("range") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(serde_json::Value::String(r)) => Some(r.clone()),
+                    Some(_) => return Err("`range` must be a string".into()),
+                };
+                (sheet, range)
+            }
+        };
+        self.ensure_edit(bytes)?;
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        let mut out = nitro_xml_xlsx::cf::manage::list_json(edit.host(), sheet, range.as_deref())
+            .map_err(|e| e.to_string())?;
+        out["selection"] = target.range.into();
+        out["activeSheet"] = target.sheet.into();
+        Ok(out)
+    }
+
+    /// What a rule spec looks like in the Manage Rules list (`host-cf-describe`), or why it is refused.
+    /// Arg `{"sheet": n, "rule": {...}, "id"?: "uid.rule"}`; a read, like [`Self::cf_rules`].
+    pub fn cf_describe(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
+        let spec: serde_json::Value =
+            serde_json::from_str(arg).map_err(|e| format!("bad host-cf-describe argument: {e}"))?;
+        let sheet = spec
+            .get("sheet")
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or("host-cf-describe needs a `sheet` number")?;
+        let rule = spec.get("rule").ok_or("host-cf-describe needs a `rule`")?;
+        let id = match spec.get("id") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(s)) => Some(s.as_str()),
+            Some(_) => return Err("`id` must be a string".into()),
+        };
+        self.ensure_edit(bytes)?;
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        nitro_xml_xlsx::cf::manage::describe_json(edit.host(), sheet, rule, id)
+            .map_err(|e| e.to_string())
+    }
+
     /// Whether the active sheet of the viewer model has any validation rule. Answers without
     /// opening the edit session, so a workbook with no rules never pays for one.
     pub fn active_sheet_has_validations(&self) -> bool {
@@ -459,7 +518,7 @@ impl XlsxState {
         for (index, source) in host.sheets.iter().enumerate() {
             if let Some(Some(view)) = self.sheets.get_mut(index) {
                 for cell in &source.cells {
-                    if cell.formula.is_some() || cell.spill_anchor.is_some() {
+                    if cell.formula.is_some() || cell.spill_anchor().is_some() {
                         view.upsert_dump_cell(cell.clone());
                     }
                 }
@@ -1517,7 +1576,7 @@ mod tests {
                 .map(|i| &viewer.cells[i])
                 .expect("viewer cell");
             match &cell.value {
-                DumpCellValue::String(s) => assert_eq!(s, text),
+                DumpCellValue::String(s) => assert_eq!(&**s, text),
                 other => panic!("expected string at {row}:{col}, got {other:?}"),
             }
         }
@@ -1557,7 +1616,7 @@ mod tests {
             .find(|c| c.row == 0 && c.col == 0)
             .expect("A1");
         match &cell.value {
-            DumpCellValue::String(s) => assert_eq!(s, "sync-probe"),
+            DumpCellValue::String(s) => assert_eq!(&**s, "sync-probe"),
             other => panic!("expected string at A1, got {other:?}"),
         }
     }

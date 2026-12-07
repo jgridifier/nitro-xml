@@ -123,24 +123,19 @@ pub fn matching_cells(
     for pair in pairs {
         tests.push(make_criteria(scalar_of(&pair.criteria)?, ctx.date1904));
     }
-    let values = matrices
-        .last()
-        .cloned()
-        .unwrap_or_else(|| Matrix::from_rows(vec![]));
-    let first = matrices
-        .first()
-        .cloned()
-        .unwrap_or_else(|| Matrix::from_rows(vec![]));
+    let empty = Matrix::from_rows(vec![]);
+    let values = matrices.last().unwrap_or(&empty);
+    let first = matrices.first().unwrap_or(&empty);
     let mut out = Vec::new();
     for r in 0..first.rows() {
         for c in 0..first.cols() {
             let mut holds = true;
             for (index, test) in tests.iter().enumerate() {
-                let cell = matrices
-                    .get(index)
-                    .map(|matrix| matrix.get(r, c))
-                    .unwrap_or(Scalar::Blank);
-                if !test(&cell) {
+                let matched = match matrices.get(index) {
+                    Some(matrix) => test(matrix.get_ref(r, c)),
+                    None => test(&Scalar::Blank),
+                };
+                if !matched {
                     holds = false;
                     break;
                 }

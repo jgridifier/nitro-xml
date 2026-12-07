@@ -49,3 +49,35 @@ impl Hasher for FastHasher {
 pub type FastBuild = BuildHasherDefault<FastHasher>;
 pub type FastMap<K, V> = HashMap<K, V, FastBuild>;
 pub type FastSet<K> = HashSet<K, FastBuild>;
+
+/// [`FastHasher`] with the high product bits rotated into the low bits. Keys that are multiples
+/// of a power of two (`row * 16384 + col` with col 0) otherwise all land in one bucket.
+#[derive(Default, Clone, Copy)]
+pub struct SpreadHasher(FastHasher);
+
+impl Hasher for SpreadHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.write(bytes);
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0.write_u32(i);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0.write_u64(i);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0.write_usize(i);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0.finish().rotate_left(26)
+    }
+}
+
+pub type SpreadBuild = BuildHasherDefault<SpreadHasher>;
+pub type SpreadMap<K, V> = HashMap<K, V, SpreadBuild>;
+pub type SpreadSet<K> = HashSet<K, SpreadBuild>;

@@ -1,0 +1,61 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nitro XML · Extension API (vanilla)</title>
+  <style>body{margin:0;height:100vh;display:flex}nitro-docx,nitro-xlsx,nitro-pptx{flex:1;min-width:0}</style>
+</head>
+<body>
+  <script type="module">
+    // The whole example: a "Send to review" ribbon button, a context-menu item and a pane listing headings.
+    // ?f=docx|xlsx|pptx picks the format; docs/extension-api.md walks through each call.
+    const FORMATS = {
+      docx: ["nitro-docx", "defineNitroDocx", "../samples/notes.docx"],
+      xlsx: ["nitro-xlsx", "defineNitroXlsx", "../samples/sample.xlsx"],
+      pptx: ["nitro-pptx", "defineNitroPptx", "../samples/deck.pptx"],
+    };
+    const fmt = FORMATS[new URLSearchParams(location.search).get("f")] ? new URLSearchParams(location.search).get("f") : "docx";
+    const [tag, define, sample] = FORMATS[fmt];
+    const loader = await import("../nitro-xml/loader/index.js");
+    await loader.initCore({ fontSource: false });
+    loader[define]();
+    const el = document.createElement(tag);
+    el.setAttribute("readonly", "false");
+    window.el = el;
+    window.events = [];
+    for (const t of ["nitro-ready", "nitro-selectionchange", "nitro-edit", "nitro-change", "nitro-commandexecuted", "nitro-pane", "nitro-save", "error"]) {
+      el.addEventListener(t, (e) => window.events.push({ type: t, detail: e.detail }));
+    }
+    document.body.append(el);
+
+    window.sent = [];
+    await el.registerCommand({
+      id: "acme.send-review",
+      label: "Send to review",
+      tooltip: "Send this document to the review queue",
+      icon: '<svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-6z" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+      shortcut: "Mod+Alt+R",
+      onClick: (ctx) => window.sent.push(ctx.format),
+    });
+    await el.registerContextItem({
+      id: "acme.copy-as-quote",
+      label: "Copy as quote",
+      when: (ctx) => !!ctx.selection && !ctx.selection.collapsed,
+      onClick: (ctx) => window.sent.push("quote:" + (ctx.selection.text || ctx.selection.range)),
+    });
+    const headings = await el.registerPane({
+      id: "acme.headings",
+      title: "Headings",
+      render: async (box) => {
+        const c = await el.getContent();
+        const items = (c.outline || c.slides || c.sheets || []).map((h) => `<li>${String(h.text || h.title || h.name || "").replace(/</g, "&lt;")}</li>`);
+        box.innerHTML = `<ul>${items.join("")}</ul>`;
+      },
+    });
+    window.headings = headings;
+    window.ready = el.loadUrl(sample);
+  </script>
+</body>
+</html>

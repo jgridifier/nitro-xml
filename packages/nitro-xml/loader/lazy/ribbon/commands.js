@@ -410,6 +410,7 @@ export const CF_PRESETS = [
   { i: "condFormat", l: "New Rule…", t: "New Rule…", o: "cf-new-rule", cf: "new" },
   it("home.cf-clear-selection", "condFormatClear", "Clear Rules from Selected Cells"),
   it("home.cf-clear-sheet", "condFormatClear", "Clear Rules from Entire Sheet"),
+  it("home.cf-manage", "condFormat", "Manage Rules…"),
 ];
 
 /** Home > Borders: the face button repeats the last preset (Excel starts at Bottom Border); the caret lists the presets and the pen colour. */

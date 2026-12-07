@@ -948,6 +948,30 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("autofilter_error", e)));
         }
+        if op == "host-cf-rules" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .cf_rules(&self.bytes, arg)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("cf_rules_failed", e)));
+        }
+        if op == "host-cf-describe" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .cf_describe(&self.bytes, arg)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("cf_rules_failed", e)));
+        }
         if op == "host-sort-dialog" {
             let Some(x) = self.xlsx.as_mut() else {
                 return Ok("{}".into());

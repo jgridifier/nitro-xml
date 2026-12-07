@@ -5,6 +5,7 @@
 pub mod borders;
 pub mod carried;
 pub mod cells;
+pub mod cf_commands;
 pub mod chart;
 pub mod chart_refs;
 pub mod fill;
@@ -22,6 +23,7 @@ pub mod style_patch;
 
 pub use borders::register_border_commands;
 pub use cells::register_cell_commands;
+pub use cf_commands::register_cf_commands;
 pub use chart::register_chart_commands;
 pub use fill::{fill_area, register_fill_commands};
 pub use filter::{autofilter_menu_json, register_filter_commands};
@@ -144,6 +146,7 @@ fn open_xlsx_edit(
     register_cell_commands(&mut registry);
     register_fill_commands(&mut registry);
     register_filter_commands(&mut registry);
+    register_cf_commands(&mut registry);
     register_sort_commands(&mut registry);
     register_structure_commands(&mut registry);
     register_shift_commands(&mut registry);

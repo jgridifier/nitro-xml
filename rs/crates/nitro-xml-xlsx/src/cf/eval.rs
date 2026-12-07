@@ -968,6 +968,7 @@ mod tests {
             sparkline_groups: vec![],
             drawings: vec![],
             conditional_formats: vec![ConditionalFormat {
+                uid: 0,
                 ranges: vec![CellRange {
                     start: CellAddress { row: 3, col: 1 },
                     end: CellAddress { row: 10, col: 1 },
@@ -1055,6 +1056,7 @@ mod tests {
             sparkline_groups: vec![],
             drawings: vec![],
             conditional_formats: vec![ConditionalFormat {
+                uid: 0,
                 ranges: vec![CellRange {
                     start: CellAddress { row: 0, col: 0 },
                     end: CellAddress { row: 0, col: 0 },

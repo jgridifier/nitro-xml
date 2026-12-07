@@ -33,6 +33,48 @@ pub(crate) fn build_document_xml_for_tests(root: &nitro_xml_opc::xml::Element) -
     build_document_xml(root)
 }
 
+/// The paragraph element the saver writes for `block`, given the original package's element for it
+/// and the block it was opened as (see [`save_docx`]).
+pub(crate) fn paragraph_element_for_save(
+    block: &serde_json::Value,
+    original: &nitro_xml_opc::xml::Element,
+    base: Option<&serde_json::Value>,
+) -> Result<nitro_xml_opc::xml::Element, String> {
+    paragraph::write_paragraph(block, original, base)
+}
+
+/// `element` after the round trip a saved `word/document.xml` takes: serialized as a body child
+/// with the saver's namespace declarations, then parsed back.
+pub(crate) fn roundtrip_body_block(
+    element: &nitro_xml_opc::xml::Element,
+) -> Result<nitro_xml_opc::xml::Element, String> {
+    use nitro_xml_opc::xml::{ns, Element, Node};
+    let wrap = |local: &str, child: Element| Element {
+        ns: Some(std::sync::Arc::from(ns::W)),
+        local: local.to_owned(),
+        attrs: Vec::new(),
+        children: vec![Node::Element(child)],
+    };
+    let root = wrap("document", wrap("body", element.clone()));
+    let doc = parse_xml_str(&build_document_xml(&root)).map_err(|e| e.to_string())?;
+    let body = doc
+        .root
+        .children
+        .iter()
+        .find_map(|n| match n {
+            Node::Element(e) if e.local == "body" => Some(e),
+            _ => None,
+        })
+        .ok_or("w:body lost in round trip")?;
+    body.children
+        .iter()
+        .find_map(|n| match n {
+            Node::Element(e) => Some(e.clone()),
+            Node::Text(_) => None,
+        })
+        .ok_or_else(|| "paragraph lost in round trip".to_string())
+}
+
 const CT_DOCUMENT: &str =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
 

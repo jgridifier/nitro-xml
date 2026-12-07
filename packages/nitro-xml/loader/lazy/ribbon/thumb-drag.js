@@ -15,6 +15,10 @@ const SETTLE_MS = 160; // the neighbours' slide and the drop settle (the --nx-du
 
 export function attachThumbDrag(pl, { enabled, move }) {
   let d = null;
+  // Opt-in test trace (window.__nxTraceOn): which drag steps ran. A no-op otherwise.
+  const tr = (k, o) => {
+    if (window.__nxTraceOn) (window.__nxTrace ||= []).push({ k, t: Math.round(performance.now()), ...o });
+  };
   const items = () => [...pl.children];
   const calm = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
   const grid = () => pl.dataset.grid === "1";
@@ -140,6 +144,12 @@ export function attachThumbDrag(pl, { enabled, move }) {
     setTimeout(() => pl.removeEventListener("click", eat, true), 0);
   };
 
+  /** The index the dragged slide lands at for the pointer's latest position. */
+  function dropAt(g) {
+    const slot = slotAt(g.rects, g.cx + g.sc.scrollLeft, g.cy + g.sc.scrollTop);
+    return slot > g.from ? slot - 1 : slot;
+  }
+
   function frame() {
     if (!d || !d.on || d.over) return;
     const { sc, rects, from } = d;
@@ -150,8 +160,7 @@ export function attachThumbDrag(pl, { enabled, move }) {
     else if (down > 0) sc.scrollTop += Math.ceil((Math.min(down, EDGE) / EDGE) * 14);
     // The lifted copy is fixed to the viewport, so it stays under the pointer whatever the pane does.
     place(d.copy, d.cx - d.x, d.cy - d.y, true);
-    const slot = slotAt(rects, d.cx + sc.scrollLeft, d.cy + sc.scrollTop);
-    const to = slot > from ? slot - 1 : slot;
+    const to = dropAt(d);
     if (to !== d.to) {
       d.to = to;
       neighbours(to);
@@ -185,7 +194,11 @@ export function attachThumbDrag(pl, { enabled, move }) {
     place(g.copy, z.x - a.x - (g.sc.scrollLeft - g.sc0[0]), z.y - a.y - (g.sc.scrollTop - g.sc0[1]), false);
     await settled(g.copy, true);
     try {
-      if (to !== g.from) await move(g.from, to);
+      tr("drag.finish", { from: g.from, to });
+      if (to !== g.from) {
+        await move(g.from, to);
+        tr("drag.moved", { from: g.from, to });
+      }
     } finally {
       reset();
       if (d === g) d = null;
@@ -204,6 +217,7 @@ export function attachThumbDrag(pl, { enabled, move }) {
   pl.addEventListener("pointerdown", (e) => {
     const b = e.target.closest && e.target.closest("button[data-g]");
     if (d || e.button !== 0 || e.pointerType === "touch" || !b || !enabled()) return;
+    tr("drag.down", { from: items().indexOf(b) });
     d = { b, from: items().indexOf(b), x: e.clientX, y: e.clientY, cx: e.clientX, cy: e.clientY, on: false, id: e.pointerId };
   });
   pl.addEventListener("pointermove", (e) => {
@@ -211,7 +225,10 @@ export function attachThumbDrag(pl, { enabled, move }) {
     if (!(e.buttons & 1)) return abort();
     d.cx = e.clientX;
     d.cy = e.clientY;
-    if (!d.on && Math.hypot(e.clientX - d.x, e.clientY - d.y) >= SLOP) start();
+    if (!d.on && Math.hypot(e.clientX - d.x, e.clientY - d.y) >= SLOP) {
+      start();
+      tr("drag.start", { from: d.from });
+    }
   });
   // The pointer vanished or the button came up without an event: drop the gesture where it started, no edit.
   function abort() {
@@ -236,6 +253,14 @@ export function attachThumbDrag(pl, { enabled, move }) {
     }
     // Already settling (Esc, or a second release event): nothing more to decide.
     if (g.over) return;
+    // The drop slot is decided by the last animation frame, which may not have run since the final pointermove (a
+    // quick release, or a throttled frame in WebKit): take it from the release position itself.
+    if (e.type === "pointerup") {
+      g.cx = e.clientX;
+      g.cy = e.clientY;
+      g.to = dropAt(g);
+    }
+    tr("drag.end", { type: e.type, from: g.from, to: g.to });
     finish(g, e.type === "pointercancel" ? g.from : g.to).catch((err) => console.error("slide drag", (err && err.message) || err));
   };
   pl.addEventListener("pointerup", end);

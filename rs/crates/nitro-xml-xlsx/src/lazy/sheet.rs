@@ -372,13 +372,14 @@ fn worksheet_from_shell(
         }
     };
     let drawings = load_sheet_drawings(pkg, req.part_name, root, &mut warn);
-    let cf_blocks: Vec<_> = root
+    let mut cf_blocks: Vec<_> = root
         .map(|r| {
             elements(r)
                 .filter(|e| e.local == "conditionalFormatting")
                 .collect()
         })
         .unwrap_or_default();
+    crate::worksheet::cap_cf_blocks(&mut cf_blocks, req.name, req.part_name);
     let mut conditional_formats =
         read_conditional_formats(&cf_blocks, req.dxfs, req.palette, &mut warn);
     crate::cf::link_data_bar_extensions(&mut conditional_formats, &ext_lst);

@@ -15,6 +15,7 @@
 //! - Lookup: [`ZipPackage::actual`] matches a name exactly, then case-insensitively, like upstream
 //!   `SourceIndex.actual`. Names are stored without one leading `/`.
 
+mod audit;
 mod error;
 mod range;
 
@@ -23,6 +24,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use ::zip::ZipArchive;
 
+pub use audit::{normalize_zip_name, unsafe_name_reason};
 pub use error::ZipError;
 use range::RangeReader;
 pub use range::{Bytes, RangeSource};
@@ -67,7 +69,16 @@ pub struct ZipLimits {
 }
 
 impl Default for ZipLimits {
+    /// The limits in force on this thread: the documented defaults unless the host replaced them
+    /// through [`crate::opc::limits`].
     fn default() -> Self {
+        crate::opc::limits::current().zip
+    }
+}
+
+impl ZipLimits {
+    /// The documented defaults, ignoring any host override.
+    pub const fn documented_defaults() -> Self {
         Self {
             max_input_bytes: MAX_INPUT_BYTES,
             max_parts: MAX_PARTS,
@@ -77,9 +88,7 @@ impl Default for ZipLimits {
             min_ratio_check_bytes: MIN_RATIO_CHECK_BYTES,
         }
     }
-}
 
-impl ZipLimits {
     /// Upstream-parity absolute caps only (no compression-ratio guard).
     pub const fn upstream_parity() -> Self {
         Self {
@@ -201,6 +210,7 @@ impl<'a> ZipPackage<'a> {
             });
         }
         let archive = ZipArchive::new(Backing::Memory(Cursor::new(bytes))).map_err(invalid)?;
+        audit::audit(bytes, archive.central_directory_start())?;
         Self::from_archive(archive, limits)
     }
 
@@ -222,6 +232,7 @@ impl<'a> ZipPackage<'a> {
             archive_offset: ::zip::read::ArchiveOffset::Known(offset),
         };
         let archive = ZipArchive::with_config(config, Backing::Range(reader)).map_err(invalid)?;
+        audit::audit(source, archive.central_directory_start())?;
         Self::from_archive(archive, limits)
     }
 
@@ -233,7 +244,7 @@ impl<'a> ZipPackage<'a> {
                 continue;
             }
             let raw_name = file.name().map_err(invalid)?;
-            let name = raw_name.strip_prefix('/').unwrap_or(&raw_name).to_owned();
+            let name = normalize_zip_name(&raw_name);
             found.push((name, index, file.size(), file.compressed_size()));
         }
 

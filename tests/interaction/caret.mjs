@@ -49,6 +49,28 @@ const waitCaret = async (page, budgetMs = 1500) => {
 };
 
 const CHECKS = [
+	...[
+		['End', ['End'], 'no upload.Y'],
+		['Home', ['Home'], 'Rust and YWebAssembly'],
+		['up-End', ['ArrowUp', 'End'], 'Rust and YWebAssembly'],
+	].map(([name, keys, expected]) => ({
+		id: `docx.wrapped-line-${name}`,
+		// Catches: line edges dropping the last glyph or wrap space from saved caret positions (#1044).
+		fn: async (page) => {
+			const texts = await inEl(page, 'docx', (el, sr) => [...sr.querySelectorAll('.dve-print-line')].map(l => l.textContent));
+			const i = texts.findIndex(t => t.startsWith('WebAssembly'));
+			if (i < 0) return 'fixture has no wrapped WebAssembly line';
+			const r = await line(page, i);
+			await page.mouse.click(r.x + 100, midY(r));
+			await waitCaret(page);
+			for (const key of keys) await press(page, key);
+			await page.keyboard.type('Y');
+			await sleep(page, 500);
+			const ps = await docxModelParas(page);
+			return ps.some(p => p.includes(expected)) ? null : `want ${expected}; got ${JSON.stringify(ps)}`;
+		},
+	})),
+
 	{
 		id: 'docx.caret-click-type',
 		// Catches: clicks never placing a caret, so typed text always landed at the start of the first paragraph.

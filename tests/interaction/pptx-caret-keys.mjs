@@ -141,6 +141,17 @@ try {
 		await shot(`caret-${key.replace('+', '-')}.png`);
 	}
 
+	// Catches: End after insertion using the old title length (#1044).
+	await fresh();
+	await dblclickTitleWord();
+	await page.keyboard.press('Home');
+	await page.keyboard.type('A');
+	check(await waitForTitle('ANitro XML') === 'ANitro XML', 'Home insertion failed');
+	await page.keyboard.press('End');
+	await page.keyboard.type('Z');
+	const afterInsert = await waitForTitle('ANitro XMLZ');
+	check(afterInsert === 'ANitro XMLZ', `End after insertion: got ${JSON.stringify(afterInsert)}`);
+
 	// Fast typing over a selection keeps every character.
 	await fresh();
 	await dblclickTitleWord();

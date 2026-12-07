@@ -199,6 +199,12 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("data.sort-desc", "Sort Z to A", None, true),
     chrome_cmd!("data.sort-custom", "Custom Sort...", None, true),
     chrome_cmd!("data.filter", "Filter", Some("Ctrl+Shift+L"), true),
+    chrome_cmd!(
+        "data.filter-cell-value",
+        "Filter by Selected Cell's Value",
+        None,
+        true
+    ),
     chrome_cmd!("data.filter-clear", "Clear", None, true),
     chrome_cmd!("data.filter-reapply", "Reapply", None, true),
     chrome_cmd!("home.find", "Find...", Some("Ctrl+F"), false),
@@ -489,6 +495,7 @@ mod tests {
             "data.sort-desc",
             "data.sort-custom",
             "data.filter",
+            "data.filter-cell-value",
             "data.filter-clear",
             "data.filter-reapply",
             "home.find",

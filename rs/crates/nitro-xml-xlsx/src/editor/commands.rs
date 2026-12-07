@@ -310,6 +310,21 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                 "Filter",
             );
         }
+        // The cell context menu's "Filter by Selected Cell's Value" (no ribbon button): switches the filter on
+        // when it is off, then filters the cursor's column to the cursor cell's text, as one undo step.
+        "data.filter-cell-value" => {
+            return op(
+                "filterByCellValue",
+                json!({
+                    "sheet": target.sheet,
+                    "row": target.row,
+                    "col": target.col,
+                    "range": target.range,
+                }),
+                false,
+                "Filter by Selected Cell's Value",
+            );
+        }
         "data.filter-clear" => {
             return op(
                 "clearAutoFilter",

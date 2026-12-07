@@ -958,15 +958,17 @@ impl Handle {
             let Some(x) = self.xlsx.as_mut() else {
                 return Ok("{}".into());
             };
+            // "cell" is the cell context menu's question: the active cell's column on any row of the filter.
+            let any_row = arg.trim() == "cell";
             let col_id = match arg.trim() {
-                "" | "active" => None,
+                "" | "active" | "cell" => None,
                 n => Some(n.parse::<u32>().map_err(|_| {
                     JsValue::from(OoxmlError::with_code("bad_col", "invalid colId"))
                 })?),
             };
             let sheet_idx = x.active;
             return x
-                .autofilter_menu(&self.bytes, sheet_idx, col_id)
+                .autofilter_menu(&self.bytes, sheet_idx, col_id, any_row)
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("autofilter_error", e)));
         }

@@ -349,3 +349,30 @@ fn malformed_host_input_is_refused_never_defaulted() {
     assert_eq!(col(&s, 0, 3), before, "a refusal changes nothing");
     assert!(!hidden(&s, 1) && !hidden(&s, 2));
 }
+
+#[test]
+fn filter_by_cell_value_turns_the_filter_on_and_undoes_in_one_step_and_a_refusal_leaves_no_arrows()
+{
+    // Catches: the right-click "Filter by Selected Cell's Value" being two undo steps (arrows, then rows), a
+    // header-row cell being filtered by its own title, and a refused one leaving the AutoFilter switched on.
+    let mut s = session_with(&[
+        &["Name", "Qty"],
+        &["Apple", "5"],
+        &["Banana", "7"],
+        &["Apple", "9"],
+    ]);
+    let err = s
+        .dispatch_chrome("data.filter-cell-value", &cursor(0, 0))
+        .expect_err("a header cell has nothing to filter by");
+    assert!(err.to_string().contains("below the header row"), "{err}");
+    assert!(
+        s.host().sheets[0].auto_filter.is_none(),
+        "refusal must not leave the arrows on"
+    );
+    s.dispatch_chrome("data.filter-cell-value", &cursor(1, 0))
+        .unwrap();
+    assert!(s.host().sheets[0].auto_filter.is_some());
+    assert!(!hidden(&s, 1) && hidden(&s, 2) && !hidden(&s, 3));
+    s.dispatch_chrome("edit.undo", &cursor(1, 0)).unwrap();
+    assert!(s.host().sheets[0].auto_filter.is_none() && (1..=3).all(|r| !hidden(&s, r)));
+}

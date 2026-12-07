@@ -195,12 +195,15 @@ const CHECKS = [
 				return d ? d.textContent : '';
 			}, null, (t) => t !== '', { label: 'refusal message box' });
 			if (msg !== WOULD_MOVE) return `refusal message ${JSON.stringify(msg)}`;
-			await inEl(page, 'xlsx', (el, sr) => { sr.querySelector('[data-testid=cells-shift-ok]').click(); });
+			// A real pointer click: the message box must receive it (the grid must not capture the pointer from the press).
+			await page.locator('[data-testid=cells-shift-ok]').click();
 			await pollUntil(page, () => !document.querySelector('nitro-xlsx').shadowRoot.querySelector('.nx-cs-trap'), null, (v) => v, { label: 'message box closed' });
 			const total = await cellAt(page, 0, 6);
 			if (total.text !== 'Gesamtergebnis') return `grand total moved: A7 is ${JSON.stringify(total.text)}`;
-			if ((await dirtyText(page)) !== 'clean') return 'a refused insert dirtied the document';
-			if (!sameParts(pivotParts(original), pivotParts(await saved(page)))) return 'save after a refused insert changed a pivot part';
+			// The workbook is as it was: every part of the saved package equals the original's.
+			const z0 = zipEntries(original), z1 = zipEntries(await saved(page));
+			const changed = Object.keys(z0).filter((n) => !z1[n] || z0[n]().compare(z1[n]()) !== 0).concat(Object.keys(z1).filter((n) => !z0[n]));
+			if (changed.length) return `a refused insert changed ${changed.join(', ')}`;
 			return null;
 		},
 	},

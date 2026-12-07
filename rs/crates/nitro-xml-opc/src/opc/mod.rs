@@ -13,6 +13,7 @@ pub mod limits;
 mod package;
 pub mod rel_types;
 mod relationships;
+pub mod repair;
 mod safe_href;
 mod signature;
 

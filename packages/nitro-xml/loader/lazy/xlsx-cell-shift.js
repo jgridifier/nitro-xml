@@ -59,6 +59,8 @@ export function attach(el) {
     new Promise((resolve) => {
       const trap = document.createElement("div");
       trap.className = "nx-cs-trap";
+      // An overlay widget: the grid's selection handler must not capture the pointer from a press on it.
+      trap.dataset.nxUi = "";
       trap.setAttribute("role", "presentation");
       const dlg = document.createElement("div");
       dlg.className = "nx-cs-dlg";

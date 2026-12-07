@@ -150,7 +150,7 @@ fn collect_styles<'a>(el: &'a Element, out: &mut Vec<&'a Element>, ty: &str) {
 }
 
 pub fn parse_paragraph_style_catalog(xml: &str) -> Value {
-    let document = parse_xml_str(xml).expect("styles xml");
+    let document = crate::xml_util::parse_part(xml, "word/styles.xml");
     let defaults = first_w(first_w(Some(&document.root), "docDefaults"), "pPrDefault");
     let p_defaults = first_w(defaults, "pPr");
     let mut styles = Map::new();
@@ -215,7 +215,7 @@ fn paragraph_style_warnings(styles: &Map<String, Value>) -> Vec<String> {
 }
 
 pub fn parse_run_style_catalog(xml: &str) -> Value {
-    let document = parse_xml_str(xml).expect("styles xml");
+    let document = crate::xml_util::parse_part(xml, "word/styles.xml");
     let defaults = first_w(first_w(Some(&document.root), "docDefaults"), "rPrDefault");
     let mut styles = Map::new();
     let mut out = Vec::new();

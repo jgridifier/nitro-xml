@@ -20,7 +20,7 @@ pub fn load_comment_addresses(pkg: &mut Package, worksheet_part: &str) -> Vec<Ce
     let Some(part) = part else {
         return Vec::new();
     };
-    let Some(xml) = pkg.text(&part).ok().flatten() else {
+    let Some(xml) = nitro_xml_opc::opc::repair::ok_or_note(&part, pkg.text(&part)) else {
         return Vec::new();
     };
     parse_legacy_comment_addresses_outlined(xml)
@@ -37,7 +37,14 @@ fn parse_legacy_comment_addresses(xml: Option<&str>) -> Vec<CellAddress> {
     };
     let doc = match parse_xml_str(xml) {
         Ok(d) => d,
-        Err(_) => return Vec::new(),
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note(
+                "comments",
+                nitro_xml_opc::opc::repair::What::Dropped,
+                format!("the comments could not be parsed ({e}); the comment markers were dropped"),
+            );
+            return Vec::new();
+        }
     };
     let root = &doc.root;
     let list = x_first(Some(root), "commentList").unwrap_or(root);

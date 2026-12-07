@@ -31,6 +31,9 @@ pub struct ParsedJustification {
 
 pub fn parse_justification(p_pr: Option<&Element>) -> ParsedJustification {
     let jc = get_w(first_w(p_pr, "jc"), "val");
+    if let Some(bad) = jc.as_deref().filter(|v| !is_st_jc(v)) {
+        nitro_xml_opc::opc::repair::note_invalid_enum_in_context("jc", "val", bad);
+    }
     let justification = jc.filter(|v| is_st_jc(v));
     if justification.is_none() {
         return ParsedJustification {

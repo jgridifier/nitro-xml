@@ -450,6 +450,7 @@ pub fn toggle_auto_filter(
             "There is no data to filter.",
         ));
     };
+    crate::pivot::refuse_pivot_range(host.sheet(sheet_idx).map_err(sheet_err)?, &range)?;
     let sheet = host.sheet_mut(sheet_idx).map_err(sheet_err)?;
     sheet.auto_filter = Some(AutoFilter {
         range,
@@ -471,6 +472,9 @@ fn run_plan(
 ) -> Result<(), EditError> {
     let plan = {
         let sheet = host.sheet(sheet_idx).map_err(sheet_err)?;
+        if let Some(af) = &sheet.auto_filter {
+            crate::pivot::refuse_pivot_range(sheet, &af.range)?;
+        }
         plan(
             &host.workbook,
             sheet,

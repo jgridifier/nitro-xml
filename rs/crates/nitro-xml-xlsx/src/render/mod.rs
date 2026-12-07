@@ -11,6 +11,7 @@ mod gridlines;
 mod headers;
 mod navigate;
 mod paint_encode;
+mod pivot;
 mod print_page;
 mod selection;
 mod selection_ops;
@@ -51,6 +52,10 @@ pub struct GridPaintViewport {
     pub gridlines: Option<bool>,
     /// Host `headings` option, as `gridlines` is for the gridlines.
     pub headings: Option<bool>,
+    /// Paint PivotTables as plain cached cells: no pivot style, indent, buttons or status hint. A
+    /// per-document, paint-only switch for the visual parity harness (the upstream oracle never
+    /// paints pivots); never saved and never set by the viewer itself.
+    pub hide_pivots: bool,
 }
 
 /// In-cell editor overlay drawn on top of the active cell (#69).
@@ -134,6 +139,7 @@ pub fn paint_grid_frame<I: StringIntern>(
     let overlay = buf.as_slice().len();
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
+    pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
     overlay
@@ -191,6 +197,7 @@ pub fn paint_grid_frame_host<I: StringIntern>(
     let overlay = buf.as_slice().len();
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
+    pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
     overlay

@@ -30,7 +30,8 @@ fn chart_style_fonts(pkg: &mut Package, chart_part: &str) -> ChartStyleFonts {
     else {
         return ChartStyleFonts::default();
     };
-    let Some(xml) = pkg.text(&style_part).ok().flatten() else {
+    let Some(xml) = nitro_xml_opc::opc::repair::ok_or_note(&style_part, pkg.text(&style_part))
+    else {
         return ChartStyleFonts::default();
     };
     let Ok(doc) = parse_xml_str(xml) else {
@@ -198,14 +199,36 @@ pub fn parse_drawing(
     part_name: &str,
     warn: &mut impl FnMut(String),
 ) -> Vec<DrawingObject> {
-    let Some(xml) = pkg.text(part_name).ok().flatten().map(|s| s.to_owned()) else {
+    let Some(xml) = nitro_xml_opc::opc::repair::ok_or_note(part_name, pkg.text(part_name))
+        .map(|s| s.to_owned())
+    else {
         return Vec::new();
     };
-    let Ok(doc) = parse_xml_str(&xml) else {
-        return Vec::new();
+    let doc = match parse_xml_str(&xml) {
+        Ok(doc) => doc,
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note(
+                part_name,
+                nitro_xml_opc::opc::repair::What::Dropped,
+                format!(
+                    "the drawing could not be parsed ({e}); its pictures and charts were dropped"
+                ),
+            );
+            return Vec::new();
+        }
     };
     let root = &doc.root;
-    let rels = pkg.rels(part_name).ok().cloned();
+    let rels = match pkg.rels(part_name) {
+        Ok(rels) => Some(rels.clone()),
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note(
+                part_name,
+                nitro_xml_opc::opc::repair::What::Dropped,
+                format!("the drawing's relationships could not be read ({e}); its pictures and charts were dropped"),
+            );
+            None
+        }
+    };
     let mut out = Vec::new();
     for anchor_el in elements(root) {
         if !matches!(
@@ -233,10 +256,21 @@ pub fn parse_drawing(
                     .content_type(&target)
                     .unwrap_or("application/octet-stream")
                     .to_owned();
-                let data_url =
-                    pkg.read(&target).ok().flatten().map(|bytes| {
-                        format!("data:{content_type};base64,{}", base64_encode(&bytes))
-                    });
+                let data_url = match pkg.read(&target) {
+                    Ok(Some(bytes)) => Some(format!(
+                        "data:{content_type};base64,{}",
+                        base64_encode(&bytes)
+                    )),
+                    Ok(None) => None,
+                    Err(e) => {
+                        nitro_xml_opc::opc::repair::note(
+                            part_name,
+                            nitro_xml_opc::opc::repair::What::Dropped,
+                            format!("picture {target} could not be read ({e}); it is not shown"),
+                        );
+                        None
+                    }
+                };
                 out.push(DrawingObject::Image {
                     anchor,
                     part_name: target,
@@ -273,6 +307,11 @@ pub fn parse_drawing(
                         });
                     }
                     _ => {
+                        nitro_xml_opc::opc::repair::note(
+                            part_name,
+                            nitro_xml_opc::opc::repair::What::Dropped,
+                            format!("chart {target} could not be read; it is not shown"),
+                        );
                         warn(format!(
                             "Chart {target} could not be read; it is kept but not shown."
                         ));

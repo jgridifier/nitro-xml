@@ -45,6 +45,7 @@ pub fn paint_print_page<I: StringIntern>(
         zoom_pct: Some(setup.scale),
         gridlines: Some(setup.grid_lines),
         headings: Some(setup.headings),
+        hide_pivots: false,
     };
     buf.begin();
     buf.reserve(64 * 1024);

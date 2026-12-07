@@ -45,12 +45,13 @@ const HELPERS = () => {
 			return { x: r.x, y: r.y, w: r.width, h: r.height };
 		},
 		ghost: () => {
-			const g = document.querySelector('.pl .ghost');
+			// The lifted copy lives in a fixed layer outside the rail (`.nx-ghost`), so the rail's overflow cannot clip it.
+			const g = document.querySelector('.nx-ghost button');
 			if (!g) return null;
 			const r = g.getBoundingClientRect();
-			return { x: r.x, y: r.y, w: r.width, h: r.height, i: btns().indexOf(g), shadow: getComputedStyle(g).boxShadow, transform: g.style.transform };
+			return { x: r.x, y: r.y, w: r.width, h: r.height, i: btns().findIndex((b) => b.dataset.g === g.dataset.g), shadow: getComputedStyle(g).boxShadow, transform: g.style.transform };
 		},
-		lifted: () => !!document.querySelector('.pl[data-lift]') || !!document.querySelector('.pl .ghost'),
+		lifted: () => !!document.querySelector('.pl[data-lift]') || !!document.querySelector('.nx-ghost'),
 		tabbable: () => btns().filter((b) => b.tabIndex >= 0).length,
 		activeInRail: () => !!document.activeElement && !!document.activeElement.closest && !!document.activeElement.closest('.pl'),
 		current: () => btns().findIndex((b) => b.getAttribute('aria-current') === 'true'),

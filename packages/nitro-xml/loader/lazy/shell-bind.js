@@ -6,7 +6,10 @@ const g = (o, a) => this.shellAction(o, a || "");
 const ch = this._ch;
 ch.onclick = (e) => {
 const b = e.target.closest && e.target.closest("[data-a]");
-b && g(b.dataset.a, b.dataset.g);
+if (!b) return;
+const run = g(b.dataset.a, b.dataset.g);
+// Like Office's message bar, dismissing the repair notice hands focus back to the document.
+if (b.dataset.a == "repair-dismiss") Promise.resolve(run).then(() => this._v && this._v.focus({ preventScroll: true }));
 };
 ch.oninput = (e) => {
 e.target.classList.contains("q") && g("find-query", e.target.value);

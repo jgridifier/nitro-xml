@@ -1168,8 +1168,18 @@ impl DocxState {
         Ok(self.caret_json())
     }
 
-    /// Re-layout the painted document from the bytes a save would produce.
+    /// Re-layout the painted document from the bytes a save would produce. Rebuilds only the
+    /// paragraphs an edit changed when that is provably the same view (see `docx_refresh`);
+    /// otherwise saves the package and opens it again.
     pub fn refresh_view(&mut self, original: &[u8]) -> Result<(), String> {
+        if self.refresh_view_incremental()? {
+            return Ok(());
+        }
+        self.refresh_view_full(original)
+    }
+
+    /// The view from the bytes a save would produce: the reference the incremental path matches.
+    pub(crate) fn refresh_view_full(&mut self, original: &[u8]) -> Result<(), String> {
         let bytes = self.save_bytes(original)?;
         let active = self.active;
         let zoom = self.zoom;
@@ -1180,12 +1190,14 @@ impl DocxState {
         let typing = self.typing.take();
         let clip = self.text_clip.clone();
         let author = self.review_author.clone();
+        let sync = self.view_sync.take();
         let opened = Self::open(&bytes);
         let mut next = match opened {
             Ok(state) => state,
             Err(e) => {
                 self.edit = edit;
                 self.typing = typing;
+                self.view_sync = sync;
                 return Err(e);
             }
         };
@@ -1193,7 +1205,15 @@ impl DocxState {
         // bytes), which would overwrite the edited view session.  Complete the body now
         // using the edited bytes so the deferred load never fires with wrong bytes.
         // flush_pending_body is a no-op when body_truncated is already false.
-        let _ = next.flush_pending_body(&bytes);
+        if let Err(e) = next.flush_pending_body(&bytes) {
+            self.edit = edit;
+            self.typing = typing;
+            self.view_sync = sync;
+            return Err(e);
+        }
+        // Widths depend on font and text, not on the document: the next layout starts warm.
+        let cache = self.session.take_measure_cache();
+        next.session.set_measure_cache(cache);
         next.session.review_mode = review_mode;
         next.session.review_markup = review_markup;
         next.session.review_comments = review_comments;
@@ -1206,6 +1226,8 @@ impl DocxState {
         if n > 0 {
             next.active = active.min(n - 1);
         }
+        next.view_sync = sync;
+        next.capture_view_sync();
         *self = next;
         Ok(())
     }

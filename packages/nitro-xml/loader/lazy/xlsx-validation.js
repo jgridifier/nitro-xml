@@ -5,6 +5,7 @@
 // the user's answer to the engine. Rules are read through `validation-*` shell ops on the
 // `cell-text` worker channel (read-only: they neither mark the document dirty nor force a repaint).
 import { applyChromePatch } from "./chrome-patch.js";
+import { announcePrompt } from "./sr-xlsx.js";
 
 const STYLE = `
 .nx-dv-btn{position:absolute;z-index:7;box-sizing:border-box;margin:0;padding:0;display:none;align-items:center;justify-content:center;border:1px solid var(--xve-selection-border,#217346);background:var(--xve-ribbon-bg,#f3f3f3);color:#444;font:11px/1 system-ui,sans-serif;cursor:default}
@@ -100,6 +101,7 @@ export function attach(el) {
   };
 
   let cell = null; // { sheet, row, col, info } of the active cell, null while unknown
+  let spokenPrompt = ""; // cell whose input message was last announced
   let seq = 0;
   let sig = "";
   let open = false;
@@ -140,6 +142,12 @@ export function attach(el) {
       }
       tip.appendChild(document.createTextNode(cell.info.prompt));
       tip.style.cssText = `display:block;left:${Math.round(left + 4)}px;top:${Math.round(top + box.height + 4)}px`;
+      // The tooltip is visual only: say the input message once when the cell is entered.
+      const at = `${cell.sheet}:${cell.row}:${cell.col}`;
+      if (spokenPrompt !== at) {
+        spokenPrompt = at;
+        announcePrompt(el, cell.info.promptTitle, cell.info.prompt);
+      }
     } else tip.style.display = "none";
     if (open) {
       list.style.left = Math.round(left) + "px";

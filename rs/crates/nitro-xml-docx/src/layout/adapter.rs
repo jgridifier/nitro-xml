@@ -865,6 +865,11 @@ fn adapt_run(
                     .and_then(|v| v.as_f64())
                     .unwrap_or(0.0),
                 chart: None,
+                alt_text: super::adapt_floats::image_alt(image),
+                decorative: image
+                    .get("decorative")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             };
             if image.get("chart").is_some() {
                 let chart_json = image.get("chart").unwrap();

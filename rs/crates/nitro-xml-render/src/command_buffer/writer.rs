@@ -29,6 +29,24 @@ impl CommandBuffer {
         self.buf.reserve(additional);
     }
 
+    /// Bytes written so far.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buf
+    }
+
+    /// Mark where the overlay (selection, headers) starts, at byte `at`. With `only`, drop everything before it:
+    /// the frame then repaints just the overlay over the grid the loader already holds.
+    pub fn mark_overlay(&mut self, at: usize, only: bool) {
+        if only {
+            let tail = self.buf.split_off(at);
+            self.buf.clear();
+            self.buf.push(opcode::OVERLAY);
+            self.buf.extend_from_slice(&tail);
+        } else {
+            self.buf.insert(at, opcode::OVERLAY);
+        }
+    }
+
     pub fn take(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.buf)
     }

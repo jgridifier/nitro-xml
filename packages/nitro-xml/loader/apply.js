@@ -20,7 +20,8 @@ const nodes = target.nodes || (target.nodes = new Map());
 const images = target.images || (target.images = new Map());
 const ctx = target.canvas || null;
 const root = target.root || null;
-if (root && !target.append) { root.replaceChildren(); nodes.clear(); }
+const part = bytes[0] === 12;
+if (root && !part && !target.append) { root.replaceChildren(); nodes.clear(); nodes.ov = null; }
 let i = 0;
 let ops = 0;
 const need = (n) => i + n <= bytes.byteLength;
@@ -101,6 +102,7 @@ if (typeof document !== "undefined") {
 const tagName = target.resolve(tagId) || "div";
 const el = tagName==="svg"?document.createElementNS("http://www.w3.org/2000/svg",tagName):document.createElement(tagName);
 nodes.set(id, el);
+if (nodes.ov) nodes.ov.push(id);
 const parent = parentId === 0 ? root : nodes.get(parentId);
 if (parent) parent.appendChild(el);
 }
@@ -182,6 +184,13 @@ while (tpl.firstChild) parent.appendChild(tpl.firstChild);
 ops++;
 break;
 }
+case 12:
+for (const id of nodes.ov || []) {
+nodes.get(id)?.remove();
+nodes.delete(id);
+}
+nodes.ov = [];
+break;
 case Op.PlaceBox: {
 if (!need(20)) return { ops, error: "truncated PlaceBox" };
 const id = view.getUint32(i, true);
@@ -218,7 +227,7 @@ default:
 return { ops, error: `unknown opcode ${tag}` };
 }
 }
-return { ops };
+return { ops, part };
 }
 export function cssColor(argb) {
 const a = ((argb >>> 24) & 0xff) / 255;

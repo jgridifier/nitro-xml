@@ -92,6 +92,12 @@ export function patch(WorkerDocument) {
       }
       return;
     }
+    // Frames carry the strings the host has not seen (from `sb`): merge them into the table it keeps.
+    if (msg && msg.sb !== undefined && msg.strings) {
+      const all = msg.sb ? this._strTable || (this._strTable = []) : (this._strTable = []);
+      for (let i = 0; i < msg.strings.length; i++) all[msg.sb + i] = msg.strings[i];
+      msg.strings = all;
+    }
     return origOnMessage.call(this, msg);
   };
 

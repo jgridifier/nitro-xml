@@ -9,12 +9,14 @@
 //! hyperlink in or around the paragraph, a changed paragraph count) declines, and the caller takes
 //! the full path.
 
+use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hasher};
 
 use nitro_xml_docx::edit::host::DocxHost;
 use nitro_xml_docx::view_refresh::{
     plain_block_flags, view_paragraph_is_context_free, SourceBlocks,
 };
+use nitro_xml_docx::Relayout;
 use serde_json::Value;
 
 use crate::docx::DocxState;
@@ -39,6 +41,8 @@ pub(crate) struct ViewSync {
     rewritten: bool,
     /// The part of `is_dirty` that does not come from the blocks.
     other_dirty: bool,
+    /// Blocks whose current fingerprint differs from the open-time one (what `is_dirty` counts).
+    differs_from_base: BTreeSet<usize>,
 }
 
 fn hash_value(v: &Value, h: &mut DefaultHasher) {
@@ -180,8 +184,16 @@ impl ViewSync {
                 host.base_blocks.iter().map(block_fingerprint).collect(),
             ),
         };
+        let block_fps: Vec<u64> = host.blocks.iter().map(block_fingerprint).collect();
+        let differs_from_base = block_fps
+            .iter()
+            .enumerate()
+            .filter(|(i, fp)| base_fps.get(*i) != Some(fp))
+            .map(|(i, _)| i)
+            .collect();
         Self {
-            block_fps: host.blocks.iter().map(block_fingerprint).collect(),
+            block_fps,
+            differs_from_base,
             rest_fp: rest_fingerprint(host),
             plain: None,
             source,
@@ -198,10 +210,61 @@ impl DocxState {
     /// full from the saved package.
     pub(crate) fn capture_view_sync(&mut self) {
         let previous = self.view_sync.take();
-        self.view_sync = self
-            .edit
-            .as_ref()
-            .map(|e| ViewSync::capture(&e.session.host, previous));
+        self.view_sync = self.edit.as_ref().map(|e| {
+            e.session.host.mark_view_clean();
+            ViewSync::capture(&e.session.host, previous)
+        });
+    }
+
+    /// The view `next` was just built in full from the saved package. When it is this view with the
+    /// text of some paragraphs changed (nothing else the layout reads differs), keep this view's layout
+    /// and patch those paragraphs into it, instead of laying the whole document out again.
+    /// `Ok(false)` leaves everything as it was.
+    pub(crate) fn adopt_edited_paragraphs(&mut self, next: &mut DocxState) -> Result<bool, String> {
+        if self.edit.is_none() {
+            return Ok(false);
+        }
+        let (old, new) = (&self.session.model, &next.session.model);
+        if self.session.body_truncated
+            || next.session.body_truncated
+            || old.blocks.len() != new.blocks.len()
+            || !old.same_apart_from_blocks(new)
+            || self.session.suppressed != next.session.suppressed
+            || self.session.picture_urls.len() != next.session.picture_urls.len()
+            || self.session.chart_spaces.len() != next.session.chart_spaces.len()
+        {
+            return Ok(false);
+        }
+        let is_paragraph = |b: &Value| b.get("type").and_then(Value::as_str) == Some("paragraph");
+        let mut patches: Vec<(usize, Value)> = Vec::new();
+        for (i, (was, now)) in old.blocks.iter().zip(&new.blocks).enumerate() {
+            if was == now {
+                continue;
+            }
+            if !is_paragraph(was)
+                || !is_paragraph(now)
+                || was.get("id") != now.get("id")
+                || !view_paragraph_is_context_free(now)
+                || !same_but_runs(was, now)
+            {
+                return Ok(false);
+            }
+            patches.push((i, now.clone()));
+        }
+        let numbering_part_exists = old.numbering_catalog.is_some();
+        let plain = match next.session.model.source_document_xml.take() {
+            Some(xml) => plain_block_flags(&xml, numbering_part_exists).ok(),
+            None => None,
+        };
+        match self.session.edit_paragraph_blocks(patches)? {
+            Relayout::Incremental => self.reset_view_fields_keeping_paint(),
+            Relayout::Full(_) => self.reset_unkept_view_fields(),
+        }
+        self.capture_view_sync();
+        if let Some(sync) = self.view_sync.as_mut() {
+            sync.plain = plain.filter(|flags| flags.len() == self.session.model.blocks.len());
+        }
+        Ok(true)
     }
 
     /// Bring the view up to date with the edit session by re-parsing only the paragraphs it
@@ -223,22 +286,57 @@ impl DocxState {
             || !host.revision_ops.is_empty()
             || host.comments_touched
             || host.comments.as_ref().is_some_and(|c| !c.is_empty())
-            || rest_fingerprint(host) != sync.rest_fp
         {
             return Ok(false);
         }
-        let now_fps: Vec<u64> = host.blocks.iter().map(block_fingerprint).collect();
-        let blocks_dirty = now_fps != sync.base_fps;
-        if !sync.rewritten || !(blocks_dirty || sync.other_dirty) {
+        // Edits that named their block (typing, deleting) say which fingerprints can have changed;
+        // anything else may have changed any state, so everything is checked.
+        let hinted = host.take_view_dirty_blocks();
+        if hinted.is_none() && rest_fingerprint(host) != sync.rest_fp {
             return Ok(false);
         }
-        let dirty: Vec<usize> = now_fps
+        let candidates: Vec<usize> = hinted
+            .clone()
+            .unwrap_or_else(|| (0..host.blocks.len()).collect());
+        if candidates.iter().any(|&i| i >= host.blocks.len()) {
+            return Ok(false);
+        }
+        let candidate_fps: Vec<(usize, u64)> = candidates
             .iter()
-            .zip(&sync.block_fps)
-            .enumerate()
-            .filter(|(_, (now, was))| now != was)
-            .map(|(i, _)| i)
+            .map(|&i| (i, block_fingerprint(&host.blocks[i])))
             .collect();
+        #[cfg(debug_assertions)]
+        if hinted.is_some() {
+            // The hint is a claim about every other block and the rest of the host: check it.
+            let named: BTreeSet<usize> = candidates.iter().copied().collect();
+            for (i, block) in host.blocks.iter().enumerate() {
+                assert!(
+                    named.contains(&i) || block_fingerprint(block) == sync.block_fps[i],
+                    "view refresh: block {i} changed but no edit named it"
+                );
+            }
+            assert_eq!(
+                rest_fingerprint(host),
+                sync.rest_fp,
+                "view refresh: state besides the blocks changed under a block hint"
+            );
+        }
+        let dirty: Vec<usize> = candidate_fps
+            .iter()
+            .filter(|(i, fp)| sync.block_fps[*i] != *fp)
+            .map(|(i, _)| *i)
+            .collect();
+        let mut differs = sync.differs_from_base.clone();
+        for &(i, fp) in candidate_fps.iter().filter(|(i, _)| dirty.contains(i)) {
+            if sync.base_fps.get(i) == Some(&fp) {
+                differs.remove(&i);
+            } else {
+                differs.insert(i);
+            }
+        }
+        if !sync.rewritten || !(!differs.is_empty() || sync.other_dirty) {
+            return Ok(false);
+        }
         let numbering_part_exists = model.numbering_catalog.is_some();
         let mut patches: Vec<(usize, Value)> = Vec::with_capacity(dirty.len());
         if !dirty.is_empty() {
@@ -276,13 +374,19 @@ impl DocxState {
             }
         }
         // Everything is proven: commit.
-        let fps: Vec<(usize, u64)> = dirty.iter().map(|&i| (i, now_fps[i])).collect();
-        self.session.replace_paragraph_blocks(patches)?;
-        self.reset_unkept_view_fields();
+        let fps: Vec<(usize, u64)> = candidate_fps
+            .into_iter()
+            .filter(|(i, _)| dirty.contains(i))
+            .collect();
+        match self.session.edit_paragraph_blocks(patches)? {
+            Relayout::Incremental => self.reset_view_fields_keeping_paint(),
+            Relayout::Full(_) => self.reset_unkept_view_fields(),
+        }
         if let Some(sync) = self.view_sync.as_mut() {
             for (i, fp) in fps {
                 sync.block_fps[i] = fp;
             }
+            sync.differs_from_base = differs;
         }
         Ok(true)
     }
@@ -481,7 +585,29 @@ mod tests {
                 settle(&mut inc);
                 settle(&mut full);
             }
-            let (di, df) = (inc.view_dump(), full.view_dump());
+            let (mut di, mut df) = (inc.view_dump(), full.view_dump());
+            // The incremental refresh keeps the pages already laid out and painted while it re-lays
+            // out what changed; the full one starts over. They agree once both have settled.
+            let settled =
+                di["session"]["layoutComplete"] == true && df["session"]["layoutComplete"] == true;
+            for dump in [&mut di, &mut df] {
+                if let Some(state) = dump["state"].as_object_mut() {
+                    state.remove("painted");
+                }
+                if let Some(session) = dump["session"].as_object_mut() {
+                    if !settled {
+                        for key in [
+                            "layoutReady",
+                            "layoutComplete",
+                            "pages",
+                            "approximations",
+                            "warnings",
+                        ] {
+                            session.remove(key);
+                        }
+                    }
+                }
+            }
             if di != df {
                 let diff = ["model", "session", "state"]
                     .iter()
@@ -522,7 +648,7 @@ mod tests {
         let mut incremental = 0;
         for (n, rel) in corpus.iter().enumerate() {
             let bytes = std::fs::read(root().join(rel)).expect(rel);
-            let (i, _) = compare_script(rel, &bytes, 0x9E37_79B9 + n as u64 * 7919, 60, 15);
+            let (i, _) = compare_script(rel, &bytes, 0x9E37_79B9 + n as u64 * 7919, 60, 5);
             incremental += i;
         }
         assert!(

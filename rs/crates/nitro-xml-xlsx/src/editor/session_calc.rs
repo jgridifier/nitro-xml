@@ -77,6 +77,9 @@ pub struct SessionCalculator {
     /// Cells edited while the engine was still being built, in order. The edits are in the host
     /// and not yet in the engine; [`Self::take_pending`] hands them over when the build is done.
     pending: Vec<CellPos>,
+    /// Set while [`Self::calculate_on_open`] runs: its results are not edits, so save does not
+    /// patch them into parts it keeps.
+    opening: bool,
 }
 
 /// Where a background engine build stands: the grid is copied cell by cell, then the dependency
@@ -132,6 +135,7 @@ impl SessionCalculator {
             warming: None,
             export_all: true,
             pending: Vec::new(),
+            opening: false,
         })
     }
 
@@ -167,6 +171,7 @@ impl SessionCalculator {
             }),
             export_all: false,
             pending: Vec::new(),
+            opening: false,
         }
     }
 
@@ -432,6 +437,7 @@ impl SessionCalculator {
         if !self.enabled {
             return;
         }
+        self.opening = true;
         if host.workbook.full_calc_on_load == Some(true) {
             self.full(host);
         } else {
@@ -440,6 +446,7 @@ impl SessionCalculator {
             self.engine.recalculate_unvalued();
             self.finish(host);
         }
+        self.opening = false;
     }
 
     /// Calculate Now: dirty cells since the last calculation, or everything when `full`.
@@ -516,9 +523,9 @@ impl SessionCalculator {
         let changed = self.engine.take_changed();
         if self.export_all {
             self.export_all = false;
-            write_results(host, &self.engine.export_calculated());
+            write_results(host, &self.engine.export_calculated(), !self.opening);
         } else {
-            write_results(host, &changed);
+            write_results(host, &changed, !self.opening);
         }
         for warning in self.engine.warnings() {
             if !host.workbook.warnings.iter().any(|have| have == warning) {
@@ -706,7 +713,7 @@ fn sync_host_cell(engine: &mut CalcEngine, host: &mut XlsxHost, pos: CellPos) {
     engine.sync_input(pos.sheet, input);
 }
 
-fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell]) {
+fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell], record: bool) {
     for cell in cells {
         let Some(sheet) = host.sheets.get_mut(cell.sheet as usize) else {
             continue;
@@ -714,36 +721,45 @@ fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell]) {
         // One index lookup per cell: the linear `cells.iter_mut().find` this replaces made every
         // commit O(formula cells x cells) (minutes on the 100,000 x 20 sheet).
         sheet.ensure_cell_pos();
+        let mut changed = false;
         if cell.has_formula {
             if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
-                sheet.cells[i].value = cell.value.clone();
+                if sheet.cells[i].value != cell.value {
+                    sheet.cells[i].value = cell.value.clone();
+                    changed = true;
+                }
             }
-            continue;
+        } else if cell.spill_anchor.is_some() {
+            if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
+                let existing = &mut sheet.cells[i];
+                changed = existing.value != cell.value
+                    || existing.formula.is_some()
+                    || existing.spill_anchor() != cell.spill_anchor.as_ref();
+                existing.value = cell.value.clone();
+                existing.formula = None;
+                existing.set_spill_anchor(cell.spill_anchor);
+            } else {
+                changed = true;
+                sheet.push_cell(DumpCell {
+                    row: cell.row,
+                    col: cell.col,
+                    value: cell.value.clone(),
+                    type_tag: None,
+                    formula: None,
+                    style_id: None,
+                    ext: cell.spill_anchor.map(|a| {
+                        Box::new(crate::model::DumpCellExt {
+                            spill_anchor: Some(a),
+                            ..Default::default()
+                        })
+                    }),
+                });
+            }
         }
-        if cell.spill_anchor.is_none() {
-            continue;
+        // A save patches these cached values into worksheet parts no edit rewrote (#1077).
+        if changed && record {
+            host.note_recalculated(cell.sheet, cell.row, cell.col);
         }
-        if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
-            let existing = &mut sheet.cells[i];
-            existing.value = cell.value.clone();
-            existing.formula = None;
-            existing.set_spill_anchor(cell.spill_anchor);
-            continue;
-        }
-        sheet.push_cell(DumpCell {
-            row: cell.row,
-            col: cell.col,
-            value: cell.value.clone(),
-            type_tag: None,
-            formula: None,
-            style_id: None,
-            ext: cell.spill_anchor.map(|a| {
-                Box::new(crate::model::DumpCellExt {
-                    spill_anchor: Some(a),
-                    ..Default::default()
-                })
-            }),
-        });
     }
 }
 

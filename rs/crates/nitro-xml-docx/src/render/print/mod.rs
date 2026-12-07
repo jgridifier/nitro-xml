@@ -20,7 +20,10 @@ pub use dom::StringIntern;
 pub use line_numbers::{
     line_numbering_from_section, suppressed_line_number_ids, PrintLineNumbering,
 };
-pub use load::{PrintSession, FIRST_VIEW_BLOCK_CAP};
+pub use load::{PrintSession, Relayout, RelayoutStats, FIRST_VIEW_BLOCK_CAP};
 pub use options::{PrintLayoutOptions, PrintNow};
 pub use page_borders::{page_borders_from_section, PageBorders};
-pub use pages::{paint_print_layout, paint_print_pages, PagePaint, PageStack};
+pub use pages::{
+    paint_print_layout, paint_print_page_edits, paint_print_pages, paint_print_pages_spans,
+    PageEdits, PagePaint, PageSpan, PageStack,
+};

@@ -16,6 +16,7 @@ pub mod range_format;
 pub mod restore_format;
 pub mod revisions;
 pub mod section;
+pub mod snapshot;
 pub mod table;
 pub mod table_ops;
 pub mod text;

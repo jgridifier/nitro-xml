@@ -179,6 +179,15 @@ impl CommandBuffer {
         self.put_i32(h);
     }
 
+    /// Put node `new` where node `old` is (`new == 0` just removes `old`) and forget the node ids
+    /// `old..end`, the ones the subtree under `old` was created with.
+    pub fn replace_child(&mut self, old: u32, new: u32, end: u32) {
+        self.put_u8(opcode::REPLACE_CHILD);
+        self.put_u32(old);
+        self.put_u32(new);
+        self.put_u32(end);
+    }
+
     /// Mixed canvas/DOM ops matching the seed opcode set (tests + `bench` feature).
     #[allow(dead_code)]
     pub fn encode_demo(&mut self, n_ops: u32) {

@@ -16,7 +16,7 @@ use nitro_xml_opc::opc::rel_types::SLIDE_LAYOUT;
 use nitro_xml_opc::opc::{relationships_part_for, Package, Relationship};
 use nitro_xml_opc::write::PackageWriter;
 
-use crate::edit::host::PptxHost;
+use crate::edit::host::{EditableSlide, PptxHost};
 
 use self::clones::CloneSources;
 use self::notes::NotesWriter;
@@ -33,6 +33,33 @@ pub struct PptxSaveOptions {
 /// Save `host` over `original` package bytes.
 pub fn save_pptx(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, String> {
     save_pptx_with_options(host, original, &PptxSaveOptions::default())
+}
+
+/// How a save numbered new shapes: from one past the largest id of the opened package, across the
+/// rewritten slides in slide order. Only a save that rewrites slide parts in place has one.
+#[derive(Debug, Clone, Default)]
+pub struct SaveIds {
+    /// The largest numeric shape id in the opened package's slide parts.
+    pub max_id: i64,
+    /// `(slide part, first id handed out, next free id)` of each rewritten slide.
+    pub slides: Vec<(String, i64, i64)>,
+}
+
+/// [`save_pptx`], also reporting how it numbered new shapes: `None` for a save that is the
+/// opened package itself or that rebuilds the slide list.
+pub fn save_pptx_reporting(
+    host: &PptxHost,
+    original: &[u8],
+) -> Result<(Vec<u8>, Option<SaveIds>), String> {
+    let mut ids = None;
+    let bytes = save_impl(
+        host,
+        original,
+        &PptxSaveOptions::default(),
+        original,
+        Some(&mut ids),
+    )?;
+    Ok((bytes, ids))
 }
 
 /// [`save_pptx`] with explicit options (see [`PptxSaveOptions::skip_slide_rewrite`]).
@@ -52,7 +79,7 @@ pub fn save_pptx_with_options(
     original: &[u8],
     options: &PptxSaveOptions,
 ) -> Result<Vec<u8>, String> {
-    save_impl(host, original, options, original)
+    save_impl(host, original, options, original, None)
 }
 
 /// [`save_pptx`] for a session that already saved once: `original` is the latest saved package
@@ -63,7 +90,7 @@ pub fn save_pptx_with_sources(
     original: &[u8],
     sources: &[u8],
 ) -> Result<Vec<u8>, String> {
-    save_impl(host, original, &PptxSaveOptions::default(), sources)
+    save_impl(host, original, &PptxSaveOptions::default(), sources, None)
 }
 
 fn save_impl(
@@ -71,6 +98,7 @@ fn save_impl(
     original: &[u8],
     options: &PptxSaveOptions,
     sources: &[u8],
+    report: Option<&mut Option<SaveIds>>,
 ) -> Result<Vec<u8>, String> {
     if !host.is_dirty() || options.skip_slide_rewrite {
         return PackageWriter::open(original)
@@ -158,6 +186,10 @@ fn save_impl(
     // Upstream `PptxElementXmlBuilder.nextId` is one past the max `@_id` across
     // every slide part, then incremented as new shapes are serialized.
     let mut next_id = max_id + 1;
+    let mut ids = SaveIds {
+        max_id,
+        slides: Vec::new(),
+    };
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
     for slide in &host.slides {
         let content_dirty = host.dirty_parts.contains(&slide.path);
@@ -168,8 +200,10 @@ fn save_impl(
             let (rels, map, planned, clone_sources) = pic_plans
                 .get(&slide.path)
                 .ok_or_else(|| format!("missing picture plan {}", slide.path))?;
+            let first_id = next_id;
             let rewritten =
                 rewrite_slide_with_clones(src, slide, &mut next_id, map, clone_sources)?;
+            ids.slides.push((slide.path.clone(), first_id, next_id));
             // `replace` keeps content types. Picture saves also add media and a slide rel.
             writer.replace(&slide.path, rewritten.into_bytes());
             let rels_out = layout_rels.get(&slide.path).unwrap_or(rels);
@@ -196,7 +230,82 @@ fn save_impl(
             );
         }
     }
-    writer.finish().map_err(|e| e.to_string())
+    let bytes = writer.finish().map_err(|e| e.to_string())?;
+    if let Some(report) = report {
+        *report = Some(ids);
+    }
+    Ok(bytes)
+}
+
+/// True when saving `slide` leaves its relationships and every other part alone: only the slide
+/// part itself is rewritten. That is the case for the view refresh to rebuild just this slide
+/// (see [`rewrite_plain_slide`]): no layout override, no inserted picture (a new media part and
+/// relationship), and no copy of a shape of another slide (its relationships are copied across).
+pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
+    if slide.layout_target.is_some() || slide.elements.iter().any(|el| el.image_png.is_some()) {
+        return false;
+    }
+    let own = slide.origin_part();
+    slide
+        .elements
+        .iter()
+        .filter(|el| el.clone_xml)
+        .filter_map(|el| el.clone_origin.as_ref())
+        .all(|origin| own == Some(origin.part.as_str()))
+}
+
+/// The largest numeric shape id over the slide parts of `original` that `host` lists: one less
+/// than the first id a save hands to a new shape.
+pub fn original_max_shape_id(host: &PptxHost, original: &[u8]) -> Result<i64, String> {
+    let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
+    let mut max_id = 0i64;
+    for slide in &host.slides {
+        if let Some(xml) = pkg.text(&slide.path).map_err(|e| e.to_string())? {
+            max_id = max_id.max(max_numeric_id(xml)?);
+        }
+    }
+    Ok(max_id)
+}
+
+/// The text of slide part `path` in `original`.
+pub fn original_slide_text(original: &[u8], path: &str) -> Result<String, String> {
+    let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
+    pkg.text(path)
+        .map_err(|e| e.to_string())?
+        .map(str::to_owned)
+        .ok_or_else(|| format!("missing part {path}"))
+}
+
+/// The slide part [`save_pptx`] writes for a dirty `slide` with [`slide_rewrite_is_plain`]
+/// (`src_xml` is its part in `original`), without writing the package: the XML, and the next free
+/// shape id after it. `first_id` is the id the save hands to the slide's first new shape, which
+/// depends on the dirty slides before it. `Err` when the slide is not plain or cannot be written.
+pub fn rewrite_plain_slide(
+    original: &[u8],
+    slide: &EditableSlide,
+    src_xml: &str,
+    first_id: i64,
+) -> Result<(String, i64), String> {
+    if !slide_rewrite_is_plain(slide) {
+        return Err(format!("{} is not a plain slide rewrite", slide.path));
+    }
+    let clones = if slide.elements.iter().any(|el| el.clone_xml) {
+        let mut source_pkg = Package::open(original).map_err(|e| e.to_string())?;
+        // Same-slide copies only: nothing is added to the relationships.
+        let mut rels = IndexMap::new();
+        let (clones, added) = CloneSources::prepare(slide, &mut rels, &mut |part| {
+            clones::load_part(&mut source_pkg, part)
+        })?;
+        if added {
+            return Err(format!("{} copies relationships", slide.path));
+        }
+        clones
+    } else {
+        CloneSources::default()
+    };
+    let mut next_id = first_id;
+    let xml = rewrite_slide_with_clones(src_xml, slide, &mut next_id, &HashMap::new(), &clones)?;
+    Ok((xml, next_id))
 }
 
 /// Next layout override for `slide_index`.

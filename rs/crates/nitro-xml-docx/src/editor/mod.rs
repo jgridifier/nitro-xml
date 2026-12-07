@@ -161,8 +161,22 @@ impl DocxEditor {
     pub fn dispatch_command(&mut self, id: &str, args: &Value) -> Result<(), EditError> {
         let block = self.print.caret.block_index;
         let run = self.caret_run;
-        self.commands
-            .dispatch(id, args, &mut self.print, &mut self.session, block, run)
+        // Typing and deleting inside one paragraph change that paragraph only: the undo snapshot
+        // then reads that block instead of comparing the whole document.
+        let local = match id {
+            "insertText" | "deleteText" => args
+                .get("blockIndex")
+                .and_then(Value::as_u64)
+                .and_then(|i| usize::try_from(i).ok())
+                .and_then(|i| self.session.host.top_level_block_of(i)),
+            _ => None,
+        };
+        self.session.host.hint_local_edit(local);
+        let result =
+            self.commands
+                .dispatch(id, args, &mut self.print, &mut self.session, block, run);
+        self.session.host.hint_local_edit(None);
+        result
     }
 
     pub fn match_shortcut(&self, event: &KeyEvent, mac: bool) -> Option<ShortcutMatch> {
@@ -243,7 +257,7 @@ fn document_model_from_host(host: &DocxHost) -> crate::body::DocumentModel {
         track_formatting: None,
         track_moves: None,
         media_part_names: Vec::new(),
-        source_document_xml: Some(host.source_document_xml.clone()),
+        source_document_xml: Some(host.source_document_xml.to_string()),
     }
 }
 

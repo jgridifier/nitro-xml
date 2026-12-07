@@ -3,7 +3,7 @@
  * PowerPoint Slide Show transitions and build animations on the built pptx-full demo (Chromium).
  * Run: node tests/interaction/pptx-slideshow-anim.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  *
- * Catches: a file's transition not played (no WAAPI animation on the two stacked layers, or a layer left
+ * Catches: a build step waited on through a transient animation (a repaint mid-step or a slow runner made the next key finish the step instead of playing the next one, so the slide never advanced); a file's transition not played (no WAAPI animation on the two stacked layers, or a layer left
  * over afterwards); build steps firing in the wrong order or skipping ahead to the next slide; Left not
  * undoing one build; a previous slide not shown in its finished state; advance-after not advancing;
  * prefers-reduced-motion still sliding; an unsupported transition failing silently; B not blanking;
@@ -103,29 +103,26 @@ try {
 
 	// Build 1: fade in spid 3. A WAAPI animation exists on the shape, finishes, and the slide has not changed.
 	await press(page, 'ArrowRight');
-	await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.getAnimations().some((a) => a.effect.target.closest('[data-element-id]')), null, { timeout: T });
-	await waitIdle(page);
+	await waitEvent(page, 'build', 1);
+	check((await events(page, 'build'))[0].animations > 0, 'click 1 played no animation on its shape');
 	check((await vis(page, '3')) === 'visible', 'click 1 did not show TextBox 2');
 	check((await vis(page, '4')) === 'hidden', 'click 1 also showed Rectangle 3 (steps out of order)');
 	check((await counter(page)).startsWith('Slide 1 of'), `click 1 left slide 1 (${await counter(page)})`);
 	// Build 2: fly in spid 4.
 	await press(page, 'Space');
-	await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.getAnimations().length > 0, null, { timeout: T });
-	await waitIdle(page);
+	await waitEvent(page, 'build', 2);
 	check((await vis(page, '4')) === 'visible', 'click 2 did not fly in Rectangle 3');
 	await shot(page, 'slide1-builds-2.png');
 	// Back: undo build 2 only.
 	await press(page, 'ArrowLeft');
-	await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.getAnimations().length === 0, null, { timeout: T });
+	await waitEvent(page, 'build', 3);
 	check((await vis(page, '4')) === 'hidden' && (await vis(page, '3')) === 'visible', 'Left did not undo exactly one build');
 	check((await counter(page)).startsWith('Slide 1 of'), 'Left on a build left slide 1');
 	// Forward again, then build 3 (fade out spid 3).
 	await press(page, 'ArrowRight');
-	await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.getAnimations().length > 0, null, { timeout: T });
-	await waitIdle(page);
+	await waitEvent(page, 'build', 4);
 	await press(page, 'ArrowRight');
-	await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.getAnimations().length > 0, null, { timeout: T });
-	await waitIdle(page);
+	await waitEvent(page, 'build', 5);
 	check((await vis(page, '3')) === 'hidden' && (await vis(page, '4')) === 'visible', 'click 3 did not exit TextBox 2');
 	check((await counter(page)).startsWith('Slide 1 of'), 'build clicks left slide 1');
 

@@ -375,12 +375,21 @@ function advance(el, show, click) {
   }
   if (fx && fx.hasNext()) {
     const done = fx.next();
+    const step = { index: fx.index, animations: fx.played };
     sync(show);
-    void done.then(() => sync(show));
+    void done.then(() => {
+      sync(show);
+      built(el, show, fx, step);
+    });
     return;
   }
   if (click && show.cur && show.cur.transition && show.cur.transition.advClick === false) return;
   go(el, show, show.at + 1);
+}
+
+/** A build step settled (played to its end or undone): the state a script can wait on instead of a transient animation. */
+function built(el, show, fx, step) {
+  if (shows.get(el) === show && show.fx === fx) emit(el, "build", show.at, { index: step.index, count: fx.count, animations: step.animations });
 }
 
 /** Back: undo the last build step, else the previous slide in its finished state. */
@@ -391,6 +400,7 @@ function retreat(el, show) {
   if (fx && fx.index > 0) {
     fx.back();
     sync(show);
+    built(el, show, fx, { index: fx.index, animations: 0 });
     return;
   }
   go(el, show, show.at - 1, { back: true, end: true });

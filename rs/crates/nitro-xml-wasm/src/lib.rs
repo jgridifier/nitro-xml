@@ -21,6 +21,7 @@ mod chrome;
 mod docx;
 mod docx_comments;
 mod docx_edit;
+mod docx_refresh;
 mod docx_review;
 mod edit;
 mod edit_spec;

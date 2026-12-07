@@ -99,5 +99,8 @@ export async function prep(fonts, fontSource) {
 
 /** Load fonts from an open-message in the worker context. */
 export async function wof(msg) {
+  // Host limits arrive as a `{limits}` entry in the fonts array (see load-url.js).
+  const lim = msg.fonts?.find((f) => f && f.limits);
+  if (lim) (await (await import("../bootstrap.js")).initCore()).glue.setLimits(JSON.stringify(lim.limits));
   if (msg.fonts?.length) await lfw(msg.fonts);
 }

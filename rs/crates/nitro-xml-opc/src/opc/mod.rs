@@ -9,6 +9,7 @@ pub mod cancel;
 mod content_types;
 mod error;
 mod format;
+pub mod limits;
 mod package;
 pub mod rel_types;
 mod relationships;

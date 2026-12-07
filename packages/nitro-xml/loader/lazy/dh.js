@@ -60,6 +60,7 @@ export async function attach(el) {
       el._dirtyDoc = el.document;
       el._eA = null;
       await el._dT.rebase(true);
+      await el._dirtyFrame?.();
       el._dy = false;
       if (el._nxRepairNeedsSave) el._dT.force();
     }

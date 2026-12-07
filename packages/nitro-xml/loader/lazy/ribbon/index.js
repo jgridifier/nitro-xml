@@ -1342,6 +1342,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       root.toggleAttribute("data-dirty", d);
       setState(d ? "Unsaved changes" : state === "saved" ? "Saved" : "No changes", d ? "dirty" : "clean");
     }, null, (e) => o.el._emitError(e));
+    // A document opened into this element by any path (loadBuffer, a URL) starts clean: the frame's baseline is the new document's.
+    o.el._dirtyFrame = () => {
+      state = "";
+      dirty = false;
+      root.removeAttribute("data-dirty");
+      setState("No changes", "clean");
+      return track.rebase(true);
+    };
     o.el.addEventListener("nitro-save", (e) => {
       state = "saved";
       track.saved(e.detail);
@@ -1488,6 +1496,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       notes && notes.destroy();
       pz && pz.destroy();
       removeEventListener("beforeunload", warn);
+      o.el._dirtyFrame = null;
       document.removeEventListener("keydown", onRibbonEscape, true);
       document.removeEventListener("pointerdown", onRibbonPointer);
       root._ctrlFCleanup && root._ctrlFCleanup();

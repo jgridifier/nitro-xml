@@ -195,38 +195,89 @@ const FORMATS = {
 	},
 };
 
+/** Leave the open document edited (dirty), by typing as a user would. */
+const EDIT = {
+	xlsx: async (page) => {
+		const p = await xlsxCell(page, 1, 2);
+		await page.mouse.click(p.x, p.y);
+		await page.keyboard.type(TYPED);
+		await page.keyboard.press('Enter');
+		await typedLanded(page, 'xlsx');
+	},
+	docx: async (page) => {
+		const p = await page.evaluate(() => {
+			const l = [...document.querySelector('nitro-docx').shadowRoot.querySelectorAll('.dve-print-line')].find((n) => (n.textContent || '').includes('This sample'));
+			const r = l.getBoundingClientRect();
+			return { x: r.x + Math.min(120, r.width / 2), y: r.y + r.height / 2 };
+		});
+		await page.mouse.click(p.x, p.y);
+		await pollUntil(page, () => !!document.querySelector('nitro-docx').shadowRoot.activeElement, null, Boolean, { label: 'docx input focus', timeout: 15_000 });
+		await page.keyboard.type(TYPED);
+		await typedLanded(page, 'docx');
+	},
+	pptx: async (page) => {
+		const p = await page.evaluate(() => {
+			for (const s of document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para span')) {
+				if (s.firstChild && s.firstChild.data && s.firstChild.data.startsWith('Nitro')) {
+					const rng = document.createRange();
+					rng.setStart(s.firstChild, 0);
+					rng.setEnd(s.firstChild, 3);
+					const b = rng.getBoundingClientRect();
+					return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+				}
+			}
+			return null;
+		});
+		await page.mouse.dblclick(p.x, p.y);
+		await pollUntil(page, () => !!document.querySelector('nitro-pptx').shadowRoot.activeElement, null, Boolean, { label: 'pptx input focus', timeout: 15_000 });
+		await page.keyboard.press('End');
+		await page.keyboard.type(TYPED);
+		await typedLanded(page, 'pptx');
+	},
+};
+const OTHER = { xlsx: 'fixtures/generated/xlsx/cells_100k.xlsx', docx: 'demo/samples/notes.docx', pptx: 'demo/samples/deck.pptx' };
+
 /**
- * Catches: the tracker's in-flight edit-pos rejected "document disposed" and surfaced as a nitro-error when a new workbook replaced the old (xlsx.find-replace.large-sheet-stays-responsive).
- * A document replaced while the tracker's `edit-pos` query is in flight: the old handle is disposed and rejects the
- * query with "document disposed". That is a stale request, so nothing may reach `nitro-error`, and the new document reads clean.
- * The query is held unanswered (the worker never sees it) so the race is deterministic, not a timing window.
+ * Catches: a document opened with loadBuffer into an element whose earlier document was edited reading "Unsaved changes" (the ribbon's tracker kept the old document's baseline), and the
+ * tracker's in-flight edit-pos rejected "document disposed" as a nitro-error when the new workbook replaced the old (xlsx.find-replace.large-sheet-stays-responsive).
+ * Edit, then replace the document by loadBuffer (the host API path, not the demo's Open button): the new document reads clean on the element and
+ * the frame, and nothing reaches `nitro-error`. For xlsx the tracker's `edit-pos` query is held unanswered (the worker never sees it) while the old handle is disposed,
+ * so the race is deterministic, not a timing window.
  */
-async function reopenWhileQuerying(page) {
-	const bytes = readFileSync(join(HERE, '../../fixtures/generated/xlsx/cells_100k.xlsx')).toString('base64');
-	await page.evaluate(() => {
-		const el = document.querySelector('nitro-xlsx');
+const editThenReopen = (fmt) => async (page) => {
+	const tag = TAGS[fmt];
+	await page.evaluate((t) => {
 		window.__errs = [];
-		el.addEventListener('nitro-error', (e) => window.__errs.push(`${e.detail.code}: ${e.detail.message}`));
-		const w = (window.__heldWorker = el._d._worker);
-		window.__held = 0;
-		w.postMessage = function (m, ...rest) {
-			if (m && m.type === 'edit-pos' && !window.__held) return void window.__held++;
-			return Worker.prototype.postMessage.call(this, m, ...rest);
-		};
-		for (const touch of el._dirtyTouch) touch();
-	});
-	await pollUntil(page, () => window.__held, null, (n) => n > 0, { label: 'a held edit-pos query', timeout: 15_000 });
-	await page.evaluate(async (b64) => {
+		document.querySelector(t).addEventListener('nitro-error', (e) => window.__errs.push(`${e.detail.code}: ${e.detail.message}`));
+	}, tag);
+	await EDIT[fmt](page);
+	await expectDirty(page, fmt, true, 'an edit before the reopen');
+	await stillState(page, fmt, true, 'the edit, settled in every tracker'); // every tracker has seen the edit, so each holds the old document's position
+	if (fmt === 'xlsx') {
+		await page.evaluate(() => {
+			const el = document.querySelector('nitro-xlsx');
+			window.__held = 0;
+			el._d._worker.postMessage = function (m, ...rest) {
+				if (m && m.type === 'edit-pos' && !window.__held) return void window.__held++;
+				return Worker.prototype.postMessage.call(this, m, ...rest);
+			};
+			for (const touch of el._dirtyTouch) touch();
+		});
+		await pollUntil(page, () => window.__held, null, (n) => n > 0, { label: 'a held edit-pos query', timeout: 15_000 });
+	}
+	const file = readFileSync(join(HERE, '../..', OTHER[fmt])).toString('base64');
+	await page.evaluate(async ([t, b64, name]) => {
 		const bin = atob(b64);
 		const u8 = new Uint8Array(bin.length);
 		for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-		await document.querySelector('nitro-xlsx').loadBuffer(u8.buffer, 'cells_100k.xlsx');
-	}, bytes);
-	await pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-c'), null, Boolean, { label: 'the reopened workbook', timeout: 60_000 });
-	await stillState(page, 'xlsx', false, 'reopened workbook');
+		await document.querySelector(t).loadBuffer(u8.buffer, name);
+	}, [tag, file, `other.${fmt}`]);
+	await pollUntil(page, (t) => !!document.querySelector(t).shadowRoot.querySelector('.xg-c, .dve-print-line, [aria-roledescription=slide]'), tag, Boolean, { label: 'the reopened document', timeout: 60_000 });
+	await expectDirty(page, fmt, false, 'the reopened document');
+	await stillState(page, fmt, false, 'reopened document');
 	const errs = await page.evaluate(() => window.__errs);
 	if (errs.length) throw new Error(`nitro-error after reopening: ${errs.join('; ')}`);
-}
+};
 
 export async function runDirtyStateChecks(browserNames) {
 	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
@@ -236,7 +287,7 @@ export async function runDirtyStateChecks(browserNames) {
 		for (const name of browserNames) {
 			const browser = await pw[name].launch();
 			try {
-				for (const [fmt, run] of Object.entries({ ...FORMATS, 'xlsx-reopen': reopenWhileQuerying })) {
+				for (const [fmt, run] of Object.entries({ ...FORMATS, 'xlsx-reopen': editThenReopen('xlsx'), 'docx-reopen': editThenReopen('docx'), 'pptx-reopen': editThenReopen('pptx') })) {
 					if (process.env.DIRTY_ONLY && process.env.DIRTY_ONLY !== fmt) continue;
 					const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
 					await context.addInitScript(() => {

@@ -6,6 +6,9 @@
  * Catches: pasting `hello\nworld` into a docx recording 3 undo steps (insert
  * "hello", splitParagraph, insert "world") instead of one, so one Ctrl+Z
  * removes only "world" instead of the whole paste.
+ *
+ * Also: a ~5,000 character, 50 line paste lands in under 1 s and undoes as one step (the loader
+ * once sent one editor key, with a re-layout and repaint, per character).
  */
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -52,7 +55,18 @@ try {
 		const e = document.querySelector('nitro-docx');
 		return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('.dve-print-line');
 	}, null, { timeout: 60_000 });
-	await page.waitForTimeout(500);
+
+	// Bounded poll on a synchronous page predicate (never a sleep as the synchronisation): the paste and
+	// the undo are queued behind one editor key per character, so their landing time depends on the machine.
+	const until = async (pred, arg, what) => {
+		const end = Date.now() + 20_000;
+		while (Date.now() < end) {
+			if (await page.evaluate(pred, arg)) return true;
+			await page.waitForTimeout(25);
+		}
+		failures.push(`timed out waiting for ${what}`);
+		return false;
+	};
 
 	const shot = async (name) => {
 		if (!SHOTS) return;
@@ -76,12 +90,13 @@ try {
 	});
 	if (!point) throw new Error('no text target');
 	await page.mouse.click(point.x, point.y);
-	await page.waitForTimeout(350);
+	// The input proxy takes focus once the click reaches the editor.
+	await until(() => !!document.querySelector('nitro-docx').shadowRoot.activeElement, null, 'the editor input to take focus');
 
 	// Paste undo: one Ctrl+Z removes the whole two-paragraph paste.
 	await page.evaluate(() => navigator.clipboard.writeText('hello\nworld'));
 	await page.keyboard.press('Control+v');
-	await page.waitForTimeout(400);
+	await until(() => (document.querySelector('nitro-docx').shadowRoot.textContent || '').includes('world'), null, 'the pasted text to land');
 	await shot('after-paste.png');
 	let xml = await docXml();
 	check(xml.includes('hello') && xml.includes('world'), 'paste of two paragraphs did not land in the document');
@@ -91,11 +106,41 @@ try {
 		'paste did not split into two paragraphs',
 	);
 	await page.keyboard.press('Control+z');
-	await page.waitForTimeout(400);
+	await until(() => !(document.querySelector('nitro-docx').shadowRoot.textContent || '').includes('world'), null, 'the undo to remove the paste');
 	await shot('after-paste-undo.png');
 	xml = await docXml();
 	check(!xml.includes('hello') && !xml.includes('world'), 'Ctrl+Z after pasting two paragraphs did not remove the whole paste');
 	check(xml.includes('This sample document'), 'Ctrl+Z after pasting removed the original paragraph text');
+
+	// Big paste: one engine command, not one key per character.
+	await page.mouse.click(point.x, point.y);
+	await page.waitForTimeout(350);
+	const lines = Array.from({ length: 50 }, (_, i) => `LINE${String(i + 1).padStart(2, '0')} ` + 'abcdefghij'.repeat(9));
+	const big = lines.join('\n');
+	await page.evaluate((t) => navigator.clipboard.writeText(t), big);
+	const t0 = Date.now();
+	await page.keyboard.press('Control+v');
+	await page.waitForFunction(() => {
+		const e = document.querySelector('nitro-docx');
+		return !!e && e.shadowRoot.textContent.includes('LINE50');
+	}, null, { timeout: 30_000 });
+	const ms = Date.now() - t0;
+	console.log(`docx paste of ${big.length} chars over ${lines.length} lines: paste->paint ${ms} ms`);
+	check(ms < 1000, `a ${big.length} character paste took ${ms} ms (limit 1000)`);
+	xml = await docXml();
+	check(lines.every((l) => xml.includes(l)), 'the big paste did not land in the document');
+	check(
+		lines.every((l) => parasWith(xml, l) === 1),
+		'the big paste did not land as one paragraph per line',
+	);
+	await page.keyboard.press('Control+z');
+	await page.waitForFunction(() => {
+		const e = document.querySelector('nitro-docx');
+		return !!e && !e.shadowRoot.textContent.includes('LINE01');
+	}, null, { timeout: 30_000 });
+	xml = await docXml();
+	check(!xml.includes('LINE01') && !xml.includes('LINE50'), 'Ctrl+Z after the big paste did not remove all of it');
+	check(xml.includes('This sample document'), 'Ctrl+Z after the big paste removed the original text');
 } finally {
 	await browser.close();
 	server.close();

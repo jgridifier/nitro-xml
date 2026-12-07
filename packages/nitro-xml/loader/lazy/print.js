@@ -221,8 +221,8 @@ async function xlsx(el, undo, note) {
 
 /** Tear the print state down (idempotent). */
 export function release(el) {
-  const p = el._nxp;
-  el._nxp = null;
+  const p = el._nxPrint;
+  el._nxPrint = null;
   if (p) for (const u of p.undo.reverse()) u();
 }
 
@@ -241,7 +241,7 @@ export async function prepare(el) {
   try {
     const { target, pages } = await (f === "docx" ? docx(el, undo) : f === "pptx" ? pptx(el, undo, note) : xlsx(el, undo, note));
     isolate(target, undo);
-    el._nxp = { undo, pages };
+    el._nxPrint = { undo, pages };
     el.dispatchEvent(new CustomEvent("nitro-print-ready", { detail: { pages, notes }, bubbles: true, composed: true }));
     return { pages, notes };
   } catch (e) {
@@ -256,7 +256,13 @@ export async function whenPrintReady(el) {
 }
 
 /** Open the browser's print dialog on the print layout; resolves when the dialog closes. */
-export async function print(el, hint) {
+export function print(el, hint) {
+  // One dialog at a time: Ctrl+P reaches both this module's key listener and the editor's shortcut table, and a second
+  // `prepare` would tear down the layout the first dialog is showing.
+  return (el._nxPrintRun ||= run(el, hint).finally(() => (el._nxPrintRun = null)));
+}
+
+async function run(el, hint) {
   await prepare(el);
   const closed = new Promise((r) => addEventListener("afterprint", r, { once: true }));
   let banner = null;
@@ -284,13 +290,13 @@ export async function command(el, id) {
   return {};
 }
 
-/** Ctrl/Cmd+P in a read-only viewer (the editor's shortcut table is locked to editable ones) prints this layout. */
+/** Ctrl/Cmd+P prints this layout, in editors as well as read-only viewers (the browser's own print would print the chrome). */
 export function attach(el) {
-  if (el._nxpKey) return;
-  el._nxpKey = (e) => {
-    if (el._readonly === false || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "p") return;
+  if (el._nxPrintKey) return;
+  el._nxPrintKey = (e) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "p") return;
     e.preventDefault();
     print(el).catch((x) => el._emitError(x));
   };
-  el.addEventListener("keydown", el._nxpKey);
+  el.addEventListener("keydown", el._nxPrintKey);
 }

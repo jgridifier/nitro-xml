@@ -3,6 +3,7 @@
 // so there is no browser-free path: this drives a Chromium page the caller already launched. It serves the
 // `nitro-xml` loader and wasm to a fresh page from a loopback HTTP server, opens the bytes, waits for the viewer's
 // explicit "print ready" state, and calls `page.pdf()`. No dependency: the browser is typed structurally.
+import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -95,11 +96,11 @@ const PAGE = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0}</s
 window.__nitroPdf = async (tag) => {
   const fail = (code, message) => ({ ok: false, code, message });
   try {
-    const L = await import("/nitro-xml/loader/index.js");
-    const { errorCode } = await import("/nitro-xml/loader/lazy/load-url.js");
+    const L = await import("./nitro-xml/loader/index.js");
+    const { errorCode } = await import("./nitro-xml/loader/lazy/load-url.js");
     await L.initCore({ fontSource: false });
     L["defineNitro" + tag[0].toUpperCase() + tag.slice(1)]();
-    const buf = await (await fetch("/doc")).arrayBuffer();
+    const buf = await (await fetch("./doc")).arrayBuffer();
     const el = document.createElement("nitro-" + tag);
     el.setAttribute("readonly", "");
     el.style.cssText = "display:block;width:100vw;height:100vh";
@@ -116,13 +117,19 @@ window.__nitroPdf = async (tag) => {
 };
 </script>`;
 
+// Every path lives under a per-conversion secret (`/<token>/...`), so another local process or user that finds the
+// port cannot read the document: anything else is a 404.
 function serve(root: string, doc: Uint8Array): Promise<{ server: Server; url: string }> {
+  const token = randomBytes(32).toString("base64url");
+  const prefix = `/${token}`;
   const server = createServer((req, res) => {
-    const path = new URL(req.url ?? "/", "http://localhost").pathname;
+    const full = new URL(req.url ?? "/", "http://localhost").pathname;
+    const path = full === prefix || full.startsWith(`${prefix}/`) ? full.slice(prefix.length) || "/" : null;
     const send = (status: number, type: string, body: string | Uint8Array) => {
       res.writeHead(status, { "content-type": type, "cache-control": "no-store" });
       res.end(body);
     };
+    if (path === null) return send(404, "text/plain", "not found");
     if (req.method !== "GET") return send(405, "text/plain", "method not allowed");
     if (path === "/") return send(200, "text/html", PAGE);
     if (path === "/doc") return send(200, "application/octet-stream", doc);
@@ -135,7 +142,7 @@ function serve(root: string, doc: Uint8Array): Promise<{ server: Server; url: st
   });
   return new Promise((ok, no) => {
     server.once("error", no);
-    server.listen(0, "127.0.0.1", () => ok({ server, url: `http://127.0.0.1:${(server.address() as { port: number }).port}/` }));
+    server.listen(0, "127.0.0.1", () => ok({ server, url: `http://127.0.0.1:${(server.address() as { port: number }).port}${prefix}/` }));
   });
 }
 

@@ -247,6 +247,26 @@ try {
 		'xl/worksheets/sheet1.xml': '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>',
 	})]), 'print_empty');
 	await refusal('refusal: a print area made of several ranges', readFileSync(join(ROOT, 'fixtures/generated/xlsx/structure_first_edit.xlsx')), 'print_area_unsupported');
+	// The conversion server is private to the conversion: the document is only reachable under its secret path.
+	{
+		let probe = null;
+		const watched = {
+			newPage: async () => {
+				const page = await browser.newPage();
+				const goto = page.goto.bind(page);
+				page.goto = async (url, o) => {
+					const origin = new URL(url).origin;
+					const get = async (path) => (await fetch(origin + path)).status;
+					probe = { bare: [await get('/doc'), await get('/'), await get('/nitro-xml/index.js')], token: await get(`${new URL(url).pathname}doc`), wrongToken: await get('/AAAA/doc') };
+					return goto(url, o);
+				};
+				return page;
+			},
+		};
+		await toPdf(docx, { ...opts, browser: watched });
+		check('toPdf: /doc, / and the loader are 404 without the per-conversion token', !!probe && probe.bare.every((c) => c === 404) && probe.wrongToken === 404, JSON.stringify(probe));
+		check('toPdf: the document is served under the token', probe?.token === 200, JSON.stringify(probe));
+	}
 	await refusal('refusal: timeout', docx, 'timeout', { timeoutMs: 1 });
 } finally {
 	server.close();

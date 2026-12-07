@@ -85,6 +85,12 @@ orientation and paper size (letter, A4, legal; others fall back to letter), marg
 (default off), paginated down then over. Not printed: any chrome, docx comments, pptx hidden slides and notes, xlsx
 fit-to-page scaling, header/footer text, print titles, manual page breaks, cell comments.
 
+Security: the conversion server binds 127.0.0.1 on an ephemeral port and serves nothing outside a per-conversion secret
+path (`/<32 random bytes, base64url>/...`: the page, the document and the loader files). Any other path, including `/doc`
+without the token, is a 404, so another local process or user that finds the port cannot read the document. The server is
+closed (and its connections dropped) when the conversion ends, however it ends. The browser still has to reach 127.0.0.1
+on the machine running Node; the token is not a substitute for not sharing that browser with untrusted pages.
+
 Every failure rejects with `PdfConvertError` (`code`, never a partial PDF): `bad_argument`, `unsupported_format`,
 `over_limit`, `corrupt`, `password_protected`, `timeout`, `nitro_xml_missing`, `browser_error`, `print_failed`, or the
 viewer's `print_empty`, `print_too_large` (over 2000 pages), `print_area_unsupported` (multi-range print area),

@@ -5,6 +5,7 @@
 pub mod find;
 pub mod host;
 pub mod painter;
+pub mod paste;
 pub mod picture;
 pub mod shapes;
 pub mod slides;
@@ -13,6 +14,7 @@ pub mod text;
 
 pub use host::PptxHost;
 pub use painter::register_painter_commands;
+pub use paste::register_paste_commands;
 pub use shapes::register_shape_commands;
 pub use slides::{register_notes_command, register_slide_commands};
 pub use table::register_table_commands;

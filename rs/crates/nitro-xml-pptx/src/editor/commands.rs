@@ -176,6 +176,7 @@ impl PptxCommandSurface {
         register_shape_commands(&mut registry);
         crate::edit::register_notes_command(&mut registry);
         register_text_commands(&mut registry);
+        crate::edit::register_paste_commands(&mut registry);
         crate::edit::register_painter_commands(&mut registry);
         register_editor_commands(&mut registry);
         register_table_commands(&mut registry);
@@ -1235,6 +1236,10 @@ fn kind_for_op(id: &str) -> ChangeKind {
 
 /// Fill slideIndex / elementId from selection when the API caller omitted them.
 fn merge_selection_args(id: &str, args: &Value, selection: &SelectionState) -> Value {
+    // Paste names its target itself: a missing one is refused, not filled from the selection.
+    if id == "pasteText" {
+        return args.clone();
+    }
     let mut map = match args {
         Value::Object(m) => m.clone(),
         _ => serde_json::Map::new(),

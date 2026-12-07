@@ -152,10 +152,16 @@ pub struct TextSegmentSnap {
     pub is_paragraph_break: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_line_break: bool,
+    /// Where this segment's run formatting lives in the package as first opened: the slide part's
+    /// `a:p` index and the index of the content run (`a:r`, `a:fld`, `a:br`) inside it. Paste
+    /// sets it so a run split across paragraphs keeps its own `a:rPr`; `None` means "the run at
+    /// the same position" (the save-time default). Omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<(usize, usize)>,
 }
 
 impl TextSegmentSnap {
-    fn from_style(text: impl Into<String>, style: Option<&TextStyleSnap>) -> Self {
+    pub(super) fn from_style(text: impl Into<String>, style: Option<&TextStyleSnap>) -> Self {
         let style = style.cloned().unwrap_or_default();
         Self {
             text: text.into(),
@@ -269,6 +275,7 @@ fn remap_paragraph(
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
             line_spacing_pct: first.line_spacing_pct,
+            src: first.src,
             ..TextSegmentSnap::default()
         }];
     }
@@ -292,6 +299,7 @@ fn remap_paragraph(
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
             line_spacing_pct: first.line_spacing_pct,
+            src: first.src,
             ..TextSegmentSnap::default()
         }];
     }
@@ -345,6 +353,7 @@ fn remap_paragraph(
                 } else {
                     None
                 },
+                src: orig_seg.src,
                 ..TextSegmentSnap::default()
             });
         }
@@ -369,6 +378,7 @@ fn remap_paragraph(
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
             line_spacing_pct: first.line_spacing_pct,
+            src: first.src,
             ..TextSegmentSnap::default()
         });
     }

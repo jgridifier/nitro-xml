@@ -394,11 +394,7 @@ export function attach(el) {
   const pasteText = (text) =>
     enqueue(async () => {
       if (isXlsx) {
-        if (editingCell()) {
-          for (const k of keysOf(text.replace(/\r?\n[\s\S]*$/, ""))) await key(k);
-          el._tick();
-          return;
-        }
+        if (editingCell()) return pasteCellEdit(text);
         const { rg, sheet } = await sel();
         if (!rg) return;
         // The clipboard still holds our own copy: paste its formulas (relative references shift
@@ -411,9 +407,43 @@ export function attach(el) {
         return;
       }
       if (el.localName === "nitro-docx") return pasteDocx(text);
-      for (const k of keysOf(text)) await key(k);
-      el._tick();
+      return pastePptx(text);
     });
+  /** Control characters the engine dropped from a paste are said so, never silently. */
+  const warnRemoved = (r) => {
+    const n = (r && r.removedControlChars) || 0;
+    if (n > 0) el.dispatchEvent(new CustomEvent("warning", { detail: { code: "paste_control_chars_removed", removedControlChars: n, message: `${n} control character(s) were removed from the pasted text` }, bubbles: true, composed: true }));
+  };
+  /** A refused paste is an answer, not a crash: report it without taking the viewer down. */
+  const pasteFail = (err) => (err && /^paste_/.test(err.code) ? el._emitError(err) : el._fail ? el._fail(err) : el._emitError(err));
+  /** Send one paste op, then apply the reply the way a handled key's is (chrome patch, repaint). */
+  const pasteOp = async (op, arg) => {
+    el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
+    let r;
+    try {
+      r = await el.shellAction(op, JSON.stringify(arg));
+    } catch (err) {
+      return void pasteFail(err);
+    }
+    if (el._ch) applyChromePatch(el._ch, r);
+    warnRemoved(r);
+    return r;
+  };
+  /** PowerPoint: the text replaces the selection (or goes in at the caret) as ONE engine command, in order with the keys typed before it. */
+  const pastePptx = (text) => {
+    const run = async () => {
+      const r = await pasteOp("pptx-paste", { text, at: (el._nxPptxAt && el._nxPptxAt()) || null });
+      if (r && el._nxPptxAfterPaste) el._nxPptxAfterPaste(r.k);
+      el._tick();
+    };
+    const keys = el._nxPptxKeys;
+    return keys ? keys.order(run) : el._nxPptxOrder ? el._nxPptxOrder(run) : run();
+  };
+  /** Excel: a paste into a cell in edit mode inserts the whole text at the caret in one operation; its line breaks stay in the cell. */
+  const pasteCellEdit = async (text) => {
+    await pasteOp("xlsx-edit-paste", { text });
+    el._tick();
+  };
   /** Word: the whole text replaces the selection as ONE engine command (one undo step, one repaint). */
   const pasteDocx = async (text) => {
     el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
@@ -421,8 +451,7 @@ export function attach(el) {
     const r = await el.shellAction("docx-paste", JSON.stringify({ text, sel: (s && s.selection) || null }));
     if (el._ch) applyChromePatch(el._ch, r);
     // Word maps VT to a line break and FF to a page break; other control characters are dropped, and said so.
-    const n = (r && r.removedControlChars) || 0;
-    if (n > 0) el.dispatchEvent(new CustomEvent("warning", { detail: { code: "paste_control_chars_removed", removedControlChars: n, message: `${n} control character(s) were removed from the pasted text` }, bubbles: true, composed: true }));
+    warnRemoved(r);
     if (el._nxAfterPaste) el._nxAfterPaste(r && r.k);
     el._tick();
   };

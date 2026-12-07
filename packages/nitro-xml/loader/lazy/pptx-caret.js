@@ -886,6 +886,22 @@ export function attach(el) {
       keyChain = run.catch(() => {});
       return run;
     };
+    // A paste (input-proxy.js) runs behind the keys typed before it, in the same chain.
+    el._nxPptxOrder = (fn) => {
+      const run = keyChain.then(fn);
+      keyChain = run.catch(() => {});
+      return run;
+    };
+  };
+
+  /** Where a paste goes: "shape:from:to" over a text selection, else "shape:offset" at the caret. */
+  el._nxPptxAt = () => selArg() || (caret ? `${caret.shapeId}:${caret.offset}` : null);
+  /** A paste landed: drop the selection and put the caret after the pasted text. */
+  el._nxPptxAfterPaste = (k) => {
+    preReplaceState = null;
+    anchor = null; anchorK = null; el._nxPptxSel = null;
+    drawHighlights();
+    if (k) setFromK(k);
   };
 
   listen(v, "keydown", (e) => {
@@ -1092,5 +1108,6 @@ export function attach(el) {
     st.remove(); bar.remove(); hl.remove();
     el.shellAction = originalAction;
     el._nxpc = 0; el._nxPptxSel = null; el._nxPptxSelectRange = null; el._nxPptxInserted = null;
+    el._nxPptxAt = el._nxPptxAfterPaste = el._nxPptxOrder = null;
   };
 }

@@ -320,6 +320,12 @@ pub struct EditableElement {
     /// and are rewritten from their source `p:pic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_png: Option<Vec<u8>>,
+    /// For each paragraph of `text_segments`, the index of the `a:p` in the opened package whose
+    /// `a:pPr` it keeps. Paste sets it so a paragraph it adds inherits the paragraph at the
+    /// caret, wherever that sits in the body. Empty means "the paragraph at the same position"
+    /// (also used when the count no longer matches). Omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub para_src: Vec<usize>,
 }
 
 /// Layout placeholder a fresh element materializes on save (#528).
@@ -375,6 +381,7 @@ impl EditableElement {
             table: None,
             table_authored: false,
             image_png: None,
+            para_src: Vec::new(),
         }
     }
 
@@ -658,6 +665,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
         image_png: None,
+        para_src: Vec::new(),
     }
 }
 
@@ -834,6 +842,15 @@ impl PptxHost {
             shapes::remap_text_to_segments(text, &el.text_segments, el.text_style.as_ref());
         el.text = Some(text.to_owned());
         el.text_segments = segments;
+        // Typing that adds or removes a paragraph no longer lines up with the paste bookkeeping.
+        let paragraphs = 1 + el
+            .text_segments
+            .iter()
+            .filter(|s| s.is_paragraph_break || (s.text == "\n" && !s.is_line_break))
+            .count();
+        if el.para_src.len() != paragraphs {
+            el.para_src.clear();
+        }
         self.touch(slide_index)
     }
 

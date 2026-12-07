@@ -67,6 +67,16 @@ export function patch(WorkerDocument) {
   // after soft-share. Installed before take-frame so `er` cannot race the wrap.
   const origOnMessage = WorkerDocument.prototype._onMessage;
   WorkerDocument.prototype._onMessage = function (msg) {
+    if (msg && msg.type === "calc") {
+      // A commit is waiting on the calculation engine: "Calculating (n%)" in the status bar.
+      const root = this._root && this._root.getRootNode && this._root.getRootNode();
+      const span = root && root.querySelector && root.querySelector("[data-calc]");
+      if (span) {
+        span.hidden = msg.p < 0;
+        span.textContent = msg.p < 0 ? "" : `Calculating (${msg.p}%)`;
+      }
+      return;
+    }
     if (msg && msg.type === "er") {
       if (this._eR) {
         this._eR();

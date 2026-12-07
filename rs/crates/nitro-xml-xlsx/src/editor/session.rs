@@ -9,6 +9,7 @@ use nitro_xml_opc::edit::{
 };
 use serde_json::Value;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use crate::address::{format_address, format_range};
 use crate::edit::painter::{self, FormatClip};
@@ -32,7 +33,7 @@ use super::commands::{
 };
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
-use super::session_calc::{needs_open_calc, SessionCalculator, StepMode};
+use super::session_calc::{needs_open_calc, SessionCalculator, StepMode, WarmProgress};
 
 /// Format Painter button: copy the selection's formatting (the painter then arms itself).
 const FORMAT_COPY_ID: &str = "home.format-painter";
@@ -116,6 +117,39 @@ impl EditorSession {
             last_border: None,
             format_clip: None,
             last_paint: None,
+        }
+    }
+
+    /// Build the calculation engine in the background, `budget` at a time, so the first edit
+    /// does not pay for it. Does nothing for a workbook without formulas (the engine is built
+    /// when an edit first needs it).
+    pub fn warm_calc(&mut self, budget: Duration) -> WarmProgress {
+        let deadline_ms = crate::clock::now_ms() + budget.as_secs_f64() * 1000.0;
+        if self.calculator.is_none() {
+            let has_formulas = self
+                .session
+                .host
+                .sheets
+                .iter()
+                .any(|sheet| sheet.cells.iter().any(|cell| cell.formula.is_some()));
+            if !has_formulas {
+                return WarmProgress::Ready;
+            }
+            self.calculator = Some(Box::new(Mutex::new(SessionCalculator::begin(
+                &self.session.host,
+            ))));
+        }
+        if let Some(calc) = self.calculator.as_mut() {
+            let calc = calc.get_mut().expect("calculator lock");
+            if let WarmProgress::Working(percent) = calc.warm_step(&self.session.host, budget) {
+                // The engine is nine tenths of the work; the stale-mark table is the rest.
+                return WarmProgress::Working((u32::from(percent) * 9 / 10) as u8);
+            }
+        }
+        if self.session.host.warm_stale_table(deadline_ms) {
+            WarmProgress::Ready
+        } else {
+            WarmProgress::Working(95)
         }
     }
 
@@ -480,12 +514,28 @@ impl EditorSession {
         };
         // No engine at open: allocate only when a command first needs calculation.
         let calc = self.calculator.get_or_insert_with(|| {
-            Box::new(Mutex::new(SessionCalculator::from_host(&self.session.host)))
+            Box::new(Mutex::new(SessionCalculator::begin(&self.session.host)))
         });
+        // A build the idle ticks have not finished completes now, from the workbook as it was
+        // before this edit; only what is left of it costs the edit anything.
+        calc.get_mut()
+            .expect("calculator lock")
+            .finish_warm(&self.session.host);
+        self.session.host.finish_stale_table();
+        // Commands that rewrite formulas other than cell by cell (a cell shift, a sort, a sheet
+        // rename) leave the stale-mark table describing formulas that are gone.
+        let rewrites_formulas = !matches!(
+            kind,
+            ChangeKind::Cells | ChangeKind::Format | ChangeKind::Meta
+        );
         let registry = &self.registry;
-        self.session.run(label, kind, scopes, |host| {
+        let ran = self.session.run(label, kind, scopes, |host| {
             registry.run(id, host.as_any(), &args).map(|_| ())
-        })?;
+        });
+        if rewrites_formulas {
+            self.session.host.reset_stale_table();
+        }
+        ran?;
         if let Some(step) = self.session.history.done().last() {
             calc.get_mut().expect("calculator lock").after_step(
                 &mut self.session.host,

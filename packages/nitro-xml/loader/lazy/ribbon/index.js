@@ -135,7 +135,7 @@ ${o.format === "xlsx" && full ? `<div class="shbar" hidden><span class="vh" role
 ${
   full
     ? `<div class="sb"><span data-pos></span>${o.format === "docx" ? `<button type="button" class="wc" data-wc hidden aria-label="Word count"></button>` : ""}<span data-find></span><span data-track></span><span class="grow"></span>
-${o.format === "xlsx" ? `<span data-af-found role="status" hidden></span><span data-sel-stats hidden></span>` : ""}
+${o.format === "xlsx" ? `<span data-af-found role="status" hidden></span><span data-calc role="status" hidden></span><span data-sel-stats hidden></span>` : ""}
 ${o.format === "docx" ? `<button type="button" class="spst" data-spell-status hidden title="Spelling: next issue (F7)"></button>` : ""}
 ${o.format === "pptx" ? `<button type="button" class="nb" data-nts data-testid="status-notes" aria-pressed="false" disabled title="Show or hide the speaker notes pane">${svg("notes")}Notes</button>` : ""}
 ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><button type="button" class="ib" data-sv="normal" aria-pressed="true" aria-label="Normal view" title="Normal view">${svg("normalView")}</button><button type="button" class="ib" data-sv="sorter" aria-pressed="false" aria-label="Slide Sorter view" title="Slide Sorter view">${svg("sorter")}</button><button type="button" class="ib" data-sv="show" aria-label="Slide Show from current slide" title="Slide Show from current slide (Shift+F5)" disabled>${svg("slideShowCurrent")}</button></span><span class="vh" role="status" aria-live="polite" data-zlive></span>` : ""}

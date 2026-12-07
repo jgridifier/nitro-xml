@@ -23,6 +23,6 @@ pub use formula_bar::{formula_bar_html, FormulaBarView};
 pub use input_text::{cell_input_text, cell_inputs_block};
 pub use session::{ChromeEffect, EditorSession, ReplaceReport, FORMAT_PASTE_ID};
 pub use session_calc::{
-    formula_cells_json, CalcHint, EditorStep, SessionCalculator, ShiftAxis, StepMode,
+    formula_cells_json, CalcHint, EditorStep, SessionCalculator, ShiftAxis, StepMode, WarmProgress,
 };
 pub use stale_mark::mark_stale_class;

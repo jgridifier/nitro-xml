@@ -1133,6 +1133,15 @@ where
         &self.order
     }
 
+    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        self.map.get_mut(key)
+    }
+
+    fn reserve(&mut self, additional: usize) {
+        self.order.reserve(additional);
+        self.map.reserve(additional);
+    }
+
     fn or_default(&mut self, key: K) -> &mut V
     where
         V: Default,
@@ -1203,6 +1212,12 @@ impl AreaIndex {
         }
     }
 
+    /// Make room for `keys` more single-cell entries on `sheet`, so a table that doubles in the
+    /// middle of an incremental build does not stall it.
+    pub(crate) fn reserve_cells(&mut self, sheet: u32, keys: usize) {
+        self.cells.entry(sheet).or_default().reserve(keys);
+    }
+
     pub(crate) fn add(&mut self, area: &Area, node: u32) {
         let start = area.range.start;
         let end = area.range.end;
@@ -1242,6 +1257,66 @@ impl AreaIndex {
 
     pub(crate) fn dependents_into(&self, sheet: u32, range: &CellRange, out: &mut InsSet) {
         self.collect(sheet, range, out);
+    }
+
+    /// Undo [`Self::add`] for the same area and node. Entries keep their relative order, and a
+    /// bucket left empty stays in place (lookups of an empty bucket find nothing).
+    pub(crate) fn remove(&mut self, area: &Area, node: u32) {
+        let start = area.range.start;
+        let end = area.range.end;
+        let width = end.col - start.col + 1;
+        let drop_node = |list: &mut Vec<u32>| {
+            if let Some(at) = list.iter().position(|id| *id == node) {
+                list.remove(at);
+            }
+        };
+        let drop_entry = |list: &mut Vec<IxEntry>| {
+            if let Some(at) = list
+                .iter()
+                .position(|e| e.node == node && e.range == area.range)
+            {
+                list.remove(at);
+            }
+        };
+        if start.row == end.row && width <= BUCKET_WIDTH {
+            if let Some(cells) = self.cells.get_mut(&area.sheet) {
+                for col in start.col..=end.col {
+                    if let Some(list) = cells.get_mut(&cell_key(start.row, col)) {
+                        drop_node(list);
+                    }
+                }
+            }
+            return;
+        }
+        if width > BUCKET_WIDTH {
+            if let Some(list) = self.wide.get_mut(&area.sheet) {
+                drop_entry(list);
+            }
+            return;
+        }
+        let first = start.row >> CHUNK_SHIFT;
+        let last = end.row >> CHUNK_SHIFT;
+        if last - first + 1 > CHUNKS {
+            if let Some(cols) = self.tall.get_mut(&area.sheet) {
+                for col in start.col..=end.col {
+                    if let Some(list) = cols.get_mut(&col) {
+                        drop_entry(list);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(cols) = self.chunked.get_mut(&area.sheet) {
+            for col in start.col..=end.col {
+                if let Some(chunks) = cols.get_mut(&col) {
+                    for chunk in first..=last {
+                        if let Some(list) = chunks.get_mut(&chunk) {
+                            drop_entry(list);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn collect(&self, sheet: u32, range: &CellRange, out: &mut InsSet) {
@@ -1352,29 +1427,46 @@ pub(crate) struct ColumnIndex {
 }
 
 impl ColumnIndex {
-    pub(crate) fn build(nodes: &[FormulaNode]) -> Self {
-        let mut sheets: HashMap<u32, ColSheet> = HashMap::new();
-        for (id, node) in nodes.iter().enumerate() {
-            if !node.alive {
-                continue;
-            }
-            let sheet = sheets.entry(node.sheet).or_insert_with(|| ColSheet {
-                order: Vec::new(),
-                cols: HashMap::new(),
-            });
-            if let Some(list) = sheet.cols.get_mut(&node.col) {
-                list.push((node.row, id as u32));
-            } else {
-                sheet.order.push(node.col);
-                sheet.cols.insert(node.col, vec![(node.row, id as u32)]);
-            }
+    pub(crate) fn new() -> Self {
+        Self {
+            sheets: HashMap::new(),
         }
-        for sheet in sheets.values_mut() {
-            for list in sheet.cols.values_mut() {
-                list.sort_by_key(|(row, _)| *row);
+    }
+
+    /// Add one formula node, keeping its column's rows sorted.
+    pub(crate) fn insert(&mut self, sheet: u32, row: u32, col: u32, id: u32) {
+        let sheet = self.sheets.entry(sheet).or_insert_with(|| ColSheet {
+            order: Vec::new(),
+            cols: HashMap::new(),
+        });
+        let list = match sheet.cols.entry(col) {
+            std::collections::hash_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                sheet.order.push(col);
+                slot.insert(Vec::new())
             }
+        };
+        let at = list.partition_point(|(r, _)| *r < row);
+        list.insert(at, (row, id));
+    }
+
+    /// Drop one formula node.
+    pub(crate) fn remove(&mut self, sheet: u32, row: u32, col: u32, id: u32) {
+        let Some(list) = self
+            .sheets
+            .get_mut(&sheet)
+            .and_then(|sheet| sheet.cols.get_mut(&col))
+        else {
+            return;
+        };
+        let mut at = list.partition_point(|(r, _)| *r < row);
+        while at < list.len() && list[at].0 == row {
+            if list[at].1 == id {
+                list.remove(at);
+                return;
+            }
+            at += 1;
         }
-        Self { sheets }
     }
 
     pub(crate) fn nodes_in(&self, area: &Area, out: &mut Vec<u32>) {
@@ -1438,6 +1530,20 @@ impl ReverseIndex {
         }
         for dep in dynamic_deps {
             self.index.add(dep, node_id);
+        }
+    }
+
+    pub(crate) fn reserve_cells(&mut self, sheet: u32, keys: usize) {
+        self.index.reserve_cells(sheet, keys);
+    }
+
+    /// Undo [`Self::add_node`] with the same precedents.
+    pub(crate) fn remove_node(&mut self, node_id: u32, deps: &[Area], dynamic_deps: &[Area]) {
+        for dep in deps {
+            self.index.remove(dep, node_id);
+        }
+        for dep in dynamic_deps {
+            self.index.remove(dep, node_id);
         }
     }
 

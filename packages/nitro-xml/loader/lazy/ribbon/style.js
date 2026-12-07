@@ -367,7 +367,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .wcd .wcd-close{all:unset;box-sizing:border-box;cursor:pointer;padding:5px 20px;background:var(--acc);color:var(--acf);border-radius:var(--r);font-size:var(--t-md);font-weight:500}
 .wcd .wcd-close:hover{background:var(--acc-h)}
 .wcd .wcd-close:focus-visible{outline:2px solid var(--acf);outline-offset:-2px}
-[data-sel-stats]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
+[data-sel-stats],[data-calc]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rgc{display:none}
 @media(max-width:820px){.tb .srch,.tb .doc i,.tb .lnks{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}
 /* narrow frames: ribbon groups collapse to chips that open as popups (like Office's collapsed groups) */

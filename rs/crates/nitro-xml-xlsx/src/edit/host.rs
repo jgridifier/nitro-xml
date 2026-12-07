@@ -318,6 +318,38 @@ impl XlsxHost {
         Ok(())
     }
 
+    /// What a multi-step conditional-format command must put back if one of its steps is refused.
+    pub fn cf_checkpoint(&self, index: u32) -> Result<CfCheckpoint, String> {
+        let sheet = self.sheet(index)?;
+        let id = sheet.sheet_id;
+        Ok(CfCheckpoint {
+            index,
+            id,
+            base: self.cf_base.get(&id).cloned(),
+            ops: self.cf_ops.get(&id).cloned(),
+            model: sheet.conditional_formats.clone(),
+            dirty: self.dirty_sheets.contains(&index),
+        })
+    }
+
+    /// Undo everything since `cp`: nothing of a refused batch stays behind.
+    pub fn cf_rollback(&mut self, cp: CfCheckpoint) {
+        match cp.base {
+            Some(b) => self.cf_base.insert(cp.id, b),
+            None => self.cf_base.remove(&cp.id),
+        };
+        match cp.ops {
+            Some(o) => self.cf_ops.insert(cp.id, o),
+            None => self.cf_ops.remove(&cp.id),
+        };
+        if let Some(sheet) = self.sheets.get_mut(cp.index as usize) {
+            sheet.conditional_formats = cp.model;
+        }
+        if !cp.dirty {
+            self.dirty_sheets.remove(&cp.index);
+        }
+    }
+
     /// Put each sheet's conditional-format model back to what the cell shifts in force left (or, with none in force,
     /// to what it was before the first one).
     fn apply_cf_shifts_json(&mut self, v: &Value) -> Result<(), String> {
@@ -1413,6 +1445,16 @@ fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
 }
 
 /// `EditScope::Parts` tag for an edit of one sheet's row visibility and AutoFilter only.
+/// See [`XlsxHost::cf_checkpoint`].
+pub struct CfCheckpoint {
+    index: u32,
+    id: u32,
+    base: Option<Vec<crate::model::ConditionalFormat>>,
+    ops: Option<Vec<CfOp>>,
+    model: Vec<crate::model::ConditionalFormat>,
+    dirty: bool,
+}
+
 pub const FILTER_PART: &str = "autoFilter";
 
 /// `EditScope::Parts` tag for an edit of one sheet's data validations only.

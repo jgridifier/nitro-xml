@@ -333,3 +333,60 @@ fn rules_authored_this_session_can_be_managed_too() {
     let saved = s.save(&bytes).expect("save");
     assert_eq!(summaries(&XlsxHost::open(&saved).expect("reopen")), want);
 }
+
+#[test]
+fn a_whole_manager_session_is_one_undo_step_and_a_bad_change_changes_nothing() {
+    // Catches: a Manage Rules Apply that takes one undo step per change (Ctrl+Z leaves a half-applied list), and a batch
+    // whose later change is refused but whose earlier changes stay applied.
+    let (mut s, bytes) = session(RULES);
+    let before = summaries(s.host());
+    let changes = json!([
+        {"op":"update","at":0,"rule":{"kind":"between","values":["2","8"],"style":"keep","stopIfTrue":true}},
+        {"op":"setRange","at":1,"sqref":"A11:A15"},
+        {"op":"delete","at":3},
+        {"op":"add","range":"C1:C5","preset":"above-average","stopIfTrue":true},
+        {"op":"move","at":3,"direction":"up"},
+        {"op":"move","at":2,"direction":"up"},
+        {"op":"move","at":1,"direction":"up"}
+    ]);
+    let err = s
+        .apply_raw(
+            "applyCfChanges",
+            json!({"sheet":0,"changes":changes.as_array().unwrap().iter().take(6).chain([&json!({"op":"update","at":99,"rule":{"stopIfTrue":true}})]).collect::<Vec<_>>()}),
+        )
+        .map(|_| ());
+    let msg = refused(err);
+    assert!(
+        msg.contains("Change 7 of 7") && msg.contains("position 99"),
+        "{msg}"
+    );
+    assert_eq!(
+        summaries(s.host()),
+        before,
+        "a refused batch must change nothing"
+    );
+    assert_eq!(
+        part(&s.save(&bytes).unwrap(), "xl/worksheets/sheet1.xml"),
+        part(&bytes, "xl/worksheets/sheet1.xml")
+    );
+
+    s.apply_raw("applyCfChanges", json!({"sheet":0,"changes":changes}))
+        .unwrap();
+    let after = summaries(s.host());
+    assert_eq!(after.len(), 4, "{after:?}");
+    assert!(after[0].contains("C1:C5"), "{after:?}");
+    assert!(after[0].ends_with("stop=true"), "{after:?}");
+    assert!(after.iter().any(|r| r.contains("A11:A15")), "{after:?}");
+
+    undo(&mut s);
+    assert_eq!(
+        summaries(s.host()),
+        before,
+        "one Ctrl+Z reverts the whole session"
+    );
+    assert_eq!(
+        part(&s.save(&bytes).unwrap(), "xl/worksheets/sheet1.xml"),
+        part(&bytes, "xl/worksheets/sheet1.xml"),
+        "undo restores the original markup"
+    );
+}

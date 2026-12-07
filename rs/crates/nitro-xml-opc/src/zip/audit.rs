@@ -5,7 +5,9 @@
 //! that overlap, so the policy is enforced here over the raw directory records:
 //! - duplicate names (exact, or equal ignoring case) are refused: which copy a reader sees would
 //!   differ between tools, the classic way to smuggle content past a scanner;
-//! - names that could escape a directory (`..` segments, backslashes, `//`, drive letters,
+//! - names are normalised first: some Windows generators write `xl\worksheets\sheet1.xml`, which
+//!   Office opens, so `\` reads and saves as `/`;
+//! - names that could escape a directory (`..` segments, `//`, absolute paths, drive letters,
 //!   control characters) are refused, so a saved package can never carry a zip-slip name;
 //! - entries flagged encrypted (traditional, strong, or AES method 99) are refused by name;
 //! - entries whose stored bytes overlap are refused (one compressed stream aliased under many
@@ -62,13 +64,21 @@ impl CdSource for &dyn super::RangeSource {
     }
 }
 
-/// Whether a part name could escape a directory when a tool extracts the package.
+/// The name a part is known by: backslashes become `/` and the one leading `/` Office tolerates
+/// is dropped. Reader, auditor and writer all use this, so a backslash-named part is found and
+/// saved under its `/` name.
+pub fn normalize_zip_name(raw: &str) -> String {
+    let slashed = raw.replace('\\', "/");
+    slashed.strip_prefix('/').unwrap_or(&slashed).to_owned()
+}
+
+/// Whether a (normalised) part name could escape a directory when a tool extracts the package.
 pub fn unsafe_name_reason(name: &str) -> Option<&'static str> {
-    if name.contains('\\') {
-        return Some("contains a backslash");
-    }
     if name.starts_with('/') {
         return Some("is an absolute path");
+    }
+    if name.contains("//") {
+        return Some("contains an empty path segment (`//`)");
     }
     if name.chars().any(|c| c.is_control()) {
         return Some("contains a control character");
@@ -141,14 +151,14 @@ pub(super) fn audit(source: impl CdSource, cd_start: u64) -> Result<(), ZipError
         at += record_len as u64;
     }
 
-    let mut exact: HashSet<&str> = HashSet::with_capacity(records.len());
+    let mut exact: HashSet<String> = HashSet::with_capacity(records.len());
     let mut lower: HashSet<String> = HashSet::with_capacity(records.len());
     let mut ranges: Vec<(u64, u64)> = Vec::new();
     for r in &records {
-        if r.name.ends_with('/') {
+        if r.name.ends_with('/') || r.name.ends_with('\\') {
             continue;
         }
-        if let Some(reason) = unsafe_name_reason(r.name.strip_prefix('/').unwrap_or(&r.name)) {
+        if let Some(reason) = unsafe_name_reason(&normalize_zip_name(&r.name)) {
             return Err(ZipError::UnsafePartName {
                 name: r.name.clone(),
                 reason,
@@ -159,11 +169,9 @@ pub(super) fn audit(source: impl CdSource, cd_start: u64) -> Result<(), ZipError
                 name: r.name.clone(),
             });
         }
-        let normal = r.name.strip_prefix('/').unwrap_or(&r.name);
-        if !exact.insert(normal) || !lower.insert(normal.to_lowercase()) {
-            return Err(ZipError::DuplicatePart {
-                name: normal.to_owned(),
-            });
+        let normal = normalize_zip_name(&r.name);
+        if !lower.insert(normal.to_lowercase()) || !exact.insert(normal.clone()) {
+            return Err(ZipError::DuplicatePart { name: normal });
         }
         // ZIP64 placeholders carry the real value in an extra field; skip those for the range test.
         if r.offset != 0xFFFF_FFFF && r.compressed != 0xFFFF_FFFF {

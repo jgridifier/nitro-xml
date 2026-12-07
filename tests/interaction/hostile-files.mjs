@@ -58,6 +58,12 @@ const BOMB = (() => {
 })();
 const DIM = xlsx(`<?xml version="1.0"?><worksheet ${NS}><dimension ref="A1:XFD1048576"/><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>dimension ok</t></is></c></row><row r="1048576"><c r="XFD1048576"><v>1</v></c></row></sheetData></worksheet>`);
 
+const CF = xlsx(
+	`<?xml version="1.0"?><worksheet ${NS}><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData>` +
+		Array.from({ length: 300 }, (_, i) => `<conditionalFormatting sqref="A${i + 1}"><cfRule type="cellIs" priority="${i + 1}" operator="greaterThan"><formula>1</formula></cfRule></conditionalFormatting>`).join('') +
+		'</worksheet>',
+);
+
 const PAGE = `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <nitro-xlsx style="height:480px"></nitro-xlsx>
 <script type="module">
@@ -78,7 +84,7 @@ window.__load = async (url, limits) => {
 window.__ready = true;
 </script>`;
 
-const FILES = { '/demo/bomb.xlsx': BOMB, '/demo/dim.xlsx': DIM, '/demo/small.xlsx': xlsx(SMALL) };
+const FILES = { '/demo/bomb.xlsx': BOMB, '/demo/dim.xlsx': DIM, '/demo/small.xlsx': xlsx(SMALL), '/demo/cf.xlsx': CF };
 
 const CHECKS = [
 	{
@@ -114,6 +120,33 @@ const CHECKS = [
 		fn: async (page) => {
 			const r = await page.evaluate(() => window.__load('./small.xlsx', { maxParts: 2 }));
 			if (r !== 'rejected:too_many_parts') return `got ${r}, want rejected:too_many_parts`;
+			return null;
+		},
+	},
+	{
+		id: 'hostile.truncation-is-visible-with-limit-fields',
+		// Catches: a structural limit that truncates the open but shows the user nothing, or a notice without part/limit/actual.
+		fn: async (page) => {
+			const r = await page.evaluate(() => window.__load('./cf.xlsx', { maxCfBlocks: 100 }));
+			if (r !== 'ok') return `open ${r}`;
+			const notice = await pollUntil(
+				page,
+				() => {
+					const find = (root) => {
+						const hit = root.querySelector('[data-limit-code]');
+						if (hit) return hit;
+						for (const e of root.querySelectorAll('*')) if (e.shadowRoot) { const h = find(e.shadowRoot); if (h) return h; }
+						return null;
+					};
+					const hit = find(document.querySelector('nitro-xlsx').shadowRoot);
+					return hit ? { text: hit.textContent, shown: hit.getBoundingClientRect().height > 0 } : null;
+				},
+				null,
+				(v) => !!v,
+				{ timeout: 15_000, label: 'limit notice' },
+			);
+			if (!notice.shown) return 'notice is in the DOM but not visible';
+			if (!/only the first 100/.test(notice.text) || !/300/.test(notice.text)) return `notice lacks limit/actual: ${notice.text}`;
 			return null;
 		},
 	},

@@ -944,9 +944,14 @@ impl CalcEngine {
         self.work_limit = nitro_xml_opc::opc::limits::current().max_calc_work;
         self.run_rounds(seeds, everything);
         if self.budget_hit {
-            nitro_xml_opc::opc::limits::note(format!(
-                "Recalculation stopped after {} cell reads (host limit maxCalcWork {}); formulas not reached keep their stored values.",
-                self.work, self.work_limit
+            nitro_xml_opc::opc::limits::note(nitro_xml_opc::opc::limits::LimitNote::new(
+                "recalculation",
+                self.work_limit,
+                self.work,
+                format!(
+                    "Calculation stopped: the formula dependencies exceed {} edges (host limit maxCalcWork). Stored values are shown and were not recalculated.",
+                    self.work_limit
+                ),
             ));
         }
     }
@@ -1023,50 +1028,89 @@ impl CalcEngine {
             let columns = ColumnIndex::build(&self.nodes);
             let footprints = build_footprints(&self.nodes);
             let mut cache: HashMap<u32, Vec<u32>> = HashMap::new();
+            // A range read by many formulas becomes one shared virtual node (id >= nodes.len())
+            // whose successors are the formulas inside it, so a whole-column SUM in every row
+            // costs one edge per formula instead of one per pair.
+            let n = self.nodes.len() as u32;
+            let mut virt_ids: HashMap<(u32, u32, u32, u32, u32), u32> = HashMap::new();
+            let mut virt_members: Vec<Vec<u32>> = Vec::new();
             let nodes = &self.nodes;
             let mut edges = 0u64;
             let edge_limit = self.work_limit;
             let over = &mut self.budget_hit;
-            formula_order(&order_ids, &mut |id| {
+            let (components, _) = formula_order(&order_ids, &mut |id| {
+                if id >= n {
+                    return virt_members[(id - n) as usize].clone();
+                }
                 if let Some(cached) = cache.get(&id) {
                     return cached.clone();
                 }
                 if *over {
                     return Vec::new();
                 }
-                let mut found = Vec::new();
-                let mut anchors = InsSet::default();
+                let mut out = Vec::new();
+                let mut seen = InsSet::default();
                 for dep in &nodes[id as usize].deps {
+                    let r = &dep.range;
+                    let key = (dep.sheet, r.start.row, r.start.col, r.end.row, r.end.col);
+                    if let Some(v) = virt_ids.get(&key) {
+                        if seen.insert(*v) {
+                            out.push(*v);
+                        }
+                        continue;
+                    }
+                    let mut found = Vec::new();
+                    let mut anchors = InsSet::default();
                     columns.nodes_in(dep, &mut found);
                     footprints.dependents_into(dep.sheet, &dep.range, &mut anchors);
-                }
-                for anchor in &anchors.order {
-                    let node = &nodes[*anchor as usize];
-                    if node.alive && (node.spill.is_some() || node.array_range.is_some()) {
-                        found.push(*anchor);
+                    for anchor in &anchors.order {
+                        let node = &nodes[*anchor as usize];
+                        if node.alive && (node.spill.is_some() || node.array_range.is_some()) {
+                            found.push(*anchor);
+                        }
                     }
-                }
-                edges = edges.saturating_add(found.len() as u64);
-                if edges > edge_limit {
-                    *over = true;
-                    return Vec::new();
-                }
-                let mut seen = InsSet::default();
-                let mut out = Vec::new();
-                for candidate in found {
-                    if dirty.contains(&candidate) && seen.insert(candidate) {
-                        out.push(candidate);
+                    edges = edges.saturating_add(found.len() as u64);
+                    if edges > edge_limit {
+                        *over = true;
+                        return Vec::new();
+                    }
+                    let mut once = InsSet::default();
+                    let mut members = Vec::new();
+                    for candidate in found {
+                        if dirty.contains(&candidate) && once.insert(candidate) {
+                            members.push(candidate);
+                        }
+                    }
+                    if members.len() <= 4 {
+                        for m in members {
+                            if seen.insert(m) {
+                                out.push(m);
+                            }
+                        }
+                    } else {
+                        let v = n + virt_members.len() as u32;
+                        virt_ids.insert(key, v);
+                        virt_members.push(members);
+                        if seen.insert(v) {
+                            out.push(v);
+                        }
                     }
                 }
                 cache.insert(id, out.clone());
                 out
-            })
-            .0
+            });
+            self.work = self.work.saturating_add(edges);
+            components
+                .into_iter()
+                .filter_map(|mut c| {
+                    c.nodes.retain(|id| *id < n);
+                    (!c.nodes.is_empty()).then_some(c)
+                })
+                .collect::<Vec<_>>()
         };
         if self.budget_hit {
             // The dependency graph alone is over budget: evaluating in a partial order would
             // store wrong values, so nothing is recalculated.
-            self.work = self.work_limit.saturating_add(1);
             return;
         }
         if full && !self.ranked {
@@ -1496,10 +1540,6 @@ impl CalcEngine {
     }
 
     fn read_cell(&mut self, sheet: u32, row: u32, col: u32) -> Result<Scalar, Halt> {
-        self.work += 1;
-        if self.work > self.work_limit {
-            self.budget_hit = true;
-        }
         let anchor = self
             .sheets
             .get(sheet as usize)

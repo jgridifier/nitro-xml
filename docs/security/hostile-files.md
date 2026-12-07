@@ -23,10 +23,10 @@ unknown key rejects the load with `invalid_limits`.
 | `maxPartBytes` | 200 MiB (docx `word/document.xml`: 25 MiB) | refuse `part_too_large`, `part` + `limit` + `actual` |
 | `maxTotalBytes` | 300 MiB declared inflated | refuse `total_too_large` |
 | `maxCompressionRatio` | 1000x per part of 10 MiB or more (`0` disables) | refuse `compression_ratio` |
-| `maxCfBlocks` | 50 000 per sheet | open, first N loaded, warning `limit_truncated` |
-| `maxShapesPerSlide` | 50 000 per shape tree | open, first N loaded, warning `limit_truncated` |
-| `maxImagePixels` | 67 108 864 (TIFF to PNG conversion) | picture not decoded, warning `limit_truncated` |
-| `maxCalcWork` | 50 000 000 cell reads and dependency edges per recalculation | recalculation stops, stored values kept, warning `limit_truncated` |
+| `maxCfBlocks` | 50 000 per sheet | open, first N loaded, `limit_truncated` warning `{code, part, limit, actual}` |
+| `maxShapesPerTree` | 50 000 per shape tree (a slide, layout, master or group; not per slide) | open, first N loaded, `limit_truncated` warning `{code, part, limit, actual}` |
+| `maxImagePixels` | 67 108 864 (TIFF to PNG conversion) | picture not decoded, `limit_truncated` warning `{code, part, limit, actual}` |
+| `maxCalcWork` | 20 000 000 dependency edges per recalculation (ordinary evaluation reads are not counted; a 100k-formula workbook uses about 25 000) | recalculation does not run, the stored values stay on screen, a visible toolbar notice and a `limit_truncated` warning say so |
 
 Fixed: XML depth 4096 (`depth`), DTD or entity declarations refused (`dtd`).
 Host events: package limits map to `nitro-error` code `over_limit`; the other refusals below map to
@@ -43,8 +43,9 @@ Host events: package limits map to `nitro-error` code `over_limit`; the other re
 | Entry count | refused `too_many_parts` | same | 10 001 entries |
 | Data-descriptor / size lie (header smaller than stream) | rejected while inflating (`size_mismatch`) | same | `under_declared_part_is_rejected_while_reading` (opc) |
 | Overlapping entries (one stream under many names) | opened | refused `overlapping_entries` | aliased bytes |
-| Duplicate names, exact or case-insensitive | last copy silently won | refused `duplicate_part` | both cases |
-| Path traversal names (`../`, `//abs`, backslash, drive letter, control chars) | kept verbatim and written back on save (zip-slip for downstream tools) | refused `unsafe_part_name` | five names |
+| Duplicate names, exact, case-insensitive or differing only by `\` vs `/` | last copy silently won | refused `duplicate_part` (behaviour change; repair-on-open will revisit) | both cases |
+| Path traversal names (`../`, `//abs`, drive letter, control chars) | kept verbatim and written back on save (zip-slip for downstream tools) | refused `unsafe_part_name` | five names |
+| Backslash names (`xl\worksheets\sheet1.xml`, written by some Windows generators; Office opens them) | opened | still opens; read as `/` and saved with `/` names | `hostile_corpus` backslash case |
 | Encrypted entries | opened with the sheet silently empty | refused `encrypted_entry` | flagged entry |
 | ZIP64 / EOCD lies (65535 entries claimed, directory offset past EOF) | `invalid_archive` | same, no large allocation | both |
 | Billion laughs, XXE | DTD/entity refused (`dtd`) | same; nothing is ever fetched or expanded | both |
@@ -56,16 +57,16 @@ Host events: package limits map to `nitro-error` code `over_limit`; the other re
 | 10^6 merge cells | 1.2 s, 290 MB | same (linear, bounded by the part cap) | measured |
 | 10^6 conditional formats | 9.5 s, **5.1 GB** | first 50 000 loaded, notice | `maxCfBlocks` truncation |
 | 10^6 shared strings | 0.95 s, 390 MB | same | measured |
-| **100 000 shapes on a slide** | **154 s (quadratic child lookup), 1.3 GB** | linear (4 s), capped at 50 000 with notice | superlinear guard + `maxShapesPerSlide` |
+| **100 000 shapes on a slide** | **154 s (quadratic child lookup), 1.3 GB** | linear (4 s), capped at 50 000 with notice | superlinear guard + `maxShapesPerTree` |
 | 10^6 runs in a document | 4 s, 710 MB | same; bounded by the 25 MiB `document.xml` cap | measured |
-| TIFF claiming 100k x 100k | decoded up to the tiff crate default | refused above `maxImagePixels` | code review (no fixture needed) |
+| TIFF claiming 100k x 100k | decoded up to the tiff crate default | header read only; skipped above `maxImagePixels` with a note | `huge_tiff_is_skipped_with_a_structured_note` |
 | PNG/JPEG claiming 100k x 100k | the browser decodes (data URL); it refuses oversized images itself | unchanged; not decoded by Rust | n/a |
 | Relationship loops | resolved by part name, never recursively followed on open | same | `bad-target` probe |
 | Missing rel targets | typed error or empty sheet | same; repair notice is PR 2 | probe |
 | `TargetMode="External"` | never fetched (no network code in Rust; the loader's only `fetch` calls are the wasm, a font mirror and the spell dictionary); hyperlinks pass `safe_href` | same; links need a user gesture and the `hyperlink_policy` hook | `safe_href` fuzz target |
 | Macros (`vbaProject.bin`) | opaque part, never parsed or run, byte-identical on save, warned as macro | same | `vba_is_opaque_passthrough_on_dirty_save` |
 | OLE / ActiveX | opaque parts, shown as placeholders, never activated | same | review |
-| **Formula DoS** (3 000+ formulas each `SUM(A:A)+SUM(whole grid)`) | 44 s at 20 000 formulas (quadratic dependency ordering), worker busy | recalculation stops at `maxCalcWork` (4 s at 20 000), stored values kept, notice | `Recalculation stopped` case |
+| **Formula DoS** (formulas each `SUM(A:A)+SUM(whole grid)`) | 44 s at 20 000 formulas (quadratic dependency ordering), worker busy | ranges shared by many formulas become one ordering node, so this is linear and runs under the defaults; formulas that each read a different huge range still trip `maxCalcWork`, stored values kept, notice | `hostile_corpus` (storm and ladder), `recalc_scale` |
 | Deep recursion in formulas | parser nesting 64 functions, nested compute depth 40, cycles detected | same | existing |
 | Volatile storm (`RAND()` x 100 000) | linear, 114 ms per 20 000 | same | measured |
 | Embedded fonts | not parsed or used by the Rust core | same | review |

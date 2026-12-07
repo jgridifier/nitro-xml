@@ -24,7 +24,7 @@ use std::io::{self, Cursor, Read, Seek, SeekFrom};
 
 use ::zip::ZipArchive;
 
-pub use audit::unsafe_name_reason;
+pub use audit::{normalize_zip_name, unsafe_name_reason};
 pub use error::ZipError;
 use range::RangeReader;
 pub use range::{Bytes, RangeSource};
@@ -244,7 +244,7 @@ impl<'a> ZipPackage<'a> {
                 continue;
             }
             let raw_name = file.name().map_err(invalid)?;
-            let name = raw_name.strip_prefix('/').unwrap_or(&raw_name).to_owned();
+            let name = normalize_zip_name(&raw_name);
             found.push((name, index, file.size(), file.compressed_size()));
         }
 

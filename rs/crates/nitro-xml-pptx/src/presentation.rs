@@ -1817,8 +1817,13 @@ fn tiff_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     // The header alone claims the size; decoding a 100000x100000 TIFF would allocate it.
     let max_pixels = nitro_xml_opc::opc::limits::current().max_image_pixels;
     if u64::from(width) * u64::from(height) > max_pixels {
-        nitro_xml_opc::opc::limits::note(format!(
-            "A TIFF picture claims {width}x{height} pixels; it was not decoded (host limit maxImagePixels {max_pixels})."
+        nitro_xml_opc::opc::limits::note(nitro_xml_opc::opc::limits::LimitNote::new(
+            "picture",
+            max_pixels,
+            u64::from(width) * u64::from(height),
+            format!(
+                "A TIFF picture claims {width}x{height} pixels; it was not decoded (host limit maxImagePixels {max_pixels})."
+            ),
         ));
         return None;
     }
@@ -2192,6 +2197,43 @@ mod tests {
         assert!(tiff_to_png(&tiff)
             .unwrap()
             .starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    // Catches: a TIFF header claiming 100000x100000 pixels being decoded (a 10 GB allocation in the worker).
+    #[test]
+    fn huge_tiff_is_skipped_with_a_structured_note() {
+        let mut tiff = vec![b'I', b'I', 42, 0, 8, 0, 0, 0];
+        let entries: [(u16, u16, u32); 8] = [
+            (256, 4, 100_000),
+            (257, 4, 100_000),
+            (258, 3, 8),
+            (259, 3, 1),
+            (262, 3, 1),
+            (273, 4, 200),
+            (277, 3, 1),
+            (279, 4, 1),
+        ];
+        tiff.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for (tag, kind, value) in entries {
+            tiff.extend_from_slice(&tag.to_le_bytes());
+            tiff.extend_from_slice(&kind.to_le_bytes());
+            tiff.extend_from_slice(&1u32.to_le_bytes());
+            tiff.extend_from_slice(&value.to_le_bytes());
+        }
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        tiff.resize(300, 0);
+        nitro_xml_opc::opc::limits::take_notes();
+        let started = std::time::Instant::now();
+        assert!(tiff_to_png(&tiff).is_none());
+        assert!(
+            started.elapsed().as_millis() < 1000,
+            "header check must not decode"
+        );
+        let notes = nitro_xml_opc::opc::limits::take_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].code, "limit_truncated");
+        assert_eq!(notes[0].limit, nitro_xml_opc::opc::limits::MAX_IMAGE_PIXELS);
+        assert_eq!(notes[0].actual, 10_000_000_000);
     }
 
     // Catches: blip r:embed left as a grey frame / empty stage instead of a data URL.

@@ -273,6 +273,41 @@ fn hostile_corpus() {
         "directory offset past the end"
     );
 
+    // Windows generators write `xl\\worksheets\\sheet1.xml`; Office opens it, so it opens here and
+    // saves back with `/` names. Genuinely unsafe names stay refused.
+    let slashed = rewrite(X, |n, b| vec![(n.replace('/', "\\"), b)]);
+    assert!(
+        slashed.windows(3).any(|w| w == b"xl\\"),
+        "fixture must carry backslash names"
+    );
+    assert_eq!(viewer_kind(&slashed), None, "backslash names are tolerated");
+    assert!(
+        xlsx_open(&slashed).is_ok(),
+        "backslash-named package must open"
+    );
+    let mut writer = nitro_xml::opc::write::PackageWriter::open(&slashed).expect("writer");
+    writer.replace(
+        "xl/worksheets/sheet1.xml",
+        sheet("", "<row r=\"1\"><c r=\"A1\"><v>7</v></c></row>", ""),
+    );
+    let saved = writer.finish().expect("save");
+    let mut saved_zip = zip::ZipArchive::new(Cursor::new(saved.clone())).unwrap();
+    let names: Vec<String> = (0..saved_zip.len())
+        .map(|i| saved_zip.by_index(i).unwrap().name().unwrap().into_owned())
+        .collect();
+    assert!(
+        names.iter().all(|n| !n.contains('\\')),
+        "saved names must use /: {names:?}"
+    );
+    assert!(names.iter().any(|n| n == "xl/workbook.xml"), "{names:?}");
+    assert!(xlsx_open(&saved).is_ok(), "the saved package must reopen");
+    let both = with_entry(X, Raw::stored("xl\\workbook.xml", b"<workbook/>"));
+    assert_eq!(
+        viewer_kind(&both),
+        Some("duplicate_part"),
+        "backslash alias of an existing name"
+    );
+
     // XML attacks: DTDs and entities are refused outright; depth is capped; huge attribute lists
     // stay linear.
     let laughs = b"<?xml version=\"1.0\"?><!DOCTYPE l [<!ENTITY a \"aaaaaaaaaa\"><!ENTITY b \"&a;&a;&a;&a;&a;&a;\">]><l>&b;&b;</l>".to_vec();
@@ -341,14 +376,16 @@ fn hostile_corpus() {
         sheet("", "<row r=\"1\"><c r=\"A1\"><v>1</v></c></row>", &cf),
     );
     limits::set_from_json("{\"maxCfBlocks\":100}").expect("limits");
-    let book = xlsx_open(&cfb).expect("cf open");
+    limits::take_notes();
+    xlsx_open(&cfb).expect("cf open");
     limits::reset();
+    let notes = limits::take_notes();
     assert!(
-        book.warnings
-            .iter()
-            .any(|w| w.contains("conditional formatting blocks; only the first 100")),
-        "cf truncation notice missing: {:?}",
-        book.warnings
+        notes.iter().any(|n| n.code == "limit_truncated"
+            && n.limit == 100
+            && n.actual == 2_000
+            && n.part.ends_with("sheet1.xml")),
+        "cf truncation note missing or incomplete: {notes:?}"
     );
     assert!(
         limits::set_from_json("{\"maxPartz\":1}").is_err(),
@@ -378,28 +415,47 @@ fn hostile_corpus() {
         "shape tree parse is superlinear: {t1}ms for 3k, {t2}ms for 12k"
     );
     limits::take_notes();
-    limits::set_from_json("{\"maxShapesPerSlide\":500}").expect("limits");
+    limits::set_from_json("{\"maxShapesPerTree\":500}").expect("limits");
     assert!(open_pptx(&big).is_ok());
     limits::reset();
     assert!(
-        limits::take_notes()
-            .iter()
-            .any(|n| n.contains("only the first 500 were loaded")),
+        limits::take_notes().iter().any(|n| n.limit == 500
+            && n.actual > 500
+            && n.message.contains("only the first 500 were loaded")),
         "shape truncation notice missing"
     );
 
-    // Formula DoS: recalculation spends a bounded budget and then stops with a notice.
+    // Formula DoS. Whole-column and whole-grid sums in every row used to order dependencies
+    // pairwise (44 s at 20k formulas); a shared range node makes that linear, under default limits.
     let mut rows = String::new();
-    for i in 1..=3_000 {
+    for i in 1..=5_000 {
         rows += &format!(
             "<row r=\"{i}\"><c r=\"A{i}\"><f>SUM(A:A)+SUM($A$1:$XFD$1048576)</f></c></row>"
         );
     }
     let storm = replace(X, "xl/worksheets/sheet1.xml", sheet("", &rows, ""));
-    limits::set_from_json("{\"maxCalcWork\":200000}").expect("limits");
     limits::take_notes();
     let (_, ms, _) = measure(|| {
         let mut e = nitro_xml::xlsx::formula::load_calc_engine(&storm).expect("engine");
+        e.recalculate_all();
+    });
+    assert!(ms < 20_000, "whole-column storm took {ms}ms");
+    assert!(
+        limits::take_notes().is_empty(),
+        "default limits must not stop this"
+    );
+
+    // The far-off safety net: every formula reading a different huge range is quadratic in edges.
+    let mut rows = String::new();
+    for i in 1..=3_000 {
+        rows += &format!(
+            "<row r=\"{i}\"><c r=\"A{i}\"><f>1+0</f></c><c r=\"B{i}\"><f>SUM(A$1:A{i})</f></c></row>"
+        );
+    }
+    let ladder = replace(X, "xl/worksheets/sheet1.xml", sheet("", &rows, ""));
+    limits::set_from_json("{\"maxCalcWork\":200000}").expect("limits");
+    let (_, ms, _) = measure(|| {
+        let mut e = nitro_xml::xlsx::formula::load_calc_engine(&ladder).expect("engine");
         e.recalculate_all();
     });
     limits::reset();
@@ -407,7 +463,7 @@ fn hostile_corpus() {
     assert!(
         limits::take_notes()
             .iter()
-            .any(|n| n.contains("Recalculation stopped")),
-        "recalc budget notice missing"
+            .any(|n| n.part == "recalculation" && n.limit == 200_000 && n.actual > 200_000),
+        "recalc budget note missing"
     );
 }

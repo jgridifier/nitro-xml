@@ -92,17 +92,7 @@ pub fn parse_worksheet(
             by_name.insert(node.local.clone(), node);
         }
     }
-    let max_cf = nitro_xml_opc::opc::limits::current().max_cf_blocks;
-    if cf_blocks.len() > max_cf {
-        push_warn(
-            &mut ctx.warnings,
-            format!(
-                "Sheet \"{name}\" ({part_name}) has {} conditional formatting blocks; only the first {max_cf} were loaded (host limit maxCfBlocks).",
-                cf_blocks.len()
-            ),
-        );
-        cf_blocks.truncate(max_cf);
-    }
+    cap_cf_blocks(&mut cf_blocks, name, part_name);
     let view = read_sheet_view(by_name.get("sheetViews").copied());
     let (default_row_height, default_col_width, format) =
         read_sheet_format(by_name.get("sheetFormatPr").copied());
@@ -250,6 +240,23 @@ pub fn load_dynamic_cells(pkg: &mut Package, workbook_part: &str) -> HashSet<u32
         .flatten();
     let xml = metadata.and_then(|p| pkg.text(&p).ok().flatten());
     parse_dynamic_array_metadata(xml)
+}
+
+/// Keep at most `maxCfBlocks` conditional-format blocks and note the rest (hostile-file limit).
+pub(crate) fn cap_cf_blocks<T>(blocks: &mut Vec<T>, name: &str, part_name: &str) {
+    let max_cf = nitro_xml_opc::opc::limits::current().max_cf_blocks;
+    if blocks.len() > max_cf {
+        nitro_xml_opc::opc::limits::note(nitro_xml_opc::opc::limits::LimitNote::new(
+            part_name.to_string(),
+            max_cf as u64,
+            blocks.len() as u64,
+            format!(
+                "Sheet \"{name}\" ({part_name}) has {} conditional formatting blocks; only the first {max_cf} were loaded (host limit maxCfBlocks).",
+                blocks.len()
+            ),
+        ));
+        blocks.truncate(max_cf);
+    }
 }
 
 #[cfg(test)]

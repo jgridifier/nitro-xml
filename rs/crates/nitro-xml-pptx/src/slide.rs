@@ -450,12 +450,17 @@ pub fn parse_sp_tree(
     options: &SpTreeOptions,
 ) -> ParsedSpTree {
     let mut order = extract_sp_tree_child_order(raw_xml, sp_tree, "p:spTree");
-    let max_shapes = nitro_xml_opc::opc::limits::current().max_shapes_per_slide;
+    let max_shapes = nitro_xml_opc::opc::limits::current().max_shapes_per_tree;
     if order.len() > max_shapes {
-        nitro_xml_opc::opc::limits::note(format!(
-            "{} has {} shapes in one shape tree; only the first {max_shapes} were loaded (host limit maxShapesPerSlide).",
-            ctx.slide_path,
-            order.len()
+        nitro_xml_opc::opc::limits::note(nitro_xml_opc::opc::limits::LimitNote::new(
+            ctx.slide_path.to_string(),
+            max_shapes as u64,
+            order.len() as u64,
+            format!(
+                "{} has {} shapes in one shape tree; only the first {max_shapes} were loaded (host limit maxShapesPerTree).",
+                ctx.slide_path,
+                order.len()
+            ),
         ));
         order.truncate(max_shapes);
     }

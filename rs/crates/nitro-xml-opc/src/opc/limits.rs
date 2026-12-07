@@ -6,8 +6,8 @@
 //! `docs/security/hostile-files.md`; a host replaces them with [`set_from_json`] before an open.
 //! Zip-level limits refuse the file with a named error (`part_too_large`, `compression_ratio`, ...
 //! carrying part, limit and actual). The structural ones (conditional formats, shapes per slide)
-//! open the document without the excess and say so in a warning that names the part, the limit
-//! and the count; nothing is dropped silently.
+//! open the document without the excess and say so in a structured [`LimitNote`] naming the part,
+//! the limit and the count; nothing is dropped silently.
 
 use std::cell::Cell;
 
@@ -15,10 +15,12 @@ use crate::zip::ZipLimits;
 
 /// Largest number of `conditionalFormatting` blocks in one worksheet.
 pub const MAX_CF_BLOCKS: usize = 50_000;
-/// Largest number of drawing objects (shapes, pictures, frames, groups) on one slide.
-pub const MAX_SHAPES_PER_SLIDE: usize = 50_000;
-/// Cell reads plus dependency edges one recalculation may spend before it stops.
-pub const MAX_CALC_WORK: u64 = 50_000_000;
+/// Largest number of drawing objects (shapes, pictures, frames, groups) in one shape tree.
+pub const MAX_SHAPES_PER_TREE: usize = 50_000;
+/// Dependency edges one recalculation may enumerate while ordering formulas. Ordinary evaluation
+/// reads are not counted: a heavy workbook stays far below this, a hostile one (every formula
+/// reading a different huge range) goes past it. A safety net, not a tuning knob.
+pub const MAX_CALC_WORK: u64 = 20_000_000;
 /// Largest decoded raster (width x height) the viewer converts itself (TIFF to PNG).
 pub const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 
@@ -27,7 +29,7 @@ pub const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
 pub struct Limits {
     pub zip: ZipLimits,
     pub max_cf_blocks: usize,
-    pub max_shapes_per_slide: usize,
+    pub max_shapes_per_tree: usize,
     pub max_image_pixels: u64,
     pub max_calc_work: u64,
 }
@@ -38,7 +40,7 @@ impl Limits {
         Self {
             zip: ZipLimits::documented_defaults(),
             max_cf_blocks: MAX_CF_BLOCKS,
-            max_shapes_per_slide: MAX_SHAPES_PER_SLIDE,
+            max_shapes_per_tree: MAX_SHAPES_PER_TREE,
             max_image_pixels: MAX_IMAGE_PIXELS,
             max_calc_work: MAX_CALC_WORK,
         }
@@ -85,7 +87,7 @@ pub fn set_from_json(json: &str) -> Result<(), String> {
             "maxTotalBytes" => next.zip.max_total_bytes = n,
             "maxCompressionRatio" => next.zip.max_compression_ratio = n,
             "maxCfBlocks" => next.max_cf_blocks = as_usize,
-            "maxShapesPerSlide" => next.max_shapes_per_slide = as_usize,
+            "maxShapesPerTree" => next.max_shapes_per_tree = as_usize,
             "maxImagePixels" => next.max_image_pixels = n,
             "maxCalcWork" => next.max_calc_work = n,
             other => return Err(format!("limits: unknown limit {other}")),
@@ -95,8 +97,31 @@ pub fn set_from_json(json: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// One structural limit that made the open (or a recalculation) do less than the file asks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LimitNote {
+    /// Always `limit_truncated`.
+    pub code: &'static str,
+    pub part: String,
+    pub limit: u64,
+    pub actual: u64,
+    pub message: String,
+}
+
+impl LimitNote {
+    pub fn new(part: impl Into<String>, limit: u64, actual: u64, message: String) -> Self {
+        Self {
+            code: "limit_truncated",
+            part: part.into(),
+            limit,
+            actual,
+            message,
+        }
+    }
+}
+
 thread_local! {
-    static NOTES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static NOTES: std::cell::RefCell<Vec<LimitNote>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Most notes kept per open; a hostile file must not turn the notice into the memory problem.
@@ -104,16 +129,16 @@ const MAX_NOTES: usize = 100;
 
 /// Record that a limit made a format crate load less than the file contains. The wasm boundary
 /// drains these after the open into warnings, so the user is told what is missing.
-pub fn note(message: String) {
+pub fn note(note: LimitNote) {
     NOTES.with(|n| {
         let mut n = n.borrow_mut();
         if n.len() < MAX_NOTES {
-            n.push(message);
+            n.push(note);
         }
     });
 }
 
 /// Take (and clear) the notes recorded since the last call.
-pub fn take_notes() -> Vec<String> {
+pub fn take_notes() -> Vec<LimitNote> {
     NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()))
 }

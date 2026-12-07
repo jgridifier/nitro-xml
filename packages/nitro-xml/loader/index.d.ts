@@ -519,8 +519,8 @@ export interface NitroProgressDetail {
   total: number;
 }
 /** Host-configurable open limits. Defaults: maxInputBytes 50 MiB, maxParts 10000, maxPartBytes 200 MiB,
- * maxTotalBytes 300 MiB, maxCompressionRatio 1000, maxCfBlocks 50000, maxShapesPerSlide 50000,
- * maxImagePixels 67108864, maxCalcWork 50000000. */
+ * maxTotalBytes 300 MiB, maxCompressionRatio 1000, maxCfBlocks 50000, maxShapesPerTree 50000,
+ * maxImagePixels 67108864, maxCalcWork 20000000 (dependency edges, not evaluation reads). */
 export interface NitroLimits {
   maxInputBytes?: number;
   maxParts?: number;
@@ -528,9 +528,20 @@ export interface NitroLimits {
   maxTotalBytes?: number;
   maxCompressionRatio?: number;
   maxCfBlocks?: number;
-  maxShapesPerSlide?: number;
+  maxShapesPerTree?: number;
   maxImagePixels?: number;
   maxCalcWork?: number;
+}
+/** A structural limit that made the viewer load or calculate less than the file asks for. Appears in the
+ * shell diagnostics `warnings` (code `limit_truncated`) and as a visible notice in the toolbar. `part` is the
+ * package part (or `"recalculation"`, or `"picture"`), `limit` the configured value, `actual` what the file needs.
+ * After a stopped recalculation the stored values stay on screen; nothing is overwritten. */
+export interface NitroLimitWarning {
+  code: "limit_truncated";
+  message: string;
+  part: string;
+  limit: number;
+  actual: number;
 }
 /** Stable host-facing failure codes. Other loader codes (e.g. `unsupported_format`, `worker_crashed`) pass through unchanged. */
 export type NitroLoadErrorCode = "password_protected" | "corrupt" | "over_limit" | (string & {});

@@ -151,6 +151,11 @@ export function keyQueue(el, inner, hasSel, canNudge) {
       open = null;
       chain(async () => fn()).catch((err) => el._emitError(err));
     },
+    /** Resolves once every key sent so far has been applied (a command must see the selection those keys made). */
+    idle() {
+      open = null;
+      return chain(async () => {});
+    },
     /** True while keys are still on their way to the engine. */
     get busy() { return busy > 0; },
   };

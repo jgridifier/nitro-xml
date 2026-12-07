@@ -817,7 +817,7 @@ export function attach(el) {
       if (isDelete && !editing && !hasSelection && sr.querySelector(".pptx-sel")) {
         preReplaceState = null;
         try {
-          await el.shellAction("cmd", "home.delete");
+          await el._nxShell("cmd", "home.delete"); // inside the key queue: waiting for it here would never end
         } catch (err) {
           el._fail && el._fail(err);
           return { handled: false };
@@ -1028,7 +1028,7 @@ export function attach(el) {
     }
   };
   const origAction = el.shellAction.bind(el);
-  el.shellAction = async (op, arg) => {
+  const shell = async (op, arg) => {
     if (op === "cmd" && editable() && arg === "edit.undo" && preReplaceState) {
       const saved = preReplaceState;
       preReplaceState = null;
@@ -1063,6 +1063,13 @@ export function attach(el) {
       setFromK(c && c.k);
     }
     return r;
+  };
+  el._nxShell = shell;
+  // A command acts on what the keys before it made (a Shift+End selection, typed text): the key queue defers caret moves
+  // behind keys in flight, so a command that raced ahead of them would run on the stale selection.
+  el.shellAction = async (op, arg) => {
+    if (op === "cmd" && el._nxPptxKeys && el._nxPptxKeys.busy) await el._nxPptxKeys.idle();
+    return shell(op, arg);
   };
 
   /**

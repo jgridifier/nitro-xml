@@ -5,7 +5,8 @@
  * not slowed (keys go out back to back).
  * Run: node tests/interaction/pptx-key-queue.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  *
- * Catches: a folded burst losing, doubling or reordering characters around Backspace, Enter and arrow keys; a typed run
+ * Catches: a ribbon command (Format Painter paste) run while keys are still in flight acting on the selection from before
+ * them, so a whole-text selection made by Ctrl+Shift+Home behind a typed character was refused as "part of a text box"; a folded burst losing, doubling or reordering characters around Backspace, Enter and arrow keys; a typed run
  * becoming more than one undo step; ten fast Arrow presses ending anywhere but exactly +10 nudges, one undo reverting
  * more or less than one nudge, or the nudge preview offset left on the shape after the paint.
  * Waits are on state, never on a fixed delay.
@@ -64,7 +65,10 @@ const HELPERS = () => {
 		w.__hooked = 1;
 		const post = w.postMessage.bind(w);
 		w.postMessage = (m, ...r) => {
-			if (m && m.type === 'mut-frame' && m.op === 'k') window.__posts++;
+			if (m && m.type === 'mut-frame' && m.op === 'k') {
+				window.__posts++;
+				if (window.__hold) return void setTimeout(() => post(m, ...r), window.__hold); // a slow engine: keys stay in flight
+			}
 			return post(m, ...r);
 		};
 		return true;
@@ -146,6 +150,19 @@ try {
 		await waitParas(page, ['Nitro XMLabcdefghijklmnopqrstuvwx'], 'typed run');
 		await page.keyboard.press('Control+z');
 		await waitParas(page, ['Nitro XML'], 'one undo reverts the whole run');
+		await page.close();
+	}
+	// ---- A command waits for the keys before it: it sees the selection they made ----
+	{
+		const { page, errors } = await open();
+		await clickTitleEnd(page);
+		await page.keyboard.press('Control+End');
+		await page.evaluate(() => (window.__hold = 400));
+		await page.keyboard.press('a');
+		await page.keyboard.press('Control+Shift+Home');
+		const r = await page.evaluate(() => document.querySelector('nitro-pptx').shellAction('cmd', 'home.format-paste'));
+		check(!(r && r.pe && r.pe.code === 'painter_text_range_unsupported'), 'Paste Formatting ran before the Ctrl+Shift+Home before it: the whole-text selection was refused as a part of the text');
+		void errors;
 		await page.close();
 	}
 	// ---- Ten fast arrow presses end at exactly +10 nudges; one undo reverts one nudge; no offset is left over ----

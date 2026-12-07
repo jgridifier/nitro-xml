@@ -52,10 +52,11 @@ pub struct RepairNote {
 
 thread_local! {
     static NOTES: RefCell<Vec<RepairNote>> = const { RefCell::new(Vec::new()) };
+    static OMITTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Most notes kept per open; a file with thousands of bad parts must not make the notice the
-/// memory problem. The last kept note says how many were left out.
+/// memory problem. `take_notes` ends with a note that says how many were left out.
 const MAX_NOTES: usize = 100;
 
 /// Record that `part` was repaired. The same `(part, what, detail)` is recorded once.
@@ -76,6 +77,8 @@ pub fn note(part: impl Into<String>, what: What, detail: impl Into<String>) {
                 what,
                 detail,
             });
+        } else {
+            OMITTED.with(|o| o.set(o.get() + 1));
         }
     });
 }
@@ -102,7 +105,17 @@ pub fn note_in_context(what: What, detail: impl Into<String>) {
 
 /// Take (and clear) the notes recorded since the last call.
 pub fn take_notes() -> Vec<RepairNote> {
-    NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()))
+    let mut notes = NOTES.with(|n| std::mem::take(&mut *n.borrow_mut()));
+    let omitted = OMITTED.with(|o| o.replace(0));
+    if omitted > 0 {
+        notes.push(RepairNote {
+            code: "repaired",
+            part: "(package)".into(),
+            what: What::Dropped,
+            detail: format!("{omitted} more repairs were not listed"),
+        });
+    }
+    notes
 }
 
 /// Whether notes are waiting.
@@ -646,5 +659,28 @@ pub fn rels_part_for(part: &str) -> String {
         "_rels/.rels".into()
     } else {
         relationships_part_for(part)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_past_the_cap_are_counted_not_lost() {
+        // Catches: notes beyond the cap vanishing without a trace, so the notice understates the damage.
+        take_notes();
+        for i in 0..150 {
+            note(format!("part{i}.xml"), What::Dropped, "gone");
+        }
+        let notes = take_notes();
+        assert_eq!(notes.len(), 101);
+        assert_eq!(notes[100].part, "(package)");
+        assert!(
+            notes[100].detail.starts_with("50 more"),
+            "{}",
+            notes[100].detail
+        );
+        assert!(take_notes().is_empty(), "the count resets with the notes");
     }
 }

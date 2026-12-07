@@ -7,6 +7,8 @@
 // outside the selection becomes the selection first, a target inside keeps it.
 import { openMenu, menuOpen } from "./ctxmenu.js";
 import { markEdited } from "./ribbon/dirty.js";
+import { applyChromePatch } from "./chrome-patch.js";
+import { hostAction } from "./autofilter.js";
 
 const MAX_ROW = 1_048_575;
 const MAX_COL = 16_383;
@@ -34,7 +36,26 @@ export function attach(el) {
     const c = control(id);
     return !!c && !c.disabled && c.getAttribute("aria-disabled") !== "true";
   };
-  const cmd = (label, id) => ({ label, id, disabled: !available(id), run: () => run(id) });
+  // Like the ribbon button: a command with no control in the chrome strip is enabled, one whose control is disabled is not.
+  const usable = (id) => {
+    const c = control(id);
+    return !c || (!c.disabled && c.getAttribute("aria-disabled") !== "true");
+  };
+  const readOnly = () => el._readonly !== false;
+  const afOn = () => sr.querySelector(".xg-root")?.dataset.af === "1";
+  // Excel greys a row and says why in its tooltip; so does this menu.
+  const row = (label, id, ok, why, runIt) => ({ label, id, disabled: !ok, reason: ok ? "" : why, run: runIt });
+  const cmd = (label, id) =>
+    row(label, id, available(id), readOnly() ? "This document is open read-only." : "Not available for the current selection.", () => run(id));
+  /** A sort or filter command: needs an editable document as well as an enabled control. */
+  const dataCmd = (label, id, extraOk = true, extraWhy = "", noControl = false) =>
+    row(
+      label,
+      id,
+      !readOnly() && (noControl || available(id)) && extraOk,
+      readOnly() ? "This document is open read-only. Open it for editing to sort or filter." : extraOk ? "Not available for the current selection." : extraWhy,
+      () => run(id),
+    );
   // The ribbon's Copy button is the `copy` op (it also remembers the cells for an in-app Paste); every other row is a `cmd`.
   async function run(id) {
     await (id === "home.copy" ? el.shellAction("copy") : el.shellAction("cmd", id));
@@ -45,6 +66,23 @@ export function attach(el) {
     await el.document.applyEdit(JSON.stringify({ command, sheet: sheet(), ...args }));
     el._tick();
     markEdited(el);
+  }
+
+  /** One applyEdit that changes the filter, with the chrome patch it answers (the ribbon's Clear / Reapply state). */
+  async function filterEdit(command, args) {
+    if (!el.document) return;
+    const raw = await el.document.applyEdit(JSON.stringify({ command, sheet: sheet(), ...args }));
+    // An empty reply is fine; a non-empty one must parse, else the rejection reaches the menu's error handler.
+    const patch = raw ? JSON.parse(raw) : null;
+    if (patch && el._ch) applyChromePatch(el._ch, patch);
+    el._tick();
+    markEdited(el);
+  }
+  /** The filter column under the cursor cell (`colId`, header text, whether it is filtered), or null with no filter there. */
+  async function filterColumn() {
+    if (!afOn()) return null;
+    const d = await hostAction(el, "host-autofilter-menu", "cell");
+    return d && d.colId !== undefined ? d : null;
   }
 
   /** Whole rows (`kind` "row") or columns ("col") the selection covers, ascending. */
@@ -118,7 +156,46 @@ export function attach(el) {
     if (lines.length) await sizeLines(kind, lines, kind === "col" ? DEFAULT_COL_CHARS : DEFAULT_ROW_PT);
   }
 
-  function items(kind) {
+  function cellItems(fc) {
+    const sort = [
+      dataCmd("Sort A to Z", "data.sort-asc"),
+      dataCmd("Sort Z to A", "data.sort-desc"),
+      // Excel's "Put Selected Cell Color On Top" is not offered: the engine has no sort by cell fill.
+      dataCmd("Custom Sort…", "data.sort-custom"),
+    ];
+    const noCol = "The selected cell is not in a filtered column.";
+    const clearLabel = fc && fc.headerText ? `Clear Filter From "${fc.headerText}"` : fc ? `Clear Filter From Column ${fc.colLabel}` : "Clear Filter From Column";
+    const filter = [
+      // No ribbon button of its own: it is enabled exactly when the Filter button is.
+      dataCmd(
+        "Filter by Selected Cell's Value",
+        "data.filter-cell-value",
+        available("data.filter") && (!afOn() || !!fc),
+        available("data.filter") ? noCol : "Not available for the current selection.",
+        true,
+      ),
+      row(clearLabel, "filter-clear-col", !readOnly() && !!fc && fc.isFiltered, readOnly() ? "This document is open read-only." : fc ? "No filter is applied to this column." : noCol, () =>
+        filterEdit("applyColumnFilter", { colId: fc.colId, clear: true }),
+      ),
+      dataCmd("Reapply", "data.filter-reapply", afOn(), "The sheet has no filter to reapply."),
+    ];
+    const chart = (label, id) =>
+      row(label, id, !readOnly() && usable(id), readOnly() ? "This document is open read-only." : "Not available for the current selection.", () => run(id));
+    const charts = [
+      chart("Column Chart", "insert.chart-column"),
+      chart("Bar Chart", "insert.chart-bar"),
+      chart("Line Chart", "insert.chart-line"),
+      chart("Pie Chart", "insert.chart-pie"),
+    ];
+    return [
+      "-",
+      { label: "Sort", id: "sort", sub: sort },
+      { label: "Filter", id: "filter", sub: filter },
+      { label: "Insert Chart", id: "chart", disabled: charts.every((c) => c.disabled), reason: charts[0].reason, sub: charts },
+    ];
+  }
+
+  function items(kind, fc) {
     const clip = [cmd("Cut", "home.cut"), cmd("Copy", "home.copy"), cmd("Paste", "home.paste")];
     if (kind === "row" || kind === "col") {
       const rows = kind === "row";
@@ -136,25 +213,27 @@ export function attach(el) {
         { label: "Unhide", id: "unhide", disabled: !hidden, run: () => unhide(kind) },
       ];
     }
-    return [...clip, "-", cmd("Insert…", "cells.insert"), cmd("Delete…", "cells.delete"), cmd("Clear Contents", "home.clear-contents")];
+    return [...clip, "-", cmd("Insert…", "cells.insert"), cmd("Delete…", "cells.delete"), cmd("Clear Contents", "home.clear-contents"), ...cellItems(fc)];
   }
-  const open = (kind, x, y) =>
-    openMenu({
+  const open = async (kind, x, y) => {
+    const fc = kind === "cell" ? await filterColumn() : null;
+    return openMenu({
       root: sr,
       x,
       y,
       label: kind === "row" ? "Row" : kind === "col" ? "Column" : "Cell",
-      items: items(kind),
+      items: items(kind, fc),
       fallback: refocus,
       onError: fail,
     });
+  };
   const kindOf = (area) => (area === "row" || area === "col" ? area : "cell");
 
   /** Shift+F10 / Menu key / a contextmenu event the keyboard raised: at the active cell, for what is selected. */
   function openAtSelection() {
     const box = el._nxSel.activeBox() || v.getBoundingClientRect();
     const kind = el._nxSel.kind();
-    open(kindOf(kind), box.left + 8, box.bottom);
+    open(kindOf(kind), box.left + 8, box.bottom).catch(fail);
   }
 
   el.addEventListener("contextmenu", (e) => {

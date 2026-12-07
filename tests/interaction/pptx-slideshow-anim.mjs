@@ -7,7 +7,10 @@
  * over afterwards); build steps firing in the wrong order or skipping ahead to the next slide; Left not
  * undoing one build; a previous slide not shown in its finished state; advance-after not advancing;
  * prefers-reduced-motion still sliding; an unsupported transition failing silently; B not blanking;
- * a saved, unedited deck losing its p:transition / p:timing. State waits only: no timing sleeps.
+ * a saved, unedited deck losing its p:transition / p:timing.
+ * Presenter View: no second window (or no notes, no next-slide preview, no counter), navigation that
+ * does not reach the audience window or does not come back, B not blanking both, Esc leaving the
+ * popup open, the popup-blocked and Alt+F5 in-page fallback missing. State waits only: no timing sleeps.
  */
 import { mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -217,6 +220,95 @@ try {
 	const moved = await r.page.evaluate(() => window.__ss.some((e) => e.state === 'debug' && /approximated/.test((e.notes || []).join(''))));
 	check(!moved, 'reduced motion still reported the push as approximated');
 	await rctx.close();
+	// ---- Presenter View: popup window with a postMessage channel ----
+	const pctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	const pp = await open(pctx);
+	const page2 = pp.page;
+	await page2.getByTestId('status-notes').click();
+	await page2.waitForFunction(() => !!document.querySelector('[data-testid=notes-text]'), null, { timeout: T });
+	const typeNotes = async (rail, text) => {
+		await page2.locator('.pl > button').nth(rail).click();
+		await page2.waitForFunction((n) => new RegExp(`^Slide ${n + 1}\\b`).test(document.querySelector('[data-pos]')?.textContent || ''), rail, { timeout: T });
+		await page2.waitForFunction(() => document.querySelector('[data-testid=notes-text]')?.value === '', null, { timeout: T });
+		await page2.click('[data-testid=notes-text]');
+		await page2.keyboard.type(text, { delay: 10 });
+		await page2.waitForFunction((t) => document.querySelector('[data-testid=notes-text]')?.value === t, text, { timeout: T });
+	};
+	await typeNotes(1, 'Second slide notes');
+	await typeNotes(2, 'Third slide notes');
+	const [popup] = await Promise.all([
+		page2.waitForEvent('popup'),
+		page2.evaluate(() => document.querySelector('nitro-pptx').startSlideShow({ from: 1, presenter: true })),
+	]);
+	await waitEvent(page2, 'presenter', 1);
+	check((await events(page2, 'presenter'))[0].mode === 'popup', `presenter did not open a popup (${JSON.stringify((await events(page2, 'presenter'))[0])})`);
+	const pvText = (sel) => popup.evaluate((s) => document.querySelector(s)?.textContent ?? null, sel);
+	const waitPv = (sel, want) => popup.waitForFunction(([s, w]) => document.querySelector(s)?.textContent === w, [sel, want], { timeout: T });
+	await waitPv('[data-testid=pv-notes]', 'Second slide notes');
+	await waitPv('[data-testid=pv-count]', '2 / 5');
+	await popup.waitForFunction(() => ['pv-current', 'pv-next'].every((id) => !!document.querySelector(`[data-testid=${id}]`)?.shadowRoot?.querySelector('[data-element-id]')), null, { timeout: T });
+	if (SHOTS) await popup.screenshot({ path: join(SHOTS, 'presenter-popup.png') });
+	// Presenter -> audience: N advances the audience window.
+	await popup.keyboard.press('n');
+	await waitCounter(page2, 3);
+	await waitPv('[data-testid=pv-count]', '3 / 5');
+	await waitPv('[data-testid=pv-notes]', 'Third slide notes');
+	// Audience -> presenter: Left in the audience window moves the presenter back.
+	await page2.keyboard.press('ArrowLeft');
+	await waitCounter(page2, 2);
+	await waitPv('[data-testid=pv-count]', '2 / 5');
+	// B blanks the audience, B restores.
+	await popup.keyboard.press('b');
+	await page2.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-nitro-slideshow]').getAttribute('data-blank') === 'black', null, { timeout: T });
+	await popup.keyboard.press('b');
+	await page2.waitForFunction(() => !document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-nitro-slideshow]').hasAttribute('data-blank'), null, { timeout: T });
+	// Prev / Next buttons, number + Enter, font size and timer controls.
+	await popup.getByRole('button', { name: 'Next (N)' }).click();
+	await waitCounter(page2, 3);
+	await popup.getByRole('button', { name: 'Previous (P)' }).click();
+	await waitCounter(page2, 2);
+	await popup.keyboard.press('5');
+	await popup.keyboard.press('Enter');
+	await waitCounter(page2, 5);
+	await popup.waitForFunction(() => !!document.querySelector('.pv-end') && !document.querySelector('.pv-end').hidden, null, { timeout: T });
+	const fs0 = await popup.evaluate(() => parseFloat(document.querySelector('[data-testid=pv-notes]').style.fontSize));
+	await popup.getByRole('button', { name: 'Larger notes text' }).click();
+	check((await popup.evaluate(() => parseFloat(document.querySelector('[data-testid=pv-notes]').style.fontSize))) > fs0, 'the notes font-size control did nothing');
+	await popup.getByRole('button', { name: 'Pause the timer' }).click();
+	check((await popup.getByRole('button', { name: 'Resume the timer' }).getAttribute('aria-pressed')) === 'true', 'timer pause did not toggle');
+	await popup.getByRole('button', { name: 'Reset the timer' }).click();
+	await waitPv('[data-testid=pv-timer]', '0:00:00');
+	// Esc in the presenter ends the show and closes the popup.
+	await popup.keyboard.press('Escape');
+	await page2.waitForFunction(() => !document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-nitro-slideshow]'), null, { timeout: T });
+	await popup.waitForEvent('close', { timeout: T }).catch(() => {});
+	check(popup.isClosed(), 'the presenter window stayed open after the show ended');
+	check(pp.errors.length === 0, `page errors: ${pp.errors}`);
+	await pctx.close();
+
+	// ---- popup blocked: Presenter View in this window; Alt+F5 asks for it directly ----
+	const bctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+	await bctx.addInitScript(() => {
+		window.open = () => null;
+	});
+	const bp = await open(bctx);
+	await bp.page.evaluate(() => document.querySelector('nitro-pptx').startSlideShow({ from: 1, presenter: true }));
+	await waitEvent(bp.page, 'presenter', 1);
+	const inl = (await events(bp.page, 'presenter'))[0];
+	check(inl.mode === 'inline' && /blocked/.test(inl.reason || ''), `blocked popup did not fall back in-page (${JSON.stringify(inl)})`);
+	await bp.page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-nitro-presenter] [data-testid=pv-next]')?.shadowRoot?.querySelector('[data-element-id]') != null, null, { timeout: T });
+	await shot(bp.page, 'presenter-inline.png');
+	await press(bp.page, 'ArrowRight');
+	await bp.page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-nitro-presenter] [data-testid=pv-count]')?.textContent === '3 / 5', null, { timeout: T });
+	await press(bp.page, 'Escape');
+	await bp.page.waitForFunction(() => !document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-nitro-presenter]'), null, { timeout: T });
+	await bp.page.evaluate(() => {
+		const v = document.querySelector('nitro-pptx').shadowRoot.querySelector('.v');
+		v.focus();
+		v.dispatchEvent(new KeyboardEvent('keydown', { key: 'F5', code: 'F5', altKey: true, bubbles: true, cancelable: true, composed: true }));
+	});
+	await bp.page.waitForFunction(() => !!document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-nitro-presenter]'), null, { timeout: T });
+	await bctx.close();
 } finally {
 	await browser.close();
 	server.close();

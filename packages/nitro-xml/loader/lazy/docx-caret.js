@@ -974,11 +974,25 @@ export function attach(el) {
     return true;
   };
 
+  /** A paste landed (input-proxy): drop the selection and put the caret after the pasted text. */
+  el._nxAfterPaste = (k) => {
+    preReplaceState = null;
+    anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
+    reveal = true;
+    goalX = null;
+    lineStart = false;
+    const d = el.document;
+    caretK = k || null;
+    if (d) { d._nxCaretK = caretK; d._nxCaretTries = 0; }
+    setFromK(k, false);
+    if (d && bar.style.display === "block") d._nxCaretK = null;
+  };
+
   el._detachCaret = () => {
     listeners.abort(); mo.disconnect(); resize?.disconnect(); restoreKey?.();
     el._detachSpell && el._detachSpell();
     st.remove(); bar.remove(); hl.remove(); el.shellAction = originalAction; el._nxc = 0;
-    el._nxSelectRange = null;
+    el._nxSelectRange = null; el._nxAfterPaste = null;
     el._nxSel = null;
   };
 }

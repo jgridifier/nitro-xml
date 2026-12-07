@@ -204,6 +204,29 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'repair.notice-does-not-move-when-the-editor-chrome-loads',
+		// Catches: the notice showing in the read-only chrome and then jumping down when the ribbon loads, so a click aimed at Details lands on another control or ends elsewhere.
+		fn: async (page) => {
+			await page.evaluate(() => window.__load('./damaged.xlsx'));
+			await untilNotice(page, 'repair notice');
+			const top = () => page.evaluate(() => {
+				const find = (root) => {
+					const hit = root.querySelector('[part~="repair-notice"]');
+					if (hit) return hit;
+					for (const e of root.querySelectorAll('*')) if (e.shadowRoot) { const h = find(e.shadowRoot); if (h) return h; }
+					return null;
+				};
+				const bar = find(document.querySelector('nitro-xlsx').shadowRoot);
+				return bar ? Math.round(bar.getBoundingClientRect().top) : null;
+			});
+			const first = await top();
+			await pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb'), null, (v) => v, { timeout: 15_000, label: 'editor chrome loaded' });
+			const later = await top();
+			if (first !== later) return `the notice moved from ${first}px to ${later}px when the editor chrome loaded`;
+			return null;
+		},
+	},
+	{
 		id: 'repair.details-toggles-from-the-keyboard-and-keeps-focus',
 		// Catches: Space not toggling Details, aria-expanded not following, or focus dropping to the page when the notice re-renders.
 		fn: async (page) => {

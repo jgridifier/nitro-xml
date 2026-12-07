@@ -5,15 +5,13 @@
  * nudge to visual move <= 16 ms; meaningful on a release wasm only). Correctness always gates: no character lost.
  * Run: node tests/interaction/pptx-typing-latency.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  * A/B: NX_LAT_LOADER=<dir of another loader checkout> NX_LAT_LABEL=base node tests/interaction/pptx-typing-latency.mjs
- * Other build: NX_LAT_PKG=<dir with nitro_xml_wasm.js and .wasm>. Other deck (its first slide must be the demo's "Nitro" title):
- * NX_LAT_DECK=<file.pptx>, e.g. one with 100+ slides to see that an edit costs the same however big the deck is.
  *
  * Catches: typing or a nudge getting slower than the target again (a worker round trip per key, a layout pass per DOM
  * patch), or the fast paths dropping, reordering or doubling characters.
  * Waits are on state (a page-side array filling up), never on a fixed delay; the gaps are the typist's, not waits.
  */
 import { createServer } from 'node:http';
-import { copyFileSync, cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
+import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -30,8 +28,7 @@ mkdirSync(SITE, { recursive: true });
 cpSync(join(ROOT, 'demo'), SITE, { recursive: true });
 rmSync(join(SITE, 'nitro-xml'), { recursive: true, force: true });
 cpSync(LOADER, join(SITE, 'nitro-xml/loader'), { recursive: true, filter: (s) => !s.split(/[/\\]/).includes('test') });
-cpSync(process.env.NX_LAT_PKG || join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
-if (process.env.NX_LAT_DECK) copyFileSync(process.env.NX_LAT_DECK, join(SITE, 'samples/deck.pptx'));
+cpSync(join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
 const server = createServer((req, rsp) => {
 	const f = normalize(join(SITE, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/demo\/?/, '')));
 	try {

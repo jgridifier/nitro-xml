@@ -12,6 +12,7 @@ SetText: 8,
 SetStyle: 9,
 SetInnerMarkup: 10,
 PlaceBox: 11,
+ReplaceChild: 13,
 });
 export function applyCommandBuffer(bytes, target) {
 const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -206,6 +207,19 @@ s.top = y + "px";
 s.width = w + "px";
 s.height = h + "px";
 }
+ops++;
+break;
+}
+case Op.ReplaceChild: {
+if (!need(12)) return { ops, error: "truncated ReplaceChild" };
+const oldId = view.getUint32(i, true);
+const newId = view.getUint32(i + 4, true);
+const endId = view.getUint32(i + 8, true);
+i += 12;
+const old = nodes.get(oldId);
+const fresh = newId === 0 ? null : nodes.get(newId);
+if (old) { if (fresh) old.replaceWith(fresh); else old.remove(); }
+for (let k = oldId; k < endId; k++) nodes.delete(k);
 ops++;
 break;
 }

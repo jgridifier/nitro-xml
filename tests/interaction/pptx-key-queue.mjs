@@ -162,7 +162,7 @@ try {
 		await page.keyboard.press('Control+Shift+Home');
 		const r = await page.evaluate(() => document.querySelector('nitro-pptx').shellAction('cmd', 'home.format-paste'));
 		check(!(r && r.pe && r.pe.code === 'painter_text_range_unsupported'), 'Paste Formatting ran before the Ctrl+Shift+Home before it: the whole-text selection was refused as a part of the text');
-		void errors;
+		check(errors.length === 0, `page errors: ${errors.slice(0, 3).join(' | ')}`);
 		await page.close();
 	}
 	// ---- Ten fast arrow presses end at exactly +10 nudges; one undo reverts one nudge; no offset is left over ----

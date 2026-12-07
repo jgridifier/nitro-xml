@@ -817,7 +817,7 @@ export function attach(el) {
       if (isDelete && !editing && !hasSelection && sr.querySelector(".pptx-sel")) {
         preReplaceState = null;
         try {
-          await el._nxShell("cmd", "home.delete"); // inside the key queue: waiting for it here would never end
+          await cmdAction("cmd", "home.delete");
         } catch (err) {
           el._fail && el._fail(err);
           return { handled: false };
@@ -1028,7 +1028,7 @@ export function attach(el) {
     }
   };
   const origAction = el.shellAction.bind(el);
-  const shell = async (op, arg) => {
+  const cmdAction = async (op, arg) => {
     if (op === "cmd" && editable() && arg === "edit.undo" && preReplaceState) {
       const saved = preReplaceState;
       preReplaceState = null;
@@ -1064,13 +1064,8 @@ export function attach(el) {
     }
     return r;
   };
-  el._nxShell = shell;
-  // A command acts on what the keys before it made (a Shift+End selection, typed text): the key queue defers caret moves
-  // behind keys in flight, so a command that raced ahead of them would run on the stale selection.
-  el.shellAction = async (op, arg) => {
-    if (op === "cmd" && el._nxPptxKeys && el._nxPptxKeys.busy) await el._nxPptxKeys.idle();
-    return shell(op, arg);
-  };
+  // A command reads the caret and the selection the keys before it made (Home, Shift+End, typing): it waits for them.
+  el.shellAction = (op, arg) => (op === "cmd" && el._nxPptxKeys ? el._nxPptxKeys.order(() => cmdAction(op, arg)) : cmdAction(op, arg));
 
   /**
    * A shape or text box was just inserted and is the selection (Insert > Shape / Text Box): older text selections go,

@@ -151,10 +151,11 @@ export function keyQueue(el, inner, hasSel, canNudge) {
       open = null;
       chain(async () => fn()).catch((err) => el._emitError(err));
     },
-    /** Resolves once every key sent so far has been applied (a command must see the selection those keys made). */
-    idle() {
+    /** Like `after`, but resolves with `fn`'s result: a command (a shortcut such as Ctrl+Shift+V reads the caret and selection) runs in order with the keys pressed before it. */
+    order(fn) {
+      if (!busy) return fn();
       open = null;
-      return chain(async () => {});
+      return chain(fn);
     },
     /** True while keys are still on their way to the engine. */
     get busy() { return busy > 0; },

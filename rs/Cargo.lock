@@ -248,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "crc32fast",
  "nitro-xml-docx",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-docx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "indexmap",
  "nitro-xml-opc",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-opc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "crc32fast",
  "indexmap",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-pptx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "indexmap",
  "nitro-xml-opc",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-py"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "nitro-xml-docx",
  "nitro-xml-opc",
@@ -314,7 +314,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-render"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "nitro-xml-opc",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-wasm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "nitro-xml-xlsx"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "js-sys",
  "libc",
@@ -575,9 +575,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.153"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa62079d232416ecf7b2f938d389e28bbcd3677bcdb67b42e2f29c2433552176"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

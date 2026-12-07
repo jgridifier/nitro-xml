@@ -15,7 +15,7 @@ use super::line_numbers::{
 };
 use super::options::{PrintLayoutOptions, PrintNow};
 use super::page_borders::{page_borders_from_section, PageBorders};
-use super::pages::paint_print_layout;
+use super::pages::{paint_print_layout, paint_print_pages, PagePaint, PageStack};
 use crate::body::{
     read_package_first_view, read_package_with_opts, BodyParseStats, BodyViewOpts, DocumentModel,
     LoadedDocument,
@@ -79,6 +79,14 @@ pub struct PrintSession {
     layout_complete: bool,
     chart_svg_cache: HashMap<String, String>,
     charts_measured: bool,
+    /// Bumps whenever laid-out pages may differ from an earlier layout of the same prefix (the full body
+    /// replacing a first-view prefix), so a host that painted pages from an older epoch repaints them.
+    pub epoch: u32,
+    /// Whether a header or footer shows a total (`NUMPAGES` / `SECTIONPAGES`), which a later page changes.
+    totals_in_chrome: std::cell::OnceCell<bool>,
+    /// Some paragraph carries anchored floats: finishing the layout positions them and may re-flow pages
+    /// already shown, so such a document repaints whole instead of appending pages.
+    has_floats: bool,
 }
 
 impl PrintSession {
@@ -114,7 +122,9 @@ impl PrintSession {
         full.review_comments = self.review_comments;
         // Widths are keyed by font and text, not by body: the first view's probes stay valid.
         let cache = std::mem::replace(&mut self.measure_cache, MeasureCache::new());
+        let epoch = self.epoch.wrapping_add(1);
         *self = full;
+        self.epoch = epoch;
         self.measure_cache = cache;
         Ok(true)
     }
@@ -205,6 +215,9 @@ impl PrintSession {
             layout_complete: false,
             chart_svg_cache: HashMap::new(),
             charts_measured: false,
+            epoch: 0,
+            totals_in_chrome: std::cell::OnceCell::new(),
+            has_floats: false,
         })
     }
 
@@ -254,7 +267,7 @@ impl PrintSession {
             self.measure_cache.absorb(&self.measure_pending, &samples);
             self.measure_pending.clear();
             measures.widths.clear();
-            self.layout_session = None;
+            self.end_layout_pass();
         }
 
         if measures.awaiting() > 0 || !measures.is_empty() {
@@ -266,18 +279,31 @@ impl PrintSession {
             markup: self.review_markup,
             comments: self.review_comments,
         };
-        if self.layout_input.is_none() {
+        if self.layout_complete {
+            // The layout is final and its input freed; only the chart bookkeeping is left.
+            self.tick_chart_measures(measures);
+            return self.layout_ready;
+        }
+        if self.layout_input.is_none() && self.layout_session.is_none() {
             let (input, review_notes) = prepare_layout_document_input(&self.model, options.clone());
             for note in review_notes {
                 if !self.warnings.iter().any(|w| w == &note) {
                     self.warnings.push(note);
                 }
             }
+            self.has_floats = input.sections.iter().any(|section| {
+                section.blocks.iter().any(|block| {
+                    block
+                        .get("floats")
+                        .and_then(|f| f.as_array())
+                        .is_some_and(|f| !f.is_empty())
+                })
+            });
             self.layout_input = Some(input);
         }
 
         if self.layout_session.is_none() {
-            let mut session = LayoutSession::new(self.layout_input.clone().unwrap());
+            let mut session = LayoutSession::new(self.layout_input.take().expect("layout input"));
             // Page 1 first; once it is paintable the budget alone sets each slice.
             session.set_priority(0, if self.result.pages.is_empty() { 1 } else { 0 });
             session.set_uax9(false);
@@ -301,7 +327,7 @@ impl PrintSession {
         if !pending.is_empty() {
             if first_page_phase {
                 // Page 1 needs these widths to be right: ask now and restart.
-                self.layout_session = None;
+                self.end_layout_pass();
                 self.queue_pending(&pending, measures, intern);
                 self.measure_pending = pending;
                 return self.layout_ready;
@@ -311,19 +337,29 @@ impl PrintSession {
                 return self.flush_discovered(measures, intern);
             }
         }
+        if !self.discovered.is_empty() {
+            if let Some(session) = self.layout_session.as_mut() {
+                // Past the first miss this pass only collects probes; its pages are never shown.
+                session.discard_committed_blocks();
+            }
+        }
 
         // Pages committed before this pass's first miss used only measured widths, so they are
         // final; anything laid out after a miss used stand-in widths and is never shown.
         if self.discovered.is_empty() {
-            let partial = self
+            // Without floats the layout is final once committed, so the pages move here instead of being
+            // copied (the float pass at the end is the only reader of pages already shown).
+            let release = !self.has_floats;
+            let (fresh, notes) = self
                 .layout_session
-                .as_ref()
+                .as_mut()
                 .expect("layout session")
-                .committed_layout_result();
-            self.merge_layout_result(&partial);
-            if !partial.pages.is_empty() {
+                .committed_since(self.result.pages.len(), release);
+            self.result.pages.extend(fresh);
+            self.merge_notes(&notes);
+            if !self.result.pages.is_empty() {
                 self.layout_ready = true;
-                if chart_measure_specs(&self.result).is_empty() {
+                if !self.charts_measured && chart_measure_specs(&self.result).is_empty() {
                     self.charts_measured = true;
                 }
             }
@@ -333,13 +369,21 @@ impl PrintSession {
             if !self.discovered.is_empty() {
                 return self.flush_discovered(measures, intern);
             }
-            if let Some(result) = self
-                .layout_session
-                .as_ref()
-                .and_then(|session| session.result())
-            {
-                self.result = result;
+            if let Some(mut session) = self.layout_session.take() {
+                if self.has_floats {
+                    if let Some(result) = session.take_result() {
+                        self.result = result;
+                    }
+                } else {
+                    // The pages shown so far are final; only the notes and any pages not yet committed remain.
+                    let (rest, _) = session.committed_since(self.result.pages.len(), true);
+                    self.result.pages.extend(rest);
+                    if let Some(result) = session.take_result() {
+                        self.merge_notes(&result.approximations);
+                    }
+                }
             }
+            self.layout_session = None;
             if self.truncated_by_block_cap && self.result.pages.len() > 1 {
                 // The prefix ran out mid-page; that page would show a false end of document.
                 self.result.pages.pop();
@@ -356,6 +400,14 @@ impl PrintSession {
         }
 
         self.layout_ready
+    }
+
+    /// Drop the running pass, keeping its input for the next one (a pass owns the input while it runs, so a
+    /// long document is not held twice).
+    fn end_layout_pass(&mut self) {
+        if let Some(session) = self.layout_session.take() {
+            self.layout_input = Some(session.into_input());
+        }
     }
 
     fn discover(&mut self, pending: Vec<PendingMeasure>) {
@@ -377,7 +429,7 @@ impl PrintSession {
     ) -> bool {
         let batch = std::mem::take(&mut self.discovered);
         self.discovered_keys.clear();
-        self.layout_session = None;
+        self.end_layout_pass();
         self.queue_pending(&batch, measures, intern);
         self.measure_pending = batch;
         self.layout_ready
@@ -399,11 +451,8 @@ impl PrintSession {
         self.charts_measured = true;
     }
 
-    fn merge_layout_result(&mut self, partial: &LayoutResult) {
-        if partial.pages.len() > self.result.pages.len() {
-            self.result.pages = partial.pages.clone();
-        }
-        for note in &partial.approximations {
+    fn merge_notes(&mut self, notes: &[String]) {
+        for note in notes {
             if !self.warnings.iter().any(|w| w == note) {
                 self.warnings.push(note.clone());
             }
@@ -440,17 +489,60 @@ impl PrintSession {
         current_page: Option<usize>,
         now: PrintNow,
     ) {
-        let bars = if self.review_markup
+        let bars = self.change_bars();
+        let options = self.paint_options(&bars, zoom, current_page, now);
+        paint_print_layout(buf, intern, &self.result, &options);
+    }
+
+    /// Paint pages `paint.from..paint.to`, appending to an earlier frame's page stack when asked.
+    pub fn paint_pages<I: StringIntern>(
+        &self,
+        buf: &mut CommandBuffer,
+        intern: &mut I,
+        zoom: f64,
+        current_page: Option<usize>,
+        now: PrintNow,
+        paint: PagePaint,
+    ) -> PageStack {
+        let bars = self.change_bars();
+        let options = self.paint_options(&bars, zoom, current_page, now);
+        paint_print_pages(buf, intern, &self.result, &options, paint)
+    }
+
+    /// True when a page painted once stays right as later pages arrive. Line numbers carry a counter
+    /// across pages and header/footer totals change with the page count, so those repaint whole.
+    pub fn pages_paint_independently(&self) -> bool {
+        if self.has_floats || self.line_numbers.iter().any(Option::is_some) {
+            return false;
+        }
+        !*self.totals_in_chrome.get_or_init(|| {
+            let text = serde_json::to_string(&self.model.sections).unwrap_or_default();
+            text.contains("NUMPAGES") || text.contains("SECTIONPAGES")
+        })
+    }
+
+    fn change_bars(&self) -> HashMap<String, String> {
+        if self.review_markup
             && matches!(
                 self.review_mode,
                 ReviewDisplayMode::All | ReviewDisplayMode::Simple
-            ) {
+            )
+        {
             super::change_bars::changed_paragraphs(&self.model.blocks)
         } else {
             HashMap::new()
-        };
-        let options = PrintLayoutOptions {
-            change_bars: &bars,
+        }
+    }
+
+    fn paint_options<'a>(
+        &'a self,
+        bars: &'a HashMap<String, String>,
+        zoom: f64,
+        current_page: Option<usize>,
+        now: PrintNow,
+    ) -> PrintLayoutOptions<'a> {
+        PrintLayoutOptions {
+            change_bars: bars,
             line_numbers: &self.line_numbers,
             page_borders: &self.page_borders,
             suppressed_line_number_paragraphs: &self.suppressed,
@@ -464,8 +556,7 @@ impl PrintSession {
             zoom,
             current_page,
             chart_svg_cache: &self.chart_svg_cache,
-        };
-        paint_print_layout(buf, intern, &self.result, &options);
+        }
     }
 }
 
@@ -701,6 +792,9 @@ mod incremental_layout_tests {
             layout_complete: false,
             chart_svg_cache: HashMap::new(),
             charts_measured: false,
+            epoch: 0,
+            totals_in_chrome: std::cell::OnceCell::new(),
+            has_floats: false,
         }
     }
 
@@ -862,6 +956,8 @@ mod incremental_layout_tests {
         rounds: usize,
         /// Page count after each frame (valid pages only), for count-up checks.
         counts: Vec<usize>,
+        /// Each page as it first appeared in `session.result`.
+        shown: Vec<serde_json::Value>,
     }
 
     /// One `tick_measure` per frame, like the WASM `process_frame` loop, until `stop` is true.
@@ -872,12 +968,17 @@ mod incremental_layout_tests {
             frames: 0,
             rounds: 0,
             counts: Vec::new(),
+            shown: Vec::new(),
         };
         while !stop(session) {
             out.frames += 1;
             assert!(out.frames < 20_000, "layout did not settle");
             session.tick_measure(&mut measures, &mut intern);
             out.counts.push(session.result.pages.len());
+            // The first look at each page, as a host that paints pages the moment they appear would have it.
+            for page in session.result.pages.iter().skip(out.shown.len()) {
+                out.shown.push(serde_json::to_value(page).unwrap());
+            }
             if answer_probes(&mut measures, &intern) > 0 {
                 out.rounds += 1;
             }
@@ -959,6 +1060,18 @@ mod incremental_layout_tests {
                 serde_json::to_value(&eager.pages).unwrap(),
                 "{name}: pages differ from the eager layout"
             );
+            if !session.has_floats {
+                // Catches: a page handed out while layout was still running changing before the end of it
+                // (a continuous section carrying on in the last page of the one before), which a host that
+                // paints each page once, as it appears, would leave stale on screen.
+                for (i, shown) in run.shown.iter().enumerate() {
+                    assert_eq!(
+                        shown,
+                        &serde_json::to_value(&eager.pages[i]).unwrap(),
+                        "{name}: page {i} changed after it was first handed out"
+                    );
+                }
+            }
             checked += 1;
         }
         assert!(checked >= 30, "only {checked} fixtures checked");

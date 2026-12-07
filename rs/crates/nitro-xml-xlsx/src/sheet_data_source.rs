@@ -20,7 +20,10 @@ pub struct SheetDataBounds {
 
 /// Locates `<sheetData>` without copying the cell XML, or `None` when the whole part must be parsed.
 pub fn sheet_data_bounds(xml: &str) -> Option<SheetDataBounds> {
-    if xml.contains("<!--") || xml.contains("<![CDATA[") {
+    // SIMD searches: `str::find` / `contains` scan an 83 MB part at about 1 GB/s (two-way searcher).
+    use memchr::memmem;
+    let hay = xml.as_bytes();
+    if memmem::find(hay, b"<!--").is_some() || memmem::find(hay, b"<![CDATA[").is_some() {
         return None;
     }
     let _namespaces = root_namespaces(xml);
@@ -36,9 +39,9 @@ pub fn sheet_data_bounds(xml: &str) -> Option<SheetDataBounds> {
         return None;
     }
     let close_tag = format!("</{tag_name}");
-    let close = xml[open_end..].find(&close_tag).map(|i| open_end + i)?;
+    let close = memmem::find(&hay[open_end..], close_tag.as_bytes()).map(|i| open_end + i)?;
     let inner_start = open_end + 1;
-    if xml[inner_start..close].contains("<sheetData") {
+    if memmem::find(&hay[inner_start..close], b"<sheetData").is_some() {
         return None;
     }
     let shell_xml = format!("{}{}", &xml[..open_end + 1], &xml[close..]);

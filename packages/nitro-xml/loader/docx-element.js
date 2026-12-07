@@ -10,6 +10,7 @@ export class NitroDocxElement extends ShellViewerElement {
   }
   async _ao() {
     if (!this._readonly) (await import("./lazy/docx-caret.js")).attach(this);
+    import("./lazy/docx-pages.js").then((m) => m.virtualize(this), (e) => this._emitError(e));
     await super._ao();
   }
   get trackChanges() {

@@ -17,6 +17,7 @@ pub mod replace;
 pub mod sheet_refs;
 pub mod shift;
 pub mod shift_cells;
+mod snap;
 pub mod sort;
 pub mod structure;
 pub mod style_patch;

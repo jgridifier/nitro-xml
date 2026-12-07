@@ -24,7 +24,7 @@ async function xlsxSel(el, withValues = true) {
   const ui = (r && r.ui) || {};
   const tab = (ui.tabs || []).find((t) => t.active) || (ui.tabs || [])[0] || null;
   const sheetIndex = tab ? tab.index : 0;
-  const selCtrl = el._nxSel;
+  const selCtrl = el._nxGridSel;
   const refs = selCtrl ? selCtrl.getRangeRefs() : (ui.selection ? ui.selection.split(",").filter(Boolean) : []);
   const rangeStr = refs.length ? refs.join(",") : null;
   const ranges = [];

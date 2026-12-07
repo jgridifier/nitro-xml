@@ -34,6 +34,7 @@ mod office_edit;
 mod pptx;
 mod pptx_drag;
 mod pptx_edit;
+mod pptx_incr;
 mod save;
 mod shell;
 mod spell_ops;

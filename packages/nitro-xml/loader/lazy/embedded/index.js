@@ -28,7 +28,7 @@ export async function setMode(host, mode) {
   if (!spec || !host._ch) return;
   host._emb = build(host, spec);
   // Sync any ribbon.hide / ribbon.add set before mount.
-  if (host._ribbonCfg) host._emb.syncRibbon(host);
+  if (host._ribbonCfg || host._ext) host._emb.syncRibbon(host);
 }
 
 /** Called by ribbon setter to sync hide/add on the live embedded toolbar. */
@@ -93,7 +93,7 @@ function build(host, spec) {
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     const dlg = host.shadowRoot && host.shadowRoot.querySelector(".nx-fr");
     const findOpen = (!!q(".f") && !q(".f").hidden) || (!!dlg && !dlg.hidden);
-    const hide = host._ribbonCfg && host._ribbonCfg.hide;
+    const hide = host._rbHide && host._rbHide();
     btns.forEach((it, k) => {
       const el = els[k];
       let on = true;
@@ -120,6 +120,7 @@ function build(host, spec) {
       for (const b of hostGrp.querySelectorAll("[data-hcmd]")) {
         b.disabled = host._readonly !== false && b.dataset.editing !== "0";
       }
+      if (host._ext && host._ext.cmds.size) import("../ext.js").then((m) => m.refresh(host));
       hostGrp.hidden = !hostGrp.querySelector(".nx-b:not([hidden])");
     }
     for (const r of bar.querySelectorAll(".nx-r")) {
@@ -275,10 +276,11 @@ function build(host, spec) {
       btn.setAttribute("part", "embedded-button");
       btn.tabIndex = -1;
       btn.setAttribute("aria-label", String(cmd.label));
-      btn.setAttribute("title", String(cmd.label));
+      btn.setAttribute("title", String(cmd.tooltip || cmd.label));
       btn.dataset.hcmd = id;
       btn.dataset.editing = cmd.editing === false ? "0" : "1";
-      if (cmd.icon) {
+      if (cmd.iconNode) btn.appendChild(cmd.iconNode.cloneNode(true));
+      else if (cmd.icon) {
         const svgEl = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         svgEl.setAttribute("viewBox", "0 0 24 24");
         svgEl.setAttribute("aria-hidden", "true");
@@ -320,8 +322,7 @@ function build(host, spec) {
       host._emb = null;
     },
     syncRibbon() {
-      const cfg = host._ribbonCfg;
-      applyHostBtns(cfg ? cfg.add : null);
+      applyHostBtns(host._rbAdds ? host._rbAdds() : null);
       sync(true);
     },
     addHostBtns(addList) {

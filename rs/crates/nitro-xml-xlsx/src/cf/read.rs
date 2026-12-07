@@ -223,7 +223,7 @@ pub fn read_conditional_formats(
     warn: &mut dyn FnMut(String),
 ) -> Vec<ConditionalFormat> {
     let mut out = Vec::new();
-    for block in blocks {
+    for (uid, block) in blocks.iter().enumerate() {
         let ranges = parse_sqref(att(Some(block), "sqref").unwrap_or(""));
         let mut rules = Vec::new();
         for node in x_children(block, "cfRule") {
@@ -237,7 +237,11 @@ pub fn read_conditional_formats(
             }
         }
         if !ranges.is_empty() && !rules.is_empty() {
-            out.push(ConditionalFormat { ranges, rules });
+            out.push(ConditionalFormat {
+                uid: uid as u32,
+                ranges,
+                rules,
+            });
         }
     }
     out

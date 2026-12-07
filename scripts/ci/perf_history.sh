@@ -3,7 +3,7 @@
 # History + regression gate (#8). Called by perf.sh. Usage: perf_history.sh gate|record <out_dir>
 #   gate   PR: measure S/M at 1x, compare to the last 5 main entries (perf-data branch), never append.
 #   record main/nightly/dispatch: measure (S/M/L, 1x and 4x), append to history.jsonl on perf-data.
-# Env: PERF_HISTORY_FIXTURES (default xlsx-S,xlsx-M,docx-S,docx-M,pptx-S,pptx-M), PERF_ITER_COLD,
+# Env: PERF_HISTORY_FIXTURES (default xlsx-S,xlsx-M,docx-S,docx-M,pptx-S,pptx-M), PERF_ITER_COLD, PERF_LARGE=0 (skip the large-file track, perf_large.sh),
 #      PERF_LABELS / PR_BODY (override, see perf/gate.mjs). Never edits .github/workflows/.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -32,6 +32,11 @@ if [ ! -f perf/dist/ts/xlsx.js ] || [ ! -f perf/dist/ts/docx.js ] || [ ! -f perf
   node perf/build-ts.mjs
 fi
 RUNS="$OUT/runs.jsonl"; : >"$RUNS"
+# Large-file track (gate: smoke sizes, informational; record: full sizes, appended to history). PERF_LARGE=0 skips it.
+if [ "${PERF_LARGE:-1}" = 1 ]; then
+  bash scripts/ci/perf_large.sh "$mode" "$OUT"
+  [ -f "$OUT/large/large.jsonl" ] && cat "$OUT/large/large.jsonl" >>"$RUNS"
+fi
 throttles=(1); [ "$mode" = record ] && throttles=(1 4)
 [ "$mode" = record ] && FIX="${PERF_HISTORY_FIXTURES:-$FIX,xlsx-L,docx-L,pptx-L}"
 for t in "${throttles[@]}"; do

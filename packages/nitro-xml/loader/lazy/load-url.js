@@ -10,13 +10,14 @@ import { makeRequest } from "./request.js";
 import { applyChromePatch } from "./chrome-patch.js";
 import { wasmSupported as ws, unsupportedBrowserError as ube } from "../bootstrap.js";
 import { WorkerDocument as WD } from "../worker-host.js";
+import { _fd } from "../font-source.js";
 // Host-facing load events (nitro-loadstart / -progress / -ready / -load / -error). Lazy: never in the eager loader.
-const CORRUPT = ["invalid_archive", "size_mismatch", "missing_part", "parse"];
+const CORRUPT = ["invalid_archive", "size_mismatch", "missing_part", "parse", "duplicate_part", "unsafe_part_name", "overlapping_entries"];
 const emit = (el, type, detail) => el.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
 /** Stable host-facing code: password_protected, corrupt, over_limit; anything else keeps its loader code. */
 export function errorCode(e) {
   const c = e && e.code;
-  if (c === "unsupported_format" && e.message === "encrypted") return "password_protected";
+  if ((c === "unsupported_format" && e.message === "encrypted") || c === "encrypted_entry") return "password_protected";
   if (PACKAGE_LIMIT_CODES.includes(c)) return "over_limit";
   if (CORRUPT.includes(c)) return "corrupt";
   return c || "unknown";
@@ -206,7 +207,10 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
       prev && prev.dispose();
       el._d = null;
     }
-    const d = new WD({ canvas: el._c, root: el._r, name: n, fonts: el.fonts });
+    // Host safety limits (`el.limits`) ride the fonts array as one `{limits}` entry: font loading ignores it
+    // and the worker applies it before the open (lazy/load-fonts.js), so the eager loader gains no bytes.
+    const fl = el.limits ? [...(el.fonts ?? _fd.f ?? []), { limits: el.limits }] : el.fonts;
+    const d = new WD({ canvas: el._c, root: el._r, name: n, fonts: fl });
     d.onError = (e) => { if (d === el._d) el._fail(e); };
     d.onChrome = (h) => {
       if (el._ch && h) applyChromePatch(el._ch, { h });

@@ -220,3 +220,21 @@ live copy on the `perf-data` branch (main stays clean); the copy committed here 
 - PRs never append; `perf.sh record` on main does (`scripts/ci/perf_history.sh`).
 - **Reseed** (e.g. a newer full-corpus baseline): `node perf/history-append.mjs --reseed --from perf/baselines/ts-<sha>.jsonl`
   (drops old `seeded` entries; commit from the file name; `--host-id` overrides the fingerprint id, derived from this machine).
+
+## Large-file track (`tests/perf/large-files.mjs`)
+
+Real-world-sized documents, generated at run time (nothing committed): a 300-page report, a 100,000 x 20 sheet with formulas,
+a 50-sheet workbook, a 1,000,000-cell sheet and a 200-slide deck with pictures, tables and charts
+(`scripts/ci/perf/gen-large.mjs`, deterministic). Opened with the shipped loader elements on the release wasm build; measures first
+paint, fully loaded, time to interactive, key-to-paint (20 keys, 90 ms apart), scroll or slide/sheet switch smoothness, peak JS heap,
+wasm memory and save time. Metric definitions are in the header of the harness.
+
+```bash
+bash scripts/build-wasm.sh
+node tests/perf/large-files.mjs --size smoke            # ~1.5 min; PR gate size (history ids large-smoke-*)
+node tests/perf/large-files.mjs --size full --out /tmp/x # CI record size (history ids large-*)
+```
+
+`scripts/ci/perf_large.sh` runs it from `perf_history.sh` (`PERF_LARGE=0` skips). Gate mode prints the numbers in the job summary;
+record mode appends them to the history (mode `large`, engine `wasm`), and the dashboard has a "Large files" table. The rows are
+disarmed in `thresholds.json`, so nothing here fails a job yet.

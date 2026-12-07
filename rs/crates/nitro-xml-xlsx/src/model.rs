@@ -980,6 +980,11 @@ pub enum ConditionalRule {
 /// One `conditionalFormatting` block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConditionalFormat {
+    /// Names this block for the rule manager and its edits: the block's position among the part's
+    /// `conditionalFormatting` elements as read, or a number from [`crate::cf::author::AUTHORED_UID_BASE`] up for a
+    /// block authored this session. It follows the block through trims and shifts, so an edit finds
+    /// the same block in the model and in the carried markup.
+    pub uid: u32,
     pub ranges: Vec<CellRange>,
     pub rules: Vec<ConditionalRule>,
 }

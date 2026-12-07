@@ -1203,6 +1203,7 @@ impl DocxState {
         let clip = self.text_clip.clone();
         let author = self.review_author.clone();
         let sync = self.view_sync.take();
+        let floor = self.painted_pages();
         let opened = Self::open(&bytes);
         let mut next = match opened {
             Ok(state) => state,
@@ -1239,6 +1240,7 @@ impl DocxState {
             next.active = active.min(n - 1);
         }
         next.view_sync = sync;
+        next.painted_floor = floor;
         next.capture_view_sync();
         *self = next;
         Ok(())
@@ -2303,6 +2305,74 @@ mod tests {
         assert_eq!(done_len(&state), 1);
         state.dispatch_chrome("edit.undo").expect("undo");
         assert_eq!(state.save_bytes(&bytes).unwrap(), saved_before);
+    }
+
+    #[test]
+    fn catches_an_edit_saved_as_the_untouched_package_or_a_view_change_saved_as_an_edit() {
+        // Catches: a real edit (property, comment, tracked change and its accept) saved as the
+        // original bytes because only view state looked dirty, and view-only state (zoom, active
+        // page, review display mode) or an undo back to clean being written as an edit.
+        let bytes = fixture_bytes();
+        let mut state = doc_state();
+        let clean = state.save_bytes(&bytes).unwrap();
+        state.set_zoom(150.0);
+        state.set_active_page(1).unwrap();
+        state.dispatch_chrome("review.view-simple").unwrap();
+        state.dispatch_chrome("review.comments-off").unwrap();
+        assert_eq!(state.save_bytes(&bytes).unwrap(), clean, "view state only");
+
+        let reopen = |saved: &[u8]| {
+            let mut r = DocxState::open(saved).unwrap();
+            r.ensure_edit(saved).unwrap();
+            r
+        };
+        let id0 = block_id_at(&state, 0);
+        let n = para_texts(&state)[0].chars().count();
+        // Property change.
+        assert!(state
+            .format_range("home.bold", (id0.as_str(), 7, n), (id0.as_str(), 11, n))
+            .is_some());
+        let saved = state.save_bytes(&bytes).unwrap();
+        assert_ne!(saved, clean);
+        let runs = reopen(&saved).edit.as_ref().unwrap().session.host.blocks[0]["runs"].clone();
+        assert!(runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["bold"].as_bool() == Some(true)));
+        state.dispatch_chrome("edit.undo").unwrap();
+        assert_eq!(
+            state.save_bytes(&bytes).unwrap(),
+            clean,
+            "undo back to clean"
+        );
+        // Comment.
+        let arg = serde_json::json!({"op":"add","author":"Ada","text":"note",
+            "range":{"start":{"paragraph":id0,"offset":0},"end":{"paragraph":id0,"offset":4}}});
+        state.comment_op(&arg.to_string()).unwrap();
+        let saved = state.save_bytes(&bytes).unwrap();
+        let threads = reopen(&saved).comments_json()["comments"].clone();
+        assert_eq!(threads.as_array().unwrap().len(), 1, "{threads}");
+        state.dispatch_chrome("edit.undo").unwrap();
+        assert_eq!(state.save_bytes(&bytes).unwrap(), clean, "comment undone");
+        // Tracked insertion, then its acceptance.
+        state.dispatch_chrome("review.author=Ada").unwrap();
+        state.dispatch_chrome("review.track-on").unwrap();
+        state.paste_text(None, "zzq").unwrap();
+        let saved = state.save_bytes(&bytes).unwrap();
+        assert!(
+            zip_document_xml(&saved).contains("<w:ins "),
+            "tracked insertion"
+        );
+        // The reopened package carries the revision; accepting it rewrites the document.
+        let mut reopened = reopen(&saved);
+        reopened.dispatch_chrome("review.accept-all").unwrap();
+        let accepted = reopened.save_bytes(&saved).unwrap();
+        let xml = zip_document_xml(&accepted);
+        assert!(
+            xml.contains("zzq") && !xml.contains("<w:ins "),
+            "accepted insertion is plain text"
+        );
     }
 
     #[test]

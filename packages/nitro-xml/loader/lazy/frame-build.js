@@ -158,6 +158,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
       layoutGen: workerSelf._layoutGen | 0,
       strings,
       t: handle.t !== false,
+      m: handle.more,
     },
     transfer,
   );

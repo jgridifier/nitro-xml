@@ -56,6 +56,10 @@ export async function paintFrame(doc, frame) {
           nodes: doc._nodes,
           append: frame.a,
         });
+    if (frame.m && !doc._mq) {
+      doc._mq = 1;
+      requestAnimationFrame(() => { doc._mq = 0; void doc.tick().catch(() => {}); });
+    }
     if (typeof doc._hlPaint === "function") doc._hlPaint();
     doc._queueLayout(layoutReqs, layoutCount || 0, frame.layoutGen);
     const needRefine =

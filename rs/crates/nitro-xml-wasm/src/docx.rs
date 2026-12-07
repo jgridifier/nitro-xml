@@ -43,6 +43,9 @@ pub struct DocxState {
     pub(crate) review_author: String,
     /// What the last frame painted; lets a viewer skip repainting an unchanged, still-growing layout.
     painted: Option<PaintStamp>,
+    /// Pages the DOM held when a refresh dropped `painted`: the repaint after it covers at least this
+    /// many in one replace, so an edit never shrinks the page stack (the browser would clamp scrollTop).
+    pub(crate) painted_floor: usize,
     /// The full body replaced the first-view model: shell diagnostics still need a resync.
     pending_resync: bool,
     /// Selection start a key handler set for the loader (Tab selects the cell it enters); the
@@ -101,6 +104,7 @@ impl DocxState {
             text_clip: String::new(),
             review_author: String::new(),
             painted: None,
+            painted_floor: 0,
             pending_resync: false,
             view_sync: None,
         })
@@ -114,9 +118,15 @@ impl DocxState {
         self.viewport_h = 0.0;
         self.fit = None;
         self.pending_body_complete = false;
+        self.painted_floor = self.painted_pages();
         self.painted = None;
         self.pending_resync = false;
         self.key_anchor = None;
+    }
+
+    /// Pages the DOM holds now, or the floor a refresh carried over while nothing is painted yet.
+    pub(crate) fn painted_pages(&self) -> usize {
+        self.painted.map_or(self.painted_floor, |p| p.pages)
     }
 
     /// Everything the painted view is built from, as JSON, for the refresh oracle.
@@ -221,10 +231,12 @@ impl DocxState {
     /// page 1 and must not blank pages on screen). A document that has to repaint whole (see
     /// `pages_paint_independently`) waits for a quarter more pages while the layout is still growing.
     pub(crate) fn skip_paint(&self) -> bool {
-        let Some(prev) = self.painted else {
-            return false;
-        };
         let n = self.page_count();
+        let Some(prev) = self.painted else {
+            // A refresh dropped the stamp while its relayout is still short of the pages on screen:
+            // painting now would shrink the stack.
+            return self.painted_floor > n && !self.session.layout_complete();
+        };
         if self.session.pages_paint_independently() {
             if n < prev.pages && prev.key.epoch != self.session.epoch {
                 return true;
@@ -308,7 +320,7 @@ impl DocxState {
             ),
             None if independent => {
                 // A repaint never leaves fewer pages on screen than before (zoom on a loaded document).
-                let keep = self.painted.map_or(0, |p| p.pages);
+                let keep = self.painted_pages();
                 (0, total.min(keep.max(PAINT_PAGES_PER_FRAME)), None)
             }
             None => (0, total, None),
@@ -330,6 +342,7 @@ impl DocxState {
             pages: to,
             stack,
         });
+        self.painted_floor = 0;
         append.is_some()
     }
 

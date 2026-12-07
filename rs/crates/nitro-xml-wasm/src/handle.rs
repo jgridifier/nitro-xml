@@ -1497,6 +1497,15 @@ impl Handle {
         self.strings.resolve(id).map(str::to_owned)
     }
 
+    /// True while a docx still has pages to lay out or paint: the loader ticks again next frame, so a view
+    /// rebuilt after an edit fills back in without waiting for input.
+    #[wasm_bindgen(getter)]
+    pub fn more(&self) -> bool {
+        self.docx
+            .as_ref()
+            .is_some_and(|d| !d.paint_caught_up() || !d.session.layout_complete())
+    }
+
     /// True when the pending frame appends to the DOM already painted (the loader keeps its nodes).
     #[wasm_bindgen(getter, js_name = frameAppend)]
     pub fn frame_append(&self) -> bool {

@@ -127,6 +127,11 @@ impl EditorSession {
         &mut self.session.host
     }
 
+    /// Names the document state the undo history is at (see `EditHistory::position`).
+    pub fn history_position(&self) -> u64 {
+        self.session.history.position()
+    }
+
     pub fn cell(&self) -> &CellEditor {
         &self.cell
     }

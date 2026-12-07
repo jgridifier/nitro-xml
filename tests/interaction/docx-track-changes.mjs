@@ -208,7 +208,11 @@ try {
 	// 6. Host API: by id, all, dirty, and every failure is a NitroError code.
 	await run('acceptRevision("2")');
 	check((await ids()) === '1,3,4', `acceptRevision("2"): ${await ids()}`);
-	check(await page.evaluate(() => document.querySelector('nitro-docx').dirty === true), 'host accept did not mark the document dirty');
+	// The undos above landed back on the opened state, which now reads clean, so the accept is what flips it (state wait).
+	check(
+		await page.waitForFunction(() => document.querySelector('nitro-docx').dirty === true, null, { timeout: 15_000 }).then(() => true, () => false),
+		'host accept did not mark the document dirty',
+	);
 	await run('rejectRevision("1")');
 	xml = await docXml();
 	check((await ids()) === '3,4' && /<w:t[^>]*>late<\/w:t>/.test(xml), 'rejectRevision("1") did not revive the deleted text');

@@ -49,6 +49,14 @@ pub struct EditHistory {
     done: Vec<HistoryStep>,
     undone: Vec<HistoryStep>,
     limit: usize,
+    /// One id per `done` step (same order) naming the document state that step produced.
+    done_ids: Vec<u64>,
+    /// One id per `undone` step (same order).
+    undone_ids: Vec<u64>,
+    /// The state before the oldest kept step: 0 is the state the session opened with; trimming the
+    /// oldest step moves it to that step's id, so the opened state is no longer reachable.
+    floor_id: u64,
+    next_id: u64,
     /// Labels of rolled-back (failed) transactions — test/debug only.
     pub rolled_back: Vec<String>,
 }
@@ -59,8 +67,26 @@ impl EditHistory {
             done: Vec::new(),
             undone: Vec::new(),
             limit: 100,
+            done_ids: Vec::new(),
+            undone_ids: Vec::new(),
+            floor_id: 0,
+            next_id: 1,
             rolled_back: Vec::new(),
         }
+    }
+
+    fn fresh_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Names the document state the history is at. Equal positions mean equal content: every step
+    /// (and every merge of steps) gets a fresh id, undo and redo walk back onto earlier ids, and a
+    /// state trimmed off the limit can never be named again. Unsaved changes are
+    /// `position() != position at save`, with no serialising.
+    pub fn position(&self) -> u64 {
+        self.done_ids.last().copied().unwrap_or(self.floor_id)
     }
 
     pub fn with_limit(mut self, limit: usize) -> Self {
@@ -102,12 +128,17 @@ impl EditHistory {
         if step.entries.is_empty() {
             return;
         }
+        let id = self.fresh_id();
         self.done.push(step);
+        self.done_ids.push(id);
         if self.done.len() > self.limit {
             let drop_n = self.done.len() - self.limit;
             self.done.drain(0..drop_n);
+            self.floor_id = self.done_ids[drop_n - 1];
+            self.done_ids.drain(0..drop_n);
         }
         self.undone.clear();
+        self.undone_ids.clear();
     }
 
     /// Fold the newest step into the one before it (typing coalescing, UI-driven): the merged
@@ -124,12 +155,16 @@ impl EditHistory {
         let prev = self.done.last_mut().expect("len checked");
         prev.entries[0].after = last.entries[0].after.clone();
         prev.change = last.change;
+        self.done_ids.pop();
+        let merged = self.fresh_id();
+        *self.done_ids.last_mut().expect("len checked") = merged;
         true
     }
 
     /// Forget the newest undone step so it cannot be redone (an insert that was taken back for good).
     pub fn drop_last_undone(&mut self) {
         self.undone.pop();
+        self.undone_ids.pop();
     }
 
     /// Restore each entry's `before` in reverse order; move step to redo stack.
@@ -138,6 +173,8 @@ impl EditHistory {
         for entry in step.entries.iter().rev() {
             host.restore(&entry.before);
         }
+        let id = self.done_ids.pop().expect("ids track steps");
+        self.undone_ids.push(id);
         self.undone.push(step.clone());
         Some(step)
     }
@@ -148,6 +185,8 @@ impl EditHistory {
         for entry in &step.entries {
             host.restore(&entry.after);
         }
+        let id = self.undone_ids.pop().expect("ids track steps");
+        self.done_ids.push(id);
         self.done.push(step.clone());
         Some(step)
     }
@@ -309,6 +348,40 @@ mod tests {
         assert_eq!(hist.done().len(), 2);
         assert_eq!(hist.done()[0].label, "c");
         assert_eq!(hist.done()[1].label, "d");
+    }
+
+    #[test]
+    fn catches_position_reading_clean_after_the_saved_state_was_edited_or_trimmed_away() {
+        // Catches: an unsaved-changes check that reads clean when undo lands on a different state
+        // than the saved one (a merged typing step, or the opened state trimmed off the limit).
+        let mut host = NullHost;
+        let mut hist = EditHistory::new();
+        let opened = hist.position();
+        hist.push(step("a", 0, 1));
+        hist.push(step("b", 1, 2));
+        let saved = hist.position();
+        assert_ne!(saved, opened);
+        hist.undo(&mut host);
+        hist.redo(&mut host);
+        assert_eq!(hist.position(), saved);
+        hist.push(step("c", 2, 3));
+        hist.merge_last_into_previous();
+        assert_ne!(
+            hist.position(),
+            saved,
+            "the merged step holds more than was saved"
+        );
+
+        let mut small = EditHistory::new().with_limit(1);
+        let opened = small.position();
+        small.push(step("a", 0, 1));
+        small.push(step("b", 1, 2));
+        small.undo(&mut host);
+        assert_ne!(
+            small.position(),
+            opened,
+            "the opened state is gone once trimmed"
+        );
     }
 
     #[test]

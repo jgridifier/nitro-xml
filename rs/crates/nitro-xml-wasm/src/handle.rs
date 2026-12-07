@@ -1490,6 +1490,25 @@ impl Handle {
         self.bytes.len()
     }
 
+    /// Names the document state the undo history is at: equal values mean equal content, so a host
+    /// compares it with the value taken at save to know about unsaved changes without serialising.
+    /// View-only changes (zoom, selection, active sheet or slide, review display) do not move it.
+    /// An unedited document, or one with no edit session yet, is 0.
+    #[wasm_bindgen(js_name = editPosition)]
+    pub fn edit_position(&self) -> f64 {
+        let id = if let Some(x) = self.xlsx.as_ref() {
+            x.edit.as_ref().map(|e| e.history_position())
+        } else if let Some(p) = self.pptx.as_ref() {
+            p.edit.as_ref().map(|e| e.session.history.position())
+        } else {
+            self.docx
+                .as_ref()
+                .and_then(|d| d.edit.as_ref())
+                .map(|e| e.session.history.position())
+        };
+        id.unwrap_or(0) as f64
+    }
+
     /// Copy of the held package bytes (for host crash recovery / edit journal).
     #[wasm_bindgen(js_name = takePackageBytes)]
     pub fn take_package_bytes(&self) -> Vec<u8> {

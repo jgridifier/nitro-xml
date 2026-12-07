@@ -1306,7 +1306,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dirty = d;
       root.toggleAttribute("data-dirty", d);
       setState(d ? "Unsaved changes" : state === "saved" ? "Saved" : "No changes", d ? "dirty" : "clean");
-    });
+    }, null, (e) => o.el._emitError(e));
     o.el.addEventListener("nitro-save", (e) => {
       state = "saved";
       track.saved(e.detail);

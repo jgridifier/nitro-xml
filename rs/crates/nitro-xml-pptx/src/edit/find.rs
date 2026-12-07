@@ -5,7 +5,7 @@
 //! text around it keeps its own runs. Notes, tables and grouped shapes are not searched yet.
 
 use super::host::{EditableElement, PptxHost};
-use super::shapes::{remap_text_to_segments, TextSegmentSnap};
+use super::shapes::{flat_text_of, remap_text_to_segments, stored_text_of, TextSegmentSnap};
 
 #[derive(Debug, Clone)]
 pub struct TextQuery {
@@ -70,6 +70,9 @@ pub fn find_in_text(text: &str, q: &TextQuery) -> Vec<(usize, usize)> {
 }
 
 fn flat_text(el: &EditableElement) -> String {
+    if el.text_segments.iter().any(|s| s.field.is_some()) {
+        return flat_text_of(&el.text_segments);
+    }
     match el.text.as_deref() {
         Some(t) => t.to_owned(),
         None => el.text_segments.iter().map(|s| s.text.as_str()).collect(),
@@ -183,7 +186,9 @@ pub fn replace_text(
             let el = &mut host.slides[si].elements[ei];
             let seg_text: String = el.text_segments.iter().map(|s| s.text.as_str()).collect();
             let mut segs = el.text_segments.clone();
+            let has_field = segs.iter().any(|s| s.field.is_some());
             let in_place = !segs.is_empty()
+                && !has_field
                 && seg_text == text
                 && ranges
                     .iter()
@@ -203,7 +208,11 @@ pub fn replace_text(
             } else {
                 remap_text_to_segments(&next, &el.text_segments, el.text_style.as_ref())
             };
-            el.text = Some(next);
+            el.text = Some(if has_field {
+                stored_text_of(&el.text_segments)
+            } else {
+                next
+            });
             total += ranges.len();
             changed = true;
         }

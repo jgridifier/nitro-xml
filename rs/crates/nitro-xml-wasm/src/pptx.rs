@@ -184,6 +184,25 @@ impl PptxState {
         Ok(())
     }
 
+    /// What the print path needs: the slide canvas (CSS px, from `p:sldSz`) and which slides are hidden
+    /// (`show="0"`, skipped by PowerPoint's default print). Parses every slide.
+    pub fn print_plan(&mut self) -> Result<Value, String> {
+        self.pres.ensure_all_slides().map_err(|e| e.to_string())?;
+        let (width, height) = self.pres.canvas_size();
+        let mut hidden = Vec::with_capacity(self.pres.slide_count());
+        for i in 0..self.pres.slide_count() {
+            let slide = self.pres.slide(i).map_err(|e| e.to_string())?;
+            hidden.push(slide.hidden);
+        }
+        Ok(json!({
+            "format": "pptx",
+            "width": width,
+            "height": height,
+            "active": self.active,
+            "hidden": hidden,
+        }))
+    }
+
     /// Select one top-level element id on the active slide.
     pub fn select_element_id(&mut self, id: &str) -> bool {
         let active = self.active;

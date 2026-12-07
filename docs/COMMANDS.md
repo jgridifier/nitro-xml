@@ -194,9 +194,10 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | edit.select-column | Select the entire column | — | no |
 | edit.select-row | Select the entire row | — | no |
 | edit.undo | Undo | — | no |
+| file.export-pdf | Save as PDF | — | yes |
 | file.new | New workbook | — | no |
 | file.open | Open | — | no |
-| file.print | Print | — | no |
+| file.print | Print | — | yes |
 | file.save | Save | — | no |
 | format.autofit-columns | AutoFit Column Width | — | no |
 | format.autofit-rows | AutoFit Row Height | — | no |

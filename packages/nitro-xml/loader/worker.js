@@ -22,6 +22,10 @@ self.onmessage = (ev) => {
 const msg = ev.data || {};
 chain = chain
 .then(async () => {
+if (self._calcWarmIntent) {
+if (msg.type === "editor-key" || msg.type === "mut-frame") self._calcWarmIntent();
+if (msg.type === "apply-edit" || (msg.type === "mut-frame" && msg.op !== "k") || /^(Enter|Tab|Delete|Backspace)$/.test(msg.key)) self._calcWarmCommit();
+}
 switch (msg.type) {
 case "prewarm": {
 if (msg.module) {
@@ -33,6 +37,7 @@ self.postMessage({type:"ready"});
 break;
 }
 case "open": {
+self._calcWarmRun = self._calcWarmCommit = self._calcWarmIntent = self._calcWarmFinish = null;
 if (msg.name && !isSupportedExtension(msg.name)) {
 throw unsupportedFormatError();
 }
@@ -163,6 +168,7 @@ break;
 case "original-bytes":
 case "save": {
 if (!handle) throw new Error("no document");
+if (msg.type === "save" && self._calcWarmFinish) await self._calcWarmFinish();
 const { postSave } = await import("./lazy/save.js");
 postSave(handle, self, msg.type, _isDirty);
 break;
@@ -173,6 +179,7 @@ unlockChrome();
 self.postMessage({type:"apply-edit",result:handle.applyEdit(msg.spec||"")});
 break;
 case "dispose": {
+self._calcWarmRun = self._calcWarmCommit = self._calcWarmIntent = self._calcWarmFinish = null;
 self._pendingEditorChrome = 0;
 self._erOwed = 0;
 _isDirty = false;

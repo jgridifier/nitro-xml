@@ -28,6 +28,7 @@ same way it skips `loader/test/`.
 | `paint-frame.js` | Host paint for a frame already returned by mut-frame (avoids a second take-frame). |
 | `session-tick.js` | First `DocumentSession.tick()` (main-thread path): apply, measure and layout read-back work, plus its helpers. |
 | `wd-layout.js` | `WorkerDocument` layout read-back and measure-canvas methods; installed on the prototype by `wp.js` `patch()` at first tick, before any caller (`tickBody`, `paint-frame.js`) runs. |
+| `print.js` | `el.print()`, `el.exportPdf()`, `el.whenPrintReady()`, File → Print / Export → Save as PDF and Ctrl/Cmd+P (read-only viewers). Builds print-only page surfaces (docx pages at section sizes, pptx visible slides, xlsx planned pages from the `host-print-*` ops), isolates them with `@media print`, fires `nitro-print-ready`, and releases on `afterprint`. Also what `@nitro-xml/node/convert` waits on. |
 
 Keep this directory for on-demand host work that must not grow the initial loader.
 

@@ -3,7 +3,8 @@
  * Pptx text-box caret + selection (lazy; off the eager budget): hit-test within
  * `.pptxv-para` spans, blinking caret overlay, visible selection highlights (#561).
  *
- * Pptx shape text is a flat string with '\n' between paragraphs and U+000B for an `a:br` line break. The DOM maps it as
+ * Pptx shape text is a flat string with '\n' between paragraphs, U+000B for an `a:br` line break and U+FFFC for an
+ * `a:fld` field (one code point whatever value the viewer paints in it, so a caret is never inside a field). The DOM maps it as
  * `[data-pptx-kind="text"] .pptxv-para > span` (normal inline flow, no print-line
  * wrappers). Char offsets are code-point counts in that flat string.
  *
@@ -113,14 +114,26 @@ export function attach(el) {
 
   /**
    * The text atoms of a paragraph in order: its spans (not the generated bullet markers) and its `a:br` line breaks,
-   * which count as one code point (U+000B) like the engine's flat text. A paragraph without text has only its
+   * which count as one code point (U+000B) like the engine's flat text, and its fields (U+FFFC, one code point each). A paragraph without text has only its
    * placeholder <br>, which is no break.
    */
   const spansOf = (paraEl) => {
     const out = [];
     let text = false;
     for (const n of paraEl.querySelectorAll("span, br")) {
-      if (n.localName === "br") {
+      const fld = n.getAttribute("data-pptx-field");
+      if (fld !== null && n.firstChild && n.firstChild.nodeType === 3) {
+        // A field: one code point (its first span; a continuation span is none), the painted text is only what is shown.
+        out.push({
+          field: true,
+          real: n.firstChild,
+          shown: n.firstChild.data,
+          firstChild: { data: fld === "1" ? "\ufffc" : "", nodeType: 3 },
+          hasAttribute: () => false,
+          getBoundingClientRect: () => n.getBoundingClientRect(),
+        });
+        text = true;
+      } else if (n.localName === "br") {
         out.push({ br: true, firstChild: { data: "\u000b", nodeType: 3 }, hasAttribute: () => false, getBoundingClientRect: () => n.getBoundingClientRect() });
       } else if (!n.hasAttribute("data-pptx-bullet-marker") && n.firstChild && n.firstChild.nodeType === 3) {
         out.push(n);
@@ -167,6 +180,10 @@ export function attach(el) {
       let paraOff = 0;
       for (const span of spansOf(para)) {
         const tn = span.firstChild;
+        if (span.field && span.real === domNode) {
+          // A press inside a field lands before it or after it, by which half it is in.
+          return off + paraOff + (tn.data && utf16Off * 2 >= domNode.data.length ? 1 : 0);
+        }
         if (tn === domNode) {
           return off + paraOff + cpCount(tn.data, utf16Off);
         }
@@ -187,6 +204,11 @@ export function attach(el) {
         const tn = span.firstChild;
         const n = cpLen(tn.data);
         if (span.br) { rem -= 1; continue; } // the caret after a line break is the next run's start
+        if (span.field) {
+          if (rem <= n) return { node: span.real, utf16Off: rem ? span.real.data.length : 0 };
+          rem -= n;
+          continue;
+        }
         if (rem <= n) {
           return { node: tn, utf16Off: cpToUtf16(tn.data, rem) };
         }
@@ -197,7 +219,7 @@ export function attach(el) {
         // position at end of last span of this para
         const spans = spansOf(para).filter((s) => !s.br);
         if (spans.length) {
-          const tn = spans[spans.length - 1].firstChild;
+          const tn = spans[spans.length - 1].real || spans[spans.length - 1].firstChild;
           return { node: tn, utf16Off: tn.data.length };
         }
       }
@@ -473,7 +495,13 @@ export function attach(el) {
       for (const span of spansOf(para)) {
         const tn = span.firstChild;
         const n = cpLen(tn.data);
-        if (off + n > from && off < to) {
+        if (span.field) {
+          if (n && off + n > from && off < to) {
+            const rng = document.createRange();
+            rng.selectNodeContents(span.real.parentNode);
+            for (const r of rng.getClientRects()) if (r.width >= 0.5 && r.height >= 1) rects.push(r);
+          }
+        } else if (off + n > from && off < to) {
           const s0 = cpToUtf16(tn.data, Math.max(0, from - off));
           const s1 = cpToUtf16(tn.data, Math.min(n, to - off));
           if (s1 > s0) {
@@ -535,7 +563,9 @@ export function attach(el) {
       for (const s of spans) {
         const t = s.firstChild.data;
         const n = cpLen(t);
-        if (sOff + n > from && sOff < to) {
+        if (s.field) {
+          if (n && sOff + n > from && sOff < to) chunk += s.shown;
+        } else if (sOff + n > from && sOff < to) {
           chunk += t.slice(
             cpToUtf16(t, Math.max(0, from - sOff)),
             cpToUtf16(t, Math.min(n, to - sOff)),

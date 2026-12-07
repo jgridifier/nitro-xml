@@ -7,6 +7,7 @@
 mod ast;
 mod calc;
 mod graph;
+mod grid;
 pub(crate) use graph::function_names;
 mod lexer;
 mod parser;
@@ -19,6 +20,7 @@ pub use ast::{
     FormulaError, RefCorner, RefKind, RefSpec, SheetPrefix, StructuredRef, StructuredSpecial,
     UnaryOp,
 };
+pub(crate) use calc::lone_formula_value;
 pub use calc::{
     load_calc_engine, CalcBookSeed, CalcCellSeed, CalcEngine, CalcSheetSeed, CalculatedCell,
     CellPos, CIRCULAR_REFERENCE_WARNING,

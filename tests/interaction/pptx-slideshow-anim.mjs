@@ -313,14 +313,15 @@ try {
 		window.open = () => null;
 	});
 	const bp = await open(bctx);
-	await bp.page.evaluate(() => document.querySelector('nitro-pptx').startSlideShow({ from: 1, presenter: true }));
+	// From slide 4, not slide 2: Right from slide 2 lands on slide 3, which the file advances after 1.2 s, so a slow runner saw "4 / 5" and never "3 / 5".
+	await bp.page.evaluate(() => document.querySelector('nitro-pptx').startSlideShow({ from: 3, presenter: true }));
 	await waitEvent(bp.page, 'presenter', 1);
 	const inl = (await events(bp.page, 'presenter'))[0];
 	check(inl.mode === 'inline' && /blocked/.test(inl.reason || ''), `blocked popup did not fall back in-page (${JSON.stringify(inl)})`);
 	await bp.page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-nitro-presenter] [data-testid=pv-next]')?.shadowRoot?.querySelector('[data-element-id]') != null, null, { timeout: T });
 	await shot(bp.page, 'presenter-inline.png');
 	await press(bp.page, 'ArrowRight');
-	await bp.page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-nitro-presenter] [data-testid=pv-count]')?.textContent === '3 / 5', null, { timeout: T });
+	await bp.page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-nitro-presenter] [data-testid=pv-count]')?.textContent === '5 / 5', null, { timeout: T });
 	await press(bp.page, 'Escape');
 	await bp.page.waitForFunction(() => !document.querySelector('nitro-pptx').shadowRoot.querySelector('[data-nitro-presenter]'), null, { timeout: T });
 	await bp.page.evaluate(() => {

@@ -9,7 +9,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { openDemo, inEl, pollUntil, zipEntries } from './lib.mjs';
+import { openDemo, inEl, pollUntil, trackErrors, findDiag, zipEntries } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const T = 15_000;
@@ -163,11 +163,13 @@ export async function runPptxFindReplaceChecks(browserNames) {
 					const page = await context.newPage();
 					let msg;
 					try {
+						await trackErrors(page);
 						await openDemo(page, server.url, 'pptx');
 						msg = await c.fn(page, server);
 					} catch (e) {
 						msg = `error: ${String(e.message || e).split('\n')[0]}`;
 					}
+					if (msg) msg += ` | diag ${await findDiag(page, 'pptx')}`;
 					rows.push({ case: `${c.id}@${name}`, ok: !msg, detail: msg || '' });
 					await context.close();
 				}

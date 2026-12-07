@@ -693,6 +693,13 @@ export function attach(el) {
     true,
   );
 
+  // Geometry navigation must observe the frame produced by preceding typing.
+  let keyChain = Promise.resolve();
+  const enqueueKey = (run) => {
+    const next = keyChain.then(run);
+    keyChain = next.catch(() => {});
+    return next;
+  };
   let restoreKey;
   // Saved pre-replace state for single-step undo restoration (#561).
   let preReplaceState = null;
@@ -722,7 +729,7 @@ export function attach(el) {
         requestAnimationFrame(() => d._nxReCaret());
       }
     };
-    d.editorKey = async (ev, mac) => {
+    const inner = async (ev, mac) => {
       const hasSelection = anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown);
       const isShiftArrow = ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
       const isNavKey = !ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
@@ -836,6 +843,7 @@ export function attach(el) {
       }
       return r;
     };
+    d.editorKey = (ev, mac) => enqueueKey(() => inner(ev, mac));
   };
 
   listen(v,
@@ -847,39 +855,40 @@ export function attach(el) {
       if (!nav || e.shiftKey || e.altKey || !caret) return;
       const cmd = e.ctrlKey || e.metaKey;
       if (cmd && (e.key === "ArrowUp" || e.key === "ArrowDown")) return;
-      const lines = linesOf(cmd && (e.key === "Home" || e.key === "End"));
-      const r = rectOf();
-      if (!r || !lines.length) return;
-      const cy = r.top + r.h / 2;
-      const atCy = (l) => {
-        const b = l.getBoundingClientRect();
-        return cy >= b.top && cy <= b.bottom;
-      };
-      // Side-by-side cells share a y: the caret's own paragraph decides which line is current.
-      let idx = lines.findIndex((l) => atCy(l) && l.closest("[data-bid]").dataset.bid === caret.bid);
-      if (idx < 0) idx = lines.findIndex(atCy);
-      if (idx < 0) idx = 0;
-      let target;
-      let x = goalX == null ? r.x : goalX;
-      if (e.key === "ArrowUp") target = lineBeside(lines, idx, x, -1);
-      else if (e.key === "ArrowDown") target = lineBeside(lines, idx, x, 1);
-      else if (cmd) {
-        target = e.key === "Home" ? lines[0] : lines[lines.length - 1];
-        x = e.key === "Home" ? -Infinity : Infinity;
-      } else {
-        target = lines[idx];
-        x = e.key === "Home" ? -Infinity : Infinity;
-      }
       e.preventDefault();
       e.stopPropagation();
-      const vertical = e.key === "ArrowUp" || e.key === "ArrowDown";
-      reveal = true;
-      // Clear selection on plain nav keys
-      if (anchor) { anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null; drawHighlights(); }
-      void commit(hitLine(target, x)).then(() => {
+      void enqueueKey(async () => {
+        if (!caret) return;
+        const lines = linesOf(cmd && (e.key === "Home" || e.key === "End"));
+        const r = rectOf();
+        if (!r || !lines.length) return;
+        const cy = r.top + r.h / 2;
+        const atCy = (l) => {
+          const b = l.getBoundingClientRect();
+          return cy >= b.top && cy <= b.bottom;
+        };
+        // Side-by-side cells share a y: the caret's own paragraph decides which line is current.
+        let idx = lines.findIndex((l) => atCy(l) && l.closest("[data-bid]").dataset.bid === caret.bid);
+        if (idx < 0) idx = lines.findIndex(atCy);
+        if (idx < 0) idx = 0;
+        let target;
+        let x = goalX == null ? r.x : goalX;
+        if (e.key === "ArrowUp") target = lineBeside(lines, idx, x, -1);
+        else if (e.key === "ArrowDown") target = lineBeside(lines, idx, x, 1);
+        else if (cmd) {
+          target = e.key === "Home" ? lines[0] : lines[lines.length - 1];
+          x = e.key === "Home" ? -Infinity : Infinity;
+        } else {
+          target = lines[idx];
+          x = e.key === "Home" ? -Infinity : Infinity;
+        }
+        const vertical = e.key === "ArrowUp" || e.key === "ArrowDown";
+        reveal = true;
+        // Clear selection on plain nav keys
+        if (anchor) { anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null; drawHighlights(); }
+        await commit(hitLine(target, x));
         goalX = vertical ? x : null;
-      });
-      if (vertical) goalX = x;
+      }).catch((err) => el._fail && el._fail(err));
     },
     true,
   );

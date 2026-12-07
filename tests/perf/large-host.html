@@ -119,6 +119,24 @@ window.__lfTypeArm = () => {
     });
   }).observe(sr(), { subtree: true, characterData: true, childList: true });
 };
+// Commits (xlsx): Enter keydown against the frame that paints the committed cell. Committed cells are the ones whose grid
+// text holds the Z marker (the editor overlay does not count), so the Nth commit is painted when N such cells show.
+window.__lfCommitArm = () => {
+  const C = (L.commit = { enters: [], painted: [] });
+  const shown = () => [...sr().querySelectorAll('.xg-c')].filter((c) => c.textContent.includes('Z') && !c.closest('.xg-edit')).length;
+  C.base = shown();
+  window.addEventListener('keydown', (e) => { if (e.key === 'Enter') C.enters.push(e.timeStamp); }, true);
+  let pending = false;
+  new MutationObserver(() => {
+    if (pending) return;
+    pending = true;
+    raf2().then(() => { // second frame after the mutation: the frame that painted it has been presented
+      const t = performance.now(); pending = false;
+      const n = shown() - C.base;
+      while (C.painted.length < Math.min(n, C.enters.length)) C.painted.push(t);
+    });
+  }).observe(sr(), { subtree: true, characterData: true, childList: true });
+};
 window.__lfSave = async () => { const t = performance.now(); const b = await el.save(); return { ms: performance.now() - t, bytes: b.length }; };
 window.__wasmMemory = async () => { L.wasmMemory = await requestWasmMemory(); };
 </script>

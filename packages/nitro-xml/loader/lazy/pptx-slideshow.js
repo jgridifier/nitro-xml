@@ -161,7 +161,9 @@ export async function start(el, opts = {}) {
   show.mo = new MutationObserver(() => show.fx && show.fx.sync());
   show.mo.observe(el._v, { childList: true, subtree: true });
   emit(el, "start", show.at, { mode, fullscreenError });
-  await arrive(el, show, show.at, {});
+  const first = await model(el, show, show.at);
+  mountBuilds(el, show, show.at, first, {});
+  await arrive(el, show, show.at, {}, first);
 }
 
 /** Centre the viewer in the full-viewport host at the slide's aspect ratio (black bars, like PowerPoint). */
@@ -267,6 +269,7 @@ async function change(el, show, from, to, o) {
     if (box) box.remove();
     return;
   }
+  mountBuilds(el, show, to, m, o);
   await frame();
   await frame();
   if (box) {
@@ -291,10 +294,8 @@ async function change(el, show, from, to, o) {
   await arrive(el, show, to, o, m);
 }
 
-/** The slide is showing: build state, the first automatic step, the advance-after timer. */
-async function arrive(el, show, index, o, m) {
-  m = m || (await model(el, show, index));
-  if (shows.get(el) !== show || show.at !== index) return;
+/** Put the slide's builds in their starting state at once, before anything is drawn from it (no flash of the finished slide). */
+function mountBuilds(el, show, index, m, o) {
   show.cur = m;
   const notes = [...(m.debug || [])];
   show.fx = createBuilds(() => el._v && el._v.querySelector("[aria-roledescription=slide]"), m, {
@@ -303,6 +304,11 @@ async function arrive(el, show, index, o, m) {
   });
   if (o.end) show.fx.jump();
   debugNote(el, show, index, notes);
+}
+
+/** The slide is showing: the first automatic step, the advance-after timer. */
+async function arrive(el, show, index, o, m) {
+  if (shows.get(el) !== show || show.at !== index) return;
   const fx = show.fx;
   if (!o.end && fx.firstStepAuto()) void fx.next();
   const t = m.transition;

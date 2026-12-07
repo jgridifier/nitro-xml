@@ -233,9 +233,27 @@ try {
 		const cy = (x) => Number(/<a:ext cx="\d+" cy="(\d+)"/.exec(x.split('<p:sp>')[1])[1]);
 		check(cy(xml) > cy(original), `the autofit title did not grow after a two line paste (cy ${cy(original)} -> ${cy(xml)})`);
 
-		// A selection is replaced: select "Nitro" again and paste over it.
-		await page.mouse.dblclick(word.x, word.y);
-		await page.waitForFunction(() => !!document.querySelector('nitro-pptx')._nxPptxSel, null, { timeout: 30_000 });
+		// A selection is replaced: select "Nitro" again and paste over it. The press goes on the last letters, more than a
+		// few px from the earlier double click: presses that are close in space and under 500 ms apart count as one
+		// multi-click, and on a fast machine these would be the third and fourth (select the whole text).
+		const late = await page.evaluate(() => {
+			for (const s of document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para span')) {
+				if (s.firstChild && s.firstChild.data && s.firstChild.data.startsWith('Nitro')) {
+					const rng = document.createRange();
+					rng.setStart(s.firstChild, 3);
+					rng.setEnd(s.firstChild, 5);
+					const b = rng.getBoundingClientRect();
+					return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+				}
+			}
+			return null;
+		});
+		if (!late) throw new Error('title span "Nitro" not found after the paste');
+		await page.mouse.dblclick(late.x, late.y);
+		await page.waitForFunction(() => {
+			const sel = document.querySelector('nitro-pptx')._nxPptxSel;
+			return !!sel && sel.text === 'Nitro';
+		}, null, { timeout: 30_000 });
 		await page.evaluate(() => navigator.clipboard.writeText('Q\nR'));
 		await page.keyboard.press('Control+v');
 		await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.textContent.includes('R XML'), null, { timeout: 30_000 });

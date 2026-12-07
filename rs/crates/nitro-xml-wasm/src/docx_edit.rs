@@ -4,10 +4,11 @@
 use nitro_xml_docx::edit::host::{cell_paragraph, find_cell_paragraph, CellPath, DocxHost};
 use nitro_xml_docx::edit::range_format::{format_text_range, range_all_have};
 use nitro_xml_docx::edit::{join_paragraph, paragraph_list, text::delete_text};
-use nitro_xml_docx::{save_docx, DocxEditor};
+use nitro_xml_docx::{is_run_hidden_for_review, save_docx, DocxEditor};
 use serde_json::Value;
 
 use crate::docx::DocxState;
+use crate::docx_word_nav::VisibleText;
 use crate::office_edit::{command_ribbon, esc, is_text_key, OfficeEffect, RibbonItem};
 
 /// What a key did at the caret: nothing, moved it (no relayout), or changed the document.
@@ -323,12 +324,18 @@ impl DocxState {
     ) -> Result<KeyOutcome, String> {
         self.stamp_track_date();
         let printable = is_text_key(key) && key != "Backspace" && key != "Delete";
+        // Word: Ctrl+Left/Right move by word, Ctrl+Up/Down by paragraph (the handle maps Option on
+        // macOS to Ctrl). Shift only extends the selection, which the loader tracks.
+        let word_nav = ctrl
+            && !meta
+            && !alt
+            && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown");
         let known = printable
             || matches!(
                 key,
                 "Backspace" | "Delete" | "Enter" | "ArrowLeft" | "ArrowRight" | "Tab"
             );
-        if ctrl || meta || alt || !known {
+        if !word_nav && (ctrl || meta || alt || !known) {
             return Ok(KeyOutcome::Ignored);
         }
         let Some((bi, off, text)) = self.caret_paragraph() else {
@@ -350,6 +357,7 @@ impl DocxState {
             }
         }
         let (kind, spec, caret): (&str, Option<serde_json::Value>, (usize, usize)) = match key {
+            _ if word_nav => ("", None, self.word_nav_target(bi, off, key)),
             "ArrowLeft" => {
                 let to = if off > 0 {
                     (bi, prev_boundary(&text, off))
@@ -534,6 +542,57 @@ impl DocxState {
             });
         }
         self.is_paragraph(bi + 1).then_some(bi + 1)
+    }
+
+    /// The paragraph's text without what the review display hides, for the word walk.
+    fn visible_paragraph(&self, bi: usize) -> Option<VisibleText> {
+        let block = self.edit.as_ref()?.session.host.block_at(bi)?;
+        let mode = self.session.review_mode;
+        let runs = block.get("runs")?.as_array()?;
+        Some(VisibleText::new(runs.iter().filter_map(|run| {
+            let text = run.get("text").and_then(|t| t.as_str())?;
+            Some((text, is_run_hidden_for_review(run, mode)))
+        })))
+    }
+
+    /// Where Ctrl+Left / Right (word) and Ctrl+Up / Down (paragraph) take the caret from `off` in
+    /// paragraph `bi`, crossing paragraph and table cell edges as Word does.
+    fn word_nav_target(&self, bi: usize, off: usize, key: &str) -> (usize, usize) {
+        let len = self.paragraph_len(bi);
+        let start_of = |p: usize| (p, 0);
+        match key {
+            "ArrowRight" => {
+                let within = self
+                    .visible_paragraph(bi)
+                    .and_then(|v| v.right(off))
+                    .filter(|&to| to > off);
+                match within {
+                    Some(to) => (bi, to),
+                    None if off < len => (bi, len),
+                    None => self
+                        .arrow_across(bi, true)
+                        .map_or((bi, len), |(p, _)| start_of(p)),
+                }
+            }
+            "ArrowLeft" => {
+                let within = self.visible_paragraph(bi).and_then(|v| v.left(off));
+                match within {
+                    Some(to) => (bi, to),
+                    None if off > 0 => (bi, 0),
+                    None => self.arrow_across(bi, false).map_or((bi, 0), |(p, _)| {
+                        let last = self.visible_paragraph(p).map_or(0, |v| v.last_start());
+                        (p, last)
+                    }),
+                }
+            }
+            "ArrowUp" if off > 0 => start_of(bi),
+            "ArrowUp" => self
+                .arrow_across(bi, false)
+                .map_or(start_of(bi), |(p, _)| start_of(p)),
+            _ => self
+                .arrow_across(bi, true)
+                .map_or((bi, len), |(p, _)| start_of(p)),
+        }
     }
 
     /// The cell after (`forward`) or before this one in reading order (row by row), if any.
@@ -1988,6 +2047,60 @@ mod tests {
         // ... and Right from there goes back into the first cell.
         key(&mut state, "ArrowRight", false);
         assert_eq!(caret_bid(&mut state), first);
+    }
+
+    #[test]
+    fn catches_ctrl_arrows_not_crossing_paragraph_and_cell_edges_by_word() {
+        // Catches: Ctrl+Right / Left stopping dead at a paragraph or table cell edge, a stop
+        // inside "=" / "4" glued together, and Ctrl+Up / Down not landing on paragraph starts.
+        let mut state = doc_state();
+        let ctrl = |state: &mut DocxState, k: &str| {
+            state.type_key(k, true, false, false, false).expect("key")
+        };
+        // "Page 1 seed=4" with the caret before "seed": `=`, `4`, the end, then the next paragraph.
+        let mut offsets = vec![];
+        for _ in 0..4 {
+            assert_eq!(ctrl(&mut state, "ArrowRight"), KeyOutcome::Moved);
+            let k = state.caret_json().unwrap();
+            offsets.push((k[0].as_str().unwrap().to_owned(), k[1].as_u64().unwrap()));
+        }
+        let (first, _) = offsets[0].clone();
+        assert_eq!(
+            offsets.iter().map(|(_, o)| *o).collect::<Vec<_>>()[..3],
+            [11, 12, 13]
+        );
+        assert_ne!(
+            offsets[3].0, first,
+            "the next stop is in the next paragraph"
+        );
+        assert_eq!(offsets[3].1, 0);
+        // Ctrl+Left from the start of a paragraph goes to the previous paragraph's last word start.
+        assert_eq!(ctrl(&mut state, "ArrowLeft"), KeyOutcome::Moved);
+        let k = state.caret_json().unwrap();
+        assert_eq!(
+            (k[0].as_str().unwrap(), k[1].as_u64().unwrap()),
+            (first.as_str(), 12)
+        );
+        // Ctrl+Up goes to this paragraph's start, then the previous one's; Ctrl+Down comes back.
+        ctrl(&mut state, "ArrowUp");
+        assert_eq!(state.caret_json().unwrap()[1], 0);
+        ctrl(&mut state, "ArrowDown");
+        assert_ne!(caret_bid(&mut state), first);
+        // Across a table: the end of a cell goes to the start of the next cell.
+        let (_, rows) = table_cells(&state);
+        let n = rows[0][0].len();
+        let c0 = cell_pid(&state, 0, 0);
+        assert!(state.set_caret_from_view(
+            &c0,
+            rows[0][0].chars().count(),
+            rows[0][0].chars().count()
+        ));
+        ctrl(&mut state, "ArrowRight");
+        assert_eq!(caret_bid(&mut state), cell_pid(&state, 0, 1));
+        assert_eq!(state.caret_json().unwrap()[1], 0);
+        ctrl(&mut state, "ArrowLeft");
+        assert_eq!(caret_bid(&mut state), c0);
+        assert!(state.caret_json().unwrap()[1].as_u64().unwrap() <= n as u64);
     }
 
     #[test]

@@ -1821,7 +1821,7 @@ impl Handle {
             process_frame(self);
         }
         if self.xlsx.is_none() {
-            return self.editor_key_office(key, ctrl, meta, alt, shift);
+            return self.editor_key_office(key, ctrl, meta, alt, shift, mac);
         }
         let xlsx = self
             .xlsx
@@ -2092,6 +2092,7 @@ impl Handle {
         meta: bool,
         alt: bool,
         shift: bool,
+        mac: bool,
     ) -> Result<String, JsValue> {
         let mut moved = false;
         let handled = if let Some(pptx) = self.pptx.as_mut() {
@@ -2102,6 +2103,17 @@ impl Handle {
         } else if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            // Option+Arrow is Word's word / paragraph move on macOS, as Ctrl+Arrow elsewhere.
+            let option_nav = mac
+                && alt
+                && !ctrl
+                && !meta
+                && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown");
+            let (ctrl, alt) = if option_nav {
+                (true, false)
+            } else {
+                (ctrl, alt)
+            };
             match docx
                 .type_key(key, ctrl, meta, alt, shift)
                 .map_err(docx_edit_error)?

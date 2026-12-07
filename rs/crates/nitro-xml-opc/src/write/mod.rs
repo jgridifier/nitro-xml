@@ -234,10 +234,11 @@ impl<'src> PackageWriter<'src> {
                 continue;
             }
             let raw_name = file.name().map_err(|e| WriteError::Encode(e.to_string()))?;
-            let src_name = normalize_name(raw_name);
+            let src_name = normalize_name(&raw_name);
             if self.removed.contains(&src_name) {
                 continue;
             }
+            let stored_as_is = src_name == raw_name;
             let out_name = self
                 .rename
                 .get(&src_name)
@@ -277,7 +278,7 @@ impl<'src> PackageWriter<'src> {
             }
 
             // Raw-copy preserves compression method and compressed payload.
-            if out_name != src_name {
+            if out_name != src_name || !stored_as_is {
                 writer.raw_copy_file_rename(file, out_name.clone())?;
             } else {
                 writer.raw_copy_file(file)?;
@@ -338,7 +339,8 @@ fn write_part<W: Write + std::io::Seek>(
 }
 
 fn normalize_name(name: impl AsRef<str>) -> String {
-    name.as_ref().trim_start_matches('/').to_owned()
+    let normal = crate::zip::normalize_zip_name(name.as_ref());
+    normal.trim_start_matches('/').to_owned()
 }
 
 fn override_key(part_name: &str) -> String {

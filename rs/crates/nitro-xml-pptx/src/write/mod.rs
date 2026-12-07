@@ -1724,6 +1724,46 @@ mod tests {
     }
 
     #[test]
+    fn edited_slide_keeps_its_transition_and_build_steps() {
+        // Catches: saving an edited slide dropping or reordering the p14 transition (kept inside
+        // mc:AlternateContent) or the p:timing tree, so the show plays no transition and no builds.
+        let slide = format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>{}{}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14"><p:transition spd="med" p14:dur="700" advTm="4000"><p14:vortex dir="r"/></p:transition></mc:Choice><mc:Fallback><p:transition spd="med" advTm="4000"><p:fade/></p:transition></mc:Fallback></mc:AlternateContent><p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst><p:seq concurrent="1" nextAc="seek"><p:cTn id="2" dur="indefinite" nodeType="mainSeq"><p:childTnLst><p:par><p:cTn id="3" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="4" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="5" presetID="10" presetClass="entr" presetSubtype="0" fill="hold" nodeType="clickEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:animEffect transition="in" filter="fade"><p:cBhvr><p:cTn id="6" dur="500"/><p:tgtEl><p:spTgt spid="3"/></p:tgtEl></p:cBhvr></p:animEffect></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:seq></p:childTnLst></p:cTn></p:par></p:tnLst></p:timing></p:sld>"#,
+            sp_xml(2, "A", 0),
+            sp_xml(3, "Animated", 1_000_000)
+        );
+        let bytes = package_with_slide(slide.as_bytes());
+        let mut editor = crate::editor::PptxEditor::open(bytes.as_slice()).expect("open");
+        let first = editor.session.host.slides[0].elements[0].id.clone();
+        editor.select_elements([first]);
+        editor
+            .dispatch_command("home.duplicate", &serde_json::Value::Null)
+            .expect("duplicate");
+        let saved = save_pptx(&editor.session.host, bytes.as_slice()).expect("save");
+        let xml = part_text(&saved, "ppt/slides/slide1.xml");
+        let doc = nitro_xml_opc::xml::parse_xml_str(&xml).expect("saved slide parses");
+        let show = crate::slide_show::parse_slide_show(&doc.root);
+        let t = show.transition.expect("transition survives the save");
+        assert_eq!(
+            (t.kind.as_str(), t.dur_ms, t.adv_tm_ms),
+            ("vortex", 700, Some(4000)),
+            "{xml}"
+        );
+        assert_eq!(show.steps.len(), 1, "{xml}");
+        assert_eq!(show.steps[0].effects[0].spid, "3");
+        let (alt, timing) = (xml.find("<mc:AlternateContent"), xml.find("<p:timing"));
+        assert!(
+            alt < timing && alt > xml.find("</p:cSld>"),
+            "schema order cSld, transition, timing: {xml}"
+        );
+        assert!(
+            xml.contains("<mc:Fallback>"),
+            "the fallback transition must stay: {xml}"
+        );
+    }
+
+    #[test]
     fn unedited_slide_with_repeated_nested_ids_keeps_its_bytes() {
         // Catches: save renumbering ids on a slide nobody edited (rewriting a file we only opened).
         let grp = format!(

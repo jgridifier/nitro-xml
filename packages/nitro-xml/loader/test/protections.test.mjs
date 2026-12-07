@@ -107,3 +107,14 @@ test('editable PowerPoint open arms recovery before exposing the document', asyn
   await d.open(new Uint8Array([1, 2, 3]), 'a.pptx', { readonly: false });
   assert.deepEqual([...d._journal.originalBytes()], [1, 2, 3]);
 });
+test('a refused shell command rejects only its own request, not a tick in flight beside it', async () => {
+  // Catches: a cells_failed refusal also rejecting the concurrent repaint, which put the viewer on the error screen under the message box.
+  const d = doc();
+  const sa = d._request('sa', () => {});
+  const frame = d._request('frame', () => {});
+  d._onMessage({ type: 'error', code: 'cells_failed', message: 'rolled back' });
+  await assert.rejects(sa, { code: 'cells_failed' });
+  assert.equal(d._pending.size, 1);
+  d._onMessage({ type: 'frame' });
+  await frame;
+});

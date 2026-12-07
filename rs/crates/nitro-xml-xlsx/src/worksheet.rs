@@ -92,6 +92,7 @@ pub fn parse_worksheet(
             by_name.insert(node.local.clone(), node);
         }
     }
+    cap_cf_blocks(&mut cf_blocks, name, part_name);
     let view = read_sheet_view(by_name.get("sheetViews").copied());
     let (default_row_height, default_col_width, format) =
         read_sheet_format(by_name.get("sheetFormatPr").copied());
@@ -109,7 +110,11 @@ pub fn parse_worksheet(
     {
         let rows = dim.end.row.saturating_sub(dim.start.row) + 1;
         let cols = dim.end.col.saturating_sub(dim.start.col) + 1;
-        store.reserve(rows.saturating_mul(cols) as usize);
+        // `<dimension>` is attacker-controlled: A1:XFD1048576 would reserve 17 billion cells and
+        // abort the worker. A cell takes at least 8 bytes of XML, so the part length bounds it.
+        let claimed = u64::from(rows) * u64::from(cols);
+        let possible = (xml.len() / 8) as u64;
+        store.reserve(claimed.min(possible) as usize);
     }
     let mut cell_ctx = CellContext {
         shared_strings: &ctx.shared_strings,
@@ -235,6 +240,23 @@ pub fn load_dynamic_cells(pkg: &mut Package, workbook_part: &str) -> HashSet<u32
         .flatten();
     let xml = metadata.and_then(|p| pkg.text(&p).ok().flatten());
     parse_dynamic_array_metadata(xml)
+}
+
+/// Keep at most `maxCfBlocks` conditional-format blocks and note the rest (hostile-file limit).
+pub(crate) fn cap_cf_blocks<T>(blocks: &mut Vec<T>, name: &str, part_name: &str) {
+    let max_cf = nitro_xml_opc::opc::limits::current().max_cf_blocks;
+    if blocks.len() > max_cf {
+        nitro_xml_opc::opc::limits::note(nitro_xml_opc::opc::limits::LimitNote::new(
+            part_name.to_string(),
+            max_cf as u64,
+            blocks.len() as u64,
+            format!(
+                "Sheet \"{name}\" ({part_name}) has {} conditional formatting blocks; only the first {max_cf} were loaded (host limit maxCfBlocks).",
+                blocks.len()
+            ),
+        ));
+        blocks.truncate(max_cf);
+    }
 }
 
 #[cfg(test)]

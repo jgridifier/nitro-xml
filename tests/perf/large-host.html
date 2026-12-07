@@ -1,0 +1,124 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Host page for tests/perf/large-files.mjs: mounts one viewer element, opens ?fx=, and records state into window.__lf. -->
+<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%}#stage{width:100vw;height:100vh}#stage{display:flex;flex-direction:column}#stage>*{display:flex;flex-direction:column;min-height:0;flex:1}</style>
+<div id="stage"></div>
+<script type="module">
+import { installWorkerProbe, requestWasmMemory } from '/perf/pages/instrument.js';
+installWorkerProbe();
+const q = new URLSearchParams(location.search);
+const tag = q.get('tag'), paint = q.get('paint'), url = q.get('fx');
+const L = (window.__lf = { phase: 'init', t0: 0, events: {}, longTasks: [], error: null });
+new PerformanceObserver((l) => { for (const e of l.getEntries()) L.longTasks.push([e.startTime, e.startTime + e.duration]); }).observe({ type: 'longtask', buffered: true });
+const loader = await import('/packages/nitro-xml/loader/index.js');
+loader[{ 'nitro-xlsx': 'defineNitroXlsx', 'nitro-docx': 'defineNitroDocx', 'nitro-pptx': 'defineNitroPptx' }[tag]]();
+const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+const el = document.createElement(tag);
+if (q.get('ro') !== '1') el.setAttribute('readonly', 'false'); // the editor, as the demo opens it (?ro=1: the view-only default)
+document.getElementById('stage').append(el);
+window.__el = el;
+L.phase = 'opening';
+const mark = (k) => { if (L.events[k] === undefined) L.events[k] = performance.now() - L.t0; };
+el.addEventListener('nitro-ready', () => mark('ready'));
+el.addEventListener('nitro-load', () => { mark('loaded'); L.loadedAt = performance.now(); });
+el.addEventListener('nitro-error', (e) => { L.error = JSON.stringify(e.detail); });
+// first paint: first animation frame whose shadow DOM has the content; tti: quiet 250 ms after loaded.
+const lastLongEnd = () => L.longTasks.reduce((m, t) => Math.max(m, t[1]), 0);
+const frame = () => {
+  const now = performance.now();
+  if (L.events.first_paint === undefined && el.shadowRoot?.querySelector(paint)) mark('first_paint');
+  if (L.events.tti === undefined && L.loadedAt !== undefined && L.events.first_paint !== undefined) {
+    const from = Math.max(L.loadedAt, lastLongEnd());
+    if (now - from >= 250) { L.events.tti = from - L.t0; L.phase = 'open'; }
+  }
+  if (L.phase === 'opening') requestAnimationFrame(frame);
+};
+L.t0 = performance.now();
+requestAnimationFrame(frame);
+el.loadBuffer(bytes.buffer, url.split('/').pop()).catch((e) => { L.error = String(e && e.stack || e); });
+
+// ---- scroll / switch / typing recorders (page side; the harness waits on the state they write) ---------------------
+const pctl = (xs, p) => { if (!xs.length) return null; const a = [...xs].sort((x, y) => x - y); const i = (a.length - 1) * p, lo = Math.floor(i); return a[lo] + (a[Math.ceil(i)] - a[lo]) * (i - lo); };
+const raf = () => new Promise((r) => requestAnimationFrame(r));
+const raf2 = async () => { await raf(); await raf(); };
+const sr = () => el.shadowRoot;
+const longIn = (a, b) => L.longTasks.filter((t) => t[1] > a && t[0] < b);
+/** Frame gaps over a window: a background rAF loop, independent of what the step awaits. */
+function monitor() {
+  const gaps = []; let last = performance.now(), on = true;
+  const loop = (ts) => { gaps.push(ts - last); last = ts; if (on) requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+  const a = performance.now();
+  return async () => {
+    on = false; const b = performance.now(); await raf2(); // long-task entries are delivered asynchronously
+    const lt = longIn(a, b);
+    return { frame_p95_ms: pctl(gaps, 0.95), frame_max_ms: Math.max(...gaps), long_tasks: lt.length, long_task_ms: lt.reduce((s, t) => s + (t[1] - t[0]), 0), window_ms: b - a };
+  };
+}
+/** Runs `step(i)` n times, one per animation frame when it is synchronous. */
+async function frames(n, step) {
+  const stop = monitor(); await raf();
+  for (let i = 0; i < n; i++) { await step(i); await raf(); }
+  return stop();
+}
+/** Wait (frame by frame) until sig() differs from `before`; resolves with the elapsed ms + 2 frames (painted), or null on timeout. */
+async function changed(sig, before, limitMs = 20000) {
+  const t0 = performance.now();
+  while (sig() === before) { if (performance.now() - t0 > limitMs) return null; await raf(); }
+  await raf2();
+  return performance.now() - t0;
+}
+window.__lfScroll = async () => {
+  L.scroll = { done: false };
+  try {
+    let out;
+    if (tag === 'nitro-docx') {
+      const dom = sr().querySelector('.dom'); const a = dom.scrollTop;
+      out = await frames(180, () => { dom.scrollTop += 150; });
+      out.moved = dom.scrollTop - a; out.unit = 'px';
+    } else if (tag === 'nitro-xlsx') {
+      const v = sr().querySelector('.v'); const row0 = () => +sr().querySelector('.xg-hdr-row .xg-hd')?.textContent || 0;
+      const a = row0();
+      out = await frames(180, () => v.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true, composed: true, cancelable: true, clientX: 600, clientY: 400 })));
+      await raf2(); out.moved = row0() - a; out.unit = 'rows';
+      // sheet switching (workbooks with several sheets): click tab k, time until the grid shows different cells
+      const tabs = [...sr().querySelectorAll('[data-testid^="sheet-tab-"]')];
+      if (tabs.length > 5) {
+        const sig = () => [...sr().querySelectorAll('.xg-c')].slice(0, 12).map((c) => c.textContent).join('|');
+        const lat = [];
+        const w = await frames(20, async (i) => { const before = sig(); sr().querySelector(`[data-testid="sheet-tab-${(i + 1) * 2}"]`)?.click(); const ms = await changed(sig, before); if (ms !== null) lat.push(ms); });
+        out.switch_p50_ms = pctl(lat, 0.5); out.switch_p95_ms = pctl(lat, 0.95); out.switch_n = lat.length; out.switch_long_tasks = w.long_tasks;
+      }
+    } else {
+      const sig = () => [...sr().querySelectorAll('.pptxv-para')].map((p) => p.textContent).join('|');
+      const lat = []; const total = sr().querySelectorAll('[data-testid^="slide-thumb-"]').length;
+      out = await frames(20, async (i) => { const before = sig(); sr().querySelector(`[data-testid="slide-thumb-${((i + 1) * 7) % total}"]`)?.click(); const ms = await changed(sig, before); if (ms !== null) lat.push(ms); });
+      out.switch_p50_ms = pctl(lat, 0.5); out.switch_p95_ms = pctl(lat, 0.95); out.switch_n = lat.length;
+    }
+    L.scroll = { done: true, ...out };
+  } catch (e) { L.scroll = { done: true, error: String(e && e.stack || e) }; }
+};
+// Typing: keydown times (capture, so nothing can swallow them) against the frame that paints the Nth typed marker.
+window.__lfTypeArm = () => {
+  const typedNow = () => {
+    const count = (s) => (s ? (s.match(/Z/g) || []).length : 0);
+    if (tag === 'nitro-docx') return count(sr().querySelector('.dom')?.textContent);
+    if (tag === 'nitro-xlsx') return count(sr().querySelector('.xg-edit')?.textContent);
+    return [...sr().querySelectorAll('.pptxv-text')].reduce((s, e) => s + count(e.textContent), 0);
+  };
+  const T = (L.typing = { keys: [], painted: [], base: typedNow(), armed: true });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Z') T.keys.push(e.timeStamp); }, true);
+  const hit = (n) => (n.nodeType === 3 ? n.data : n.textContent || '').includes('Z');
+  let pending = false;
+  new MutationObserver((recs) => {
+    if (pending || !recs.some((r) => (r.type === 'characterData' ? hit(r.target) : [...r.addedNodes].some(hit)))) return;
+    pending = true;
+    raf2().then(() => { // second frame after the mutation: the frame that painted it has been presented
+      const t = performance.now(); pending = false;
+      const n = typedNow() - T.base;
+      while (T.painted.length < Math.min(n, T.keys.length)) T.painted.push(t);
+    });
+  }).observe(sr(), { subtree: true, characterData: true, childList: true });
+};
+window.__lfSave = async () => { const t = performance.now(); const b = await el.save(); return { ms: performance.now() - t, bytes: b.length }; };
+window.__wasmMemory = async () => { L.wasmMemory = await requestWasmMemory(); };
+</script>

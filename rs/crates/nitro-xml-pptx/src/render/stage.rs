@@ -7,6 +7,7 @@ use super::context::{PaintContext, StringIntern};
 use super::dispatch::paint_element;
 use super::dom::{format_scale, set_attr, set_style, stage_root_styles};
 use super::placeholder;
+use super::placeholder_prompt;
 use super::selection;
 use crate::presentation::Slide;
 
@@ -78,10 +79,21 @@ pub fn paint_slide_stage<I: StringIntern>(
     for (i, kind) in slide.other_kinds.iter().enumerate() {
         placeholder::paint_other_kind(ctx, kind, i, STAGE_ROOT_ID, ctx.canvas_w, ctx.canvas_h);
     }
-    if selected.is_empty() && guides.is_empty() && marquee.is_none() {
+    let prompts = chrome.prompts && placeholder_prompt::any(slide);
+    if selected.is_empty() && guides.is_empty() && marquee.is_none() && !prompts {
         return;
     }
     paint_overlay_layer(ctx);
+    if prompts {
+        placeholder_prompt::paint(
+            ctx,
+            OVERLAY_LAYER_ID,
+            slide,
+            selected,
+            live,
+            chrome.text_edit,
+        );
+    }
     selection::paint(
         ctx,
         OVERLAY_LAYER_ID,

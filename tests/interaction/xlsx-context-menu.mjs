@@ -116,7 +116,7 @@ export async function runXlsxContextMenuChecks() {
 		const c4 = await cellPoint(page, 2, 3);
 		let m = await rightClick(c4);
 		check(!!m && m.role === 'menu' && m.label === 'Cell', `right-click on a cell: menu ${JSON.stringify(m)}`);
-		const want = ['Cut', 'Copy', 'Paste', 'Insert…', 'Delete…', 'Clear Contents'];
+		const want = ['Cut', 'Copy', 'Paste', 'Insert…', 'Delete…', 'Clear Contents', 'Sort', 'Filter', 'Insert Chart'];
 		check(m && JSON.stringify(m.rows.map((r) => r.label)) === JSON.stringify(want), `cell menu rows: ${m && m.rows.map((r) => r.label)}`);
 		check(m && m.rows.every((r) => !r.disabled), `cell menu has a disabled row: ${m && JSON.stringify(m.rows.filter((r) => r.disabled))}`);
 		check((await selection(page)) === 'C4', `right-click outside the selection did not select C4: ${await selection(page)}`);
@@ -161,7 +161,7 @@ export async function runXlsxContextMenuChecks() {
 		await page.keyboard.press('ArrowDown');
 		check(await until(page, async () => (await menuState(page)).focusRow === 'Copy'), 'ArrowDown did not move focus to Copy');
 		await page.keyboard.press('End');
-		check(await until(page, async () => (await menuState(page)).focusRow === 'Clear Contents'), 'End did not move focus to the last row');
+		check(await until(page, async () => (await menuState(page)).focusRow === 'Insert Chart'), 'End did not move focus to the last row');
 		await page.keyboard.press('Escape');
 		check(await menuGone(page) && (await until(page, () => gridFocused(page))), 'Escape after Shift+F10 did not close the menu and refocus the grid');
 		await page.keyboard.press('ContextMenu');

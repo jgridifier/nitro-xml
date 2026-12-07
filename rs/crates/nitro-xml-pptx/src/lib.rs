@@ -18,6 +18,7 @@ mod paragraph_trailing_space;
 mod placeholder_defaults;
 mod presentation;
 mod slide;
+pub mod slide_show;
 mod table;
 mod table_cell_text;
 mod table_style;

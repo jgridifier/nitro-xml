@@ -11,7 +11,7 @@ const ACC = {
   "nitro-pptx": ".pptx,.pptm,.potx,.potm",
 };
 /** Retrying cannot fix these; the card omits the button. */
-const FINAL = ["unsupported_browser", "unsupported_format", "input_too_large"];
+const FINAL = ["unsupported_browser", "unsupported_format", "input_too_large", "compression_ratio", "total_too_large", "part_too_large", "too_many_parts", "duplicate_part", "unsafe_part_name", "encrypted_entry", "overlapping_entries"];
 
 const CSS = `:host{position:relative}
 .msg{box-sizing:border-box;padding:0;color:var(--nx-ink,CanvasText);font-family:var(--nx-font-sans,system-ui,sans-serif)}
@@ -114,6 +114,10 @@ export function render(host, kind, err) {
       el_("h2", {}, "Couldn't open this file"),
       el_("p", {}, (err && err.message) || String(err)),
     );
+    if (err && err.limit != null) {
+      const n = (v) => Number(v).toLocaleString();
+      cd.append(el_("p", {}, `${err.part ? err.part + ": " : ""}${err.actual != null ? n(err.actual) + " found, " : ""}limit ${n(err.limit)}. The page that embeds this viewer can raise the limit.`));
+    }
     const c = el_("p");
     c.append("Error code ", el_("code", { "data-nx-code": "" }, code));
     cd.append(c);

@@ -1159,6 +1159,17 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
             return;
           }
         }
+        // Undo and redo work wherever focus is: right after a rail reorder it still sits on the thumbnail.
+        if (rb && edit && !e.altKey && (e.ctrlKey || e.metaKey)) {
+          const k = typeof e.key === "string" ? e.key.toLowerCase() : "";
+          const cmd = k === "z" ? (e.shiftKey ? "edit.redo" : "edit.undo") : k === "y" && !e.shiftKey ? "edit.redo" : null;
+          if (cmd) {
+            e.preventDefault();
+            e.stopPropagation();
+            act("cmd", cmd);
+            return;
+          }
+        }
         if (rb && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
           const items = [...$(".pl").children];
           const at = items.indexOf(rb);

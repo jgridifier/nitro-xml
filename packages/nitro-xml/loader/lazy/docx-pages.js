@@ -34,3 +34,40 @@ export function linesNear(dom, pad = 1) {
   }
   return out;
 }
+
+/**
+ * Let the browser skip style, layout and paint for pages far from the viewport (`content-visibility:auto`), so a
+ * long document costs what is near the screen instead of every one of its ~100k spans. Pages within a couple of
+ * screens stay plain: paint containment changes how Chrome rasterises text, and what is on screen must look the
+ * same as it always did. The page boxes keep their explicit size, so the scroll height is exact either way, and
+ * the DOM stays whole: find, selection, spell and comments keep reading it.
+ */
+export function virtualize(el) {
+  const sr = el.shadowRoot;
+  const dom = sr && sr.querySelector(".dom");
+  if (!dom || el._nxVirt || typeof IntersectionObserver === "undefined") return;
+  el._nxVirt = 1;
+  const st = document.createElement("style");
+  st.textContent =
+    ".dve-print-page[data-nxf]{content-visibility:auto}@media print{.dve-print-page[data-nxf]{content-visibility:visible!important}}";
+  sr.appendChild(st);
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) e.target.toggleAttribute("data-nxf", !e.isIntersecting);
+    },
+    { root: dom, rootMargin: "2400px 0px" },
+  );
+  const each = (n, fn) => {
+    if (!n.classList) return;
+    if (n.classList.contains("dve-print-page")) fn(n);
+    else if (n.classList.contains("dve-print-pages")) for (const p of n.children) fn(p);
+  };
+  const mo = new MutationObserver((records) => {
+    for (const r of records) {
+      for (const n of r.removedNodes) each(n, (p) => io.unobserve(p));
+      for (const n of r.addedNodes) each(n, (p) => io.observe(p));
+    }
+  });
+  mo.observe(dom, { childList: true, subtree: true });
+  for (const p of dom.querySelectorAll(".dve-print-page")) io.observe(p);
+}

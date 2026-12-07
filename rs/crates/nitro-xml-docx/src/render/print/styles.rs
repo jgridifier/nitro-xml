@@ -21,9 +21,6 @@ const PRINT_CSS: &str = r#"
 	color: #202124;
 	box-shadow: 0 1px 3px #20212430, 0 4px 12px #20212420;
 	overflow: hidden;
-	/* Off-screen pages skip style, layout and paint (the box keeps its explicit size), so a long document
-	   costs the browser what is near the viewport, not every span. */
-	content-visibility: auto;
 }
 .dve-print-column { position: absolute; z-index: 1; }
 .dve-print-float { z-index: 2; }
@@ -86,7 +83,6 @@ const PRINT_CSS: &str = r#"
 	.dve-print-page {
 		background: #fff !important;
 		box-shadow: none !important;
-		content-visibility: visible !important;
 		break-after: page;
 	}
 }

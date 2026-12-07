@@ -356,7 +356,17 @@ impl PptxState {
 
     /// Arrow keys nudge the selected shapes. `None` when nothing is selected.
     pub(crate) fn nudge(&mut self, key: &str, ctrl: bool) -> Option<Vec<String>> {
-        let step = if ctrl { 1.0 } else { NUDGE };
+        self.nudge_by(key, ctrl, 1)
+    }
+
+    /// The edits that put each selected shape `presses` nudges from where the view has it.
+    pub(crate) fn nudge_by(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        presses: usize,
+    ) -> Option<Vec<String>> {
+        let step = if ctrl { 1.0 } else { NUDGE } * presses as f64;
         let (dx, dy) = match key {
             "ArrowLeft" => (-step, 0.0),
             "ArrowRight" => (step, 0.0),

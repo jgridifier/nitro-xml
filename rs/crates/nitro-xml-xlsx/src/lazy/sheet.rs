@@ -35,6 +35,32 @@ use crate::xml_util::{att, elements, x_children};
 use super::sst::{collect_shared_indices, resolve_shared_strings, rewrite_shared_indices};
 use super::ViewportRect;
 
+/// Bytes of a worksheet's end kept to check that it closes.
+const TAIL_KEEP: usize = 64;
+
+fn pkg_damage(e: &nitro_xml_opc::opc::OpcError) -> bool {
+    nitro_xml_opc::opc::repair::is_damaged(e)
+}
+
+/// Whether the last bytes of a worksheet are its closing tag (with any namespace prefix).
+fn ends_with_worksheet_close(tail: &[u8]) -> bool {
+    let end = tail
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .map_or(0, |i| i + 1);
+    let tail = &tail[..end];
+    let Some(open) = tail.iter().rposition(|b| *b == b'<') else {
+        return false;
+    };
+    let Some(name) = tail[open..]
+        .strip_prefix(b"</")
+        .and_then(|t| t.strip_suffix(b">"))
+    else {
+        return false;
+    };
+    name.rsplit(|b| *b == b':').next() == Some(b"worksheet")
+}
+
 pub(crate) const ROW_SLOP: u32 = 8;
 pub(crate) const COL_SLOP: u32 = 4;
 /// Rows added past a truncated stream so grid metrics are not the loaded window alone.
@@ -77,22 +103,60 @@ pub(crate) fn load_sheet_window(
         req.allow_early_stop,
         req.full_sheet,
     );
-    let streamed = pkg
-        .stream_part(req.part_name, |chunk| {
-            parser.push_bytes(chunk);
-            if let Some(prefix) = parser.prefix_for_freeze() {
-                let (rows, cols) = freeze_from_prefix(&prefix);
-                parser.apply_freeze(rows, cols);
-            }
-            parser.wants_more()
-        })
-        .map_err(|e| e.to_string())?;
+    // The last bytes of the part, to tell a finished sheet from one cut off before `</worksheet>`.
+    let mut tail: Vec<u8> = Vec::new();
+    let streamed = pkg.stream_part(req.part_name, |chunk| {
+        tail.extend_from_slice(chunk);
+        if tail.len() > TAIL_KEEP * 2 {
+            tail.drain(..tail.len() - TAIL_KEEP);
+        }
+        parser.push_bytes(chunk);
+        if let Some(prefix) = parser.prefix_for_freeze() {
+            let (rows, cols) = freeze_from_prefix(&prefix);
+            parser.apply_freeze(rows, cols);
+        }
+        parser.wants_more()
+    });
+    let streamed = match streamed {
+        Ok(streamed) => streamed,
+        // Damaged stored data (a cut-off or corrupt deflate stream): keep the rows read so far.
+        Err(e) if pkg_damage(&e) => {
+            nitro_xml_opc::opc::repair::note(
+                req.part_name,
+                nitro_xml_opc::opc::repair::What::Truncated,
+                format!(
+                    "sheet \"{}\": the stored data is damaged ({e}); only the rows read before the damage were kept",
+                    req.name
+                ),
+            );
+            Some(false)
+        }
+        Err(e) => return Err(e.to_string()),
+    };
     if streamed.is_none() {
+        nitro_xml_opc::opc::repair::note(
+            req.part_name,
+            nitro_xml_opc::opc::repair::What::Dropped,
+            format!(
+                "sheet \"{}\": the worksheet part is missing; the sheet was loaded empty",
+                req.name
+            ),
+        );
         warnings.push(format!(
             "Sheet \"{}\" has no part {}; it was loaded empty.",
             req.name, req.part_name
         ));
         return Ok((empty_sheet(req), 0, false));
+    }
+    if streamed == Some(true) && !ends_with_worksheet_close(&tail) {
+        nitro_xml_opc::opc::repair::note(
+            req.part_name,
+            nitro_xml_opc::opc::repair::What::Truncated,
+            format!(
+                "sheet \"{}\": the XML ends before </worksheet>; the rows that were read were kept",
+                req.name
+            ),
+        );
     }
     parser.finish();
     let capture = parser.into_capture();
@@ -134,6 +198,7 @@ fn materialize_window_cells(
     let mut store = CellStore::new();
     let mut parsed_info: HashMap<u32, RowInfo> = HashMap::new();
     let mut cell_warnings = Vec::new();
+    nitro_xml_opc::opc::repair::set_context(req.part_name);
     {
         let mut ctx = CellContext {
             shared_strings: compact,
@@ -208,6 +273,7 @@ fn empty_sheet(req: &SheetRequest<'_>) -> ActiveWorksheet {
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
         auto_filter: None,
+        pivot_tables: Vec::new(),
         dimension: Some(grid_extent(None, 0, 0, false)),
     }
 }
@@ -331,7 +397,20 @@ fn worksheet_from_shell(
     shell_xml: &str,
     _warnings: &mut Vec<String>,
 ) -> ActiveWorksheet {
-    let doc = parse_xml_str(shell_xml).ok();
+    let doc = match parse_xml_str(shell_xml) {
+        Ok(doc) => Some(doc),
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note(
+                req.part_name,
+                nitro_xml_opc::opc::repair::What::Defaulted,
+                format!(
+                    "sheet \"{}\": the sheet settings (views, columns, merged cells, validation, formats) could not be read ({e}); defaults were used",
+                    req.name
+                ),
+            );
+            None
+        }
+    };
     let root = doc.as_ref().map(|d| &d.root);
     let mut by_name = HashMap::new();
     if let Some(root) = root {
@@ -383,6 +462,7 @@ fn worksheet_from_shell(
     let mut conditional_formats =
         read_conditional_formats(&cf_blocks, req.dxfs, req.palette, &mut warn);
     crate::cf::link_data_bar_extensions(&mut conditional_formats, &ext_lst);
+    let pivot_tables = crate::pivot::read_pivot_tables(pkg, req.part_name, &mut warn);
     ActiveWorksheet {
         name: req.name.to_owned(),
         sheet_id: req.sheet_id,
@@ -406,6 +486,7 @@ fn worksheet_from_shell(
         drawings,
         conditional_formats,
         auto_filter,
+        pivot_tables,
         dimension: None,
     }
 }

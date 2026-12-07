@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use crate::body::DocumentModel;
-use crate::layout::adapter::adapt_document_model;
+use crate::layout::adapter::{adapt_document_model_with_context, AdaptContext};
 use crate::layout::bidi::apply_uax9_result;
 use crate::layout::floats::{position_floats, FLOAT_WRAP_NOTE};
 use crate::layout::input::LayoutDocumentInput;
@@ -59,6 +59,17 @@ pub fn prepare_layout_document_input(
     model: &DocumentModel,
     options: LayoutReviewOptions,
 ) -> (LayoutDocumentInput, Vec<String>) {
+    let (input, approximations, _context) =
+        prepare_layout_document_input_with_context(model, options);
+    (input, approximations)
+}
+
+/// [`prepare_layout_document_input`], also returning what an edit to one paragraph needs to adapt
+/// just that paragraph again (see `adapt_patch`).
+pub fn prepare_layout_document_input_with_context(
+    model: &DocumentModel,
+    options: LayoutReviewOptions,
+) -> (LayoutDocumentInput, Vec<String>, AdaptContext) {
     let mode = match options
         .review_display_mode
         .unwrap_or(crate::review_formatting_display::ReviewDisplayMode::All)
@@ -96,8 +107,9 @@ pub fn prepare_layout_document_input(
     let mut layout_note = |message: String| {
         approximations.push(message);
     };
-    let input = adapt_document_model(&projected.model, &mut layout_note, &options);
-    (input, approximations)
+    let (input, context) =
+        adapt_document_model_with_context(&projected.model, &mut layout_note, &options);
+    (input, approximations, context)
 }
 
 pub fn layout_document_model(

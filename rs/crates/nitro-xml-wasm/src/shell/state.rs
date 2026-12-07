@@ -81,6 +81,10 @@ pub struct ShellState {
     pub find: FindState,
     pub diagnostics: DiagnosticsState,
     pub diagnostics_open: bool,
+    /// The repair notice's details list is expanded.
+    pub repair_open: bool,
+    /// The user dismissed the repair notice (a later repair shows it again).
+    pub repair_dismissed: bool,
     /// Active sheet / page / slide index (format-specific meaning).
     pub nav_index: u32,
     /// Visible tab labels for the chrome (xlsx sheets; later pages/slides).
@@ -104,6 +108,8 @@ pub struct ShellState {
     pub dirty_ui: bool,
     /// Ribbon/shell/tabs/find/overlay changed; formula-bar-only edits must not set this.
     pub dirty_chrome_rest: bool,
+    /// A JS frame (Office frame or embedded toolbar) hides the core ribbon: send its command state, not its markup.
+    pub frame_chrome: bool,
 }
 
 impl Default for ShellState {
@@ -114,6 +120,8 @@ impl Default for ShellState {
             find: FindState::default(),
             diagnostics: DiagnosticsState::default(),
             diagnostics_open: false,
+            repair_open: false,
+            repair_dismissed: false,
             nav_index: 0,
             tabs: Vec::new(),
             hidden_tabs: Vec::new(),
@@ -126,6 +134,7 @@ impl Default for ShellState {
             last_copy: String::new(),
             dirty_ui: true,
             dirty_chrome_rest: true,
+            frame_chrome: false,
         }
     }
 }
@@ -271,6 +280,16 @@ impl ShellState {
 
     pub fn toggle_diagnostics(&mut self) {
         self.diagnostics_open = !self.diagnostics_open;
+        self.touch_chrome_rest();
+    }
+
+    pub fn toggle_repair_details(&mut self) {
+        self.repair_open = !self.repair_open;
+        self.touch_chrome_rest();
+    }
+
+    pub fn dismiss_repair(&mut self) {
+        self.repair_dismissed = true;
         self.touch_chrome_rest();
     }
 

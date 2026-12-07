@@ -147,7 +147,14 @@ export function attachZoom(o) {
     show();
     g.timer = setTimeout(commit, IDLE_MS);
   }
-  const mo = new MutationObserver(() => landed(false));
+  // A repaint of the slide itself (a window-resize refit, a hotkey or host zoom) moves the true scale with no sync
+  // after it (the ribbon's 400 ms poll is gone): the readout and the Fit state follow it here. Shape-level and
+  // overlay mutations under the slide do not touch the scale, so they cost nothing.
+  const mo = new MutationObserver((recs) => {
+    if (g) return landed(false);
+    const s = slide();
+    if (s && recs.some((r) => r.target === s || r.target.contains(s))) paint();
+  });
   mo.observe(dom, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
 
   /** Move a gesture to true scale `t`, keeping client point `a` over slide point `pin` (default: what is under it now). */

@@ -2,14 +2,56 @@
 //! Atomic transactions with rollback; emits change-sets on commit (#63).
 
 use std::any::Any;
+use std::sync::Arc;
 
 use crate::edit::change_set::{ChangeKind, ChangeSet, EditScope};
 use crate::edit::error::EditError;
 use crate::edit::history::{EditHistory, HistoryEntry, HistoryHooks, HistoryStep};
 
-/// Opaque host snapshot bytes. Format crates replace this with typed codecs in #64/#66+.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HostSnapshot(pub Vec<u8>);
+/// A host's snapshot of the state a step restores. Most hosts serialise it into the bytes; a host
+/// whose state is large keeps it in `shared` instead, structurally shared with the snapshots around it,
+/// so recording a step costs what the step changed and not the size of the document.
+#[derive(Clone, Default)]
+pub struct HostSnapshot(pub Vec<u8>, pub Option<Arc<dyn Any + Send + Sync>>);
+
+impl HostSnapshot {
+    /// A snapshot that is just bytes.
+    pub fn bytes(bytes: Vec<u8>) -> Self {
+        Self(bytes, None)
+    }
+
+    /// A snapshot that is a host-defined shared value.
+    pub fn shared(value: Arc<dyn Any + Send + Sync>) -> Self {
+        Self(Vec::new(), Some(value))
+    }
+
+    /// The shared value, if the host stored one.
+    pub fn shared_value(&self) -> Option<&Arc<dyn Any + Send + Sync>> {
+        self.1.as_ref()
+    }
+}
+
+impl std::fmt::Debug for HostSnapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostSnapshot")
+            .field("bytes", &self.0.len())
+            .field("shared", &self.1.is_some())
+            .finish()
+    }
+}
+
+impl PartialEq for HostSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+            && match (&self.1, &other.1) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+    }
+}
+
+impl Eq for HostSnapshot {}
 
 /// Document host the session snapshots around a mutation.
 pub trait EditHost: Any {
@@ -25,7 +67,7 @@ pub struct NullHost;
 
 impl EditHost for NullHost {
     fn capture(&self, _scopes: &[EditScope]) -> HostSnapshot {
-        HostSnapshot(Vec::new())
+        HostSnapshot::bytes(Vec::new())
     }
 
     fn restore(&mut self, _snap: &HostSnapshot) {}
@@ -221,7 +263,7 @@ mod tests {
 
     impl EditHost for CounterHost {
         fn capture(&self, _scopes: &[EditScope]) -> HostSnapshot {
-            HostSnapshot(self.value.to_le_bytes().to_vec())
+            HostSnapshot::bytes(self.value.to_le_bytes().to_vec())
         }
 
         fn restore(&mut self, snap: &HostSnapshot) {

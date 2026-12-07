@@ -7,6 +7,7 @@
 // outside the selection becomes the selection first, a target inside keeps it.
 import { openMenu, menuOpen } from "./ctxmenu.js";
 import { markEdited } from "./ribbon/dirty.js";
+import { cmdReader } from "./cmd-state.js";
 import { applyChromePatch } from "./chrome-patch.js";
 import { hostAction } from "./autofilter.js";
 
@@ -31,15 +32,14 @@ export function attach(el) {
   const fail = (err) => el._emitError(err);
   const sheet = () => (el.document && el.document._position && el.document._position.sheet) || 0;
 
-  const control = (id) => el._ch && el._ch.querySelector(`[data-a="cmd"][data-g="${id}"]`);
   const available = (id) => {
-    const c = control(id);
-    return !!c && !c.disabled && c.getAttribute("aria-disabled") !== "true";
+    const c = cmdReader(el._ch)(id);
+    return c.has && !c.dis;
   };
   // Like the ribbon button: a command with no control in the chrome strip is enabled, one whose control is disabled is not.
   const usable = (id) => {
-    const c = control(id);
-    return !c || (!c.disabled && c.getAttribute("aria-disabled") !== "true");
+    const c = cmdReader(el._ch)(id);
+    return !c.has || !c.dis;
   };
   const readOnly = () => el._readonly !== false;
   const afOn = () => sr.querySelector(".xg-root")?.dataset.af === "1";

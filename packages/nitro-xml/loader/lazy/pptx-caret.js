@@ -10,19 +10,32 @@
  * Selection state is exposed on the element as `el._nxPptxSel = { anchorPos, caretPos, text }`
  * so s.js can assemble the getSelection() payload.
  */
+const ROT = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M13 8a5 5 0 1 1-1.6-3.7'/%3E%3Cpath d='M13.2 2v3.6H9.6'/%3E%3C/svg%3E") center/100% 100% no-repeat`;
 // A press this close (screen px) to a shape's outline grabs the shape instead of placing a caret.
 const BORDER_PX = 6;
 const STYLE =
   ".nxpc{position:absolute;z-index:5;pointer-events:none;width:1.5px;margin-left:-.75px;background:#fff;mix-blend-mode:difference;" +
   "animation:nxpcb 1.06s steps(1) infinite;display:none}@keyframes nxpcb{50%{opacity:0}}" +
   ".nxph{position:absolute;z-index:4;pointer-events:none;top:0;left:0;width:100%;height:100%;overflow:hidden}" +
-  ".nxph-r{position:absolute;background:rgba(0,120,215,.35)}" +
+  ".nxph-r{position:absolute;background:var(--nx-canvas-text-sel,rgba(15,108,189,.3))}" +
+  // Selection overlay (chrome over the slide): round handles whose grab area is
+  // wider than the dot (--px is one screen pixel in slide pixels, set by the painter); circular-arrow rotate grip.
+  ".pptx-handle::after{content:'';position:absolute;border-radius:50%;inset:calc(var(--px,1px)*-5)}" +
+  ".pptx-handle[data-handle=rot]::after{inset:calc(var(--px,1px)*-1)}" +
+  ".pptx-handle[data-handle=rot]::before{content:'';position:absolute;inset:calc(var(--px,1px)*1.5);background:color-mix(in srgb,var(--nx-canvas-handle-border,#8a8a8a) 50%,#000);" +
+  `-webkit-mask:${ROT};mask:${ROT}}` +
+  ".pptx-handle:hover{background:color-mix(in srgb,var(--nx-canvas-select,#0f6cbd) 18%,var(--nx-canvas-handle-fill,#fff))!important;border-color:var(--nx-canvas-select,#0f6cbd)!important}" +
+  ".pptx-handle:active{background:var(--nx-canvas-select,#0f6cbd)!important;border-color:var(--nx-canvas-select,#0f6cbd)!important}" +
+  ".pptx-handle[data-handle=rot]:active::before{background:#fff}" +
   // Editable only: no native selection on empty-area drags; move over a shape, I-beam over text.
   ":host([readonly=false]) .dom{user-select:none;-webkit-user-select:none}" +
   ":host([readonly=false]) [data-pptx-element]{cursor:move}" +
   ":host([readonly=false]) .pptxv-text span{cursor:text}" +
   // The slide stage shows a frame while the text-input proxy holds keyboard focus (never after a click).
-  ".v[data-nxkb]::after{content:'';position:absolute;inset:0;z-index:7;pointer-events:none;box-shadow:inset 0 0 0 2px var(--nx-focus,var(--acc,#0f6cbd)),inset 0 0 0 3px rgba(255,255,255,.65)}";
+  // Focus ring (2 px, inset from the stage edge) while the text-input proxy holds keyboard focus; the colour is --nx-focus, else the selection colour.
+  ".v[data-nxkb]::after{content:'';position:absolute;inset:3px;z-index:7;pointer-events:none;border:2px solid var(--nx-focus,var(--nx-canvas-select,#0f6cbd));border-radius:3px}";
+
+import { keyQueue } from "./pptx-keys.js";
 
 export function attach(el) {
   if (el._nxpc) return;
@@ -796,14 +809,15 @@ export function attach(el) {
     const inner = async (ev, mac) => {
       const hasSelection = anchor && caret && anchor.shapeId === caret.shapeId &&
         anchor.offset !== caret.offset;
-      const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && ev.key.length === 1;
+      // A multi-character key is a run of plain characters the key queue folded together (pptx-keys.js).
+      const isTyping = !ev.ctrlKey && !ev.metaKey && !ev.altKey && (ev.key.length === 1 || ev.run === true);
       const isDelete = ev.key === "Backspace" || ev.key === "Delete";
       const isEnter = ev.key === "Enter";
       // Delete / Backspace on a selected shape (not text editing) remove the shape, as the ribbon Delete does.
       if (isDelete && !editing && !hasSelection && sr.querySelector(".pptx-sel")) {
         preReplaceState = null;
         try {
-          await el.shellAction("cmd", "home.delete");
+          await cmdAction("cmd", "home.delete");
         } catch (err) {
           el._fail && el._fail(err);
           return { handled: false };
@@ -880,18 +894,11 @@ export function attach(el) {
     };
     // Serialize keys: the selection-replace path awaits the worker before it clears the selection, so a
     // second keystroke arriving in that window used to replace the already-replaced text and drop characters.
-    let keyChain = Promise.resolve();
-    d.editorKey = (ev, mac) => {
-      const run = keyChain.then(() => inner(ev, mac));
-      keyChain = run.catch(() => {});
-      return run;
-    };
-    // A paste (input-proxy.js) runs behind the keys typed before it, in the same chain.
-    el._nxPptxOrder = (fn) => {
-      const run = keyChain.then(fn);
-      keyChain = run.catch(() => {});
-      return run;
-    };
+    // The queue also folds characters (and arrow nudges) that pile up behind a slow commit into one send.
+    const kq = keyQueue(el, inner, () => anchor && caret && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset,
+      () => !editing && !!sr.querySelector(".pptx-sel"));
+    el._nxPptxKeys = kq;
+    d.editorKey = (ev, mac) => kq.key(ev, mac);
   };
 
   /** Where a paste goes: "shape:from:to" over a text selection, else "shape:offset" at the caret. */
@@ -937,40 +944,45 @@ export function attach(el) {
     e.preventDefault();
     e.stopImmediatePropagation(); // prevent slide navigation via editorKey
 
-    const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
-    let newOff;
-    if (isArrow) {
-      if (hasSel && !e.shiftKey) {
-        // Plain Left/Right collapses to the selection edge without moving further.
-        const lo = Math.min(anchor.offset, caret.offset);
-        const hi = Math.max(anchor.offset, caret.offset);
-        newOff = e.key === "ArrowLeft" ? lo : hi;
+    // Typed characters still on their way to the engine move the caret when they land: move after them.
+    const move = () => {
+      if (!caret) return;
+      const hasSel = anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset;
+      let newOff;
+      if (isArrow) {
+        if (hasSel && !e.shiftKey) {
+          // Plain Left/Right collapses to the selection edge without moving further.
+          const lo = Math.min(anchor.offset, caret.offset);
+          const hi = Math.max(anchor.offset, caret.offset);
+          newOff = e.key === "ArrowLeft" ? lo : hi;
+        } else {
+          const len = cpLen(shapeTextOf(caret.shapeId));
+          newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
+        }
       } else {
-        const len = cpLen(shapeTextOf(caret.shapeId));
-        newOff = Math.max(0, Math.min(len, caret.offset + (e.key === "ArrowRight" ? 1 : -1)));
+        newOff = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey);
       }
-    } else {
-      newOff = homeEndOffset(caret.shapeId, caret.offset, e.key === "End", e.ctrlKey);
-    }
 
-    if (e.shiftKey) {
-      // Shift+nav: extend selection
-      if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
-      if (newOff !== caret.offset) {
-        caret = { shapeId: caret.shapeId, offset: newOff };
-        void syncModel(caret);
-        updateSel(); drawHighlights(); place(true);
+      if (e.shiftKey) {
+        // Shift+nav: extend selection
+        if (!anchor) { anchor = { shapeId: caret.shapeId, offset: caret.offset }; anchorK = caretK; }
+        if (newOff !== caret.offset) {
+          caret = { shapeId: caret.shapeId, offset: newOff };
+          void syncModel(caret);
+          updateSel(); drawHighlights(); place(true);
+        }
+      } else {
+        // Plain nav: move caret, clear selection
+        const hadSel = !!anchor;
+        if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
+        if (newOff !== caret.offset || hadSel) {
+          caret = { shapeId: caret.shapeId, offset: newOff };
+          void syncModel(caret);
+          place(true);
+        }
       }
-    } else {
-      // Plain nav: move caret, clear selection
-      const hadSel = !!anchor;
-      if (anchor) { anchor = null; anchorK = null; el._nxPptxSel = null; drawHighlights(); }
-      if (newOff !== caret.offset || hadSel) {
-        caret = { shapeId: caret.shapeId, offset: newOff };
-        void syncModel(caret);
-        place(true);
-      }
-    }
+    };
+    if (el._nxPptxKeys) el._nxPptxKeys.after(move); else move();
   }, true);
 
   // A fresh, still empty Insert > Text Box is taken back out when the user clicks elsewhere.
@@ -984,7 +996,11 @@ export function attach(el) {
 
   // ---- Observers ----
 
-  const mo = new MutationObserver(() => { updateSel(); place(true); drawHighlights(); });
+  // One pass per frame, however many DOM patches the paint made (it ran once per patch, ~11 times per keystroke).
+  // The patch lands in a worker-message task, so this frame callback runs before the paint that shows it.
+  let moRaf = 0;
+  const settle = () => { moRaf = 0; updateSel(); place(true); drawHighlights(); };
+  const mo = new MutationObserver(() => { moRaf ||= requestAnimationFrame(settle); });
   mo.observe(dom, { childList: true, subtree: true });
   listen(dom, "scroll", () => { place(true); drawHighlights(); }, { passive: true });
   const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => { place(true); drawHighlights(); }) : null;
@@ -1022,7 +1038,7 @@ export function attach(el) {
     }
   };
   const origAction = el.shellAction.bind(el);
-  el.shellAction = async (op, arg) => {
+  const cmdAction = async (op, arg) => {
     if (op === "cmd" && editable() && arg === "edit.undo" && preReplaceState) {
       const saved = preReplaceState;
       preReplaceState = null;
@@ -1058,6 +1074,8 @@ export function attach(el) {
     }
     return r;
   };
+  // A command reads the caret and the selection the keys before it made (Home, Shift+End, typing): it waits for them.
+  el.shellAction = (op, arg) => (op === "cmd" && el._nxPptxKeys ? el._nxPptxKeys.order(() => cmdAction(op, arg)) : cmdAction(op, arg));
 
   /**
    * A shape or text box was just inserted and is the selection (Insert > Shape / Text Box): older text selections go,
@@ -1104,10 +1122,10 @@ export function attach(el) {
 
   el._detachPptxCaret = () => {
     el._detachSpell && el._detachSpell();
-    listeners.abort(); mo.disconnect(); resize?.disconnect();
+    listeners.abort(); mo.disconnect(); cancelAnimationFrame(moRaf); resize?.disconnect();
     st.remove(); bar.remove(); hl.remove();
     el.shellAction = originalAction;
     el._nxpc = 0; el._nxPptxSel = null; el._nxPptxSelectRange = null; el._nxPptxInserted = null;
-    el._nxPptxAt = el._nxPptxAfterPaste = el._nxPptxOrder = null;
+    el._nxPptxAt = el._nxPptxAfterPaste = null;
   };
 }

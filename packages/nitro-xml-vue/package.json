@@ -27,7 +27,7 @@
   "devDependencies": { "typescript": "^5.6.3", "vue": "^3.5.0" },
   "dependencies": { "nitro-xml": "^0.4.0" },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json --removeComments && tsc -p tsconfig.json --emitDeclarationOnly",
     "test": "npm run build && node --test test/*.mjs",
     "prepack": "npm run build"
   }

@@ -250,11 +250,13 @@ dependencies = [
 name = "nitro-xml"
 version = "0.3.0"
 dependencies = [
+ "crc32fast",
  "nitro-xml-docx",
  "nitro-xml-opc",
  "nitro-xml-pptx",
  "nitro-xml-xlsx",
  "serde_json",
+ "zip",
 ]
 
 [[package]]

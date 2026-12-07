@@ -65,3 +65,4 @@ tests/interaction/out/
 scripts/e2e/ui/out/
 __pycache__/
 *.pyc
+tests/export/out/

@@ -119,6 +119,8 @@ ${
   <button type="button" role="menuitem" data-f="open">${svg("open")}Open…<small>Browse for a ${app.ext.split(",")[0]} file on your device</small></button>
   <button type="button" role="menuitem" data-f="sample">${svg("sample")}Open sample ${app.noun}<small>Load the built-in example ${app.noun}</small></button>
   ${edit ? `<button type="button" role="menuitem" data-f="save">${svg("save")}Save a copy<small>Download a copy to your device</small></button>` : ""}
+  <button type="button" role="menuitem" data-f="print">${svg("print")}Print…<small>Open the print dialog (Ctrl+P)</small></button>
+  <button type="button" role="menuitem" data-f="pdf">${svg("pdf")}Export › Save as PDF…<small>Open the print dialog and choose “Save as PDF”</small></button>
   <button type="button" role="menuitem" data-f="close">${svg("close")}Close<small>Close this file</small></button>
 </div>
 <div class="dm" role="menu" hidden></div>
@@ -634,6 +636,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (t.dataset.f === "open") pick.click();
       else if (t.dataset.f === "sample") o.onSample();
       else if (t.dataset.f === "save") act("cmd", "file.save");
+      else if (t.dataset.f === "print" || t.dataset.f === "pdf") act("cmd", t.dataset.f === "pdf" ? "file.export-pdf" : "file.print").catch((x) => o.el._emitError(x));
       else o.onClose && o.onClose();
     }
   });

@@ -40,6 +40,15 @@ export type NitroComments = import("nitro-xml/loader").NitroComments;
 export type NitroCommentReply = import("nitro-xml/loader").NitroCommentReply;
 export type NitroAddCommentOptions = import("nitro-xml/loader").NitroAddCommentOptions;
 export type NitroCommentChangeDetail = import("nitro-xml/loader").NitroCommentChangeDetail;
+export type NitroCommandDef = import("nitro-xml/loader").NitroCommandDef;
+export type NitroContextItemDef = import("nitro-xml/loader").NitroContextItemDef;
+export type NitroPaneDef = import("nitro-xml/loader").NitroPaneDef;
+export type NitroCommandId = import("nitro-xml/loader").NitroCommandId;
+export type NitroCommandResult = import("nitro-xml/loader").NitroCommandResult;
+export type NitroCommandState = import("nitro-xml/loader").NitroCommandState;
+export type NitroSelectionChangeDetail = import("nitro-xml/loader").NitroSelectionChangeDetail;
+export type NitroCommandExecutedDetail = import("nitro-xml/loader").NitroCommandExecutedDetail;
+export type NitroPaneDetail = import("nitro-xml/loader").NitroPaneDetail;
 export type NitroPosition = import("nitro-xml/loader").NitroPosition;
 export type NitroPositionInput = import("nitro-xml/loader").NitroPositionInput;
 
@@ -76,6 +85,10 @@ type NitroEl = HTMLElement & {
   clearHighlights?: () => Promise<void>;
   getHighlights?: () => NitroHighlight[];
   revealHighlight?: (id: string) => Promise<boolean>;
+  executeCommand?: (id: string, args?: unknown) => Promise<NitroCommandResult>;
+  queryCommandState?: (id: string) => Promise<NitroCommandState>;
+  openPane?: (id: string) => Promise<void>;
+  closePane?: (id?: string) => Promise<void>;
   startSlideShow?: (opts?: { from?: number }) => Promise<void>;
   endSlideShow?: () => Promise<void>;
   theme?: NitroTheme | null;
@@ -164,6 +177,19 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   /** Excel sheets: `"hide"` paints no row/column headings, `"show"` forces them on; unset follows each sheet's own View setting. View-only, never saved. */
   @Input() headings?: "show" | "hide";
 
+  /** Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`; a change to a closure alone re-registers nothing. Registration errors reach `nitroError`. */
+  @Input() commands?: NitroCommandDef[];
+  /** Extension API: right-click rows, shown while `when(ctx)` holds. */
+  @Input() contextItems?: NitroContextItemDef[];
+  /** Extension API: side panes with the Comments pane chrome. */
+  @Input() panes?: NitroPaneDef[];
+  /** Id of the extension pane to show; `null` closes it. */
+  @Input() activePane?: string | null;
+  /** Built-in commands to remove from the ribbon (they still run through `executeCommand`). */
+  @Input() hideCommands?: NitroCommandId[];
+  /** Built-in commands to disable in the ribbon, shortcuts and `executeCommand`. */
+  @Input() disableCommands?: NitroCommandId[];
+
   /** After open + first tick, with the host element. */
   @Output() nitroReady = new EventEmitter<HTMLElement>();
   /** Load progress (`nitro-progress`), at most once per animation frame. */
@@ -195,6 +221,13 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   /** `mode="view"` only: "Open in editor" was chosen (`nitro-request-edit`). The viewer does nothing else. */
   @Output() nitroRequestEdit = new EventEmitter<HTMLElement>();
 
+  /** The selection settled on something new (`nitro-selectionchange`); coarse. Call `getSelection()` for the full snapshot. */
+  @Output() nitroSelectionChange = new EventEmitter<NitroSelectionChangeDetail>();
+  /** A built-in or custom command finished (`nitro-commandexecuted`): `{ id, format, custom, ok }`. */
+  @Output() nitroCommandExecuted = new EventEmitter<NitroCommandExecutedDetail>();
+  /** An extension pane opened or closed, including by its close button (`nitro-pane`). */
+  @Output() nitroPaneChange = new EventEmitter<NitroPaneDetail>();
+
   @ViewChild("wrap", { static: true }) private wrap!: ElementRef<HTMLDivElement>;
 
   private readonly zone = inject(NgZone);
@@ -202,6 +235,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   private readonly browser = isPlatformBrowser(inject(PLATFORM_ID));
   private el: NitroEl | null = null;
   private teardown: (() => void) | null = null;
+  private sync: { update: (s: object) => void; dispose: () => void } | null = null;
 
   /** Underlying `<nitro-xlsx|docx|pptx>` element, or null. */
   get element(): HTMLElement | null {
@@ -219,6 +253,9 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       const va = this.viewActions;
       if (va === undefined) this.el.removeAttribute("view-actions");
       else this.el.setAttribute("view-actions", viewActionsAttr(va));
+    }
+    if (changes["commands"] || changes["contextItems"] || changes["panes"] || changes["activePane"] || changes["hideCommands"] || changes["disableCommands"]) {
+      this.syncExt();
     }
     if (this.el && changes["editable"] && this.el.readonly === this.editable) this.el.readonly = !this.editable;
     if (this.el && changes["theme"] && this.theme !== undefined) this.el.theme = this.theme;
@@ -242,6 +279,48 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
 
   ngOnDestroy(): void {
     this.close();
+  }
+
+  /** Run a built-in or registered command. Built-ins take no `args`. Rejects `unknown_command`, `readonly`, `disabled`, `bad_argument`, `no_document`. */
+  executeCommand(id: NitroCommandId | (string & {}), args?: unknown): Promise<NitroCommandResult> {
+    return this.ext("executeCommand")(id, args);
+  }
+  /** `{ id, available, enabled, pressed, value }` from the live ribbon. */
+  queryCommandState(id: NitroCommandId | (string & {})): Promise<NitroCommandState> {
+    return this.ext("queryCommandState")(id);
+  }
+  /** Open a registered extension pane. Rejects `unknown_pane`. */
+  openPane(id: string): Promise<void> {
+    return this.ext("openPane")(id);
+  }
+  /** Close the open extension pane. */
+  closePane(id?: string): Promise<void> {
+    return this.ext("closePane")(id);
+  }
+  private ext<K extends "executeCommand" | "queryCommandState" | "openPane" | "closePane">(name: K): NonNullable<NitroEl[K]> {
+    const fn = this.el?.[name] as ((...a: unknown[]) => unknown) | undefined;
+    if (!fn) throw this.fail(notReady());
+    return fn.bind(this.el) as NonNullable<NitroEl[K]>;
+  }
+  // The shared registrar is a lazy chunk, fetched only once a list is used.
+  private syncExt(): void {
+    const el = this.el;
+    const x = {
+      commands: this.commands, contextItems: this.contextItems, panes: this.panes,
+      openPane: this.activePane, hide: this.hideCommands, disable: this.disableCommands,
+    };
+    const used = !!(x.commands?.length || x.contextItems?.length || x.panes?.length || x.hide?.length || x.disable?.length || x.openPane);
+    if (!el || (!this.sync && !used)) return;
+    this.zone
+      .runOutsideAngular(async () => {
+        if (!this.sync) {
+          const m = await import("nitro-xml/loader/lazy/ext-sync.js");
+          if (this.el !== el || this.sync) return;
+          this.sync = m.createExtensionSync(el, (e) => this.zone.run(() => this.nitroError.emit(e as NitroViewerError)));
+        }
+        if (this.el === el) this.sync.update(x);
+      })
+      .catch((e) => this.zone.run(() => this.nitroError.emit(e instanceof Error ? e : new Error(String(e)))));
   }
 
   save(): Promise<Uint8Array> {
@@ -403,6 +482,8 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
     const removers: Array<() => void> = [];
     this.teardown = () => {
       cancelled = true;
+      this.sync?.dispose();
+      this.sync = null;
       for (const r of removers) r();
       el?.remove();
       this.el = null;
@@ -450,6 +531,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       el.style.minHeight = "320px";
       this.wrap.nativeElement.replaceChildren(el);
       this.el = el;
+      this.syncExt();
 
       listen<{ phase: "download" | "init" | "parse" | "fonts" | "layout"; loaded: number; total: number }>("nitro-progress", (d) => this.nitroProgress.emit(d));
       listen<unknown>("nitro-load", () => this.nitroLoad.emit(el!));
@@ -468,6 +550,9 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
       listen<NitroCommentChangeDetail>("nitro-comment-change", (d) => this.nitroCommentChange.emit(d));
       listen<NitroSlideShowDetail>("nitro-slideshow", (d) => this.nitroSlideShow.emit(d));
       listen<{ readonly: boolean }>("nitro-mode", (d) => this.nitroModeChange.emit(d));
+      listen<NitroSelectionChangeDetail>("nitro-selectionchange", (d) => this.nitroSelectionChange.emit(d));
+      listen<NitroCommandExecutedDetail>("nitro-commandexecuted", (d) => this.nitroCommandExecuted.emit(d));
+      listen<NitroPaneDetail>("nitro-pane", (d) => this.nitroPaneChange.emit(d));
       listen<unknown>("nitro-request-edit", () => this.nitroRequestEdit.emit(el!));
 
       await el.loadBuffer(bytes, name);

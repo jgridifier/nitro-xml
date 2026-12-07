@@ -28,3 +28,18 @@ for (const entry of cases) {
     writeFileSync(join(out, `${entry.id}.${entry.format}`), Buffer.from(saved));
   });
 }
+
+test('extension API: Send to review button runs and the headings pane opens', async ({ page }) => {
+  // Catches: the packed Angular component's commands/panes inputs never reaching the element
+  // (no ribbon button, no pane, or onClick / nitroPaneChange not wired back).
+  await page.goto(`/?file=${encodeURIComponent(cases[0].file)}`);
+  await expect(page.locator('#status')).toHaveText('ready', { timeout: 90000 });
+  const send = page.locator('[data-ext="acme.send-review"], [data-hcmd="acme.send-review"]').first();
+  await expect(send).toBeVisible({ timeout: 15000 });
+  await send.click();
+  await expect(page.locator('#sent')).toHaveText('1');
+  await page.locator('#toggle-headings').click();
+  await expect(page.locator('.xp[data-pane="acme.headings"]')).toBeVisible({ timeout: 15000 });
+  await page.locator('#toggle-headings').click();
+  await expect(page.locator('.xp[data-pane="acme.headings"]')).toHaveCount(0);
+});

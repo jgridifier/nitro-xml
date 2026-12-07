@@ -88,3 +88,11 @@ export function createExtensionSync(el, onError) {
     },
   };
 }
+
+const bound = new WeakMap();
+/** One-call form for thin wrappers: the first call for an element creates its sync, every call updates it. The element going away releases it. */
+export function syncExtension(el, spec, onError) {
+  let s = bound.get(el);
+  if (!s) bound.set(el, (s = createExtensionSync(el, onError)));
+  s.update(spec);
+}

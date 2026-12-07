@@ -468,6 +468,8 @@ export function attach(el) {
   /** PowerPoint: the text replaces the selection (or goes in at the caret) as ONE engine command, in order with the keys typed before it. */
   const pastePptx = (text) => {
     const run = async () => {
+      // A word or line just selected by a double or triple click is still being told to the engine: it lands first.
+      if (el._nxPptxSynced) await el._nxPptxSynced();
       const r = await pasteOp("pptx-paste", { text, at: (el._nxPptxAt && el._nxPptxAt()) || null });
       if (r && el._nxPptxAfterPaste) el._nxPptxAfterPaste(r.k);
       el._tick();

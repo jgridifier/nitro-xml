@@ -86,11 +86,36 @@ try {
 		if (deck) await page.route('**/samples/deck.pptx', (route) => route.fulfill({ path: deck }));
 		page.on('pageerror', (e) => errors.push(String(e)));
 		page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-		// A timed-out wait names the state it was waiting for.
+		// A refused paste or any failure the element reports is an `error` event on it: collect them all.
+		await page.exposeFunction('__nxReport', (s) => errors.push(s));
+		await page.addInitScript(() => {
+			document.addEventListener(
+				'error',
+				(e) => {
+					const t = e.target;
+					if (t && t.localName && t.localName.startsWith('nitro-')) window.__nxReport(`${t.localName} error: ${JSON.stringify(e.detail && (e.detail.code || e.detail.message || String(e.detail)))}`);
+				},
+				true,
+			);
+		});
+		// A timed-out wait names the state it was waiting for, and what the page held at that moment.
 		const wait = page.waitForFunction.bind(page);
 		page.waitForFunction = (fn, arg, opts) =>
-			wait(fn, arg, opts).catch(() => {
-				throw new Error(`timed out waiting for: ${String(fn).replace(/\s+/g, ' ').slice(0, 200)}`);
+			wait(fn, arg, opts).catch(async (cause) => {
+				const state = await page
+					.evaluate(() => {
+						const el = document.querySelector('nitro-pptx') || document.querySelector('nitro-xlsx');
+						const sr = el && el.shadowRoot;
+						return {
+							text: sr ? [...sr.querySelectorAll('.pptxv-para')].map((p) => p.textContent) : null,
+							sel: !!(el && el._nxPptxSel),
+							selK: !!(el && el._nxPptxSel && el._nxPptxSel.anchorK),
+							editing: !!(el && el._nxPptxEditing && el._nxPptxEditing()),
+							active: sr && sr.activeElement ? sr.activeElement.localName : null,
+						};
+					})
+					.catch((e) => ({ unreadable: String(e) }));
+				throw new Error(`timed out waiting for: ${String(fn).replace(/\s+/g, ' ').slice(0, 200)}; page ${JSON.stringify(state)}; errors ${JSON.stringify(errors)}`, { cause });
 			});
 		await page.goto(`${base}/${path}`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 		return page;
@@ -224,6 +249,51 @@ try {
 		}
 		xml = await slideXml(page);
 		check(xml === original, 'undoing the typing and both pastes did not restore the original slide part');
+		await page.close();
+	}
+
+	// ---- 2b. a paste straight after a double click: the engine has not yet answered for the selected word ----
+	// Held on purpose (a fast machine does this by itself): the paste waits for the caret syncs, lands on the word, and the
+	// late replies must not move the caret off the end of the pasted text, so the next typed character follows it.
+	{
+		const page = await open('pptx-full.html');
+		await slideReady(page);
+		const word = await page.evaluate(() => {
+			for (const s of document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para span')) {
+				if (s.firstChild && s.firstChild.data && s.firstChild.data.startsWith('Nitro')) {
+					const rng = document.createRange();
+					rng.setStart(s.firstChild, 0);
+					rng.setEnd(s.firstChild, 3);
+					const b = rng.getBoundingClientRect();
+					return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+				}
+			}
+			return null;
+		});
+		if (!word) throw new Error('title span "Nitro" not found');
+		await page.evaluate(() => {
+			const el = document.querySelector('nitro-pptx');
+			const send = el.shellAction.bind(el);
+			const gate = new Promise((r) => (window.__release = r));
+			window.__held = 0;
+			el.shellAction = (op, arg) => (op === 'pptx-caret' ? (window.__held++, gate.then(() => send(op, arg))) : send(op, arg));
+			window.__pastes = 0;
+			document.addEventListener('paste', () => window.__pastes++, true);
+		});
+		await page.mouse.dblclick(word.x, word.y);
+		await page.waitForFunction(() => {
+			const e = document.querySelector('nitro-pptx');
+			return e._nxPptxEditing() && !!e._nxPptxSel && !e._nxPptxSel.anchorK && window.__held >= 2;
+		}, null, { timeout: 30_000 });
+		await page.evaluate(() => navigator.clipboard.writeText('Q\nR'));
+		await page.keyboard.press('Control+v');
+		await page.waitForFunction(() => window.__pastes === 1, null, { timeout: 30_000 });
+		await page.evaluate(() => window.__release());
+		await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.textContent.includes('R XML'), null, { timeout: 30_000 });
+		await page.keyboard.type('!', { delay: 0 });
+		await page.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.textContent.includes('R! XML'), null, { timeout: 30_000 });
+		const after = paragraphsOf(await slideXml(page)).map((p) => p.text);
+		check(JSON.stringify(after) === JSON.stringify(['Q', 'R! XML']), `paste after a held double click: ${JSON.stringify(after)}`);
 		await page.close();
 	}
 

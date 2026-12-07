@@ -577,7 +577,19 @@ export function attach(el) {
 
   // ---- Sync model ----
 
-  const syncModel = async (hit) => {
+  // Caret syncs still waiting on the engine. A command that reads the selection (a paste) waits for them first, so a
+  // late reply can neither change what the command sees nor move the caret after it.
+  const syncs = new Set();
+  const tracked = (p) => {
+    syncs.add(p);
+    const done = () => syncs.delete(p);
+    p.then(done, done);
+    return p;
+  };
+  el._nxPptxSynced = () => Promise.allSettled([...syncs]);
+
+  const syncModel = (hit) => tracked(syncModelRun(hit));
+  const syncModelRun = async (hit) => {
     // Generation counter: discard responses from stale (superseded) calls.
     const mySeq = ++syncSeq;
     const r = await el.shellAction("pptx-caret", `${hit.shapeId}:${hit.offset}`);
@@ -673,7 +685,7 @@ export function attach(el) {
       setEditing(true); // triple-click selects text: arrows move the caret
       v.setPointerCapture(e.pointerId);
       updateSel(); place(true); drawHighlights();
-      void (async () => {
+      void tracked((async () => {
         const [ra, rc] = await Promise.all([
           el.shellAction("pptx-caret", `${hit.shapeId}:0`),
           el.shellAction("pptx-caret", `${hit.shapeId}:${total}`),
@@ -682,7 +694,7 @@ export function attach(el) {
         anchorK = ra && ra.k;
         if (rc && rc.k) { caretK = rc.k; const [, o] = rc.k; caret = { shapeId: hit.shapeId, offset: o }; }
         updateSel(); drawHighlights();
-      })();
+      })());
       return;
     }
 
@@ -711,7 +723,7 @@ export function attach(el) {
       setEditing(true); // double-click selects a word: arrows move the caret
       v.setPointerCapture(e.pointerId);
       updateSel(); place(true); drawHighlights();
-      void (async () => {
+      void tracked((async () => {
         const [ra, rc] = await Promise.all([
           el.shellAction("pptx-caret", `${hit.shapeId}:${start}`),
           el.shellAction("pptx-caret", `${hit.shapeId}:${end}`),
@@ -720,7 +732,7 @@ export function attach(el) {
         anchorK = ra && ra.k;
         if (rc && rc.k) { caretK = rc.k; const [, o] = rc.k; caret = { shapeId: hit.shapeId, offset: o }; }
         updateSel(); drawHighlights();
-      })();
+      })());
       return;
     }
 
@@ -1126,6 +1138,6 @@ export function attach(el) {
     st.remove(); bar.remove(); hl.remove();
     el.shellAction = originalAction;
     el._nxpc = 0; el._nxPptxSel = null; el._nxPptxSelectRange = null; el._nxPptxInserted = null;
-    el._nxPptxAt = el._nxPptxAfterPaste = null;
+    el._nxPptxAt = el._nxPptxAfterPaste = el._nxPptxSynced = null;
   };
 }

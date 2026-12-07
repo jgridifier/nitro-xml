@@ -325,10 +325,20 @@ impl Handle {
         }
     }
 
+    /// Hold the repair notice back until the editor chrome loads (`setReadOnly(false)` releases it).
+    #[wasm_bindgen(js_name = holdRepair)]
+    pub fn hold_repair(&mut self, on: bool) {
+        self.shell.hold_repair = on;
+        self.shell.touch_chrome_rest();
+    }
+
     /// Read-only mode hides editor ribbon and disables editing commands (#53).
     #[wasm_bindgen(js_name = setReadOnly)]
     pub fn set_read_only(&mut self, read_only: bool) {
         self.editor.set_read_only(read_only);
+        if !read_only {
+            self.shell.hold_repair = false;
+        }
         if !read_only {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 let _ = xlsx.ensure_edit(&self.bytes);
@@ -1260,7 +1270,11 @@ impl Handle {
             return self.docx_caret(arg);
         }
         if op == "docx-word-at" {
-            return crate::docx_word_nav::word_at_json(arg)
+            return crate::word_nav::word_at_json(arg)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)));
+        }
+        if op == "pptx-word-nav" {
+            return crate::word_nav::pptx_nav_json(arg)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)));
         }
         if op == "docx-sel-delete" {

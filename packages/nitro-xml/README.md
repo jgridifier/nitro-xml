@@ -620,8 +620,12 @@ compact-form row labels indented by level, drawn field buttons on the header cel
 boxes beside row items. The status bar names the PivotTable while the active cell is inside it. The
 pivot cannot be changed yet: typing, Delete, paste or Cut over it is refused with Excel's message
 ("We can't change this part of the PivotTable.", a `nitro-error` with code `pivot_cell_read_only`), and
-the pivot parts are kept byte for byte on save. Refresh, filtering and drag-to-rearrange are not
-supported.
+the pivot parts are kept byte for byte on save. Because the pivot parts do not move with the cells,
+anything that would move or cut through a PivotTable is refused too with "We can't make this change
+for the selected cells because it will affect a PivotTable." (code `pivot_would_move`): inserting or
+deleting rows, columns or cells at or above the pivot's last row or column (inserting above or left of
+a pivot is refused as well, although Excel allows it), sort, filter, merge and fill over it. Formatting
+pivot cells is allowed. Refresh, filtering and drag-to-rearrange are not supported.
 
 ### Authenticated document URLs
 

@@ -96,3 +96,75 @@ fn typing_into_a_pivot_is_refused_and_the_pivot_parts_survive_save() {
         );
     }
 }
+
+#[test]
+fn structural_edits_through_a_pivot_are_refused_and_change_nothing() {
+    // Catches: inserting, deleting, sorting, filtering, merging, filling or shifting cells through a
+    // PivotTable moving the cached cells while the pivot parts (kept byte for byte) still say where
+    // the pivot is, so Excel opens the file with a repair prompt.
+    let book = fixture("poi-ExcelPivotTableSample.xlsx");
+    let msg =
+        "We can't make this change for the selected cells because it will affect a PivotTable.";
+    // Tabelle2 (sheet 1): the pivot sits in rows 3..7, columns A..D (B5 is inside).
+    let refused = [
+        ("insertRows", json!({"sheet": 1, "at": 5, "count": 1})),
+        ("insertRows", json!({"sheet": 1, "at": 0, "count": 1})),
+        ("deleteRows", json!({"sheet": 1, "at": 4, "count": 1})),
+        ("insertColumns", json!({"sheet": 1, "at": 1, "count": 1})),
+        ("deleteColumns", json!({"sheet": 1, "at": 0, "count": 1})),
+        (
+            "insertCells",
+            json!({"sheet": 1, "range": "B5:B5", "shift": "down"}),
+        ),
+        (
+            "deleteCells",
+            json!({"sheet": 1, "range": "B5:B5", "shift": "left"}),
+        ),
+        (
+            "sortRange",
+            json!({"sheet": 1, "row": 4, "col": 1, "range": "A4:D7"}),
+        ),
+        (
+            "toggleAutoFilter",
+            json!({"sheet": 1, "row": 4, "col": 1, "range": "A4:D7"}),
+        ),
+        (
+            "mergeCells",
+            json!({"sheet": 1, "range": "A5:B5", "mode": "merge"}),
+        ),
+        (
+            "fillRange",
+            json!({"sheet": 1, "range": "B5:B5", "direction": "down"}),
+        ),
+    ];
+    for (command, args) in refused {
+        let mut s = EditorSession::open(&book).unwrap();
+        let before = s.host().model_snapshot();
+        let err = s.apply_raw(command, args).unwrap_err();
+        assert!(err.to_string().contains(msg), "{command}: {err}");
+        assert!(
+            err.to_string().contains("pivot_would_move"),
+            "{command}: {err}"
+        );
+        assert_eq!(
+            s.host().model_snapshot(),
+            before,
+            "{command}: a refused edit touched the model"
+        );
+    }
+    // Clearing a block over the pivot goes through the cell refusal.
+    let mut s = EditorSession::open(&book).unwrap();
+    let before = s.host().model_snapshot();
+    let err = s
+        .apply_raw(
+            "setCellBlock",
+            json!({"sheet": 1, "row": 4, "col": 1, "rows": [[""]], "from": 0}),
+        )
+        .unwrap_err();
+    assert!(err.to_string().contains("PivotTable"), "{err}");
+    assert_eq!(s.host().model_snapshot(), before);
+    // Whole rows below the pivot and formatting a pivot cell are still allowed.
+    let mut s = EditorSession::open(&book).unwrap();
+    s.apply_raw("insertRows", json!({"sheet": 1, "at": 40, "count": 2}))
+        .unwrap();
+}

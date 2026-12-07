@@ -5,8 +5,6 @@
 // host as a `nitro-error`; the cell is left as it was. Lazy chunk: off the eager brotli budget.
 import { openDialog } from "./xlsx-dialog-kit.js";
 
-const CODE = "pivot_cell_read_only";
-
 /** Message box for one refusal; resolves when it is dismissed. */
 export function showPivotRefusal(el, pe) {
   el._emitError(Object.assign(new Error(pe.message), { code: pe.code }));
@@ -22,7 +20,7 @@ export function showPivotRefusal(el, pe) {
   return done;
 }
 
-const refused = (r) => !!(r && r.pe && r.pe.code === CODE);
+const refused = (r) => !!(r && r.pe && /^pivot_/.test(r.pe.code));
 
 export function attach(el) {
   const doc = el._d || el.document;
@@ -40,7 +38,7 @@ export function attach(el) {
     const innerShell = el.shellAction.bind(el);
     el.shellAction = async (op, arg = "") => {
       const res = await innerShell(op, arg);
-      if (op === "formula-commit" && refused(res)) void showPivotRefusal(el, res.pe);
+      if (refused(res)) void showPivotRefusal(el, res.pe);
       return res;
     };
   }

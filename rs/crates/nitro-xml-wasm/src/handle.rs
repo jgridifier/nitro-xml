@@ -1040,10 +1040,12 @@ impl Handle {
             let Some(x) = self.xlsx.as_mut() else {
                 return Ok("{}".into());
             };
-            return x
-                .sort_dialog()
-                .map(|v| v.to_string())
-                .map_err(|e| JsValue::from(OoxmlError::with_code("sort_failed", e)));
+            return x.sort_dialog().map(|v| v.to_string()).map_err(|e| {
+                JsValue::from(OoxmlError::with_code(
+                    "sort_failed",
+                    plain_pivot_message(e.to_string()),
+                ))
+            });
         }
         if op == "view-filter" {
             // Filtering in a read-only viewer: shown, never saved, never dirty.
@@ -1062,8 +1064,12 @@ impl Handle {
                     "filtering reads spreadsheets only",
                 )));
             };
-            x.view_filter(&bytes, &spec)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("filter_failed", e)))?;
+            x.view_filter(&bytes, &spec).map_err(|e| {
+                JsValue::from(OoxmlError::with_code(
+                    "filter_failed",
+                    plain_pivot_message(e.to_string()),
+                ))
+            })?;
             process_frame(self);
             return self.shell_action("ui", "");
         }
@@ -1928,6 +1934,12 @@ fn pivot_refusal(e: &str) -> Option<(String, String)> {
             let at = e.find(&format!("{code}: "))?;
             Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
         })
+}
+
+/// A PivotTable refusal's message without its code and history wrapper, so the alert reads as Excel's
+/// own wording; any other message is returned unchanged.
+fn plain_pivot_message(e: String) -> String {
+    pivot_refusal(&e).map_or(e, |(_, message)| message)
 }
 
 /// A docx edit error for the loader: a table refusal (`table_merge_ambiguous: ...`) carries its own
@@ -2887,7 +2899,7 @@ impl Handle {
                     Err(e) if id.starts_with("cells.") => {
                         return Err(JsValue::from(OoxmlError::with_code(
                             "cells_failed",
-                            e.to_string(),
+                            plain_pivot_message(e.to_string()),
                         )));
                     }
                     // Insert Chart on a range with nothing to chart: the refusal's code reaches the host.
@@ -2906,7 +2918,8 @@ impl Handle {
                             None => return Err(xlsx_edit_error(e)),
                         }
                     }
-                    Err(_) => {}
+                    // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
+                    Err(e) => refusal = pivot_refusal(&e.to_string()),
                 }
             } else if self.pptx.is_some() || self.docx.is_some() {
                 match self.dispatch_office_command(id)? {

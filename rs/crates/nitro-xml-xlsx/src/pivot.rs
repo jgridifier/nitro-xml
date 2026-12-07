@@ -20,7 +20,12 @@ use crate::xml_util::{att, bool_attr_or, x_children, x_first};
 /// Stable code of the refusal for an edit that lands inside a PivotTable.
 pub const PIVOT_CELL_READ_ONLY: &str = "pivot_cell_read_only";
 /// Refusal codes of this module, for hosts that map an error string back to its code.
-pub const PIVOT_REFUSAL_CODES: &[&str] = &[PIVOT_CELL_READ_ONLY];
+pub const PIVOT_REFUSAL_CODES: &[&str] = &[PIVOT_CELL_READ_ONLY, PIVOT_WOULD_MOVE];
+/// Stable code of the refusal for a structural edit that would move or cut through a PivotTable.
+pub const PIVOT_WOULD_MOVE: &str = "pivot_would_move";
+/// Excel's own wording for a change that would affect a PivotTable.
+pub const PIVOT_WOULD_MOVE_MESSAGE: &str =
+    "We can't make this change for the selected cells because it will affect a PivotTable.";
 /// Excel's own wording for typing into a PivotTable.
 pub const PIVOT_READ_ONLY_MESSAGE: &str = "We can't change this part of the PivotTable.";
 
@@ -283,6 +288,69 @@ impl PivotTable {
             });
         }
         out
+    }
+}
+
+impl PivotTable {
+    /// Body plus report-filter block: every cell the pivot owns.
+    pub fn extent(&self) -> CellRange {
+        let mut r = self.location.clone();
+        if let Some(a) = self.page_area() {
+            r.start.row = r.start.row.min(a.start.row);
+            r.end.col = r.end.col.max(a.end.col);
+        }
+        r
+    }
+}
+
+fn would_move() -> EditError {
+    EditError::refused(PIVOT_WOULD_MOVE, PIVOT_WOULD_MOVE_MESSAGE)
+}
+
+/// Refuse an edit that touches a range overlapping a PivotTable (sort, filter, merge, fill source).
+pub fn refuse_pivot_range(sheet: &ActiveWorksheet, range: &CellRange) -> Result<(), EditError> {
+    let (r0, r1) = (
+        range.start.row.min(range.end.row),
+        range.start.row.max(range.end.row),
+    );
+    let (c0, c1) = (
+        range.start.col.min(range.end.col),
+        range.start.col.max(range.end.col),
+    );
+    let hit = sheet.pivot_tables.iter().any(|p| {
+        let e = p.extent();
+        r0 <= e.end.row && r1 >= e.start.row && c0 <= e.end.col && c1 >= e.start.col
+    });
+    if hit {
+        Err(would_move())
+    } else {
+        Ok(())
+    }
+}
+
+/// Refuse a shift that moves every cell at or after line `at` of an axis (`rows`: row axis),
+/// optionally only within a band of the other axis (insert/delete cells), when that would move
+/// or cut a PivotTable. The pivot parts are kept as they are, so `location@ref` could not follow.
+/// Inserting whole rows above a pivot is refused too (Excel allows it and updates the location).
+pub fn refuse_pivot_shift(
+    sheet: &ActiveWorksheet,
+    rows: bool,
+    at: u32,
+    band: Option<(u32, u32)>,
+) -> Result<(), EditError> {
+    let hit = sheet.pivot_tables.iter().any(|p| {
+        let e = p.extent();
+        let (end, lo, hi) = if rows {
+            (e.end.row, e.start.col, e.end.col)
+        } else {
+            (e.end.col, e.start.row, e.end.row)
+        };
+        end >= at && band.is_none_or(|(b0, b1)| b0 <= hi && b1 >= lo)
+    });
+    if hit {
+        Err(would_move())
+    } else {
+        Ok(())
     }
 }
 

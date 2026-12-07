@@ -3,7 +3,7 @@
  * Read-only PivotTables in a real browser: the header fill and bold grand totals are painted from the pivot's
  * built-in style, field buttons and expand/collapse boxes are drawn (and take no clicks), the status bar names the
  * PivotTable while the active cell is inside one, typing into a pivot cell is refused with Excel's message and leaves
- * the cell alone, and save then reopen keeps every pivot part byte for byte. Real fixtures from fixtures/real/xlsx.
+ * the cell alone, Insert Sheet Rows through a pivot is refused and moves nothing, and save then reopen keeps every pivot part byte for byte. Real fixtures from fixtures/real/xlsx.
  * Every wait is on page state, polled with a sync predicate.
  * Run: node tests/interaction/xlsx-pivot.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg;
  * NITRO_CHROME=/path/to/chrome picks a browser binary).
@@ -17,6 +17,7 @@ import { openDemo, inEl, pollUntil, zipEntries, dirtyText } from './lib.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REAL = join(HERE, '../../fixtures/real/xlsx');
 const REFUSAL = "We can't change this part of the PivotTable.";
+const WOULD_MOVE = "We can't make this change for the selected cells because it will affect a PivotTable.";
 
 const loadBytes = (page, bytes, name) =>
 	inEl(page, 'xlsx', async (el, sr, a) => { await el.loadBuffer(new Uint8Array(a.bytes).buffer, a.name); }, { bytes: [...bytes], name });
@@ -173,6 +174,33 @@ const CHECKS = [
 			}, at);
 			const pLeaf = await padding(leaf), pParent = await padding(parent);
 			if (!(pLeaf > 2) || !(pParent > 2)) return `label indent leaf ${pLeaf}px, parent ${pParent}px`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.pivot-insert-row-refused',
+		// Catches: Insert Sheet Rows through a PivotTable moving its cached cells while the pivot part keeps the old
+		// location (Excel then asks to repair the file), a refusal that does not say why, or one that still edits.
+		fn: async (page) => {
+			const original = readFileSync(join(REAL, 'poi-ExcelPivotTableSample.xlsx'));
+			await loadBytes(page, original, 'pivot.xlsx');
+			await gridReady(page);
+			await openSheet(page, 'Tabelle2', { c: 0, r: 3, text: 'Zeilenbeschriftungen' });
+			await clickCell(page, 1, 4);
+			await waitHint(page, (t) => /PivotTable1/.test(t), 'status hint on a pivot cell');
+			// The message box is awaited inside shellAction, so the call is not awaited here.
+			await inEl(page, 'xlsx', (el) => { void el.shellAction('cmd', 'cells.insert-rows'); });
+			const msg = await pollUntil(page, () => {
+				const d = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.nx-cs-msg');
+				return d ? d.textContent : '';
+			}, null, (t) => t !== '', { label: 'refusal message box' });
+			if (msg !== WOULD_MOVE) return `refusal message ${JSON.stringify(msg)}`;
+			await inEl(page, 'xlsx', (el, sr) => { sr.querySelector('[data-testid=cells-shift-ok]').click(); });
+			await pollUntil(page, () => !document.querySelector('nitro-xlsx').shadowRoot.querySelector('.nx-cs-trap'), null, (v) => v, { label: 'message box closed' });
+			const total = await cellAt(page, 0, 6);
+			if (total.text !== 'Gesamtergebnis') return `grand total moved: A7 is ${JSON.stringify(total.text)}`;
+			if ((await dirtyText(page)) !== 'clean') return 'a refused insert dirtied the document';
+			if (!sameParts(pivotParts(original), pivotParts(await saved(page)))) return 'save after a refused insert changed a pivot part';
 			return null;
 		},
 	},

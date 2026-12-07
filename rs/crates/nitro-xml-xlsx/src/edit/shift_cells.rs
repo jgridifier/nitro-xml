@@ -139,7 +139,7 @@ fn validate(
         if !point_in_range(cell.row, cell.col, &area) {
             continue;
         }
-        if cell.array_range.is_some() || cell.spill_anchor.is_some() {
+        if cell.array_range().is_some() || cell.spill_anchor().is_some() {
             return Err(refuse("You can't change part of an array."));
         }
         if shift.count > 0

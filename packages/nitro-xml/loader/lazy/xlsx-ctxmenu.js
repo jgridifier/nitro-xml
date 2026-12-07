@@ -89,7 +89,7 @@ export function attach(el) {
   function selectedLines(kind) {
     const re = kind === "col" ? /^([A-Za-z]+):([A-Za-z]+)$/ : /^(\d+):(\d+)$/;
     const out = new Set();
-    for (const ref of el._nxSel.getRangeRefs()) {
+    for (const ref of el._nxGridSel.getRangeRefs()) {
       const m = re.exec(ref);
       if (!m) continue;
       const a = kind === "col" ? colIndex(m[1]) : +m[1] - 1;
@@ -232,13 +232,13 @@ export function attach(el) {
 
   /** Shift+F10 / Menu key / a contextmenu event the keyboard raised: at the active cell, for what is selected. */
   function openAtSelection() {
-    const box = el._nxSel.activeBox() || v.getBoundingClientRect();
-    const kind = el._nxSel.kind();
+    const box = el._nxGridSel.activeBox() || v.getBoundingClientRect();
+    const kind = el._nxGridSel.kind();
     open(kindOf(kind), box.left + 8, box.bottom).catch(fail);
   }
 
   el.addEventListener("contextmenu", (e) => {
-    if (e.defaultPrevented || !e.composedPath().includes(v) || inChrome(e) || editing() || !el._nxSel) return;
+    if (e.defaultPrevented || !e.composedPath().includes(v) || inChrome(e) || editing() || !el._nxGridSel) return;
     if (e.button !== 2) {
       // The keyboard's own contextmenu event, after our Shift+F10 handler already opened the menu, is not asked twice.
       e.preventDefault();
@@ -247,7 +247,7 @@ export function attach(el) {
     }
     e.preventDefault();
     const { clientX: x, clientY: y } = e;
-    el._nxSel
+    el._nxGridSel
       .contextTarget(x, y)
       .then((t) => t && open(kindOf(t.area), x, y))
       .catch(fail);
@@ -256,7 +256,7 @@ export function attach(el) {
     "keydown",
     (e) => {
       const key = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
-      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || inChrome(e) || editing() || !el._nxSel) return;
+      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || inChrome(e) || editing() || !el._nxGridSel) return;
       if (e.composedPath().some((n) => n.getAttribute && n.getAttribute("role") === "menu")) return;
       e.preventDefault();
       e.stopPropagation();

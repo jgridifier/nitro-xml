@@ -3,7 +3,7 @@
  * PowerPoint Slide Show transitions and build animations on the built pptx-full demo (Chromium).
  * Run: node tests/interaction/pptx-slideshow-anim.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  *
- * Catches: a build step waited on through a transient animation (a repaint mid-step or a slow runner made the next key finish the step instead of playing the next one, so the slide never advanced); a file's transition not played (no WAAPI animation on the two stacked layers, or a layer left
+ * Catches: a show started while the previous one was still closing (its late fullscreen exit ended the new show, so Alt+F5 right after Esc showed no Presenter View); a build step waited on through a transient animation (a repaint mid-step or a slow runner made the next key finish the step instead of playing the next one, so the slide never advanced); a file's transition not played (no WAAPI animation on the two stacked layers, or a layer left
  * over afterwards); build steps firing in the wrong order or skipping ahead to the next slide; Left not
  * undoing one build; a previous slide not shown in its finished state; advance-after not advancing;
  * prefers-reduced-motion still sliding; an unsupported transition failing silently; B not blanking;
@@ -34,8 +34,31 @@ const check = (ok, msg) => ok || failures.push(msg);
 const deck = buildShowDeck(join(ROOT, 'demo/samples/deck.pptx'));
 
 const T = 20_000;
+/** Every waitForFunction on `page` fails with the test line that called it and the last state the show was seen in (a bare Playwright timeout names neither). */
+const labelled = (page, what) => {
+	const wait = page.waitForFunction.bind(page);
+	page.waitForFunction = (fn, arg, opts) => {
+		const at = (new Error().stack.split('\n').filter((l) => l.includes('pptx-slideshow-anim.mjs'))[1] || '').trim();
+		return wait(fn, arg, opts).catch(async (e) => {
+			const seen = await page
+				.evaluate(() => {
+					const sr = document.querySelector('nitro-pptx')?.shadowRoot;
+					return {
+						counter: sr?.querySelector('[data-nitro-slideshow] [aria-live]')?.textContent.trim(),
+						show: !!sr?.querySelector('[data-nitro-slideshow]'),
+						animations: sr?.getAnimations().length,
+						fullscreen: !!document.fullscreenElement,
+						events: (window.__ss || []).map((x) => x.state + ':' + x.slide + (x.index != null ? '/' + x.index : '')).join(' '),
+					};
+				})
+				.catch((x) => `page gone: ${x.message}`);
+			throw new Error(`${what} wait ${at} timed out; last seen ${JSON.stringify(seen)}\n${e.message}`);
+		});
+	};
+	return page;
+};
 const open = async (context) => {
-	const page = await context.newPage();
+	const page = labelled(await context.newPage(), 'page');
 	const errors = [];
 	page.on('pageerror', (e) => errors.push(String(e)));
 	await page.goto(`${server.url}/pptx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
@@ -233,10 +256,11 @@ try {
 	};
 	await typeNotes(1, 'Second slide notes');
 	await typeNotes(2, 'Third slide notes');
-	const [popup] = await Promise.all([
+	const [popup0] = await Promise.all([
 		page2.waitForEvent('popup'),
 		page2.evaluate(() => document.querySelector('nitro-pptx').startSlideShow({ from: 1, presenter: true })),
 	]);
+	const popup = labelled(popup0, 'popup');
 	await waitEvent(page2, 'presenter', 1);
 	check((await events(page2, 'presenter'))[0].mode === 'popup', `presenter did not open a popup (${JSON.stringify((await events(page2, 'presenter'))[0])})`);
 	const pvText = (sel) => popup.evaluate((s) => document.querySelector(s)?.textContent ?? null, sel);

@@ -8,7 +8,11 @@
  *
  * Run: bun ./docx-page-stack-edit.mjs   (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg)
  *
- * Catches: an edit's refresh dropping the painted-page record so the next frame repaints only the first
+ * It also reads every page's "Page N of M" label: after the load, after Enter presses add a page, and after the
+ * undo that takes it away again, all of them name the current total.
+ *
+ * Catches: stale "Page N of M" labels on the pages an edit did not repaint (a screen reader announcing the old total);
+ * an edit's refresh dropping the painted-page record so the next frame repaints only the first
  * few pages; the document height collapses, the browser clamps scrollTop and the caret leaves the screen.
  */
 import { createServer } from 'node:http';
@@ -23,6 +27,19 @@ const ROOT = join(HERE, '../..');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' };
 const TARGET_PAGE = 20;
 const KEYS = 'abcde';
+// True once the page count is above `above` and every page is labelled "Page <its number> of <the page count>".
+const labelsMatchTheCount = (above) => {
+	const sr = document.querySelector('nitro-docx').shadowRoot;
+	const count = Number(sr.querySelector('[data-page-count]').getAttribute('data-page-count'));
+	const pages = [...sr.querySelectorAll('.dve-print-page')];
+	return count > above && pages.length === count && pages.every((p, i) => p.getAttribute('aria-label') === `Page ${i + 1} of ${count}`);
+};
+// True once the DOM holds `total` pages and each one is labelled "Page <its number> of <total>".
+const labelsAre = (total) => {
+	const sr = document.querySelector('nitro-docx').shadowRoot;
+	const pages = [...sr.querySelectorAll('.dve-print-page')];
+	return pages.length === total && pages.every((p, i) => p.getAttribute('aria-label') === `Page ${i + 1} of ${total}`);
+};
 
 const work = mkdtempSync(join(tmpdir(), 'nitro-page-stack-'));
 const site = join(work, 'site');
@@ -70,6 +87,10 @@ try {
 		const total = Number(sr.querySelector('[data-page-count]')?.getAttribute('data-page-count') || 0);
 		return total > n + 5 && sr.querySelectorAll('.dve-print-page').length === total;
 	}, TARGET_PAGE, { timeout: 120_000 });
+
+	// Loaded progressively, every page still reads the final total.
+	const loadedTotal = await page.evaluate(() => Number(document.querySelector('nitro-docx').shadowRoot.querySelector('[data-page-count]').getAttribute('data-page-count')));
+	await page.waitForFunction(`(${labelsAre})(${loadedTotal})`, null, { timeout: 60_000 }).catch(() => failures.push(`after the load, not every page is labelled "of ${loadedTotal}"`));
 
 	const target = await page.evaluate((n) => {
 		const sr = document.querySelector('nitro-docx').shadowRoot;
@@ -143,6 +164,20 @@ try {
 	const S = await page.evaluate(() => window.__stack);
 	console.log(`page stack: total=${S.total} lowest DOM page count during typing=${S.min}`);
 	if (S.min < S.total) failures.push(`the page stack shrank to ${S.min} of ${S.total} pages while typing`);
+
+	// An edit that adds a page: every page, repainted or not, names the new total.
+	const total = S.total;
+	const pageCount = () => page.evaluate(() => Number(document.querySelector('nitro-docx').shadowRoot.querySelector('[data-page-count]').getAttribute('data-page-count')));
+	for (let i = 0; i < 120 && (await pageCount()) === total; i++) await page.keyboard.press('Enter');
+	await page.waitForFunction((t) => Number(document.querySelector('nitro-docx').shadowRoot.querySelector('[data-page-count]').getAttribute('data-page-count')) > t, total, { timeout: 60_000 });
+	// The Enters are done: the labels settle on whatever total the layout ends with (more than before).
+	await page.waitForFunction(`(${labelsMatchTheCount})(${total})`, null, { timeout: 60_000 }).catch(async () => failures.push(`after an edit grew the book, the page labels do not all name the page count: ${JSON.stringify(await page.evaluate(() => { const sr = document.querySelector('nitro-docx').shadowRoot; return { count: sr.querySelector('[data-page-count]').getAttribute('data-page-count'), pages: sr.querySelectorAll('.dve-print-page').length, labels: [...new Set([...sr.querySelectorAll('.dve-print-page')].map((p) => p.getAttribute('aria-label').replace(/^Page \d+ /, '')))] }; }))}`));
+	// Undo until the page is gone again: the labels read the old total.
+	for (let i = 0; i < 200 && (await pageCount()) !== total; i++) {
+		await page.keyboard.press('Control+z');
+		await page.waitForFunction(() => document.querySelector('nitro-docx').shadowRoot.querySelectorAll('.dve-print-page').length > 0, null, { timeout: 30_000 });
+	}
+	await page.waitForFunction(`(${labelsAre})(${total})`, null, { timeout: 60_000 }).catch(() => failures.push(`after the undo, not every page is labelled "of ${total}" (page count ${total})`));
 } catch (e) {
 	failures.push(String(e && e.stack ? e.stack : e));
 } finally {

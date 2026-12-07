@@ -11,8 +11,11 @@ use std::collections::HashSet;
 use super::bidi::apply_uax9_result;
 use super::input::LayoutDocumentInput;
 use super::layout::finalize_floats;
-use super::measure::{create_fake_measurer, TextMeasurer};
+use super::measure::TextMeasurer;
 use super::result::{LayoutPageBox, LayoutResult};
+use super::resume::{
+    Convergence, StepKey, StepKind, StepRecord, StepTable, BLOCK_STEP, SECTION_START,
+};
 use super::section_flow::SectionFlow;
 
 #[derive(Clone, Debug)]
@@ -20,12 +23,26 @@ pub struct TickStatus {
     pub pages_ready: usize,
     pub complete: bool,
     pub page_count_so_far: usize,
+    /// A restarted pass reached a step the old layout also made, in the same state: the pages before
+    /// this index are new, the old layout's pages from it on are what the rest of the document is.
+    pub converged_at: Option<usize>,
 }
 
 enum Phase {
     InSection { index: usize, flow: SectionFlow },
     Finalize,
     Done,
+}
+
+/// The record of a section's first step: the flow just opened `pages_after - 1`.
+fn section_start_record(pages_before: usize, flow: &SectionFlow) -> StepRecord {
+    StepRecord {
+        kind: StepKind::SectionStart,
+        pages_before,
+        before: None,
+        pages_after: flow.cursor.pages.len(),
+        after_sig: flow.cursor.state_signature(),
+    }
 }
 
 pub struct LayoutSession {
@@ -40,6 +57,11 @@ pub struct LayoutSession {
     result_approximations: Vec<String>,
     visual_pages: Option<Vec<LayoutPageBox>>,
     complete: bool,
+    /// Records of the steps that start a page, when the pass keeps them (see [`StepTable`]).
+    steps: Option<StepTable>,
+    /// A restarted pass: where it may stop early.
+    convergence: Option<Convergence>,
+    converged_at: Option<usize>,
 }
 
 impl LayoutSession {
@@ -56,24 +78,72 @@ impl LayoutSession {
             result_approximations: Vec::new(),
             visual_pages: None,
             complete: false,
+            steps: None,
+            convergence: None,
+            converged_at: None,
         };
         if session.input.sections.is_empty() {
             session.complete = true;
             session.phase = Phase::Done;
             return session;
         }
-        let section = session.input.sections[0].clone();
-        let flow = SectionFlow::new(
-            section,
-            Vec::new(),
-            &create_fake_measurer(),
-            0,
-            None,
-            None,
-            None,
-        );
+        let flow = SectionFlow::lazy(&session.input.sections[0], Vec::new(), 0, 0, None, None);
         session.phase = Phase::InSection { index: 0, flow };
         session
+    }
+
+    /// Keep a record of every step that starts a page, for [`Self::take_steps`]. Call before the first tick.
+    pub fn record_steps(&mut self) {
+        let mut table = StepTable::default();
+        if let Phase::InSection { index, flow } = &self.phase {
+            table.insert((*index, 0, SECTION_START), section_start_record(0, flow));
+        }
+        self.steps = Some(table);
+    }
+
+    /// The records this pass made. Only meaningful for a pass that ran to the end of the document, or
+    /// to the step it converged at.
+    pub fn take_steps(&mut self) -> Option<StepTable> {
+        self.steps.take()
+    }
+
+    /// A pass that restarts in the middle of the layout `input` describes. `pages` are the pages of the
+    /// old layout before the restart point, the last one open (as it stood before the step at `key`).
+    /// `state` is the cursor before that step, or `None` when `key` is the start of a section.
+    /// The pass records its steps and stops at the first one equal to the old layout's, see
+    /// [`Convergence`].
+    pub(crate) fn resume(
+        input: LayoutDocumentInput,
+        key: StepKey,
+        pages: Vec<LayoutPageBox>,
+        state: Option<super::page_cursor::CursorState>,
+        convergence: Convergence,
+    ) -> Self {
+        let pages_before = pages.len();
+        let flow = SectionFlow::lazy(&input.sections[key.0], pages, key.0, key.1, state, None);
+        let mut table = StepTable::default();
+        if key.2 == SECTION_START {
+            table.insert(
+                (key.0, 0, SECTION_START),
+                section_start_record(pages_before, &flow),
+            );
+        }
+        Self {
+            input,
+            priority_start: 0,
+            priority_end: usize::MAX,
+            uax9: false,
+            phase: Phase::InSection { index: key.0, flow },
+            notes: HashSet::new(),
+            pending_pages: Vec::new(),
+            result_pages: Vec::new(),
+            result_approximations: Vec::new(),
+            visual_pages: None,
+            complete: false,
+            steps: Some(table),
+            convergence: Some(convergence),
+            converged_at: None,
+        }
     }
 
     /// Pages in `[start, end)` are the priority window. A tick may return once
@@ -104,6 +174,9 @@ impl LayoutSession {
                 break;
             }
             if !self.step_one(measurer) {
+                break;
+            }
+            if self.converged_at.is_some() {
                 break;
             }
             steps += 1;
@@ -173,6 +246,32 @@ impl LayoutSession {
         (out, self.notes.iter().cloned().collect())
     }
 
+    /// Pages `start..end` of the open flow, their block content moved out (see [`Self::committed_since`]).
+    /// For a restarted pass that stopped: every page before the one it stopped on is final, whether or
+    /// not a following section could still continue it.
+    pub(crate) fn take_pages(&mut self, start: usize, end: usize) -> Vec<LayoutPageBox> {
+        let source: &mut [LayoutPageBox] = match &mut self.phase {
+            Phase::InSection { flow, .. } => &mut flow.cursor.pages[..],
+            Phase::Finalize => &mut self.pending_pages,
+            Phase::Done => &mut self.result_pages,
+        };
+        let end = end.min(source.len());
+        let mut out = Vec::with_capacity(end.saturating_sub(start));
+        for page in source.iter_mut().take(end).skip(start) {
+            let blocks: Vec<Vec<serde_json::Value>> = page
+                .columns
+                .iter_mut()
+                .map(|c| std::mem::take(&mut c.blocks))
+                .collect();
+            let mut copy = page.clone();
+            for (column, blocks) in copy.columns.iter_mut().zip(blocks) {
+                column.blocks = blocks;
+            }
+            out.push(copy);
+        }
+        out
+    }
+
     /// Free the block content of every committed page. For a pass whose pages will be thrown away (it is
     /// only finding which text still needs measuring) this keeps the pass from holding the whole document's
     /// layout; the page boxes stay, so numbering and the open page are untouched. Only the last, still open,
@@ -198,6 +297,15 @@ impl LayoutSession {
                 }
             }
             Phase::Done => {}
+        }
+    }
+
+    /// The approximation notes the pass has made so far.
+    pub(crate) fn notes(&self) -> Vec<String> {
+        if self.complete {
+            self.result_approximations.clone()
+        } else {
+            self.notes.iter().cloned().collect()
         }
     }
 
@@ -252,6 +360,7 @@ impl LayoutSession {
             pages_ready: self.pages_ready(),
             complete: self.complete,
             page_count_so_far: self.page_count_so_far(),
+            converged_at: self.converged_at,
         }
     }
 
@@ -329,6 +438,21 @@ impl LayoutSession {
         }
     }
 
+    /// Keep the record of the step at `key`, and stop the pass when it is the old layout's record there.
+    fn note_step(&mut self, key: StepKey, record: StepRecord) {
+        if self.converged_at.is_none()
+            && self
+                .convergence
+                .as_ref()
+                .is_some_and(|c| c.matches(key, &record))
+        {
+            self.converged_at = Some(record.pages_after - 1);
+        }
+        if let Some(steps) = self.steps.as_mut() {
+            steps.insert(key, record);
+        }
+    }
+
     fn step_one(&mut self, measurer: &dyn TextMeasurer) -> bool {
         let phase = std::mem::replace(&mut self.phase, Phase::Done);
         match phase {
@@ -340,7 +464,13 @@ impl LayoutSession {
                     pages,
                     approximations: notes.into_iter().collect(),
                 };
-                let result = finalize_floats(&self.input, measurer, result);
+                // A restarted pass only runs on documents without floats, and holds stand-ins for the
+                // pages before its restart point: there is nothing to position.
+                let result = if self.convergence.is_some() {
+                    result
+                } else {
+                    finalize_floats(&self.input, measurer, result)
+                };
                 self.result_pages = result.pages;
                 self.result_approximations = result.approximations;
                 self.complete = true;
@@ -349,6 +479,10 @@ impl LayoutSession {
             }
             Phase::InSection { index, mut flow } => {
                 if !flow.is_finished() {
+                    flow.supply(&self.input.sections[index].blocks);
+                    let key = (index, flow.block_index(), BLOCK_STEP);
+                    let before = self.steps.is_some().then(|| flow.cursor.state());
+                    let pages_before = flow.cursor.pages.len();
                     let mut messages = Vec::new();
                     {
                         let mut note = |message: &str| messages.push(message.to_string());
@@ -357,11 +491,21 @@ impl LayoutSession {
                     for message in messages {
                         self.notes.insert(message);
                     }
+                    if flow.cursor.pages.len() > pages_before && self.steps.is_some() {
+                        let record = StepRecord {
+                            kind: StepKind::PageGrowth,
+                            pages_before,
+                            before,
+                            pages_after: flow.cursor.pages.len(),
+                            after_sig: flow.cursor.state_signature(),
+                        };
+                        self.note_step(key, record);
+                    }
                     self.phase = Phase::InSection { index, flow };
                     return true;
                 }
                 if index + 1 < self.input.sections.len() {
-                    let next_section = self.input.sections[index + 1].clone();
+                    let next_section = &self.input.sections[index + 1];
                     let continuous = next_section.section_break.as_deref() == Some("continuous");
                     let continue_at = if continuous {
                         Some(flow.cursor.finish_band())
@@ -371,15 +515,13 @@ impl LayoutSession {
                     // The finished section's flow ends here, so its pages move on instead of being cloned
                     // (a clone per section is quadratic in pages for a document of many sections).
                     let pages = std::mem::take(&mut flow.cursor.pages);
-                    let next = SectionFlow::new(
-                        next_section,
-                        pages,
-                        measurer,
-                        index + 1,
-                        None,
-                        continue_at,
-                        None,
-                    );
+                    let pages_before = pages.len();
+                    let next =
+                        SectionFlow::lazy(next_section, pages, index + 1, 0, None, continue_at);
+                    if self.steps.is_some() {
+                        let record = section_start_record(pages_before, &next);
+                        self.note_step((index + 1, 0, SECTION_START), record);
+                    }
                     self.phase = Phase::InSection {
                         index: index + 1,
                         flow: next,

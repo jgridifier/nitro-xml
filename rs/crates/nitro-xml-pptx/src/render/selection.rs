@@ -242,6 +242,8 @@ pub fn paint<I: StringIntern>(
         let id = create_child(ctx, layer, "div");
         position_box(ctx, id, b.x, b.y, b.width, b.height);
         set_attr(ctx, id, "class", "pptx-sel");
+        // The shape this outline marks: the loader moves both ahead of the engine's repaint (nudge preview).
+        set_attr(ctx, id, "data-for", &el.id);
         // One screen pixel in the select colour, no halo. The border width and `--px` follow the zoom so the
         // line stays one device pixel; the colours are tokens (`--nx-canvas-*`) with light-theme fallbacks.
         set_style(ctx, id, "--px", &px(1.0));

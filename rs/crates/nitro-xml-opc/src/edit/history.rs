@@ -287,7 +287,7 @@ mod tests {
 
     impl EditHost for CounterHost {
         fn capture(&self, _scopes: &[EditScope]) -> HostSnapshot {
-            HostSnapshot(self.value.to_le_bytes().to_vec())
+            HostSnapshot::bytes(self.value.to_le_bytes().to_vec())
         }
 
         fn restore(&mut self, snap: &HostSnapshot) {
@@ -312,8 +312,8 @@ mod tests {
             label: label.into(),
             structural: false,
             entries: vec![HistoryEntry {
-                before: HostSnapshot(before.to_le_bytes().to_vec()),
-                after: HostSnapshot(after.to_le_bytes().to_vec()),
+                before: HostSnapshot::bytes(before.to_le_bytes().to_vec()),
+                after: HostSnapshot::bytes(after.to_le_bytes().to_vec()),
             }],
             change: ChangeSet::new(ChangeKind::Cells, label),
         }

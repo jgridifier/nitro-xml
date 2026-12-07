@@ -215,7 +215,7 @@ export async function runXlsxPivotChecks(browserNames) {
 	const rows = [];
 	try {
 		for (const name of browserNames) {
-			const browser = await pw[name].launch({ args: ['--no-sandbox'], executablePath: process.env.NITRO_CHROME || undefined });
+			const browser = await pw[name].launch(name === 'chromium' ? { args: ['--no-sandbox'], executablePath: process.env.NITRO_CHROME || undefined } : {});
 			try {
 				for (const c of CHECKS.filter((k) => !process.env.PIVOT_ONLY || k.id.includes(process.env.PIVOT_ONLY))) {
 					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });

@@ -14,13 +14,13 @@ use super::dynamic_array::needs_array_evaluation;
 use super::shared_strings::{rich_string_xml, SharedStringTable};
 use super::xml_out::{attr_bool, attr_f64, attr_str, attr_u32, encode_escapes, escape_text};
 
-const MAX_CELL_TEXT: usize = 32_767;
+pub(super) const MAX_CELL_TEXT: usize = 32_767;
 
 fn style_attr(style_id: Option<u32>, style_count: usize) -> Option<u32> {
     style_id.filter(|id| *id > 0 && (*id as usize) < style_count)
 }
 
-fn stored_error(code: &str) -> &str {
+pub(super) fn stored_error(code: &str) -> &str {
     if code == "#SPILL!" || code == "#CALC!" {
         "#VALUE!"
     } else {
@@ -29,9 +29,9 @@ fn stored_error(code: &str) -> &str {
 }
 
 /// Spill footprint per anchor `(row, col)`: the bottom-right corner of the cells that spilled from it.
-type Spills = HashMap<(u32, u32), CellAddress>;
+pub(super) type Spills = HashMap<(u32, u32), CellAddress>;
 
-fn spill_extents(sheet: &ActiveWorksheet) -> Spills {
+pub(super) fn spill_extents(sheet: &ActiveWorksheet) -> Spills {
     let mut out: Spills = HashMap::new();
     for cell in &sheet.cells {
         let Some(anchor) = cell.spill_anchor() else {

@@ -8,11 +8,26 @@ const FORMATS = [
   { id: "pptx", name: "slides_10.pptx", url: "/fixtures/slides_10.pptx" },
 ];
 
+const SEND_ICON = '<svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-6z" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
+
+// Extension API: a pane listing the document's headings (outline, slides or sheets).
+const HEADINGS_PANE = {
+  id: "acme.headings",
+  title: "Headings",
+  render: async (box, ctx) => {
+    const c = await ctx.element.getContent();
+    const items = c.outline || c.slides || c.sheets || [];
+    box.replaceChildren(...items.map((h) => Object.assign(document.createElement("div"), { textContent: h.text || h.title || h.name || "" })));
+  },
+};
+
 export function App() {
   const [format, setFormat] = useState("xlsx");
   const [ready, setReady] = useState(false);
   const [savedBytes, setSavedBytes] = useState(0);
   const [status, setStatus] = useState("idle");
+  const [sent, setSent] = useState(0);
+  const [pane, setPane] = useState(null);
   const viewerRef = useRef(null);
 
   const entry = useMemo(
@@ -33,6 +48,11 @@ export function App() {
   const onError = useCallback((err) => {
     setStatus(`error:${err.message}`);
   }, []);
+
+  // Extension API: a "Send to review" ribbon button; `onClick` always sees the latest state.
+  const commands = [
+    { id: "acme.send-review", label: "Send to review", tooltip: "Send this document to review", icon: SEND_ICON, onClick: () => setSent((n) => n + 1) },
+  ];
 
   async function runEditAndSave() {
     const v = viewerRef.current;
@@ -113,6 +133,9 @@ export function App() {
         >
           Edit + save
         </button>
+        <button type="button" data-testid="toggle-headings" disabled={!ready} onClick={() => setPane((p) => (p ? null : "acme.headings"))}>
+          Headings pane
+        </button>
         <button
           type="button"
           data-testid="noop-save"
@@ -123,7 +146,7 @@ export function App() {
         </button>
       </div>
       <div data-testid="status">
-        {status} · savedBytes={savedBytes} · ready={ready ? "yes" : "no"}
+        {status} · savedBytes={savedBytes} · ready={ready ? "yes" : "no"} · sent={sent}
       </div>
       <div style={{ height: 520, border: "1px solid #ccc", marginTop: 12 }}>
         <NitroViewer
@@ -136,6 +159,10 @@ export function App() {
           onReady={onReady}
           onChange={onChange}
           onError={onError}
+          commands={commands}
+          panes={[HEADINGS_PANE]}
+          activePane={pane}
+          onPaneChange={(d) => setPane(d.open ? d.id : null)}
           style={{ height: "100%" }}
         />
       </div>

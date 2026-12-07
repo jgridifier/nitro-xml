@@ -11,6 +11,7 @@ use super::line_numbers::{paint_line_number_labels, LineCounter};
 use super::options::PrintLayoutOptions;
 use super::page_borders::paint_page_border_box;
 use super::picture::{paint_picture, PicturePaint};
+use super::semantics::{index_model, SemanticsIndex};
 use super::styles::inject_print_styles;
 use super::table::paint_table;
 use crate::layout::{
@@ -97,6 +98,7 @@ pub fn paint_print_pages<I: StringIntern>(
         &result.pages.len().to_string(),
     );
 
+    let semantics = options.model.map(index_model).unwrap_or_default();
     let mut counter = LineCounter::default();
     let mut sheets = Vec::with_capacity(to - from);
     for (page_index, page) in result.pages.iter().enumerate().take(to).skip(from) {
@@ -104,6 +106,13 @@ pub fn paint_print_pages<I: StringIntern>(
         sheets.push(sheet);
         dom.class(sheet, "dve-print-page");
         dom.attr(sheet, "data-page-index", &page_index.to_string());
+        // A page is structure for navigation, not content: the break between pages is never spoken.
+        dom.attr(sheet, "role", "group");
+        dom.attr(
+            sheet,
+            "aria-label",
+            &format!("Page {} of {}", page_index + 1, result.pages.len()),
+        );
         if options.current_page == Some(page_index) {
             dom.attr(sheet, "data-nitro-current", "1");
         }
@@ -130,11 +139,39 @@ pub fn paint_print_pages<I: StringIntern>(
                 "height",
                 page.height_px - page.margin_top_px - page.margin_bottom_px,
             );
+            // Consecutive items of one list share a `role=list` wrapper (`display: contents`, so the
+            // absolutely positioned paragraphs keep their column-relative geometry).
+            let mut open_list: Option<(i64, u32)> = None;
             for value in &column.blocks {
                 let Some(block) = parse_block(value) else {
                     continue;
                 };
-                paint_block(&mut dom, column_el, &block, column.width_px, options);
+                let list_id = match &block {
+                    LayoutBlockBox::Paragraph(p) => list_of(&semantics, &p.block_id),
+                    LayoutBlockBox::Table(_) => None,
+                };
+                let target = match (list_id, open_list) {
+                    (Some(id), Some((open_id, el))) if id == open_id => el,
+                    (Some(id), _) => {
+                        let el = dom.el(column_el, "div");
+                        dom.attr(el, "role", "list");
+                        dom.style(el, "display", "contents");
+                        open_list = Some((id, el));
+                        el
+                    }
+                    (None, _) => {
+                        open_list = None;
+                        column_el
+                    }
+                };
+                paint_block(
+                    &mut dom,
+                    target,
+                    &block,
+                    column.width_px,
+                    options,
+                    &semantics,
+                );
             }
         }
         let mut bands: Vec<(usize, Vec<usize>)> = Vec::new();
@@ -183,7 +220,8 @@ pub fn paint_print_pages<I: StringIntern>(
                         width_px: float.width_px,
                         height_px: float.height_px,
                         chart: None,
-                        alt: "",
+                        alt: float.alt_text.as_deref().unwrap_or(""),
+                        decorative: float.decorative,
                     },
                     options.picture_urls,
                     options.chart_spaces,
@@ -244,22 +282,35 @@ fn paint_column_rule<I: StringIntern>(
     dom.style(rule, "border-left", "1px solid currentColor");
 }
 
+/// The list a heading-free paragraph belongs to, by numbering id.
+fn list_of(semantics: &SemanticsIndex, block_id: &str) -> Option<i64> {
+    let s = semantics.get(block_id)?;
+    if s.heading_level.is_some() {
+        return None;
+    }
+    s.list.map(|(num_id, _)| num_id)
+}
+
 fn paint_block<I: StringIntern>(
     dom: &mut Dom<'_, I>,
     parent: u32,
     block: &LayoutBlockBox,
     column_width_px: f64,
     options: &PrintLayoutOptions<'_>,
+    semantics: &SemanticsIndex,
 ) -> u32 {
     match block {
-        LayoutBlockBox::Paragraph(paragraph) => paint_paragraph(dom, parent, paragraph, options),
+        LayoutBlockBox::Paragraph(paragraph) => {
+            paint_paragraph(dom, parent, paragraph, options, semantics, true)
+        }
+        // Table cells are not wrapped in a list, so a list paragraph there stays a plain block.
         LayoutBlockBox::Table(table) => paint_table(
             dom,
             parent,
             table,
             column_width_px,
             |dom, parent, paragraph| {
-                paint_paragraph(dom, parent, paragraph, options);
+                paint_paragraph(dom, parent, paragraph, options, semantics, false);
             },
         ),
     }
@@ -270,11 +321,22 @@ fn paint_paragraph<I: StringIntern>(
     parent: u32,
     paragraph: &LayoutParagraphBox,
     options: &PrintLayoutOptions<'_>,
+    semantics: &SemanticsIndex,
+    in_list_wrapper: bool,
 ) -> u32 {
     let el = dom.el(parent, "div");
     dom.class(el, "dve-print-block");
     // The loader's caret hit-test maps a pointer position back to this paragraph.
     dom.attr(el, "data-bid", &paragraph.block_id);
+    if let Some(s) = semantics.get(&paragraph.block_id) {
+        if let Some(level) = s.heading_level {
+            dom.attr(el, "role", "heading");
+            dom.attr(el, "aria-level", &level.to_string());
+        } else if let (Some((_, level)), true) = (s.list, in_list_wrapper) {
+            dom.attr(el, "role", "listitem");
+            dom.attr(el, "aria-level", &(level + 1).to_string());
+        }
+    }
     dom.px(el, "top", paragraph.y_px);
     dom.px(el, "height", paragraph.height_px);
     if let Some(frame) = &paragraph.frame {
@@ -341,7 +403,8 @@ fn paint_line<I: StringIntern>(
                     width_px: object.width_px,
                     height_px: object.height_px,
                     chart: object.chart.as_ref(),
-                    alt: "",
+                    alt: object.alt_text.as_deref().unwrap_or(""),
+                    decorative: object.decorative,
                 },
                 options.picture_urls,
                 options.chart_spaces,
@@ -519,6 +582,7 @@ fn paint_footnotes<I: StringIntern>(
     let width_px = page.width_px - page.margin_left_px - page.margin_right_px;
     let area = dom.el(sheet, "div");
     dom.class(area, "dve-print-footnotes");
+    dom.attr(area, "role", "group");
     dom.attr(area, "aria-label", "Footnotes");
     dom.px(area, "left", page.margin_left_px);
     dom.px(area, "width", width_px);
@@ -537,7 +601,14 @@ fn paint_footnotes<I: StringIntern>(
         dom.px(note_el, "top", note.y_px);
         dom.px(note_el, "height", note.height_px);
         for paragraph in &note.paragraphs {
-            paint_paragraph(dom, note_el, paragraph, options);
+            paint_paragraph(
+                dom,
+                note_el,
+                paragraph,
+                options,
+                &SemanticsIndex::new(),
+                false,
+            );
         }
     }
 }

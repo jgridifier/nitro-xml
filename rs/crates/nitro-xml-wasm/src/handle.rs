@@ -1070,10 +1070,15 @@ impl Handle {
         if op == "host-scroll" {
             let p: serde_json::Value =
                 serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            if let Some(x) = self.xlsx.as_mut() {
-                x.set_host_scroll(p["scrollLeft"].as_f64(), p["scrollTop"].as_f64());
-                process_frame(self);
-            }
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "host-scroll is for spreadsheets",
+                )));
+            };
+            x.set_host_scroll(p["scrollLeft"].as_f64(), p["scrollTop"].as_f64())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_shell_action", e)))?;
+            process_frame(self);
             return self.shell_action("host-position", "");
         }
         if matches!(
@@ -1161,6 +1166,26 @@ impl Handle {
             return self.docx_paste_op(arg);
         }
         if op == "ui" || op.is_empty() {
+            // `arg` "f" / "b": a JS frame took over the ribbon / handed it back (see `ShellState::frame_chrome`).
+            let frame = match arg {
+                "f" => Some(true),
+                "b" => Some(false),
+                _ => None,
+            };
+            if frame == Some(self.shell.frame_chrome) {
+                // Already in that mode: nothing to rebuild or resend.
+                return Ok("{}".into());
+            }
+            if let Some(on) = frame {
+                self.shell.frame_chrome = on;
+                // Only an xlsx editor's chrome differs between the two (see `chrome_rest_html`).
+                if self.xlsx.is_some() {
+                    self.shell.touch_chrome_rest();
+                    self.last_chrome_html = None;
+                    self.last_chrome_rest = None;
+                    self.last_formula_html = None;
+                }
+            }
             self.refresh_formula_bar();
             let mut ui = ShellUi::to_json(&self.shell, &self.editor);
             // The selected chart (id, type, source range, title) for the loader's chart menu and ribbon tab.
@@ -1519,6 +1544,9 @@ impl Handle {
     /// Take the current frame's command bytes (loader applies them in one pass).
     #[wasm_bindgen(js_name = takeFrameCommands)]
     pub fn take_frame_commands(&mut self) -> Vec<u8> {
+        if let Some(xlsx) = self.xlsx.as_mut() {
+            xlsx.frame_taken();
+        }
         self.commands.take()
     }
 

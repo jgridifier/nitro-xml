@@ -60,6 +60,12 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `gridlines` | `"show" \| "hide"` | Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
 | `headings` | `"show" \| "hide"` | Excel sheets: `hide` paints no row/column headings (default follows each sheet's own View setting); view-only, never saved; the ribbon's Headings checkbox supersedes it. Toggles live |
 | `spellchecker` | `NitroSpellchecker` | Host `check(words, lang)` replaces the built-in en-US dictionary |
+| `commands` | `NitroCommandDef[]` | Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`; closures may change without re-registering; registration errors go to `onError` |
+| `contextItems` | `NitroContextItemDef[]` | Extension API: right-click rows shown while `when(ctx)` holds |
+| `panes` | `NitroPaneDef[]` | Extension API: side panes with the Comments pane chrome |
+| `activePane` | `string \| null` | Id of the extension pane to show; `null` closes it. A pane the user closes stays closed until this changes (`onPaneChange` reports it) |
+| `hideCommands` | `NitroCommandId[]` | Built-in commands removed from the ribbon; they still run through `executeCommand` |
+| `disableCommands` | `NitroCommandId[]` | Built-in commands disabled in the ribbon, shortcuts and `executeCommand` |
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
 | `onProgress` | `(detail: { phase: "download" \| "init" \| "parse" \| "fonts" \| "layout"; loaded: number; total: number }) => void` | Load progress, at most once per animation frame |
 | `onLoad` | `(el: HTMLElement) => void` | Everything is loaded (`onReady` fires earlier on first paint) |
@@ -75,6 +81,9 @@ Generated from [`wrapper-contract.json`](https://github.com/jgridifier/nitro-xml
 | `onSlideShow` | `(detail: NitroSlideShowDetail) => void` | pptx only: fires when a slide show starts and ends |
 | `onCommentChange` | `(detail: NitroCommentChangeDetail) => void` | docx only: a comment was added, replied to, edited, resolved, reopened or deleted (`{ action, id, parentId? }`); fires for the host API and the comments pane, not for undo/redo |
 | `onRequestEdit` | `(el: HTMLElement) => void` | `mode="view"` only: "Open in editor" was chosen. The element does nothing else; the host decides what editing means |
+| `onSelectionChange` | `(detail: NitroSelectionChangeDetail) => void` | Extension API: the selection settled on something new; coarse (range, caret, shape count). Call `getSelection()` for the full snapshot |
+| `onCommandExecuted` | `(detail: NitroCommandExecutedDetail) => void` | Extension API: a built-in or custom command finished (`{ id, format, custom, ok }`) |
+| `onPaneChange` | `(detail: { id: string; open: boolean }) => void` | Extension API: an extension pane opened or closed (including by its close button) |
 
 Ref handle (`NitroViewerHandle`):
 
@@ -108,6 +117,10 @@ Ref handle (`NitroViewerHandle`):
 | `isDirty` | `() => boolean` | True when the document has unsaved edits; false before load or in read-only mode. Pair with `onDirtyChange` |
 | `startSlideShow` | `(opts?: { from?: number }) => Promise<void>` | pptx only; rejects with NitroError on other formats |
 | `endSlideShow` | `() => Promise<void>` | pptx only; rejects with NitroError on other formats |
+| `executeCommand` | `(id: NitroCommandId \| string, args?: unknown) => Promise<NitroCommandResult>` | Run a built-in or registered command; built-ins take no `args`. Rejects `unknown_command`, `readonly`, `disabled`, `bad_argument`, `no_document` |
+| `queryCommandState` | `(id: NitroCommandId \| string) => Promise<NitroCommandState>` | `{ id, available, enabled, pressed, value }` from the live ribbon |
+| `openPane` | `(id: string) => Promise<void>` | Open a registered extension pane; rejects `unknown_pane` |
+| `closePane` | `(id?: string) => Promise<void>` | Close the open extension pane |
 
 <!-- contract:end -->
 
@@ -196,6 +209,10 @@ See [`examples/vite-react`](https://github.com/jgridifier/nitro-xml/blob/main/ex
 edit / save for xlsx, docx, pptx).
 
 Failed imperative saves reject as well as notifying `onError`. Element `loadBuffer`, `loadFile`, and `loadUrl` reject on open failure and emit an `error` CustomEvent (`detail` is the error). Size limits use the existing `input_too_large`, `part_too_large`, `total_too_large`, `too_many_parts`, and `compression_ratio` codes. Worker requests exceeding the existing 120-second harness ceiling terminate the worker and reject with `NITRO_TIMEOUT` (milliseconds). VBA parts are preserved as opaque package data and are never executed.
+
+## Extension API
+
+`commands`, `contextItems`, `panes`, `activePane`, `hideCommands` and `disableCommands` are declarative: pass lists and the wrapper registers, updates and disposes entries by `id`. Closures may change on every render without re-registering. Registration errors reach `onError`. The ref exposes `executeCommand`, `queryCommandState`, `openPane` and `closePane`. See [docs/extension-api.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/extension-api.md) and [`examples/vite-react`](https://github.com/jgridifier/nitro-xml/blob/main/examples/vite-react).
 
 ## Host API
 

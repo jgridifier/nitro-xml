@@ -1084,8 +1084,10 @@ impl Handle {
         }
         // Pointer events flushed just before a selection read (copy, ui) must act first, as in
         // editorKey: Ctrl+V right after a click would otherwise paste at the old selection.
-        if matches!(op, "copy" | "ui" | "" | "zoom-fit-width" | "zoom-fit-page")
-            && self.events.len() > 0
+        if matches!(
+            op,
+            "copy" | "ui" | "" | "zoom-fit-width" | "zoom-fit-page" | "docx-paste"
+        ) && self.events.len() > 0
         {
             process_frame(self);
         }
@@ -1145,6 +1147,9 @@ impl Handle {
         }
         if op == "docx-sel-replace" {
             return self.docx_sel_replace_op(arg);
+        }
+        if op == "docx-paste" {
+            return self.docx_paste_op(arg);
         }
         if op == "ui" || op.is_empty() {
             self.refresh_formula_bar();
@@ -1886,6 +1891,7 @@ fn docx_edit_error(e: String) -> JsValue {
     let code = nitro_xml_docx::edit::table_ops::TABLE_REFUSAL_CODES
         .iter()
         .chain(nitro_xml_docx::edit::comment_ops::COMMENT_REFUSAL_CODES.iter())
+        .chain(nitro_xml_docx::edit::paste::PASTE_REFUSAL_CODES.iter())
         .find(|c| e.strip_prefix(**c).is_some_and(|r| r.starts_with(": ")));
     match code {
         Some(c) => JsValue::from(OoxmlError::with_code(c, e[c.len() + 2..].to_owned())),
@@ -2678,6 +2684,55 @@ impl Handle {
         } else {
             Ok("{}".into())
         }
+    }
+
+    /// Paste plain text over the selection (or at the caret) as one undo step and one repaint.
+    /// arg: JSON `{"text": "...", "sel": "bid1:shown1:total1:bid2:shown2:total2" | null}`.
+    /// A vertical tab pastes as a line break and a form feed as a page break; other control
+    /// characters are removed and counted in the reply's `removedControlChars`.
+    fn docx_paste_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let bad = |m: &str| JsValue::from(OoxmlError::with_code("paste_bad_argument", m));
+        let v: serde_json::Value = serde_json::from_str(arg).map_err(|e| bad(&e.to_string()))?;
+        let text = v
+            .get("text")
+            .and_then(|t| t.as_str())
+            .ok_or_else(|| bad("text must be a string"))?;
+        let sel = match v.get("sel").and_then(|s| s.as_str()) {
+            None => None,
+            Some(s) => {
+                let p: Vec<&str> = s.splitn(6, ':').collect();
+                let n = |i: usize| p.get(i).and_then(|x| x.parse::<usize>().ok());
+                match (p.len() == 6, n(1), n(2), n(4), n(5)) {
+                    (true, Some(s1), Some(t1), Some(s2), Some(t2)) => {
+                        Some(((p[0], s1, t1), (p[3], s2, t2)))
+                    }
+                    _ => return Err(bad("sel must be bid:shown:total:bid:shown:total")),
+                }
+            }
+        };
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        docx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let (k, removed) = docx.paste_text(sel, text).map_err(docx_edit_error)?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let k = self.docx.as_mut().and_then(|d| d.caret_json()).or(k);
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let (Some(k_val), Some(obj)) = (k, payload.as_object_mut()) {
+            obj.insert("k".into(), k_val);
+        }
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("removedControlChars".into(), removed.into());
+        }
+        Ok(payload.to_string())
     }
 
     /// Palette pick from the Fill/Font Color popover (#588). `color` is 6-char hex, "none" or "auto".

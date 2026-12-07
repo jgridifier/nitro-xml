@@ -405,3 +405,46 @@ fn pptx_repairs() {
     repaired(pptx, &no_image, "slide1.xml", What::Dropped);
     let _ = clean;
 }
+
+/// Every real-world fixture opens in Office without a repair prompt, so none may produce a note.
+/// Nothing is allow-listed.
+#[test]
+fn real_world_files_need_no_repair() {
+    // Catches: a healthy file reported as repaired (an enum rule too strict, a dangling-relationship
+    // rule that fires on parts Office tolerates, a scan that rejects valid XML).
+    let root = format!("{}/../../../fixtures/real", env!("CARGO_MANIFEST_DIR"));
+    let mut bad = Vec::new();
+    let mut seen = 0;
+    for dir in ["docx", "xlsx", "pptx"] {
+        let mut files: Vec<_> = std::fs::read_dir(format!("{root}/{dir}"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x != "json" && x != "md"))
+            .collect();
+        files.sort();
+        for path in files {
+            let bytes = std::fs::read(&path).unwrap();
+            seen += 1;
+            repair::take_notes();
+            let rewritten = repair::repair_package(&bytes);
+            let mut notes = repair::take_notes();
+            if let Err(e) = &rewritten {
+                bad.push(format!("{}: repair failed: {e}", path.display()));
+            }
+            if rewritten.is_ok_and(|r| r.is_some()) {
+                bad.push(format!("{}: would be rewritten", path.display()));
+            }
+            let opened = match dir {
+                "docx" => docx(&bytes).map(|_| ()),
+                "xlsx" => xlsx0(&bytes).map(|_| ()),
+                _ => pptx(&bytes).map(|_| ()),
+            };
+            notes.extend(repair::take_notes());
+            if opened.is_ok() && !notes.is_empty() {
+                bad.push(format!("{}:\n{}", path.display(), names(&notes)));
+            }
+        }
+    }
+    assert!(seen > 50, "fixtures not found");
+    assert!(bad.is_empty(), "{} files:\n{}", bad.len(), bad.join("\n"));
+}

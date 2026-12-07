@@ -256,7 +256,9 @@ impl<'a> Package<'a> {
         let dangling: Vec<(String, String)> = map
             .values()
             .filter(|rel| {
-                rel.mode != RelMode::External && !super::repair::is_ignorable_rel(&rel.type_)
+                rel.mode != RelMode::External
+                    && super::repair::names_a_part(rel)
+                    && !super::repair::is_ignorable_rel(&rel.type_)
             })
             .filter_map(|rel| {
                 let base = if part_name.is_empty() { "/" } else { part_name };

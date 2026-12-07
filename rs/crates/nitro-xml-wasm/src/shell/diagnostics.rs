@@ -116,14 +116,22 @@ impl DiagnosticsState {
             }
             Value::Object(m)
         };
-        json!({
+        let mut out = json!({
             "parseMs": self.parse_ms,
             "paintMs": self.paint_ms,
             "warnings": self.warnings.iter().map(map_item).collect::<Vec<_>>(),
             "fontSubstitutions": self.font_substitutions.iter().map(map_item).collect::<Vec<_>>(),
             "unsupported": self.unsupported.iter().map(map_item).collect::<Vec<_>>(),
-            "repairs": self.repairs.iter().map(|r| json!({"part": r.part, "what": r.what, "detail": r.detail})).collect::<Vec<_>>(),
-        })
+        });
+        // Only present when something was repaired, so a healthy file's shell is the one upstream has.
+        if !self.repairs.is_empty() {
+            out["repairs"] = self
+                .repairs
+                .iter()
+                .map(|r| json!({"part": r.part, "what": r.what, "detail": r.detail}))
+                .collect();
+        }
+        out
     }
 }
 

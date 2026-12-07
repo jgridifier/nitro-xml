@@ -250,6 +250,12 @@ fn placeholder_for(rel_type: &str, target: &str) -> Option<(&'static str, &'stat
 const EMPTY_WORKSHEET: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>";
 const EMPTY_SLIDE: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sld>";
 
+/// Whether an internal relationship names a part. A target that is only a fragment (`#Sheet1!A1`,
+/// a link to a place in the document) and a hyperlink are not part references, whatever the mode.
+pub(crate) fn names_a_part(rel: &crate::opc::Relationship) -> bool {
+    !rel.target.starts_with('#') && !rel.type_.ends_with("/hyperlink")
+}
+
 /// Relationship types that point at parts nobody needs to render; a dangling one is not worth a
 /// notice (Office opens such files without complaint).
 pub(crate) fn is_ignorable_rel(type_: &str) -> bool {
@@ -506,7 +512,7 @@ pub fn repair_package(bytes: &[u8]) -> Result<Option<Vec<u8>>, RepairError> {
             continue;
         };
         for rel in rels.values() {
-            if rel.mode == RelMode::External {
+            if rel.mode == RelMode::External || !names_a_part(rel) {
                 continue;
             }
             let base = if owner.is_empty() {

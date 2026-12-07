@@ -98,6 +98,10 @@ pub struct XlsxHost {
     /// Formula cells (by sheet id) whose value a recalculation changed this session. Save patches
     /// their cached `<v>` into worksheet parts no edit rewrote (#1077).
     pub recalculated: BTreeMap<u32, BTreeSet<(u32, u32)>>,
+    /// A whole-workbook snapshot was restored: it can carry values no recalculation of this
+    /// session recorded, so every formula and spill cell is a save candidate. The patch skips the
+    /// ones whose part already holds the value, so untouched parts stay byte for byte.
+    pub recalc_all: bool,
 }
 
 impl XlsxHost {
@@ -176,6 +180,7 @@ impl XlsxHost {
             next_chart_id: 1,
             removed_sheets: BTreeMap::new(),
             recalculated: BTreeMap::new(),
+            recalc_all: false,
         })
     }
 
@@ -213,6 +218,7 @@ impl XlsxHost {
             next_chart_id: 1,
             removed_sheets: BTreeMap::new(),
             recalculated: BTreeMap::new(),
+            recalc_all: false,
         })
     }
 
@@ -224,6 +230,32 @@ impl XlsxHost {
                 .or_default()
                 .insert((row, col));
         }
+    }
+
+    /// Cells of the sheet at `index` whose cached value a save must check against the part it
+    /// keeps; `None` when there are none.
+    pub fn recalc_candidates(
+        &self,
+        index: usize,
+    ) -> Option<std::borrow::Cow<'_, BTreeSet<(u32, u32)>>> {
+        let sheet = self.sheets.get(index)?;
+        if self.recalc_all {
+            let all: BTreeSet<(u32, u32)> = sheet
+                .cells
+                .iter()
+                .filter(|c| c.formula.is_some() || c.spill_anchor().is_some())
+                .map(|c| (c.row, c.col))
+                .collect();
+            return if all.is_empty() {
+                None
+            } else {
+                Some(std::borrow::Cow::Owned(all))
+            };
+        }
+        self.recalculated
+            .get(&sheet.sheet_id)
+            .filter(|w| !w.is_empty())
+            .map(std::borrow::Cow::Borrowed)
     }
 
     pub fn mark_touched(&mut self, sheet: u32, row: u32, col: u32) {
@@ -1389,6 +1421,7 @@ impl EditHost for XlsxHost {
             } else {
                 let applied = self.apply_state_json(&v);
                 debug_assert!(applied.is_ok(), "state snapshot unreadable: {applied:?}");
+                self.recalc_all = true;
             }
         }
     }

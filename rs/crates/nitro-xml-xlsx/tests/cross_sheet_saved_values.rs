@@ -3,9 +3,11 @@
 mod common;
 
 use common::{part, zip};
+use nitro_xml_opc::edit::{EditHost, EditScope};
 use nitro_xml_xlsx::edit::XlsxHost;
 use nitro_xml_xlsx::editor::{EditorSession, SelectionTarget};
 use nitro_xml_xlsx::model::DumpCellValue;
+use nitro_xml_xlsx::write::save_xlsx;
 use serde_json::json;
 
 fn cell(r: &str, f: &str, v: &str, t: &str) -> String {
@@ -210,4 +212,102 @@ fn an_edit_undone_saves_the_original_bytes() {
     s.dispatch_chrome("edit.undo", &SelectionTarget::cell(0, 0, 0))
         .unwrap();
     assert_eq!(s.save(&original).unwrap(), original);
+}
+
+/// Cached values as a reader that recalculates in full sees them: opening a saved file that asks
+/// for `fullCalcOnLoad` calculates every formula.
+fn full_recalc(saved: &[u8]) -> Vec<(usize, u32, u32, String)> {
+    host_values(EditorSession::open(saved).unwrap().host())
+}
+
+#[test]
+fn a_restored_snapshot_saves_current_values_on_untouched_sheets() {
+    // Catches: a host restored from a whole-workbook snapshot (no replay of the edits) not knowing
+    // which cells were recalculated, so its save wrote the old cached values again (#1077).
+    let original = workbook("2", true);
+    let edited = edit_a1(&original, "7");
+    let snap = edited.host().capture(&[EditScope::Refs]);
+    let mut host = XlsxHost::open(&original).unwrap();
+    host.restore(&snap);
+    let saved = save_xlsx(&host, &original).unwrap();
+    assert_eq!(values(&saved), full_recalc(&saved));
+    assert!(part(&saved, "xl/worksheets/sheet3.xml").contains("<v>29</v>"));
+    // Only what differs is rewritten: the formulas that recalculate to the same value keep their part.
+    let same = "xl/worksheets/sheet4.xml";
+    assert_eq!(part(&saved, same), part(&original, same));
+}
+
+/// Sheet2 holds two dynamic-array formulas: one whose values depend on Sheet1!A2 (fixed shape)
+/// and one whose length is Sheet1!A3. The workbook is saved by this writer, so the spills carry
+/// the `cm` metadata Excel would write.
+fn spill_workbook() -> Vec<u8> {
+    let base = workbook("2", true);
+    let mut s = EditorSession::open(&base).unwrap();
+    for (row, col, text) in [
+        (4, 0, "=SEQUENCE(3)*Sheet1!A2"),
+        (4, 2, "=SEQUENCE(Sheet1!A3)"),
+    ] {
+        s.apply_raw(
+            "setCellInput",
+            json!({ "sheet": 1, "row": row, "col": col, "text": text }),
+        )
+        .unwrap();
+    }
+    s.save(&base).unwrap()
+}
+
+fn edit_cell(bytes: &[u8], row: u32, text: &str) -> (EditorSession, Vec<u8>) {
+    let mut s = EditorSession::open(bytes).unwrap();
+    s.apply_raw(
+        "setCellInput",
+        json!({ "sheet": 0, "row": row, "col": 0, "text": text }),
+    )
+    .unwrap();
+    let saved = s.save(bytes).unwrap();
+    (s, saved)
+}
+
+/// The part with every cached value dropped: what is left must be unchanged by a value patch.
+fn without_values(xml: &str) -> String {
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some(at) = rest.find("<v>") {
+        out.push_str(&rest[..at]);
+        rest = &rest[rest[at..].find("</v>").map_or(rest.len(), |e| at + e + 4)..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[test]
+fn a_spill_whose_values_change_is_patched_in_place() {
+    // Catches: a dynamic array's cached values staying stale on an untouched sheet, or the patch
+    // rewriting its `ref` / metadata when only the values moved.
+    let book = spill_workbook();
+    let before = part(&book, "xl/worksheets/sheet2.xml");
+    assert!(before.contains("ref=\"A5:A7\"") && before.contains("ref=\"C5:C8\""));
+    let (session, saved) = edit_cell(&book, 1, "5");
+    let after = part(&saved, "xl/worksheets/sheet2.xml");
+    assert!(after.contains("ref=\"A5:A7\"") && after.contains("ref=\"C5:C8\""));
+    assert_eq!(without_values(&after), without_values(&before));
+    assert_ne!(after, before);
+    // The spilled cells carry the new values too (SEQUENCE(3) * 5).
+    assert!(
+        after.contains("<c r=\"A6\"><v>10</v></c>") && after.contains("<c r=\"A7\"><v>15</v></c>")
+    );
+    assert_eq!(values(&saved), full_recalc(&saved));
+    assert_eq!(values(&saved), host_values(session.host()));
+}
+
+#[test]
+fn a_spill_that_changes_shape_is_rendered_and_matches_a_full_recalculation() {
+    // Catches: a spill that grows keeping its old `ref` and missing the new cells, which a reader
+    // that does not calculate would show as a shorter list.
+    let book = spill_workbook();
+    let (session, saved) = edit_cell(&book, 2, "6");
+    let after = part(&saved, "xl/worksheets/sheet2.xml");
+    assert!(after.contains("ref=\"C5:C10\""), "{after}");
+    assert!(after.contains("<c r=\"C10\"><v>6</v></c>"));
+    assert_eq!(values(&saved), full_recalc(&saved));
+    assert_eq!(values(&saved), host_values(session.host()));
 }

@@ -315,7 +315,15 @@ export function attach(el) {
   const writeBlock = async (sheet, row, col, rows, from) => {
     const d = el.document;
     if (!d || !d.applyEdit) return;
-    const last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col }));
+    let last;
+    try {
+      last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col }));
+    } catch (e) {
+      // Paste or Cut into a PivotTable: nothing changed; say why in Excel's words.
+      if (!(e && e.code === "pivot_cell_read_only")) throw e;
+      await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e);
+      return;
+    }
     let patch = null;
     try {
       patch = last && JSON.parse(last);

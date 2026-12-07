@@ -31,6 +31,7 @@ fn cell_opts<'a>(
         not_in_merge,
         comment_at,
         style_cache,
+        hide_pivots: input.hide_pivots,
         ..CellViewOptions::default()
     }
 }
@@ -54,6 +55,8 @@ pub struct BuildInput<'a> {
     pub skip_blank_items: bool,
     /// View-IR dumps need `key`; live paint never reads it (#30).
     pub include_item_keys: bool,
+    /// Paint PivotTable cells as plain cells (view-IR dumps compared with the upstream oracle).
+    pub hide_pivots: bool,
 }
 
 fn text_width_of(

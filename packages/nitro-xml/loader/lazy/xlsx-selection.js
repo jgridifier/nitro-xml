@@ -1022,6 +1022,16 @@ export function attach(el) {
   }
 
   async function clearRanges(ranges) {
+    try {
+      await clearRangesNow(ranges);
+    } catch (e) {
+      // Delete over a PivotTable: nothing changed; say why in Excel's words.
+      if (!(e && e.code === "pivot_cell_read_only")) throw e;
+      await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e);
+    }
+  }
+
+  async function clearRangesNow(ranges) {
     const doc = el.document;
     if (!doc || el._readonly !== false || typeof doc.applyEdit !== "function") return;
     await state.syncPending;

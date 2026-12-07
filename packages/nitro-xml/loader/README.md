@@ -225,8 +225,9 @@ const sel = await viewer.getSelection();
 
 DOCX and PPTX `start`/`end` positions report `{ paragraph, run, offset }` with
 zero-based `paragraph`, `run` within that paragraph, and code-point `offset`
-within that run. Reading the selection never marks the document dirty. No
-`nitro-selectionchange` event is emitted.
+within that run. Reading the selection never marks the document dirty. The
+coarse `nitro-selectionchange` event (extension API) fires when the selection
+settles on something new; this call returns the full snapshot.
 
 **Copy-paste example (docx):**
 

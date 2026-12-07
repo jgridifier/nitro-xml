@@ -37,7 +37,10 @@ export function attachTestIds(root, format) {
     frame = requestAnimationFrame(() => { frame = 0; run(); });
   };
   run();
-  const observer = new MutationObserver(scan);
+  // A docx page stack is only document text: repainting it adds no chrome that needs an id, and scanning its
+  // ~100k spans a dozen times per appended page made a long document's load quadratic.
+  const inDoc = (r) => format === 'docx' && r.target.closest && r.target.closest('.dom');
+  const observer = new MutationObserver((records) => { if (!records.every(inDoc)) scan(); });
   observer.observe(root, { childList: true, subtree: true });
   return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); };
 }

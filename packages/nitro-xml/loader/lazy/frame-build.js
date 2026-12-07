@@ -8,7 +8,7 @@
  * Shrink mut-frame apply JSON so the host does not retain a second copy of the
  * chrome HTML alongside the command buffer (xlsx S heap regression). Keep the
  * short keys the element shell path needs: copy text (`c`; pptx shape copy `t`), hyperlink (`p`),
- * save / ribbon / key handled, the new comment's `id`, its caret `k` / selection start `a`, a Format Painter refusal (`pe`), and Find & Replace's answer `fr`. Nested `ui` / `h` are dropped — chrome HTML is
+ * save / ribbon / key handled, the new comment's `id`, its caret `k` / selection start `a`, a Format Painter refusal (`pe`), Find & Replace's answer `fr`, and the word range `w` (double-click). Nested `ui` / `h` are dropped — chrome HTML is
  * delivered once via the frame's `h` field (see promote below).
  */
 export function lightMutResult(result) {
@@ -23,6 +23,7 @@ export function lightMutResult(result) {
       a: o.a,
       id: o.id,
       fr: o.fr,
+      w: o.w,
       c: o.c ?? o.copyText ?? null,
       t: o.t ?? null,
       p: o.p ?? o.pendingHyperlink ?? null,
@@ -98,9 +99,12 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
     outlineMod = await import("./outline-worker.js");
     ({ outlineReqs, outlineCount } = outlineMod.takeOutlineFrame(handle));
   }
-  const exported = handle.exportStrings();
-  const strings = {};
-  for (let i = 0; i < exported.length; i++) strings[i] = exported[i];
+  // The table only grows: the worker keeps what it has exported and asks for the new tail, so a frame costs the
+  // strings it added, not every string the document ever interned.
+  const known = workerSelf._strs || (workerSelf._strs = []);
+  const exported = handle.exportStrings(known.length);
+  for (let i = 0; i < exported.length; i++) known.push(exported[i]);
+  const strings = known.slice();
   let layoutReqs = null;
   let layoutCount = 0;
   if ((handle.layoutCount | 0) > 0) {
@@ -139,6 +143,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   workerSelf.postMessage(
     {
       type,
+      a: handle.frameAppend,
       position: snapshot, positionReady,
       result,
       h: chromeHtml,
@@ -154,6 +159,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
       layoutGen: workerSelf._layoutGen | 0,
       strings,
       t: handle.t !== false,
+      m: handle.more,
     },
     transfer,
   );

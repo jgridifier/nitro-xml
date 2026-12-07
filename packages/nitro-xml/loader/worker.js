@@ -48,6 +48,7 @@ handle.free();
 }
 }
 _isDirty = false;
+self._strs = null;
 {
 let bytes =
 msg.bytes instanceof Uint8Array ? msg.bytes : new Uint8Array(msg.bytes);

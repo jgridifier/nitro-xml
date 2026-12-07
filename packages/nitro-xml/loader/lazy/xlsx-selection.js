@@ -127,8 +127,8 @@ function autoScrollStep(dist) {
 }
 
 export function attach(el) {
-  if (el._nxSel) {
-    el._nxSel.onDocAttach();
+  if (el._nxGridSel) {
+    el._nxGridSel.onDocAttach();
     return;
   }
   const sr = el.shadowRoot;
@@ -1369,6 +1369,6 @@ export function attach(el) {
       }
     },
   };
-  el._nxSel = ctrlObj;
+  el._nxGridSel = ctrlObj;
   ctrlObj.onDocAttach();
 }

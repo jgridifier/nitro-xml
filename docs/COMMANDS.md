@@ -188,6 +188,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | data.sort-asc | Sort A to Z | — | no |
 | data.sort-custom | Custom Sort... | — | no |
 | data.sort-desc | Sort Z to A | — | no |
+| data.validation | Data Validation... | — | no |
 | edit.insert-date | Insert the current date | — | no |
 | edit.insert-time | Insert the current time | — | no |
 | edit.redo | Redo | — | no |

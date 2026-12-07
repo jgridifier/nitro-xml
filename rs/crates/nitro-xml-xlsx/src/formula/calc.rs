@@ -6,6 +6,7 @@
 //! [`crate::formula::fns`]; an unknown name is `#NAME?`.
 
 use crate::address::{parse_range, MAX_COL, MAX_ROW};
+use crate::fast_hash::{SpreadMap as FastMap, SpreadSet as FastSet};
 use crate::formula::ast::{
     normalize_local_name, ArrayConstant, BinaryOp, FormulaAst, FormulaError, SheetPrefix,
     StructuredRef, StructuredSpecial, UnaryOp,
@@ -262,7 +263,7 @@ struct HostCell {
 }
 
 struct SheetGrid {
-    cells: HashMap<u64, HostCell>,
+    cells: FastMap<u64, HostCell>,
     rows: BTreeMap<u32, BTreeSet<u32>>,
     merges: Vec<CellRange>,
     tables: Vec<TableMeta>,
@@ -294,7 +295,7 @@ pub struct CalcEngine {
     defined: Vec<NameDef>,
     sheets: Vec<SheetGrid>,
     nodes: Vec<FormulaNode>,
-    by_cell: HashMap<(u32, u32, u32), u32>,
+    by_cell: FastMap<(u32, u32, u32), u32>,
     formula_locs: Vec<(u32, u32, u32)>,
     reverse: ReverseIndex,
     prep_at: usize,
@@ -306,8 +307,8 @@ pub struct CalcEngine {
     ranked: bool,
     eval_active: bool,
     iterating: bool,
-    pending: HashSet<u32>,
-    in_progress: HashSet<u32>,
+    pending: FastSet<u32>,
+    in_progress: FastSet<u32>,
     cycles: InsSet,
     dynamic_hits: HashSet<u32>,
     dynamic_hit: bool,
@@ -360,7 +361,7 @@ impl CalcEngine {
                 }
             }
             let mut grid = SheetGrid {
-                cells: HashMap::new(),
+                cells: FastMap::default(),
                 rows: BTreeMap::new(),
                 merges: worksheet
                     .map(|sheet| sheet.merges.clone())
@@ -422,7 +423,7 @@ impl CalcEngine {
             bounds_cache: Vec::new(),
             sheets: Vec::new(),
             nodes: Vec::new(),
-            by_cell: HashMap::new(),
+            by_cell: FastMap::default(),
             formula_locs: Vec::new(),
             reverse: ReverseIndex::new(),
             prep_at: 0,
@@ -434,8 +435,8 @@ impl CalcEngine {
             ranked: false,
             eval_active: false,
             iterating: false,
-            pending: HashSet::new(),
-            in_progress: HashSet::new(),
+            pending: FastSet::default(),
+            in_progress: FastSet::default(),
             cycles: InsSet::default(),
             dynamic_hits: HashSet::new(),
             dynamic_hit: false,
@@ -672,7 +673,7 @@ impl CalcEngine {
         let mut formula_locs = Vec::new();
         for (index, sheet) in seed.sheets.into_iter().enumerate() {
             let mut grid = SheetGrid {
-                cells: HashMap::new(),
+                cells: FastMap::default(),
                 rows: BTreeMap::new(),
                 merges: sheet.merges,
                 tables: Vec::new(),
@@ -1124,7 +1125,8 @@ impl CalcEngine {
                 }
             }
         }
-        self.pending.clone_from(dirty);
+        self.pending.clear();
+        self.pending.extend(dirty.iter().copied());
         self.dynamic_hits.clear();
         self.eval_active = true;
         for component in &components {
@@ -3813,7 +3815,7 @@ mod tests {
 
     fn engine(cells: &[(u32, u32, Option<&str>, f64)]) -> CalcEngine {
         let mut grid = SheetGrid {
-            cells: HashMap::new(),
+            cells: FastMap::default(),
             rows: BTreeMap::new(),
             merges: Vec::new(),
             tables: Vec::new(),
@@ -3844,7 +3846,7 @@ mod tests {
             defined: Vec::new(),
             sheets: vec![grid],
             nodes: Vec::new(),
-            by_cell: HashMap::new(),
+            by_cell: FastMap::default(),
             formula_locs: locs,
             reverse: ReverseIndex::new(),
             prep_at: 0,
@@ -3856,8 +3858,8 @@ mod tests {
             ranked: false,
             eval_active: false,
             iterating: false,
-            pending: HashSet::new(),
-            in_progress: HashSet::new(),
+            pending: FastSet::default(),
+            in_progress: FastSet::default(),
             cycles: InsSet::default(),
             dynamic_hits: HashSet::new(),
             dynamic_hit: false,

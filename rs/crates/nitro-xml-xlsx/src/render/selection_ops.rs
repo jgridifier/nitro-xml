@@ -211,7 +211,7 @@ fn displayed_nonempty(workbook: &WorkbookSlice, cell: &DumpCell) -> bool {
     let view = Cell {
         value: dump_value_to_cell_value(&cell.value),
         style_id: cell.style_id,
-        rich_text: cell.rich_text.clone(),
+        rich_text: cell.rich_text().cloned(),
     };
     !display_text(workbook, Some(&view)).is_empty()
 }

@@ -221,6 +221,8 @@ const CHECKS = [
 			await page.locator(tid('cfm-apply')).click();
 			await waitFill(page, 'A2', 'rgb(198, 239, 206)');
 			await waitRows(page, ['Cell Value < 3 | A1:A3 | false', R1, R2]);
+			// Apply reloads the list from the engine when it finishes; typing before that would be overwritten.
+			await page.waitForFunction(() => { const d = document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid=cf-manager]'); return !!d && !d.querySelector('tr[data-pending]') && d.querySelector('[data-testid=cfm-apply]').disabled; }, undefined, { timeout: T, polling: 50 });
 			// A range the engine refuses is shown and nothing is changed.
 			const first = page.locator(`${DLG} ${tid('cfm-row')}`).nth(1).locator('input.ap');
 			await first.fill('A1:Q');

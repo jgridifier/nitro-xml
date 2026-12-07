@@ -77,9 +77,7 @@ impl CellIndex {
 
     /// Stored columns of `row`, ascending.
     pub fn row_cols(&self, row: u32) -> Option<impl Iterator<Item = u32> + '_> {
-        self.rows
-            .get(&row)
-            .map(|cols| cols.iter().map(|&(c, _)| c))
+        self.rows.get(&row).map(|cols| cols.iter().map(|&(c, _)| c))
     }
 
     pub fn synced_len(&self) -> usize {

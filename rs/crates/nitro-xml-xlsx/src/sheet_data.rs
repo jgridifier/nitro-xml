@@ -162,7 +162,9 @@ fn read_sheet_data_xml_stream(
     // Reject the rare cases the stream path does not handle yet.
     // SIMD substring search: `str::contains` (two-way `StrSearcher`) cost ~0.6 s over the 100k x 20 sheet.
     let hay = sheet_data_inner.as_bytes();
-    if memchr::memmem::find(hay, b"inlineStr").is_some() || memchr::memmem::find(hay, b"<is").is_some() {
+    if memchr::memmem::find(hay, b"inlineStr").is_some()
+        || memchr::memmem::find(hay, b"<is").is_some()
+    {
         return false;
     }
 
@@ -236,20 +238,32 @@ fn read_sheet_data_xml_stream(
                         let mut has_t = false;
                         cell_cm = None;
                         cell_vm = None;
-                        for a in e.attributes().with_checks(false).flatten() {
-                            let v = a.value.as_ref();
-                            match local_name(a.key.as_ref()) {
-                                b"t" if !has_t => {
-                                    has_t = true;
-                                    cell_type_buf.extend_from_slice(v);
+                        if let Some(a) = scan_cell_attrs(e.attributes_raw()) {
+                            if let Some(t) = a.t {
+                                has_t = true;
+                                cell_type_buf.extend_from_slice(t);
+                            }
+                            s_attr = a.s.and_then(parse_u32);
+                            cell_cm = a.cm.and_then(parse_u32);
+                            cell_vm = a.vm.and_then(parse_u32);
+                            address = a.r.and_then(cell_address);
+                        } else {
+                            for a in e.attributes().with_checks(false).flatten() {
+                                let v = a.value.as_ref();
+                                match local_name(a.key.as_ref()) {
+                                    b"t" if !has_t => {
+                                        has_t = true;
+                                        cell_type_buf.extend_from_slice(v);
+                                    }
+                                    b"s" if s_attr.is_none() => s_attr = parse_u32(v),
+                                    b"cm" if cell_cm.is_none() => cell_cm = parse_u32(v),
+                                    b"vm" if cell_vm.is_none() => cell_vm = parse_u32(v),
+                                    b"r" if address.is_none() => {
+                                        address =
+                                            std::str::from_utf8(v).ok().and_then(parse_address)
+                                    }
+                                    _ => {}
                                 }
-                                b"s" if s_attr.is_none() => s_attr = parse_u32(v),
-                                b"cm" if cell_cm.is_none() => cell_cm = parse_u32(v),
-                                b"vm" if cell_vm.is_none() => cell_vm = parse_u32(v),
-                                b"r" if address.is_none() => {
-                                    address = std::str::from_utf8(v).ok().and_then(parse_address)
-                                }
-                                _ => {}
                             }
                         }
                         if !has_t {
@@ -288,6 +302,21 @@ fn read_sheet_data_xml_stream(
                                 cell_vm,
                             );
                             in_c = false;
+                        } else if let Some(body) = plain_cell_body(
+                            &sheet_data_inner[sheet_data_inner.len() - reader.get_ref().len()..],
+                        ) {
+                            // `<f>..</f><v>..</v>` with entity-free text: take it straight from the
+                            // buffer instead of six quick-xml events per cell. The `</c>` is left for
+                            // the loop, so quick-xml still checks the element nesting.
+                            let at = sheet_data_inner.len() - reader.get_ref().len();
+                            let rest = &sheet_data_inner[at..];
+                            if let Some(r) = body.formula {
+                                push_line_normalized(&mut f_text, &rest[r]);
+                            }
+                            if let Some(r) = body.value {
+                                push_line_normalized(&mut v_text, &rest[r]);
+                            }
+                            *reader.get_mut() = &sheet_data_inner.as_bytes()[at + body.consumed..];
                         }
                     }
                     b"v" if in_c => {
@@ -383,6 +412,135 @@ fn read_sheet_data_xml_stream(
             _ => {}
         }
     }
+}
+
+fn is_xml_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// Attributes of a `<c>` tag read by [`scan_cell_attrs`].
+struct CellAttrs<'a> {
+    r: Option<&'a [u8]>,
+    s: Option<&'a [u8]>,
+    t: Option<&'a [u8]>,
+    cm: Option<&'a [u8]>,
+    vm: Option<&'a [u8]>,
+}
+
+/// Reads `r`, `s`, `t`, `cm` and `vm` from the raw attribute text of a `<c>` start tag without going
+/// through quick-xml's attribute iterator (about a tenth of the whole parse). Only the plain shape
+/// `name="value"` separated by ASCII whitespace is handled: single quotes, spaces around `=`,
+/// prefixed names, duplicate keys or a malformed tail return `None` and the caller walks the
+/// attributes the slow way, so the result is the same either way.
+fn scan_cell_attrs(raw: &[u8]) -> Option<CellAttrs<'_>> {
+    let mut out = CellAttrs {
+        r: None,
+        s: None,
+        t: None,
+        cm: None,
+        vm: None,
+    };
+    let mut i = 0;
+    loop {
+        while i < raw.len() && is_xml_space(raw[i]) {
+            i += 1;
+        }
+        if i == raw.len() {
+            return Some(out);
+        }
+        let key_start = i;
+        while i < raw.len() && raw[i] != b'=' && !is_xml_space(raw[i]) && raw[i] != b':' {
+            i += 1;
+        }
+        if i + 1 >= raw.len() || raw[i] != b'=' || raw[i + 1] != b'"' {
+            return None;
+        }
+        let key = &raw[key_start..i];
+        let value_start = i + 2;
+        let value_end = value_start + memchr::memchr(b'"', &raw[value_start..])?;
+        let value = Some(&raw[value_start..value_end]);
+        let slot = match key {
+            b"r" => &mut out.r,
+            b"s" => &mut out.s,
+            b"t" => &mut out.t,
+            b"cm" => &mut out.cm,
+            b"vm" => &mut out.vm,
+            _ => {
+                i = value_end + 1;
+                continue;
+            }
+        };
+        if slot.is_some() {
+            return None;
+        }
+        *slot = value;
+        i = value_end + 1;
+    }
+}
+
+/// `A1`-style cell reference of a `<c r>` attribute. The usual shape (upper-case column letters, a
+/// row without leading zero) is decoded in place; anything else goes through [`parse_address`].
+fn cell_address(v: &[u8]) -> Option<crate::model::CellAddress> {
+    let mut i = 0;
+    let mut col = 0u32;
+    while i < v.len() && i < 3 && v[i].is_ascii_uppercase() {
+        col = col * 26 + u32::from(v[i] - b'A' + 1);
+        i += 1;
+    }
+    let digits = &v[i..];
+    let simple = i > 0
+        && !digits.is_empty()
+        && digits.len() <= 7
+        && digits[0] != b'0'
+        && digits.iter().all(u8::is_ascii_digit);
+    if simple {
+        let row = digits
+            .iter()
+            .fold(0u32, |n, d| n * 10 + u32::from(d - b'0'))
+            - 1;
+        let col = col - 1;
+        if col <= crate::address::MAX_COL && row <= crate::address::MAX_ROW {
+            return Some(crate::model::CellAddress { row, col });
+        }
+    }
+    std::str::from_utf8(v).ok().and_then(parse_address)
+}
+
+/// Text ranges (relative to the start of the body) of a plain cell body, and its length up to `</c>`.
+struct PlainBody {
+    formula: Option<std::ops::Range<usize>>,
+    value: Option<std::ops::Range<usize>>,
+    consumed: usize,
+}
+
+/// Body of a plain cell, right after its start tag: optional `<f>text</f>`, optional `<v>text</v>`,
+/// then `</c>`, with no entities and no attributes on `f` / `v`. `None` for anything else (shared
+/// formulas, entities, inline strings, comments, ...), which the event loop then handles.
+fn plain_cell_body(rest: &str) -> Option<PlainBody> {
+    let bytes = rest.as_bytes();
+    let mut pos = 0;
+    let element = |open: &[u8], close: &[u8], pos: &mut usize| {
+        if !bytes[*pos..].starts_with(open) {
+            return Some(None);
+        }
+        let text = *pos + open.len();
+        let end = text + memchr::memchr(b'<', &bytes[text..])?;
+        if !bytes[end..].starts_with(close) || memchr::memchr(b'&', &bytes[text..end]).is_some() {
+            return None;
+        }
+        *pos = end + close.len();
+        Some(Some(text..end))
+    };
+    let formula = element(b"<f>", b"</f>", &mut pos)?;
+    let value = element(b"<v>", b"</v>", &mut pos)?;
+    if !bytes[pos..].starts_with(b"</c>") {
+        return None;
+    }
+    Some(PlainBody {
+        formula,
+        value,
+        consumed: pos,
+    })
 }
 
 fn local_name(qname: &[u8]) -> &[u8] {
@@ -1217,6 +1375,93 @@ mod tests {
     use super::*;
     use crate::cells::CellStore;
     use std::collections::HashMap;
+
+    // Catches: the stream path's plain-cell shortcuts (raw attribute scan, in-place A1 decode, direct
+    // `<f>`/`<v>` text) reading a cell differently from the generic quick-xml / DOM readers when the
+    // markup is unusual (entities, other quotes, shared formulas, empty or reordered children).
+    #[test]
+    fn stream_shortcuts_agree_with_dom_reader() {
+        let inner = concat!(
+            r#"<row r="1" spans="1:6">"#,
+            r#"<c r="A1" s="2" t="s"><v>3</v></c>"#,
+            r#"<c r="B1"><f>SUM(A1:A9)</f><v>10.5</v></c>"#,
+            r#"<c r="C1" t="str"><f>IF(A1&gt;1,"a","b")</f><v>a&amp;b</v></c>"#,
+            r#"<c r='D1' t='b'><v>1</v></c>"#,
+            r#"<c r="E1"><f t="shared" ref="E1:E2" si="0">A1+1</f><v>2</v></c>"#,
+            r#"<c r="F1" t="e"><v>#DIV/0!</v></c>"#,
+            r#"</row>"#,
+            r#"<row r="2">"#,
+            r#"<c r="XFD2"><v/></c>"#,
+            r#"<c r="A2" t="str"><v>line&#13;one</v></c>"#,
+            r#"<c r="B2" s="1" s="3"><v>7</v></c>"#,
+            r#"<c r="C2"></c>"#,
+            r#"<c r="D2" t="n"><v>1e3</v><f>A2</f></c>"#,
+            r#"<c r="E2"><v>007</v></c>"#,
+            r#"<c r="XFE2"><v>9</v></c>"#,
+            r#"</row>"#,
+        );
+        let dump = |dom: bool| {
+            let mut store = CellStore::new();
+            let mut row_info = HashMap::new();
+            let sst: Vec<SharedString> = Vec::new();
+            let xf_map: Vec<u32> = (0..8).collect();
+            let dynamic = HashSet::new();
+            let mut warnings = Vec::new();
+            let mut ctx = CellContext {
+                shared_strings: &sst,
+                xf_map: &xf_map,
+                date1904: false,
+                palette: None,
+                dynamic_cells: &dynamic,
+                warnings: &mut warnings,
+            };
+            let mut state = SheetDataState::default();
+            if dom {
+                read_sheet_data_xml_dom(&mut ctx, inner, &mut store, &mut row_info, &mut state);
+            } else {
+                assert!(read_sheet_data_xml_stream(
+                    &mut ctx,
+                    inner,
+                    &mut store,
+                    &mut row_info,
+                    &mut state
+                ));
+            }
+            store_to_dump_cells_with_sst(&store, &sst)
+        };
+        assert_eq!(dump(false), dump(true));
+    }
+
+    // Catches: the consuming store -> dump conversion releasing store columns at the wrong counts
+    // (a number, string or error read after its column was cut), which a small sheet never reaches
+    // because the release runs only every 65,536 cells.
+    #[test]
+    fn consuming_dump_matches_cloning_dump_across_release_chunks() {
+        let mut store = CellStore::new();
+        for i in 0..70_000u32 {
+            let (row, col) = (i / 7, i % 7);
+            match i % 6 {
+                0 => store.push_number(row, col, 1, f64::from(i), None),
+                1 => store.push_string(row, col, 0, format!("s{i}")),
+                2 => store.push_shared(row, col, 2, i % 3),
+                3 => store.push_bool(row, col, 0, i % 2 == 0),
+                4 => store.push_error(row, col, 0, "#N/A".into()),
+                _ => store.push_number(row, col, 0, 0.5, None),
+            };
+            if i % 11 == 0 {
+                store.set_formula(i as usize, format!("A{i}+1"));
+            }
+        }
+        let sst: Vec<SharedString> = (0..3)
+            .map(|n| SharedString {
+                text: format!("shared{n}"),
+                runs: None,
+            })
+            .collect();
+        let cloned = store_to_dump_cells_with_sst(&store, &sst);
+        assert_eq!(cloned.len(), 70_000);
+        assert_eq!(store_into_dump_cells(store, &sst), cloned);
+    }
 
     // Catches: stream sheetData dropping `&lt;&gt;` / `&amp;` / `&quot;` GeneralRefs from
     // formula text (COUNT(…)<>0 → COUNT(…)0), breaking worksheet dump parity vs DOM.

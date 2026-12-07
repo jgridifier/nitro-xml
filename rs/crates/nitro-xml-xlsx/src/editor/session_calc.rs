@@ -447,20 +447,18 @@ fn write_results(host: &mut XlsxHost, cells: &[CalculatedCell]) {
         let Some(sheet) = host.sheets.get_mut(cell.sheet as usize) else {
             continue;
         };
+        // One index lookup per cell: the linear `cells.iter_mut().find` this replaces made every
+        // commit O(formula cells x cells) (minutes on the 100,000 x 20 sheet).
+        sheet.ensure_cell_pos();
         if cell.has_formula {
-            if let Some(existing) = sheet
-                .cells
-                .iter_mut()
-                .find(|item| item.row == cell.row && item.col == cell.col)
-            {
-                existing.value = cell.value.clone();
+            if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
+                sheet.cells[i].value = cell.value.clone();
             }
             continue;
         }
         if cell.spill_anchor.is_none() {
             continue;
         }
-        sheet.ensure_cell_pos();
         if let Some(i) = sheet.find_cell_pos(cell.row, cell.col) {
             let existing = &mut sheet.cells[i];
             existing.value = cell.value.clone();

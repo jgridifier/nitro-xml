@@ -457,6 +457,8 @@ impl FirstView {
                 parse_shared_strings(strings_xml.as_deref(), workbook.palette.as_deref());
         }
         let mut sheets = Vec::with_capacity(n);
+        // The shared strings travel from sheet to sheet instead of being cloned for each.
+        let mut sst = std::mem::take(&mut workbook.shared_strings);
         for sheet in 0..n {
             let kept_sel = self
                 .sheets
@@ -471,7 +473,7 @@ impl FirstView {
             }
             let part = stub.part_name.clone().unwrap_or_default();
             let mut ws_ctx = WorksheetContext {
-                shared_strings: workbook.shared_strings.clone(),
+                shared_strings: std::mem::take(&mut sst),
                 xf_map: workbook.xf_map.clone(),
                 date1904: workbook.date1904,
                 palette: workbook.palette.clone(),
@@ -487,6 +489,7 @@ impl FirstView {
                 stub.sheet_id,
                 stub.state,
             );
+            sst = std::mem::take(&mut ws_ctx.shared_strings);
             for w in ws_ctx.warnings {
                 if !workbook.warnings.contains(&w) {
                     workbook.warnings.push(w);
@@ -496,7 +499,7 @@ impl FirstView {
                 ws.view.selection = Some(sel);
             }
             // Dump / edit / paint read `.cells`; match parse_all_worksheets.
-            ws.ensure_dump_cells(&workbook.shared_strings);
+            ws.ensure_dump_cells(&sst);
             sheets.push(ws);
             self.windows[sheet] = None;
             self.logical_views[sheet] = None;
@@ -508,6 +511,7 @@ impl FirstView {
                 *slot = true;
             }
         }
+        workbook.shared_strings = sst;
         self.merge_pkg(&pkg);
         drop(pkg);
         drop(pkg_source);

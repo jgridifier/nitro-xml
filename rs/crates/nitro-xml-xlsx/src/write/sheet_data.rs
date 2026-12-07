@@ -3,11 +3,11 @@
 //! `<sheetData>` in row and column order. Dynamic-array formulas are written as
 //! `t="array"` anchors with an XLDAPR `cm` index.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::address::{format_address, format_range};
 use crate::formula_text::add_future_prefixes;
-use crate::model::{ActiveWorksheet, CellAddress, DumpCell, DumpCellValue, RowInfo};
+use crate::model::{ActiveWorksheet, CellAddress, CellRange, DumpCell, DumpCellValue, RowInfo};
 use crate::number_format::js_number_string;
 
 use super::dynamic_array::needs_array_evaluation;
@@ -28,11 +28,30 @@ fn stored_error(code: &str) -> &str {
     }
 }
 
-fn is_dynamic_formula(cell: &DumpCell) -> bool {
+/// Spill footprint per anchor `(row, col)`: the bottom-right corner of the cells that spilled from it.
+type Spills = HashMap<(u32, u32), CellAddress>;
+
+fn spill_extents(sheet: &ActiveWorksheet) -> Spills {
+    let mut out: Spills = HashMap::new();
+    for cell in &sheet.cells {
+        let Some(anchor) = &cell.spill_anchor else {
+            continue;
+        };
+        let corner = out.entry((anchor.row, anchor.col)).or_insert(CellAddress {
+            row: anchor.row,
+            col: anchor.col,
+        });
+        corner.row = corner.row.max(cell.row);
+        corner.col = corner.col.max(cell.col);
+    }
+    out
+}
+
+fn is_dynamic_formula(cell: &DumpCell, spills: &Spills) -> bool {
     if cell.array_range.is_some() || cell.legacy_formula == Some(true) {
         return false;
     }
-    if cell.dynamic_array == Some(true) {
+    if cell.dynamic_array == Some(true) || spills.contains_key(&(cell.row, cell.col)) {
         return true;
     }
     if let DumpCellValue::Error(code) = &cell.value {
@@ -48,6 +67,7 @@ fn cell_xml(
     style_count: usize,
     dynamic_cm: u32,
     dynamic_used: &mut bool,
+    spills: &Spills,
     cell: &DumpCell,
 ) -> String {
     let addr = format_address(&CellAddress {
@@ -59,10 +79,22 @@ fn cell_xml(
     let mut cm: Option<u32> = None;
     if let Some(formula) = &cell.formula {
         let formula = escape_text(&add_future_prefixes(formula));
-        if is_dynamic_formula(cell) {
+        if is_dynamic_formula(cell, spills) {
             *dynamic_used = true;
             cm = Some(dynamic_cm);
-            f = format!("<f t=\"array\" ref=\"{addr}\" aca=\"false\">{formula}</f>");
+            // Excel stores the whole spill range in `ref`; a one-cell `ref` would make the cached
+            // spilled values constants that block the spill on the next recalculation.
+            let reference = match spills.get(&(cell.row, cell.col)) {
+                Some(corner) => format_range(&CellRange {
+                    start: CellAddress {
+                        row: cell.row,
+                        col: cell.col,
+                    },
+                    end: *corner,
+                }),
+                None => addr.clone(),
+            };
+            f = format!("<f t=\"array\" ref=\"{reference}\" aca=\"false\">{formula}</f>");
         } else if let Some(range) = &cell.array_range {
             f = format!(
                 "<f t=\"array\" ref=\"{}\">{formula}</f>",
@@ -166,6 +198,7 @@ pub fn sheet_data_xml(
     dynamic_used: &mut bool,
     sheet: &ActiveWorksheet,
 ) -> String {
+    let spills = spill_extents(sheet);
     let mut by_row: BTreeMap<u32, BTreeMap<u32, &DumpCell>> = BTreeMap::new();
     for cell in &sheet.cells {
         by_row.entry(cell.row).or_default().insert(cell.col, cell);
@@ -183,7 +216,16 @@ pub fn sheet_data_xml(
         let info = sheet.row_info.get(&row);
         let body = by_row.get(&row).map(|cols| {
             cols.values()
-                .map(|cell| cell_xml(strings, style_count, dynamic_cm, dynamic_used, cell))
+                .map(|cell| {
+                    cell_xml(
+                        strings,
+                        style_count,
+                        dynamic_cm,
+                        dynamic_used,
+                        &spills,
+                        cell,
+                    )
+                })
                 .collect::<String>()
         });
         let body = body.unwrap_or_default();

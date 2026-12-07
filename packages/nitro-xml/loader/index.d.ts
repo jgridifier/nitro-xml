@@ -562,6 +562,26 @@ export interface NitroLoadEventMap {
   "nitro-load": CustomEvent<Record<string, never>>;
   "nitro-error": CustomEvent<NitroErrorDetail>;
 }
+/** One repair made while opening a damaged file (Office's "We found a problem with some content" recovery).
+ * `part` is the package part (or `"package"`); `what` is `"dropped"` (content removed), `"defaulted"` (an
+ * invalid value replaced by its default) or `"truncated"` (only the readable beginning of a part was kept);
+ * `detail` says what was wrong. Also appears in the shell diagnostics `warnings` (code `repaired`) and `repairs`. */
+export interface NitroRepairNote {
+  part: string;
+  what: "dropped" | "defaulted" | "truncated";
+  detail: string;
+}
+/** Detail of `nitro-repaired`. */
+export interface NitroRepairedDetail {
+  notes: NitroRepairNote[];
+}
+/** Fired once after open when the file had to be repaired, with every note found by then. A part that is only
+ * read later (a sheet scrolled into view) can add notes: the event then fires again with just the new ones.
+ * Unlike the load events above it marks the document dirty (`nitro-change`) when saving would write different
+ * bytes, as in Office, where a repaired file prompts to save. The viewer also shows a dismissible notice. */
+export interface NitroRepairEventMap {
+  "nitro-repaired": CustomEvent<NitroRepairedDetail>;
+}
 export interface NitroOpenOptions {
   /**
    * Cancel the open. `loadUrl` aborts the fetch and body read; every loader aborts the worker
@@ -918,5 +938,6 @@ declare global {
     "nitro-validation": NitroValidationEvent;
     "nitro-slideshow": NitroSlideShowEvent;
     "nitro-comment-change": NitroCommentChangeEvent;
+    "nitro-repaired": NitroRepairEventMap["nitro-repaired"];
   }
 }

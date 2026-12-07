@@ -61,6 +61,7 @@ export async function attach(el) {
       el._eA = null;
       await el._dT.rebase(true);
       el._dy = false;
+      if (el._rpd) el._dT.force();
     }
     return;
   }
@@ -80,4 +81,6 @@ export async function attach(el) {
   el._dirtyDoc = el.document;
   await el._dT.rebase(true);
   el._dy = false;
+  // A repaired file is changed: saving writes the repaired package (see lazy/repair-event.js).
+  if (el._rpd) el._dT.force();
 }

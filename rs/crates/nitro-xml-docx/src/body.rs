@@ -277,7 +277,7 @@ fn first_view_prefix(pkg: &mut Package, keep: usize) -> Result<Option<String>, O
     let mut sect_pr = 0usize;
     let mut total = 0usize;
     const SECT: &[u8] = b"<w:sectPr";
-    let streamed = pkg.stream_part("word/document.xml", |chunk| {
+    let streamed = match pkg.stream_part("word/document.xml", |chunk| {
         total += chunk.len();
         let mut window = std::mem::take(&mut carry);
         window.extend_from_slice(chunk);
@@ -301,7 +301,12 @@ fn first_view_prefix(pkg: &mut Package, keep: usize) -> Result<Option<String>, O
             }
         }
         !unsupported
-    })?;
+    }) {
+        Ok(streamed) => streamed,
+        // Damaged stored data: the full path re-reads the part, keeps what it can and notes it.
+        Err(e) if nitro_xml_opc::opc::repair::is_damaged(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
     let (Some(_), Some(cut), false) = (streamed, cut, unsupported) else {
         return Ok(None);
     };
@@ -410,6 +415,7 @@ pub fn read_package_with_opts(
             parse_xml_str(&doc_xml)?
         }
     };
+    nitro_xml_opc::opc::repair::set_context("word/document.xml");
     let mut warnings = warnings_for(&document);
     let has_numbering = !by_name_w(&document.root, "numPr").is_empty();
     let body = first_body_mut(&mut document.root).ok_or_else(|| OpcError::MissingPart {
@@ -454,6 +460,7 @@ pub fn read_package_with_opts(
 
     let settings_xml = pkg.take_text("word/settings.xml")?;
 
+    nitro_xml_opc::opc::repair::set_context("word/styles.xml");
     let (default_p, default_c, default_t) = default_cats();
     let (paragraph_styles, character_styles, table_styles) = if let Some(styles_xml) =
         pkg.take_text("word/styles.xml")?
@@ -649,8 +656,19 @@ pub fn read_package_with_opts(
 
     // Layout labels need title / undrawn family; full chartSpace parse is #28.
     {
-        let mut read_text =
-            |name: &str| -> Option<String> { pkg.text(name).ok().flatten().map(|s| s.to_string()) };
+        let mut read_text = |name: &str| -> Option<String> {
+            match pkg.text(name) {
+                Ok(text) => text.map(|s| s.to_string()),
+                Err(e) => {
+                    nitro_xml_opc::opc::repair::note(
+                        name,
+                        nitro_xml_opc::opc::repair::What::Dropped,
+                        format!("the chart could not be read ({e}); it is not shown"),
+                    );
+                    None
+                }
+            }
+        };
         resolve_loaded_charts(
             &mut model.blocks,
             model.footnotes.as_mut(),
@@ -672,13 +690,26 @@ pub fn read_package_with_opts(
     ))
 }
 
+/// A picture whose bytes cannot be inflated is left out; say so.
+pub(crate) fn note_unreadable_media(part_name: &str, e: &OpcError) {
+    nitro_xml_opc::opc::repair::note(
+        part_name,
+        nitro_xml_opc::opc::repair::What::Dropped,
+        format!("the picture could not be read ({e}); it is not shown"),
+    );
+}
+
 pub fn get_media<'a>(doc: &'a mut LoadedDocument<'a>, part_name: &str) -> Option<&'a [u8]> {
     if !doc.media_parts.contains(part_name) {
         return None;
     }
     if !doc.media_cache.contains_key(part_name) {
-        if let Ok(Some(bytes)) = doc.package.read(part_name) {
-            doc.media_cache.insert(part_name.to_string(), bytes);
+        match doc.package.read(part_name) {
+            Ok(Some(bytes)) => {
+                doc.media_cache.insert(part_name.to_string(), bytes);
+            }
+            Ok(None) => {}
+            Err(e) => note_unreadable_media(part_name, &e),
         }
     }
     doc.media_cache.get(part_name).map(|v| v.as_slice())
@@ -1137,6 +1168,14 @@ fn resolve_slots(
     for ref_item in refs {
         let relationship = relationships.get(&ref_item.r_id);
         if relationship.is_none() {
+            nitro_xml_opc::opc::repair::note(
+                "word/document.xml",
+                nitro_xml_opc::opc::repair::What::Dropped,
+                format!(
+                    "the header or footer reference {} has no relationship; the {} was dropped",
+                    ref_item.r_id, ref_item.slot
+                ),
+            );
             continue;
         }
         let path = pkg

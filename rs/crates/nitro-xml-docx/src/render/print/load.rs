@@ -426,8 +426,13 @@ fn collect_pictures(loaded: &mut LoadedDocument<'_>) -> HashMap<String, String> 
     let names = loaded.model.media_part_names.clone();
     let mut out = HashMap::new();
     for name in names {
-        let Ok(Some(bytes)) = loaded.package.read(&name) else {
-            continue;
+        let bytes = match loaded.package.read(&name) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
+            Err(e) => {
+                crate::body::note_unreadable_media(&name, &e);
+                continue;
+            }
         };
         let mime = mime_of(&name);
         if !mime.starts_with("image/") {
@@ -469,7 +474,8 @@ fn chart_color_palette_for_part(loaded: &mut LoadedDocument<'_>, chart_part: &st
         .target_of_type(chart_part, CHART_COLOR_STYLE_REL)
         .ok()
         .flatten()?;
-    let xml = loaded.package.text(&colors_part).ok().flatten()?;
+    let xml =
+        nitro_xml_opc::opc::repair::ok_or_note(&colors_part, loaded.package.text(&colors_part))?;
     parse_chart_color_style_id(xml)
 }
 

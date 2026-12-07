@@ -271,6 +271,10 @@ pub struct Handle {
     last_formula_html: Option<String>,
     /// Formula-only delta stashed for `takeFormulaChromeIfDirty` after `takeChromeIfDirty`.
     pending_formula_chrome: Option<String>,
+    /// The whole package was scanned for damage once (a later note does not rescan).
+    repair_scanned: bool,
+    /// Damage was found after open: saving must rewrite the package without it.
+    repair_late: bool,
     #[cfg(feature = "bench")]
     pub(crate) grid: crate::bench::SyntheticGrid,
 }
@@ -310,6 +314,8 @@ impl Handle {
             last_chrome_rest: None,
             last_formula_html: None,
             pending_formula_chrome: None,
+            repair_scanned: false,
+            repair_late: false,
             #[cfg(feature = "bench")]
             grid: crate::bench::SyntheticGrid::new(),
         }
@@ -520,22 +526,107 @@ impl Handle {
             JsValue::from(error)
         })?;
         nitro_xml::opc::opc::limits::take_notes();
-        let opened = if is_xlsx_extension(name) {
+        nitro_xml::opc::opc::repair::take_notes();
+        self.repair_scanned = false;
+        self.repair_late = false;
+        self.open_by_name(name)?;
+        self.repair_after_open(name)?;
+        // A host limit made a format crate load less than the file holds: say so.
+        self.drain_limit_notes();
+        Ok(())
+    }
+
+    fn open_by_name(&mut self, name: &str) -> Result<(), JsValue> {
+        if is_xlsx_extension(name) {
             self.open_xlsx_document()
         } else if is_pptx_extension(name) {
             self.open_pptx_document()
         } else if is_docx_extension(name) {
             self.open_docx_document()
         } else {
-            return Err(JsValue::from(OoxmlError::with_code(
+            Err(JsValue::from(OoxmlError::with_code(
                 "unsupported_format",
                 format!("viewer open not implemented for {}", name),
-            )));
-        };
-        opened?;
-        // A host limit made a format crate load less than the file holds: say so.
-        self.drain_limit_notes();
+            )))
+        }
+    }
+
+    /// Office's "we found a problem with some content" step. If the open had to repair anything,
+    /// rewrite the package without the unreadable content and open that, so what is shown is what
+    /// saving writes. The repairs are listed in the notice; the file counts as changed.
+    fn repair_after_open(&mut self, name: &str) -> Result<(), JsValue> {
+        use nitro_xml::opc::opc::repair;
+        let mut notes = repair::take_notes();
+        if notes.is_empty() {
+            return Ok(());
+        }
+        self.repair_scanned = true;
+        let mut saves = false;
+        match repair::repair_package(&self.bytes) {
+            Ok(Some(fixed)) => {
+                notes.extend(repair::take_notes());
+                self.bytes = std::sync::Arc::<[u8]>::from(fixed);
+                self.warnings.clear();
+                nitro_xml::opc::opc::limits::take_notes();
+                self.open_by_name(name)?;
+                notes.extend(repair::take_notes());
+                saves = true;
+            }
+            Ok(None) => notes.extend(repair::take_notes()),
+            Err(e) => notes.push(repair::RepairNote {
+                code: "repaired",
+                part: "package".into(),
+                what: repair::What::Dropped,
+                detail: format!("the file cannot be rewritten without the damaged content ({e}); it is saved as it was"),
+            }),
+        }
+        self.shell.diagnostics.repair_saves = saves;
+        self.record_repairs(&notes);
         Ok(())
+    }
+
+    /// Keep repair notes for the notice and the event; each also lands in the warnings.
+    fn record_repairs(&mut self, notes: &[nitro_xml::opc::opc::repair::RepairNote]) {
+        let before = self.shell.diagnostics.repairs.len();
+        self.shell.diagnostics.ingest_repairs(notes);
+        let fresh: Vec<_> = self.shell.diagnostics.repairs[before..].to_vec();
+        for item in fresh {
+            let message = format!("{}: {}", item.what, item.detail);
+            self.shell
+                .diagnostics
+                .ingest_warning("repaired", &message, Some(&item.part));
+            self.warnings
+                .push(Warning::new("repaired".into(), message, Some(item.part)));
+        }
+        if self.shell.diagnostics.repairs.len() > before {
+            // A later repair shows the notice again even after a dismissal.
+            self.shell.repair_dismissed = false;
+            self.shell.touch_chrome_rest();
+        }
+    }
+
+    /// Damage met after the open (a sheet scrolled into view, a slide visited). Scan the whole
+    /// package once so every damaged part is named and saving can rewrite them.
+    fn late_repairs(&mut self, mut notes: Vec<nitro_xml::opc::opc::repair::RepairNote>) {
+        use nitro_xml::opc::opc::repair;
+        if !self.repair_scanned {
+            self.repair_scanned = true;
+            match repair::repair_package(&self.bytes) {
+                Ok(Some(_)) => {
+                    self.repair_late = true;
+                    self.shell.diagnostics.repair_saves = true;
+                    notes.extend(repair::take_notes());
+                }
+                Ok(None) => notes.extend(repair::take_notes()),
+                Err(e) => notes.push(repair::RepairNote {
+                    code: "repaired",
+                    part: "package".into(),
+                    what: repair::What::Dropped,
+                    detail: format!("the file cannot be rewritten without the damaged content ({e}); it is saved as it was"),
+                }),
+            }
+        }
+        self.record_repairs(&notes);
     }
 
     /// Request cooperative cancel of an open. The flag is checked at part-read, inflate-chunk
@@ -1669,6 +1760,22 @@ impl Handle {
     /// Save the open document. Unedited documents return the original bytes (#68).
     #[wasm_bindgen(js_name = saveDocument)]
     pub fn save_document(&mut self) -> Result<Vec<u8>, JsValue> {
+        let saved = self.save_document_model()?;
+        if !self.repair_late {
+            return Ok(saved);
+        }
+        // Damage found after the open: the saved package must not carry it.
+        match nitro_xml::opc::opc::repair::repair_package(&saved) {
+            Ok(Some(fixed)) => Ok(fixed),
+            Ok(None) => Ok(saved),
+            Err(e) => Err(JsValue::from(OoxmlError::with_code(
+                "save_failed",
+                e.to_string(),
+            ))),
+        }
+    }
+
+    fn save_document_model(&mut self) -> Result<Vec<u8>, JsValue> {
         if self.xlsx.is_some() {
             let xlsx = self
                 .xlsx
@@ -1855,6 +1962,10 @@ impl Handle {
     /// Move structural-limit notes (open truncation, a stopped recalculation) into the
     /// diagnostics and warnings, each with `{code, part, limit, actual}`.
     fn drain_limit_notes(&mut self) {
+        let late = nitro_xml::opc::opc::repair::take_notes();
+        if !late.is_empty() {
+            self.late_repairs(late);
+        }
         for note in nitro_xml::opc::opc::limits::take_notes() {
             if self.shell.diagnostics.has_message(&note.message) {
                 continue;

@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: MIT
+/**
+ * Repair on open in Chromium (Office's "We found a problem with some content ... recover as much as we can").
+ * The damaged workbook is built here in memory (a real fixture with its sheet cut off mid-row) and served by a
+ * route. Checks: the yellow notice appears with its details, `nitro-repaired` fires once with the notes, the
+ * notice is dismissible and keyboard operable, and save then reopen is clean (no notice, no event, valid sheet).
+ * Waits on state only (a node-side poll, one animation frame at a time): never an async waitForFunction, no sleeps.
+ * Run: node tests/interaction/repair-on-open.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
+ * REPAIR_SHOTS=<dir> also writes DPR 1 screenshots of the notice there.
+ */
+import { readFileSync, mkdirSync } from 'node:fs';
+import { deflateRawSync, crc32 } from 'node:zlib';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { startServer } from './server.mjs';
+import { pollUntil, zipEntries } from './lib.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = join(HERE, '../../fixtures/generated/xlsx/cells_1k.xlsx');
+const DOCX = join(HERE, '../../fixtures/generated/docx/review_kinds.docx');
+const PPTX = join(HERE, '../../fixtures/generated/pptx/painter_placeholder.pptx');
+const SHEET = 'xl/worksheets/sheet1.xml';
+
+function zip(entries) {
+	const out = [];
+	const cd = [];
+	let off = 0;
+	for (const [name, data] of entries) {
+		const raw = Buffer.from(name);
+		const packed = deflateRawSync(data);
+		const h = Buffer.alloc(30);
+		h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(8, 8);
+		h.writeUInt32LE(crc32(data), 14); h.writeUInt32LE(packed.length, 18); h.writeUInt32LE(data.length, 22); h.writeUInt16LE(raw.length, 26);
+		out.push(h, raw, packed);
+		const c = Buffer.alloc(46);
+		c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(8, 10);
+		c.writeUInt32LE(crc32(data), 16); c.writeUInt32LE(packed.length, 20); c.writeUInt32LE(data.length, 24); c.writeUInt16LE(raw.length, 28); c.writeUInt32LE(off, 42);
+		cd.push(c, raw);
+		off += 30 + raw.length + packed.length;
+	}
+	const cdBuf = Buffer.concat(cd);
+	const e = Buffer.alloc(22);
+	e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(entries.length, 8); e.writeUInt16LE(entries.length, 10); e.writeUInt32LE(cdBuf.length, 12); e.writeUInt32LE(off, 16);
+	return Buffer.concat([...out, cdBuf, e]);
+}
+
+// The fixture with its only sheet cut off two thirds of the way through.
+const DAMAGED = (() => {
+	const z = zipEntries(readFileSync(FIXTURE));
+	const entries = Object.entries(z).map(([name, get]) => {
+		const data = get();
+		return [name, name === SHEET ? data.subarray(0, Math.floor((data.length * 2) / 3)) : data];
+	});
+	return zip(entries);
+})();
+const CLEAN = readFileSync(FIXTURE);
+/** A fixture with one part cut off two thirds of the way through. */
+const cutPart = (file, part) => {
+	const z = zipEntries(readFileSync(file));
+	return zip(Object.entries(z).map(([name, get]) => {
+		const data = get();
+		return [name, name === part ? data.subarray(0, Math.floor((data.length * 2) / 3)) : data];
+	}));
+};
+const DAMAGED_DOCX = cutPart(DOCX, 'word/document.xml');
+const DAMAGED_PPTX = cutPart(PPTX, 'ppt/slides/slide1.xml');
+
+const PAGE = `<!doctype html><meta charset="utf-8"><body style="margin:0">
+<nitro-xlsx readonly="false" style="height:480px"></nitro-xlsx>
+<nitro-docx readonly="false" style="height:480px;display:none"></nitro-docx>
+<nitro-pptx readonly="false" style="height:480px;display:none"></nitro-pptx>
+<script type="module">
+import { initCore, defineNitroXlsx, defineNitroDocx, defineNitroPptx } from './nitro-xml/loader/index.js';
+await initCore({ fontSource: false });
+defineNitroXlsx();
+defineNitroDocx();
+defineNitroPptx();
+window.__repaired = [];
+for (const tag of ['nitro-xlsx', 'nitro-docx', 'nitro-pptx']) {
+  document.querySelector(tag).addEventListener('nitro-repaired', (e) => window.__repaired.push(e.detail));
+}
+window.__load = async (url, tag = 'nitro-xlsx') => {
+  const el = document.querySelector(tag);
+  el.style.display = '';
+  const buf = await (await fetch(url)).arrayBuffer();
+  return el.loadBuffer(buf, 'x.' + tag.slice(6)).then(() => 'ok', (e) => 'rejected:' + (e && e.code));
+};
+window.__ready = true;
+</script>`;
+
+const FILES = { '/demo/damaged.xlsx': DAMAGED, '/demo/clean.xlsx': CLEAN, '/demo/damaged.docx': DAMAGED_DOCX, '/demo/damaged.pptx': DAMAGED_PPTX };
+
+const frame = (page) => page.evaluate(() => new Promise(requestAnimationFrame));
+const NOTICE = '[part~="repair-notice"]';
+/** Read the notice from the element's shadow tree: its text, whether it is shown, and the details state. */
+const readNotice = (page, tag = 'nitro-xlsx') =>
+	page.evaluate(([sel, tag]) => {
+		const find = (root) => {
+			const hit = root.querySelector(sel);
+			if (hit) return hit;
+			for (const e of root.querySelectorAll('*')) if (e.shadowRoot) { const h = find(e.shadowRoot); if (h) return h; }
+			return null;
+		};
+		const bar = find(document.querySelector(tag).shadowRoot);
+		if (!bar) return null;
+		const details = bar.querySelector('[data-a="repair-details"]');
+		const list = bar.querySelector('[part~="repair-details"]');
+		return {
+			text: bar.querySelector('.rm').textContent,
+			role: bar.getAttribute('role'),
+			shown: bar.getBoundingClientRect().height > 0,
+			expanded: details.getAttribute('aria-expanded'),
+			listShown: list.getBoundingClientRect().height > 0,
+			list: list.textContent,
+			yellow: getComputedStyle(bar).backgroundColor,
+		};
+	}, [NOTICE, tag]);
+
+async function untilNotice(page, label, ok = (n) => !!n, tag = 'nitro-xlsx') {
+	let v = await readNotice(page, tag);
+	for (let i = 0; i < 1500 && !ok(v); i++) {
+		await frame(page);
+		v = await readNotice(page, tag);
+	}
+	if (!ok(v)) throw new Error(`${label}: last seen ${JSON.stringify(v)}`);
+	return v;
+}
+const saveBytes = (page) => page.evaluate(async () => Array.from(await document.querySelector('nitro-xlsx').save()));
+const shot = async (page, name) => {
+	if (process.env.REPAIR_SHOTS) {
+		mkdirSync(process.env.REPAIR_SHOTS, { recursive: true });
+		await page.screenshot({ path: join(process.env.REPAIR_SHOTS, name), clip: { x: 0, y: 0, width: 1280, height: 280 } });
+	}
+};
+
+const CHECKS = [
+	{
+		id: 'repair.notice-shows-and-lists-what-was-repaired',
+		// Catches: a sheet cut off mid-row opening with no word to the user, or a notice that cannot say which part.
+		fn: async (page) => {
+			if ((await page.evaluate(() => window.__load('./damaged.xlsx'))) !== 'ok') return 'the damaged file did not open';
+			const n = await untilNotice(page, 'repair notice');
+			if (!n.shown) return 'notice is in the DOM but not visible';
+			if (n.text !== "This file was repaired. Some content couldn't be read.") return `notice text: ${n.text}`;
+			if (n.role !== 'status') return `notice role ${n.role}, want status`;
+			if (n.expanded !== 'false' || n.listShown) return 'details should start collapsed';
+			if (!/rgb\(255, 244, 206\)/.test(n.yellow)) return `notice is not the warning colour: ${n.yellow}`;
+			await shot(page, 'repair-notice.png');
+			// Keyboard: focus Details and press Enter.
+			await page.locator(`${NOTICE} [data-a="repair-details"]`).focus();
+			await page.keyboard.press('Enter');
+			const open = await untilNotice(page, 'details expanded', (v) => v && v.expanded === 'true' && v.listShown);
+			if (!/xl\/worksheets\/sheet1\.xml/.test(open.list) || !/truncated/.test(open.list)) return `details do not name the part: ${open.list}`;
+			await shot(page, 'repair-notice-details.png');
+			return null;
+		},
+	},
+	{
+		id: 'repair.event-fires-once-with-the-notes',
+		// Catches: no nitro-repaired event, one event per chrome refresh, or notes without part and what.
+		fn: async (page) => {
+			await page.evaluate(() => window.__load('./damaged.xlsx'));
+			await untilNotice(page, 'repair notice');
+			// Let several chrome refreshes pass (details toggles re-render the notice): still one event.
+			await page.locator(`${NOTICE} [data-a="repair-details"]`).click();
+			await untilNotice(page, 'details expanded', (v) => v && v.expanded === 'true');
+			for (let i = 0; i < 5; i++) await frame(page);
+			const events = await page.evaluate(() => window.__repaired);
+			if (events.length !== 1) return `${events.length} nitro-repaired events, want 1: ${JSON.stringify(events)}`;
+			const hit = events[0].notes.find((x) => x.part === 'xl/worksheets/sheet1.xml' && x.what === 'truncated');
+			if (!hit || !hit.detail) return `no truncated note for sheet1: ${JSON.stringify(events[0])}`;
+			return null;
+		},
+	},
+	{
+		id: 'repair.notice-is-dismissible',
+		// Catches: a notice that cannot be closed, or one that comes back on the next refresh.
+		fn: async (page) => {
+			await page.evaluate(() => window.__load('./damaged.xlsx'));
+			await untilNotice(page, 'repair notice');
+			await page.locator(`${NOTICE} [data-a="repair-dismiss"]`).click();
+			await untilNotice(page, 'notice dismissed', (v) => v === null);
+			// A zoom click refreshes the chrome: the dismissed notice must stay away.
+			await page.locator('[data-a="zoom-in"]').first().click();
+			for (let i = 0; i < 5; i++) await frame(page);
+			if (await readNotice(page)) return 'the dismissed notice came back';
+			return null;
+		},
+	},
+	{
+		id: 'repair.save-then-reopen-is-clean',
+		// Catches: save writing the damaged sheet back, the repaired file not counting as changed, or a second repair on reopen.
+		fn: async (page) => {
+			await page.evaluate(() => window.__load('./damaged.xlsx'));
+			await untilNotice(page, 'repair notice');
+			await pollUntil(page, () => document.querySelector('nitro-xlsx').dirty === true, null, (v) => v, { timeout: 15_000, label: 'repaired file is dirty' });
+			const bytes = Buffer.from(await saveBytes(page));
+			const sheet = zipEntries(bytes)[SHEET]?.().toString('utf8') ?? '';
+			if (!sheet.trimEnd().endsWith('</worksheet>')) return `the saved sheet is still cut off: ...${sheet.slice(-60)}`;
+			if (!/<c r="A1"/.test(sheet)) return 'the saved sheet lost its first cells';
+			// Reopen what was saved.
+			await page.evaluate(() => { window.__repaired.length = 0; });
+			await page.route('**/saved.xlsx', (r) => r.fulfill({ contentType: 'application/octet-stream', body: bytes }));
+			if ((await page.evaluate(() => window.__load('./saved.xlsx'))) !== 'ok') return 'the saved file did not reopen';
+			await pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-c'), null, (v) => v, { timeout: 15_000, label: 'grid painted' });
+			for (let i = 0; i < 5; i++) await frame(page);
+			if (await readNotice(page)) return 'the reopened file still shows the repair notice';
+			const again = await page.evaluate(() => window.__repaired.length);
+			if (again !== 0) return `reopen fired ${again} nitro-repaired events`;
+			if (await page.evaluate(() => document.querySelector('nitro-xlsx').dirty)) return 'the reopened file is dirty';
+			return null;
+		},
+	},
+	{
+		id: 'repair.docx-and-pptx-open-with-a-notice-and-the-event',
+		// Catches: a cut-off document body or slide refusing to open, or opening without a word to the user.
+		fn: async (page) => {
+			for (const [tag, url, part] of [
+				['nitro-docx', './damaged.docx', 'word/document.xml'],
+				['nitro-pptx', './damaged.pptx', 'ppt/slides/slide1.xml'],
+			]) {
+				await page.evaluate(() => { window.__repaired.length = 0; });
+				const r = await page.evaluate(([u, t]) => window.__load(u, t), [url, tag]);
+				if (r !== 'ok') return `${tag}: the damaged file did not open (${r})`;
+				const n = await untilNotice(page, `${tag} repair notice`, (v) => !!v, tag);
+				if (!n.shown || n.text !== "This file was repaired. Some content couldn't be read.") return `${tag}: notice ${JSON.stringify(n)}`;
+				const events = await page.evaluate(() => window.__repaired);
+				if (events.length !== 1 || !events[0].notes.some((x) => x.part === part && x.what === 'truncated')) return `${tag}: events ${JSON.stringify(events)}`;
+			}
+			return null;
+		},
+	},
+	{
+		id: 'repair.clean-file-shows-no-notice',
+		// Catches: false positives (a healthy file reported as repaired, or marked dirty).
+		fn: async (page) => {
+			await page.evaluate(() => window.__load('./clean.xlsx'));
+			await pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-c'), null, (v) => v, { timeout: 15_000, label: 'grid painted' });
+			for (let i = 0; i < 5; i++) await frame(page);
+			if (await readNotice(page)) return 'a healthy file shows the repair notice';
+			if ((await page.evaluate(() => window.__repaired.length)) !== 0) return 'a healthy file fired nitro-repaired';
+			if (await page.evaluate(() => document.querySelector('nitro-xlsx').dirty)) return 'a healthy file is dirty';
+			return null;
+		},
+	},
+];
+
+export async function runRepairOnOpenChecks(browserNames) {
+	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
+	const server = await startServer();
+	const rows = [];
+	try {
+		for (const name of browserNames) {
+			const browser = await pw[name].launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
+			try {
+				for (const c of CHECKS) {
+					const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+					const page = await context.newPage();
+					await page.route('**/repair.html', (r) => r.fulfill({ contentType: 'text/html', body: PAGE }));
+					for (const [path, body] of Object.entries(FILES)) await page.route(`**${path}`, (r) => r.fulfill({ contentType: 'application/octet-stream', body }));
+					let msg;
+					try {
+						await page.goto(`${server.url}/repair.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+						await pollUntil(page, () => window.__ready === true, null, (v) => v, { timeout: 30_000, label: 'page ready' });
+						msg = await c.fn(page);
+					} catch (e) {
+						msg = `error: ${String(e.message || e).split('\n')[0]}`;
+					}
+					rows.push({ case: `${c.id}@${name}`, ok: !msg, detail: msg || '' });
+					await context.close();
+				}
+			} finally {
+				await browser.close();
+			}
+		}
+	} finally {
+		server.close();
+	}
+	const bad = rows.filter((r) => !r.ok);
+	const summary = `repair on open: ${rows.length - bad.length}/${rows.length} ok` + bad.map((r) => `\n  FAIL ${r.case}: ${r.detail}`).join('');
+	return { ok: bad.length === 0, rows, summary };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+	const res = await runRepairOnOpenChecks((process.env.SELECTION_BROWSERS || 'chromium').split(','));
+	console.log(res.summary);
+	process.exit(res.ok ? 0 : 1);
+}

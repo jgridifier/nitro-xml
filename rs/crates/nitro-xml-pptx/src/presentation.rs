@@ -350,6 +350,9 @@ fn notes_tx_body_text(tx_body: &Element) -> String {
     chunks.join("").trim().to_owned()
 }
 
+/// What an unreadable slide is shown as: a slide with no shapes.
+const EMPTY_SLIDE: &str = "<p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sld>";
+
 fn missing_part(name: impl Into<String>) -> Error {
     OpcError::MissingPart { name: name.into() }
 }
@@ -677,10 +680,14 @@ impl<'a> Presentation<'a> {
     fn load_theme(&mut self) -> Result<Option<Theme>, Error> {
         let theme_path = self.resolve_primary_theme_path()?;
         if let Some(path) = theme_path {
-            let xml = self
-                .package
-                .take_text(&path)?
-                .ok_or_else(|| missing_part(&path))?;
+            let Some(xml) = self.package.take_text(&path)? else {
+                nitro_xml_opc::opc::repair::note(
+                    &path,
+                    nitro_xml_opc::opc::repair::What::Defaulted,
+                    "the theme could not be read; default colours and fonts were used",
+                );
+                return Ok(None);
+            };
             let doc = parse_xml_str(&xml)?;
             let theme = parse_theme_part(&doc.root);
             return Ok(Some(theme));
@@ -732,10 +739,14 @@ impl<'a> Presentation<'a> {
             .map(str::to_owned)
             .collect();
         for path in master_paths {
-            let xml = self
-                .package
-                .take_text(&path)?
-                .ok_or_else(|| missing_part(&path))?;
+            let Some(xml) = self.package.take_text(&path)? else {
+                nitro_xml_opc::opc::repair::note(
+                    &path,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    "the slide master could not be read; it and its layouts were dropped",
+                );
+                continue;
+            };
             let doc = parse_xml_str(&xml)?;
             self.master_xml.insert(path.clone(), doc.clone());
             let sld_master =
@@ -782,11 +793,16 @@ impl<'a> Presentation<'a> {
         &mut self,
         layout_path: &str,
     ) -> Result<Option<SlideMasterLayout>, Error> {
-        let xml = self
-            .package
-            .take_text(layout_path)?
-            .ok_or_else(|| missing_part(layout_path))?;
+        let Some(xml) = self.package.take_text(layout_path)? else {
+            nitro_xml_opc::opc::repair::note(
+                layout_path,
+                nitro_xml_opc::opc::repair::What::Dropped,
+                "the slide layout could not be read; slides that use it show no layout shapes",
+            );
+            return Ok(None);
+        };
         let doc = parse_xml_str(&xml)?;
+        nitro_xml_opc::opc::repair::note_invalid_enums(layout_path, &doc.root);
         self.layout_xml.insert(layout_path.to_owned(), doc.clone());
         let sld_layout =
             part_root(&doc.root, "sldLayout").ok_or_else(|| missing_part("p:sldLayout"))?;
@@ -923,7 +939,19 @@ impl<'a> Presentation<'a> {
                 if let Some(rid) = rel_id {
                     if let Some(target) = self.resolve_rel_target("ppt/presentation.xml", rid)? {
                         paths.push(target);
+                    } else {
+                        nitro_xml_opc::opc::repair::note(
+                            "ppt/presentation.xml",
+                            nitro_xml_opc::opc::repair::What::Dropped,
+                            format!("slide reference {rid} points at no slide part; the slide was dropped"),
+                        );
                     }
+                } else {
+                    nitro_xml_opc::opc::repair::note(
+                        "ppt/presentation.xml",
+                        nitro_xml_opc::opc::repair::What::Dropped,
+                        "a slide reference has no relationship id; the slide was dropped",
+                    );
                 }
             }
         }
@@ -932,11 +960,19 @@ impl<'a> Presentation<'a> {
 
     fn parse_slide_index(&mut self, index: usize) -> Result<(), Error> {
         let path = self.slide_paths[index].clone();
-        let raw = self
-            .package
-            .take_text(&path)?
-            .ok_or_else(|| missing_part(&path))?;
+        let raw = match self.package.take_text(&path)? {
+            Some(raw) => raw,
+            None => {
+                nitro_xml_opc::opc::repair::note(
+                    &path,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    "the slide could not be read; it is shown empty",
+                );
+                EMPTY_SLIDE.to_owned()
+            }
+        };
         let doc = parse_xml_str(&raw)?;
+        nitro_xml_opc::opc::repair::note_invalid_enums(&path, &doc.root);
         let sld = part_root(&doc.root, "sld").ok_or_else(|| missing_part("p:sld"))?;
         let show_master_shapes = attr(sld, "showMasterSp").map(parse_bool_attr_val);
         let layout_path = self.find_layout_for_slide(&path)?;
@@ -1159,9 +1195,14 @@ impl<'a> Presentation<'a> {
         self.part_xml_by_rel(owner_part, r_id)
     }
 
+    /// The target of a relationship, or `None` with a note when it could not be resolved.
+    fn rel_target_noted(&mut self, owner: &str, rel_id: &str) -> Option<String> {
+        nitro_xml_opc::opc::repair::ok_or_note(owner, self.resolve_rel_target(owner, rel_id))
+    }
+
     fn part_xml_by_rel(&mut self, owner: &str, r_id: &str) -> Option<String> {
-        let path = self.resolve_rel_target(owner, r_id).ok().flatten()?;
-        self.package.take_text(&path).ok().flatten()
+        let path = self.rel_target_noted(owner, r_id)?;
+        nitro_xml_opc::opc::repair::ok_or_note(&path, self.package.take_text(&path))
     }
 
     /// Cached `dsp:drawing` for a diagram data relationship.
@@ -1171,7 +1212,7 @@ impl<'a> Presentation<'a> {
     /// owner lists several drawings, the target that shares the data part's
     /// stem (`data1` → `drawing1`) wins; otherwise the first drawing rel.
     fn smartart_drawing(&mut self, owner: &str, dm_r_id: &str) -> (Option<String>, Option<String>) {
-        let Some(data_path) = self.resolve_rel_target(owner, dm_r_id).ok().flatten() else {
+        let Some(data_path) = self.rel_target_noted(owner, dm_r_id) else {
             return (None, None);
         };
         if let Some(found) = self.diagram_drawing_on(&data_path, None) {
@@ -1204,7 +1245,7 @@ impl<'a> Presentation<'a> {
             .find(|r| prefer_stem.is_some_and(|stem| diagram_file_stem(&r.target) == Some(stem)))
             .unwrap_or(&rels[0]);
         let path = self.package.target(part, chosen)?;
-        let xml = self.package.take_text(&path).ok().flatten();
+        let xml = nitro_xml_opc::opc::repair::ok_or_note(&path, self.package.take_text(&path));
         Some((Some(path), xml))
     }
 
@@ -1285,15 +1326,57 @@ impl<'a> Presentation<'a> {
         }
     }
 
+    /// The bytes behind a relationship, or `None` with a repair note saying why not.
+    fn rel_bytes(&mut self, owner: &str, rel_id: &str, what: &str) -> Option<(String, Vec<u8>)> {
+        let path = match self.resolve_rel_target(owner, rel_id) {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                nitro_xml_opc::opc::repair::note(
+                    owner,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    format!("the {what} relationship {rel_id} has no target part; it is not shown"),
+                );
+                return None;
+            }
+            Err(e) => {
+                nitro_xml_opc::opc::repair::note(
+                    owner,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    format!(
+                        "the {what} relationship {rel_id} could not be read ({e}); it is not shown"
+                    ),
+                );
+                return None;
+            }
+        };
+        match self.package.read(&path) {
+            Ok(Some(bytes)) => Some((path, bytes)),
+            Ok(None) => {
+                nitro_xml_opc::opc::repair::note(
+                    owner,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    format!("the {what} {path} is missing; it is not shown"),
+                );
+                None
+            }
+            Err(e) => {
+                nitro_xml_opc::opc::repair::note(
+                    owner,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    format!("the {what} {path} could not be read ({e}); it is not shown"),
+                );
+                None
+            }
+        }
+    }
+
     fn media_data_url_for_rel(&mut self, owner: &str, rel_id: &str) -> Option<String> {
-        let path = self.resolve_rel_target(owner, rel_id).ok().flatten()?;
-        let bytes = self.package.read(&path).ok().flatten()?;
+        let (path, bytes) = self.rel_bytes(owner, rel_id, "media")?;
         media_data_url(&bytes, &path)
     }
 
     fn image_data_url_for_rel(&mut self, owner: &str, rel_id: &str) -> Option<String> {
-        let path = self.resolve_rel_target(owner, rel_id).ok().flatten()?;
-        let bytes = self.package.read(&path).ok().flatten()?;
+        let (path, bytes) = self.rel_bytes(owner, rel_id, "picture")?;
         if let Some(url) = image_data_url(&bytes, &path) {
             return Some(url);
         }
@@ -1302,7 +1385,9 @@ impl<'a> Presentation<'a> {
             let base = path.rsplit_once('.').map(|(b, _)| b).unwrap_or(&path);
             for alt in ["png", "jpg", "jpeg", "gif"] {
                 let alt_path = format!("{base}.{alt}");
-                if let Some(alt_bytes) = self.package.read(&alt_path).ok().flatten() {
+                if let Some(alt_bytes) =
+                    nitro_xml_opc::opc::repair::ok_or_note(&alt_path, self.package.read(&alt_path))
+                {
                     if let Some(url) = image_data_url(&alt_bytes, &alt_path) {
                         return Some(url);
                     }
@@ -1350,7 +1435,7 @@ impl<'a> Presentation<'a> {
         for el in elements.iter_mut() {
             if el.chart_xml.is_none() {
                 if let Some(rid) = el.chart_r_id.clone() {
-                    if let Some(path) = self.resolve_rel_target(owner, &rid).ok().flatten() {
+                    if let Some(path) = self.rel_target_noted(owner, &rid) {
                         el.chart_part_path = Some(path);
                     }
                     el.chart_xml = self.chart_part_xml(owner, &rid);

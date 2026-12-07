@@ -12,8 +12,21 @@ pub struct DiagnosticItem {
     pub actual: Option<u64>,
 }
 
+/// One repair made while opening (`{part, what, detail}`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepairItem {
+    pub part: String,
+    /// `dropped`, `defaulted` or `truncated`.
+    pub what: String,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct DiagnosticsState {
+    /// Repairs for the notice bar and the `nitro-repaired` event.
+    pub repairs: Vec<RepairItem>,
+    /// Saving writes different bytes than were opened (the repaired package).
+    pub repair_saves: bool,
     pub parse_ms: f64,
     pub paint_ms: f64,
     pub warnings: Vec<DiagnosticItem>,
@@ -22,6 +35,29 @@ pub struct DiagnosticsState {
 }
 
 impl DiagnosticsState {
+    /// Add repair notes; returns whether any were new.
+    pub fn ingest_repairs(&mut self, notes: &[nitro_xml::opc::opc::repair::RepairNote]) -> bool {
+        let mut added = false;
+        for n in notes {
+            let item = RepairItem {
+                part: n.part.clone(),
+                what: n.what.as_str().to_owned(),
+                detail: n.detail.clone(),
+            };
+            // One truncation per part: the stream check and the package scan both see a cut-off part.
+            let again = item.what == "truncated"
+                && self
+                    .repairs
+                    .iter()
+                    .any(|r| r.part == item.part && r.what == item.what);
+            if !again && !self.repairs.contains(&item) {
+                self.repairs.push(item);
+                added = true;
+            }
+        }
+        added
+    }
+
     pub fn clear_runtime(&mut self) {
         self.warnings.clear();
         self.font_substitutions.clear();
@@ -86,6 +122,7 @@ impl DiagnosticsState {
             "warnings": self.warnings.iter().map(map_item).collect::<Vec<_>>(),
             "fontSubstitutions": self.font_substitutions.iter().map(map_item).collect::<Vec<_>>(),
             "unsupported": self.unsupported.iter().map(map_item).collect::<Vec<_>>(),
+            "repairs": self.repairs.iter().map(|r| json!({"part": r.part, "what": r.what, "detail": r.detail})).collect::<Vec<_>>(),
         })
     }
 }

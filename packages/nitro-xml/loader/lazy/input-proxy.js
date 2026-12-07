@@ -420,6 +420,9 @@ export function attach(el) {
     const s = el._nxSelectionArg && el._nxSelectionArg();
     const r = await el.shellAction("docx-paste", JSON.stringify({ text, sel: (s && s.selection) || null }));
     if (el._ch) applyChromePatch(el._ch, r);
+    // Word maps VT to a line break and FF to a page break; other control characters are dropped, and said so.
+    const n = (r && r.removedControlChars) || 0;
+    if (n > 0) el.dispatchEvent(new CustomEvent("warning", { detail: { code: "paste_control_chars_removed", removedControlChars: n, message: `${n} control character(s) were removed from the pasted text` }, bubbles: true, composed: true }));
     if (el._nxAfterPaste) el._nxAfterPaste(r && r.k);
     el._tick();
   };

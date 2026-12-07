@@ -2664,6 +2664,8 @@ impl Handle {
 
     /// Paste plain text over the selection (or at the caret) as one undo step and one repaint.
     /// arg: JSON `{"text": "...", "sel": "bid1:shown1:total1:bid2:shown2:total2" | null}`.
+    /// A vertical tab pastes as a line break and a form feed as a page break; other control
+    /// characters are removed and counted in the reply's `removedControlChars`.
     fn docx_paste_op(&mut self, arg: &str) -> Result<String, JsValue> {
         if self.editor.read_only() {
             return Ok("{}".into());
@@ -2692,7 +2694,7 @@ impl Handle {
         };
         docx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-        let k = docx.paste_text(sel, text).map_err(docx_edit_error)?;
+        let (k, removed) = docx.paste_text(sel, text).map_err(docx_edit_error)?;
         self.refresh_office_view()?;
         self.sync_office_tabs();
         process_frame(self);
@@ -2702,6 +2704,9 @@ impl Handle {
             .unwrap_or_else(|_| serde_json::json!({}));
         if let (Some(k_val), Some(obj)) = (k, payload.as_object_mut()) {
             obj.insert("k".into(), k_val);
+        }
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("removedControlChars".into(), removed.into());
         }
         Ok(payload.to_string())
     }

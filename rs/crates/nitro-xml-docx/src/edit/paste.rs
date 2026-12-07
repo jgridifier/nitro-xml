@@ -7,7 +7,9 @@ use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditE
 use serde_json::Value;
 
 use super::host::{CellPath, DocxHost};
-use super::text::{delete_text, insert_text, join_paragraph, split_paragraph_runs};
+use super::text::{
+    delete_text, insert_break_run, insert_text, join_paragraph, split_paragraph_runs,
+};
 
 /// Refusal codes of the paste command (`code: message` in the error text).
 pub const PASTE_REFUSAL_CODES: &[&str] = &["paste_bad_argument", "paste_bad_range"];
@@ -15,25 +17,85 @@ pub const PASTE_REFUSAL_CODES: &[&str] = &["paste_bad_argument", "paste_bad_rang
 /// Largest paste the command accepts, in bytes of UTF-8.
 pub const PASTE_MAX_BYTES: usize = 8 << 20;
 
-/// Pasted text as paragraph lines: CRLF and CR become line breaks, tabs stay, and control
-/// characters XML cannot carry are dropped. Refuses an empty or oversized paste.
-pub fn paste_lines(text: &str) -> Result<Vec<String>, EditError> {
+/// Word's clipboard marks inside pasted text: a vertical tab is a manual line break and a form
+/// feed is a page break. They stay in [`PastedText::lines`] as these characters.
+pub const LINE_BREAK: char = '\u{B}';
+pub const PAGE_BREAK: char = '\u{C}';
+
+/// Pasted text split into paragraph lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastedText {
+    /// One entry per paragraph; may hold [`LINE_BREAK`] and [`PAGE_BREAK`].
+    pub lines: Vec<String>,
+    /// Control characters XML cannot carry that were removed (Word drops them too). Reported to
+    /// the caller as `removedControlChars`; the loader raises a `warning` event when it is not 0.
+    pub removed: usize,
+}
+
+impl PastedText {
+    /// Bytes of paragraph text the last line adds (page breaks hold no text).
+    pub fn tail_len(&self) -> usize {
+        self.lines.last().map_or(0, |l| {
+            l.chars()
+                .filter(|c| *c != PAGE_BREAK)
+                .map(char::len_utf8)
+                .sum()
+        })
+    }
+}
+
+/// Pasted text as paragraph lines: CRLF and CR become line breaks, tabs stay, a vertical tab
+/// becomes a manual line break and a form feed a page break (Word's conventions). Other control
+/// characters are removed and counted. Refuses an empty or oversized paste.
+pub fn paste_lines(text: &str) -> Result<PastedText, EditError> {
     if text.len() > PASTE_MAX_BYTES {
         return Err(EditError::refused(
             "paste_bad_argument",
             format!("text is larger than {PASTE_MAX_BYTES} bytes"),
         ));
     }
+    let mut removed = 0;
     let clean: String = text
         .replace("\r\n", "\n")
         .replace('\r', "\n")
         .chars()
-        .filter(|c| *c == '\n' || *c == '\t' || !c.is_control())
+        .filter(|c| {
+            let keep = matches!(*c, '\n' | '\t' | LINE_BREAK | PAGE_BREAK) || !c.is_control();
+            removed += usize::from(!keep);
+            keep
+        })
         .collect();
     if clean.is_empty() {
-        return Err(EditError::refused("paste_bad_argument", "nothing to paste"));
+        return Err(EditError::refused(
+            "paste_bad_argument",
+            format!("nothing to paste ({removed} control characters removed)"),
+        ));
     }
-    Ok(clean.split('\n').map(str::to_owned).collect())
+    Ok(PastedText {
+        lines: clean.split('\n').map(str::to_owned).collect(),
+        removed,
+    })
+}
+
+/// Insert one pasted line at `(bi, off)`, returning the offset after it. Text goes in first, then
+/// page breaks are placed back to front at their text offsets so each lands after the text before it.
+fn insert_line(host: &mut DocxHost, bi: usize, off: usize, line: &str) -> Result<usize, EditError> {
+    let mut text = String::new();
+    let mut breaks = Vec::new();
+    for c in line.chars() {
+        match c {
+            PAGE_BREAK => breaks.push(text.len()),
+            LINE_BREAK => text.push('\n'),
+            c => text.push(c),
+        }
+    }
+    if !text.is_empty() {
+        insert_text(host, bi, off, &text)?;
+    }
+    for at in breaks.into_iter().rev() {
+        insert_break_run(host, bi, off + at, "page")?;
+    }
+    Ok(off + text.len())
 }
 
 fn bad_range(msg: &str) -> EditError {
@@ -139,7 +201,7 @@ pub fn paste_text(
     to: Option<(usize, usize)>,
     text: &str,
 ) -> Result<(), EditError> {
-    let lines = paste_lines(text)?;
+    let lines = paste_lines(text)?.lines;
     let (from, to) = match to {
         Some(t) if t < from => (t, Some(from)),
         Some(t) if t == from => (from, None),
@@ -155,12 +217,15 @@ pub fn paste_text(
         }
     }
     let n = lines.len() - 1;
-    let (mut bi, mut off) = from;
+    // Tracked, Word shows the struck selection first and the insertion after it: the text goes in
+    // at the end of the selection, which the deletion (before it in the document) cannot move.
+    let tracked_range = host.tracking.is_some() && to.is_some();
+    let (mut bi, mut off) = match to {
+        Some(t) if tracked_range => t,
+        _ => from,
+    };
     for (i, line) in lines.iter().enumerate() {
-        if !line.is_empty() {
-            insert_text(host, bi, off, line)?;
-            off += line.len();
-        }
+        off = insert_line(host, bi, off, line)?;
         if i < n {
             split_paragraph_runs(host, bi, off)?;
             bi = paragraph_after(host, bi, 1)?;
@@ -170,6 +235,9 @@ pub fn paste_text(
     let Some((tb, to_off)) = to else {
         return Ok(());
     };
+    if tracked_range {
+        return delete_range(host, from, (tb, to_off));
+    }
     // Where the old selection end moved to: the tail of the first paragraph now sits in the last
     // pasted paragraph, so an end in the first paragraph shifts by the paste's shape.
     let end_off = if tb == from.0 {

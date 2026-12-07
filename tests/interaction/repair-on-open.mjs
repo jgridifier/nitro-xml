@@ -162,14 +162,6 @@ async function dirtyAfter(page, act, tag = 'nitro-xlsx') {
 	await pollUntil(page, (t) => document.querySelector(t).dirty === true, tag, (v) => v, { timeout: 15_000, label: `${tag}: repaired file starts dirty` });
 	await page.evaluate(async (t) => { await document.querySelector(t).save(); }, tag);
 	await pollUntil(page, (t) => document.querySelector(t).dirty === false, tag, (v) => v, { timeout: 15_000, label: `${tag}: clean after save` });
-	// The editor chrome swaps in a round trip after open and would take a click that lands before it: let the DOM settle.
-	let last = -1;
-	for (let still = 0; still < 10; ) {
-		await frame(page);
-		const n = await page.evaluate((t) => document.querySelector(t).shadowRoot.innerHTML.length, tag);
-		still = n === last ? still + 1 : 0;
-		last = n;
-	}
 	await act();
 	const asked = await trackerAsks(page);
 	await page.evaluate((t) => document.querySelector(t).dispatchEvent(new Event('pointerup', { bubbles: true })), tag);

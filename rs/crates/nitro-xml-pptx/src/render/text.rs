@@ -660,8 +660,10 @@ pub fn paint_text_body<I: StringIntern>(
         set_style(ctx, block, "word-break", "normal");
     }
     if paint.layout.is_some() {
-        // Upstream text bodies use content-box (default): `width: 100%` is the
-        // text column inside `a:bodyPr` insets, not including padding.
+        // PowerPoint lays the text out in the shape box minus the `a:bodyPr` insets, so the
+        // inset padding sits inside `width/height: 100%` (border-box); content-box made the
+        // text box wider and taller than its shape and wrapped at the full shape width.
+        set_style(ctx, block, "box-sizing", "border-box");
         set_style(ctx, block, "width", "100%");
         set_style(ctx, block, "height", "100%");
         if paint.layout.is_some_and(|l| l.column_count > 1) {
@@ -2651,8 +2653,8 @@ mod tests {
     }
 
     #[test]
-    fn text_body_layout_omits_border_box_sizing() {
-        // Catches: border-box on `.pptxv-text` shrinking the wrap column inside default body insets.
+    fn text_body_layout_uses_border_box_sizing() {
+        // Catches: `.pptxv-text` as content-box, so width/height 100% plus the bodyPr insets overflow the shape.
         use crate::text_layout::{TextAlignCss, TextBodyLayout, TextBodyVAlign};
         let layout = TextBodyLayout {
             v_align: TextBodyVAlign::Top,
@@ -2685,8 +2687,8 @@ mod tests {
             compat_line_spacing: false,
         });
         assert!(
-            !intern.0.iter().any(|s| s == "border-box"),
-            "text body must use content-box like upstream, got {:?}",
+            intern.0.iter().any(|s| s == "border-box"),
+            "text body must be border-box so insets stay inside the shape, got {:?}",
             intern.0
         );
     }

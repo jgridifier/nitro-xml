@@ -10,6 +10,7 @@
  * Border: Outline + thick + red on a 3x3 block is in the saved styles, one Undo removes it, Inside is disabled for one cell,
  * a diagonal toggles and saves, and a block opens showing an edge set only when every cell has it. Protection: unchecking
  * Locked saves `locked="0"`, a mixed selection shows an indeterminate box that OK leaves alone.
+ * Special › Phone Number paints and saves its code and reopens on Special with the type selected (#1059).
  * Merging cells that hold values asks first (#1131): Merge & Center and the dialog's Merge cells checkbox show Excel's
  * OK / Cancel warning, Cancel changes nothing (the dialog stays open with its fields), OK merges as ONE undo.
  * Real keyboard and mouse against the xlsx demo (Chromium by default). Waits on state only: nothing here sleeps.
@@ -177,6 +178,31 @@ const CHECKS = [
 			const category = await again.getByTestId('fmt-category').evaluate((s) => s.options[s.selectedIndex].textContent);
 			const decimals = await again.getByTestId('fmt-decimals').inputValue();
 			if (category !== 'Percentage' || decimals !== '1') return `reopened dialog shows ${category} with ${decimals} decimals`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.format-cells-special-phone-number',
+		// Catches: the Special category missing from the dialog, Phone Number painting a 7-digit value with the
+		// area-code section (or the reverse), the saved file lacking the code, or the dialog reopening on Custom.
+		fn: async (page) => {
+			await edit(page, { command: 'setCellInput', sheet: 0, row: 4, col: 14, text: '5551234' });
+			await selectCell(page);
+			await openDialog(page);
+			const names = await page.getByTestId('fmt-category').evaluate((s) => [...s.options].map((o) => o.textContent));
+			if (names.join() !== 'General,Number,Currency,Accounting,Date,Time,Percentage,Fraction,Scientific,Text,Special,Custom') return `categories are ${names.join()}`;
+			await page.getByTestId('fmt-category').selectOption({ label: 'Special' });
+			await step('Phone Number type listed', page.getByTestId('fmt-types').locator('option', { hasText: /^555-1234$/ }).waitFor({ state: 'attached', timeout: TIMEOUT }));
+			await page.getByTestId('fmt-types').selectOption({ index: 2 });
+			await waitSample(page, '555-1234');
+			await press(page, 'ok');
+			await waitClosed(page);
+			await waitPainted(page, '555-1234');
+			if (!(await stylesOf(page)).replace(/&lt;/g, '<').includes('formatCode="[<=9999999]###-####;(###) ###-####"')) return 'the saved styles.xml has no Phone Number format';
+			await openDialog(page);
+			const shown = await page.getByTestId('fmt-category').evaluate((s) => s.options[s.selectedIndex].textContent);
+			const type = await page.getByTestId('fmt-types').evaluate((s) => s.selectedIndex);
+			if (shown !== 'Special' || type !== 2) return `reopened dialog shows ${shown} type ${type}`;
 			return null;
 		},
 	},

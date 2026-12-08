@@ -5,7 +5,7 @@
 //! The codes are the ones Excel itself writes (en-US), so the built-in ids (5 to 8, 37 to 44 ...) are reused by the
 //! styles writer and every other code gets the next free id of `numFmts`.
 
-/// A Number tab category (Special is not offered yet).
+/// A Number tab category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Category {
     General,
@@ -18,11 +18,12 @@ pub enum Category {
     Fraction,
     Scientific,
     Text,
+    Special,
     Custom,
 }
 
 impl Category {
-    pub const ALL: [Category; 11] = [
+    pub const ALL: [Category; 12] = [
         Category::General,
         Category::Number,
         Category::Currency,
@@ -33,6 +34,7 @@ impl Category {
         Category::Fraction,
         Category::Scientific,
         Category::Text,
+        Category::Special,
         Category::Custom,
     ];
 
@@ -48,6 +50,7 @@ impl Category {
             Category::Fraction => "Fraction",
             Category::Scientific => "Scientific",
             Category::Text => "Text",
+            Category::Special => "Special",
             Category::Custom => "Custom",
         }
     }
@@ -62,6 +65,7 @@ impl Category {
             Category::Date => DATE_TYPES,
             Category::Time => TIME_TYPES,
             Category::Fraction => FRACTION_TYPES,
+            Category::Special => SPECIAL_TYPES,
             _ => &[],
         }
     }
@@ -90,6 +94,13 @@ const TIME_TYPES: &[&str] = &[
     "[h]:mm:ss",
     "mm:ss",
     "mm:ss.0",
+];
+/// Excel's en-US Special types: Zip Code, Zip Code + 4, Phone Number, Social Security Number.
+const SPECIAL_TYPES: &[&str] = &[
+    "00000",
+    "00000-0000",
+    "[<=9999999]###-####;(###) ###-####",
+    "000-00-0000",
 ];
 const FRACTION_TYPES: &[&str] = &[
     "# ?/?",
@@ -177,7 +188,7 @@ impl Choice {
             Category::Custom => self.custom.clone(),
             Category::Percentage => format!("0{places}%"),
             Category::Scientific => format!("0{places}E+00"),
-            Category::Date | Category::Time | Category::Fraction => self
+            Category::Date | Category::Time | Category::Fraction | Category::Special => self
                 .category
                 .types()
                 .get(self.kind)
@@ -456,6 +467,40 @@ mod tests {
         );
         for (_, code) in BUILTIN_NUMBER_FORMATS {
             validate(code).unwrap_or_else(|e| panic!("{code}: {e}"));
+        }
+    }
+
+    #[test]
+    fn special_types_format_as_excel_does_and_reopen_on_special() {
+        // Catches: the Phone Number condition `[<=9999999]` picking the wrong section (a 10-digit number shown as
+        // seven digits, or a 7-digit one with an area code), or a Special code reopening as Custom.
+        use crate::numfmt::{format_value, CellValue, FormatOptions};
+        let fmt = |n: f64, code: &str| {
+            format_value(
+                &CellValue::Number(n),
+                code,
+                &FormatOptions {
+                    date1904: false,
+                    width: None,
+                    measure: None,
+                },
+            )
+            .text
+        };
+        let cases = [
+            (12345.0, "12345"),
+            (123456789.0, "12345-6789"),
+            (5551234.0, "555-1234"),
+            (2125551234.0, "(212) 555-1234"),
+            (123456789.0, "123-45-6789"),
+        ];
+        for (kind, (n, want)) in [0, 1, 2, 2, 3].into_iter().zip(cases) {
+            let mut c = Choice::new(Category::Special);
+            c.kind = kind;
+            let code = c.code().unwrap();
+            assert_eq!(fmt(n, &code), want, "{code}");
+            let back = classify(&code);
+            assert_eq!((back.category, back.kind), (Category::Special, kind));
         }
     }
 

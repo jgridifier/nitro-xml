@@ -77,7 +77,7 @@ function dialog(modal, ask, num, model, firstError) {
   let cur = num.info;
   const first = cur;
   let seq = 0;
-  const category = el("select", { size: 11, testid: "fmt-category" });
+  const category = el("select", { size: 12, testid: "fmt-category" });
   category.setAttribute("aria-label", "Category");
   category.dataset.autofocus = "";
   const sample = el("div", { className: "nx-fc-sample", testid: "fmt-sample" });

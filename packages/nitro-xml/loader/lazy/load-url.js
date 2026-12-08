@@ -213,6 +213,8 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
     const fl = el.limits ? [...(el.fonts ?? _fd.f ?? []), { limits: el.limits }] : el.fonts;
     const d = new WD({ canvas: el._c, root: el._r, name: n, fonts: fl });
     d.onError = (e) => { if (d === el._d) el._fail(e); };
+    // A resource that cannot be prepared (a metafile image) is reported, but the document stays open.
+    d.onAssetError = (e) => { if (d === el._d) el._emitError(e); };
     resetRepairState(el);
     // Track Changes belongs to each document: it starts from the file's own setting unless the host set one (#1073).
     if (!el._tcHost) el._tc = undefined;

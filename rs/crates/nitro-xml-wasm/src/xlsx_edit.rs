@@ -80,6 +80,15 @@ impl XlsxState {
         Some(self.validation_op_inner(op, arg))
     }
 
+    /// The Format Cells dialog's question (`format-cells`): the active cell's format, or the code, verdict and
+    /// sample of a changed choice. A read: no undo step.
+    pub fn number_dialog(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
+        self.ensure_edit(bytes)?;
+        let target = self.selection_target();
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        nitro_xml_xlsx::editor::number_dialog(edit.host(), &target, arg)
+    }
+
     /// Manage Rules list (`host-cf-rules`). The arg names what to list: `{"scope":"selection"}` (rules
     /// touching the selection), `{"scope":"sheet"}` (every rule of the active sheet) or an explicit
     /// `{"sheet": n, "range"?: "A1:B2"}`. A read: it opens the edit session but changes nothing and
@@ -114,6 +123,43 @@ impl XlsxState {
             .map_err(|e| e.to_string())?;
         out["selection"] = target.range.into();
         out["activeSheet"] = target.sheet.into();
+        Ok(out)
+    }
+
+    /// The data validation of a cell, for the Data Validation dialog (`host-dv-get`). The arg is
+    /// `{"sheet"?: n, "row"?: r, "col"?: c}` with all three or none (none = the active cell). A read: it opens
+    /// the edit session but changes nothing and adds no undo step. The answer is `{"rule": null | {...}}` plus
+    /// `sheet`, `row`, `col`, and `selection` (the selected range).
+    pub fn dv_get(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
+        let spec: serde_json::Value = if arg.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(arg).map_err(|e| format!("bad host-dv-get argument: {e}"))?
+        };
+        let target = self.selection_target();
+        let num = |key: &str| -> Result<Option<u32>, String> {
+            match spec.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .map(Some)
+                    .ok_or_else(|| format!("`{key}` must be a non-negative integer")),
+            }
+        };
+        let (sheet, row, col) = match (num("sheet")?, num("row")?, num("col")?) {
+            (None, None, None) => (target.sheet, target.row, target.col),
+            (Some(s), Some(r), Some(c)) => (s, r, c),
+            _ => return Err("host-dv-get needs `sheet`, `row` and `col` together, or none".into()),
+        };
+        self.ensure_edit(bytes)?;
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        let mut out = nitro_xml_xlsx::edit::dv::get_json(edit.host(), sheet, row, col)
+            .map_err(|e| e.to_string())?;
+        out["sheet"] = sheet.into();
+        out["row"] = row.into();
+        out["col"] = col.into();
+        out["selection"] = target.range.into();
         Ok(out)
     }
 

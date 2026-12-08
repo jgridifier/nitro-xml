@@ -44,6 +44,7 @@ mod svg_text_metrics;
 mod svg_title_text;
 mod svg_util;
 pub mod theme_palette;
+mod undrawn_plot;
 mod wrap_styled_runs;
 
 pub use chart_picture_fill::chart_blip_rel_ids;
@@ -52,3 +53,4 @@ pub use render_space::{
     DRAWN_CHART_TYPES,
 };
 pub use svg_text_metrics::ChartSvgMeasureOptions;
+pub use undrawn_plot::{note_undrawn_plot, undrawn_plot_message};

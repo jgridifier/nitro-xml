@@ -202,6 +202,7 @@ pub fn command_icon(command: &str) -> Option<&'static str> {
         "data.filter" | "data.filter-cell-value" | "data.filter-clear" | "data.filter-reapply" => {
             icon_path("filter")
         }
+        "data.validation" => icon_path("validation"),
         "home.find" | "home.replace" | "home.go-to" => icon_path("find"),
         "home.go-to-special" => icon_path("goTo"),
         "home.select-comments" => icon_path("comment"),

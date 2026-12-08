@@ -10,6 +10,7 @@ mod content_types;
 mod error;
 mod format;
 pub mod limits;
+pub mod notices;
 mod package;
 pub mod rel_types;
 mod relationships;

@@ -84,6 +84,7 @@ pub fn paint<I: StringIntern>(
     style(buf, intern, obj, "height", "100%");
     match sheet.drawings.first() {
         Some(DrawingObject::Chart {
+            part_name,
             chart_xml,
             name,
             axis_font_size_pt,
@@ -105,7 +106,7 @@ pub fn paint<I: StringIntern>(
                 measures,
                 workbook,
                 0,
-                chart_xml,
+                (part_name, chart_xml),
                 (viewport.width, viewport.height),
                 (
                     *axis_font_size_pt,

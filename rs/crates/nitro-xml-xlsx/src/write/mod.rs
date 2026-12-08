@@ -334,6 +334,10 @@ pub fn save_xlsx_with_options(
                     .get(&host.sheets[index].sheet_id)
                     .map_or(&[], Vec::as_slice),
                 cf_first_dxf: cf_first_dxf[index],
+                validations: host
+                    .dv_authored
+                    .contains(&host.sheets[index].sheet_id)
+                    .then_some(host.sheets[index].data_validations.as_slice()),
                 renames: &host.sheet_renames,
                 tab_color: host
                     .tab_color_edits

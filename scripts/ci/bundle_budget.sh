@@ -16,6 +16,17 @@ ROOT=$PWD
 
 BUDGETS="$ROOT/perf/budgets.json"
 LOADER_DIR="$ROOT/packages/nitro-xml/loader"
+
+# No swallowed errors (#1064, #1065): these files report a failure through the element's error path.
+# A rejection discarded with `.catch(() => {})` / `() => null` / `() => undefined`, or an empty `catch {}`, fails the gate.
+NO_SWALLOW_FILES="lazy/states.js lazy/view/states.js lazy/docx-caret.js lazy/ext-sync.js lazy/paint-frame.js lazy/worker-host-tick.js lazy/tick-report.js lazy/clipboard-copy.js lazy/xlsx-selection.js"
+NO_SWALLOW_RE='\.catch\(\s*\(\s*\w*\s*\)\s*=>\s*(\{\s*\}|null|undefined)\s*\)|catch\s*(\(\s*\w*\s*\))?\s*\{\s*\}'
+for f in $NO_SWALLOW_FILES; do
+  if grep -nE "$NO_SWALLOW_RE" "$LOADER_DIR/$f"; then
+    echo "bundle-budget: swallowed error in loader/$f (report it through el._emitError / doc.onError)" >&2
+    exit 1
+  fi
+done
 GLUE="$ROOT/packages/nitro-xml/pkg/nitro_xml_wasm.js"
 
 if [ ! -f "$BUDGETS" ]; then

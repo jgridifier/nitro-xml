@@ -545,7 +545,11 @@ impl PrintSession {
             return false;
         }
         !*self.totals_in_chrome.get_or_init(|| {
-            let text = serde_json::to_string(&self.model.sections).unwrap_or_default();
+            // Infallible: `sections` is `Option<Vec<serde_json::Value>>`; a `Value` has string keys only and no
+            // non-finite number can be built, which are the only ways `to_string` errors. An error here would have
+            // read as "no totals" and painted stale NUMPAGES text, so it must never be silently defaulted.
+            let text = serde_json::to_string(&self.model.sections)
+                .expect("serde_json::Value always serialises");
             text.contains("NUMPAGES") || text.contains("SECTIONPAGES")
         })
     }

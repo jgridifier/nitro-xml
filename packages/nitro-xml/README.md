@@ -362,7 +362,7 @@ editor.setAttribute('readonly', 'true');
   goes there; an entry that leads nowhere shows Excel's message and leaves the selection alone. Typing a new valid name
   over a selection defines it (one undo step, saved as a `definedName`); a name that exists is selected instead, and
   names Excel refuses (`A1`, spaces, a leading digit, `R`, `C`) get its message. F5 / Ctrl+G open Go To.
-- `await el.names` resolves to `{ name, ref, scope }[]` (`scope` is `"Workbook"` or the sheet's name; hidden and built-in
+- `await el.getNames()` resolves to `{ name, ref, scope }[]` (`scope` is `"Workbook"` or the sheet's name; hidden and built-in
   names are left out). `await el.goTo(nameOrRef)` selects and scrolls, and rejects (`reference_invalid`) for an unknown
   target. `nitro-goto: CustomEvent<{ target, ref, sheet, sheetName, source }>` bubbles and is composed.
 

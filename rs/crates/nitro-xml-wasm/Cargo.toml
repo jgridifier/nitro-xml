@@ -51,3 +51,6 @@ wasm-opt = ["-O1", "--one-caller-inline-max-function-size=1500", "--enable-simd"
 
 [package.metadata.wasm-pack.profile.dev]
 wasm-opt = false
+
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "unreserved"] }

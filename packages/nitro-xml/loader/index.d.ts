@@ -444,7 +444,7 @@ export type NitroCommandId =
   | "home.fill-up" | "home.fill-left" | "home.fill-series" | "home.clear-all"
   | "home.clear-formats" | "home.clear-contents" | "home.clear-comments" | "home.clear-hyperlinks"
   | "data.sort-asc" | "data.sort-desc" | "data.sort-custom" | "data.filter"
-  | "data.filter-cell-value" | "data.filter-clear" | "data.filter-reapply"
+  | "data.filter-cell-value" | "data.filter-clear" | "data.filter-reapply" | "data.validation"
   | "home.find" | "home.replace" | "home.go-to" | "home.go-to-special"
   | "home.select-formulas" | "home.select-comments" | "home.select-conditional"
   | "home.select-constants" | "home.select-validation"
@@ -845,7 +845,7 @@ export class NitroXlsxElement extends ShellViewerElement {
    * range. Hidden names and built-ins (`_xlnm.*`, filter databases) are left out, as in Excel. Resolves after the
    * document is loaded; rejects with `no_document` before.
    */
-  readonly names: Promise<NitroDefinedName[]>;
+  getNames(): Promise<NitroDefinedName[]>;
   /**
    * Go to a defined name, A1 reference, range (`B2:D9`) or `Sheet!ref` / `'My Sheet'!B3`: switch sheet, select it
    * (first cell active) and scroll it into view. Fires `nitro-goto`. Rejects with a `NitroError`, leaving the
@@ -854,7 +854,7 @@ export class NitroXlsxElement extends ShellViewerElement {
    */
   goTo(target: string): Promise<NitroGoTo>;
 }
-/** One entry of {@link NitroXlsxElement.names}. `scope` is `"Workbook"` or the name of the sheet the name belongs to. */
+/** One entry of {@link NitroXlsxElement.getNames}. `scope` is `"Workbook"` or the name of the sheet the name belongs to. */
 export interface NitroDefinedName {
   name: string;
   /** What the name refers to, as the file stores it, e.g. `Model!$B$2:$B$13`. */

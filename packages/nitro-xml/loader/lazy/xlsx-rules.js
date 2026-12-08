@@ -12,6 +12,10 @@ export function attach(el) {
       await import("./xlsx-cf-manager.js").then((m) => m.open(el)).catch(fail);
       return {};
     }
+    if (op === "cmd" && arg === "data.validation") {
+      await import("./xlsx-dv-dialog.js").then((m) => m.open(el)).catch(fail);
+      return {};
+    }
     return inner(op, arg);
   };
 }

@@ -1167,6 +1167,18 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("cf_rules_failed", e)));
         }
+        if op == "host-dv-get" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .dv_get(&self.bytes, arg)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("dv_get_failed", e)));
+        }
         if op == "host-cf-describe" {
             let Some(x) = self.xlsx.as_mut() else {
                 return Err(JsValue::from(OoxmlError::with_code(
@@ -2230,6 +2242,20 @@ impl Handle {
         let late = nitro_xml::opc::opc::repair::take_notes();
         if !late.is_empty() {
             self.late_repairs(late);
+        }
+        for notice in nitro_xml::opc::opc::notices::take_notices() {
+            if self.shell.diagnostics.has_message(&notice.message) {
+                continue;
+            }
+            self.shell
+                .diagnostics
+                .ingest_warning(notice.code, &notice.message, Some(&notice.part));
+            self.warnings.push(Warning::new(
+                notice.code.into(),
+                notice.message,
+                Some(notice.part),
+            ));
+            self.shell.touch_chrome_rest();
         }
         for note in nitro_xml::opc::opc::limits::take_notes() {
             if self.shell.diagnostics.has_message(&note.message) {

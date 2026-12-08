@@ -185,6 +185,7 @@ fn paint_drawings_body<I: StringIntern>(
                 let aria = name.clone().unwrap_or_else(|| "Chart".into());
                 set_attr(buf, intern, id, "aria-label", &aria);
                 let parsed = parse_chart_space_xml(chart_xml);
+                nitro_xml_render::chart::note_undrawn_plot(part_name, &parsed.chart_space);
                 let width = box_.w.max(1) as u32;
                 let height = box_.h.max(1) as u32;
                 // Probe via shared MeasureBatch cache (cell painters also use this batch; do not

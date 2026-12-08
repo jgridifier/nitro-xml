@@ -17,12 +17,11 @@ export class NitroXlsxElement extends ShellViewerElement {
     await super._ao();
     (await import("./lazy/xlsx-grid-style.js")).adoptGridStyle(this);
   }
-  /** Defined names (#1060): `{name, ref, scope}` of each, as a promise. */
-  get names() {
+  getNames() {
     return import("./lazy/xlsx-names.js").then((m) => m.names(this));
   }
-  goTo(target) {
-    return import("./lazy/xlsx-names.js").then((m) => m.goTo(this, target));
+  goTo(t) {
+    return import("./lazy/xlsx-names.js").then((m) => m.goTo(this, t));
   }
   _css() {
     // Reserve the formula bar from the first paint. The chrome mounts in two stages (a zero-height hotkey

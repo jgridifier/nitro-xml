@@ -15,10 +15,10 @@ use crate::address::{format_address, format_range};
 use crate::edit::painter::{self, FormatClip};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_cf_commands,
-    register_chart_commands, register_fill_commands, register_filter_commands,
-    register_merge_commands, register_name_commands, register_painter_commands,
-    register_replace_commands, register_shift_cells_commands, register_shift_commands,
-    register_sort_commands, register_structure_commands, XlsxHost,
+    register_chart_commands, register_dv_commands, register_fill_commands,
+    register_filter_commands, register_merge_commands, register_name_commands,
+    register_painter_commands, register_replace_commands, register_shift_cells_commands,
+    register_shift_commands, register_sort_commands, register_structure_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::model::{CellAddress, CellRange};
@@ -103,6 +103,7 @@ impl EditorSession {
         register_fill_commands(&mut registry);
         register_filter_commands(&mut registry);
         register_cf_commands(&mut registry);
+        register_dv_commands(&mut registry);
         register_sort_commands(&mut registry);
         register_structure_commands(&mut registry);
         register_shift_commands(&mut registry);
@@ -761,6 +762,16 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     // Sorting moves cells (and Reapply may sort after filtering): snapshot the sheet.
     if matches!(id, "sortRange" | "reapplyAutoFilter") {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
+    }
+    // A validation edit changes one sheet's data validations, never its cells.
+    if matches!(id, "setDataValidation" | "clearDataValidation") {
+        return (
+            ChangeKind::Format,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::DV_PART.to_owned()],
+            }],
+        );
     }
     // Manage Rules edits a sheet's conditional-format ops; the compact undo snapshot carries them.
     if matches!(

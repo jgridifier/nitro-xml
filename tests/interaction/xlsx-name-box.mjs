@@ -3,7 +3,7 @@
  * xlsx Name Box, named ranges and Go To (#1060): the ▾ list (visible names only, each with its reference and scope; a pick
  * switches sheet), type-to-go (a name, `Sheet!ref`, a range), an entry that leads nowhere refused with Excel's message and the
  * selection left alone, a new name typed over a selection defined as one undo step and saved as a `definedName`, F5 Go To,
- * and the host API (`el.names`, `el.goTo`, `nitro-goto`). Real keyboard and mouse against the xlsx demo (Chromium by default).
+ * and the host API (`el.getNames()`, `el.goTo`, `nitro-goto`). Real keyboard and mouse against the xlsx demo (Chromium by default).
  * Waits on state only: nothing here sleeps.
  * Run: node tests/interaction/xlsx-name-box.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  */
@@ -97,7 +97,7 @@ const waitState = (page, ok) => pollUntil(page, async () => {
 	return { selection: ui.selection, sheet: (ui.tabs.find((t) => t.active) || {}).name };
 }, null, ok, { timeout: TIMEOUT, label: 'selection and sheet' });
 
-const names = (page) => inEl(page, 'xlsx', (el) => el.names);
+const names = (page) => inEl(page, 'xlsx', (el) => el.getNames());
 const nameBox = (page) => page.locator('.xfb-name');
 const boxText = (page) => inEl(page, 'xlsx', (el, sr) => sr.querySelector('.xfb-name')?.textContent.trim() ?? '');
 
@@ -127,7 +127,7 @@ const CHECKS = [
 				{ name: 'TaxRate', ref: 'Inputs!$A$1', scope: 'Workbook' },
 				{ name: 'Local', ref: "'My Sheet'!$C$3", scope: 'My Sheet' },
 			];
-			if (JSON.stringify(listed) !== JSON.stringify(want)) return `el.names is ${JSON.stringify(listed)}`;
+			if (JSON.stringify(listed) !== JSON.stringify(want)) return `el.getNames() is ${JSON.stringify(listed)}`;
 			await page.getByTestId('shell-name-list').click();
 			await step('list opens', page.getByTestId('name-box-list').waitFor({ state: 'visible', timeout: TIMEOUT }));
 			const shown = await page.getByTestId('name-box-option').allTextContents();
@@ -186,7 +186,7 @@ const CHECKS = [
 			await step('range', waitState(page, (s) => s.selection === 'B2:B5'));
 			await typeToGo(page, 'Growth');
 			const growth = { name: 'Growth', ref: 'Inputs!$B$2:$B$5', scope: 'Workbook' };
-			await step('Growth is defined', pollUntil(page, async () => document.querySelector('nitro-xlsx').names, null, (n) => n.some((x) => x.name === 'Growth'), { timeout: TIMEOUT, label: 'Growth in el.names' }));
+			await step('Growth is defined', pollUntil(page, async () => document.querySelector('nitro-xlsx').getNames(), null, (n) => n.some((x) => x.name === 'Growth'), { timeout: TIMEOUT, label: 'Growth in el.getNames()' }));
 			if (JSON.stringify((await names(page)).at(-1)) !== JSON.stringify(growth)) return `Growth is ${JSON.stringify((await names(page)).at(-1))}`;
 			if ((await state(page)).selection !== 'B2:B5') return 'defining a name moved the selection';
 			const xml = zipEntries(await saved(page))['xl/workbook.xml']().toString('utf8');
@@ -195,13 +195,13 @@ const CHECKS = [
 			await again.goto(`${server.url}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 			await ready(again);
 			await again.locator('input[type=file]').setInputFiles({ name: 'growth.xlsx', mimeType: 'application/octet-stream', buffer: await saved(page) });
-			await step('reopened has Growth', pollUntil(again, async () => document.querySelector('nitro-xlsx').names.catch(() => []), null, (n) => n.some((x) => x.name === 'Growth' && x.ref === 'Inputs!$B$2:$B$5'), { timeout: TIMEOUT, label: 'Growth after reopen' }));
+			await step('reopened has Growth', pollUntil(again, async () => document.querySelector('nitro-xlsx').getNames().catch(() => []), null, (n) => n.some((x) => x.name === 'Growth' && x.ref === 'Inputs!$B$2:$B$5'), { timeout: TIMEOUT, label: 'Growth after reopen' }));
 			await again.close();
 			// One Undo removes it, Redo brings it back.
 			await page.keyboard.press('Control+z');
-			await step('undo removes Growth', pollUntil(page, async () => document.querySelector('nitro-xlsx').names, null, (n) => n.length === 3 && !n.some((x) => x.name === 'Growth'), { timeout: TIMEOUT, label: 'one Undo' }));
+			await step('undo removes Growth', pollUntil(page, async () => document.querySelector('nitro-xlsx').getNames(), null, (n) => n.length === 3 && !n.some((x) => x.name === 'Growth'), { timeout: TIMEOUT, label: 'one Undo' }));
 			await page.keyboard.press('Control+y');
-			await step('redo restores Growth', pollUntil(page, async () => document.querySelector('nitro-xlsx').names, null, (n) => n.some((x) => x.name === 'Growth'), { timeout: TIMEOUT, label: 'Redo' }));
+			await step('redo restores Growth', pollUntil(page, async () => document.querySelector('nitro-xlsx').getNames(), null, (n) => n.some((x) => x.name === 'Growth'), { timeout: TIMEOUT, label: 'Redo' }));
 			// A name that exists (any case) is selected, not defined again.
 			await typeToGo(page, 'D1');
 			await step('moved off', waitState(page, (s) => s.selection === 'D1'));
@@ -252,7 +252,7 @@ const CHECKS = [
 	{
 		id: 'xlsx.host-api-names-and-goto',
 		// Catches: `el.goTo` not selecting or not switching sheet, not scrolling a far target into view, an unknown target
-		// resolved silently (or moving the selection) instead of rejecting, no `nitro-goto` event, and `el.names` leaking
+		// resolved silently (or moving the selection) instead of rejecting, no `nitro-goto` event, and `el.getNames()` leaking
 		// the hidden or built-in names.
 		fn: async (page) => {
 			const asked = (target) => inEl(page, 'xlsx', async (el, sr, t) => el.goTo(t).then((d) => ({ ok: d }), (e) => ({ code: e.code, message: e.message })), target);

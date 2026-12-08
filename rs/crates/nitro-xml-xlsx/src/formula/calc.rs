@@ -642,6 +642,100 @@ impl CalcEngine {
         self.cycles = InsSet::default();
     }
 
+    /// Live formula nodes whose cell, or array or spill footprint, meets `range` on `sheet`.
+    fn nodes_meeting(&self, sheet: u32, range: &CellRange, out: &mut InsSet) {
+        let mut ids = Vec::new();
+        self.columns.nodes_in(
+            &Area {
+                sheet,
+                range: range.clone(),
+            },
+            &mut ids,
+        );
+        for id in ids {
+            out.insert(id);
+        }
+        self.footprints.dependents_into(sheet, range, out);
+    }
+
+    /// Go To Special's Precedents (#1060): the areas the formulas in `ranges` of `sheet` read, as `(sheet, area)`.
+    /// `all_levels` follows each area into the formulas it holds, to a fixed point. Needs a built graph (`prepare`).
+    pub fn precedent_areas(
+        &self,
+        sheet: u32,
+        ranges: &[CellRange],
+        all_levels: bool,
+    ) -> Vec<(u32, CellRange)> {
+        let mut queue = InsSet::default();
+        for range in ranges {
+            self.nodes_meeting(sheet, range, &mut queue);
+        }
+        let mut areas: Vec<(u32, CellRange)> = Vec::new();
+        let mut seen: HashSet<(u32, u32, u32, u32, u32)> = HashSet::new();
+        let mut at = 0;
+        while at < queue.order.len() {
+            let node = &self.nodes[queue.order[at] as usize];
+            at += 1;
+            if !node.alive {
+                continue;
+            }
+            for area in node.deps.iter().chain(&node.dynamic_deps) {
+                let r = &area.range;
+                if seen.insert((area.sheet, r.start.row, r.start.col, r.end.row, r.end.col)) {
+                    areas.push((area.sheet, r.clone()));
+                    if all_levels {
+                        self.nodes_meeting(area.sheet, r, &mut queue);
+                    }
+                }
+            }
+        }
+        areas
+    }
+
+    /// Go To Special's Dependents (#1060): the cells whose formulas read `ranges` of `sheet`, as `(sheet, area)`; an
+    /// array formula contributes its whole array. `all_levels` follows them to a fixed point. Needs a built graph.
+    pub fn dependent_areas(
+        &self,
+        sheet: u32,
+        ranges: &[CellRange],
+        all_levels: bool,
+    ) -> Vec<(u32, CellRange)> {
+        let mut found = InsSet::default();
+        for range in ranges {
+            self.reverse.dependents(sheet, range, &mut found);
+        }
+        let mut at = 0;
+        while all_levels && at < found.order.len() {
+            let node = &self.nodes[found.order[at] as usize];
+            at += 1;
+            if !node.alive {
+                continue;
+            }
+            let mut more = InsSet::default();
+            self.reverse
+                .dependents(node.sheet, &cell_range(node.row, node.col), &mut more);
+            if let Some(fp) = node.spill.clone().or(node.array_range.clone()) {
+                self.reverse.dependents(node.sheet, &fp, &mut more);
+            }
+            for id in more.order {
+                found.insert(id);
+            }
+        }
+        found
+            .order
+            .iter()
+            .map(|&id| &self.nodes[id as usize])
+            .filter(|node| node.alive)
+            .map(|node| {
+                let range = node
+                    .array_range
+                    .clone()
+                    .unwrap_or_else(|| cell_range(node.row, node.col));
+                (node.sheet, range)
+            })
+            .collect()
+    }
+
     /// Warnings recorded by the last recalculation (circular references).
     pub fn warnings(&self) -> &[String] {
         &self.warnings

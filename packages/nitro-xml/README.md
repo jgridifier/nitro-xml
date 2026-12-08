@@ -366,10 +366,16 @@ editor.setAttribute('readonly', 'true');
   names are left out). `await el.goTo(nameOrRef)` selects and scrolls, and rejects (`reference_invalid`) for an unknown
   target. `nitro-goto: CustomEvent<{ target, ref, sheet, sheetName, source }>` bubbles and is composed.
 - Go To Special (Go To's **Special…**, or Home > Find & Select > Go To Special): Constants and Formulas (each by Numbers /
-  Text / Logicals / Errors; a formula's type is its result's), Blanks, Current region, Last cell and Visible cells only.
-  More than one cell selected searches within it; one cell searches the used range. The matches become a multi-range
+  Text / Logicals / Errors; a formula's type is its result's), Blanks, Current region, Last cell, Visible cells only, Notes,
+  Conditional formats and Data validation (All, or Same as the active cell's rules), Row and Column differences (against
+  the active cell's column or row; formulas compare as relative formulas, not by value), Precedents and Dependents
+  (Direct only, or All levels; on the active sheet only) and Current array. Objects is not offered: the engine's
+  selection holds cells, not drawings. More than one cell selected searches within it; one cell searches the used range
+  (the whole sheet for Notes, formats and validation, which can sit below the data; Precedents and Dependents take the
+  selection itself). Home > Find & Select's Notes, Conditional Formatting and Data Validation (and Constants and Formulas)
+  run the same search. The matches become a multi-range
   selection (adjacent cells joined into rectangles, the first match active); none shows "No cells were found." and keeps
-  the selection; more than 1000 rectangles is refused, never truncated. `await el.goToSpecial({ type, values? })` does the
+  the selection; more than 1000 rectangles is refused, never truncated. `await el.goToSpecial({ type, values?, which?, levels? })` does the
   same and resolves to the ranges (`no_cells`, `too_many_areas`, `bad_argument` reject).
 
 ### PowerPoint Slide Show (`<nitro-pptx>`) — #921

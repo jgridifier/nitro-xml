@@ -9,7 +9,10 @@ import { cleanMessage, openDialog } from "./xlsx-dialog-kit.js";
 import { alertBox } from "./xlsx-names.js";
 
 const STYLE = `
-.xg-gs{width:min(340px,calc(100vw - 24px))}
+.xg-gs{width:min(440px,calc(100vw - 24px))}
+.xg-gs .types{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}
+.xg-gs .opt{border:0;padding:0;margin:0 0 0 22px;display:flex;gap:12px}
+.xg-gs .opt:disabled,.xg-gs .opt:disabled label{color:var(--mut,var(--nx-ink-muted,#605e5c))}
 .xg-gs fieldset{margin:0 0 8px;padding:6px 10px 8px;border:1px solid var(--bd,var(--nx-border,#c8c6c4));border-radius:var(--r,var(--nx-radius,4px))}
 .xg-gs legend{padding:0 4px}
 .xg-gs label{display:flex;align-items:center;gap:6px;padding:1px 0}
@@ -20,16 +23,30 @@ const STYLE = `
 
 const coded = (code, message) => Object.assign(new Error(message), { code });
 
-// Excel's order. Comments, Conditional formats, Data validation, Precedents, Dependents, Row/Column differences, Objects and
-// Current array are not offered (yet).
+// Excel's order. Objects is not offered: a drawing is not a member of the cell selection this engine keeps, so there is
+// nothing for it to select.
 const TYPES = [
+  ["notes", "Notes"],
   ["constants", "Constants"],
   ["formulas", "Formulas"],
   ["blanks", "Blanks"],
   ["currentRegion", "Current region"],
+  ["currentArray", "Current array"],
+  ["rowDifferences", "Row differences"],
+  ["columnDifferences", "Column differences"],
+  ["precedents", "Precedents"],
+  ["dependents", "Dependents"],
   ["lastCell", "Last cell"],
   ["visibleCells", "Visible cells only"],
+  ["conditionalFormats", "Conditional formats"],
+  ["dataValidation", "Data validation"],
 ];
+// The sub-option of a type: the value types of Constants and Formulas, All or Same of formats and validation, Direct only
+// or All levels of Precedents and Dependents.
+const WHICH = [["all", "All"], ["same", "Same"]];
+const LEVELS = [["direct", "Direct only"], ["all", "All levels"]];
+const TAKES_WHICH = new Set(["conditionalFormats", "dataValidation"]);
+const TAKES_LEVELS = new Set(["precedents", "dependents"]);
 const VALUES = [
   ["numbers", "Numbers"],
   ["text", "Text"],
@@ -41,12 +58,20 @@ const TAKES_VALUES = new Set(["constants", "formulas"]);
 /** The argument the engine takes, refusing what it would not: an unknown type, stray fields, a flag that is not a boolean. */
 function checked(spec) {
   if (!spec || typeof spec !== "object" || Array.isArray(spec)) throw coded("bad_argument", "goToSpecial needs an object: { type, values? }");
-  const extra = Object.keys(spec).find((k) => k !== "type" && k !== "values");
+  const extra = Object.keys(spec).find((k) => !["type", "values", "which", "levels"].includes(k));
   if (extra) throw coded("bad_argument", `goToSpecial: unknown field \`${extra}\``);
   if (!TYPES.some(([t]) => t === spec.type)) {
     throw coded("bad_argument", `goToSpecial: unknown type ${JSON.stringify(spec.type)}; use one of ${TYPES.map(([t]) => t).join(", ")}`);
   }
   const out = { type: spec.type };
+  for (const [field, takes, choices] of [["which", TAKES_WHICH, WHICH], ["levels", TAKES_LEVELS, LEVELS]]) {
+    if (spec[field] === undefined) continue;
+    if (!takes.has(spec.type)) throw coded("bad_argument", `goToSpecial: \`${field}\` does not apply to ${spec.type}`);
+    if (!choices.some(([c]) => c === spec[field])) {
+      throw coded("bad_argument", `goToSpecial: \`${field}\` must be ${choices.map(([c]) => JSON.stringify(c)).join(" or ")}`);
+    }
+    out[field] = spec[field];
+  }
   if (spec.values !== undefined) {
     if (!TAKES_VALUES.has(spec.type)) throw coded("bad_argument", `goToSpecial: \`values\` is only for constants and formulas, not ${spec.type}`);
     const v = spec.values;
@@ -77,6 +102,15 @@ export async function goToSpecial(el, spec) {
   return res.ranges;
 }
 
+/** Go To Special without the dialog, for Find & Select's entries: a refusal is Excel's message box, not an exception. */
+export async function runSpecial(el, spec) {
+  try {
+    await goToSpecial(el, spec);
+  } catch (e) {
+    await alertBox(el, "Go To Special", cleanMessage(e));
+  }
+}
+
 /** The dialog. Resolves when it closes. */
 export async function openSpecial(el) {
   const sr = el.shadowRoot;
@@ -89,10 +123,15 @@ export async function openSpecial(el) {
   const last = el._nxGoToSpecialLastChoice || { type: "constants", values: {} };
   const radios = TYPES.map(([t, label]) => `<label><input type="radio" name="gs-type" value="${t}" data-testid="gs-${t}"${t === last.type ? " checked" : ""}>${label}</label>`).join("");
   const boxes = VALUES.map(([k, label]) => `<label><input type="checkbox" value="${k}" data-testid="gs-${k}"${last.values[k] === false ? "" : " checked"}>${label}</label>`).join("");
+  const sub = (name, list, picked) =>
+    list.map(([v, label]) => `<label><input type="radio" name="gs-${name}" value="${v}" data-testid="gs-${name}-${v}"${v === picked ? " checked" : ""}>${label}</label>`).join("");
   const { dlg, done } = openDialog(el, {
     testid: "goto-special-dialog",
     title: "Go To Special",
-    html: `<fieldset><legend>Select</legend>${radios}<fieldset class="vals" aria-label="Value types" data-testid="gs-values" style="border:0;padding:0">${boxes}</fieldset></fieldset>
+    html: `<fieldset><legend>Select</legend><div class="types">${radios}</div>
+<fieldset class="vals" aria-label="Value types" data-testid="gs-values" style="border:0;padding:0">${boxes}</fieldset>
+<fieldset class="opt" aria-label="Formats and validation" data-testid="gs-which">${sub("which", WHICH, last.which || "all")}</fieldset>
+<fieldset class="opt" aria-label="Precedents and dependents" data-testid="gs-levels">${sub("levels", LEVELS, last.levels || "direct")}</fieldset></fieldset>
 <p class="err" role="alert" data-testid="gs-error"></p>
 <div class="foot"><button type="button" class="ok" data-testid="gs-ok">OK</button><button type="button" data-testid="gs-cancel">Cancel</button></div>`,
   });
@@ -101,8 +140,12 @@ export async function openSpecial(el) {
   dlg.dataset.nxUi = "";
   const group = dlg.querySelector(".vals");
   const picked = () => dlg.querySelector("input[name=gs-type]:checked").value;
+  const whichGroup = dlg.querySelector("[data-testid=gs-which]");
+  const levelsGroup = dlg.querySelector("[data-testid=gs-levels]");
   const sync = () => {
     group.disabled = !TAKES_VALUES.has(picked());
+    whichGroup.disabled = !TAKES_WHICH.has(picked());
+    levelsGroup.disabled = !TAKES_LEVELS.has(picked());
   };
   dlg.querySelectorAll("input[name=gs-type]").forEach((r) => r.addEventListener("change", sync));
   sync();
@@ -119,7 +162,10 @@ export async function openSpecial(el) {
         return;
       }
     }
-    el._nxGoToSpecialLastChoice = { type, values: spec.values || last.values };
+    const choice = (name) => dlg.querySelector(`input[name=gs-${name}]:checked`).value;
+    if (TAKES_WHICH.has(type)) spec.which = choice("which");
+    if (TAKES_LEVELS.has(type)) spec.levels = choice("levels");
+    el._nxGoToSpecialLastChoice = { type, values: spec.values || last.values, which: spec.which || last.which, levels: spec.levels || last.levels };
     try {
       await goToSpecial(el, spec);
     } catch (e) {

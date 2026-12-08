@@ -3,9 +3,13 @@
 //! (`{"type": ..., "values"?: {numbers, text, logicals, errors}}`): an unknown type, an unknown or mistyped field,
 //! or `values` on a type that takes none is refused with `bad_argument`, never defaulted. Matching runs on the
 //! full sheet model of the edit session (the same load Find uses), never on the lazily loaded window. The matches
-//! become a multi-range selection, the first match active; nothing is edited.
+//! become a multi-range selection, the first match active; nothing is edited. `which` (`all` or `same`) picks the
+//! sub-option of `conditionalFormats` and `dataValidation`, `levels` (`direct` or `all`) that of `precedents` and
+//! `dependents`; each defaults to Excel's dialog default when left out and is refused on any other type.
 
-use nitro_xml_xlsx::go_to_special::{go_to_special, Special, SpecialError, ValueKinds};
+use nitro_xml_xlsx::go_to_special::{
+    go_to_special_linked, Depth, Links, Match, Special, SpecialError, ValueKinds,
+};
 use nitro_xml_xlsx::{format_range, parse_range};
 use serde_json::{json, Map, Value};
 use wasm_bindgen::JsValue;
@@ -13,13 +17,21 @@ use wasm_bindgen::JsValue;
 use crate::handle::{Handle, OoxmlError};
 use crate::xlsx::process_frame;
 
-const TYPES: [&str; 6] = [
+const TYPES: [&str; 14] = [
     "blanks",
     "constants",
     "formulas",
     "currentRegion",
     "lastCell",
     "visibleCells",
+    "notes",
+    "conditionalFormats",
+    "dataValidation",
+    "rowDifferences",
+    "columnDifferences",
+    "precedents",
+    "dependents",
+    "currentArray",
 ];
 const VALUE_KEYS: [&str; 4] = ["numbers", "text", "logicals", "errors"];
 
@@ -61,6 +73,22 @@ fn value_kinds(values: Option<&Value>) -> Result<ValueKinds, JsValue> {
     })
 }
 
+/// One of two spellings (the first is the default when `v` is left out); anything else is refused.
+fn option<'a>(
+    v: Option<&'a Value>,
+    field: &str,
+    first: &'static str,
+    second: &'static str,
+) -> Result<&'a str, JsValue> {
+    match v {
+        None => Ok(first),
+        Some(Value::String(s)) if s == first || s == second => Ok(s),
+        Some(_) => Err(bad(format!(
+            "`{field}` must be \"{first}\" or \"{second}\""
+        ))),
+    }
+}
+
 fn parse_special(arg: &str) -> Result<Special, JsValue> {
     let v: Value = serde_json::from_str(arg)
         .map_err(|e| bad(format!("host-goto-special: not valid JSON: {e}")))?;
@@ -71,7 +99,10 @@ fn parse_special(arg: &str) -> Result<Special, JsValue> {
 }
 
 fn parse_fields(m: &Map<String, Value>) -> Result<Special, JsValue> {
-    if let Some(k) = m.keys().find(|k| *k != "type" && *k != "values") {
+    if let Some(k) = m
+        .keys()
+        .find(|k| !["type", "values", "which", "levels"].contains(&k.as_str()))
+    {
         return Err(bad(format!("unknown field `{k}`")));
     }
     let kind = m
@@ -90,7 +121,39 @@ fn parse_fields(m: &Map<String, Value>) -> Result<Special, JsValue> {
             "`values` is only for constants and formulas, not `{kind}`"
         )));
     }
+    let takes_which = matches!(kind, "conditionalFormats" | "dataValidation");
+    let takes_levels = matches!(kind, "precedents" | "dependents");
+    if m.contains_key("which") && !takes_which {
+        return Err(bad(format!(
+            "`which` is only for conditionalFormats and dataValidation, not `{kind}`"
+        )));
+    }
+    if m.contains_key("levels") && !takes_levels {
+        return Err(bad(format!(
+            "`levels` is only for precedents and dependents, not `{kind}`"
+        )));
+    }
+    let which = || {
+        option(m.get("which"), "which", "all", "same").map(|s| match s {
+            "same" => Match::Same,
+            _ => Match::All,
+        })
+    };
+    let levels = || {
+        option(m.get("levels"), "levels", "direct", "all").map(|s| match s {
+            "all" => Depth::AllLevels,
+            _ => Depth::Direct,
+        })
+    };
     Ok(match kind {
+        "notes" => Special::Notes,
+        "conditionalFormats" => Special::ConditionalFormats(which()?),
+        "dataValidation" => Special::DataValidation(which()?),
+        "rowDifferences" => Special::RowDifferences,
+        "columnDifferences" => Special::ColumnDifferences,
+        "precedents" => Special::Precedents(levels()?),
+        "dependents" => Special::Dependents(levels()?),
+        "currentArray" => Special::CurrentArray,
         "blanks" => Special::Blanks,
         "constants" => Special::Constants(value_kinds(m.get("values"))?),
         "formulas" => Special::Formulas(value_kinds(m.get("values"))?),
@@ -132,12 +195,24 @@ impl Handle {
             row: target.row,
             col: target.col,
         };
-        let sheet = x
+        let host = x
             .edit
             .as_ref()
-            .and_then(|e| e.host().sheets.get(x.active))
+            .map(|e| e.host())
+            .ok_or_else(|| refuse("no_document", "no edit session"))?;
+        let sheet = host
+            .sheets
+            .get(x.active)
             .ok_or_else(|| refuse("no_document", "no active sheet"))?;
-        let ranges = go_to_special(sheet, &selection, active, what).map_err(special_err)?;
+        // The graph is built for the two kinds that read it, from the workbook as it is now.
+        let graph = matches!(what, Special::Precedents(_) | Special::Dependents(_))
+            .then(|| nitro_xml_xlsx::editor::link_graph(host));
+        let links = graph.as_ref().map(|engine| Links {
+            engine,
+            sheet: x.active as u32,
+        });
+        let ranges = go_to_special_linked(sheet, &selection, active, what, links.as_ref())
+            .map_err(special_err)?;
         let refs: Vec<String> = ranges.iter().map(format_range).collect();
         let first = refs
             .first()

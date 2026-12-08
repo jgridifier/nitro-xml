@@ -80,6 +80,15 @@ impl XlsxState {
         Some(self.validation_op_inner(op, arg))
     }
 
+    /// The Format Cells dialog's question (`format-cells`): the active cell's format, or the code, verdict and
+    /// sample of a changed choice. A read: no undo step.
+    pub fn number_dialog(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
+        self.ensure_edit(bytes)?;
+        let target = self.selection_target();
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        nitro_xml_xlsx::editor::number_dialog(edit.host(), &target, arg)
+    }
+
     /// Manage Rules list (`host-cf-rules`). The arg names what to list: `{"scope":"selection"}` (rules
     /// touching the selection), `{"scope":"sheet"}` (every rule of the active sheet) or an explicit
     /// `{"sheet": n, "range"?: "A1:B2"}`. A read: it opens the edit session but changes nothing and

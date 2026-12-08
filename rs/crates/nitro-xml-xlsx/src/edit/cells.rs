@@ -496,6 +496,11 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
             if !is_whole_line(&normalize_range(range.clone())) {
                 refuse_over_cap(&range, range_str, "Formatting")?;
             }
+            // Excel refuses a number format it cannot use; a bad code never reaches styles.xml.
+            if let Some(code) = &patch.num_fmt {
+                crate::numfmt::choices::validate(code)
+                    .map_err(|message| EditError::Other { message })?;
+            }
             patch_range(h, sheet, &range, &patch)?;
             Ok(ChangeSet::new(ChangeKind::Format, "applyStyle").with_sheet(sheet))
         }),

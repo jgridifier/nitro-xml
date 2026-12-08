@@ -25,7 +25,10 @@ def check(browser, base, fmt, mode):
         for phase in ('open', 'chrome replacement'):
             for testid in required:
                 page.locator(f'[data-testid="{testid}"]').first.wait_for(state='attached', timeout=5000)
-            commands = page.locator('#viewer button[data-a="cmd"]')
+            # Command buttons: shell strip (data-a=cmd, docx/pptx), the ribbon's tiles (full mode, every format; xlsx
+            # has no data-a=cmd strip since #994 sends command state instead), and the embedded toolbar's buttons.
+            commands = page.locator('#viewer button[data-a="cmd"], .ox .rbn button[data-k], #viewer button.nx-b')
+            commands.first.wait_for(state='attached', timeout=5000)
             assert commands.count(), 'No ribbon commands to check'
             for command in commands.all():
                 assert command.get_attribute('data-testid'), 'Ribbon command has no stable test id'

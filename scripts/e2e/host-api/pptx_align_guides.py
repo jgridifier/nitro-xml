@@ -76,6 +76,10 @@ def nudge(page, idx, key, times):
     r = boxes(page)[idx]
     page.mouse.click(r["x"] + r["w"] / 2, r["y"] + 4)
     page.wait_for_timeout(300)
+    # A click in a text box's text edits it (caret), and there the arrows move the caret, as in PowerPoint (#1000).
+    # Esc steps from editing to the selected shape, whose arrows nudge it.
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(200)
     for _ in range(times):
         page.keyboard.press(key)
         page.wait_for_timeout(150)
@@ -144,7 +148,7 @@ def check_snap(page):
         page.wait_for_timeout(300)
         sel = page.evaluate("document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel').getBoundingClientRect()")
         sx = sel["x"] + sel["width"] / 2
-        sy = sel["y"] + (c["h"] + sel["height"]) / 2
+        sy = sel["y"] + sel["height"] - 8  # inside the shape box, below the text line
         page.mouse.move(sx, sy)
         page.mouse.down()
         if alt:
@@ -227,7 +231,7 @@ def check_gap_snap(page):
     off = xs[1]["x"] - equal_x
     assert off > 5, f"nudge should leave the card clear of the snap range, off by {off}"
     sx = sel["x"] + sel["width"] / 2
-    sy = sel["y"] + (xs[1]["h"] + sel["height"]) / 2
+    sy = sel["y"] + sel["height"] - 8
     page.mouse.move(sx, sy)
     page.mouse.down()
     page.mouse.move(sx - off / 2, sy, steps=6)

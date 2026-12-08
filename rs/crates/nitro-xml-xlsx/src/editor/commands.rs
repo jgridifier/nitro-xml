@@ -8,8 +8,11 @@ use serde_json::{json, Value};
 use crate::address::{format_address, parse_range};
 use crate::edit::host::XlsxHost;
 use crate::model::CellAddress;
-use crate::numfmt::BUILTIN_NUMBER_FORMATS;
+use crate::numfmt::{step_decimals, BUILTIN_NUMBER_FORMATS};
 use crate::styles::style_at;
+
+/// `format.number:<code>` sets the number format of the selection (Format Cells, Number tab).
+pub const NUMBER_FORMAT_PREFIX: &str = "format.number:";
 
 /// Active cell plus the A1 range the ribbon should format.
 #[derive(Debug, Clone)]
@@ -151,7 +154,8 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "home.cut" | "home.paste" => return MappedCommand::Unmapped,
         // Dialogs the loader owns (Manage Rules, Data Validation): the id opens a dialog, and the dialog's OK sends
         // the engine commands (`updateCfRule`, `setDataValidation`, ...) through `applyEdit`.
-        "home.cf-manage" | "data.validation" => return MappedCommand::Unmapped,
+        // Format Cells is one of them: its OK sends `format.number:<code>` (see `NUMBER_FORMAT_PREFIX`).
+        "home.cf-manage" | "data.validation" | "format.cells" => return MappedCommand::Unmapped,
         // Format Painter copy and paste need the session's clip: `EditorSession::dispatch_chrome` runs them
         // before this map, so they are known here and never reach it.
         "home.format-painter" | "home.format-copy" | "home.format-paste" => {
@@ -762,6 +766,19 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
             }))
         }
         "home.percent" | "home.format-percent" => Some(num_fmt("0%")),
+        // Increase / Decrease Decimal step the active cell's format; every cell of the selection gets that code.
+        "home.decimal-increase" | "home.decimal-decrease" => {
+            let (value, code) = super::number_dialog::active_cell(host, target);
+            let delta = if id == "home.decimal-increase" { 1 } else { -1 };
+            Some(num_fmt(&step_decimals(&code, delta, Some(&value))))
+        }
+        // The Format Cells dialog's OK: `applyStyle` refuses a code Excel cannot use.
+        _ if id.starts_with(NUMBER_FORMAT_PREFIX) => {
+            // Typed letters become literals, as in Excel's Custom box.
+            Some(num_fmt(&crate::numfmt::choices::escape_literals(
+                &id[NUMBER_FORMAT_PREFIX.len()..],
+            )))
+        }
         "home.comma" => Some(num_fmt(builtin(43))),
         "home.accounting" => Some(num_fmt(builtin(44))),
         "home.format-general" => Some(num_fmt("General")),

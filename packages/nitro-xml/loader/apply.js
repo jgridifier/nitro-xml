@@ -120,7 +120,7 @@ const key = target.resolve(keyId);
 const val = target.resolve(valId);
 if (key != null) {
 el.setAttribute(key, val ?? "");
-if (key === "src" && /^nitro-metafile:/i.test(val ?? "")) import("./lazy/metafile-resolve.js").then((m) => m.scheduleMetafileAttr(el, val), () => {});
+if (key === "src" && /^nitro-metafile:/i.test(val ?? "")) import("./lazy/metafile-resolve.js").then((m) => m.scheduleMetafileAttr(el, val), (e) => { if (!target.onError) throw e; target.onError(e); });
 }
 }
 ops++;

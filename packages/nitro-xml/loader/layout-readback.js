@@ -30,12 +30,13 @@ return clone.scrollHeight || 0;
 doc.body.removeChild(clone);
 }
 }
-export function packLayoutReqs(nodes, kinds, props) {
+export function packLayoutReqs(nodes, kinds, props, gen) {
 const n = nodes.length;
 const reqs = new Array(n);
 for (let i = 0; i < n; i++) {
 reqs[i] = { nodeId: nodes[i], kind: kinds[i], propId: props[i] };
 }
+reqs.gen = gen; // the batch generation, echoed back with the reply
 return reqs;
 }
 export function flushLayoutReadBatch(handle, nodes) {
@@ -45,7 +46,7 @@ const reqs =
 typeof handle.takeLayoutReqs === "function" ? handle.takeLayoutReqs() : [];
 const out = new Float64Array(n * LAYOUT_RESULT_LANES);
 if (reqs.length !== n) {
-handle.setLayoutResults(out);
+handle.setLayoutResults(out, reqs.gen);
 return n;
 }
 for (let i = 0; i < n; i++) {
@@ -89,7 +90,7 @@ default:
 break;
 }
 }
-handle.setLayoutResults(out);
+handle.setLayoutResults(out, reqs.gen);
 return n;
 }
 function ptr(handle, name) {

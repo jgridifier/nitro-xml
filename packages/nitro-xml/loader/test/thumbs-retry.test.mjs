@@ -41,5 +41,8 @@ describe("createThumbs retry", () => {
     const r = await t.render(1);
     assert.ok(r && r.w === 1280);
     assert.equal(calls, 2);
+    // The success is cached again (no render per request), and the failure was reported once, to its one caller.
+    assert.equal(await t.render(1), r);
+    assert.equal(calls, 2);
   });
 });

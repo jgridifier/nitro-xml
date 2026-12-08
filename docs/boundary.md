@@ -107,7 +107,7 @@ Fonts and measurement follow upstream for now. Rust queues `{font_id, size_px, t
 
 ### Post-apply layout read-back
 
-Node-layout queries run **after** a frame is applied. Types live in `nitro-xml-render::measure` (`LayoutReadBatch`). Rust queues requests keyed by command-buffer **node id**; the loader takes them with the frame (`takeLayoutReqs` / worker `frame.layoutReqs`) and answers the whole batch on the **next** frame with one `setLayoutResults` (`packages/nitro-xml/loader/layout-readback.js`). No per-element WASM→JS calls; iterative autofit uses this batch channel.
+Node-layout queries run **after** a frame is applied. Types live in `nitro-xml-render::measure` (`LayoutReadBatch`). Rust queues requests keyed by command-buffer **node id**; the loader takes them with the frame (`takeLayoutReqs` / worker `frame.layoutReqs`) and answers the whole batch on the **next** frame with one `setLayoutResults` (`packages/nitro-xml/loader/layout-readback.js`). No per-element WASM→JS calls; iterative autofit uses this batch channel. Measure, outline and layout takes each return a batch generation as the last element (`takeMeasureReqs`, `takeOutlineReqs`, `takeLayoutReqs`); the reply must echo it as the last argument of `setMeasureResults` / `setOutlineResults` / `setLayoutResults`. A reply from an older generation is dropped and counted (`Handle.staleBatchReplies`); a reply with no generation is refused with `batch_generation_missing`.
 
 | Kind | Tag | Request fields | Result (`f64` × 4 per request) | Upstream |
 |---|---:|---|---|---|

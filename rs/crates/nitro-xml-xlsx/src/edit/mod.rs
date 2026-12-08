@@ -12,6 +12,7 @@ pub mod chart_refs;
 pub mod dv;
 pub mod fill;
 pub mod filter;
+pub mod format_cells;
 mod format_lines;
 pub use format_lines::is_whole_line_range;
 pub mod host;
@@ -24,6 +25,7 @@ pub mod shift_cells;
 mod snap;
 pub mod sort;
 pub mod structure;
+pub mod style_check;
 pub mod style_patch;
 
 pub use borders::register_border_commands;

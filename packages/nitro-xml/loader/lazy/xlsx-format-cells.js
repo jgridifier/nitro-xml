@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
-// Excel's Format Cells (Ctrl+1), Number tab, lazy: off the eager budget. The engine owns every rule: which code a
-// category and its options stand for, whether Excel can use a code, and how the active cell looks in it
-// (`format-cells`). This file draws the controls and sends the answer back as one command (one undo step):
-// `format.number:<code>`. A code the engine refuses reopens the dialog with Excel's message.
+// Excel's Format Cells (Ctrl+1), lazy: off the eager budget. The engine owns every rule: which code a category and
+// its options stand for, whether Excel can use a code, how the active cell looks in it, and what each selected
+// cell holds for the other tabs (`format-cells`). This file draws the controls (Number here; Alignment, Font and
+// Fill in xlsx-format-cells-tabs.js) and sends the answer back as one command (one undo step): `format.apply:<json>`
+// with only the fields the person changed. A refusal from the engine reopens the dialog with its message, and
+// everything typed so far.
+import { buildTabs, makeModel, specOf } from "./xlsx-format-cells-tabs.js";
 
 const STYLE = `
-.nx-fc{grid-template-columns:150px minmax(0,1fr);gap:4px 14px;min-width:420px}
+.nx-fc{display:grid;grid-template-columns:150px minmax(0,1fr);gap:4px 14px;min-width:420px;min-height:250px;align-content:start}
+.nx-fc[hidden]{display:none!important}
 .nx-fc select[size]{width:100%;font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886))}
 .nx-fc-side{display:grid;gap:6px;align-content:start;min-width:0}
 .nx-fc-side label{display:grid;gap:2px}
@@ -15,7 +19,7 @@ const STYLE = `
 .nx-fc-err{grid-column:1/-1;color:var(--nx-danger,#a4262c);min-height:1.4em}
 .nx-fc [hidden]{display:none!important}
 `;
-const PREFIX = "format.number:";
+const PREFIX = "format.apply:";
 
 const el = (tag, props = {}, ...kids) => {
   const e = Object.assign(document.createElement(tag), props);
@@ -27,18 +31,27 @@ const el = (tag, props = {}, ...kids) => {
 /** `inner(op, arg)` is the viewer's shellAction; `modal` is the shared dialog shell of xlsx-cell-shift.js. */
 export async function formatCells({ inner, modal, refocus }) {
   const ask = (choice) => inner("format-cells", choice ? JSON.stringify({ choice }) : "");
-  let info = await ask(null);
+  const first = await ask(null);
+  // `num` is the Number tab (the engine's last answer, and whether it was used); `model` is every other field.
+  const num = { info: first, touched: false };
+  const model = makeModel(first.state, first.palette);
   let error = null;
   for (;;) {
-    const answer = await dialog(modal, ask, info, error);
+    const answer = await dialog(modal, ask, num, model, error);
     if (!answer) return false;
-    if (answer.info.error) {
+    if (num.touched && num.info.error) {
       // Already refused by the engine while typing: say so again instead of sending it.
-      [info, error] = [answer.info, answer.info.error];
+      error = num.info.error;
       continue;
     }
+    const spec = specOf(model) || {};
+    if (num.touched) spec.numFmt = num.info.code;
+    if (!Object.keys(spec).length) {
+      refocus();
+      return false;
+    }
     try {
-      await inner("cmd", PREFIX + answer.info.code);
+      await inner("cmd", PREFIX + JSON.stringify(spec));
       refocus();
       return true;
     } catch (e) {
@@ -46,13 +59,15 @@ export async function formatCells({ inner, modal, refocus }) {
         refocus();
         throw e;
       }
-      [info, error] = [await ask(answer.info.choice), e.message];
+      if (num.touched) num.info = await ask(num.info.choice);
+      error = e.message;
     }
   }
 }
 
-function dialog(modal, ask, first, firstError) {
-  let cur = first;
+function dialog(modal, ask, num, model, firstError) {
+  let cur = num.info;
+  const first = cur;
   let seq = 0;
   const category = el("select", { size: 11, testid: "fmt-category" });
   category.setAttribute("aria-label", "Category");
@@ -102,9 +117,10 @@ function dialog(modal, ask, first, firstError) {
   };
   const change = async (patch) => {
     const mine = ++seq;
+    num.touched = true;
     try {
       const r = await ask({ ...cur.choice, ...patch });
-      if (mine === seq) render(r);
+      if (mine === seq) render((num.info = r));
     } catch (e) {
       if (mine === seq) err.textContent = e.message;
     }
@@ -125,13 +141,14 @@ function dialog(modal, ask, first, firstError) {
     (dlg) => {
       dlg.dataset.testid = "format-cells-dialog";
       dlg.dataset.freeTab = "1";
-      dlg.style.maxWidth = "min(560px,94%)";
+      dlg.style.maxWidth = "min(640px,94%)";
       const side = el("div", { className: "nx-fc-side" }, el("div", {}, "Sample", sample), ...rows);
-      const body = el("div", { className: "nx-cs-body nx-fc" }, el("style", { textContent: STYLE }), category, side, err);
+      const numberPanel = el("div", { className: "nx-fc", role: "tabpanel", testid: "fmt-panel-number" }, category, side);
+      const body = el("div", { className: "nx-cs-body" }, el("style", { textContent: STYLE }), buildTabs(model, numberPanel), err);
       render(first, firstError);
       return body;
     },
-    [["OK", () => ({ info: cur }), true], ["Cancel", null]],
+    [["OK", () => ({ ok: true }), true], ["Cancel", null]],
     "dialog",
     true,
   );

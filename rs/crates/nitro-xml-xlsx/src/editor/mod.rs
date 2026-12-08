@@ -10,6 +10,7 @@ pub mod autocomplete;
 mod autosum;
 mod cell_editor;
 mod commands;
+mod format_state;
 mod formula_bar;
 pub(crate) mod input_text;
 mod number_dialog;
@@ -19,7 +20,7 @@ pub mod signature;
 mod stale_mark;
 
 pub use cell_editor::CellEditor;
-pub use commands::{pressed_commands, SelectionTarget, NUMBER_FORMAT_PREFIX};
+pub use commands::{pressed_commands, SelectionTarget, FORMAT_APPLY_PREFIX, NUMBER_FORMAT_PREFIX};
 pub use formula_bar::{formula_bar_html, FormulaBarView};
 pub use input_text::{cell_input_text, cell_inputs_block};
 pub use number_dialog::number_dialog;

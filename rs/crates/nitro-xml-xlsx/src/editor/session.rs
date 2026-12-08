@@ -814,14 +814,17 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             .unwrap_or_default();
         return (ChangeKind::Cells, vec![EditScope::Cells { sheet, ranges }]);
     }
-    let kind = if matches!(id, "applyStyle" | "applyBorders") {
+    let kind = if matches!(id, "applyStyle" | "applyBorders" | "formatCells") {
         ChangeKind::Format
     } else {
         ChangeKind::Cells
     };
     // A whole row or column is formatted through its row and column style as well as its stored
     // cells, and can create cells where styled rows and columns cross: snapshot the sheet.
-    if matches!(id, "applyStyle" | "applyCellStyle" | "applyBorders") {
+    if matches!(
+        id,
+        "applyStyle" | "applyCellStyle" | "applyBorders" | "formatCells"
+    ) {
         // Borders carry every range of a multi-range selection in `ranges`; the others one `range`.
         let specs: Vec<&str> = match args.get("ranges").and_then(|v| v.as_array()) {
             Some(list) => list.iter().filter_map(|v| v.as_str()).collect(),
@@ -854,7 +857,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
                     .collect()
             })
             .unwrap_or_default(),
-        "applyStyle" | "applyCellStyle" => args
+        "applyStyle" | "applyCellStyle" | "formatCells" => args
             .get("range")
             .and_then(|v| v.as_str())
             .map(|r| vec![r.to_owned()])

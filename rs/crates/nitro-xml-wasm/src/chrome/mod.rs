@@ -6,7 +6,7 @@ mod commands;
 mod dialog;
 mod focus;
 mod menu;
-mod ribbon;
+pub(crate) mod ribbon;
 mod ribbon_icons;
 mod shortcuts;
 

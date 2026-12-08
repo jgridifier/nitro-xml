@@ -396,6 +396,38 @@ pub(super) fn arg_u32(args: &Value, key: &str) -> Result<u32, EditError> {
         })
 }
 
+/// `applyStyle` arguments, all parsed and checked before anything changes: a number format Excel cannot use and
+/// a property value Excel cannot store (see `style_check`) never reach styles.xml.
+pub(super) fn parse_style_args(args: &Value) -> Result<(u32, CellRange, StylePatch), EditError> {
+    let sheet = arg_u32(args, "sheet")?;
+    let range_str = args
+        .get("range")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| EditError::Other {
+            message: "applyStyle missing range".into(),
+        })?;
+    let range = parse_range(range_str).ok_or_else(|| EditError::Other {
+        message: format!("bad range {range_str}"),
+    })?;
+    let patch_v = args.get("patch").ok_or_else(|| EditError::Other {
+        message: "applyStyle missing patch".into(),
+    })?;
+    let patch = style_patch_from_value(patch_v).map_err(|e| EditError::Other { message: e })?;
+    // Whole rows and columns are formatted through their row and column styles instead.
+    if !is_whole_line(&normalize_range(range.clone())) {
+        refuse_over_cap(&range, range_str, "Formatting")?;
+    }
+    if let Some(code) = &patch.num_fmt {
+        crate::numfmt::choices::validate(code).map_err(|message| EditError::Other { message })?;
+    }
+    if let Some(fill) = patch_v.get("fill") {
+        super::style_check::check_fill_json(fill)
+            .map_err(|message| EditError::Other { message })?;
+    }
+    super::style_check::check_patch(&patch).map_err(|message| EditError::Other { message })?;
+    Ok((sheet, range, patch))
+}
+
 /// Register `setCellInput`, `setCellValue`, and `applyStyle` runners.
 pub fn register_cell_commands(registry: &mut CommandRegistry) {
     registry.register(
@@ -477,34 +509,12 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("applyStyle", "applyStyle").with_runner(|host, args| {
             let h = host_mut(host)?;
-            let sheet = arg_u32(args, "sheet")?;
-            let range_str =
-                args.get("range")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| EditError::Other {
-                        message: "applyStyle missing range".into(),
-                    })?;
-            let range = parse_range(range_str).ok_or_else(|| EditError::Other {
-                message: format!("bad range {range_str}"),
-            })?;
-            let patch_v = args.get("patch").ok_or_else(|| EditError::Other {
-                message: "applyStyle missing patch".into(),
-            })?;
-            let patch =
-                style_patch_from_value(patch_v).map_err(|e| EditError::Other { message: e })?;
-            // Whole rows and columns are formatted through their row and column styles instead.
-            if !is_whole_line(&normalize_range(range.clone())) {
-                refuse_over_cap(&range, range_str, "Formatting")?;
-            }
-            // Excel refuses a number format it cannot use; a bad code never reaches styles.xml.
-            if let Some(code) = &patch.num_fmt {
-                crate::numfmt::choices::validate(code)
-                    .map_err(|message| EditError::Other { message })?;
-            }
+            let (sheet, range, patch) = parse_style_args(args)?;
             patch_range(h, sheet, &range, &patch)?;
             Ok(ChangeSet::new(ChangeKind::Format, "applyStyle").with_sheet(sheet))
         }),
     );
+    super::format_cells::register_format_cells(registry);
     // Conditional formatting authoring (#618): one undo step per rule.
     registry.register(
         Command::stub("addConditionalFormat", "addConditionalFormat").with_runner(|host, args| {

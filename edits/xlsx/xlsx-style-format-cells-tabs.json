@@ -1,0 +1,18 @@
+{
+  "id": "xlsx-style-format-cells-tabs",
+  "format": "xlsx",
+  "fixture": "gen-xlsx-cells-1k",
+  "description": "Format Cells Alignment, Font and Fill tab properties: rotation, indent, distributed, shrink, double accounting underline, strikethrough, subscript, pattern fill",
+  "ops": [
+    {
+      "op": "applyStyle",
+      "sheet": 0,
+      "range": "A1:B2",
+      "patch": {
+        "alignment": { "horizontal": "distributed", "vertical": "justify", "indent": 2, "textRotation": 135, "shrinkToFit": true },
+        "font": { "strike": true, "underline": "doubleAccounting", "vertAlign": "subscript", "name": "Arial" },
+        "fill": { "type": "pattern", "pattern": "lightGrid", "fgColor": { "rgb": "FF0070C0" }, "bgColor": { "rgb": "FFFFFF00" } }
+      }
+    }
+  ]
+}

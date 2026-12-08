@@ -106,6 +106,27 @@ fn apply_merge(
     Ok(())
 }
 
+/// Merge `range` into its top-left cell, as Merge Cells does.
+pub(super) fn merge_range(
+    host: &mut super::host::XlsxHost,
+    sheet: u32,
+    range: &CellRange,
+) -> Result<(), EditError> {
+    apply_merge(host, sheet, range, false)
+}
+
+/// Drop every merge that overlaps `range`.
+pub(super) fn unmerge_range(
+    host: &mut super::host::XlsxHost,
+    sheet: u32,
+    range: &CellRange,
+) -> Result<(), EditError> {
+    let ws = host.sheet_mut(sheet).map_err(sheet_err)?;
+    ws.merges.retain(|m| !ranges_overlap(m, range));
+    host.dirty_sheets.insert(sheet);
+    Ok(())
+}
+
 pub fn register_merge_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("mergeCells", "mergeCells").with_runner(|host, args| {

@@ -122,7 +122,14 @@ pub fn number_dialog(
         category,
         Category::Number | Category::Currency | Category::Accounting
     );
+    // The other tabs' fields are read once, when the dialog opens.
+    let state = if spec.get("choice").is_none() {
+        super::format_state::format_state(host, target)
+    } else {
+        Value::Null
+    };
     Ok(json!({
+        "state": state,
         "choice": choice_json(&choice),
         "code": code,
         "error": error,

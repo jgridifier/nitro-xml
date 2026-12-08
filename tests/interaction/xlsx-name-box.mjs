@@ -126,6 +126,7 @@ const typeToGo = async (page, text) => {
 	await page.keyboard.type(text);
 	await page.keyboard.press('Enter');
 };
+const waitBox = (page, text) => pollUntil(page, async () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').value.trim(), null, (t) => t === text, { timeout: TIMEOUT, label: `Name Box reads ${text}` });
 const alertBox = (page) => page.getByTestId('name-box-alert');
 const closeAlert = async (page) => {
 	await page.getByTestId('name-box-alert-ok').click();
@@ -200,7 +201,40 @@ const CHECKS = [
 			await page.getByTestId('shell-name-list').click();
 			await page.getByTestId('name-box-option').filter({ hasText: 'Revenue' }).click();
 			await step('Revenue selects on Inputs', waitState(page, (s) => s.sheet === 'Inputs' && s.selection === 'B2:B13'));
-			if ((await boxText(page)) !== 'B2:B13') return `the Name Box reads ${await boxText(page)}`;
+			await step('the Name Box shows the picked name', waitBox(page, 'Revenue'));
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.name-box-shows-the-matching-name',
+		// Catches: the Name Box showing the address for a selection that is exactly a defined name (after a pick, Go To, or a
+		// hand selection by drag or keys), keeping the name once the selection is one cell larger, or a path (the live
+		// selection echo against the engine's chrome) that disagrees with the others about which one it shows.
+		fn: async (page) => {
+			await step('the first cell is TaxRate', waitBox(page, 'TaxRate'));
+			await page.getByTestId('shell-name-list').click();
+			await page.getByTestId('name-box-option').filter({ hasText: 'Revenue' }).click();
+			await step('a pick shows the name', waitBox(page, 'Revenue'));
+			await page.getByTestId('cell-A5').click();
+			await step('another cell shows its address', waitBox(page, 'A5'));
+			const from = await page.getByTestId('cell-B2').boundingBox();
+			const to = await page.getByTestId('cell-B13').boundingBox();
+			if (!from || !to) return 'B2 or B13 is not on screen';
+			await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+			await page.mouse.down();
+			await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, { steps: 6 });
+			await page.mouse.up();
+			await step('a drag onto the exact range shows the name', waitBox(page, 'Revenue'));
+			await page.keyboard.press('Shift+ArrowDown');
+			await step('one cell more shows the address', waitBox(page, 'B2:B14'));
+			await page.keyboard.press('Shift+ArrowUp');
+			await step('back to the range by keys shows the name', waitBox(page, 'Revenue'));
+			await typeToGo(page, 'B2:B12');
+			await step('Go To one cell short shows the address', waitBox(page, 'B2:B12'));
+			await typeToGo(page, '$B$2:$B$13');
+			await step('Go To the same range by address shows the name', waitBox(page, 'Revenue'));
+			await typeToGo(page, 'A1:B9');
+			await step('a built-in print area shows as Print_Area', waitBox(page, 'Print_Area'));
 			return null;
 		},
 	},
@@ -322,7 +356,7 @@ const CHECKS = [
 			const rev = await asked('Revenue');
 			if (!rev.ok || rev.ok.ref !== 'B2:B13' || rev.ok.sheetName !== 'Inputs' || rev.ok.source !== 'api') return `goTo(Revenue) gave ${JSON.stringify(rev)}`;
 			await step('Revenue selected', waitState(page, (s) => s.selection === 'B2:B13'));
-			await step('the Name Box follows', pollUntil(page, async () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').value.trim(), null, (t) => t === 'B2:B13', { timeout: TIMEOUT, label: 'Name Box text' }));
+			await step('the Name Box follows', pollUntil(page, async () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').value.trim(), null, (t) => t === 'Revenue', { timeout: TIMEOUT, label: 'Name Box text' }));
 			await step('the outline follows', page.waitForFunction(() => { const o = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.nx-sel-outline, .xg-outline'); return !!o && o.getBoundingClientRect().height > 100; }, null, { timeout: TIMEOUT, polling: 'raf' }));
 			const far = await asked('Inputs!A500');
 			if (!far.ok) return `goTo(A500) gave ${JSON.stringify(far)}`;

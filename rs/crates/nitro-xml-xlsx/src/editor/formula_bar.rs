@@ -10,7 +10,10 @@
 #[derive(Debug, Clone)]
 pub struct FormulaBarView {
     pub read_only: bool,
+    /// The selection's address, always.
     pub name: String,
+    /// The defined name the selection is exactly, which the Name Box shows instead of the address.
+    pub defined_name: Option<String>,
     pub text: String,
     pub caret: usize,
     pub editing: bool,
@@ -43,7 +46,7 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
 .xfb-caret[hidden]{{display:none}}
 .xfb-save{{margin-left:calc(var(--nx-space,8px)*0.5);font:inherit;padding:0 calc(var(--nx-space,8px)*0.75)}}
 </style>
-<input class="xfb-name" part="name-box" type="text" spellcheck="false" autocomplete="off" aria-label="Name Box" value="{name}">
+<input class="xfb-name" part="name-box" type="text" spellcheck="false" autocomplete="off" aria-label="Name Box" value="{shown}" data-addr="{name}"{data_name}>
 <button type="button" class="xfb-btn xfb-nl" data-a="name-list" aria-label="Name Box list" aria-haspopup="listbox" title="Name Box list"><span aria-hidden="true">▾</span></button>
 <div class="xfb-actions">
 <button type="button" class="xfb-btn xfb-cancel" data-a="formula-cancel" aria-label="Cancel" title="Cancel"><span aria-hidden="true">✕</span></button>
@@ -57,6 +60,11 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
         editing = editing,
         expanded = expanded,
         name = esc(&view.name),
+        shown = esc(view.defined_name.as_deref().unwrap_or(&view.name)),
+        data_name = view
+            .defined_name
+            .as_deref()
+            .map_or_else(String::new, |n| format!(" data-name=\"{}\"", esc(n))),
         before = esc(before),
         after = esc(after),
         caret_hidden = caret_hidden,
@@ -102,6 +110,7 @@ mod tests {
         let view = FormulaBarView {
             read_only: true,
             name: "A1".into(),
+            defined_name: None,
             text: "=A1".into(),
             caret: 3,
             editing: true,
@@ -119,6 +128,7 @@ mod tests {
         let view = FormulaBarView {
             read_only: false,
             name: "A1".into(),
+            defined_name: None,
             text: "=SUM(A1)".into(),
             caret: 4,
             editing: true,
@@ -141,13 +151,14 @@ mod tests {
         let view = FormulaBarView {
             read_only: false,
             name: "B2".into(),
+            defined_name: None,
             text: "1".into(),
             caret: 1,
             editing: false,
             expanded: false,
         };
         let html = formula_bar_html(&view);
-        assert!(html.contains("aria-label=\"Name Box\" value=\"B2\">"));
+        assert!(html.contains("aria-label=\"Name Box\" value=\"B2\" data-addr=\"B2\">"));
         assert!(html.contains("<span aria-hidden=\"true\">✕</span>"));
         assert!(html.contains("<span aria-hidden=\"true\">✓</span>"));
         assert!(html.contains("<i aria-hidden=\"true\">fx</i>"));

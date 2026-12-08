@@ -127,7 +127,7 @@ fn esc(v: &str) -> String {
 }
 
 /// Prefix `xml` binds to `uri`, if declared.
-fn prefix_of(xml: &str, uri: &str) -> Option<String> {
+pub(super) fn prefix_of(xml: &str, uri: &str) -> Option<String> {
     let at = xml.find(&format!("=\"{uri}\""))?;
     let head = &xml[..at];
     let from = head.rfind("xmlns:")? + "xmlns:".len();
@@ -136,7 +136,7 @@ fn prefix_of(xml: &str, uri: &str) -> Option<String> {
 }
 
 /// Index of the `>` closing the tag that starts at `from` (quotes respected).
-fn tag_end(xml: &str, from: usize) -> Option<usize> {
+pub(super) fn tag_end(xml: &str, from: usize) -> Option<usize> {
     let mut quote: Option<char> = None;
     for (i, c) in xml[from..].char_indices() {
         match (quote, c) {

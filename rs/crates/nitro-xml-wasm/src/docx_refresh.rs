@@ -142,6 +142,7 @@ fn rest_fingerprint(host: &DocxHost) -> u64 {
     opt(&host.numbering_catalog, &mut h);
     h.write_u8(u8::from(host.even_and_odd_headers));
     h.write_u8(u8::from(host.comments_touched));
+    h.write_u8(host.track_revisions.map_or(2, u8::from));
     match &host.base_comments {
         Some(c) => {
             h.write_usize(c.len() + 1);

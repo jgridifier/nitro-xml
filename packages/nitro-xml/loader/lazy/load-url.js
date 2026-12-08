@@ -214,6 +214,8 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
     const d = new WD({ canvas: el._c, root: el._r, name: n, fonts: fl });
     d.onError = (e) => { if (d === el._d) el._fail(e); };
     resetRepairState(el);
+    // Track Changes belongs to each document: it starts from the file's own setting unless the host set one (#1073).
+    if (!el._tcHost) el._tc = undefined;
     // The chrome is replaced from several paths (frames, shell actions, position); watch it rather than hook each.
     if (el._ch && !el._rpo) (el._rpo = new MutationObserver(() => announce(el._ch))).observe(el._ch, { childList: true, subtree: true });
     d.onChrome = (h) => {

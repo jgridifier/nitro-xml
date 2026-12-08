@@ -273,8 +273,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (o.format !== "docx" || countBusy || !o.el.document) return;
     countBusy = true;
     try {
+      const tc = o.el._tc;
       const n = (await (await import("../docx-review.js")).listChanges(o.el)).length;
-      if (n !== reviewCount) {
+      if (n !== reviewCount || tc !== o.el._tc) {
         reviewCount = n;
         sync();
       }
@@ -599,7 +600,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.cp) return void toggleCommentsPane();
       if (it.cs) return void stepComments(it.cs);
       if (it.cm) return void commentCommand(it.cm);
-      if (it.tc) return void ((o.el.trackChanges = !o.el.trackChanges), sync());
+      if (it.tc) return void import("../docx-track.js").then((m) => (m.toggle(o.el), sync()), (x) => o.el._emitError(x));
       if (it.nv) return void navToggle();
       if (it.s) return paneToggle();
       if (it.ss) return void (group(null), o.el.startSlideShow(it.ss === "begin" ? { from: 0 } : it.ss === "presenter" ? { from: 0, presenter: true } : {}).catch((x) => o.el._emitError(x)));

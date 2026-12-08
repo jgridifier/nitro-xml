@@ -11,6 +11,9 @@ use nitro_xml_xlsx::validation::{AlertStyle, Verdict, Violation};
 use crate::text::{apply_key, cut_plain, KeyAction, KeyEvent, TextField};
 use crate::xlsx::XlsxState;
 
+/// Most characters a cell holds (Excel's limit, and what the writer keeps).
+const MAX_CELL_TEXT: usize = 32_767;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorKeyEffect {
     Ignored,
@@ -953,6 +956,48 @@ impl XlsxState {
             Surface::Edited => Ok(EditorKeyEffect::Handled),
             Surface::Ignored => Ok(EditorKeyEffect::Ignored),
         }
+    }
+
+    /// Insert plain text at the caret of the cell being edited (replacing its selection) as one
+    /// operation, the way Excel pastes into a cell in edit mode: the line breaks stay in the cell
+    /// (CRLF and CR become the LF that Alt+Enter types) and tabs stay. Control characters XML
+    /// cannot carry are removed; the count comes back. Refusals are `code: message`.
+    pub fn paste_into_edit(&mut self, text: &str) -> Result<usize, String> {
+        let Some(edit) = self.edit.as_mut().filter(|e| e.cell().is_editing()) else {
+            return Err("paste_not_editing: no cell is being edited".to_owned());
+        };
+        let mut removed = 0;
+        let clean: String = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .chars()
+            .filter(|c| {
+                let drop = !matches!(c, '\n' | '\t')
+                    && (c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}'));
+                removed += usize::from(drop);
+                !drop
+            })
+            .collect();
+        if clean.is_empty() {
+            return Err(format!(
+                "paste_bad_argument: nothing to paste ({removed} control characters removed)"
+            ));
+        }
+        let cell = edit.cell();
+        let mut field = TextField::new(cell.text());
+        field.set_caret(cell.anchor());
+        field.extend_to(cell.focus());
+        let selected = field.selected_text().chars().count();
+        let after = field.text().chars().count() - selected + clean.chars().count();
+        if after > MAX_CELL_TEXT {
+            return Err(format!(
+                "paste_bad_range: the cell would hold {after} characters; the limit is {MAX_CELL_TEXT}"
+            ));
+        }
+        field.insert(&clean);
+        edit.cell_mut()
+            .set_buffer(field.text().to_owned(), field.anchor(), field.focus());
+        Ok(removed)
     }
 
     pub fn formula_cancel(&mut self) {
@@ -2028,6 +2073,41 @@ mod tests {
             h_after > h_before,
             "row 2 should be taller after setRowHeight: before={h_before} after={h_after}"
         );
+    }
+
+    #[test]
+    fn catches_edit_paste_splitting_lines_dropping_the_selection_or_skipping_the_limit() {
+        // Catches: a multi-line paste into a cell being edited keeping only its first line (Excel keeps the line breaks in the cell), not replacing the selected text, dropping tabs, writing control characters, or letting a cell grow past Excel's 32,767 characters.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes.clone());
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        let x = h.xlsx.as_mut().expect("xlsx");
+        x.apply_selection_ref("Z50").expect("Z50");
+        let err = x.paste_into_edit("a").expect_err("not editing");
+        assert!(err.starts_with("paste_not_editing: "), "{err}");
+        for ch in "ab".chars() {
+            x.editor_key(&ch.to_string(), false, false, false, false, false)
+                .expect("type");
+        }
+        let removed = x.paste_into_edit("X\r\nY\tZ\u{7}\rW").expect("paste");
+        assert_eq!(removed, 1);
+        assert_eq!(x.edit.as_ref().unwrap().cell().text(), "abX\nY\tZ\nW");
+        let err = x.paste_into_edit("\u{0}").expect_err("only controls");
+        assert!(err.starts_with("paste_bad_argument: "), "{err}");
+        let err = x
+            .paste_into_edit(&"z".repeat(32_767))
+            .expect_err("too long");
+        assert!(err.starts_with("paste_bad_range: "), "{err}");
+        assert_eq!(x.edit.as_ref().unwrap().cell().text(), "abX\nY\tZ\nW");
+        x.editor_key("Enter", false, false, false, false, false)
+            .expect("commit");
+        assert_eq!(cell_text(x, &bytes, "Z50"), "abX\nY\tZ\nW");
     }
 
     /// IRPPCalc!O3 of this real workbook carries a list rule `"1,0"` with the default Stop alert.

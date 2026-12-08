@@ -212,6 +212,15 @@ impl DocxState {
             .is_some_and(|e| e.session.host.tracking.is_some())
     }
 
+    /// Track Changes as the user sees it: the edit session's mode, else the file's own
+    /// `w:trackRevisions` (#1073).
+    pub(crate) fn tracking_setting(&self) -> bool {
+        match &self.edit {
+            Some(e) => e.session.host.tracking.is_some(),
+            None => self.session.model.track_changes == Some(true),
+        }
+    }
+
     /// Re-stamp the tracked-edit date before an edit (the core has no clock).
     pub(crate) fn stamp_track_date(&mut self) {
         if let Some(t) = self
@@ -230,6 +239,8 @@ impl DocxState {
             self.review_author.clone()
         };
         let edit = self.edit.as_mut().ok_or("no edit session")?;
+        edit.session.host.track_revisions = Some(on);
+        edit.session.host.mark_view_unknown();
         edit.session.host.tracking = on.then(|| nitro_xml_docx::edit::host::Tracking {
             author,
             date: now_iso(),
@@ -638,6 +649,64 @@ mod tracked_tests {
         let mut state = DocxState::open(&bytes).expect("open");
         state.ensure_edit(&bytes).expect("edit");
         (state, bytes)
+    }
+
+    fn settings_of(bytes: &[u8]) -> Option<String> {
+        let mut pkg = nitro_xml::opc::opc::Package::open(bytes).unwrap();
+        pkg.text("word/settings.xml").unwrap().map(str::to_owned)
+    }
+
+    #[test]
+    fn catches_track_changes_toggle_not_surviving_save_and_reopen() {
+        // Catches: Track Changes on/off living only in the session, so a saved file reopens with the wrong mode or has its other settings rewritten.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/real/docx/poi-delins.docx");
+        let bytes = std::fs::read(path).unwrap();
+        let on_xml = settings_of(&bytes).unwrap();
+        assert!(on_xml.contains("<w:proofState w:spelling=\"clean\" w:grammar=\"clean\"/><w:trackRevisions/><w:defaultTabStop"));
+        let mut state = DocxState::open(&bytes).unwrap();
+        assert!(
+            state.tracking_setting(),
+            "file with w:trackRevisions opens tracked"
+        );
+        state.ensure_edit(&bytes).unwrap();
+        assert!(state.tracking_on());
+        // Untouched, and toggled to the value it already had: the package is byte-identical.
+        assert_eq!(state.save_bytes(&bytes).unwrap(), bytes);
+        state.dispatch_chrome("review.track-on").unwrap();
+        assert_eq!(state.save_bytes(&bytes).unwrap(), bytes);
+        // Off removes exactly the element.
+        state.dispatch_chrome("review.track-off").unwrap();
+        let off = state.save_bytes(&bytes).unwrap();
+        assert_eq!(
+            settings_of(&off).unwrap(),
+            on_xml.replacen("<w:trackRevisions/>", "", 1)
+        );
+        assert!(!DocxState::open(&off).unwrap().tracking_setting());
+        // On again restores the schema position, so the original settings come back byte for byte.
+        let mut again = DocxState::open(&off).unwrap();
+        again.ensure_edit(&off).unwrap();
+        assert!(!again.tracking_on());
+        again.dispatch_chrome("review.track-on").unwrap();
+        let back = again.save_bytes(&off).unwrap();
+        assert_eq!(settings_of(&back).unwrap(), on_xml);
+        assert!(DocxState::open(&back).unwrap().tracking_setting());
+    }
+
+    #[test]
+    fn catches_missing_settings_part_losing_the_track_changes_toggle() {
+        // Catches: a package with no word/settings.xml silently dropping Track Changes on save instead of creating the part.
+        let (_, bytes) = flat_doc();
+        let mut w = nitro_xml::opc::write::PackageWriter::open(&bytes).unwrap();
+        w.remove("word/settings.xml");
+        let bare = w.finish_rebuild().unwrap();
+        assert!(settings_of(&bare).is_none());
+        let mut state = DocxState::open(&bare).unwrap();
+        state.ensure_edit(&bare).unwrap();
+        state.dispatch_chrome("review.track-on").unwrap();
+        let saved = state.save_bytes(&bare).unwrap();
+        assert!(settings_of(&saved).unwrap().contains("<w:trackRevisions/>"));
+        assert!(DocxState::open(&saved).unwrap().tracking_setting());
     }
 
     #[test]

@@ -57,6 +57,7 @@ pub fn note_unmodelled_elements(part: &str, issues: &[ChartParseIssue]) {
     for issue in issues
         .iter()
         .filter(|i| i.code == "CHART_ELEMENT_NOT_MODELLED")
+        .filter(|i| !drawn_anyway(&i.message))
     {
         let message = match unmodelled_element(&issue.message) {
             Some(element) => format!("Chart {part}: {element} is not drawn."),
@@ -72,6 +73,14 @@ pub fn note_unmodelled_elements(part: &str, issues: &[ChartParseIssue]) {
         });
         noted.push(message);
     }
+}
+
+/// Elements the parser reports as not modelled (as upstream's parser does, so the chart model
+/// stays identical to it) that the painter reads and draws anyway: picture options on a series
+/// or a data point, which `chart_picture_fill` applies. Saying they are not drawn would be false.
+fn drawn_anyway(message: &str) -> bool {
+    let path = message.split(" is not modelled").next().unwrap_or("");
+    matches!(path, "c:ser/c:pictureOptions" | "c:dPt/c:pictureOptions")
 }
 
 /// The local name in a parser message `c:parent/c:element is not modelled; ...`.
@@ -128,12 +137,27 @@ mod tests {
 
     #[test]
     fn picture_options_are_parsed_and_raise_no_notice() {
-        // Catches: a "pictureOptions is not drawn" notice for picture options the painter does draw.
+        // Catches: a "pictureOptions is not drawn" notice for picture options the painter does draw, and a
+        // parser change that stops reporting them (the chart model must match upstream's).
         let _ = take_notices();
         let parsed = parse_chart_space_xml(PICTURE_OPTIONS);
         let series = &parsed.chart_space.plot_area.groups[0].series[0];
         assert!(series.picture_options.is_some());
         assert!(series.data_points[0].picture_options.is_some());
+        // The parser still reports both, as upstream's does; only the notice is held back.
+        let reported: Vec<&str> = parsed.issues.iter().map(|i| i.message.as_str()).collect();
+        assert!(
+            reported
+                .iter()
+                .any(|m| m.starts_with("c:ser/c:pictureOptions ")),
+            "{reported:?}"
+        );
+        assert!(
+            reported
+                .iter()
+                .any(|m| m.starts_with("c:dPt/c:pictureOptions ")),
+            "{reported:?}"
+        );
         note_unmodelled_elements("ppt/charts/chart1.xml", &parsed.issues);
         let messages: Vec<String> = take_notices().into_iter().map(|n| n.message).collect();
         assert!(messages.is_empty(), "{messages:?}");

@@ -61,8 +61,6 @@ fn parse_data_point(context: &mut ChartParseContext, element: &Element) -> Chart
         "bubble3D",
         "explosion",
         "spPr",
-        // Parsed below and drawn by the picture-fill painter, so not reported as unmodelled.
-        "pictureOptions",
         "extLst",
     ]
     .into_iter()
@@ -102,8 +100,6 @@ pub fn parse_series(context: &mut ChartParseContext, element: &Element) -> Chart
         "bubbleSize",
         "bubble3D",
         "shape",
-        // Parsed below and drawn by the picture-fill painter, so not reported as unmodelled.
-        "pictureOptions",
         "extLst",
     ]
     .into_iter()

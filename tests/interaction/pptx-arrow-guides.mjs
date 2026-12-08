@@ -22,6 +22,7 @@ const HELPERS = () => {
 	const texts = () => [...sr().querySelectorAll('.pptxv-text')];
 	const box = (r) => ({ x: r.x, y: r.y, w: r.width, h: r.height });
 	window.__t = {
+		texts,
 		ready: () => texts().length === 7,
 		body: (i) => box(texts()[2 + 2 * i].getBoundingClientRect()),
 		sel: () => {
@@ -45,6 +46,21 @@ async function open(page, base) {
 	await page.waitForFunction(() => window.__t.ready(), null, { timeout: 60_000, polling: 'raf' });
 }
 
+/** waitForFunction that, on timeout, names the step and the editor state so a CI log says why (Firefox cannot be run locally). */
+async function until(page, step, fn, arg) {
+	try {
+		await page.waitForFunction(fn, arg, WAIT);
+	} catch (e) {
+		const st = await page
+			.evaluate(() => {
+				const a = document.querySelector('nitro-pptx')?.shadowRoot?.activeElement;
+				return { sel: window.__t.sel(), active: a ? `${a.tagName.toLowerCase()}.${a.className}` : String(document.activeElement?.tagName) };
+			})
+			.catch((x) => ({ unreadable: String(x.message || x).split('\n')[0] }));
+		throw new Error(`timed out waiting for ${step}; state ${JSON.stringify(st)}; ${String(e.message || e).split('\n')[0]}`);
+	}
+}
+
 /** Wait until the card has stood at one place for four frames (a nudge or snap has been painted). */
 async function settled(page, i) {
 	await page.evaluate(() => { window.__pk = ''; window.__pn = 0; });
@@ -63,22 +79,29 @@ const cases = [
 		id: 'arrows-move-the-caret-until-esc-selects-the-shape',
 		fn: async (page) => {
 			const r0 = await page.evaluate(() => window.__t.body(1));
-			// A click in the text edits it: dashed outline, caret, and the arrows belong to the text.
-			await page.mouse.click(r0.x + r0.w / 2, r0.y + 4);
-			await page.waitForFunction(() => window.__t.sel()?.mode === 'edit', null, WAIT);
+			// A click on a glyph edits it: dashed outline, caret, and the arrows belong to the text. Press on the middle of the first
+			// word, not at a fixed offset in the box: a point in the box's 6 px edge band or between words only selects the shape
+			// (pptx-caret.js BORDER_PX), and where a line wraps depends on the browser's fonts (Firefox wraps this card differently).
+			const word = await page.evaluate(() => {
+				const sp = [...window.__t.texts()[4].querySelectorAll('.pptxv-para span')].find((s) => s.textContent.trim());
+				const q = sp.getBoundingClientRect();
+				return { x: q.x + q.width / 2, y: q.y + q.height / 2 };
+			});
+			await page.mouse.click(word.x, word.y);
+			await until(page, "mode 'edit' after the click in the text", () => window.__t.sel()?.mode === 'edit');
 			await page.keyboard.press('ArrowRight');
 			await frames(page, 4);
 			const still = await settled(page, 1);
 			if (!near(still.x, r0.x, 0.5) || !near(still.y, r0.y, 0.5)) throw new Error(`ArrowRight in text edit moved the shape: ${JSON.stringify(still)} vs ${JSON.stringify(r0)}`);
 			// Esc steps to the selected shape (solid outline); one press then nudges it one step.
 			await page.keyboard.press('Escape');
-			await page.waitForFunction(() => window.__t.sel()?.mode === 'select', null, WAIT);
+			await until(page, "mode 'select' after Escape", () => window.__t.sel()?.mode === 'select');
 			const slide = await page.evaluate(() => {
 				const s = document.querySelector('nitro-pptx').shadowRoot.querySelector('[aria-roledescription=slide]');
 				return s.getBoundingClientRect().width / s.offsetWidth;
 			});
 			await page.keyboard.press('ArrowRight');
-			await page.waitForFunction((x) => window.__t.body(1).x > x + 1, r0.x, WAIT);
+			await until(page, 'the card to move after ArrowRight on the selected shape', (x) => window.__t.body(1).x > x + 1, r0.x);
 			const end = await settled(page, 1);
 			const want = NUDGE * slide;
 			if (!near(end.x - r0.x, want, 1.2)) throw new Error(`one ArrowRight on the selected shape moved ${end.x - r0.x}px, expected ${want}`);

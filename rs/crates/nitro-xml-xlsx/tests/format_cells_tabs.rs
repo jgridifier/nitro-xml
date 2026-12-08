@@ -19,6 +19,7 @@ fn target(range: &str) -> SelectionTarget {
         col: r.start.col,
         range: range.to_owned(),
         top_left: (0, 0),
+        extra_ranges: Vec::new(),
     }
 }
 

@@ -8,10 +8,10 @@
 //! (`fixtures/fuzz/docx`), so the 150k-paragraph fixture cannot be quietly demoted: the test
 //! requires it to be present.
 //!
-//! A native run only proves the native footprint. The 1 GiB bar is an AddressSanitizer bar
-//! (shadow memory, redzones and quarantine add several hundred MB), so
-//! `scripts/ci/docx_load_rss_guard.sh` runs this same test under ASAN, where it fails if the
-//! loader is over the limit.
+//! A native or plain `-Zsanitizer=address` test build does not reproduce the libFuzzer finding:
+//! on main `ae2fe978` this test peaks at 955 MiB under ASAN, while the libFuzzer `docx_load`
+//! binary peaks at 1026 MB and is killed by the 1 GiB limit. The authoritative guard is
+//! `scripts/ci/docx_load_rss_guard.sh`, which replays the corpus with the libFuzzer binary.
 use std::path::{Path, PathBuf};
 use std::process::Command;
 

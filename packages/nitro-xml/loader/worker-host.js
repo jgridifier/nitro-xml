@@ -146,7 +146,6 @@ this._worker.postMessage({ type: "save" });
 });
 if (r.rp || r.rs) r = await (await import("./lazy/save-settled.js")).settle(this, r);
 const bytes = r.bytes;
-if (bytes) (this._savedPositions ||= new WeakMap()).set(bytes, r.ep);
 if (this._journal && bytes) this._journal.markSave(bytes);
 return bytes;
 }
@@ -225,8 +224,6 @@ const [id, p] = waiters[0];
 this._pending.delete(id);
 p.resolve(msg);
 }
-// The worker applied something that may have edited the document: the unsaved-changes trackers look again.
-if (this._onMutation && /^(mut-frame|editor-key|apply-edit|sa)$/.test(msg.type)) this._onMutation();
 }
 _request(expect, send) {
 const id = ++this._req;

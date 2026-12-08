@@ -35,13 +35,23 @@ export function markEdited(el) {
 
 // Every reply that may have edited the document touches the tracker, so an edit whose key or pointer event fired
 // before the worker had been sent the work (a loaded main thread) is still seen once it has been applied.
+// A `saved` reply carrying bytes also records the position they were made at, keyed by those bytes.
+const MUTATING_REPLY = new Set(["mut-frame", "editor-key", "apply-edit", "sa"]);
 function onMutation(el, touch) {
   const d = el._d;
   if (!d) return;
-  (d._mutationTouches ||= new Set()).add(touch);
-  d._onMutation ||= () => {
-    for (const t of d._mutationTouches) t();
-  };
+  if (!d._mutationTouches) {
+    d._mutationTouches = new Set();
+    d._savedPositions ||= new WeakMap();
+    // The class method is looked up on every message, not captured: a prototype patch installed later still applies.
+    const proto = Object.getPrototypeOf(d);
+    d._onMessage = function (msg) {
+      if (msg && msg.type === "saved" && msg.bytes) this._savedPositions.set(msg.bytes, msg.ep);
+      proto._onMessage.call(this, msg);
+      if (msg && MUTATING_REPLY.has(msg.type)) for (const t of this._mutationTouches) t();
+    };
+  }
+  d._mutationTouches.add(touch);
 }
 
 /**

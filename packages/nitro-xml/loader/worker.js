@@ -152,6 +152,7 @@ break;
 case "editor-key":
 case "match-shortcut":
 case "cell-text":
+case "edit-pos":
 if (!handle) throw new Error("no document");
 if (msg.type === "editor-key") unlockChrome();
 {const{v}=await import("./lazy/worker-extra.js");self.postMessage(v(handle,msg));}
@@ -173,10 +174,6 @@ const { postSave } = await import("./lazy/save.js");
 postSave(handle, self, msg.type, _isDirty);
 break;
 }
-case "edit-pos":
-if (!handle) throw new Error("no document");
-self.postMessage({type:"edit-pos",ep:handle.editPosition()});
-break;
 case "apply-edit":
 if (!handle) throw new Error("no document");
 unlockChrome();

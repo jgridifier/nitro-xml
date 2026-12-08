@@ -106,3 +106,53 @@ fn chart_sheet_refuses_cell_edits_and_saves_its_parts_verbatim() {
         );
     }
 }
+
+#[test]
+fn undo_of_a_chart_sheet_delete_brings_its_chart_back() {
+    // Catches: undo rebuilding a deleted chart sheet with empty drawings, so it paints "chart (not shown)" (#1118).
+    use nitro_xml_xlsx::editor::SelectionTarget;
+    let bytes = fixture();
+    let wb = load_workbook(&bytes).expect("load");
+    let at = chart_sheet_index(&wb);
+    let mut s = EditorSession::open(&bytes).expect("open");
+    let before = s.host().sheets[at].clone();
+    assert!(
+        matches!(before.drawings.first(), Some(DrawingObject::Chart { .. })),
+        "the open session holds the chart"
+    );
+    let mut want = Package::open(&bytes).expect("orig");
+    let parts = [
+        "xl/chartsheets/sheet1.xml",
+        "xl/chartsheets/_rels/sheet1.xml.rels",
+        "xl/drawings/drawing1.xml",
+        "xl/charts/chart1.xml",
+    ];
+    let undo = |s: &mut EditorSession| {
+        s.dispatch_chrome("edit.undo", &SelectionTarget::cell(0, 0, 0))
+            .expect("undo");
+    };
+    let redo = |s: &mut EditorSession| {
+        s.dispatch_chrome("edit.redo", &SelectionTarget::cell(0, 0, 0))
+            .expect("redo");
+    };
+    s.apply_raw("deleteSheet", json!({ "index": at }))
+        .expect("delete");
+    undo(&mut s);
+    assert_eq!(s.host().sheets[at].drawings, before.drawings, "undo");
+    redo(&mut s);
+    assert!(
+        s.host().sheets.iter().all(|x| x.name != "Chart2"),
+        "redo deletes again"
+    );
+    undo(&mut s);
+    assert_eq!(s.host().sheets[at].drawings, before.drawings, "redo+undo");
+    let saved = s.save(&bytes).expect("save");
+    let mut after = Package::open(&saved).expect("pkg");
+    for p in parts {
+        assert_eq!(
+            want.read(p).expect("read").expect("want"),
+            after.read(p).expect("read").expect("got"),
+            "{p} is carried byte for byte"
+        );
+    }
+}

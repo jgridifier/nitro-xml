@@ -55,6 +55,29 @@ const CHECKS = [
 			return '';
 		},
 	},
+	{
+		id: 'xlsx.chart-sheet-delete-undo-chart-back',
+		// Catches: Undo of Delete Sheet bringing a chart sheet back without its chart (the "chart (not shown)" frame) (#1118).
+		fn: async (page) => {
+			await loadBytes(page, readFileSync(FILE), 'chartsheet.xlsx');
+			await pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-c'), null, (v) => v, { label: 'worksheet painted' });
+			const tab = page.locator('.shbar .sheets [role=tab]', { hasText: /^Chart2$/ });
+			await tab.click({ button: 'right' });
+			await page.locator('.shm [role=menuitem]', { hasText: /^Delete/ }).click();
+			await page.locator('.shc .shc-ok').click();
+			await pollUntil(page, () => [...document.querySelectorAll('.shbar .sheets [role=tab]')].every((t) => t.textContent !== 'Chart2'), null, (v) => v, { label: 'chart sheet deleted' });
+			await page.mouse.click(400, 300);
+			await page.keyboard.press('Control+Z');
+			await pollUntil(page, () => [...document.querySelectorAll('.shbar .sheets [role=tab]')].some((t) => t.textContent === 'Chart2'), null, (v) => v, { label: 'chart sheet back' });
+			await tab.click();
+			const shapes = await pollUntil(page, () => {
+				const chart = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-chartsheet .xg-chart svg');
+				return chart ? chart.querySelectorAll('rect, path').length : null;
+			}, null, (v) => v !== null, { label: 'chart painted after undo' });
+			if (shapes < 4) return `the restored chart holds ${shapes} shapes, want its bars and axes`;
+			return '';
+		},
+	},
 ];
 
 export async function runXlsxChartSheetChecks(browserNames) {

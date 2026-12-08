@@ -12,6 +12,7 @@
  */
 import { announceCaret, NAV_KEYS } from "./sr-docx.js";
 import { linesNear } from "./docx-pages.js";
+import { copyOrCut } from "./clipboard-copy.js";
 
 const STYLE =
   ".nxc{position:absolute;z-index:5;pointer-events:none;width:1.5px;margin-left:-.75px;background:var(--nx-caret,#000);" +
@@ -272,17 +273,16 @@ export function attach(el) {
         const lineEl = e.s.parentNode;
         const s0 = cpToUtf16(tn.data, Math.max(0, pStart - e.start));
         const s1 = cpToUtf16(tn.data, Math.min(e.n, pEnd - e.start));
-        if (s1 <= s0) continue;
-        try {
-          const rng = document.createRange();
-          rng.setStart(tn, s0);
-          rng.setEnd(tn, s1);
-          let arr = byLine.get(lineEl);
-          if (!arr) { arr = []; byLine.set(lineEl, arr); }
-          for (const r of rng.getClientRects()) {
-            if (r.width >= 0.5 && r.height >= 1) arr.push(r);
-          }
-        } catch (_) {}
+        // setEnd throws only for an offset past the node (a stale index against a text node mid-repaint): skip it.
+        if (s1 <= s0 || s1 > tn.data.length) continue;
+        const rng = document.createRange();
+        rng.setStart(tn, s0);
+        rng.setEnd(tn, s1);
+        let arr = byLine.get(lineEl);
+        if (!arr) { arr = []; byLine.set(lineEl, arr); }
+        for (const r of rng.getClientRects()) {
+          if (r.width >= 0.5 && r.height >= 1) arr.push(r);
+        }
       }
       for (const rects of byLine.values()) {
         for (const m of mergeLineRects(rects)) {
@@ -1006,15 +1006,13 @@ export function attach(el) {
     if (isCopy || isCut) {
       const text = selText();
       if (text) {
-        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).catch(() => {});
-        el.dispatchEvent(new CustomEvent("nitro-copy", { detail: text, bubbles: true }));
-        if (isCut) {
+        await copyOrCut(el, text, isCut && (async () => {
           const sa = selArg();
           const dr = sa && (await origAction("docx-sel-delete", sa));
           anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
           drawHighlights();
           if (dr && dr.k) { caretK = dr.k; setFromK(dr.k, false); }
-        }
+        }));
         return { c: text };
       }
     }

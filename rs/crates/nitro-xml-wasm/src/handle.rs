@@ -83,17 +83,6 @@ pub struct OoxmlError {
 
 #[wasm_bindgen]
 impl OoxmlError {
-    #[wasm_bindgen(constructor)]
-    pub fn new(code: String, message: String, part: Option<String>) -> OoxmlError {
-        OoxmlError {
-            code,
-            message,
-            part,
-            limit: None,
-            actual: None,
-        }
-    }
-
     #[wasm_bindgen(getter)]
     pub fn code(&self) -> String {
         self.code.clone()
@@ -121,6 +110,17 @@ impl OoxmlError {
 }
 
 impl OoxmlError {
+    #[cfg(test)]
+    pub(crate) fn new(code: String, message: String, part: Option<String>) -> OoxmlError {
+        OoxmlError {
+            code,
+            message,
+            part,
+            limit: None,
+            actual: None,
+        }
+    }
+
     pub(crate) fn with_code(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code: code.to_owned(),
@@ -181,8 +181,8 @@ fn js_open_err(message: impl Into<String>) -> JsValue {
     JsValue::from(OoxmlError::with_code(code, message))
 }
 
-/// Non-fatal diagnostic. Same shape as [`OoxmlError`]; collected on the handle.
-#[wasm_bindgen]
+/// Non-fatal diagnostic. Same shape as [`OoxmlError`]; collected on the handle and surfaced through the shell
+/// diagnostics (not a `wasm_bindgen` type: no JS code reads one, so no glue is generated).
 #[derive(Clone, Debug)]
 pub struct Warning {
     code: String,
@@ -192,9 +192,7 @@ pub struct Warning {
     actual: Option<f64>,
 }
 
-#[wasm_bindgen]
 impl Warning {
-    #[wasm_bindgen(constructor)]
     pub fn new(code: String, message: String, part: Option<String>) -> Warning {
         Warning {
             code,
@@ -205,27 +203,22 @@ impl Warning {
         }
     }
 
-    #[wasm_bindgen(getter)]
     pub fn limit(&self) -> Option<f64> {
         self.limit
     }
 
-    #[wasm_bindgen(getter)]
     pub fn actual(&self) -> Option<f64> {
         self.actual
     }
 
-    #[wasm_bindgen(getter)]
     pub fn code(&self) -> String {
         self.code.clone()
     }
 
-    #[wasm_bindgen(getter)]
     pub fn message(&self) -> String {
         self.message.clone()
     }
 
-    #[wasm_bindgen(getter)]
     pub fn part(&self) -> Option<String> {
         self.part.clone()
     }
@@ -1149,6 +1142,18 @@ impl Handle {
                 .autofilter_menu(&self.bytes, sheet_idx, col_id, any_row)
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("autofilter_error", e)));
+        }
+        if op == "format-cells" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .number_dialog(&self.bytes, arg)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("numfmt_failed", e)));
         }
         if op == "host-cf-rules" {
             let Some(x) = self.xlsx.as_mut() else {
@@ -3342,6 +3347,17 @@ impl Handle {
                             Some(r) => refusal = Some(r),
                             None => return Err(xlsx_edit_error(e)),
                         }
+                    }
+                    // Format Cells' OK with a code Excel refuses: the dialog shows the message and stays usable.
+                    Err(e) if id.starts_with(nitro_xml_xlsx::editor::NUMBER_FORMAT_PREFIX) => {
+                        let message = e.to_string();
+                        let from = message
+                            .find(nitro_xml_xlsx::numfmt::choices::REFUSAL_PREFIX)
+                            .unwrap_or(0);
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "numfmt_failed",
+                            message[from..].to_owned(),
+                        )));
                     }
                     // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
                     Err(e) => refusal = pivot_refusal(&e.to_string()),

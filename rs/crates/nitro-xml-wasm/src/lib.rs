@@ -24,7 +24,6 @@ mod docx_edit;
 mod docx_refresh;
 mod docx_review;
 
-mod edit;
 mod edit_spec;
 mod events;
 mod find_replace;

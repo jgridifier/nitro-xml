@@ -340,6 +340,7 @@ export const NUMBER_FORMATS = [
   it("home.format-scientific", "numFmtSci", "Scientific", "Scientific (0.00E+00)"),
   it("home.format-date", "numFmtDate", "Date", "Short date"),
   it("home.format-time", "numFmtTime", "Time"),
+  it("format.cells", "numFmtNumber", "More Number Formats...", "Format Cells (Ctrl+1)"),
 ];
 
 /** Quick-access bar (title bar), editable workbooks only. */
@@ -459,7 +460,7 @@ const XLSX_HOME = [
     g: "Number",
     rows: [
       [{ i: "numFmt", l: "Number format", t: "Number format", m: NUMBER_FORMATS, wide: 1, sm: 1 }],
-      [it("home.accounting", "accounting", "Accounting number format"), it("home.percent", "percent", "Percent style"), it("home.comma", "comma", "Comma style")],
+      [it("home.accounting", "accounting", "Accounting number format"), it("home.percent", "percent", "Percent style"), it("home.comma", "comma", "Comma style"), it("home.decimal-increase", "decimalIncrease", "Increase Decimal"), it("home.decimal-decrease", "decimalDecrease", "Decrease Decimal")],
     ],
   },
   { g: "Styles", big: [{ i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_PRESETS }] },

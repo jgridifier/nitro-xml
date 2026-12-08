@@ -16,6 +16,7 @@ const FORMAT_CMDS = new Set([
   "home.percent", "home.format-percent", "home.comma", "home.accounting",
   "home.format-general", "home.format-number", "home.format-currency",
   "home.format-scientific", "home.format-date", "home.format-time",
+  "home.decimal-increase", "home.decimal-decrease",
 ]);
 const STRUCT_CMDS = new Set([
   "cells.insert-rows", "cells.delete-rows", "cells.insert-columns", "cells.delete-columns",
@@ -1204,7 +1205,7 @@ export function attach(el) {
         schedulePaint();
         return res;
       }
-      if (FORMAT_CMDS.has(arg)) {
+      if (FORMAT_CMDS.has(arg) || arg.startsWith("format.number:")) {
         let lastRes = { ui: null };
         for (const rg of state.ranges) {
           await origShell("select", rangeRef(rg));

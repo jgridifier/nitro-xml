@@ -285,18 +285,7 @@ async shellAction(op, arg = "") {
 if (!this._d) return null;
 const r = await this._d.shellAction(op, arg);
 r.h!=null&&this._ch&&(await import("./lazy/chrome-patch.js")).applyChromePatch(this._ch,{h:r.h});
-if (r.save && !this._readonly && this._d?.save) {
-const bytes = await this.save();
-this.dispatchEvent(new CustomEvent("nitro-save", { detail: bytes, bubbles: !0 }));
-await this._downloadBytes(bytes);
-}
-if (r.c != null) {
-navigator.clipboard && navigator.clipboard.writeText && navigator.clipboard.writeText(r.c);
-this.dispatchEvent(new CustomEvent("nitro-copy", { detail: r.c, bubbles: !0 }));
-}
-if (r.p) {
-(await import("./lazy/hyperlink.js")).emit(this, r.p);
-}
+if (r.save || r.c != null || r.p) await (await import("./lazy/shell-result.js")).settle(this, r);
 r.ui&&r.ui.find&&!op.indexOf("find")&&this.dispatchEvent(new CustomEvent("nitro-find",{detail:r.ui.find,bubbles:!0}));
 this._tick();
 return r;

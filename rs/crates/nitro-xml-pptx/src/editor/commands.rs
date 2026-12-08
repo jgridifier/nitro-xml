@@ -17,6 +17,136 @@ const SHAPE_FILL: &str = "5B2C6F";
 /// Paint default when a run has no `a:rPr/@sz`: 18 pt, which is 24 CSS px.
 const DEFAULT_SHAPE_FONT_PT: f64 = 18.0;
 
+/// Longest font name Office accepts (a Windows face name, `LF_FACESIZE` 32 including the terminator).
+pub const MAX_TYPEFACE_CHARS: usize = 31;
+/// PowerPoint's font size range, in points (`a:rPr/@sz` is 100..=400000 hundredths).
+pub const MIN_FONT_PT: f64 = 1.0;
+pub const MAX_FONT_PT: f64 = 4000.0;
+
+/// The typeface `home.font-name` was asked for. `Ok(None)`: no `typeface` argument (the argument-less
+/// form the embedded toolbar and host commands still send). Never trimmed into a different name, never defaulted.
+fn typeface_arg(args: &Value) -> Result<Option<String>, EditError> {
+    let Some(v) = args.get("typeface") else {
+        return Ok(None);
+    };
+    let name = v.as_str().ok_or_else(|| EditError::Other {
+        message: "home.font-name: typeface must be a string".into(),
+    })?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(EditError::Other {
+            message: "home.font-name: typeface is empty".into(),
+        });
+    }
+    if name.chars().count() > MAX_TYPEFACE_CHARS {
+        return Err(EditError::Other {
+            message: format!(
+                "home.font-name: typeface is longer than {MAX_TYPEFACE_CHARS} characters"
+            ),
+        });
+    }
+    if name.chars().any(char::is_control) {
+        return Err(EditError::Other {
+            message: "home.font-name: typeface has control characters".into(),
+        });
+    }
+    Ok(Some(name.to_owned()))
+}
+
+/// The size in points `home.font-size` was asked for, as the editor's CSS px. `Ok(None)`: no `size` argument.
+fn size_arg_px(args: &Value) -> Result<Option<f64>, EditError> {
+    let Some(v) = args.get("size") else {
+        return Ok(None);
+    };
+    let pt = v
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| EditError::Other {
+            message: "home.font-size: size must be a finite number of points".into(),
+        })?;
+    if !(MIN_FONT_PT..=MAX_FONT_PT).contains(&pt) {
+        return Err(EditError::Other {
+            message: format!(
+                "home.font-size: size must be between {MIN_FONT_PT} and {MAX_FONT_PT} points"
+            ),
+        });
+    }
+    // `a:rPr/@sz` stores hundredths of a point: a finer size would not survive a save.
+    if ((pt * 100.0).round() - pt * 100.0).abs() > 1e-6 {
+        return Err(EditError::Other {
+            message: "home.font-size: size has more than two decimals".into(),
+        });
+    }
+    Ok(Some(pt * (96.0 / 72.0)))
+}
+
+/// The font name and size (points) every selected shape's text agrees on, for the ribbon's font boxes.
+/// `None` for a box when a shape has no text, a run carries no authored value (the inherited one is not read
+/// here), or the shapes differ.
+pub fn shape_font_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+) -> (Option<String>, Option<f64>) {
+    let Ok(s) = session.host.slide(slide) else {
+        return (None, None);
+    };
+    let mut faces: Vec<Option<String>> = Vec::new();
+    let mut sizes: Vec<Option<f64>> = Vec::new();
+    for id in ids {
+        let Some(el) = s.elements.iter().find(|e| e.id == *id) else {
+            return (None, None);
+        };
+        let style = el.text_style.as_ref();
+        // A shape-wide edit (the style differs from the opened one) is written onto every run, so it is the value
+        // shown; otherwise each run speaks for itself.
+        let orig = el.orig_text_style.as_ref();
+        let edited_face = style
+            .filter(|t| orig.is_some_and(|o| o.typeface != t.typeface))
+            .and_then(|t| t.typeface.clone());
+        let edited_size = style
+            .filter(|t| orig.is_some_and(|o| o.font_size != t.font_size))
+            .and_then(|t| t.font_size);
+        let runs: Vec<_> = el
+            .text_segments
+            .iter()
+            .filter(|seg| !seg.is_line_break)
+            .collect();
+        if runs.is_empty() {
+            return (None, None);
+        }
+        for seg in runs {
+            faces.push(
+                edited_face
+                    .clone()
+                    .or_else(|| seg.typeface.clone())
+                    .or_else(|| style.and_then(|t| t.typeface.clone())),
+            );
+            sizes.push(
+                edited_size
+                    .or(seg.font_size)
+                    .or_else(|| style.and_then(|t| t.font_size)),
+            );
+        }
+    }
+    let face = faces
+        .first()
+        .cloned()
+        .flatten()
+        .filter(|f| faces.iter().all(|x| x.as_deref() == Some(f.as_str())));
+    let pt = sizes
+        .first()
+        .copied()
+        .flatten()
+        .filter(|p| {
+            sizes
+                .iter()
+                .all(|x| x.is_some_and(|v| (v - p).abs() < 1e-6))
+        })
+        .map(|px| (px * 72.0 / 96.0 * 100.0).round() / 100.0);
+    (face, pt)
+}
+
 /// Office Grow Font / Shrink Font sizes, in points. Same list Word and Excel use.
 const SHAPE_FONT_SIZES_PT: &[f64] = &[
     8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0, 72.0,
@@ -433,7 +563,9 @@ impl PptxCommandSurface {
                     "elementId": element_id,
                 });
                 if id == "home.font-size" {
-                    patch["fontSize"] = json!(32.0);
+                    // A chosen size (the ribbon's size box); the argument-less form is the embedded
+                    // toolbar's button, which has no box to type in.
+                    patch["fontSize"] = json!(size_arg_px(args)?.unwrap_or(32.0));
                 } else {
                     patch["color"] = json!("C00000");
                 }
@@ -527,10 +659,10 @@ impl PptxCommandSurface {
                             .or_else(|| e.text_segments.iter().find_map(|seg| seg.typeface.clone()))
                     })
                     .unwrap_or_default();
-                let next = if current == "Georgia" {
-                    "Calibri"
-                } else {
-                    "Georgia"
+                let next = match typeface_arg(args)? {
+                    Some(name) => name,
+                    None if current == "Georgia" => "Calibri".to_owned(),
+                    None => "Georgia".to_owned(),
                 };
                 let patch = json!({
                     "slideIndex": slide,

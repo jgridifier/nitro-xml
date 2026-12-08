@@ -185,6 +185,8 @@ export const ICONS = {
   shapeTriangle: '<path d="M12 5l8 14H4z"/>',
   shapeDiamond: '<path d="M12 4l8 8-8 8-8-8z"/>',
   shapeArrow: '<path d="M4 9h9V6l7 6-7 6v-3H4z"/>',
+  select: '<path d="M6 4l11 7.5-5 1.2L9.5 18z"/>',
+  arrange: '<path d="M4 4h10v10H4z"/><path class="a" d="M10 10h10v10H10z"/>',
   forward: '<path d="M8 9h11v10H8z"/><path class="a" d="M5 5h11v10H5z"/>',
   back: '<path d="M8 9h11v10H8z"/><path d="M5 5h11v10H5z"/>',
   front: '<path d="M10 12h10v8H10z"/><path d="M7 9h10v8H7z"/><path class="a" d="M4 6h10v8H4z"/>',

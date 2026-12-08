@@ -117,6 +117,24 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm.dd{padding:0 calc(var(--sp) * 0.5) 0 calc(var(--sp) * 0.625);gap:calc(var(--sp) * 0.25);min-width:auto}
 .rb.sm.dd>span{font-size:var(--t-xs)}
 .rb.dd[aria-expanded=true]{background:var(--sel);border-color:var(--acc)}
+/* PowerPoint's three stacked labelled buttons (Clipboard) fit the 66px a big button takes, so the ribbon keeps one height whatever a tab holds. */
+.ox[data-app=pptx] .rb.sm.lbl{height:22px}
+.ox[data-app=pptx] .rg .col2:has(>.r1>.rb.lbl){gap:0;padding-top:0}
+.ox[data-app=pptx] .rg .r1:has(>.rb.lbl){min-height:22px}
+.spl{display:flex;flex-direction:column;align-items:stretch;min-width:54px;height:66px}
+.spl>.rb.lg{height:auto;min-width:0;width:100%}
+.spl>.split-main{justify-content:center;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 0.75) 0;height:36px}
+.spl>.split-main>span{display:none}
+.spl>.split-arrow{flex-direction:row;justify-content:center;align-items:center;gap:calc(var(--sp) * 0.25);height:28px;padding:0 calc(var(--sp) * 0.5)}
+.spl>.split-arrow>svg:first-child{display:none}
+.fb{display:inline-flex;align-items:center;box-sizing:border-box;height:26px;border:1px solid var(--bd);border-radius:var(--r);background:var(--bg)}
+.fb:focus-within{border-color:var(--acc)}
+.fb.font{width:130px}
+.fb.size{width:56px}
+input.rb.fbi{all:unset;box-sizing:border-box;flex:1;min-width:0;height:100%;padding:0 calc(var(--sp) * 0.75);font-size:var(--t-sm);color:var(--fg);cursor:text}
+input.rb.fbi:disabled{opacity:.42;cursor:default}
+.fb .rb.fba{height:24px;min-width:16px;width:16px;padding:0;justify-content:center;border-color:transparent}
+.dm button.tx svg{display:none}
 .rg .col2{gap:calc(var(--sp) * 0.25);justify-content:flex-start;padding-top:1px}
 .rg .r1{display:flex;align-items:center;gap:2px;min-height:26px}
 .rb span{white-space:nowrap;font-size:var(--t-sm)}

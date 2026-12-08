@@ -16,7 +16,8 @@ const ids = (tabs) =>
     .flat()
     .flatMap((g) => [...g.big, ...g.rows.flat()])
     .flatMap((x) => [x, ...(x.m || [])])
-    .map((x) => x.c)
+    // A list choice carries its value after `=` (`home.font-size=12`): the command is what comes before it.
+    .map((x) => x.c && x.c.split("=")[0])
     .filter(Boolean);
 
 describe("Office ribbon manifests", () => {
@@ -94,6 +95,8 @@ describe("Office ribbon manifests", () => {
       "home.send-to-back",
       "home.group",
       "home.ungroup",
+      // Home > Editing > Select > Select All selects every shape on the slide (Ctrl+A); the engine maps it.
+      "home.select-all",
       "insert.table",
       "table.insert-row",
       "table.delete-row",
@@ -158,14 +161,14 @@ describe("Office ribbon manifests", () => {
     }
   });
 
-  it("PowerPoint Arrange keeps two rows and carries the Align menu with every command bound", () => {
-    // Catches: Align/Distribute growing Arrange to a third row, or menu entries with no command id (#619).
-    const arrange = tabsFor("pptx", "Slide", true).Home.find((g) => g.g === "Arrange");
-    assert.ok(arrange.rows.length <= 2, `Arrange has ${arrange.rows.length} rows, max is 2`);
-    const align = arrange.rows.flat().find((x) => x.m && x.l === "Align");
-    assert.ok(align, "Align menu missing from Arrange");
+  it("PowerPoint Arrange is one Drawing dropdown that carries the Align entries with every command bound", () => {
+    // Catches: Align/Distribute entries losing their command id when Arrange moved into Drawing as a dropdown (#619), or a second Arrange group returning.
+    const home = tabsFor("pptx", "Slide", true).Home;
+    assert.equal(home.find((g) => g.g === "Arrange"), undefined, "Arrange is a dropdown in Drawing, not a group");
+    const arrange = home.find((g) => g.g === "Drawing").big.find((x) => x.m && x.l === "Arrange");
+    assert.ok(arrange, "Arrange dropdown missing from Drawing");
     assert.deepEqual(
-      align.m.map((x) => x.c),
+      arrange.m.map((x) => x.c).filter((c) => c.startsWith("arrange.")),
       ["arrange.align-left", "arrange.align-center", "arrange.align-right", "arrange.align-top", "arrange.align-middle", "arrange.align-bottom", "arrange.distribute-horizontal", "arrange.distribute-vertical", "arrange.align-to-slide", "arrange.align-to-selection"],
     );
   });

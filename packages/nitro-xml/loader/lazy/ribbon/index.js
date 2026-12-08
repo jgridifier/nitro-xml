@@ -19,6 +19,7 @@ import { attachLiveThumbs } from "./thumb-live.js";
 import { attachThumbMenu } from "./thumb-menu.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
+import { attachFontBoxes } from "./font-box.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { cmdReader, ready } from "../cmd-state.js";
 import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
@@ -88,14 +89,19 @@ export function mountOffice(o) {
   const tabButton = (n, first) =>
     `<button type="button" role="tab" id="ox-t-${n.replace(/\s+/g, "-")}" aria-controls="ox-p" aria-selected="${first}" tabindex="${first ? 0 : -1}" data-t="${n}"${CONTEXT_TABS[n] ? ` data-ctx="${CONTEXT_TABS[n]}"` : ""}>${n}</button>`;
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}${x.lbl ? " lbl" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m || x.cb || x.lbl ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.cls ? " " + x.cls : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}${x.lbl ? " lbl" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m || x.cb || x.lbl ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
+  // PowerPoint's font name / size: a typed value and a list, both bound to one command (font-box.js).
+  const boxHtml = (x) =>
+    `<span class="fb ${x.box}"><input type="text" class="rb fbi" role="combobox" aria-haspopup="menu" aria-expanded="false" aria-autocomplete="none" autocomplete="off" spellcheck="false" tabindex="-1" data-box="${x.box}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" /><button type="button" class="rb sm dd fba" tabindex="-1" aria-label="${esc(x.lt)}" title="${esc(x.lt)}" aria-haspopup="menu" aria-expanded="false" data-testid="${esc(testId(x))}-options" data-k="${x.k}">${svg("chevDown")}</button></span>`;
   const panel = (name) =>
     tabsSpec[name]
       .map(
         (g) =>
           `<div class="rg" role="group" aria-label="${esc(g.g)}"><button type="button" class="rgc" aria-haspopup="true" aria-expanded="false" aria-label="${esc(g.g)}"><span>${esc(g.g)}</span>${svg("chevDown")}</button><div class="rr">${g.big
-            .map((x) => (x.r ? `<span class="rd" data-r="${x.r}" role="status"></span>` : btn(x, "lg")))
-            .join("")}${g.rows.length ? `<div class="col2">${g.rows.map((r) => `<div class="r1">${r.map((x) => btn(x, "sm")).join("")}</div>`).join("")}</div>` : ""}</div><div class="gl" aria-hidden="true">${esc(g.g)}</div></div>`,
+            .map((x, i, all) =>
+              x.r ? `<span class="rd" data-r="${x.r}" role="status"></span>` : x.cls === "split-arrow" ? "" : all[i + 1]?.cls === "split-arrow" ? `<div class="spl">${btn(x, "lg split-main")}${btn(all[i + 1], "lg split-arrow")}</div>` : btn(x, "lg"),
+            )
+            .join("")}${g.rows.length ? `<div class="col2">${g.rows.map((r) => `<div class="r1">${r.map((x) => (x.box ? boxHtml(x) : btn(x, "sm"))).join("")}</div>`).join("")}</div>` : ""}</div><div class="gl" aria-hidden="true">${esc(g.g)}</div></div>`,
       )
       .join("");
   const links = (o.links || []).map(([h, t]) => `<a href="${esc(h)}">${esc(t)}</a>`).join("");
@@ -236,6 +242,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   }
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
+  const fontBoxes =
+    o.format === "pptx" && edit && full
+      ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      : null;
   // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
   let pz = null;
   let pzLoad = null;
@@ -406,6 +416,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       r.textContent = r.dataset.r === "zoom" ? zoomTxt : tb.length > 1 ? `${at + 1} of ${tb.length}` : "";
       r.hidden = !r.textContent;
     }
+    fontBoxes && fontBoxes.sync();
     for (const g of $$(".rg")) g.hidden = !g.querySelector(".rb:not([hidden]), .rd:not([hidden])");
     if (notesBtn) {
       notesBtn.disabled = !tb.length;
@@ -685,11 +696,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn);
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
-        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : ""}${dis ? " disabled" : ""}>${m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : ""}${dis ? " disabled" : ""}>${m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
       })
       .join("");
     dm.setAttribute("aria-label", it.l);
-    const r = btn.getBoundingClientRect();
+    const r = (btn.closest(".fb") || btn).getBoundingClientRect();
     const b = root.getBoundingClientRect();
     dm.style.left = r.left - b.left + "px";
     dm.style.top = r.bottom - b.top + "px";
@@ -967,7 +978,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     } else if (t.closest(".sheets") && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
       const l = $$(".sheets button");
       stepIn(l, l.indexOf(t), e.key === "ArrowRight" ? 1 : -1);
-    } else if (t.closest(".rbn") && ["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key)) {
+    } else if (t.closest(".rbn") && ["ArrowRight", "ArrowLeft", "Home", "End"].includes(e.key) && !(t.localName === "input" && !(e.key === "ArrowLeft" ? t.selectionEnd === 0 : e.key === "ArrowRight" && t.selectionStart === t.value.length))) {
       const l = $$(".rbn .rb").filter((b) => !b.hidden && !b.disabled && b.offsetParent);
       const i = l.indexOf(t);
       if (i < 0) return;
@@ -996,7 +1007,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     for (const b of $$(".rbn .rb")) b.tabIndex = b === cur ? 0 : -1;
   }
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
-  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .sn, .sa, [role=tab][data-t]") && e.preventDefault());
+  // A font box's input has to take focus from a press (it is typed into); every other control keeps focus where it was.
+  root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .sn, .sa, [role=tab][data-t]") && e.target.localName !== "input" && e.preventDefault());
   const rv = new MutationObserver(rove);
   // The frame resize path: the document host grows into the freed space (flex body), and the element's own
   // observer re-fits it; here the overlay follows the tab row and the popups/rove state are refreshed.
@@ -1514,6 +1526,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       thumbs && thumbs.stop();
       notes && notes.destroy();
       pz && pz.destroy();
+      fontBoxes && fontBoxes.destroy();
       removeEventListener("beforeunload", warn);
       o.el._dirtyFrame = null;
       document.removeEventListener("keydown", onRibbonEscape, true);

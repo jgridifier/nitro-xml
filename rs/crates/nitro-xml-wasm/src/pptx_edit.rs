@@ -7,7 +7,7 @@ use nitro_xml_pptx::save_pptx;
 use serde_json::Value;
 
 use crate::office_edit::{
-    command_ribbon_pressed, edit_plain, is_text_key, OfficeEffect, RibbonItem, PRESSABLE,
+    command_ribbon_pressed, edit_plain, esc, is_text_key, OfficeEffect, RibbonItem, PRESSABLE,
 };
 use crate::pptx::PptxState;
 
@@ -250,6 +250,24 @@ impl PptxState {
             Some(base) => (base, true),
             None => (id, false),
         };
+        // The font boxes carry their choice in the id: `home.font-name=<typeface>`, `home.font-size=<points>`.
+        // Anything unparseable still goes to the engine as the argument, so it is refused there, not guessed at.
+        let font_args = if let Some(face) = id.strip_prefix("home.font-name=") {
+            Some(("home.font-name", serde_json::json!({ "typeface": face })))
+        } else {
+            id.strip_prefix("home.font-size=").map(|size| {
+                let size = size
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(serde_json::Number::from_f64);
+                ("home.font-size", serde_json::json!({ "size": size }))
+            })
+        };
+        let (id, font_args) = match font_args {
+            Some((base, args)) => (base, args),
+            None => (id, Value::Null),
+        };
         if matches!(id, "home.format-painter" | "home.format-copy") {
             return self.copy_format(text_mode);
         }
@@ -267,7 +285,7 @@ impl PptxState {
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        edit.dispatch_command(id, &Value::Null)
+        edit.dispatch_command(id, &font_args)
             .map_err(|e| e.to_string())?;
         self.pull_editor_selection();
         self.note_fresh_box(id);
@@ -1196,7 +1214,7 @@ impl PptxState {
             .collect();
         toggles.push(("arrange.align-to-slide", to_slide));
         toggles.push(("arrange.align-to-selection", !to_slide));
-        command_ribbon_pressed(
+        let strip = command_ribbon_pressed(
             "Presentation",
             &[
                 RibbonItem {
@@ -1380,6 +1398,11 @@ impl PptxState {
                     enabled: true,
                 },
                 RibbonItem {
+                    id: "home.select-all",
+                    label: "Select All",
+                    enabled: true,
+                },
+                RibbonItem {
                     id: "home.duplicate",
                     label: "Duplicate",
                     enabled: true,
@@ -1536,6 +1559,16 @@ impl PptxState {
                 },
             ],
             &toggles,
+        );
+        // The selected shapes' shared font name and size (points) ride the same chrome refresh as the
+        // toggles; the ribbon's boxes read them. Absent for no text, an inherited value or a mixed selection.
+        let ids: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
+        let (face, pt) =
+            nitro_xml_pptx::editor::shape_font_state(&edit.session, self.active as u32, &ids);
+        format!(
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\"></span>",
+            esc(face.as_deref().unwrap_or("")),
+            pt.map(|p| p.to_string()).unwrap_or_default()
         )
     }
 }

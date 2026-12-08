@@ -222,6 +222,11 @@ fn paint_drawings_body<I: StringIntern>(
     }
 }
 
+/// A pivot chart draws the pivot cache's data; its series references are not the cells it shows.
+pub(crate) fn is_pivot_chart(chart_xml: &str) -> bool {
+    chart_xml.contains("pivotSource")
+}
+
 /// The chart's SVG at `size` px: the one chart painter, shared by sheet charts and chart sheets.
 /// `fonts` is the axis, legend and title size (pt) from the chart's style part. The chart part name
 /// names the chart in the notice for plot groups the painter leaves out (#1109).
@@ -249,6 +254,7 @@ pub(crate) fn chart_svg<I: StringIntern>(
         workbook,
         all_sheets,
         scope,
+        workbook.charts_follow_cells && !is_pivot_chart(chart_xml),
     );
     nitro_xml_render::chart::note_undrawn_plot(part_name, &parsed.chart_space);
     nitro_xml_render::chart::note_unmodelled_elements(part_name, &parsed.issues);

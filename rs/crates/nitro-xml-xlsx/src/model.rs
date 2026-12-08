@@ -1408,6 +1408,10 @@ pub struct WorkbookSlice {
     pub workbook_password_hash: Option<String>,
     pub workbook_modern_hash: Option<ModernPasswordHash>,
     pub active_worksheet: Option<ActiveWorksheet>,
+    /// Paint-time switch, set by the host from its edit state and never read from or written to a file:
+    /// charts are drawn from the cells their series name rather than from their cached values (the
+    /// workbook has been edited since it was opened, so a cache may be out of date).
+    pub charts_follow_cells: bool,
 }
 
 impl WorkbookSlice {

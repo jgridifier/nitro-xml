@@ -448,6 +448,7 @@ pub(crate) fn load_workbook_shell(pkg: &mut Package) -> Result<WorkbookShell, St
         workbook_password_hash: book.workbook_password_hash,
         workbook_modern_hash: book.workbook_modern_hash,
         active_worksheet: None,
+        charts_follow_cells: false,
     };
     lift_print_areas(&mut workbook);
 

@@ -72,6 +72,7 @@ mod tests {
             workbook_password_hash: None,
             workbook_modern_hash: None,
             active_worksheet: None,
+            charts_follow_cells: false,
         }
     }
 

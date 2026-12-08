@@ -4,6 +4,8 @@
  * and Undo brings the old chart back. Real fixture fixtures/upstream/xlsx/2ad922a2a025_excel-features.xlsx (the
  * cached "Sales by region" column chart on the "Second" sheet, series over B2:B5 and C2:C5 of the same sheet), real
  * mouse and keyboard. Every wait is on page state, polled with a sync predicate.
+ * A second check does the same for a chart title given as a cell reference (#1164): fixtures/real/xlsx/
+ * poi-dataValidationTableRange.xlsx, whose title reads 'County Ranking'!$B$7.
  * Run: bun tests/interaction/xlsx-chart-live.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg;
  * NITRO_CHROME=/path/to/chrome picks a browser binary).
  */
@@ -16,6 +18,7 @@ import { openDemo, inEl, pollUntil } from './lib.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FILE = join(HERE, '../../fixtures/upstream/xlsx/2ad922a2a025_excel-features.xlsx');
 
+const TITLED = join(HERE, '../../fixtures/real/xlsx/poi-dataValidationTableRange.xlsx');
 const loadBytes = (page, bytes, name) =>
 	inEl(page, 'xlsx', async (el, sr, a) => { await el.loadBuffer(new Uint8Array(a.bytes).buffer, a.name); }, { bytes: [...bytes], name });
 
@@ -86,6 +89,24 @@ const CHECKS = [
 			}
 			back = await settledMarkup(page, 'after undo');
 			if (back !== first) return 'Undo did not bring the original chart back';
+			return '';
+		},
+	},
+	{
+		id: 'xlsx.chart-title-follows-edited-cell',
+		// Catches: a chart title given as a cell reference that keeps its cached text after that cell is typed over.
+		fn: async (page) => {
+			await loadBytes(page, readFileSync(TITLED), 'title-ref.xlsx');
+			await pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-chart svg'), null, (v) => v, { label: 'chart painted' });
+			const titleText = (svg) => [...(svg || '').matchAll(/<text[^>]*>([^<]*)</g)].map((m) => m[1]).join(' ');
+			await settledMarkup(page, 'first paint');
+			// B7 is column 1, row 6 (zero based): the cell the title reads.
+			const at = await cellCentre(page, 1, 6);
+			if (!at) return 'B7 is not on screen';
+			await page.mouse.click(at.x, at.y);
+			await page.keyboard.type('Renamed county chart');
+			await page.keyboard.press('Enter');
+			await pollUntil(page, () => [...document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-chart svg text')].some((t) => t.textContent.includes('Renamed county chart')), null, (v) => v, { label: 'title redrawn from B7' });
 			return '';
 		},
 	},

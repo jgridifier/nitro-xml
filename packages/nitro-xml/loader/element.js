@@ -15,6 +15,7 @@ if (typeof customElements === "undefined" || customElements.get(t)) return;
 pw();
 customElements.define(t, C);
 }
+const L=()=>import("./lazy/load-url.js").catch(e=>{throw Object.assign(e,{code:e.code||"load_chunk_failed"})});
 export class ViewerElement extends HTMLElement {
 constructor() {
 super();
@@ -25,7 +26,7 @@ if (!ws()) return this._fail(ube());
 this._surf();
 this._bind();
 const s = this.getAttribute("src");
-if (s) this.loadUrl(s).catch(() => {});
+if (s) this.loadUrl(s).catch((e) => this._emitError(e));
 else this._st("empty");
 }
 disconnectedCallback() {
@@ -37,9 +38,9 @@ this._d = null;
 get document() {
 return this._d;
 }
-async loadFile(f,n,opts){return(await import("./lazy/load-url.js")).loadFile(this,f,n,opts);}
-async loadUrl(u,opts){return(await import("./lazy/load-url.js")).loadUrl(this,u,opts);}
-async loadBuffer(b,n,opts){return(await import("./lazy/load-url.js")).loadBuffer(this,b,n,opts);}
+async loadFile(f,n,opts){return(await L()).loadFile(this,f,n,opts);}
+async loadUrl(u,opts){return(await L()).loadUrl(this,u,opts);}
+async loadBuffer(b,n,opts){return(await L()).loadBuffer(this,b,n,opts);}
 _ok(n) {
 return !n || ok(n);
 }
@@ -206,7 +207,7 @@ if (this._d) this._modeReady = (this._modeReady || Promise.resolve()).then(() =>
 }
 if (n == "theme") this._tm(v);
 if (n == "mode") {
-if (v == "embedded") import("./lazy/preload.js").then((m) => m.preload()).catch(() => {});
+if (v == "embedded") import("./lazy/preload.js").then((m) => m.preload()).catch(() => {/*best-effort: open reports*/});
 if (this._ch) this._em();
 }
 }

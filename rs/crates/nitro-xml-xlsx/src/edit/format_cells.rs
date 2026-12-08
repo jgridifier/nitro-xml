@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! `formatCells`: the Format Cells dialog's OK as one command, so it is one undo step. It is `applyStyle` (same
 //! arguments, same checks) plus an optional `merge`: `true` merges the range, `false` unmerges it, absent leaves
-//! merging alone. Everything is parsed before anything changes.
+//! merging alone. A merge that would discard values is refused (`merge_discards_values`) unless `confirm` is `true`.
+//! Everything is parsed before anything changes.
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 
 use super::cells::{host_mut, parse_style_args, patch_range};
-use super::merge::{merge_range, unmerge_range};
+use super::merge::{arg_confirm, merge_range, unmerge_range};
 
 pub fn register_format_cells(registry: &mut CommandRegistry) {
     registry.register(
@@ -31,7 +32,7 @@ pub fn register_format_cells(registry: &mut CommandRegistry) {
             }
             // Merge first: a merged range keeps one cell, and the format then goes onto every cell of it.
             match merge {
-                Some(true) => merge_range(h, sheet, &range)?,
+                Some(true) => merge_range(h, sheet, &range, arg_confirm(args)?)?,
                 Some(false) => unmerge_range(h, sheet, &range)?,
                 None => {}
             }

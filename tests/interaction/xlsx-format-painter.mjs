@@ -356,7 +356,7 @@ const CHECKS = [
 		// error event, a refused paint that still changes cells or takes an undo step, and the brush staying armed.
 		fn: async (page) => {
 			await makeSource(page);
-			await edit(page, { command: 'mergeCells', sheet: 0, range: 'D15:E16' });
+			await edit(page, { command: 'mergeCells', sheet: 0, range: 'D15:E16', confirm: true });
 			await selectRange(page, 0, 11, 1, 12, 'A12:B13');
 			await page.getByTestId(BUTTON).locator('visible=true').click();
 			await waitBrush(page, true);

@@ -146,7 +146,7 @@ fn merge_is_part_of_the_same_undo_step() {
     apply(
         &mut ed,
         "A1:B2",
-        json!({"alignment": {"wrapText": true}, "merge": true}),
+        json!({"alignment": {"wrapText": true}, "merge": true, "confirm": true}),
     )
     .unwrap();
     assert_eq!(ed.host().sheets[0].merges.len(), 1);
@@ -156,7 +156,7 @@ fn merge_is_part_of_the_same_undo_step() {
     assert!(ed.host().sheets[0].merges.is_empty());
     assert!(style(ed.host(), 0).alignment.is_none());
     // Unchecking Merge cells splits it again.
-    apply(&mut ed, "A1:B2", json!({"merge": true})).unwrap();
+    apply(&mut ed, "A1:B2", json!({"merge": true, "confirm": true})).unwrap();
     apply(&mut ed, "A1:B2", json!({"merge": false})).unwrap();
     assert!(ed.host().sheets[0].merges.is_empty());
 }

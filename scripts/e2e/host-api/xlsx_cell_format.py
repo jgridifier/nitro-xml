@@ -171,6 +171,11 @@ def run_checks(browser, port, width, height):
     page.keyboard.up("Shift")
     page.wait_for_timeout(200)
     ribbon_button(page, 'button[data-g="home.merge-center"]')
+    # B13 and C13 both hold numbers, so Excel's warning shows first (#1131): OK lets the merge go ahead.
+    page.wait_for_function(
+        "() => !!document.querySelector('#viewer').shadowRoot.querySelector('[data-testid=\"cells-shift-ok\"]')"
+    )
+    ribbon_button(page, '[data-testid="cells-shift-ok"]')
     screenshot(page, "after-06-merge-center")
 
     # 7. Unmerge

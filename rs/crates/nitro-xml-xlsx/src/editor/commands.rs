@@ -18,6 +18,11 @@ pub const NUMBER_FORMAT_PREFIX: &str = "format.number:";
 /// only the properties the person changed, as `{"font":{..},"alignment":{..},"fill":{..},"numFmt":"..","merge":bool}`.
 pub const FORMAT_APPLY_PREFIX: &str = "format.apply:";
 
+/// `<merge id>:confirm` (`home.merge-center:confirm`, ...) is the same merge once the person has accepted Excel's
+/// warning that it keeps only the upper-left value. Without it a merge that would discard values is refused with
+/// `merge_discards_values`. In a `format.apply:` spec the same answer is the field `"confirm": true`.
+pub const MERGE_CONFIRM_SUFFIX: &str = ":confirm";
+
 /// Active cell plus the A1 range the ribbon should format.
 #[derive(Debug, Clone)]
 pub struct SelectionTarget {
@@ -155,6 +160,17 @@ pub const BORDER_COLOR_COMMANDS: &[&str] = &[
 
 /// Ribbon / shortcut ids that correspond to cell, style, or sheet ops.
 pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
+    let (id, confirm) = match id.strip_suffix(MERGE_CONFIRM_SUFFIX) {
+        Some(base)
+            if matches!(
+                base,
+                "home.merge-center" | "home.merge-across" | "home.merge-cells"
+            ) =>
+        {
+            (base, true)
+        }
+        _ => (id, false),
+    };
     match id {
         "file.save" => return MappedCommand::Save,
         "edit.undo" => return MappedCommand::Undo,
@@ -497,6 +513,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             let mut spec: Value =
                 serde_json::from_str(&id[FORMAT_APPLY_PREFIX.len()..]).unwrap_or(Value::Null);
             let merge = spec.as_object_mut().and_then(|o| o.remove("merge"));
+            let confirmed = spec.as_object_mut().and_then(|o| o.remove("confirm"));
             let mut args = json!({
                 "sheet": target.sheet,
                 "range": style_range(target),
@@ -504,6 +521,9 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             });
             if let Some(m) = &merge {
                 args["merge"] = m.clone();
+            }
+            if let Some(c) = confirmed {
+                args["confirm"] = c;
             }
             return op("formatCells", args, merge.is_some(), "Format Cells");
         }
@@ -514,6 +534,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                     "sheet": target.sheet,
                     "range": style_range(target),
                     "mode": "merge-center",
+                    "confirm": confirm,
                 }),
                 true,
                 "Merge & Center",
@@ -526,6 +547,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                     "sheet": target.sheet,
                     "range": style_range(target),
                     "mode": "merge-across",
+                    "confirm": confirm,
                 }),
                 true,
                 "Merge Across",
@@ -538,6 +560,7 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
                     "sheet": target.sheet,
                     "range": style_range(target),
                     "mode": "merge",
+                    "confirm": confirm,
                 }),
                 true,
                 "Merge Cells",

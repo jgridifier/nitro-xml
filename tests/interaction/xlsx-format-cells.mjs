@@ -7,6 +7,8 @@
  * Each other tab changes something (wrap, rotation, alignment; bold, strikethrough; fill pattern and colours), OK is ONE
  * Undo and the cell paints it, the saved file carries it, a mixed selection shows indeterminate fields and only the
  * fields the person changed are applied, and an engine refusal (font size 500) keeps the dialog and what was entered.
+ * Merging cells that hold values asks first (#1131): Merge & Center and the dialog's Merge cells checkbox show Excel's
+ * OK / Cancel warning, Cancel changes nothing (the dialog stays open with its fields), OK merges as ONE undo.
  * Real keyboard and mouse against the xlsx demo (Chromium by default). Waits on state only: nothing here sleeps.
  * Run: node tests/interaction/xlsx-format-cells.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  */
@@ -353,6 +355,142 @@ const CHECKS = [
 	},
 ];
 
+// ---- Merge warning (#1131): two cells with values at Q25:R26 (the demo has data there) ----
+const M1 = 'Q25';
+const M2 = 'R25';
+const MERGE_RANGE = 'Q25:R26';
+const warning = (page) => page.getByTestId('cells-shift-dialog');
+const sheetXml = async (page) => {
+	const z = zipEntries(await saved(page));
+	return z['xl/worksheets/sheet1.xml']().toString('utf8');
+};
+/** Two values in the first row of the merge range, then that range selected from the keyboard. */
+const seedMerge = async (page) => {
+	await edit(page, { command: 'setCellInput', sheet: 0, row: 24, col: 16, text: 'keep me' });
+	await edit(page, { command: 'setCellInput', sheet: 0, row: 24, col: 17, text: 'lose me' });
+	await waitPainted(page, 'lose me', M2);
+	await selectCell(page, M1);
+	await page.keyboard.press('Shift+ArrowRight');
+	await page.keyboard.press('Shift+ArrowDown');
+	await pollUntil(page, async () => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? ''), null, (sel) => sel === MERGE_RANGE, { timeout: TIMEOUT, label: `selection ${MERGE_RANGE}` });
+};
+const waitWarning = (page) =>
+	step('merge warning shows', warning(page).filter({ hasText: 'only keeps the upper-left value' }).waitFor({ state: 'visible', timeout: TIMEOUT }));
+const mergedInSaved = async (page) => (await sheetXml(page)).includes(`<mergeCell ref="${MERGE_RANGE}"`);
+/** `want` true: wait (on the saved file) until the merge is there; false: it must not be, checked once the warning is settled. */
+const waitMerged = async (page, want) => {
+	if (!want) return (await mergedInSaved(page)) ? `the saved sheet still has a merge of ${MERGE_RANGE}` : null;
+	for (const deadline = Date.now() + TIMEOUT; Date.now() < deadline; ) {
+		if (await mergedInSaved(page)) return null;
+		await new Promise((r) => setTimeout(r, 50)); // poll interval, as pollUntil
+	}
+	return `the saved sheet has no merge of ${MERGE_RANGE}`;
+};
+const focusOnGrid = (page) =>
+	step('focus returns to the grid', page.waitForFunction(() => {
+		const el = document.querySelector('nitro-xlsx');
+		const a = el.shadowRoot.activeElement || document.activeElement;
+		return !!a && !a.closest('.nx-cs-trap') && (a === el || el.contains(a) || el.shadowRoot.contains(a));
+	}, null, { timeout: TIMEOUT, polling: 'raf' }));
+
+const MERGE_CHECKS = [
+	{
+		id: 'xlsx.merge-center-over-values-warns-and-cancel-changes-nothing',
+		// Catches: Merge & Center silently discarding every value but the upper-left one, a Cancel that still merges
+		// or clears cells, and focus not coming back to the grid after the warning.
+		fn: async (page) => {
+			await seedMerge(page);
+			await page.getByTestId('ribbon-command-home.merge-center').locator('visible=true').click();
+			await waitWarning(page);
+			await page.keyboard.press('Escape');
+			await step('warning closes', warning(page).waitFor({ state: 'detached', timeout: TIMEOUT }));
+			await focusOnGrid(page);
+			if ((await painted(page, M2)) !== 'lose me') return 'Cancel changed the second value';
+			const bad = await waitMerged(page, false);
+			if (bad) return bad;
+			// Cancel with the button too, then OK with Enter (the default button).
+			await page.getByTestId('ribbon-command-home.merge-center').locator('visible=true').click();
+			await waitWarning(page);
+			await press(page, 'cancel');
+			await step('warning closes again', warning(page).waitFor({ state: 'detached', timeout: TIMEOUT }));
+			return await waitMerged(page, false);
+		},
+	},
+	{
+		id: 'xlsx.merge-center-over-values-ok-merges-as-one-undo',
+		// Catches: OK on the warning not merging, a merge that needs more than one Undo, or values not coming back.
+		fn: async (page) => {
+			await seedMerge(page);
+			await page.getByTestId('ribbon-command-home.merge-center').locator('visible=true').click();
+			await waitWarning(page);
+			await page.keyboard.press('Enter');
+			await step('warning closes', warning(page).waitFor({ state: 'detached', timeout: TIMEOUT }));
+			await focusOnGrid(page);
+			const bad = await waitMerged(page, true);
+			if (bad) return bad;
+			if ((await painted(page, M1)) !== 'keep me') return 'the upper-left value was lost';
+			await page.keyboard.press('Control+z');
+			await waitPainted(page, 'lose me', M2);
+			return await waitMerged(page, false);
+		},
+	},
+	{
+		id: 'xlsx.merge-center-over-empty-cells-needs-no-warning',
+		// Catches: the warning shown when nothing would be discarded (an empty range, or only the upper-left cell filled).
+		fn: async (page) => {
+			// Only the upper-left cell keeps a value: the other three cells of the demo's range are emptied.
+			for (const [row, col] of [[24, 17], [25, 16], [25, 17]]) await edit(page, { command: 'setCellInput', sheet: 0, row, col, text: '' });
+			await edit(page, { command: 'setCellInput', sheet: 0, row: 24, col: 16, text: 'only me' });
+			await waitPainted(page, 'only me', M1);
+			await selectCell(page, M1);
+			await page.keyboard.press('Shift+ArrowRight');
+			await page.keyboard.press('Shift+ArrowDown');
+			await pollUntil(page, async () => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? ''), null, (sel) => sel === MERGE_RANGE, { timeout: TIMEOUT, label: `selection ${MERGE_RANGE}` });
+			await page.getByTestId('ribbon-command-home.merge-center').locator('visible=true').click();
+			// A warning would stop the merge: the merge arriving in the saved file shows none was needed.
+			const bad = await waitMerged(page, true);
+			if (bad) return `${bad}; errors ${JSON.stringify(await errors(page))}; dialogs ${await warning(page).count()}`;
+			if (await warning(page).count()) return 'a warning showed although nothing would be discarded';
+			return await waitMerged(page, true);
+		},
+	},
+	{
+		id: 'xlsx.format-cells-merge-checkbox-over-values-warns-cancel-keeps-dialog',
+		// Catches: the Merge cells checkbox discarding values without a warning, a Cancel that still merges or
+		// formats, a dialog that closes and loses its fields on Cancel, and OK not merging after the warning.
+		fn: async (page) => {
+			await seedMerge(page);
+			await openDialog(page);
+			await tab(page, 'alignment');
+			await page.getByTestId('fmt-wrap').check();
+			await page.getByTestId('fmt-merge').check();
+			await press(page, 'ok');
+			await waitWarning(page);
+			await press(page, 'cancel');
+			// Excel's Cancel applies nothing: the dialog is back with what was entered.
+			await step('dialog is back', dialog(page).waitFor({ state: 'visible', timeout: TIMEOUT }));
+			await tab(page, 'alignment');
+			if (!(await page.getByTestId('fmt-wrap').isChecked()) || !(await page.getByTestId('fmt-merge').isChecked())) return 'Cancel lost the dialog fields';
+			if ((await painted(page, M2)) !== 'lose me') return 'Cancel changed the second value';
+			let bad = await waitMerged(page, false);
+			if (bad) return bad;
+			if ((await stylesOf(page)).includes('wrapText="1"')) return 'Cancel still applied the wrap format';
+			await press(page, 'ok');
+			await waitWarning(page);
+			await press(page, 'ok');
+			await waitClosed(page);
+			bad = await waitMerged(page, true);
+			if (bad) return bad;
+			await page.keyboard.press('Control+z');
+			await waitPainted(page, 'lose me', M2);
+			bad = await waitMerged(page, false);
+			if (bad) return bad;
+			if ((await stylesOf(page)).includes('wrapText="1"')) return 'one Undo left the wrap format behind';
+			return null;
+		},
+	},
+];
+
 export async function runXlsxFormatCellsChecks(browserNames) {
 	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
 	const server = await startServer();
@@ -361,7 +499,7 @@ export async function runXlsxFormatCellsChecks(browserNames) {
 		for (const name of browserNames) {
 			const browser = await pw[name].launch();
 			try {
-				for (const c of CHECKS.filter((k) => !process.env.ONLY || k.id.includes(process.env.ONLY))) {
+				for (const c of [...CHECKS, ...MERGE_CHECKS].filter((k) => !process.env.ONLY || k.id.includes(process.env.ONLY))) {
 					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 					const page = await context.newPage();
 					let msg;

@@ -433,6 +433,11 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
             })?;
             let patch =
                 style_patch_from_value(patch_v).map_err(|e| EditError::Other { message: e })?;
+            // Excel refuses a number format it cannot use; a bad code never reaches styles.xml.
+            if let Some(code) = &patch.num_fmt {
+                crate::numfmt::choices::validate(code)
+                    .map_err(|message| EditError::Other { message })?;
+            }
             patch_range(h, sheet, &range, &patch)?;
             Ok(ChangeSet::new(ChangeKind::Format, "applyStyle").with_sheet(sheet))
         }),

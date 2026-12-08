@@ -47,8 +47,7 @@ return this._t !== false;
 }
 _newWorker(prewarm) {
 return (
-(prewarm && takePrewarmedWorker()) ||
-(prewarm && prewarmWorker(this._workerUrl)) ||
+(prewarm && (prewarmWorker(this._workerUrl), takePrewarmedWorker())) ||
 (this._workerUrl ? new Worker(this._workerUrl, { type: "module" }) : new Worker(new URL("./worker.js", import.meta.url), { type: "module" }))
 );
 }

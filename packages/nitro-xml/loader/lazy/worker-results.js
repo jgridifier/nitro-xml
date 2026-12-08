@@ -4,11 +4,11 @@
 import { applyOutlineResults } from "./outline-worker.js";
 export function results(handle, msg) {
   if (msg.type === "outline-results") return { type: "outline-acked", count: applyOutlineResults(handle, msg) };
-  // Drop replies for older takes.
+  // The engine drops replies for older takes (it compares `gen`).
   if (msg.type === "measure-results") {
-    if (msg.gen === undefined || msg.gen === (self._measureGen | 0)) handle.setMeasureResults(msg.widths);
+    handle.setMeasureResults(msg.widths, msg.gen);
     return { type: "measure-acked", count: msg.widths.length };
   }
-  if (msg.gen === undefined || msg.gen === (self._layoutGen | 0)) handle.setLayoutResults(msg.values);
+  handle.setLayoutResults(msg.values, msg.gen);
   return { type: "layout-acked", count: msg.values.length };
 }

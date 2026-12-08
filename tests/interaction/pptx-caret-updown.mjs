@@ -7,6 +7,7 @@
  * edited and the caret stayed put); the caret not keeping its x (sticky goal) across presses; Up on the first line and Down on
  * the last not going to the start and end; Shift+Down not extending the selection; and Esc then Down no longer nudging.
  */
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, extname, join, normalize } from 'node:path';
@@ -25,6 +26,25 @@ cpSync(join(ROOT, 'demo'), SITE, { recursive: true });
 rmSync(join(SITE, 'nitro-xml'), { recursive: true, force: true });
 cpSync(join(ROOT, 'packages/nitro-xml/loader'), join(SITE, 'nitro-xml/loader'), { recursive: true, filter: (s) => !s.split(/[/\\]/).includes('test') });
 cpSync(join(ROOT, 'packages/nitro-xml/pkg'), join(SITE, 'nitro-xml/pkg'), { recursive: true });
+// The demo deck with its title rewritten to: "Line one", an empty paragraph, "Line three", "Four" + a trailing a:br, "Five".
+execFileSync('python3', ['-I', '-c', `
+import sys, zipfile
+src, dst = sys.argv[1:3]
+zin = zipfile.ZipFile(src)
+with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as zout:
+    for item in zin.infolist():
+        data = zin.read(item.filename)
+        if item.filename == 'ppt/slides/slide1.xml':
+            s = data.decode()
+            a = s.index('<a:p>', s.index('<p:txBody>'))
+            b = s.index('</p:txBody>', a)
+            rpr = '<a:rPr sz="2400"/>'
+            t = lambda x: '<a:r>' + rpr + '<a:t>' + x + '</a:t></a:r>'
+            body = ('<a:p>' + t('Line one') + '</a:p><a:p><a:endParaRPr sz="2400"/></a:p><a:p>' + t('Line three') + '</a:p>'
+                    + '<a:p>' + t('Four') + '<a:br>' + rpr + '</a:br></a:p><a:p>' + t('Five') + '</a:p>')
+            data = (s[:a] + body + s[b:]).encode()
+        zout.writestr(item, data)
+`, join(ROOT, 'demo/samples/deck.pptx'), join(SITE, 'samples/uddeck.pptx')]);
 const server = createServer((req, rsp) => {
 	const f = normalize(join(SITE, decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/demo\/?/, '')));
 	try {
@@ -171,6 +191,41 @@ try {
 	const nudged = await until(titleOff, (o) => o && o[1] !== off0[1]);
 	const wantY = Math.round(off0[1] / EMU + 8) * EMU;
 	check(nudged && nudged[0] === off0[0] && nudged[1] === wantY, `Esc, Down: want y ${wantY}, got ${nudged}`);
+
+	// Empty paragraphs and an empty line after a trailing a:br hold the caret: Down and Up stop on each.
+	// Flat text "Line one\n\nLine three\nFour\v\nFive": starts 0, 9 (empty), 10, 21, 27. The painted DOM has no empty line after a trailing break, so 26 shares the line of 21.
+	await page.evaluate(async () => {
+		const el = document.querySelector('nitro-pptx');
+		const done = new Promise((r) => el.addEventListener('nitro-parse-complete', r, { once: true }));
+		await el.loadBuffer(await (await fetch('./samples/uddeck.pptx')).arrayBuffer(), 'uddeck.pptx');
+		await done;
+	});
+	const lineOne = () => page.evaluate(() => {
+		for (const s of document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para span')) {
+			if (s.firstChild?.data === 'Line') {
+				const rng = document.createRange();
+				rng.setStart(s.firstChild, 0);
+				rng.setEnd(s.firstChild, 3);
+				const b = rng.getBoundingClientRect();
+				return b.width > 0 ? { x: b.left + b.width / 2, y: b.top + b.height / 2 } : null;
+			}
+		}
+		return null;
+	});
+	const p1 = await until(lineOne, (p) => !!p);
+	await page.mouse.dblclick(p1.x, p1.y);
+	await page.keyboard.press('Control+Home');
+	await at(0);
+	for (const want of [9, 10, 21, 27]) {
+		await page.keyboard.press('ArrowDown');
+		const got = await at(want);
+		check(got === want, `Down: want caret ${want}, got ${got}`);
+	}
+	for (const want of [21, 10, 9, 0]) {
+		await page.keyboard.press('ArrowUp');
+		const got = await at(want);
+		check(got === want, `Up: want caret ${want}, got ${got}`);
+	}
 } finally {
 	await browser.close();
 	server.close();

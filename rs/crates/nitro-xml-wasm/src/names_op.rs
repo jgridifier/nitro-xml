@@ -17,6 +17,7 @@ use crate::handle::{Handle, OoxmlError};
 use crate::xlsx::{process_frame, XlsxState};
 
 /// How many recent references Excel's Go To dialog lists: the last four places gone to.
+// Excel's Go To history size (unverified offline, per the PR body).
 const RECENT_GOTO_MAX: usize = 4;
 
 /// The workbook as names see it: sheet names, which sheets a person can be taken to, and the names.

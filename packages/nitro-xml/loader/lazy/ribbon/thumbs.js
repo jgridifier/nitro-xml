@@ -135,8 +135,13 @@ export function createThumbs(TAG = "nitro-pptx") {
       if (r.part) parts.set(String(g), r.part);
       return r;
     });
-    // Keep the queue alive if a job fails.
-    queue = job.catch(() => null);
+    // Keep the queue alive if a job fails, and drop a failed job from the cache so the next request retries it
+    // (a transient failure must not leave the slide unavailable for the whole session). The rejection itself still
+    // reaches the callers, who report it.
+    queue = job.catch(() => {
+      if (cache.get(g) === job) cache.delete(g);
+      return null;
+    });
     cache.set(g, job);
     return job;
   }

@@ -75,6 +75,7 @@ describe("noop save (worker dirty tracking)", () => {
       constructor(bytes) { this.bytes = bytes; }
       takePackageBytes() { return this.bytes; }
       saveDocument() { return edited; }
+      editPosition() { return 0; }
       openDocument() {}
       documentFormat() { return "docx"; }
       setReadOnly() {}

@@ -1685,6 +1685,25 @@ impl Handle {
         self.bytes.len()
     }
 
+    /// Names the document state the undo history is at: equal values mean equal content, so a host
+    /// compares it with the value taken at save to know about unsaved changes without serialising.
+    /// View-only changes (zoom, selection, active sheet or slide, review display) do not move it.
+    /// An unedited document, or one with no edit session yet, is 0.
+    #[wasm_bindgen(js_name = editPosition)]
+    pub fn edit_position(&self) -> f64 {
+        let id = if let Some(x) = self.xlsx.as_ref() {
+            x.edit.as_ref().map(|e| e.history_stamp())
+        } else if let Some(p) = self.pptx.as_ref() {
+            p.edit.as_ref().map(|e| e.session.history.stamp())
+        } else {
+            self.docx
+                .as_ref()
+                .and_then(|d| d.edit.as_ref())
+                .map(|e| e.session.history.stamp())
+        };
+        id.unwrap_or(0.0)
+    }
+
     /// Copy of the held package bytes (for host crash recovery / edit journal).
     #[wasm_bindgen(js_name = takePackageBytes)]
     pub fn take_package_bytes(&self) -> Vec<u8> {
@@ -1728,7 +1747,8 @@ impl Handle {
 
     /// Take pending measure requests for the loader (clears the queue).
     ///
-    /// Returns a JS array `[Uint32Array fonts, Float32Array sizes, Uint32Array texts]`.
+    /// Returns a JS array `[Uint32Array fonts, Float32Array sizes, Uint32Array texts, generation]`; the reply echoes `generation`
+    /// (older takes' late replies are dropped).
     #[wasm_bindgen(js_name = takeMeasureReqs)]
     pub fn take_measure_reqs(&mut self) -> Array {
         let (fonts, sizes, texts) = self.measures.take_requests();
@@ -1736,13 +1756,19 @@ impl Handle {
         out.push(&js_sys::Uint32Array::from(fonts.as_slice()).into());
         out.push(&js_sys::Float32Array::from(sizes.as_slice()).into());
         out.push(&js_sys::Uint32Array::from(texts.as_slice()).into());
+        out.push(&JsValue::from(self.measures.generation()));
         out
     }
 
     /// Loader writes measured widths back (one `f64` per taken/awaiting request).
     #[wasm_bindgen(js_name = setMeasureResults)]
-    pub fn set_measure_results(&mut self, widths: &[f64]) -> Result<(), JsValue> {
-        self.measures.set_results(widths).map_err(|e| {
+    pub fn set_measure_results(
+        &mut self,
+        widths: &[f64],
+        generation: Option<u32>,
+    ) -> Result<(), JsValue> {
+        let g = generation.unwrap_or(self.measures.generation());
+        self.measures.set_results_gen(g, widths).map_err(|e| {
             JsValue::from(OoxmlError::with_code("measure_len_mismatch", e.to_string()))
         })
     }
@@ -1755,7 +1781,7 @@ impl Handle {
     }
 
     /// Take pending outline requests (clears the queue).
-    /// Returns `[Uint32Array fonts, Uint32Array chars, Float32Array sizes]`.
+    /// Returns `[Uint32Array fonts, Uint32Array chars, Float32Array sizes, generation]`.
     #[wasm_bindgen(js_name = takeOutlineReqs)]
     pub fn take_outline_reqs(&mut self) -> Array {
         let (fonts, chars, sizes) = self.outlines.take_requests();
@@ -1763,14 +1789,23 @@ impl Handle {
         out.push(&js_sys::Uint32Array::from(fonts.as_slice()).into());
         out.push(&js_sys::Uint32Array::from(chars.as_slice()).into());
         out.push(&js_sys::Float32Array::from(sizes.as_slice()).into());
+        out.push(&JsValue::from(self.outlines.generation()));
         out
     }
 
     /// Packed contour results from `loader/lazy/glyph-outline.js` (no Reflect in glue).
     /// Per request: `ring_count`, then per ring `point_count` + `(x,y)` pairs; `0` = none.
     #[wasm_bindgen(js_name = setOutlineResults)]
-    pub fn set_outline_results(&mut self, packed: &[f64]) -> Result<(), JsValue> {
+    pub fn set_outline_results(
+        &mut self,
+        packed: &[f64],
+        generation: Option<u32>,
+    ) -> Result<(), JsValue> {
         use nitro_xml_render::GlyphContours;
+
+        if generation.is_some_and(|g| g != self.outlines.generation()) {
+            return Ok(());
+        }
 
         let awaiting = self.outlines.awaiting();
         let mut parsed: Vec<Option<GlyphContours>> = Vec::with_capacity(awaiting);
@@ -1877,7 +1912,7 @@ impl Handle {
 
     /// Take pending layout requests for post-apply read-back (clears the queue).
     ///
-    /// Returns a JS array `[Uint32Array nodes, Uint8Array kinds, Uint32Array props]`.
+    /// Returns a JS array `[Uint32Array nodes, Uint8Array kinds, Uint32Array props, generation]`.
     #[wasm_bindgen(js_name = takeLayoutReqs)]
     pub fn take_layout_reqs(&mut self) -> Array {
         let (nodes, kinds, props) = self.layout_reads.take_requests();
@@ -1885,13 +1920,19 @@ impl Handle {
         out.push(&js_sys::Uint32Array::from(nodes.as_slice()).into());
         out.push(&js_sys::Uint8Array::from(kinds.as_slice()).into());
         out.push(&js_sys::Uint32Array::from(props.as_slice()).into());
+        out.push(&JsValue::from(self.layout_reads.generation()));
         out
     }
 
     /// Loader writes packed layout results (`awaiting * 4` f64s) in one call.
     #[wasm_bindgen(js_name = setLayoutResults)]
-    pub fn set_layout_results(&mut self, values: &[f64]) -> Result<(), JsValue> {
-        self.layout_reads.set_results(values).map_err(|e| {
+    pub fn set_layout_results(
+        &mut self,
+        values: &[f64],
+        generation: Option<u32>,
+    ) -> Result<(), JsValue> {
+        let g = generation.unwrap_or(self.layout_reads.generation());
+        self.layout_reads.set_results_gen(g, values).map_err(|e| {
             JsValue::from(OoxmlError::with_code(
                 "layout_read_len_mismatch",
                 e.to_string(),

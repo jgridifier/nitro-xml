@@ -48,26 +48,29 @@ pub fn note_undrawn_plot(part: &str, space: &ChartSpace) {
     }
 }
 
-/// Record one notice per distinct element the parser left unmodelled (trendlines, error bars, ...)
-/// in `part`, from the `CHART_ELEMENT_NOT_MODELLED` issues. Never changes the SVG.
+/// Record one notice per distinct not-modelled element the parser reported in `part`, from the
+/// `CHART_ELEMENT_NOT_MODELLED` issues: `Chart {part}: {element} is not drawn.`. An issue whose
+/// element cannot be read keeps its own message, so nothing left out goes unreported. Never changes
+/// the SVG.
 pub fn note_unmodelled_elements(part: &str, issues: &[ChartParseIssue]) {
-    let mut named: Vec<&str> = Vec::new();
+    let mut noted: Vec<String> = Vec::new();
     for issue in issues
         .iter()
         .filter(|i| i.code == "CHART_ELEMENT_NOT_MODELLED")
     {
-        let Some(element) = unmodelled_element(&issue.message) else {
-            continue;
+        let message = match unmodelled_element(&issue.message) {
+            Some(element) => format!("Chart {part}: {element} is not drawn."),
+            None => format!("Chart {part}: {}", issue.message),
         };
-        if named.contains(&element) {
+        if noted.contains(&message) {
             continue;
         }
-        named.push(element);
         note(Notice {
             code: "unsupported_content",
             part: part.to_string(),
-            message: format!("Chart {part}: {element} is not drawn."),
+            message: message.clone(),
         });
+        noted.push(message);
     }
 }
 
@@ -75,4 +78,48 @@ pub fn note_unmodelled_elements(part: &str, issues: &[ChartParseIssue]) {
 fn unmodelled_element(message: &str) -> Option<&str> {
     let path = message.split(" is not modelled").next()?;
     path.rsplit('/').next()?.strip_prefix("c:")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nitro_xml_opc::chart::{parse_chart_space_xml, ChartParseIssue};
+    use nitro_xml_opc::opc::notices::take_notices;
+
+    /// A line chart whose one series carries a trendline and error bars.
+    const TRENDLINE_AND_ERROR_BARS: &str = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:layout/><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/><c:trendline><c:trendlineType val="linear"/></c:trendline><c:errBars><c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:noEndCap val="0"/><c:val val="1"/></c:errBars><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+
+    #[test]
+    fn parser_not_modelled_message_names_trendline_and_error_bars() {
+        // Catches: a parser message-format change that silently degrades the notice to raw text.
+        let _ = take_notices();
+        let issues = parse_chart_space_xml(TRENDLINE_AND_ERROR_BARS).issues;
+        let names: Vec<&str> = issues
+            .iter()
+            .filter(|i| i.code == "CHART_ELEMENT_NOT_MODELLED")
+            .map(|i| unmodelled_element(&i.message).expect("parser message names the element"))
+            .collect();
+        assert!(names.contains(&"trendline"), "{names:?}");
+        assert!(names.contains(&"errBars"), "{names:?}");
+        note_unmodelled_elements("ppt/charts/chart1.xml", &issues);
+        let messages: Vec<String> = take_notices().into_iter().map(|n| n.message).collect();
+        assert!(messages.contains(&"Chart ppt/charts/chart1.xml: trendline is not drawn.".into()));
+        assert!(messages.contains(&"Chart ppt/charts/chart1.xml: errBars is not drawn.".into()));
+    }
+
+    #[test]
+    fn unreadable_not_modelled_issue_keeps_its_own_message_once() {
+        // Catches: an unmodelled issue whose message does not parse being dropped without a notice.
+        let _ = take_notices();
+        let issue = ChartParseIssue {
+            code: "CHART_ELEMENT_NOT_MODELLED".into(),
+            message: "something the parser could not name".into(),
+        };
+        note_unmodelled_elements("xl/charts/chart2.xml", &[issue.clone(), issue]);
+        let messages: Vec<String> = take_notices().into_iter().map(|n| n.message).collect();
+        assert_eq!(
+            messages,
+            vec!["Chart xl/charts/chart2.xml: something the parser could not name".to_string()]
+        );
+    }
 }

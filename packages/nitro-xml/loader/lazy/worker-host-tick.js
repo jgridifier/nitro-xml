@@ -7,6 +7,7 @@
 import { applyCommandBuffer } from "../apply.js";
 import { fillMeasureWidths } from "../measure.js";
 import { applyChromePatch } from "./chrome-patch.js";
+import { reportTick, tickPainted, tickReported } from "./tick-report.js";
 
 export async function tickBody(doc) {
   if (!doc.constructor._nxPark) {
@@ -59,11 +60,12 @@ export async function tickBody(doc) {
     append: frame.a,
     onError: doc.onAssetError,
   });
+  tickPainted(doc);
   // An overlay-only frame leaves the grid nodes alone: tell what watches them for a new frame.
   if (result.part) doc._root.dispatchEvent(new Event("nx-frame"));
   if (frame.m && !doc._mq) {
     doc._mq = 1;
-    requestAnimationFrame(() => { doc._mq = 0; void doc.tick().catch(() => {}); });
+    requestAnimationFrame(() => { doc._mq = 0; tickReported(doc); });
   }
   if (typeof doc._hlPaint === "function") doc._hlPaint();
   doc._queueLayout(layoutReqs, layoutCount || 0, frame.layoutGen);
@@ -113,9 +115,9 @@ export async function tickBody(doc) {
           );
         }
         doc._rt = (doc._rt | 0) + 1;
-        if (doc._rt > 0 && doc._rt <= 6) void doc.tick().catch(() => {});
-      } catch {
-        /* disposed */
+        if (doc._rt > 0 && doc._rt <= 6) tickReported(doc);
+      } catch (e) {
+        reportTick(doc, e);
       }
     })();
   } else {

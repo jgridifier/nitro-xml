@@ -1,0 +1,42 @@
+{
+  "id": "xlsx-style-whole-lines-cross",
+  "format": "xlsx",
+  "fixture": "gen-xlsx-cells-1k",
+  "description": "Fill row 3, then bold column B, then italic row 4: crossing cells keep both formats",
+  "ops": [
+    {
+      "op": "applyStyle",
+      "sheet": 0,
+      "range": "3:3",
+      "patch": {
+        "fill": {
+          "type": "pattern",
+          "pattern": "solid",
+          "fgColor": {
+            "rgb": "FFFFFF00"
+          }
+        }
+      }
+    },
+    {
+      "op": "applyStyle",
+      "sheet": 0,
+      "range": "B:B",
+      "patch": {
+        "font": {
+          "bold": true
+        }
+      }
+    },
+    {
+      "op": "applyStyle",
+      "sheet": 0,
+      "range": "4:4",
+      "patch": {
+        "font": {
+          "italic": true
+        }
+      }
+    }
+  ]
+}

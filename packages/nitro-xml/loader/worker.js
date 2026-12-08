@@ -86,14 +86,6 @@ self._erOwed = self._pendingEditorChrome;
 self.postMessage({type:"opened",byteLength:handle.byteLength,format:handle.documentFormat(),t:handle.t!==false});
 break;
 }
-case "host-mode": {
-self._pendingEditorChrome = 0;
-self._erOwed = 0;
-handle.setReadOnly(msg.readonly);
-if (!msg.readonly) handle.loadEditorChrome();
-self.postMessage({ type: "host-mode" });
-break;
-}
 case "events": {
 if (!handle) throw new Error("no document");
 const n = handle.pushEventBatch(msg.bytes);
@@ -122,25 +114,12 @@ await buildAndPostFrame(handle, self, { type: "mut-frame", result });
 }
 break;
 }
-case "measure-results": {
+case "measure-results":
+case "outline-results":
+case "layout-results":
 if (!handle) throw new Error("no document");
-// Drop replies for older takes.
-if (msg.gen === undefined || msg.gen === (self._measureGen | 0)) handle.setMeasureResults(msg.widths);
-self.postMessage({type:"measure-acked",count:msg.widths.length});
+self.postMessage((await import("./lazy/worker-results.js")).results(handle, msg));
 break;
-}
-case "outline-results": {
-if (!handle) throw new Error("no document");
-const ow = await import("./lazy/outline-worker.js");
-self.postMessage({type:"outline-acked",count:ow.applyOutlineResults(handle,msg)});
-break;
-}
-case "layout-results": {
-if (!handle) throw new Error("no document");
-if (msg.gen === undefined || msg.gen === (self._layoutGen | 0)) handle.setLayoutResults(msg.values);
-self.postMessage({type:"layout-acked",count:msg.values.length});
-break;
-}
 case "sa":
 if (!handle) throw new Error("no document");
 {
@@ -157,13 +136,9 @@ if (msg.type === "editor-key") unlockChrome();
 {const{v}=await import("./lazy/worker-extra.js");self.postMessage(v(handle,msg));}
 break;
 case "editor-chrome":
+case "host-mode":
 if (!handle) throw new Error("no document");
-if (self._pendingEditorChrome) {
-self._pendingEditorChrome = 0;
-handle.setReadOnly(false);
-}
-handle.loadEditorChrome();
-self.postMessage({ type: "editor-chrome", ok: true });
+self.postMessage((await import("./lazy/worker-chrome.js")).chrome(handle, msg));
 break;
 case "original-bytes":
 case "save": {

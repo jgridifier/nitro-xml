@@ -191,6 +191,7 @@ pub fn register_border_commands(registry: &mut CommandRegistry) {
             let preset = text("preset").ok_or_else(|| EditError::Other {
                 message: "applyBorders missing preset".into(),
             })?;
+            super::cells::refuse_over_cap(&range, range_str, "Borders")?;
             apply_border_preset(h, sheet, &range, preset, text("color"))?;
             Ok(ChangeSet::new(ChangeKind::Format, "applyBorders").with_sheet(sheet))
         }),

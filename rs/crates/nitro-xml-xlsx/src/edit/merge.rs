@@ -120,6 +120,7 @@ pub fn register_merge_commands(registry: &mut CommandRegistry) {
             let range = parse_range(range_str).ok_or_else(|| EditError::Other {
                 message: format!("bad range {range_str}"),
             })?;
+            super::cells::refuse_over_cap(&range, range_str, "Merging")?;
             let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("merge");
             match mode {
                 "merge-center" => apply_merge(h, sheet, &range, true)?,

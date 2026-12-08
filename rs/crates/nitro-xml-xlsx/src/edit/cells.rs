@@ -288,6 +288,27 @@ fn normalize_range(range: CellRange) -> CellRange {
     }
 }
 
+/// Most cells one format command (Bold, a fill, a number format, Borders, Merge) writes cell by cell.
+pub const FORMAT_CELL_CAP: u64 = 4_096;
+
+/// Refuse a range of more than [`FORMAT_CELL_CAP`] cells before anything is written, naming the
+/// range and the cap. A format command never falls back to a smaller range (the active cell) instead.
+pub(super) fn refuse_over_cap(range: &CellRange, text: &str, what: &str) -> Result<(), EditError> {
+    let r = normalize_range(range.clone());
+    let rows = u64::from(r.end.row - r.start.row) + 1;
+    let cols = u64::from(r.end.col - r.start.col) + 1;
+    if rows * cols > FORMAT_CELL_CAP {
+        return Err(EditError::refused(
+            "format_range_too_large",
+            format!(
+                "{what} cannot cover {text}: that is more than {FORMAT_CELL_CAP} cells. \
+                 Select a smaller block, or whole rows or columns."
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Applies a patch to every cell of a range in place (no undo step).
 pub fn patch_range(
     host: &mut XlsxHost,
@@ -433,6 +454,7 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
             })?;
             let patch =
                 style_patch_from_value(patch_v).map_err(|e| EditError::Other { message: e })?;
+            refuse_over_cap(&range, range_str, "Formatting")?;
             patch_range(h, sheet, &range, &patch)?;
             Ok(ChangeSet::new(ChangeKind::Format, "applyStyle").with_sheet(sheet))
         }),

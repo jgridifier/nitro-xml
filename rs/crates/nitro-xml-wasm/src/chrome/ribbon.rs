@@ -10,6 +10,30 @@ const RIBBON_SKIN: &str = include_str!("ribbon_skin.css");
 
 const RIBBON_VARS: &str = r#"--xl:#217346;--ink:#444444;--muted:#666666;--line:#e1e1e1;--surface:#ffffff;--chrome:#f5f5f5;--accent-soft:rgb(33 115 70 / 0.12);"#;
 
+/// The palette of the Fill Color and Font Color menus; Format Cells offers the same colours.
+pub(crate) const COLOR_SWATCHES: &[(&str, &str)] = &[
+    ("FFFFFF", "White"),
+    ("000000", "Black"),
+    ("FF0000", "Red"),
+    ("FF6600", "Orange"),
+    ("FFFF00", "Yellow"),
+    ("00FF00", "Lime"),
+    ("00FFFF", "Cyan"),
+    ("0000FF", "Blue"),
+    ("FF00FF", "Magenta"),
+    ("808080", "Gray"),
+    ("F2F2F2", "Light Gray"),
+    ("C00000", "Dark Red"),
+    ("ED7D31", "Orange2"),
+    ("FFC000", "Gold"),
+    ("70AD47", "Green"),
+    ("00B0F0", "Sky Blue"),
+    ("0070C0", "Dark Blue"),
+    ("7030A0", "Purple"),
+    ("4472C4", "Accent Blue"),
+    ("A5A5A5", "Medium Gray"),
+];
+
 fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -759,30 +783,8 @@ fn render_control(chrome: &EditorChrome, c: &Control, out: &mut String) {
                     "<div id=\"{pid}\" popover class=\"rb-palette\">",
                     pid = esc(&pid)
                 ));
-                const SWATCHES: &[(&str, &str)] = &[
-                    ("FFFFFF", "White"),
-                    ("000000", "Black"),
-                    ("FF0000", "Red"),
-                    ("FF6600", "Orange"),
-                    ("FFFF00", "Yellow"),
-                    ("00FF00", "Lime"),
-                    ("00FFFF", "Cyan"),
-                    ("0000FF", "Blue"),
-                    ("FF00FF", "Magenta"),
-                    ("808080", "Gray"),
-                    ("F2F2F2", "Light Gray"),
-                    ("C00000", "Dark Red"),
-                    ("ED7D31", "Orange2"),
-                    ("FFC000", "Gold"),
-                    ("70AD47", "Green"),
-                    ("00B0F0", "Sky Blue"),
-                    ("0070C0", "Dark Blue"),
-                    ("7030A0", "Purple"),
-                    ("4472C4", "Accent Blue"),
-                    ("A5A5A5", "Medium Gray"),
-                ];
                 out.push_str("<div class=\"rb-palette-swatches\">");
-                for (hex, name) in SWATCHES {
+                for (hex, name) in COLOR_SWATCHES {
                     out.push_str(&format!(
                         "<button type=\"button\" class=\"rb-swatch\" style=\"background:#{hex}\" aria-label=\"{name}\" data-a=\"{op}\" data-g=\"{hex}\" title=\"{name}\"></button>",
                         hex = hex,

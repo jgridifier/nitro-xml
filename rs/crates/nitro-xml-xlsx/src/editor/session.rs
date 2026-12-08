@@ -794,7 +794,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
             .unwrap_or_default();
         return (ChangeKind::Cells, vec![EditScope::Cells { sheet, ranges }]);
     }
-    let kind = if matches!(id, "applyStyle" | "applyBorders") {
+    let kind = if matches!(id, "applyStyle" | "applyBorders" | "formatCells") {
         ChangeKind::Format
     } else {
         ChangeKind::Cells
@@ -804,7 +804,7 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     let num = |k: &str| args.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     let ranges = match id {
         "setCellInput" | "setCellValue" => vec![format!("R{}C{}", num("row"), num("col"))],
-        "applyStyle" | "applyCellStyle" | "applyBorders" => args
+        "applyStyle" | "applyCellStyle" | "applyBorders" | "formatCells" => args
             .get("range")
             .and_then(|v| v.as_str())
             .map(|r| vec![r.to_owned()])

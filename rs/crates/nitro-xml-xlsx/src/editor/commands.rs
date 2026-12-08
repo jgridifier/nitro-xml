@@ -14,6 +14,10 @@ use crate::styles::style_at;
 /// `format.number:<code>` sets the number format of the selection (Format Cells, Number tab).
 pub const NUMBER_FORMAT_PREFIX: &str = "format.number:";
 
+/// `format.apply:<json>` is the Format Cells dialog's OK: one `formatCells` command (one undo step) carrying
+/// only the properties the person changed, as `{"font":{..},"alignment":{..},"fill":{..},"numFmt":"..","merge":bool}`.
+pub const FORMAT_APPLY_PREFIX: &str = "format.apply:";
+
 /// Active cell plus the A1 range the ribbon should format.
 #[derive(Debug, Clone)]
 pub struct SelectionTarget {
@@ -479,6 +483,21 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
     }
 
     match id {
+        _ if id.starts_with(FORMAT_APPLY_PREFIX) => {
+            // A spec that is not a JSON object reaches the command as a null patch, which it refuses.
+            let mut spec: Value =
+                serde_json::from_str(&id[FORMAT_APPLY_PREFIX.len()..]).unwrap_or(Value::Null);
+            let merge = spec.as_object_mut().and_then(|o| o.remove("merge"));
+            let mut args = json!({
+                "sheet": target.sheet,
+                "range": style_range(target),
+                "patch": spec,
+            });
+            if let Some(m) = &merge {
+                args["merge"] = m.clone();
+            }
+            return op("formatCells", args, merge.is_some(), "Format Cells");
+        }
         "home.merge-center" => {
             return op(
                 "mergeCells",

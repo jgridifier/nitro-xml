@@ -11,6 +11,7 @@ pub mod chart_refs;
 pub mod dv;
 pub mod fill;
 pub mod filter;
+pub mod format_cells;
 pub mod host;
 pub mod merge;
 pub mod painter;
@@ -21,6 +22,7 @@ pub mod shift_cells;
 mod snap;
 pub mod sort;
 pub mod structure;
+pub mod style_check;
 pub mod style_patch;
 
 pub use borders::register_border_commands;

@@ -86,7 +86,15 @@ impl XlsxState {
         self.ensure_edit(bytes)?;
         let target = self.selection_target();
         let edit = self.edit.as_ref().ok_or("no edit session")?;
-        nitro_xml_xlsx::editor::number_dialog(edit.host(), &target, arg)
+        let mut info = nitro_xml_xlsx::editor::number_dialog(edit.host(), &target, arg)?;
+        // The colours the Fill Color and Font Color menus offer, for the dialog's colour pickers.
+        if info["state"].is_object() {
+            info["palette"] = crate::chrome::ribbon::COLOR_SWATCHES
+                .iter()
+                .map(|(hex, name)| serde_json::json!([hex, name]))
+                .collect();
+        }
+        Ok(info)
     }
 
     /// Manage Rules list (`host-cf-rules`). The arg names what to list: `{"scope":"selection"}` (rules

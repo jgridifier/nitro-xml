@@ -3375,7 +3375,10 @@ impl Handle {
                         }
                     }
                     // Format Cells' OK with a code Excel refuses: the dialog shows the message and stays usable.
-                    Err(e) if id.starts_with(nitro_xml_xlsx::editor::NUMBER_FORMAT_PREFIX) => {
+                    Err(e)
+                        if id.starts_with(nitro_xml_xlsx::editor::NUMBER_FORMAT_PREFIX)
+                            || id.starts_with(nitro_xml_xlsx::editor::FORMAT_APPLY_PREFIX) =>
+                    {
                         let message = e.to_string();
                         let from = message
                             .find(nitro_xml_xlsx::numfmt::choices::REFUSAL_PREFIX)

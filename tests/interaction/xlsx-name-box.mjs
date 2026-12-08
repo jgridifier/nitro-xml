@@ -93,8 +93,20 @@ const state = (page) =>
 		return { selection: ui.selection, sheet: (ui.tabs.find((t) => t.active) || {}).name };
 	});
 const waitState = (page, ok) => pollUntil(page, async () => {
-	const ui = (await document.querySelector('nitro-xlsx').shellAction('ui')).ui;
-	return { selection: ui.selection, sheet: (ui.tabs.find((t) => t.active) || {}).name };
+	const el = document.querySelector('nitro-xlsx');
+	const ui = (await el.shellAction('ui')).ui;
+	// Diagnostics for a timeout: what the Name Box held, whether it refused, and what the page saw.
+	const sr = el.shadowRoot;
+	const alert = document.querySelector('[data-testid="name-box-alert"]') || sr.querySelector('[data-testid="name-box-alert"]');
+	const active = sr.activeElement;
+	return {
+		selection: ui.selection, sheet: (ui.tabs.find((t) => t.active) || {}).name,
+		box: (sr.querySelector('.xfb-name') || {}).textContent,
+		alert: alert ? (alert.textContent || '').trim() : null,
+		active: active ? `${active.tagName}.${active.className}` : null,
+		goto: window.__goto, errors: window.__errors,
+		shadowGetSelection: typeof ShadowRoot.prototype.getSelection,
+	};
 }, null, ok, { timeout: TIMEOUT, label: 'selection and sheet' });
 
 const names = (page) => inEl(page, 'xlsx', (el) => el.getNames());

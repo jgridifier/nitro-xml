@@ -4,7 +4,8 @@
  * Run: node tests/interaction/pptx-caret-keys.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  *
  * Catches: Home/End/Ctrl+Home/Ctrl+End ignored and Left not collapsing a word selection (the next
- * typed char replaced the selection); fast typing over a selection dropping characters.
+ * typed char replaced the selection); fast typing over a selection dropping characters; Ctrl+A in text edit selecting
+ * nothing (typing landed mid-title, #1138) or, after Esc, no longer selecting every shape.
  */
 import { createServer } from 'node:http';
 import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
@@ -154,6 +155,34 @@ try {
 	await page.keyboard.type('abcdef', { delay: 0 });
 	const over = await waitForTitle('abcdef XML');
 	check(over === 'abcdef XML', `fast typing over selection: want "abcdef XML", got ${JSON.stringify(over)} (last seen, waited up to ${TITLE_WAIT_MS} ms)`);
+
+	// Ctrl+A in text edit selects the shape's text: typing replaces it, Backspace clears it (#1138).
+	await fresh();
+	await dblclickTitleWord();
+	await page.keyboard.press('Control+a');
+	await page.keyboard.type('New title');
+	const repl = await waitForTitle('New title');
+	check(repl === 'New title', `Ctrl+A then typing: want "New title", got ${JSON.stringify(repl)}`);
+
+	await fresh();
+	await dblclickTitleWord();
+	await page.keyboard.press('Control+a');
+	await page.keyboard.press('Backspace');
+	// The emptied title has no run left, so the first <a:t> now belongs to the next shape: look for the old text.
+	const clearEnd = Date.now() + TITLE_WAIT_MS;
+	let left = await slideXml();
+	while (/Nitro|XML/.test(left.split('</p:sp>')[0]) && Date.now() < clearEnd) left = await slideXml();
+	check(!/Nitro|XML/.test(left.split('</p:sp>')[0]), 'Ctrl+A then Backspace: the title text is still there');
+
+	// After Esc the shape is selected, not in text edit: Ctrl+A keeps selecting every shape (#713).
+	await fresh();
+	await dblclickTitleWord();
+	await page.keyboard.press('Escape');
+	await page.keyboard.press('Control+a');
+	await page
+		.waitForFunction(() => document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptx-sel').length > 1, null, { timeout: 10_000 })
+		.catch(() => check(false, 'Ctrl+A outside text edit no longer selects all shapes'));
+	check((await titleText()) === 'Nitro XML', 'Ctrl+A outside text edit changed the title');
 } finally {
 	await browser.close();
 	server.close();
@@ -162,4 +191,4 @@ if (failures.length) {
 	console.error('FAIL pptx caret keys:\n  ' + failures.join('\n  '));
 	process.exit(1);
 }
-console.log('ok pptx caret keys: Home/End/Ctrl+Home/Ctrl+End, Left/Right collapse, fast typing over a selection');
+console.log('ok pptx caret keys: Home/End/Ctrl+Home/Ctrl+End, Left/Right collapse, fast typing over a selection, Ctrl+A');

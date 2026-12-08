@@ -1086,6 +1086,33 @@ export function attach(el) {
       }
     }
 
+    // Ctrl/Cmd+A while editing text selects all of that shape's text (typing then replaces it); with only a shape
+    // selected it falls through to select-all-objects.
+    if (editing && caret && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "a" || e.key === "A")) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const selectAll = async () => {
+        if (!caret) return;
+        const shapeId = caret.shapeId;
+        const total = cpLen(shapeTextOf(shapeId));
+        const mySeq = ++syncSeq;
+        anchor = { shapeId, offset: 0 };
+        caret = { shapeId, offset: total };
+        updateSel(); place(true); drawHighlights();
+        const [ra, rc] = await Promise.all([
+          el.shellAction("pptx-caret", `${shapeId}:0`),
+          el.shellAction("pptx-caret", `${shapeId}:${total}`),
+        ]);
+        if (syncSeq !== mySeq) return;
+        anchorK = ra && ra.k;
+        if (rc && rc.k) { caretK = rc.k; const [, o] = rc.k; caret = { shapeId, offset: o }; }
+        updateSel(); drawHighlights();
+      };
+      const go = el._nxPptxKeys ? el._nxPptxKeys.order(() => tracked(selectAll())) : tracked(selectAll());
+      go.catch((err) => el._fail && el._fail(err));
+      return;
+    }
+
     // Handle caret navigation within a text box directly (pptx type_key treats
     // Arrow keys as slide navigation and ignores Home/End). Plain arrows move the
     // caret only while editing text; a single click selects the shape, so plain

@@ -47,8 +47,7 @@ glue = core.glue;
 if (handle) {
 try {
 handle.free();
-} catch {
-}
+} catch {/*best-effort*/}
 }
 _isDirty = false;
 self._strs = null;
@@ -158,8 +157,7 @@ _isDirty = false;
 if (handle) {
 try {
 handle.free();
-} catch {
-}
+} catch {/*best-effort*/}
 handle = null;
 }
 glue = null;

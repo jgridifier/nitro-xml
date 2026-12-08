@@ -64,6 +64,7 @@ export function mountSelStats(el, span, getChrome) {
       if (watched) mo.disconnect();
       watched = c;
       mo.observe(c, { childList: true, subtree: true, characterData: true });
+      c.addEventListener('nx-name-box', schedule);
     }
     if (c) schedule();
   }

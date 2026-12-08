@@ -6,7 +6,7 @@
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { startServer } from './server.mjs';
-import { openDemo, inEl } from './lib.mjs';
+import { openDemo, inEl, pollUntil } from './lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const sleep = (page, ms) => page.waitForTimeout(ms);
@@ -63,10 +63,12 @@ const CHECKS = [
 			await page.mouse.down();
 			await page.mouse.move(c4.x, c4.y, { steps: 4 });
 			await page.mouse.up();
-			await sleep(page, 200);
-			const got = await until(page, () => selStatsText(page));
-			if (!got) return 'status bar [data-sel-stats] did not appear after selecting B2:C4';
-			if (!got.includes('Sum: 45')) return `expected Sum: 45 in "${got}"`;
+			// Prompt, not eventual: the 400 ms chrome poll must not be what shows it.
+			const got = await pollUntil(page, () => {
+				const s = document.querySelector('[data-sel-stats]');
+				return s && !s.hidden ? s.textContent : null;
+			}, null, (t) => !!t && t.includes('Sum: 45'), { timeout: 300, label: 'Sum/Average/Count after selecting B2:C4' }).catch((e) => e.message);
+			if (!got.includes('Sum: 45')) return `status bar did not show Sum: 45 promptly after selecting B2:C4: ${got}`;
 			if (!got.includes('Count: 6')) return `expected Count: 6 in "${got}"`;
 			if (!got.includes('Average: 7.5')) return `expected Average: 7.5 in "${got}"`;
 			return null;

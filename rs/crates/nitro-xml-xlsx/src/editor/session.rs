@@ -804,7 +804,17 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     let num = |k: &str| args.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     let ranges = match id {
         "setCellInput" | "setCellValue" => vec![format!("R{}C{}", num("row"), num("col"))],
-        "applyStyle" | "applyCellStyle" | "applyBorders" => args
+        "applyBorders" => args
+            .get("ranges")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|r| r.as_str())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        "applyStyle" | "applyCellStyle" => args
             .get("range")
             .and_then(|v| v.as_str())
             .map(|r| vec![r.to_owned()])
@@ -1189,6 +1199,7 @@ mod tests {
             col: 0,
             range: "A1:B2".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         let eff = session
             .dispatch_chrome("cells.insert-rows", &rows)
@@ -1207,6 +1218,7 @@ mod tests {
             col: 0,
             range: "A1:B2".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         session
             .dispatch_chrome("cells.insert-columns", &cols)
@@ -1246,6 +1258,7 @@ mod tests {
             col: 0,
             range: "A1".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         let before = steps(&session);
         session
@@ -1311,6 +1324,7 @@ mod tests {
             col: 20,
             range: "U1".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         session.dispatch_chrome("edit.undo", &target).unwrap();
         assert_eq!((at(&session, 2), at(&session, 3)), ("".into(), "".into()));
@@ -1333,6 +1347,7 @@ mod tests {
             col: 0,
             range: range.into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         }
     }
 

@@ -425,6 +425,8 @@ export const BORDER_MENU = [
   it("home.border-outside", "borderOutside", "Outside Borders"),
   it("home.border-thick-outside", "borderThick", "Thick Outside Borders"),
   it("home.border-bottom-double", "borderDouble", "Bottom Double Border"),
+  it("home.border-thick-bottom", "borderThickBottom", "Thick Bottom Border"),
+  it("home.border-top-bottom", "borderTopBottom", "Top and Bottom Border"),
   ...[
     ["auto", "Automatic"],
     ["FF0000", "Red"],
@@ -433,10 +435,10 @@ export const BORDER_MENU = [
     ["00B050", "Green"],
     ["0070C0", "Blue"],
     ["7030A0", "Purple"],
-  ].map(([hex, name]) => it("home.border-color:" + hex, "borderAll", "Border colour: " + name)),
+  ].map(([hex, name]) => it("home.border-color:" + hex, "borderAll", "Line Color: " + name)),
 ];
 
-const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "chevDown", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, none, colour", m: BORDER_MENU }];
+const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "chevDown", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, thick bottom, top and bottom, none, line color", m: BORDER_MENU }];
 
 const XLSX_HOME = [
   { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"), formatPainter] },

@@ -29,6 +29,7 @@ mod events;
 mod find_replace;
 mod handle;
 mod host_content;
+mod names_op;
 mod office_edit;
 mod pptx;
 mod pptx_drag;

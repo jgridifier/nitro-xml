@@ -27,6 +27,7 @@ pub mod intern;
 pub mod lazy;
 pub mod metadata;
 pub mod model;
+pub mod names;
 pub mod number_format;
 pub mod numfmt;
 pub mod password_hash;

@@ -487,7 +487,8 @@ export function attach(el) {
   function updateNameBox() {
     speakSelection();
     const nb = el._ch && el._ch.querySelector(".xfb-name");
-    if (!nb) return;
+    // While the Name Box is being typed into it is the person's text, not the selection's address.
+    if (!nb || sr.activeElement === nb) return;
     const txt = selectionText();
     if (nb.textContent !== txt) nb.textContent = txt;
   }
@@ -1359,6 +1360,21 @@ export function attach(el) {
       return rg ? formatAddr(rg.r0, rg.c0) : null;
     },
     sync: () => syncSelectionToWorker(),
+    /** The Name Box shows the selection's address again (after an entry was taken or refused). */
+    nameBox: updateNameBox,
+    toast: showToast,
+    /** A Name Box / Go To / host `goTo` moved the engine's selection (and maybe the sheet and scroll): follow it. */
+    afterGoto: async (res) => {
+      state.localGen++;
+      state.colMap.clear();
+      state.rowMap.clear();
+      if (res && res.ui && res.ui.selection) adoptSingleOrMultiRef(res.ui.selection);
+      state.awaitFrame = true;
+      schedulePaint();
+      if (el.document) el.document._nxPainted = 0;
+      origElTick();
+      updateNameBox();
+    },
     /**
      * Selects the single cell under a client point in the overlay and the engine, and resolves once the engine has it.
      * A double-click edit uses this instead of trusting the earlier press to have synced (a press that found the editor

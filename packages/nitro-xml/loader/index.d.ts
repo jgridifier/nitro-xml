@@ -840,7 +840,41 @@ export class NitroXlsxElement extends ShellViewerElement {
    * `no_document`.
    */
   getRange(address: string, opts?: NitroRangeOptions): Promise<NitroRange>;
+  /**
+   * Defined names the Name Box and Go To list (#1060): visible names, workbook- and sheet-scoped, that refer to a
+   * range. Hidden names and built-ins (`_xlnm.*`, filter databases) are left out, as in Excel. Resolves after the
+   * document is loaded; rejects with `no_document` before.
+   */
+  readonly names: Promise<NitroDefinedName[]>;
+  /**
+   * Go to a defined name, A1 reference, range (`B2:D9`) or `Sheet!ref` / `'My Sheet'!B3`: switch sheet, select it
+   * (first cell active) and scroll it into view. Fires `nitro-goto`. Rejects with a `NitroError`, leaving the
+   * selection where it was: `reference_invalid` (unknown name, sheet or malformed reference), `bad_argument`
+   * (not a non-empty string), `no_document`.
+   */
+  goTo(target: string): Promise<NitroGoTo>;
 }
+/** One entry of {@link NitroXlsxElement.names}. `scope` is `"Workbook"` or the name of the sheet the name belongs to. */
+export interface NitroDefinedName {
+  name: string;
+  /** What the name refers to, as the file stores it, e.g. `Model!$B$2:$B$13`. */
+  ref: string;
+  scope: string;
+}
+/** Where a {@link NitroXlsxElement.goTo} landed, also the detail of `nitro-goto`. */
+export interface NitroGoTo {
+  /** What was asked for: the name or reference as given. */
+  target: string;
+  /** The selected range as A1 (`B2:B13`, whole columns as `B1:B1048576`). */
+  ref: string;
+  /** Zero-based sheet index and its name. */
+  sheet: number;
+  sheetName: string;
+  /** What asked: the host API, the Name Box typed entry, the Name Box list, or the Go To dialog. */
+  source: "api" | "name-box" | "list" | "go-to";
+}
+/** Fires on the xlsx element, bubbling and composed, after the selection moved to a name or reference (host `goTo`, the Name Box, Go To). */
+export type NitroGoToEvent = CustomEvent<NitroGoTo>;
 export function defineNitroPptx(): void;
 export class NitroPptxElement extends ShellViewerElement {
   /**
@@ -975,6 +1009,7 @@ declare global {
     "nitro-copy": NitroCopyEvent;
     "nitro-find": NitroFindEvent;
     "nitro-validation": NitroValidationEvent;
+    "nitro-goto": NitroGoToEvent;
     "nitro-slideshow": NitroSlideShowEvent;
     "nitro-comment-change": NitroCommentChangeEvent;
     "nitro-repaired": NitroRepairEventMap["nitro-repaired"];

@@ -830,6 +830,11 @@ impl XlsxState {
         }
         edit.apply_raw(&command, args.clone())
             .map_err(|e| e.to_string())?;
+        if command == "defineName" {
+            // Only the workbook part changed: the viewer's names follow, and no cell is copied.
+            self.workbook.defined_names = edit.host().workbook.defined_names.clone();
+            return Ok(ChromeEffect::Applied { structure: false });
+        }
         if matches!(
             command.as_str(),
             "insertChart"

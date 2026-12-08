@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use nitro_xml_opc::chart::ChartSpace;
+use nitro_xml_opc::chart::ChartSpaceParseResult;
 use serde_json::Value;
 
 use super::chart_cache::chart_svg_key;
@@ -28,7 +28,7 @@ pub fn paint_picture<I: StringIntern>(
     parent: u32,
     picture: &PicturePaint<'_>,
     urls: &HashMap<String, String>,
-    charts: &HashMap<String, ChartSpace>,
+    charts: &HashMap<String, ChartSpaceParseResult>,
     chart_color_palettes: &HashMap<String, i32>,
     chart_svg_cache: &HashMap<String, String>,
     docx_theme: Option<&Value>,
@@ -90,7 +90,7 @@ fn paint_chart<I: StringIntern>(
     parent: u32,
     picture: &PicturePaint<'_>,
     chart: &LayoutChart,
-    charts: &HashMap<String, ChartSpace>,
+    charts: &HashMap<String, ChartSpaceParseResult>,
     chart_color_palettes: &HashMap<String, i32>,
     chart_svg_cache: &HashMap<String, String>,
     docx_theme: Option<&Value>,
@@ -104,8 +104,8 @@ fn paint_chart<I: StringIntern>(
         .as_deref()
         .filter(|s| !s.is_empty())
         .unwrap_or(picture.part_name);
-    let space = charts.get(chart_part);
-    if let Some(space) = space {
+    if let Some(parsed) = charts.get(chart_part) {
+        let space = &parsed.chart_space;
         let (_, drawn) = chart_space_kind(space);
         if !drawn {
             dom.class(
@@ -119,6 +119,7 @@ fn paint_chart<I: StringIntern>(
             return el;
         }
         nitro_xml_render::chart::note_undrawn_plot(chart_part, space);
+        nitro_xml_render::chart::note_unmodelled_elements(chart_part, &parsed.issues);
         dom.class(el, "dve-print-picture dve-print-chart");
         dom.attr(el, "data-docx-chart", "1");
         dom.attr(el, "title", &chart.label);

@@ -53,4 +53,4 @@ pub use render_space::{
     DRAWN_CHART_TYPES,
 };
 pub use svg_text_metrics::ChartSvgMeasureOptions;
-pub use undrawn_plot::{note_undrawn_plot, undrawn_plot_message};
+pub use undrawn_plot::{note_undrawn_plot, note_unmodelled_elements, undrawn_plot_message};

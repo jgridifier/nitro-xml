@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Tell the host which plot groups and axes the shared chart painter leaves out.
 
-use nitro_xml_opc::chart::ChartSpace;
+use nitro_xml_opc::chart::{ChartParseIssue, ChartSpace};
 use nitro_xml_opc::opc::notices::{note, Notice};
 
 /// What the painter does not draw of `space`: every plot group after the first (the line half of a
@@ -45,5 +45,121 @@ pub fn note_undrawn_plot(part: &str, space: &ChartSpace) {
             part: part.to_string(),
             message: format!("Chart {part}: {message}"),
         });
+    }
+}
+
+/// Record one notice per distinct not-modelled element the parser reported in `part`, from the
+/// `CHART_ELEMENT_NOT_MODELLED` issues: `Chart {part}: {element} is not drawn.`. An issue whose
+/// element cannot be read keeps its own message, so nothing left out goes unreported. Never changes
+/// the SVG.
+pub fn note_unmodelled_elements(part: &str, issues: &[ChartParseIssue]) {
+    let mut noted: Vec<String> = Vec::new();
+    for issue in issues
+        .iter()
+        .filter(|i| i.code == "CHART_ELEMENT_NOT_MODELLED")
+        .filter(|i| !drawn_anyway(&i.message))
+    {
+        let message = match unmodelled_element(&issue.message) {
+            Some(element) => format!("Chart {part}: {element} is not drawn."),
+            None => format!("Chart {part}: {}", issue.message),
+        };
+        if noted.contains(&message) {
+            continue;
+        }
+        note(Notice {
+            code: "unsupported_content",
+            part: part.to_string(),
+            message: message.clone(),
+        });
+        noted.push(message);
+    }
+}
+
+/// Elements the parser reports as not modelled (as upstream's parser does, so the chart model
+/// stays identical to it) that the painter reads and draws anyway: picture options on a series
+/// or a data point, which `chart_picture_fill` applies. Saying they are not drawn would be false.
+fn drawn_anyway(message: &str) -> bool {
+    let path = message.split(" is not modelled").next().unwrap_or("");
+    matches!(path, "c:ser/c:pictureOptions" | "c:dPt/c:pictureOptions")
+}
+
+/// The local name in a parser message `c:parent/c:element is not modelled; ...`.
+fn unmodelled_element(message: &str) -> Option<&str> {
+    let path = message.split(" is not modelled").next()?;
+    path.rsplit('/').next()?.strip_prefix("c:")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nitro_xml_opc::chart::{parse_chart_space_xml, ChartParseIssue};
+    use nitro_xml_opc::opc::notices::take_notices;
+
+    /// A line chart whose one series carries a trendline and error bars.
+    const TRENDLINE_AND_ERROR_BARS: &str = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:layout/><c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/><c:trendline><c:trendlineType val="linear"/></c:trendline><c:errBars><c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:noEndCap val="0"/><c:val val="1"/></c:errBars><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+
+    #[test]
+    fn parser_not_modelled_message_names_trendline_and_error_bars() {
+        // Catches: a parser message-format change that silently degrades the notice to raw text.
+        let _ = take_notices();
+        let issues = parse_chart_space_xml(TRENDLINE_AND_ERROR_BARS).issues;
+        let names: Vec<&str> = issues
+            .iter()
+            .filter(|i| i.code == "CHART_ELEMENT_NOT_MODELLED")
+            .map(|i| unmodelled_element(&i.message).expect("parser message names the element"))
+            .collect();
+        assert!(names.contains(&"trendline"), "{names:?}");
+        assert!(names.contains(&"errBars"), "{names:?}");
+        note_unmodelled_elements("ppt/charts/chart1.xml", &issues);
+        let messages: Vec<String> = take_notices().into_iter().map(|n| n.message).collect();
+        assert!(messages.contains(&"Chart ppt/charts/chart1.xml: trendline is not drawn.".into()));
+        assert!(messages.contains(&"Chart ppt/charts/chart1.xml: errBars is not drawn.".into()));
+    }
+
+    #[test]
+    fn unreadable_not_modelled_issue_keeps_its_own_message_once() {
+        // Catches: an unmodelled issue whose message does not parse being dropped without a notice.
+        let _ = take_notices();
+        let issue = ChartParseIssue {
+            code: "CHART_ELEMENT_NOT_MODELLED".into(),
+            message: "something the parser could not name".into(),
+        };
+        note_unmodelled_elements("xl/charts/chart2.xml", &[issue.clone(), issue]);
+        let messages: Vec<String> = take_notices().into_iter().map(|n| n.message).collect();
+        assert_eq!(
+            messages,
+            vec!["Chart xl/charts/chart2.xml: something the parser could not name".to_string()]
+        );
+    }
+
+    /// A bar series and one of its points with picture options, which the picture-fill painter draws.
+    const PICTURE_OPTIONS: &str = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:layout/><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dPt><c:idx val="0"/><c:pictureOptions><c:pictureFormat val="stack"/></c:pictureOptions></c:dPt><c:pictureOptions><c:applyToFront val="1"/><c:pictureFormat val="stretch"/></c:pictureOptions><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+
+    #[test]
+    fn picture_options_are_parsed_and_raise_no_notice() {
+        // Catches: a "pictureOptions is not drawn" notice for picture options the painter does draw, and a
+        // parser change that stops reporting them (the chart model must match upstream's).
+        let _ = take_notices();
+        let parsed = parse_chart_space_xml(PICTURE_OPTIONS);
+        let series = &parsed.chart_space.plot_area.groups[0].series[0];
+        assert!(series.picture_options.is_some());
+        assert!(series.data_points[0].picture_options.is_some());
+        // The parser still reports both, as upstream's does; only the notice is held back.
+        let reported: Vec<&str> = parsed.issues.iter().map(|i| i.message.as_str()).collect();
+        assert!(
+            reported
+                .iter()
+                .any(|m| m.starts_with("c:ser/c:pictureOptions ")),
+            "{reported:?}"
+        );
+        assert!(
+            reported
+                .iter()
+                .any(|m| m.starts_with("c:dPt/c:pictureOptions ")),
+            "{reported:?}"
+        );
+        note_unmodelled_elements("ppt/charts/chart1.xml", &parsed.issues);
+        let messages: Vec<String> = take_notices().into_iter().map(|n| n.message).collect();
+        assert!(messages.is_empty(), "{messages:?}");
     }
 }

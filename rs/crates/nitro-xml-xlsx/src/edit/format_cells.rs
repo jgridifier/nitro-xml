@@ -21,10 +21,12 @@ pub fn register_format_cells(registry: &mut CommandRegistry) {
             };
             if merge == Some(true) {
                 // The text was parsed by `parse_style_args`; the cap names it as Merge Cells does.
-                let text = args
-                    .get("range")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default();
+                let text =
+                    args.get("range")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(|| EditError::Other {
+                            message: "formatCells missing range".into(),
+                        })?;
                 super::cells::refuse_over_cap(&range, text, "Merging")?;
             }
             // Merge first: a merged range keeps one cell, and the format then goes onto every cell of it.

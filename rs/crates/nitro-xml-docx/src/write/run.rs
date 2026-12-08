@@ -52,7 +52,7 @@ pub fn create_run(run: &Value, base: Option<&Value>, old: Option<&Element>) -> E
                 if s.starts_with(' ') || s.ends_with(' ') {
                     t.attrs.push(Attr {
                         ns: Some(ns::XML.into()),
-                        local: "space".to_owned(),
+                        local: "space".into(),
                         value: "preserve".to_owned(),
                     });
                 }

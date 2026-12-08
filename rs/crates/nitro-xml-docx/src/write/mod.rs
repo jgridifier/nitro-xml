@@ -52,7 +52,7 @@ pub(crate) fn roundtrip_body_block(
     use nitro_xml_opc::xml::{ns, Element, Node};
     let wrap = |local: &str, child: Element| Element {
         ns: Some(std::sync::Arc::from(ns::W)),
-        local: local.to_owned(),
+        local: local.into(),
         attrs: Vec::new(),
         children: vec![Node::Element(child)],
     };

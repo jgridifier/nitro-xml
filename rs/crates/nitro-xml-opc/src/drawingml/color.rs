@@ -62,7 +62,7 @@ pub fn parse_drawing_color(element: &Element) -> Option<DrawingColor> {
     let transforms = elements(element)
         .into_iter()
         .map(|child| ColorTransform {
-            name: child.local.clone(),
+            name: child.local.to_string(),
             value: super::dom::attr(child, "val").unwrap_or("").to_string(),
         })
         .collect();

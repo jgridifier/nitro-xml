@@ -1450,7 +1450,7 @@ fn new_picture_xml(el: &EditableElement, id: i64, rel_id: &str) -> Element {
     let mut blip = elem(ns::A, "blip");
     blip.attrs.push(Attr {
         ns: Some(ns::R.into()),
-        local: "embed".to_owned(),
+        local: "embed".into(),
         value: rel_id.to_owned(),
     });
     let mut stretch = elem(ns::A, "stretch");
@@ -1975,7 +1975,7 @@ fn grp_cnv_mut(sp_tree: &mut Element) -> Option<&mut Element> {
 fn elem(uri: &str, local: &str) -> Element {
     Element {
         ns: Some(uri.into()),
-        local: local.to_owned(),
+        local: local.into(),
         attrs: Vec::new(),
         children: Vec::new(),
     }
@@ -2058,7 +2058,7 @@ fn set_attr(el: &mut Element, local: &str, value: &str) {
     }
     el.attrs.push(Attr {
         ns: None,
-        local: local.to_owned(),
+        local: local.into(),
         value: value.to_owned(),
     });
 }

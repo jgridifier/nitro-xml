@@ -65,7 +65,7 @@ fn child_probe() {
     let bytes = std::fs::read(&path).expect("read corpus file");
     // The result itself is not the point (fuzz inputs may be rejected); a panic still fails.
     let outcome = nitro_xml_docx::read_package(&bytes).map(|d| d.model.blocks.len());
-    println!("\nRSS_GUARD_KIB={}", vm_hwm_kib());
+    println!("RSS_GUARD_KIB={}", vm_hwm_kib());
     println!("RSS_GUARD_BLOCKS={outcome:?}");
 }
 
@@ -96,9 +96,10 @@ fn docx_load_corpus_peak_rss_under_fuzz_limit() {
             out.status,
             String::from_utf8_lossy(&out.stderr)
         );
+        // The harness prints "test child_probe ... " on the same line as the first output.
         let kib: u64 = stdout
             .lines()
-            .find_map(|l| l.strip_prefix("RSS_GUARD_KIB="))
+            .find_map(|l| l.find("RSS_GUARD_KIB=").map(|i| &l[i + "RSS_GUARD_KIB=".len()..]))
             .unwrap_or_else(|| panic!("no RSS line for {}:\n{stdout}", file.display()))
             .trim()
             .parse()

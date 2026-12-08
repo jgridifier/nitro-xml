@@ -91,7 +91,7 @@ fn parse_group(context: &mut ChartParseContext, element: &Element) -> ChartPlotG
     };
     ChartPlotGroup {
         kind,
-        element: element.local.clone(),
+        element: element.local.to_string(),
         is3_d,
         series: c_children(element, "ser")
             .into_iter()

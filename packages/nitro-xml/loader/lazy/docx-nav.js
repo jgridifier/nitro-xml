@@ -319,7 +319,7 @@ export function mountNavPane(opts) {
       void report(stepFind(e.shiftKey ? 'find-prev' : 'find-next'));
     } else if (e.key === 'Escape') {
       e.preventDefault();
-      void report(closeFindPane());
+      void report(closeFindPane().then(() => el._v.focus({ preventScroll: true })));
     }
     e.stopPropagation();
   });

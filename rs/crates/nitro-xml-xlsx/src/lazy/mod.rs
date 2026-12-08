@@ -29,9 +29,9 @@ use nitro_xml_opc::opc::{Package, PackageOpenOptions};
 use nitro_xml_opc::zip::RangeSource;
 
 use crate::formula::CalcEngine;
-use crate::model::{ActiveWorksheet, DumpCellValue, SheetState, WorkbookSlice};
+use crate::model::{ActiveWorksheet, DumpCellValue, WorkbookSlice};
 use crate::shared_strings::parse_shared_strings;
-use crate::workbook::{load_workbook_shell, stub_worksheet};
+use crate::workbook::{load_workbook_shell, non_worksheet_sheet};
 use crate::worksheet::{parse_worksheet, WorksheetContext};
 
 use sheet::{COL_SLOP, ROW_SLOP};
@@ -468,7 +468,7 @@ impl FirstView {
             let is_ws = self.sheet_is_worksheet.get(sheet).copied().unwrap_or(false);
             let stub = &self.workbook.sheets[sheet];
             if !is_ws || stub.part_name.is_none() {
-                sheets.push(stub_worksheet(stub));
+                sheets.push(non_worksheet_sheet(&mut pkg, stub));
                 continue;
             }
             let part = stub.part_name.clone().unwrap_or_default();
@@ -571,10 +571,8 @@ impl FirstView {
             .get(sheet)
             .ok_or_else(|| format!("sheet index {sheet} out of range"))?;
         if !is_ws || stub.part_name.is_none() {
-            if stub.state == SheetState::Visible && stub.part_name.is_none() {
-                // Chart / non-worksheet stubs carry no grid part.
-            }
-            self.sheets[sheet] = Some(stub_worksheet(stub));
+            // A chart sheet carries its chart; other non-worksheet stubs carry no grid part.
+            self.sheets[sheet] = Some(non_worksheet_sheet(pkg, stub));
             self.windows[sheet] = Some(expand_view(view));
             self.logical_views[sheet] = Some(view);
             self.rows_visited[sheet] = 0;

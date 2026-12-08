@@ -560,6 +560,45 @@ pub(crate) fn stub_worksheet(stub: &SheetStub) -> crate::model::ActiveWorksheet 
     }
 }
 
+/// The sheet for a workbook entry that is not a worksheet. A chart sheet carries the drawing its
+/// part points at (the chart it shows); with no readable drawing or chart a repair note says so,
+/// and the painter shows the "not shown" frame. Other kinds stay an empty stub.
+pub(crate) fn non_worksheet_sheet(
+    pkg: &mut Package,
+    stub: &SheetStub,
+) -> crate::model::ActiveWorksheet {
+    let mut ws = stub_worksheet(stub);
+    if !ws.is_chart_sheet() {
+        return ws;
+    }
+    let Some(part) = stub.part_name.clone() else {
+        return ws;
+    };
+    let root = nitro_xml_opc::opc::repair::ok_or_note(&part, pkg.text(&part))
+        .and_then(|xml| nitro_xml_opc::xml::parse_xml_str(xml).ok());
+    ws.drawings = crate::drawing::load_sheet_drawings(
+        pkg,
+        &part,
+        root.as_ref().map(|d| &d.root),
+        &mut |_| {},
+    );
+    if !ws
+        .drawings
+        .iter()
+        .any(|d| matches!(d, crate::model::DrawingObject::Chart { .. }))
+    {
+        nitro_xml_opc::opc::repair::note(
+            &part,
+            nitro_xml_opc::opc::repair::What::Dropped,
+            format!(
+                "chart sheet {} has no readable chart; it is not shown",
+                stub.name
+            ),
+        );
+    }
+    ws
+}
+
 /// Parse every worksheet part (for view-IR dumps). Chart sheets and other non-worksheet parts use
 /// upstream `createWorksheet` defaults (empty grid, 15pt rows, no default column width).
 pub fn parse_all_worksheets(
@@ -627,7 +666,7 @@ pub fn parse_all_worksheets(
             ws.ensure_dump_cells(&sst);
             out.push(Some(ws));
         } else {
-            out.push(Some(stub_worksheet(stub)));
+            out.push(Some(non_worksheet_sheet(&mut pkg, stub)));
         }
     }
     Ok(out)

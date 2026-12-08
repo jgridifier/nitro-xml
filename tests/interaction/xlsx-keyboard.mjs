@@ -30,7 +30,7 @@ const geom = (page) =>
 	});
 const centre = (g, c, r) => ({ x: g.cols[c][0] + g.cols[c][1] / 2, y: g.rows[r][0] + g.rows[r][1] / 2 });
 const selection = async (page) => (await uiState(page, 'xlsx')).selection;
-const nameBox = (page) => inEl(page, 'xlsx', (el, sr) => el._ch.querySelector('.xfb-name')?.textContent?.trim() ?? '');
+const nameBox = (page) => inEl(page, 'xlsx', (el, sr) => el._ch.querySelector('.xfb-name')?.value?.trim() ?? '');
 /** A1-style label of the cell the visible outline's top-left corner sits on (null: no outline in view). */
 const outlineCell = (page) =>
 	inEl(page, 'xlsx', (el, sr) => {

@@ -85,20 +85,15 @@ export function attach(el) {
   const editing = () => !!sr.querySelector(".xg-edit, .xfb-editing");
   const box = () => el._ch && el._ch.querySelector(".xfb-name");
   const restore = () => el._nxGridSel && el._nxGridSel.nameBox();
-  // Chromium lets a selection reach into a shadow tree; WebKit follows the spec and ignores selectAllChildren for a node
-  // outside the document, so the entry would not be selected and typing would append to it. `replaceNext` backs the
-  // selection up: the first insertion after a select-all clears the box, so the typed text replaces the entry everywhere.
-  let replaceNext = false;
+  // The Name Box is an <input>: it takes focus on a press in every engine and select() needs no Selection API.
   const selectAll = (nb) => {
-    if (sr.activeElement !== nb) return;
-    (sr.getSelection ? sr.getSelection() : getSelection()).selectAllChildren(nb);
-    replaceNext = true;
+    if (sr.activeElement === nb) nb.select();
   };
 
   // ---- The Name Box: type a name, a reference or a new name, then Enter ----
 
   async function commit(nb) {
-    const text = nb.textContent.trim();
+    const text = nb.value.trim();
     if (!text) {
       restore();
       focusGrid(el);
@@ -147,18 +142,6 @@ export function attach(el) {
     },
     true,
   );
-  el._ch.addEventListener(
-    "beforeinput",
-    (e) => {
-      if (!replaceNext || !inBox(e)) return;
-      replaceNext = false;
-      if (/^(insert|delete)/.test(e.inputType) && e.inputType !== "insertCompositionText") inBox(e).textContent = "";
-    },
-    true,
-  );
-  el._ch.addEventListener("keydown", (e) => {
-    if (inBox(e) && /^(Arrow|Home$|End$|Page)/.test(e.key)) replaceNext = false;
-  });
   el._ch.addEventListener("focusin", (e) => {
     const nb = inBox(e);
     if (nb) selectAll(nb);
@@ -168,16 +151,13 @@ export function attach(el) {
   el._ch.addEventListener("pointerdown", (e) => {
     const nb = inBox(e);
     wasFocused = !!nb && sr.activeElement === nb;
-    if (wasFocused) replaceNext = false;
   }, true);
   el._ch.addEventListener("click", (e) => {
     const nb = inBox(e);
     if (nb && !wasFocused) selectAll(nb);
   });
   el._ch.addEventListener("focusout", (e) => {
-    if (!inBox(e)) return;
-    replaceNext = false;
-    restore();
+    if (inBox(e)) restore();
   });
 
   // ---- The ▾ list ----

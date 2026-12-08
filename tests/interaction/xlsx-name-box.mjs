@@ -101,7 +101,7 @@ const waitState = (page, ok) => pollUntil(page, async () => {
 	const active = sr.activeElement;
 	return {
 		selection: ui.selection, sheet: (ui.tabs.find((t) => t.active) || {}).name,
-		box: (sr.querySelector('.xfb-name') || {}).textContent,
+		box: (sr.querySelector('.xfb-name') || {}).value,
 		alert: alert ? (alert.textContent || '').trim() : null,
 		active: active ? `${active.tagName}.${active.className}` : null,
 		goto: window.__goto, errors: window.__errors,
@@ -111,7 +111,7 @@ const waitState = (page, ok) => pollUntil(page, async () => {
 
 const names = (page) => inEl(page, 'xlsx', (el) => el.getNames());
 const nameBox = (page) => page.locator('.xfb-name');
-const boxText = (page) => inEl(page, 'xlsx', (el, sr) => sr.querySelector('.xfb-name')?.textContent.trim() ?? '');
+const boxText = (page) => inEl(page, 'xlsx', (el, sr) => sr.querySelector('.xfb-name')?.value.trim() ?? '');
 
 /** Type into the Name Box and press Enter (the click selects what was there, so typing replaces it). */
 const typeToGo = async (page, text) => {
@@ -271,7 +271,7 @@ const CHECKS = [
 			const rev = await asked('Revenue');
 			if (!rev.ok || rev.ok.ref !== 'B2:B13' || rev.ok.sheetName !== 'Inputs' || rev.ok.source !== 'api') return `goTo(Revenue) gave ${JSON.stringify(rev)}`;
 			await step('Revenue selected', waitState(page, (s) => s.selection === 'B2:B13'));
-			await step('the Name Box follows', pollUntil(page, async () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').textContent.trim(), null, (t) => t === 'B2:B13', { timeout: TIMEOUT, label: 'Name Box text' }));
+			await step('the Name Box follows', pollUntil(page, async () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').value.trim(), null, (t) => t === 'B2:B13', { timeout: TIMEOUT, label: 'Name Box text' }));
 			await step('the outline follows', page.waitForFunction(() => { const o = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.nx-sel-outline, .xg-outline'); return !!o && o.getBoundingClientRect().height > 100; }, null, { timeout: TIMEOUT, polling: 'raf' }));
 			const far = await asked('Inputs!A500');
 			if (!far.ok) return `goTo(A500) gave ${JSON.stringify(far)}`;

@@ -329,7 +329,7 @@ try {
 			return { x: col.x + col.width / 2, y: row.y + row.height / 2 };
 		});
 		await page.mouse.click(cell.x, cell.y);
-		await page.waitForFunction(() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.textContent?.trim() === 'J10', null, { timeout: 30_000 });
+		await page.waitForFunction(() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value?.trim() === 'J10', null, { timeout: 30_000 });
 		await instrument(page, 'nitro-xlsx');
 		await page.keyboard.type('ab', { delay: 0 });
 		// The editor is open and holds what was typed: only then is a paste "in edit mode".

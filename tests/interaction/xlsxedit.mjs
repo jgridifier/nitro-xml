@@ -19,7 +19,7 @@ const geom = (page) =>
 const at = (g, c, r) => ({ x: g.cols[c][0] + g.cols[c][1] / 2, y: g.rows[r][0] + g.rows[r][1] / 2 });
 const selection = async (page) => (await uiState(page, 'xlsx')).selection;
 const nameBox = (page) =>
-	inEl(page, 'xlsx', (el, sr) => sr.querySelector('.xfb-name')?.textContent?.trim() ?? '');
+	inEl(page, 'xlsx', (el, sr) => sr.querySelector('.xfb-name')?.value?.trim() ?? '');
 const activeBox = (page) =>
 	inEl(page, 'xlsx', (el, sr) => {
 		const a = sr.querySelector('.xg-outline:not([hidden])');
@@ -77,7 +77,7 @@ const traceOn = (page) =>
 		window.__nxTrace = [];
 		if (window.__nxTraceInstalled) return;
 		window.__nxTraceInstalled = true;
-		const t = (k, d) => window.__nxTrace.push({ k, t: Math.round(performance.now()), nm: sr.querySelector('.xfb-name')?.textContent?.trim() ?? '', ...d });
+		const t = (k, d) => window.__nxTrace.push({ k, t: Math.round(performance.now()), nm: sr.querySelector('.xfb-name')?.value?.trim() ?? '', ...d });
 		const desc = (n) => (n && n.tagName ? `${n.tagName.toLowerCase()}.${String(n.className || '').split(' ').join('.')}` : String(n));
 		for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick']) {
 			const f = (e) => t(`dom.${type}`, { detail: e.detail, pt: e.pointerType, b: e.button, tg: desc(e.composedPath()[0]) });

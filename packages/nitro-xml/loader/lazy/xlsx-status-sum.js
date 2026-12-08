@@ -10,7 +10,7 @@ export function mountSelStats(el, span, getChrome) {
     const ch = getChrome();
     if (!ch) { span.hidden = true; return; }
     const nameEl = ch.querySelector('.xfb-name');
-    const ref = nameEl ? nameEl.textContent.trim() : '';
+    const ref = nameEl ? nameEl.value.trim() : '';
     const tabBtn = ch.querySelector('.t button[aria-current=true]');
     const sheet = tabBtn ? (tabBtn.dataset.g | 0) : 0;
     const n = cellCount(ref);

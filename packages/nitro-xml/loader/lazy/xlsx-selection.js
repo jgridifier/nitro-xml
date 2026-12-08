@@ -491,7 +491,7 @@ export function attach(el) {
     // While the Name Box is being typed into it is the person's text, not the selection's address.
     if (!nb || sr.activeElement === nb) return;
     const txt = selectionText();
-    if (nb.textContent !== txt) nb.textContent = txt;
+    if (nb.value !== txt) nb.value = txt;
   }
 
   function updateHeaderClasses() {

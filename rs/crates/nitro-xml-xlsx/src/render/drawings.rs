@@ -13,7 +13,7 @@ use nitro_xml_render::measure::MeasureBatch;
 
 use crate::intern::StringIntern;
 use crate::model::{ActiveWorksheet, DrawingObject, WorkbookSlice};
-use crate::render::chart_refs::fill_from_cells;
+use crate::render::chart_refs::{apply_blanks, fill_from_cells};
 use crate::render::grid::{DRAWINGS_ID, PLANE_ID};
 use crate::view::anchors::anchor_to_pixel_box;
 use crate::view::metrics::GridMetrics;
@@ -256,6 +256,7 @@ pub(crate) fn chart_svg<I: StringIntern>(
         scope,
         workbook.charts_follow_cells && !is_pivot_chart(chart_xml),
     );
+    let span_blanks = apply_blanks(&mut parsed.chart_space);
     nitro_xml_render::chart::note_undrawn_plot(part_name, &parsed.chart_space);
     nitro_xml_render::chart::note_unmodelled_elements(part_name, &parsed.issues);
     let width = size.0.max(1) as u32;
@@ -276,6 +277,7 @@ pub(crate) fn chart_svg<I: StringIntern>(
                 axis_font_size_pt: fonts.0,
                 legend_font_size_pt: fonts.1,
                 title_font_size_pt: fonts.2,
+                span_blanks,
                 ..Default::default()
             },
         },

@@ -60,6 +60,8 @@ pub struct ChartViewModel {
     pub is3_d: bool,
     pub view3_d: Option<ChartView3D>,
     pub bar3d_extrusion: bool,
+    /// Line points are joined across blanks (`dispBlanksAs` span) rather than broken.
+    pub span_blanks: bool,
     pub picture_fills_enabled: bool,
     pub picture_prefix: String,
     pub picture_fills: ChartPictureFills,
@@ -270,6 +272,7 @@ pub fn chart_summary_view(
         is3_d: chart.is3_d,
         view3_d: None,
         bar3d_extrusion: false,
+        span_blanks: false,
         picture_fills_enabled: false,
         picture_prefix: "chart".to_string(),
         picture_fills: ChartPictureFills::default(),

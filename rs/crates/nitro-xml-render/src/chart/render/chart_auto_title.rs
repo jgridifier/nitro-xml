@@ -79,6 +79,7 @@ mod tests {
             is3_d: true,
             view3_d: None,
             bar3d_extrusion: true,
+            span_blanks: false,
             picture_fills_enabled: false,
             picture_prefix: "chart".to_string(),
             picture_fills: Default::default(),

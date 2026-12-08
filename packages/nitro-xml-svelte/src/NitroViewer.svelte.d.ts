@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { Component } from "svelte";
-import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroContent, NitroContentOptions, NitroRange, NitroRangeOptions, NitroRevisions, NitroPosition, NitroPositionInput, NitroHighlight, NitroHighlightClickDetail, NitroHighlightsResult, NitroComment, NitroComments, NitroCommentReply, NitroAddCommentOptions, NitroCommentChangeDetail, NitroCommandDef, NitroContextItemDef, NitroPaneDef, NitroCommandId, NitroCommandResult, NitroCommandState, NitroSelectionChangeDetail, NitroCommandExecutedDetail, NitroPaneDetail } from "nitro-xml/loader";
+import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroContent, NitroContentOptions, NitroRange, NitroRangeOptions, NitroDefinedName, NitroGoTo, NitroGoToSpecial, NitroRevisions, NitroPosition, NitroPositionInput, NitroHighlight, NitroHighlightClickDetail, NitroHighlightsResult, NitroComment, NitroComments, NitroCommentReply, NitroAddCommentOptions, NitroCommentChangeDetail, NitroCommandDef, NitroContextItemDef, NitroPaneDef, NitroCommandId, NitroCommandResult, NitroCommandState, NitroSelectionChangeDetail, NitroCommandExecutedDetail, NitroPaneDetail } from "nitro-xml/loader";
 
 export type NitroViewerMode = "embedded" | "full" | "view";
 export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
@@ -79,6 +79,14 @@ export type NitroViewerHandle = {
   getContent: (opts?: NitroContentOptions) => Promise<NitroContent>;
   /** xlsx only: values, formulas and number formats of a range; rejects `bad_range`, `unsupported` on docx/pptx. */
   getRange: (address: string, opts?: NitroRangeOptions) => Promise<NitroRange>;
+  /** xlsx only: the visible defined names the Name Box and Go To list. Rejects `no_document`. */
+  getNames: () => Promise<NitroDefinedName[]>;
+  /** xlsx only: go to a name, A1 reference, range or `Sheet!ref`. Rejects `reference_invalid`, `bad_argument`, `no_document`. */
+  goTo: (target: string) => Promise<NitroGoTo>;
+  /** xlsx only: the references Go To lists above the names (last four, most recent first, session only). Rejects `no_document`. */
+  recentGoTo: () => Promise<string[]>;
+  /** xlsx only: Go To Special; resolves to the selected ranges as A1 strings. Rejects `no_cells`, `too_many_areas`, `bad_argument`, `no_document`. */
+  goToSpecial: (spec: NitroGoToSpecial) => Promise<string[]>;
   /** docx only: comment threads in document order. Rejects `no_document`, or `unsupported_format` on xlsx/pptx. */
   getComments: () => Promise<NitroComments>;
   /** docx only, editable: add a comment on `range` or the selection. Rejects `read_only`, `bad_argument`, `comment_bad_range`, `no_document`. */

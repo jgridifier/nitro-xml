@@ -21,6 +21,11 @@ async function mount({ openError, paintError, fetchError, saveResult, file = new
     },
     document: { tick: async () => { if (paintError) throw paintError; } },
     saveAs: async () => saveResult,
+    // The element's own refusals, code and all (what an xlsx element rejects with).
+    goTo: async () => { throw Object.assign(new Error('Reference isn\'t valid.'), { code: 'reference_invalid' }); },
+    getNames: async () => { throw Object.assign(new Error('no document'), { code: 'no_document' }); },
+    recentGoTo: async () => { throw Object.assign(new Error('no document'), { code: 'no_document' }); },
+    goToSpecial: async () => { throw Object.assign(new Error('No cells were found.'), { code: 'no_cells' }); },
     save: async () => {
       const error = new Error('save failed');
       listeners.get('error')?.({ detail: error });
@@ -69,6 +74,15 @@ test('React reports pre-element fetch and paint failures', async () => {
     assert.equal(result.ready, 0);
     result.cleanup();
   }
+});
+test('React Go To methods reject with the element\'s own error code', async () => {
+  // Catches: getNames, goTo, recentGoTo or goToSpecial swallowing the element's rejection or replacing its code
+  const result = await mount();
+  await assert.rejects(result.handle.goTo('Nowhere'), { code: 'reference_invalid' });
+  await assert.rejects(result.handle.getNames(), { code: 'no_document' });
+  await assert.rejects(result.handle.recentGoTo(), { code: 'no_document' });
+  await assert.rejects(result.handle.goToSpecial({ type: 'blanks' }), { code: 'no_cells' });
+  result.cleanup();
 });
 test('React imperative save rejects and forwards the error event', async () => {
   // Catches: save rejection never reaching onError on a mounted React embed.

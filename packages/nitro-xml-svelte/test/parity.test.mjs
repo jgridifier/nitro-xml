@@ -93,3 +93,11 @@ test("slide show methods reject with unsupported_format instead of reporting not
   assert.match(source, /unsupported_format/);
   assert.match(source, /typeof element\[name\] !== "function"/);
 });
+
+test("Go To methods hand the element's promise straight back, so its error code reaches the host", () => {
+  // Catches: getNames, goTo, recentGoTo or goToSpecial wrapped in a catch that swallows the element's rejection or its code
+  for (const [name, args] of [["getNames", ""], ["goTo", "target"], ["recentGoTo", ""], ["goToSpecial", "spec"]]) {
+    const line = new RegExp(`export const ${name} = \\(${args}\\) => live\\("${name}"\\)\\(${args}\\);`);
+    assert.match(source, line, `${name} must be a bare delegate to the element`);
+  }
+});

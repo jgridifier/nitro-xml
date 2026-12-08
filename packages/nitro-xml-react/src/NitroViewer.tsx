@@ -155,6 +155,14 @@ export type NitroViewerHandle = {
     address: string,
     opts?: import("nitro-xml/loader").NitroRangeOptions,
   ) => Promise<NitroRange>;
+  /** xlsx only: the visible defined names the Name Box and Go To list. Rejects `no_document`. */
+  getNames: () => Promise<import("nitro-xml/loader").NitroDefinedName[]>;
+  /** xlsx only: go to a name, A1 reference, range or `Sheet!ref`. Rejects `reference_invalid`, `bad_argument`, `no_document`. */
+  goTo: (target: string) => Promise<import("nitro-xml/loader").NitroGoTo>;
+  /** xlsx only: the references Go To lists above the names (last four, most recent first, session only). Rejects `no_document`. */
+  recentGoTo: () => Promise<string[]>;
+  /** xlsx only: Go To Special; resolves to the selected ranges as A1 strings. Rejects `no_cells`, `too_many_areas`, `bad_argument`, `no_document`. */
+  goToSpecial: (spec: import("nitro-xml/loader").NitroGoToSpecial) => Promise<string[]>;
   /** docx only: comment threads in document order. Rejects `no_document`, or `unsupported_format` on xlsx/pptx. */
   getComments: () => Promise<NitroComments>;
   /** docx only, editable: add a comment on `range` or the selection. Rejects `read_only`, `bad_argument`, `comment_bad_range`, `no_document`. */
@@ -203,6 +211,10 @@ type NitroEl = HTMLElement & {
   getSelection?: () => Promise<NitroSelection | null>;
   getContent?: NitroViewerHandle["getContent"];
   getRange?: NitroViewerHandle["getRange"];
+  getNames?: NitroViewerHandle["getNames"];
+  goTo?: NitroViewerHandle["goTo"];
+  recentGoTo?: NitroViewerHandle["recentGoTo"];
+  goToSpecial?: NitroViewerHandle["goToSpecial"];
   getComments?: NitroViewerHandle["getComments"];
   addComment?: NitroViewerHandle["addComment"];
   replyComment?: NitroViewerHandle["replyComment"];
@@ -443,6 +455,10 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         | "getSelection"
         | "getContent"
         | "getRange"
+        | "getNames"
+        | "goTo"
+        | "recentGoTo"
+        | "goToSpecial"
         | "getRevisions"
         | "acceptRevision"
         | "rejectRevision"
@@ -506,6 +522,10 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         getSelection: () => call("getSelection"),
         getContent: (opts) => call("getContent", opts),
         getRange: (address, opts) => call("getRange", address, opts),
+        getNames: () => call("getNames"),
+        goTo: (target) => call("goTo", target),
+        recentGoTo: () => call("recentGoTo"),
+        goToSpecial: (spec) => call("goToSpecial", spec),
         getComments: () => comment("getComments"),
         addComment: (opts) => comment("addComment", opts),
         replyComment: (id, text) => comment("replyComment", id, text),

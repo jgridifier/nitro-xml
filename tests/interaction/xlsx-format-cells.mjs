@@ -147,6 +147,40 @@ const changeThreeTabs = async (page) => {
 
 const CHECKS = [
 	{
+		id: 'xlsx.format-cells-fixed-format-too-wide-paints-hashes',
+		// Catches: a fixed-format number too wide for its column painting scientific notation (Phone Number code with
+		// 2125551234 in narrow column O showing 2.13E+09) instead of `#` filling the cell as Excel does (#1170), or
+		// General losing its shrink-to-fit when the same number is typed back.
+		fn: async (page) => {
+			await selectCell(page);
+			await openDialog(page);
+			await page.getByTestId('fmt-category').selectOption({ label: 'Custom' });
+			await page.getByTestId('fmt-custom').fill('[<=9999999]###-####;(###) ###-####');
+			await press(page, 'ok');
+			await waitClosed(page);
+			await edit(page, { command: 'setCellInput', sheet: 0, row: 4, col: 14, text: '2125551234' });
+			await step(`cell ${CELL} paints only #`, page.waitForFunction(
+				(r) => {
+					const c = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`);
+					return !!c && /^#+$/.test(c.textContent.trim());
+				},
+				CELL,
+				{ timeout: TIMEOUT, polling: 'raf' },
+			));
+			await edit(page, { command: 'formatCells', sheet: 0, range: CELL, patch: { numFmt: 'General' } });
+			await step(`cell ${CELL} shrinks as General`, page.waitForFunction(
+				(r) => {
+					const c = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`);
+					const t = c ? c.textContent.trim() : '';
+					return t !== '' && !t.includes('#');
+				},
+				CELL,
+				{ timeout: TIMEOUT, polling: 'raf' },
+			));
+			return '';
+		},
+	},
+	{
 		id: 'xlsx.format-cells-percentage-one-decimal-undo-and-reopen',
 		// Catches: Ctrl+1 doing nothing, a dialog whose sample is not the engine's, OK not changing the painted text,
 		// an apply that needs more than one Undo, a code that is not in the saved file, or a reopened file whose dialog

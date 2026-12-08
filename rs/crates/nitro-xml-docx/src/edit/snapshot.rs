@@ -239,6 +239,12 @@ impl DocxHost {
         self.snapshots.lock().take_view_dirty()
     }
 
+    /// State outside the blocks changed with no edit step (a document setting): the next view
+    /// refresh must check everything.
+    pub fn mark_view_unknown(&self) {
+        self.snapshots.lock().view_unknown = true;
+    }
+
     /// A view was just rebuilt from the whole host: nothing is dirty.
     pub fn mark_view_clean(&self) {
         let mut tracker = self.snapshots.lock();

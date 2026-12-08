@@ -52,6 +52,11 @@ pub struct DocxHost {
     /// Track Changes: when set, typing and deleting write `w:ins` / `w:del` for this author (#628).
     /// A UI mode, not document state, so it is not part of undo snapshots.
     pub tracking: Option<Tracking>,
+    /// `w:trackRevisions` as the file had it at open (#1073).
+    pub base_track_revisions: bool,
+    /// The Track Changes setting the user chose this session; `None` leaves `word/settings.xml`
+    /// alone. Unlike [`Self::tracking`] this is document state: the writer saves it (#1073).
+    pub track_revisions: Option<bool>,
     /// Editor UI: refuse edits to redlined paragraphs the writer could not save (set by the
     /// interactive shell; the differential suites leave it off).
     pub guard_redlines: bool,
@@ -159,6 +164,8 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            base_track_revisions: false,
+            track_revisions: None,
             guard_redlines: false,
             local_edit: None,
             snapshots: super::snapshot::SnapshotCell::default(),
@@ -215,6 +222,8 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            base_track_revisions: model.track_changes == Some(true),
+            track_revisions: None,
             guard_redlines: false,
             local_edit: None,
             snapshots: super::snapshot::SnapshotCell::default(),
@@ -224,6 +233,7 @@ impl DocxHost {
     /// Like [`Self::from_document_model`], but consumes the model (headless `open` path).
     /// Still clones once for `base_*` snapshots; skips the extra clone of every field from `&model`.
     pub fn from_document_model_owned(model: DocumentModel, source_document_xml: String) -> Self {
+        let track_base = model.track_changes == Some(true);
         let blocks = model.blocks;
         let sections = model.sections.map(|s| json!(s));
         let page = Some(model.page);
@@ -247,6 +257,8 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            base_track_revisions: track_base,
+            track_revisions: None,
             guard_redlines: false,
             local_edit: None,
             snapshots: super::snapshot::SnapshotCell::default(),

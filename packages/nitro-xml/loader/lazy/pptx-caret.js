@@ -134,7 +134,7 @@ export function attach(el) {
         });
         text = true;
       } else if (n.localName === "br") {
-        out.push({ br: true, firstChild: { data: "\u000b", nodeType: 3 }, hasAttribute: () => false, getBoundingClientRect: () => n.getBoundingClientRect() });
+        out.push({ br: true, el: n, firstChild: { data: "\u000b", nodeType: 3 }, hasAttribute: () => false, getBoundingClientRect: () => n.getBoundingClientRect() });
       } else if (!n.hasAttribute("data-pptx-bullet-marker") && n.firstChild && n.firstChild.nodeType === 3) {
         out.push(n);
         text = true;
@@ -367,6 +367,90 @@ export function attach(el) {
     let k = offset;
     while (k > lo && sameLine(k - 1)) k--;
     return k;
+  };
+
+  /** Sticky x of repeated Up/Down presses: valid while the caret still sits where the last line move put it. */
+  let goal = null;
+
+  /**
+   * Target offset for Up/Down: the offset on the previous/next visual line whose x is nearest the sticky goal x, read
+   * from the same caret rects as the painted caret. The first line's Up goes to the start, the last line's Down to the end.
+   */
+  const lineOffset = (shapeId, offset, down) => {
+    const shapeEl = shapeElOf(shapeId);
+    if (!shapeEl) return offset;
+    const paras = []; // { para, atoms, base, len }: the flat-text layout, no layout reads
+    let n = 0;
+    for (const para of parasOf(shapeEl)) {
+      const atoms = spansOf(para);
+      const len = atoms.reduce((a, s) => a + cpLen(s.firstChild.data), 0);
+      paras.push({ para, atoms, base: n, len });
+      n += len + 1;
+    }
+    n -= 1;
+    const cache = new Map();
+    /** Client x/top of the caret at offset k, or null when it has no rect. */
+    const pt = (k) => {
+      if (cache.has(k)) return cache.get(k);
+      let r = null;
+      const p = paras.find((q) => k <= q.base + q.len);
+      if (p && !p.atoms.length) {
+        // An empty paragraph holds the caret on its own line: its placeholder line box.
+        const b = p.para.getBoundingClientRect();
+        if (b.height > 0) r = { x: b.left, top: b.top };
+      } else if (p) {
+        let o = p.base;
+        const br = p.atoms.find((a) => { const hit = a.br && o === k; o += cpLen(a.firstChild.data); return hit; });
+        const b = br && br.el.getBoundingClientRect();
+        if (b && b.height > 0) {
+          // The caret before a line break ends its line (the painted DOM has no empty line after a trailing break).
+          r = { x: b.left, top: b.top };
+        } else {
+          // The DOM position of k within this paragraph's atoms (as shapeToDomPos, without rescanning the whole body).
+          let pos = null;
+          let q = p.base;
+          let last = null;
+          for (const a of p.atoms) {
+            const L = cpLen(a.firstChild.data);
+            if (!a.br) {
+              last = a;
+              if (k <= q + L) {
+                pos = a.field ? { node: a.real, utf16Off: k > q ? a.real.data.length : 0 } : { node: a.firstChild, utf16Off: cpToUtf16(a.firstChild.data, k - q) };
+                break;
+              }
+            }
+            q += L;
+          }
+          if (!pos && last) { const tn = last.real || last.firstChild; pos = { node: tn, utf16Off: tn.data.length }; }
+          if (pos) {
+            const rg = document.createRange();
+            rg.setStart(pos.node, pos.utf16Off);
+            rg.setEnd(pos.node, pos.utf16Off);
+            const c = rg.getBoundingClientRect();
+            if (c.height > 0) r = { x: c.left, top: c.top };
+          }
+        }
+      }
+      cache.set(k, r);
+      return r;
+    };
+    const here = pt(offset);
+    if (!here) return down ? n : 0;
+    // Only the lines next to the caret are measured: walk to the first offset on another line, then across that line.
+    const step = down ? 1 : -1;
+    const same = (a, b) => Math.abs(a.top - b.top) < 2;
+    let k = offset + step;
+    while (k >= 0 && k <= n && (!pt(k) || same(pt(k), here))) k += step;
+    if (k < 0) return 0;
+    if (k > n) return n;
+    const line = pt(k);
+    if (!goal || goal.shapeId !== shapeId || goal.offset !== offset) goal = { shapeId, offset, x: here.x };
+    let best = k;
+    for (; k >= 0 && k <= n && (!pt(k) || same(pt(k), line)); k += step) {
+      if (pt(k) && Math.abs(pt(k).x - goal.x) < Math.abs(pt(best).x - goal.x)) best = k;
+    }
+    goal.offset = best;
+    return best;
   };
 
   // ---- Caret placement ----
@@ -1010,7 +1094,7 @@ export function attach(el) {
     // from a single-click selection.
     const word = wordMod(e) && e.key.startsWith("Arrow");
     if (!caret || e.metaKey || (e.altKey && !word)) return;
-    const vert = word && (e.key === "ArrowUp" || e.key === "ArrowDown"); // paragraph steps
+    const vert = e.key === "ArrowUp" || e.key === "ArrowDown"; // lines, or paragraphs with Ctrl
     const isArrow = e.key === "ArrowLeft" || e.key === "ArrowRight" || vert;
     const isHomeEnd = e.key === "Home" || e.key === "End";
     if (!isArrow && !isHomeEnd) return;
@@ -1027,6 +1111,8 @@ export function attach(el) {
       let newOff;
       if (word && isArrow) {
         newOff = await wordTarget(caret, vert ? (e.key === "ArrowUp" ? "pu" : "pd") : (e.key === "ArrowLeft" ? "wl" : "wr"));
+      } else if (vert) {
+        newOff = lineOffset(caret.shapeId, caret.offset, e.key === "ArrowDown");
       } else if (isArrow) {
         if (hasSel && !e.shiftKey) {
           // Plain Left/Right collapses to the selection edge without moving further.

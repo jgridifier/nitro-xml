@@ -204,6 +204,7 @@ const CHECKS = [
 			const z0 = zipEntries(original), z1 = zipEntries(await saved(page));
 			const changed = Object.keys(z0).filter((n) => !z1[n] || z0[n]().compare(z1[n]()) !== 0).concat(Object.keys(z1).filter((n) => !z0[n]));
 			if (changed.length) return `a refused insert changed ${changed.join(', ')}`;
+			if ((await dirtyText(page)) !== 'clean') return 'a refused insert dirtied the document';
 			return null;
 		},
 	},

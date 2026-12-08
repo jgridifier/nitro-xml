@@ -26,6 +26,7 @@ export function announce(ch) {
   if (bar.hasAttribute("data-repair-save")) {
     el._nxRepairNeedsSave = true;
     if (el._dT) el._dT.force();
+    if (el._dirtyFrame) el._dirtyFrame(false, true);
   }
   el.dispatchEvent(new CustomEvent("nitro-repaired", { detail: { notes: all.slice(seen) }, bubbles: true, composed: true }));
 }

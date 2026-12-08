@@ -45,7 +45,7 @@ function zip(entries) {
 }
 
 // The fixture with its only sheet cut off two thirds of the way through.
-const DAMAGED = (() => {
+export const DAMAGED = (() => {
 	const z = zipEntries(readFileSync(FIXTURE));
 	const entries = Object.entries(z).map(([name, get]) => {
 		const data = get();
@@ -62,8 +62,8 @@ const cutPart = (file, part) => {
 		return [name, name === part ? data.subarray(0, Math.floor((data.length * 2) / 3)) : data];
 	}));
 };
-const DAMAGED_DOCX = cutPart(DOCX, 'word/document.xml');
-const DAMAGED_PPTX = cutPart(PPTX, 'ppt/slides/slide1.xml');
+export const DAMAGED_DOCX = cutPart(DOCX, 'word/document.xml');
+export const DAMAGED_PPTX = cutPart(PPTX, 'ppt/slides/slide1.xml');
 
 const PAGE = `<!doctype html><meta charset="utf-8"><body style="margin:0">
 <nitro-xlsx readonly="false" style="height:480px"></nitro-xlsx>

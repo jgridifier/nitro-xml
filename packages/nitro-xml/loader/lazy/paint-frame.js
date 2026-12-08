@@ -94,7 +94,7 @@ export async function paintFrame(doc, frame) {
               (n, packed) =>
                 doc._request("outline-acked", () => {
                   doc._worker.postMessage(
-                    { type: "outline-results", count: n, packed },
+                    { type: "outline-results", count: n, packed, gen: frame.outlineGen },
                     [packed.buffer],
                   );
                 }),

@@ -464,6 +464,8 @@ impl XlsxState {
         }
         if let Some(e) = self.edit.as_mut() {
             e.host_mut().dirty_sheets.insert(sheet);
+            // The sheet is rewritten with the zoomScale: a change a save writes, though not an undo step.
+            e.note_persisted_change();
         }
         self.sync_view_flags_from_edit(sheet);
         Ok(())

@@ -60,6 +60,7 @@ export async function attach(el) {
       el._dirtyDoc = el.document;
       el._eA = null;
       await el._dT.rebase(true);
+      await el._dirtyFrame?.(true, el._nxRepairNeedsSave);
       el._dy = false;
       if (el._nxRepairNeedsSave) el._dT.force();
     }
@@ -76,7 +77,7 @@ export async function attach(el) {
     el.dispatchEvent(new CustomEvent("nitro-change", {
       detail: { dirty: d }, bubbles: true, composed: true,
     }));
-  }, (edited) => emitEdit(el, edited));
+  }, (edited) => emitEdit(el, edited), (e) => el._emitError(e));
   for (const e of ["keydown", "paste", "cut"]) el.addEventListener(e, (ev) => armEdit(el, ev), true);
   el._dirtyDoc = el.document;
   await el._dT.rebase(true);

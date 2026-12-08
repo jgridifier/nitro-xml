@@ -122,4 +122,20 @@ mod tests {
             vec!["Chart xl/charts/chart2.xml: something the parser could not name".to_string()]
         );
     }
+
+    /// A bar series and one of its points with picture options, which the picture-fill painter draws.
+    const PICTURE_OPTIONS: &str = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart><c:plotArea><c:layout/><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:varyColors val="0"/><c:ser><c:idx val="0"/><c:order val="0"/><c:dPt><c:idx val="0"/><c:pictureOptions><c:pictureFormat val="stack"/></c:pictureOptions></c:dPt><c:pictureOptions><c:applyToFront val="1"/><c:pictureFormat val="stretch"/></c:pictureOptions><c:val><c:numLit><c:ptCount val="1"/><c:pt idx="0"><c:v>1</c:v></c:pt></c:numLit></c:val></c:ser><c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>"#;
+
+    #[test]
+    fn picture_options_are_parsed_and_raise_no_notice() {
+        // Catches: a "pictureOptions is not drawn" notice for picture options the painter does draw.
+        let _ = take_notices();
+        let parsed = parse_chart_space_xml(PICTURE_OPTIONS);
+        let series = &parsed.chart_space.plot_area.groups[0].series[0];
+        assert!(series.picture_options.is_some());
+        assert!(series.data_points[0].picture_options.is_some());
+        note_unmodelled_elements("ppt/charts/chart1.xml", &parsed.issues);
+        let messages: Vec<String> = take_notices().into_iter().map(|n| n.message).collect();
+        assert!(messages.is_empty(), "{messages:?}");
+    }
 }

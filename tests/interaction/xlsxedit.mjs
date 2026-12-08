@@ -264,6 +264,48 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.cells-shift-dialog-arrows-move-the-radio-not-the-sheet',
+		// Catches: the Insert Cells dialog losing its data-nx-ui guard, so ArrowDown moves the sheet selection instead of the checked radio.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			await dragSelect(page, g, [3, 12], [4, 13]); // D13:E14, a block (not whole rows or columns), so Insert asks
+			const before = await selection(page);
+			await page.keyboard.press('Control+Shift+Equal');
+			const dlg = page.getByTestId('cells-shift-dialog');
+			await dlg.waitFor({ state: 'visible', timeout: 15000 });
+			const focused = await until(page, () => inEl(page, 'xlsx', (el, sr) => sr.activeElement?.dataset?.testid ?? ''));
+			if (focused !== 'cells-shift-right') return `focus on "${focused}" when the dialog opened, want the checked radio cells-shift-right`;
+			await page.keyboard.press('ArrowDown');
+			const checked = await until(page, () => inEl(page, 'xlsx', (el, sr) => sr.querySelector('.nx-cs-dlg input:checked')?.dataset?.testid ?? ''));
+			if (checked !== 'cells-shift-down') return `after ArrowDown the checked radio is "${checked}", want cells-shift-down`;
+			await sleep(page, 200);
+			const after = await selection(page);
+			if (after !== before) return `ArrowDown moved the sheet selection from ${before} to ${after} while the dialog was open`;
+			await page.keyboard.press('Escape');
+			await dlg.waitFor({ state: 'detached', timeout: 15000 });
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.kit-dialog-arrows-move-the-field-not-the-sheet',
+		// Catches: arrow keys in a dialog built with openDialog (Go To's reference box) moving the sheet selection, because the viewer's key handler does not skip the dialog's own UI.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const d = at(g, 3, 12);
+			await page.mouse.click(d.x, d.y);
+			const before = await selection(page);
+			await page.keyboard.press('Control+g');
+			await page.getByTestId('goto-ref').waitFor({ state: 'visible', timeout: 15000 });
+			await page.getByTestId('goto-ref').focus();
+			await page.keyboard.press('ArrowLeft');
+			await sleep(page, 200);
+			const after = await selection(page);
+			if (after !== before) return `ArrowLeft in Go To moved the sheet selection from ${before} to ${after}`;
+			await page.keyboard.press('Escape');
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.ribbon-insert-delete-rows-columns',
 		// Catches: Insert/Delete rows and columns missing from the Excel ribbon (or dead), or acting on one line when several are selected.
 		fn: async (page) => {

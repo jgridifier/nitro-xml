@@ -76,6 +76,8 @@ export function openDialog(el, { testid, title, html }) {
   const dlg = document.createElement("dialog");
   dlg.className = "xg-rd";
   dlg.dataset.testid = testid;
+  // A dialog's controls are not the sheet: the viewer's arrow keys (xlsx-selection.js) skip anything under data-nx-ui.
+  dlg.dataset.nxUi = "";
   dlg.setAttribute("aria-labelledby", `${testid}-t`);
   dlg.innerHTML = `<h2 id="${testid}-t">${title}</h2>${html}`;
   // Keys typed here belong to the dialog: not to the sheet or the ribbon behind it. Tab wraps inside the dialog.

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { createFind } from "../lazy/view/find.js";
 import { lfw } from "../lazy/load-fonts.js";
+import { preload } from "../lazy/preload.js";
 
 describe("loader failures are reported, not discarded (#1127)", () => {
   it("a failed EMF/WMF conversion reaches the viewer's error event with its own code", async () => {
@@ -71,5 +72,26 @@ describe("loader failures are reported, not discarded (#1127)", () => {
     await assert.rejects(f.run("abc"), /find-query refused/);
     await f.run("abd");
     assert.equal(calls, 2);
+  });
+
+  it("preload() rejects with wasm_preload_failed when the module does not compile, and still parks a worker", async () => {
+    // Catches: a failed wasm compile in preload() resolving to null, so a host awaiting it never learns the module is unusable
+    const sent = [];
+    const SavedWorker = globalThis.Worker;
+    globalThis.Worker = class {
+      postMessage(m) {
+        sent.push(m.type);
+      }
+    };
+    try {
+      await assert.rejects(preload({ module: new Uint8Array([1, 2, 3]) }), (e) => {
+        assert.equal(e.code, "wasm_preload_failed");
+        assert.ok(e.cause instanceof Error);
+        return true;
+      });
+    } finally {
+      globalThis.Worker = SavedWorker;
+    }
+    assert.deepEqual(sent, ["prewarm"]);
   });
 });

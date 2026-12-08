@@ -33,6 +33,12 @@ Ships as **0.4.0** (breaking; not a patch release). 0.3.0 was tagged but never p
 
 ### Fixed
 
+- **Discarded loader failures reported (#1127)**: `preload()` now rejects with
+  `code: "wasm_preload_failed"` (original error on `cause`) when the wasm module
+  does not compile, where it used to resolve to `null`; the parked worker is still
+  prewarmed. A failed EMF/WMF conversion, a worker font load failure and a slide
+  show that fails to close now raise an `error` event (`metafile_convert_failed`,
+  `font_load_failed`, `slideshow_close_failed`).
 - **docx typing repaint (#593)**: typed text now appears in the rendered page of
   a multi-page Word document immediately after typing. The deferred body
   re-parse in `refresh_view` now uses the edited bytes, preventing the original

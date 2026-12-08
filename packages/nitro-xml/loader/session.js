@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { initCore, getWasmMemory, unsupportedFormatError } from "./bootstrap.js";
-import { isSupportedExtension } from "./formats.js";
 import { createEventCoalescer } from "./events.js";
-import { applyFontSourceToHandle } from "./font-source.js";
 const registry =
 typeof FinalizationRegistry !== "undefined"
 ? new FinalizationRegistry((free) => {
@@ -13,27 +10,7 @@ free();
 })
 : null;
 export async function openDocument(bytes, opts = {}) {
-if (opts.name && !isSupportedExtension(opts.name)) {
-throw unsupportedFormatError();
-}
-const { glue, memory } = await initCore();
-const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-const handle = new glue.Handle(u8);
-applyFontSourceToHandle(handle, opts.fontSource);
-if (opts.name) {
-try {
-handle.openDocument(opts.name);
-} catch (e) {
-try { handle.free(); } catch {}
-throw e;
-}
-}
-return new DocumentSession(handle, {
-memory: memory || getWasmMemory(),
-canvas: opts.canvas || null,
-root: opts.root || null,
-name: opts.name || "",
-});
+return (await import("./lazy/session-open.js")).open(bytes, opts);
 }
 export class DocumentSession {
 constructor(handle, opts) {

@@ -26,7 +26,7 @@ Speed testing beyond the transfer contrast below is deferred (Jared, 2026-10-11)
 - **`free()`.** wasm-bindgen generates `Handle.free()`. Embedders must call it. Linear memory does not shrink; dropping the handle releases the Rust allocations.
 - **`FinalizationRegistry`.** The loader (#37) registers every handle so a GC'd JS reference still calls `free()`. That is a safety net, not the primary API.
 - **Errors.** `OoxmlError { code, message, part? }` — stable `code` strings are the machine API; `part` is set only for part-local failures.
-- **Warnings.** Same shape as errors; collected on the handle and read with `warnings()` / `warningCount`.
+- **Warnings.** Same shape as errors; collected on the handle and reported through the shell diagnostics. `Warning` is a Rust-only type: no JS code reads one, so it is not a `wasm_bindgen` export (#878).
 
 ## Worker pattern
 
@@ -158,7 +158,7 @@ bash scripts/build-wasm.sh                # must stay near the pre-#14 size
 | Post-apply layout (span rect, scrollHeight, computed style, naturalWidth) | Batched node-id SoA + 4-lane reply next frame | Autofit / span probe / tile math without per-element calls |
 | Input / pointer / wheel / keyboard / composition / resize | One binary event batch per frame | Loader coalesce; ≤1 message/frame |
 | Open document | `ArrayBuffer` transfer into worker, one copy into wasm | Zero-copy into worker |
-| `OoxmlError` / `Warning` | Typed `wasm_bindgen` objects | Stable `code`; optional `part` |
+| `OoxmlError` | Typed `wasm_bindgen` object (read-only getters; JS never constructs one) | Stable `code`; optional `part` |
 | Rare diagnostics / debug dumps | JSON string OK | Infrequent; clarity over speed |
 | Never | Per-cell or per-element render calls | Erases WASM gains (PRODUCT_SPEC §5) |
 

@@ -55,6 +55,7 @@ export async function paintFrame(doc, frame) {
           images: doc._images,
           nodes: doc._nodes,
           append: frame.a,
+          onError: doc.onAssetError,
         });
     // An overlay-only frame leaves the grid nodes alone: tell what watches them for a new frame.
     if (result.part) doc._root.dispatchEvent(new Event("nx-frame"));

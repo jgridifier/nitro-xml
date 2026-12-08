@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Save writes each chart series' cache (`c:numCache` / `c:strCache`) from the cells its `c:f` names, the
-//! same values the viewer draws (`render::chart_refs`), as Excel does on every save. The chart part is
+//! Save writes the cache (`c:numCache` / `c:strCache`) of each chart series, and of each chart or axis
+//! title given as a `c:strRef`, from the cells its `c:f` names, the same values the viewer draws (`render::chart_refs`), as Excel does on every save. The chart part is
 //! patched in place: only the cache element of a series whose cached values differ from its cells is
 //! replaced (or added after `c:f`); every other byte, element and attribute is carried over. A reference
 //! that cannot be resolved, and a series whose cache already holds the cells' values, are left as they are.
@@ -51,7 +51,8 @@ pub(super) fn refresh(
     changed.then_some(out)
 }
 
-/// Every `numRef` / `strRef` that is the series name, categories or values of a `c:ser`.
+/// Every `numRef` / `strRef` that is the series name, categories or values of a `c:ser`, or the text of a
+/// chart or axis `c:title`.
 fn series_refs(xml: &str) -> Vec<RefEl> {
     struct Open {
         local: String,
@@ -72,7 +73,11 @@ fn series_refs(xml: &str) -> Vec<RefEl> {
             if let Some(top) = stack.pop() {
                 if matches!(top.local.as_str(), "numRef" | "strRef") {
                     if let Some(slot) = stack.last().and_then(|p| slot_of(&p.local)) {
-                        if stack.iter().any(|s| s.local == "ser") {
+                        // A series' data, or a chart or axis title's `c:tx/c:strRef`.
+                        let title = slot == Slot::Name
+                            && stack.len() >= 2
+                            && stack[stack.len() - 2].local == "title";
+                        if title || stack.iter().any(|s| s.local == "ser") {
                             found.push(RefEl {
                                 start: top.start,
                                 end: gt + 1,
@@ -352,5 +357,41 @@ mod tests {
         let stale = xml.replace("<c:v>125</c:v>", "<c:v>999</c:v>");
         let fixed = refresh(&stale, &wb, &sheets, Some(1)).expect("rewritten");
         assert_eq!(fixed, xml);
+    }
+
+    #[test]
+    fn a_title_whose_reference_cannot_be_read_keeps_its_cache() {
+        // Catches: a title on a missing sheet losing its text on save, and a title cache never written.
+        let bytes = std::fs::read(format!(
+            "{}/../../../fixtures/real/xlsx/poi-dataValidationTableRange.xlsx",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("fixture");
+        let wb = load_workbook(&bytes).expect("load");
+        let sheets: Vec<ActiveWorksheet> = parse_all_worksheets(&bytes, &wb)
+            .expect("sheets")
+            .into_iter()
+            .map(|s| s.expect("every sheet loads"))
+            .collect();
+        let mut pkg = Package::open(&bytes).expect("open");
+        let xml = String::from_utf8(
+            pkg.read("xl/charts/chart1.xml")
+                .expect("read")
+                .expect("part"),
+        )
+        .expect("utf8");
+        let title = "<c:f>'County Ranking'!$B$7</c:f>";
+        assert_eq!(refresh(&xml, &wb, &sheets, Some(0)), None, "matches: left");
+        let gone = xml.replace(title, "<c:f>Gone!$B$7</c:f>");
+        assert_eq!(refresh(&gone, &wb, &sheets, Some(0)), None);
+        // Without its cache a readable title gets one.
+        let start = xml.find(title).expect("title") + title.len();
+        let end =
+            start + xml[start..].find("</c:strCache>").expect("cache") + "</c:strCache>".len();
+        let bare = format!("{}{}", &xml[..start], &xml[end..]);
+        assert_eq!(
+            refresh(&bare, &wb, &sheets, Some(0)).expect("cache added"),
+            xml
+        );
     }
 }

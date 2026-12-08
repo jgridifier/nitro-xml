@@ -24,6 +24,10 @@ pub fn lines_and_areas(
         for (i, slot) in acc.iter_mut().enumerate().take(model.categories.len()) {
             let v = row.and_then(|r| r.get(i)).copied().flatten();
             if v.is_none() && !area {
+                if model.span_blanks {
+                    // `dispBlanksAs` span: the line joins its neighbours; the blank has no marker.
+                    continue;
+                }
                 points.push((f64::NAN, f64::NAN));
                 continue;
             }

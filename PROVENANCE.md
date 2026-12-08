@@ -242,7 +242,7 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `packages/nitro-xml/styles/xlsx-grid.css` | `src/ui/src/xlsx/grid/styles.ts` (`GRID_CSS`) @ e66aaec | Shipped grid stylesheet (`nitro-xml/xlsx-grid.css`); uses `--nx-*` theme tokens for chrome/selection (#763). Not imported by the eager loader. |
 | `packages/nitro-xml/loader/lazy/xlsx-grid-css.js` | `src/ui/src/xlsx/grid/styles.ts` (`GRID_CSS`) @ e66aaec | Lazy shadow-grid stylesheet adopted by `<nitro-xlsx>` after open (#635, #763); uses `--nx-*` theme tokens. |
 | `packages/nitro-xml/styles/xlsx-grid-css.js` | `src/ui/src/xlsx/grid/styles.ts` (`GRID_CSS`) @ e66aaec | Shipped ESM `GRID_CSS` export (`nitro-xml/xlsx-grid-css.js`); re-exports `loader/lazy/xlsx-grid-css.js`. |
-| `rs/crates/nitro-xml-xlsx/src/render/drawings.rs` | `src/ui/src/xlsx/grid/drawings.ts` @ e66aaec | `.xg-drawings` layer: unsupported placeholders + chart SVG; image object-URL paint deferred to loader.; cacheless series filled from workbook cells at paint (#1110); once a value is edited, series follow the cells over their cache (#1110 slice 2) |
+| `rs/crates/nitro-xml-xlsx/src/render/drawings.rs` | `src/ui/src/xlsx/grid/drawings.ts` @ e66aaec | `.xg-drawings` layer: unsupported placeholders + chart SVG; image object-URL paint deferred to loader.; cacheless series filled from workbook cells at paint (#1110); once a value is edited, series follow the cells over their cache (#1110 slice 2); chart blanks follow `c:dispBlanksAs` and title references read their cells (#1164) |
 | `rs/crates/nitro-xml-xlsx/src/render/grid.rs` | `src/ui/src/xlsx/grid/grid-view.ts`, `grid-a11y.ts` @ e66aaec | Frame shell + `role=grid`/aria counts/live region (#42); four frozen-pane quadrants (main/top/left/corner, #547). |
 | `rs/crates/nitro-xml-xlsx/src/render/cells.rs` | `src/ui/src/xlsx/grid/cell-layer.ts` @ e66aaec | Stable `cell-A1` host test selectors (#574); Cell DOM command buffer (`paintCell` parity); text geometry packed into one `style` attr; border/editor px via `intern_px` (#30); cells and the cell editor are parented to their frozen quadrant (#547). `role=row` wrappers and `gridcell` with 1-based `aria-rowindex`/`aria-colindex` (not upstream). |
 | `rs/crates/nitro-xml-xlsx/src/cf/mod.rs` | `src/core/xlsx/read/conditional.ts`, `layout/cf-evaluator.ts`, `ui/grid/icon-sets.ts` @ e66aaec | Module root for CF read/eval/icon SVG (#150 soft). |
@@ -275,13 +275,13 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `rs/crates/nitro-xml-opc/src/chart/data_cache.rs` | `src/core/chart/data-cache.ts` @ e66aaec | Cached chart values from `strCache` / `numCache`. |
 | `rs/crates/nitro-xml-opc/src/chart/manual_layout.rs` | `src/core/chart/manual-layout.ts` @ e66aaec | Manual layout values reader. |
 | `rs/crates/nitro-xml-opc/src/chart/dom.rs` | `src/core/chart/parse-util.ts` (DOM helpers) @ e66aaec | Chart-namespace child lookup over `Element`. |
-| `rs/crates/nitro-xml-render/src/chart/mod.rs` | `src/core/chart/render/render-space.ts` @ e66aaec | S1 entry (`render_chart_space_svg`, `paint_chart_space`); in-crate painter default (#28). |
+| `rs/crates/nitro-xml-render/src/chart/mod.rs` | `src/core/chart/render/render-space.ts` @ e66aaec | S1 entry (`render_chart_space_svg`, `paint_chart_space`); in-crate painter default (#28).; `ChartSvgOptions::span_blanks` (off by default; xlsx sets it for `dispBlanksAs` span, #1164) |
 | `rs/crates/nitro-xml-render/src/chart/render/mod.rs` | `src/core/chart/render/` @ e66aaec | S1 painter module root (`chart-rust-s1` feature). |
-| `rs/crates/nitro-xml-render/src/chart/render/render_space.rs` | `src/core/chart/render/render-space.ts` @ e66aaec | S1 entry. |
+| `rs/crates/nitro-xml-render/src/chart/render/render_space.rs` | `src/core/chart/render/render-space.ts` @ e66aaec | S1 entry.; `span_blanks` option passed to the view (#1164) |
 | `rs/crates/nitro-xml-render/src/chart/render/svg.rs` | `src/core/chart/render/chart-svg.ts` @ e66aaec | S1 SVG document. |
 | `rs/crates/nitro-xml-render/src/chart/render/svg_util.rs` | `src/core/chart/render/chart-svg-util.ts` @ e66aaec | SVG helpers. |
 | `rs/crates/nitro-xml-render/src/chart/render/svg_cartesian.rs` | `src/core/chart/render/chart-svg-cartesian.ts` @ e66aaec | Cartesian painter; P9 plot layout + axis scale for `bar3D` extrusion (#27). |
-| `rs/crates/nitro-xml-render/src/chart/render/chart_auto_title.rs` | `src/ui/src/pptx/render/chart-auto-title.ts` @ e66aaec | P9 `bar3D` auto title text (`CHART_AUTO_TITLE`) (#27). |
+| `rs/crates/nitro-xml-render/src/chart/render/chart_auto_title.rs` | `src/ui/src/pptx/render/chart-auto-title.ts` @ e66aaec | P9 `bar3D` auto title text (`CHART_AUTO_TITLE`) (#27).; test model gains the `span_blanks` field (#1164) |
 | `rs/crates/nitro-xml-render/src/chart/render/chart_axis_nice.rs` | `src/core/chart/axis-nice.ts` @ e66aaec | Plot-height-aware value-axis bounds for P9 `bar3D` layout (#27). |
 | `rs/crates/nitro-xml-render/src/chart/render/chart_plot_layout.rs` | `src/ui/src/pptx/render/chart-view-model-layout.ts`, `chart-title-band.ts`, `chart-legend-placement.ts` @ e66aaec | P9 plot inset bands for `bar3D` extrusion (#27). |
 | `rs/crates/nitro-xml-render/src/chart/render/svg_bars.rs` | `src/core/chart/render/chart-svg-bars.ts` @ e66aaec | Bar series; `bar3D` extrusion faces + picture pattern fills (#27). |
@@ -294,9 +294,9 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `rs/crates/nitro-xml-render/src/chart/render/svg_legend.rs` | `src/core/chart/render/chart-svg-legend.ts` @ e66aaec | Legend layout. |
 | `rs/crates/nitro-xml-render/src/chart/render/svg_appearance.rs` | `src/core/chart/render/chart-svg-appearance.ts` @ e66aaec | Chart area fills and gradients. |
 | `rs/crates/nitro-xml-render/src/chart/render/svg_text_metrics.rs` | `src/core/chart/render/chart-svg-text-metrics.ts` @ e66aaec | Text width / fit. |
-| `rs/crates/nitro-xml-render/src/chart/render/svg_lines.rs` | `src/core/chart/render/chart-svg-cartesian.ts` @ e66aaec | Line/area series. |
+| `rs/crates/nitro-xml-render/src/chart/render/svg_lines.rs` | `src/core/chart/render/chart-svg-cartesian.ts` @ e66aaec | Line/area series.; with `span_blanks` a blank joins its neighbours instead of breaking the line (#1164) |
 | `rs/crates/nitro-xml-render/src/chart/render/svg_scatter.rs` | `src/core/chart/render/chart-svg-cartesian.ts` @ e66aaec | Scatter plot. |
-| `rs/crates/nitro-xml-render/src/chart/render/chart_view.rs` | `src/core/chart/render/chart-view.ts` @ e66aaec | View model. |
+| `rs/crates/nitro-xml-render/src/chart/render/chart_view.rs` | `src/core/chart/render/chart-view.ts` @ e66aaec | View model.; `span_blanks` field (#1164) |
 | `rs/crates/nitro-xml-render/src/chart/render/summary.rs` | `src/core/chart/render/summary.ts` @ e66aaec | Summary types. |
 | `rs/crates/nitro-xml-render/src/chart/render/summary_from_space.rs` | `src/core/chart/render/summary-from-space.ts` @ e66aaec | Summary from `ChartSpace`. |
 | `rs/crates/nitro-xml-render/src/chart/number_format.rs` | `src/ui/src/pptx/render/chart-number-format.ts`, `chart-number-format-pattern.ts` @ e66aaec | Chart number-format subset (placeholders, grouping, percent, scientific, sections) for pptx value-axis labels (#1106). Section colours are skipped; values of 1e21 and above return `None`. |

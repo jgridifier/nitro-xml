@@ -175,3 +175,41 @@ fn a_chart_without_a_cache_gets_one_once_a_value_is_edited_and_stays_bare_before
     );
     assert!(chart.contains("</strCache></strRef></cat>"), "{chart}");
 }
+
+/// Excel's: a bar chart on `County Ranking` (0) whose title is the strRef `'County Ranking'!$B$7`, cached.
+const TITLED: &str = "real/xlsx/poi-dataValidationTableRange.xlsx";
+const OLD_TITLE: &str = "Ranking of Washington Counties on Days per Patient (ALOS) in 2015";
+
+#[test]
+fn a_title_reference_follows_its_edited_cell_and_save_writes_its_cache() {
+    // Catches: a chart title that keeps its cached text after the cell it names is typed, and a saved
+    // title cache left stale (or the rest of the part rewritten).
+    let bytes = fixture(TITLED);
+    let mut s = EditorSession::open(&bytes).expect("open");
+    assert!(svgs(&s, 0)[0].contains(OLD_TITLE));
+    set(&mut s, 0, 6, 1, "Renamed &amp; new");
+    let drawn = &svgs(&s, 0)[0];
+    assert!(drawn.contains("Renamed &amp;amp; new") && !drawn.contains(OLD_TITLE));
+    let saved = s.save(&bytes).expect("save");
+    let after = part(&saved, "xl/charts/chart1.xml");
+    let before = part(&bytes, "xl/charts/chart1.xml");
+    let old = format!("<c:v>{OLD_TITLE}</c:v>");
+    assert!(before.contains(&old));
+    assert_eq!(
+        after,
+        before.replace(&old, "<c:v>Renamed &amp;amp; new</c:v>")
+    );
+}
+
+#[test]
+fn a_title_cache_that_matches_its_cell_is_saved_byte_for_byte() {
+    // Catches: a title cache rewritten (formatting lost) after an edit that leaves its cell alone.
+    let bytes = fixture(TITLED);
+    let mut s = EditorSession::open(&bytes).expect("open");
+    set(&mut s, 0, 0, 0, "edited");
+    let saved = s.save(&bytes).expect("save");
+    assert_eq!(
+        part(&saved, "xl/charts/chart1.xml"),
+        part(&bytes, "xl/charts/chart1.xml")
+    );
+}

@@ -64,6 +64,7 @@ pub struct RenderChartSpaceOptions<'a> {
     pub axis_font_size_pt: Option<f64>,
     pub legend_font_size_pt: Option<f64>,
     pub title_font_size_pt: Option<f64>,
+    pub span_blanks: bool,
 }
 
 pub fn chart_space_kind(space: &ChartSpace) -> (Option<ChartSummaryType>, bool) {
@@ -119,6 +120,7 @@ pub fn render_chart_space_svg(
     }
     view.view3_d = space.view3_d.clone();
     view.bar3d_extrusion = options.bar3d_extrusion;
+    view.span_blanks = options.span_blanks;
     // UI-layer withAutoTitle (chart-auto-title.ts) — only when P9 bar3d is on.
     if options.bar3d_extrusion {
         apply_with_auto_title(&mut view, space.auto_title_deleted);

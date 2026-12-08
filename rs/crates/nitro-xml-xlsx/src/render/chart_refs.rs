@@ -10,7 +10,9 @@
 //! not the cells); a series with no cache at all is then reported as a notice, and no value is ever
 //! invented. The same values are what save writes back as the cache (`write::chart_cache`).
 
-use nitro_xml_opc::chart::{ChartCachePoint, ChartDataCache, ChartDataSource, ChartSpace};
+use nitro_xml_opc::chart::{
+    ChartCachePoint, ChartDataCache, ChartDataSource, ChartGroupKind, ChartSpace, ChartTitle,
+};
 use nitro_xml_opc::opc::notices::{note, Notice};
 
 use crate::address::{parse_range, MAX_COL, MAX_ROW};
@@ -85,7 +87,26 @@ fn wants_cells(src: &ChartDataSource) -> bool {
     src.formula.is_some() && src.cache.is_none() && src.levels.is_none()
 }
 
+/// The `c:strRef` a chart or axis title takes its text from (a rich title has its own text).
+fn title_source(title: &ChartTitle) -> Option<&ChartDataSource> {
+    let tx = title.tx.as_ref().filter(|t| t.rich.is_none())?;
+    tx.reference
+        .as_ref()
+        .filter(|r| r.kind.as_deref() == Some("strRef"))
+}
+
 fn for_each_source(space: &ChartSpace, f: &mut dyn FnMut(&str, &ChartDataSource)) {
+    for (slot, title) in std::iter::once(("chart title", space.title.as_ref())).chain(
+        space
+            .plot_area
+            .axes
+            .iter()
+            .map(|a| ("axis title", a.title.as_ref())),
+    ) {
+        if let Some(src) = title.and_then(title_source) {
+            f(slot, src);
+        }
+    }
     for group in &space.plot_area.groups {
         for s in &group.series {
             if let Some(r) = s.tx.as_ref().and_then(|t| t.reference.as_ref()) {
@@ -150,6 +171,32 @@ pub fn fill_from_cells(
             }
         }
     };
+    // Titles drawn from a cell: the same rule as a series name. The text is the cell's displayed text; a
+    // blank cell is an empty title (not the series-name fallback of a title with no text).
+    let fill_title = |label: &str, title: Option<&mut ChartTitle>| {
+        let Some(title) = title else { return };
+        if title_source(title).is_none() {
+            return;
+        }
+        let Some(tx) = title.tx.as_mut() else { return };
+        let Some(src) = tx.reference.as_mut() else {
+            return;
+        };
+        if fill(label, src, Slot::Name) {
+            let text = src
+                .cache
+                .as_ref()
+                .and_then(|c| c.points.first())
+                .map(|p| p.value.clone())
+                .unwrap_or_default();
+            tx.text = Some(text.clone());
+            title.text = Some(text);
+        }
+    };
+    fill_title("chart title", space.title.as_mut());
+    for axis in &mut space.plot_area.axes {
+        fill_title("axis title", axis.title.as_mut());
+    }
     for group in &mut space.plot_area.groups {
         for s in &mut group.series {
             if let Some(t) = s.tx.as_mut() {
@@ -190,6 +237,100 @@ pub fn fill_from_cells(
             }
         }
     }
+}
+
+/// What a chart does at a blank (`c:dispBlanksAs`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Blanks {
+    Gap,
+    Zero,
+    Span,
+}
+
+impl Blanks {
+    /// The chart's mode. An absent element is `gap`: Excel reads it so (XlsxWriter omits the element for
+    /// `gap`), although the schema's default for the `val` attribute is `zero`.
+    pub(crate) fn of(space: &ChartSpace) -> Blanks {
+        match space.display_blanks_as.as_deref() {
+            Some("zero") => Blanks::Zero,
+            Some("span") => Blanks::Span,
+            _ => Blanks::Gap,
+        }
+    }
+}
+
+/// Make the painted copy show blanks as `blanks` says; true when line points must be joined across
+/// them (the painter does that; every other type, and a scatter that draws markers only, has no line to
+/// join, so `span` is `gap` there). `zero` gives every missing value point of a bar, line, area, scatter
+/// or radar series the value 0, whether the blank comes from a cell or from a `c:pt` the cache left out.
+pub(crate) fn apply_blanks(space: &mut ChartSpace) -> bool {
+    let mode = Blanks::of(space);
+    if mode == Blanks::Zero {
+        for group in &mut space.plot_area.groups {
+            if !matches!(
+                group.kind,
+                ChartGroupKind::Bar
+                    | ChartGroupKind::Line
+                    | ChartGroupKind::Area
+                    | ChartGroupKind::Scatter
+                    | ChartGroupKind::Radar
+            ) {
+                continue;
+            }
+            for s in &mut group.series {
+                let len = [&s.categories, &s.x_values, &s.values, &s.y_values]
+                    .into_iter()
+                    .filter_map(|src| src.as_ref()?.cache.as_ref())
+                    .map(cache_len)
+                    .max()
+                    .unwrap_or(0);
+                for src in [&mut s.values, &mut s.y_values] {
+                    if let Some(cache) = src.as_mut().and_then(|s| s.cache.as_mut()) {
+                        if cache.cache_type == "number" {
+                            zero_blanks(cache, len);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    mode == Blanks::Span
+}
+
+fn cache_len(cache: &ChartDataCache) -> i64 {
+    let mut next = 0;
+    for p in &cache.points {
+        next = p.index.unwrap_or(next) + 1;
+    }
+    cache.point_count.unwrap_or(0).max(next)
+}
+
+/// Every index below `len` (and the cache's own count) holds a number: a missing or empty point is 0.
+fn zero_blanks(cache: &mut ChartDataCache, len: i64) {
+    let len = len.max(cache_len(cache));
+    let mut next = 0;
+    let mut seen = vec![false; len.max(0) as usize];
+    for p in &mut cache.points {
+        let idx = p.index.unwrap_or(next);
+        next = idx + 1;
+        p.index = Some(idx);
+        if p.value.trim().is_empty() {
+            p.value = "0".into();
+        }
+        if let Some(slot) = usize::try_from(idx).ok().and_then(|i| seen.get_mut(i)) {
+            *slot = true;
+        }
+    }
+    for (i, present) in seen.iter().enumerate() {
+        if !present {
+            cache.points.push(ChartCachePoint {
+                index: Some(i as i64),
+                value: "0".into(),
+                format_code: None,
+            });
+        }
+    }
+    cache.point_count = Some(len);
 }
 
 pub(crate) struct Resolver<'a> {
@@ -569,5 +710,114 @@ mod tests {
         assert_eq!(fill(&xml, false), ["99"]);
         assert_eq!(fill(&cached("Gone!$B$2:$B$4"), true), ["99"]);
         assert!(notices().is_empty(), "a kept cache is not a notice");
+    }
+
+    /// A chart of one series over five categories whose third value is a `c:pt` the cache leaves out.
+    fn blank_chart(kind: &str, blanks: Option<&str>) -> String {
+        let blanks = blanks
+            .map(|b| format!("<c:dispBlanksAs val=\"{b}\"/>"))
+            .unwrap_or_default();
+        format!(
+            "<c:chartSpace xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\"><c:chart><c:plotArea><c:{kind}Chart><c:grouping val=\"standard\"/><c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:cat><c:strLit><c:ptCount val=\"5\"/><c:pt idx=\"0\"><c:v>a</c:v></c:pt><c:pt idx=\"1\"><c:v>b</c:v></c:pt><c:pt idx=\"2\"><c:v>c</c:v></c:pt><c:pt idx=\"3\"><c:v>d</c:v></c:pt><c:pt idx=\"4\"><c:v>e</c:v></c:pt></c:strLit></c:cat><c:val><c:numRef><c:f>S!$A$1:$A$5</c:f><c:numCache><c:ptCount val=\"5\"/><c:pt idx=\"0\"><c:v>4</c:v></c:pt><c:pt idx=\"1\"><c:v>6</c:v></c:pt><c:pt idx=\"3\"><c:v>5</c:v></c:pt><c:pt idx=\"4\"><c:v>8</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser><c:axId val=\"1\"/><c:axId val=\"2\"/></c:{kind}Chart><c:catAx><c:axId val=\"1\"/><c:crossAx val=\"2\"/></c:catAx><c:valAx><c:axId val=\"2\"/><c:crossAx val=\"1\"/></c:valAx></c:plotArea>{blanks}</c:chart></c:chartSpace>"
+        )
+    }
+
+    /// The painted copy of `xml`, as the viewer draws it.
+    fn painted(xml: &str) -> String {
+        let mut space = parse_chart_space_xml(xml).chart_space;
+        let span_blanks = apply_blanks(&mut space);
+        nitro_xml_render::chart::render_chart_space_svg(
+            &space,
+            &nitro_xml_render::chart::RenderChartSpaceOptions {
+                width: 400,
+                height: 300,
+                svg: nitro_xml_render::chart::ChartSvgOptions {
+                    span_blanks,
+                    ..Default::default()
+                },
+            },
+        )
+    }
+
+    /// The point counts of the polylines of `svg`, and how many markers it has.
+    fn line_shape(svg: &str) -> (Vec<usize>, usize) {
+        let runs = svg
+            .split("<polyline points=\"")
+            .skip(1)
+            .map(|p| p[..p.find('"').expect("quote")].split(' ').count())
+            .collect();
+        (runs, svg.matches("<circle").count())
+    }
+
+    #[test]
+    fn each_blank_mode_draws_its_line_and_span_on_bars_is_a_gap() {
+        // Catches: dispBlanksAs being ignored (a blank always breaking the line), span or zero applied to
+        // the wrong chart types, and the element's absence reading as zero (the schema attribute default)
+        // when Excel reads it as gap.
+        let line = |m: Option<&str>| line_shape(&painted(&blank_chart("line", m)));
+        assert_eq!(line(Some("gap")), (vec![2, 2], 4), "a break at the blank");
+        assert_eq!(line(Some("zero")), (vec![5], 5), "the blank is a 0 point");
+        assert_eq!(
+            line(Some("span")),
+            (vec![4], 4),
+            "joined, no marker at the blank"
+        );
+        assert_eq!(line(None), line(Some("gap")), "absent element is gap");
+        let bar = |m: &str| painted(&blank_chart("bar", Some(m)));
+        assert_eq!(bar("span"), bar("gap"), "span has no line to join on bars");
+    }
+
+    fn title_chart(f: &str, cache: Option<&str>) -> String {
+        let cache = cache
+            .map(|c| {
+                format!("<strCache><ptCount val=\"1\"/><pt idx=\"0\"><v>{c}</v></pt></strCache>")
+            })
+            .unwrap_or_default();
+        let sheets = book().1;
+        chart_xml(&sheets, 1).replace(
+            "<chart>",
+            &format!("<chart><title><tx><strRef><f>{f}</f>{cache}</strRef></tx></title>"),
+        )
+    }
+
+    fn fill_title(xml: &str, follow: bool) -> Option<String> {
+        let (wb, sheets) = book();
+        let mut space = parse_chart_space_xml(xml).chart_space;
+        fill_from_cells(
+            PART,
+            &mut space,
+            &wb,
+            AllSheetsRef::Sparse(&sheets),
+            Some(1),
+            follow,
+        );
+        space.title.and_then(|t| t.text)
+    }
+
+    #[test]
+    fn a_title_reference_reads_its_cell_without_a_cache_then_follows_edits_and_keeps_an_unreadable_cache(
+    ) {
+        // Catches: a cache-less title drawing nothing, a cached title ignoring the edited cell (or an
+        // untouched file's cache being replaced), and an unresolvable reference losing its cached text.
+        let _ = notices();
+        assert_eq!(
+            fill_title(&title_chart("'Table'!B1", None), false).as_deref(),
+            Some("Q1")
+        );
+        let cached = title_chart("'Table'!B1", Some("Old"));
+        assert_eq!(fill_title(&cached, false).as_deref(), Some("Old"));
+        assert_eq!(fill_title(&cached, true).as_deref(), Some("Q1"));
+        let gone = title_chart("Gone!B1", Some("Old"));
+        assert_eq!(fill_title(&gone, true).as_deref(), Some("Old"));
+        assert!(notices().is_empty(), "a kept cache is not a notice");
+        assert_eq!(fill_title(&title_chart("Gone!B1", None), true), None);
+        assert!(notices()
+            .iter()
+            .any(|m| m.contains("chart title") && m.contains("Gone!B1")));
+        // A blank cell is an empty title, not the single series' name.
+        assert_eq!(
+            fill_title(&title_chart("'Table'!Z99", None), true).as_deref(),
+            Some("")
+        );
     }
 }

@@ -46,7 +46,7 @@ def check(browser, base, source):
 def main():
     failures = []
     with server() as base, sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=CHROME, args=['--no-sandbox', '--disable-dev-shm-usage'])
+        browser = p.chromium.launch(**({'executable_path': CHROME} if os.path.exists(CHROME) else {}), args=['--no-sandbox', '--disable-dev-shm-usage'])
         try:
             for source in sorted((ROOT / 'fixtures/agent-generated').iterdir()):
                 if source.suffix not in ('.docx', '.xlsx', '.pptx'): continue

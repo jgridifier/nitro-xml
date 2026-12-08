@@ -36,6 +36,12 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | `theme` | `[theme]` | Preset name or `--nx-*` token map |
 | `spellcheck` | `[spellcheck]` | Default `true`; `false` disables Word editor squiggles and never loads the dictionary |
 | `spellchecker` | `[spellchecker]` | Host `check(words, lang)` replaces the built-in en-US dictionary |
+| `commands` | `[commands]` | Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`; closures may change without re-registering; registration errors go to `nitroError` |
+| `contextItems` | `[contextItems]` | Extension API: right-click rows shown while `when(ctx)` holds |
+| `panes` | `[panes]` | Extension API: side panes with the Comments pane chrome |
+| `activePane` | `[activePane]` | Id of the extension pane to show; `null` closes it |
+| `hideCommands` | `[hideCommands]` | Built-in commands removed from the ribbon; they still run through `executeCommand` |
+| `disableCommands` | `[disableCommands]` | Built-in commands disabled in the ribbon, shortcuts and `executeCommand` |
 | `onReady` | `nitroReady` — `(nitroReady)` | After open + first tick |
 | `onProgress` | `nitroProgress` — `(nitroProgress)` | `{ phase, loaded, total }`, at most once per animation frame |
 | `onLoad` | `nitroLoad` — `(nitroLoad)` | Everything loaded (`nitroReady` fires earlier, on first paint) |
@@ -50,6 +56,9 @@ Inputs and outputs (from `packages/nitro-xml/wrapper-contract.json`, see `docs/w
 | `onCommand` | `nitroCommand` — `(nitroCommand)` | Every command dispatch (ribbon, shortcut, `execCommand`); receives the `CustomEvent<{ id, format }>` itself, cancelable with `preventDefault()` |
 | `onHighlightClick` | `nitroHighlightClick` — `(nitroHighlightClick)` | A painted host highlight was clicked: `{ id, range }` |
 | `onModeChange` | `nitroModeChange` — `(nitroModeChange)` | `{ readonly }` |
+| `onSelectionChange` | `nitroSelectionChange` — `(nitroSelectionChange)` | The selection settled on something new; coarse (`getSelection()` has the full snapshot) |
+| `onCommandExecuted` | `nitroCommandExecuted` — `(nitroCommandExecuted)` | A built-in or custom command finished: `{ id, format, custom, ok }` |
+| `onPaneChange` | `nitroPaneChange` — `(nitroPaneChange)` | An extension pane opened or closed: `{ id, open }` |
 | `onRequestEdit` | `nitroRequestEdit` — `(nitroRequestEdit)` | `mode="view"` only: "Open in editor" was chosen; emits the element (`HTMLElement`). The viewer does nothing else |
 
-Handle methods: `element`, `save`, `applyEdit`, `getSelection`, `getContent`, `getRange`, `getComments`, `addComment`, `replyComment`, `resolveComment`, `deleteComment`, `getRevisions`, `acceptRevision`, `rejectRevision`, `acceptAll`, `rejectAll` (docx tracked changes), `getPosition`, `setPosition`, `reload`, `isDirty` (false before load or read-only), `setHighlights`, `addHighlights`, `removeHighlight`, `clearHighlights`, `getHighlights`, `revealHighlight` (host highlights; reject with `NITRO_NOT_READY` before load), `startSlideShow` (`{ from? }`) and `endSlideShow` (pptx only; other formats reject with `code: "unsupported_format"`).
+Handle methods: `element`, `save`, `applyEdit`, `getSelection`, `getContent`, `getRange`, `getComments`, `addComment`, `replyComment`, `resolveComment`, `deleteComment`, `getRevisions`, `acceptRevision`, `rejectRevision`, `acceptAll`, `rejectAll` (docx tracked changes), `getPosition`, `setPosition`, `reload`, `isDirty` (false before load or read-only), `setHighlights`, `addHighlights`, `removeHighlight`, `clearHighlights`, `getHighlights`, `executeCommand` (built-ins take no `args`), `queryCommandState`, `openPane` and `closePane` (Extension API, [docs/extension-api.md](https://github.com/jgridifier/nitro-xml/blob/main/docs/extension-api.md)), `revealHighlight` (host highlights; reject with `NITRO_NOT_READY` before load), `startSlideShow` (`{ from? }`) and `endSlideShow` (pptx only; other formats reject with `code: "unsupported_format"`).

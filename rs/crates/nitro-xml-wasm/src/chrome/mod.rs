@@ -6,7 +6,7 @@ mod commands;
 mod dialog;
 mod focus;
 mod menu;
-mod ribbon;
+pub(crate) mod ribbon;
 mod ribbon_icons;
 mod shortcuts;
 
@@ -102,6 +102,11 @@ impl EditorChrome {
 
     pub fn ribbon_html(&self) -> String {
         ribbon::ribbon_html(self)
+    }
+
+    /// The Office frame's stand-in for [`Self::ribbon_html`]: command state only, no ribbon markup.
+    pub fn ribbon_state_html(&self) -> String {
+        ribbon::ribbon_state_html(self)
     }
 
     /// Dialog / menu overlay HTML (empty when readonly or nothing open).

@@ -52,6 +52,9 @@ pub fn shape_paragraph_run_lens(slide: &Slide, id: &str) -> Vec<Vec<usize>> {
                     .map(|r| {
                         if r.line_break {
                             0
+                        } else if r.is_field {
+                            // One code point in the flat text, whatever the cached or painted text.
+                            1
                         } else {
                             r.text.chars().count()
                         }
@@ -68,6 +71,8 @@ pub fn shape_paragraph_run_lens(slide: &Slide, id: &str) -> Vec<Vec<usize>> {
             } else {
                 let len = if seg.is_line_break {
                     0
+                } else if seg.field.is_some() {
+                    1
                 } else {
                     seg.text.chars().count()
                 };
@@ -147,9 +152,13 @@ pub struct Guide {
     pub y2: f64,
 }
 
-/// Screen-pixel size of a resize handle and the stem above the top edge to the rotate handle.
-pub const HANDLE_PX: f64 = 9.0;
-pub const ROTATE_STEM_PX: f64 = 26.0;
+/// Screen-pixel size of a resize handle, of the circular-arrow rotate grip, and the distance from the
+/// top edge to the grip's centre. The grab area is wider than the dot: see `HANDLE_HIT_PX` in the host.
+pub const HANDLE_PX: f64 = 8.0;
+pub const ROTATE_PX: f64 = 16.0;
+pub const ROTATE_STEM_PX: f64 = 20.0;
+/// A shape smaller than this on screen (either side) keeps only its corner handles and the rotate grip.
+pub const SMALL_SHAPE_PX: f64 = 12.0;
 
 /// Resize handles: name, fraction across the box, fraction down the box, CSS cursor.
 pub const RESIZE_HANDLES: [(&str, f64, f64, &str); 8] = [
@@ -170,11 +179,16 @@ pub fn rotate_about(px: f64, py: f64, cx: f64, cy: f64, deg: f64) -> (f64, f64) 
     (cx + dx * c - dy * s, cy + dx * s + dy * c)
 }
 
-/// Slide-space centres of the eight resize handles and the rotate handle (`"rot"`).
+/// Slide-space centres of the visible resize handles and the rotate handle (`"rot"`).
 pub fn handle_centers(b: &SelectionBox, scale: f64) -> Vec<(&'static str, f64, f64)> {
     let (cx, cy) = (b.x + b.width / 2.0, b.y + b.height / 2.0);
     let mut out = Vec::with_capacity(9);
+    let small = b.width.min(b.height) * scale < SMALL_SHAPE_PX;
     for (name, fx, fy, _) in RESIZE_HANDLES {
+        // Side handles of a tiny shape would sit on top of its corners: neither drawn nor grabbable.
+        if small && (fx == 0.5 || fy == 0.5) {
+            continue;
+        }
         let (x, y) = rotate_about(b.x + fx * b.width, b.y + fy * b.height, cx, cy, b.rotation);
         out.push((name, x, y));
     }
@@ -183,6 +197,11 @@ pub fn handle_centers(b: &SelectionBox, scale: f64) -> Vec<(&'static str, f64, f
     out.push(("rot", x, y));
     out
 }
+
+/// Overlay colours are chrome tokens set by the theme; the fallbacks are the light theme's.
+const SELECT_COLOR: &str = "var(--nx-canvas-select,#0f6cbd)";
+const HANDLE_FILL: &str = "var(--nx-canvas-handle-fill,#fff)";
+const HANDLE_BORDER: &str = "var(--nx-canvas-handle-border,#8a8a8a)";
 
 /// How the selection outline is drawn.
 #[derive(Debug, Clone, Copy, Default)]
@@ -228,6 +247,11 @@ pub fn paint<I: StringIntern>(
         let id = create_child(ctx, layer, "div");
         position_box(ctx, id, b.x, b.y, b.width, b.height);
         set_attr(ctx, id, "class", "pptx-sel");
+        // The shape this outline marks: the loader moves both ahead of the engine's repaint (nudge preview).
+        set_attr(ctx, id, "data-for", &el.id);
+        // One screen pixel in the select colour, no halo. The border width and `--px` follow the zoom so the
+        // line stays one device pixel; the colours are tokens (`--nx-canvas-*`) with light-theme fallbacks.
+        set_style(ctx, id, "--px", &px(1.0));
         let editing = text_edit && selected.len() == 1;
         set_attr(
             ctx,
@@ -235,14 +259,12 @@ pub fn paint<I: StringIntern>(
             "data-mode",
             if editing { "edit" } else { "select" },
         );
-        // Blue stroke with a white hairline on both sides so it reads on dark and light fills.
         let stroke = if editing { "dashed" } else { "solid" };
-        set_style(ctx, id, "border", &format!("{} {stroke} #1a73e8", px(2.0)));
         set_style(
             ctx,
             id,
-            "box-shadow",
-            &format!("0 0 0 {0} #fff, inset 0 0 0 {0} #fff", px(1.0)),
+            "border",
+            &format!("{} {stroke} {SELECT_COLOR}", px(1.0)),
         );
         set_style(ctx, id, "background", "transparent");
         set_style(ctx, id, "pointer-events", "none");
@@ -255,15 +277,15 @@ pub fn paint<I: StringIntern>(
         }
         // Only a lone selection resizes and rotates from its handles; with several, they just mark each shape.
         let live_handles = selected.len() == 1;
-        let hs = HANDLE_PX / scale;
         // Children are placed from the padding box, which sits one border inside the outline.
-        let inset = 2.0 / scale;
+        let inset = 1.0 / scale;
         let dot = move |ctx: &mut PaintContext<'_, I>,
                         name: &str,
                         cx: f64,
                         cy: f64,
-                        cursor: &str,
-                        round: bool| {
+                        size: f64,
+                        cursor: &str| {
+            let hs = size / scale;
             let h = create_child(ctx, id, "div");
             set_attr(ctx, h, "data-handle", name);
             set_attr(ctx, h, "class", "pptx-handle");
@@ -273,11 +295,20 @@ pub fn paint<I: StringIntern>(
             set_style(ctx, h, "top", &format!("{:.3}px", cy - inset - hs / 2.0));
             set_style(ctx, h, "width", &format!("{hs:.3}px"));
             set_style(ctx, h, "height", &format!("{hs:.3}px"));
-            set_style(ctx, h, "background", "#fff");
-            set_style(ctx, h, "border", &format!("{} solid #1a73e8", px(1.5)));
-            if round {
-                set_style(ctx, h, "border-radius", "50%");
-            }
+            set_style(ctx, h, "background", HANDLE_FILL);
+            set_style(
+                ctx,
+                h,
+                "border",
+                &format!("{} solid {HANDLE_BORDER}", px(1.0)),
+            );
+            set_style(ctx, h, "border-radius", "50%");
+            set_style(
+                ctx,
+                h,
+                "box-shadow",
+                &format!("0 {} {} rgba(0,0,0,.28)", px(0.5), px(1.5)),
+            );
             set_style(ctx, h, "cursor", cursor);
             set_style(
                 ctx,
@@ -286,24 +317,14 @@ pub fn paint<I: StringIntern>(
                 if live_handles { "auto" } else { "none" },
             );
         };
+        let visible = handle_centers(&b, scale);
         for (name, fx, fy, cursor) in RESIZE_HANDLES {
-            dot(ctx, name, fx * b.width, fy * b.height, cursor, false);
+            if visible.iter().any(|(n, _, _)| *n == name) {
+                dot(ctx, name, fx * b.width, fy * b.height, HANDLE_PX, cursor);
+            }
         }
         let stem = ROTATE_STEM_PX / scale;
-        let line = create_child(ctx, id, "div");
-        set_style(ctx, line, "position", "absolute");
-        set_style(
-            ctx,
-            line,
-            "left",
-            &format!("{:.3}px", b.width / 2.0 - inset - 0.5 / scale),
-        );
-        set_style(ctx, line, "top", &format!("{:.3}px", -stem - inset));
-        set_style(ctx, line, "width", &px(1.0));
-        set_style(ctx, line, "height", &format!("{stem:.3}px"));
-        set_style(ctx, line, "background", "#1a73e8");
-        set_style(ctx, line, "pointer-events", "none");
-        dot(ctx, "rot", b.width / 2.0, -stem, "grab", true);
+        dot(ctx, "rot", b.width / 2.0, -stem, ROTATE_PX, "grab");
     }
 }
 
@@ -326,9 +347,14 @@ pub fn paint_marquee<I: StringIntern>(
         ctx,
         id,
         "border",
-        &format!("{:.3}px solid #1a73e8", 1.0 / scale),
+        &format!("{:.3}px solid {SELECT_COLOR}", 1.0 / scale),
     );
-    set_style(ctx, id, "background", "rgba(26,115,232,.12)");
+    set_style(
+        ctx,
+        id,
+        "background",
+        &format!("color-mix(in srgb,{SELECT_COLOR} 12%,transparent)"),
+    );
     set_style(ctx, id, "pointer-events", "none");
 }
 
@@ -359,7 +385,7 @@ pub fn preview_transform(o: &SelectionBox, l: &SelectionBox) -> Option<String> {
     Some(format!("matrix({a:.6},{b:.6},{c:.6},{d:.6},{e:.3},{f:.3})"))
 }
 
-const GUIDE_COLOR: &str = "#e5322d";
+const GUIDE_COLOR: &str = "var(--nx-canvas-guide,#d13438)";
 /// Length of an equal-gap marker's end ticks, in screen pixels.
 const GAP_TICK_PX: f64 = 8.0;
 
@@ -419,6 +445,26 @@ pub fn paint_guides<I: StringIntern>(ctx: &mut PaintContext<'_, I>, layer: u32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catches_side_handles_grabbable_on_a_tiny_shape() {
+        // Catches: invisible side handles of a 5 px bar still winning the pointer over its corners.
+        let b = SelectionBox {
+            id: "a".into(),
+            x: 10.0,
+            y: 10.0,
+            width: 140.0,
+            height: 5.0,
+            rotation: 0.0,
+        };
+        let names: Vec<_> = handle_centers(&b, 1.0).iter().map(|h| h.0).collect();
+        assert_eq!(names, ["nw", "ne", "se", "sw", "rot"]);
+        assert_eq!(
+            handle_centers(&b, 4.0).len(),
+            9,
+            "zoomed in, the bar is big enough"
+        );
+    }
 
     #[test]
     fn catches_resize_preview_that_moves_the_anchor_corner_of_a_rotated_shape() {

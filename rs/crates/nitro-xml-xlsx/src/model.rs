@@ -1360,6 +1360,9 @@ pub struct ActiveWorksheet {
     pub conditional_formats: Vec<ConditionalFormat>,
     /// Active AutoFilter range and column filter state (`<autoFilter>`). Omitted from [`Self::to_json`].
     pub auto_filter: Option<AutoFilter>,
+    /// PivotTable layouts, read-only: the cells are shown as pivots and edits to them are refused;
+    /// the pivot parts are never rewritten. Omitted from [`Self::to_json`].
+    pub pivot_tables: Vec<crate::pivot::PivotTable>,
     /// Full grid extent for metrics. `None` on the full-fidelity load path (extent comes from
     /// stored cells). The lazy first view sets this from `<dimension>` or the streamed row
     /// prefix plus a stub so the grid does not collapse to the loaded window. Omitted from
@@ -1368,6 +1371,14 @@ pub struct ActiveWorksheet {
 }
 
 impl ActiveWorksheet {
+    /// A chart sheet (`xl/chartsheets/sheetN.xml`): one chart in `drawings`, no cell grid. Cell
+    /// edits are refused on it and it paints as the chart alone.
+    pub fn is_chart_sheet(&self) -> bool {
+        self.part_name
+            .as_deref()
+            .is_some_and(|p| p.starts_with("xl/chartsheets/"))
+    }
+
     /// JSON dump when shared strings are unavailable (materialized [`Self::cells`] only).
     pub fn to_json(&self) -> Value {
         self.to_json_with_sst(&[])

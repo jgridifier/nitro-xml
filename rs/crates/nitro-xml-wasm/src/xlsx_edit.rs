@@ -11,6 +11,9 @@ use nitro_xml_xlsx::validation::{AlertStyle, Verdict, Violation};
 use crate::text::{apply_key, cut_plain, KeyAction, KeyEvent, TextField};
 use crate::xlsx::XlsxState;
 
+/// Most characters a cell holds (Excel's limit, and what the writer keeps).
+const MAX_CELL_TEXT: usize = 32_767;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorKeyEffect {
     Ignored,
@@ -77,6 +80,23 @@ impl XlsxState {
         Some(self.validation_op_inner(op, arg))
     }
 
+    /// The Format Cells dialog's question (`format-cells`): the active cell's format, or the code, verdict and
+    /// sample of a changed choice. A read: no undo step.
+    pub fn number_dialog(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
+        self.ensure_edit(bytes)?;
+        let target = self.selection_target();
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        let mut info = nitro_xml_xlsx::editor::number_dialog(edit.host(), &target, arg)?;
+        // The colours the Fill Color and Font Color menus offer, for the dialog's colour pickers.
+        if info["state"].is_object() {
+            info["palette"] = crate::chrome::ribbon::COLOR_SWATCHES
+                .iter()
+                .map(|(hex, name)| serde_json::json!([hex, name]))
+                .collect();
+        }
+        Ok(info)
+    }
+
     /// Manage Rules list (`host-cf-rules`). The arg names what to list: `{"scope":"selection"}` (rules
     /// touching the selection), `{"scope":"sheet"}` (every rule of the active sheet) or an explicit
     /// `{"sheet": n, "range"?: "A1:B2"}`. A read: it opens the edit session but changes nothing and
@@ -111,6 +131,43 @@ impl XlsxState {
             .map_err(|e| e.to_string())?;
         out["selection"] = target.range.into();
         out["activeSheet"] = target.sheet.into();
+        Ok(out)
+    }
+
+    /// The data validation of a cell, for the Data Validation dialog (`host-dv-get`). The arg is
+    /// `{"sheet"?: n, "row"?: r, "col"?: c}` with all three or none (none = the active cell). A read: it opens
+    /// the edit session but changes nothing and adds no undo step. The answer is `{"rule": null | {...}}` plus
+    /// `sheet`, `row`, `col`, and `selection` (the selected range).
+    pub fn dv_get(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
+        let spec: serde_json::Value = if arg.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(arg).map_err(|e| format!("bad host-dv-get argument: {e}"))?
+        };
+        let target = self.selection_target();
+        let num = |key: &str| -> Result<Option<u32>, String> {
+            match spec.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .map(Some)
+                    .ok_or_else(|| format!("`{key}` must be a non-negative integer")),
+            }
+        };
+        let (sheet, row, col) = match (num("sheet")?, num("row")?, num("col")?) {
+            (None, None, None) => (target.sheet, target.row, target.col),
+            (Some(s), Some(r), Some(c)) => (s, r, c),
+            _ => return Err("host-dv-get needs `sheet`, `row` and `col` together, or none".into()),
+        };
+        self.ensure_edit(bytes)?;
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        let mut out = nitro_xml_xlsx::edit::dv::get_json(edit.host(), sheet, row, col)
+            .map_err(|e| e.to_string())?;
+        out["sheet"] = sheet.into();
+        out["row"] = row.into();
+        out["col"] = col.into();
+        out["selection"] = target.range.into();
         Ok(out)
     }
 
@@ -205,6 +262,17 @@ impl XlsxState {
             serde_json::json!({ "v": v })
         };
         Ok(out.to_string())
+    }
+
+    /// Build the calculation engine for about `budget`: -1 when there is nothing left to build, -2
+    /// when that is so and edits taken during the build were just calculated, else the percent done. Does nothing before the edit session exists.
+    pub fn warm_calc(&mut self, budget: std::time::Duration) -> i32 {
+        use nitro_xml_xlsx::editor::WarmProgress;
+        match self.edit.as_mut().map(|edit| edit.warm_calc(budget)) {
+            Some(WarmProgress::Working(percent)) => i32::from(percent),
+            Some(WarmProgress::Ready) | None => -1,
+            Some(WarmProgress::Applied) => -2,
+        }
     }
 
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -441,6 +509,8 @@ impl XlsxState {
         }
         if let Some(e) = self.edit.as_mut() {
             e.host_mut().dirty_sheets.insert(sheet);
+            // The sheet is rewritten with the zoomScale: a change a save writes, though not an undo step.
+            e.note_persisted_change();
         }
         self.sync_view_flags_from_edit(sheet);
         Ok(())
@@ -544,6 +614,12 @@ impl XlsxState {
                     col: sel.active.col,
                     range,
                     top_left: (0, 0),
+                    extra_ranges: sel
+                        .ranges
+                        .iter()
+                        .skip(1)
+                        .map(nitro_xml_xlsx::format_range)
+                        .collect(),
                 }
             }
             None => SelectionTarget::cell(sheet, 0, 0),
@@ -565,9 +641,9 @@ impl XlsxState {
         nitro_xml_xlsx::editor::formula_bar_html(&view)
     }
 
-    pub fn save_bytes(&self, original: &[u8]) -> Result<Vec<u8>, String> {
-        match &self.edit {
-            Some(edit) => edit.save(original),
+    pub fn save_bytes(&mut self, original: &[u8]) -> Result<Vec<u8>, String> {
+        match &mut self.edit {
+            Some(edit) => edit.save_settled(original),
             None => Ok(original.to_vec()),
         }
     }
@@ -597,6 +673,40 @@ impl XlsxState {
         if id.starts_with("view.freeze-") || id == "view.unfreeze-panes" {
             // Read now, from the live scroll offsets (never cached): a freeze acts on what is on screen.
             target.top_left = self.visible_top_left();
+        }
+        // A multi-range selection reaches the engine as `<id>@<range>,<range>…` for the Borders
+        // commands, so the whole selection is one command and one undo step.
+        let id = match id.split_once('@') {
+            Some((base, list)) if base.starts_with("home.border") => {
+                let mut ranges = Vec::new();
+                for range in list.split(',') {
+                    if range.is_empty() || nitro_xml_xlsx::parse_range(range).is_none() {
+                        return Err(format!(
+                            "bad selection range \"{range}\" in the Borders command"
+                        ));
+                    }
+                    ranges.push(range.to_owned());
+                }
+                let mut ranges = ranges.into_iter();
+                target.range = ranges.next().ok_or("Borders needs at least one range")?;
+                target.extra_ranges = ranges.collect();
+                base
+            }
+            _ => id,
+        };
+        if id.starts_with("home.border") && !id.starts_with("home.border-color") {
+            // A block is drawn cell by cell, so one past the style cap is refused up front (nothing is
+            // edited) instead of drawing on the wrong cells. Whole rows and columns are drawn through
+            // their row and column styles and pass.
+            for range in std::iter::once(&target.range).chain(&target.extra_ranges) {
+                let whole = nitro_xml_xlsx::parse_range(range)
+                    .is_some_and(|r| nitro_xml_xlsx::edit::is_whole_line_range(&r));
+                if !whole && coords_for_style_range(range).is_none() {
+                    return Err(format!(
+                        "Borders cannot cover {range}: more than {BORDER_CELL_CAP} cells"
+                    ));
+                }
+            }
         }
         let id = whole_line_command(id, &target)?;
         let id = id.as_str();
@@ -705,17 +815,16 @@ impl XlsxState {
                     Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
                     None => self.sync_model_from_edit(),
                 }
-            } else if id.starts_with("home.border") {
-                // Borders draw on every cell of the selection (the engine caps it like other formats).
-                let coords = coords_for_style_range(&target.range)
-                    .unwrap_or_else(|| vec![(target.row, target.col)]);
-                self.sync_cells_from_edit(target.sheet, &coords);
             } else {
-                // Bold / number-format etc. write every selected cell: sync the selected range, not
+                // Bold / number-format / Borders write every selected cell: sync the selected range, not
                 // just the active cell (the rest would keep painting their old style), and not the grid.
+                // A whole row or column also sets its row or column style, which a full sync carries.
                 match coords_for_style_range(&target.range) {
-                    Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
-                    None => self.sync_model_from_edit(),
+                    Some(coords) if target.extra_ranges.is_empty() => {
+                        self.sync_cells_from_edit(target.sheet, &coords)
+                    }
+                    // A multi-range Borders command wrote more than the first range.
+                    _ => self.sync_model_from_edit(),
                 }
             }
         }
@@ -766,7 +875,10 @@ impl XlsxState {
             }),
         )
         .map_err(|e| e.to_string())?;
-        self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
+        match coords_for_style_range(&target.range) {
+            Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
+            None => self.sync_model_from_edit(),
+        }
         Ok(ChromeEffect::Applied { structure: false })
     }
 
@@ -940,6 +1052,48 @@ impl XlsxState {
             Surface::Edited => Ok(EditorKeyEffect::Handled),
             Surface::Ignored => Ok(EditorKeyEffect::Ignored),
         }
+    }
+
+    /// Insert plain text at the caret of the cell being edited (replacing its selection) as one
+    /// operation, the way Excel pastes into a cell in edit mode: the line breaks stay in the cell
+    /// (CRLF and CR become the LF that Alt+Enter types) and tabs stay. Control characters XML
+    /// cannot carry are removed; the count comes back. Refusals are `code: message`.
+    pub fn paste_into_edit(&mut self, text: &str) -> Result<usize, String> {
+        let Some(edit) = self.edit.as_mut().filter(|e| e.cell().is_editing()) else {
+            return Err("paste_not_editing: no cell is being edited".to_owned());
+        };
+        let mut removed = 0;
+        let clean: String = text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .chars()
+            .filter(|c| {
+                let drop = !matches!(c, '\n' | '\t')
+                    && (c.is_control() || matches!(c, '\u{FFFE}' | '\u{FFFF}'));
+                removed += usize::from(drop);
+                !drop
+            })
+            .collect();
+        if clean.is_empty() {
+            return Err(format!(
+                "paste_bad_argument: nothing to paste ({removed} control characters removed)"
+            ));
+        }
+        let cell = edit.cell();
+        let mut field = TextField::new(cell.text());
+        field.set_caret(cell.anchor());
+        field.extend_to(cell.focus());
+        let selected = field.selected_text().chars().count();
+        let after = field.text().chars().count() - selected + clean.chars().count();
+        if after > MAX_CELL_TEXT {
+            return Err(format!(
+                "paste_bad_range: the cell would hold {after} characters; the limit is {MAX_CELL_TEXT}"
+            ));
+        }
+        field.insert(&clean);
+        edit.cell_mut()
+            .set_buffer(field.text().to_owned(), field.anchor(), field.focus());
+        Ok(removed)
     }
 
     pub fn formula_cancel(&mut self) {
@@ -1236,12 +1390,16 @@ fn whole_line_command(id: &str, target: &SelectionTarget) -> Result<String, Stri
     }
 }
 
-/// Expand an A1-style style range to cell coords. Large ranges return `None` → full sync.
+/// Expand an A1-style style range to cell coords. Whole rows and columns (and anything the engine
+/// would refuse) return `None` → full sync, which carries the row and column styles.
+/// Most cells one format command expands to before it falls back to a full sync (and Borders refuses).
+const BORDER_CELL_CAP: u32 = 4_096;
+
 fn coords_for_style_range(range: &str) -> Option<Vec<(u32, u32)>> {
     let r = nitro_xml_xlsx::parse_range(range)?;
     let rows = r.end.row.saturating_sub(r.start.row).saturating_add(1);
     let cols = r.end.col.saturating_sub(r.start.col).saturating_add(1);
-    if rows.saturating_mul(cols) > 4_096 {
+    if rows.saturating_mul(cols) > BORDER_CELL_CAP {
         return None;
     }
     let mut out = Vec::with_capacity((rows * cols) as usize);
@@ -1683,6 +1841,55 @@ mod tests {
     }
 
     #[test]
+    fn catches_borders_silently_drawing_on_the_wrong_cells_for_bad_host_ranges() {
+        // Catches: an over-cap or empty Borders range being dropped or redirected to the active cell
+        // instead of refusing the whole command, or a refused command editing the workbook anyway.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let mut h = Handle::new(std::fs::read(&path).expect("cells_1k"));
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        xlsx.apply_selection_ref("C3").expect("C3");
+        let steps = |x: &crate::xlsx::XlsxState| {
+            x.edit.as_ref().expect("edit").host().sheets[0].cells.len()
+        };
+        let styled = |x: &crate::xlsx::XlsxState| {
+            x.edit.as_ref().expect("edit").host().sheets[0]
+                .cells
+                .iter()
+                .filter(|c| c.style_id.is_some())
+                .count()
+        };
+        let (cells, with_style) = (steps(xlsx), styled(xlsx));
+        for id in [
+            "home.border-all@A1:B2,A1:Z1000",
+            "home.border-all@A1:Z1000",
+            "home.border-all@",
+            "home.border-all@A1:B2,,C3",
+            "home.border-all@A1:B2,not-a-range",
+        ] {
+            let err = xlsx.dispatch_chrome(id).expect_err(id);
+            assert!(!err.is_empty(), "{id}");
+        }
+        let over = xlsx
+            .dispatch_chrome("home.border-all@A1:Z1000")
+            .unwrap_err();
+        assert!(over.contains("A1:Z1000") && over.contains("4096"), "{over}");
+        assert_eq!(
+            (steps(xlsx), styled(xlsx)),
+            (cells, with_style),
+            "a refused command edits nothing"
+        );
+        xlsx.dispatch_chrome("home.border-all@A1:B2,E5:F6")
+            .expect("in-cap ranges apply");
+        assert!(styled(xlsx) > with_style);
+    }
+
+    #[test]
     fn catches_space_selection_keys_and_whole_line_delete_insert_misfiring() {
         // Catches: Shift+Space / Ctrl+Space leaving the selection on the cell, a second press not selecting all, Ctrl+- on a cell range guessing a direction instead of refusing, or deleting/inserting the wrong whole line (#728).
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -2015,6 +2222,41 @@ mod tests {
             h_after > h_before,
             "row 2 should be taller after setRowHeight: before={h_before} after={h_after}"
         );
+    }
+
+    #[test]
+    fn catches_edit_paste_splitting_lines_dropping_the_selection_or_skipping_the_limit() {
+        // Catches: a multi-line paste into a cell being edited keeping only its first line (Excel keeps the line breaks in the cell), not replacing the selected text, dropping tabs, writing control characters, or letting a cell grow past Excel's 32,767 characters.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let bytes = std::fs::read(&path).expect("cells_1k");
+        let mut h = Handle::new(bytes.clone());
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        let x = h.xlsx.as_mut().expect("xlsx");
+        x.apply_selection_ref("Z50").expect("Z50");
+        let err = x.paste_into_edit("a").expect_err("not editing");
+        assert!(err.starts_with("paste_not_editing: "), "{err}");
+        for ch in "ab".chars() {
+            x.editor_key(&ch.to_string(), false, false, false, false, false)
+                .expect("type");
+        }
+        let removed = x.paste_into_edit("X\r\nY\tZ\u{7}\rW").expect("paste");
+        assert_eq!(removed, 1);
+        assert_eq!(x.edit.as_ref().unwrap().cell().text(), "abX\nY\tZ\nW");
+        let err = x.paste_into_edit("\u{0}").expect_err("only controls");
+        assert!(err.starts_with("paste_bad_argument: "), "{err}");
+        let err = x
+            .paste_into_edit(&"z".repeat(32_767))
+            .expect_err("too long");
+        assert!(err.starts_with("paste_bad_range: "), "{err}");
+        assert_eq!(x.edit.as_ref().unwrap().cell().text(), "abX\nY\tZ\nW");
+        x.editor_key("Enter", false, false, false, false, false)
+            .expect("commit");
+        assert_eq!(cell_text(x, &bytes, "Z50"), "abX\nY\tZ\nW");
     }
 
     /// IRPPCalc!O3 of this real workbook carries a list rule `"1,0"` with the default Stop alert.

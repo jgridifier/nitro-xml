@@ -8,8 +8,15 @@ use serde_json::{json, Value};
 use crate::address::{format_address, parse_range};
 use crate::edit::host::XlsxHost;
 use crate::model::CellAddress;
-use crate::numfmt::BUILTIN_NUMBER_FORMATS;
+use crate::numfmt::{step_decimals, BUILTIN_NUMBER_FORMATS};
 use crate::styles::style_at;
+
+/// `format.number:<code>` sets the number format of the selection (Format Cells, Number tab).
+pub const NUMBER_FORMAT_PREFIX: &str = "format.number:";
+
+/// `format.apply:<json>` is the Format Cells dialog's OK: one `formatCells` command (one undo step) carrying
+/// only the properties the person changed, as `{"font":{..},"alignment":{..},"fill":{..},"numFmt":"..","merge":bool}`.
+pub const FORMAT_APPLY_PREFIX: &str = "format.apply:";
 
 /// Active cell plus the A1 range the ribbon should format.
 #[derive(Debug, Clone)]
@@ -21,6 +28,9 @@ pub struct SelectionTarget {
     /// First visible `(row, col)` of the sheet's scroll position, read when the command runs.
     /// Freeze commands freeze relative to it, as Excel does.
     pub top_left: (u32, u32),
+    /// The rest of a multi-range selection (Ctrl+click), as A1 ranges after `range`. Only the
+    /// Borders presets read these; every other command acts on `range`.
+    pub extra_ranges: Vec<String>,
 }
 
 impl SelectionTarget {
@@ -32,6 +42,7 @@ impl SelectionTarget {
             col,
             range: format_address(&CellAddress { row, col }),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         }
     }
 
@@ -123,6 +134,8 @@ pub const BORDER_COMMANDS: &[&str] = &[
     "home.border-left",
     "home.border-right",
     "home.border-bottom-double",
+    "home.border-thick-bottom",
+    "home.border-top-bottom",
     "home.border-none",
 ];
 
@@ -151,7 +164,8 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "home.cut" | "home.paste" => return MappedCommand::Unmapped,
         // Dialogs the loader owns (Manage Rules, Data Validation): the id opens a dialog, and the dialog's OK sends
         // the engine commands (`updateCfRule`, `setDataValidation`, ...) through `applyEdit`.
-        "home.cf-manage" | "data.validation" => return MappedCommand::Unmapped,
+        // Format Cells is one of them: its OK sends `format.number:<code>` (see `NUMBER_FORMAT_PREFIX`).
+        "home.cf-manage" | "data.validation" | "format.cells" => return MappedCommand::Unmapped,
         // Format Painter copy and paste need the session's clip: `EditorSession::dispatch_chrome` runs them
         // before this map, so they are known here and never reach it.
         "home.format-painter" | "home.format-copy" | "home.format-paste" => {
@@ -462,11 +476,14 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         } else {
             preset
         };
+        let ranges: Vec<String> = std::iter::once(style_range(target))
+            .chain(target.extra_ranges.iter().cloned())
+            .collect();
         return op(
             "applyBorders",
             json!({
                 "sheet": target.sheet,
-                "range": style_range(target),
+                "ranges": ranges,
                 "preset": preset,
             }),
             false,
@@ -475,6 +492,21 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
     }
 
     match id {
+        _ if id.starts_with(FORMAT_APPLY_PREFIX) => {
+            // A spec that is not a JSON object reaches the command as a null patch, which it refuses.
+            let mut spec: Value =
+                serde_json::from_str(&id[FORMAT_APPLY_PREFIX.len()..]).unwrap_or(Value::Null);
+            let merge = spec.as_object_mut().and_then(|o| o.remove("merge"));
+            let mut args = json!({
+                "sheet": target.sheet,
+                "range": style_range(target),
+                "patch": spec,
+            });
+            if let Some(m) = &merge {
+                args["merge"] = m.clone();
+            }
+            return op("formatCells", args, merge.is_some(), "Format Cells");
+        }
         "home.merge-center" => {
             return op(
                 "mergeCells",
@@ -762,6 +794,19 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
             }))
         }
         "home.percent" | "home.format-percent" => Some(num_fmt("0%")),
+        // Increase / Decrease Decimal step the active cell's format; every cell of the selection gets that code.
+        "home.decimal-increase" | "home.decimal-decrease" => {
+            let (value, code) = super::number_dialog::active_cell(host, target);
+            let delta = if id == "home.decimal-increase" { 1 } else { -1 };
+            Some(num_fmt(&step_decimals(&code, delta, Some(&value))))
+        }
+        // The Format Cells dialog's OK: `applyStyle` refuses a code Excel cannot use.
+        _ if id.starts_with(NUMBER_FORMAT_PREFIX) => {
+            // Typed letters become literals, as in Excel's Custom box.
+            Some(num_fmt(&crate::numfmt::choices::escape_literals(
+                &id[NUMBER_FORMAT_PREFIX.len()..],
+            )))
+        }
         "home.comma" => Some(num_fmt(builtin(43))),
         "home.accounting" => Some(num_fmt(builtin(44))),
         "home.format-general" => Some(num_fmt("General")),
@@ -867,7 +912,6 @@ fn step_font_size(size: f64, grow: bool) -> f64 {
     }
 }
 
-/// Cap a style range so a whole-sheet selection cannot intern a million xfs.
 /// The whole selection: unlike cell styles, a rule covers a range without touching every cell.
 fn cf_range(target: &SelectionTarget) -> String {
     match parse_range(&target.range) {
@@ -879,21 +923,10 @@ fn cf_range(target: &SelectionTarget) -> String {
     }
 }
 
+/// The range a format command writes. It is always the selection: a range the engine will not
+/// format (too many cells) is refused by the op, never swapped for the active cell.
 fn style_range(target: &SelectionTarget) -> String {
-    let fallback = format_address(&CellAddress {
-        row: target.row,
-        col: target.col,
-    });
-    let Some(range) = parse_range(&target.range) else {
-        return fallback;
-    };
-    let rows = u64::from(range.end.row.abs_diff(range.start.row)) + 1;
-    let cols = u64::from(range.end.col.abs_diff(range.start.col)) + 1;
-    if rows.saturating_mul(cols) > 4096 {
-        fallback
-    } else {
-        target.range.clone()
-    }
+    target.range.clone()
 }
 
 #[cfg(test)]

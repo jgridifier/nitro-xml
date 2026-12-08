@@ -11,6 +11,7 @@ mod stale;
 mod style_xml;
 mod styles;
 mod theme;
+mod value_patch;
 mod workbook_part;
 mod worksheet;
 pub(crate) mod xml_out;
@@ -37,7 +38,7 @@ use self::workbook_part::{patch_calc_pr, workbook_xml, SheetRef};
 use self::worksheet::{worksheet_xml, SheetWriteExtra};
 use self::xml_out::{escape_attr, relative_target};
 
-pub(crate) use stale::{stale_formula_cells, RefCache};
+pub(crate) use stale::{stale_formula_cells, RefCache, StaleTable};
 
 const CT_WORKSHEET: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
@@ -333,6 +334,10 @@ pub fn save_xlsx_with_options(
                     .get(&host.sheets[index].sheet_id)
                     .map_or(&[], Vec::as_slice),
                 cf_first_dxf: cf_first_dxf[index],
+                validations: host
+                    .dv_authored
+                    .contains(&host.sheets[index].sheet_id)
+                    .then_some(host.sheets[index].data_validations.as_slice()),
                 renames: &host.sheet_renames,
                 tab_color: host
                     .tab_color_edits
@@ -348,6 +353,26 @@ pub fn save_xlsx_with_options(
     for (index, plan) in plans.iter().enumerate() {
         if needs_render(plan) {
             sheet_xml[index] = Some(render(index, &plan.part, &mut strings, &mut dynamic_used)?);
+            continue;
+        }
+        // A part no edit rewrote still holds the cached values from before the session: patch the
+        // ones a recalculation changed (a formula here may read a cell edited on another sheet).
+        let sheet = &host.sheets[index];
+        let wanted = host.recalc_candidates(index);
+        if let (None, Some(_), Some(source), Some(wanted)) = (
+            plan.special,
+            &plan.reused_rel,
+            sheet_sources.get(&plan.part),
+            wanted,
+        ) {
+            match value_patch::patch_cached_values(source, sheet, &wanted) {
+                value_patch::Patched::Same => {}
+                value_patch::Patched::Xml(xml) => sheet_xml[index] = Some(xml),
+                value_patch::Patched::Unpatchable => {
+                    sheet_xml[index] =
+                        Some(render(index, &plan.part, &mut strings, &mut dynamic_used)?);
+                }
+            }
         }
     }
     let ids_changed = plans.iter().any(|plan| plan.reused_rel.is_none());

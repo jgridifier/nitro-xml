@@ -13,6 +13,29 @@ const ready = ref(false);
 const dirty = ref(false);
 const status = ref("idle");
 const viewer = ref(null);
+const sent = ref(0);
+const pane = ref(null);
+// Extension API: a "Send to review" ribbon button and a pane listing the document's headings.
+const commands = [
+  {
+    id: "acme.send-review",
+    label: "Send to review",
+    tooltip: "Send this document to review",
+    icon: '<svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-6z" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+    onClick: () => { sent.value++; },
+  },
+];
+const panes = [
+  {
+    id: "acme.headings",
+    title: "Headings",
+    render: async (box, ctx) => {
+      const c = await ctx.element.getContent();
+      const items = c.outline || c.slides || c.sheets || [];
+      box.replaceChildren(...items.map((h) => Object.assign(document.createElement("div"), { textContent: h.text || h.title || h.name || "" })));
+    },
+  },
+];
 const entry = computed(() => FORMATS.find((f) => f.id === format.value));
 
 function pick(id) {
@@ -63,15 +86,20 @@ async function save() {
         {{ f.id }}
       </button>
       <button type="button" data-testid="edit" :disabled="!ready" @click="edit">Edit</button>
+      <button type="button" data-testid="toggle-headings" :disabled="!ready" @click="pane = pane ? null : 'acme.headings'">Headings pane</button>
       <button type="button" data-testid="save" :disabled="!ready" @click="save">Save</button>
     </div>
-    <div data-testid="status">{{ status }} · ready={{ ready ? "yes" : "no" }} · dirty={{ dirty ? "yes" : "no" }}</div>
+    <div data-testid="status">{{ status }} · ready={{ ready ? "yes" : "no" }} · dirty={{ dirty ? "yes" : "no" }} · sent={{ sent }}</div>
     <div style="height: 520px; border: 1px solid #ccc; margin-top: 12px">
       <NitroViewer
         ref="viewer"
         :src="entry.url"
         :file-name="entry.name"
         editable
+        :commands="commands"
+        :panes="panes"
+        :active-pane="pane"
+        @pane-change="pane = $event.open ? $event.id : null"
         mode="embedded"
         style="height: 100%"
         @ready="ready = true; status = 'ready'"

@@ -47,6 +47,10 @@ pub enum ShellAction {
     /// Desk margin in CSS px around the pptx slide at fit (default 24; 0 fills the viewport).
     SlideMargin(f64),
     DiagnosticsToggle,
+    /// Expand or collapse the details of the repair notice.
+    RepairDetails,
+    /// Dismiss the repair notice.
+    RepairDismiss,
     SelectRef(String),
     /// Activate a hyperlink. Xlsx uses sheet cell coordinates. Docx uses
     /// `(row, col)` as paragraph ordinal and run index. Pptx has no link model
@@ -56,6 +60,51 @@ pub enum ShellAction {
         row: u32,
         col: u32,
     },
+}
+
+/// Whether the shell op `op` can change the document. Everything not named here is assumed to edit:
+/// a view op missing from this list only costs a spurious "unsaved changes" prompt, while an edit
+/// listed here would be dropped from a save. Ops that need the editable chrome to run (`fr-*`,
+/// `spell-*`, `cmd`, the caret and selection edit ops) are never listed.
+pub fn shell_op_edits(op: &str) -> bool {
+    !(op.starts_with("host-")
+        || matches!(
+            op,
+            "" | "ui"
+                | "zoom-in"
+                | "zoom-out"
+                | "zoom-set"
+                | "zoom-fit-width"
+                | "zoom-fit-page"
+                | "find-open"
+                | "find-close"
+                | "find-query"
+                | "find-next"
+                | "find-prev"
+                | "find-opts"
+                | "sheet"
+                | "nav-next"
+                | "nav-prev"
+                | "nav-headings"
+                | "copy"
+                | "present"
+                | "slide-margin"
+                | "diagnostics-toggle"
+                | "repair-details"
+                | "repair-dismiss"
+                | "select"
+                | "hyperlink-at"
+                | "hyperlink-block"
+                | "review-changes"
+                | "comments"
+                | "quick-styles"
+                | "docx-word-at"
+                | "docx-relayout-stats"
+                | "headings"
+                | "gridlines"
+                | "xlsx-pivots"
+                | "view-filter"
+        ))
 }
 
 impl ShellAction {
@@ -108,6 +157,8 @@ impl ShellAction {
                 .filter(|m| m.is_finite() && *m >= 0.0)
                 .map(Self::SlideMargin),
             "diagnostics-toggle" => Some(Self::DiagnosticsToggle),
+            "repair-details" => Some(Self::RepairDetails),
+            "repair-dismiss" => Some(Self::RepairDismiss),
             "select" => Some(Self::SelectRef(if arg.is_empty() {
                 "A1".into()
             } else {
@@ -231,6 +282,8 @@ pub fn apply_action(state: &mut ShellState, action: &ShellAction) -> ShellAction
             // Presenting state lives on the pptx view; handle applies it.
         }
         ShellAction::DiagnosticsToggle => state.toggle_diagnostics(),
+        ShellAction::RepairDetails => state.toggle_repair_details(),
+        ShellAction::RepairDismiss => state.dismiss_repair(),
         ShellAction::SelectRef(r) => {
             state.selection_ref = r.clone();
             state.touch_ui();
@@ -246,6 +299,32 @@ pub fn apply_action(state: &mut ShellState, action: &ShellAction) -> ShellAction
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_ops_do_not_edit_and_unknown_ops_do() {
+        // Catches: the repair notice's Details and Dismiss (or zoom, find) counted as document edits, and the
+        // opposite slip, an editing op or an op nobody classified read as view-only and dropped from a save.
+        for op in [
+            "repair-details",
+            "repair-dismiss",
+            "zoom-in",
+            "find-query",
+            "host-range",
+            "ui",
+        ] {
+            assert!(!shell_op_edits(op), "{op} only changes the view");
+        }
+        for op in [
+            "cmd",
+            "docx-paste",
+            "fr-xlsx-replace",
+            "zoom-save",
+            "not-an-op",
+        ] {
+            assert!(shell_op_edits(op), "{op} must count as an edit");
+        }
+    }
+
     use crate::shell::state::FindMatch;
 
     #[test]

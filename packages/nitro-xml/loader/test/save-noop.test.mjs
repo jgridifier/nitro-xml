@@ -75,13 +75,17 @@ describe("noop save (worker dirty tracking)", () => {
       constructor(bytes) { this.bytes = bytes; }
       takePackageBytes() { return this.bytes; }
       saveDocument() { return edited; }
+      editPosition() { return 0; }
       openDocument() {}
       documentFormat() { return "docx"; }
       setReadOnly() {}
+      holdRepair() {}
       loadEditorChrome() {}
       applyEdit() {}
       editorKey() {}
       shellAction() {}
+      // Stands in for the engine's classification of shell ops.
+      shellOpEdits(op) { return !["ui", "zoom-set", "repair-details", "repair-dismiss"].includes(op); }
       free() {}
     }
     const worker = { postMessage: (msg) => posted.push(msg) };
@@ -93,6 +97,7 @@ describe("noop save (worker dirty tracking)", () => {
       "applyFontSourceToHandle", "loadModule", source + "\nreturn () => chain;")(
       worker, async () => ({ glue: { Handle } }), () => true, () => {},
       async (path) => path.endsWith("save.js") ? { postSave }
+        : path.endsWith("worker-chrome.js") ? { chrome: (h, m) => { h.loadEditorChrome(); return { type: m.type }; } }
         : path.endsWith("load-fonts.js") ? { wof: async () => {} }
         : path.endsWith("worker-extra.js") ? { v: (h, m) => { if (m.type === "editor-key") h.editorKey(m.key || ""); return { type: m.type, result: undefined }; } }
         : { buildAndPostFrame: async () => {} },
@@ -119,6 +124,9 @@ describe("noop save (worker dirty tracking)", () => {
       await send({ type: "editor-chrome" });
       await send({ type: "sa", op: "ui" });
       await send({ type: "sa", op: "zoom-set" });
+      // The repair notice's Details toggle and Dismiss look at the file; they do not edit it.
+      await send({ type: "sa", op: "repair-details" });
+      await send({ type: "mut-frame", op: "s", sa: "repair-dismiss" });
       await saveEquals(original);
       await send(command);
       await saveEquals(edited);

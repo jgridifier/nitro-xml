@@ -2,7 +2,9 @@
 // Fast main-thread xlsx selection overlay, header selection, edge auto-scroll,
 // size tip, and multi-range controller (#612). Lazy chunk: off eager brotli budget.
 import { EventKind as EK } from "../events.js";
+import { copyText } from "./clipboard-copy.js";
 import { applyChromePatch } from "./chrome-patch.js";
+import { announceSelection } from "./sr-xlsx.js";
 
 const MAX_ROW = 1_048_575;
 const MAX_COL = 16_383;
@@ -15,6 +17,7 @@ const FORMAT_CMDS = new Set([
   "home.percent", "home.format-percent", "home.comma", "home.accounting",
   "home.format-general", "home.format-number", "home.format-currency",
   "home.format-scientific", "home.format-date", "home.format-time",
+  "home.decimal-increase", "home.decimal-decrease",
 ]);
 const STRUCT_CMDS = new Set([
   "cells.insert-rows", "cells.delete-rows", "cells.insert-columns", "cells.delete-columns",
@@ -196,6 +199,7 @@ export function attach(el) {
     toastTimer: 0,
     lastDoc: null,
     syncSeq: 0,
+    spoken: "A1|0,0", // selection key last handed to the screen-reader announcer
     keysChained: 0, // editor keys put on the selection-sync chain so far
     syncPending: Promise.resolve(),
     localGen: 0, // bumped by every local selection change (press, key, explicit select); an engine answer that predates it is stale
@@ -469,14 +473,24 @@ export function attach(el) {
     state.anchors = parsed.map((r) => ({ row: r.r0, col: r.c0 }));
   }
 
+  /** Speak the selection when it moved: the cell for one cell (a merge counts as one), the range for more. */
+  function speakSelection() {
+    const key = selectionText() + "|" + state.active.row + "," + state.active.col;
+    if (state.spoken === key) return;
+    state.spoken = key;
+    const { row, col } = state.active;
+    const only = state.ranges.length === 1 ? rangeRef(state.ranges[0]) : "";
+    const m = mergeAt(row, col);
+    const single = only === formatAddr(row, col) || only === rangeRef(m);
+    announceSelection(el, formatAddr(row, col), single ? null : state.ranges.map(rangeRef).join(", "));
+  }
+
   function updateNameBox() {
+    speakSelection();
     const nb = el._ch && el._ch.querySelector(".xfb-name");
     if (!nb) return;
     const txt = selectionText();
-    if (nb.textContent !== txt) {
-      nb.textContent = txt;
-      nb.setAttribute("aria-label", "Name Box " + txt);
-    }
+    if (nb.textContent !== txt) nb.textContent = txt;
   }
 
   function updateHeaderClasses() {
@@ -1022,6 +1036,16 @@ export function attach(el) {
   }
 
   async function clearRanges(ranges) {
+    try {
+      await clearRangesNow(ranges);
+    } catch (e) {
+      // Delete over a PivotTable: nothing changed; say why in Excel's words.
+      if (!(e && e.code === "pivot_cell_read_only")) throw e;
+      await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e);
+    }
+  }
+
+  async function clearRangesNow(ranges) {
     const doc = el.document;
     if (!doc || el._readonly !== false || typeof doc.applyEdit !== "function") return;
     await state.syncPending;
@@ -1158,7 +1182,7 @@ export function attach(el) {
         ? parts.map((p) => p.split("\n")).reduce((acc, rows) => acc.map((line, i) => line + "\t" + (rows[i] ?? "")))
             .join("\n")
         : parts.join("\n");
-      navigator.clipboard && navigator.clipboard.writeText && navigator.clipboard.writeText(text);
+      void copyText(el, text); // copy only (a multi-range cut is refused above), so nothing is lost when it fails
       el.dispatchEvent(new CustomEvent("nitro-copy", { detail: text, bubbles: true }));
       updateNameBox();
       schedulePaint();
@@ -1173,7 +1197,16 @@ export function attach(el) {
         showToast("That command cannot be used on multiple selections.");
         return { ui: null };
       }
-      if (FORMAT_CMDS.has(arg)) {
+      // Borders apply to every range in ONE command (one undo step): the ranges ride on the id after "@".
+      if (/^home\.borders?(?!-color)(-|$)/.test(arg)) {
+        const res = await origShell("cmd", arg + "@" + state.ranges.map(rangeRef).join(","));
+        if (el.document) el.document._nxPainted = 0;
+        origElTick();
+        updateNameBox();
+        schedulePaint();
+        return res;
+      }
+      if (FORMAT_CMDS.has(arg) || arg.startsWith("format.number:")) {
         let lastRes = { ui: null };
         for (const rg of state.ranges) {
           await origShell("select", rangeRef(rg));
@@ -1205,7 +1238,7 @@ export function attach(el) {
   };
 
   // Observe `.dom` replacements (scroll, zoom, edit, sheet switch) to keep overlay glued
-  const mo = new MutationObserver(() => {
+  const onFrame = () => {
     readGridMetrics();
     if (state.awaitFrame && !state.dragging && !suppressViewer) {
       state.awaitFrame = false;
@@ -1213,8 +1246,11 @@ export function attach(el) {
       if (state.ranges.length === 1) setLive(false);
     }
     paintOverlayNow();
-  });
+  };
+  const mo = new MutationObserver(onFrame);
   mo.observe(el._r, { childList: true });
+  // A frame that repaints only the overlay keeps the grid nodes, so `.dom` sees no change: it says so itself.
+  el._r.addEventListener("nx-frame", onFrame);
 
   // Observe `.chrome` patches so Name Box keeps normalized header/multi-range refs
   // Keys the viewer handles itself (Ctrl+Home, Ctrl+arrows, a commit that moves on, ...) change the engine's selection

@@ -6,8 +6,9 @@
 
 use std::any::Any;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use nitro_xml_opc::edit::{EditHost, EditScope, HostSnapshot};
+use nitro_xml_opc::edit::{EditError, EditHost, EditScope, HostSnapshot};
 use serde_json::{json, Map, Value};
 
 use nitro_xml_opc::opc::Package;
@@ -21,11 +22,11 @@ pub struct DocxHost {
     pub blocks: Vec<Value>,
     /// Model at open time (TS `binding.base.blocks` for save identity).
     /// Empty while [`Self::base_blocks_ready`] is false — live `blocks` is still the open snapshot.
-    pub base_blocks: Vec<Value>,
+    pub base_blocks: Arc<Vec<Value>>,
     /// When false, skip the open-time `blocks` clone; materialize on first edit / undo capture.
     pub base_blocks_ready: bool,
     /// Original `word/document.xml` text for in-place block rewrite (#80).
-    pub source_document_xml: String,
+    pub source_document_xml: Arc<str>,
     pub numbering_catalog: Option<Value>,
     pub paragraph_styles: Option<Value>,
     pub character_styles: Option<Value>,
@@ -51,9 +52,19 @@ pub struct DocxHost {
     /// Track Changes: when set, typing and deleting write `w:ins` / `w:del` for this author (#628).
     /// A UI mode, not document state, so it is not part of undo snapshots.
     pub tracking: Option<Tracking>,
+    /// `w:trackRevisions` as the file had it at open (#1073).
+    pub base_track_revisions: bool,
+    /// The Track Changes setting the user chose this session; `None` leaves `word/settings.xml`
+    /// alone. Unlike [`Self::tracking`] this is document state: the writer saves it (#1073).
+    pub track_revisions: Option<bool>,
     /// Editor UI: refuse edits to redlined paragraphs the writer could not save (set by the
     /// interactive shell; the differential suites leave it off).
     pub guard_redlines: bool,
+    /// The top-level block the step about to run may change, when the caller knows (typing, deleting
+    /// within a paragraph). The undo snapshot then reads only that block again; see [`super::snapshot`].
+    pub(crate) local_edit: Option<usize>,
+    /// What the last undo snapshot matched.
+    pub(crate) snapshots: super::snapshot::SnapshotCell,
 }
 
 /// A paragraph inside a table cell: table block index, row, cell, paragraph in the cell.
@@ -130,13 +141,15 @@ impl DocxHost {
     /// Minimal host for unit tests (no package binding).
     #[cfg(test)]
     pub(crate) fn stub(blocks: Vec<Value>) -> Self {
-        let base_blocks = blocks.clone();
+        let base_blocks = Arc::new(blocks.clone());
         Self {
             format: "docx".into(),
             blocks,
             base_blocks,
             base_blocks_ready: true,
-            source_document_xml: r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>"#.into(),
+            source_document_xml: Arc::from(
+                r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>"#,
+            ),
             numbering_catalog: None,
             paragraph_styles: None,
             character_styles: None,
@@ -151,14 +164,18 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            base_track_revisions: false,
+            track_revisions: None,
             guard_redlines: false,
+            local_edit: None,
+            snapshots: super::snapshot::SnapshotCell::default(),
         }
     }
 
     /// Clone live `blocks` into `base_blocks` once, before the first mutating edit or undo capture.
     pub fn ensure_base_blocks(&mut self) {
         if !self.base_blocks_ready {
-            self.base_blocks = self.blocks.clone();
+            self.base_blocks = Arc::new(self.blocks.clone());
             self.base_blocks_ready = true;
         }
     }
@@ -188,9 +205,9 @@ impl DocxHost {
         Self {
             format: model.format.clone(),
             blocks,
-            base_blocks: Vec::new(),
+            base_blocks: Arc::new(Vec::new()),
             base_blocks_ready: false,
-            source_document_xml,
+            source_document_xml: Arc::from(source_document_xml),
             numbering_catalog: model.numbering_catalog.clone(),
             paragraph_styles: model.paragraph_styles.clone(),
             character_styles: model.character_styles.clone(),
@@ -205,22 +222,27 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            base_track_revisions: model.track_changes == Some(true),
+            track_revisions: None,
             guard_redlines: false,
+            local_edit: None,
+            snapshots: super::snapshot::SnapshotCell::default(),
         }
     }
 
     /// Like [`Self::from_document_model`], but consumes the model (headless `open` path).
     /// Still clones once for `base_*` snapshots; skips the extra clone of every field from `&model`.
     pub fn from_document_model_owned(model: DocumentModel, source_document_xml: String) -> Self {
+        let track_base = model.track_changes == Some(true);
         let blocks = model.blocks;
         let sections = model.sections.map(|s| json!(s));
         let page = Some(model.page);
         Self {
             format: model.format,
             blocks: blocks.clone(),
-            base_blocks: blocks,
+            base_blocks: Arc::new(blocks),
             base_blocks_ready: true,
-            source_document_xml,
+            source_document_xml: Arc::from(source_document_xml),
             numbering_catalog: model.numbering_catalog,
             paragraph_styles: model.paragraph_styles,
             character_styles: model.character_styles,
@@ -235,7 +257,11 @@ impl DocxHost {
             touched: BTreeSet::new(),
             revision_ops: Vec::new(),
             tracking: None,
+            base_track_revisions: track_base,
+            track_revisions: None,
             guard_redlines: false,
+            local_edit: None,
+            snapshots: super::snapshot::SnapshotCell::default(),
         }
     }
 
@@ -404,6 +430,20 @@ impl DocxHost {
         Ok(block)
     }
 
+    /// The top-level block holding paragraph `index` (a table for a cell paragraph); `None` when no block does.
+    pub fn top_level_block_of(&self, index: usize) -> Option<usize> {
+        if index < self.blocks.len() {
+            return Some(index);
+        }
+        self.cell_path(index).map(|p| p.block)
+    }
+
+    /// Say which top-level block the next step may change (`None` clears it), so its undo snapshot
+    /// reads only that block. Only for steps that change nothing else.
+    pub fn hint_local_edit(&mut self, block: Option<usize>) {
+        self.local_edit = block;
+    }
+
     /// Mutable access to the block list (structure edits). Snapshots `base_blocks` first.
     pub fn blocks_mut(&mut self) -> &mut Vec<Value> {
         self.ensure_base_blocks();
@@ -445,104 +485,30 @@ impl DocxHost {
         }
         snap
     }
-
-    fn state_json(&self) -> Value {
-        // Before the first edit, live blocks are the open snapshot — emit them as baseBlocks
-        // so undo restore materializes a real base without forcing a clone at open.
-        let base_blocks = if self.base_blocks_ready {
-            &self.base_blocks
-        } else {
-            &self.blocks
-        };
-        json!({
-            "format": self.format,
-            "blocks": self.blocks,
-            "baseBlocks": base_blocks,
-            "sourceDocumentXml": self.source_document_xml,
-            "numberingCatalog": self.numbering_catalog,
-            "paragraphStyles": self.paragraph_styles,
-            "characterStyles": self.character_styles,
-            "sections": self.sections,
-            "baseSections": self.base_sections,
-            "page": self.page,
-            "basePage": self.base_page,
-            "evenAndOddHeaders": self.even_and_odd_headers,
-            "comments": self.comments,
-            "commentsTouched": self.comments_touched,
-            "touched": self.touched.iter().copied().collect::<Vec<_>>(),
-            "revisionOps": self.revision_ops,
-        })
-    }
-
-    fn apply_state_json(&mut self, v: &Value) -> Result<(), String> {
-        self.format = v
-            .get("format")
-            .and_then(|x| x.as_str())
-            .unwrap_or("docx")
-            .to_owned();
-        self.blocks = v
-            .get("blocks")
-            .and_then(|x| x.as_array())
-            .cloned()
-            .unwrap_or_default();
-        if let Some(arr) = v.get("baseBlocks").and_then(|x| x.as_array()) {
-            self.base_blocks = arr.clone();
-            self.base_blocks_ready = true;
-        } else {
-            self.base_blocks = self.blocks.clone();
-            self.base_blocks_ready = true;
-        }
-        if let Some(s) = v.get("sourceDocumentXml").and_then(|x| x.as_str()) {
-            self.source_document_xml = s.to_owned();
-        }
-        self.numbering_catalog = v.get("numberingCatalog").cloned().filter(|x| !x.is_null());
-        self.paragraph_styles = v.get("paragraphStyles").cloned().filter(|x| !x.is_null());
-        self.character_styles = v.get("characterStyles").cloned().filter(|x| !x.is_null());
-        self.sections = v.get("sections").cloned().filter(|x| !x.is_null());
-        if v.get("baseSections").is_some() {
-            self.base_sections = v.get("baseSections").cloned().filter(|x| !x.is_null());
-        }
-        self.page = v.get("page").cloned().filter(|x| !x.is_null());
-        if v.get("basePage").is_some() {
-            self.base_page = v.get("basePage").cloned().filter(|x| !x.is_null());
-        }
-        self.even_and_odd_headers = v
-            .get("evenAndOddHeaders")
-            .and_then(|x| x.as_bool())
-            .unwrap_or(false);
-        self.comments = v.get("comments").and_then(|x| x.as_array()).cloned();
-        self.comments_touched = v
-            .get("commentsTouched")
-            .and_then(|x| x.as_bool())
-            .unwrap_or(false);
-        self.revision_ops = v
-            .get("revisionOps")
-            .and_then(|x| serde_json::from_value(x.clone()).ok())
-            .unwrap_or_default();
-        self.touched.clear();
-        if let Some(arr) = v.get("touched").and_then(|x| x.as_array()) {
-            for x in arr {
-                if let Some(i) = x.as_u64() {
-                    self.touched.insert(i as usize);
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
 impl EditHost for DocxHost {
-    fn capture(&self, _scopes: &[EditScope]) -> HostSnapshot {
-        HostSnapshot(serde_json::to_vec(&self.state_json()).unwrap_or_default())
+    /// Infallible: the snapshot shares the host's blocks by `Arc`, nothing is serialised.
+    fn capture(&self, _scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
+        let snap = self.snapshots.lock().capture(self, self.local_edit);
+        Ok(HostSnapshot::shared(snap))
     }
 
-    fn restore(&mut self, snap: &HostSnapshot) {
-        if snap.0.is_empty() {
-            return;
-        }
-        if let Ok(v) = serde_json::from_slice::<Value>(&snap.0) {
-            let _ = self.apply_state_json(&v);
-        }
+    fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
+        let unreadable = |why: &str| {
+            EditError::refused(
+                "restore_failed",
+                format!("document snapshot unreadable: {why}"),
+            )
+        };
+        let shared = snap
+            .shared_value()
+            .ok_or_else(|| unreadable("not a document snapshot"))?;
+        let snapshot = Arc::clone(shared)
+            .downcast::<super::snapshot::DocxSnapshot>()
+            .map_err(|_| unreadable("wrong snapshot type"))?;
+        self.restore_snapshot(&snapshot);
+        Ok(())
     }
 
     fn as_any(&mut self) -> &mut dyn Any {
@@ -684,4 +650,39 @@ pub fn make_run(text: &str, attrs: &Map<String, Value>) -> Value {
         }
     }
     Value::Object(run)
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+    use nitro_xml_opc::edit::{
+        ChangeKind, ChangeSet, EditHistory, EditSession, HistoryEntry, HistoryStep,
+    };
+
+    #[test]
+    fn catches_undo_of_an_unreadable_snapshot_succeeding_and_moving_history() {
+        // Catches: restore ignoring a snapshot that is not a document snapshot, so undo reports
+        // success and the step moves to redo while the document is unchanged.
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/docx/pages_10.docx");
+        let host = DocxHost::open(&std::fs::read(path).expect("fixture")).expect("open");
+        let blocks = host.blocks.len();
+        let wrong_type = HostSnapshot::shared(Arc::new(7_u32));
+        for corrupt in [HostSnapshot::bytes(Vec::new()), wrong_type] {
+            let mut session = EditSession::new(host.clone(), EditHistory::new());
+            session.history.push(HistoryStep {
+                label: "edit".into(),
+                structural: false,
+                entries: vec![HistoryEntry {
+                    before: corrupt,
+                    after: HostSnapshot::bytes(Vec::new()),
+                }],
+                change: ChangeSet::new(ChangeKind::Cells, "edit"),
+            });
+            let err = session.undo().expect_err("undo");
+            assert_eq!(err.kind(), "restore_failed");
+            assert!(session.can_undo() && !session.can_redo());
+            assert_eq!(session.host.blocks.len(), blocks);
+        }
+    }
 }

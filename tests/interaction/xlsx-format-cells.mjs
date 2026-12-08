@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: MIT
+/**
+ * xlsx Format Cells (#1059), Number, Alignment, Font and Fill tabs: Ctrl+1 opens the dialog on the active cell, a category with its options shows a
+ * live sample from the engine, OK sets the number format as ONE undo step and the painted text follows, the saved file
+ * carries the format code (and reopens showing it, with the dialog on the same category and decimals), a code Excel
+ * refuses is shown in the dialog and changes nothing, and Increase / Decrease Decimal step the format.
+ * Each other tab changes something (wrap, rotation, alignment; bold, strikethrough; fill pattern and colours), OK is ONE
+ * Undo and the cell paints it, the saved file carries it, a mixed selection shows indeterminate fields and only the
+ * fields the person changed are applied, and an engine refusal (font size 500) keeps the dialog and what was entered.
+ * Real keyboard and mouse against the xlsx demo (Chromium by default). Waits on state only: nothing here sleeps.
+ * Run: node tests/interaction/xlsx-format-cells.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
+ */
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { startServer } from './server.mjs';
+import { inEl, pollUntil, zipEntries } from './lib.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const TIMEOUT = 15_000;
+const CELL = 'O5';
+// The Alignment, Font and Fill checks use a cell the demo's conditional formats do not colour.
+const FC = 'M14';
+const FC2 = 'M15';
+const SAMPLE_TEXT = '0.1234';
+
+const step = (label, p) =>
+	p.catch((e) => {
+		throw new Error(`${label}: ${String(e.message || e).split('\n')[0]}`);
+	});
+
+const ready = (page) =>
+	page.waitForFunction(
+		() => {
+			const el = document.querySelector('nitro-xlsx');
+			return !!(el && el.shadowRoot && el.document && !el.document._eR && el.shadowRoot.querySelector('.xg-c'));
+		},
+		null,
+		{ timeout: 60_000, polling: 'raf' },
+	);
+
+const open = async (page, base) => {
+	await page.goto(`${base}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await ready(page);
+	await page.evaluate(() => {
+		window.__errors = [];
+		document.querySelector('nitro-xlsx').addEventListener('error', (e) => window.__errors.push({ code: e.detail && e.detail.code, message: e.detail && e.detail.message }));
+	});
+};
+
+const edit = (page, spec) => inEl(page, 'xlsx', (el, sr, s) => el.document.applyEdit(JSON.stringify(s)), spec);
+
+/** A number in the test cell, so the dialog's sample and the painted text have something to format. */
+const seed = async (page) => {
+	await edit(page, { command: 'setCellInput', sheet: 0, row: 4, col: 14, text: SAMPLE_TEXT });
+	await waitPainted(page, SAMPLE_TEXT);
+};
+
+/** Resolve once the cell paints `want` (sync predicate: Playwright does not await an async one). */
+/** Text in the Format Cells cell, so wrap, rotation and the rest have something to act on. */
+const seedF = async (page) => {
+	await edit(page, { command: 'setCellInput', sheet: 0, row: 13, col: 12, text: 'hello world long text' });
+	await waitPainted(page, 'hello world long text', FC);
+};
+
+const waitPainted = (page, want, ref = CELL) =>
+	step(`cell ${ref} paints ${want}`, page.waitForFunction(
+		([r, w]) => {
+			const c = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`);
+			return !!c && c.textContent.trim() === w;
+		},
+		[ref, want],
+		{ timeout: TIMEOUT, polling: 'raf' },
+	));
+
+const painted = (page, ref = CELL) =>
+	inEl(page, 'xlsx', (el, sr, r) => sr.querySelector(`[data-testid="cell-${r}"]`)?.textContent.trim() ?? null, ref);
+
+const selectCell = async (page, ref = CELL) => {
+	await page.getByTestId(`cell-${ref}`).click();
+	await pollUntil(page, async () => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? ''), null, (s) => s === ref, { timeout: TIMEOUT, label: `selection ${ref}` });
+	await page.waitForFunction(() => {
+		const el = document.querySelector('nitro-xlsx');
+		const a = document.activeElement;
+		return !!a && (a === el || el.contains(a) || (el._v && el._v.contains(a)));
+	}, null, { timeout: TIMEOUT, polling: 'raf' });
+};
+
+const dialog = (page) => page.getByTestId('format-cells-dialog');
+const openDialog = async (page) => {
+	await page.keyboard.press('Control+1');
+	await step('Format Cells opens', dialog(page).waitFor({ state: 'visible', timeout: TIMEOUT }));
+};
+const pickPercentage = async (page, decimals) => {
+	await page.getByTestId('fmt-category').selectOption({ label: 'Percentage' });
+	await page.getByTestId('fmt-decimals').fill(String(decimals));
+};
+const waitSample = (page, text) =>
+	step(`dialog sample ${text}`, page.getByTestId('fmt-sample').filter({ hasText: text }).waitFor({ timeout: TIMEOUT }));
+const press = async (page, name) => {
+	await page.getByTestId(`cells-shift-${name}`).click();
+};
+const waitClosed = (page) => step('dialog closes', dialog(page).waitFor({ state: 'detached', timeout: TIMEOUT }));
+
+const saved = async (page) => Buffer.from(await inEl(page, 'xlsx', async (el) => Array.from(await el.save())));
+const stylesOf = async (page) => zipEntries(await saved(page))['xl/styles.xml']().toString('utf8');
+const errors = (page) => page.evaluate(() => window.__errors.slice());
+
+
+/** Resolve once `test(cellElement)` holds (sync predicate: Playwright does not await an async one). */
+const waitCell = (page, label, test, ref = FC) =>
+	step(`cell ${ref}: ${label}`, page.waitForFunction(
+		([r, src, prelude]) => {
+			const c = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`);
+			return !!c && new Function('c', `${prelude};return (${src})(c)`)(c);
+		},
+		[ref, test.toString(), PRELUDE()],
+		{ timeout: TIMEOUT, polling: 'raf' },
+	));
+const WRAPS = (c) => !!c.querySelector('.xg-wrap');
+const ROTATED = (c) => c.querySelector('.xg-tx')?.style.transform === 'rotate(-45deg)';
+const STRUCK = (c) => /line-through/.test(c.querySelector('.xg-t')?.style.textDecoration || '');
+const BOLD = (c) => /bold/.test(c.querySelector('.xg-t')?.style.font || '');
+const YELLOW = (c) => c.style.backgroundColor === 'rgb(255, 255, 0)';
+const GREEN = (c) => c.style.backgroundColor === 'rgb(0, 176, 80)';
+const PLAIN = (c) => !WRAPS(c) && !ROTATED(c) && !STRUCK(c) && !BOLD(c) && !c.style.backgroundColor;
+const PRELUDE = () => [WRAPS, ROTATED, STRUCK, BOLD, YELLOW, GREEN, PLAIN].map((f) => `const ${f.name}=${f}`).join(';');
+const tab = (page, name) => page.getByTestId(`fmt-tab-${name}`).click();
+/** The same change on three tabs: wrap + 45 degrees + centre, bold + strikethrough, a thin crosshatch in blue on yellow. */
+const changeThreeTabs = async (page) => {
+	await tab(page, 'alignment');
+	await page.getByTestId('fmt-wrap').check();
+	await page.getByTestId('fmt-rotation').fill('45');
+	await page.getByTestId('fmt-halign').selectOption({ label: 'Center' });
+	await tab(page, 'font');
+	await page.getByTestId('fmt-font-style').selectOption({ label: 'Bold' });
+	await page.getByTestId('fmt-strike').check();
+	await tab(page, 'fill');
+	await page.getByTestId('fmt-pattern').selectOption({ label: 'Thin Horizontal Crosshatch' });
+	await page.getByTestId('fmt-fill-bg-FFFF00').click();
+	await page.getByTestId('fmt-pattern-color-0070C0').click();
+};
+
+const CHECKS = [
+	{
+		id: 'xlsx.format-cells-percentage-one-decimal-undo-and-reopen',
+		// Catches: Ctrl+1 doing nothing, a dialog whose sample is not the engine's, OK not changing the painted text,
+		// an apply that needs more than one Undo, a code that is not in the saved file, or a reopened file whose dialog
+		// does not come back on the same category and decimals.
+		fn: async (page, server) => {
+			await seed(page);
+			await selectCell(page);
+			await openDialog(page);
+			await waitSample(page, SAMPLE_TEXT);
+			await pickPercentage(page, 1);
+			await waitSample(page, '12.3%');
+			await press(page, 'ok');
+			await waitClosed(page);
+			await waitPainted(page, '12.3%');
+			if (!(await stylesOf(page)).includes('formatCode="0.0%"')) return 'the saved styles.xml has no 0.0% format';
+			await page.keyboard.press('Control+z');
+			await waitPainted(page, SAMPLE_TEXT);
+			await page.keyboard.press('Control+y');
+			await waitPainted(page, '12.3%');
+			const bytes = await saved(page);
+			const again = await page.context().newPage();
+			await again.goto(`${server.url}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+			await ready(again);
+			await again.locator('input[type=file]').setInputFiles({ name: 'formatted.xlsx', mimeType: 'application/octet-stream', buffer: bytes });
+			await waitPainted(again, '12.3%');
+			await selectCell(again);
+			await openDialog(again);
+			const category = await again.getByTestId('fmt-category').evaluate((s) => s.options[s.selectedIndex].textContent);
+			const decimals = await again.getByTestId('fmt-decimals').inputValue();
+			if (category !== 'Percentage' || decimals !== '1') return `reopened dialog shows ${category} with ${decimals} decimals`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.format-cells-cancel-is-the-negative-control',
+		// Catches: the key check above passing because the cell paints the percentage anyway (a vacuous wait), or Cancel
+		// still applying the format. Same steps as the key check up to the button, then Cancel: nothing may change.
+		fn: async (page) => {
+			await seed(page);
+			await selectCell(page);
+			await openDialog(page);
+			await pickPercentage(page, 1);
+			await waitSample(page, '12.3%');
+			await press(page, 'cancel');
+			await waitClosed(page);
+			const stays = await page.waitForFunction(
+				(r) => document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`)?.textContent.trim() === '0.1234',
+				CELL,
+				{ timeout: TIMEOUT, polling: 'raf' },
+			).then(() => true);
+			if (!stays || (await painted(page)) === '12.3%') return 'Cancel changed the cell';
+			if ((await stylesOf(page)).includes('formatCode="0.0%"')) return 'Cancel put the format in the saved file';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.format-cells-refused-code-shows-excels-message-and-changes-nothing',
+		// Catches: an invalid custom code stored (Excel then reports the file damaged), refused silently, or refused
+		// with the dialog gone so the person cannot correct it.
+		fn: async (page) => {
+			await seed(page);
+			await selectCell(page);
+			await openDialog(page);
+			await page.getByTestId('fmt-category').selectOption({ label: 'Custom' });
+			await page.getByTestId('fmt-custom').fill('0 "K');
+			await step('live error', page.getByTestId('fmt-error').filter({ hasText: 'quote is not closed' }).waitFor({ timeout: TIMEOUT }));
+			await press(page, 'ok');
+			// The dialog is back, with the message and the typed code.
+			await step('dialog stays', page.getByTestId('fmt-error').filter({ hasText: 'quote is not closed' }).waitFor({ timeout: TIMEOUT }));
+			if ((await page.getByTestId('fmt-custom').inputValue()) !== '0 "K') return 'the typed code was lost';
+			await page.getByTestId('fmt-custom').fill('0.0,"K"');
+			await waitSample(page, '0.0K');
+			await press(page, 'ok');
+			await waitClosed(page);
+			await waitPainted(page, '0.0K');
+			const errs = await errors(page);
+			return errs.length ? `the viewer reported ${JSON.stringify(errs)}` : null;
+		},
+	},
+	{
+		id: 'xlsx.format-cells-typed-letter-is-escaped-not-refused',
+		// Catches: a code Excel accepts (`0 K` in the Custom box becomes `0 \K`) refused, or applied unescaped so the
+		// saved file holds a code Excel reads differently.
+		fn: async (page) => {
+			await seed(page);
+			await selectCell(page);
+			await openDialog(page);
+			await page.getByTestId('fmt-category').selectOption({ label: 'Custom' });
+			await page.getByTestId('fmt-custom').fill('0 K');
+			await waitSample(page, '0 K');
+			await press(page, 'ok');
+			await waitClosed(page);
+			await waitPainted(page, '0 K');
+			if (!(await stylesOf(page)).includes('formatCode="0 \\K"')) return 'the saved code is not the escaped form';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.format-cells-tabs-apply-as-one-undo-and-paint',
+		// Catches: an Alignment, Font or Fill choice that the dialog shows but the cell never paints, an OK that is
+		// more than one Undo (a second Ctrl+Z needed), or a property (rotation, pattern, strikethrough, wrap) missing
+		// from the saved styles.xml.
+		fn: async (page) => {
+			await seedF(page);
+			await selectCell(page, FC);
+			await openDialog(page);
+			await changeThreeTabs(page);
+			await press(page, 'ok');
+			await waitClosed(page);
+			await waitCell(page, 'wraps', WRAPS);
+			await waitCell(page, 'rotated 45 degrees', ROTATED);
+			await waitCell(page, 'struck through', STRUCK);
+			await waitCell(page, 'bold', BOLD);
+			await waitCell(page, 'filled', YELLOW);
+			const styles = await stylesOf(page);
+			for (const want of ['patternType="lightGrid"', '<strike/>', 'textRotation="45"', 'wrapText="1"', 'horizontal="center"', '<b/>']) {
+				if (!styles.includes(want)) return `the saved styles.xml has no ${want}`;
+			}
+			await page.keyboard.press('Control+z');
+			await waitCell(page, 'back to plain after ONE undo', PLAIN);
+			await page.keyboard.press('Control+y');
+			await waitCell(page, 'redo paints it again', STRUCK);
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.format-cells-tabs-cancel-is-the-negative-control',
+		// Catches: the key check above passing because the cell is painted that way anyway, or Cancel applying a tab.
+		fn: async (page) => {
+			await seedF(page);
+			await selectCell(page, FC);
+			await openDialog(page);
+			await changeThreeTabs(page);
+			await press(page, 'cancel');
+			await waitClosed(page);
+			await waitCell(page, 'unchanged', PLAIN);
+			if ((await stylesOf(page)).includes('lightGrid')) return 'Cancel put the pattern in the saved file';
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.format-cells-mixed-selection-shows-indeterminate-and-applies-only-changes',
+		// Catches: a mixed selection showing the active cell's values (OK then overwrites the other cells), or a field
+		// the person never touched being applied (M14 losing its green fill, M15 gaining bold).
+		fn: async (page) => {
+			await seedF(page);
+			await edit(page, { command: 'setCellInput', sheet: 0, row: 14, col: 12, text: 'second' });
+			await edit(page, { command: 'applyStyle', sheet: 0, range: FC, patch: { font: { bold: true }, fill: { type: 'pattern', pattern: 'solid', fgColor: { rgb: 'FF00B050' } } } });
+			await waitCell(page, 'M14 green', GREEN);
+			await page.getByTestId(`cell-${FC}`).click();
+			await page.keyboard.press('Shift+ArrowDown');
+			await pollUntil(page, async () => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? ''), null, (s) => s === `${FC}:${FC2}`, { timeout: TIMEOUT, label: 'selection M14:M15' });
+			await openDialog(page);
+			await tab(page, 'font');
+			if ((await page.getByTestId('fmt-font-style').evaluate((s) => s.selectedIndex)) !== -1) return 'Font style does not show mixed bold as no selection';
+			await tab(page, 'fill');
+			if ((await page.getByTestId('fmt-pattern').inputValue()) !== '-1') return 'Pattern Style does not show a mixed fill as blank';
+			await tab(page, 'alignment');
+			if (await page.getByTestId('fmt-wrap').evaluate((c) => c.indeterminate || c.checked)) return 'Wrap text is not plainly off for two unwrapped cells';
+			await tab(page, 'font');
+			await page.getByTestId('fmt-font-size').fill('20');
+			await press(page, 'ok');
+			await waitClosed(page);
+			await waitCell(page, 'M15 at 20 pt', (c) => /26\.67px/.test(c.querySelector('.xg-t')?.style.font || ''), FC2);
+			await waitCell(page, 'M14 keeps its fill', GREEN);
+			await waitCell(page, 'M14 keeps bold', BOLD);
+			await waitCell(page, 'M15 is not bold', (c) => !BOLD(c) && !c.style.backgroundColor, FC2);
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.format-cells-refusal-keeps-dialog-and-entries',
+		// Catches: a value Excel cannot store (font size 500) accepted, or refused with the dialog gone so the choices
+		// made on the other tabs are lost.
+		fn: async (page) => {
+			await seedF(page);
+			await selectCell(page, FC);
+			await openDialog(page);
+			await tab(page, 'alignment');
+			await page.getByTestId('fmt-wrap').check();
+			await tab(page, 'font');
+			await page.getByTestId('fmt-font-size').fill('500');
+			await press(page, 'ok');
+			await step('refusal shown', page.getByTestId('fmt-error').filter({ hasText: 'font.size must be from 1 to 409' }).waitFor({ timeout: TIMEOUT }));
+			await tab(page, 'alignment');
+			if (!(await page.getByTestId('fmt-wrap').isChecked())) return 'the Wrap text choice was lost';
+			await tab(page, 'font');
+			await page.getByTestId('fmt-font-size').fill('12');
+			await press(page, 'ok');
+			await waitClosed(page);
+			await waitCell(page, 'wraps', WRAPS);
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.increase-decrease-decimal-step-the-format',
+		// Catches: the buttons doing nothing, stepping the wrong way, or changing the value instead of its display.
+		fn: async (page) => {
+			await seed(page);
+			await selectCell(page);
+			await page.getByTestId('ribbon-command-home.decimal-increase').locator('visible=true').click();
+			await waitPainted(page, '0.12340');
+			await page.getByTestId('ribbon-command-home.decimal-decrease').locator('visible=true').click();
+			await waitPainted(page, '0.1234');
+			await page.getByTestId('ribbon-command-home.decimal-decrease').locator('visible=true').click();
+			await waitPainted(page, '0.123');
+			return null;
+		},
+	},
+];
+
+export async function runXlsxFormatCellsChecks(browserNames) {
+	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
+	const server = await startServer();
+	const rows = [];
+	try {
+		for (const name of browserNames) {
+			const browser = await pw[name].launch();
+			try {
+				for (const c of CHECKS.filter((k) => !process.env.ONLY || k.id.includes(process.env.ONLY))) {
+					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+					const page = await context.newPage();
+					let msg;
+					try {
+						await open(page, server.url);
+						msg = await c.fn(page, server);
+					} catch (e) {
+						msg = `error: ${String(e.message || e).split('\n')[0]}`;
+					}
+					rows.push({ case: `${c.id}@${name}`, ok: !msg, detail: msg || '' });
+					await context.close();
+				}
+			} finally {
+				await browser.close();
+			}
+		}
+	} finally {
+		server.close();
+	}
+	const bad = rows.filter((r) => !r.ok);
+	const summary = `xlsx format cells: ${rows.length - bad.length}/${rows.length} ok` + bad.map((r) => `\n  FAIL ${r.case}: ${r.detail}`).join('');
+	return { ok: bad.length === 0, rows, summary };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+	const res = await runXlsxFormatCellsChecks((process.env.SELECTION_BROWSERS || 'chromium').split(','));
+	console.log(res.summary);
+	process.exit(res.ok ? 0 : 1);
+}

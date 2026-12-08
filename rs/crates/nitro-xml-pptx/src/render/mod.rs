@@ -6,6 +6,8 @@ mod chart;
 mod chart3d;
 mod chart_user_shapes;
 mod chart_vm;
+#[cfg(test)]
+mod chart_vm_axis_format_tests;
 mod comments;
 mod compound_line;
 mod connector;
@@ -175,6 +177,7 @@ pub fn paint_slide_frame<I: StringIntern>(
     outlines.clear_pending();
     layout_reads.clear_pending();
     let mut view_ir = ViewIrCollector::default();
+    let slide_count = pres.slide_count();
     let records = {
         let slide = pres.slide(viewport.slide_index)?;
         let scheme = slide.scheme_colors.clone();
@@ -196,6 +199,7 @@ pub fn paint_slide_frame<I: StringIntern>(
             slide_autofit,
         );
         ctx.view_margin = viewport.margin;
+        ctx.slide_count = slide_count;
         stage::paint_slide_stage(
             &mut ctx,
             slide,
@@ -252,6 +256,8 @@ mod tests {
             id: "pic-1".to_owned(),
             shape_id: None,
             name: None,
+            alt_text: None,
+            alt_decorative: false,
             placeholder_type: None,
             placeholder_sz: None,
             x: 1.0,

@@ -9,7 +9,10 @@ use crate::xml_util::{first_w, get_w};
 /// `w:docDefaults/w:rPrDefault/w:rPr/w:lang/@w:val` of `word/styles.xml`, when present.
 pub fn default_proofing_language(bytes: &[u8]) -> Option<String> {
     let mut pkg = Package::open(bytes).ok()?;
-    let xml = pkg.take_text("word/styles.xml").ok()??;
+    let xml = nitro_xml_opc::opc::repair::ok_or_note(
+        "word/styles.xml",
+        pkg.take_text("word/styles.xml"),
+    )?;
     default_language_from_styles(&xml)
 }
 

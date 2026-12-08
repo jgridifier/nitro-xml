@@ -43,6 +43,11 @@ impl<'a, I: StringIntern> Dom<'a, I> {
         id
     }
 
+    /// Put `new` where `old` is (`new == 0` removes it) and free the node ids `old..end`.
+    pub fn replace_child(&mut self, old: u32, new: u32, end: u32) {
+        self.buf.replace_child(old, new, end);
+    }
+
     pub fn attr(&mut self, id: u32, key: &str, val: &str) {
         let k = self.intern.intern(key);
         let v = self.intern.intern(val);

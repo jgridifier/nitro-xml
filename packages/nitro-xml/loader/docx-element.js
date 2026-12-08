@@ -18,6 +18,7 @@ export class NitroDocxElement extends ShellViewerElement {
   }
   set trackChanges(v) {
     this._tc = !!v;
+    this._tcHost = 1;
     this._tk();
   }
   get reviewAuthor() {

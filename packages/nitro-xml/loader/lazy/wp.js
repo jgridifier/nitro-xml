@@ -67,6 +67,19 @@ export function patch(WorkerDocument) {
   // after soft-share. Installed before take-frame so `er` cannot race the wrap.
   const origOnMessage = WorkerDocument.prototype._onMessage;
   WorkerDocument.prototype._onMessage = function (msg) {
+    if (msg && msg.type === "calc") {
+      // A commit is waiting on the calculation engine: "Calculating (n%)" in the status bar.
+      // The status bar is in the ribbon around the viewer element, not inside the element's own shadow root.
+      const viewer = this._root && this._root.getRootNode && this._root.getRootNode().host;
+      const span = viewer && viewer.getRootNode().querySelector("[data-calc]");
+      if (span) {
+        span.hidden = msg.p < 0;
+        span.textContent = msg.p < 0 ? "" : `Calculating (${msg.p}%)`;
+      }
+      // Edits taken during the build were just calculated: paint the values that depend on them.
+      if (msg.r) void this.tick().catch((error) => this.onError?.(error));
+      return;
+    }
     if (msg && msg.type === "er") {
       if (this._eR) {
         this._eR();
@@ -78,6 +91,12 @@ export function patch(WorkerDocument) {
           );
       }
       return;
+    }
+    // Frames carry the strings the host has not seen (from `sb`): merge them into the table it keeps.
+    if (msg && msg.sb !== undefined && msg.strings) {
+      const all = msg.sb ? this._strTable || (this._strTable = []) : (this._strTable = []);
+      for (let i = 0; i < msg.strings.length; i++) all[msg.sb + i] = msg.strings[i];
+      msg.strings = all;
     }
     return origOnMessage.call(this, msg);
   };

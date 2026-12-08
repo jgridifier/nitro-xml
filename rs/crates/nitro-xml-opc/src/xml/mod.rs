@@ -10,11 +10,16 @@ mod decode;
 mod error;
 mod namespaces;
 mod parse;
+mod recover;
 mod tree;
 
 pub use error::XmlError;
 pub use namespaces::ns;
 pub use parse::{
     parse_xml_bytes, parse_xml_str, parse_xml_str_with_options, ParseOptions, MAX_XML_DEPTH,
+};
+pub use recover::{
+    damage, damage_of, recover_prefix, rewrite, scan, Damage, EnumRule, Recovered, Rewrite, Scan,
+    REL_NS,
 };
 pub use tree::{Attr, Document, Element, Node};

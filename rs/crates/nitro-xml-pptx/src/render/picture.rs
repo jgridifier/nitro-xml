@@ -123,7 +123,9 @@ fn paint_image<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement,
     }
 
     let img = create_child(ctx, id, "img");
-    set_attr(ctx, img, "alt", el.name.as_deref().unwrap_or(""));
+    // The wrapper carries the picture's accessible name (alt text or shape name) or hides it as decorative;
+    // the bitmap inside would only repeat it.
+    set_attr(ctx, img, "alt", "");
     set_style(ctx, img, "width", "100%");
     set_style(ctx, img, "height", "100%");
     set_style(ctx, img, "display", "block");

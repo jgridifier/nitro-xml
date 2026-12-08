@@ -246,6 +246,19 @@
         if (el.document) await paint();
         await waitFrames(1);
       }
+      // The upstream oracle never paints PivotTables (Nitro draws Excel's pivot style, gated by
+      // rs/crates/nitro-xml-xlsx/tests/pivot_look.rs and tests/interaction/xlsx-pivot.mjs), so the
+      // pixel gate compares them as plain cached cells: see parity/visual/README.md.
+      // Sent after the first real resize and paint: a repaint before it would consume the pending
+      // topLeftCell re-reveal at the pre-layout stage size and scroll the sheet differently.
+      await el.shellAction('xlsx-pivots', 'hide');
+      // The op repaints the document; wait on state (no pivot overlay left in the grid) before capture;
+      // a pivot still painted shows up as a pixel diff.
+      if (el.document) await paint();
+      for (let i = 0; i < 60 && shadow?.querySelector('.xg-pv'); i++) {
+        if (el.document) await paint();
+        await waitFrames(1);
+      }
       hideShellChrome(shadow);
       injectMacroToast(shadow, fixture);
       await waitFrames(3);

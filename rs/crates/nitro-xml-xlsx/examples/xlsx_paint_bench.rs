@@ -38,6 +38,7 @@ fn main() {
         zoom_pct: None,
         gridlines: None,
         headings: None,
+        hide_pivots: false,
     };
 
     for _ in 0..8 {

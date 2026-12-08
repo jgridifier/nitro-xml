@@ -247,7 +247,7 @@ getHighlights(){return(this._hl||[]).map(h=>({...h}))}
 async _ao() {
 await this._boundShell;
 if (this._d && this._ch) this._d._chromeEl = this._ch;
-await this.shellAction("ui");
+await this.shellAction("ui", this._frameChrome || this.mode == "embedded" ? "f" : "");
 const z=this.getAttribute("zoom");if(z)await this.shellAction("zoom-set",z);
 await this._em();
 await (await import("./lazy/ha.js")).attach(this);
@@ -284,25 +284,14 @@ return (await import("./lazy/download.js")).download(this, name);
 async shellAction(op, arg = "") {
 if (!this._d) return null;
 const r = await this._d.shellAction(op, arg);
-if (this._ch && r.h != null) this._ch.innerHTML = r.h;
-if (r.save && !this._readonly && this._d?.save) {
-const bytes = await this.save();
-this.dispatchEvent(new CustomEvent("nitro-save", { detail: bytes, bubbles: !0 }));
-await this._downloadBytes(bytes);
-}
-if (r.c != null) {
-navigator.clipboard && navigator.clipboard.writeText && navigator.clipboard.writeText(r.c);
-this.dispatchEvent(new CustomEvent("nitro-copy", { detail: r.c, bubbles: !0 }));
-}
-if (r.p) {
-(await import("./lazy/hyperlink.js")).emit(this, r.p);
-}
+r.h!=null&&this._ch&&(await import("./lazy/chrome-patch.js")).applyChromePatch(this._ch,{h:r.h});
+if (r.save || r.c != null || r.p) await (await import("./lazy/shell-result.js")).settle(this, r);
 r.ui&&r.ui.find&&!op.indexOf("find")&&this.dispatchEvent(new CustomEvent("nitro-find",{detail:r.ui.find,bubbles:!0}));
 this._tick();
 return r;
 }
 }
-for(const n of"setHighlights addHighlights removeHighlight clearHighlights revealHighlight registerCommand registerContextItem registerPane openPane closePane configureCommands executeCommand queryCommandState".split(" "))ShellViewerElement.prototype[n]=function(...a){return import("./lazy/ext.js").then(m=>m[n](this,...a))};
+for(const n of"setHighlights addHighlights removeHighlight clearHighlights revealHighlight registerCommand registerContextItem registerPane openPane closePane configureCommands executeCommand queryCommandState print exportPdf whenPrintReady".split(" "))ShellViewerElement.prototype[n]=function(...a){return import("./lazy/ext.js").then(m=>m[n](this,...a))};
 ShellViewerElement.prototype.extensionApiVersion=1;
 export function defineNitroXml() {
 defineTag("nitro-xml", NitroXmlElement);

@@ -5,6 +5,7 @@
 pub mod find;
 pub mod host;
 pub mod painter;
+pub mod paste;
 pub mod picture;
 pub mod shapes;
 pub mod slides;
@@ -13,6 +14,7 @@ pub mod text;
 
 pub use host::PptxHost;
 pub use painter::register_painter_commands;
+pub use paste::register_paste_commands;
 pub use shapes::register_shape_commands;
 pub use slides::{register_notes_command, register_slide_commands};
 pub use table::register_table_commands;
@@ -114,13 +116,13 @@ pub fn undo_parity_checkpoints(bytes: &[u8], script_json: &str) -> Result<Vec<Va
 
     while session.can_undo() {
         let label = session.undo_label().unwrap_or("undo").to_owned();
-        session.undo();
+        session.undo()?;
         push("undo", &label, &session);
     }
 
     while session.can_redo() {
         let label = session.redo_label().unwrap_or("redo").to_owned();
-        session.redo();
+        session.redo()?;
         push("redo", &label, &session);
     }
 

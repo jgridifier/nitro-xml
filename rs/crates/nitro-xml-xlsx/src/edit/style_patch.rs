@@ -84,10 +84,6 @@ pub fn style_patch_from_value(v: &Value) -> Result<StylePatch, String> {
     Ok(patch)
 }
 
-fn compact_map(value: Map<String, Value>) -> Map<String, Value> {
-    value.into_iter().filter(|(_, v)| !v.is_null()).collect()
-}
-
 fn merge_font(base: &Font, patch: &Map<String, Value>) -> Font {
     let mut next = base.clone();
     for (key, entry) in patch {
@@ -240,12 +236,12 @@ fn merge_border(base: &Border, patch: &Map<String, Value>) -> Border {
 /// A new style: `base` with `patch` applied. A key patched to JSON `null` is cleared.
 pub fn patch_style(base: &CellStyle, patch: &StylePatch) -> CellStyle {
     let font = match &patch.font {
-        Some(p) => merge_font(&base.font, &compact_map(p.clone())),
+        Some(p) => merge_font(&base.font, p),
         None => base.font.clone(),
     };
     let fill = patch.fill.clone().unwrap_or_else(|| base.fill.clone());
     let border = match &patch.border {
-        Some(p) => merge_border(&base.border, &compact_map(p.clone())),
+        Some(p) => merge_border(&base.border, p),
         None => base.border.clone(),
     };
     let num_fmt = patch
@@ -253,11 +249,11 @@ pub fn patch_style(base: &CellStyle, patch: &StylePatch) -> CellStyle {
         .clone()
         .unwrap_or_else(|| base.num_fmt.clone());
     let alignment = match &patch.alignment {
-        Some(p) => merge_alignment(base.alignment.as_ref(), &compact_map(p.clone())),
+        Some(p) => merge_alignment(base.alignment.as_ref(), p),
         None => base.alignment.clone(),
     };
     let protection = match &patch.protection {
-        Some(p) => merge_protection(base.protection.as_ref(), &compact_map(p.clone())),
+        Some(p) => merge_protection(base.protection.as_ref(), p),
         None => base.protection.clone(),
     };
     let cell_style_name = match &patch.cell_style_name {

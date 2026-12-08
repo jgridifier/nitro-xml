@@ -102,7 +102,7 @@ fn next_sheet_name(host: &XlsxHost, base: &str) -> String {
     }
 }
 
-fn empty_worksheet(name: String, sheet_id: u32) -> ActiveWorksheet {
+pub(crate) fn empty_worksheet(name: String, sheet_id: u32) -> ActiveWorksheet {
     ActiveWorksheet {
         name,
         sheet_id,
@@ -126,6 +126,7 @@ fn empty_worksheet(name: String, sheet_id: u32) -> ActiveWorksheet {
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
         auto_filter: None,
+        pivot_tables: Vec::new(),
         dimension: None,
     }
 }

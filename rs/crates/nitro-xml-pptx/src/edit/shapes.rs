@@ -152,10 +152,58 @@ pub struct TextSegmentSnap {
     pub is_paragraph_break: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_line_break: bool,
+    /// Where this segment's run formatting lives in the package as first opened: the slide part's
+    /// `a:p` index and the index of the content run (`a:r`, `a:fld`, `a:br`) inside it. Paste
+    /// sets it so a run split across paragraphs keeps its own `a:rPr`; `None` means "the run at
+    /// the same position" (the save-time default). Omitted when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src: Option<(usize, usize)>,
+    /// The run is an `a:fld` with cached text; the value is the field's ordinal among the
+    /// `a:fld` elements of the text body, so the writer finds its element again. The viewer paints
+    /// the live value, not the cached `text`, so the flat text counts the field as one code point
+    /// (`FIELD_CHAR`) and a caret never lands inside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<u32>,
+}
+
+/// A field's one code point in a shape's flat text (the object replacement character).
+pub const FIELD_CHAR: char = '\u{fffc}';
+/// A soft line break (`a:br`) in a shape's flat text.
+pub const LINE_BREAK_CHAR: char = '\u{b}';
+
+/// A shape's flat text from its segments: paragraphs joined by `\n`, an `a:br` one `U+000B`, a
+/// field one `FIELD_CHAR`. The loader's caret DOM counts code points the same way.
+pub fn flat_text_of(segments: &[TextSegmentSnap]) -> String {
+    segments
+        .iter()
+        .map(|s| {
+            if s.is_line_break {
+                LINE_BREAK_CHAR.to_string()
+            } else if s.field.is_some() {
+                FIELD_CHAR.to_string()
+            } else {
+                s.text.clone()
+            }
+        })
+        .collect()
+}
+
+/// The text a shape holds as stored: like `flat_text_of`, a field showing its cached text.
+pub fn stored_text_of(segments: &[TextSegmentSnap]) -> String {
+    segments
+        .iter()
+        .map(|s| {
+            if s.is_line_break {
+                LINE_BREAK_CHAR.to_string()
+            } else {
+                s.text.clone()
+            }
+        })
+        .collect()
 }
 
 impl TextSegmentSnap {
-    fn from_style(text: impl Into<String>, style: Option<&TextStyleSnap>) -> Self {
+    pub(super) fn from_style(text: impl Into<String>, style: Option<&TextStyleSnap>) -> Self {
         let style = style.cloned().unwrap_or_default();
         Self {
             text: text.into(),
@@ -200,9 +248,11 @@ pub fn remap_text_to_segments(
         return vec![TextSegmentSnap::from_style(new_text, element_style)];
     }
 
+    // A paragraph separator is a `\n` segment that is not an `a:br`; a soft line break is
+    // `U+000B` in the new text.
     let mut original_paras: Vec<Vec<&TextSegmentSnap>> = vec![Vec::new()];
     for seg in original {
-        if seg.text == "\n" {
+        if seg.text == "\n" && !seg.is_line_break {
             original_paras.push(Vec::new());
         } else {
             original_paras.last_mut().expect("para").push(seg);
@@ -234,12 +284,163 @@ pub fn remap_text_to_segments(
             });
         }
         let orig = original_paras.get(pi).map(Vec::as_slice).unwrap_or(&[]);
-        output.extend(remap_paragraph(para, orig, element_style));
+        if orig.iter().any(|s| s.field.is_some()) {
+            output.extend(remap_fields(para, orig, element_style));
+        } else {
+            output.extend(remap_lines(para, orig, element_style));
+        }
     }
     if output.is_empty() {
         output.push(TextSegmentSnap::from_style("", element_style));
     }
     output
+}
+
+/// One paragraph holding fields. `para_new` is the paragraph's flat text after one contiguous
+/// edit (a field is `FIELD_CHAR`), so the common prefix and suffix with the old flat text show
+/// which fields the edit left alone: those keep their segment, and so their `a:fld`; a field
+/// inside the replaced range is gone. The text between two kept fields goes through the ordinary
+/// remap, so typing next to a field lands before or after it, never in its cached text.
+fn remap_fields(
+    para_new: &str,
+    orig: &[&TextSegmentSnap],
+    element_style: Option<&TextStyleSnap>,
+) -> Vec<TextSegmentSnap> {
+    let old: Vec<char> = flat_text_of(&orig.iter().copied().cloned().collect::<Vec<_>>())
+        .chars()
+        .collect();
+    let new: Vec<char> = para_new.chars().collect();
+    let max_common = old.len().min(new.len());
+    let prefix = (0..max_common).take_while(|&i| old[i] == new[i]).count();
+    let suffix = (0..max_common - prefix)
+        .take_while(|&i| old[old.len() - 1 - i] == new[new.len() - 1 - i])
+        .count();
+    // Where each kept field sits in the new text.
+    let moved = |at: usize| -> Option<usize> {
+        if at < prefix {
+            Some(at)
+        } else if at >= old.len() - suffix {
+            Some(at + new.len() - old.len())
+        } else {
+            None
+        }
+    };
+    let mut chunks: Vec<Vec<&TextSegmentSnap>> = vec![Vec::new()];
+    let mut kept: Vec<(usize, &TextSegmentSnap)> = Vec::new();
+    let mut at = 0usize;
+    for seg in orig {
+        let width = if seg.is_line_break || seg.field.is_some() {
+            1
+        } else {
+            seg.text.chars().count()
+        };
+        match (seg.field, moved(at)) {
+            (Some(_), Some(to)) => {
+                kept.push((to, seg));
+                chunks.push(Vec::new());
+            }
+            (Some(_), None) => {}
+            _ => chunks.last_mut().expect("chunk").push(seg),
+        }
+        at += width;
+    }
+    let mut out: Vec<TextSegmentSnap> = Vec::new();
+    let take = |out: &mut Vec<TextSegmentSnap>,
+                from: usize,
+                to: usize,
+                chunk: &[&TextSegmentSnap],
+                near: &TextSegmentSnap| {
+        let text: String = new[from..to].iter().collect();
+        if text.is_empty() {
+            return;
+        }
+        let template = [near];
+        let src: &[&TextSegmentSnap] = if chunk.is_empty() { &template } else { chunk };
+        let mut part = remap_lines(&text, src, element_style);
+        if !out.is_empty() {
+            if let Some(first) = part.first_mut() {
+                first.align = None;
+                first.indent_left_emu = None;
+                first.line_spacing_pct = None;
+                first.bullet_info = None;
+            }
+        }
+        out.extend(part);
+    };
+    let mut from = 0usize;
+    for (n, (to, field)) in kept.iter().enumerate() {
+        take(&mut out, from, *to, &chunks[n], field);
+        let mut kept_field = (*field).clone();
+        if !out.is_empty() {
+            kept_field.align = None;
+            kept_field.indent_left_emu = None;
+            kept_field.line_spacing_pct = None;
+            kept_field.bullet_info = None;
+        }
+        out.push(kept_field);
+        from = to + 1;
+    }
+    let near = kept.last().map_or(orig[0], |k| k.1);
+    take(&mut out, from, new.len(), &chunks[kept.len()], near);
+    if out.is_empty() {
+        return remap_paragraph("", orig, element_style);
+    }
+    let attrs = |s: &TextSegmentSnap| {
+        s.align.is_some()
+            || s.indent_left_emu.is_some()
+            || s.line_spacing_pct.is_some()
+            || s.bullet_info.is_some()
+    };
+    if !attrs(&out[0]) && attrs(orig[0]) {
+        out[0].align = orig[0].align.clone();
+        out[0].indent_left_emu = orig[0].indent_left_emu;
+        out[0].line_spacing_pct = orig[0].line_spacing_pct;
+        out[0].bullet_info = orig[0].bullet_info.clone();
+    }
+    out
+}
+
+/// One paragraph: its lines (split at `U+000B`) map onto the original lines when the counts agree,
+/// so text typed after an `a:br` stays on its own side of it; the break segments are kept.
+fn remap_lines(
+    para_new: &str,
+    orig: &[&TextSegmentSnap],
+    element_style: Option<&TextStyleSnap>,
+) -> Vec<TextSegmentSnap> {
+    let lines: Vec<&str> = para_new.split('\u{b}').collect();
+    let mut orig_lines: Vec<Vec<&TextSegmentSnap>> = vec![Vec::new()];
+    let mut breaks: Vec<&TextSegmentSnap> = Vec::new();
+    for seg in orig {
+        if seg.is_line_break {
+            orig_lines.push(Vec::new());
+            breaks.push(seg);
+        } else {
+            orig_lines.last_mut().expect("line").push(seg);
+        }
+    }
+    if lines.len() == 1 && breaks.is_empty() {
+        return remap_paragraph(para_new, orig, element_style);
+    }
+    let flat: Vec<&TextSegmentSnap> = orig.iter().copied().filter(|s| !s.is_line_break).collect();
+    let same = lines.len() == orig_lines.len();
+    let mut out = Vec::new();
+    for (li, line) in lines.iter().enumerate() {
+        if li > 0 {
+            let src = breaks.get(li - 1).copied().or(flat.first().copied());
+            let mut br = src.cloned().unwrap_or_default();
+            br.text = "\n".to_owned();
+            br.is_line_break = true;
+            br.is_paragraph_break = false;
+            out.push(br);
+        }
+        let seg_src = if same {
+            orig_lines[li].as_slice()
+        } else {
+            flat.as_slice()
+        };
+        out.extend(remap_paragraph(line, seg_src, element_style));
+    }
+    out
 }
 
 fn remap_paragraph(
@@ -269,6 +470,7 @@ fn remap_paragraph(
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
             line_spacing_pct: first.line_spacing_pct,
+            src: first.src,
             ..TextSegmentSnap::default()
         }];
     }
@@ -292,6 +494,7 @@ fn remap_paragraph(
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
             line_spacing_pct: first.line_spacing_pct,
+            src: first.src,
             ..TextSegmentSnap::default()
         }];
     }
@@ -345,6 +548,7 @@ fn remap_paragraph(
                 } else {
                     None
                 },
+                src: orig_seg.src,
                 ..TextSegmentSnap::default()
             });
         }
@@ -369,6 +573,7 @@ fn remap_paragraph(
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
             line_spacing_pct: first.line_spacing_pct,
+            src: first.src,
             ..TextSegmentSnap::default()
         });
     }

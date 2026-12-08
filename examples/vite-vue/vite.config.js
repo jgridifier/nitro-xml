@@ -13,7 +13,8 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: "@nitro-xml/vue", replacement: join(ROOT, "packages/nitro-xml-vue/src/index.ts") },
-      { find: "nitro-xml/loader", replacement: join(PKG, "loader/index.js") },
+      { find: /^nitro-xml\/loader$/, replacement: join(PKG, "loader/index.js") },
+      { find: /^nitro-xml\/loader\/(.+)$/, replacement: join(PKG, "loader/$1") },
       { find: "nitro-xml/wasm", replacement: join(PKG, "pkg/nitro_xml_wasm.js") },
       { find: "nitro-xml", replacement: join(PKG, "index.js") },
     ],

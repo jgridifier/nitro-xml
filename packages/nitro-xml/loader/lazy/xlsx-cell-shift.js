@@ -59,6 +59,8 @@ export function attach(el) {
     new Promise((resolve) => {
       const trap = document.createElement("div");
       trap.className = "nx-cs-trap";
+      // An overlay widget: the grid's selection handler must not capture the pointer from a press on it.
+      trap.dataset.nxUi = "";
       trap.setAttribute("role", "presentation");
       const dlg = document.createElement("div");
       dlg.className = "nx-cs-dlg";
@@ -99,14 +101,14 @@ export function attach(el) {
         } else if (e.key === "Enter" && e.target.tagName !== "BUTTON") {
           e.preventDefault();
           bs[0].click();
-        } else if (e.key === "Tab") {
+        } else if (e.key === "Tab" && !dlg.dataset.freeTab) {
           const tabs = [...dlg.querySelectorAll("input:checked, button")];
           const at = tabs.indexOf(sr.activeElement);
           e.preventDefault();
           tabs[(at + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length].focus();
         }
       });
-      const first = () => dlg.querySelector("input:checked") || bs[0];
+      const first = () => dlg.querySelector("[data-autofocus], input:checked") || bs[0];
       // A modal keeps focus while it is open: whatever pulls it out to the grid (the input proxy's focus hand-off when the
       // viewer is focused, a browser's focus fix-up after the previous dialog was removed) is undone. Deferred by a microtask
       // because Firefox ignores focus() called from inside a blur dispatch; a closed dialog (trap detached) is left alone.
@@ -199,6 +201,12 @@ export function attach(el) {
         void alertBox("chart", e.message);
         return { ui: null };
       }
+    }
+    // Ctrl+1 / More Number Formats / Format Cells: the dialog is its own lazy chunk (xlsx-format-cells.js).
+    if (op === "cmd" && arg === "format.cells" && !editing()) {
+      const { formatCells } = await import("./xlsx-format-cells.js");
+      await formatCells({ inner, modal, refocus });
+      return { ui: null };
     }
     const m = op === "cmd" && /^cells\.(insert|delete)(?:-rows|-columns)?$/.exec(arg);
     if (!m || editing()) return inner(op, arg);

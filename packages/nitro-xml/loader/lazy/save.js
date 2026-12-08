@@ -11,5 +11,6 @@ export function postSave(handle, worker, type, dirty) {
   const bytes = new Uint8Array(
     original || !dirty ? handle.takePackageBytes() : handle.saveDocument(),
   );
-  worker.postMessage({ type: original ? type : "saved", bytes }, [bytes.buffer]);
+  // `ep`: where the undo history stood when these bytes were made (the unsaved-changes baseline).
+  worker.postMessage({ type: original ? type : "saved", bytes, ep: handle.editPosition() }, [bytes.buffer]);
 }

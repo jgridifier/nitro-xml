@@ -85,7 +85,11 @@ export async function lfw(fonts) {
       const face = new FontFace(f.family, f.src, { weight: f.weight || "normal", style: f.style || "normal" });
       await face.load();
       self.fonts.add(face);
-    } catch {}
+    } catch (e) {
+      // Non-fatal (the page falls back to another face), but the host hears of it through the asset error sink.
+      // Rides the open progress channel: the host turns `warning` into an error event (load-url.js).
+      self.postMessage({ type: "progress", phase: "fonts", warning: { code: "font_load_failed", message: `font ${f.family}: ${(e && e.message) || e}` } });
+    }
   }
 }
 

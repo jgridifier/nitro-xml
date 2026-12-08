@@ -36,6 +36,7 @@ fn apply_merge(
     range: &CellRange,
     center: bool,
 ) -> Result<(), EditError> {
+    crate::pivot::refuse_pivot_range(host.sheet(sheet).map_err(sheet_err)?, range)?;
     for row in range.start.row..=range.end.row {
         for col in range.start.col..=range.end.col {
             host.mark_touched(sheet, row, col);
@@ -105,6 +106,27 @@ fn apply_merge(
     Ok(())
 }
 
+/// Merge `range` into its top-left cell, as Merge Cells does.
+pub(super) fn merge_range(
+    host: &mut super::host::XlsxHost,
+    sheet: u32,
+    range: &CellRange,
+) -> Result<(), EditError> {
+    apply_merge(host, sheet, range, false)
+}
+
+/// Drop every merge that overlaps `range`.
+pub(super) fn unmerge_range(
+    host: &mut super::host::XlsxHost,
+    sheet: u32,
+    range: &CellRange,
+) -> Result<(), EditError> {
+    let ws = host.sheet_mut(sheet).map_err(sheet_err)?;
+    ws.merges.retain(|m| !ranges_overlap(m, range));
+    host.dirty_sheets.insert(sheet);
+    Ok(())
+}
+
 pub fn register_merge_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("mergeCells", "mergeCells").with_runner(|host, args| {
@@ -119,6 +141,7 @@ pub fn register_merge_commands(registry: &mut CommandRegistry) {
             let range = parse_range(range_str).ok_or_else(|| EditError::Other {
                 message: format!("bad range {range_str}"),
             })?;
+            super::cells::refuse_over_cap(&range, range_str, "Merging")?;
             let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("merge");
             match mode {
                 "merge-center" => apply_merge(h, sheet, &range, true)?,

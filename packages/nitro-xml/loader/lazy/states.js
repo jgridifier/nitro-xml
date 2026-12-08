@@ -123,16 +123,16 @@ export function render(host, kind, err) {
     cd.append(c);
     if (host._rt && !FINAL.includes(code)) {
       const b = el_("button", { type: "button", class: "bt pri", "data-nx-retry": "" }, "Try again");
-      // A failed retry is surfaced by the element's own error event and card; nothing more to do here.
-      b.onclick = () => host._rt().catch(() => {});
+      // A failed retry already went through the element's error path (_fail); _emitError ignores an error it has reported.
+      b.onclick = () => host._rt().catch((e) => host._emitError(e));
       cd.append(b);
     }
   } else {
     const accept = ACC[host.localName] || ACCEPT;
     const input = el_("input", { type: "file", accept, hidden: "" });
     const b = el_("button", { type: "button", class: "bt pri", "data-nx-browse": "" }, "Browse files");
-    // loadFile already surfaces failures through the error event and the error card.
-    const open = (f) => f && host.loadFile(f).catch(() => {});
+    // loadFile already reported a failure through _fail; _emitError ignores an error it has reported.
+    const open = (f) => f && host.loadFile(f).catch((e) => host._emitError(e));
     b.onclick = () => input.click();
     input.onchange = () => open(input.files[0]);
     box.ondragover = (e) => { e.preventDefault(); box.dataset.over = ""; };

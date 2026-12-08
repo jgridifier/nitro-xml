@@ -47,8 +47,7 @@ return this._t !== false;
 }
 _newWorker(prewarm) {
 return (
-(prewarm && takePrewarmedWorker()) ||
-(prewarm && prewarmWorker(this._workerUrl)) ||
+(prewarm && (prewarmWorker(this._workerUrl), takePrewarmedWorker())) ||
 (this._workerUrl ? new Worker(this._workerUrl, { type: "module" }) : new Worker(new URL("./worker.js", import.meta.url), { type: "module" }))
 );
 }
@@ -185,7 +184,7 @@ dispose() {
 this._events.flushNow();
 for (const [, p] of this._pending) p.reject(new Error("document disposed"));
 this._pending.clear();
-try{this._worker.postMessage({type:"dispose"});}catch{}
+try{this._worker.postMessage({type:"dispose"});}catch{/*best-effort*/}
 if (this._fatalError || this._aborted) this._worker?.terminate();
 else takePrewarmedWorker(this._worker);
 this._worker=null;

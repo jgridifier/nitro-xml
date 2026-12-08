@@ -30,14 +30,48 @@ struct Cell {
     num_fmt: String,
 }
 
-/// True when some series source of `chart_xml` has a `c:f` and no cache, so painting needs cells.
-pub fn chart_needs_cells(chart_xml: &str) -> bool {
+/// Indexes of the sheets that the cache-less references of `chart_xml` point at (through defined
+/// names too), so a host loads only those. References that cannot be resolved are left out: painting
+/// reports them.
+pub fn chart_ref_sheets(
+    workbook: &WorkbookSlice,
+    chart_xml: &str,
+    scope: Option<u32>,
+) -> Vec<usize> {
     let parsed = nitro_xml_opc::chart::parse_chart_space_xml(chart_xml);
-    let mut needs = false;
+    let names: Vec<String> = workbook.sheets.iter().map(|s| s.name.clone()).collect();
+    let mut out: Vec<usize> = Vec::new();
     for_each_source(&parsed.chart_space, &mut |_, src| {
-        needs |= wants_cells(src);
+        if !wants_cells(src) {
+            return;
+        }
+        let mut pending =
+            split_areas(src.formula.as_deref().unwrap_or_default()).unwrap_or_default();
+        let mut named = false;
+        while let Some(area) = pending.pop() {
+            let area = area.trim().to_string();
+            match split_qualifier(&area) {
+                Ok(Some((sheet, _))) => {
+                    if let Some(i) = sheet_index(&names, &sheet) {
+                        if !out.contains(&(i as usize)) {
+                            out.push(i as usize);
+                        }
+                    }
+                }
+                Ok(None) if !named => {
+                    named = true;
+                    if let Some(n) = find_name(&workbook.defined_names, &area, scope)
+                        .filter(|n| !is_builtin(&n.name))
+                    {
+                        let f = n.formula.trim().trim_start_matches('=').to_string();
+                        pending.extend(split_areas(&f).unwrap_or_default());
+                    }
+                }
+                _ => {}
+            }
+        }
     });
-    needs
+    out
 }
 
 fn wants_cells(src: &ChartDataSource) -> bool {

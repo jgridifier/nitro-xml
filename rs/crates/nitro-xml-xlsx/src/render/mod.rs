@@ -19,7 +19,7 @@ mod selection;
 mod selection_ops;
 mod viewport;
 
-pub use chart_refs::chart_needs_cells;
+pub use chart_refs::chart_ref_sheets;
 pub use geometry::{
     clamped_hit, col_at_x, header_sizes, hit, row_at_y, scroll_to_reveal, Hit, HitArea, HitInput,
 };

@@ -508,29 +508,81 @@ struct LegendStyle {
     text: TextStyle,
 }
 
+/// Legend text size in px after the cascade (9px when nothing styles it).
+fn legend_size_px(leg: &TextStyle) -> f64 {
+    let have_style =
+        leg.size_pt.is_some() || leg.color.is_some() || leg.family.is_some() || leg.bold.is_some();
+    if have_style {
+        leg.size_pt.map(|p| p * PX_PER_PT).unwrap_or(9.0)
+    } else {
+        9.0
+    }
+}
+
+/// Legend geometry sized from the legend text, the way PowerPoint lays it out: side legends stack
+/// one entry per row (row height from the font), top and bottom legends wrap into rows. At the
+/// 9px default every number equals the former fixed layout (14px rows, 80px columns).
+struct LegendPlan {
+    size: f64,
+    row_h: f64,
+    /// Column pitch (top/bottom) and side-legend width reserve.
+    col_w: f64,
+    per_row: usize,
+    rows: usize,
+}
+
+impl LegendPlan {
+    fn new(size: f64, labels: &[&str], chart_w: f64) -> Self {
+        let widest = labels
+            .iter()
+            .map(|t| estimate_text_width(t, size))
+            .fold(0.0, f64::max);
+        // swatch (10) + gap (3) + label + 12px trailing gap
+        let col_w = (13.0 + widest + 12.0).max(80.0);
+        let per_row = (((chart_w - 16.0) / col_w).floor() as usize).max(1);
+        Self {
+            size,
+            row_h: (size * 1.2).max(14.0),
+            col_w,
+            per_row,
+            rows: labels.len().div_ceil(per_row).max(1),
+        }
+    }
+    /// Band a top or bottom legend takes from the plot area.
+    fn band(&self) -> f64 {
+        (self.rows as f64 * self.row_h + 6.0).max(20.0)
+    }
+    /// Extra drop so the first baseline clears the legend's top edge for large text.
+    fn first_baseline_drop(&self) -> f64 {
+        (self.size - 9.0).max(0.0) * 0.8
+    }
+}
+
 /// `computeChartLegendLayout` + `appendChartLegendSvg`: swatch and label per `(color, label)` entry.
 fn push_legend(
     o: &mut String,
     style: &LegendStyle,
+    plan: &LegendPlan,
     entries: &[(String, String, Option<String>)],
     (lx, ly, vertical): (f64, f64, bool),
+    bottom: bool,
 ) {
     let leg = &style.text;
-    let have_style =
-        leg.size_pt.is_some() || leg.color.is_some() || leg.family.is_some() || leg.bold.is_some();
-    let size = if have_style {
-        leg.size_pt.map(|p| p * PX_PER_PT).unwrap_or(9.0)
-    } else {
-        9.0
-    };
+    let size = plan.size;
     let fill = leg.color.clone().unwrap_or_else(|| "#475569".into());
     let fam = family_css(&leg.family);
-    let cnt = entries.len() as f64;
     for (i, (color, label, swatch)) in entries.iter().enumerate() {
         let (x, y) = if vertical {
-            (lx, ly + i as f64 * 14.0)
+            (lx, ly + i as f64 * plan.row_h)
         } else {
-            (lx - cnt * 80.0 / 2.0 + i as f64 * 80.0, ly)
+            let (row, col) = (i / plan.per_row, i % plan.per_row);
+            let in_row = (entries.len() - row * plan.per_row).min(plan.per_row) as f64;
+            let y = if bottom {
+                ly - (plan.rows - 1 - row) as f64 * plan.row_h
+            } else {
+                ly + row as f64 * plan.row_h
+            };
+            (lx - in_row * plan.col_w / 2.0 + col as f64 * plan.col_w, y)
         };
         let _ = write!(
             o,
@@ -829,12 +881,18 @@ pub fn render(
         "l" => 'l',
         _ => 'b',
     };
+    let legend_rpr = legend.and_then(|x| def_rpr(x.tx_pr.as_ref(), &theme.scheme));
+    let legend_style = LegendStyle {
+        text: merge(&chart_style, &legend_rpr.or(space_rpr).unwrap_or_default()),
+    };
+    let legend_labels: Vec<&str> = series.iter().map(|s| s.name.as_str()).collect();
+    let legend_plan = LegendPlan::new(legend_size_px(&legend_style.text), &legend_labels, wf);
     if legend.is_some() && legend_pos != "tr" {
         match side {
-            'b' => l.bottom -= 20.0,
-            't' => l.top += 20.0,
-            'r' => l.right -= 80.0,
-            _ => l.left += 80.0,
+            'b' => l.bottom -= legend_plan.band(),
+            't' => l.top += legend_plan.band(),
+            'r' => l.right -= legend_plan.col_w,
+            _ => l.left += legend_plan.col_w,
         }
     }
     let auto_ph = (l.bottom - l.top).max(1.0);
@@ -1267,9 +1325,13 @@ pub fn render(
     // Legend (buildLegend + computeChartLegendLayout)
     if legend.is_some() {
         let (lx, ly, vertical) = match side {
-            'r' => (l.w - 75.0, l.top, true),
-            'l' => (4.0, l.top, true),
-            't' => (l.w / 2.0, 28.0, false),
+            'r' => (
+                l.w - legend_plan.col_w + 5.0,
+                l.top + legend_plan.first_baseline_drop(),
+                true,
+            ),
+            'l' => (4.0, l.top + legend_plan.first_baseline_drop(), true),
+            't' => (l.w / 2.0, 28.0 + legend_plan.first_baseline_drop(), false),
             _ => (l.w / 2.0, l.h - 8.0, false),
         };
         let entries: Vec<(String, String, Option<String>)> = series
@@ -1284,14 +1346,13 @@ pub fn render(
                 (color, s.name.clone(), swatch)
             })
             .collect();
-        let leg_rpr = legend.and_then(|x| def_rpr(x.tx_pr.as_ref(), &theme.scheme));
         push_legend(
             &mut o,
-            &LegendStyle {
-                text: merge(&chart_style, &leg_rpr.or(space_rpr).unwrap_or_default()),
-            },
+            &legend_style,
+            &legend_plan,
             &entries,
             (lx, ly, vertical),
+            side == 'b',
         );
     }
     if !defs.is_empty() {
@@ -1300,4 +1361,90 @@ pub fn render(
     o.push_str("</svg>");
     let _ = THEME_SLOTS;
     Some(o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `(x, y, text, font_size)` of every legend entry, plus the SVG's width and height.
+    fn legend_geometry(svg: &str) -> Vec<(f64, f64, String, f64)> {
+        let mut out = Vec::new();
+        for part in svg
+            .split("<g class=\"pptxv-chart-legend-item\" transform=\"translate(")
+            .skip(1)
+        {
+            let (xy, rest) = part.split_once(")\">").expect("transform");
+            let (x, y) = xy.split_once(',').expect("xy");
+            let t = rest.split("<text ").nth(1).expect("label text");
+            let size = t
+                .split("font-size=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .expect("font-size");
+            let label = t
+                .split_once('>')
+                .expect("text body")
+                .1
+                .split('<')
+                .next()
+                .expect("label");
+            out.push((
+                x.parse().expect("x"),
+                y.parse().expect("y"),
+                label.to_string(),
+                size.parse().expect("size"),
+            ));
+        }
+        out
+    }
+
+    // Catches: legend rows fixed at 14px / labels anchored at `w-75` regardless of the text size,
+    // so an 18pt legend (python-pptx-cht-charts) stacks labels over each other and clips them.
+    #[test]
+    fn legend_fits_large_text_without_overlap_or_clipping() {
+        use crate::presentation::Presentation;
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../fixtures/real/pptx/python-pptx-cht-charts.pptx"
+        ))
+        .expect("fixture");
+        let mut opened = Presentation::open(&bytes).expect("open");
+        let slide = opened.slide(0).expect("slide0");
+        let el = slide
+            .elements
+            .iter()
+            .find(|e| e.chart_xml.is_some())
+            .expect("chart element");
+        let parsed =
+            nitro_xml_opc::chart::parse_chart_space_xml(el.chart_xml.as_deref().expect("xml"));
+        let (w, h) = (el.width.round() as u32, el.height.round() as u32);
+        let theme = VmTheme {
+            scheme: crate::theme::default_scheme_color_map()
+                .into_iter()
+                .collect(),
+            minor_latin: None,
+            picture_id_prefix: String::new(),
+        };
+        let svg = render(&parsed.chart_space, w, h, &theme, &HashMap::new(), None)
+            .expect("vm painter handles the deck");
+        let items = legend_geometry(&svg);
+        assert_eq!(items.len(), 3, "{svg}");
+        for pair in items.windows(2) {
+            let row = pair[1].1 - pair[0].1;
+            assert!(
+                row >= pair[0].3,
+                "rows {row}px apart for {}px text",
+                pair[0].3
+            );
+        }
+        for (x, _, label, size) in &items {
+            // 13px swatch gutter + the painter's own width estimate.
+            let right = x + 13.0 + estimate_text_width(label, *size);
+            assert!(
+                right <= w as f64,
+                "{label} ends at {right} > chart width {w}"
+            );
+        }
+    }
 }

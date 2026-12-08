@@ -1032,7 +1032,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         si.value = "";
         opened = false;
         e.preventDefault();
-        act("find-close").then(() => host()._v.focus({ preventScroll: true }));
+        act("find-close").then(() => host()._v.focus({ preventScroll: true })).catch((err) => o.el._emitError(err));
       }
       e.stopPropagation();
     });

@@ -16,8 +16,10 @@ Checks (all three must pass):
      sentinel is still present — proves the repaint did not wipe either page).
 
 Assemble _site as described in the host-api brief, then run with pw-venv Python.
-An optional positional port defaults to 7894. No synthetic input or model edits.
+An optional positional port is preferred when available; otherwise the OS assigns
+a free port. No synthetic input or model edits.
 """
+import errno
 import functools
 import http.server
 from pathlib import Path
@@ -160,11 +162,22 @@ def check_repaint(page):
     print(f"  PASS cross-page check: '{SENT_P1}' still present on page 1 after page-2 edit", flush=True)
 
 
+def repaint_server(port, handler):
+    """Bind our own server, retrying only an occupied preferred port."""
+    try:
+        return http.server.ThreadingHTTPServer(('127.0.0.1', port), handler)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE or port == 0:
+            raise
+        print(f"Port {port} is occupied; requesting an OS-assigned port.", flush=True)
+        return http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+
+
 def main():
     failures = []
     handler = functools.partial(Handler, directory=str(SITE))
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 7894
-    with http.server.ThreadingHTTPServer(('127.0.0.1', port), handler) as server:
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    with repaint_server(port, handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

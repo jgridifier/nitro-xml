@@ -12,8 +12,9 @@ use std::fmt::Write as _;
 use nitro_xml_opc::chart::{ChartGroupKind, ChartSpace};
 
 use super::{
-    cache_texts, def_rpr, esc, family_css, fmt_axis, merge, push_legend, style_palette,
-    theme_accents, title_supported, title_text, LegendStyle, TextStyle, VmTheme, PX_PER_PT,
+    cache_texts, def_rpr, esc, family_css, fmt_axis, legend_size_px, merge, push_legend,
+    style_palette, theme_accents, title_supported, title_text, LegendPlan, LegendStyle, TextStyle,
+    VmTheme, PX_PER_PT,
 };
 
 /// `PIE_AUTO_INSET_PX`: constant padding PowerPoint leaves inside an automatic pie plot area.
@@ -326,6 +327,12 @@ pub(super) fn render(space: &ChartSpace, w: u32, h: u32, theme: &VmTheme) -> Opt
     }
 
     if let Some(legend) = &space.legend {
+        let leg_rpr = def_rpr(legend.tx_pr.as_ref(), &theme.scheme);
+        let legend_style = LegendStyle {
+            text: merge(&chart_style, &leg_rpr.or(space_rpr).unwrap_or_default()),
+        };
+        let labels: Vec<&str> = categories.iter().map(String::as_str).collect();
+        let plan = LegendPlan::new(legend_size_px(&legend_style.text), &labels, svg_w);
         // `legendPos` r / l / b all use the bottom-centred row; `t` and `tr` move it.
         let pos = legend.position.as_deref().unwrap_or("b");
         let (lx, ly, vertical) = match pos {
@@ -339,7 +346,7 @@ pub(super) fn render(space: &ChartSpace, w: u32, h: u32, theme: &VmTheme) -> Opt
                 false,
             ),
             "tr" => (
-                svg_w - 75.0,
+                svg_w - plan.col_w + 5.0,
                 if has_title { title_band().1 + 4.0 } else { 8.0 },
                 true,
             ),
@@ -350,14 +357,13 @@ pub(super) fn render(space: &ChartSpace, w: u32, h: u32, theme: &VmTheme) -> Opt
             .enumerate()
             .map(|(i, c)| (palette[i % palette.len()].clone(), c.clone(), None))
             .collect();
-        let leg_rpr = def_rpr(legend.tx_pr.as_ref(), &theme.scheme);
         push_legend(
             &mut o,
-            &LegendStyle {
-                text: merge(&chart_style, &leg_rpr.or(space_rpr).unwrap_or_default()),
-            },
+            &legend_style,
+            &plan,
             &entries,
             (lx, ly, vertical),
+            !matches!(pos, "t" | "tr"),
         );
     }
     o.push_str("</svg>");

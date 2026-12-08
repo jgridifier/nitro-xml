@@ -4,7 +4,7 @@
 // cell holds for the other tabs (`format-cells`). This file draws the controls (Number here; Alignment, Font and
 // Fill in xlsx-format-cells-tabs.js) and sends the answer back as one command (one undo step): `format.apply:<json>`
 // with only the fields the person changed. A refusal from the engine reopens the dialog with its message, and
-// everything typed so far.
+// everything typed so far. A merge that would discard values asks first (`merge_discards_values`).
 import { buildTabs, makeModel, specOf } from "./xlsx-format-cells-tabs.js";
 
 const STYLE = `
@@ -29,7 +29,7 @@ const el = (tag, props = {}, ...kids) => {
 };
 
 /** `inner(op, arg)` is the viewer's shellAction; `modal` is the shared dialog shell of xlsx-cell-shift.js. */
-export async function formatCells({ inner, modal, refocus }) {
+export async function formatCells({ inner, modal, refocus, confirmMerge }) {
   const ask = (choice) => inner("format-cells", choice ? JSON.stringify({ choice }) : "");
   const first = await ask(null);
   // `num` is the Number tab (the engine's last answer, and whether it was used); `model` is every other field.
@@ -50,8 +50,16 @@ export async function formatCells({ inner, modal, refocus }) {
       refocus();
       return false;
     }
+    const send = (s) => inner("cmd", PREFIX + JSON.stringify(s));
     try {
-      await inner("cmd", PREFIX + JSON.stringify(spec));
+      try {
+        await send(spec);
+      } catch (e) {
+        if (!e || e.code !== "merge_discards_values") throw e;
+        // Cancel applies nothing, format included: the dialog comes back with everything typed so far.
+        if (!(await confirmMerge())) continue;
+        await send({ ...spec, confirm: true });
+      }
       refocus();
       return true;
     } catch (e) {

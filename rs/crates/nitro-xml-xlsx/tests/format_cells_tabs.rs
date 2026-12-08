@@ -146,7 +146,7 @@ fn merge_is_part_of_the_same_undo_step() {
     apply(
         &mut ed,
         "A1:B2",
-        json!({"alignment": {"wrapText": true}, "merge": true}),
+        json!({"alignment": {"wrapText": true}, "merge": true, "confirm": true}),
     )
     .unwrap();
     assert_eq!(ed.host().sheets[0].merges.len(), 1);
@@ -156,7 +156,7 @@ fn merge_is_part_of_the_same_undo_step() {
     assert!(ed.host().sheets[0].merges.is_empty());
     assert!(style(ed.host(), 0).alignment.is_none());
     // Unchecking Merge cells splits it again.
-    apply(&mut ed, "A1:B2", json!({"merge": true})).unwrap();
+    apply(&mut ed, "A1:B2", json!({"merge": true, "confirm": true})).unwrap();
     apply(&mut ed, "A1:B2", json!({"merge": false})).unwrap();
     assert!(ed.host().sheets[0].merges.is_empty());
 }
@@ -340,4 +340,21 @@ fn a_column_over_a_styled_row_undoes_the_cells_it_created() {
         "xl/worksheets/sheet1.xml",
     );
     assert_eq!(one, back);
+}
+
+#[test]
+fn a_malformed_format_apply_payload_is_refused_by_name_and_changes_nothing() {
+    // Catches: a `format.apply:` payload that is not valid JSON (or not an object) read as an empty spec, so the
+    // host's mistake is dropped silently instead of being refused.
+    let bytes = workbook("");
+    let mut ed = EditorSession::open(&bytes).unwrap();
+    let before = format!("{:?}", ed.host().sheets[0].cells);
+    for payload in ["{not json", "[1,2]", "\"merge\"", ""] {
+        let err = ed
+            .dispatch_chrome(&format!("format.apply:{payload}"), &target("A1:B2"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("format.apply"), "{payload}: {err}");
+    }
+    assert_eq!(format!("{:?}", ed.host().sheets[0].cells), before);
 }

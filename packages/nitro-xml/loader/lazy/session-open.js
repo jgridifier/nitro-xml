@@ -17,7 +17,7 @@ export async function open(bytes, opts) {
     try {
       handle.openDocument(opts.name);
     } catch (e) {
-      try { handle.free(); } catch {}
+      try { handle.free(); } catch { /* best-effort: the open error is rethrown below and must not be masked */ }
       throw e;
     }
   }

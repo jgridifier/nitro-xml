@@ -77,6 +77,7 @@ export function createFind(host, fmt, io) {
   let raf = 0;
   let shape = null;
   let tail = Promise.resolve(); // queries and steps run one after another: each one drives the engine
+  // A failed job rejects to its own caller (run/step, reported by the view's runFind/stepFind); the catch here only keeps the chain alive.
   const queue = (fn) => (tail = tail.catch(() => {}).then(fn));
   let want = 0; // docx: the page may still be laying out after a step; until this timer fires, a redraw re-centres
   let built = 0; // docx: the laid-out lines the match list was built from

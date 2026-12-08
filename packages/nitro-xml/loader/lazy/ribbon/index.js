@@ -39,14 +39,18 @@ export function getTheme() {
   try {
     const t = localStorage.getItem("nitro-theme");
     if (t === "dark" || t === "office") return t;
-  } catch {}
+  } catch {
+    /* best-effort: storage blocked or full; fall through to the system preference */
+  }
   return matchMedia && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "office";
 }
 export function setTheme(t) {
   document.documentElement.dataset.theme = t === "dark" ? "dark" : "light";
   try {
     localStorage.setItem("nitro-theme", t === "dark" ? "dark" : "office");
-  } catch {}
+  } catch {
+    /* best-effort: the theme still applies for this page, it just is not remembered */
+  }
   document.querySelectorAll(".ox").forEach((o) => applyTheme(o, t));
 }
 

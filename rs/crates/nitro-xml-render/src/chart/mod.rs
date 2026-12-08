@@ -56,6 +56,9 @@ pub struct ChartSvgOptions {
     pub legend_font_size_pt: Option<f64>,
     /// Override title size in points from the chart style part.
     pub title_font_size_pt: Option<f64>,
+    /// Join line points across a blank (`c:dispBlanksAs val="span"`) instead of breaking the line.
+    /// Off for S1 oracle parity (upstream always breaks the line).
+    pub span_blanks: bool,
 }
 
 impl Default for ChartSvgOptions {
@@ -77,6 +80,7 @@ impl Default for ChartSvgOptions {
             axis_font_size_pt: None,
             legend_font_size_pt: None,
             title_font_size_pt: None,
+            span_blanks: false,
         }
     }
 }
@@ -108,6 +112,7 @@ pub fn render_chart_space_svg(space: &ChartSpace, options: &RenderChartSpaceOpti
             axis_font_size_pt: options.svg.axis_font_size_pt,
             legend_font_size_pt: options.svg.legend_font_size_pt,
             title_font_size_pt: options.svg.title_font_size_pt,
+            span_blanks: options.svg.span_blanks,
         },
     )
 }
@@ -162,6 +167,7 @@ pub fn render_chart_space_svg_probing(
             axis_font_size_pt: options.svg.axis_font_size_pt,
             legend_font_size_pt: options.svg.legend_font_size_pt,
             title_font_size_pt: options.svg.title_font_size_pt,
+            span_blanks: options.svg.span_blanks,
         },
     )
 }
@@ -202,6 +208,7 @@ pub fn paint_chart_space(
                 axis_font_size_pt: options.svg.axis_font_size_pt,
                 legend_font_size_pt: options.svg.legend_font_size_pt,
                 title_font_size_pt: options.svg.title_font_size_pt,
+                span_blanks: options.svg.span_blanks,
             },
         },
     );

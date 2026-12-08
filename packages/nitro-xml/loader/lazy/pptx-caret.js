@@ -369,6 +369,46 @@ export function attach(el) {
     return k;
   };
 
+  /** Sticky x of repeated Up/Down presses: valid while the caret still sits where the last line move put it. */
+  let goal = null;
+
+  /**
+   * Target offset for Up/Down: the offset on the previous/next visual line whose x is nearest the sticky goal x, read
+   * from the same caret rects as the painted caret. The first line's Up goes to the start, the last line's Down to the end.
+   */
+  const lineOffset = (shapeId, offset, down) => {
+    const shapeEl = shapeElOf(shapeId);
+    const n = cpLen(shapeTextOf(shapeId));
+    if (!shapeEl) return offset;
+    const pts = [];
+    for (let k = 0; k <= n; k++) {
+      const pos = shapeToDomPos(shapeEl, k);
+      if (!pos) { pts.push(null); continue; }
+      const r = document.createRange();
+      r.setStart(pos.node, pos.utf16Off);
+      r.setEnd(pos.node, pos.utf16Off);
+      const b = r.getBoundingClientRect();
+      pts.push(b.height > 0 ? { x: b.left, top: b.top } : null);
+    }
+    const lines = []; // [{ top, offs: [offset...] }] in reading order
+    for (let k = 0; k <= n; k++) {
+      if (!pts[k]) continue;
+      const last = lines[lines.length - 1];
+      if (last && Math.abs(last.top - pts[k].top) < 2) last.offs.push(k);
+      else lines.push({ top: pts[k].top, offs: [k] });
+    }
+    const cur = lines.findIndex((l) => l.offs.includes(offset));
+    if (cur < 0) return down ? n : 0;
+    const to = cur + (down ? 1 : -1);
+    if (to < 0) return 0;
+    if (to >= lines.length) return n;
+    if (!goal || goal.shapeId !== shapeId || goal.offset !== offset) goal = { shapeId, offset, x: pts[offset].x };
+    let best = lines[to].offs[0];
+    for (const k of lines[to].offs) if (Math.abs(pts[k].x - goal.x) < Math.abs(pts[best].x - goal.x)) best = k;
+    goal.offset = best;
+    return best;
+  };
+
   // ---- Caret placement ----
 
   /** The empty placeholder of `shapeId`, as the engine marks it in its overlay (prompt text, hidden while edited). */
@@ -1010,7 +1050,7 @@ export function attach(el) {
     // from a single-click selection.
     const word = wordMod(e) && e.key.startsWith("Arrow");
     if (!caret || e.metaKey || (e.altKey && !word)) return;
-    const vert = word && (e.key === "ArrowUp" || e.key === "ArrowDown"); // paragraph steps
+    const vert = e.key === "ArrowUp" || e.key === "ArrowDown"; // lines, or paragraphs with Ctrl
     const isArrow = e.key === "ArrowLeft" || e.key === "ArrowRight" || vert;
     const isHomeEnd = e.key === "Home" || e.key === "End";
     if (!isArrow && !isHomeEnd) return;
@@ -1027,6 +1067,8 @@ export function attach(el) {
       let newOff;
       if (word && isArrow) {
         newOff = await wordTarget(caret, vert ? (e.key === "ArrowUp" ? "pu" : "pd") : (e.key === "ArrowLeft" ? "wl" : "wr"));
+      } else if (vert) {
+        newOff = lineOffset(caret.shapeId, caret.offset, e.key === "ArrowDown");
       } else if (isArrow) {
         if (hasSel && !e.shiftKey) {
           // Plain Left/Right collapses to the selection edge without moving further.

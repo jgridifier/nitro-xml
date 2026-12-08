@@ -63,7 +63,7 @@ function announce(el, asked, res, source) {
 }
 
 /** A message box for a refused entry; resolves when it closes (focus then returns to the grid). */
-async function alertBox(el, title, message) {
+export async function alertBox(el, title, message) {
   const { dlg, done } = openDialog(el, {
     testid: "name-box-alert",
     title,
@@ -268,7 +268,7 @@ export function attach(el) {
       html: `<div>Go to:</div><div class="gl" role="listbox" aria-label="Go to" tabindex="0" data-testid="goto-list"></div>
 <label>Reference:<input type="text" spellcheck="false" autocomplete="off" data-testid="goto-ref"></label>
 <p class="err" role="alert" data-testid="goto-error"></p>
-<div class="foot"><button type="button" class="ok" data-testid="goto-ok">OK</button><button type="button" data-testid="goto-cancel">Cancel</button></div>`,
+<div class="foot"><button type="button" data-testid="goto-special">Special…</button><button type="button" class="ok" data-testid="goto-ok">OK</button><button type="button" data-testid="goto-cancel">Cancel</button></div>`,
     });
     dlg.classList.add("xg-gt");
     const gl = dlg.querySelector(".gl");
@@ -322,6 +322,12 @@ export function attach(el) {
       }
     });
     dlg.querySelector("[data-testid=goto-cancel]").addEventListener("click", () => dlg.close());
+    // Special… closes Go To and opens Go To Special, as Excel does.
+    let special = false;
+    dlg.querySelector("[data-testid=goto-special]").addEventListener("click", () => {
+      special = true;
+      dlg.close();
+    });
     dlg.querySelector(".ok").addEventListener("click", async () => {
       const text = input.value.trim();
       if (!text) {
@@ -342,7 +348,10 @@ export function attach(el) {
     });
     input.focus();
     await done;
+    if (special) await openSpecial(el);
   }
+
+  const openSpecial = async (el) => (await import("./xlsx-special.js")).openSpecial(el);
 
   // F5 and Ctrl+G, in the capture phase: before the grid, the input proxy, the hotkey table and the browser's reload.
   el.addEventListener(
@@ -366,6 +375,10 @@ export function attach(el) {
     }
     if (op === "cmd" && arg === "home.go-to") {
       await openGoTo();
+      return { ui: null };
+    }
+    if (op === "cmd" && arg === "home.go-to-special") {
+      if (!editing()) await openSpecial(el);
       return { ui: null };
     }
     return inner(op, arg);

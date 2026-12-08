@@ -22,6 +22,7 @@ pub mod find;
 pub mod formula;
 pub mod formula_text;
 pub mod formula_translate;
+pub mod go_to_special;
 pub mod hyperlinks;
 pub mod intern;
 pub mod lazy;

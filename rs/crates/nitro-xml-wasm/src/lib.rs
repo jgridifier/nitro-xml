@@ -28,6 +28,7 @@ mod docx_review;
 mod edit_spec;
 mod events;
 mod find_replace;
+mod go_to_special_op;
 mod handle;
 mod host_content;
 mod names_op;

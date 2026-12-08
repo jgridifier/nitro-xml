@@ -58,6 +58,8 @@ pub struct MeasureBatch {
     awaiting: usize,
     /// Id of the latest take; the loader echoes it so an older batch's late reply is dropped.
     generation: u32,
+    /// Replies dropped for echoing an older generation (the host lost a race; not an error).
+    stale_replies: u32,
     /// Font/text ids for the in-flight take (cache keys on [`Self::set_results`]).
     inflight_font: Vec<u32>,
     inflight_text: Vec<u32>,
@@ -142,9 +144,20 @@ impl MeasureBatch {
         self.generation
     }
 
+    /// Replies dropped so far for echoing an older generation.
+    pub fn stale_replies(&self) -> u32 {
+        self.stale_replies
+    }
+
+    /// Record a reply dropped for echoing an older generation.
+    pub fn note_stale_reply(&mut self) {
+        self.stale_replies = self.stale_replies.saturating_add(1);
+    }
+
     /// Like [`Self::set_results`], but a reply from an older take is dropped.
     pub fn set_results_gen(&mut self, generation: u32, widths: &[f64]) -> Result<(), MeasureError> {
         if generation != self.generation {
+            self.stale_replies = self.stale_replies.saturating_add(1);
             return Ok(());
         }
         self.set_results(widths)
@@ -211,6 +224,8 @@ pub struct OutlineBatch {
     awaiting: usize,
     /// Id of the latest take; the loader echoes it so an older batch's late reply is dropped.
     generation: u32,
+    /// Replies dropped for echoing an older generation (the host lost a race; not an error).
+    stale_replies: u32,
     /// Font/char ids for the in-flight take (cache keys on [`Self::set_results`]).
     inflight_font: Vec<u32>,
     inflight_char: Vec<u32>,
@@ -265,6 +280,16 @@ impl OutlineBatch {
         self.generation
     }
 
+    /// Replies dropped so far for echoing an older generation.
+    pub fn stale_replies(&self) -> u32 {
+        self.stale_replies
+    }
+
+    /// Record a reply dropped for echoing an older generation.
+    pub fn note_stale_reply(&mut self) {
+        self.stale_replies = self.stale_replies.saturating_add(1);
+    }
+
     /// Like [`Self::set_results`], but a reply from an older take is dropped.
     pub fn set_results_gen(
         &mut self,
@@ -272,6 +297,7 @@ impl OutlineBatch {
         results: Vec<Option<GlyphContours>>,
     ) -> Result<(), String> {
         if generation != self.generation {
+            self.stale_replies = self.stale_replies.saturating_add(1);
             return Ok(());
         }
         self.set_results(results)
@@ -379,6 +405,8 @@ pub struct LayoutReadBatch {
     awaiting: usize,
     /// Id of the latest take; the loader echoes it so an older batch's late reply is dropped.
     generation: u32,
+    /// Replies dropped for echoing an older generation (the host lost a race; not an error).
+    stale_replies: u32,
 }
 
 impl LayoutReadBatch {
@@ -426,6 +454,16 @@ impl LayoutReadBatch {
         self.generation
     }
 
+    /// Replies dropped so far for echoing an older generation.
+    pub fn stale_replies(&self) -> u32 {
+        self.stale_replies
+    }
+
+    /// Record a reply dropped for echoing an older generation.
+    pub fn note_stale_reply(&mut self) {
+        self.stale_replies = self.stale_replies.saturating_add(1);
+    }
+
     /// Like [`Self::set_results`], but a reply from an older take is dropped.
     pub fn set_results_gen(
         &mut self,
@@ -433,6 +471,7 @@ impl LayoutReadBatch {
         values: &[f64],
     ) -> Result<(), LayoutReadError> {
         if generation != self.generation {
+            self.stale_replies = self.stale_replies.saturating_add(1);
             return Ok(());
         }
         self.set_results(values)
@@ -565,10 +604,55 @@ mod tests {
         assert_ne!(old, new);
         assert!(b.set_results_gen(old, &[111.0, 0.0, 0.0, 0.0]).is_ok());
         assert_eq!(b.awaiting(), 1);
+        assert_eq!(b.stale_replies(), 1);
         assert!(b.values.is_empty());
         assert!(b.set_results_gen(new, &[222.0, 0.0, 0.0, 0.0]).is_ok());
         assert_eq!(b.awaiting(), 0);
         assert_eq!(b.values, [222.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn measure_drops_same_length_reply_from_older_generation() {
+        // Catches: a late measure reply from an earlier take, same length as the newer waiting batch,
+        // was applied to the newer batch (widths for the wrong strings).
+        let mut m = MeasureBatch::new();
+        m.push(1, 11.0, 2);
+        let _ = m.take_requests();
+        let old = m.generation();
+        m.push(1, 11.0, 3);
+        let _ = m.take_requests();
+        let new = m.generation();
+        assert_ne!(old, new);
+        assert!(m.set_results_gen(old, &[111.0]).is_ok());
+        assert_eq!(m.awaiting(), 1);
+        assert_eq!(m.stale_replies(), 1);
+        assert!(m.set_results_gen(new, &[222.0]).is_ok());
+        assert_eq!(m.awaiting(), 0);
+        assert_eq!(m.stale_replies(), 1);
+        assert_eq!(m.cached_width(1, 3), Some(222.0));
+        assert_eq!(m.cached_width(1, 2), None);
+    }
+
+    #[test]
+    fn outline_drops_same_length_reply_from_older_generation() {
+        // Catches: a late outline reply from an earlier take, same length as the newer waiting batch,
+        // was applied to the newer batch (contours for the wrong glyphs).
+        let mut b = OutlineBatch::new();
+        b.push(1, 65, 12.0);
+        let _ = b.take_requests();
+        let old = b.generation();
+        b.push(1, 66, 12.0);
+        let _ = b.take_requests();
+        let new = b.generation();
+        assert_ne!(old, new);
+        let ring = vec![vec![(1.0, 1.0)]];
+        assert!(b.set_results_gen(old, vec![Some(ring.clone())]).is_ok());
+        assert_eq!(b.awaiting(), 1);
+        assert_eq!(b.stale_replies(), 1);
+        assert!(b.set_results_gen(new, vec![Some(ring)]).is_ok());
+        assert_eq!(b.awaiting(), 0);
+        assert!(b.cache.contains_key(&(1, 66)));
+        assert!(!b.cache.contains_key(&(1, 65)));
     }
 
     #[test]

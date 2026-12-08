@@ -62,7 +62,7 @@ export function flushMeasureBatch(handle, ctx) {
   const n = handle.measureCount | 0;
   if (n === 0) return 0;
   const t = typeof handle.takeMeasureReqs === "function" ? handle.takeMeasureReqs() : null;
-  const soa = !!(t && t.length === 3 && t[0] && t[0].length === n);
+  const soa = !!(t && t[0] && t[0].length === n);
   const widths =
     ctx && t
       ? fillMeasureWidths(
@@ -73,6 +73,6 @@ export function flushMeasureBatch(handle, ctx) {
           (i) => handle.resolve(soa ? t[2][i] : t[i].textId) || "",
         )
       : new Float64Array(n);
-  handle.setMeasureResults(widths);
+  handle.setMeasureResults(widths, soa ? t[3] : undefined); // t[3]: the batch generation, echoed back
   return n;
 }

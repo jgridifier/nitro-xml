@@ -81,6 +81,21 @@ pub struct OoxmlError {
     actual: Option<f64>,
 }
 
+/// A host reply to a measure, outline or layout batch must echo the generation it was taken under.
+/// A missing one is a protocol error; there is no default to guess.
+fn require_batch_generation(generation: Option<u32>, call: &str) -> Result<u32, JsValue> {
+    batch_generation(generation, call).map_err(JsValue::from)
+}
+
+fn batch_generation(generation: Option<u32>, call: &str) -> Result<u32, OoxmlError> {
+    generation.ok_or_else(|| {
+        OoxmlError::with_code(
+            "batch_generation_missing",
+            format!("{call} needs the generation its batch was taken under"),
+        )
+    })
+}
+
 #[wasm_bindgen]
 impl OoxmlError {
     #[wasm_bindgen(getter)]
@@ -1765,6 +1780,16 @@ impl Handle {
         self.measures.len()
     }
 
+    /// Late batch replies dropped for echoing an older generation (layout, measure and outline together).
+    /// Stale, not an error: the host side lost a race and the current batch still gets its own reply.
+    #[wasm_bindgen(getter, js_name = staleBatchReplies)]
+    pub fn stale_batch_replies(&self) -> u32 {
+        self.measures
+            .stale_replies()
+            .saturating_add(self.outlines.stale_replies())
+            .saturating_add(self.layout_reads.stale_replies())
+    }
+
     /// Take pending measure requests for the loader (clears the queue).
     ///
     /// Returns a JS array `[Uint32Array fonts, Float32Array sizes, Uint32Array texts, generation]`; the reply echoes `generation`
@@ -1787,7 +1812,7 @@ impl Handle {
         widths: &[f64],
         generation: Option<u32>,
     ) -> Result<(), JsValue> {
-        let g = generation.unwrap_or(self.measures.generation());
+        let g = require_batch_generation(generation, "setMeasureResults")?;
         self.measures.set_results_gen(g, widths).map_err(|e| {
             JsValue::from(OoxmlError::with_code("measure_len_mismatch", e.to_string()))
         })
@@ -1823,7 +1848,9 @@ impl Handle {
     ) -> Result<(), JsValue> {
         use nitro_xml_render::GlyphContours;
 
-        if generation.is_some_and(|g| g != self.outlines.generation()) {
+        let g = require_batch_generation(generation, "setOutlineResults")?;
+        if g != self.outlines.generation() {
+            self.outlines.note_stale_reply();
             return Ok(());
         }
 
@@ -1951,7 +1978,7 @@ impl Handle {
         values: &[f64],
         generation: Option<u32>,
     ) -> Result<(), JsValue> {
-        let g = generation.unwrap_or(self.layout_reads.generation());
+        let g = require_batch_generation(generation, "setLayoutResults")?;
         self.layout_reads.set_results_gen(g, values).map_err(|e| {
             JsValue::from(OoxmlError::with_code(
                 "layout_read_len_mismatch",
@@ -3894,6 +3921,18 @@ fn array_to_strings(arr: &Array) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn catches_batch_reply_without_generation_being_accepted_under_a_guessed_one() {
+        // Catches: a measure/outline/layout reply with no generation silently taking the current one, so a
+        // late reply for an older batch with the same length was applied to the wrong batch.
+        let e = super::batch_generation(None, "setLayoutResults").expect_err("missing generation");
+        assert_eq!(e.code(), "batch_generation_missing");
+        assert_eq!(
+            super::batch_generation(Some(3), "setLayoutResults").ok(),
+            Some(3)
+        );
+    }
+
     use super::*;
 
     #[test]

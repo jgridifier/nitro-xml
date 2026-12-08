@@ -99,7 +99,10 @@ fn docx_load_corpus_peak_rss_under_fuzz_limit() {
         // The harness prints "test child_probe ... " on the same line as the first output.
         let kib: u64 = stdout
             .lines()
-            .find_map(|l| l.find("RSS_GUARD_KIB=").map(|i| &l[i + "RSS_GUARD_KIB=".len()..]))
+            .find_map(|l| {
+                l.find("RSS_GUARD_KIB=")
+                    .map(|i| &l[i + "RSS_GUARD_KIB=".len()..])
+            })
             .unwrap_or_else(|| panic!("no RSS line for {}:\n{stdout}", file.display()))
             .trim()
             .parse()

@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::model::{
     Alignment, Border, BorderEdge, CellStyle, Color, Fill, Font, GradientStop, Protection,
+    RichTextRun,
 };
 
 pub(super) fn object<'a>(v: &'a Value, what: &str) -> Result<&'a Map<String, Value>, String> {
@@ -122,6 +123,22 @@ fn font(v: &Value) -> Result<Font, String> {
         family: opt_f64(v, "family")?,
         scheme: opt_str(v, "scheme")?,
     })
+}
+
+/// Reads the `richText` list of a cell from the [`RichTextRun::to_json`] shape: `text` is always
+/// written, `font` only when the run has one.
+pub(super) fn rich_text_from_snap(v: &Value) -> Result<Vec<RichTextRun>, String> {
+    v.as_array()
+        .ok_or_else(|| bad("richText", "a list"))?
+        .iter()
+        .map(|r| {
+            object(r, "rich text run")?;
+            Ok(RichTextRun {
+                text: req_str(r, "text")?,
+                font: opt_with(r, "font", font)?,
+            })
+        })
+        .collect()
 }
 
 fn fill(v: &Value) -> Result<Fill, String> {

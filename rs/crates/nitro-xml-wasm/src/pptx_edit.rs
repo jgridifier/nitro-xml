@@ -69,6 +69,55 @@ pub(crate) struct PptxTyping {
     done_len: usize,
 }
 
+/// `home.font-color=<v>`, `home.shape-fill=<v>`, `home.shape-outline=<v>` and `home.shape-dash=<preset>` carry their
+/// choice in the id. `<v>` is `none`, `scheme:<name>[:<lumMod>[:<lumOff>]]`, `weight:<points>`, `dash:<preset>` or a
+/// hex colour. Anything unparseable goes to the engine as the argument it was, so the engine refuses it.
+fn colour_args(id: &str) -> Option<(&'static str, Value)> {
+    use serde_json::json;
+    let (base, value) = id.split_once('=')?;
+    let base = [
+        "home.font-color",
+        "home.shape-fill",
+        "home.shape-outline",
+        "home.shape-dash",
+    ]
+    .into_iter()
+    .find(|b| *b == base)?;
+    let num = |s: &str| -> Value {
+        let s = s.trim();
+        s.parse::<u64>().map(Value::from).unwrap_or_else(|_| {
+            s.parse::<f64>()
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map_or_else(|| json!(s), Value::Number)
+        })
+    };
+    let args = if base == "home.shape-dash" {
+        json!({ "dash": value })
+    } else if value == "none" {
+        json!({ "none": true })
+    } else if let Some(rest) = value.strip_prefix("scheme:") {
+        let mut parts = rest.split(':');
+        let mut args = json!({ "scheme": parts.next().unwrap_or_default() });
+        for key in ["lumMod", "lumOff"] {
+            if let Some(v) = parts.next() {
+                args[key] = num(v);
+            }
+        }
+        if parts.next().is_some() {
+            args["lumExtra"] = json!(true);
+        }
+        args
+    } else if let Some(w) = value.strip_prefix("weight:") {
+        json!({ "weight": num(w) })
+    } else if let Some(d) = value.strip_prefix("dash:") {
+        json!({ "dash": d })
+    } else {
+        json!({ "color": value })
+    };
+    Some((base, args))
+}
+
 impl PptxState {
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
@@ -264,6 +313,9 @@ impl PptxState {
                 ("home.font-size", serde_json::json!({ "size": size }))
             })
         };
+        // The colour pickers do the same: `home.font-color=C00000`, `home.shape-fill=scheme:accent1:75000:25000`,
+        // `home.shape-fill=none`, `home.shape-outline=weight:1.5`, `home.shape-dash=sysDash`.
+        let font_args = font_args.or_else(|| colour_args(id));
         let (id, font_args) = match font_args {
             Some((base, args)) => (base, args),
             None => (id, Value::Null),
@@ -1565,10 +1617,17 @@ impl PptxState {
         let ids: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
         let (face, pt) =
             nitro_xml_pptx::editor::shape_font_state(&edit.session, self.active as u32, &ids);
+        // The deck's theme colours for the colour grid, as ten `RRGGBB` values (Background 1 .. Accent 6).
+        let theme = self
+            .pres
+            .picker_theme_colors(self.active)
+            .map(|c| c.join(","))
+            .unwrap_or_default();
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-ptheme=\"{}\"></span>",
             esc(face.as_deref().unwrap_or("")),
-            pt.map(|p| p.to_string()).unwrap_or_default()
+            pt.map(|p| p.to_string()).unwrap_or_default(),
+            esc(&theme)
         )
     }
 }

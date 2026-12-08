@@ -409,7 +409,8 @@ impl EditableElement {
     }
 
     /// `dash`: `None` leaves the dash, `Some(None)` clears it, `Some(Some(token))` sets it.
-    /// `solid` and an empty token clear the dash so the rewritten line stays solid.
+    /// An empty token clears the model's dash. `solid` is kept (as `solid`): the save then removes the
+    /// authored `a:prstDash`, so a line the user set back to solid does not keep its old dash.
     pub fn patch_line(
         &mut self,
         color: Option<Option<String>>,
@@ -418,10 +419,16 @@ impl EditableElement {
     ) {
         patch_shape_line(&mut self.stroke_color, &mut self.stroke_width, color, width);
         if let Some(next) = dash {
-            self.stroke_dash = next.filter(|token| {
-                let token = token.trim();
-                !token.is_empty() && !token.eq_ignore_ascii_case("solid")
-            });
+            self.stroke_dash = next
+                .map(|token| token.trim().to_owned())
+                .filter(|token| !token.is_empty())
+                .map(|token| {
+                    if token.eq_ignore_ascii_case("solid") {
+                        "solid".to_owned()
+                    } else {
+                        token
+                    }
+                });
         }
     }
 }

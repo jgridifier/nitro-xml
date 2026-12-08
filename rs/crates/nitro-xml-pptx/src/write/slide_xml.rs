@@ -523,40 +523,109 @@ fn apply_fill(shape: &mut Element, mode: &str, color: Option<&str>) {
         elem(ns::A, "noFill")
     } else {
         let mut fill = elem(ns::A, "solidFill");
-        let mut clr = elem(ns::A, "srgbClr");
-        if let Some(color) = color {
-            set_attr(&mut clr, "val", &hex_val(color));
-        }
+        let clr = color.map_or_else(|| elem(ns::A, "srgbClr"), color_node);
         fill.children.push(Node::Element(clr));
         fill
     };
     insert_before_line(sp_pr, node);
 }
 
+/// `a:srgbClr` for a plain hex colour, or `a:schemeClr` with its `a:lumMod` / `a:lumOff` children for a theme colour
+/// (see `edit::color`): a theme choice is saved the way PowerPoint writes it, not flattened to RGB.
+fn color_node(color: &str) -> Element {
+    if let Some((name, lum_mod, lum_off)) = crate::edit::color::scheme_parts(color) {
+        let mut clr = elem(ns::A, "schemeClr");
+        set_attr(&mut clr, "val", name);
+        for (local, v) in [("lumMod", lum_mod), ("lumOff", lum_off)] {
+            if let Some(v) = v {
+                let mut m = elem(ns::A, local);
+                set_attr(&mut m, "val", &v.to_string());
+                clr.children.push(Node::Element(m));
+            }
+        }
+        return clr;
+    }
+    let mut clr = elem(ns::A, "srgbClr");
+    set_attr(&mut clr, "val", &hex_val(color));
+    clr
+}
+
+fn solid_fill_of(color: &str) -> Element {
+    let mut fill = elem(ns::A, "solidFill");
+    fill.children.push(Node::Element(color_node(color)));
+    fill
+}
+
+/// Write the outline the model carries onto the shape's own `a:ln`, keeping what the edit did not touch (cap, join,
+/// arrowheads, an authored width when only the colour changed). `NO_LINE` is `a:noFill`; the dash `solid` removes
+/// the authored `a:prstDash` (a solid line is the default).
 fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash: Option<&str>) {
+    let has_line_style =
+        child_ref(shape, "style", ns::P).is_some_and(|st| child_ref(st, "lnRef", ns::A).is_some());
     let sp_pr = ensure_child(shape, "spPr", ns::P);
-    remove_children(sp_pr, ns::A, &["ln"]);
-    let mut ln = elem(ns::A, "ln");
+    if child_index(sp_pr, "ln", ns::A).is_none() {
+        let at = sp_pr
+            .children
+            .iter()
+            .position(|c| match c {
+                Node::Element(el) => {
+                    el.ns.as_deref() == Some(ns::A)
+                        && matches!(
+                            el.local.as_str(),
+                            "effectLst" | "effectDag" | "scene3d" | "sp3d" | "extLst"
+                        )
+                }
+                _ => false,
+            })
+            .unwrap_or(sp_pr.children.len());
+        sp_pr.children.insert(at, Node::Element(elem(ns::A, "ln")));
+    }
+    let Some(ln) = child_mut(sp_pr, "ln", ns::A) else {
+        return;
+    };
+    let had_width = attr(ln, "w").is_some();
     if let Some(width) = width {
         let w = (width * EMU_PER_PIXEL as f64).round() as i64;
-        set_attr(&mut ln, "w", &w.to_string());
+        set_attr(ln, "w", &w.to_string());
     }
     if let Some(color) = color {
-        let mut fill = elem(ns::A, "solidFill");
-        let mut clr = elem(ns::A, "srgbClr");
-        set_attr(&mut clr, "val", &hex_val(color));
-        fill.children.push(Node::Element(clr));
-        ln.children.push(Node::Element(fill));
+        remove_children(ln, ns::A, &["noFill", "solidFill", "gradFill", "pattFill"]);
+        let fill = if color == crate::edit::color::NO_LINE {
+            elem(ns::A, "noFill")
+        } else {
+            solid_fill_of(color)
+        };
+        ln.children.insert(0, Node::Element(fill));
+        // A line with no width and no theme line style behind it has none to draw with: PowerPoint gives a new
+        // outline its default 1 pt.
+        if color != crate::edit::color::NO_LINE && width.is_none() && !had_width && !has_line_style
+        {
+            set_attr(ln, "w", "12700");
+        }
     }
-    if let Some(dash) = dash.filter(|token| {
-        let token = token.trim();
-        !token.is_empty() && !token.eq_ignore_ascii_case("solid")
-    }) {
-        let mut node = elem(ns::A, "prstDash");
-        set_attr(&mut node, "val", dash.trim());
-        ln.children.push(Node::Element(node));
+    if let Some(dash) = dash.map(str::trim).filter(|d| !d.is_empty()) {
+        remove_children(ln, ns::A, &["prstDash", "custDash"]);
+        if !dash.eq_ignore_ascii_case("solid") {
+            let mut node = elem(ns::A, "prstDash");
+            set_attr(&mut node, "val", dash);
+            // Schema order: fill, dash, join, head and tail ends.
+            let at = ln
+                .children
+                .iter()
+                .position(|c| match c {
+                    Node::Element(el) => {
+                        el.ns.as_deref() == Some(ns::A)
+                            && !matches!(
+                                el.local.as_str(),
+                                "noFill" | "solidFill" | "gradFill" | "pattFill"
+                            )
+                    }
+                    _ => false,
+                })
+                .unwrap_or(ln.children.len());
+            ln.children.insert(at, Node::Element(node));
+        }
     }
-    sp_pr.children.push(Node::Element(ln));
 }
 
 fn node_segments(shape: &Element) -> Vec<crate::edit::shapes::TextSegmentSnap> {
@@ -792,7 +861,13 @@ fn ooxml_algn_token(align: &str) -> Option<&'static str> {
 
 fn insert_before_line(sp_pr: &mut Element, node: Element) {
     let idx = sp_pr.children.iter().position(|c| match c {
-        Node::Element(el) => el.local == "ln" && el.ns.as_deref() == Some(ns::A),
+        Node::Element(el) => {
+            el.ns.as_deref() == Some(ns::A)
+                && matches!(
+                    el.local.as_str(),
+                    "ln" | "effectLst" | "effectDag" | "scene3d" | "sp3d" | "extLst"
+                )
+        }
         _ => false,
     });
     match idx {
@@ -1144,11 +1219,7 @@ fn paint_rpr(run: &mut Element, style: &TextStyleSnap) {
     }
     // Schema order: fill, then typeface, then the hyperlink.
     if let Some(color) = style.color.as_deref() {
-        let mut fill = elem(ns::A, "solidFill");
-        let mut clr = elem(ns::A, "srgbClr");
-        set_attr(&mut clr, "val", &hex_val(color));
-        fill.children.push(Node::Element(clr));
-        rpr.children.push(Node::Element(fill));
+        rpr.children.push(Node::Element(solid_fill_of(color)));
     }
     if let Some(face) = style.typeface.as_deref().filter(|s| !s.is_empty()) {
         let mut latin = elem(ns::A, "latin");
@@ -1282,10 +1353,7 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
     }
     if style.color != base.color {
         if let Some(color) = style.color.as_deref() {
-            let mut fill = elem(ns::A, "solidFill");
-            let mut clr = elem(ns::A, "srgbClr");
-            set_attr(&mut clr, "val", &hex_val(color));
-            fill.children.push(Node::Element(clr));
+            let fill = solid_fill_of(color);
             set_rpr_child(
                 rpr,
                 &[

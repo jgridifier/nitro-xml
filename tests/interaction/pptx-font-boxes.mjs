@@ -59,6 +59,12 @@ try {
 		document.querySelector('nitro-pptx').addEventListener('error', (e) => window.__errors.push(e.detail && e.detail.message));
 	});
 
+	// The ribbon is one height whatever the selection holds: the slide canvas under it must not move (a taller Home tab
+	// refit the slide to a new scale, and a drag then measured against a different geometry).
+	const geometry = () => page.evaluate(() => [document.querySelector('.ox .rbn').getBoundingClientRect().height, document.querySelector('.ox .stage').getBoundingClientRect().y]);
+	const before = await geometry();
+	check(before[0] <= 96, `the Home tab is ${before[0]}px tall; it must stay at one big button plus the group label`);
+
 	// Select the subtitle shape (the first click of a session starts the edit session: click until it shows).
 	for (let attempt = 0; attempt < 6; attempt++) {
 		const p = await page.evaluate(() => {
@@ -72,6 +78,7 @@ try {
 	}
 	if (await page.evaluate(() => document.querySelector('nitro-pptx')._nxPptxEditing())) await page.keyboard.press('Escape');
 	await page.waitForFunction((s) => !document.querySelector(s)?.disabled, FONT, { timeout: TIMEOUT, polling: 'raf' });
+	check(JSON.stringify(await geometry()) === JSON.stringify(before), 'selecting a shape moved the ribbon or the canvas');
 	check((await page.locator(FONT).getAttribute('role')) === 'combobox', 'the font box is not a combobox');
 
 	// Pick a face and a size from the lists.

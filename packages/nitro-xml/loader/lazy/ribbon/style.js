@@ -117,6 +117,10 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm.dd{padding:0 calc(var(--sp) * 0.5) 0 calc(var(--sp) * 0.625);gap:calc(var(--sp) * 0.25);min-width:auto}
 .rb.sm.dd>span{font-size:var(--t-xs)}
 .rb.dd[aria-expanded=true]{background:var(--sel);border-color:var(--acc)}
+/* PowerPoint's three stacked labelled buttons (Clipboard) fit the 66px a big button takes, so the ribbon keeps one height whatever a tab holds. */
+.ox[data-app=pptx] .rb.sm.lbl{height:22px}
+.ox[data-app=pptx] .rg .col2:has(>.r1>.rb.lbl){gap:0;padding-top:0}
+.ox[data-app=pptx] .rg .r1:has(>.rb.lbl){min-height:22px}
 .spl{display:flex;flex-direction:column;align-items:stretch;min-width:54px;height:66px}
 .spl>.rb.lg{height:auto;min-width:0;width:100%}
 .spl>.split-main{justify-content:center;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 0.75) 0;height:36px}

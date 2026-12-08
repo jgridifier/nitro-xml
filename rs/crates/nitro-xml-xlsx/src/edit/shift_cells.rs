@@ -990,13 +990,13 @@ mod tests {
         use nitro_xml_opc::edit::EditHost;
         let (bytes, mut host) = open_cf_dv();
         let before = host.sheet(0).expect("sheet").clone();
-        let snap = host.capture(&[]);
+        let snap = host.capture(&[]).expect("capture");
         let range = parse_range("D2:E3").expect("range");
         shift_cell_block(&mut host, 0, &range, CellShift::Down, true).expect("insert");
         let after = host.sheet(0).expect("sheet").clone();
-        let after_snap = host.capture(&[]);
+        let after_snap = host.capture(&[]).expect("capture");
         assert_ne!(after.conditional_formats, before.conditional_formats);
-        host.restore(&snap);
+        host.restore(&snap).expect("restore");
         let undone = host.sheet(0).expect("sheet");
         assert_eq!(undone.conditional_formats, before.conditional_formats);
         assert_eq!(undone.data_validations, before.data_validations);
@@ -1006,7 +1006,7 @@ mod tests {
         );
         let xml = saved_sheet(&host, &bytes);
         assert!(xml.contains("<formula>D12&gt;D20</formula>"), "{xml}");
-        host.restore(&after_snap);
+        host.restore(&after_snap).expect("restore");
         let redone = host.sheet(0).expect("sheet");
         assert_eq!(redone.conditional_formats, after.conditional_formats);
         assert_eq!(redone.data_validations, after.data_validations);

@@ -235,9 +235,9 @@ fn a_restored_snapshot_saves_current_values_on_untouched_sheets() {
     // which cells were recalculated, so its save wrote the old cached values again (#1077).
     let original = workbook("2", true);
     let edited = edit_a1(&original, "7");
-    let snap = edited.host().capture(&[EditScope::Refs]);
+    let snap = edited.host().capture(&[EditScope::Refs]).expect("capture");
     let mut host = XlsxHost::open(&original).unwrap();
-    host.restore(&snap);
+    host.restore(&snap).expect("restore");
     let saved = save_xlsx(&host, &original).unwrap();
     assert_eq!(values(&saved), full_recalc(&saved));
     assert!(part(&saved, "xl/worksheets/sheet3.xml").contains("<v>29</v>"));

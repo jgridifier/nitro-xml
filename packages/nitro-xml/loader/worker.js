@@ -131,6 +131,7 @@ break;
 case "editor-key":
 case "match-shortcut":
 case "cell-text":
+case "edit-pos":
 if (!handle) throw new Error("no document");
 if (msg.type === "editor-key") unlockChrome();
 {const{v}=await import("./lazy/worker-extra.js");self.postMessage(v(handle,msg));}

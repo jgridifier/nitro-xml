@@ -1345,7 +1345,20 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dirty = d;
       root.toggleAttribute("data-dirty", d);
       setState(d ? "Unsaved changes" : state === "saved" ? "Saved" : "No changes", d ? "dirty" : "clean");
-    });
+    }, null, (e) => o.el._emitError(e));
+    // A document opened into this element by any path (loadBuffer, a URL) starts clean: the frame's baseline is the new document's.
+    // `rebase`: the element holds a new document, so this frame's baseline is that document's. `force`: the document needs
+    // a save before it is clean (a repaired file), so the frame reads unsaved like the element does.
+    o.el._dirtyFrame = async (rebase, force) => {
+      if (rebase) {
+        state = "";
+        dirty = false;
+        root.removeAttribute("data-dirty");
+        setState("No changes", "clean");
+        await track.rebase(true);
+      }
+      if (force) track.force();
+    };
     o.el.addEventListener("nitro-save", (e) => {
       state = "saved";
       track.saved(e.detail);
@@ -1450,7 +1463,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         state = "";
         dirty = false;
         setState("No changes", "clean");
-        track.rebase();
+        track.rebase().then(() => o.el._nxRepairNeedsSave && track.force());
       } else setState(status, status === "Read-only" ? "ro" : "");
       notes && notes.refresh();
     },
@@ -1492,6 +1505,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       notes && notes.destroy();
       pz && pz.destroy();
       removeEventListener("beforeunload", warn);
+      o.el._dirtyFrame = null;
       document.removeEventListener("keydown", onRibbonEscape, true);
       document.removeEventListener("pointerdown", onRibbonPointer);
       root._ctrlFCleanup && root._ctrlFCleanup();

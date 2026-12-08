@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use nitro_xml_opc::chart::{parse_chart_space_xml, ChartSpace};
+use nitro_xml_opc::chart::{parse_chart_space_xml, ChartSpaceParseResult};
 use nitro_xml_opc::xml::parse_xml_str;
 use nitro_xml_render::{CommandBuffer, MeasureBatch};
 use serde_json::Value;
@@ -53,7 +53,7 @@ pub struct PrintSession {
     pub model: DocumentModel,
     pub result: LayoutResult,
     pub picture_urls: HashMap<String, String>,
-    pub chart_spaces: HashMap<String, ChartSpace>,
+    pub chart_spaces: HashMap<String, ChartSpaceParseResult>,
     pub chart_color_palettes: HashMap<String, i32>,
     pub line_numbers: Vec<Option<PrintLineNumbering>>,
     pub page_borders: Vec<Option<PageBorders>>,
@@ -615,7 +615,7 @@ const CHART_COLOR_STYLE_REL: &str =
 
 fn collect_charts(
     loaded: &mut LoadedDocument<'_>,
-) -> (HashMap<String, ChartSpace>, HashMap<String, i32>) {
+) -> (HashMap<String, ChartSpaceParseResult>, HashMap<String, i32>) {
     let names: Vec<String> = loaded.package.part_names().map(str::to_string).collect();
     let mut spaces = HashMap::new();
     let mut palettes = HashMap::new();
@@ -627,7 +627,7 @@ fn collect_charts(
             Ok(Some(xml)) => xml.to_string(),
             _ => continue,
         };
-        spaces.insert(name.clone(), parse_chart_space_xml(&xml).chart_space);
+        spaces.insert(name.clone(), parse_chart_space_xml(&xml));
         if let Some(id) = chart_color_palette_for_part(loaded, &name) {
             palettes.insert(name, id);
         }

@@ -38,6 +38,11 @@ fn swap_part(bytes: &[u8], part: &str, replacement: &[u8]) -> Vec<u8> {
 
 /// Open `bytes` and return the unsupported-content notices about plot groups left out.
 fn chart_notices(bytes: Vec<u8>, name: &str) -> Vec<String> {
+    chart_notices_containing(bytes, name, "only the first plot group")
+}
+
+/// Open `bytes` and return the unsupported-content notices whose message contains `needle`.
+fn chart_notices_containing(bytes: Vec<u8>, name: &str, needle: &str) -> Vec<String> {
     let mut h = Handle::new(bytes);
     h.open_document(name).expect("open");
     // Stand in for the loader's text measuring so the docx layout can finish and paint its pages.
@@ -54,7 +59,7 @@ fn chart_notices(bytes: Vec<u8>, name: &str) -> Vec<String> {
         .diagnostics
         .unsupported
         .iter()
-        .filter(|i| i.message.contains("only the first plot group"))
+        .filter(|i| i.message.contains(needle))
         .map(|i| format!("{}|{}", i.part.as_deref().unwrap_or(""), i.message))
         .collect()
 }
@@ -130,4 +135,21 @@ fn docx_combo_chart_names_the_dropped_line_group() {
         notices.iter().all(|n| n.contains("lineChart")),
         "{notices:?}"
     );
+}
+
+#[test]
+fn pptx_trendline_chart_names_the_trendline_and_plain_chart_has_none() {
+    // Catches: a trendline the parser drops from the slide chart without a notice, or an
+    // unmodelled-element notice raised for a chart that has no unmodelled element.
+    let bytes = fixture("fixtures/upstream/pptx/098b900e8f10_chart-gallery.pptx");
+    let trend = read_part(&bytes, "ppt/charts/chart2.xml");
+    let on_first = swap_part(&bytes, "ppt/charts/chart1.xml", &trend);
+    let notices = chart_notices_containing(on_first, "x.pptx", "is not drawn.");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(
+        notices[0],
+        "ppt/charts/chart1.xml|Chart ppt/charts/chart1.xml: trendline is not drawn."
+    );
+    let plain = chart_notices_containing(fixture(COMBO_SRC), "x.pptx", "is not drawn.");
+    assert!(plain.is_empty(), "{plain:?}");
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Tell the host which plot groups and axes the shared chart painter leaves out.
 
-use nitro_xml_opc::chart::ChartSpace;
+use nitro_xml_opc::chart::{ChartParseIssue, ChartSpace};
 use nitro_xml_opc::opc::notices::{note, Notice};
 
 /// What the painter does not draw of `space`: every plot group after the first (the line half of a
@@ -46,4 +46,33 @@ pub fn note_undrawn_plot(part: &str, space: &ChartSpace) {
             message: format!("Chart {part}: {message}"),
         });
     }
+}
+
+/// Record one notice per distinct element the parser left unmodelled (trendlines, error bars, ...)
+/// in `part`, from the `CHART_ELEMENT_NOT_MODELLED` issues. Never changes the SVG.
+pub fn note_unmodelled_elements(part: &str, issues: &[ChartParseIssue]) {
+    let mut named: Vec<&str> = Vec::new();
+    for issue in issues
+        .iter()
+        .filter(|i| i.code == "CHART_ELEMENT_NOT_MODELLED")
+    {
+        let Some(element) = unmodelled_element(&issue.message) else {
+            continue;
+        };
+        if named.contains(&element) {
+            continue;
+        }
+        named.push(element);
+        note(Notice {
+            code: "unsupported_content",
+            part: part.to_string(),
+            message: format!("Chart {part}: {element} is not drawn."),
+        });
+    }
+}
+
+/// The local name in a parser message `c:parent/c:element is not modelled; ...`.
+fn unmodelled_element(message: &str) -> Option<&str> {
+    let path = message.split(" is not modelled").next()?;
+    path.rsplit('/').next()?.strip_prefix("c:")
 }

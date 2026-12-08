@@ -394,7 +394,7 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 103, "expected 103 edit scripts");
+        assert_eq!(n, 106, "expected 106 edit scripts");
     }
 
     #[test]

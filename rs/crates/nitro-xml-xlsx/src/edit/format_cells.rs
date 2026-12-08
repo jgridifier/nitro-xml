@@ -19,6 +19,14 @@ pub fn register_format_cells(registry: &mut CommandRegistry) {
                     message: "formatCells merge must be true or false".into(),
                 })?),
             };
+            if merge == Some(true) {
+                // The text was parsed by `parse_style_args`; the cap names it as Merge Cells does.
+                let text = args
+                    .get("range")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                super::cells::refuse_over_cap(&range, text, "Merging")?;
+            }
             // Merge first: a merged range keeps one cell, and the format then goes onto every cell of it.
             match merge {
                 Some(true) => merge_range(h, sheet, &range)?,

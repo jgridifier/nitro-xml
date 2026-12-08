@@ -294,3 +294,30 @@ fn unchecking_a_property_clears_it() {
     assert_eq!(s.font.bold, Some(true), "untouched stays");
     assert!(s.alignment.is_none(), "{:?}", s.alignment);
 }
+
+#[test]
+fn a_whole_column_is_formatted_through_its_column_style_and_undoes_in_one_step() {
+    // Catches: Format Cells on a whole column writing a million cells or only the stored ones (new cells typed later
+    // would look unformatted), or its Undo leaving the column style behind.
+    let bytes = workbook("");
+    let mut ed = EditorSession::open(&bytes).unwrap();
+    apply(
+        &mut ed,
+        "B:B",
+        json!({"font": {"strike": true}, "alignment": {"wrapText": true}}),
+    )
+    .unwrap();
+    let saved = save_xlsx(ed.host(), &bytes).unwrap();
+    let sheet = part(&saved, "xl/worksheets/sheet1.xml");
+    assert!(
+        sheet.contains("<col min=\"2\" max=\"2\"") && sheet.contains("style=\""),
+        "{sheet}"
+    );
+    assert!(sheet.len() < 20_000, "no million cells: {}", sheet.len());
+    ed.dispatch_chrome("edit.undo", &target("A1")).unwrap();
+    let after = part(
+        &save_xlsx(ed.host(), &bytes).unwrap(),
+        "xl/worksheets/sheet1.xml",
+    );
+    assert!(!after.contains("<col min=\"2\" max=\"2\""), "{after}");
+}

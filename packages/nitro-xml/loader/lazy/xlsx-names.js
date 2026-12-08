@@ -146,16 +146,21 @@ export function attach(el) {
     const nb = inBox(e);
     if (nb) selectAll(nb);
   });
-  // A press into the box focuses it and puts the caret where it landed; Excel selects the whole entry.
+  // A press into the box focuses it and Excel selects the whole entry. Safari's release of that focusing press collapses
+  // the selection made on focus, so the release re-selects (and keeps the caret from landing). A press into a box that
+  // already has focus is the person placing the caret and is left alone.
   let wasFocused = false;
   el._ch.addEventListener("pointerdown", (e) => {
     const nb = inBox(e);
     wasFocused = !!nb && sr.activeElement === nb;
   }, true);
-  el._ch.addEventListener("click", (e) => {
+  el._ch.addEventListener("mouseup", (e) => {
     const nb = inBox(e);
-    if (nb && !wasFocused) selectAll(nb);
-  });
+    if (!nb || wasFocused || sr.activeElement !== nb) return;
+    wasFocused = true;
+    e.preventDefault();
+    nb.select();
+  }, true);
   el._ch.addEventListener("focusout", (e) => {
     if (inBox(e)) restore();
   });

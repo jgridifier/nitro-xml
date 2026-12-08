@@ -136,6 +136,20 @@ const errors = (page) => page.evaluate(() => window.__errors.slice());
 
 const CHECKS = [
 	{
+		id: 'xlsx.name-box-second-click-places-the-caret',
+		// Catches: every press into the Name Box re-selecting the entry, so a click to place the caret then replaces the text.
+		fn: async (page) => {
+			await nameBox(page).click();
+			await page.keyboard.type('B2');
+			await step('typed', pollUntil(page, async () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').value, null, (v) => v === 'B2', { timeout: TIMEOUT, label: 'box text' }));
+			await nameBox(page).click({ position: { x: 2, y: 10 } });
+			await page.keyboard.type('A');
+			await step('inserted at the caret', pollUntil(page, async () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').value, null, (v) => v === 'AB2', { timeout: TIMEOUT, label: 'box text after the second click' }));
+			await page.keyboard.press('Escape');
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.name-box-survives-a-chrome-repaint-while-typing',
 		// Catches: a chrome patch (formula-bar `hf` or full `h`) replacing the focused Name Box mid-typing, which drops focus
 		// to the grid and puts the engine's address back, so the rest of the entry goes nowhere.

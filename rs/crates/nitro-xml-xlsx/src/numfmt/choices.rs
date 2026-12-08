@@ -260,93 +260,82 @@ pub fn classify(code: &str) -> Choice {
     custom
 }
 
-const COLORS: &[&str] = &[
-    "black", "blue", "cyan", "green", "magenta", "red", "white", "yellow",
-];
-
 /// How every refusal of [`validate`] starts (the edit history wraps it; the host cuts the wrapping at this text).
 pub const REFUSAL_PREFIX: &str = "Microsoft Excel cannot use the number format you typed.";
 
-/// Excel's refusal of a format code.
+/// Excel's refusal of a format code. Only what Excel definitely refuses is refused: a quote or bracket that is
+/// never closed, more than four sections, or more than 255 characters. Everything else (locale, system, DBNum,
+/// colour and condition brackets included) is accepted, because a code copied out of a real file must apply.
 pub fn validate(code: &str) -> Result<(), String> {
-    let refuse = |why: String| Err(format!("{REFUSAL_PREFIX} {why}"));
-    if code.trim().is_empty() {
-        return refuse("Type a format code.".into());
-    }
+    let refuse = |why: &str| Err(format!("{REFUSAL_PREFIX} {why}"));
     if code.chars().count() > 255 {
-        return refuse("A format code is at most 255 characters.".into());
+        return refuse("A format code is at most 255 characters.");
     }
     let cs: Vec<char> = code.chars().collect();
     let mut i = 0;
     let mut semicolons = 0;
     while i < cs.len() {
-        let c = cs[i];
-        match c {
+        match cs[i] {
             '"' => match cs[i + 1..].iter().position(|x| *x == '"') {
                 Some(n) => i += n + 2,
-                None => return refuse("A quote is not closed.".into()),
+                None => return refuse("A quote is not closed."),
             },
-            '\\' | '_' | '*' => {
-                if i + 1 >= cs.len() {
-                    return refuse(format!("`{c}` needs a character after it."));
-                }
-                i += 2;
-            }
-            '[' => {
-                let Some(n) = cs[i + 1..].iter().position(|x| *x == ']') else {
-                    return refuse("A bracket is not closed.".into());
-                };
-                let inner: String = cs[i + 1..i + 1 + n].iter().collect();
-                if !bracket_ok(&inner) {
-                    return refuse(format!("[{inner}] is not a colour, condition or currency."));
-                }
-                i += n + 2;
-            }
-            ']' => return refuse("A closing bracket has no opening one.".into()),
+            '\\' | '_' | '*' => i += 2,
+            '[' => match cs[i + 1..].iter().position(|x| *x == ']') {
+                Some(n) => i += n + 2,
+                None => return refuse("A bracket is not closed."),
+            },
             ';' => {
                 semicolons += 1;
                 i += 1;
-            }
-            c if c.is_ascii_alphabetic() => {
-                let rest: String = cs[i..].iter().take(7).collect();
-                if rest.eq_ignore_ascii_case("general") {
-                    i += 7;
-                } else if "dmyhsebgapDMYHSEBGAP".contains(c) {
-                    i += 1;
-                } else {
-                    return refuse(format!(
-                        "The letter {c} must be in quotes (\"{c}\") or follow a backslash (\\{c})."
-                    ));
-                }
             }
             _ => i += 1,
         }
     }
     if semicolons > 3 {
-        return refuse("A format code has at most four sections.".into());
+        return refuse("A format code has at most four sections.");
     }
     Ok(())
 }
 
-fn bracket_ok(inner: &str) -> bool {
-    let lower = inner.to_ascii_lowercase();
-    if COLORS.contains(&lower.as_str()) {
-        return true;
+/// What Excel's Custom box does with a typed code: a letter that is no format symbol is a literal, so it is
+/// escaped (`0 K` becomes `0 \K`). Quoted, escaped and bracketed text is left alone, and so is a code that
+/// has nothing to escape.
+pub fn escape_literals(code: &str) -> String {
+    let cs: Vec<char> = code.chars().collect();
+    let mut out = String::with_capacity(code.len());
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        let skip = match c {
+            '"' | '[' => {
+                let close = if c == '"' { '"' } else { ']' };
+                cs[i + 1..].iter().position(|x| *x == close).map(|n| n + 2)
+            }
+            '\\' | '_' | '*' => Some(2),
+            _ => None,
+        };
+        if let Some(n) = skip {
+            out.extend(cs[i..(i + n).min(cs.len())].iter());
+            i += n;
+        } else if c.is_ascii_alphabetic() {
+            let rest: String = cs[i..].iter().take(7).collect();
+            if rest.eq_ignore_ascii_case("general") {
+                out.push_str(&rest);
+                i += 7;
+            } else {
+                if !"dmyhsebgapDMYHSEBGAP".contains(c) {
+                    out.push('\\');
+                }
+                out.push(c);
+                i += 1;
+            }
+        } else {
+            out.push(c);
+            i += 1;
+        }
     }
-    if let Some(n) = lower.strip_prefix("color") {
-        return n.parse::<u8>().is_ok_and(|n| (1..=56).contains(&n));
-    }
-    if lower.starts_with('$') {
-        return true;
-    }
-    if matches!(lower.as_str(), "h" | "hh" | "m" | "mm" | "s" | "ss") {
-        return true;
-    }
-    let digits = lower.trim_start_matches(['<', '>', '=']);
-    let op = &lower[..lower.len() - digits.len()];
-    matches!(op, "<" | "<=" | ">" | ">=" | "=" | "<>")
-        && !digits.is_empty()
-        && digits.parse::<f64>().is_ok()
+    out
 }
 
 #[cfg(test)]
@@ -471,29 +460,48 @@ mod tests {
     }
 
     #[test]
-    fn excel_refuses_what_it_cannot_use() {
-        // Catches: an invalid custom code reaching styles.xml, where Excel reports the file as damaged.
-        for bad in [
-            "",
-            "0.0 \"K",
-            "0 K",
-            "[Reed]0",
-            "0;0;0;0;0",
-            "[>x]0",
-            "0\\",
-            "0]",
-        ] {
+    fn only_what_excel_definitely_refuses_is_refused() {
+        // Catches: a strict validator refusing a code Excel accepts (a code copied out of a real file would then fail
+        // to apply), or letting through a code Excel reports as damaged.
+        for bad in ["0.0 \"K", "[Red", "0;0;0;0;0", &"0".repeat(256)] {
             assert!(validate(bad).is_err(), "{bad:?}");
         }
         for good in [
+            "",
+            "0 K",
             "[Red]0.0;[Blue](0.0)",
             "[>=100]0.0,\"K\";0",
             "[$\u{20ac}-2]\\ #,##0.00",
+            "[$-F800]dddd\\, mmmm dd\\, yyyy",
+            "[$-409]m/d/yy h:mm AM/PM;@",
+            "[DBNum1]0",
+            "[$USD-409]#,##0.00",
+            "[Color10]0;[<0]0",
             "yyyy-mm-dd hh:mm:ss",
             "General\" units\"",
-            "0.0%",
+            "0\\",
         ] {
             validate(good).unwrap_or_else(|e| panic!("{good}: {e}"));
+        }
+    }
+
+    #[test]
+    fn typed_letters_become_literals_the_way_excels_custom_box_does() {
+        // Catches: `0 K` refused (Excel applies it as `0 \K`), or escaping touching what is already a format symbol,
+        // a quoted text, a bracket or an escape.
+        assert_eq!(escape_literals("0 K"), "0 \\K");
+        assert_eq!(escape_literals("0.0 km"), "0.0 \\km");
+        for same in [
+            "0.00E+00",
+            "h:mm AM/PM",
+            "[Red]0.0",
+            "0 \"K\"",
+            "0\\K",
+            "General",
+            "yyyy-mm-dd",
+            "[$-F800]dddd\\, mmmm dd",
+        ] {
+            assert_eq!(escape_literals(same), same);
         }
     }
 }

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 
 use crate::edit::host::XlsxHost;
 use crate::numfmt::choices::{
-    classify, validate, Category, Choice, MAX_DECIMALS, NEGATIVES, SYMBOLS,
+    classify, escape_literals, validate, Category, Choice, MAX_DECIMALS, NEGATIVES, SYMBOLS,
 };
 use crate::numfmt::{format_value, CellValue, FormatOptions};
 use crate::sheet_access::dump_value_to_cell_value;
@@ -105,7 +105,10 @@ pub fn number_dialog(
         Some(c) => choice_from_json(c)?,
         None => classify(&current),
     };
-    let (code, error) = match choice.code().and_then(|k| validate(&k).map(|()| k)) {
+    let (code, error) = match choice.code().and_then(|k| {
+        let k = escape_literals(&k);
+        validate(&k).map(|()| k)
+    }) {
         Ok(k) => (k, Value::Null),
         Err(e) => (String::new(), json!(e)),
     };

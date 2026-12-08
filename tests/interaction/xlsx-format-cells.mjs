@@ -159,12 +159,12 @@ const CHECKS = [
 			await selectCell(page);
 			await openDialog(page);
 			await page.getByTestId('fmt-category').selectOption({ label: 'Custom' });
-			await page.getByTestId('fmt-custom').fill('0 K');
-			await step('live error', page.getByTestId('fmt-error').filter({ hasText: 'cannot use the number format' }).waitFor({ timeout: TIMEOUT }));
+			await page.getByTestId('fmt-custom').fill('0 "K');
+			await step('live error', page.getByTestId('fmt-error').filter({ hasText: 'quote is not closed' }).waitFor({ timeout: TIMEOUT }));
 			await press(page, 'ok');
 			// The dialog is back, with the message and the typed code.
-			await step('dialog stays', page.getByTestId('fmt-error').filter({ hasText: 'letter K' }).waitFor({ timeout: TIMEOUT }));
-			if ((await page.getByTestId('fmt-custom').inputValue()) !== '0 K') return 'the typed code was lost';
+			await step('dialog stays', page.getByTestId('fmt-error').filter({ hasText: 'quote is not closed' }).waitFor({ timeout: TIMEOUT }));
+			if ((await page.getByTestId('fmt-custom').inputValue()) !== '0 "K') return 'the typed code was lost';
 			await page.getByTestId('fmt-custom').fill('0.0,"K"');
 			await waitSample(page, '0.0K');
 			await press(page, 'ok');
@@ -172,6 +172,24 @@ const CHECKS = [
 			await waitPainted(page, '0.0K');
 			const errs = await errors(page);
 			return errs.length ? `the viewer reported ${JSON.stringify(errs)}` : null;
+		},
+	},
+	{
+		id: 'xlsx.format-cells-typed-letter-is-escaped-not-refused',
+		// Catches: a code Excel accepts (`0 K` in the Custom box becomes `0 \K`) refused, or applied unescaped so the
+		// saved file holds a code Excel reads differently.
+		fn: async (page) => {
+			await seed(page);
+			await selectCell(page);
+			await openDialog(page);
+			await page.getByTestId('fmt-category').selectOption({ label: 'Custom' });
+			await page.getByTestId('fmt-custom').fill('0 K');
+			await waitSample(page, '0 K');
+			await press(page, 'ok');
+			await waitClosed(page);
+			await waitPainted(page, '0 K');
+			if (!(await stylesOf(page)).includes('formatCode="0 \\K"')) return 'the saved code is not the escaped form';
+			return null;
 		},
 	},
 	{

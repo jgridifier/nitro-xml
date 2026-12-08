@@ -774,7 +774,10 @@ fn style_patch(id: &str, target: &SelectionTarget, host: &XlsxHost) -> Option<Va
         }
         // The Format Cells dialog's OK: `applyStyle` refuses a code Excel cannot use.
         _ if id.starts_with(NUMBER_FORMAT_PREFIX) => {
-            Some(num_fmt(&id[NUMBER_FORMAT_PREFIX.len()..]))
+            // Typed letters become literals, as in Excel's Custom box.
+            Some(num_fmt(&crate::numfmt::choices::escape_literals(
+                &id[NUMBER_FORMAT_PREFIX.len()..],
+            )))
         }
         "home.comma" => Some(num_fmt(builtin(43))),
         "home.accounting" => Some(num_fmt(builtin(44))),

@@ -89,7 +89,7 @@ fn a_refused_code_changes_nothing_and_says_why() {
     let bytes = workbook("");
     let mut ed = EditorSession::open(&bytes).unwrap();
     let err = ed
-        .dispatch_chrome("format.number:0 K", &target("A1"))
+        .dispatch_chrome("format.number:0 \"K", &target("A1"))
         .expect_err("refused");
     assert!(
         err.to_string().contains("cannot use the number format"),
@@ -97,6 +97,10 @@ fn a_refused_code_changes_nothing_and_says_why() {
     );
     assert_eq!(code_at(ed.host(), 0), "General");
     assert_eq!(ed.host().workbook.styles.len(), 1, "no style was interned");
+    // A typed letter is not refused: Excel's Custom box makes it a literal.
+    ed.dispatch_chrome("format.number:0 K", &target("A1"))
+        .unwrap();
+    assert_eq!(code_at(ed.host(), 0), "0 \\K");
 }
 
 #[test]
@@ -119,4 +123,60 @@ fn increase_and_decrease_decimal_step_the_active_cells_format() {
         (code_at(ed.host(), 0), code_at(ed.host(), 1)),
         ("0.0".into(), "0.0".into())
     );
+}
+
+fn xlsx_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            xlsx_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "xlsx") {
+            out.push(path);
+        }
+    }
+}
+
+#[test]
+fn every_number_format_in_the_fixture_corpus_is_accepted() {
+    // Catches: the validator refusing a code Excel itself wrote (locale, system, DBNum, colour or condition
+    // brackets), which would make applying a format copied from a real file fail.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut files = Vec::new();
+    xlsx_files(&root.join("fixtures"), &mut files);
+    xlsx_files(&root.join("demo"), &mut files);
+    let mut codes = std::collections::BTreeSet::new();
+    let mut read = 0;
+    for file in &files {
+        let bytes = std::fs::read(file).unwrap();
+        let Ok(mut package) = nitro_xml_opc::opc::Package::open(&bytes) else {
+            continue; // deliberately malformed fuzz inputs
+        };
+        let Ok(Some(styles)) = package.text("xl/styles.xml").map(|t| t.map(str::to_owned)) else {
+            continue;
+        };
+        read += 1;
+        for chunk in styles.split("<numFmt ").skip(1) {
+            let Some(at) = chunk.find("formatCode=\"") else {
+                continue;
+            };
+            let rest = &chunk[at + 12..];
+            let raw = &rest[..rest.find('"').unwrap_or(rest.len())];
+            let code = raw
+                .replace("&quot;", "\"")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&");
+            codes.insert(code);
+        }
+    }
+    assert!(
+        read >= 20 && codes.len() >= 20,
+        "{read} files, {} codes",
+        codes.len()
+    );
+    eprintln!("{} distinct codes in {read} files", codes.len());
+    for code in &codes {
+        nitro_xml_xlsx::numfmt::choices::validate(code).unwrap_or_else(|e| panic!("{code}: {e}"));
+    }
 }

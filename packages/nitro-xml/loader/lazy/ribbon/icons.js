@@ -121,6 +121,8 @@ export const ICONS = {
   borderLeft: '<path class="a" d="M5 4v16"/><path d="M10 6h9v12h-9z"/>',
   borderRight: '<path class="a" d="M19 4v16"/><path d="M5 6h9v12H5z"/>',
   borderDouble: '<path d="M5 5h14v8H5z"/><path class="a" d="M4 17h16M4 20h16"/>',
+  borderThickBottom: '<path d="M5 5h14v10H5z"/><path class="a" d="M4 19h16M4 21h16"/>',
+  borderTopBottom: '<path class="a" d="M4 5h16M4 19h16"/><path d="M5 9h14v6H5z" stroke-dasharray="1.5 2.5"/>',
   borderDash: '<path d="M5 6h14v8H5z"/><path class="a" d="M4 19h3M9 19h3M14 19h3M19 19h1"/>',
   borderDot: '<path d="M5 6h14v8H5z"/><path class="a" d="M4 19h1M8 19h1M12 19h1M16 19h1M20 19h1"/>',
   // Styles (#526)

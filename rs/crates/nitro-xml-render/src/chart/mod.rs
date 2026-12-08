@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/chart/render/render-space.ts (S1); changes listed in PROVENANCE.md.
 
+mod number_format;
 #[allow(dead_code)]
 mod render;
 
@@ -16,6 +17,7 @@ use crate::command_buffer::StringTable;
 use crate::measure::MeasureBatch;
 use crate::CommandBuffer;
 
+pub use number_format::format_chart_number;
 pub use render::bar_cluster_geometry::clustered_bar_geometry;
 pub use render::chart_axis_nice::{
     axis_target_intervals, nice_value_axis_bounds, VALUE_AXIS_HEADROOM,

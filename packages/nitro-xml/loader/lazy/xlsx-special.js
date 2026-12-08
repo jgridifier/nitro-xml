@@ -86,7 +86,7 @@ export async function openSpecial(el) {
     st.textContent = STYLE;
     sr.appendChild(st);
   }
-  const last = el._nxSpecial || { type: "constants", values: {} };
+  const last = el._nxGoToSpecialLastChoice || { type: "constants", values: {} };
   const radios = TYPES.map(([t, label]) => `<label><input type="radio" name="gs-type" value="${t}" data-testid="gs-${t}"${t === last.type ? " checked" : ""}>${label}</label>`).join("");
   const boxes = VALUES.map(([k, label]) => `<label><input type="checkbox" value="${k}" data-testid="gs-${k}"${last.values[k] === false ? "" : " checked"}>${label}</label>`).join("");
   const { dlg, done } = openDialog(el, {
@@ -119,7 +119,7 @@ export async function openSpecial(el) {
         return;
       }
     }
-    el._nxSpecial = { type, values: spec.values || last.values };
+    el._nxGoToSpecialLastChoice = { type, values: spec.values || last.values };
     try {
       await goToSpecial(el, spec);
     } catch (e) {

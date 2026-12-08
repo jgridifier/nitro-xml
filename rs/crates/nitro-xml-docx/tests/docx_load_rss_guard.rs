@@ -65,7 +65,7 @@ fn child_probe() {
     let bytes = std::fs::read(&path).expect("read corpus file");
     // The result itself is not the point (fuzz inputs may be rejected); a panic still fails.
     let outcome = nitro_xml_docx::read_package(&bytes).map(|d| d.model.blocks.len());
-    println!("RSS_GUARD_KIB={}", vm_hwm_kib());
+    println!("\nRSS_GUARD_KIB={}", vm_hwm_kib());
     println!("RSS_GUARD_BLOCKS={outcome:?}");
 }
 

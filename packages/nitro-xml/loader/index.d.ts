@@ -444,7 +444,7 @@ export type NitroCommandId =
   | "home.fill-up" | "home.fill-left" | "home.fill-series" | "home.clear-all"
   | "home.clear-formats" | "home.clear-contents" | "home.clear-comments" | "home.clear-hyperlinks"
   | "data.sort-asc" | "data.sort-desc" | "data.sort-custom" | "data.filter"
-  | "data.filter-cell-value" | "data.filter-clear" | "data.filter-reapply"
+  | "data.filter-cell-value" | "data.filter-clear" | "data.filter-reapply" | "data.validation"
   | "home.find" | "home.replace" | "home.go-to" | "home.go-to-special"
   | "home.select-formulas" | "home.select-comments" | "home.select-conditional"
   | "home.select-constants" | "home.select-validation"

@@ -345,3 +345,34 @@ fn borders_on_whole_columns_and_rows_draw_the_selection_edges() {
     ed.dispatch_chrome("home.border-all", &sheet).unwrap();
     assert_eq!(edge(&shown(ed.host(), 77, 77)), "TBLR");
 }
+
+#[test]
+fn all_borders_on_two_whole_columns_is_one_undo_step() {
+    // Catches: a Ctrl+click selection of two whole columns drawing only the first range, or
+    // taking one Undo per range.
+    let mut ed = EditorSession::open(FIXTURE).unwrap();
+    let mut t = target("B1:B1048576");
+    t.extra_ranges = vec!["D1:D1048576".to_owned()];
+    ed.dispatch_chrome("home.border-all", &t).unwrap();
+    for col in [1, 3] {
+        let s = shown(ed.host(), 49, col);
+        assert!(
+            [
+                &s.border.top,
+                &s.border.bottom,
+                &s.border.left,
+                &s.border.right
+            ]
+            .iter()
+            .all(|e| e.is_some()),
+            "empty cell in column {col}"
+        );
+    }
+    assert!(
+        shown(ed.host(), 49, 2).border.left.is_none(),
+        "C stays plain"
+    );
+    ed.dispatch_chrome("edit.undo", &t).unwrap();
+    assert!(ed.host().sheets[0].columns.is_empty());
+    assert!(shown(ed.host(), 49, 3).border.left.is_none());
+}

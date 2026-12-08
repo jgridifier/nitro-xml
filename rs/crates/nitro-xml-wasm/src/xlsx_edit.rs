@@ -126,6 +126,43 @@ impl XlsxState {
         Ok(out)
     }
 
+    /// The data validation of a cell, for the Data Validation dialog (`host-dv-get`). The arg is
+    /// `{"sheet"?: n, "row"?: r, "col"?: c}` with all three or none (none = the active cell). A read: it opens
+    /// the edit session but changes nothing and adds no undo step. The answer is `{"rule": null | {...}}` plus
+    /// `sheet`, `row`, `col`, and `selection` (the selected range).
+    pub fn dv_get(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
+        let spec: serde_json::Value = if arg.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(arg).map_err(|e| format!("bad host-dv-get argument: {e}"))?
+        };
+        let target = self.selection_target();
+        let num = |key: &str| -> Result<Option<u32>, String> {
+            match spec.get(key) {
+                None | Some(serde_json::Value::Null) => Ok(None),
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .map(Some)
+                    .ok_or_else(|| format!("`{key}` must be a non-negative integer")),
+            }
+        };
+        let (sheet, row, col) = match (num("sheet")?, num("row")?, num("col")?) {
+            (None, None, None) => (target.sheet, target.row, target.col),
+            (Some(s), Some(r), Some(c)) => (s, r, c),
+            _ => return Err("host-dv-get needs `sheet`, `row` and `col` together, or none".into()),
+        };
+        self.ensure_edit(bytes)?;
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        let mut out = nitro_xml_xlsx::edit::dv::get_json(edit.host(), sheet, row, col)
+            .map_err(|e| e.to_string())?;
+        out["sheet"] = sheet.into();
+        out["row"] = row.into();
+        out["col"] = col.into();
+        out["selection"] = target.range.into();
+        Ok(out)
+    }
+
     /// What a rule spec looks like in the Manage Rules list (`host-cf-describe`), or why it is refused.
     /// Arg `{"sheet": n, "rule": {...}, "id"?: "uid.rule"}`; a read, like [`Self::cf_rules`].
     pub fn cf_describe(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
@@ -569,6 +606,12 @@ impl XlsxState {
                     col: sel.active.col,
                     range,
                     top_left: (0, 0),
+                    extra_ranges: sel
+                        .ranges
+                        .iter()
+                        .skip(1)
+                        .map(nitro_xml_xlsx::format_range)
+                        .collect(),
                 }
             }
             None => SelectionTarget::cell(sheet, 0, 0),
@@ -622,6 +665,40 @@ impl XlsxState {
         if id.starts_with("view.freeze-") || id == "view.unfreeze-panes" {
             // Read now, from the live scroll offsets (never cached): a freeze acts on what is on screen.
             target.top_left = self.visible_top_left();
+        }
+        // A multi-range selection reaches the engine as `<id>@<range>,<range>…` for the Borders
+        // commands, so the whole selection is one command and one undo step.
+        let id = match id.split_once('@') {
+            Some((base, list)) if base.starts_with("home.border") => {
+                let mut ranges = Vec::new();
+                for range in list.split(',') {
+                    if range.is_empty() || nitro_xml_xlsx::parse_range(range).is_none() {
+                        return Err(format!(
+                            "bad selection range \"{range}\" in the Borders command"
+                        ));
+                    }
+                    ranges.push(range.to_owned());
+                }
+                let mut ranges = ranges.into_iter();
+                target.range = ranges.next().ok_or("Borders needs at least one range")?;
+                target.extra_ranges = ranges.collect();
+                base
+            }
+            _ => id,
+        };
+        if id.starts_with("home.border") && !id.starts_with("home.border-color") {
+            // A block is drawn cell by cell, so one past the style cap is refused up front (nothing is
+            // edited) instead of drawing on the wrong cells. Whole rows and columns are drawn through
+            // their row and column styles and pass.
+            for range in std::iter::once(&target.range).chain(&target.extra_ranges) {
+                let whole = nitro_xml_xlsx::parse_range(range)
+                    .is_some_and(|r| nitro_xml_xlsx::edit::is_whole_line_range(&r));
+                if !whole && coords_for_style_range(range).is_none() {
+                    return Err(format!(
+                        "Borders cannot cover {range}: more than {BORDER_CELL_CAP} cells"
+                    ));
+                }
+            }
         }
         let id = whole_line_command(id, &target)?;
         let id = id.as_str();
@@ -735,8 +812,11 @@ impl XlsxState {
                 // just the active cell (the rest would keep painting their old style), and not the grid.
                 // A whole row or column also sets its row or column style, which a full sync carries.
                 match coords_for_style_range(&target.range) {
-                    Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
-                    None => self.sync_model_from_edit(),
+                    Some(coords) if target.extra_ranges.is_empty() => {
+                        self.sync_cells_from_edit(target.sheet, &coords)
+                    }
+                    // A multi-range Borders command wrote more than the first range.
+                    _ => self.sync_model_from_edit(),
                 }
             }
         }
@@ -1304,11 +1384,14 @@ fn whole_line_command(id: &str, target: &SelectionTarget) -> Result<String, Stri
 
 /// Expand an A1-style style range to cell coords. Whole rows and columns (and anything the engine
 /// would refuse) return `None` → full sync, which carries the row and column styles.
+/// Most cells one format command expands to before it falls back to a full sync (and Borders refuses).
+const BORDER_CELL_CAP: u32 = 4_096;
+
 fn coords_for_style_range(range: &str) -> Option<Vec<(u32, u32)>> {
     let r = nitro_xml_xlsx::parse_range(range)?;
     let rows = r.end.row.saturating_sub(r.start.row).saturating_add(1);
     let cols = r.end.col.saturating_sub(r.start.col).saturating_add(1);
-    if rows.saturating_mul(cols) > 4_096 {
+    if rows.saturating_mul(cols) > BORDER_CELL_CAP {
         return None;
     }
     let mut out = Vec::with_capacity((rows * cols) as usize);
@@ -1747,6 +1830,55 @@ mod tests {
             .expect("D4 styled");
         let style = nitro_xml_xlsx::styles::style_at(&xlsx.workbook.styles, Some(id));
         assert!(style.border.left.is_some() && style.border.bottom.is_some());
+    }
+
+    #[test]
+    fn catches_borders_silently_drawing_on_the_wrong_cells_for_bad_host_ranges() {
+        // Catches: an over-cap or empty Borders range being dropped or redirected to the active cell
+        // instead of refusing the whole command, or a refused command editing the workbook anyway.
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let mut h = Handle::new(std::fs::read(&path).expect("cells_1k"));
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        let xlsx = h.xlsx.as_mut().expect("xlsx");
+        xlsx.apply_selection_ref("C3").expect("C3");
+        let steps = |x: &crate::xlsx::XlsxState| {
+            x.edit.as_ref().expect("edit").host().sheets[0].cells.len()
+        };
+        let styled = |x: &crate::xlsx::XlsxState| {
+            x.edit.as_ref().expect("edit").host().sheets[0]
+                .cells
+                .iter()
+                .filter(|c| c.style_id.is_some())
+                .count()
+        };
+        let (cells, with_style) = (steps(xlsx), styled(xlsx));
+        for id in [
+            "home.border-all@A1:B2,A1:Z1000",
+            "home.border-all@A1:Z1000",
+            "home.border-all@",
+            "home.border-all@A1:B2,,C3",
+            "home.border-all@A1:B2,not-a-range",
+        ] {
+            let err = xlsx.dispatch_chrome(id).expect_err(id);
+            assert!(!err.is_empty(), "{id}");
+        }
+        let over = xlsx
+            .dispatch_chrome("home.border-all@A1:Z1000")
+            .unwrap_err();
+        assert!(over.contains("A1:Z1000") && over.contains("4096"), "{over}");
+        assert_eq!(
+            (steps(xlsx), styled(xlsx)),
+            (cells, with_style),
+            "a refused command edits nothing"
+        );
+        xlsx.dispatch_chrome("home.border-all@A1:B2,E5:F6")
+            .expect("in-cap ranges apply");
+        assert!(styled(xlsx) > with_style);
     }
 
     #[test]

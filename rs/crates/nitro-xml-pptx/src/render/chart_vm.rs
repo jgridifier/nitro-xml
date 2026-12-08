@@ -437,6 +437,16 @@ fn estimate_text_width(text: &str, size: f64) -> f64 {
         .sum()
 }
 
+/// Vertical value-axis tick: the axis `c:numFmt` through the chart number formatter
+/// (`formatTick` in `chart-axis-render.ts`), else the compact `fmt_axis` text.
+fn fmt_val_tick(v: f64, axis: &ChartAxis) -> String {
+    nitro_xml_render::chart::format_chart_number(
+        v,
+        axis.number_format.as_ref().map(|f| f.format_code.as_str()),
+    )
+    .unwrap_or_else(|| fmt_axis(v))
+}
+
 fn fmt_axis(v: f64) -> String {
     if v.abs() >= 1_000_000.0 {
         format!("{:.1}M", v / 1_000_000.0)
@@ -636,10 +646,6 @@ pub fn render(
                 || cat_ax.scaling.orientation.as_deref() == Some("maxMin")
                 || val_ax.scaling.log_base.is_some()
                 || val_ax.display_units.is_some()
-                || val_ax
-                    .number_format
-                    .as_ref()
-                    .is_some_and(|f| !f.format_code.eq_ignore_ascii_case("general"))
                 || val_ax
                     .minor_tick_mark
                     .as_deref()
@@ -989,7 +995,7 @@ pub fn render(
                 &Text {
                     x: l.left - 4.0,
                     y,
-                    text: &fmt_axis(*v),
+                    text: &fmt_val_tick(*v, val_ax),
                     anchor: "end",
                     size: val_px,
                     fill: &val_fill,

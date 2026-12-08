@@ -17,6 +17,7 @@ use wasm_bindgen::prelude::*;
 
 #[cfg(feature = "bench")]
 mod bench;
+mod chart_notice_tests;
 mod chrome;
 mod docx;
 mod docx_comments;

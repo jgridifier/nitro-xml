@@ -110,7 +110,7 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
         let intern = &mut *ctx.intern;
         let chart_images = el.chart_image_urls.clone().unwrap_or_default();
         let theme_colors = Some(chart_theme_colors_from_scheme(ctx.scheme));
-        paint_pptx_chart_xml(
+        let space = paint_pptx_chart_xml(
             &xml,
             w,
             h,
@@ -125,6 +125,11 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
             ctx.scheme,
             |s| intern.intern(s),
         );
+        // chart_vm paints one group; every other path here goes through the shared painter,
+        // which draws the first. Say what neither draws.
+        if let Some(part) = el.chart_part_path.as_deref() {
+            nitro_xml_render::chart::note_undrawn_plot(part, &space);
+        }
     } else {
         let svg = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" role=\"img\"><rect width=\"100%\" height=\"100%\" fill=\"#f5f5f5\" stroke=\"#999\"/><text x=\"8\" y=\"20\" font-size=\"14\" fill=\"#333\">Chart</text></svg>"

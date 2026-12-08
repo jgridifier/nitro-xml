@@ -299,6 +299,7 @@ These are upstream JS dependencies of M1 painters. Decisions live in `docs/adr/0
 | `rs/crates/nitro-xml-render/src/chart/render/chart_view.rs` | `src/core/chart/render/chart-view.ts` @ e66aaec | View model. |
 | `rs/crates/nitro-xml-render/src/chart/render/summary.rs` | `src/core/chart/render/summary.ts` @ e66aaec | Summary types. |
 | `rs/crates/nitro-xml-render/src/chart/render/summary_from_space.rs` | `src/core/chart/render/summary-from-space.ts` @ e66aaec | Summary from `ChartSpace`. |
+| `rs/crates/nitro-xml-render/src/chart/number_format.rs` | `src/ui/src/pptx/render/chart-number-format.ts`, `chart-number-format-pattern.ts` @ e66aaec | Chart number-format subset (placeholders, grouping, percent, scientific, sections) for pptx value-axis labels (#1106). Section colours are skipped; values of 1e21 and above return `None`. |
 | `rs/crates/nitro-xml-render/src/chart/render/chart_scale.rs` | `src/core/chart/render/chart-scale.ts` @ e66aaec | Axis nice scale. |
 | `rs/crates/nitro-xml-render/src/chart/render/chart_value_axis.rs` | `src/core/chart/render/chart-value-axis.ts` @ e66aaec | Value axis. |
 | `rs/crates/nitro-xml-render/src/chart/render/chart_colors.rs` | `src/core/chart/render/chart-colors.ts` @ e66aaec | Theme scheme colours. |

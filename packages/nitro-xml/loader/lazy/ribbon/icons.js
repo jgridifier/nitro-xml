@@ -121,6 +121,8 @@ export const ICONS = {
   borderLeft: '<path class="a" d="M5 4v16"/><path d="M10 6h9v12h-9z"/>',
   borderRight: '<path class="a" d="M19 4v16"/><path d="M5 6h9v12H5z"/>',
   borderDouble: '<path d="M5 5h14v8H5z"/><path class="a" d="M4 17h16M4 20h16"/>',
+  borderThickBottom: '<path d="M5 5h14v10H5z"/><path class="a" d="M4 19h16M4 21h16"/>',
+  borderTopBottom: '<path class="a" d="M4 5h16M4 19h16"/><path d="M5 9h14v6H5z" stroke-dasharray="1.5 2.5"/>',
   borderDash: '<path d="M5 6h14v8H5z"/><path class="a" d="M4 19h3M9 19h3M14 19h3M19 19h1"/>',
   borderDot: '<path d="M5 6h14v8H5z"/><path class="a" d="M4 19h1M8 19h1M12 19h1M16 19h1M20 19h1"/>',
   // Styles (#526)
@@ -212,6 +214,7 @@ export const ICONS = {
   sortCustom: '<path d="M4 6h9M4 12h6M4 18h3"/><path class="a" d="M17 5v14M14 16l3 3 3-3"/>',
   filter: '<path class="a" d="M4 5h16l-6.5 7.5V19l-3 1.5v-8z"/>',
   filterClear: '<path d="M4 5h14l-5.5 6.5V18l-2.5 1.2v-7.7z"/><path class="a" d="M15.5 14.5l5 5M20.5 14.5l-5 5"/>',
+  validation: '<rect x="4" y="4" width="14" height="14" rx="1.5"/><path d="M7 11.5l2.5 2.5 5-5.5"/><path class="a" d="M9 19.5h7l-3.5 2.5z"/>',
   filterReapply: '<path d="M4 5h14l-5.5 6.5V18l-2.5 1.2v-7.7z"/><path class="a" d="M15 15a3.5 3.5 0 1 1 1 2.5M15 12v3h3"/>',
   navPane: '<rect x="3" y="4" width="18" height="16" rx="2"/><path class="a" d="M3 9h8v11H3z" fill="none"/><path d="M14 12h4M14 15.5h4M14 8.5h4"/>',
 };

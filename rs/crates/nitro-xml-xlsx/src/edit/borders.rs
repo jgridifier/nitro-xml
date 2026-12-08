@@ -16,6 +16,7 @@ use crate::model::{Border, BorderEdge, CellRange, Color};
 use crate::styles::style_at;
 
 use super::cells::{arg_u32, ensure_cell, get_cell, host_mut, prune_cell, set_style_id, sheet_err};
+use super::format_lines::{is_whole_line, Sides};
 use super::host::XlsxHost;
 use super::style_patch::intern_style;
 
@@ -32,15 +33,6 @@ pub const BORDER_PRESETS: &[&str] = &[
     "none",
 ];
 
-/// Which of a cell's sides lie on the selection's perimeter.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Sides {
-    top: bool,
-    bottom: bool,
-    left: bool,
-    right: bool,
-}
-
 fn edge(style: &str, color: &Color) -> Option<BorderEdge> {
     Some(BorderEdge {
         style: style.to_owned(),
@@ -49,7 +41,7 @@ fn edge(style: &str, color: &Color) -> Option<BorderEdge> {
 }
 
 /// `base` with `preset` drawn for a cell whose perimeter sides are `s`; `None` when nothing changes.
-fn with_preset(base: &Border, preset: &str, s: Sides, color: &Color) -> Option<Border> {
+pub(super) fn with_preset(base: &Border, preset: &str, s: Sides, color: &Color) -> Option<Border> {
     let mut b = base.clone();
     match preset {
         "all" => {
@@ -121,6 +113,19 @@ pub fn apply_border_preset(
             auto: Some(true),
         },
     };
+    let whole = CellRange {
+        start: crate::model::CellAddress {
+            row: range.start.row.min(range.end.row),
+            col: range.start.col.min(range.end.col),
+        },
+        end: crate::model::CellAddress {
+            row: range.start.row.max(range.end.row),
+            col: range.start.col.max(range.end.col),
+        },
+    };
+    if is_whole_line(&whole) {
+        return super::border_lines::apply_border_lines(host, sheet_index, &whole, preset, &color);
+    }
     let (r0, r1) = (
         range.start.row.min(range.end.row),
         range.start.row.max(range.end.row),
@@ -191,7 +196,9 @@ pub fn register_border_commands(registry: &mut CommandRegistry) {
             let preset = text("preset").ok_or_else(|| EditError::Other {
                 message: "applyBorders missing preset".into(),
             })?;
-            super::cells::refuse_over_cap(&range, range_str, "Borders")?;
+            if !is_whole_line(&range) {
+                super::cells::refuse_over_cap(&range, range_str, "Borders")?;
+            }
             apply_border_preset(h, sheet, &range, preset, text("color"))?;
             Ok(ChangeSet::new(ChangeKind::Format, "applyBorders").with_sheet(sheet))
         }),

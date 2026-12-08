@@ -18,6 +18,7 @@ use crate::model::{ActiveWorksheet, CellRange, DumpCell, DumpCellValue};
 use crate::numfmt::{parse_cell_input, CellValue, FormatOptions};
 use crate::styles::style_at;
 
+use super::format_lines::{is_whole_line, patch_lines, Boundary};
 use super::host::XlsxHost;
 use super::style_patch::{apply_style_patch, style_patch_from_value, StylePatch};
 
@@ -90,10 +91,13 @@ pub fn prune_cell(sheet: &mut ActiveWorksheet, row: u32, col: u32) {
         return;
     };
     let cell = &sheet.cells[i];
+    // A blank cell with no style of its own still matters under a styled row or column: it shows
+    // the default style where the cell would otherwise show the line's.
     let empty = matches!(cell.value, DumpCellValue::Null)
         && cell.formula.is_none()
         && cell.style_id.is_none()
-        && cell.rich_text().is_none();
+        && cell.rich_text().is_none()
+        && base_style_id(sheet, row, col).is_none();
     if empty {
         sheet.remove_cell_pos(i);
     }
@@ -309,7 +313,8 @@ pub(super) fn refuse_over_cap(range: &CellRange, text: &str, what: &str) -> Resu
     Ok(())
 }
 
-/// Applies a patch to every cell of a range in place (no undo step).
+/// Applies a patch to every cell of a range in place (no undo step). A whole-row or whole-column
+/// range sets the row or column styles instead, and the stored cells in them.
 pub fn patch_range(
     host: &mut XlsxHost,
     sheet_index: u32,
@@ -318,12 +323,30 @@ pub fn patch_range(
 ) -> Result<(), EditError> {
     let r = normalize_range(range.clone());
     let mut memo: HashMap<u32, u32> = HashMap::new();
+    if is_whole_line(&r) {
+        let sheet = host
+            .sheets
+            .get_mut(sheet_index as usize)
+            .ok_or_else(|| sheet_err(format!("No sheet at index {sheet_index}")))?;
+        let (styles, cache) = (&mut host.workbook.styles, &mut host.style_cache);
+        let touched = patch_lines(sheet, &r, Boundary::default(), &mut |id, _| {
+            *memo
+                .entry(id.unwrap_or(0))
+                .or_insert_with(|| apply_style_patch(styles, cache, id, patch))
+        })?;
+        finish_lines(host, sheet_index, touched);
+        return Ok(());
+    }
     for row in r.start.row..=r.end.row {
         for col in r.start.col..=r.end.col {
             host.mark_touched(sheet_index, row, col);
+            // A cell with no record of its own shows its row's or column's style: that is what
+            // the patch merges into.
             let style_id = {
                 let sheet = host.sheet(sheet_index).map_err(sheet_err)?;
-                get_cell(sheet, row, col).and_then(|c| c.style_id)
+                get_cell(sheet, row, col)
+                    .map(|c| c.style_id)
+                    .unwrap_or_else(|| base_style_id(sheet, row, col))
             };
             let key = style_id.unwrap_or(0);
             let next = if let Some(&n) = memo.get(&key) {
@@ -347,6 +370,21 @@ pub fn patch_range(
     host.dirty_sheets.insert(sheet_index);
     host.styles_dirty = true;
     Ok(())
+}
+
+/// Bookkeeping after a whole-line format: the cells it wrote are touched, blank cells that carry
+/// nothing are dropped, and the sheet and style table are dirty.
+pub(super) fn finish_lines(host: &mut XlsxHost, sheet_index: u32, touched: Vec<(u32, u32)>) {
+    for &(row, col) in &touched {
+        host.mark_touched(sheet_index, row, col);
+    }
+    if let Some(sheet) = host.sheets.get_mut(sheet_index as usize) {
+        for (row, col) in touched {
+            prune_cell(sheet, row, col);
+        }
+    }
+    host.dirty_sheets.insert(sheet_index);
+    host.styles_dirty = true;
 }
 
 pub(super) fn arg_u32(args: &Value, key: &str) -> Result<u32, EditError> {
@@ -454,7 +492,10 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
             })?;
             let patch =
                 style_patch_from_value(patch_v).map_err(|e| EditError::Other { message: e })?;
-            refuse_over_cap(&range, range_str, "Formatting")?;
+            // Whole rows and columns are formatted through their row and column styles instead.
+            if !is_whole_line(&normalize_range(range.clone())) {
+                refuse_over_cap(&range, range_str, "Formatting")?;
+            }
             patch_range(h, sheet, &range, &patch)?;
             Ok(ChangeSet::new(ChangeKind::Format, "applyStyle").with_sheet(sheet))
         }),

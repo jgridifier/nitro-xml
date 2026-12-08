@@ -721,14 +721,10 @@ impl XlsxState {
                     Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
                     None => self.sync_model_from_edit(),
                 }
-            } else if id.starts_with("home.border") {
-                // Borders draw on every cell of the selection (the engine caps it like other formats).
-                let coords = coords_for_style_range(&target.range)
-                    .unwrap_or_else(|| vec![(target.row, target.col)]);
-                self.sync_cells_from_edit(target.sheet, &coords);
             } else {
-                // Bold / number-format etc. write every selected cell: sync the selected range, not
+                // Bold / number-format / Borders write every selected cell: sync the selected range, not
                 // just the active cell (the rest would keep painting their old style), and not the grid.
+                // A whole row or column also sets its row or column style, which a full sync carries.
                 match coords_for_style_range(&target.range) {
                     Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
                     None => self.sync_model_from_edit(),
@@ -782,7 +778,10 @@ impl XlsxState {
             }),
         )
         .map_err(|e| e.to_string())?;
-        self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
+        match coords_for_style_range(&target.range) {
+            Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
+            None => self.sync_model_from_edit(),
+        }
         Ok(ChromeEffect::Applied { structure: false })
     }
 
@@ -1294,7 +1293,8 @@ fn whole_line_command(id: &str, target: &SelectionTarget) -> Result<String, Stri
     }
 }
 
-/// Expand an A1-style style range to cell coords. Large ranges return `None` → full sync.
+/// Expand an A1-style style range to cell coords. Whole rows and columns (and anything the engine
+/// would refuse) return `None` → full sync, which carries the row and column styles.
 fn coords_for_style_range(range: &str) -> Option<Vec<(u32, u32)>> {
     let r = nitro_xml_xlsx::parse_range(range)?;
     let rows = r.end.row.saturating_sub(r.start.row).saturating_add(1);

@@ -32,6 +32,11 @@ const STYLE =
 const shows = new WeakMap();
 /** Shows that are closing, by element: a new show waits for them. */
 const ending = new WeakMap();
+/** A show that fails to close is reported (the host's error event), never dropped; _emitError ignores a repeat of the same error. */
+const closeFailed = (el, x) => {
+  if (x && typeof x === "object" && !x.code) x.code = "slideshow_close_failed";
+  el._emitError(x);
+};
 
 const err = (code, message) => Object.assign(new Error(message), { code });
 
@@ -82,7 +87,7 @@ export async function start(el, opts = {}) {
   // A show still closing (leaving fullscreen, restoring the editor paint) must finish first: its late fullscreenchange
   // and "present 0" would otherwise land on the show starting now and end it.
   const closing = ending.get(el);
-  if (closing) await closing.catch(() => {});
+  if (closing) await closing.catch((x) => closeFailed(el, x));
   if (shows.has(el)) return;
   const sr = el.shadowRoot;
   const { count, at } = await slides(el);
@@ -145,7 +150,7 @@ export async function start(el, opts = {}) {
       show.mode = "overlay";
       toOverlay(el, show);
       el.setAttribute("data-slideshow", "overlay");
-    } else void end(el);
+    } else void end(el).catch((x) => closeFailed(el, x));
   };
   document.addEventListener("fullscreenchange", onFs);
   ov.addEventListener("click", (e) => {
@@ -271,7 +276,7 @@ async function openPv(el, show, mode) {
       else if (name === "prev") retreat(el, show);
       else if (name === "goto") go(el, show, Math.min(n, show.count - 1));
       else if (name === "black" || name === "white") blank(show, name);
-      else if (name === "end") void end(el).catch((x) => el._emitError(x));
+      else if (name === "end") void end(el).catch((x) => closeFailed(el, x));
       else throw new Error(`Presenter View sent an unknown command "${name}"`);
     },
   };
@@ -441,7 +446,7 @@ function key(el, show, e) {
   if (e.key === "Escape") {
     e.preventDefault();
     e.stopImmediatePropagation();
-    void end(el);
+    void end(el).catch((x) => closeFailed(el, x));
     return;
   }
   // Browser and OS chords (Ctrl+R, Alt+Tab, ...) keep their meaning.

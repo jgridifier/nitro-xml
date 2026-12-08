@@ -21,14 +21,24 @@ import {
  */
 export async function preload(opts = {}) {
   if (!wasmSupported()) throw unsupportedBrowserError();
+  let failed = null;
   const mod = await compileWasmModule(
     opts.module || opts.wasmUrl || defaultWasmUrl(),
-  ).catch(() => null);
+  ).catch((e) => ((failed = e), null));
   const w = prewarmWorker(opts.workerUrl);
   if (mod && w) {
     try {
       w.postMessage({ type: "prewarm", module: mod });
-    } catch {}
+    } catch {
+      // best-effort seed: the worker compiles the module itself when it is not posted.
+    }
+  }
+  // The worker is parked either way; the caller still hears that the module did not compile.
+  if (failed) {
+    const err = new Error(`wasm preload failed: ${(failed && failed.message) || failed}`);
+    err.code = "wasm_preload_failed";
+    err.cause = failed;
+    throw err;
   }
   return mod;
 }

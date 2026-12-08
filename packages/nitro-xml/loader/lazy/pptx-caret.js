@@ -505,7 +505,7 @@ export function attach(el) {
         const frac = pos.utf16Off / (paraText.length || 1);
         return { x: sb.left + sb.width * frac, top: sb.top, h: sb.height };
       }
-    } catch (_) {}
+    } catch (_) { /* best-effort: no measurable geometry (detached node, stale offset) means no caret rect; null is the caller's "unknown" */ }
     return null;
   };
 
@@ -596,7 +596,7 @@ export function attach(el) {
               for (const r of rng.getClientRects()) {
                 if (r.width >= 0.5 && r.height >= 1) rects.push(r);
               }
-            } catch (_) {}
+            } catch (_) { /* best-effort: a stale offset yields no rects for this run; the others still count */ }
           }
         }
         off += n;

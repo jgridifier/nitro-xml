@@ -60,11 +60,7 @@ self.postMessage({ type: "progress", phase: "parse", loaded: 1, total: 4 });
 handle = new glue.Handle(bytes);
 bytes = null;
 }
-if (msg.fontSource !== undefined && typeof msg.fontSource !== "function") {
-applyFontSourceToHandle(handle, msg.fontSource);
-} else {
-applyFontSourceToHandle(handle, undefined);
-}
+applyFontSourceToHandle(handle, typeof msg.fontSource != "function" ? msg.fontSource : void 0);
 self.postMessage({ type: "progress", phase: "fonts", loaded: 2, total: 4 });
 await(await import("./lazy/load-fonts.js")).wof(msg);
 self._openFrameApplied = false;
@@ -73,7 +69,7 @@ if (msg.name) {
 try {
 handle.openDocument(msg.name);
 } catch (e) {
-try { handle.free(); } catch {}
+try{handle.free()}catch{/*best-effort*/}
 handle = null;
 throw e;
 }

@@ -184,7 +184,7 @@ dispose() {
 this._events.flushNow();
 for (const [, p] of this._pending) p.reject(new Error("document disposed"));
 this._pending.clear();
-try{this._worker.postMessage({type:"dispose"});}catch{}
+try{this._worker.postMessage({type:"dispose"});}catch{/*best-effort*/}
 if (this._fatalError || this._aborted) this._worker?.terminate();
 else takePrewarmedWorker(this._worker);
 this._worker=null;

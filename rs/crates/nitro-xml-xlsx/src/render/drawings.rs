@@ -13,9 +13,11 @@ use nitro_xml_render::measure::MeasureBatch;
 
 use crate::intern::StringIntern;
 use crate::model::{ActiveWorksheet, DrawingObject, WorkbookSlice};
+use crate::render::chart_refs::fill_from_cells;
 use crate::render::grid::{DRAWINGS_ID, PLANE_ID};
 use crate::view::anchors::anchor_to_pixel_box;
 use crate::view::metrics::GridMetrics;
+use crate::view::sheets_ref::AllSheetsRef;
 
 const OBJ_BASE: u32 = 80_000;
 
@@ -81,12 +83,15 @@ fn theme_colors(workbook: &WorkbookSlice) -> Option<Vec<String>> {
 ///
 /// Empty sheets return before calling the body so V8 never TurboFan-compiles chart/image
 /// paint on first open of drawing-free fixtures (xlsx S peak_mem / #30).
+#[allow(clippy::too_many_arguments)]
 pub fn paint<I: StringIntern>(
     buf: &mut CommandBuffer,
     intern: &mut I,
     measures: &mut MeasureBatch,
     workbook: &WorkbookSlice,
     sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: AllSheetsRef<'_>,
     metrics: &GridMetrics,
     selected_chart: Option<&str>,
 ) {
@@ -99,11 +104,14 @@ pub fn paint<I: StringIntern>(
         measures,
         workbook,
         sheet,
+        sheet_index,
+        all_sheets,
         metrics,
         selected_chart,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(never)]
 fn paint_drawings_body<I: StringIntern>(
     buf: &mut CommandBuffer,
@@ -111,6 +119,8 @@ fn paint_drawings_body<I: StringIntern>(
     measures: &mut MeasureBatch,
     workbook: &WorkbookSlice,
     sheet: &ActiveWorksheet,
+    sheet_index: usize,
+    all_sheets: AllSheetsRef<'_>,
     metrics: &GridMetrics,
     selected_chart: Option<&str>,
 ) {
@@ -183,6 +193,7 @@ fn paint_drawings_body<I: StringIntern>(
                     intern,
                     measures,
                     workbook,
+                    (all_sheets, Some(sheet_index as u32)),
                     index,
                     (part_name, chart_xml),
                     (box_.w, box_.h),
@@ -214,10 +225,12 @@ fn paint_drawings_body<I: StringIntern>(
 /// The chart's SVG at `size` px: the one chart painter, shared by sheet charts and chart sheets.
 /// `fonts` is the axis, legend and title size (pt) from the chart's style part. The chart part name
 /// names the chart in the notice for plot groups the painter leaves out (#1109).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn chart_svg<I: StringIntern>(
     intern: &mut I,
     measures: &mut MeasureBatch,
     workbook: &WorkbookSlice,
+    (all_sheets, scope): (AllSheetsRef<'_>, Option<u32>),
     index: usize,
     (part_name, chart_xml): (&str, &str),
     size: (i32, i32),
@@ -228,7 +241,15 @@ pub(crate) fn chart_svg<I: StringIntern>(
         major: Some(workbook.theme.major_font.clone()),
         minor: Some(workbook.theme.minor_font.clone()),
     };
-    let parsed = parse_chart_space_xml(chart_xml);
+    let mut parsed = parse_chart_space_xml(chart_xml);
+    // The parse result (and its issues) stay the parser's; only the painted copy gets cell values.
+    fill_from_cells(
+        part_name,
+        &mut parsed.chart_space,
+        workbook,
+        all_sheets,
+        scope,
+    );
     nitro_xml_render::chart::note_undrawn_plot(part_name, &parsed.chart_space);
     nitro_xml_render::chart::note_unmodelled_elements(part_name, &parsed.issues);
     let width = size.0.max(1) as u32;

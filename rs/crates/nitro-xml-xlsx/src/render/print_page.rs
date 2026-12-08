@@ -64,6 +64,16 @@ pub fn paint_print_page<I: StringIntern>(
         &viewport,
         &EditorPaintHints::default(),
     );
-    drawings::paint(buf, intern, measures, workbook, sheet, &metrics, None);
+    drawings::paint(
+        buf,
+        intern,
+        measures,
+        workbook,
+        sheet,
+        sheet_index,
+        all_sheets,
+        &metrics,
+        None,
+    );
     headers::paint(buf, intern, &chrome, sheet, &metrics, &viewport);
 }

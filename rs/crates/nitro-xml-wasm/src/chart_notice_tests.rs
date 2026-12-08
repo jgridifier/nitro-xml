@@ -171,3 +171,34 @@ fn xlsx_trendline_chart_names_the_trendline_and_plain_chart_has_none() {
         "xl/charts/chart1.xml|Chart xl/charts/chart1.xml: trendline is not drawn."
     );
 }
+
+/// The openpyxl workbook opened on its "Table" sheet (the one that carries the three charts).
+fn openpyxl_on_table_sheet() -> Vec<u8> {
+    let bytes = fixture("fixtures/upstream/xlsx/2f38830758e8_openpyxl-features.xlsx");
+    let book = String::from_utf8(read_part(&bytes, "xl/workbook.xml")).expect("utf8");
+    let book = book.replace("activeTab=\"0\"", "activeTab=\"1\"");
+    swap_part(&bytes, "xl/workbook.xml", book.as_bytes())
+}
+
+#[test]
+fn xlsx_chart_without_cache_names_a_reference_it_cannot_read() {
+    // Catches: a cache-less chart reference to a missing sheet leaving an empty plot with no notice,
+    // or a resolvable reference raising one.
+    let bytes = openpyxl_on_table_sheet();
+    let ok = chart_notices_containing(bytes.clone(), "x.xlsx", "reference");
+    assert!(ok.is_empty(), "{ok:?}");
+    let chart = String::from_utf8(read_part(&bytes, "xl/charts/chart1.xml")).expect("utf8");
+    let broken = swap_part(
+        &bytes,
+        "xl/charts/chart1.xml",
+        chart
+            .replace("'Table'!$B$2:$B$4", "Gone!$B$2:$B$4")
+            .as_bytes(),
+    );
+    let notices = chart_notices_containing(broken, "x.xlsx", "reference");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].starts_with("xl/charts/chart1.xml|Chart xl/charts/chart1.xml: values reference Gone!$B$2:$B$4 is not drawn: there is no sheet named"),
+        "{notices:?}"
+    );
+}

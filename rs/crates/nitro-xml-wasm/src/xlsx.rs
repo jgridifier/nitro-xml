@@ -409,6 +409,36 @@ impl XlsxState {
         Ok(())
     }
 
+    /// A chart whose series have `c:f` references and no cached values is drawn from the cells it
+    /// names, which can be on any sheet and anywhere on it: load every sheet in full first (the same
+    /// full parse search uses). Charts with caches never trigger this.
+    fn ensure_chart_cells(&mut self, bytes: &[u8]) -> Result<(), String> {
+        let incomplete = self.lazy.is_some() || self.sheets.iter().any(|s| s.is_none());
+        if !incomplete {
+            return Ok(());
+        }
+        let needs = self.sheet_ref(self.active).is_some_and(|sheet| {
+            sheet.drawings.iter().any(|d| match d {
+                nitro_xml_xlsx::model::DrawingObject::Chart { chart_xml, .. } => {
+                    nitro_xml_xlsx::render::chart_needs_cells(chart_xml)
+                }
+                _ => false,
+            })
+        });
+        if !needs {
+            return Ok(());
+        }
+        if self.lazy.is_some() {
+            return self.materialise_full(bytes);
+        }
+        for i in 0..self.sheets.len() {
+            if self.sheets[i].is_none() {
+                self.sheets[i] = Some(parse_worksheet_at(bytes, &self.workbook, i)?);
+            }
+        }
+        Ok(())
+    }
+
     fn sync_lazy_sheet(&mut self, index: usize, rect: ViewportRect) -> Result<(), String> {
         let lazy = self
             .lazy
@@ -618,6 +648,9 @@ impl XlsxState {
                 }
             }
         } else if self.ensure_sheet_parsed(bytes, self.active).is_err() {
+            return;
+        }
+        if !self.grid_in_host && self.ensure_chart_cells(bytes).is_err() {
             return;
         }
         let viewport = self.viewport();

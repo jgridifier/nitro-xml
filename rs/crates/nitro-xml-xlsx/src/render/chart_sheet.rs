@@ -11,6 +11,7 @@ use crate::model::{ActiveWorksheet, DrawingObject, WorkbookSlice};
 use crate::render::drawings::chart_svg;
 use crate::render::grid::{DRAWINGS_ID, ROOT_ID};
 use crate::render::GridPaintViewport;
+use crate::view::sheets_ref::AllSheetsRef;
 
 fn attr<I: StringIntern>(buf: &mut CommandBuffer, intern: &mut I, id: u32, k: &str, v: &str) {
     let (k, v) = (intern.intern(k), intern.intern(v));
@@ -30,6 +31,7 @@ pub fn paint<I: StringIntern>(
     measures: &mut MeasureBatch,
     workbook: &WorkbookSlice,
     sheet: &ActiveWorksheet,
+    all_sheets: AllSheetsRef<'_>,
     viewport: &GridPaintViewport,
 ) -> usize {
     buf.begin();
@@ -105,6 +107,7 @@ pub fn paint<I: StringIntern>(
                 intern,
                 measures,
                 workbook,
+                (all_sheets, None),
                 0,
                 (part_name, chart_xml),
                 (viewport.width, viewport.height),

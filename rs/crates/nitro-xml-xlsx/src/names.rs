@@ -63,11 +63,11 @@ pub enum NameBoxEntry {
 }
 
 /// A built-in name (`_xlnm.Print_Area`, `_xlnm._FilterDatabase`, ...): Excel never lists these.
-fn is_builtin(name: &str) -> bool {
+pub(crate) fn is_builtin(name: &str) -> bool {
     name.starts_with("_xlnm.") || name.starts_with("_xlfn.")
 }
 
-fn sheet_index(sheets: &[String], name: &str) -> Option<u32> {
+pub(crate) fn sheet_index(sheets: &[String], name: &str) -> Option<u32> {
     let lower = name.to_lowercase();
     sheets
         .iter()
@@ -76,7 +76,7 @@ fn sheet_index(sheets: &[String], name: &str) -> Option<u32> {
 }
 
 /// `Sheet!rest` or `'My Sheet'!rest` split into the sheet name and the rest; `None` without a qualifier.
-fn split_qualifier(text: &str) -> Result<Option<(String, &str)>, NameError> {
+pub(crate) fn split_qualifier(text: &str) -> Result<Option<(String, &str)>, NameError> {
     if let Some(quoted) = text.strip_prefix('\'') {
         let mut name = String::new();
         let mut chars = quoted.char_indices().peekable();
@@ -134,7 +134,7 @@ pub fn list_names(sheets: &[String], defined: &[DefinedName]) -> Vec<NameEntry> 
 }
 
 /// The defined name `name` as seen from `scope`: the sheet's own name first, then the workbook's.
-fn find_name<'a>(
+pub(crate) fn find_name<'a>(
     defined: &'a [DefinedName],
     name: &str,
     scope: Option<u32>,

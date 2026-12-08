@@ -358,6 +358,7 @@ impl EditorSession {
                 self.session.host.refresh_charts();
                 Ok(ChromeEffect::Applied { structure: true })
             }
+            MappedCommand::Refused(e) => Err(e),
             MappedCommand::Unmapped => Ok(ChromeEffect::Unmapped),
             MappedCommand::Op {
                 id: op,

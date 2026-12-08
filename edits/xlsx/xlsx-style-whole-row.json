@@ -1,0 +1,22 @@
+{
+  "id": "xlsx-style-whole-row",
+  "format": "xlsx",
+  "fixture": "gen-xlsx-cells-1k",
+  "description": "Fill whole rows 2:3 (row style plus the stored cells)",
+  "ops": [
+    {
+      "op": "applyStyle",
+      "sheet": 0,
+      "range": "2:3",
+      "patch": {
+        "fill": {
+          "type": "pattern",
+          "pattern": "solid",
+          "fgColor": {
+            "rgb": "FFFFFF00"
+          }
+        }
+      }
+    }
+  ]
+}

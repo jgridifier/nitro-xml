@@ -687,10 +687,13 @@ impl XlsxState {
             _ => id,
         };
         if id.starts_with("home.border") && !id.starts_with("home.border-color") {
-            // Every range is drawn cell by cell, so a range past the style cap is refused up front
-            // (nothing is edited) instead of drawing on the wrong cells.
+            // A block is drawn cell by cell, so one past the style cap is refused up front (nothing is
+            // edited) instead of drawing on the wrong cells. Whole rows and columns are drawn through
+            // their row and column styles and pass.
             for range in std::iter::once(&target.range).chain(&target.extra_ranges) {
-                if coords_for_style_range(range).is_none() {
+                let whole = nitro_xml_xlsx::parse_range(range)
+                    .is_some_and(|r| nitro_xml_xlsx::edit::is_whole_line_range(&r));
+                if !whole && coords_for_style_range(range).is_none() {
                     return Err(format!(
                         "Borders cannot cover {range}: more than {BORDER_CELL_CAP} cells"
                     ));
@@ -804,21 +807,16 @@ impl XlsxState {
                     Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
                     None => self.sync_model_from_edit(),
                 }
-            } else if id.starts_with("home.border") {
-                // Borders draw on every range of the selection (all within the cap, checked above).
-                let mut coords = Vec::new();
-                for range in std::iter::once(&target.range).chain(&target.extra_ranges) {
-                    if let Some(c) = coords_for_style_range(range) {
-                        coords.extend(c);
-                    }
-                }
-                self.sync_cells_from_edit(target.sheet, &coords);
             } else {
-                // Bold / number-format etc. write every selected cell: sync the selected range, not
+                // Bold / number-format / Borders write every selected cell: sync the selected range, not
                 // just the active cell (the rest would keep painting their old style), and not the grid.
+                // A whole row or column also sets its row or column style, which a full sync carries.
                 match coords_for_style_range(&target.range) {
-                    Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
-                    None => self.sync_model_from_edit(),
+                    Some(coords) if target.extra_ranges.is_empty() => {
+                        self.sync_cells_from_edit(target.sheet, &coords)
+                    }
+                    // A multi-range Borders command wrote more than the first range.
+                    _ => self.sync_model_from_edit(),
                 }
             }
         }
@@ -869,7 +867,10 @@ impl XlsxState {
             }),
         )
         .map_err(|e| e.to_string())?;
-        self.sync_cells_from_edit(target.sheet, &[(target.row, target.col)]);
+        match coords_for_style_range(&target.range) {
+            Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
+            None => self.sync_model_from_edit(),
+        }
         Ok(ChromeEffect::Applied { structure: false })
     }
 
@@ -1386,7 +1387,8 @@ fn whole_line_command(id: &str, target: &SelectionTarget) -> Result<String, Stri
     }
 }
 
-/// Expand an A1-style style range to cell coords. Large ranges return `None` → full sync.
+/// Expand an A1-style style range to cell coords. Whole rows and columns (and anything the engine
+/// would refuse) return `None` → full sync, which carries the row and column styles.
 /// Most cells one format command expands to before it falls back to a full sync (and Borders refuses).
 const BORDER_CELL_CAP: u32 = 4_096;
 

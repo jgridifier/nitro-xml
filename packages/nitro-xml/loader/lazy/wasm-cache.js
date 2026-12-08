@@ -14,10 +14,10 @@ mod = await WebAssembly.compileStreaming(source.clone());
 } else {
 mod = await WebAssembly.compile(await source.arrayBuffer());
 }
-await putModuleInCache(source.url || CACHE_NAME, source).catch(() => {});
+await putModuleInCache(source.url || CACHE_NAME, source).catch(() => { /* best-effort: a failed cache write only costs the next load a recompile */ });
 } else if (typeof source === "string" || source instanceof URL) {
 const url = String(source);
-const fromCache = await getModuleFromCache(url).catch(() => null);
+const fromCache = await getModuleFromCache(url).catch(() => null /* best-effort: an unreadable cache is a miss, the fetch below runs */);
 if (fromCache) {
 cachedModule = fromCache;
 return fromCache;
@@ -29,7 +29,7 @@ mod = await WebAssembly.compileStreaming(res.clone());
 } else {
 mod = await WebAssembly.compile(await res.arrayBuffer());
 }
-await putModuleInCache(url, res).catch(() => {});
+await putModuleInCache(url, res).catch(() => { /* best-effort: see above */ });
 } else {
 mod = await WebAssembly.compile(source);
 }

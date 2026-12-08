@@ -223,7 +223,7 @@ export async function loadBuffer(el, b, n = "", opts = {}) {
     d.onChrome = (h) => {
       if (el._ch && h) applyChromePatch(el._ch, { h });
     };
-    d.onProgress = (m) => ev.progress(m);
+    d.onProgress = (m) => (m.warning ? el._emitError(Object.assign(new Error(m.warning.message), { code: m.warning.code })) : ev.progress(m));
     // With a signal, WorkerDocument.open terminates the worker on abort, even while it is busy parsing.
     try {
       await d.open(b, n, { readonly: el._readonly !== false, signal });

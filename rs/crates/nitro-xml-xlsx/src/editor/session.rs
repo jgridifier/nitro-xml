@@ -821,6 +821,26 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     } else {
         ChangeKind::Cells
     };
+    // A whole row or column is formatted through its row and column style as well as its stored
+    // cells, and can create cells where styled rows and columns cross: snapshot the sheet.
+    if matches!(id, "applyStyle" | "applyCellStyle" | "applyBorders") {
+        // Borders carry every range of a multi-range selection in `ranges`; the others one `range`.
+        let specs: Vec<&str> = match args.get("ranges").and_then(|v| v.as_array()) {
+            Some(list) => list.iter().filter_map(|v| v.as_str()).collect(),
+            None => args
+                .get("range")
+                .and_then(|v| v.as_str())
+                .into_iter()
+                .collect(),
+        };
+        let whole = specs
+            .into_iter()
+            .filter_map(crate::address::parse_range)
+            .any(|r| crate::edit::is_whole_line_range(&r));
+        if whole {
+            return (kind, vec![EditScope::Sheet { sheet }]);
+        }
+    }
     // The history snapshot only covers the ranges named here; an empty scope captured nothing,
     // so Undo of a typed or pasted cell did nothing.
     let num = |k: &str| args.get(k).and_then(|v| v.as_u64()).unwrap_or(0);

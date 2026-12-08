@@ -16,6 +16,7 @@ use crate::model::{Border, BorderEdge, CellRange, Color};
 use crate::styles::style_at;
 
 use super::cells::{arg_u32, ensure_cell, get_cell, host_mut, prune_cell, set_style_id, sheet_err};
+use super::format_lines::{is_whole_line, Sides};
 use super::host::XlsxHost;
 use super::style_patch::intern_style;
 
@@ -33,15 +34,6 @@ pub const BORDER_PRESETS: &[&str] = &[
     "top-bottom",
     "none",
 ];
-
-/// Which of a cell's sides lie on the selection's perimeter.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Sides {
-    top: bool,
-    bottom: bool,
-    left: bool,
-    right: bool,
-}
 
 /// A line weight a preset draws (`Clear` removes the edge).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -143,6 +135,11 @@ fn with_writes(base: &Border, w: Writes, color: &Color) -> Option<Border> {
     (b != *base).then_some(b)
 }
 
+/// `base` with `preset` drawn for a cell whose perimeter sides are `s`; `None` when nothing changes.
+pub(super) fn with_preset(base: &Border, preset: &str, s: Sides, color: &Color) -> Option<Border> {
+    with_writes(base, preset_writes(preset, s), color)
+}
+
 fn pen_color(color: Option<&str>) -> Result<Color, EditError> {
     let rgb = match color {
         None => None,
@@ -228,9 +225,31 @@ pub fn apply_border_preset(
         });
     }
     let color = pen_color(color)?;
+    // A block is drawn cell by cell, so one past the cap is refused before anything is written;
+    // whole rows and columns are drawn through their row and column styles.
+    let normal = |r: &CellRange| CellRange {
+        start: crate::model::CellAddress {
+            row: r.start.row.min(r.end.row),
+            col: r.start.col.min(r.end.col),
+        },
+        end: crate::model::CellAddress {
+            row: r.start.row.max(r.end.row),
+            col: r.start.col.max(r.end.col),
+        },
+    };
+    for range in ranges {
+        if !is_whole_line(&normal(range)) {
+            super::cells::refuse_over_cap(range, &crate::address::format_range(range), "Borders")?;
+        }
+    }
     // (old style id, writes) -> new style id: a big range interns a handful of styles.
     let mut memo: HashMap<(u32, Writes), u32> = HashMap::new();
     for range in ranges {
+        let whole = normal(range);
+        if is_whole_line(&whole) {
+            super::border_lines::apply_border_lines(host, sheet_index, &whole, preset, &color)?;
+            continue;
+        }
         let (r0, r1) = (
             range.start.row.min(range.end.row),
             range.start.row.max(range.end.row),

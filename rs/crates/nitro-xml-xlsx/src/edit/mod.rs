@@ -2,6 +2,7 @@
 //! Xlsx cell value, number-format, style, and structure edits on the shared command registry (#66, #67).
 //! Undo/redo uses the shared [`EditHistory`] (#64).
 
+mod border_lines;
 pub mod borders;
 pub mod carried;
 pub mod cells;
@@ -12,6 +13,8 @@ pub mod defined_names;
 pub mod dv;
 pub mod fill;
 pub mod filter;
+mod format_lines;
+pub use format_lines::is_whole_line_range;
 pub mod host;
 pub mod merge;
 pub mod painter;

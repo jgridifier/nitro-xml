@@ -14,6 +14,13 @@ export function scheduleMetafileAttr(el, v) {
     .then((url) => {
       if (url && el.isConnected) el.src = url;
     })
-    .catch(() => {})
+    .catch((e) => {
+      // A failed conversion leaves the image blank: report it on the viewer that owns the image (its shadow host).
+      const x = e instanceof Error ? e : new Error(String(e));
+      if (!x.code) x.code = "metafile_convert_failed";
+      const host = el.getRootNode().host;
+      if (!host || !host._emitError) throw x;
+      host._emitError(x);
+    })
     .finally(() => pend.delete(el));
 }

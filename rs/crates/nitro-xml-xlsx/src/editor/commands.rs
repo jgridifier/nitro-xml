@@ -893,7 +893,6 @@ fn step_font_size(size: f64, grow: bool) -> f64 {
     }
 }
 
-/// Cap a style range so a whole-sheet selection cannot intern a million xfs.
 /// The whole selection: unlike cell styles, a rule covers a range without touching every cell.
 fn cf_range(target: &SelectionTarget) -> String {
     match parse_range(&target.range) {
@@ -905,21 +904,10 @@ fn cf_range(target: &SelectionTarget) -> String {
     }
 }
 
+/// The range a format command writes. It is always the selection: a range the engine will not
+/// format (too many cells) is refused by the op, never swapped for the active cell.
 fn style_range(target: &SelectionTarget) -> String {
-    let fallback = format_address(&CellAddress {
-        row: target.row,
-        col: target.col,
-    });
-    let Some(range) = parse_range(&target.range) else {
-        return fallback;
-    };
-    let rows = u64::from(range.end.row.abs_diff(range.start.row)) + 1;
-    let cols = u64::from(range.end.col.abs_diff(range.start.col)) + 1;
-    if rows.saturating_mul(cols) > 4096 {
-        fallback
-    } else {
-        target.range.clone()
-    }
+    target.range.clone()
 }
 
 #[cfg(test)]

@@ -45,16 +45,16 @@ export function render(host, kind, err) {
     box.append(mk("p", {}, "This file couldn't be opened."), mk("small", { "data-nx-code": "" }, code));
     if (host._rt && !FINAL.includes(code)) {
       const b = mk("button", { type: "button", "data-nx-retry": "" }, "Try again");
-      // A failed retry is reported by the element's own error event and this card; nothing more to do here.
-      b.onclick = () => host._rt().catch(() => {});
+      // A failed retry already went through the element's error path (_fail); _emitError ignores an error it has reported.
+      b.onclick = () => host._rt().catch((e) => host._emitError(e));
       box.append(b);
     }
   } else {
     const input = mk("input", { type: "file", accept: ACC[host.localName] || "", hidden: "" });
     const b = mk("button", { type: "button", "data-nx-browse": "" }, "Choose a file");
-    // loadFile already surfaces failures through the error event and the error state.
+    // loadFile already reported a failure through _fail; _emitError ignores an error it has reported.
     b.onclick = () => input.click();
-    input.onchange = () => input.files[0] && host.loadFile(input.files[0]).catch(() => {});
+    input.onchange = () => input.files[0] && host.loadFile(input.files[0]).catch((e) => host._emitError(e));
     box.append(mk("p", {}, "No file is open."), b, input);
   }
   m.append(box);

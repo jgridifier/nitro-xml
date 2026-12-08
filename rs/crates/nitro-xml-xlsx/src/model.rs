@@ -1371,6 +1371,14 @@ pub struct ActiveWorksheet {
 }
 
 impl ActiveWorksheet {
+    /// A chart sheet (`xl/chartsheets/sheetN.xml`): one chart in `drawings`, no cell grid. Cell
+    /// edits are refused on it and it paints as the chart alone.
+    pub fn is_chart_sheet(&self) -> bool {
+        self.part_name
+            .as_deref()
+            .is_some_and(|p| p.starts_with("xl/chartsheets/"))
+    }
+
     /// JSON dump when shared strings are unavailable (materialized [`Self::cells`] only).
     pub fn to_json(&self) -> Value {
         self.to_json_with_sst(&[])

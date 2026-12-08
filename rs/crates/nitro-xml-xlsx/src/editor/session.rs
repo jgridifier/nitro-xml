@@ -379,6 +379,7 @@ impl EditorSession {
     /// Format Painter: snapshot the formatting under the selection. A refused copy leaves the
     /// previous snapshot alone.
     fn copy_format(&mut self, target: &SelectionTarget) -> Result<(), EditError> {
+        self.refuse_chart_sheet(target.sheet)?;
         let range = target_range(target)?;
         self.format_clip = Some(painter::capture(&self.session.host, target.sheet, &range)?);
         Ok(())
@@ -481,6 +482,7 @@ impl EditorSession {
         target: &SelectionTarget,
         seed: Option<String>,
     ) -> Result<(), EditError> {
+        self.refuse_chart_sheet(target.sheet)?;
         // A PivotTable cell cannot be changed: refuse before an editor opens, so nothing is typed into it.
         crate::edit::cells::refuse_in_pivot(
             &self.session.host,
@@ -575,6 +577,21 @@ impl EditorSession {
         Ok(())
     }
 
+    /// A chart sheet has no cells: an edit aimed at its (invisible) grid is refused, not applied.
+    /// Sheet-level commands name the sheet by `index` or `from`, not `sheet`, and still run.
+    fn refuse_chart_sheet(&self, sheet: u32) -> Result<(), EditError> {
+        match self.session.host.sheet(sheet) {
+            Ok(s) if s.is_chart_sheet() => Err(EditError::refused(
+                "chart_sheet_no_cells",
+                format!(
+                    "{} is a chart sheet: it has no cells to change. Switch to a worksheet to edit cells.",
+                    s.name
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn apply_op(
         &mut self,
         id: &str,
@@ -582,6 +599,9 @@ impl EditorSession {
         label: &str,
         structure: bool,
     ) -> Result<(), EditError> {
+        if let Some(sheet) = args.get("sheet").and_then(Value::as_u64) {
+            self.refuse_chart_sheet(sheet as u32)?;
+        }
         // `replaceCells` names the cells to snapshot: refuse a malformed list before anything is scoped or run.
         let (kind, scopes) = if id == "replaceCells" {
             (
@@ -804,7 +824,17 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     let num = |k: &str| args.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     let ranges = match id {
         "setCellInput" | "setCellValue" => vec![format!("R{}C{}", num("row"), num("col"))],
-        "applyStyle" | "applyCellStyle" | "applyBorders" => args
+        "applyBorders" => args
+            .get("ranges")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|r| r.as_str())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        "applyStyle" | "applyCellStyle" => args
             .get("range")
             .and_then(|v| v.as_str())
             .map(|r| vec![r.to_owned()])
@@ -1189,6 +1219,7 @@ mod tests {
             col: 0,
             range: "A1:B2".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         let eff = session
             .dispatch_chrome("cells.insert-rows", &rows)
@@ -1207,6 +1238,7 @@ mod tests {
             col: 0,
             range: "A1:B2".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         session
             .dispatch_chrome("cells.insert-columns", &cols)
@@ -1246,6 +1278,7 @@ mod tests {
             col: 0,
             range: "A1".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         let before = steps(&session);
         session
@@ -1311,6 +1344,7 @@ mod tests {
             col: 20,
             range: "U1".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         session.dispatch_chrome("edit.undo", &target).unwrap();
         assert_eq!((at(&session, 2), at(&session, 3)), ("".into(), "".into()));
@@ -1333,6 +1367,7 @@ mod tests {
             col: 0,
             range: range.into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         }
     }
 

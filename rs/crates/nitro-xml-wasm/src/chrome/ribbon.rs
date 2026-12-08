@@ -84,6 +84,10 @@ const BORDERS_MENU: &[MenuEntry] = &[
     MenuEntry::Cmd("home.border-all"),
     MenuEntry::Cmd("home.border-outside"),
     MenuEntry::Cmd("home.border-thick-box"),
+    MenuEntry::Sep,
+    MenuEntry::Cmd("home.border-bottom-double"),
+    MenuEntry::Cmd("home.border-thick-bottom"),
+    MenuEntry::Cmd("home.border-top-bottom"),
 ];
 const INSERT_MENU: &[MenuEntry] = &[
     MenuEntry::Cmd("cells.insert"),

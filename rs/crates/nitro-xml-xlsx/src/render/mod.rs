@@ -3,6 +3,7 @@
 
 mod autofilter;
 mod cells;
+mod chart_sheet;
 mod cond_format;
 mod drawings;
 mod geometry;
@@ -107,6 +108,9 @@ pub fn paint_grid_frame<I: StringIntern>(
             ..GridMetricsOptions::default()
         },
     );
+    if sheet.is_chart_sheet() {
+        return chart_sheet::paint(buf, intern, measures, workbook, sheet, viewport);
+    }
     buf.begin();
     // First-frame cells_1k cmdbuf is ~100 KiB; reserve avoids repeated reallocs
     // during SetStyle/SetAttr encode (#30 WASM encode cut).
@@ -160,6 +164,9 @@ pub fn paint_grid_frame_host<I: StringIntern>(
     let sheet = all_sheets
         .get(sheet_index)
         .expect("paint_grid_frame_host: sheet index");
+    if sheet.is_chart_sheet() {
+        return chart_sheet::paint(buf, intern, measures, workbook, sheet, viewport);
+    }
     let metrics = create_grid_metrics(
         sheet,
         GridMetricsOptions {

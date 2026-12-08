@@ -27,6 +27,9 @@ const CELL = 'O5';
 // The Alignment, Font and Fill checks use a cell the demo's conditional formats do not colour.
 const FC = 'M14';
 const FC2 = 'M15';
+// Special Phone Number: column L, widened by the test.
+const WIDE_COL = 11;
+const WIDE = 'L5';
 const SAMPLE_TEXT = '0.1234';
 
 const step = (label, p) =>
@@ -183,21 +186,28 @@ const CHECKS = [
 	},
 	{
 		id: 'xlsx.format-cells-special-phone-number',
-		// Catches: the Special category missing from the dialog, Phone Number painting a 7-digit value with the
-		// area-code section (or the reverse), the saved file lacking the code, or the dialog reopening on Custom.
+		// Catches: the Special category missing from the dialog, Phone Number painting a 10-digit value with the
+		// 7-digit section (or the reverse), the saved file lacking the code, or the dialog reopening on Custom.
 		fn: async (page) => {
-			await edit(page, { command: 'setCellInput', sheet: 0, row: 4, col: 14, text: '5551234' });
-			await selectCell(page);
+			// A column wide enough for the 10-digit form in any font, so the paint does not depend on font metrics.
+			await edit(page, { command: 'setColumnWidth', sheet: 0, cols: [WIDE_COL], width: 24 });
+			await edit(page, { command: 'setCellInput', sheet: 0, row: 4, col: WIDE_COL, text: '2125551234' });
+			await step(`cell ${WIDE} is wide`, page.waitForFunction(
+				(r) => (document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`)?.getBoundingClientRect().width ?? 0) >= 140,
+				WIDE,
+				{ timeout: TIMEOUT, polling: 'raf' },
+			));
+			await selectCell(page, WIDE);
 			await openDialog(page);
 			const names = await page.getByTestId('fmt-category').evaluate((s) => [...s.options].map((o) => o.textContent));
 			if (names.join() !== 'General,Number,Currency,Accounting,Date,Time,Percentage,Fraction,Scientific,Text,Special,Custom') return `categories are ${names.join()}`;
 			await page.getByTestId('fmt-category').selectOption({ label: 'Special' });
-			await step('Phone Number type listed', page.getByTestId('fmt-types').locator('option', { hasText: /^555-1234$/ }).waitFor({ state: 'attached', timeout: TIMEOUT }));
+			await step('Phone Number type listed', page.getByTestId('fmt-types').locator('option', { hasText: '(212) 555-1234' }).waitFor({ state: 'attached', timeout: TIMEOUT }));
 			await page.getByTestId('fmt-types').selectOption({ index: 2 });
-			await waitSample(page, '555-1234');
+			await waitSample(page, '(212) 555-1234');
 			await press(page, 'ok');
 			await waitClosed(page);
-			await waitPainted(page, '555-1234');
+			await waitPainted(page, '(212) 555-1234', WIDE);
 			if (!(await stylesOf(page)).replace(/&lt;/g, '<').includes('formatCode="[<=9999999]###-####;(###) ###-####"')) return 'the saved styles.xml has no Phone Number format';
 			await openDialog(page);
 			const shown = await page.getByTestId('fmt-category').evaluate((s) => s.options[s.selectedIndex].textContent);

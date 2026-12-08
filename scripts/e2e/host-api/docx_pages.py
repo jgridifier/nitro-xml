@@ -7,9 +7,11 @@ margins (page width must equal the surface width minus 2 x 24 px), a resize not
 re-fitting a sticky fit, and a landscape section being laid out at portrait size.
 
 Fixture is built in memory (portrait section, then landscape section) so no sample
-bytes change. Run at 1280x800 and 1440x900. Optional positional port (default 4561);
+bytes change. Run at 1280x800 and 1440x900. Optional preferred positional port;
+by default the OS allocates a free port, also used if the preferred port is busy.
 set DOCX_PAGES_SHOTS=<dir> to also write screenshots there (PR evidence).
 """
+import errno
 import functools
 import http.server
 import io
@@ -198,11 +200,23 @@ def check_ribbon(browser, port, size):
         page.close()
 
 
+def bind_server(port, handler):
+    """Bind atomically; a busy batch port must not prevent browser assertions."""
+    try:
+        return http.server.ThreadingHTTPServer(('127.0.0.1', port), handler)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE or port == 0:
+            raise
+        print(f'Port {port} is occupied; allocating a free port.', flush=True)
+        return http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
+
+
 def main():
     failures = []
     handler = functools.partial(Handler, directory=str(SITE))
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 4561
-    with http.server.ThreadingHTTPServer(('127.0.0.1', port), handler) as server:
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    with bind_server(port, handler) as server:
+        print(f'Serving DOCX pages test at http://127.0.0.1:{server.server_port}', flush=True)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

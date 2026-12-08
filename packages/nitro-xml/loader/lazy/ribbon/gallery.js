@@ -20,6 +20,20 @@ export async function readQuickStyles(el) {
 }
 
 /**
+ * Test id of a quick-style tile. Normal, Title and Heading 1-3 keep the documented host contract
+ * (`ribbon-command-home.style-normal`, `-title`, `-heading-1` to `-heading-3`) whatever the
+ * document's style ids are; they are found by the style's name or, failing that, its Word id.
+ * Every other style is `style-<styleId>`.
+ */
+function tileTestId(s) {
+  const builtin = /^(normal|title|heading-[123])$/;
+  const byName = String(s.name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const byId = String(s.id).toLowerCase().replace(/^heading([123])$/, "heading-$1");
+  const key = builtin.test(byName) ? byName : builtin.test(byId) ? byId : "";
+  return key ? "home.style-" + key : "style-" + s.id;
+}
+
+/**
  * Gallery rows for the engine's list. Each tile runs `home.style-apply=<styleId>` through the
  * command path, so the engine applies the style with undo. Keys are unique per tile.
  */
@@ -28,7 +42,8 @@ export function quickStyleRows(list) {
     k: `Home:style:${i}`,
     o: "cmd",
     a: "home.style-apply=" + s.id,
-    tid: "style-" + s.id,
+    tid: tileTestId(s),
+    sid: s.id,
     l: s.name,
     t: s.name,
     gal: "quick",
@@ -62,7 +77,7 @@ export function previewStyles(root, byKey) {
 export function markCurrentStyle(root, byKey, styleId) {
   for (const b of root.querySelectorAll(".rb.g-quick[data-k]")) {
     const x = byKey.get(b.dataset.k);
-    const on = styleId != null && !!x && x.tid === "style-" + styleId;
+    const on = styleId != null && !!x && x.sid === styleId;
     b.setAttribute("aria-pressed", String(on));
   }
 }

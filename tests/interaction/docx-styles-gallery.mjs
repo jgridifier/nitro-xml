@@ -20,7 +20,9 @@ const ROOT = join(HERE, '../..');
 const SITE = join(HERE, 'out/docx-styles-gallery-site');
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' };
 const QUOTE = '[data-testid="ribbon-command-style-Quote"]';
-const tileSel = (id) => `.ox [data-testid="ribbon-command-style-${id}"]`;
+// Normal, Title and Heading 1-3 keep their documented ids (ribbon-command-home.style-heading-1); other styles use style-<id>.
+const tileId = (id) => 'ribbon-command-' + (/^(Normal|Title|Heading[123])$/.test(id) ? 'home.style-' + id.toLowerCase().replace(/^heading/, 'heading-') : 'style-' + id);
+const tileSel = (id) => `.ox [data-testid="${tileId(id)}"]`;
 
 rmSync(SITE, { recursive: true, force: true });
 mkdirSync(SITE, { recursive: true });
@@ -66,7 +68,7 @@ try {
 	await page.setInputFiles('.ox input[type=file]', join(ROOT, 'demo/samples/paged.docx'));
 	await page.waitForSelector(QUOTE, { timeout: 60_000 });
 	await page.waitForTimeout(300);
-	const tiles = await page.$$eval('.ox .rb[data-testid^="ribbon-command-style-"]', (bs) => bs.map((b) => b.textContent.trim()));
+	const tiles = await page.$$eval('.ox .rb.g-quick', (bs) => bs.map((b) => b.textContent.trim()));
 	check(tiles.includes('Quote') && tiles.includes('Title'), `Styles gallery should list the engine's quick styles, got ${JSON.stringify(tiles)}`);
 	check(tiles.length > 5, `Styles gallery should not be the five built-in tiles, got ${tiles.length}`);
 	check((await quoteCount(page)) === 0, 'paged.docx should start without a Quote paragraph');
@@ -101,8 +103,8 @@ try {
 		try {
 			await page.waitForFunction((want) => {
 				const on = [...document.querySelectorAll('.ox .rb.g-quick[aria-pressed="true"]')].map((b) => b.dataset.testid);
-				return JSON.stringify(on.sort()) === JSON.stringify(want.map((id) => 'ribbon-command-style-' + id).sort());
-			}, expected, { timeout: 5000 });
+				return JSON.stringify(on.sort()) === JSON.stringify(want.slice().sort());
+			}, expected.map(tileId), { timeout: 5000 });
 			return true;
 		} catch {
 			return false;

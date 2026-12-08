@@ -510,6 +510,10 @@ const XLSX_DATA = [
       [it("data.filter-reapply", "filterReapply", "Reapply", "Reapply filter", { lbl: 1 })],
     ],
   },
+  {
+    g: "Data Tools",
+    big: [it("data.validation", "validation", "Data Validation", "Data Validation: restrict what can be typed")],
+  },
 ];
 
 const slideShow = {

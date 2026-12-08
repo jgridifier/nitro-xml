@@ -7,7 +7,8 @@
  * or the caret landing on a different character after the page scale changes.
  */
 import { createServer } from 'node:http';
-import { cpSync, createReadStream, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, createReadStream, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -23,7 +24,7 @@ const MIME = {
 	'.png': 'image/png', '.docx': 'application/octet-stream',
 };
 const BROWSERS = (process.env.DOCX_ZOOM_BROWSERS || 'chromium,webkit').split(',').map((s) => s.trim()).filter(Boolean);
-const SHOTS = process.env.DOCX_ZOOM_SHOTS || '/opt/cursor/artifacts/docx-zoom';
+const SHOTS = process.env.DOCX_ZOOM_SHOTS || mkdtempSync(join(tmpdir(), 'nitro-xml-docx-zoom-'));
 const ENGINES = { chromium, webkit };
 
 function assemble(dir) {

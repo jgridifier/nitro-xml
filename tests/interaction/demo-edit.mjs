@@ -8,7 +8,8 @@
  * table, save) does not survive reopening the downloaded bytes.
  */
 import { createServer } from 'node:http';
-import { cpSync, createReadStream, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, createReadStream, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { zipEntries } from './lib.mjs';
@@ -369,7 +370,7 @@ export async function runDemoEdit(browserNames, shotDir) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 	const names = (process.env.DEMO_EDIT_BROWSERS || 'chromium,webkit').split(',').map((s) => s.trim()).filter(Boolean);
-	const shotDir = process.env.DEMO_EDIT_SHOTS || '/opt/cursor/artifacts/demo-edit';
+	const shotDir = process.env.DEMO_EDIT_SHOTS || mkdtempSync(join(tmpdir(), 'nitro-xml-demo-edit-'));
 	const res = await runDemoEdit(names, shotDir);
 	mkdirSync(join(HERE, 'out'), { recursive: true });
 	writeFileSync(join(HERE, 'out/demo-edit-summary.txt'), res.summary + '\n');

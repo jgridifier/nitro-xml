@@ -79,6 +79,8 @@ pub struct XlsxHost {
     pub cf_base: BTreeMap<u32, Vec<crate::model::ConditionalFormat>>,
     /// Authored conditional-format edits per sheet id, applied over `cf_base` and at save.
     pub cf_ops: BTreeMap<u32, Vec<CfOp>>,
+    /// Sheet ids whose data validations were edited this session: save regenerates their `<dataValidations>`.
+    pub dv_authored: BTreeSet<u32>,
     /// Every conditional-format model change a cell shift made, in order (never truncated; see [`CfShiftEntry`]).
     pub cf_shift_log: Vec<CfShiftEntry>,
     /// Indexes into `cf_shift_log` that are currently applied, in order.
@@ -193,6 +195,7 @@ impl XlsxHost {
             axis_shifts: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
+            dv_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
             tab_color_edits: BTreeMap::new(),
@@ -235,6 +238,7 @@ impl XlsxHost {
             axis_shifts: Vec::new(),
             cf_base: BTreeMap::new(),
             cf_ops: BTreeMap::new(),
+            dv_authored: BTreeSet::new(),
             cf_shift_log: Vec::new(),
             cf_shift_applied: Vec::new(),
             tab_color_edits: BTreeMap::new(),
@@ -903,9 +907,26 @@ impl XlsxHost {
                 _ => None,
             })
             .collect();
+        // Validation edits touch one sheet's rules and its authored flag, not its rows.
+        let dv_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == DV_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        json!({
+                            "sheet": sheet,
+                            "dataValidations": sh.data_validations.iter().map(validation_to_snap).collect::<Vec<_>>(),
+                            "dvAuthored": self.dv_authored.contains(&sh.sheet_id),
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
         json!({
             "kind": "cells",
             "sheetMeta": sheet_meta,
+            "dvMeta": dv_meta,
             "cfOps": self.cf_ops_json(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
@@ -969,6 +990,19 @@ impl XlsxHost {
             };
             metas.push((sheet, rows, auto_filter));
         }
+        // Written by `cells_scope_json` for every snapshot (empty when no validation edit is in scope).
+        let mut dv_metas = Vec::new();
+        for meta in req_array(v, "dvMeta")? {
+            let sheet = req_u32(meta, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("dvMeta sheet {sheet} out of range"));
+            }
+            let rules = req_array(meta, "dataValidations")?
+                .iter()
+                .map(validation_from_snap)
+                .collect::<Result<Vec<_>, _>>()?;
+            dv_metas.push((sheet, rules, req_bool(meta, "dvAuthored")?));
+        }
         let book = parse_book_state(v)?;
         let cf_plan = self.plan_cf_ops(v)?;
         self.workbook.styles = styles;
@@ -987,6 +1021,15 @@ impl XlsxHost {
             ws.row_info = rows.into_iter().collect();
             ws.auto_filter = auto_filter;
         }
+        for (sheet, rules, authored) in dv_metas {
+            let ws = &mut self.sheets[sheet];
+            ws.data_validations = rules;
+            if authored {
+                self.dv_authored.insert(ws.sheet_id);
+            } else {
+                self.dv_authored.remove(&ws.sheet_id);
+            }
+        }
         self.apply_book_state(book);
         self.apply_cf_ops(cf_plan);
         Ok(())
@@ -1002,6 +1045,7 @@ impl XlsxHost {
         }
         json!({
             "cfOps": self.cf_ops_json(),
+            "dvAuthored": self.dv_authored.iter().copied().collect::<Vec<_>>(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
             "activeSheet": self.workbook.active_sheet,
             "sheetRenames": self.sheet_renames.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
@@ -1095,6 +1139,15 @@ impl XlsxHost {
             };
             tab_colors.insert(id, colour);
         }
+        // Written by `state_json` even when empty.
+        let dv_authored = req_array(v, "dvAuthored")?
+            .iter()
+            .map(|n| {
+                n.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or("dvAuthored entry is not a sheet id")
+            })
+            .collect::<Result<BTreeSet<u32>, _>>()?;
         let book = parse_book_state(v)?;
         let cf_plan = self.plan_cf_ops(v)?;
         let cf_shifts = self.parse_cf_shifts(v)?;
@@ -1229,6 +1282,7 @@ impl XlsxHost {
         self.removed_sheets
             .retain(|id, _| !self.sheets.iter().any(|s| s.sheet_id == *id));
         self.apply_cf_ops(cf_plan);
+        self.dv_authored = dv_authored;
         self.apply_cf_shifts(cf_shifts);
         self.workbook.sheets = self
             .sheets
@@ -1594,7 +1648,7 @@ fn scopes_are_chart_only(scopes: &[EditScope]) -> bool {
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.
 fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
-    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART));
+    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART));
     !scopes.is_empty()
         && scopes
             .iter()
@@ -1616,6 +1670,9 @@ pub struct CfCheckpoint {
 }
 
 pub const FILTER_PART: &str = "autoFilter";
+
+/// `EditScope::Parts` tag for an edit of one sheet's data validations only.
+pub const DV_PART: &str = "dataValidations";
 
 /// Parses `R{row}C{col}` (replay scopes) or A1-style ranges.
 fn parse_edit_scope_range(s: &str) -> Option<CellRange> {

@@ -90,6 +90,8 @@ pub struct SheetWriteExtra<'a> {
     /// Authored conditional-format edits for this sheet, with the `dxfId` of the first styled one.
     pub cf_ops: &'a [CfOp],
     pub cf_first_dxf: usize,
+    /// Validations edited this session: the sheet's `<dataValidations>` is regenerated from them.
+    pub validations: Option<&'a [crate::model::DataValidation]>,
     /// Tab colour edited this session: `Some(Some("RRGGBB"))` sets, `Some(None)` clears (#684).
     pub tab_color: Option<Option<&'a str>>,
     /// Sheet renames this session: carried `<hyperlinks>` locations follow them.
@@ -167,6 +169,8 @@ pub fn worksheet_xml(
             if let Some(rid) = extra.new_drawing_rid {
                 body.push_str(&format!("<drawing r:id=\"{rid}\"/>"));
             }
+        } else if let (true, Some(rules)) = (*name == "dataValidations", extra.validations) {
+            body.push_str(&crate::edit::dv::validations_xml(rules));
         } else if let Some(chunks) = grouped.get(*name) {
             for chunk in chunks {
                 let kept = if extra.shifts.is_empty() || !chunk.contains("sqref") {

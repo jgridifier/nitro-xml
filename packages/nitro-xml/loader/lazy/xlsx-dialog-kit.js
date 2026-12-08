@@ -51,6 +51,10 @@ export async function runEdit(el, spec) {
 
 /** After the last command of a dialog action: repaint, tell the host, count it as activity. */
 export function edited(el) {
+  // The validation overlay (arrow, input message) re-reads the active cell when the document's mutation count moves.
+  const d = el._d;
+  if (d) d._nxMutGen = (d._nxMutGen | 0) + 1;
+  el.shellAction("ui").catch((e) => el._emitError(e));
   el._tick();
   el.dispatchEvent(new CustomEvent("nitro-edit", { bubbles: true, composed: true }));
   el._dT?.touch?.();

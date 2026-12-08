@@ -122,6 +122,7 @@ const CHROME_META = [
   { id: "data.filter-cell-value",  label: "Filter by Selected Cell's Value", shortcut: null,            editing: true  },
   { id: "data.filter-clear",       label: "Clear",                           shortcut: null,            editing: true  },
   { id: "data.filter-reapply",     label: "Reapply",                         shortcut: null,            editing: true  },
+  { id: "data.validation",         label: "Data Validation...",              shortcut: null,            editing: true  },
   { id: "home.find",               label: "Find...",                         shortcut: "Ctrl+F",        editing: false },
   { id: "home.replace",            label: "Replace...",                      shortcut: "Ctrl+H",        editing: true  },
   { id: "home.go-to",              label: "Go To...",                        shortcut: "Ctrl+G",        editing: false },

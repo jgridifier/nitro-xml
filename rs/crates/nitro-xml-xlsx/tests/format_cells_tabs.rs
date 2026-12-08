@@ -275,3 +275,22 @@ fn a_mixed_selection_reports_mixed_and_only_changed_fields_apply() {
     );
     assert_eq!(style(ed.host(), 1).font.italic, Some(true));
 }
+
+#[test]
+fn unchecking_a_property_clears_it() {
+    // Catches: a null in the patch (an unchecked Strikethrough, Wrap text or Bold in the dialog) being dropped before
+    // the merge, so the property can be turned on but never off.
+    let bytes = workbook("");
+    let mut ed = EditorSession::open(&bytes).unwrap();
+    apply(&mut ed, "A1", json!({"font": {"strike": true, "bold": true}, "alignment": {"wrapText": true, "textRotation": 45}})).unwrap();
+    apply(
+        &mut ed,
+        "A1",
+        json!({"font": {"strike": null}, "alignment": {"wrapText": null, "textRotation": null}}),
+    )
+    .unwrap();
+    let s = style(ed.host(), 0);
+    assert_eq!(s.font.strike, None);
+    assert_eq!(s.font.bold, Some(true), "untouched stays");
+    assert!(s.alignment.is_none(), "{:?}", s.alignment);
+}

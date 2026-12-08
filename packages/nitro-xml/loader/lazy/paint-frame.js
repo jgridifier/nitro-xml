@@ -54,7 +54,14 @@ export async function paintFrame(doc, frame) {
           resolve,
           images: doc._images,
           nodes: doc._nodes,
+          append: frame.a,
         });
+    // An overlay-only frame leaves the grid nodes alone: tell what watches them for a new frame.
+    if (result.part) doc._root.dispatchEvent(new Event("nx-frame"));
+    if (frame.m && !doc._mq) {
+      doc._mq = 1;
+      requestAnimationFrame(() => { doc._mq = 0; void doc.tick().catch(() => {}); });
+    }
     if (typeof doc._hlPaint === "function") doc._hlPaint();
     doc._queueLayout(layoutReqs, layoutCount || 0, frame.layoutGen);
     const needRefine =
@@ -87,7 +94,7 @@ export async function paintFrame(doc, frame) {
               (n, packed) =>
                 doc._request("outline-acked", () => {
                   doc._worker.postMessage(
-                    { type: "outline-results", count: n, packed },
+                    { type: "outline-results", count: n, packed, gen: frame.outlineGen },
                     [packed.buffer],
                   );
                 }),

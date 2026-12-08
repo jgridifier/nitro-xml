@@ -8,12 +8,11 @@ use nitro_xml_opc::drawingml::{
     parse_theme as parse_drawing_theme, theme_color_slot_for, theme_slot_hex, ThemeColorMap,
     ThemeFontCollection, THEME_COLOR_SLOTS,
 };
-use nitro_xml_opc::xml::parse_xml_str;
 
 use crate::xml_util::{by_name_w, get_w};
 
 pub fn parse_theme(xml: &str) -> Value {
-    let document = parse_xml_str(xml).expect("theme xml");
+    let document = crate::xml_util::parse_part(xml, "word/theme/theme1.xml");
     let theme = parse_drawing_theme(&document.root);
     let mut colors = Map::new();
     for slot in THEME_COLOR_SLOTS {
@@ -48,7 +47,7 @@ fn font_set_of(collection: &ThemeFontCollection) -> Value {
 const MAPPING_KEYS: [&str; 4] = ["bg1", "tx1", "bg2", "tx2"];
 
 pub fn parse_color_scheme_mapping(xml: &str) -> Value {
-    let document = parse_xml_str(xml).expect("settings xml");
+    let document = crate::xml_util::parse_part(xml, "word/settings.xml");
     let mapping = by_name_w(&document.root, "clrSchemeMapping")
         .into_iter()
         .next();

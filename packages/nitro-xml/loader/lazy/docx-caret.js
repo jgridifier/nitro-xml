@@ -10,6 +10,9 @@
  * Selection state is exposed on the element as `el._nxSel = { anchorK, text }` so s.js can
  * assemble the getSelection() payload without re-reading the DOM.
  */
+import { announceCaret, NAV_KEYS } from "./sr-docx.js";
+import { linesNear } from "./docx-pages.js";
+
 const STYLE =
   ".nxc{position:absolute;z-index:5;pointer-events:none;width:1.5px;margin-left:-.75px;background:var(--nx-caret,#000);" +
   "animation:nxcb 1.06s steps(1) infinite;display:none}@keyframes nxcb{50%{opacity:0}}" +
@@ -59,20 +62,33 @@ export function attach(el) {
   let goalX = null;
   let reveal = false;
 
-  const sel = (bid) => `[data-bid="${CSS_escape(bid)}"]`;
-  const CSS_escape = (s) => (window.CSS && CSS.escape ? CSS.escape(s) : s.replace(/["\\]/g, "\\$&"));
   const spanText = (s) => (s.firstChild && s.firstChild.nodeType === 3 ? s.firstChild.data : "");
   const cpLen = (s) => {
     let n = 0;
     for (const _ of s) n++;
     return n;
   };
-  const linesOf = () => Array.from(dom.querySelectorAll(".dve-print-line")).filter((l) => l.closest("[data-bid]"));
+  /** Every text line (document-wide navigation) or, by default, only those on pages near the viewport. */
+  const linesOf = (all) =>
+    all ? Array.from(dom.querySelectorAll(".dve-print-line")).filter((l) => l.closest("[data-bid]")) : linesNear(dom);
+  /** Blocks of one paragraph in document order. One pass over the blocks serves every lookup until the DOM changes. */
+  let blockMap = null;
+  const blocksOf = (bid) => {
+    if (!blockMap) {
+      blockMap = new Map();
+      for (const b of dom.querySelectorAll("[data-bid]")) {
+        const list = blockMap.get(b.dataset.bid);
+        if (list) list.push(b);
+        else blockMap.set(b.dataset.bid, [b]);
+      }
+    }
+    return blockMap.get(bid) || [];
+  };
   const spansOf = (line) => Array.from(line.children).filter((c) => c.tagName === "SPAN" && spanText(c));
   /** Rendered spans of a paragraph in order, with cumulative char starts. */
   const shownIndex = (bid) => {
     const spans = [];
-    for (const b of dom.querySelectorAll(sel(bid))) spans.push(...b.querySelectorAll(".dve-print-line > span"));
+    for (const b of blocksOf(bid)) spans.push(...b.querySelectorAll(".dve-print-line > span"));
     let acc = 0;
     const list = [];
     for (const s of spans) {
@@ -380,7 +396,7 @@ export function attach(el) {
   /** Tell the ribbon whether the caret sits in a table (it shows the Table Layout tab while it does). */
   let inTable = false;
   const tableContext = () => {
-    const block = caret && dom.querySelector(sel(caret.bid));
+    const block = caret && blocksOf(caret.bid)[0];
     const now = !!(block && block.closest(".dve-print-table"));
     if (now === inTable) return;
     inTable = now;
@@ -392,7 +408,7 @@ export function attach(el) {
     if (!caret) return null;
     const { list, total } = shownIndex(caret.bid);
     if (!list.length) {
-      const b = dom.querySelector(sel(caret.bid));
+      const b = blocksOf(caret.bid)[0];
       const l = b && b.querySelector(".dve-print-line");
       if (!l) return null;
       const r = l.getBoundingClientRect();
@@ -422,6 +438,8 @@ export function attach(el) {
     }
     if (fresh) placeTries = 0;
     tableContext();
+    // No caret: nothing to measure. Reading the scroller's rect would force a layout of the whole document.
+    if (!caret) { bar.style.display = "none"; return; }
     const r = rectOf();
     const d = dom.getBoundingClientRect();
     if (!r || !r.h) {
@@ -450,6 +468,39 @@ export function attach(el) {
     for (const a of bar.getAnimations()) { a.cancel(); a.play(); }
   };
 
+  /** The line the caret is on and its offset in it (code points), for the screen-reader speech. */
+  const caretLine = () => {
+    const { list } = shownIndex(caret.bid);
+    if (!list.length) return { line: "", offset: 0 };
+    const hit = list.find((e) => caret.shown < e.start + e.n) || list[list.length - 1];
+    const own = spansOf(hit.s.parentElement);
+    let line = "";
+    let offset = 0;
+    for (const s of own) {
+      if (s === hit.s) offset = cpLen(line) + Math.max(0, Math.min(hit.n, caret.shown - hit.start));
+      line += spanText(s);
+    }
+    return { line, offset };
+  };
+  /**
+   * Navigation keys pressed and not yet answered. Keys are pipelined to the engine, so each caret reply
+   * speaks for the oldest unanswered key; a key the engine never answers expires.
+   */
+  const moves = [];
+  listen(
+    v,
+    "keydown",
+    (e) => {
+      if (NAV_KEYS.has(e.key)) moves.push({ key: e.key, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey, at: performance.now() });
+    },
+    true,
+  );
+  const speakCaret = () => {
+    while (moves.length && performance.now() - moves[0].at > 2000) moves.shift();
+    const move = moves.shift();
+    if (move && caret) announceCaret(el, move, caretLine(), selText());
+  };
+
   const setFromK = (k, keepGoal, runs) => {
     caretK = k || null;
     if (runs !== undefined) caretRuns = runs || null;
@@ -468,6 +519,7 @@ export function attach(el) {
     updateSel();
     drawHighlights();
     place(true);
+    speakCaret();
   };
 
   const syncModel = async (hit) => {
@@ -490,21 +542,9 @@ export function attach(el) {
   const selectWord = async (hit) => {
     const { list, total } = shownIndex(hit.bid);
     const text = list.map((e) => spanText(e.s)).join("");
-    const cps = Array.from(text);
-    const pos = Math.min(hit.shown, cps.length);
-    const isW = (ch) => /\w/.test(ch);
-    let start = pos, end = pos;
-    // extend backward then forward over the word class at the cursor
-    const ch = pos < cps.length ? cps[pos] : (pos > 0 ? cps[pos - 1] : "");
-    const inWord = isW(ch);
-    if (inWord || (pos > 0 && isW(cps[pos - 1]))) {
-      let s = pos > 0 && isW(cps[pos - 1]) ? pos - 1 : pos;
-      while (s > 0 && isW(cps[s - 1])) s--;
-      start = s;
-      end = pos > 0 && isW(cps[pos - 1]) ? pos : pos;
-      while (end < cps.length && isW(cps[end])) end++;
-    }
-    if (start === end && start < cps.length) end = start + 1;
+    const pos = Math.min(hit.shown, Array.from(text).length);
+    // The engine's word rules (UAX #29, the same list Ctrl+Arrow walks), trailing spaces left out.
+    const { w: [start, end] } = await el.shellAction("docx-word-at", JSON.stringify({ text, at: pos }));
     return selectSpan(hit.bid, start, end, total);
   };
 
@@ -704,7 +744,20 @@ export function attach(el) {
         requestAnimationFrame(() => d._nxReCaret());
       }
     };
+    // A selection replace / delete awaits the engine before it clears the selection. Keys dispatched meanwhile (text
+    // replayed by the input proxy arrives as a burst of calls) must see the cleared selection, not replace it again.
+    let selectionEdit = null;
+    const holdKeys = () => {
+      let release;
+      const gate = new Promise((r) => (release = r));
+      selectionEdit = gate;
+      return () => {
+        if (selectionEdit === gate) selectionEdit = null;
+        release();
+      };
+    };
     d.editorKey = async (ev, mac) => {
+      while (selectionEdit) await selectionEdit;
       const hasSelection = anchor && caret && (anchor.bid !== caret.bid || anchor.shown !== caret.shown);
       const isShiftArrow = ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
       const isNavKey = !ev.shiftKey && ["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(ev.key);
@@ -746,10 +799,16 @@ export function attach(el) {
             caretRuns,
             nxSel: el._nxSel ? { ...el._nxSel } : null,
           };
-          const cr = await el.shellAction("docx-sel-replace", `${arg}:${ev.key.codePointAt(0)}`);
-          anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
-          drawHighlights();
-          if (cr && cr.k) { caretK = cr.k; setFromK(cr.k, false); }
+          const release = holdKeys();
+          let cr;
+          try {
+            cr = await el.shellAction("docx-sel-replace", `${arg}:${ev.key.codePointAt(0)}`);
+            anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
+            drawHighlights();
+            if (cr && cr.k) { caretK = cr.k; setFromK(cr.k, false); }
+          } finally {
+            release();
+          }
           return { handled: true, k: cr && cr.k };
         }
       }
@@ -767,10 +826,16 @@ export function attach(el) {
             caretRuns,
             nxSel: el._nxSel ? { ...el._nxSel } : null,
           } : null;
-          const dr = await el.shellAction("docx-sel-delete", arg);
-          anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
-          drawHighlights();
-          if (dr && dr.k) { caretK = dr.k; setFromK(dr.k, false); }
+          const release = holdKeys();
+          let dr;
+          try {
+            dr = await el.shellAction("docx-sel-delete", arg);
+            anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
+            drawHighlights();
+            if (dr && dr.k) { caretK = dr.k; setFromK(dr.k, false); }
+          } finally {
+            release();
+          }
           if (isDelete) return { handled: true, k: dr && dr.k };
           // For enter: fall through so Enter creates a paragraph break at the new caret
         }
@@ -829,7 +894,7 @@ export function attach(el) {
       if (!nav || e.shiftKey || e.altKey || !caret) return;
       const cmd = e.ctrlKey || e.metaKey;
       if (cmd && (e.key === "ArrowUp" || e.key === "ArrowDown")) return;
-      const lines = linesOf();
+      const lines = linesOf(cmd && (e.key === "Home" || e.key === "End"));
       const r = rectOf();
       if (!r || !lines.length) return;
       const cy = r.top + r.h / 2;
@@ -866,7 +931,15 @@ export function attach(el) {
     true,
   );
 
-  const mo = new MutationObserver(() => { updateSel(); place(true); drawHighlights(); });
+  // A frame that only appends pages (progressive load) cannot move the caret or a selection above them.
+  const appendOnly = (records) =>
+    records.every((r) => r.type === "childList" && !r.removedNodes.length &&
+      Array.prototype.every.call(r.addedNodes, (n) => n.classList && n.classList.contains("dve-print-page")));
+  const mo = new MutationObserver((records) => {
+    blockMap = null;
+    if (appendOnly(records)) return;
+    updateSel(); place(true); drawHighlights();
+  });
   mo.observe(dom, { childList: true, subtree: true });
   listen(dom, "scroll", () => { place(true); drawHighlights(); }, { passive: true });
   const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => { place(true); drawHighlights(); }) : null;
@@ -974,11 +1047,25 @@ export function attach(el) {
     return true;
   };
 
+  /** A paste landed (input-proxy): drop the selection and put the caret after the pasted text. */
+  el._nxAfterPaste = (k) => {
+    preReplaceState = null;
+    anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
+    reveal = true;
+    goalX = null;
+    lineStart = false;
+    const d = el.document;
+    caretK = k || null;
+    if (d) { d._nxCaretK = caretK; d._nxCaretTries = 0; }
+    setFromK(k, false);
+    if (d && bar.style.display === "block") d._nxCaretK = null;
+  };
+
   el._detachCaret = () => {
     listeners.abort(); mo.disconnect(); resize?.disconnect(); restoreKey?.();
     el._detachSpell && el._detachSpell();
     st.remove(); bar.remove(); hl.remove(); el.shellAction = originalAction; el._nxc = 0;
-    el._nxSelectRange = null;
+    el._nxSelectRange = null; el._nxAfterPaste = null;
     el._nxSel = null;
   };
 }

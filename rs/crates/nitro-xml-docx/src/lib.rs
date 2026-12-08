@@ -104,7 +104,9 @@ pub use layout::{
 };
 pub use render::{
     line_numbering_from_section, page_borders_from_section, paint_print_layout,
-    suppressed_line_number_ids, PageBorders, PrintLayoutOptions, PrintLineNumbering, PrintNow,
-    PrintSession, StringIntern as PrintStringIntern, FIRST_VIEW_BLOCK_CAP,
+    paint_print_page_edits, paint_print_pages, paint_print_pages_spans, suppressed_line_number_ids,
+    PageBorders, PageEdits, PagePaint, PageSpan, PageStack, PrintLayoutOptions, PrintLineNumbering,
+    PrintNow, PrintSession, Relayout, RelayoutStats, StringIntern as PrintStringIntern,
+    FIRST_VIEW_BLOCK_CAP,
 };
-pub use review_formatting_display::ReviewDisplayMode;
+pub use review_formatting_display::{is_run_hidden_for_review, ReviewDisplayMode};

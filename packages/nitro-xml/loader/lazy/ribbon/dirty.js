@@ -1,22 +1,25 @@
-// SPDX-License-Identifier: MIT
-// Unsaved-changes tracking for an editable viewer element. The engine has no "modified" flag, so
-// the frame compares the serialised workbook against a baseline (bytes at open, then at each save).
-// Unedited documents serialise to their original bytes, so the compare is exact and cheap.
-// The probe asks the worker for a save directly (not `WorkerDocument.save`) so it never touches the
-// crash-recovery journal's last-good-save blob.
-const fnv = (u8) => {
-  let h = 2166136261;
-  for (let i = 0; i < u8.length; i++) h = Math.imul(h ^ u8[i], 16777619) >>> 0;
-  return h + ":" + u8.length;
-};
+// Unsaved-changes tracking for an editable viewer element. The engine names the document state its
+// undo history is at (`editPosition`): every edit, merge of typing steps and redo moves it, an undo
+// lands back on an earlier value, and view-only changes (zoom, selection, active sheet or slide, review
+// display) never move it. Unsaved changes are "position now != position at the last save". That makes
+// the answer exact (undo back to the saved state reads clean, as in Word) and cheap: the document is
+// never serialised to find out, so a large workbook's commit queue is not stalled behind a probe.
+// A save reports the position it serialised at (`ep` on the worker's reply), keyed by its bytes.
 
-async function peek(el) {
+// A query belongs to the document (the worker handle `el._d`) it was asked of. If that document is replaced or
+// disposed while the query is in flight, its answer, or its "document disposed" rejection, is stale: it is dropped
+// and never applied to, or reported against, the document that replaced it. A failure on the live document is reported.
+async function position(el, onError) {
   const d = el._d;
   if (!d || !d._worker || !d._request) return null;
+  const stale = () => el._d !== d || !d._worker;
   try {
-    const msg = await d._request("saved", () => d._worker.postMessage({ type: "save" }));
-    return msg && msg.bytes ? fnv(new Uint8Array(msg.bytes)) : null;
-  } catch {
+    const msg = await d._request("edit-pos", () => d._worker.postMessage({ type: "edit-pos" }));
+    if (stale()) return null;
+    if (!msg || typeof msg.ep !== "number") throw new Error("unsaved-changes: the worker sent no edit position");
+    return msg.ep;
+  } catch (e) {
+    if (!stale()) onError(e);
     return null;
   }
 }
@@ -30,8 +33,33 @@ export function markEdited(el) {
   for (const touch of el._dirtyTouch || []) touch();
 }
 
-/** @returns {{ rebase(silent?: boolean): Promise<void>, pause(): void, force(): void, touch(): void, saved(bytes: Uint8Array): void, destroy(): void }} */
-export function trackDirty(el, onChange, onEdit) {
+// Every reply that may have edited the document touches the tracker, so an edit whose key or pointer event fired
+// before the worker had been sent the work (a loaded main thread) is still seen once it has been applied.
+// A `saved` reply carrying bytes also records the position they were made at, keyed by those bytes.
+const MUTATING_REPLY = new Set(["mut-frame", "editor-key", "apply-edit", "sa"]);
+function onMutation(el, touch) {
+  const d = el._d;
+  if (!d) return;
+  if (!d._mutationTouches) {
+    d._mutationTouches = new Set();
+    d._savedPositions ||= new WeakMap();
+    // The class method is looked up on every message, not captured: a prototype patch installed later still applies.
+    const proto = Object.getPrototypeOf(d);
+    d._onMessage = function (msg) {
+      if (msg && msg.type === "saved" && msg.bytes) this._savedPositions.set(msg.bytes, msg.ep);
+      proto._onMessage.call(this, msg);
+      if (msg && MUTATING_REPLY.has(msg.type)) for (const t of this._mutationTouches) t();
+    };
+  }
+  d._mutationTouches.add(touch);
+}
+
+/**
+ * @param {(e: unknown) => void} onError a failed position query or an unmatched save; the state stays as it was
+ * @returns {{ rebase(silent?: boolean): Promise<void>, pause(): void, force(): void, touch(): void, saved(bytes: Uint8Array): void, destroy(): void }}
+ */
+export function trackDirty(el, onChange, onEdit, onError) {
+  const fail = (e) => (onError || ((x) => el._emitError(x)))(e);
   let base = null;
   let seen = null;
   let dirty = false;
@@ -44,7 +72,7 @@ export function trackDirty(el, onChange, onEdit) {
   };
   async function check() {
     const current = generation;
-    const now = await peek(el);
+    const now = await position(el, fail);
     if (current !== generation || !live || forced || now == null || base == null) return;
     const edited = seen != null && now !== seen;
     seen = now;
@@ -59,6 +87,7 @@ export function trackDirty(el, onChange, onEdit) {
   const evs = ["keyup", "input", "paste", "cut", "pointerup"];
   for (const e of evs) el.addEventListener(e, touch);
   (el._dirtyTouch ||= new Set()).add(touch);
+  onMutation(el, touch);
   return {
     pause() {
       clearTimeout(timer);
@@ -69,7 +98,8 @@ export function trackDirty(el, onChange, onEdit) {
       clearTimeout(timer);
       const current = ++generation;
       forced = false;
-      const next = await peek(el);
+      onMutation(el, touch);
+      const next = await position(el, fail);
       if (!live || current !== generation) return;
       base = seen = next;
       if (silent) dirty = false;
@@ -81,14 +111,17 @@ export function trackDirty(el, onChange, onEdit) {
     },
     touch,
     saved(bytes) {
+      const at = el._d && el._d._savedPositions && el._d._savedPositions.get(bytes);
+      if (typeof at !== "number") return fail(new Error("unsaved-changes: saved bytes did not come from this document's save"));
       forced = false;
-      base = seen = fnv(new Uint8Array(bytes));
+      base = seen = at;
       set(false);
     },
     destroy() {
       live = false;
       clearTimeout(timer);
       el._dirtyTouch.delete(touch);
+      if (el._d && el._d._mutationTouches) el._d._mutationTouches.delete(touch);
       for (const e of evs) el.removeEventListener(e, touch);
     },
   };

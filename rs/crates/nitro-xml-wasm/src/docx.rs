@@ -7,7 +7,10 @@ use crate::events::Event;
 use crate::shell::{push_text_hits, FindMatch, PendingHyperlink, ZoomFit};
 use crate::transport::StringTable;
 use nitro_xml::opc::opc::hyperlink_policy;
-use nitro_xml_docx::{PrintNow, PrintSession, PrintStringIntern, FIRST_VIEW_BLOCK_CAP};
+use nitro_xml_docx::{
+    PageEdits, PagePaint, PageSpan, PageStack, PrintNow, PrintSession, PrintStringIntern,
+    ReviewDisplayMode, FIRST_VIEW_BLOCK_CAP,
+};
 use serde_json::Value;
 
 impl PrintStringIntern for StringTable {
@@ -40,6 +43,11 @@ pub struct DocxState {
     pub(crate) review_author: String,
     /// What the last frame painted; lets a viewer skip repainting an unchanged, still-growing layout.
     painted: Option<PaintStamp>,
+    /// The node ids of each page in the DOM, in page order (what replacing a page frees).
+    painted_spans: Vec<PageSpan>,
+    /// Pages the DOM held when a refresh dropped `painted`: the repaint after it covers at least this
+    /// many in one replace, so an edit never shrinks the page stack (the browser would clamp scrollTop).
+    pub(crate) painted_floor: usize,
     /// The full body replaced the first-view model: shell diagnostics still need a resync.
     pending_resync: bool,
     /// Selection start a key handler set for the loader (Tab selects the cell it enters); the
@@ -50,15 +58,33 @@ pub struct DocxState {
     pub(crate) view_sync: Option<crate::docx_refresh::ViewSync>,
 }
 
-/// Smallest page-count growth that repaints a still-laying-out viewer.
+/// Smallest page-count growth that repaints a whole-document viewer while its layout is still growing.
 const PAINT_GROWTH_MIN_PAGES: usize = 32;
 
-/// Inputs that decide a Print Layout frame while background layout is still adding pages.
+/// Most pages one frame paints while the DOM is still being filled, so a long document reaches the
+/// screen in slices a few milliseconds apiece instead of one multi-hundred-millisecond apply.
+const PAINT_PAGES_PER_FRAME: usize = 8;
+
+/// What decides how the pages already in the DOM were painted. Pages painted under one key stay right
+/// as later pages are appended; any other key repaints the page stack from the first page.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct PaintStamp {
-    pages: usize,
+struct PaintKey {
     zoom_bits: u64,
     active: usize,
+    epoch: u32,
+    review_mode: ReviewDisplayMode,
+    review_markup: bool,
+    review_comments: bool,
+}
+
+/// The pages a frame left in the DOM.
+#[derive(Clone, Copy)]
+struct PaintStamp {
+    key: PaintKey,
+    pages: usize,
+    stack: PageStack,
+    /// The page total every painted page's "Page N of M" label reads, when they all agree.
+    labeled_total: Option<usize>,
 }
 
 impl DocxState {
@@ -82,6 +108,8 @@ impl DocxState {
             text_clip: String::new(),
             review_author: String::new(),
             painted: None,
+            painted_spans: Vec::new(),
+            painted_floor: 0,
             pending_resync: false,
             view_sync: None,
         })
@@ -95,9 +123,28 @@ impl DocxState {
         self.viewport_h = 0.0;
         self.fit = None;
         self.pending_body_complete = false;
+        self.painted_floor = self.painted_pages();
         self.painted = None;
+        self.painted_spans.clear();
         self.pending_resync = false;
         self.key_anchor = None;
+    }
+
+    /// After an incremental re-layout: the same resets as [`Self::reset_unkept_view_fields`], except that
+    /// the pages painted stay what the DOM holds (the changed ones are replaced in place) and the
+    /// active page is the one on screen.
+    pub(crate) fn reset_view_fields_keeping_paint(&mut self) {
+        self.viewport_w = 0.0;
+        self.viewport_h = 0.0;
+        self.fit = None;
+        self.pending_body_complete = false;
+        self.pending_resync = false;
+        self.key_anchor = None;
+    }
+
+    /// Pages the DOM holds now, or the floor a refresh carried over while nothing is painted yet.
+    pub(crate) fn painted_pages(&self) -> usize {
+        self.painted.map_or(self.painted_floor, |p| p.pages)
     }
 
     /// Everything the painted view is built from, as JSON, for the refresh oracle.
@@ -175,33 +222,60 @@ impl DocxState {
         self.session.layout_ready && self.session.charts_measured()
     }
 
-    fn paint_stamp(&self) -> PaintStamp {
-        PaintStamp {
-            pages: self.page_count(),
+    fn paint_key(&self) -> PaintKey {
+        PaintKey {
             zoom_bits: self.zoom.to_bits(),
             active: self.active,
+            epoch: self.session.epoch,
+            review_mode: self.session.review_mode,
+            review_markup: self.session.review_markup,
+            review_comments: self.session.review_comments,
         }
     }
 
-    /// A read-only viewer whose layout is still growing repaints when the page count has grown by
-    /// a quarter (at least a screenful of pages), so painting every page costs O(pages) in total
-    /// instead of O(pages) per frame. It never shrinks the DOM below what is already painted: the
-    /// full-body relayout rebuilds from page 1 and must not blank pages that are on screen.
-    pub(crate) fn skip_paint_while_growing(&self) -> bool {
+    /// True while laid-out pages remain that the DOM has not been given.
+    pub(crate) fn paint_pending(&self) -> bool {
+        self.painted.is_none_or(|p| {
+            p.key != self.paint_key()
+                || p.pages < self.page_count()
+                || !self.session.changed_pages().is_empty()
+                || (p.pages > self.page_count() && self.session.layout_complete())
+                || (p.pages == self.page_count()
+                    && self.session.layout_complete()
+                    && p.labeled_total != Some(self.page_count()))
+        })
+    }
+
+    /// True when the DOM holds every page of the current layout.
+    pub(crate) fn paint_caught_up(&self) -> bool {
+        !self.paint_pending()
+    }
+
+    /// Nothing to paint this frame. A page-by-page viewer is done once the DOM holds every laid-out page; it
+    /// never shrinks the DOM below what is already painted either (the full-body relayout rebuilds from
+    /// page 1 and must not blank pages on screen). A document that has to repaint whole (see
+    /// `pages_paint_independently`) waits for a quarter more pages while the layout is still growing.
+    pub(crate) fn skip_paint(&self) -> bool {
+        let n = self.page_count();
+        let Some(prev) = self.painted else {
+            // A refresh dropped the stamp while its relayout is still short of the pages on screen:
+            // painting now would shrink the stack.
+            return self.painted_floor > n && !self.session.layout_complete();
+        };
+        if self.session.pages_paint_independently() {
+            if n < prev.pages && prev.key.epoch != self.session.epoch {
+                return true;
+            }
+            return !self.paint_pending() && n == prev.pages;
+        }
         if self.edit.is_some() || self.session.layout_complete() {
             return false;
         }
-        let Some(prev) = self.painted else {
-            return false;
-        };
-        let now = self.paint_stamp();
-        if now.pages < prev.pages {
+        if n < prev.pages {
             return true;
         }
-        if now.zoom_bits != prev.zoom_bits || now.active != prev.active {
-            return false;
-        }
-        now.pages < prev.pages + (prev.pages / 4).max(PAINT_GROWTH_MIN_PAGES)
+        prev.key == self.paint_key()
+            && n < prev.pages + (prev.pages / 4).max(PAINT_GROWTH_MIN_PAGES)
     }
 
     pub fn set_active_page(&mut self, index: usize) -> Result<(), String> {
@@ -250,14 +324,155 @@ impl DocxState {
         Ok((ratio * 100.0).clamp(10.0, 400.0))
     }
 
+    /// Paint the next slice of pages. Returns true when the commands append to the page stack already
+    /// in the DOM (the loader keeps its nodes) and false when they replace it.
     pub fn paint(
         &mut self,
         strings: &mut StringTable,
         commands: &mut nitro_xml_render::CommandBuffer,
-    ) {
-        self.session
-            .paint(commands, strings, self.zoom, Some(self.active), print_now());
-        self.painted = Some(self.paint_stamp());
+    ) -> bool {
+        let key = self.paint_key();
+        let total = self.page_count();
+        let independent = self.session.pages_paint_independently();
+        let mut edited = false;
+        if let Some(prev) = self
+            .painted
+            .filter(|p| independent && p.key == key && self.painted_spans.len() == p.pages)
+        {
+            // An edit re-laid some pages out: they are repainted in place, and pages the document no
+            // longer has are dropped once the layout is complete.
+            let mut changed = self.session.take_changed_pages();
+            changed.sort_unstable();
+            changed.dedup();
+            let replace: Vec<(usize, PageSpan)> = changed
+                .into_iter()
+                .filter(|&i| i < prev.pages.min(total))
+                .map(|i| (i, self.painted_spans[i]))
+                .collect();
+            let drop_from = if prev.pages > total && self.session.layout_complete() {
+                total
+            } else {
+                prev.pages
+            };
+            let remove: Vec<PageSpan> = self.painted_spans[drop_from..].to_vec();
+            if !replace.is_empty() || !remove.is_empty() {
+                let (stack, spans) = self.session.paint_page_edits(
+                    commands,
+                    strings,
+                    self.zoom,
+                    Some(self.active),
+                    print_now(),
+                    prev.stack,
+                    PageEdits {
+                        replace: &replace,
+                        remove: &remove,
+                        relabel: &[],
+                    },
+                );
+                for ((i, _), span) in replace.iter().zip(spans) {
+                    self.painted_spans[*i] = span;
+                }
+                self.painted_spans.truncate(drop_from);
+                self.painted = Some(PaintStamp {
+                    key,
+                    pages: drop_from,
+                    stack,
+                    labeled_total: prev.labeled_total,
+                });
+                edited = true;
+            }
+        }
+        let append = self
+            .painted
+            .filter(|p| independent && p.key == key && p.pages <= total);
+        let (from, to, stack) = match append {
+            Some(p) => (
+                p.pages,
+                total.min(p.pages + PAINT_PAGES_PER_FRAME),
+                Some(p.stack),
+            ),
+            None if independent => {
+                // A repaint never leaves fewer pages on screen than before (zoom on a loaded document).
+                let keep = self.painted_pages();
+                (0, total.min(keep.max(PAINT_PAGES_PER_FRAME)), None)
+            }
+            None => (0, total, None),
+        };
+        if append.is_none() {
+            self.session.take_changed_pages();
+            self.painted_spans.clear();
+        }
+        let (stack, spans) = self.session.paint_pages(
+            commands,
+            strings,
+            self.zoom,
+            Some(self.active),
+            print_now(),
+            PagePaint {
+                from,
+                to,
+                append: stack,
+            },
+        );
+        self.painted_spans.extend(spans);
+        // Pages painted now read the current total; the ones painted before read the total of their frame.
+        let labeled_total = match append {
+            Some(p) => p.labeled_total.filter(|t| *t == total),
+            None => Some(total),
+        };
+        self.painted = Some(PaintStamp {
+            key,
+            pages: to,
+            stack,
+            labeled_total,
+        });
+        self.painted_floor = 0;
+        let relabeled = self.relabel_pages(key, total, strings, commands);
+        append.is_some() || edited || relabeled
+    }
+
+    /// Once the layout is whole and every page is in the DOM, tell the pages painted under an older page
+    /// total (an edit added or removed a page, or the document grew while it loaded) the final one: one
+    /// attribute per page, not a repaint.
+    fn relabel_pages(
+        &mut self,
+        key: PaintKey,
+        total: usize,
+        strings: &mut StringTable,
+        commands: &mut nitro_xml_render::CommandBuffer,
+    ) -> bool {
+        let Some(prev) = self.painted else {
+            return false;
+        };
+        if !self.session.layout_complete()
+            || prev.pages != total
+            || self.painted_spans.len() != total
+            || prev.labeled_total == Some(total)
+        {
+            return false;
+        }
+        let relabel: Vec<(usize, PageSpan)> =
+            self.painted_spans.iter().copied().enumerate().collect();
+        let (stack, _) = self.session.paint_page_edits(
+            commands,
+            strings,
+            self.zoom,
+            Some(self.active),
+            print_now(),
+            prev.stack,
+            PageEdits {
+                replace: &[],
+                remove: &[],
+                relabel: &relabel,
+            },
+        );
+        self.painted = Some(PaintStamp {
+            key,
+            pages: total,
+            stack,
+            labeled_total: Some(total),
+        });
+        true
     }
 
     pub fn process_events(&mut self, events: &[Event], strings: &StringTable) {
@@ -827,15 +1042,12 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
 
     if !layout_ready || !paint_ready {
         handle.commands.begin();
+        handle.frame_append = false;
         return;
     }
 
-    if handle
-        .docx
-        .as_ref()
-        .is_some_and(|d| d.skip_paint_while_growing())
-    {
-        handle.commands.begin();
+    // Nothing new to paint: commands an earlier pass left pending stay for the next take.
+    if handle.docx.as_ref().is_some_and(|d| d.skip_paint()) {
         return;
     }
 
@@ -851,7 +1063,14 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
                 new_warnings.push(w.clone());
             }
         }
-        docx.paint(&mut handle.strings, &mut handle.commands);
+        let pending = !handle.commands.is_empty();
+        let appended = docx.paint(&mut handle.strings, &mut handle.commands);
+        // Appended to commands still pending: the frame is as much an append as the pending part was.
+        handle.frame_append = if pending && appended {
+            handle.frame_append
+        } else {
+            appended
+        };
     }
     if let Some((tabs, idx)) = tabs {
         handle.shell.set_tabs(tabs, idx);

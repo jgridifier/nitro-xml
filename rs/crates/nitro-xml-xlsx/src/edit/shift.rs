@@ -524,8 +524,8 @@ pub(super) fn cell_blocks_insert(cell: &DumpCell) -> bool {
     let empty = matches!(cell.value, DumpCellValue::Null)
         && cell.formula.is_none()
         && !has_style
-        && cell.rich_text.is_none();
-    !empty || cell.cell_metadata.is_some() || cell.value_metadata.is_some()
+        && cell.rich_text().is_none();
+    !empty || cell.cell_metadata().is_some() || cell.value_metadata().is_some()
 }
 
 fn row_info_nonempty(info: &RowInfo) -> bool {
@@ -620,13 +620,7 @@ pub(super) fn blank_styled(row: u32, col: u32, style_id: u32) -> DumpCell {
         type_tag: None,
         formula: None,
         style_id: Some(style_id),
-        rich_text: None,
-        array_range: None,
-        legacy_formula: None,
-        dynamic_array: None,
-        spill_anchor: None,
-        cell_metadata: None,
-        value_metadata: None,
+        ext: None,
     }
 }
 
@@ -641,11 +635,11 @@ fn shift_cells(sheet: &mut ActiveWorksheet, shift: &AxisShift) {
         let Some(moved) = shift_index(along, shift) else {
             continue;
         };
-        if let Some(range) = cell.array_range.clone() {
-            cell.array_range = shift_range(&range, shift);
+        if let Some(range) = cell.array_range().cloned() {
+            cell.set_array_range(shift_range(&range, shift));
         }
-        if let Some(anchor) = cell.spill_anchor {
-            cell.spill_anchor = shift_address(anchor, shift);
+        if let Some(anchor) = cell.spill_anchor().cloned() {
+            cell.set_spill_anchor(shift_address(anchor, shift));
         }
         match shift.axis {
             Axis::Row => cell.row = moved,
@@ -959,6 +953,12 @@ fn apply_axis_shift(
 ) -> Result<(), EditError> {
     let sheet_name = host.sheet(sheet_index).map_err(sheet_err)?.name.clone();
     assert_insert_fits(host.sheet(sheet_index).map_err(sheet_err)?, &shift)?;
+    crate::pivot::refuse_pivot_shift(
+        host.sheet(sheet_index).map_err(sheet_err)?,
+        shift.axis == Axis::Row,
+        shift.at,
+        None,
+    )?;
     // Charts follow the rows and columns too; every chart that cannot refuses before anything changes.
     let charts = if flags.rewrite_formulas {
         Some(super::chart_refs::plan_shift(

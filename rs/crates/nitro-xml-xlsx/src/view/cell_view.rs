@@ -97,7 +97,7 @@ fn display_text(
         return (if *b { "TRUE" } else { "FALSE" }.into(), None);
     }
     if let DumpCellValue::Error(e) = value {
-        return (e.clone(), None);
+        return (e.to_string(), None);
     }
     let cv = dump_value_to_cell_value(value);
     let formatted = format_value(
@@ -131,6 +131,9 @@ pub struct CellViewOptions<'a> {
     pub comment_at: Option<&'a dyn Fn(u32, u32) -> bool>,
     /// Per-frame cache of style→font/fill/borders (cells_1k is all style 0; #30).
     pub style_cache: Option<&'a mut StylePaintCache>,
+    /// Show PivotTable cells as plain cells. The upstream oracle never paints pivots, so the view-IR
+    /// dumps compared against it set this.
+    pub hide_pivots: bool,
 }
 
 /// Frame-local cache for style-derived paint views (no CF override).
@@ -243,9 +246,39 @@ pub fn cell_view_with_cf_cache(
         }
         None => cf_at(sheet, index, row, col, &workbook.theme, &indexed),
     };
+    // A PivotTable's look underlies the cell's own formatting, and conditional formatting wins over
+    // both: it is laid down as the base of the differential style the conditional format merges onto.
+    let pivot = if options.hide_pivots || sheet.pivot_tables.is_empty() {
+        None
+    } else {
+        crate::pivot_view::pivot_cell_paint(sheet, row, col)
+    };
+    let cf = match pivot.as_ref().and_then(|p| p.style.as_ref()) {
+        Some(pivot_style) => {
+            let base = crate::pivot_view::under_cell_style(pivot_style, style);
+            let mut applied = cf.unwrap_or_default();
+            applied.style = Some(match applied.style.take() {
+                Some(dxf) => crate::pivot_view::merge_differential(base, &dxf),
+                None => base,
+            });
+            Some(applied)
+        }
+        None => cf,
+    };
+    let pivot_caption =
+        pivot
+            .as_ref()
+            .and_then(|p| p.caption.as_deref())
+            .filter(|_| match value_ref {
+                DumpCellValue::Null => true,
+                DumpCellValue::String(s) => s.is_empty(),
+                _ => false,
+            });
     let hide_value = cf.as_ref().is_some_and(|c| c.hide_value);
     let shown = if hide_value {
         (String::new(), None)
+    } else if let Some(caption) = pivot_caption {
+        (caption.to_owned(), None)
     } else if let Some(ft) = &formula_text {
         (ft.clone(), None)
     } else {
@@ -336,12 +369,25 @@ pub fn cell_view_with_cf_cache(
         || h_align == "distributed";
     let shrink = alignment.and_then(|a| a.shrink_to_fit) == Some(true) && !wrap;
     let indentable = h_align == "left" || h_align == "right" || h_align == "distributed";
-    let indent = alignment.and_then(|a| a.indent).unwrap_or(0.0);
-    let indent_px = if indentable {
-        indent * indent_opt.unwrap_or(INDENT_PX_PER_LEVEL)
+    // The cell's own indent wins; a compact-form row label without one takes the pivot's levels.
+    let own_indent = alignment.and_then(|a| a.indent).unwrap_or(0.0);
+    let pivot_levels = pivot.as_ref().map_or(0, |p| p.indent_levels);
+    let indent = if own_indent == 0.0 {
+        f64::from(pivot_levels)
+    } else {
+        own_indent
+    };
+    let px_per_level = indent_opt.unwrap_or(INDENT_PX_PER_LEVEL);
+    let mut indent_px = if indentable {
+        indent * px_per_level
     } else {
         0.0
     };
+    // Room for the expand/collapse button the overlay draws at the left of the label.
+    if indentable && pivot.as_ref().is_some_and(|p| p.drill.is_some()) {
+        let zoom = px_per_level / INDENT_PX_PER_LEVEL;
+        indent_px += crate::pivot_view::DRILL_PAD_PX * zoom;
+    }
 
     let is_number = matches!(
         value_ref,
@@ -427,7 +473,7 @@ pub fn cell_view_with_cf_cache(
 
     if !hide_value {
         if let Some(c) = cell {
-            if let Some(rt) = &c.rich_text {
+            if let Some(rt) = &c.rich_text() {
                 if matches!(value_ref, DumpCellValue::String(_)) {
                     let base_font = font_for_view
                         .as_ref()
@@ -523,13 +569,7 @@ mod tests {
                     type_tag: None,
                     formula: None,
                     style_id: None,
-                    rich_text: None,
-                    array_range: None,
-                    legacy_formula: None,
-                    dynamic_array: None,
-                    spill_anchor: None,
-                    cell_metadata: None,
-                    value_metadata: None,
+                    ext: None,
                 },
                 DumpCell {
                     row: 8,
@@ -538,13 +578,7 @@ mod tests {
                     type_tag: None,
                     formula: None,
                     style_id: Some(1),
-                    rich_text: None,
-                    array_range: None,
-                    legacy_formula: None,
-                    dynamic_array: None,
-                    spill_anchor: None,
-                    cell_metadata: None,
-                    value_metadata: None,
+                    ext: None,
                 },
             ],
             cell_pos: Default::default(),
@@ -573,6 +607,7 @@ mod tests {
                 }],
             }],
             auto_filter: None,
+            pivot_tables: Vec::new(),
             dimension: None,
         };
         let index = CellIndex::build(&sheet);

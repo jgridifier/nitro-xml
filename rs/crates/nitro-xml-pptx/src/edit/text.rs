@@ -47,6 +47,8 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
         ..EditorText::default()
     };
     let mut seeded = false;
+    // Ordinal of each `a:fld` among the text body's fields, in document order.
+    let mut next_field = 0u32;
     for (pi, p) in paragraphs.iter().enumerate() {
         if pi > 0 {
             out.segments.push(TextSegmentSnap {
@@ -80,6 +82,14 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
             let is_break = run.text == "\n" && run.typeface.is_none() && run.size_pt.is_none();
             // `a:br` may carry `a:rPr` (typeface on the break); still a soft line break.
             let line_break = xml_is_br || is_break;
+            let xml_is_field = xml_runs
+                .get(ri)
+                .is_some_and(|el| el.local == "fld" && el.ns.as_deref() == Some(ns::A));
+            // A field without cached text paints nothing (the painter drops it), so it is no atom.
+            let field = xml_is_field.then(|| {
+                next_field += 1;
+                next_field - 1
+            });
             let mut seg = TextSegmentSnap {
                 text: run.text.clone(),
                 bold: run.bold.unwrap_or(false),
@@ -94,6 +104,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 baseline: xml_runs.get(ri).and_then(|el| run_baseline(el)),
                 typeface: run.typeface.clone(),
                 is_line_break: line_break,
+                field: field.filter(|_| !run.text.is_empty()),
                 ..TextSegmentSnap::default()
             };
             if ri == 0 && !line_break {

@@ -75,7 +75,7 @@ fn decode_utf8(bytes: &[u8]) -> Cow<'_, str> {
 }
 
 #[inline(never)]
-fn contains_dtd_or_entity(xml: &str) -> bool {
+pub(crate) fn contains_dtd_or_entity(xml: &str) -> bool {
     // Case-insensitive search for <!DOCTYPE or <!ENTITY (upstream `/<!DOCTYPE|<!ENTITY/i`).
     let bytes = xml.as_bytes();
     memchr::memmem::find_iter(bytes, b"<!").any(|i| {

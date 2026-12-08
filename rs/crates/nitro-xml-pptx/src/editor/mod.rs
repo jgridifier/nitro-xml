@@ -178,7 +178,7 @@ impl PptxEditor {
             return Ok(false);
         }
         if self.session.history.undo_label() == Some("insert.text-box") {
-            self.session.undo();
+            self.session.undo()?;
             self.session.history.drop_last_undone();
         } else {
             self.session.run(

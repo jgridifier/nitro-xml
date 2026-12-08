@@ -136,7 +136,8 @@ const CHROME_META = [
   { id: "file.save",               label: "Save",                            shortcut: "Ctrl+S",        editing: true  },
   { id: "file.open",               label: "Open",                            shortcut: "Ctrl+O",        editing: true  },
   { id: "file.new",                label: "New workbook",                    shortcut: "Ctrl+N",        editing: true  },
-  { id: "file.print",              label: "Print",                           shortcut: "Ctrl+P",        editing: true  },
+  { id: "file.print",              label: "Print",                           shortcut: "Ctrl+P",        editing: false },
+  { id: "file.export-pdf",          label: "Save as PDF",                     shortcut: null,            editing: false },
   { id: "edit.undo",               label: "Undo",                            shortcut: "Ctrl+Z",        editing: true  },
   { id: "edit.redo",               label: "Redo",                            shortcut: "Ctrl+Y",        editing: true  },
   // Number formats
@@ -379,7 +380,7 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
         return r;
       }
-      const r = await origShellAction(op, arg);
+      const r = id === "file.print" || id === "file.export-pdf" ? await (await import("./print.js")).command(el, id) : await origShellAction(op, arg);
       el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok: !(r && r.pe) }, bubbles: true, composed: true }));
       return r;
     }

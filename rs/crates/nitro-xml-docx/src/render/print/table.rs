@@ -41,6 +41,7 @@ pub fn paint_table<I: StringIntern>(
 ) -> u32 {
     let table = dom.el(parent, "div");
     dom.class(table, "dve-print-block dve-print-table");
+    dom.attr(table, "role", "table");
     dom.px(table, "top", box_.y_px);
     dom.px(table, "height", box_.height_px);
     if let Some(x) = box_.x_px {
@@ -52,16 +53,20 @@ pub fn paint_table<I: StringIntern>(
     for (row_index, row) in box_.rows.iter().enumerate() {
         let row_el = dom.el(table, "div");
         dom.class(row_el, "dve-print-row");
+        dom.attr(row_el, "role", "row");
         dom.px(row_el, "top", row.y_px);
         dom.px(row_el, "height", row.height_px);
         if row.repeated {
             dom.attr(row_el, "data-repeated", "true");
+            // A repeated header row is a visual copy of one already read on the previous page.
+            dom.attr(row_el, "aria-hidden", "true");
         }
         let last = row_index == last_row;
         for (cell_index, paragraphs) in row.cells.iter().enumerate() {
             let geometry = geometry_of(row, cell_index, column_width_px);
             let cell = dom.el(row_el, "div");
             dom.class(cell, "dve-print-cell");
+            dom.attr(cell, "role", "cell");
             dom.px(cell, "left", geometry.x_px);
             dom.px(cell, "width", geometry.width_px);
             dom.px(cell, "height", row.height_px);

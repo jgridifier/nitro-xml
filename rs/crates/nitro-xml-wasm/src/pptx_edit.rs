@@ -60,9 +60,8 @@ const SHAPE_COMMANDS: &[&str] = &[
 ];
 
 /// The last coalescible pptx edit, mirroring the docx `Typing` tracker: consecutive
-/// typing / deleting in one shape folds into a single undo step (#527). Pastes arrive
-/// from the loader as one `editorKey` per code point, so the same run folds a whole
-/// paste — including its Enter paragraph breaks — into one undo step.
+/// typing / deleting in one shape folds into a single undo step (#527). A plain-text paste is
+/// its own step: the `pptx-paste` op runs one `pasteText` command, which ends any typing run.
 pub(crate) struct PptxTyping {
     kind: &'static str,
     shape_id: String,
@@ -87,6 +86,10 @@ impl PptxState {
         edit.commands.set_canvas(cw, ch);
         let slide = self.active as u32;
         let _ = edit.set_slide(slide);
+        self.incr = Some(crate::pptx_incr::IncrView::new(
+            self.package_arc(),
+            &edit.session.host,
+        ));
         self.edit = Some(edit);
         self.sync_editor_selection();
         Ok(())
@@ -215,6 +218,17 @@ impl PptxState {
         let slide = edit.selection.slide_index as usize;
         if slide < self.pres.slide_count() {
             self.active = slide;
+        }
+    }
+
+    /// [`PptxState::save_bytes`], and how the save numbered new shapes (for the incremental refresh).
+    fn save_bytes_reporting(
+        &self,
+        original: &[u8],
+    ) -> Result<(Vec<u8>, Option<nitro_xml_pptx::SaveIds>), String> {
+        match &self.edit {
+            Some(edit) => nitro_xml_pptx::save_pptx_reporting(&edit.session.host, original),
+            None => Ok((original.to_vec(), None)),
         }
     }
 
@@ -613,9 +627,87 @@ impl PptxState {
         }
     }
 
-    /// Re-parse the painted deck from the bytes a save would produce, keeping the edit session.
+    /// Bring the painted deck up to the edit session: what a save would reopen to, keeping the
+    /// edit session. Rebuilds only the slides the edit changed when it can prove that is the same
+    /// view (see `pptx_incr`), else [`PptxState::refresh_view_full`].
     pub fn refresh_view(&mut self, original: &[u8]) -> Result<(), String> {
-        let bytes = self.save_bytes(original)?;
+        match self.refresh_view_incremental(original) {
+            Ok(true) => Ok(()),
+            // Not an edit the incremental refresh proves the same: the full refresh rebuilds
+            // everything.
+            Ok(false) => {
+                if let Some(incr) = self.incr.as_mut() {
+                    incr.misses += 1;
+                }
+                self.refresh_view_full(original)
+            }
+            // It failed to build the slides: keep the reason (counted, see `incr_stats`), and let
+            // the full refresh rebuild everything and report its own failure.
+            Err(error) => {
+                if let Some(incr) = self.incr.as_mut() {
+                    incr.failed(error);
+                }
+                self.refresh_view_full(original)
+            }
+        }
+    }
+
+    /// Incremental refresh counters `(hits, misses, errors)` and the last build failure, for
+    /// diagnostics and tests. `None` before the first edit session.
+    #[cfg(test)]
+    pub(crate) fn incr_stats(&self) -> Option<((u32, u32, u32), Option<String>)> {
+        self.incr
+            .as_ref()
+            .map(|i| (i.stats().0, i.stats().1.map(str::to_owned)))
+    }
+
+    /// Splice the slides the edit changed into the view. `Ok(false)` leaves the view untouched
+    /// and means the full refresh must run.
+    fn refresh_view_incremental(&mut self, original: &[u8]) -> Result<bool, String> {
+        let (Some(edit), Some(incr)) = (self.edit.as_ref(), self.incr.as_mut()) else {
+            return Ok(false);
+        };
+        if !incr.is_over(original) {
+            return Ok(false);
+        }
+        let host = &edit.session.host;
+        let Some(plan) = incr.plan(host, self.pres.slide_paths(), original)? else {
+            return Ok(false);
+        };
+        let slides = crate::pptx_incr::parse_plan(&mut self.pres, &plan)?;
+        // The view is rebuilt: nothing below fails.
+        let texts_before = if std::mem::take(&mut self.text_edited) {
+            self.autofit_texts()
+        } else {
+            Vec::new()
+        };
+        for (i, slide) in slides {
+            self.pres.install_slide(i, slide);
+        }
+        if let (Some(edit), Some(incr)) = (self.edit.as_ref(), self.incr.as_mut()) {
+            incr.commit(&edit.session.host, plan);
+        }
+        let selected = self.selected_ids.clone();
+        let text_caret = self.text_caret.take();
+        self.reset_transient_view_state();
+        self.settle_after_refresh(self.active, selected, text_caret, texts_before);
+        Ok(true)
+    }
+
+    /// What a reopened view starts with: no drag, guides, text-edit outline or slide show.
+    fn reset_transient_view_state(&mut self) {
+        self.text_edit = false;
+        self.presenting = false;
+        self.drag = None;
+        self.live = Vec::new();
+        self.pending_edits = Vec::new();
+        self.guides = Vec::new();
+        self.desk_margin = crate::pptx::VIEW_MARGIN_PX;
+    }
+
+    /// Re-parse the painted deck from the bytes a save would produce, keeping the edit session.
+    pub fn refresh_view_full(&mut self, original: &[u8]) -> Result<(), String> {
+        let (bytes, save_ids) = self.save_bytes_reporting(original)?;
         let texts_before = if std::mem::take(&mut self.text_edited) {
             self.autofit_texts()
         } else {
@@ -637,6 +729,7 @@ impl PptxState {
         let text_caret = self.text_caret.take();
         let typing = self.typing.take();
         let notes_run = self.notes_run.take();
+        let mut incr = self.incr.take();
         let opened = Self::open(std::sync::Arc::<[u8]>::from(bytes));
         let mut next = match opened {
             Ok(state) => state,
@@ -645,6 +738,7 @@ impl PptxState {
                 self.text_caret = text_caret;
                 self.typing = typing;
                 self.notes_run = notes_run;
+                self.incr = incr;
                 return Err(e);
             }
         };
@@ -654,6 +748,11 @@ impl PptxState {
         next.refit_commits = self.refit_commits;
         next.measure_return = self.measure_return;
         next.edit = edit;
+        // The view is now the save of this host: the slides' rebuilds start from there.
+        if let (Some(edit), Some(incr)) = (next.edit.as_ref(), incr.as_mut()) {
+            incr.rebase(&edit.session.host, save_ids.as_ref());
+        }
+        next.incr = incr;
         next.text_clip = clip;
         next.shape_clip = shape_clip;
         next.format_clip = format_clip;
@@ -666,16 +765,30 @@ impl PptxState {
         next.viewport_w = vw;
         next.viewport_h = vh;
         next.scale = scale;
-        let n = next.pres.slide_count();
-        if n > 0 {
-            next.active = active.min(n - 1);
-        }
-        next.selected_ids = next.editor_ids(next.active, &selected, false);
         next.typing = typing;
         next.notes_run = notes_run;
-        next.text_caret = text_caret.and_then(|mut tc| {
-            let slide = next.active as u32;
-            let len = next
+        next.settle_after_refresh(active, selected, text_caret, texts_before);
+        *self = next;
+        Ok(())
+    }
+
+    /// The last steps of a refresh, over the rebuilt view: keep the active slide, selection and
+    /// caret, and ask the shapes whose text changed for a measurement.
+    fn settle_after_refresh(
+        &mut self,
+        active: usize,
+        selected: Vec<String>,
+        text_caret: Option<crate::pptx::PptxTextCaret>,
+        texts_before: Vec<(String, String)>,
+    ) {
+        let n = self.pres.slide_count();
+        if n > 0 {
+            self.active = active.min(n - 1);
+        }
+        self.selected_ids = self.editor_ids(self.active, &selected, false);
+        self.text_caret = text_caret.and_then(|mut tc| {
+            let slide = self.active as u32;
+            let len = self
                 .shape_text_on_slide(slide, &tc.shape_id)?
                 .chars()
                 .count();
@@ -684,7 +797,7 @@ impl PptxState {
         });
         // Upstream refits an `a:spAutoFit` box when a text edit commits: ask the shapes whose
         // text just changed for a measurement (the painter queues the read, the host applies it).
-        let edited: Vec<String> = next
+        let edited: Vec<String> = self
             .autofit_texts()
             .into_iter()
             .filter(|(id, text)| {
@@ -694,19 +807,17 @@ impl PptxState {
             })
             .map(|(id, _)| id)
             .collect();
-        let done = next.done_len().unwrap_or(0);
-        let texts_now = next.autofit_texts();
+        let done = self.done_len().unwrap_or(0);
+        let texts_now = self.autofit_texts();
         for id in edited {
             let text = texts_now
                 .iter()
                 .find(|(now_id, _)| *now_id == id)
                 .map(|(_, text)| text.clone())
                 .unwrap_or_default();
-            next.sp_autofit.slide_mut(next.active).request_refit(&id);
-            next.refit_marks.insert((next.active, id), (done, text));
+            self.sp_autofit.slide_mut(self.active).request_refit(&id);
+            self.refit_marks.insert((self.active, id), (done, text));
         }
-        *self = next;
-        Ok(())
     }
 
     /// `(id, text)` of the active slide's `a:spAutoFit` shapes as painted.
@@ -804,6 +915,27 @@ impl PptxState {
         alt: bool,
     ) -> Result<bool, String> {
         if !meta && !alt && key.starts_with("Arrow") {
+            // `ArrowRight*3`: the loader folds arrow presses that piled up behind a slow commit into one key.
+            // Each press is still its own edit (own undo step), exactly as if the keys had arrived one by one.
+            let (key, reps) = match key.split_once('*') {
+                None => (key, 1),
+                Some((k, n)) => match n.parse::<usize>() {
+                    Ok(n) if n > 1 => (k, n),
+                    _ => return Ok(false),
+                },
+            };
+            if reps > 1 {
+                // The view is not rebuilt between presses, so press `i` is aimed `i` nudges from where it stands.
+                for i in 1..=reps {
+                    let Some(specs) = self.nudge_by(key, ctrl, i) else {
+                        return Ok(false);
+                    };
+                    for spec in &specs {
+                        self.apply_raw_edit(spec)?;
+                    }
+                }
+                return Ok(true);
+            }
             let Some(specs) = self.nudge(key, ctrl) else {
                 // Nothing to nudge: Left/Right keep turning slides.
                 let step: isize = match key {
@@ -826,7 +958,13 @@ impl PptxState {
         // wrapper already treats it as typing, but `edit_plain` drops it, so pasting two
         // paragraphs used to concatenate them — and undo them one character at a time.
         let is_enter = key == "Enter";
-        if ctrl || meta || alt || (!is_text_key(key) && !is_enter) {
+        // The loader folds characters typed while an earlier key is still in flight into one `text:` key (a name
+        // no real key has); it lands exactly as the same characters typed one by one: one undo run, the caret
+        // after the last of them.
+        let run = key
+            .strip_prefix("text:")
+            .filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()));
+        if ctrl || meta || alt || (!is_text_key(key) && !is_enter && run.is_none()) {
             return Ok(false);
         }
         self.ensure_shape_target();
@@ -863,9 +1001,9 @@ impl PptxState {
             .nth(caret_cp)
             .map(|(i, _)| i)
             .unwrap_or(text.len());
-        let (kind, next) = if is_enter {
+        let (kind, next) = if is_enter || run.is_some() {
             let mut s = text.clone();
-            s.insert(byte_off, '\n');
+            s.insert_str(byte_off, run.unwrap_or("\n"));
             ("ins", s)
         } else {
             let Some(next) = edit_plain(&text, byte_off, key) else {
@@ -883,6 +1021,7 @@ impl PptxState {
         let new_cp = match key {
             "Backspace" => caret_cp.saturating_sub(1),
             "Delete" => caret_cp.min(next.chars().count()),
+            _ if run.is_some() => caret_cp + run.map_or(0, |t| t.chars().count()),
             _ => caret_cp + 1,
         };
         // Consecutive typing / deleting in the same shape at the adjacent caret folds
@@ -977,6 +1116,67 @@ impl PptxState {
             offset: new_offset,
         });
         Ok(serde_json::json!([painted, new_offset]))
+    }
+
+    /// Paste `text` as one `pasteText` command (one undo step): it replaces the code-point range
+    /// `from..to` of a shape's text, or goes in at `from`. `at` is the viewer's `(shape, from, to)`;
+    /// without it the engine's own text caret is used. Returns the caret after the text as
+    /// `[shape_id, offset]` and the number of control characters removed. Refusals come back as
+    /// `code: message`.
+    pub(crate) fn paste_text(
+        &mut self,
+        at: Option<(&str, usize, Option<usize>)>,
+        text: &str,
+    ) -> Result<(serde_json::Value, usize), String> {
+        let pasted = nitro_xml_pptx::edit::paste::paste_lines(text).map_err(|e| e.to_string())?;
+        self.typing = None;
+        self.sync_editor_selection();
+        let slide = self
+            .edit
+            .as_ref()
+            .map(|e| e.selection.slide_index)
+            .ok_or_else(|| "no edit session".to_string())?;
+        let (painted, from, to) = match at {
+            Some((id, from, to)) => (id.to_owned(), from, to),
+            None => {
+                let (shape, offset) = self
+                    .text_caret
+                    .as_ref()
+                    .map(|tc| (tc.shape_id.clone(), tc.offset))
+                    .ok_or_else(|| {
+                        "paste_bad_range: there is no text caret to paste at".to_string()
+                    })?;
+                (self.painted_shape_id(slide as usize, &shape), offset, None)
+            }
+        };
+        let host = self.host_shape_id(slide as usize, &painted);
+        let mut args = serde_json::json!({
+            "slideIndex": slide, "elementId": host, "offset": from, "text": text,
+        });
+        if let (Some(to), Some(obj)) = (to, args.as_object_mut()) {
+            obj.insert("endOffset".into(), to.into());
+        }
+        self.text_edited = true;
+        self.edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?
+            .dispatch_command("pasteText", &args)
+            .map_err(|e| match e {
+                nitro_xml::opc::edit::EditError::Rollback {
+                    cause,
+                    code: Some(_),
+                    ..
+                } => cause,
+                e => e.to_string(),
+            })?;
+        self.notes_run = None;
+        self.pull_editor_selection();
+        let offset = from.min(to.unwrap_or(from)) + pasted.char_count();
+        self.text_caret = Some(crate::pptx::PptxTextCaret {
+            shape_id: host,
+            offset,
+        });
+        Ok((serde_json::json!([painted, offset]), pasted.removed))
     }
 
     pub fn ribbon_html(&self) -> String {
@@ -1340,11 +1540,46 @@ impl PptxState {
     }
 }
 
+const LINE_BREAK: char = '\u{b}';
+
+/// The shape's flat text: paragraphs joined by `\n`, a soft line break (`a:br`) one `U+000B`, so a
+/// line break is one code point that is not a paragraph edge. The loader's caret offsets count the
+/// same way. A field is one `U+FFFC` whatever its cached or painted text, so a caret never lands
+/// inside it. Text already edited carries its `U+000B` and is returned as it is.
 fn shape_plain(el: &nitro_xml_pptx::edit::host::EditableElement) -> String {
-    if let Some(text) = el.text.as_deref() {
-        return text.to_owned();
+    if el.text_segments.iter().any(|s| s.field.is_some()) {
+        return nitro_xml_pptx::edit::shapes::flat_text_of(&el.text_segments);
     }
-    el.text_segments.iter().map(|s| s.text.as_str()).collect()
+    if let Some(text) = el.text.as_deref() {
+        if text.contains(LINE_BREAK) {
+            return text.to_owned();
+        }
+        let mut breaks = el
+            .text_segments
+            .iter()
+            .filter(|s| s.text == "\n")
+            .map(|s| s.is_line_break);
+        if !el.text_segments.iter().any(|s| s.is_line_break) {
+            return text.to_owned();
+        }
+        return text
+            .chars()
+            .map(|c| match c {
+                '\n' if breaks.next().unwrap_or(false) => LINE_BREAK,
+                c => c,
+            })
+            .collect();
+    }
+    el.text_segments
+        .iter()
+        .map(|s| {
+            if s.is_line_break {
+                "\u{b}"
+            } else {
+                s.text.as_str()
+            }
+        })
+        .collect()
 }
 
 impl PptxState {
@@ -1546,6 +1781,42 @@ mod tests {
             Some("Nitro XML")
         );
         assert!(!state.edit.as_ref().expect("edit").can_undo());
+    }
+
+    #[test]
+    fn catches_paste_text_caret_and_undo_depth_and_typing_after_it() {
+        // Catches: pasteText leaving the caret where it was (so the next key lands before the pasted text), merging into the typing run before it, or needing more than one undo.
+        let (mut state, shape_id) = deck_state();
+        type_str(&mut state, &["!"]);
+        let (k, removed) = state
+            .paste_text(Some((shape_id, 10, None)), "\u{0}A\r\nB")
+            .expect("paste");
+        assert_eq!(removed, 1);
+        assert_eq!(k, serde_json::json!([shape_id, 13]));
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML!A\nB")
+        );
+        type_str(&mut state, &["C"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML!A\nBC")
+        );
+        assert_eq!(
+            done_len(&state),
+            3,
+            "typing, paste and typing are three steps"
+        );
+        state.dispatch_chrome("edit.undo").expect("undo typing");
+        state.dispatch_chrome("edit.undo").expect("undo paste");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML!")
+        );
+        let err = state
+            .paste_text(Some((shape_id, 99, None)), "x")
+            .expect_err("past the end");
+        assert!(err.starts_with("paste_bad_range: "), "{err}");
     }
 
     /// Type `keys` with the caret at code-point `at`, then return the title text.
@@ -1750,6 +2021,52 @@ mod tests {
     }
 
     #[test]
+    fn catches_coalesced_run_key_splitting_the_undo_run_or_misplacing_the_caret() {
+        // Catches: the loader's folded `text:` key (characters typed while a key is in flight) becoming a second
+        // undo step, leaving the caret one code point after the run, or a typed word such as "Home" being
+        // read as the Home key (or the reverse).
+        let (mut state, shape_id) = deck_state();
+        type_str(&mut state, &["R"]);
+        type_str(&mut state, &["text:ab\u{e9}", "c"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XMLRab\u{e9}c")
+        );
+        assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(14));
+        assert_eq!(done_len(&state), 1);
+        assert!(!state.type_key("Home", false, false, false).expect("Home"));
+    }
+
+    #[test]
+    fn catches_folded_nudge_key_not_matching_the_same_presses_one_by_one() {
+        // Catches: `ArrowRight*3` aiming all three edits from the same unrefreshed view (one nudge in total), or
+        // recording fewer undo steps than three single presses (one Ctrl+Z must still revert one nudge).
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("deck.pptx"));
+        let (mut folded, id) = deck_state();
+        let (mut single, _) = deck_state();
+        let x_of = |st: &mut PptxState| {
+            let slide = st.pres.slide(0).expect("slide");
+            slide.elements.iter().find(|e| e.id == id).expect("shape").x
+        };
+        let x0 = x_of(&mut folded);
+        assert!(folded
+            .type_key("ArrowRight*3", false, false, false)
+            .expect("folded"));
+        folded.refresh_view(&bytes).expect("refresh");
+        for _ in 0..3 {
+            assert!(single
+                .type_key("ArrowRight", false, false, false)
+                .expect("single"));
+            single.refresh_view(&bytes).expect("refresh");
+        }
+        let (a, b) = (x_of(&mut folded), x_of(&mut single));
+        assert_eq!(a, b);
+        assert!((a - (x0 + 24.0)).abs() < 0.01, "moved {} px", a - x0);
+        assert_eq!(done_len(&folded), done_len(&single));
+    }
+
+    #[test]
     fn catches_refresh_view_dropping_pptx_text_caret() {
         // Catches: refresh_view resetting text_caret to None so typing/Backspace after
         // replace_range_with_char or mid-box type_key jumps to the end of the shape (#561).
@@ -1890,7 +2207,13 @@ mod tests {
             reopened.iter().any(|s| s == "200px"),
             "saved cy carries the refit"
         );
-        state.edit.as_mut().expect("edit").session.undo();
+        state
+            .edit
+            .as_mut()
+            .expect("edit")
+            .session
+            .undo()
+            .expect("undo");
         let undone = state.save_bytes(&original).expect("save");
         let undone = painted_strings(&mut PptxState::open(Arc::from(undone)).unwrap());
         assert!(undone.iter().any(|s| s == "154px") && !undone.iter().any(|s| s == "200px"));
@@ -2010,5 +2333,55 @@ mod tests {
             want,
             "slide 0 cy matches a direct edit"
         );
+    }
+
+    #[test]
+    fn catches_typing_after_a_line_break_turning_it_into_a_paragraph_break() {
+        // Catches: any edit of a shape holding an `a:br` rewriting the break as a new paragraph
+        // (the flat text had one `\n` for both), so a title split with Shift+Enter fell in two.
+        let (mut state, shape_id) = deck_state();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../demo/samples/deck.pptx");
+        let original = std::fs::read(&path).unwrap();
+        {
+            let edit = state.edit.as_mut().unwrap();
+            let slide = edit.session.host.slide_mut(0).unwrap();
+            let el = slide
+                .elements
+                .iter_mut()
+                .find(|e| e.id == shape_id)
+                .unwrap();
+            let mut a = el.text_segments[0].clone();
+            a.text = "Nitro".into();
+            let mut br = a.clone();
+            br.text = "\n".into();
+            br.is_line_break = true;
+            let mut b = a.clone();
+            b.text = " XML".into();
+            el.text_segments = vec![a, br, b];
+            el.text = Some("Nitro\n XML".into());
+        }
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro\u{b} XML"),
+            "a line break is one U+000B, not a paragraph edge"
+        );
+        state.set_text_caret(shape_id, 6);
+        type_str(&mut state, &["Q"]);
+        let saved = state.save_bytes(&original).unwrap();
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).unwrap();
+        let xml = String::from_utf8(zip.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+        let body = &xml[xml.find("<p:txBody>").unwrap()..];
+        let body = &body[..body.find("</p:txBody>").unwrap()];
+        assert_eq!(
+            body.matches("<a:p>").count(),
+            1,
+            "still one paragraph: {body}"
+        );
+        assert_eq!(
+            body.matches("<a:br").count(),
+            1,
+            "the line break survives: {body}"
+        );
+        assert!(body.contains("<a:t>Q XML</a:t>") && body.contains("<a:t>Nitro</a:t>"));
     }
 }

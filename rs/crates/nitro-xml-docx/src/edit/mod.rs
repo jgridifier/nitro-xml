@@ -11,10 +11,12 @@ pub mod format;
 pub mod header_footer;
 pub mod host;
 pub mod numbering;
+pub mod paste;
 pub mod range_format;
 pub mod restore_format;
 pub mod revisions;
 pub mod section;
+pub mod snapshot;
 pub mod table;
 pub mod table_ops;
 pub mod text;
@@ -37,6 +39,7 @@ use serde_json::Value;
 /// All script + model mutation commands for [`DocxHost`].
 pub fn register_docx_command_registry(registry: &mut CommandRegistry) {
     register_text_commands(registry);
+    paste::register_paste_commands(registry);
     numbering::register_numbering_commands(registry);
     register_format_commands(registry);
     register_table_commands(registry);
@@ -128,13 +131,13 @@ pub fn undo_parity_checkpoints(bytes: &[u8], script_json: &str) -> Result<Vec<Va
 
     while session.can_undo() {
         let label = session.undo_label().unwrap_or("undo").to_owned();
-        session.undo();
+        session.undo()?;
         push("undo", &label, &session);
     }
 
     while session.can_redo() {
         let label = session.redo_label().unwrap_or("redo").to_owned();
-        session.redo();
+        session.redo()?;
         push("redo", &label, &session);
     }
 

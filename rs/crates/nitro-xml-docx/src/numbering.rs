@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{json, Map, Value};
 
-use nitro_xml_opc::xml::{parse_xml_str, Element};
+use nitro_xml_opc::xml::Element;
 
 use crate::json_util::{insert_i64, insert_str};
 use crate::simple_types::{on_off_element, parse_integer, parse_signed_twips, parse_twips};
@@ -34,7 +34,7 @@ const ST_NUMBER_FORMAT: &[&str] = &[
 ];
 
 pub fn parse_numbering_catalog(xml: &str) -> Value {
-    let document = parse_xml_str(xml).expect("numbering xml");
+    let document = crate::xml_util::parse_part(xml, "word/numbering.xml");
     let root = &document.root;
     let mut abstract_nums = Map::new();
     let mut warnings = Vec::new();

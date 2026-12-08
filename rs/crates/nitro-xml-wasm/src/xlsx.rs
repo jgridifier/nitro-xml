@@ -95,12 +95,19 @@ pub struct XlsxState {
     /// Defer `ensure_sheet_complete` until the next frame so first paint stays O(viewport).
     /// Set after the first paint when the active sheet is still truncated.
     pending_tail_complete: bool,
+    /// The grid part (everything before the overlay) of the last frame the host took: what its page holds.
+    painted_base: Vec<u8>,
+    /// The grid part of the last frame painted, when it differs from `painted_base`; the host holds it once the
+    /// frame is taken. `None`: the same grid as `painted_base`.
+    next_base: Option<Vec<u8>>,
     /// Edit host owns the full grid; viewer `sheets` slots stay empty until a structure sync.
     pub(crate) grid_in_host: bool,
     /// Host `gridlines` option (`Some(false)` = hide): paint-only, never saved.
     pub gridlines: Option<bool>,
     /// Host `headings` option (`Some(false)` = hide), paint-only like `gridlines`.
     pub headings: Option<bool>,
+    /// Paint pivots as plain cells (visual parity harness only), see `GridPaintViewport::hide_pivots`.
+    pub hide_pivots: bool,
     /// `sheetPr/tabColor` by sheet id, read once at open (#765).
     tab_colors: HashMap<u32, String>,
     /// `(origin col, row, col)` of the last Tab move. Enter returns to the origin column while
@@ -114,6 +121,8 @@ pub struct XlsxState {
     pub(crate) pending_validation: Option<crate::xlsx_edit::PendingValidation>,
     /// The user accepted a Warning/Information alert: the next commit skips the check.
     pub(crate) validation_allow: bool,
+    /// Print pass: the plan of the active sheet and the page being painted in place of the grid view.
+    print: Option<(nitro_xml_xlsx::print::PrintPlan, Option<usize>)>,
 }
 
 impl XlsxState {
@@ -157,8 +166,11 @@ impl XlsxState {
                 // Apply after the host Resize so reveal uses the real stage size.
                 pending_view_scroll: true,
                 pending_tail_complete: false,
+                painted_base: Vec::new(),
+                next_base: None,
                 grid_in_host: false,
                 gridlines: None,
+                hide_pivots: false,
                 headings: None,
                 tab_colors,
                 tab_trail: None,
@@ -166,6 +178,7 @@ impl XlsxState {
                 last_font_color: "FF0000".to_string(),
                 pending_validation: None,
                 validation_allow: false,
+                print: None,
             },
             warnings,
         ))
@@ -480,20 +493,24 @@ impl XlsxState {
         Ok(())
     }
 
-    /// Set absolute host scroll offsets, bounded by the rendered grid extent.
-    pub fn set_host_scroll(&mut self, left: Option<f64>, top: Option<f64>) {
-        if let Some(sheet) = self.sheets[self.active].as_ref() {
-            let m = grid_metrics(sheet, self.zoom_pct, self.headings);
-            let max_x = (m.col_left(m.last_col + 1) - self.viewport_w).max(0);
-            let max_y = (m.row_top(m.last_row + 1) - self.viewport_h).max(0);
-            if let Some(v) = left {
-                self.scroll_x = (v as i32).clamp(0, max_x);
-            }
-            if let Some(v) = top {
-                self.scroll_y = (v as i32).clamp(0, max_y);
-            }
-            self.pending_view_scroll = false;
+    /// Set absolute host scroll offsets, bounded by the rendered grid extent. Refused (not dropped)
+    /// when the active sheet is unreachable.
+    pub fn set_host_scroll(&mut self, left: Option<f64>, top: Option<f64>) -> Result<(), String> {
+        // The edit host owns the grid once it is open, so `sheets[active]` is empty there.
+        let Some(sheet) = self.sheet_ref(self.active) else {
+            return Err(format!("no active sheet {} to scroll", self.active));
+        };
+        let m = grid_metrics(sheet, self.zoom_pct, self.headings);
+        let max_x = (m.col_left(m.last_col + 1) - self.viewport_w).max(0);
+        let max_y = (m.row_top(m.last_row + 1) - self.viewport_h).max(0);
+        if let Some(v) = left {
+            self.scroll_x = (v as i32).clamp(0, max_x);
         }
+        if let Some(v) = top {
+            self.scroll_y = (v as i32).clamp(0, max_y);
+        }
+        self.pending_view_scroll = false;
+        Ok(())
     }
 
     pub fn viewport(&self) -> GridPaintViewport {
@@ -509,7 +526,47 @@ impl XlsxState {
             zoom_pct: self.zoom_pct,
             gridlines: self.gridlines,
             headings: self.headings,
+            hide_pivots: self.hide_pivots,
         }
+    }
+
+    /// Plan the active sheet's printout and keep the plan for [`Self::print_page`]. Parses the whole
+    /// sheet: the viewer's first view holds only the rows near the screen.
+    pub fn print_plan(&mut self, bytes: &[u8]) -> Result<Value, nitro_xml_xlsx::print::PrintError> {
+        self.materialise_full(bytes)
+            .map_err(|message| nitro_xml_xlsx::print::PrintError {
+                code: "open_failed",
+                message,
+            })?;
+        let active = self.active;
+        let sheet = self
+            .sheet_ref(active)
+            .ok_or_else(|| nitro_xml_xlsx::print::PrintError {
+                code: "print_empty",
+                message: "the active sheet is not loaded".into(),
+            })?;
+        let plan = nitro_xml_xlsx::print::plan_sheet(bytes, &self.workbook, active, sheet)?;
+        let json = plan.to_json(&sheet.name);
+        self.print = Some((plan, None));
+        Ok(json)
+    }
+
+    /// Paint page `index` of the plan in place of the grid view; `None` goes back to the view.
+    pub fn print_page(&mut self, index: Option<usize>) -> Result<(), String> {
+        let Some((plan, page)) = self.print.as_mut() else {
+            return Err("host-print-plan has not run".into());
+        };
+        if let Some(i) = index {
+            if i >= plan.pages.len() {
+                return Err(format!("print page {i} of {}", plan.pages.len()));
+            }
+        }
+        *page = index;
+        Ok(())
+    }
+
+    pub fn print_end(&mut self) {
+        self.print = None;
     }
 
     pub fn paint(
@@ -519,6 +576,29 @@ impl XlsxState {
         commands: &mut nitro_xml_render::CommandBuffer,
         measures: &mut nitro_xml_render::MeasureBatch,
     ) {
+        if let Some((plan, Some(page))) = &self.print {
+            let active = self.active;
+            if let Some(sheet) = self.sheet_ref(active) {
+                let all = if self.grid_in_host {
+                    AllSheetsRef::Dense(&self.edit.as_ref().expect("grid_in_host").host().sheets)
+                } else {
+                    AllSheetsRef::Sparse(&self.sheets)
+                };
+                let mut intern = |s: &str| strings.intern(s);
+                nitro_xml_xlsx::render::paint_print_page(
+                    commands,
+                    &mut intern,
+                    measures,
+                    &self.workbook,
+                    sheet,
+                    active,
+                    all,
+                    &plan.setup,
+                    &plan.pages[*page],
+                );
+                return;
+            }
+        }
         if self.lazy.is_some() {
             // Inert lazy while editing: paint uses the edit-synced grid + cell_pos without
             // re-stream/replace (cells_1m edit-tick outliers).
@@ -545,7 +625,7 @@ impl XlsxState {
         let active = self.active;
         let workbook = &self.workbook;
         let mut intern = |s: &str| strings.intern(s);
-        if self.grid_in_host {
+        let overlay = if self.grid_in_host {
             let host_sheets = &self.edit.as_ref().expect("grid_in_host").host().sheets;
             paint_grid_frame_host(
                 commands,
@@ -556,7 +636,7 @@ impl XlsxState {
                 active,
                 &viewport,
                 &hints,
-            );
+            )
         } else {
             let sheets_ref = &self.sheets;
             let sheet = sheets_ref[active].as_ref().expect("parsed");
@@ -570,7 +650,28 @@ impl XlsxState {
                 sheets_ref,
                 &viewport,
                 &hints,
-            );
+            )
+        };
+        self.mark_overlay(commands, overlay);
+    }
+
+    /// A frame that differs from the last one the host took only in its overlay (a selection or active-cell move)
+    /// carries just that overlay: the grid is byte-identical, so the loader keeps the cells it already built.
+    /// Anything else, including a first frame, is a whole frame with the overlay marked for the next one.
+    fn mark_overlay(&mut self, commands: &mut nitro_xml_render::CommandBuffer, at: usize) {
+        let same = commands.as_slice()[..at] == self.painted_base[..];
+        self.next_base = if same {
+            None
+        } else {
+            Some(commands.as_slice()[..at].to_vec())
+        };
+        commands.mark_overlay(at, same);
+    }
+
+    /// The host took the last frame: its page now holds that frame's grid.
+    pub fn frame_taken(&mut self) {
+        if let Some(base) = self.next_base.take() {
+            self.painted_base = base;
         }
     }
 
@@ -1882,5 +1983,23 @@ fn split_sheet_address(address: &str) -> (Option<String>, &str) {
     match a.rsplit_once('!') {
         Some((name, range)) => (Some(name.to_owned()), range),
         None => (None, a),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_scroll_refuses_when_active_sheet_unreachable() {
+        // Catches: setPosition scroll silently dropped when the sheet slot is empty (editable xlsx, #606).
+        let bytes: Arc<[u8]> =
+            Arc::from(&include_bytes!("../../../../demo/samples/sample.xlsx")[..]);
+        let (mut x, _) = XlsxState::open(bytes).unwrap();
+        assert!(x.set_host_scroll(None, Some(0.0)).is_ok());
+        let active = x.active;
+        x.sheets[active] = None;
+        x.lazy = None;
+        assert!(x.set_host_scroll(None, Some(80.0)).is_err());
     }
 }

@@ -176,7 +176,7 @@ impl Doc {
         macro_rules! drain {
             ($s:expr) => {
                 while $s.can_undo() {
-                    $s.undo();
+                    $s.undo().expect("undo");
                     n += 1;
                 }
             };

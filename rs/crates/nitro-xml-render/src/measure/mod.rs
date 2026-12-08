@@ -56,6 +56,8 @@ pub struct MeasureBatch {
     pending: FnvSet<(u32, u32)>,
     /// Requests taken and awaiting a reply (0 when idle).
     awaiting: usize,
+    /// Id of the latest take; the loader echoes it so an older batch's late reply is dropped.
+    generation: u32,
     /// Font/text ids for the in-flight take (cache keys on [`Self::set_results`]).
     inflight_font: Vec<u32>,
     inflight_text: Vec<u32>,
@@ -128,10 +130,24 @@ impl MeasureBatch {
         let size_px = std::mem::take(&mut self.size_px);
         let text_id = std::mem::take(&mut self.text_id);
         self.pending.clear();
+        self.generation = self.generation.wrapping_add(1);
         self.awaiting = font_id.len();
         self.inflight_font = font_id.clone();
         self.inflight_text = text_id.clone();
         (font_id, size_px, text_id)
+    }
+
+    /// Id of the latest [`Self::take_requests`]; the reply must echo it.
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// Like [`Self::set_results`], but a reply from an older take is dropped.
+    pub fn set_results_gen(&mut self, generation: u32, widths: &[f64]) -> Result<(), MeasureError> {
+        if generation != self.generation {
+            return Ok(());
+        }
+        self.set_results(widths)
     }
 
     pub fn set_results(&mut self, widths: &[f64]) -> Result<(), MeasureError> {
@@ -193,6 +209,8 @@ pub struct OutlineBatch {
     pub cache: std::collections::HashMap<(u32, u32), GlyphContours>,
     /// Requests taken and awaiting a reply (0 when idle).
     awaiting: usize,
+    /// Id of the latest take; the loader echoes it so an older batch's late reply is dropped.
+    generation: u32,
     /// Font/char ids for the in-flight take (cache keys on [`Self::set_results`]).
     inflight_font: Vec<u32>,
     inflight_char: Vec<u32>,
@@ -234,6 +252,7 @@ impl OutlineBatch {
         let font_id = std::mem::take(&mut self.font_id);
         let char_id = std::mem::take(&mut self.char_id);
         let size_px = std::mem::take(&mut self.size_px);
+        self.generation = self.generation.wrapping_add(1);
         self.awaiting = font_id.len();
         self.inflight_font = font_id.clone();
         self.inflight_char = char_id.clone();
@@ -241,6 +260,23 @@ impl OutlineBatch {
     }
 
     /// Store results from the loader. Each result is either `null` (no outline) or a [`GlyphContours`].
+    /// Id of the latest [`Self::take_requests`]; the reply must echo it.
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// Like [`Self::set_results`], but a reply from an older take is dropped.
+    pub fn set_results_gen(
+        &mut self,
+        generation: u32,
+        results: Vec<Option<GlyphContours>>,
+    ) -> Result<(), String> {
+        if generation != self.generation {
+            return Ok(());
+        }
+        self.set_results(results)
+    }
+
     pub fn set_results(&mut self, results: Vec<Option<GlyphContours>>) -> Result<(), String> {
         if self.awaiting == 0 {
             return Ok(());
@@ -341,6 +377,8 @@ pub struct LayoutReadBatch {
     pub values: Vec<f64>,
     /// Requests taken and awaiting a reply (0 when idle).
     awaiting: usize,
+    /// Id of the latest take; the loader echoes it so an older batch's late reply is dropped.
+    generation: u32,
 }
 
 impl LayoutReadBatch {
@@ -378,11 +416,34 @@ impl LayoutReadBatch {
         let node_id = std::mem::take(&mut self.node_id);
         let kind = std::mem::take(&mut self.kind);
         let prop_id = std::mem::take(&mut self.prop_id);
+        self.generation = self.generation.wrapping_add(1);
         self.awaiting = node_id.len();
         (node_id, kind, prop_id)
     }
 
+    /// Id of the latest [`Self::take_requests`]; the reply must echo it.
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// Like [`Self::set_results`], but a reply from an older take is dropped.
+    pub fn set_results_gen(
+        &mut self,
+        generation: u32,
+        values: &[f64],
+    ) -> Result<(), LayoutReadError> {
+        if generation != self.generation {
+            return Ok(());
+        }
+        self.set_results(values)
+    }
+
     pub fn set_results(&mut self, values: &[f64]) -> Result<(), LayoutReadError> {
+        // A reply for a batch nobody awaits any more (answered already, or a late reply that overlapped
+        // another tick) is stale: ignore it, as the measure and outline batches do.
+        if self.awaiting == 0 {
+            return Ok(());
+        }
         let expected = self.awaiting * LAYOUT_RESULT_LANES;
         if values.len() != expected {
             return Err(LayoutReadError {
@@ -474,6 +535,40 @@ mod tests {
         assert!(m.set_results(&[1.0, 2.0, 3.0]).is_ok());
         assert_eq!(m.awaiting(), 0);
         assert_eq!(m.widths, vec![3.5]);
+    }
+
+    #[test]
+    fn layout_read_ignores_stale_results_when_idle() {
+        // Catches: a layout reply landing after its batch was answered (overlapping ticks) failed with
+        // "expected 0 layout values, got 28", rejecting the Presenter View next-slide render at random.
+        let mut b = LayoutReadBatch::new();
+        b.push(7, LayoutReadKind::ScrollHeight, 0);
+        let _ = b.take_requests();
+        let ok = [10.0, 0.0, 0.0, 0.0];
+        assert!(b.set_results(&ok).is_ok());
+        assert!(b.set_results(&[1.0; 28]).is_ok());
+        assert_eq!(b.awaiting(), 0);
+        assert_eq!(b.values, ok);
+    }
+
+    #[test]
+    fn layout_read_drops_same_length_reply_from_older_generation() {
+        // Catches: a late layout reply from an earlier take, same length as the newer awaiting batch,
+        // was applied to the newer batch (values for the wrong nodes).
+        let mut b = LayoutReadBatch::new();
+        b.push(1, LayoutReadKind::ScrollHeight, 0);
+        let _ = b.take_requests();
+        let old = b.generation();
+        b.push(2, LayoutReadKind::ScrollHeight, 0);
+        let _ = b.take_requests();
+        let new = b.generation();
+        assert_ne!(old, new);
+        assert!(b.set_results_gen(old, &[111.0, 0.0, 0.0, 0.0]).is_ok());
+        assert_eq!(b.awaiting(), 1);
+        assert!(b.values.is_empty());
+        assert!(b.set_results_gen(new, &[222.0, 0.0, 0.0, 0.0]).is_ok());
+        assert_eq!(b.awaiting(), 0);
+        assert_eq!(b.values, [222.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

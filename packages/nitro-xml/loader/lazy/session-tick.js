@@ -70,13 +70,15 @@ const commands = this._handle.takeFrameCommands();
 const drawCtx = this._canvas && this._canvas.getContext
 ? this._canvas.getContext("2d")
 : null;
-const { ops, error } = applyCommandBuffer(commands, {
+const { ops, error, part } = applyCommandBuffer(commands, {
 canvas: drawCtx,
 root: this._root,
 resolve: (id) => this._handle.resolve(id),
 images: this._images,
 nodes: this._nodes,
+append: this._handle.frameAppend,
 });
+if (part) this._root.dispatchEvent(new Event("nx-frame"));
 takeLayoutAfterApply(this);
 this._events.flushNow();
 return { measured, outlined, ops, layoutReads, error };

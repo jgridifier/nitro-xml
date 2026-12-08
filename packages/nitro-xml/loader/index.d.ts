@@ -448,7 +448,7 @@ export type NitroCommandId =
   | "home.find" | "home.replace" | "home.go-to" | "home.go-to-special"
   | "home.select-formulas" | "home.select-comments" | "home.select-conditional"
   | "home.select-constants" | "home.select-validation"
-  | "file.save" | "file.open" | "file.new" | "file.print" | "edit.undo" | "edit.redo"
+  | "file.save" | "file.open" | "file.new" | "file.print" | "file.export-pdf" | "edit.undo" | "edit.redo"
   | "home.format-general" | "home.format-currency" | "home.format-percent"
   | "home.format-scientific" | "home.format-date" | "home.format-time" | "home.format-number"
   | "edit.insert-date" | "edit.insert-time" | "formulas.show-formulas"
@@ -562,7 +562,29 @@ export interface NitroLoadEventMap {
   "nitro-ready": CustomEvent<Record<string, never>>;
   /** Everything is loaded. */
   "nitro-load": CustomEvent<Record<string, never>>;
+  /** The print pages exist (`whenPrintReady()`, `print()`). */
+  "nitro-print-ready": CustomEvent<NitroPrintReady>;
   "nitro-error": CustomEvent<NitroErrorDetail>;
+}
+/** One repair made while opening a damaged file (Office's "We found a problem with some content" recovery).
+ * `part` is the package part (or `"package"`); `what` is `"dropped"` (content removed), `"defaulted"` (an
+ * invalid value replaced by its default) or `"truncated"` (only the readable beginning of a part was kept);
+ * `detail` says what was wrong. Also appears in the shell diagnostics `warnings` (code `repaired`) and `repairs`. */
+export interface NitroRepairNote {
+  part: string;
+  what: "dropped" | "defaulted" | "truncated";
+  detail: string;
+}
+/** Detail of `nitro-repaired`. */
+export interface NitroRepairedDetail {
+  notes: NitroRepairNote[];
+}
+/** Fired once after open when the file had to be repaired, with every note found by then. A part that is only
+ * read later (a sheet scrolled into view) can add notes: the event then fires again with just the new ones.
+ * Unlike the load events above it marks the document dirty (`nitro-change`) when saving would write different
+ * bytes, as in Office, where a repaired file prompts to save. The viewer also shows a dismissible notice. */
+export interface NitroRepairEventMap {
+  "nitro-repaired": CustomEvent<NitroRepairedDetail>;
 }
 export interface NitroOpenOptions {
   /**
@@ -782,6 +804,26 @@ export class ShellViewerElement extends ViewerElement {
   executeCommand(id: NitroCommandId | (string & {}), args?: unknown): Promise<NitroCommandResult>;
   /** Enabled, pressed and value of a command, from the live ribbon. */
   queryCommandState(id: NitroCommandId | (string & {})): Promise<NitroCommandState>;
+  /**
+   * Open the browser's print dialog on a print-accurate layout (also File > Print, Ctrl+P and `file.print`):
+   * docx one page per laid-out page at each section's size, pptx one page per visible slide at the deck size,
+   * xlsx the active sheet's print area (or used range) paginated down then over. No ribbon, rulers, caret, comment
+   * rail, notes or overlays. Resolves when the dialog closes. Rejects with a `NitroError`: `no_document`,
+   * `print_timeout`, `print_empty`, `print_too_large`, `print_area_unsupported`, `print_setup_invalid`, `print_layout`.
+   */
+  print(): Promise<void>;
+  /** Same as `print()` with a hint to choose "Save as PDF" (File > Export > Save as PDF…, `file.export-pdf`). */
+  exportPdf(): Promise<void>;
+  /**
+   * Lay the document out for print and resolve once the print pages exist (`nitro-print-ready` also fires). The
+   * layout stays in place, so a headless browser's `page.pdf()` prints it; `@nitro-xml/node/convert` does exactly this.
+   */
+  whenPrintReady(): Promise<NitroPrintReady>;
+}
+/** Result of `whenPrintReady()`: printed page count and notes about anything the file asked for that is not printed. */
+export interface NitroPrintReady {
+  pages: number;
+  notes: string[];
 }
 export class NitroXmlElement extends ShellViewerElement {}
 
@@ -935,6 +977,7 @@ declare global {
     "nitro-validation": NitroValidationEvent;
     "nitro-slideshow": NitroSlideShowEvent;
     "nitro-comment-change": NitroCommentChangeEvent;
+    "nitro-repaired": NitroRepairEventMap["nitro-repaired"];
     "nitro-edit": CustomEvent<NitroEditEvent>;
     "nitro-command": NitroCommandEvent;
     "nitro-commandexecuted": NitroCommandExecutedEvent;

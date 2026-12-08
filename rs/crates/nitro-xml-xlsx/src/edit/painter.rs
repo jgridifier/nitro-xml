@@ -714,7 +714,7 @@ fn drop_empty_cells(ws: &mut crate::model::ActiveWorksheet, extent: &CellRange) 
         let empty = matches!(c.value, DumpCellValue::Null)
             && c.formula.is_none()
             && c.style_id.is_none()
-            && c.rich_text.is_none();
+            && c.rich_text().is_none();
         !(inside && empty)
     });
     if ws.cells.len() != before {
@@ -930,7 +930,7 @@ mod tests {
         let reopened = XlsxHost::open(&saved).expect("reopen");
         assert_eq!(style(&reopened, 1, 1), bold(true));
         assert_eq!(style(&reopened, 2, 2), italic_num());
-        session.undo();
+        session.undo().expect("undo");
         assert_eq!(style(&session.host, 1, 1), before[0]);
         assert_eq!(style(&session.host, 2, 2), before[1]);
     }

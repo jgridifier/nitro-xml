@@ -46,6 +46,45 @@ export const rectOf = (page, fmt, sel, i = 0) =>
 	);
 
 /**
+ * Record every `error` / `nitro-error` the viewer raises from the moment the page exists, so a timed-out wait can say what
+ * the product reported. Call before `openDemo`.
+ */
+export const trackErrors = (page) =>
+	page.addInitScript(() => {
+		window.__nxErrs = [];
+		for (const t of ['error', 'nitro-error'])
+			window.addEventListener(t, (e) => window.__nxErrs.push(`${t}: ${e.detail ? `${e.detail.code || ''} ${e.detail.message || e.detail}` : e.message}`), true);
+	});
+
+/**
+ * One synchronous read of what a failed find/replace wait needs: the dialog (open, query, status line), the active slide
+ * or sheet tab, the selection and the errors seen since the page opened. `shellAction('ui')` is the only async part and
+ * is awaited here, in the failure path, never inside a wait predicate.
+ */
+export const findDiag = (page, fmt) =>
+	page
+		.evaluate(
+			async (tag) => {
+				const el = document.querySelector(tag);
+				const dlg = el.shadowRoot.querySelector('[data-testid=find-replace-dialog]');
+				const q = (id) => el.shadowRoot.querySelector(`[data-testid=${id}]`);
+				const ui = (await el.shellAction('ui')).ui;
+				return {
+					dialogOpen: !!dlg && !dlg.hidden,
+					query: q('fr-find-what')?.value ?? null,
+					status: q('fr-status')?.textContent ?? null,
+					count: q('fr-status')?.dataset.count ?? null,
+					tab: (ui.tabs || []).find((t) => t.active)?.index ?? null,
+					selection: ui.selection ?? null,
+					pptxSel: el._nxPptxSel ? el._nxPptxSel.text : null,
+					errors: window.__nxErrs || [],
+				};
+			},
+			TAGS[fmt],
+		)
+		.then((d) => JSON.stringify(d), (e) => `diag unavailable: ${e.message}`);
+
+/**
  * Poll until `match(observed)` holds. `observe` runs in the page and may be async (Playwright's waitForFunction
  * does NOT await an async predicate: the Promise is truthy, so it resolves at once). Polls every 50 ms and, on
  * timeout, throws with the last observed value.

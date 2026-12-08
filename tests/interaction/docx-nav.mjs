@@ -20,7 +20,7 @@ const MIME = {
 	'.svg': 'image/svg+xml', '.png': 'image/png',
 	'.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 };
-const SHOTS = process.env.DOCX_NAV_SHOTS || join(ROOT, 'docs/pr-shots/639');
+const SHOTS = process.env.DOCX_NAV_SHOTS || join(HERE, 'out/docx-nav-shots');
 const VIEWPORTS = [{ width: 1280, height: 800 }, { width: 1440, height: 900 }];
 
 function assemble(dir) {
@@ -353,7 +353,8 @@ async function run() {
 			await page.locator(`[data-bid="${bid}"] .dve-print-line`).first().click();
 			await page.keyboard.press('Home');
 			await page.keyboard.type('ZZ');
-			await page.waitForFunction((t) => document.querySelector('.nav-h-item').textContent !== t, before, { timeout: 5000 });
+			// Keys are applied one at a time by the engine: wait for both, not for the first change.
+			await page.waitForFunction((t) => document.querySelector('.nav-h-item').textContent.includes('ZZ'), before, { timeout: 10_000 });
 			if (!(await first()).includes('ZZ')) throw new Error(`Heading text should include typed ZZ, got ${await first()}`);
 			await page.keyboard.press('Control+z');
 			await page.waitForFunction((t) => document.querySelector('.nav-h-item').textContent === t, before, { timeout: 5000 });

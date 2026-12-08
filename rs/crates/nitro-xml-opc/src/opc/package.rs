@@ -184,12 +184,30 @@ impl<'a> Package<'a> {
         part_name: &str,
     ) -> Result<Option<String>, OpcError> {
         super::cancel::checkpoint()?;
-        let Some(bytes) = zip.read(part_name)? else {
-            return Ok(None);
+        let xml = super::repair::is_xml_part(part_name);
+        // A damaged XML part keeps what could be inflated; a safety limit still refuses the file.
+        let (bytes, stream_error) = match zip.read(part_name) {
+            Ok(Some(bytes)) => (bytes, None),
+            Ok(None) => return Ok(None),
+            Err(e) if xml && super::repair::is_damage(&e) => {
+                let (bytes, reason) = super::repair::salvage(zip, part_name, &e);
+                (bytes, Some(reason))
+            }
+            Err(e) => return Err(e.into()),
         };
-        let mut text = String::from_utf8_lossy(&bytes).into_owned();
+        // `from_utf8` adopts the inflated buffer: `from_utf8_lossy(..).into_owned()` copied it, so a
+        // 83 MB worksheet part was resident twice at the peak of the load.
+        let mut text = match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
+        };
         if text.starts_with('\u{feff}') {
-            text = text['\u{feff}'.len_utf8()..].to_owned();
+            text.drain(..'\u{feff}'.len_utf8());
+        }
+        if xml {
+            // Truncated, garbled or DTD-carrying XML is repaired here, once, for every format
+            // (and noted), instead of each loader failing or defaulting on its own.
+            return Ok(super::repair::vet_text(part_name, text, stream_error));
         }
         Ok(Some(text))
     }
@@ -231,10 +249,41 @@ impl<'a> Package<'a> {
         };
         if !self.rels_cache.contains_key(&rels_part) {
             let xml = self.text(&rels_part)?.map(str::to_owned);
-            let map = parse_relationships(xml.as_deref())?;
+            let mut map = parse_relationships(xml.as_deref())?;
+            self.drop_dangling(part_name, &mut map);
             self.rels_cache.insert(rels_part.clone(), map);
         }
         Ok(self.rels_cache.get(&rels_part).expect("just inserted"))
+    }
+
+    /// Remove internal relationships whose target part is not in the package, and say so.
+    fn drop_dangling(&self, part_name: &str, map: &mut IndexMap<String, Relationship>) {
+        let dangling: Vec<(String, String)> = map
+            .values()
+            .filter(|rel| {
+                rel.mode != RelMode::External
+                    && super::repair::names_a_part(rel)
+                    && !super::repair::is_ignorable_rel(&rel.type_)
+            })
+            .filter_map(|rel| {
+                let base = if part_name.is_empty() { "/" } else { part_name };
+                let resolved = resolve_part_path(base, &rel.target);
+                (self.zip.actual(&resolved).is_none()).then(|| (rel.id.clone(), resolved))
+            })
+            .collect();
+        for (id, target) in dangling {
+            if map.shift_remove(&id).is_some() {
+                super::repair::note(
+                    if part_name.is_empty() {
+                        "package"
+                    } else {
+                        part_name
+                    },
+                    super::repair::What::Dropped,
+                    format!("relationship {id} to {target} was removed: the part is missing"),
+                );
+            }
+        }
     }
 
     /// The part a relationship points at, or `None` for external targets.

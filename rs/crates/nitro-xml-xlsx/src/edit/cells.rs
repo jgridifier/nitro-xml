@@ -64,13 +64,7 @@ pub fn ensure_cell(sheet: &mut ActiveWorksheet, row: u32, col: u32) -> &mut Dump
         type_tag: None,
         formula: None,
         style_id,
-        rich_text: None,
-        array_range: None,
-        legacy_formula: None,
-        dynamic_array: None,
-        spill_anchor: None,
-        cell_metadata: None,
-        value_metadata: None,
+        ext: None,
     });
     let i = sheet.cells.len() - 1;
     &mut sheet.cells[i]
@@ -79,11 +73,13 @@ pub fn ensure_cell(sheet: &mut ActiveWorksheet, row: u32, col: u32) -> &mut Dump
 pub fn clear_contents(cell: &mut DumpCell) {
     cell.value = DumpCellValue::Null;
     cell.formula = None;
-    cell.rich_text = None;
-    cell.array_range = None;
-    cell.dynamic_array = None;
-    cell.legacy_formula = None;
-    cell.spill_anchor = None;
+    cell.edit_ext(|e| {
+        e.rich_text = None;
+        e.array_range = None;
+        e.dynamic_array = None;
+        e.legacy_formula = None;
+        e.spill_anchor = None;
+    });
     cell.type_tag = None;
 }
 
@@ -97,7 +93,7 @@ pub fn prune_cell(sheet: &mut ActiveWorksheet, row: u32, col: u32) {
     let empty = matches!(cell.value, DumpCellValue::Null)
         && cell.formula.is_none()
         && cell.style_id.is_none()
-        && cell.rich_text.is_none();
+        && cell.rich_text().is_none();
     if empty {
         sheet.remove_cell_pos(i);
     }
@@ -107,9 +103,9 @@ fn cell_value_to_dump(value: &CellValue) -> DumpCellValue {
     match value {
         CellValue::Blank => DumpCellValue::Null,
         CellValue::Number(n) => DumpCellValue::Number(*n),
-        CellValue::Text(s) => DumpCellValue::String(s.clone()),
+        CellValue::Text(s) => DumpCellValue::String(s.as_str().into()),
         CellValue::Bool(b) => DumpCellValue::Bool(*b),
-        CellValue::Error(e) => DumpCellValue::Error(e.clone()),
+        CellValue::Error(e) => DumpCellValue::Error(e.as_str().into()),
     }
 }
 
@@ -141,6 +137,17 @@ pub(super) fn sheet_err(e: String) -> EditError {
     EditError::Other { message: e }
 }
 
+/// A PivotTable's cells are read-only: typing into one is refused with Excel's own message.
+pub fn refuse_in_pivot(
+    host: &XlsxHost,
+    sheet_index: u32,
+    row: u32,
+    col: u32,
+) -> Result<(), EditError> {
+    let sheet = host.sheet(sheet_index).map_err(sheet_err)?;
+    crate::pivot::refuse_pivot_cell(sheet, row, col)
+}
+
 /// Writes typed text into a cell without opening an undo step.
 pub fn write_input(
     host: &mut XlsxHost,
@@ -149,6 +156,7 @@ pub fn write_input(
     col: u32,
     text: &str,
 ) -> Result<(), EditError> {
+    refuse_in_pivot(host, sheet_index, row, col)?;
     host.mark_touched(sheet_index, row, col);
     let date1904 = host.workbook.date1904;
     let format = {
@@ -177,7 +185,7 @@ pub fn write_input(
         let cell = ensure_cell(sheet, row, col);
         clear_contents(cell);
         if format == "@" {
-            cell.value = DumpCellValue::String(text.to_owned());
+            cell.value = DumpCellValue::String(text.into());
         }
     }
     if format == "@" {
@@ -238,6 +246,7 @@ pub fn write_value(
     col: u32,
     value: &CellValue,
 ) -> Result<(), EditError> {
+    refuse_in_pivot(host, sheet_index, row, col)?;
     host.mark_touched(sheet_index, row, col);
     {
         let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;

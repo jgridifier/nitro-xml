@@ -11,7 +11,7 @@ let glue = null;
 let chain = Promise.resolve();
 let _isDirty = false;
 function unlockChrome(op) {
-if (/^(ui|zoom-set|sheet|nav-next|nav-prev|nav-headings|select|host-.*)$/.test(op)) return;
+if (op !== undefined && !handle.shellOpEdits(op)) return;
 _isDirty = true;
 if (!self._pendingEditorChrome) return;
 self._pendingEditorChrome = 0;
@@ -22,6 +22,10 @@ self.onmessage = (ev) => {
 const msg = ev.data || {};
 chain = chain
 .then(async () => {
+if (self._calcWarmIntent) {
+if (msg.type === "editor-key" || msg.type === "mut-frame") self._calcWarmIntent();
+if (msg.type === "apply-edit" || (msg.type === "mut-frame" && msg.op !== "k") || /^(Enter|Tab|Delete|Backspace)$/.test(msg.key)) self._calcWarmCommit();
+}
 switch (msg.type) {
 case "prewarm": {
 if (msg.module) {
@@ -33,6 +37,7 @@ self.postMessage({type:"ready"});
 break;
 }
 case "open": {
+self._calcWarmRun = self._calcWarmCommit = self._calcWarmIntent = self._calcWarmFinish = null;
 if (msg.name && !isSupportedExtension(msg.name)) {
 throw unsupportedFormatError();
 }
@@ -46,6 +51,7 @@ handle.free();
 }
 }
 _isDirty = false;
+self._strs = null;
 {
 let bytes =
 msg.bytes instanceof Uint8Array ? msg.bytes : new Uint8Array(msg.bytes);
@@ -74,6 +80,7 @@ throw e;
 }
 handle.setReadOnly(true);
 self._pendingEditorChrome = msg.readonly === false ? 1 : 0;
+handle.holdRepair(msg.readonly === false);
 // `er` is owed to an editable open even if another op unlocks the chrome first.
 self._erOwed = self._pendingEditorChrome;
 self.postMessage({type:"opened",byteLength:handle.byteLength,format:handle.documentFormat(),t:handle.t!==false});
@@ -118,7 +125,7 @@ break;
 case "measure-results": {
 if (!handle) throw new Error("no document");
 // Drop replies for older takes.
-if (msg.gen === undefined || msg.gen === (self._measureGen | 0)) handle.setMeasureResults(msg.widths);
+handle.setMeasureResults(msg.widths, msg.gen);
 self.postMessage({type:"measure-acked",count:msg.widths.length});
 break;
 }
@@ -130,7 +137,7 @@ break;
 }
 case "layout-results": {
 if (!handle) throw new Error("no document");
-if (msg.gen === undefined || msg.gen === (self._layoutGen | 0)) handle.setLayoutResults(msg.values);
+handle.setLayoutResults(msg.values, msg.gen);
 self.postMessage({type:"layout-acked",count:msg.values.length});
 break;
 }
@@ -145,6 +152,7 @@ break;
 case "editor-key":
 case "match-shortcut":
 case "cell-text":
+case "edit-pos":
 if (!handle) throw new Error("no document");
 if (msg.type === "editor-key") unlockChrome();
 {const{v}=await import("./lazy/worker-extra.js");self.postMessage(v(handle,msg));}
@@ -161,6 +169,7 @@ break;
 case "original-bytes":
 case "save": {
 if (!handle) throw new Error("no document");
+if (msg.type === "save" && self._calcWarmFinish) await self._calcWarmFinish();
 const { postSave } = await import("./lazy/save.js");
 postSave(handle, self, msg.type, _isDirty);
 break;
@@ -171,6 +180,7 @@ unlockChrome();
 self.postMessage({type:"apply-edit",result:handle.applyEdit(msg.spec||"")});
 break;
 case "dispose": {
+self._calcWarmRun = self._calcWarmCommit = self._calcWarmIntent = self._calcWarmFinish = null;
 self._pendingEditorChrome = 0;
 self._erOwed = 0;
 _isDirty = false;

@@ -1,6 +1,6 @@
 {
   "name": "@nitro-xml/vue",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "SSR-safe Vue 3 <NitroViewer> for Nitro XML (xlsx/docx/pptx).",
   "license": "MIT",
   "author": "Nitro XML contributors",
@@ -25,9 +25,9 @@
   "publishConfig": { "access": "public", "provenance": true },
   "peerDependencies": { "vue": ">=3.3" },
   "devDependencies": { "typescript": "^5.6.3", "vue": "^3.5.0" },
-  "dependencies": { "nitro-xml": "^0.3.0" },
+  "dependencies": { "nitro-xml": "^0.4.0" },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json --removeComments && tsc -p tsconfig.json --emitDeclarationOnly",
     "test": "npm run build && node --test test/*.mjs",
     "prepack": "npm run build"
   }

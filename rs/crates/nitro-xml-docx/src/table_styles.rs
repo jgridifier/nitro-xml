@@ -3,7 +3,7 @@
 
 use serde_json::{json, Map, Value};
 
-use nitro_xml_opc::xml::{parse_xml_str, Document, Element};
+use nitro_xml_opc::xml::{Document, Element};
 
 use crate::borders::{parse_shading_fill, parse_table_borders};
 use crate::run_properties::parse_run_properties;
@@ -54,7 +54,7 @@ fn conditional_formatting(block: &Element) -> Value {
 }
 
 pub fn parse_table_style_catalog(xml: &str) -> Value {
-    let document = parse_xml_str(xml).expect("styles xml");
+    let document = crate::xml_util::parse_part(xml, "word/styles.xml");
     let mut styles = Map::new();
     for element in table_style_elements(&document) {
         let id = get_w(Some(element), "styleId");

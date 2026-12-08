@@ -8,7 +8,7 @@
  * Shrink mut-frame apply JSON so the host does not retain a second copy of the
  * chrome HTML alongside the command buffer (xlsx S heap regression). Keep the
  * short keys the element shell path needs: copy text (`c`; pptx shape copy `t`), hyperlink (`p`),
- * save / ribbon / key handled, the new comment's `id`, its caret `k` / selection start `a`, a Format Painter refusal (`pe`), and Find & Replace's answer `fr`. Nested `ui` / `h` are dropped — chrome HTML is
+ * save / ribbon / key handled, the new comment's `id`, its caret `k` / selection start `a`, a Format Painter refusal (`pe`), Find & Replace's answer `fr`, a paste's count of removed control characters (`removedControlChars`), the word range `w` (double-click), and the pptx word-nav target `o`. Nested `ui` / `h` are dropped — chrome HTML is
  * delivered once via the frame's `h` field (see promote below).
  */
 export function lightMutResult(result) {
@@ -23,10 +23,13 @@ export function lightMutResult(result) {
       a: o.a,
       id: o.id,
       fr: o.fr,
+      w: o.w,
+      o: o.o,
       c: o.c ?? o.copyText ?? null,
       t: o.t ?? null,
       p: o.p ?? o.pendingHyperlink ?? null,
       pe: o.pe ?? null,
+      removedControlChars: o.removedControlChars,
     });
   } catch {
     return result;
@@ -77,6 +80,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   // only adds a dead worker round-trip on every novel cell string. Drop pending
   // so the queue does not grow; a later take-frame can re-request on scroll/resize.
   let measureReqs = null;
+  let measureGen = 0;
   let measureCount = 0;
   const frameType = extra.type || "frame";
   const skipXlsxMutMeasures =
@@ -85,7 +89,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
     handle.documentFormat() === "xlsx";
   if ((handle.measureCount | 0) > 0) {
     const t = handle.takeMeasureReqs();
-    workerSelf._measureGen = (workerSelf._measureGen | 0) + 1;
+    measureGen = t[3];
     if (!skipXlsxMutMeasures) {
       measureReqs = { fonts: t[0], sizes: t[1], texts: t[2] };
       measureCount = measureReqs.fonts.length;
@@ -98,21 +102,37 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
     outlineMod = await import("./outline-worker.js");
     ({ outlineReqs, outlineCount } = outlineMod.takeOutlineFrame(handle));
   }
-  const exported = handle.exportStrings();
-  const strings = {};
-  for (let i = 0; i < exported.length; i++) strings[i] = exported[i];
+  // The table only grows: the worker keeps what it has exported and asks for the new tail, so a frame costs the
+  // strings it added, not every string the document ever interned.
+  const known = workerSelf._strs || (workerSelf._strs = []);
+  const exported = handle.exportStrings(known.length);
+  for (let i = 0; i < exported.length; i++) known.push(exported[i]);
+  // The host keeps the table too: a frame carries only the strings it has not been sent (from index `sb`), so a long
+  // document's frame does not clone tens of thousands of strings that never changed.
+  if (workerSelf._strsOf !== known) {
+    workerSelf._strsOf = known;
+    workerSelf._strsSent = 0;
+  }
+  let sent = workerSelf._strsSent;
   let layoutReqs = null;
   let layoutCount = 0;
+  let layoutGen = 0;
   if ((handle.layoutCount | 0) > 0) {
     const taken = handle.takeLayoutReqs();
     layoutReqs = { nodes: taken[0], kinds: taken[1], props: taken[2] };
     layoutCount = layoutReqs.nodes.length;
-    workerSelf._layoutGen = (workerSelf._layoutGen | 0) + 1;
+    layoutGen = taken[3];
     for (let i = 0; i < layoutCount; i++) {
       const p = layoutReqs.props[i];
-      if (p && strings[p] === undefined) strings[p] = handle.resolve(p) || "";
+      if (p && known[p] === undefined) {
+        known[p] = handle.resolve(p) || "";
+        // A string the host would have to patch into what it already holds: send the table again.
+        if (p < sent) sent = 0;
+      }
     }
   }
+  const strings = known.slice(sent);
+  workerSelf._strsSent = known.length;
   const commands = handle.takeFrameCommands();
   const transfer = [commands.buffer];
   if (measureReqs) {
@@ -139,6 +159,7 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
   workerSelf.postMessage(
     {
       type,
+      a: handle.frameAppend,
       position: snapshot, positionReady,
       result,
       h: chromeHtml,
@@ -146,14 +167,17 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
       commands,
       measureReqs,
       measureCount,
-      measureGen: workerSelf._measureGen | 0,
+      measureGen,
       outlineReqs,
       outlineCount,
+      outlineGen: outlineReqs ? outlineReqs.gen : 0,
       layoutReqs,
       layoutCount,
-      layoutGen: workerSelf._layoutGen | 0,
+      layoutGen,
       strings,
+      sb: sent,
       t: handle.t !== false,
+      m: handle.more,
     },
     transfer,
   );
@@ -169,5 +193,8 @@ export async function buildAndPostFrame(handle, workerSelf, extra = {}) {
       handle.loadEditorChrome();
     }
     workerSelf.postMessage({ type: "er" });
+    if (typeof handle.documentFormat === "function" && handle.documentFormat() === "xlsx") {
+      (await import("./calc-warm.js")).startCalcWarm(handle, workerSelf);
+    }
   }
 }

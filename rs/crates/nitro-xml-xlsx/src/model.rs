@@ -4,6 +4,7 @@
 //! SpreadsheetML model types used by the Stage-3 workbook read path.
 
 use serde_json::{json, Map, Number, Value};
+use std::sync::Arc;
 
 /// Serialize a finite f64 the way `JSON.stringify` does (no trailing `.0` on integers).
 pub fn js_num(n: f64) -> Value {
@@ -799,10 +800,11 @@ pub enum DumpCellValue {
     /// Compact numeric payload; [`Self::to_json`] emits the gate `__NUM__:` token.
     Number(f64),
     /// Numeric `<v>` text preserved for `JSON.stringify` parity on large integers.
-    NumberRaw(String),
-    String(String),
+    NumberRaw(Arc<str>),
+    /// Shared: every cell of one shared string points at one allocation.
+    String(Arc<str>),
     Bool(bool),
-    Error(String),
+    Error(Arc<str>),
 }
 
 impl DumpCellValue {
@@ -815,21 +817,53 @@ impl DumpCellValue {
                 crate::number_format::js_number_string(*n)
             )),
             Self::NumberRaw(s) => Value::String(format!("__NUM__:{}", s)),
-            Self::String(s) => Value::String(s.clone()),
+            Self::String(s) => Value::String(s.to_string()),
             Self::Bool(b) => Value::Bool(*b),
-            Self::Error(e) => json!({ "error": e }),
+            Self::Error(e) => json!({ "error": &**e }),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct DumpCell {
-    pub row: u32,
-    pub col: u32,
-    pub value: DumpCellValue,
-    pub type_tag: Option<&'static str>,
-    pub formula: Option<String>,
-    pub style_id: Option<u32>,
+/// Cell `t` attribute as dumped. A byte instead of a `&'static str` (16 bytes) in every cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DumpTypeTag {
+    Shared,
+    Bool,
+    Error,
+    Str,
+    InlineStr,
+    Number,
+}
+
+impl DumpTypeTag {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "s",
+            Self::Bool => "b",
+            Self::Error => "e",
+            Self::Str => "str",
+            Self::InlineStr => "inlineStr",
+            Self::Number => "n",
+        }
+    }
+
+    pub fn from_attr(t: &str) -> Option<Self> {
+        match t {
+            "s" => Some(Self::Shared),
+            "b" => Some(Self::Bool),
+            "e" => Some(Self::Error),
+            "str" => Some(Self::Str),
+            "inlineStr" => Some(Self::InlineStr),
+            "n" => Some(Self::Number),
+            _ => None,
+        }
+    }
+}
+
+/// Rarely-set per-cell fields. Kept behind one `Option<Box<..>>` so a plain cell stays small:
+/// a 100,000 x 20 sheet holds two million [`DumpCell`]s, and these seven fields were 72 of its 168 bytes.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DumpCellExt {
     pub rich_text: Option<Vec<RichTextRun>>,
     pub array_range: Option<CellRange>,
     pub legacy_formula: Option<bool>,
@@ -839,6 +873,95 @@ pub struct DumpCell {
     pub value_metadata: Option<u32>,
 }
 
+impl DumpCellExt {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// `None` when every field is unset, so plain cells carry no allocation.
+    pub fn into_box(self) -> Option<Box<Self>> {
+        if self.is_empty() {
+            None
+        } else {
+            Some(Box::new(self))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DumpCell {
+    pub row: u32,
+    pub col: u32,
+    pub value: DumpCellValue,
+    pub type_tag: Option<DumpTypeTag>,
+    pub formula: Option<String>,
+    pub style_id: Option<u32>,
+    pub ext: Option<Box<DumpCellExt>>,
+}
+
+impl DumpCell {
+    /// Cell with only the common fields set.
+    pub fn plain(row: u32, col: u32, value: DumpCellValue) -> Self {
+        Self {
+            row,
+            col,
+            value,
+            type_tag: None,
+            formula: None,
+            style_id: None,
+            ext: None,
+        }
+    }
+    pub fn rich_text(&self) -> Option<&Vec<RichTextRun>> {
+        self.ext.as_ref()?.rich_text.as_ref()
+    }
+    pub fn array_range(&self) -> Option<&CellRange> {
+        self.ext.as_ref()?.array_range.as_ref()
+    }
+    pub fn legacy_formula(&self) -> Option<bool> {
+        self.ext.as_ref()?.legacy_formula
+    }
+    pub fn dynamic_array(&self) -> Option<bool> {
+        self.ext.as_ref()?.dynamic_array
+    }
+    pub fn spill_anchor(&self) -> Option<&CellAddress> {
+        self.ext.as_ref()?.spill_anchor.as_ref()
+    }
+    pub fn cell_metadata(&self) -> Option<u32> {
+        self.ext.as_ref()?.cell_metadata
+    }
+    pub fn value_metadata(&self) -> Option<u32> {
+        self.ext.as_ref()?.value_metadata
+    }
+    /// Edit the rare fields; the box is allocated on demand and dropped again when all are `None`.
+    pub fn edit_ext(&mut self, f: impl FnOnce(&mut DumpCellExt)) {
+        let mut ext = self.ext.take().unwrap_or_default();
+        f(&mut ext);
+        self.ext = if ext.is_empty() { None } else { Some(ext) };
+    }
+    pub fn set_rich_text(&mut self, v: Option<Vec<RichTextRun>>) {
+        self.edit_ext(|e| e.rich_text = v);
+    }
+    pub fn set_array_range(&mut self, v: Option<CellRange>) {
+        self.edit_ext(|e| e.array_range = v);
+    }
+    pub fn set_legacy_formula(&mut self, v: Option<bool>) {
+        self.edit_ext(|e| e.legacy_formula = v);
+    }
+    pub fn set_dynamic_array(&mut self, v: Option<bool>) {
+        self.edit_ext(|e| e.dynamic_array = v);
+    }
+    pub fn set_spill_anchor(&mut self, v: Option<CellAddress>) {
+        self.edit_ext(|e| e.spill_anchor = v);
+    }
+    pub fn set_cell_metadata(&mut self, v: Option<u32>) {
+        self.edit_ext(|e| e.cell_metadata = v);
+    }
+    pub fn set_value_metadata(&mut self, v: Option<u32>) {
+        self.edit_ext(|e| e.value_metadata = v);
+    }
+}
+
 impl DumpCell {
     pub fn to_json(&self) -> Value {
         let mut m = Map::new();
@@ -846,7 +969,7 @@ impl DumpCell {
         m.insert("c".into(), json!(self.col));
         m.insert("v".into(), self.value.to_json());
         if let Some(t) = self.type_tag {
-            m.insert("t".into(), Value::String(t.to_owned()));
+            m.insert("t".into(), Value::String(t.as_str().to_owned()));
         }
         if let Some(f) = &self.formula {
             m.insert("f".into(), Value::String(f.clone()));
@@ -854,28 +977,28 @@ impl DumpCell {
         if let Some(s) = self.style_id {
             m.insert("s".into(), json!(s));
         }
-        if let Some(rt) = &self.rich_text {
+        if let Some(rt) = self.rich_text() {
             m.insert(
                 "richText".into(),
                 Value::Array(rt.iter().map(RichTextRun::to_json).collect()),
             );
         }
-        if let Some(r) = &self.array_range {
+        if let Some(r) = self.array_range() {
             m.insert("arrayRange".into(), r.to_json());
         }
-        if self.legacy_formula == Some(true) {
+        if self.legacy_formula() == Some(true) {
             m.insert("legacyFormula".into(), Value::Bool(true));
         }
-        if self.dynamic_array == Some(true) {
+        if self.dynamic_array() == Some(true) {
             m.insert("dynamicArray".into(), Value::Bool(true));
         }
-        if let Some(a) = &self.spill_anchor {
+        if let Some(a) = self.spill_anchor() {
             m.insert("spillAnchor".into(), json!({ "row": a.row, "col": a.col }));
         }
-        if let Some(cm) = self.cell_metadata {
+        if let Some(cm) = self.cell_metadata() {
             m.insert("cellMetadata".into(), json!(cm));
         }
-        if let Some(vm) = self.value_metadata {
+        if let Some(vm) = self.value_metadata() {
             m.insert("valueMetadata".into(), json!(vm));
         }
         Value::Object(m)
@@ -1237,6 +1360,9 @@ pub struct ActiveWorksheet {
     pub conditional_formats: Vec<ConditionalFormat>,
     /// Active AutoFilter range and column filter state (`<autoFilter>`). Omitted from [`Self::to_json`].
     pub auto_filter: Option<AutoFilter>,
+    /// PivotTable layouts, read-only: the cells are shown as pivots and edits to them are refused;
+    /// the pivot parts are never rewritten. Omitted from [`Self::to_json`].
+    pub pivot_tables: Vec<crate::pivot::PivotTable>,
     /// Full grid extent for metrics. `None` on the full-fidelity load path (extent comes from
     /// stored cells). The lazy first view sets this from `<dimension>` or the streamed row
     /// prefix plus a stub so the grid does not collapse to the loaded window. Omitted from

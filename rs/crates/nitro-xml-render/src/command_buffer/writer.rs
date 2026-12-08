@@ -15,6 +15,11 @@ impl CommandBuffer {
         Self { buf: Vec::new() }
     }
 
+    /// True when no commands are pending (nothing written since the last [`Self::take`] / [`Self::begin`]).
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+
     pub fn begin(&mut self) {
         self.buf.clear();
     }
@@ -22,6 +27,24 @@ impl CommandBuffer {
     /// Grow capacity without changing length (paint frames know approximate size).
     pub fn reserve(&mut self, additional: usize) {
         self.buf.reserve(additional);
+    }
+
+    /// Bytes written so far.
+    pub fn as_slice(&self) -> &[u8] {
+        &self.buf
+    }
+
+    /// Mark where the overlay (selection, headers) starts, at byte `at`. With `only`, drop everything before it:
+    /// the frame then repaints just the overlay over the grid the loader already holds.
+    pub fn mark_overlay(&mut self, at: usize, only: bool) {
+        if only {
+            let tail = self.buf.split_off(at);
+            self.buf.clear();
+            self.buf.push(opcode::OVERLAY);
+            self.buf.extend_from_slice(&tail);
+        } else {
+            self.buf.insert(at, opcode::OVERLAY);
+        }
     }
 
     pub fn take(&mut self) -> Vec<u8> {
@@ -154,6 +177,15 @@ impl CommandBuffer {
         self.put_i32(y);
         self.put_i32(w);
         self.put_i32(h);
+    }
+
+    /// Put node `new` where node `old` is (`new == 0` just removes `old`) and forget the node ids
+    /// `old..end`, the ones the subtree under `old` was created with.
+    pub fn replace_child(&mut self, old: u32, new: u32, end: u32) {
+        self.put_u8(opcode::REPLACE_CHILD);
+        self.put_u32(old);
+        self.put_u32(new);
+        self.put_u32(end);
     }
 
     /// Mixed canvas/DOM ops matching the seed opcode set (tests + `bench` feature).

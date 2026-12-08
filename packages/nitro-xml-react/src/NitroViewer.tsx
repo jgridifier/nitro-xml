@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import type { NitroEditCommand, NitroEditEvent, NitroSlideShowDetail, NitroComment, NitroComments, NitroCommentReply, NitroAddCommentOptions, NitroCommentChangeDetail } from "nitro-xml/loader";
+import type { NitroEditCommand, NitroEditEvent, NitroSlideShowDetail, NitroComment, NitroComments, NitroCommentReply, NitroAddCommentOptions, NitroCommentChangeDetail, NitroCommandDef, NitroContextItemDef, NitroPaneDef, NitroCommandId, NitroCommandResult, NitroCommandState, NitroSelectionChangeDetail, NitroCommandExecutedDetail, NitroPaneDetail } from "nitro-xml/loader";
 import {
   useEffect,
   useRef,
@@ -23,6 +23,17 @@ export type {
 };
 
 type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
+
+export type {
+  NitroCommandDef,
+  NitroContextItemDef,
+  NitroPaneDef,
+  NitroCommandResult,
+  NitroCommandState,
+  NitroSelectionChangeDetail,
+  NitroCommandExecutedDetail,
+  NitroPaneDetail,
+};
 
 export type NitroViewerMode = "embedded" | "full" | "view";
 
@@ -57,6 +68,18 @@ export type NitroViewerProps = {
    * host buttons that fire `nitro-command`. Applied after every load.
    */
   ribbon?: NitroRibbonConfig | null;
+  /** Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`: a render that changes only a closure re-registers nothing. Registration errors reach `onError`. */
+  commands?: NitroCommandDef[];
+  /** Extension API: right-click rows, shown while `when(ctx)` holds. */
+  contextItems?: NitroContextItemDef[];
+  /** Extension API: side panes with the Comments pane chrome. */
+  panes?: NitroPaneDef[];
+  /** Id of the extension pane to show; `null` closes it. A pane the user closes stays closed until this changes (see `onPaneChange`). */
+  activePane?: string | null;
+  /** Built-in commands to remove from the ribbon (they still run through `executeCommand`). */
+  hideCommands?: NitroCommandId[];
+  /** Built-in commands to disable in the ribbon, shortcuts and `executeCommand`. */
+  disableCommands?: NitroCommandId[];
   /** URL `file` only: headers for every request (or a per-request function). Changing it does not reopen. */
   headers?: HeadersInit | ((url: string) => HeadersInit | Promise<HeadersInit>);
   /** URL `file` only: replaces `fetch` for every request. A throwing hook rejects with `code: "request_hook_failed"` and `cause`. */
@@ -88,6 +111,12 @@ export type NitroViewerProps = {
    * `detail: { id: string, format: string }`. Call `e.preventDefault()` to stop built-ins.
    */
   onCommand?: (e: CustomEvent<{ id: string; format: string }>) => void;
+  /** The selection settled on something new (`nitro-selectionchange`); coarse. Call `getSelection()` for the full snapshot. */
+  onSelectionChange?: (detail: NitroSelectionChangeDetail) => void;
+  /** A built-in or custom command finished (`nitro-commandexecuted`): `{ id, format, custom, ok }`. */
+  onCommandExecuted?: (detail: NitroCommandExecutedDetail) => void;
+  /** An extension pane opened or closed, including by its close button (`nitro-pane`). */
+  onPaneChange?: (detail: NitroPaneDetail) => void;
   /** Fires only when the document's dirty state flips (`nitro-change`). */
   onDirtyChange?: (dirty: boolean) => void;
   /** Host-controlled link click (`nitro-hyperlink`). */
@@ -152,6 +181,14 @@ export type NitroViewerHandle = {
     bytes: ArrayBuffer | Uint8Array,
     opts?: { keepPosition?: boolean; name?: string },
   ) => Promise<void>;
+  /** Run a built-in or registered command. Built-ins take no `args`. Rejects `unknown_command`, `readonly`, `disabled`, `bad_argument`, `no_document`. */
+  executeCommand: (id: NitroCommandId | (string & {}), args?: unknown) => Promise<NitroCommandResult>;
+  /** `{ id, available, enabled, pressed, value }` from the live ribbon. */
+  queryCommandState: (id: NitroCommandId | (string & {})) => Promise<NitroCommandState>;
+  /** Open a registered extension pane. Rejects `unknown_pane`. */
+  openPane: (id: string) => Promise<void>;
+  /** Close the open extension pane. */
+  closePane: (id?: string) => Promise<void>;
   /** True when the document has unsaved edits; false before load or in read-only mode. */
   isDirty: () => boolean;
   /** Present the deck full-screen (pptx only). Rejects with `code: "unsupported_format"` on other formats. */
@@ -185,6 +222,10 @@ type NitroEl = HTMLElement & {
   clearHighlights?: () => Promise<void>;
   getHighlights?: () => NitroHighlight[];
   revealHighlight?: (id: string) => Promise<boolean>;
+  executeCommand?: NitroViewerHandle["executeCommand"];
+  queryCommandState?: NitroViewerHandle["queryCommandState"];
+  openPane?: NitroViewerHandle["openPane"];
+  closePane?: NitroViewerHandle["closePane"];
   theme?: NitroTheme | null;
   readonly?: boolean;
   spellchecker?: NitroSpellchecker;
@@ -290,6 +331,15 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       onHighlightClick,
       onError,
       onCommand,
+      commands,
+      contextItems,
+      panes,
+      activePane,
+      hideCommands,
+      disableCommands,
+      onSelectionChange,
+      onCommandExecuted,
+      onPaneChange,
       onDirtyChange,
       onHyperlink,
       onSpellAdd,
@@ -350,6 +400,32 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
     onChangeRef.current = onChange;
     onErrorRef.current = onError;
     onCommandRef.current = onCommand;
+    const onSelectionChangeRef = useRef(onSelectionChange);
+    onSelectionChangeRef.current = onSelectionChange;
+    const onCommandExecutedRef = useRef(onCommandExecuted);
+    onCommandExecutedRef.current = onCommandExecuted;
+    const onPaneChangeRef = useRef(onPaneChange);
+    onPaneChangeRef.current = onPaneChange;
+    // Extension API: `extRef` holds the newest lists; `syncRef` is the per-element registrar (lazy chunk).
+    const extRef = useRef({ commands, contextItems, panes, openPane: activePane, hide: hideCommands, disable: disableCommands });
+    extRef.current = { commands, contextItems, panes, openPane: activePane, hide: hideCommands, disable: disableCommands };
+    const syncRef = useRef<{ update: (s: object) => void; dispose: () => void } | null>(null);
+    // Called when the element is created and whenever a list changes; a no-op until a list is used.
+    const syncExtRef = useRef<() => void>(() => {});
+    syncExtRef.current = () => {
+      const el = elRef.current;
+      const x = extRef.current;
+      const used = !!(x.commands?.length || x.contextItems?.length || x.panes?.length || x.hide?.length || x.disable?.length || x.openPane);
+      if (!el || (!syncRef.current && !used)) return;
+      (async () => {
+        if (!syncRef.current) {
+          const m = await import("nitro-xml/loader/lazy/ext-sync.js");
+          if (elRef.current !== el || syncRef.current) return;
+          syncRef.current = m.createExtensionSync(el, (e) => onErrorRef.current?.(e));
+        }
+        if (elRef.current === el) syncRef.current.update(extRef.current);
+      })().catch((e) => onErrorRef.current?.(e instanceof Error ? e : new Error(String(e))));
+    };
 
     useImperativeHandle(ref, () => {
       const live = <K extends keyof NitroEl>(name: K): NonNullable<NitroEl[K]> => {
@@ -379,7 +455,11 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         | "addHighlights"
         | "removeHighlight"
         | "clearHighlights"
-        | "revealHighlight">(
+        | "revealHighlight"
+        | "executeCommand"
+        | "queryCommandState"
+        | "openPane"
+        | "closePane">(
         name: K,
         ...args: Parameters<NonNullable<NitroEl[K]>>
       ) =>
@@ -436,6 +516,10 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         rejectRevision: (id) => call("rejectRevision", id),
         acceptAll: () => call("acceptAll"),
         rejectAll: () => call("rejectAll"),
+        executeCommand: (id, args) => call("executeCommand", id, args),
+        queryCommandState: (id) => call("queryCommandState", id),
+        openPane: (id) => call("openPane", id),
+        closePane: (id) => call("closePane", id),
         getPosition: () => call("getPosition"),
         setPosition: (pos) => call("setPosition", pos),
         reload: (bytes, opts) => call("reload", bytes, opts),
@@ -542,6 +626,9 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
       const onRequestEditEv = () => {
         if (!cancelled && el) onRequestEditRef.current?.(el);
       };
+      const onSelEv = (ev: Event) => onSelectionChangeRef.current?.((ev as CustomEvent<NitroSelectionChangeDetail>).detail);
+      const onExecEv = (ev: Event) => onCommandExecutedRef.current?.((ev as CustomEvent<NitroCommandExecutedDetail>).detail);
+      const onPaneEv = (ev: Event) => onPaneChangeRef.current?.((ev as CustomEvent<NitroPaneDetail>).detail);
 
       (async () => {
         const wrap = wrapRef.current;
@@ -585,6 +672,7 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         }
         wrap.replaceChildren(el);
         elRef.current = el;
+        syncExtRef.current();
 
         onSave = (ev: Event) => {
           const detail = (ev as CustomEvent<Uint8Array>).detail;
@@ -602,6 +690,9 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         el.addEventListener("nitro-slideshow", onSlide);
         el.addEventListener("nitro-comment-change", onCommentEv);
         el.addEventListener("nitro-request-edit", onRequestEditEv);
+        el.addEventListener("nitro-selectionchange", onSelEv);
+        el.addEventListener("nitro-commandexecuted", onExecEv);
+        el.addEventListener("nitro-pane", onPaneEv);
         el.addEventListener("nitro-progress", onProgressEv);
         el.addEventListener("nitro-load", onLoadEv);
         onSpell = (ev: Event) => {
@@ -635,6 +726,9 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
           el.removeEventListener("nitro-slideshow", onSlide);
           el.removeEventListener("nitro-comment-change", onCommentEv);
           el.removeEventListener("nitro-request-edit", onRequestEditEv);
+          el.removeEventListener("nitro-selectionchange", onSelEv);
+          el.removeEventListener("nitro-commandexecuted", onExecEv);
+          el.removeEventListener("nitro-pane", onPaneEv);
           el.removeEventListener("nitro-progress", onProgressEv);
           el.removeEventListener("nitro-load", onLoadEv);
           if (onSpell) el.removeEventListener("nitro-spell-add", onSpell);
@@ -646,10 +740,17 @@ export const NitroViewer = forwardRef<NitroViewerHandle, NitroViewerProps>(
         } catch {
           /* ignore */
         }
+        syncRef.current?.dispose();
+        syncRef.current = null;
         elRef.current = null;
         if (wrapRef.current) wrapRef.current.replaceChildren();
       };
     }, [file, fileName, mode]);
+
+    // Extension API: register, diff and dispose through the shared lazy helper (fetched only once a list is used).
+    useEffect(() => {
+      syncExtRef.current();
+    }, [commands, contextItems, panes, activePane, hideCommands, disableCommands]);
 
     // Keep ribbon config in sync without remounting when it changes.
     useEffect(() => {

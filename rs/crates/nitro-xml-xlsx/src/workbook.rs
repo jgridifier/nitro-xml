@@ -120,7 +120,15 @@ pub(crate) fn parse_workbook_part(xml: &str) -> Result<WorkbookPart, String> {
         let state = match att(Some(node), "state") {
             Some("hidden") => SheetState::Hidden,
             Some("veryHidden") => SheetState::VeryHidden,
-            _ => SheetState::Visible,
+            Some("visible") | None => SheetState::Visible,
+            Some(other) => {
+                nitro_xml_opc::opc::repair::note(
+                    "xl/workbook.xml",
+                    nitro_xml_opc::opc::repair::What::Defaulted,
+                    format!("<sheet state=\"{other}\"> is not a valid state; the sheet is shown"),
+                );
+                SheetState::Visible
+            }
         };
         sheets.push(SheetEntry {
             name: att(Some(node), "name")
@@ -547,6 +555,7 @@ pub(crate) fn stub_worksheet(stub: &SheetStub) -> crate::model::ActiveWorksheet 
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
         auto_filter: None,
+        pivot_tables: Vec::new(),
         dimension: None,
     }
 }
@@ -584,6 +593,9 @@ pub fn parse_all_worksheets(
         .collect();
     let dynamic_cells = load_dynamic_cells(&mut pkg, &workbook_part);
     let mut out = Vec::with_capacity(workbook.sheets.len());
+    // One copy of the shared strings, passed from sheet to sheet (a clone per sheet cost 50 copies on
+    // the 50-sheet workbook).
+    let mut sst = workbook.shared_strings.clone();
     for (entry, stub) in book.sheets.iter().zip(workbook.sheets.iter()) {
         let rel = rels_map.get(&entry.rel_id);
         let is_worksheet = rel.map(|r| r.type_.as_str()) == Some(relationship_types::WORKSHEET);
@@ -593,7 +605,7 @@ pub fn parse_all_worksheets(
                 continue;
             };
             let mut ws_ctx = WorksheetContext {
-                shared_strings: workbook.shared_strings.clone(),
+                shared_strings: std::mem::take(&mut sst),
                 xf_map: workbook.xf_map.clone(),
                 date1904: workbook.date1904,
                 palette: workbook.palette.clone(),
@@ -609,9 +621,10 @@ pub fn parse_all_worksheets(
                 stub.sheet_id,
                 stub.state,
             );
+            sst = std::mem::take(&mut ws_ctx.shared_strings);
             // Dump / view-IR / engine API / sheet_access read `.cells`; keep living store only on
             // `load_workbook` (cells_1m HWM). Materialize here with SST so Shared cells resolve.
-            ws.ensure_dump_cells(&workbook.shared_strings);
+            ws.ensure_dump_cells(&sst);
             out.push(Some(ws));
         } else {
             out.push(Some(stub_worksheet(stub)));

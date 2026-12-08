@@ -223,6 +223,18 @@ impl Matrix {
         Scalar::Blank
     }
 
+    /// Borrowing form of [`Self::get`] for hot loops that only inspect a cell.
+    pub fn get_ref(&self, row: usize, col: usize) -> &Scalar {
+        static BLANK: Scalar = Scalar::Blank;
+        if let Some(value) = self.dense.get(row).and_then(|line| line.get(col)) {
+            return value;
+        }
+        match &self.padding {
+            Some(pad) if row < pad.rows && col < pad.cols => &pad.fill,
+            _ => &BLANK,
+        }
+    }
+
     pub fn block(&self) -> Matrix {
         if self.padding.is_some() {
             Matrix::from_rows(self.dense.clone())

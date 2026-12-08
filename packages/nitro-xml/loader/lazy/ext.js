@@ -16,6 +16,11 @@ export const addHighlights = hl("addHighlights");
 export const removeHighlight = hl("removeHighlight");
 export const clearHighlights = hl("clearHighlights");
 export const revealHighlight = hl("revealHighlight");
+// Print / PDF export (print.js); named here because the element's single eager stub list routes by method name.
+const pr = (n) => (el) => import("./print.js").then((m) => m[n](el));
+export const print = pr("print");
+export const exportPdf = pr("exportPdf");
+export const whenPrintReady = pr("whenPrintReady");
 const FORMATS = ["xlsx", "docx", "pptx"];
 const AREAS = { cell: "xlsx", row: "xlsx", col: "xlsx", shape: "pptx", slide: "pptx", text: "docx" };
 const ID = /^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$/;
@@ -368,7 +373,7 @@ export function snapshot(el) {
   const sr = el.shadowRoot;
   if (!sr || !el.document) return null;
   if (f === "xlsx") {
-    const refs = el._nxSel && el._nxSel.getRangeRefs ? el._nxSel.getRangeRefs() : [];
+    const refs = el._nxGridSel && el._nxGridSel.getRangeRefs ? el._nxGridSel.getRangeRefs() : [];
     const sheet = (el.document._position && el.document._position.sheet) || 0;
     return { format: f, collapsed: refs.length === 1 && !refs[0].includes(":"), text: "", range: refs[0] || null, ranges: refs, sheetIndex: sheet };
   }

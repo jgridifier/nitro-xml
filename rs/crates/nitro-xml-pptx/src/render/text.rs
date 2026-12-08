@@ -1284,6 +1284,19 @@ fn split_run_for_metric_pieces(text: &str) -> Vec<String> {
     }
 }
 
+/// Mark the span of an `a:fld` run: the caret counts a field as one code point, whatever the live
+/// value painted in it. `data-pptx-field="1"` is the field's first span, `"0"` a continuation.
+fn mark_field_span<I: StringIntern>(
+    ctx: &mut PaintContext<'_, I>,
+    span: u32,
+    run_model: &TextPaintRun,
+    first: bool,
+) {
+    if run_model.is_field {
+        set_attr(ctx, span, "data-pptx-field", if first { "1" } else { "0" });
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_run_text_span<I: StringIntern>(
     ctx: &mut PaintContext<'_, I>,
@@ -1376,6 +1389,7 @@ fn paint_run_text_span<I: StringIntern>(
     if single_plain {
         let run = create_child(ctx, para, "span");
         set_text_content(ctx, run, &pieces[0].text);
+        mark_field_span(ctx, run, run_model, true);
         paint_run_span_styles(
             ctx,
             run,
@@ -1392,9 +1406,10 @@ fn paint_run_text_span<I: StringIntern>(
         return run;
     }
     let mut last = para;
-    for piece in pieces {
+    for (n, piece) in pieces.into_iter().enumerate() {
         let run = create_child(ctx, para, "span");
         set_text_content(ctx, run, &piece.text);
+        mark_field_span(ctx, run, run_model, n == 0);
         if piece.inline_block_zero_width {
             set_style(ctx, run, "display", "inline-block");
             set_style(ctx, run, "inline-size", "0px");

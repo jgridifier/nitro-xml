@@ -226,6 +226,7 @@ pub fn register_fill_commands(registry: &mut CommandRegistry) {
                 range.start.col.min(range.end.col),
                 range.start.col.max(range.end.col),
             );
+            crate::pivot::refuse_pivot_range(h.sheet(sheet).map_err(sheet_err)?, &range)?;
             let vertical = matches!(dir, "down" | "up");
             let sign: i32 = if matches!(dir, "down" | "right") {
                 1

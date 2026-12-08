@@ -80,7 +80,7 @@ fn relocate(r: A1Ref, d_row: i32, d_col: i32) -> Option<(u32, u32)> {
 
 fn cell_text(sheet: &ActiveWorksheet, index: &CellIndex, row: u32, col: u32) -> String {
     match get_cell(sheet, index, row, col).map(|c| &c.value) {
-        Some(DumpCellValue::String(s)) => s.clone(),
+        Some(DumpCellValue::String(s)) => s.to_string(),
         Some(DumpCellValue::Number(n)) => {
             if n.fract() == 0.0 {
                 format!("{n:.0}")
@@ -88,7 +88,7 @@ fn cell_text(sheet: &ActiveWorksheet, index: &CellIndex, row: u32, col: u32) -> 
                 n.to_string()
             }
         }
-        Some(DumpCellValue::NumberRaw(s)) => s.clone(),
+        Some(DumpCellValue::NumberRaw(s)) => s.to_string(),
         Some(DumpCellValue::Bool(b)) => {
             if *b {
                 "TRUE".into()
@@ -96,7 +96,7 @@ fn cell_text(sheet: &ActiveWorksheet, index: &CellIndex, row: u32, col: u32) -> 
                 "FALSE".into()
             }
         }
-        Some(DumpCellValue::Error(e)) => e.clone(),
+        Some(DumpCellValue::Error(e)) => e.to_string(),
         _ => String::new(),
     }
 }
@@ -503,13 +503,7 @@ mod tests {
                 type_tag: None,
                 formula: None,
                 style_id: None,
-                rich_text: None,
-                array_range: None,
-                legacy_formula: None,
-                dynamic_array: None,
-                spill_anchor: None,
-                cell_metadata: None,
-                value_metadata: None,
+                ext: None,
             }],
             cell_pos: Default::default(),
             data_validations: vec![],
@@ -520,6 +514,7 @@ mod tests {
             drawings: vec![],
             conditional_formats: vec![],
             auto_filter: None,
+            pivot_tables: Vec::new(),
             dimension: None,
         }
     }
@@ -547,13 +542,7 @@ mod tests {
                 type_tag: None,
                 formula: None,
                 style_id: None,
-                rich_text: None,
-                array_range: None,
-                legacy_formula: None,
-                dynamic_array: None,
-                spill_anchor: None,
-                cell_metadata: None,
-                value_metadata: None,
+                ext: None,
             }],
             cell_pos: Default::default(),
             data_validations: vec![],
@@ -564,6 +553,7 @@ mod tests {
             drawings: vec![],
             conditional_formats: vec![],
             auto_filter: None,
+            pivot_tables: Vec::new(),
             dimension: None,
         };
         let index = CellIndex::build(&sheet);

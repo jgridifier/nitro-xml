@@ -251,6 +251,9 @@ pub struct Handle {
     font_source_resolver: Option<Function>,
     pub(crate) strings: StringTable,
     pub(crate) commands: CommandBuffer,
+    /// The pending commands extend the DOM the previous frame left (docx paints a long document in slices)
+    /// instead of replacing it.
+    pub(crate) frame_append: bool,
     pub(crate) measures: MeasureBatch,
     pub(crate) outlines: OutlineBatch,
     pub(crate) layout_reads: LayoutReadBatch,
@@ -271,6 +274,10 @@ pub struct Handle {
     last_formula_html: Option<String>,
     /// Formula-only delta stashed for `takeFormulaChromeIfDirty` after `takeChromeIfDirty`.
     pending_formula_chrome: Option<String>,
+    /// The whole package was scanned for damage once (a later note does not rescan).
+    repair_scanned: bool,
+    /// Damage was found after open: saving must rewrite the package without it.
+    repair_late: bool,
     #[cfg(feature = "bench")]
     pub(crate) grid: crate::bench::SyntheticGrid,
 }
@@ -296,6 +303,7 @@ impl Handle {
             font_source_resolver: None,
             strings,
             commands: CommandBuffer::new(),
+            frame_append: false,
             measures: MeasureBatch::new(),
             outlines: OutlineBatch::new(),
             layout_reads: LayoutReadBatch::new(),
@@ -310,15 +318,27 @@ impl Handle {
             last_chrome_rest: None,
             last_formula_html: None,
             pending_formula_chrome: None,
+            repair_scanned: false,
+            repair_late: false,
             #[cfg(feature = "bench")]
             grid: crate::bench::SyntheticGrid::new(),
         }
+    }
+
+    /// Hold the repair notice back until the editor chrome loads (`setReadOnly(false)` releases it).
+    #[wasm_bindgen(js_name = holdRepair)]
+    pub fn hold_repair(&mut self, on: bool) {
+        self.shell.hold_repair = on;
+        self.shell.touch_chrome_rest();
     }
 
     /// Read-only mode hides editor ribbon and disables editing commands (#53).
     #[wasm_bindgen(js_name = setReadOnly)]
     pub fn set_read_only(&mut self, read_only: bool) {
         self.editor.set_read_only(read_only);
+        if !read_only {
+            self.shell.hold_repair = false;
+        }
         if !read_only {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 let _ = xlsx.ensure_edit(&self.bytes);
@@ -330,6 +350,20 @@ impl Handle {
         }
         self.refresh_formula_bar();
         self.shell.touch_chrome_rest();
+    }
+
+    /// Build the xlsx calculation engine for about `budget_ms` (idle ticks, so the first commit is
+    /// quick): -1 when nothing is left to build, -2 when that is so and edits taken during the build were just calculated, else the percent done.
+    #[wasm_bindgen(js_name = warmCalc)]
+    pub fn warm_calc(&mut self, budget_ms: f64) -> Result<i32, JsValue> {
+        if !budget_ms.is_finite() || budget_ms < 0.0 {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "bad_argument",
+                "warmCalc budget must be a non-negative number of milliseconds",
+            )));
+        }
+        let budget = std::time::Duration::from_secs_f64(budget_ms.min(1000.0) / 1000.0);
+        Ok(self.xlsx.as_mut().map_or(-1, |xlsx| xlsx.warm_calc(budget)))
     }
 
     /// Lazy-load editor chrome: register command stubs and enable ribbon HTML.
@@ -520,22 +554,107 @@ impl Handle {
             JsValue::from(error)
         })?;
         nitro_xml::opc::opc::limits::take_notes();
-        let opened = if is_xlsx_extension(name) {
+        nitro_xml::opc::opc::repair::take_notes();
+        self.repair_scanned = false;
+        self.repair_late = false;
+        self.open_by_name(name)?;
+        self.repair_after_open(name)?;
+        // A host limit made a format crate load less than the file holds: say so.
+        self.drain_limit_notes();
+        Ok(())
+    }
+
+    fn open_by_name(&mut self, name: &str) -> Result<(), JsValue> {
+        if is_xlsx_extension(name) {
             self.open_xlsx_document()
         } else if is_pptx_extension(name) {
             self.open_pptx_document()
         } else if is_docx_extension(name) {
             self.open_docx_document()
         } else {
-            return Err(JsValue::from(OoxmlError::with_code(
+            Err(JsValue::from(OoxmlError::with_code(
                 "unsupported_format",
                 format!("viewer open not implemented for {}", name),
-            )));
-        };
-        opened?;
-        // A host limit made a format crate load less than the file holds: say so.
-        self.drain_limit_notes();
+            )))
+        }
+    }
+
+    /// Office's "we found a problem with some content" step. If the open had to repair anything,
+    /// rewrite the package without the unreadable content and open that, so what is shown is what
+    /// saving writes. The repairs are listed in the notice; the file counts as changed.
+    fn repair_after_open(&mut self, name: &str) -> Result<(), JsValue> {
+        use nitro_xml::opc::opc::repair;
+        let mut notes = repair::take_notes();
+        if notes.is_empty() {
+            return Ok(());
+        }
+        self.repair_scanned = true;
+        let mut saves = false;
+        match repair::repair_package(&self.bytes) {
+            Ok(Some(fixed)) => {
+                notes.extend(repair::take_notes());
+                self.bytes = std::sync::Arc::<[u8]>::from(fixed);
+                self.warnings.clear();
+                nitro_xml::opc::opc::limits::take_notes();
+                self.open_by_name(name)?;
+                notes.extend(repair::take_notes());
+                saves = true;
+            }
+            Ok(None) => notes.extend(repair::take_notes()),
+            Err(e) => notes.push(repair::RepairNote {
+                code: "repaired",
+                part: "package".into(),
+                what: repair::What::Dropped,
+                detail: format!("the file cannot be rewritten without the damaged content ({e}); it is saved as it was"),
+            }),
+        }
+        self.shell.diagnostics.repair_saves = saves;
+        self.record_repairs(&notes);
         Ok(())
+    }
+
+    /// Keep repair notes for the notice and the event; each also lands in the warnings.
+    fn record_repairs(&mut self, notes: &[nitro_xml::opc::opc::repair::RepairNote]) {
+        let before = self.shell.diagnostics.repairs.len();
+        self.shell.diagnostics.ingest_repairs(notes);
+        let fresh: Vec<_> = self.shell.diagnostics.repairs[before..].to_vec();
+        for item in fresh {
+            let message = format!("{}: {}", item.what, item.detail);
+            self.shell
+                .diagnostics
+                .ingest_warning("repaired", &message, Some(&item.part));
+            self.warnings
+                .push(Warning::new("repaired".into(), message, Some(item.part)));
+        }
+        if self.shell.diagnostics.repairs.len() > before {
+            // A later repair shows the notice again even after a dismissal.
+            self.shell.repair_dismissed = false;
+            self.shell.touch_chrome_rest();
+        }
+    }
+
+    /// Damage met after the open (a sheet scrolled into view, a slide visited). Scan the whole
+    /// package once so every damaged part is named and saving can rewrite them.
+    fn late_repairs(&mut self, mut notes: Vec<nitro_xml::opc::opc::repair::RepairNote>) {
+        use nitro_xml::opc::opc::repair;
+        if !self.repair_scanned {
+            self.repair_scanned = true;
+            match repair::repair_package(&self.bytes) {
+                Ok(Some(_)) => {
+                    self.repair_late = true;
+                    self.shell.diagnostics.repair_saves = true;
+                    notes.extend(repair::take_notes());
+                }
+                Ok(None) => notes.extend(repair::take_notes()),
+                Err(e) => notes.push(repair::RepairNote {
+                    code: "repaired",
+                    part: "package".into(),
+                    what: repair::What::Dropped,
+                    detail: format!("the file cannot be rewritten without the damaged content ({e}); it is saved as it was"),
+                }),
+            }
+        }
+        self.record_repairs(&notes);
     }
 
     /// Request cooperative cancel of an open. The flag is checked at part-read, inflate-chunk
@@ -614,6 +733,13 @@ impl Handle {
         Ok(nitro_xml_xlsx::stringify_json(&v))
     }
 
+    /// True when the shell op may change the document (so a save must serialise it and the editor
+    /// chrome must be live); false for view and chrome ops such as zoom, find, the repair notice.
+    #[wasm_bindgen(js_name = shellOpEdits)]
+    pub fn shell_op_edits(&self, op: &str) -> bool {
+        crate::shell::shell_op_edits(op)
+    }
+
     /// Apply a shell action (`zoom-in`, `find-query`, `sheet`, `copy`, `ui`, …).
     /// Returns JSON: `{ h?, c?, p?, copyText?, pendingHyperlink?, ui }`.
     /// Short keys (`h` chromeHtml, `c` copyText, `p` pendingHyperlink) keep the
@@ -676,7 +802,8 @@ impl Handle {
                 })
                 .to_string());
             }
-            return Ok(serde_json::json!({ "changes": changes }).to_string());
+            let tracking = self.docx.as_ref().is_some_and(|d| d.tracking_setting());
+            return Ok(serde_json::json!({ "changes": changes, "tracking": tracking }).to_string());
         }
         // acceptRevision / rejectRevision / acceptAll / rejectAll (#628): validate and name the
         // chrome command the loader then runs (one undo step, same path as the ribbon).
@@ -706,6 +833,18 @@ impl Handle {
                 .review_precheck(accept, id)
                 .map_err(|(code, m)| err(code, m))?;
             return Ok(serde_json::json!({ "cmd": cmd }).to_string());
+        }
+        // How the docx edit path re-laid the document out (diagnostics for the typing-latency harness).
+        if op == "docx-relayout-stats" {
+            let stats = self.docx.as_ref().map(|d| d.session.relayout_stats());
+            return Ok(serde_json::json!({
+                "stats": stats.map(|s| serde_json::json!({
+                    "edits": s.edits, "incremental": s.incremental, "converged": s.converged,
+                    "ranToEnd": s.ran_to_end, "pagesRelaid": s.pages_relaid,
+                    "probeRestarts": s.probe_restarts, "fallbacks": s.fallbacks,
+                })),
+            })
+            .to_string());
         }
         // Comment threads for the comments pane and getComments(); works read-only.
         if op == "comments" {
@@ -753,10 +892,11 @@ impl Handle {
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
-            p["_ready"] =
-                serde_json::json!(self.docx.as_ref().is_none_or(|d| d.viewer_model_complete()
-                    && d.paint_ready()
-                    && d.session.layout_complete()));
+            p["_ready"] = serde_json::json!(self.docx.as_ref().is_none_or(|d| d
+                .viewer_model_complete()
+                && d.paint_ready()
+                && d.session.layout_complete()
+                && d.paint_caught_up()));
             let key = match self.shell.format.as_str() {
                 "xlsx" => "sheet",
                 "docx" => "page",
@@ -912,6 +1052,9 @@ impl Handle {
                 }
             });
         }
+        if matches!(op, "host-print-plan" | "host-print-page" | "host-print-end") {
+            return self.print_op(op, arg);
+        }
         if op == "headings" {
             let Some(x) = self.xlsx.as_mut() else {
                 return Ok("{}".into());
@@ -1047,10 +1190,21 @@ impl Handle {
             let Some(x) = self.xlsx.as_mut() else {
                 return Ok("{}".into());
             };
-            return x
-                .sort_dialog()
-                .map(|v| v.to_string())
-                .map_err(|e| JsValue::from(OoxmlError::with_code("sort_failed", e)));
+            return x.sort_dialog().map(|v| v.to_string()).map_err(|e| {
+                JsValue::from(OoxmlError::with_code(
+                    "sort_failed",
+                    plain_pivot_message(e.to_string()),
+                ))
+            });
+        }
+        if op == "xlsx-pivots" {
+            // Test-only (visual parity harness): paint pivots as plain cached cells, like the oracle.
+            let Some(x) = self.xlsx.as_mut() else {
+                return Ok("{}".into());
+            };
+            x.hide_pivots = arg == "hide";
+            process_frame(self);
+            return self.shell_action("ui", "");
         }
         if op == "view-filter" {
             // Filtering in a read-only viewer: shown, never saved, never dirty.
@@ -1069,18 +1223,27 @@ impl Handle {
                     "filtering reads spreadsheets only",
                 )));
             };
-            x.view_filter(&bytes, &spec)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("filter_failed", e)))?;
+            x.view_filter(&bytes, &spec).map_err(|e| {
+                JsValue::from(OoxmlError::with_code(
+                    "filter_failed",
+                    plain_pivot_message(e.to_string()),
+                ))
+            })?;
             process_frame(self);
             return self.shell_action("ui", "");
         }
         if op == "host-scroll" {
             let p: serde_json::Value =
                 serde_json::from_str(arg).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            if let Some(x) = self.xlsx.as_mut() {
-                x.set_host_scroll(p["scrollLeft"].as_f64(), p["scrollTop"].as_f64());
-                process_frame(self);
-            }
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "host-scroll is for spreadsheets",
+                )));
+            };
+            x.set_host_scroll(p["scrollLeft"].as_f64(), p["scrollTop"].as_f64())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_shell_action", e)))?;
+            process_frame(self);
             return self.shell_action("host-position", "");
         }
         if matches!(
@@ -1096,8 +1259,17 @@ impl Handle {
         }
         // Pointer events flushed just before a selection read (copy, ui) must act first, as in
         // editorKey: Ctrl+V right after a click would otherwise paste at the old selection.
-        if matches!(op, "copy" | "ui" | "" | "zoom-fit-width" | "zoom-fit-page")
-            && self.events.len() > 0
+        if matches!(
+            op,
+            "copy"
+                | "ui"
+                | ""
+                | "zoom-fit-width"
+                | "zoom-fit-page"
+                | "docx-paste"
+                | "pptx-paste"
+                | "xlsx-edit-paste"
+        ) && self.events.len() > 0
         {
             process_frame(self);
         }
@@ -1134,6 +1306,14 @@ impl Handle {
         if op == "docx-caret" {
             return self.docx_caret(arg);
         }
+        if op == "docx-word-at" {
+            return crate::word_nav::word_at_json(arg)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)));
+        }
+        if op == "pptx-word-nav" {
+            return crate::word_nav::pptx_nav_json(arg)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("bad_argument", e)));
+        }
         if op == "docx-sel-delete" {
             return self.docx_sel_delete(arg);
         }
@@ -1158,7 +1338,36 @@ impl Handle {
         if op == "docx-sel-replace" {
             return self.docx_sel_replace_op(arg);
         }
+        if op == "docx-paste" {
+            return self.docx_paste_op(arg);
+        }
+        if op == "pptx-paste" {
+            return self.pptx_paste_op(arg);
+        }
+        if op == "xlsx-edit-paste" {
+            return self.xlsx_edit_paste_op(arg);
+        }
         if op == "ui" || op.is_empty() {
+            // `arg` "f" / "b": a JS frame took over the ribbon / handed it back (see `ShellState::frame_chrome`).
+            let frame = match arg {
+                "f" => Some(true),
+                "b" => Some(false),
+                _ => None,
+            };
+            if frame == Some(self.shell.frame_chrome) {
+                // Already in that mode: nothing to rebuild or resend.
+                return Ok("{}".into());
+            }
+            if let Some(on) = frame {
+                self.shell.frame_chrome = on;
+                // Only an xlsx editor's chrome differs between the two (see `chrome_rest_html`).
+                if self.xlsx.is_some() {
+                    self.shell.touch_chrome_rest();
+                    self.last_chrome_html = None;
+                    self.last_chrome_rest = None;
+                    self.last_formula_html = None;
+                }
+            }
             self.refresh_formula_bar();
             let mut ui = ShellUi::to_json(&self.shell, &self.editor);
             // The selected chart (id, type, source range, title) for the loader's chart menu and ribbon tab.
@@ -1362,12 +1571,12 @@ impl Handle {
         Ok(serde_json::Value::Object(out).to_string())
     }
 
-    /// Copy interned strings for the loader (`resolve` on the main thread / worker).
+    /// Copy interned strings `from..` for the loader (`resolve` on the main thread / worker). The table only
+    /// grows, so a caller that keeps what it already has asks for the new tail alone.
     #[wasm_bindgen(js_name = exportStrings)]
-    pub fn export_strings(&self) -> Array {
+    pub fn export_strings(&self, from: u32) -> Array {
         let out = Array::new();
-        let n = self.strings.len();
-        for i in 0..n {
+        for i in from..self.strings.len() {
             out.push(&JsValue::from(self.strings.resolve(i).unwrap_or("")));
         }
         out
@@ -1488,6 +1697,25 @@ impl Handle {
         self.bytes.len()
     }
 
+    /// Names the document state the undo history is at: equal values mean equal content, so a host
+    /// compares it with the value taken at save to know about unsaved changes without serialising.
+    /// View-only changes (zoom, selection, active sheet or slide, review display) do not move it.
+    /// An unedited document, or one with no edit session yet, is 0.
+    #[wasm_bindgen(js_name = editPosition)]
+    pub fn edit_position(&self) -> f64 {
+        let id = if let Some(x) = self.xlsx.as_ref() {
+            x.edit.as_ref().map(|e| e.history_stamp())
+        } else if let Some(p) = self.pptx.as_ref() {
+            p.edit.as_ref().map(|e| e.session.history.stamp())
+        } else {
+            self.docx
+                .as_ref()
+                .and_then(|d| d.edit.as_ref())
+                .map(|e| e.session.history.stamp())
+        };
+        id.unwrap_or(0.0)
+    }
+
     /// Copy of the held package bytes (for host crash recovery / edit journal).
     #[wasm_bindgen(js_name = takePackageBytes)]
     pub fn take_package_bytes(&self) -> Vec<u8> {
@@ -1499,9 +1727,27 @@ impl Handle {
         self.strings.resolve(id).map(str::to_owned)
     }
 
+    /// True while a docx still has pages to lay out or paint: the loader ticks again next frame, so a view
+    /// rebuilt after an edit fills back in without waiting for input.
+    #[wasm_bindgen(getter)]
+    pub fn more(&self) -> bool {
+        self.docx
+            .as_ref()
+            .is_some_and(|d| !d.paint_caught_up() || !d.session.layout_complete())
+    }
+
+    /// True when the pending frame appends to the DOM already painted (the loader keeps its nodes).
+    #[wasm_bindgen(getter, js_name = frameAppend)]
+    pub fn frame_append(&self) -> bool {
+        self.frame_append
+    }
+
     /// Take the current frame's command bytes (loader applies them in one pass).
     #[wasm_bindgen(js_name = takeFrameCommands)]
     pub fn take_frame_commands(&mut self) -> Vec<u8> {
+        if let Some(xlsx) = self.xlsx.as_mut() {
+            xlsx.frame_taken();
+        }
         self.commands.take()
     }
 
@@ -1513,7 +1759,8 @@ impl Handle {
 
     /// Take pending measure requests for the loader (clears the queue).
     ///
-    /// Returns a JS array `[Uint32Array fonts, Float32Array sizes, Uint32Array texts]`.
+    /// Returns a JS array `[Uint32Array fonts, Float32Array sizes, Uint32Array texts, generation]`; the reply echoes `generation`
+    /// (older takes' late replies are dropped).
     #[wasm_bindgen(js_name = takeMeasureReqs)]
     pub fn take_measure_reqs(&mut self) -> Array {
         let (fonts, sizes, texts) = self.measures.take_requests();
@@ -1521,13 +1768,19 @@ impl Handle {
         out.push(&js_sys::Uint32Array::from(fonts.as_slice()).into());
         out.push(&js_sys::Float32Array::from(sizes.as_slice()).into());
         out.push(&js_sys::Uint32Array::from(texts.as_slice()).into());
+        out.push(&JsValue::from(self.measures.generation()));
         out
     }
 
     /// Loader writes measured widths back (one `f64` per taken/awaiting request).
     #[wasm_bindgen(js_name = setMeasureResults)]
-    pub fn set_measure_results(&mut self, widths: &[f64]) -> Result<(), JsValue> {
-        self.measures.set_results(widths).map_err(|e| {
+    pub fn set_measure_results(
+        &mut self,
+        widths: &[f64],
+        generation: Option<u32>,
+    ) -> Result<(), JsValue> {
+        let g = generation.unwrap_or(self.measures.generation());
+        self.measures.set_results_gen(g, widths).map_err(|e| {
             JsValue::from(OoxmlError::with_code("measure_len_mismatch", e.to_string()))
         })
     }
@@ -1540,7 +1793,7 @@ impl Handle {
     }
 
     /// Take pending outline requests (clears the queue).
-    /// Returns `[Uint32Array fonts, Uint32Array chars, Float32Array sizes]`.
+    /// Returns `[Uint32Array fonts, Uint32Array chars, Float32Array sizes, generation]`.
     #[wasm_bindgen(js_name = takeOutlineReqs)]
     pub fn take_outline_reqs(&mut self) -> Array {
         let (fonts, chars, sizes) = self.outlines.take_requests();
@@ -1548,14 +1801,23 @@ impl Handle {
         out.push(&js_sys::Uint32Array::from(fonts.as_slice()).into());
         out.push(&js_sys::Uint32Array::from(chars.as_slice()).into());
         out.push(&js_sys::Float32Array::from(sizes.as_slice()).into());
+        out.push(&JsValue::from(self.outlines.generation()));
         out
     }
 
     /// Packed contour results from `loader/lazy/glyph-outline.js` (no Reflect in glue).
     /// Per request: `ring_count`, then per ring `point_count` + `(x,y)` pairs; `0` = none.
     #[wasm_bindgen(js_name = setOutlineResults)]
-    pub fn set_outline_results(&mut self, packed: &[f64]) -> Result<(), JsValue> {
+    pub fn set_outline_results(
+        &mut self,
+        packed: &[f64],
+        generation: Option<u32>,
+    ) -> Result<(), JsValue> {
         use nitro_xml_render::GlyphContours;
+
+        if generation.is_some_and(|g| g != self.outlines.generation()) {
+            return Ok(());
+        }
 
         let awaiting = self.outlines.awaiting();
         let mut parsed: Vec<Option<GlyphContours>> = Vec::with_capacity(awaiting);
@@ -1662,7 +1924,7 @@ impl Handle {
 
     /// Take pending layout requests for post-apply read-back (clears the queue).
     ///
-    /// Returns a JS array `[Uint32Array nodes, Uint8Array kinds, Uint32Array props]`.
+    /// Returns a JS array `[Uint32Array nodes, Uint8Array kinds, Uint32Array props, generation]`.
     #[wasm_bindgen(js_name = takeLayoutReqs)]
     pub fn take_layout_reqs(&mut self) -> Array {
         let (nodes, kinds, props) = self.layout_reads.take_requests();
@@ -1670,13 +1932,19 @@ impl Handle {
         out.push(&js_sys::Uint32Array::from(nodes.as_slice()).into());
         out.push(&js_sys::Uint8Array::from(kinds.as_slice()).into());
         out.push(&js_sys::Uint32Array::from(props.as_slice()).into());
+        out.push(&JsValue::from(self.layout_reads.generation()));
         out
     }
 
     /// Loader writes packed layout results (`awaiting * 4` f64s) in one call.
     #[wasm_bindgen(js_name = setLayoutResults)]
-    pub fn set_layout_results(&mut self, values: &[f64]) -> Result<(), JsValue> {
-        self.layout_reads.set_results(values).map_err(|e| {
+    pub fn set_layout_results(
+        &mut self,
+        values: &[f64],
+        generation: Option<u32>,
+    ) -> Result<(), JsValue> {
+        let g = generation.unwrap_or(self.layout_reads.generation());
+        self.layout_reads.set_results_gen(g, values).map_err(|e| {
             JsValue::from(OoxmlError::with_code(
                 "layout_read_len_mismatch",
                 e.to_string(),
@@ -1729,6 +1997,22 @@ impl Handle {
     /// Save the open document. Unedited documents return the original bytes (#68).
     #[wasm_bindgen(js_name = saveDocument)]
     pub fn save_document(&mut self) -> Result<Vec<u8>, JsValue> {
+        let saved = self.save_document_model()?;
+        if !self.repair_late {
+            return Ok(saved);
+        }
+        // Damage found after the open: the saved package must not carry it.
+        match nitro_xml::opc::opc::repair::repair_package(&saved) {
+            Ok(Some(fixed)) => Ok(fixed),
+            Ok(None) => Ok(saved),
+            Err(e) => Err(JsValue::from(OoxmlError::with_code(
+                "save_failed",
+                e.to_string(),
+            ))),
+        }
+    }
+
+    fn save_document_model(&mut self) -> Result<Vec<u8>, JsValue> {
         if self.xlsx.is_some() {
             let xlsx = self
                 .xlsx
@@ -1828,7 +2112,7 @@ impl Handle {
             process_frame(self);
         }
         if self.xlsx.is_none() {
-            return self.editor_key_office(key, ctrl, meta, alt, shift);
+            return self.editor_key_office(key, ctrl, meta, alt, shift, mac);
         }
         let xlsx = self
             .xlsx
@@ -1836,9 +2120,20 @@ impl Handle {
             .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
         xlsx.ensure_edit(&self.bytes)
             .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-        let effect = xlsx
-            .editor_key(key, shift, ctrl, meta, alt, mac)
-            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        let effect = match xlsx.editor_key(key, shift, ctrl, meta, alt, mac) {
+            Ok(effect) => effect,
+            // Typing into a PivotTable: nothing changed; say why in the result, like Format Painter does.
+            Err(e) => match pivot_refusal(&e) {
+                Some((code, message)) => {
+                    let mut payload: serde_json::Value =
+                        serde_json::from_str(&editor_key_json(EditorKeyEffect::Ignored, None))
+                            .unwrap_or(serde_json::json!({}));
+                    payload["pe"] = serde_json::json!({ "code": code, "message": message });
+                    return Ok(payload.to_string());
+                }
+                None => return Err(JsValue::from(OoxmlError::with_code("edit_failed", e))),
+            },
+        };
         if !matches!(effect, EditorKeyEffect::Ignored) {
             if let Some(sel) = self.xlsx.as_ref().and_then(|x| x.selection_ref_now()) {
                 self.shell.selection_ref = sel;
@@ -1869,6 +2164,7 @@ fn xlsx_edit_error(e: String) -> JsValue {
     let refusal = nitro_xml_xlsx::edit::chart::CHART_REFUSAL_CODES
         .iter()
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some((*code, e[at + code.len() + 2..].to_owned()))
@@ -1892,12 +2188,32 @@ fn painter_refusal(e: &str) -> Option<(String, String)> {
         })
 }
 
+/// A refusal for typing into a PivotTable cell (`pivot_cell_read_only: We can't change this part of
+/// the PivotTable.`, possibly wrapped by the history's `rolled back ...: `) as `(code, message)`. It is
+/// an answer, not a failure: it travels in the key's or command's result (`pe`), so it cannot reject
+/// whatever else the worker has in flight.
+fn pivot_refusal(e: &str) -> Option<(String, String)> {
+    nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES
+        .iter()
+        .find_map(|code| {
+            let at = e.find(&format!("{code}: "))?;
+            Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
+        })
+}
+
+/// A PivotTable refusal's message without its code and history wrapper, so the alert reads as Excel's
+/// own wording; any other message is returned unchanged.
+fn plain_pivot_message(e: String) -> String {
+    pivot_refusal(&e).map_or(e, |(_, message)| message)
+}
+
 /// A docx edit error for the loader: a table refusal (`table_merge_ambiguous: ...`) carries its own
 /// code, anything else is `edit_failed`.
 fn docx_edit_error(e: String) -> JsValue {
     let code = nitro_xml_docx::edit::table_ops::TABLE_REFUSAL_CODES
         .iter()
         .chain(nitro_xml_docx::edit::comment_ops::COMMENT_REFUSAL_CODES.iter())
+        .chain(nitro_xml_docx::edit::paste::PASTE_REFUSAL_CODES.iter())
         .find(|c| e.strip_prefix(**c).is_some_and(|r| r.starts_with(": ")));
     match code {
         Some(c) => JsValue::from(OoxmlError::with_code(c, e[c.len() + 2..].to_owned())),
@@ -1915,6 +2231,10 @@ impl Handle {
     /// Move structural-limit notes (open truncation, a stopped recalculation) into the
     /// diagnostics and warnings, each with `{code, part, limit, actual}`.
     fn drain_limit_notes(&mut self) {
+        let late = nitro_xml::opc::opc::repair::take_notes();
+        if !late.is_empty() {
+            self.late_repairs(late);
+        }
         for note in nitro_xml::opc::opc::limits::take_notes() {
             if self.shell.diagnostics.has_message(&note.message) {
                 continue;
@@ -2098,6 +2418,7 @@ impl Handle {
         meta: bool,
         alt: bool,
         shift: bool,
+        mac: bool,
     ) -> Result<String, JsValue> {
         let mut moved = false;
         let handled = if let Some(pptx) = self.pptx.as_mut() {
@@ -2108,6 +2429,17 @@ impl Handle {
         } else if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            // Option+Arrow is Word's word / paragraph move on macOS, as Ctrl+Arrow elsewhere.
+            let option_nav = mac
+                && alt
+                && !ctrl
+                && !meta
+                && matches!(key, "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown");
+            let (ctrl, alt) = if option_nav {
+                (true, false)
+            } else {
+                (ctrl, alt)
+            };
             match docx
                 .type_key(key, ctrl, meta, alt, shift)
                 .map_err(docx_edit_error)?
@@ -2238,6 +2570,55 @@ impl Handle {
         serde_json::Value::Object(out).to_string()
     }
 
+    /// Print path (`host-print-plan`, `host-print-page <n>`, `host-print-end`): the plan of what a printout holds, then
+    /// one page painted in place of the view (xlsx), then the view back. pptx has only a plan (slide
+    /// size and hidden slides); the host steps through the slides itself.
+    fn print_op(&mut self, op: &str, arg: &str) -> Result<String, JsValue> {
+        let coded = |code: &'static str, message: String| {
+            JsValue::from(OoxmlError::with_code(code, message))
+        };
+        if let Some(p) = self.pptx.as_mut() {
+            if op != "host-print-plan" {
+                return Err(coded(
+                    "bad_shell_action",
+                    format!("{op} is for spreadsheets"),
+                ));
+            }
+            return p
+                .print_plan()
+                .map(|v| v.to_string())
+                .map_err(|e| coded("open_failed", e));
+        }
+        let Some(x) = self.xlsx.as_mut() else {
+            return Err(coded(
+                "unsupported",
+                format!("{op}: only spreadsheets and presentations are planned in the engine"),
+            ));
+        };
+        match op {
+            "host-print-plan" => {
+                let bytes = std::sync::Arc::clone(&self.bytes);
+                x.print_plan(&bytes)
+                    .map(|v| v.to_string())
+                    .map_err(|e| coded(e.code, e.message))
+            }
+            "host-print-page" => {
+                let i: usize = arg.trim().parse().map_err(|_| {
+                    coded("bad_argument", "host-print-page takes a page number".into())
+                })?;
+                x.print_page(Some(i))
+                    .map_err(|e| coded("bad_argument", e))?;
+                process_frame(self);
+                self.shell_action("ui", "")
+            }
+            _ => {
+                x.print_end();
+                process_frame(self);
+                self.shell_action("ui", "")
+            }
+        }
+    }
+
     fn editor_chrome_op(&mut self, op: &str) -> Result<String, JsValue> {
         if self.editor.read_only() {
             return Ok(self.chrome_payload(false));
@@ -2248,8 +2629,16 @@ impl Handle {
             match op {
                 "formula-cancel" => xlsx.formula_cancel(),
                 "formula-commit" => {
-                    xlsx.formula_commit()
-                        .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+                    if let Err(e) = xlsx.formula_commit() {
+                        let Some((code, message)) = pivot_refusal(&e) else {
+                            return Err(JsValue::from(OoxmlError::with_code("edit_failed", e)));
+                        };
+                        let mut payload: serde_json::Value =
+                            serde_json::from_str(&self.chrome_payload(false))
+                                .unwrap_or(serde_json::json!({}));
+                        payload["pe"] = serde_json::json!({ "code": code, "message": message });
+                        return Ok(payload.to_string());
+                    }
                 }
                 "formula-fx" => {
                     xlsx.formula_fx()
@@ -2692,6 +3081,156 @@ impl Handle {
         }
     }
 
+    /// Paste plain text over the selection (or at the caret) as one undo step and one repaint.
+    /// arg: JSON `{"text": "...", "sel": "bid1:shown1:total1:bid2:shown2:total2" | null}`.
+    /// A vertical tab pastes as a line break and a form feed as a page break; other control
+    /// characters are removed and counted in the reply's `removedControlChars`.
+    fn docx_paste_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let bad = |m: &str| JsValue::from(OoxmlError::with_code("paste_bad_argument", m));
+        let v: serde_json::Value = serde_json::from_str(arg).map_err(|e| bad(&e.to_string()))?;
+        let text = v
+            .get("text")
+            .and_then(|t| t.as_str())
+            .ok_or_else(|| bad("text must be a string"))?;
+        let sel = match v.get("sel").and_then(|s| s.as_str()) {
+            None => None,
+            Some(s) => {
+                let p: Vec<&str> = s.splitn(6, ':').collect();
+                let n = |i: usize| p.get(i).and_then(|x| x.parse::<usize>().ok());
+                match (p.len() == 6, n(1), n(2), n(4), n(5)) {
+                    (true, Some(s1), Some(t1), Some(s2), Some(t2)) => {
+                        Some(((p[0], s1, t1), (p[3], s2, t2)))
+                    }
+                    _ => return Err(bad("sel must be bid:shown:total:bid:shown:total")),
+                }
+            }
+        };
+        let Some(docx) = self.docx.as_mut() else {
+            return Ok("{}".into());
+        };
+        docx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let (k, removed) = docx.paste_text(sel, text).map_err(docx_edit_error)?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let k = self.docx.as_mut().and_then(|d| d.caret_json()).or(k);
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let (Some(k_val), Some(obj)) = (k, payload.as_object_mut()) {
+            obj.insert("k".into(), k_val);
+        }
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("removedControlChars".into(), removed.into());
+        }
+        Ok(payload.to_string())
+    }
+
+    /// Plain-text paste into the text being edited in a slide, as one `pasteText` command.
+    /// arg: `{"text": "...", "at": "shapeId:from" | "shapeId:from:to" | null}`; without `at` the
+    /// engine's own text caret is used. The reply carries `k` (the caret after the text) and
+    /// `removedControlChars`.
+    fn pptx_paste_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let bad = |m: &str| JsValue::from(OoxmlError::with_code("paste_bad_argument", m));
+        let v: serde_json::Value = serde_json::from_str(arg).map_err(|e| bad(&e.to_string()))?;
+        let text = v
+            .get("text")
+            .and_then(|t| t.as_str())
+            .ok_or_else(|| bad("text must be a string"))?;
+        let offsets = |parts: &[&str]| -> Option<Vec<usize>> {
+            parts.iter().map(|p| p.parse::<usize>().ok()).collect()
+        };
+        let at = match v.get("at") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(a) => {
+                let a = a.as_str().ok_or_else(|| bad("at must be a string"))?;
+                // Shape ids hold no colon after the last hyphen: peel the offsets off the end.
+                let parts: Vec<&str> = a.rsplitn(3, ':').collect();
+                let parsed = match parts.as_slice() {
+                    [b, a2, id] => offsets(&[a2, b]).map(|o| (*id, o[0], Some(o[1]))),
+                    [b, id] => offsets(&[b]).map(|o| (*id, o[0], None)),
+                    _ => None,
+                };
+                Some(parsed.ok_or_else(|| bad("at must be shapeId:from or shapeId:from:to"))?)
+            }
+        };
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let (k, removed) = pptx.paste_text(at, text).map_err(|e| {
+            let code = nitro_xml_pptx::edit::paste::PASTE_REFUSAL_CODES
+                .iter()
+                .find(|c| e.strip_prefix(**c).is_some_and(|r| r.starts_with(": ")));
+            match code {
+                Some(c) => JsValue::from(OoxmlError::with_code(c, e[c.len() + 2..].to_owned())),
+                None => JsValue::from(OoxmlError::with_code("edit_failed", e)),
+            }
+        })?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("k".into(), k);
+            obj.insert("removedControlChars".into(), removed.into());
+        }
+        Ok(payload.to_string())
+    }
+
+    /// Plain-text paste into the cell being edited, in one operation (Excel keeps the line breaks in the
+    /// cell). arg: `{"text": "..."}`. The reply is what a handled key returns (selection, chrome patch)
+    /// plus `removedControlChars`.
+    fn xlsx_edit_paste_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let bad = |m: &str| JsValue::from(OoxmlError::with_code("paste_bad_argument", m));
+        let v: serde_json::Value = serde_json::from_str(arg).map_err(|e| bad(&e.to_string()))?;
+        let text = v
+            .get("text")
+            .and_then(|t| t.as_str())
+            .ok_or_else(|| bad("text must be a string"))?;
+        let Some(xlsx) = self.xlsx.as_mut() else {
+            return Ok("{}".into());
+        };
+        xlsx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let removed = xlsx.paste_into_edit(text).map_err(|e| {
+            match ["paste_not_editing", "paste_bad_argument", "paste_bad_range"]
+                .into_iter()
+                .find(|c| e.strip_prefix(*c).is_some_and(|r| r.starts_with(": ")))
+            {
+                Some(c) => JsValue::from(OoxmlError::with_code(c, e[c.len() + 2..].to_owned())),
+                None => JsValue::from(OoxmlError::with_code("edit_failed", e)),
+            }
+        })?;
+        if let Some(sel) = self.xlsx.as_ref().and_then(|x| x.selection_ref_now()) {
+            self.shell.selection_ref = sel;
+        }
+        self.refresh_formula_bar();
+        self.shell.touch_ui();
+        let selection = self.xlsx.as_ref().and_then(|x| x.selection_ref_now());
+        let mut payload: serde_json::Value =
+            serde_json::from_str(&editor_key_json(EditorKeyEffect::Handled, selection))
+                .unwrap_or(serde_json::json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            Self::insert_chrome_delta(obj, self.chrome_delta_from_ui());
+            obj.insert("removedControlChars".into(), removed.into());
+        }
+        Ok(payload.to_string())
+    }
+
     /// Palette pick from the Fill/Font Color popover (#588). `color` is 6-char hex, "none" or "auto".
     fn dispatch_color_pick(&mut self, op: &str, color: &str) -> Result<String, JsValue> {
         let cmd_id = if op == "fill-color" {
@@ -2729,8 +3268,12 @@ impl Handle {
             // Review display modes (#628) need no edit session: a read-only embed still shows redlines.
             if let (Some(docx), Some(mode)) = (self.docx.as_mut(), id.strip_prefix("review.view-"))
             {
-                docx.session.review_mode = nitro_xml_docx::ReviewDisplayMode::parse(mode);
-                docx.session.review_markup = true;
+                let comments = docx.session.review_comments;
+                docx.session.set_review_options(
+                    nitro_xml_docx::ReviewDisplayMode::parse(mode),
+                    true,
+                    comments,
+                );
                 office_applied = true;
             }
             // Comment highlights are display only, so a read-only viewer toggles them too.
@@ -2738,7 +3281,9 @@ impl Handle {
                 self.docx.as_mut(),
                 id == "review.comments-on" || id == "review.comments-off",
             ) {
-                docx.session.review_comments = id == "review.comments-on";
+                let (mode, markup) = (docx.session.review_mode, docx.session.review_markup);
+                docx.session
+                    .set_review_options(mode, markup, id == "review.comments-on");
                 office_applied = true;
             }
         }
@@ -2791,7 +3336,7 @@ impl Handle {
                     Err(e) if id.starts_with("cells.") => {
                         return Err(JsValue::from(OoxmlError::with_code(
                             "cells_failed",
-                            e.to_string(),
+                            plain_pivot_message(e.to_string()),
                         )));
                     }
                     // Insert Chart on a range with nothing to chart: the refusal's code reaches the host.
@@ -2810,7 +3355,8 @@ impl Handle {
                             None => return Err(xlsx_edit_error(e)),
                         }
                     }
-                    Err(_) => {}
+                    // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
+                    Err(e) => refusal = pivot_refusal(&e.to_string()),
                 }
             } else if self.pptx.is_some() || self.docx.is_some() {
                 match self.dispatch_office_command(id)? {

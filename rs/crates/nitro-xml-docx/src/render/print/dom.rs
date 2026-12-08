@@ -22,12 +22,30 @@ impl<'a, I: StringIntern> Dom<'a, I> {
         }
     }
 
+    /// Continue numbering after an earlier frame whose last node id was `next_id - 1`.
+    pub fn resume(buf: &'a mut CommandBuffer, intern: &'a mut I, next_id: u32) -> Self {
+        Self {
+            buf,
+            intern,
+            next: next_id,
+        }
+    }
+
+    pub fn next_id(&self) -> u32 {
+        self.next
+    }
+
     pub fn el(&mut self, parent: u32, tag: &str) -> u32 {
         let id = self.next;
         self.next += 1;
         let tag_id = self.intern.intern(tag);
         self.buf.create_element(id, tag_id, parent);
         id
+    }
+
+    /// Put `new` where `old` is (`new == 0` removes it) and free the node ids `old..end`.
+    pub fn replace_child(&mut self, old: u32, new: u32, end: u32) {
+        self.buf.replace_child(old, new, end);
     }
 
     pub fn attr(&mut self, id: u32, key: &str, val: &str) {

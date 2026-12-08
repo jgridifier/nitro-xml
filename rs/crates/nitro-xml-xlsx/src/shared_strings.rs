@@ -56,8 +56,16 @@ pub fn parse_shared_strings(xml: Option<&str>, palette: Option<&[String]>) -> Ve
     let Some(xml) = xml else {
         return Vec::new();
     };
-    let Ok(doc) = parse_xml_str(xml) else {
-        return Vec::new();
+    let doc = match parse_xml_str(xml) {
+        Ok(doc) => doc,
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note(
+                "shared strings",
+                nitro_xml_opc::opc::repair::What::Dropped,
+                format!("the shared strings could not be parsed ({e}); they were dropped"),
+            );
+            return Vec::new();
+        }
     };
     x_children(&doc.root, "si")
         .into_iter()

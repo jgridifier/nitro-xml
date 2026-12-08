@@ -15,6 +15,8 @@
  *   el.spellDictionaryUrl                        override the en-US word list location
  * The word list is fetched on the first pointer or key interaction, not at open.
  */
+import { linesNear } from "./docx-pages.js";
+
 const STYLE =
   ".nxs{position:absolute;z-index:3;pointer-events:none;top:0;left:0;width:100%;height:100%;overflow:hidden}" +
   ".nxs-r{position:absolute;height:3px;background:url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='6' height='3'%3E%3Cpath d='M0 2.5 1.5.5 3 2.5 4.5.5 6 2.5' fill='none' stroke='%23d13438' stroke-width='1'/%3E%3C/svg%3E\") repeat-x left bottom}" +
@@ -126,9 +128,10 @@ export function attach(el) {
     const top = vp.top - MARGIN_PX;
     const bottom = vp.bottom + MARGIN_PX;
     const byBid = new Map();
-    for (const line of dom.querySelectorAll(".dve-print-line")) {
+    // Only the pages around the viewport: a paragraph that runs onto the next page is still whole, and the
+    // cost stays O(visible) however long the document is.
+    for (const line of linesNear(dom)) {
       const block = line.closest("[data-bid]");
-      if (!block) continue;
       const lr = line.getBoundingClientRect();
       const near = lr.bottom >= top && lr.top <= bottom;
       let p = byBid.get(block.dataset.bid);

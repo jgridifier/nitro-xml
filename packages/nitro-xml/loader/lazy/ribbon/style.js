@@ -148,10 +148,12 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane .sk{display:flex;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.25)}.pane .sk i{flex:1;margin-left:calc(18px + var(--sp));aspect-ratio:16/9;background:var(--hov);border-radius:var(--r)}
 .pane .pl{user-select:none}
 .pane .pl[data-lift] button{will-change:transform;cursor:grabbing}
-.pane .pl[data-lift] button:not(.ghost){transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1))}
-.pane .pl[data-lift] button.ghost{position:relative;z-index:3;pointer-events:none;background:var(--bg);border-radius:var(--r2);box-shadow:var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22));transition:none}
-.pane .pl[data-settle] button.ghost{transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)),box-shadow var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1));box-shadow:none}
-@media(prefers-reduced-motion:reduce){.pane .pl[data-lift] button:not(.ghost),.pane .pl[data-settle] button.ghost{transition:none}}
+.pane .pl[data-lift] button{transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1))}
+.pane .pl[data-lift] button.lifted{visibility:hidden}
+.ox.nx-ghost .pane{position:static!important;display:block;width:100%;padding:0;border:0;background:none;overflow:visible}
+.ox.nx-ghost button{will-change:transform;cursor:grabbing;pointer-events:none;background:var(--bg);border-radius:var(--r2);box-shadow:var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22));transition:none}
+.ox.nx-ghost[data-settle] button{transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)),box-shadow var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1));box-shadow:none}
+@media(prefers-reduced-motion:reduce){.pane .pl[data-lift] button,.ox.nx-ghost[data-settle] button{transition:none}}
 .pane button[aria-current=true]{background:color-mix(in srgb,var(--acc) 12%,transparent)}
 .pane button[aria-current=true] .th{outline:2px solid var(--acc);outline-offset:2px}
 .pane button[aria-current=true] .n{color:var(--acc);font-weight:600}
@@ -367,7 +369,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .wcd .wcd-close{all:unset;box-sizing:border-box;cursor:pointer;padding:5px 20px;background:var(--acc);color:var(--acf);border-radius:var(--r);font-size:var(--t-md);font-weight:500}
 .wcd .wcd-close:hover{background:var(--acc-h)}
 .wcd .wcd-close:focus-visible{outline:2px solid var(--acf);outline-offset:-2px}
-[data-sel-stats]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
+[data-sel-stats],[data-calc]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rgc{display:none}
 @media(max-width:820px){.tb .srch,.tb .doc i,.tb .lnks{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}
 /* narrow frames: ribbon groups collapse to chips that open as popups (like Office's collapsed groups) */

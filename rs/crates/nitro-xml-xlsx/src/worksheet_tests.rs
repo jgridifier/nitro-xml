@@ -118,7 +118,7 @@ fn catches_max_depth_worksheet_shell_open_and_paint() {
         .find(|c| c.row == 0 && c.col == 0)
         .expect("A1");
     match &a1.value {
-        DumpCellValue::String(s) => assert_eq!(s, "deep-nest-ok"),
+        DumpCellValue::String(s) => assert_eq!(&**s, "deep-nest-ok"),
         other => panic!("A1 should be deep-nest-ok, got {other:?}"),
     }
     let mut next_id = 1u32;
@@ -137,6 +137,7 @@ fn catches_max_depth_worksheet_shell_open_and_paint() {
         zoom_pct: None,
         gridlines: None,
             headings: None,
+            hide_pivots: false,
     };
     let cmds = crate::render::paint_grid_frame_vec(&mut intern, &wb, sheet, 0, &sheets, &viewport);
     assert!(
@@ -190,7 +191,7 @@ fn dumps_bidi_arabic_hebrew_shared_strings() {
         .cells
         .iter()
         .map(|c| match &c.value {
-            crate::model::DumpCellValue::String(s) => s.clone(),
+            crate::model::DumpCellValue::String(s) => s.to_string(),
             other => format!("{other:?}"),
         })
         .collect();
@@ -216,7 +217,7 @@ fn dumps_bidi_arabic_hebrew_shared_strings() {
         .cells
         .iter()
         .map(|c| match &c.value {
-            crate::model::DumpCellValue::String(s) => s.as_str(),
+            crate::model::DumpCellValue::String(s) => &**s,
             _ => "",
         })
         .collect();

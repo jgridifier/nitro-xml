@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
+import { applyChromePatch } from './chrome-patch.js';
 // Host operations deliberately bypass mut-frame shell wrappers: positioning isn't an edit.
 async function action(el, op, arg = '') {
   const d = el.document;
   d._events.flushNow();
   const msg = await d._request('sa', () => d._worker.postMessage({type:'sa', op, arg:String(arg)}));
   const r = JSON.parse(msg.result);
-  if (r.h != null) el._ch.innerHTML = r.h;
+  if (r.h != null) applyChromePatch(el._ch, r);
   return r;
 }
 export function tabIndex(tabs, value) {

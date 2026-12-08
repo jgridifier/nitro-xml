@@ -71,7 +71,14 @@ const open = async (page, base, bytes = workbook()) => {
 	await page.evaluate(() => {
 		window.__errors = [];
 		window.__goto = [];
+		window.__enter = null;
 		const el = document.querySelector('nitro-xlsx');
+		// Where focus was when Enter went down, for a failure's diagnostics.
+		document.addEventListener('keydown', (e) => {
+			if (e.key !== 'Enter') return;
+			const a = el.shadowRoot.activeElement;
+			window.__enter = a ? `${a.tagName}.${a.className}` : null;
+		}, true);
 		el.addEventListener('error', (e) => window.__errors.push({ code: e.detail && e.detail.code, message: e.detail && e.detail.message }));
 		el.addEventListener('nitro-goto', (e) => window.__goto.push(e.detail));
 	});
@@ -104,7 +111,7 @@ const waitState = (page, ok) => pollUntil(page, async () => {
 		box: (sr.querySelector('.xfb-name') || {}).value,
 		alert: alert ? (alert.textContent || '').trim() : null,
 		active: active ? `${active.tagName}.${active.className}` : null,
-		goto: window.__goto, errors: window.__errors,
+		goto: window.__goto, errors: window.__errors, enterFocus: window.__enter,
 		shadowGetSelection: typeof ShadowRoot.prototype.getSelection,
 	};
 }, null, ok, { timeout: TIMEOUT, label: 'selection and sheet' });
@@ -128,6 +135,36 @@ const saved = async (page) => Buffer.from(await inEl(page, 'xlsx', async (el) =>
 const errors = (page) => page.evaluate(() => window.__errors.slice());
 
 const CHECKS = [
+	{
+		id: 'xlsx.name-box-survives-a-chrome-repaint-while-typing',
+		// Catches: a chrome patch (formula-bar `hf` or full `h`) replacing the focused Name Box mid-typing, which drops focus
+		// to the grid and puts the engine's address back, so the rest of the entry goes nowhere.
+		fn: async (page) => {
+			await nameBox(page).click();
+			await page.keyboard.type('B2:');
+			const focusedBox = () => inEl(page, 'xlsx', (el, sr) => {
+				const a = sr.activeElement;
+				return { active: a ? `${a.tagName}.${a.className}` : null, value: sr.querySelector('.xfb-name').value, same: a === window.__nb };
+			});
+			await step('typing reached the box', pollUntil(page, async () => {
+				const sr = document.querySelector('nitro-xlsx').shadowRoot;
+				window.__nb = sr.querySelector('.xfb-name');
+				return { active: sr.activeElement === window.__nb, value: window.__nb.value };
+			}, null, (o) => o.active && o.value === 'B2:', { timeout: TIMEOUT, label: 'box focused with the typed text' }));
+			// The product's own patch function, fed the formula bar and then the whole chrome as the engine sends them.
+			await inEl(page, 'xlsx', async (el) => {
+				const { applyChromePatch } = await import(new URL('./nitro-xml/loader/lazy/chrome-patch.js', location.href).href);
+				applyChromePatch(el._ch, { hf: el._ch.querySelector('.xfb').outerHTML });
+				applyChromePatch(el._ch, { h: el._ch.innerHTML });
+			});
+			const seen = await focusedBox();
+			if (!seen.same || !seen.active.includes('xfb-name') || seen.value !== 'B2:') return `a chrome repaint disturbed the Name Box: ${JSON.stringify(seen)}`;
+			await page.keyboard.type('D9');
+			await page.keyboard.press('Enter');
+			await step('typed entry went to', waitState(page, (st) => st.selection === 'B2:D9'));
+			return null;
+		},
+	},
 	{
 		id: 'xlsx.name-box-list-shows-visible-names-and-a-pick-switches-sheet',
 		// Catches: a Name Box with no list, one that lists hidden names, built-ins (print area) or constants, one that drops

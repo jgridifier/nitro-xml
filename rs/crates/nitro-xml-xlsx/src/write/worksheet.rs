@@ -169,10 +169,8 @@ pub fn worksheet_xml(
             if let Some(rid) = extra.new_drawing_rid {
                 body.push_str(&format!("<drawing r:id=\"{rid}\"/>"));
             }
-        } else if *name == "dataValidations" && extra.validations.is_some() {
-            body.push_str(&crate::edit::dv::validations_xml(
-                extra.validations.unwrap_or_default(),
-            ));
+        } else if let (true, Some(rules)) = (*name == "dataValidations", extra.validations) {
+            body.push_str(&crate::edit::dv::validations_xml(rules));
         } else if let Some(chunks) = grouped.get(*name) {
             for chunk in chunks {
                 let kept = if extra.shifts.is_empty() || !chunk.contains("sqref") {

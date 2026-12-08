@@ -23,10 +23,15 @@ const el = (page, fn, arg) => inEl(page, 'xlsx', fn, arg);
 async function until(page, what, fn) {
 	const deadline = Date.now() + T;
 	let seen;
+	let failure = '';
 	for (;;) {
-		seen = await fn().catch(() => null);
+		// A probe may throw while the page is between states; keep the last failure so a timeout reports it.
+		seen = await fn().catch((e) => {
+			failure = String(e.message || e).split('\n')[0];
+			return null;
+		});
 		if (seen) return seen;
-		if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+		if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}${failure ? `; last probe error: ${failure}` : ''}`);
 		await new Promise((r) => setTimeout(r, 50));
 	}
 }

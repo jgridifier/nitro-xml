@@ -85,6 +85,30 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("home.border-all", "All Borders", None, true),
     chrome_cmd!("home.border-outside", "Outside Borders", None, true),
     chrome_cmd!("home.border-thick-box", "Thick Box Border", None, true),
+    chrome_cmd!(
+        "home.border-thick-outside",
+        "Thick Outside Borders",
+        None,
+        true
+    ),
+    chrome_cmd!(
+        "home.border-bottom-double",
+        "Bottom Double Border",
+        None,
+        true
+    ),
+    chrome_cmd!(
+        "home.border-thick-bottom",
+        "Thick Bottom Border",
+        None,
+        true
+    ),
+    chrome_cmd!(
+        "home.border-top-bottom",
+        "Top and Bottom Border",
+        None,
+        true
+    ),
     chrome_cmd!("home.borders-more", "More Borders...", None, true),
     chrome_cmd!("home.fill-color", "Fill Color", None, true),
     chrome_cmd!("home.font-color", "Font Color", None, true),
@@ -207,6 +231,7 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     ),
     chrome_cmd!("data.filter-clear", "Clear", None, true),
     chrome_cmd!("data.filter-reapply", "Reapply", None, true),
+    chrome_cmd!("data.validation", "Data Validation...", None, true),
     chrome_cmd!("home.find", "Find...", Some("Ctrl+F"), false),
     chrome_cmd!("home.replace", "Replace...", Some("Ctrl+H"), true),
     chrome_cmd!("home.go-to", "Go To...", Some("Ctrl+G"), false),
@@ -413,6 +438,10 @@ mod tests {
             "home.border-all",
             "home.border-outside",
             "home.border-thick-box",
+            "home.border-thick-outside",
+            "home.border-bottom-double",
+            "home.border-thick-bottom",
+            "home.border-top-bottom",
             "home.fill-color",
             "home.font-color",
             "home.font-settings",
@@ -499,6 +528,7 @@ mod tests {
             "data.filter-cell-value",
             "data.filter-clear",
             "data.filter-reapply",
+            "data.validation",
             "home.find",
             "home.replace",
             "home.go-to",

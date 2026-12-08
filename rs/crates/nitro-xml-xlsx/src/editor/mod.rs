@@ -12,15 +12,17 @@ mod cell_editor;
 mod commands;
 mod formula_bar;
 pub(crate) mod input_text;
+mod number_dialog;
 mod session;
 mod session_calc;
 pub mod signature;
 mod stale_mark;
 
 pub use cell_editor::CellEditor;
-pub use commands::{pressed_commands, SelectionTarget};
+pub use commands::{pressed_commands, SelectionTarget, NUMBER_FORMAT_PREFIX};
 pub use formula_bar::{formula_bar_html, FormulaBarView};
 pub use input_text::{cell_input_text, cell_inputs_block};
+pub use number_dialog::number_dialog;
 pub use session::{ChromeEffect, EditorSession, ReplaceReport, FORMAT_PASTE_ID};
 pub use session_calc::{
     formula_cells_json, CalcHint, EditorStep, SessionCalculator, ShiftAxis, StepMode, WarmProgress,

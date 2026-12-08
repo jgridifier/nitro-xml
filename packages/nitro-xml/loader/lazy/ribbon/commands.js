@@ -340,6 +340,7 @@ export const NUMBER_FORMATS = [
   it("home.format-scientific", "numFmtSci", "Scientific", "Scientific (0.00E+00)"),
   it("home.format-date", "numFmtDate", "Date", "Short date"),
   it("home.format-time", "numFmtTime", "Time"),
+  it("format.cells", "numFmtNumber", "More Number Formats...", "Format Cells (Ctrl+1)"),
 ];
 
 /** Quick-access bar (title bar), editable workbooks only. */
@@ -424,6 +425,8 @@ export const BORDER_MENU = [
   it("home.border-outside", "borderOutside", "Outside Borders"),
   it("home.border-thick-outside", "borderThick", "Thick Outside Borders"),
   it("home.border-bottom-double", "borderDouble", "Bottom Double Border"),
+  it("home.border-thick-bottom", "borderThickBottom", "Thick Bottom Border"),
+  it("home.border-top-bottom", "borderTopBottom", "Top and Bottom Border"),
   ...[
     ["auto", "Automatic"],
     ["FF0000", "Red"],
@@ -432,10 +435,10 @@ export const BORDER_MENU = [
     ["00B050", "Green"],
     ["0070C0", "Blue"],
     ["7030A0", "Purple"],
-  ].map(([hex, name]) => it("home.border-color:" + hex, "borderAll", "Border colour: " + name)),
+  ].map(([hex, name]) => it("home.border-color:" + hex, "borderAll", "Line Color: " + name)),
 ];
 
-const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "chevDown", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, none, colour", m: BORDER_MENU }];
+const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "chevDown", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, thick bottom, top and bottom, none, line color", m: BORDER_MENU }];
 
 const XLSX_HOME = [
   { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"), formatPainter] },
@@ -457,7 +460,7 @@ const XLSX_HOME = [
     g: "Number",
     rows: [
       [{ i: "numFmt", l: "Number format", t: "Number format", m: NUMBER_FORMATS, wide: 1, sm: 1 }],
-      [it("home.accounting", "accounting", "Accounting number format"), it("home.percent", "percent", "Percent style"), it("home.comma", "comma", "Comma style")],
+      [it("home.accounting", "accounting", "Accounting number format"), it("home.percent", "percent", "Percent style"), it("home.comma", "comma", "Comma style"), it("home.decimal-increase", "decimalIncrease", "Increase Decimal"), it("home.decimal-decrease", "decimalDecrease", "Decrease Decimal")],
     ],
   },
   { g: "Styles", big: [{ i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_PRESETS }] },
@@ -508,6 +511,10 @@ const XLSX_DATA = [
       [it("data.filter-clear", "filterClear", "Clear", "Clear filter", { lbl: 1 })],
       [it("data.filter-reapply", "filterReapply", "Reapply", "Reapply filter", { lbl: 1 })],
     ],
+  },
+  {
+    g: "Data Tools",
+    big: [it("data.validation", "validation", "Data Validation", "Data Validation: restrict what can be typed")],
   },
 ];
 

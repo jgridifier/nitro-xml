@@ -184,7 +184,7 @@ fn paint_drawings_body<I: StringIntern>(
                     measures,
                     workbook,
                     index,
-                    chart_xml,
+                    (part_name, chart_xml),
                     (box_.w, box_.h),
                     (
                         *axis_font_size_pt,
@@ -212,13 +212,14 @@ fn paint_drawings_body<I: StringIntern>(
 }
 
 /// The chart's SVG at `size` px: the one chart painter, shared by sheet charts and chart sheets.
-/// `fonts` is the axis, legend and title size (pt) from the chart's style part.
+/// `fonts` is the axis, legend and title size (pt) from the chart's style part. The chart part name
+/// names the chart in the notice for plot groups the painter leaves out (#1109).
 pub(crate) fn chart_svg<I: StringIntern>(
     intern: &mut I,
     measures: &mut MeasureBatch,
     workbook: &WorkbookSlice,
     index: usize,
-    chart_xml: &str,
+    (part_name, chart_xml): (&str, &str),
     size: (i32, i32),
     fonts: (Option<f64>, Option<f64>, Option<f64>),
 ) -> String {
@@ -228,6 +229,7 @@ pub(crate) fn chart_svg<I: StringIntern>(
         minor: Some(workbook.theme.minor_font.clone()),
     };
     let parsed = parse_chart_space_xml(chart_xml);
+    nitro_xml_render::chart::note_undrawn_plot(part_name, &parsed.chart_space);
     let width = size.0.max(1) as u32;
     let height = size.1.max(1) as u32;
     // Probe via shared MeasureBatch cache (cell painters also use this batch; do not

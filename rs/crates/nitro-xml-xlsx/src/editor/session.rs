@@ -15,10 +15,10 @@ use crate::address::{format_address, format_range};
 use crate::edit::painter::{self, FormatClip};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_cf_commands,
-    register_chart_commands, register_fill_commands, register_filter_commands,
-    register_merge_commands, register_painter_commands, register_replace_commands,
-    register_shift_cells_commands, register_shift_commands, register_sort_commands,
-    register_structure_commands, XlsxHost,
+    register_chart_commands, register_dv_commands, register_fill_commands,
+    register_filter_commands, register_merge_commands, register_painter_commands,
+    register_replace_commands, register_shift_cells_commands, register_shift_commands,
+    register_sort_commands, register_structure_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::model::{CellAddress, CellRange};
@@ -103,6 +103,7 @@ impl EditorSession {
         register_fill_commands(&mut registry);
         register_filter_commands(&mut registry);
         register_cf_commands(&mut registry);
+        register_dv_commands(&mut registry);
         register_sort_commands(&mut registry);
         register_structure_commands(&mut registry);
         register_shift_commands(&mut registry);
@@ -781,6 +782,16 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     if matches!(id, "sortRange" | "reapplyAutoFilter") {
         return (ChangeKind::Structure, vec![EditScope::Sheet { sheet }]);
     }
+    // A validation edit changes one sheet's data validations, never its cells.
+    if matches!(id, "setDataValidation" | "clearDataValidation") {
+        return (
+            ChangeKind::Format,
+            vec![EditScope::Parts {
+                sheet,
+                parts: vec![crate::edit::host::DV_PART.to_owned()],
+            }],
+        );
+    }
     // Manage Rules edits a sheet's conditional-format ops; the compact undo snapshot carries them.
     if matches!(
         id,
@@ -813,7 +824,17 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     let num = |k: &str| args.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     let ranges = match id {
         "setCellInput" | "setCellValue" => vec![format!("R{}C{}", num("row"), num("col"))],
-        "applyStyle" | "applyCellStyle" | "applyBorders" => args
+        "applyBorders" => args
+            .get("ranges")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|r| r.as_str())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        "applyStyle" | "applyCellStyle" => args
             .get("range")
             .and_then(|v| v.as_str())
             .map(|r| vec![r.to_owned()])
@@ -1198,6 +1219,7 @@ mod tests {
             col: 0,
             range: "A1:B2".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         let eff = session
             .dispatch_chrome("cells.insert-rows", &rows)
@@ -1216,6 +1238,7 @@ mod tests {
             col: 0,
             range: "A1:B2".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         session
             .dispatch_chrome("cells.insert-columns", &cols)
@@ -1255,6 +1278,7 @@ mod tests {
             col: 0,
             range: "A1".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         let before = steps(&session);
         session
@@ -1320,6 +1344,7 @@ mod tests {
             col: 20,
             range: "U1".into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         };
         session.dispatch_chrome("edit.undo", &target).unwrap();
         assert_eq!((at(&session, 2), at(&session, 3)), ("".into(), "".into()));
@@ -1342,6 +1367,7 @@ mod tests {
             col: 0,
             range: range.into(),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         }
     }
 

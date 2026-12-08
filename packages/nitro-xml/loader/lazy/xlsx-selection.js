@@ -16,6 +16,7 @@ const FORMAT_CMDS = new Set([
   "home.percent", "home.format-percent", "home.comma", "home.accounting",
   "home.format-general", "home.format-number", "home.format-currency",
   "home.format-scientific", "home.format-date", "home.format-time",
+  "home.decimal-increase", "home.decimal-decrease",
 ]);
 const STRUCT_CMDS = new Set([
   "cells.insert-rows", "cells.delete-rows", "cells.insert-columns", "cells.delete-columns",
@@ -1195,7 +1196,16 @@ export function attach(el) {
         showToast("That command cannot be used on multiple selections.");
         return { ui: null };
       }
-      if (FORMAT_CMDS.has(arg)) {
+      // Borders apply to every range in ONE command (one undo step): the ranges ride on the id after "@".
+      if (/^home\.borders?(?!-color)(-|$)/.test(arg)) {
+        const res = await origShell("cmd", arg + "@" + state.ranges.map(rangeRef).join(","));
+        if (el.document) el.document._nxPainted = 0;
+        origElTick();
+        updateNameBox();
+        schedulePaint();
+        return res;
+      }
+      if (FORMAT_CMDS.has(arg) || arg.startsWith("format.number:")) {
         let lastRes = { ui: null };
         for (const rg of state.ranges) {
           await origShell("select", rangeRef(rg));

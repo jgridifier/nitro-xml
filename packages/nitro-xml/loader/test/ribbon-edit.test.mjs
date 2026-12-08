@@ -16,7 +16,8 @@ const ids = (tabs) =>
     .flat()
     .flatMap((g) => [...g.big, ...g.rows.flat()])
     .flatMap((x) => [x, ...(x.m || [])])
-    .map((x) => x.c)
+    // A list choice carries its value after `=` (`home.font-size=12`): the command is what comes before it.
+    .map((x) => x.c && x.c.split("=")[0])
     .filter(Boolean);
 
 describe("Office ribbon manifests", () => {

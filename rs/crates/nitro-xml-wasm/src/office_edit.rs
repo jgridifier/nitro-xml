@@ -859,6 +859,35 @@ mod tests {
     }
 
     #[test]
+    fn catches_font_box_choice_lost_between_the_id_string_and_the_strip() {
+        // Catches: `home.font-name=<face>` / `home.font-size=<pt>` not reaching the engine as arguments (the stub
+        // values saved instead), a refused size changing the deck, or the strip not reporting the new values.
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        pptx.shell_action("cmd", "home.font-name=Verdana")
+            .expect("face");
+        pptx.shell_action("cmd", "home.font-size=10.5")
+            .expect("size");
+        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        assert!(
+            strip.contains("data-pfont=\"Verdana\" data-psize=\"10.5\""),
+            "{strip}"
+        );
+        let saved = pptx.save_document().expect("save");
+        for bad in [
+            "home.font-size=abc",
+            "home.font-size=NaN",
+            "home.font-size=0",
+            "home.font-name=",
+        ] {
+            assert!(
+                pptx.pptx.as_mut().unwrap().dispatch_chrome(bad).is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(pptx.save_document().expect("unchanged"), saved);
+    }
+
+    #[test]
     fn catches_indent_spacing_script_font_and_word_bullets_missing_after_reopen_or_undo() {
         // Catches: indent, line spacing, subscript/superscript, or font name never reaching the saved package, or undo failing to restore it. Word bullets too.
         let mut pptx = open_editable(PPTX, "slides.pptx");

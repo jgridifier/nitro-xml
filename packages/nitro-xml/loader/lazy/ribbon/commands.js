@@ -49,10 +49,17 @@ export const SHAPE_GALLERY = [
   { c: "insert.shape", pl: "chevron", i: "shapeChevron", l: "Chevron" },
   { c: "insert.shape", pl: "wedgeRectCallout", i: "shapeCallout", l: "Rectangular Callout" },
 ];
-/** A big split button's chevron half (PowerPoint's Paste, New Slide): opens a menu, the face button keeps its own command. */
-const splitBig = (id, l, items) => ({ i: "chevDown", l: `${l} options`, tid: `${id}-options`, o: `${id}-options`, t: `${l} options`, m: items, cls: "split" });
-/** A small split button's chevron half. */
-const splitSmall = (id, l, items) => ({ ...splitBig(id, l, items), t: `${l} options` });
+/**
+ * A big split button's lower half (PowerPoint's Paste, New Slide): the label and its arrow open a menu, the icon above
+ * keeps the face command. The frame draws the two as one block (`split-main` over `split-arrow`).
+ */
+const splitBig = (id, l, items) => ({ i: "chevDown", l, tid: `${id}-options`, o: `${id}-options`, t: `${l} options`, m: items, cls: "split-arrow" });
+/** The names the font box lists (the same set the Format Cells font tab offers). */
+const FONT_NAMES = ["Calibri", "Arial", "Times New Roman", "Courier New", "Verdana", "Georgia", "Cambria", "Tahoma", "Segoe UI", "Consolas"];
+/** PowerPoint's size list, in points. */
+const FONT_SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96];
+/** An editable box with a list: the box types a value, the list picks one; both send `<command>=<value>`. */
+const fontBox = (c, i, l, t, box, lt, values) => it(c, i, l, t, { box, lt, m: values.map((v) => ({ c: `${c}=${v}`, i, l: String(v), t: `${t}: ${v}`, tx: 1 })) });
 /** PowerPoint's Arrange menu: z-order, group, then the Align entries; Duplicate and Delete stay here so the ribbon still reaches them. */
 const ARRANGE_MENU = [
   it("home.bring-to-front", "front", "Bring to Front"),
@@ -83,8 +90,15 @@ const pptxDrawing = {
   rows: [
     [it("home.shape-fill", "fill", "Shape Fill", "Shape Fill", { lbl: 1 })],
     [
-      it("home.shape-outline", "outline", "Shape Outline", "Shape Outline", { lbl: 1 }),
-      splitSmall("outline", "Shape Outline", [it("home.shape-dash", "borderDash", "Dashed Outline", "Dashed shape outline")]),
+      // One dropdown: the entries are the outline itself and the dashed variant.
+      {
+        ...menu("outline", "Shape Outline", [
+          it("home.shape-outline", "outline", "Shape Outline", "Shape Outline"),
+          it("home.shape-dash", "borderDash", "Dashed Outline", "Dashed shape outline"),
+        ], "Shape Outline"),
+        lbl: 1,
+        tid: "outline",
+      },
     ],
   ],
 };
@@ -200,14 +214,14 @@ const wordParagraph = {
     ],
   ],
 };
-// PowerPoint Font. Font name and size run the engine's own commands (they take no typed value yet and the
-// selection state does not expose the current face or size), so they show their placeholder, not an invented value.
+// PowerPoint Font. The font name and size boxes send `home.font-name=<face>` / `home.font-size=<pt>` and show the
+// selection's own value (blank for no text or a mixed selection).
 const pptxFont = {
   g: "Font",
   rows: [
     [
-      it("home.font-name", "font", "Font", "Set the font name", { wide: 1, cls: "fontname" }),
-      it("home.font-size", "fontSize", "Size", "Set the font size", { wide: 1, cls: "fontsize" }),
+      fontBox("home.font-name", "font", "Font", "Set the font name", "font", "Font name list", FONT_NAMES),
+      fontBox("home.font-size", "fontSize", "Size", "Set the font size", "size", "Font size list", FONT_SIZES),
       it("home.grow-font", "grow", "Increase Font Size", "Increase Font Size"),
       it("home.shrink-font", "shrink", "Decrease Font Size", "Decrease Font Size"),
     ],

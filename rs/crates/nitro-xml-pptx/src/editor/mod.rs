@@ -9,7 +9,8 @@ mod selection;
 mod shortcuts;
 
 pub use commands::{
-    pressed_commands, step_shape_font_px, CommandMeta, PptxCommandSurface, PPTX_EDITOR_COMMANDS,
+    pressed_commands, shape_font_state, step_shape_font_px, CommandMeta, PptxCommandSurface,
+    MAX_TYPEFACE_CHARS, PPTX_EDITOR_COMMANDS,
 };
 pub use ribbon::{ribbon_html, slide_nav_html};
 pub use selection::SelectionState;
@@ -493,6 +494,117 @@ mod tests {
             .expect("style");
         assert_eq!(style.small_caps, Some(true));
         assert_eq!(style.all_caps, Some(false));
+    }
+
+    fn open_first_shape() -> PptxEditor {
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        let id = editor.session.host.slides[0].elements[0].id.clone();
+        editor.select_elements(vec![id]);
+        editor
+    }
+
+    #[test]
+    fn catches_font_name_and_size_args_ignored_or_written_in_the_wrong_unit() {
+        // Catches: the ribbon's font boxes still running the Georgia / 32 px stubs, or a point size saved as px.
+        let mut editor = open_first_shape();
+        editor
+            .dispatch_command("home.font-name", &json!({ "typeface": "Verdana" }))
+            .expect("font name");
+        editor
+            .dispatch_command("home.font-size", &json!({ "size": 10.5 }))
+            .expect("font size");
+        editor
+            .dispatch_command("file.save", &Value::Null)
+            .expect("save");
+        let mut pkg = nitro_xml_opc::opc::Package::open(editor.original_bytes()).expect("reopen");
+        let xml = pkg
+            .text("ppt/slides/slide1.xml")
+            .expect("part")
+            .expect("slide1");
+        assert!(xml.contains("typeface=\"Verdana\""), "{xml}");
+        assert!(xml.contains("sz=\"1050\""), "{xml}");
+        let id = editor.session.host.slides[0].elements[0].id.clone();
+        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()]);
+        assert_eq!(face.as_deref(), Some("Verdana"));
+        assert_eq!(pt, Some(10.5));
+    }
+
+    #[test]
+    fn catches_bad_font_name_or_size_being_clamped_or_defaulted() {
+        // Catches: an empty or over-long typeface, or a size outside 1-4000 pt, non-finite or finer than
+        // hundredths, being clamped or replaced by a default instead of refused (the deck must not change).
+        let mut editor = open_first_shape();
+        let before = editor.session.host.slides[0].elements[0].clone();
+        let long = "x".repeat(MAX_TYPEFACE_CHARS + 1);
+        for args in [
+            json!({ "typeface": "" }),
+            json!({ "typeface": "   " }),
+            json!({ "typeface": long }),
+            json!({ "typeface": 12 }),
+            json!({ "typeface": "Bad\nName" }),
+        ] {
+            assert!(
+                editor.dispatch_command("home.font-name", &args).is_err(),
+                "{args}"
+            );
+        }
+        for args in [
+            json!({ "size": 0.5 }),
+            json!({ "size": 4000.5 }),
+            json!({ "size": -3 }),
+            json!({ "size": "12" }),
+            json!({ "size": null }),
+            json!({ "size": 12.345 }),
+        ] {
+            assert!(
+                editor.dispatch_command("home.font-size", &args).is_err(),
+                "{args}"
+            );
+        }
+        for ok in [1.0, 4000.0] {
+            editor
+                .dispatch_command("home.font-size", &json!({ "size": ok }))
+                .expect("range ends are allowed");
+        }
+        let after = &editor.session.host.slides[0].elements[0];
+        assert_eq!(before.text_segments.len(), after.text_segments.len());
+        assert_eq!(
+            after.text_style.as_ref().and_then(|t| t.typeface.clone()),
+            before.text_style.as_ref().and_then(|t| t.typeface.clone())
+        );
+    }
+
+    #[test]
+    fn catches_font_boxes_showing_one_value_for_a_mixed_selection() {
+        // Catches: the ribbon's font boxes inventing a value when the selected text mixes faces or sizes.
+        let mut editor = open_first_shape();
+        let id = editor.session.host.slides[0].elements[0].id.clone();
+        let segs = &mut editor.session.host.slides[0].elements[0].text_segments;
+        assert!(!segs.is_empty());
+        segs[0].typeface = Some("Verdana".into());
+        segs[0].font_size = Some(20.0);
+        let mut second = segs[0].clone();
+        second.typeface = Some("Georgia".into());
+        second.font_size = Some(40.0);
+        segs.push(second);
+        assert_eq!(
+            shape_font_state(&editor.session, 0, &[id.as_str()]),
+            (None, None)
+        );
+        assert_eq!(
+            shape_font_state(&editor.session, 0, &["no-such-shape"]),
+            (None, None)
+        );
+        // A shape-wide choice is written onto every run, so it is what the boxes show.
+        editor
+            .dispatch_command("home.font-name", &json!({ "typeface": "Tahoma" }))
+            .expect("font name");
+        editor
+            .dispatch_command("home.font-size", &json!({ "size": 12 }))
+            .expect("font size");
+        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()]);
+        assert_eq!((face.as_deref(), pt), (Some("Tahoma"), Some(12.0)));
     }
 
     #[test]

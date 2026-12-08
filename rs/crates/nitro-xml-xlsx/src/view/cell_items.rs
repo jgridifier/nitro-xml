@@ -348,3 +348,148 @@ pub fn build_items(input: &BuildInput, measure: &mut dyn TextMeasure) -> Vec<Cel
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{ColumnInfo, DumpCell, DumpCellValue, SheetState};
+    use crate::sheet_props::default_sheet_view;
+    use crate::view::metrics::{create_grid_metrics, GridMetricsOptions};
+    use crate::view::text_measure::FakeTextMeasure;
+    use crate::workbook::{default_cell_style, default_theme};
+    use std::collections::BTreeMap;
+
+    /// Paints A1 (number or text, style `num_fmt`) in a column `width` characters wide.
+    fn paint(value: DumpCellValue, num_fmt: &str, width: f64, live_fit: bool) -> String {
+        let mut style = default_cell_style();
+        style.num_fmt = num_fmt.into();
+        let workbook = WorkbookSlice {
+            format: "xlsx".into(),
+            date1904: false,
+            active_sheet: 0,
+            sheets: vec![],
+            defined_names: vec![],
+            theme: default_theme(),
+            styles: vec![default_cell_style(), style],
+            named_styles: vec![],
+            xf_map: vec![0, 1],
+            palette: None,
+            dxfs: vec![],
+            shared_strings: vec![],
+            warnings: vec![],
+            full_calc_on_load: None,
+            structure_locked: None,
+            calc_mode: None,
+            iterate: None,
+            workbook_password_hash: None,
+            workbook_modern_hash: None,
+            active_worksheet: None,
+            charts_follow_cells: false,
+        };
+        let sheet = ActiveWorksheet {
+            name: "t".into(),
+            sheet_id: 1,
+            state: SheetState::Visible,
+            part_name: None,
+            default_row_height: 15.0,
+            default_col_width: None,
+            format: None,
+            view: default_sheet_view(),
+            columns: vec![ColumnInfo {
+                min: 0,
+                max: 0,
+                width: Some(width),
+                custom_width: Some(true),
+                hidden: None,
+                style_id: None,
+                outline_level: None,
+                collapsed: None,
+                best_fit: None,
+            }],
+            merges: vec![],
+            row_info: BTreeMap::new(),
+            cell_store: None,
+            cells: vec![DumpCell {
+                row: 0,
+                col: 0,
+                value,
+                type_tag: None,
+                formula: None,
+                style_id: Some(1),
+                ext: None,
+            }],
+            cell_pos: Default::default(),
+            data_validations: vec![],
+            comment_addresses: vec![],
+            hyperlinks: vec![],
+            ext_lst: vec![],
+            sparkline_groups: vec![],
+            drawings: vec![],
+            conditional_formats: vec![],
+            auto_filter: None,
+            pivot_tables: Vec::new(),
+            dimension: None,
+        };
+        let index = CellIndex::build(&sheet);
+        let metrics = create_grid_metrics(&sheet, GridMetricsOptions::default());
+        let no_formula = |_: u32, _: u32| false;
+        let input = BuildInput {
+            workbook: &workbook,
+            sheet: &sheet,
+            sheet_index: 0,
+            all_sheets: AllSheetsRef::Sparse(&[]),
+            index: &index,
+            metrics: &metrics,
+            zoom: 1.0,
+            rows: &[0],
+            cols: &[0],
+            has_formula: &no_formula,
+            enable_number_fit: live_fit,
+            skip_blank_items: false,
+            include_item_keys: false,
+            hide_pivots: false,
+        };
+        build_items(&input, &mut FakeTextMeasure).remove(0).text
+    }
+
+    fn is_hashes(text: &str) -> bool {
+        !text.is_empty() && text.chars().all(|c| c == '#')
+    }
+
+    #[test]
+    fn fixed_format_numbers_paint_hashes_when_too_wide() {
+        // Catches: a too-wide fixed-format number painting scientific or a shortened value
+        // instead of `#` filling the cell (#1170).
+        let phone = "[<=9999999]###-####;(###) ###-####";
+        for (value, code) in [
+            (2_125_551_234.0, phone),
+            (1e12, "0.00"),
+            (1234567.0, "$#,##0.00"),
+            (45000.0, "dddd, mmmm d, yyyy"),
+        ] {
+            let text = paint(DumpCellValue::Number(value), code, 4.0, true);
+            assert!(is_hashes(&text), "{code}: {text}");
+            let raw = paint(
+                DumpCellValue::NumberRaw(value.to_string().into()),
+                code,
+                4.0,
+                true,
+            );
+            assert!(is_hashes(&raw), "raw {code}: {raw}");
+        }
+    }
+
+    #[test]
+    fn general_number_shrinks_and_text_never_hashes() {
+        // Catches: General losing shrink-to-fit, or text cells hash-filling instead of overflowing.
+        let general = paint(DumpCellValue::Number(2_125_551_234.0), "General", 8.0, true);
+        assert!(!is_hashes(&general), "{general}");
+        let text = paint(
+            DumpCellValue::String("a long piece of text".into()),
+            "0.00",
+            4.0,
+            true,
+        );
+        assert_eq!(text, "a long piece of text");
+    }
+}

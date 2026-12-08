@@ -242,6 +242,30 @@ impl EditorSession {
         cell_input_text(&self.session.host.workbook, ws, row, col)
     }
 
+    /// The defined name a sole selection is exactly (what the Name Box shows instead of its address).
+    fn defined_name_of(&self, target: &SelectionTarget, address: &str) -> Option<String> {
+        if !target.extra_ranges.is_empty() {
+            return None;
+        }
+        let range = crate::address::parse_range(address)?;
+        let host = &self.session.host;
+        let sheets: Vec<String> = host.sheets.iter().map(|s| s.name.clone()).collect();
+        // The loader lifts a sheet's Print_Area out of the names into its page setup.
+        let print_area = host
+            .workbook
+            .sheets
+            .get(target.sheet as usize)
+            .and_then(|s| s.page_setup.as_ref())
+            .and_then(|p| p.print_area.as_ref());
+        crate::names::name_for_range(
+            &sheets,
+            &host.workbook.defined_names,
+            target.sheet,
+            &range,
+            print_area,
+        )
+    }
+
     pub fn formula_bar(&self, target: &SelectionTarget, read_only: bool) -> FormulaBarView {
         let (text, caret, editing) = if self.cell.is_editing() {
             (self.cell.text().to_owned(), self.cell.focus(), true)
@@ -252,16 +276,18 @@ impl EditorSession {
                 false,
             )
         };
+        let name = if target.range.is_empty() {
+            format_address(&CellAddress {
+                row: target.row,
+                col: target.col,
+            })
+        } else {
+            target.range.clone()
+        };
         FormulaBarView {
             read_only,
-            name: if target.range.is_empty() {
-                format_address(&CellAddress {
-                    row: target.row,
-                    col: target.col,
-                })
-            } else {
-                target.range.clone()
-            },
+            defined_name: self.defined_name_of(target, &name),
+            name,
             text,
             caret,
             editing,

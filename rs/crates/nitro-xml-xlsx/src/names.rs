@@ -312,6 +312,46 @@ pub fn resolve_reference(
     }
 }
 
+/// The name the Name Box shows in place of `range` on `active` (#1126): a workbook name, or one scoped to
+/// `active`, that is one plain area equal to `range`. A name that is hidden, a built-in other than
+/// `Print_Area` / `Print_Titles`, a constant, a formula or a union never matches. Of several matches a sheet's
+/// own name wins, then the first in case-insensitive alphabetical order (what Excel is believed to pick).
+/// `print_area` is the active sheet's print area when the loader lifted it out of `defined` into the page
+/// setup; it counts as the sheet's own `Print_Area`.
+pub fn name_for_range(
+    sheets: &[String],
+    defined: &[DefinedName],
+    active: u32,
+    range: &CellRange,
+    print_area: Option<&CellRange>,
+) -> Option<String> {
+    let lifted = print_area
+        .filter(|a| *a == range)
+        .map(|_| (false, "Print_Area".to_owned()));
+    defined
+        .iter()
+        .filter(|n| n.hidden != Some(true))
+        .filter(|n| n.local_sheet.is_none_or(|s| s == active))
+        .filter_map(|n| Some((n, shown_name(&n.name)?)))
+        .filter(|(n, _)| {
+            target_of_formula(sheets, &n.formula)
+                .is_some_and(|t| t.sheet == active && t.range == *range)
+        })
+        .map(|(n, shown)| (n.local_sheet.is_none(), shown))
+        .chain(lifted)
+        .min_by_key(|(workbook, shown)| (*workbook, shown.to_lowercase(), shown.clone()))
+        .map(|(_, shown)| shown)
+}
+
+/// How the Name Box spells a name: as written, except the two built-ins Excel shows (`_xlnm.Print_Area`).
+fn shown_name(name: &str) -> Option<String> {
+    match name.strip_prefix("_xlnm.") {
+        Some(b @ ("Print_Area" | "Print_Titles")) => Some(b.to_owned()),
+        Some(_) => None,
+        None => (!name.starts_with("_xlfn.")).then(|| name.to_owned()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,5 +471,74 @@ mod tests {
         assert_eq!(range_formula("O'Neil", &r("A1")), "'O''Neil'!$A$1");
         assert_eq!(range_formula("Inputs", &r("B:C")), "Inputs!$B:$C");
         assert_eq!(range_formula("Inputs", &r("2:5")), "Inputs!$2:$5");
+    }
+
+    fn shown(defined: &[DefinedName], active: u32, range: &str) -> Option<String> {
+        name_for_range(
+            &sheets(),
+            defined,
+            active,
+            &parse_range(range).unwrap(),
+            None,
+        )
+    }
+
+    #[test]
+    fn name_box_matches_only_the_exact_one_area_range_it_can_see() {
+        // Catches: a name shown for a selection that merely overlaps, for a hidden / formula / constant /
+        // multi-area name, for another sheet's range, or missed for `$` or quoted-sheet spellings.
+        let d = vec![
+            name("Rev", "Inputs!$B$2:$B$9", None, false),
+            name("Quoted", "'My Sheet'!$A$1:$B$2", None, false),
+            name("Hid", "Inputs!$D$1:$D$2", None, true),
+            name("Calc", "SUM(Inputs!A1:A2)", None, false),
+            name("Konst", "42", None, false),
+            name("Multi", "(Inputs!$F$1:$F$2,Inputs!$H$1:$H$2)", None, false),
+            name("Other", "Inputs!$J$1", Some(1), false),
+        ];
+        assert_eq!(shown(&d, 0, "B2:B9").as_deref(), Some("Rev"));
+        assert_eq!(shown(&d, 0, "B2:B10"), None);
+        assert_eq!(shown(&d, 0, "B3:B9"), None);
+        assert_eq!(
+            shown(&d, 1, "B2:B9"),
+            None,
+            "Rev points at Inputs, not My Sheet"
+        );
+        assert_eq!(shown(&d, 1, "A1:B2").as_deref(), Some("Quoted"));
+        for r in ["D1:D2", "A1:A2", "F1:F2", "H1:H2", "F1:H2"] {
+            assert_eq!(shown(&d, 0, r), None, "{r}");
+        }
+        assert_eq!(shown(&d, 0, "J1"), None, "a name scoped to another sheet");
+    }
+
+    #[test]
+    fn name_box_prefers_the_sheets_own_name_then_alphabetical() {
+        // Catches: a workbook name beating the active sheet's own name, and an order that follows the file
+        // (or ASCII case) instead of case-insensitive alphabetical.
+        let d = vec![
+            name("zeta", "Inputs!$A$1", None, false),
+            name("Beta", "Inputs!$A$1", None, false),
+            name("alpha", "Inputs!$A$1", None, false),
+            name("Zed", "Inputs!$A$1", Some(0), false),
+        ];
+        assert_eq!(shown(&d, 0, "A1").as_deref(), Some("Zed"));
+        assert_eq!(shown(&d[..3], 0, "A1").as_deref(), Some("alpha"));
+    }
+
+    #[test]
+    fn name_box_shows_print_area_but_not_other_built_ins() {
+        // Catches: Print_Area listed under its file spelling `_xlnm.Print_Area`, and `_FilterDatabase` leaking.
+        let d = vec![
+            name("_xlnm.Print_Area", "Inputs!$A$1:$C$3", Some(0), false),
+            name("_xlnm._FilterDatabase", "Inputs!$E$1:$F$3", Some(0), false),
+        ];
+        assert_eq!(shown(&d, 0, "A1:C3").as_deref(), Some("Print_Area"));
+        assert_eq!(shown(&d, 0, "E1:F3"), None);
+        // The workbook loader lifts Print_Area out of the names into the page setup.
+        let lifted = parse_range("H1:I2").unwrap();
+        let at =
+            |r: &str| name_for_range(&sheets(), &[], 0, &parse_range(r).unwrap(), Some(&lifted));
+        assert_eq!(at("H1:I2").as_deref(), Some("Print_Area"));
+        assert_eq!(at("H1:I3"), None);
     }
 }

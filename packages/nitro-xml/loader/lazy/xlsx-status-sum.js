@@ -10,7 +10,8 @@ export function mountSelStats(el, span, getChrome) {
     const ch = getChrome();
     if (!ch) { span.hidden = true; return; }
     const nameEl = ch.querySelector('.xfb-name');
-    const ref = nameEl ? nameEl.value.trim() : '';
+    // The box may show a defined name; the selection's address rides in data-sel (the loader's writes) or data-addr (Rust's).
+    const ref = nameEl ? (nameEl.dataset.sel || nameEl.dataset.addr || nameEl.value).trim() : '';
     const tabBtn = ch.querySelector('.t button[aria-current=true]');
     const sheet = tabBtn ? (tabBtn.dataset.g | 0) : 0;
     const n = cellCount(ref);

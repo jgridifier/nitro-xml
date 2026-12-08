@@ -50,7 +50,7 @@ async function navigate(el, op, arg, asked, source) {
   if (grid) await grid.settled();
   const res = await hostAction(el, op, arg);
   if (res.action !== "goto") throw coded("goto_failed", "the engine did not move the selection");
-  if (res.h != null && el._ch) applyChromePatch(el._ch, res);
+  if ((res.h != null || res.hf != null) && el._ch) applyChromePatch(el._ch, res);
   if (grid) await grid.afterGoto(res);
   return announce(el, asked, res, source);
 }
@@ -104,7 +104,7 @@ export function attach(el) {
       if (grid) await grid.settled();
       const res = await hostAction(el, "host-name-box", text);
       if (res.action === "goto") {
-        if (res.h != null && el._ch) applyChromePatch(el._ch, res);
+        if ((res.h != null || res.hf != null) && el._ch) applyChromePatch(el._ch, res);
         if (grid) await grid.afterGoto(res);
         announce(el, text, res, "name-box");
       } else if (res.action === "define") {

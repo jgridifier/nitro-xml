@@ -146,6 +146,9 @@ impl Handle {
         let col = if whole_rows { left } else { range.start.col };
         x.scroll_to_cell(row, col);
         process_frame(self);
+        // The chrome changes those actions made were spent when they were taken, and their answers dropped; the
+        // reply to `ui` carries the whole chrome as it stands (the Name Box shows the name the target is).
+        self.invalidate_chrome_delta();
         let ui = self.shell_action("ui", "")?;
         let mut out: Value = serde_json::from_str(&ui)
             .map_err(|e| JsValue::from(OoxmlError::with_code("goto_failed", e.to_string())))?;

@@ -546,7 +546,11 @@ function build(host) {
             if (!h.isIntersecting) continue;
             io.unobserve(h.target);
             const box = h.target.querySelector(".vw-thb");
-            thumbs.render(h.target.dataset.g).then((r) => box.isConnected && r && thumbs.mount(box, r));
+            // A failed render leaves the slot as it was (the cache drops the job, so a later request retries); report it once.
+            thumbs
+              .render(h.target.dataset.g)
+              .then((r) => box.isConnected && r && thumbs.mount(box, r))
+              .catch((e) => host._emitError(e));
           }
         },
         { root: rail, rootMargin: "160px 0px" },

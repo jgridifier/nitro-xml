@@ -1080,7 +1080,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           const box = h.target.querySelector(".th");
           io.unobserve(h.target);
           if (!box || box.dataset.live) continue;
-          thumbs.render(h.target.dataset.g).then((r) => box.isConnected && thumbs.mount(box, r));
+          // A failed render leaves the slot as it was (the cache drops the job, so a later request retries); report it once.
+          thumbs
+            .render(h.target.dataset.g)
+            .then((r) => box.isConnected && thumbs.mount(box, r))
+            .catch((e) => o.el._emitError && o.el._emitError(e));
         }
       },
       { root: pl.closest(".pane"), rootMargin: "160px 0px" },

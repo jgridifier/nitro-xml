@@ -1287,6 +1287,9 @@ impl Handle {
         if let Some(r) = self.names_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.go_to_special_op(op, arg) {
+            return r;
+        }
         if op == "cmd" {
             if self.pptx.is_some() && self.events.len() > 0 {
                 // A click right before Delete / Ctrl+V must select before the command acts.

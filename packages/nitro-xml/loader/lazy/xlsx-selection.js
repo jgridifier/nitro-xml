@@ -1386,6 +1386,12 @@ export function attach(el) {
       state.colMap.clear();
       state.rowMap.clear();
       if (res && res.ui && res.ui.selection) adoptSingleOrMultiRef(res.ui.selection);
+      // Go To Special names the active cell (the first match), which is not the last range's corner.
+      const first = res && res.active ? parseSingleRange(res.active) : null;
+      if (first) {
+        state.active = { row: first.r0, col: first.c0 };
+        state.anchor = { ...state.active };
+      }
       state.awaitFrame = true;
       schedulePaint();
       if (el.document) el.document._nxPainted = 0;

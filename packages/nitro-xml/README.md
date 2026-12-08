@@ -365,6 +365,12 @@ editor.setAttribute('readonly', 'true');
 - `await el.getNames()` resolves to `{ name, ref, scope }[]` (`scope` is `"Workbook"` or the sheet's name; hidden and built-in
   names are left out). `await el.goTo(nameOrRef)` selects and scrolls, and rejects (`reference_invalid`) for an unknown
   target. `nitro-goto: CustomEvent<{ target, ref, sheet, sheetName, source }>` bubbles and is composed.
+- Go To Special (Go To's **Special…**, or Home > Find & Select > Go To Special): Constants and Formulas (each by Numbers /
+  Text / Logicals / Errors; a formula's type is its result's), Blanks, Current region, Last cell and Visible cells only.
+  More than one cell selected searches within it; one cell searches the used range. The matches become a multi-range
+  selection (adjacent cells joined into rectangles, the first match active); none shows "No cells were found." and keeps
+  the selection; more than 1000 rectangles is refused, never truncated. `await el.goToSpecial({ type, values? })` does the
+  same and resolves to the ranges (`no_cells`, `too_many_areas`, `bad_argument` reject).
 
 ### PowerPoint Slide Show (`<nitro-pptx>`) — #921
 

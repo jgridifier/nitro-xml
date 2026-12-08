@@ -1986,6 +1986,31 @@ fn split_sheet_address(address: &str) -> (Option<String>, &str) {
     }
 }
 
+impl XlsxState {
+    /// Select several ranges at once on the active sheet, the first range's top-left cell active.
+    pub(crate) fn apply_multi_selection(
+        &mut self,
+        ranges: Vec<nitro_xml_xlsx::model::CellRange>,
+    ) -> Result<String, String> {
+        self.selected_chart = None;
+        let active = ranges
+            .first()
+            .ok_or_else(|| "a selection needs at least one range".to_string())?
+            .start;
+        let sheet = self
+            .sheet_mut(self.active)
+            .ok_or_else(|| "no active sheet".to_string())?;
+        let selection = SheetSelection {
+            active,
+            anchor: active,
+            ranges,
+        };
+        let normalized = selection_ref(&selection);
+        sheet.view.selection = Some(selection);
+        Ok(normalized)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

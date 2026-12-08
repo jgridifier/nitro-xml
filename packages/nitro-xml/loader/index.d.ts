@@ -853,7 +853,20 @@ export class NitroXlsxElement extends ShellViewerElement {
    * (not a non-empty string), `no_document`.
    */
   goTo(target: string): Promise<NitroGoTo>;
+  /**
+   * Excel's Go To Special (#1126): select the cells of one kind on the active sheet as a multi-range selection, adjacent
+   * cells joined into rectangles, the first match (row-major) active. A selection of more than one cell is searched
+   * within itself; one cell means the sheet's used range. Resolves to the selected ranges as A1 strings. Rejects with a
+   * `NitroError` and leaves the selection alone: `no_cells` ("No cells were found."), `too_many_areas` (more than 1000
+   * rectangles; nothing is truncated), `bad_argument` (unknown type, unknown field, `values` on a type that takes none,
+   * a flag that is not a boolean, or every value type off), `no_document`.
+   */
+  goToSpecial(spec: NitroGoToSpecial): Promise<string[]>;
 }
+/** The argument of {@link NitroXlsxElement.goToSpecial}. `values` (all `true` when left out) narrows constants and formulas by value type; a formula's type is that of its result. */
+export type NitroGoToSpecial =
+  | { type: "constants" | "formulas"; values?: { numbers?: boolean; text?: boolean; logicals?: boolean; errors?: boolean } }
+  | { type: "blanks" | "currentRegion" | "lastCell" | "visibleCells" };
 /** One entry of {@link NitroXlsxElement.getNames}. `scope` is `"Workbook"` or the name of the sheet the name belongs to. */
 export interface NitroDefinedName {
   name: string;

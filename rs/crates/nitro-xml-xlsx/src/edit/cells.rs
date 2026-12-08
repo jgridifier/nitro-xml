@@ -47,6 +47,13 @@ fn find_cell_index(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<usize>
     sheet.find_cell_pos(row, col)
 }
 
+/// The style a cell shows: its own, else its row's or column's.
+pub fn cell_style_id(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<u32> {
+    get_cell(sheet, row, col)
+        .map(|c| c.style_id)
+        .unwrap_or_else(|| base_style_id(sheet, row, col))
+}
+
 pub(super) fn get_cell(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<&DumpCell> {
     find_cell_index(sheet, row, col).map(|i| &sheet.cells[i])
 }
@@ -398,7 +405,17 @@ pub(super) fn arg_u32(args: &Value, key: &str) -> Result<u32, EditError> {
 
 /// `applyStyle` arguments, all parsed and checked before anything changes: a number format Excel cannot use and
 /// a property value Excel cannot store (see `style_check`) never reach styles.xml.
-pub(super) fn parse_style_args(args: &Value) -> Result<(u32, CellRange, StylePatch), EditError> {
+pub(super) fn parse_style_args(
+    args: &Value,
+) -> Result<
+    (
+        u32,
+        CellRange,
+        StylePatch,
+        Option<super::border_spec::BorderSpec>,
+    ),
+    EditError,
+> {
     let sheet = arg_u32(args, "sheet")?;
     let range_str = args
         .get("range")
@@ -425,7 +442,11 @@ pub(super) fn parse_style_args(args: &Value) -> Result<(u32, CellRange, StylePat
             .map_err(|message| EditError::Other { message })?;
     }
     super::style_check::check_patch(&patch).map_err(|message| EditError::Other { message })?;
-    Ok((sheet, range, patch))
+    if let Some(p) = &patch.protection {
+        super::border_spec::check_protection(p)?;
+    }
+    let border = super::border_spec::BorderSpec::parse(args.get("border"))?;
+    Ok((sheet, range, patch, border))
 }
 
 /// Register `setCellInput`, `setCellValue`, and `applyStyle` runners.
@@ -509,8 +530,11 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("applyStyle", "applyStyle").with_runner(|host, args| {
             let h = host_mut(host)?;
-            let (sheet, range, patch) = parse_style_args(args)?;
+            let (sheet, range, patch, border) = parse_style_args(args)?;
             patch_range(h, sheet, &range, &patch)?;
+            if let Some(spec) = &border {
+                super::border_spec::apply_border_spec(h, sheet, &range, spec)?;
+            }
             Ok(ChangeSet::new(ChangeKind::Format, "applyStyle").with_sheet(sheet))
         }),
     );

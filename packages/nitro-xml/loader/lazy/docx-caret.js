@@ -12,7 +12,7 @@
  */
 import { announceCaret, NAV_KEYS } from "./sr-docx.js";
 import { linesNear } from "./docx-pages.js";
-import { copyText } from "./clipboard-copy.js";
+import { copyOrCut } from "./clipboard-copy.js";
 
 const STYLE =
   ".nxc{position:absolute;z-index:5;pointer-events:none;width:1.5px;margin-left:-.75px;background:var(--nx-caret,#000);" +
@@ -1006,15 +1006,13 @@ export function attach(el) {
     if (isCopy || isCut) {
       const text = selText();
       if (text) {
-        copyText(el, text);
-        el.dispatchEvent(new CustomEvent("nitro-copy", { detail: text, bubbles: true }));
-        if (isCut) {
+        await copyOrCut(el, text, isCut && (async () => {
           const sa = selArg();
           const dr = sa && (await origAction("docx-sel-delete", sa));
           anchor = null; anchorK = null; anchorRuns = null; el._nxSel = null;
           drawHighlights();
           if (dr && dr.k) { caretK = dr.k; setFromK(dr.k, false); }
-        }
+        }));
         return { c: text };
       }
     }

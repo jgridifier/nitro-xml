@@ -2,6 +2,7 @@
 // Fast main-thread xlsx selection overlay, header selection, edge auto-scroll,
 // size tip, and multi-range controller (#612). Lazy chunk: off eager brotli budget.
 import { EventKind as EK } from "../events.js";
+import { copyText } from "./clipboard-copy.js";
 import { applyChromePatch } from "./chrome-patch.js";
 import { announceSelection } from "./sr-xlsx.js";
 
@@ -1181,7 +1182,7 @@ export function attach(el) {
         ? parts.map((p) => p.split("\n")).reduce((acc, rows) => acc.map((line, i) => line + "\t" + (rows[i] ?? "")))
             .join("\n")
         : parts.join("\n");
-      navigator.clipboard && navigator.clipboard.writeText && navigator.clipboard.writeText(text);
+      void copyText(el, text); // copy only (a multi-range cut is refused above), so nothing is lost when it fails
       el.dispatchEvent(new CustomEvent("nitro-copy", { detail: text, bubbles: true }));
       updateNameBox();
       schedulePaint();

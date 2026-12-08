@@ -5,8 +5,8 @@
 
 /** Report `e` through the document's error path (the element's `error` / `nitro-error` and the error card). */
 export function reportTick(doc, e) {
-  if (!doc._worker || doc._tkErr) return;
-  doc._tkErr = 1;
+  if (!doc._worker || doc._tickErrorReported) return;
+  doc._tickErrorReported = 1;
   doc.onError?.(e);
 }
 
@@ -17,5 +17,5 @@ export function tickReported(doc) {
 
 /** A frame painted: a later failure is a new burst. */
 export function tickPainted(doc) {
-  doc._tkErr = 0;
+  doc._tickErrorReported = 0;
 }

@@ -19,7 +19,7 @@ const { ViewerElement } = await import("../element.js");
 const states = await import("../lazy/states.js");
 const viewStates = await import("../lazy/view/states.js");
 const { createExtensionSync } = await import("../lazy/ext-sync.js");
-const { copyText } = await import("../lazy/clipboard-copy.js");
+const { copyText, copyOrCut } = await import("../lazy/clipboard-copy.js");
 const { reportTick, tickPainted, tickReported } = await import("../lazy/tick-report.js");
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -65,15 +65,44 @@ describe("failed retry and failed open", () => {
 });
 
 describe("clipboard", () => {
+  const setClipboard = (cb) => Object.defineProperty(globalThis, "navigator", { value: { clipboard: cb }, configurable: true });
+  const host = () => { const got = []; return { got, el: { _emitError: (e) => got.push(e), dispatchEvent: (ev) => got.push(ev) } }; };
+
   it("a refused write is reported as clipboard_denied and does not throw", async () => {
     const cause = new Error("NotAllowedError");
-    Object.defineProperty(globalThis, "navigator", { value: { clipboard: { writeText: () => Promise.reject(cause) } }, configurable: true });
-    const got = [];
-    copyText({ _emitError: (e) => got.push(e) }, "hi");
-    await flush();
+    setClipboard({ writeText: () => Promise.reject(cause) });
+    const { got, el } = host();
+    assert.equal(await copyText(el, "hi"), false);
     assert.equal(got.length, 1);
     assert.equal(got[0].code, "clipboard_denied");
     assert.equal(got[0].cause, cause);
+  });
+
+  it("a missing clipboard API is reported once as clipboard_unavailable", async () => {
+    setClipboard(undefined);
+    const { got, el } = host();
+    assert.equal(await copyText(el, "hi"), false);
+    assert.deepEqual(got.map((e) => e.code), ["clipboard_unavailable"]);
+  });
+
+  it("Cut deletes only after the write succeeded; Copy fires nitro-copy either way", async () => {
+    // Catches: Cut deleting the selection when the clipboard write failed, leaving the text nowhere
+    let removed = 0;
+    const remove = async () => void removed++;
+    setClipboard({ writeText: () => Promise.reject(new Error("denied")) });
+    let h = host();
+    await copyOrCut(h.el, "t", remove);
+    assert.equal(removed, 0);
+    assert.deepEqual(h.got.map((e) => e.code || e.type), ["clipboard_denied", "nitro-copy"]);
+    setClipboard(undefined);
+    h = host();
+    await copyOrCut(h.el, "t", remove);
+    assert.equal(removed, 0);
+    setClipboard({ writeText: async () => {} });
+    h = host();
+    await copyOrCut(h.el, "t", remove);
+    assert.equal(removed, 1);
+    assert.deepEqual(h.got.map((e) => e.type), ["nitro-copy"]);
   });
 });
 

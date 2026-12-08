@@ -187,7 +187,9 @@ const CHECKS = [
 				const got = lines(await savedBorder(page, ref));
 				if (got !== 'left right top bottom') return `All Borders: saved ${ref} has lines "${got}", want all four`;
 			}
-			if (await savedBorder(page, 'E12') !== '' && lines(await savedBorder(page, 'E12'))) return 'All Borders leaked outside the selection (E12)';
+			// Like Excel, the cell across the selection's edge takes the shared edge (E12's left, one line) and nothing else.
+			if (lines(await savedBorder(page, 'E12')) !== 'left') return `All Borders: E12 (across the selection) has lines "${lines(await savedBorder(page, 'E12'))}", want only the shared left edge`;
+			if (lines(await savedBorder(page, 'F12'))) return 'All Borders leaked two cells outside the selection (F12)';
 			await ribbon(page, 'Undo').click();
 			await sleep(page, 300);
 			if (lines(await savedBorder(page, 'C13')) || lines(await savedBorder(page, 'B12'))) return 'one Undo should remove every border All Borders drew';

@@ -560,6 +560,12 @@ impl XlsxState {
                     col: sel.active.col,
                     range,
                     top_left: (0, 0),
+                    extra_ranges: sel
+                        .ranges
+                        .iter()
+                        .skip(1)
+                        .map(nitro_xml_xlsx::format_range)
+                        .collect(),
                 }
             }
             None => SelectionTarget::cell(sheet, 0, 0),
@@ -722,9 +728,27 @@ impl XlsxState {
                     None => self.sync_model_from_edit(),
                 }
             } else if id.starts_with("home.border") {
-                // Borders draw on every cell of the selection (the engine caps it like other formats).
-                let coords = coords_for_style_range(&target.range)
-                    .unwrap_or_else(|| vec![(target.row, target.col)]);
+                // Borders draw on every range of the selection and on the cells across its edge.
+                // A range past the style cap was applied to the active cell only.
+                let cell = format_address(&CellAddress {
+                    row: target.row,
+                    col: target.col,
+                });
+                let mut coords = Vec::new();
+                for range in std::iter::once(&target.range).chain(&target.extra_ranges) {
+                    let grown = nitro_xml_xlsx::edit::borders::grown_range(range);
+                    match grown.as_deref().and_then(coords_for_style_range) {
+                        Some(c) => coords.extend(c),
+                        None => {
+                            let own = nitro_xml_xlsx::edit::borders::grown_range(&cell);
+                            coords.extend(
+                                own.as_deref()
+                                    .and_then(coords_for_style_range)
+                                    .unwrap_or_default(),
+                            );
+                        }
+                    }
+                }
                 self.sync_cells_from_edit(target.sheet, &coords);
             } else {
                 // Bold / number-format etc. write every selected cell: sync the selected range, not

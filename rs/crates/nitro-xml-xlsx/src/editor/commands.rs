@@ -21,6 +21,9 @@ pub struct SelectionTarget {
     /// First visible `(row, col)` of the sheet's scroll position, read when the command runs.
     /// Freeze commands freeze relative to it, as Excel does.
     pub top_left: (u32, u32),
+    /// The rest of a multi-range selection (Ctrl+click), as A1 ranges after `range`. Only the
+    /// Borders presets read these; every other command acts on `range`.
+    pub extra_ranges: Vec<String>,
 }
 
 impl SelectionTarget {
@@ -32,6 +35,7 @@ impl SelectionTarget {
             col,
             range: format_address(&CellAddress { row, col }),
             top_left: (0, 0),
+            extra_ranges: Vec::new(),
         }
     }
 
@@ -123,6 +127,8 @@ pub const BORDER_COMMANDS: &[&str] = &[
     "home.border-left",
     "home.border-right",
     "home.border-bottom-double",
+    "home.border-thick-bottom",
+    "home.border-top-bottom",
     "home.border-none",
 ];
 
@@ -462,11 +468,14 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         } else {
             preset
         };
+        let ranges: Vec<String> = std::iter::once(style_range(target))
+            .chain(target.extra_ranges.iter().cloned())
+            .collect();
         return op(
             "applyBorders",
             json!({
                 "sheet": target.sheet,
-                "range": style_range(target),
+                "ranges": ranges,
                 "preset": preset,
             }),
             false,

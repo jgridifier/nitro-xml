@@ -85,6 +85,30 @@ pub const CHROME_COMMANDS: &[CommandMeta] = &[
     chrome_cmd!("home.border-all", "All Borders", None, true),
     chrome_cmd!("home.border-outside", "Outside Borders", None, true),
     chrome_cmd!("home.border-thick-box", "Thick Box Border", None, true),
+    chrome_cmd!(
+        "home.border-thick-outside",
+        "Thick Outside Borders",
+        None,
+        true
+    ),
+    chrome_cmd!(
+        "home.border-bottom-double",
+        "Bottom Double Border",
+        None,
+        true
+    ),
+    chrome_cmd!(
+        "home.border-thick-bottom",
+        "Thick Bottom Border",
+        None,
+        true
+    ),
+    chrome_cmd!(
+        "home.border-top-bottom",
+        "Top and Bottom Border",
+        None,
+        true
+    ),
     chrome_cmd!("home.borders-more", "More Borders...", None, true),
     chrome_cmd!("home.fill-color", "Fill Color", None, true),
     chrome_cmd!("home.font-color", "Font Color", None, true),
@@ -413,6 +437,10 @@ mod tests {
             "home.border-all",
             "home.border-outside",
             "home.border-thick-box",
+            "home.border-thick-outside",
+            "home.border-bottom-double",
+            "home.border-thick-bottom",
+            "home.border-top-bottom",
             "home.fill-color",
             "home.font-color",
             "home.font-settings",

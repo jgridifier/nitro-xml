@@ -427,8 +427,8 @@ mod tests {
         hist.push(step("b", 1, 2));
         let saved = hist.position();
         assert_ne!(saved, opened);
-        hist.undo(&mut host);
-        hist.redo(&mut host);
+        hist.undo(&mut host).expect("undo");
+        hist.redo(&mut host).expect("redo");
         assert_eq!(hist.position(), saved);
         hist.push(step("c", 2, 3));
         hist.merge_last_into_previous();
@@ -445,8 +445,8 @@ mod tests {
             at,
             "a setting saved outside the undo stack is a change"
         );
-        hist.undo(&mut host);
-        hist.redo(&mut host);
+        hist.undo(&mut host).expect("undo");
+        hist.redo(&mut host).expect("redo");
         assert_ne!(
             hist.stamp(),
             at,
@@ -457,7 +457,7 @@ mod tests {
         let opened = small.position();
         small.push(step("a", 0, 1));
         small.push(step("b", 1, 2));
-        small.undo(&mut host);
+        small.undo(&mut host).expect("undo");
         assert_ne!(
             small.position(),
             opened,

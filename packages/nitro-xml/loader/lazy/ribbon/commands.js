@@ -81,6 +81,38 @@ const ARRANGE_MENU = [
   it("home.duplicate", "duplicate", "Duplicate", "Duplicate shape"),
   it("home.delete", "trash", "Delete", "Delete shape"),
 ];
+/**
+ * A colour split button (PowerPoint's Font Color, Shape Fill, Shape Outline): the face applies the last-used colour, the
+ * arrow opens the picker (color-menu.js). Both carry the command, so both follow its enabled state. `pick` names the
+ * picker; `sub` are the picker's Weight and Dashes entries, each `c=<value>`.
+ */
+const colorSplit = (c, i, l, pick, extra, sub) => [
+  it(c, i, l, l, { pick, sp: "main", ...extra }),
+  { c, i: "chevDown", l: `${l} options`, t: `${l} options`, pick, sp: "arrow", tid: `${c}-options`, ...(sub ? { m: sub } : {}) },
+];
+/** Shape Outline > Weight: PowerPoint's list, in points. */
+const OUTLINE_WEIGHTS = [
+  ["0.25", "\u00bc pt"],
+  ["0.5", "\u00bd pt"],
+  ["0.75", "\u00be pt"],
+  ["1", "1 pt"],
+  ["1.5", "1\u00bd pt"],
+  ["2.25", "2\u00bc pt"],
+  ["3", "3 pt"],
+  ["4.5", "4\u00bd pt"],
+  ["6", "6 pt"],
+].map(([v, l]) => it(`home.shape-outline=weight:${v}`, "outline", l, `Weight ${l}`, { grp: "weight" }));
+/** Shape Outline > Dashes: the preset dashes the renderer draws. `dash` keeps the old Dashed Outline test id. */
+const OUTLINE_DASHES = [
+  ["solid", "Solid"],
+  ["sysDot", "Dot"],
+  ["sysDash", "Short Dash"],
+  ["dash", "Dash"],
+  ["dashDot", "Dash Dot"],
+  ["lgDash", "Long Dash"],
+  ["lgDashDot", "Long Dash Dot"],
+  ["lgDashDotDot", "Long Dash Dot Dot"],
+].map(([v, l]) => it(`home.shape-dash=${v}`, "borderDash", l, `Dashes: ${l}`, { grp: "dash", dash: v, ...(v === "dash" ? { tid: "home.shape-dash" } : {}) }));
 const pptxDrawing = {
   g: "Drawing",
   big: [
@@ -88,18 +120,8 @@ const pptxDrawing = {
     { ...menu("arrange", "Arrange", ARRANGE_MENU, "Arrange"), tid: "arrange" },
   ],
   rows: [
-    [it("home.shape-fill", "fill", "Shape Fill", "Shape Fill", { lbl: 1 })],
-    [
-      // One dropdown: the entries are the outline itself and the dashed variant.
-      {
-        ...menu("outline", "Shape Outline", [
-          it("home.shape-outline", "outline", "Shape Outline", "Shape Outline"),
-          it("home.shape-dash", "borderDash", "Dashed Outline", "Dashed shape outline"),
-        ], "Shape Outline"),
-        lbl: 1,
-        tid: "outline",
-      },
-    ],
+    colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }),
+    colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES]),
   ],
 };
 const wordStyles = {
@@ -232,7 +254,7 @@ const pptxFont = {
       it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }),
       it("home.subscript", "subscript", "Subscript"),
       it("home.superscript", "superscript", "Superscript"),
-      it("home.font-color", "color", "Font color", "Set the font color"),
+      ...colorSplit("home.font-color", "color", "Font Color", "font"),
       // PowerPoint keeps these in the Font dialog; there is no "Effects" menu, so this one is named for what it holds.
       {
         ...menu("smallCaps", "More font options", [

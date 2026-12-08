@@ -27,7 +27,9 @@ use crate::slide::{
 use crate::table_style::{parse_table_style_list, TableStyleMap};
 use crate::theme::{default_scheme_color_map, is_presentation_theme_path, parse_theme_part, Theme};
 use nitro_xml_opc::chart::parse_chart_space_xml;
-use nitro_xml_opc::drawingml::{parse_theme_color_map, ThemeColorMap, ThemeFormatScheme};
+use nitro_xml_opc::drawingml::{
+    parse_theme_color_map, theme_color_slot_for, ThemeColorMap, ThemeFormatScheme,
+};
 use nitro_xml_render::chart::chart_blip_rel_ids;
 
 use crate::edit::shapes::TextSegmentSnap;
@@ -532,6 +534,30 @@ impl<'a> Presentation<'a> {
 
     pub fn slide_count(&self) -> usize {
         self.slide_paths.len()
+    }
+
+    /// The ten theme colours of PowerPoint's colour grid, left to right: Background 1, Text 1, Background 2, Text 2,
+    /// Accent 1 to 6, as `RRGGBB`. Resolved through the slide's master colour map, as painting resolves `bg1` and
+    /// `tx1` (a dark theme maps Background 1 to its dark slot). `None` while the slide is not parsed.
+    pub fn picker_theme_colors(&self, slide_index: usize) -> Option<Vec<String>> {
+        let slide = self.slide_if_loaded(slide_index)?;
+        let map = self.master_color_map(slide.master_path.as_deref());
+        let colors = self.theme_colors_owned();
+        Some(
+            [
+                "bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5",
+                "accent6",
+            ]
+            .iter()
+            .map(|name| {
+                theme_color_slot_for(name, &map)
+                    .and_then(|slot| colors.get(slot.as_str()))
+                    .or_else(|| colors.get(*name))
+                    .map(|hex| hex.trim_start_matches('#').to_ascii_uppercase())
+                    .unwrap_or_default()
+            })
+            .collect(),
+        )
     }
 
     /// Slide canvas size in CSS pixels (96 DPI), matching upstream `canvasSize`.

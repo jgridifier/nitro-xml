@@ -8,6 +8,7 @@ use nitro_xml_opc::edit::{
 };
 use serde_json::{json, Value};
 
+use crate::edit::color;
 use crate::edit::host::{GeometryPatch, PptxHost};
 use crate::editor::align::{self, AlignOp};
 
@@ -567,7 +568,16 @@ impl PptxCommandSurface {
                     // toolbar's button, which has no box to type in.
                     patch["fontSize"] = json!(size_arg_px(args)?.unwrap_or(32.0));
                 } else {
-                    patch["color"] = json!("C00000");
+                    // A chosen colour (the ribbon's picker); the argument-less form is the embedded toolbar's
+                    // button, which has no picker, and keeps its fixed red.
+                    patch["color"] = match color::parse(id, args, color::FONT_COLOR)? {
+                        None => json!("C00000"),
+                        Some(color::ColorArgs {
+                            paint: Some(color::Paint::Color(c)),
+                            ..
+                        }) => json!(c),
+                        Some(_) => return Err(no_color(id)),
+                    };
                 }
                 self.run_shape_op("setShapeTextStyle", &patch, session)
             }
@@ -676,6 +686,20 @@ impl PptxCommandSurface {
                     message: "home.shape-fill needs a selected shape".into(),
                 })?;
                 let slide = selection.slide_index;
+                if let Some(chosen) = color::parse(id, args, color::SHAPE_FILL)? {
+                    let (mode, color) = match chosen.paint {
+                        Some(color::Paint::None) => ("none", "transparent".to_owned()),
+                        Some(color::Paint::Color(c)) => ("solid", c),
+                        None => return Err(no_color(id)),
+                    };
+                    let patch = json!({
+                        "slideIndex": slide,
+                        "elementId": element_id,
+                        "fillMode": mode,
+                        "fillColor": color,
+                    });
+                    return self.run_shape_op("setShapeFill", &patch, session);
+                }
                 let already = session
                     .host
                     .slide(slide)
@@ -701,6 +725,21 @@ impl PptxCommandSurface {
                     message: "home.shape-outline needs a selected shape".into(),
                 })?;
                 let slide = selection.slide_index;
+                if let Some(chosen) = color::parse(id, args, color::SHAPE_OUTLINE)? {
+                    let mut patch = json!({ "slideIndex": slide, "elementId": element_id });
+                    match chosen.paint {
+                        Some(color::Paint::None) => patch["strokeColor"] = json!(color::NO_LINE),
+                        Some(color::Paint::Color(c)) => patch["strokeColor"] = json!(c),
+                        None => {}
+                    }
+                    if let Some(px) = chosen.weight_px {
+                        patch["strokeWidth"] = json!(px);
+                    }
+                    if let Some(dash) = chosen.dash {
+                        patch["strokeDash"] = json!(dash);
+                    }
+                    return self.run_shape_op("setShapeLine", &patch, session);
+                }
                 let already = session
                     .host
                     .slide(slide)
@@ -709,7 +748,7 @@ impl PptxCommandSurface {
                     .is_some_and(|e| {
                         same_hex(e.stroke_color.as_deref(), SHAPE_OUTLINE)
                             && e.stroke_width == Some(SHAPE_OUTLINE_PX)
-                            && e.stroke_dash.is_none()
+                            && e.stroke_dash.as_deref().is_none_or(|d| d == "solid")
                     });
                 if already {
                     return Ok(());
@@ -719,7 +758,7 @@ impl PptxCommandSurface {
                     "elementId": element_id,
                     "strokeColor": SHAPE_OUTLINE,
                     "strokeWidth": SHAPE_OUTLINE_PX,
-                    "strokeDash": Value::Null,
+                    "strokeDash": "solid",
                 });
                 self.run_shape_op("setShapeLine", &patch, session)
             }
@@ -728,6 +767,17 @@ impl PptxCommandSurface {
                     message: "home.shape-dash needs a selected shape".into(),
                 })?;
                 let slide = selection.slide_index;
+                if let Some(chosen) = color::parse(id, args, color::SHAPE_DASH)? {
+                    let dash = chosen.dash.ok_or_else(|| EditError::Other {
+                        message: format!("{id}: dash is required"),
+                    })?;
+                    let patch = json!({
+                        "slideIndex": slide,
+                        "elementId": element_id,
+                        "strokeDash": dash,
+                    });
+                    return self.run_shape_op("setShapeLine", &patch, session);
+                }
                 let already = session
                     .host
                     .slide(slide)
@@ -743,7 +793,7 @@ impl PptxCommandSurface {
                     "elementId": element_id,
                     "strokeColor": SHAPE_OUTLINE,
                     "strokeWidth": SHAPE_OUTLINE_PX,
-                    "strokeDash": if already { Value::Null } else { json!("dash") },
+                    "strokeDash": if already { json!("solid") } else { json!("dash") },
                 });
                 self.run_shape_op("setShapeLine", &patch, session)
             }
@@ -1205,6 +1255,12 @@ impl PptxCommandSurface {
                 registry.run(id, host.as_any(), args).map(|_| ())
             })
             .map(|_| ())
+    }
+}
+
+fn no_color(id: &str) -> EditError {
+    EditError::Other {
+        message: format!("{id}: no colour was given"),
     }
 }
 

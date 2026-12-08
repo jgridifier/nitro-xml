@@ -888,6 +888,56 @@ mod tests {
     }
 
     #[test]
+    fn catches_colour_picker_choice_lost_between_the_id_string_and_the_strip() {
+        // Catches: `home.shape-fill=scheme:accent1:60000:40000` and the outline forms not reaching the engine as
+        // arguments (the fixed stub colours saved instead), a refused value changing the deck, or the strip not
+        // carrying the deck's theme colours for the grid.
+        let mut pptx = open_editable(PPTX, "slides.pptx");
+        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        assert!(
+            strip.contains("data-ptheme=\"FFFFFF,000000,EEECE1,1F497D,4F81BD,C0504D,9BBB59,8064A2,4BACC6,F79646\""),
+            "{strip}"
+        );
+        pptx.shell_action("cmd", "home.shape-fill=scheme:accent1:60000:40000")
+            .expect("fill");
+        pptx.shell_action("cmd", "home.shape-outline=weight:3")
+            .expect("weight");
+        pptx.shell_action("cmd", "home.shape-outline=none")
+            .expect("no outline");
+        pptx.shell_action("cmd", "home.shape-dash=lgDash")
+            .expect("dash");
+        pptx.shell_action("cmd", "home.font-color=#00B050")
+            .expect("font colour");
+        let saved = pptx.save_document().expect("save");
+        let mut pkg = nitro_xml::opc::opc::Package::open(&saved).expect("reopen");
+        let xml = pkg.text("ppt/slides/slide1.xml").unwrap().unwrap();
+        assert!(
+            xml.contains(r#"<a:schemeClr val="accent1"><a:lumMod val="60000"/><a:lumOff val="40000"/></a:schemeClr>"#),
+            "{xml}"
+        );
+        assert!(
+            xml.contains(r#"<a:ln w="38100"><a:noFill/><a:prstDash val="lgDash"/></a:ln>"#),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<a:srgbClr val="00B050"/>"#), "{xml}");
+        for bad in [
+            "home.shape-fill=12345",
+            "home.shape-fill=scheme:accent1:lots",
+            "home.shape-fill=scheme:accent1:1:2:3",
+            "home.shape-outline=weight:abc",
+            "home.shape-outline=weight:-1",
+            "home.shape-dash=sparkle",
+            "home.font-color=none",
+        ] {
+            assert!(
+                pptx.pptx.as_mut().unwrap().dispatch_chrome(bad).is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(pptx.save_document().expect("unchanged"), saved);
+    }
+
+    #[test]
     fn catches_indent_spacing_script_font_and_word_bullets_missing_after_reopen_or_undo() {
         // Catches: indent, line spacing, subscript/superscript, or font name never reaching the saved package, or undo failing to restore it. Word bullets too.
         let mut pptx = open_editable(PPTX, "slides.pptx");

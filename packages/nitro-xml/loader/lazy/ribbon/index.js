@@ -20,6 +20,7 @@ import { attachThumbMenu } from "./thumb-menu.js";
 import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachFontBoxes } from "./font-box.js";
+import { attachColorPickers } from "./color-menu.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { cmdReader, ready } from "../cmd-state.js";
 import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
@@ -89,10 +90,15 @@ export function mountOffice(o) {
   const tabButton = (n, first) =>
     `<button type="button" role="tab" id="ox-t-${n.replace(/\s+/g, "-")}" aria-controls="ox-p" aria-selected="${first}" tabindex="${first ? 0 : -1}" data-t="${n}"${CONTEXT_TABS[n] ? ` data-ctx="${CONTEXT_TABS[n]}"` : ""}>${n}</button>`;
   const btn = (x, size) =>
-    `<button type="button" class="rb ${size}${x.m ? " dd" : ""}${x.wide ? " wide" : ""}${x.cls ? " " + x.cls : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}${x.lbl ? " lbl" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${size === "lg" || x.wide || x.gal || x.m || x.cb || x.lbl ? `<span>${esc(x.l)}</span>` : ""}${x.m ? svg("chevDown") : ""}</button>`;
+    `<button type="button" class="rb ${size}${x.m || x.sp === "arrow" ? " dd" : ""}${x.wide ? " wide" : ""}${x.cls ? " " + x.cls : ""}${x.cb ? " cb" : ""}${x.gal ? " gal g-" + x.gal : ""}${x.lbl ? " lbl" : ""}" tabindex="-1" aria-label="${lbl(x)}" title="${esc(x.t || x.l)}" data-testid="${esc(testId(x))}" data-k="${x.k}"${x.sp ? ` data-sp="${x.sp}" data-pick="${x.pick}"` : ""}${x.p ? ' aria-pressed="false"' : ""}${x.cb ? ' role="checkbox" aria-checked="true"' : ""}${x.m || x.sp === "arrow" ? ' aria-haspopup="menu" aria-expanded="false"' : ""}>${x.cb ? '<i class="cbx" aria-hidden="true"></i>' : x.gal ? "" : svg(x.i)}${x.sp === "main" ? '<i class="cpsw" aria-hidden="true"></i>' : ""}${(size === "lg" || x.wide || x.gal || x.m || x.cb || x.lbl) && x.sp !== "arrow" ? `<span>${esc(x.l)}</span>` : ""}${x.m && x.sp !== "arrow" ? svg("chevDown") : ""}</button>`;
   // PowerPoint's font name / size: a typed value and a list, both bound to one command (font-box.js).
   const boxHtml = (x) =>
     `<span class="fb ${x.box}"><input type="text" class="rb fbi" role="combobox" aria-haspopup="menu" aria-expanded="false" aria-autocomplete="none" autocomplete="off" spellcheck="false" tabindex="-1" data-box="${x.box}" aria-label="${lbl(x)}" title="${esc(x.t)}" data-testid="${esc(testId(x))}" data-k="${x.k}" /><button type="button" class="rb sm dd fba" tabindex="-1" aria-label="${esc(x.lt)}" title="${esc(x.lt)}" aria-haspopup="menu" aria-expanded="false" data-testid="${esc(testId(x))}-options" data-k="${x.k}">${svg("chevDown")}</button></span>`;
+  // A colour split button is two controls drawn as one (color-menu.js): the face and its arrow.
+  const rowHtml = (r) =>
+    r
+      .map((x, i) => (x.box ? boxHtml(x) : x.sp === "arrow" ? "" : x.sp === "main" ? `<span class="cps">${btn(x, "sm")}${btn(r[i + 1], "sm")}</span>` : btn(x, "sm")))
+      .join("");
   const panel = (name) =>
     tabsSpec[name]
       .map(
@@ -101,7 +107,7 @@ export function mountOffice(o) {
             .map((x, i, all) =>
               x.r ? `<span class="rd" data-r="${x.r}" role="status"></span>` : x.cls === "split-arrow" ? "" : all[i + 1]?.cls === "split-arrow" ? `<div class="spl">${btn(x, "lg split-main")}${btn(all[i + 1], "lg split-arrow")}</div>` : btn(x, "lg"),
             )
-            .join("")}${g.rows.length ? `<div class="col2">${g.rows.map((r) => `<div class="r1">${r.map((x) => (x.box ? boxHtml(x) : btn(x, "sm"))).join("")}</div>`).join("")}</div>` : ""}</div><div class="gl" aria-hidden="true">${esc(g.g)}</div></div>`,
+            .join("")}${g.rows.length ? `<div class="col2">${g.rows.map((r) => `<div class="r1">${rowHtml(r)}</div>`).join("")}</div>` : ""}</div><div class="gl" aria-hidden="true">${esc(g.g)}</div></div>`,
       )
       .join("");
   const links = (o.links || []).map(([h, t]) => `<a href="${esc(h)}">${esc(t)}</a>`).join("");
@@ -245,6 +251,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const fontBoxes =
     o.format === "pptx" && edit && full
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      : null;
+  const pickers =
+    o.format === "pptx" && edit && full
+      ? attachColorPickers({ root, act, ch: () => o.el._ch, byKey, testId, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
   let pz = null;
@@ -417,6 +427,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       r.hidden = !r.textContent;
     }
     fontBoxes && fontBoxes.sync();
+    pickers && pickers.sync();
     for (const g of $$(".rg")) g.hidden = !g.querySelector(".rb:not([hidden]), .rd:not([hidden])");
     if (notesBtn) {
       notesBtn.disabled = !tb.length;
@@ -609,6 +620,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
+      if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.rs) return void stepReview(it.rs);
       if (it.rp || it.rc) return void toggleReviewPane();
@@ -682,6 +694,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       b && b.setAttribute("aria-expanded", "false");
       return void (focus && b && b.focus());
     }
+    pickers && pickers.close();
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
     const afOn = xg?.dataset.af === "1";
     const afFiltered = xg?.dataset.afFiltered === "1";
@@ -847,6 +860,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   }
   function selectTab(name, focus) {
     dropdown(false);
+    pickers && pickers.close();
     for (const t of $$("[role=tab][data-t]")) {
       const on = t.dataset.t === name;
       t.setAttribute("aria-selected", String(on));
@@ -1527,6 +1541,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       notes && notes.destroy();
       pz && pz.destroy();
       fontBoxes && fontBoxes.destroy();
+      pickers && pickers.destroy();
       removeEventListener("beforeunload", warn);
       o.el._dirtyFrame = null;
       document.removeEventListener("keydown", onRibbonEscape, true);

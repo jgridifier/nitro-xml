@@ -118,11 +118,6 @@ fn paint_drawings_body<I: StringIntern>(
     let img_tag = intern.intern("img");
     buf.create_element(DRAWINGS_ID, div, PLANE_ID);
     set_attr(buf, intern, DRAWINGS_ID, "class", "xg-drawings");
-    let theme_colors = theme_colors(workbook);
-    let theme_fonts = ChartThemeFonts {
-        major: Some(workbook.theme.major_font.clone()),
-        minor: Some(workbook.theme.minor_font.clone()),
-    };
 
     for (index, drawing) in sheet.drawings.iter().enumerate() {
         let box_ = anchor_to_pixel_box(drawing.anchor(), metrics);
@@ -184,34 +179,19 @@ fn paint_drawings_body<I: StringIntern>(
                 set_attr(buf, intern, id, "role", "img");
                 let aria = name.clone().unwrap_or_else(|| "Chart".into());
                 set_attr(buf, intern, id, "aria-label", &aria);
-                let parsed = parse_chart_space_xml(chart_xml);
-                nitro_xml_render::chart::note_undrawn_plot(part_name, &parsed.chart_space);
-                let width = box_.w.max(1) as u32;
-                let height = box_.h.max(1) as u32;
-                // Probe via shared MeasureBatch cache (cell painters also use this batch; do not
-                // consume sequential widths which mix cell and chart requests).
-                let svg = {
-                    let mut intern_fn = |s: &str| intern.intern(s);
-                    render_chart_space_svg_probing(
-                        &parsed.chart_space,
-                        &RenderChartSpaceOptions {
-                            width,
-                            height,
-                            svg: ChartSvgOptions {
-                                theme_colors: theme_colors.clone(),
-                                theme_fonts: theme_fonts.clone(),
-                                picture_id_prefix: format!("xg-chart-{index}"),
-                                use_space_style: true,
-                                axis_font_size_pt: *axis_font_size_pt,
-                                legend_font_size_pt: *legend_font_size_pt,
-                                title_font_size_pt: *title_font_size_pt,
-                                ..Default::default()
-                            },
-                        },
-                        measures,
-                        &mut intern_fn,
-                    )
-                };
+                let svg = chart_svg(
+                    intern,
+                    measures,
+                    workbook,
+                    index,
+                    (part_name, chart_xml),
+                    (box_.w, box_.h),
+                    (
+                        *axis_font_size_pt,
+                        *legend_font_size_pt,
+                        *title_font_size_pt,
+                    ),
+                );
                 buf.set_inner_markup(id, intern.intern(&svg));
                 if selected {
                     // Resize grip (bottom-right); the box is moved by dragging its body.
@@ -229,4 +209,49 @@ fn paint_drawings_body<I: StringIntern>(
             }
         }
     }
+}
+
+/// The chart's SVG at `size` px: the one chart painter, shared by sheet charts and chart sheets.
+/// `fonts` is the axis, legend and title size (pt) from the chart's style part. The chart part name
+/// names the chart in the notice for plot groups the painter leaves out (#1109).
+pub(crate) fn chart_svg<I: StringIntern>(
+    intern: &mut I,
+    measures: &mut MeasureBatch,
+    workbook: &WorkbookSlice,
+    index: usize,
+    (part_name, chart_xml): (&str, &str),
+    size: (i32, i32),
+    fonts: (Option<f64>, Option<f64>, Option<f64>),
+) -> String {
+    let theme_colors = theme_colors(workbook);
+    let theme_fonts = ChartThemeFonts {
+        major: Some(workbook.theme.major_font.clone()),
+        minor: Some(workbook.theme.minor_font.clone()),
+    };
+    let parsed = parse_chart_space_xml(chart_xml);
+    nitro_xml_render::chart::note_undrawn_plot(part_name, &parsed.chart_space);
+    let width = size.0.max(1) as u32;
+    let height = size.1.max(1) as u32;
+    // Probe via shared MeasureBatch cache (cell painters also use this batch; do not
+    // consume sequential widths which mix cell and chart requests).
+    let mut intern_fn = |s: &str| intern.intern(s);
+    render_chart_space_svg_probing(
+        &parsed.chart_space,
+        &RenderChartSpaceOptions {
+            width,
+            height,
+            svg: ChartSvgOptions {
+                theme_colors,
+                theme_fonts,
+                picture_id_prefix: format!("xg-chart-{index}"),
+                use_space_style: true,
+                axis_font_size_pt: fonts.0,
+                legend_font_size_pt: fonts.1,
+                title_font_size_pt: fonts.2,
+                ..Default::default()
+            },
+        },
+        measures,
+        &mut intern_fn,
+    )
 }

@@ -379,6 +379,7 @@ impl EditorSession {
     /// Format Painter: snapshot the formatting under the selection. A refused copy leaves the
     /// previous snapshot alone.
     fn copy_format(&mut self, target: &SelectionTarget) -> Result<(), EditError> {
+        self.refuse_chart_sheet(target.sheet)?;
         let range = target_range(target)?;
         self.format_clip = Some(painter::capture(&self.session.host, target.sheet, &range)?);
         Ok(())
@@ -481,6 +482,7 @@ impl EditorSession {
         target: &SelectionTarget,
         seed: Option<String>,
     ) -> Result<(), EditError> {
+        self.refuse_chart_sheet(target.sheet)?;
         // A PivotTable cell cannot be changed: refuse before an editor opens, so nothing is typed into it.
         crate::edit::cells::refuse_in_pivot(
             &self.session.host,
@@ -575,6 +577,21 @@ impl EditorSession {
         Ok(())
     }
 
+    /// A chart sheet has no cells: an edit aimed at its (invisible) grid is refused, not applied.
+    /// Sheet-level commands name the sheet by `index` or `from`, not `sheet`, and still run.
+    fn refuse_chart_sheet(&self, sheet: u32) -> Result<(), EditError> {
+        match self.session.host.sheet(sheet) {
+            Ok(s) if s.is_chart_sheet() => Err(EditError::refused(
+                "chart_sheet_no_cells",
+                format!(
+                    "{} is a chart sheet: it has no cells to change. Switch to a worksheet to edit cells.",
+                    s.name
+                ),
+            )),
+            _ => Ok(()),
+        }
+    }
+
     fn apply_op(
         &mut self,
         id: &str,
@@ -582,6 +599,9 @@ impl EditorSession {
         label: &str,
         structure: bool,
     ) -> Result<(), EditError> {
+        if let Some(sheet) = args.get("sheet").and_then(Value::as_u64) {
+            self.refuse_chart_sheet(sheet as u32)?;
+        }
         // `replaceCells` names the cells to snapshot: refuse a malformed list before anything is scoped or run.
         let (kind, scopes) = if id == "replaceCells" {
             (

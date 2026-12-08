@@ -3,6 +3,7 @@
 
 mod autofilter;
 mod cells;
+mod chart_refs;
 mod chart_sheet;
 mod cond_format;
 mod drawings;
@@ -18,6 +19,7 @@ mod selection;
 mod selection_ops;
 mod viewport;
 
+pub use chart_refs::chart_ref_sheets;
 pub use geometry::{
     clamped_hit, col_at_x, header_sizes, hit, row_at_y, scroll_to_reveal, Hit, HitArea, HitInput,
 };
@@ -109,7 +111,15 @@ pub fn paint_grid_frame<I: StringIntern>(
         },
     );
     if sheet.is_chart_sheet() {
-        return chart_sheet::paint(buf, intern, measures, workbook, sheet, viewport);
+        return chart_sheet::paint(
+            buf,
+            intern,
+            measures,
+            workbook,
+            sheet,
+            AllSheetsRef::Sparse(all_sheets),
+            viewport,
+        );
     }
     buf.begin();
     // First-frame cells_1k cmdbuf is ~100 KiB; reserve avoids repeated reallocs
@@ -137,6 +147,8 @@ pub fn paint_grid_frame<I: StringIntern>(
         measures,
         workbook,
         sheet,
+        sheet_index,
+        AllSheetsRef::Sparse(all_sheets),
         &metrics,
         hints.selected_chart.as_deref(),
     );
@@ -165,7 +177,15 @@ pub fn paint_grid_frame_host<I: StringIntern>(
         .get(sheet_index)
         .expect("paint_grid_frame_host: sheet index");
     if sheet.is_chart_sheet() {
-        return chart_sheet::paint(buf, intern, measures, workbook, sheet, viewport);
+        return chart_sheet::paint(
+            buf,
+            intern,
+            measures,
+            workbook,
+            sheet,
+            AllSheetsRef::Dense(all_sheets),
+            viewport,
+        );
     }
     let metrics = create_grid_metrics(
         sheet,
@@ -198,6 +218,8 @@ pub fn paint_grid_frame_host<I: StringIntern>(
         measures,
         workbook,
         sheet,
+        sheet_index,
+        AllSheetsRef::Dense(all_sheets),
         &metrics,
         hints.selected_chart.as_deref(),
     );

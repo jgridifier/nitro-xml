@@ -171,3 +171,92 @@ fn xlsx_trendline_chart_names_the_trendline_and_plain_chart_has_none() {
         "xl/charts/chart1.xml|Chart xl/charts/chart1.xml: trendline is not drawn."
     );
 }
+
+/// The openpyxl workbook opened on its "Table" sheet (the one that carries the three charts).
+fn openpyxl_on_table_sheet() -> Vec<u8> {
+    let bytes = fixture("fixtures/upstream/xlsx/2f38830758e8_openpyxl-features.xlsx");
+    let book = String::from_utf8(read_part(&bytes, "xl/workbook.xml")).expect("utf8");
+    let book = book.replace("activeTab=\"0\"", "activeTab=\"1\"");
+    swap_part(&bytes, "xl/workbook.xml", book.as_bytes())
+}
+
+#[test]
+fn xlsx_chart_without_cache_names_a_reference_it_cannot_read() {
+    // Catches: a cache-less chart reference to a missing sheet leaving an empty plot with no notice,
+    // or a resolvable reference raising one.
+    let bytes = openpyxl_on_table_sheet();
+    let ok = chart_notices_containing(bytes.clone(), "x.xlsx", "reference");
+    assert!(ok.is_empty(), "{ok:?}");
+    let chart = String::from_utf8(read_part(&bytes, "xl/charts/chart1.xml")).expect("utf8");
+    let broken = swap_part(
+        &bytes,
+        "xl/charts/chart1.xml",
+        chart
+            .replace("'Table'!$B$2:$B$4", "Gone!$B$2:$B$4")
+            .as_bytes(),
+    );
+    let notices = chart_notices_containing(broken, "x.xlsx", "reference");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].starts_with("xl/charts/chart1.xml|Chart xl/charts/chart1.xml: values reference Gone!$B$2:$B$4 is not drawn: there is no sheet named"),
+        "{notices:?}"
+    );
+}
+
+thread_local! {
+    static LOADED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn failing_loader(
+    _: &[u8],
+    _: &nitro_xml_xlsx::model::WorkbookSlice,
+    index: usize,
+) -> Result<nitro_xml_xlsx::model::ActiveWorksheet, String> {
+    LOADED.with(|l| l.borrow_mut().push(index));
+    Err(format!("sheet part {index} is unreadable"))
+}
+
+/// The openpyxl workbook as a non-lazy viewer state on its "Table" sheet; "Features" is not loaded.
+fn table_state(bytes: &[u8]) -> crate::xlsx::XlsxState {
+    let (mut state, _) = crate::xlsx::XlsxState::open(bytes.to_vec().into()).expect("open");
+    state.drop_lazy_view();
+    state.active = 1;
+    for i in 0..2 {
+        if state.sheets[i].is_none() {
+            state.sheets[i] =
+                Some(nitro_xml_xlsx::parse_worksheet_at(bytes, &state.workbook, i).expect("sheet"));
+        }
+    }
+    state.sheets[0] = None;
+    state
+}
+
+#[test]
+fn xlsx_chart_data_load_failure_is_an_error_and_unrelated_sheets_stay_unparsed() {
+    // Catches: a failed load of a chart's referenced sheet being dropped (blanking the grid, or no
+    // notice), and a chart pulling in sheets its references do not name.
+    let bytes = fixture("fixtures/upstream/xlsx/2f38830758e8_openpyxl-features.xlsx");
+    LOADED.with(|l| l.borrow_mut().clear());
+    // Every chart reads "Table", already loaded: "Features" is never asked for.
+    let mut state = table_state(&bytes);
+    state
+        .ensure_chart_cells_with(&bytes, failing_loader)
+        .expect("nothing to load");
+    assert!(LOADED.with(|l| l.borrow().is_empty()));
+    assert!(state.sheets[0].is_none());
+    // One chart now reads "Features": it is asked for, and the failure comes back with its text.
+    let chart = String::from_utf8(read_part(&bytes, "xl/charts/chart1.xml")).expect("utf8");
+    let moved = swap_part(
+        &bytes,
+        "xl/charts/chart1.xml",
+        chart
+            .replace("'Table'!$B$2:$B$4", "Features!$B$2:$B$4")
+            .as_bytes(),
+    );
+    let mut state = table_state(&moved);
+    let err = state
+        .ensure_chart_cells_with(&moved, failing_loader)
+        .expect_err("load fails");
+    assert_eq!(LOADED.with(|l| l.borrow().clone()), vec![0]);
+    assert!(err.contains("sheet part 0 is unreadable"), "{err}");
+}

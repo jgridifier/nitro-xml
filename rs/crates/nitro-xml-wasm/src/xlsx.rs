@@ -409,6 +409,59 @@ impl XlsxState {
         Ok(())
     }
 
+    /// A chart whose series have `c:f` references and no cached values is drawn from the cells it
+    /// names. Load the sheets those references point at (through defined names too) and no others.
+    /// In lazy mode only the first-view window of the active sheet is held and there is no per-sheet
+    /// full load, so that case falls back to the full parse search uses (`materialise_full`).
+    /// Charts with caches never trigger either.
+    fn ensure_chart_cells(&mut self, bytes: &[u8]) -> Result<(), String> {
+        self.ensure_chart_cells_with(bytes, parse_worksheet_at)
+    }
+
+    /// [`Self::ensure_chart_cells`] with the one-sheet loader passed in (a test fails or records it).
+    pub(crate) fn ensure_chart_cells_with(
+        &mut self,
+        bytes: &[u8],
+        load: fn(&[u8], &WorkbookSlice, usize) -> Result<ActiveWorksheet, String>,
+    ) -> Result<(), String> {
+        let active = self.active;
+        let Some(sheet) = self.sheet_ref(active) else {
+            return Ok(());
+        };
+        let scope = Some(active as u32);
+        let mut wanted: Vec<usize> = Vec::new();
+        for d in &sheet.drawings {
+            if let nitro_xml_xlsx::model::DrawingObject::Chart { chart_xml, .. } = d {
+                for i in nitro_xml_xlsx::render::chart_ref_sheets(&self.workbook, chart_xml, scope)
+                {
+                    if !wanted.contains(&i) {
+                        wanted.push(i);
+                    }
+                }
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(());
+        }
+        if self.lazy.is_some() {
+            return self.materialise_full(bytes);
+        }
+        let mut failed = Vec::new();
+        for i in wanted {
+            if self.sheets.get(i).is_some_and(|s| s.is_none()) {
+                match load(bytes, &self.workbook, i) {
+                    Ok(ws) => self.sheets[i] = Some(ws),
+                    Err(e) => failed.push(format!("sheet {i}: {e}")),
+                }
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        }
+    }
+
     fn sync_lazy_sheet(&mut self, index: usize, rect: ViewportRect) -> Result<(), String> {
         let lazy = self
             .lazy
@@ -619,6 +672,17 @@ impl XlsxState {
             }
         } else if self.ensure_sheet_parsed(bytes, self.active).is_err() {
             return;
+        }
+        if !self.grid_in_host {
+            // A failed load must not blank the grid: the chart's refs into the unloaded sheet are
+            // reported as a notice (the load error's text included) and the rest paints.
+            if let Err(e) = self.ensure_chart_cells(bytes) {
+                nitro_xml::opc::opc::notices::note(nitro_xml::opc::opc::notices::Notice {
+                    code: "unsupported_content",
+                    part: String::new(),
+                    message: format!("Chart data could not be loaded: {e}."),
+                });
+            }
         }
         let viewport = self.viewport();
         let hints = self.editor_paint_hints();

@@ -35,6 +35,8 @@ const CHOICES = {
   ],
 };
 const TITLE = { insert: "Insert", delete: "Delete", chart: "Insert Chart" };
+/** The ribbon's three merge commands; each is refused by the engine (`merge_discards_values`) until the person agrees. */
+const MERGE_IDS = /^home\.merge-(center|across|cells)$/;
 /** Whole rows (`3:5`), whole columns (`B:C`) or the whole sheet (`1:1048576`): no question to ask. */
 const WHOLE_LINES = /^(\d+:\d+|[A-Za-z]+:[A-Za-z]+)$/;
 
@@ -189,6 +191,20 @@ export function attach(el) {
       "alertdialog",
     );
 
+  /** Excel's merge warning: OK (the default, Enter) goes on, Cancel or Escape changes nothing. Resolves to true on OK. */
+  const confirmMerge = async () =>
+    !!(await modal(
+      "Merge Cells",
+      () => {
+        const m = document.createElement("div");
+        m.className = "nx-cs-msg";
+        m.textContent = "Merging cells only keeps the upper-left value and discards other values.";
+        return m;
+      },
+      [["OK", true, true], ["Cancel", null]],
+      "alertdialog",
+    ));
+
   const inner = el.shellAction.bind(el);
   el.shellAction = async (op, arg = "") => {
     if (op === "cmd" && /^insert\.chart-/.test(arg)) {
@@ -202,10 +218,20 @@ export function attach(el) {
         return { ui: null };
       }
     }
+    // The engine decides whether a merge would discard values; the answer is sent back as `<id>:confirm`.
+    if (op === "cmd" && MERGE_IDS.test(arg)) {
+      try {
+        return await inner(op, arg);
+      } catch (e) {
+        if (!e || e.code !== "merge_discards_values") throw e;
+        if (!(await confirmMerge())) return { ui: null };
+        return inner(op, arg + ":confirm");
+      }
+    }
     // Ctrl+1 / More Number Formats / Format Cells: the dialog is its own lazy chunk (xlsx-format-cells.js).
     if (op === "cmd" && arg === "format.cells" && !editing()) {
       const { formatCells } = await import("./xlsx-format-cells.js");
-      await formatCells({ inner, modal, refocus });
+      await formatCells({ inner, modal, refocus, confirmMerge });
       return { ui: null };
     }
     const m = op === "cmd" && /^cells\.(insert|delete)(?:-rows|-columns)?$/.exec(arg);

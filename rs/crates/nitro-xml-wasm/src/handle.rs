@@ -2173,6 +2173,7 @@ fn xlsx_edit_error(e: String) -> JsValue {
         .iter()
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some((*code, e[at + code.len() + 2..].to_owned()))
@@ -3376,6 +3377,16 @@ impl Handle {
                             Some(r) => refusal = Some(r),
                             None => return Err(xlsx_edit_error(e)),
                         }
+                    }
+                    // A merge that would discard values and was not confirmed: the loader asks, then resends.
+                    Err(e)
+                        if (id.starts_with("home.merge-")
+                            || id.starts_with(nitro_xml_xlsx::editor::FORMAT_APPLY_PREFIX))
+                            && nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES
+                                .iter()
+                                .any(|c| e.to_string().contains(&format!("{c}: "))) =>
+                    {
+                        return Err(xlsx_edit_error(e.to_string()))
                     }
                     // Format Cells' OK with a code Excel refuses: the dialog shows the message and stays usable.
                     Err(e)

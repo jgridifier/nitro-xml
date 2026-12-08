@@ -1380,6 +1380,11 @@ impl PptxState {
                     enabled: true,
                 },
                 RibbonItem {
+                    id: "home.select-all",
+                    label: "Select All",
+                    enabled: true,
+                },
+                RibbonItem {
                     id: "home.duplicate",
                     label: "Duplicate",
                     enabled: true,

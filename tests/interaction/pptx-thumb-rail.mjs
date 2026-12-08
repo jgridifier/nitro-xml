@@ -61,6 +61,11 @@ try {
 		await page.setInputFiles('input[type=file]', DECK);
 		await page.waitForFunction(() => document.querySelectorAll('.pl > button').length === 1, null, { timeout: 60_000 });
 		await page.getByRole('tab', { name: 'Home', exact: true }).click();
+		// Duplicate and Delete Slide live in New Slide's menu (PowerPoint's Home layout), not in the ribbon face.
+		const pressMenu = async (name) => {
+			await page.getByRole('button', { name: 'New Slide options', exact: true }).click();
+			await page.getByRole('menuitem', { name, exact: true }).click();
+		};
 		const step = async (label, fn) => {
 			await fn();
 			await settled(label);
@@ -74,16 +79,16 @@ try {
 		if ((await saved()) !== 3) failures.push(`${tag}: undo did not remove the new slide`);
 		await step('Redo New Slide', () => press('Redo'));
 		if ((await saved()) !== 4) failures.push(`${tag}: redo did not restore the new slide`);
-		await step('Duplicate Slide', () => press('Duplicate Slide'));
+		await step('Duplicate Slide', () => pressMenu('Duplicate Slide'));
 		if ((await saved()) !== 5) failures.push(`${tag}: duplicate did not add a slide`);
 		await step('Undo Duplicate', () => press('Undo'));
 		await step('Redo Duplicate', () => press('Redo'));
-		await step('Delete Slide', () => press('Delete Slide'));
+		await step('Delete Slide', () => pressMenu('Delete Slide'));
 		if ((await saved()) !== 4) failures.push(`${tag}: delete did not remove a slide`);
 		await step('Undo Delete', () => press('Undo'));
 		await step('Redo Delete', () => press('Redo'));
-		await step('Delete Slide (3)', () => press('Delete Slide'));
-		await step('Delete Slide (2)', () => press('Delete Slide'));
+		await step('Delete Slide (3)', () => pressMenu('Delete Slide'));
+		await step('Delete Slide (2)', () => pressMenu('Delete Slide'));
 		if (four !== 4) failures.push(`${tag}: expected four slides after three New Slides, got ${four}`);
 		if (errors.length) failures.push(`${tag}: page errors ${JSON.stringify(errors)}`);
 		await page.context().close();

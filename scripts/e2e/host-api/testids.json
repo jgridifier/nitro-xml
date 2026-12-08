@@ -157,7 +157,9 @@
         "ribbon-command-home.cut",
         "ribbon-command-home.copy",
         "ribbon-command-home.paste",
+        "ribbon-command-paste-options",
         "ribbon-command-insert.slide",
+        "ribbon-command-slide-options",
         "ribbon-command-insert.duplicate-slide",
         "ribbon-command-home.layout",
         "ribbon-command-home.delete-slide",
@@ -185,7 +187,10 @@
         "ribbon-command-home.align-justify",
         "ribbon-command-spacing",
         "ribbon-command-home.shape-fill",
+        "ribbon-command-shapes",
+        "ribbon-command-arrange",
         "ribbon-command-home.shape-outline",
+        "ribbon-command-outline-options",
         "ribbon-command-home.shape-dash",
         "ribbon-command-home.duplicate",
         "ribbon-command-home.delete",
@@ -195,7 +200,9 @@
         "ribbon-command-home.send-backward",
         "ribbon-command-home.bring-to-front",
         "ribbon-command-home.send-to-back",
-        "ribbon-command-find-open"
+        "ribbon-command-find-open",
+        "ribbon-command-select",
+        "ribbon-command-home.select-all"
       ],
       "Insert": [
         "ribbon-command-insert.slide",

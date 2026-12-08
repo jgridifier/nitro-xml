@@ -341,6 +341,7 @@ dependencies = [
  "unicode-bidi",
  "unicode-segmentation",
  "wasm-bindgen",
+ "zip",
 ]
 
 [[package]]

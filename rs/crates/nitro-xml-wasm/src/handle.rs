@@ -2223,6 +2223,20 @@ impl Handle {
         if !late.is_empty() {
             self.late_repairs(late);
         }
+        for notice in nitro_xml::opc::opc::notices::take_notices() {
+            if self.shell.diagnostics.has_message(&notice.message) {
+                continue;
+            }
+            self.shell
+                .diagnostics
+                .ingest_warning(notice.code, &notice.message, Some(&notice.part));
+            self.warnings.push(Warning::new(
+                notice.code.into(),
+                notice.message,
+                Some(notice.part),
+            ));
+            self.shell.touch_chrome_rest();
+        }
         for note in nitro_xml::opc::opc::limits::take_notes() {
             if self.shell.diagnostics.has_message(&note.message) {
                 continue;

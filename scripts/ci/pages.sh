@@ -74,7 +74,21 @@ test -f _site/demo/nitro-xml/loader/index.js
 # /perf/ is the static chart dashboard (perf/dashboard) reading a relative history.jsonl;
 # history.jsonl.js is a script-tag copy so a file:// copy of the folder also works.
 # /perf/table.html keeps the latest-values table. Never edits .github/workflows/.
-HIST="${PERF_HISTORY:-$ROOT/perf/history.jsonl}"
+# perf-record (perf_history.sh) appends to perf/history.jsonl on the perf-data branch, seeded from main's
+# copy, so it is the superset; main's committed copy is the fallback until perf-data exists (#1057).
+HIST="${PERF_HISTORY:-}"
+if [ -z "$HIST" ]; then
+  HIST="$ROOT/perf/history.jsonl"
+  _perf_data_hist="$(mktemp)"
+  if git -C "$ROOT" fetch --depth=1 origin perf-data 2>/dev/null \
+     && git -C "$ROOT" show FETCH_HEAD:perf/history.jsonl >"$_perf_data_hist" 2>/dev/null \
+     && [ -s "$_perf_data_hist" ]; then
+    HIST="$_perf_data_hist"
+    echo "pages: perf history from origin/perf-data ($(wc -l <"$HIST") rows)"
+  else
+    echo "pages: no perf-data branch yet; perf history from main's perf/history.jsonl"
+  fi
+fi
 mkdir -p _site/perf
 cp "$ROOT/perf/dashboard/index.html" "$ROOT/perf/dashboard/dashboard.js" _site/perf/
 if [ -f "$HIST" ]; then

@@ -17,6 +17,12 @@ export class NitroXlsxElement extends ShellViewerElement {
     await super._ao();
     (await import("./lazy/xlsx-grid-style.js")).adoptGridStyle(this);
   }
+  getNames() {
+    return import("./lazy/xlsx-names.js").then((m) => m.names(this));
+  }
+  goTo(t) {
+    return import("./lazy/xlsx-names.js").then((m) => m.goTo(this, t));
+  }
   _css() {
     // Reserve the formula bar from the first paint. The chrome mounts in two stages (a zero-height hotkey
     // wrapper, then the ribbon and formula bar), so `:empty` stopped matching before the grid painted and

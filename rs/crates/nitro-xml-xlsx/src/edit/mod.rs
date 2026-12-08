@@ -9,6 +9,7 @@ pub mod cells;
 pub mod cf_commands;
 pub mod chart;
 pub mod chart_refs;
+pub mod defined_names;
 pub mod dv;
 pub mod fill;
 pub mod filter;
@@ -32,6 +33,7 @@ pub use borders::register_border_commands;
 pub use cells::register_cell_commands;
 pub use cf_commands::register_cf_commands;
 pub use chart::register_chart_commands;
+pub use defined_names::register_name_commands;
 pub use dv::register_dv_commands;
 pub use fill::{fill_area, register_fill_commands};
 pub use filter::{autofilter_menu_json, register_filter_commands};
@@ -163,6 +165,7 @@ fn open_xlsx_edit(
     register_merge_commands(&mut registry);
     register_chart_commands(&mut registry);
     register_painter_commands(&mut registry);
+    register_name_commands(&mut registry);
     Ok((EditSession::new(host, EditHistory::new()), registry, calc))
 }
 

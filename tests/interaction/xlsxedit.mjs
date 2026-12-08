@@ -879,7 +879,12 @@ const CHECKS = [
 			await page.mouse.move(c2.x, c2.y, { steps: 4 });
 			await page.mouse.up();
 			await click('Merge & Center');
-			if (!(await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"'))) return 'saved sheet XML missing <mergeCell ref="D13:E13">';
+			// D13 and E13 both hold values, so Excel's warning comes first (#1131): check its text, then OK.
+			const warning = page.getByTestId('cells-shift-dialog');
+			await warning.waitFor({ state: 'visible', timeout: 15000 });
+			if (!/Merging cells only keeps the upper-left value and discards other values\./.test(await warning.innerText())) return `merge warning text: ${await warning.innerText()}`;
+			await page.getByTestId('cells-shift-ok').click();
+			if (!(await until(page, () => savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"')))) return 'saved sheet XML missing <mergeCell ref="D13:E13">';
 			await page.keyboard.press('Control+z');
 			await sleep(page, 400);
 			if (await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"')) return 'undo did not remove the D13:E13 merge';

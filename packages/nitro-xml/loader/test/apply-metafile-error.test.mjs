@@ -25,7 +25,7 @@ const target = (extra) => ({
 });
 
 describe("metafile chunk load failure", () => {
-  it("reaches the document error sink", async () => {
+  it("reaches the asset error sink", async () => {
     const dir = mkdtempSync(join(tmpdir(), "nx-apply-"));
     try {
       copyFileSync(new URL("../apply.js", import.meta.url), join(dir, "apply.js"));

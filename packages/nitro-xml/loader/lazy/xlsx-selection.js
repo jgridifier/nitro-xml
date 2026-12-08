@@ -491,8 +491,12 @@ export function attach(el) {
     // While the Name Box is being typed into it is the person's text, not the selection's address.
     if (!nb || sr.activeElement === nb) return;
     const txt = selectionText();
-    if (nb.value === txt) return;
-    nb.value = txt;
+    // Rust renders the defined name the selection exactly is (data-name, for the range in data-addr); any other
+    // selection shows its address. data-sel is the address the stats read, whatever the box displays.
+    const shown = nb.dataset.name && nb.dataset.addr === txt ? nb.dataset.name : txt;
+    if (nb.value === shown && nb.dataset.sel === txt) return;
+    nb.value = shown;
+    nb.dataset.sel = txt;
     // A value write is not a DOM mutation: tell the status-bar stats the selection moved.
     nb.dispatchEvent(new Event("nx-name-box", { bubbles: true, composed: true }));
   }

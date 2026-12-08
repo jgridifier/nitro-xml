@@ -2333,6 +2333,13 @@ impl Handle {
         ChromeDelta::Full(full.to_owned())
     }
 
+    /// The next chrome delta is the whole chrome, whatever earlier deltas were taken and not delivered.
+    pub(crate) fn invalidate_chrome_delta(&mut self) {
+        self.last_chrome_html = None;
+        self.last_chrome_rest = None;
+        self.last_formula_html = None;
+    }
+
     pub(crate) fn refresh_formula_bar(&mut self) {
         if self.editor.read_only() || !self.editor.loaded() {
             self.editor.set_formula_html(String::new());

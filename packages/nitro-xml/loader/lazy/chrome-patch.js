@@ -73,7 +73,11 @@ function syncAttrs(to, from) {
 
 /** A kept field is the person's while they type (an input's value and selection); anything else is engine text. */
 function syncFocused(live, twin) {
-  if (/^(input|textarea|select)$/.test(live.localName)) return;
+  if (/^(input|textarea|select)$/.test(live.localName)) {
+    // The text is theirs; the attributes (the Name Box's data-addr / data-name) are the engine's.
+    live.localName === "input" && syncAttrs(live, twin);
+    return;
+  }
   syncAttrs(live, twin);
   live.replaceChildren(...twin.childNodes);
 }

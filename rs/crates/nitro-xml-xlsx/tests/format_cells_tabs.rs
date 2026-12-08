@@ -321,3 +321,23 @@ fn a_whole_column_is_formatted_through_its_column_style_and_undoes_in_one_step()
     );
     assert!(!after.contains("<col min=\"2\" max=\"2\""), "{after}");
 }
+
+#[test]
+fn a_column_over_a_styled_row_undoes_the_cells_it_created() {
+    // Catches: Format Cells on a whole column creating cells where it crosses a styled row, and Undo restoring only
+    // the stored cells (the crossing cell and the column style stay).
+    let bytes = workbook("");
+    let mut ed = EditorSession::open(&bytes).unwrap();
+    apply(&mut ed, "30:30", json!({"font": {"strike": true}})).unwrap();
+    let one = part(
+        &save_xlsx(ed.host(), &bytes).unwrap(),
+        "xl/worksheets/sheet1.xml",
+    );
+    apply(&mut ed, "D:D", json!({"alignment": {"wrapText": true}})).unwrap();
+    ed.dispatch_chrome("edit.undo", &target("A1")).unwrap();
+    let back = part(
+        &save_xlsx(ed.host(), &bytes).unwrap(),
+        "xl/worksheets/sheet1.xml",
+    );
+    assert_eq!(one, back);
+}

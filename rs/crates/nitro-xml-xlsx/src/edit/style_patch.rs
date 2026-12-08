@@ -184,8 +184,10 @@ fn merge_protection(base: Option<&Protection>, patch: &Map<String, Value>) -> Op
             continue;
         }
         match key.as_str() {
-            "locked" => next.locked = entry.as_bool(),
-            "hidden" => next.hidden = entry.as_bool(),
+            // Only the non-default values are kept (a cell is locked and not hidden unless it says otherwise), so a
+            // style that sets the defaults is the style without a `<protection>` element, as Excel writes it.
+            "locked" => next.locked = entry.as_bool().filter(|v| !*v),
+            "hidden" => next.hidden = entry.as_bool().filter(|v| *v),
             _ => {}
         }
     }

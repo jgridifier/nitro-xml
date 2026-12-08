@@ -16,7 +16,9 @@ use nitro_xml_opc::edit::EditError;
 pub const NUMBER_FORMAT_PREFIX: &str = "format.number:";
 
 /// `format.apply:<json>` is the Format Cells dialog's OK: one `formatCells` command (one undo step) carrying
-/// only the properties the person changed, as `{"font":{..},"alignment":{..},"fill":{..},"numFmt":"..","merge":bool}`.
+/// only the properties the person changed, as `{"font":{..},"alignment":{..},"fill":{..},"numFmt":"..","merge":bool,
+/// "protection":{"locked":bool,"hidden":bool},"border":{"top":{"style":"thick","color":{..}}|null,..}}` (see
+/// `edit::border_spec` for the border edges).
 pub const FORMAT_APPLY_PREFIX: &str = "format.apply:";
 
 /// `<merge id>:confirm` (`home.merge-center:confirm`, ...) is the same merge once the person has accepted Excel's
@@ -527,6 +529,8 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             };
             let merge = spec.as_object_mut().and_then(|o| o.remove("merge"));
             let confirmed = spec.as_object_mut().and_then(|o| o.remove("confirm"));
+            // The Border tab is positional (outline and inside edges), so it is not part of the uniform `patch`.
+            let border = spec.as_object_mut().and_then(|o| o.remove("border"));
             let mut args = json!({
                 "sheet": target.sheet,
                 "range": style_range(target),
@@ -537,6 +541,9 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
             }
             if let Some(c) = confirmed {
                 args["confirm"] = c;
+            }
+            if let Some(b) = border {
+                args["border"] = b;
             }
             return op("formatCells", args, merge.is_some(), "Format Cells");
         }

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MIT
 /**
- * xlsx Format Cells (#1059), Number, Alignment, Font and Fill tabs: Ctrl+1 opens the dialog on the active cell, a category with its options shows a
+ * xlsx Format Cells (#1059), Number, Alignment, Font, Border, Fill and Protection tabs: Ctrl+1 opens the dialog on the active cell, a category with its options shows a
  * live sample from the engine, OK sets the number format as ONE undo step and the painted text follows, the saved file
  * carries the format code (and reopens showing it, with the dialog on the same category and decimals), a code Excel
  * refuses is shown in the dialog and changes nothing, and Increase / Decrease Decimal step the format.
  * Each other tab changes something (wrap, rotation, alignment; bold, strikethrough; fill pattern and colours), OK is ONE
  * Undo and the cell paints it, the saved file carries it, a mixed selection shows indeterminate fields and only the
  * fields the person changed are applied, and an engine refusal (font size 500) keeps the dialog and what was entered.
+ * Border: Outline + thick + red on a 3x3 block is in the saved styles, one Undo removes it, Inside is disabled for one cell,
+ * a diagonal toggles and saves, and a block opens showing an edge set only when every cell has it. Protection: unchecking
+ * Locked saves `locked="0"`, a mixed selection shows an indeterminate box that OK leaves alone.
  * Merging cells that hold values asks first (#1131): Merge & Center and the dialog's Merge cells checkbox show Excel's
  * OK / Cancel warning, Cancel changes nothing (the dialog stays open with its fields), OK merges as ONE undo.
  * Real keyboard and mouse against the xlsx demo (Chromium by default). Waits on state only: nothing here sleeps.
@@ -491,6 +494,144 @@ const MERGE_CHECKS = [
 	},
 ];
 
+
+// ---- Border and Protection tabs (#1059): a block nothing else in this file touches (P17:R19) ----
+const B_ONE = 'P17';
+const B_RANGE = 'P17:R19';
+const selectRange = async (page, anchor, range) => {
+	await selectCell(page, anchor);
+	await page.keyboard.press('Shift+ArrowRight');
+	await page.keyboard.press('Shift+ArrowRight');
+	await page.keyboard.press('Shift+ArrowDown');
+	await page.keyboard.press('Shift+ArrowDown');
+	await pollUntil(page, async () => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? ''), null, (sel) => sel === range, { timeout: TIMEOUT, label: `selection ${range}` });
+};
+const count = (text, needle) => text.split(needle).length - 1;
+/** Resolve once the saved styles hold `needle` `n` times (the save is async: polled, not slept). */
+const waitStyles = async (page, label, needle, n) => {
+	let have = -1;
+	for (const deadline = Date.now() + TIMEOUT; Date.now() < deadline; ) {
+		have = count(await stylesOf(page), needle);
+		if (have === n) return null;
+		await new Promise((r) => setTimeout(r, 50)); // poll interval, as pollUntil
+	}
+	return `${label}: ${have} of ${needle} in the saved styles, wanted ${n}`;
+};
+const edgeState = (page, name) => page.getByTestId(`fmt-border-${name}`).getAttribute('data-edge-state');
+const THICK_RED_TOP = '<top style="thick"><color rgb="FFFF0000"/></top>';
+const BORDER_CHECKS = [
+	{
+		id: 'xlsx.format-cells-border-outline-thick-red-saves-and-undoes',
+		// Catches: Outline drawing an inner grid, the picked style or colour lost on the way to styles.xml, a Border
+		// OK that needs more than one Undo, and Inside enabled for a single cell.
+		fn: async (page) => {
+			const before = await stylesOf(page);
+			const base = count(before, 'style="thick"');
+			await selectRange(page, B_ONE, B_RANGE);
+			await openDialog(page);
+			await tab(page, 'border');
+			await page.getByTestId('fmt-border-style').selectOption({ label: 'Thick' });
+			await page.getByTestId('fmt-border-color-FF0000').click();
+			await page.getByTestId('fmt-border-preset-outline').click();
+			const top = await edgeState(page, 'top');
+			if (top !== 'set') return `the Top button shows ${top} after Outline`;
+			if ((await edgeState(page, 'insideHorizontal')) !== 'none') return 'Outline drew an inside line in the preview';
+			await press(page, 'ok');
+			await waitClosed(page);
+			// 3x3: eight perimeter cells carry thick red sides; the centre carries none. Four distinct borders hold them
+			// (corner, top, bottom ... by position), so count the red sides rather than the entries.
+			const bad = await waitStyles(page, 'thick sides', 'style="thick"', base + 12);
+			if (bad) return bad;
+			if (count(await stylesOf(page), THICK_RED_TOP) < 1) return 'no thick red top edge in the saved styles';
+			await page.keyboard.press('Control+z');
+			const gone = await waitStyles(page, 'after Undo', 'style="thick"', base);
+			if (gone) return gone;
+			if ((await stylesOf(page)) !== before) return 'one Undo did not restore styles.xml';
+			// One cell: Inside has no shared edge to draw.
+			await selectCell(page, B_ONE);
+			await openDialog(page);
+			await tab(page, 'border');
+			if (!(await page.getByTestId('fmt-border-preset-inside').isDisabled())) return 'Inside is enabled for one cell';
+			if (!(await page.getByTestId('fmt-border-insideHorizontal').isDisabled())) return 'Inside horizontal is enabled for one cell';
+			await press(page, 'cancel');
+			await waitClosed(page);
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.format-cells-border-diagonal-toggles-and-a-block-shows-mixed-edges',
+		// Catches: a diagonal button that does not toggle, a diagonal missing its direction flag in the saved file, and a
+		// block whose dialog shows the active cell's edge instead of "set only when every cell has it".
+		fn: async (page) => {
+			const up = count(await stylesOf(page), 'diagonalUp="1"');
+			await selectCell(page, B_ONE);
+			await openDialog(page);
+			await tab(page, 'border');
+			await page.getByTestId('fmt-border-diagonalUp').click();
+			if ((await edgeState(page, 'diagonalUp')) !== 'set') return 'Diagonal up did not turn on';
+			await page.getByTestId('fmt-border-diagonalUp').click();
+			if ((await edgeState(page, 'diagonalUp')) !== 'none') return 'Diagonal up did not turn off again';
+			await page.getByTestId('fmt-border-diagonalDown').click();
+			await page.getByTestId('fmt-border-top').click();
+			await press(page, 'ok');
+			await waitClosed(page);
+			let bad = await waitStyles(page, 'diagonal', 'diagonalDown="1"', 1);
+			if (bad) return bad;
+			const styles = await stylesOf(page);
+			if (count(styles, 'diagonalUp="1"') !== up) return 'the saved file has a diagonal up that was switched off';
+			// The one cell shows its top and diagonal; the block around it shows the top as mixed (only P17 has it).
+			await selectRange(page, B_ONE, B_RANGE);
+			await openDialog(page);
+			await tab(page, 'border');
+			if ((await edgeState(page, 'top')) !== 'mixed') return `the block shows Top as ${await edgeState(page, 'top')}, not mixed`;
+			if ((await edgeState(page, 'diagonalDown')) !== 'mixed') return `the block shows Diagonal down as ${await edgeState(page, 'diagonalDown')}, not mixed`;
+			if ((await edgeState(page, 'bottom')) !== 'none') return 'the block shows Bottom as set';
+			await press(page, 'cancel');
+			await waitClosed(page);
+			bad = await waitStyles(page, 'Cancel changes nothing', 'diagonalDown="1"', 1);
+			if (bad) return bad;
+			await page.keyboard.press('Control+z');
+			return await waitStyles(page, 'after Undo', 'diagonalDown="1"', 0);
+		},
+	},
+	{
+		id: 'xlsx.format-cells-protection-unlock-saves-and-mixed-stays',
+		// Catches: Locked unchecked but not written (`locked="0"`), Excel's note missing, and an untouched indeterminate
+		// box overwriting the cell that differs.
+		fn: async (page) => {
+			const before = await stylesOf(page);
+			await selectCell(page, B_ONE);
+			await openDialog(page);
+			await tab(page, 'protection');
+			const note = await page.getByTestId('fmt-protection-note').textContent();
+			if (!note.includes('no effect until you protect the worksheet (Review tab, Protect Sheet button)')) return `the note reads: ${note}`;
+			if (!(await page.getByTestId('fmt-locked').isChecked())) return 'cells are not locked by default';
+			await page.getByTestId('fmt-locked').uncheck();
+			await press(page, 'ok');
+			await waitClosed(page);
+			let bad = await waitStyles(page, 'unlocked', '<protection locked="0"/>', 1);
+			if (bad) return bad;
+			// Two cells, one unlocked: Locked is indeterminate. Turning Hidden on leaves each cell's Locked alone.
+			await selectCell(page, B_ONE);
+			await page.keyboard.press('Shift+ArrowRight');
+			await pollUntil(page, async () => ((await document.querySelector('nitro-xlsx').shellAction('ui')).ui?.selection ?? ''), null, (sel) => sel === 'P17:Q17', { timeout: TIMEOUT, label: 'selection P17:Q17' });
+			await openDialog(page);
+			await tab(page, 'protection');
+			if (!(await page.getByTestId('fmt-locked').evaluate((c) => c.indeterminate))) return 'Locked is not indeterminate for a mixed selection';
+			await page.getByTestId('fmt-hidden').check();
+			await press(page, 'ok');
+			await waitClosed(page);
+			bad = await waitStyles(page, 'hidden on both, locked kept', 'hidden="1"', 2);
+			if (bad) return bad;
+			if (count(await stylesOf(page), 'locked="0" hidden="1"') !== 1) return 'the unlocked cell lost Locked=off or the locked one gained it';
+			await page.keyboard.press('Control+z');
+			await page.keyboard.press('Control+z');
+			bad = await waitStyles(page, 'after two Undos', '<protection', count(before, '<protection'));
+			return bad;
+		},
+	},
+];
+
 export async function runXlsxFormatCellsChecks(browserNames) {
 	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
 	const server = await startServer();
@@ -499,7 +640,7 @@ export async function runXlsxFormatCellsChecks(browserNames) {
 		for (const name of browserNames) {
 			const browser = await pw[name].launch();
 			try {
-				for (const c of [...CHECKS, ...MERGE_CHECKS].filter((k) => !process.env.ONLY || k.id.includes(process.env.ONLY))) {
+				for (const c of [...CHECKS, ...MERGE_CHECKS, ...BORDER_CHECKS].filter((k) => !process.env.ONLY || k.id.includes(process.env.ONLY))) {
 					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 					const page = await context.newPage();
 					let msg;

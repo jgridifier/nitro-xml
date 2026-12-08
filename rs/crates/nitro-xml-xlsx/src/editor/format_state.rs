@@ -9,7 +9,7 @@ use serde_json::{json, Map, Value};
 
 use crate::address::parse_range;
 use crate::edit::host::XlsxHost;
-use crate::model::{CellRange, CellStyle, Color, Fill};
+use crate::model::{Border, BorderEdge, CellRange, CellStyle, Color, Fill};
 use crate::styles::style_at;
 use crate::view::colors::resolve_color;
 
@@ -120,6 +120,187 @@ fn fill_value(host: &XlsxHost, fill: &Fill) -> Value {
     }
 }
 
+/// One edge as the dialog shows it: `null` (none) or its style and colour (`RRGGBB`, `null` for automatic).
+fn edge_json(host: &XlsxHost, edge: Option<&BorderEdge>) -> Value {
+    match edge {
+        None => Value::Null,
+        Some(e) => {
+            json!({ "style": e.style, "color": hex(host, e.color.as_ref().filter(|c| c.auto != Some(true))) })
+        }
+    }
+}
+
+/// What every selected cell shares on one edge: `{"v": null | edge}` or `{"mixed": true}`.
+fn shared_edge<'a>(host: &XlsxHost, edges: impl Iterator<Item = Option<&'a BorderEdge>>) -> Value {
+    let mut edges = edges;
+    let Some(first) = edges.next() else {
+        return json!({ "v": null });
+    };
+    if edges.all(|e| e == first) {
+        json!({ "v": edge_json(host, first) })
+    } else {
+        json!({ "mixed": true })
+    }
+}
+
+/// The Border tab: the state of each edge of the selection, `rows` and `cols` (Inside needs more than one of
+/// either). An edge shows as set only when every cell it covers has the same line there. A selection too large
+/// to read cell by cell (whole rows or columns) shows every edge as none when nothing in it has a border, and
+/// as mixed otherwise.
+fn border_state(host: &XlsxHost, sheet: u32, range: &CellRange) -> Value {
+    let (r0, r1, c0, c1) = (
+        range.start.row,
+        range.end.row,
+        range.start.col,
+        range.end.col,
+    );
+    let (rows, cols) = (r1 - r0 + 1, c1 - c0 + 1);
+    let mut out = Map::new();
+    out.insert("rows".into(), json!(rows));
+    out.insert("cols".into(), json!(cols));
+    let Ok(ws) = host.sheet(sheet) else {
+        return Value::Object(out);
+    };
+    let styles = &host.workbook.styles;
+    let area = u64::from(rows) * u64::from(cols);
+    let names = [
+        "top",
+        "bottom",
+        "left",
+        "right",
+        "insideHorizontal",
+        "insideVertical",
+        "diagonalUp",
+        "diagonalDown",
+    ];
+    if area > crate::edit::cells::FORMAT_CELL_CAP {
+        let mut ids: BTreeSet<u32> = BTreeSet::new();
+        ids.insert(0);
+        ids.extend(
+            ws.cells
+                .iter()
+                .filter(|c| (r0..=r1).contains(&c.row) && (c0..=c1).contains(&c.col))
+                .map(|c| c.style_id.unwrap_or(0)),
+        );
+        ids.extend(
+            ws.row_info
+                .iter()
+                .filter(|(r, _)| (r0..=r1).contains(r))
+                .filter_map(|(_, i)| i.style_id),
+        );
+        ids.extend(
+            ws.columns
+                .iter()
+                .filter(|c| c.min <= c1 && c.max >= c0)
+                .filter_map(|c| c.style_id),
+        );
+        let bare = ids.iter().all(|id| {
+            let b = &style_at(styles, Some(*id)).border;
+            [&b.top, &b.bottom, &b.left, &b.right, &b.diagonal]
+                .iter()
+                .all(|e| e.is_none())
+        });
+        for n in names {
+            out.insert(
+                n.into(),
+                if bare {
+                    json!({ "v": null })
+                } else {
+                    json!({ "mixed": true })
+                },
+            );
+        }
+        return Value::Object(out);
+    }
+    let border_at = |row: u32, col: u32| -> &Border {
+        let id = crate::edit::cells::cell_style_id(ws, row, col);
+        &style_at(styles, id).border
+    };
+    let each =
+        |rr: std::ops::RangeInclusive<u32>, cc: std::ops::RangeInclusive<u32>| -> Vec<&Border> {
+            rr.flat_map(|r| cc.clone().map(move |c| (r, c)))
+                .map(|(r, c)| border_at(r, c))
+                .collect()
+        };
+    let mut put = |name: &str, v: Value| {
+        out.insert(name.into(), v);
+    };
+    let top = each(r0..=r0, c0..=c1);
+    put("top", shared_edge(host, top.iter().map(|b| b.top.as_ref())));
+    let bottom = each(r1..=r1, c0..=c1);
+    put(
+        "bottom",
+        shared_edge(host, bottom.iter().map(|b| b.bottom.as_ref())),
+    );
+    let left = each(r0..=r1, c0..=c0);
+    put(
+        "left",
+        shared_edge(host, left.iter().map(|b| b.left.as_ref())),
+    );
+    let right = each(r0..=r1, c1..=c1);
+    put(
+        "right",
+        shared_edge(host, right.iter().map(|b| b.right.as_ref())),
+    );
+    // Neighbouring cells share a line: both sides of it must show the same edge.
+    if rows > 1 {
+        let upper = each(r0..=r1 - 1, c0..=c1);
+        let lower = each(r0 + 1..=r1, c0..=c1);
+        put(
+            "insideHorizontal",
+            shared_edge(
+                host,
+                upper
+                    .iter()
+                    .map(|b| b.bottom.as_ref())
+                    .chain(lower.iter().map(|b| b.top.as_ref())),
+            ),
+        );
+    } else {
+        put("insideHorizontal", json!({ "v": null }));
+    }
+    if cols > 1 {
+        let before = each(r0..=r1, c0..=c1 - 1);
+        let after = each(r0..=r1, c0 + 1..=c1);
+        put(
+            "insideVertical",
+            shared_edge(
+                host,
+                before
+                    .iter()
+                    .map(|b| b.right.as_ref())
+                    .chain(after.iter().map(|b| b.left.as_ref())),
+            ),
+        );
+    } else {
+        put("insideVertical", json!({ "v": null }));
+    }
+    let all = each(r0..=r1, c0..=c1);
+    put(
+        "diagonalUp",
+        shared_edge(
+            host,
+            all.iter().map(|b| {
+                (b.diagonal_up == Some(true))
+                    .then_some(b.diagonal.as_ref())
+                    .flatten()
+            }),
+        ),
+    );
+    put(
+        "diagonalDown",
+        shared_edge(
+            host,
+            all.iter().map(|b| {
+                (b.diagonal_down == Some(true))
+                    .then_some(b.diagonal.as_ref())
+                    .flatten()
+            }),
+        ),
+    );
+    Value::Object(out)
+}
+
 /// `{property: {"v": value} | {"mixed": true}}` over the selection.
 pub(super) fn format_state(host: &XlsxHost, target: &SelectionTarget) -> Value {
     let (styles, range) = selected_styles(host, target);
@@ -187,6 +368,15 @@ pub(super) fn format_state(host: &XlsxHost, target: &SelectionTarget) -> Value {
             }),
         ),
         ("fill", Box::new(|s| fill_value(host, &s.fill))),
+        // Cells are locked unless the file says otherwise, and visible formulas unless it hides them.
+        (
+            "locked",
+            Box::new(|s| json!(s.protection.as_ref().and_then(|p| p.locked) != Some(false))),
+        ),
+        (
+            "hidden",
+            Box::new(|s| json!(s.protection.as_ref().and_then(|p| p.hidden) == Some(true))),
+        ),
     ];
     let mut out = Map::new();
     for (name, get) in &fields {
@@ -203,5 +393,6 @@ pub(super) fn format_state(host: &XlsxHost, target: &SelectionTarget) -> Value {
         );
     }
     out.insert("merge".into(), merge_state(host, target.sheet, &range));
+    out.insert("border".into(), border_state(host, target.sheet, &range));
     Value::Object(out)
 }

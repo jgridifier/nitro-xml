@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Format Cells, Alignment / Font / Fill tabs (#1059), lazy with the dialog. The engine reads the selection and says,
+// Format Cells, Alignment / Font / Border / Fill / Protection tabs (#1059), lazy with the dialog. The engine reads the selection and says,
 // per property, the value every selected cell shares or `mixed` (`state` of `format-cells`). A mixed field shows
 // indeterminate, and only fields the person touched go back in the one `format.apply:` command, as Excel does.
 
@@ -21,6 +21,16 @@ const STYLE = `
 .nx-fc-sw button.nx-fc-none{grid-column:1/-1;width:auto;height:auto;padding:2px 6px;text-align:left;background:var(--bg,var(--nx-bg,#fff));color:inherit;font:inherit}
 .nx-fc-prev{display:flex;align-items:center;justify-content:center;min-height:56px;padding:6px;border:1px solid var(--bd,var(--nx-border,#c8c6c4));background:#fff;color:#000;overflow:hidden}
 .nx-fc-wide{grid-column:1/-1}
+.nx-fc-bp{display:grid;grid-template-columns:repeat(3,auto);gap:4px;margin-bottom:6px}
+.nx-fc-bp button,.nx-fc-be button{font:inherit;color:inherit;background:var(--bg,var(--nx-bg,#fff));border:1px solid var(--bd,var(--nx-border,#8a8886));padding:2px 6px;cursor:pointer}
+.nx-fc-bp button:disabled,.nx-fc-be button:disabled{opacity:.5;cursor:default}
+.nx-fc-be{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}
+.nx-fc-be button[aria-pressed=true]{outline:2px solid var(--acc,var(--nx-accent,#185abd));outline-offset:-2px}
+.nx-fc-be button[aria-pressed=mixed]{outline:2px dotted var(--mut,var(--nx-ink-muted,#605e5c));outline-offset:-2px}
+.nx-fc-box{position:relative;box-sizing:border-box;width:150px;height:96px;margin:6px auto;background:#fff;color:#000;outline:1px solid #e1dfdd;outline-offset:6px}
+.nx-fc-box>*{position:absolute;box-sizing:border-box}
+.nx-fc-box svg{inset:0;width:100%;height:100%;overflow:visible}
+.nx-fc-note{grid-column:1/-1;color:var(--mut,var(--nx-ink-muted,#605e5c))}
 `;
 
 const el = (tag, props = {}, ...kids) => {
@@ -67,12 +77,41 @@ const PATTERNS = [
 ];
 const GRAY = { mediumGray: 50, darkGray: 75, lightGray: 25, gray125: 12.5, gray0625: 6.25 };
 
+const EDGES = ["top", "bottom", "left", "right", "insideHorizontal", "insideVertical", "diagonalUp", "diagonalDown"];
+const EDGE_LABELS = { top: "Top", bottom: "Bottom", left: "Left", right: "Right", insideHorizontal: "Inside horizontal", insideVertical: "Inside vertical", diagonalUp: "Diagonal up", diagonalDown: "Diagonal down" };
+// Excel's Style list; "" is None. The file's name for each, and how the preview draws it (px, CSS style).
+const LINES = [
+  ["", "None", 0, "none"],
+  ["hair", "Hair", 1, "dotted"],
+  ["dotted", "Dotted", 1, "dotted"],
+  ["dashDotDot", "Dash-dot-dot", 1, "dashed"],
+  ["dashDot", "Dash-dot", 1, "dashed"],
+  ["dashed", "Dashed", 1, "dashed"],
+  ["thin", "Thin", 1, "solid"],
+  ["mediumDashDotDot", "Medium dash-dot-dot", 2, "dashed"],
+  ["slantDashDot", "Slant dash-dot", 2, "dashed"],
+  ["mediumDashDot", "Medium dash-dot", 2, "dashed"],
+  ["mediumDashed", "Medium dashed", 2, "dashed"],
+  ["medium", "Medium", 2, "solid"],
+  ["thick", "Thick", 3, "solid"],
+  ["double", "Double", 3, "double"],
+];
+
 /** The dialog's values: what the engine said for each property, and whether the person has changed it. */
 export function makeModel(state, palette) {
   const f = {};
-  for (const [k, s] of Object.entries(state)) f[k] = s.mixed ? { v: null, mixed: true, touched: false } : { v: s.v, mixed: false, touched: false };
+  const { border, ...fields } = state;
+  for (const [k, s] of Object.entries(fields)) f[k] = s.mixed ? { v: null, mixed: true, touched: false } : { v: s.v, mixed: false, touched: false };
   const fill = state.fill.mixed ? { pattern: "none", background: null, patternColor: null } : state.fill.v;
-  return { tab: 0, f, palette, fill: { ...fill, mixed: !!state.fill.mixed, touched: false, gradient: fill.pattern === "gradient" } };
+  const edges = {};
+  for (const name of EDGES) edges[name] = border[name].mixed ? { v: null, mixed: true, touched: false } : { v: border[name].v, mixed: false, touched: false };
+  return {
+    tab: 0,
+    f,
+    palette,
+    fill: { ...fill, mixed: !!state.fill.mixed, touched: false, gradient: fill.pattern === "gradient" },
+    border: { rows: border.rows, cols: border.cols, style: "thin", color: null, edges },
+  };
 }
 
 const set = (m, k, v) => Object.assign(m.f[k], { v, mixed: false, touched: true });
@@ -101,6 +140,15 @@ export function specOf(m) {
   if (Object.keys(font).length) spec.font = font;
   if (Object.keys(alignment).length) spec.alignment = alignment;
   if (t("merge")) spec.merge = !!v("merge");
+  const protection = {};
+  if (t("locked")) protection.locked = !!v("locked");
+  if (t("hidden")) protection.hidden = !!v("hidden");
+  if (Object.keys(protection).length) spec.protection = protection;
+  const border = {};
+  for (const [name, e] of Object.entries(m.border.edges)) {
+    if (e.touched) border[name] = e.v ? { style: e.v.style, color: e.v.color ? argb(e.v.color) : { auto: true } } : null;
+  }
+  if (Object.keys(border).length) spec.border = border;
   const fl = m.fill;
   if (fl.touched) {
     const solid = !fl.pattern || fl.pattern === "none" || fl.pattern === "solid";
@@ -308,14 +356,125 @@ function fillPanel(m, redraw) {
   return panel;
 }
 
-/** The tab strip with the Number panel (built by the caller) and the three panels of this file. */
+
+/** The line as the preview and the edge buttons draw it. */
+function lineCss(edge) {
+  const l = edge && LINES.find((x) => x[0] === edge.style);
+  return l ? `${l[2]}px ${l[3]} #${edge.color || "000000"}` : "";
+}
+
+function borderPanel(m, redraw) {
+  const b = m.border;
+  const single = b.rows === 1 && b.cols === 1;
+  const usable = (name) => !(name === "insideHorizontal" && b.rows === 1) && !(name === "insideVertical" && b.cols === 1);
+  const pen = () => (b.style ? { style: b.style, color: b.color } : null);
+  const put = (name, v) => Object.assign(b.edges[name], { v, mixed: false, touched: true });
+  const state = (e) => (e.mixed ? "mixed" : e.v ? "set" : "none");
+  const styleSel = el("select", { size: 14, testid: "fmt-border-style" });
+  styleSel.setAttribute("aria-label", "Line style");
+  options(styleSel, LINES.map((x) => x[1]), LINES.findIndex((x) => x[0] === b.style), false);
+  styleSel.addEventListener("change", () => ((b.style = LINES[Number(styleSel.value)][0]), redraw()));
+  const colors = swatches(m, "Automatic", b.color, (hex) => ((b.color = hex), redraw()), "fmt-border-color");
+  const preset = (label, testid, edges, disabled, clear = false) => {
+    const btn = el("button", { type: "button", textContent: label, disabled, testid });
+    btn.addEventListener("click", () => {
+      for (const n of edges.filter(usable)) put(n, clear ? null : pen());
+      redraw();
+    });
+    return btn;
+  };
+  const presets = el(
+    "div",
+    { className: "nx-fc-bp" },
+    preset("None", "fmt-border-preset-none", EDGES, false, true),
+    preset("Outline", "fmt-border-preset-outline", ["top", "bottom", "left", "right"], false),
+    preset("Inside", "fmt-border-preset-inside", ["insideHorizontal", "insideVertical"], single),
+  );
+  const buttons = el("div", { className: "nx-fc-be" });
+  for (const name of EDGES) {
+    const e = b.edges[name];
+    const btn = el("button", { type: "button", textContent: EDGE_LABELS[name], disabled: !usable(name), testid: "fmt-border-" + name });
+    btn.setAttribute("aria-pressed", e.mixed ? "mixed" : String(!!e.v));
+    btn.dataset.edgeState = state(e);
+    btn.addEventListener("click", () => (put(name, !e.mixed && e.v ? null : pen()), redraw()));
+    buttons.append(btn);
+  }
+  // The preview: the cell's four sides, the lines between cells, and the diagonals, each drawn from the model.
+  const box = el("div", { className: "nx-fc-box", testid: "fmt-border-preview" });
+  const side = (name, css, prop) => {
+    const e = b.edges[name];
+    const d = el("div", { testid: "fmt-border-preview-" + name });
+    d.dataset.edgeState = state(e);
+    Object.assign(d.style, css);
+    const line = e.mixed ? "1px dotted #8a8886" : lineCss(e.v);
+    if (line) d.style[prop] = line;
+    return d;
+  };
+  const sides = [
+    ["top", { left: 0, right: 0, top: 0, height: 0 }, "borderTop"],
+    ["bottom", { left: 0, right: 0, bottom: 0, height: 0 }, "borderBottom"],
+    ["left", { top: 0, bottom: 0, left: 0, width: 0 }, "borderLeft"],
+    ["right", { top: 0, bottom: 0, right: 0, width: 0 }, "borderRight"],
+  ];
+  box.append(...sides.map(([n, css, prop]) => side(n, css, prop)));
+  if (!single) {
+    if (usable("insideHorizontal")) box.append(side("insideHorizontal", { left: 0, right: 0, top: "50%", height: 0 }, "borderTop"));
+    if (usable("insideVertical")) box.append(side("insideVertical", { top: 0, bottom: 0, left: "50%", width: 0 }, "borderLeft"));
+  }
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("viewBox", "0 0 100 100");
+  for (const [name, [x1, y1, x2, y2]] of [["diagonalUp", [0, 100, 100, 0]], ["diagonalDown", [0, 0, 100, 100]]]) {
+    const e = b.edges[name];
+    if (!e.mixed && !e.v) continue;
+    const ln = document.createElementNS(NS, "line");
+    ln.dataset.testid = "fmt-border-preview-" + name;
+    ln.dataset.edgeState = state(e);
+    for (const [k, v] of Object.entries({ x1, y1, x2, y2 })) ln.setAttribute(k, v);
+    const l = e.mixed ? { color: "8a8886", style: "hair" } : e.v;
+    const def = LINES.find((x) => x[0] === l.style);
+    ln.setAttribute("stroke", "#" + (l.color || "000000"));
+    ln.setAttribute("stroke-width", String(def[2]));
+    ln.setAttribute("vector-effect", "non-scaling-stroke");
+    if (def[3] === "dashed") ln.setAttribute("stroke-dasharray", "4 2");
+    if (def[3] === "dotted") ln.setAttribute("stroke-dasharray", "1 2");
+    svg.append(ln);
+  }
+  box.append(svg);
+  const panel = el("div", { className: "nx-fc-panel", role: "tabpanel", testid: "fmt-panel-border" });
+  panel.append(
+    field("Line", row("Style:", styleSel), el("div", {}, "Color:", colors)),
+    field("Presets", presets, field("Border", box)),
+    el("div", { className: "nx-fc-wide" }, buttons),
+  );
+  return panel;
+}
+
+function protectionPanel(m, redraw) {
+  const locked = el("input", { type: "checkbox", testid: "fmt-locked" });
+  const hidden = el("input", { type: "checkbox", testid: "fmt-hidden" });
+  for (const [box, k] of [[locked, "locked"], [hidden, "hidden"]]) {
+    box.checked = !m.f[k].mixed && !!m.f[k].v;
+    box.indeterminate = m.f[k].mixed;
+    box.addEventListener("change", () => (set(m, k, box.checked), redraw()));
+  }
+  const panel = el("div", { className: "nx-fc-panel", role: "tabpanel", testid: "fmt-panel-protection" });
+  panel.append(
+    el("div", { className: "nx-fc-wide" }, el("div", { style: "display:grid;gap:6px" }, check("Locked", locked), check("Hidden", hidden))),
+    el("div", { className: "nx-fc-note", testid: "fmt-protection-note", textContent: "Locking cells or hiding formulas has no effect until you protect the worksheet (Review tab, Protect Sheet button)." }),
+  );
+  return panel;
+}
+
+/** The tab strip with the Number panel (built by the caller) and the other five panels, which are in this file. */
 export function buildTabs(m, numberPanel) {
-  const names = ["Number", "Alignment", "Font", "Fill"];
-  const makers = [null, alignmentPanel, fontPanel, fillPanel];
+  const names = ["Number", "Alignment", "Font", "Border", "Fill", "Protection"];
+  const makers = [null, alignmentPanel, fontPanel, borderPanel, fillPanel, protectionPanel];
   const strip = el("div", { className: "nx-fc-tabs", role: "tablist" });
   strip.setAttribute("aria-label", "Format Cells");
   const root = el("div", {}, el("style", { textContent: STYLE }), strip, numberPanel);
-  const panels = [numberPanel, null, null, null];
+  const panels = [numberPanel, ...names.slice(1).map(() => null)];
   const show = (i, focus) => {
     m.tab = i;
     tabs.forEach((t, k) => {
@@ -329,7 +488,7 @@ export function buildTabs(m, numberPanel) {
     const b = el("button", { type: "button", role: "tab", textContent: n, testid: "fmt-tab-" + n.toLowerCase() });
     b.addEventListener("click", () => show(i));
     b.addEventListener("keydown", (e) => {
-      const to = e.key === "ArrowRight" ? (i + 1) % 4 : e.key === "ArrowLeft" ? (i + 3) % 4 : -1;
+      const to = e.key === "ArrowRight" ? (i + 1) % names.length : e.key === "ArrowLeft" ? (i + names.length - 1) % names.length : -1;
       if (to < 0) return;
       e.preventDefault();
       show(to, true);
@@ -349,7 +508,7 @@ export function buildTabs(m, numberPanel) {
     panels[i] = next;
     if (keep) next.querySelector(`[data-testid="${keep}"]`)?.focus();
   };
-  for (let i = 1; i < 4; i++) draw(i);
+  for (let i = 1; i < names.length; i++) draw(i);
   show(m.tab);
   return root;
 }

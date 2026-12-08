@@ -25,6 +25,15 @@ Ships as **0.4.0** (breaking; not a patch release). 0.3.0 was tagged but never p
 
 ### Changed
 
+- **Format Cells Border and Protection tabs** (#1059). `format.apply:` and `applyEdit` `formatCells` accept
+  `border` (edges `top`, `bottom`, `left`, `right`, `insideHorizontal`, `insideVertical`, `diagonalUp`,
+  `diagonalDown`, each `null` to clear or `{ style, color? }` with one of thin, medium, thick, dashed, dotted,
+  double, hair, mediumDashed, dashDot, mediumDashDot, dashDotDot, mediumDashDotDot, slantDashDot) and
+  `protection` (`{ locked?, hidden? }`, booleans). A bad value is refused with `border_unknown_style`,
+  `border_unknown_edge`, `border_bad_edge`, `border_bad_color`, `border_diagonal_conflict`,
+  `border_no_inside_edge`, `borders_whole_sheet`, `protection_bad_flag` or `protection_unknown_field`.
+  Locked on and Hidden off are the defaults and write no `<protection>` element.
+
 - **Merging cells that would discard values is refused until confirmed** (#1131).
   `applyEdit` `mergeCells` (every mode), the chrome ids `home.merge-center`,
   `home.merge-across` and `home.merge-cells`, and `format.apply:` with

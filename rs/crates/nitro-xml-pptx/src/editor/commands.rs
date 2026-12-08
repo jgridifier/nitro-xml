@@ -236,11 +236,11 @@ impl PptxCommandSurface {
                 message: "file.save must go through PptxEditor::save".into(),
             }),
             "edit.undo" => {
-                session.undo();
+                session.undo()?;
                 Ok(())
             }
             "edit.redo" => {
-                session.redo();
+                session.redo()?;
                 Ok(())
             }
             "home.select-all" => {
@@ -1454,7 +1454,7 @@ mod tests {
             .map(|e| e.x)
             .collect();
         assert_eq!(xs, vec![10.0, 10.0]);
-        session.undo();
+        session.undo().expect("undo");
         let xs: Vec<f64> = session.host.slides[0]
             .elements
             .iter()

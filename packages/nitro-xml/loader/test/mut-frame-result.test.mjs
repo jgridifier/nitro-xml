@@ -28,4 +28,10 @@ describe("mut-frame result lightening", () => {
     const raw = JSON.stringify({ save: false, pe: { code: "painter_nothing_copied", message: "Copy formatting first" } });
     assert.deepEqual(JSON.parse(lightMutResult(raw)).pe, { code: "painter_nothing_copied", message: "Copy formatting first" });
   });
+
+  it("keeps a paste's count of removed control characters so the loader can warn", () => {
+    // Catches: lightMutResult dropping `removedControlChars`, so a paste that lost characters never raised its warning event.
+    const raw = JSON.stringify({ save: false, k: ["s", 3], removedControlChars: 2, ui: { x: 1 } });
+    assert.equal(JSON.parse(lightMutResult(raw)).removedControlChars, 2);
+  });
 });

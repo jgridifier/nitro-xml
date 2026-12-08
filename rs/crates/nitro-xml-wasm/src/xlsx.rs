@@ -629,6 +629,11 @@ impl XlsxState {
         commands: &mut nitro_xml_render::CommandBuffer,
         measures: &mut nitro_xml_render::MeasureBatch,
     ) {
+        // Once cells have been edited a chart's cache may be out of date, so its series follow the cells.
+        self.workbook.charts_follow_cells = self
+            .edit
+            .as_ref()
+            .is_some_and(|edit| edit.host().cells_edited());
         if let Some((plan, Some(page))) = &self.print {
             let active = self.active;
             if let Some(sheet) = self.sheet_ref(active) {

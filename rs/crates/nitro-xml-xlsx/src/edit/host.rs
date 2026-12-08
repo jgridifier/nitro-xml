@@ -295,6 +295,12 @@ impl XlsxHost {
         self.touched.insert((sheet, row, col));
     }
 
+    /// A sheet's cells were edited (a value, a format, a structure change) since the workbook was opened or
+    /// last returned to its opened state: chart caches built from the file may no longer match the cells.
+    pub fn cells_edited(&self) -> bool {
+        !self.dirty_sheets.is_empty()
+    }
+
     /// True when a save must rewrite modeled parts instead of returning the original bytes.
     pub fn is_dirty(&self) -> bool {
         self.styles_dirty

@@ -3,7 +3,7 @@
 
 mod autofilter;
 mod cells;
-mod chart_refs;
+pub(crate) mod chart_refs;
 mod chart_sheet;
 mod cond_format;
 mod drawings;
@@ -20,6 +20,7 @@ mod selection_ops;
 mod viewport;
 
 pub use chart_refs::chart_ref_sheets;
+pub(crate) use drawings::is_pivot_chart;
 pub use geometry::{
     clamped_hit, col_at_x, header_sizes, hit, row_at_y, scroll_to_reveal, Hit, HitArea, HitInput,
 };

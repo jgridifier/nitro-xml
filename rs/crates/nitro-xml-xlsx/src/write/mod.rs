@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Workbook writer (#68): dirty saves rebuild modeled parts; a clean host returns the original bytes.
 
+mod chart_cache;
 mod charts;
 mod dynamic_array;
 mod fragments;
@@ -135,27 +136,37 @@ pub fn save_xlsx_with_options(
         }
     }
     // Charts loaded from the file: their part text follows this session's row/column shifts (the drawing
-    // model holds the rewritten text) and sheet renames, and is written back only when it changed.
+    // model holds the rewritten text) and sheet renames, and each series' cache is rewritten to the cells'
+    // values (`chart_cache`). A part is written back only when its text changed.
     let mut chart_rewrites: Vec<(String, String)> = Vec::new();
-    if !host.sheet_renames.is_empty() || !host.axis_shifts.is_empty() {
-        for sheet in &host.sheets {
-            for drawing in &sheet.drawings {
-                if let crate::model::DrawingObject::Chart {
-                    part_name,
-                    chart_xml,
-                    ..
-                } = drawing
+    let renamed_or_shifted = !host.sheet_renames.is_empty() || !host.axis_shifts.is_empty();
+    for (index, sheet) in host.sheets.iter().enumerate() {
+        for drawing in &sheet.drawings {
+            if let crate::model::DrawingObject::Chart {
+                part_name,
+                chart_xml,
+                ..
+            } = drawing
+            {
+                // Charts made this session have no part in the source package.
+                if part_name.starts_with(crate::edit::chart::SESSION_PART_PREFIX) {
+                    continue;
+                }
+                let renamed =
+                    crate::edit::sheet_refs::rename_in_xml(chart_xml, &host.sheet_renames);
+                let base = renamed.as_deref().unwrap_or(chart_xml);
+                let scope = (!sheet.is_chart_sheet()).then_some(index as u32);
+                // Only once cells were edited can a cache have gone out of date.
+                let cached = if host.cells_edited() {
+                    chart_cache::refresh(base, &host.workbook, &host.sheets, scope)
+                } else {
+                    None
+                };
+                let next = cached.as_deref().unwrap_or(base);
+                if (renamed_or_shifted || cached.is_some())
+                    && part_text(&mut package, Some(part_name))?.as_deref() != Some(next)
                 {
-                    // Charts made this session have no part in the source package.
-                    if part_name.starts_with(crate::edit::chart::SESSION_PART_PREFIX) {
-                        continue;
-                    }
-                    let renamed =
-                        crate::edit::sheet_refs::rename_in_xml(chart_xml, &host.sheet_renames);
-                    let next = renamed.as_deref().unwrap_or(chart_xml);
-                    if part_text(&mut package, Some(part_name))?.as_deref() != Some(next) {
-                        chart_rewrites.push((part_name.clone(), next.to_owned()));
-                    }
+                    chart_rewrites.push((part_name.clone(), next.to_owned()));
                 }
             }
         }

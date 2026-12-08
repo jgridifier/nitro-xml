@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT
-//! Chart series whose `c:f` reference has no cached values (openpyxl and ExcelJS write none): the
-//! referenced cells are read from the workbook and put in the series' cache slot, so the shared
-//! painter draws them. Done at render time, after parsing, so the parsed chart model (and what it
-//! reports) is exactly the parser's. A chart that has a cache keeps it. A reference that cannot be
-//! resolved leaves the slot empty and is reported as a notice; no value is ever invented.
+//! Chart series are drawn from the cells their `c:f` reference names: the referenced cells are read from
+//! the workbook and put in the series' cache slot, so the shared painter draws them. A series with no
+//! cache (openpyxl and ExcelJS write none) is always filled. A series with a cache keeps it until the
+//! workbook has been edited (`WorkbookSlice::charts_follow_cells`); from then on the cells win, so a typed,
+//! pasted, cleared, undone or recalculated value redraws its chart. An untouched file draws exactly its
+//! caches. Done at render time, after parsing, so the parsed chart model (and what it reports) is exactly
+//! the parser's. A cache is also kept when its cells cannot be read (a sheet that is not loaded, an
+//! external workbook, a name that does not resolve) and for a pivot chart (its data is the pivot cache,
+//! not the cells); a series with no cache at all is then reported as a notice, and no value is ever
+//! invented. The same values are what save writes back as the cache (`write::chart_cache`).
 
 use nitro_xml_opc::chart::{ChartCachePoint, ChartDataCache, ChartDataSource, ChartSpace};
 use nitro_xml_opc::opc::notices::{note, Notice};
@@ -16,18 +21,20 @@ use crate::sheet_access::{dump_value_to_cell_value, used_range, CellIndex};
 use crate::styles::style_at;
 use crate::view::sheets_ref::AllSheetsRef;
 
-/// What a data source holds: numbers (drawn as values) or text (labels and names).
+/// What a data source is for: a series name (text), categories (text, or numbers when the reference is a
+/// `numRef` onto number cells), or values (numbers).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Number,
-    Text,
+pub(crate) enum Slot {
+    Name,
+    Categories,
+    Values,
 }
 
 /// One resolved cell: its number (when it is one) and its displayed text.
-struct Cell {
-    number: Option<f64>,
-    text: String,
-    num_fmt: String,
+pub(crate) struct Cell {
+    pub(crate) number: Option<f64>,
+    pub(crate) text: String,
+    pub(crate) num_fmt: String,
 }
 
 /// Indexes of the sheets that the cache-less references of `chart_xml` point at (through defined
@@ -99,90 +106,112 @@ fn for_each_source(space: &ChartSpace, f: &mut dyn FnMut(&str, &ChartDataSource)
     }
 }
 
-/// Fill every cache-less, referenced source of `space` from the workbook; note what cannot be.
+/// Fill every referenced source of `space` from the workbook's cells; note what cannot be, when it has no
+/// cache to fall back on. A source with a cache is replaced only when `follow_cells` (the workbook was
+/// edited and this is not a pivot chart) and its cells resolve.
 pub fn fill_from_cells(
     part: &str,
     space: &mut ChartSpace,
     workbook: &WorkbookSlice,
     sheets: AllSheetsRef<'_>,
     scope: Option<u32>,
+    follow_cells: bool,
 ) {
     let resolver = Resolver {
         workbook,
         sheets,
         scope,
     };
-    let fill = |slot: &str, src: &mut ChartDataSource, kind: Kind| {
-        if !wants_cells(src) {
-            return;
+    // True when the source now holds the cells' values.
+    let fill = |slot_name: &str, src: &mut ChartDataSource, slot: Slot| -> bool {
+        let Some(formula) = src.formula.clone() else {
+            return false;
+        };
+        if src.levels.is_some() || (src.cache.is_some() && !follow_cells) {
+            return false;
         }
-        let formula = src.formula.clone().unwrap_or_default();
-        match resolver.resolve(&formula, kind) {
-            Ok(cache) => src.cache = Some(cache),
-            Err(why) => note(Notice {
-                code: "unsupported_content",
-                part: part.to_string(),
-                message: format!("Chart {part}: {slot} reference {formula} is not drawn: {why}."),
-            }),
+        let num_ref = src.kind.as_deref() == Some("numRef");
+        match resolver.resolve(&formula, slot, num_ref) {
+            Ok(cache) => {
+                src.cache = Some(cache);
+                true
+            }
+            Err(why) => {
+                if src.cache.is_none() {
+                    note(Notice {
+                        code: "unsupported_content",
+                        part: part.to_string(),
+                        message: format!(
+                            "Chart {part}: {slot_name} reference {formula} is not drawn: {why}."
+                        ),
+                    });
+                }
+                false
+            }
         }
     };
     for group in &mut space.plot_area.groups {
         for s in &mut group.series {
-            if let Some(src) = s.tx.as_mut().and_then(|t| t.reference.as_mut()) {
-                if src.kind.as_deref() == Some("multiLvlStrRef") {
-                    continue;
-                }
-                fill("series name", src, Kind::Text);
-                if let Some(t) = s.tx.as_mut() {
-                    if t.text.is_none() {
-                        t.text = t
-                            .reference
+            if let Some(t) = s.tx.as_mut() {
+                if let Some(src) = t.reference.as_mut() {
+                    if src.kind.as_deref() != Some("multiLvlStrRef")
+                        && fill("series name", src, Slot::Name)
+                    {
+                        t.text = src
+                            .cache
                             .as_ref()
-                            .and_then(|r| r.cache.as_ref())
                             .and_then(|c| c.points.first())
                             .map(|p| p.value.clone());
                     }
                 }
             }
-            for (slot, src, kind) in [
-                ("categories", &mut s.categories, Kind::Text),
-                ("values", &mut s.values, Kind::Number),
-                ("x values", &mut s.x_values, Kind::Number),
-                ("y values", &mut s.y_values, Kind::Number),
-                ("bubble sizes", &mut s.bubble_sizes, Kind::Number),
+            for (slot_name, src, slot) in [
+                ("categories", &mut s.categories, Slot::Categories),
+                ("values", &mut s.values, Slot::Values),
+                ("x values", &mut s.x_values, Slot::Values),
+                ("y values", &mut s.y_values, Slot::Values),
+                ("bubble sizes", &mut s.bubble_sizes, Slot::Values),
             ] {
                 let Some(src) = src else { continue };
-                if src.kind.as_deref() == Some("multiLvlStrRef") && wants_cells(src) {
-                    note(Notice {
-                        code: "unsupported_content",
-                        part: part.to_string(),
-                        message: format!(
-                            "Chart {part}: {slot} reference {} is not drawn: multi-level categories have no cached values.",
-                            src.formula.as_deref().unwrap_or_default()
-                        ),
-                    });
+                if src.kind.as_deref() == Some("multiLvlStrRef") {
+                    if src.formula.is_some() && src.cache.is_none() && src.levels.is_none() {
+                        note(Notice {
+                            code: "unsupported_content",
+                            part: part.to_string(),
+                            message: format!(
+                                "Chart {part}: {slot_name} reference {} is not drawn: multi-level categories have no cached values.",
+                                src.formula.as_deref().unwrap_or_default()
+                            ),
+                        });
+                    }
                     continue;
                 }
-                fill(slot, src, kind);
+                fill(slot_name, src, slot);
             }
         }
     }
 }
 
-struct Resolver<'a> {
-    workbook: &'a WorkbookSlice,
-    sheets: AllSheetsRef<'a>,
-    scope: Option<u32>,
+pub(crate) struct Resolver<'a> {
+    pub(crate) workbook: &'a WorkbookSlice,
+    pub(crate) sheets: AllSheetsRef<'a>,
+    pub(crate) scope: Option<u32>,
 }
 
 impl Resolver<'_> {
-    fn resolve(&self, formula: &str, kind: Kind) -> Result<ChartDataCache, String> {
+    /// The cache the cells of `formula` make for `slot`. `num_ref`: the source is a `numRef`.
+    pub(crate) fn resolve(
+        &self,
+        formula: &str,
+        slot: Slot,
+        num_ref: bool,
+    ) -> Result<ChartDataCache, String> {
         let areas = split_areas(formula)?;
         let mut cells: Vec<Option<Cell>> = Vec::new();
         for area in areas {
             self.read_area(&area, &mut cells, 0)?;
         }
-        Ok(to_cache(cells, kind))
+        Ok(to_cache(cells, slot, num_ref))
     }
 
     fn read_area(&self, area: &str, out: &mut Vec<Option<Cell>>, depth: u8) -> Result<(), String> {
@@ -325,13 +354,24 @@ fn read_range(
 }
 
 /// The cells as a cache: a blank cell (and, for numbers, a non-number) is a missing point, a gap.
-fn to_cache(cells: Vec<Option<Cell>>, kind: Kind) -> ChartDataCache {
+/// Categories on a `numRef` are numbers when every cell they have is one, else the cells' text (Excel
+/// saves such a reference as a `strRef`).
+fn to_cache(cells: Vec<Option<Cell>>, slot: Slot, num_ref: bool) -> ChartDataCache {
+    let numbers = match slot {
+        Slot::Values => true,
+        Slot::Name => false,
+        Slot::Categories => {
+            num_ref
+                && cells.iter().flatten().all(|c| c.number.is_some())
+                && cells.iter().any(Option::is_some)
+        }
+    };
     let mut format_code = None;
     let mut points = Vec::new();
     for (i, cell) in cells.iter().enumerate() {
         let Some(cell) = cell else { continue };
-        let value = match kind {
-            Kind::Number => match cell.number {
+        let value = if numbers {
+            match cell.number {
                 Some(n) => {
                     if format_code.is_none() && !cell.num_fmt.eq_ignore_ascii_case("General") {
                         format_code = Some(cell.num_fmt.clone());
@@ -339,8 +379,9 @@ fn to_cache(cells: Vec<Option<Cell>>, kind: Kind) -> ChartDataCache {
                     n.to_string()
                 }
                 None => continue,
-            },
-            Kind::Text => cell.text.clone(),
+            }
+        } else {
+            cell.text.clone()
         };
         points.push(ChartCachePoint {
             index: Some(i as i64),
@@ -349,12 +390,7 @@ fn to_cache(cells: Vec<Option<Cell>>, kind: Kind) -> ChartDataCache {
         });
     }
     ChartDataCache {
-        cache_type: if kind == Kind::Number {
-            "number"
-        } else {
-            "string"
-        }
-        .into(),
+        cache_type: if numbers { "number" } else { "string" }.into(),
         point_count: Some(cells.len() as i64),
         format_code,
         points,
@@ -397,7 +433,14 @@ mod tests {
         sheets: &[Option<ActiveWorksheet>],
     ) -> Vec<(Option<String>, Vec<String>, Vec<String>)> {
         let mut space = parse_chart_space_xml(xml).chart_space;
-        fill_from_cells(PART, &mut space, wb, AllSheetsRef::Sparse(sheets), Some(1));
+        fill_from_cells(
+            PART,
+            &mut space,
+            wb,
+            AllSheetsRef::Sparse(sheets),
+            Some(1),
+            false,
+        );
         let points = |s: &Option<ChartDataSource>| -> Vec<String> {
             s.as_ref()
                 .and_then(|s| s.cache.as_ref())
@@ -492,16 +535,39 @@ mod tests {
     }
 
     #[test]
-    fn a_cache_wins_over_the_cells() {
-        // Catches: live cell values replacing a chart's own cache (that is the edit-time slice).
+    fn cells_win_over_a_stale_cache_only_once_edited_and_an_unresolved_ref_keeps_it() {
+        // Catches: an edited cell leaving its chart on the old cached values, and (the other way) an
+        // untouched file's cache being replaced, or replaced by nothing when its reference cannot be read.
         let (wb, sheets) = book();
         let _ = notices();
-        let xml = chart_xml(&sheets, 1).replace(
-            "<f>'Table'!$B$2:$B$4</f>",
-            "<f>'Table'!$B$2:$B$4</f><numCache><ptCount val=\"1\"/><pt idx=\"0\"><v>99</v></pt></numCache>",
-        );
-        assert!(xml.contains("99"), "test setup: cache inserted");
-        assert_eq!(filled(&xml, &wb, &sheets)[0].2, ["99"]);
-        assert!(notices().is_empty());
+        let cached = |f: &str| {
+            chart_xml(&sheets, 1).replace(
+                "<f>'Table'!$B$2:$B$4</f>",
+                &format!(
+                    "<f>{f}</f><numCache><ptCount val=\"1\"/><pt idx=\"0\"><v>99</v></pt></numCache>"
+                ),
+            )
+        };
+        let fill = |xml: &str, follow: bool| {
+            let mut space = parse_chart_space_xml(xml).chart_space;
+            fill_from_cells(
+                PART,
+                &mut space,
+                &wb,
+                AllSheetsRef::Sparse(&sheets),
+                Some(1),
+                follow,
+            );
+            let values = space.plot_area.groups[0].series[0].values.clone();
+            values
+                .and_then(|v| v.cache)
+                .map(|c| c.points.into_iter().map(|p| p.value).collect::<Vec<_>>())
+                .expect("cache")
+        };
+        let xml = cached("'Table'!$B$2:$B$4");
+        assert_eq!(fill(&xml, true), ["10", "7", "4"]);
+        assert_eq!(fill(&xml, false), ["99"]);
+        assert_eq!(fill(&cached("Gone!$B$2:$B$4"), true), ["99"]);
+        assert!(notices().is_empty(), "a kept cache is not a notice");
     }
 }

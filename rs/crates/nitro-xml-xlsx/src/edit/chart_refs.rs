@@ -279,7 +279,7 @@ fn shift_chart_formula(
 }
 
 /// `&amp;`-style escapes of element text back to characters. `None` for an entity this does not know.
-fn xml_unescape(text: &str) -> Option<String> {
+pub(crate) fn xml_unescape(text: &str) -> Option<String> {
     if !text.contains('&') {
         return Some(text.to_owned());
     }
@@ -310,7 +310,7 @@ fn xml_unescape(text: &str) -> Option<String> {
 }
 
 /// Local name of the tag that starts at `s[at..]` (`<c:f>` -> `f`), whether it is a closing tag, and where it ends.
-fn tag_at(s: &str, at: usize) -> Option<(&str, bool, usize)> {
+pub(crate) fn tag_at(s: &str, at: usize) -> Option<(&str, bool, usize)> {
     let rest = s.get(at + 1..)?;
     let closing = rest.starts_with('/');
     let body = if closing { &rest[1..] } else { rest };

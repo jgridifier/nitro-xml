@@ -5,6 +5,7 @@
 //! Display text for a workbook cell lives in [`crate::display_text`].
 
 mod builtins;
+pub mod choices;
 mod compile;
 mod date;
 mod decimal;

@@ -143,6 +143,8 @@ export const ICONS = {
   percent: '<circle cx="7.5" cy="7.5" r="2.5"/><circle cx="16.5" cy="16.5" r="2.5"/><path class="a" d="M18 5L6 19"/>',
   comma: '<circle cx="6" cy="10" r="2"/><circle cx="12" cy="10" r="2"/><circle cx="18" cy="10" r="2"/><path class="a" d="M12 17c0 2-1 3-2 4"/>',
   accounting: '<path class="a" d="M12 3v18"/><path d="M16.5 8c0-1.8-2-3-4.5-3S7.5 6.2 7.5 8s2 2.7 4.5 3.3 4.5 1.5 4.5 3.3-2 3-4.5 3-4.5-1.2-4.5-3"/>',
+  decimalIncrease: '<path d="M3 16h.1"/><ellipse cx="9" cy="12" rx="2.5" ry="4"/><path class="a" d="M14 12h7M18 9l3 3-3 3"/>',
+  decimalDecrease: '<path d="M3 16h.1"/><ellipse cx="9" cy="12" rx="2.5" ry="4"/><path class="a" d="M21 12h-7M17 9l-3 3 3 3"/>',
   numFmt: '<path d="M5 17l3-10h2M11 17l3-10h2"/><path class="a" d="M4 10h16M3 14h16"/>',
   numFmtNumber: '<path d="M6 16V8l-2 1.5"/><ellipse cx="14.5" cy="12" rx="2.5" ry="4"/><path class="a" d="M10 16h.1"/>',
   numFmtCurrency: '<path class="a" d="M12 4v16"/><path d="M16 8.5c0-1.5-1.8-2.5-4-2.5s-4 1-4 2.5 1.8 2.2 4 2.8 4 1.3 4 2.8-1.8 2.5-4 2.5-4-1-4-2.5"/>',

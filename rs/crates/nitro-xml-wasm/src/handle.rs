@@ -1143,6 +1143,18 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("autofilter_error", e)));
         }
+        if op == "format-cells" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .number_dialog(&self.bytes, arg)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("numfmt_failed", e)));
+        }
         if op == "host-cf-rules" {
             let Some(x) = self.xlsx.as_mut() else {
                 return Err(JsValue::from(OoxmlError::with_code(
@@ -3335,6 +3347,17 @@ impl Handle {
                             Some(r) => refusal = Some(r),
                             None => return Err(xlsx_edit_error(e)),
                         }
+                    }
+                    // Format Cells' OK with a code Excel refuses: the dialog shows the message and stays usable.
+                    Err(e) if id.starts_with(nitro_xml_xlsx::editor::NUMBER_FORMAT_PREFIX) => {
+                        let message = e.to_string();
+                        let from = message
+                            .find(nitro_xml_xlsx::numfmt::choices::REFUSAL_PREFIX)
+                            .unwrap_or(0);
+                        return Err(JsValue::from(OoxmlError::with_code(
+                            "numfmt_failed",
+                            message[from..].to_owned(),
+                        )));
                     }
                     // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
                     Err(e) => refusal = pivot_refusal(&e.to_string()),

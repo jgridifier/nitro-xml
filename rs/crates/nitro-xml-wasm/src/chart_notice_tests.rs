@@ -153,3 +153,21 @@ fn pptx_trendline_chart_names_the_trendline_and_plain_chart_has_none() {
     let plain = chart_notices_containing(fixture(COMBO_SRC), "x.pptx", "is not drawn.");
     assert!(plain.is_empty(), "{plain:?}");
 }
+
+#[test]
+fn xlsx_trendline_chart_names_the_trendline_and_plain_chart_has_none() {
+    // Catches: a trendline dropped from a sheet chart without a notice, or a notice raised
+    // for a sheet chart that has no unmodelled element.
+    let gallery = fixture("fixtures/upstream/pptx/098b900e8f10_chart-gallery.pptx");
+    let trend = read_part(&gallery, "ppt/charts/chart2.xml");
+    let bytes = fixture("fixtures/real/xlsx/poi-DataTableCities.xlsx");
+    let plain = chart_notices_containing(bytes.clone(), "x.xlsx", "is not drawn.");
+    assert!(plain.is_empty(), "{plain:?}");
+    let with_trend = swap_part(&bytes, "xl/charts/chart1.xml", &trend);
+    let notices = chart_notices_containing(with_trend, "x.xlsx", "is not drawn.");
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(
+        notices[0],
+        "xl/charts/chart1.xml|Chart xl/charts/chart1.xml: trendline is not drawn."
+    );
+}

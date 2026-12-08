@@ -1254,7 +1254,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
           const t = e.target;
           const mod = e.ctrlKey || e.metaKey;
           const k = typeof e.key === "string" ? e.key.toLowerCase() : "";
-          if (mod && !e.altKey && (k === "a" || k === "g") && (!t.closest || !t.closest("input, textarea, select, .fm, .dm"))) {
+          // While editing a shape's text, Ctrl+A selects that text (pptx-caret.js), not every object (#1138).
+          const inText = k === "a" && !!(o.el._nxPptxEditing && o.el._nxPptxEditing());
+          if (mod && !e.altKey && !inText && (k === "a" || k === "g") && (!t.closest || !t.closest("input, textarea, select, .fm, .dm"))) {
             const cmd = k === "g" ? (e.shiftKey ? "home.ungroup" : "home.group") : e.shiftKey ? null : "home.select-all";
             if (cmd) {
               e.preventDefault();

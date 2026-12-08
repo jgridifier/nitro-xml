@@ -19,7 +19,7 @@ use crate::workbook::{load_workbook_meta, parse_all_worksheets};
 
 use super::snap::{
     cell_style_from_snap, nullable_bool, nullable_str, object, opt_bool, opt_f64, opt_str, opt_u32,
-    req_f64, req_str,
+    req_f64, req_str, rich_text_from_snap,
 };
 
 /// One row or column insert/delete, recorded so save can move carried `sqref` markup.
@@ -1698,6 +1698,8 @@ fn dump_cell_from_snap(v: &Value) -> Result<DumpCell, String> {
                 .ok_or_else(|| format!("cell type {t:?} is unknown"))?,
         ),
     };
+    // Written only when the cell has runs.
+    let rich_text = obj.get("richText").map(rich_text_from_snap).transpose()?;
     Ok(DumpCell {
         row,
         col,
@@ -1706,9 +1708,7 @@ fn dump_cell_from_snap(v: &Value) -> Result<DumpCell, String> {
         formula: opt_str(v, "f")?,
         style_id: opt_u32(v, "s")?,
         ext: crate::model::DumpCellExt {
-            // `to_json` writes `richText` but restore never reads it back, so a restored cell keeps
-            // its plain value only (known gap, tracked in #1090).
-            rich_text: None,
+            rich_text,
             array_range,
             legacy_formula: opt_bool(v, "legacyFormula")?,
             dynamic_array: opt_bool(v, "dynamicArray")?,
@@ -2212,6 +2212,85 @@ mod tests {
             assert_ne!(host.sheets[0].name, "Renamed", "{name}");
         }
     }
+    fn rich_cell(row: u32, col: u32) -> DumpCell {
+        use crate::model::{Color, Font, RichTextRun};
+        let font = |bold, rgb: &str| Font {
+            name: Some("Calibri".into()),
+            size: Some(11.5),
+            bold,
+            italic: Some(true),
+            underline: Some("single".into()),
+            strike: Some(false),
+            color: Some(Color {
+                rgb: Some(rgb.into()),
+                theme: Some(1.0),
+                tint: Some(-0.25),
+                indexed: None,
+                auto: None,
+            }),
+            vert_align: Some("superscript".into()),
+            family: Some(2.0),
+            scheme: Some("minor".into()),
+        };
+        let mut cell = DumpCell::plain(row, col, DumpCellValue::String("ab c".into()));
+        cell.set_rich_text(Some(vec![
+            RichTextRun {
+                text: "ab".into(),
+                font: Some(font(Some(true), "FFFF0000")),
+            },
+            RichTextRun {
+                text: " ".into(),
+                font: None,
+            },
+            RichTextRun {
+                text: "c".into(),
+                font: Some(font(None, "FF00FF00")),
+            },
+        ]));
+        cell
+    }
+
+    #[test]
+    fn catches_undo_and_redo_dropping_rich_text_runs_of_a_cell() {
+        // Catches: restore ignoring `richText`, so undoing an edit of a rich-text cell (cells scope)
+        // or any workbook-scope step brings back its text without its runs and run fonts.
+        use crate::edit::cells::write_value;
+        let (session, _, _) = session_with_corrupt_before(Vec::new());
+        let mut session = EditSession::new(session.host, EditHistory::new());
+        session.host.sheets[0].upsert_dump_cell(rich_cell(1, 1));
+        let runs = |h: &XlsxHost| {
+            let c = h.sheets[0].cells.iter().find(|c| c.row == 1 && c.col == 1);
+            c.map(|c| (c.value.clone(), c.rich_text().cloned()))
+        };
+        let original = runs(&session.host);
+        assert!(original.as_ref().expect("cell").1.is_some());
+        let scopes: [(&str, Vec<EditScope>); 2] = [
+            (
+                "cells",
+                vec![EditScope::Cells {
+                    sheet: 0,
+                    ranges: vec!["B2".into()],
+                }],
+            ),
+            ("workbook", vec![EditScope::Workbook]),
+        ];
+        for (name, scope) in scopes {
+            session
+                .run("edit", ChangeKind::Cells, scope, |h| {
+                    write_value(h, 0, 1, 1, &crate::numfmt::CellValue::Text("new".into()))
+                })
+                .expect(name);
+            let edited = runs(&session.host);
+            assert_ne!(edited, original, "{name} edit changed the cell");
+            session.undo().expect(name);
+            assert_eq!(runs(&session.host), original, "{name} undo");
+            session.redo().expect(name);
+            assert_eq!(runs(&session.host), edited, "{name} redo");
+            session.undo().expect(name);
+            assert_eq!(runs(&session.host), original, "{name} undo again");
+        }
+    }
+
     /// A state snapshot of a workbook with an AutoFilter (custom criteria, value list, sort),
     /// a data validation and a cell with an error value, plus a cell-scoped snapshot over A1:B2.
     fn snapshots_with_leaves() -> (XlsxHost, Value, Value) {
@@ -2278,6 +2357,7 @@ mod tests {
             from_ext: false,
         }];
         host.sheets[0].upsert_dump_cell(DumpCell::plain(0, 0, DumpCellValue::Error("#N/A".into())));
+        host.sheets[0].upsert_dump_cell(rich_cell(1, 1));
         let state = host.state_json();
         let scope = EditScope::Cells {
             sheet: 0,
@@ -2285,6 +2365,12 @@ mod tests {
         };
         let cells = host.cells_scope_json(&[scope]);
         (host, state, cells)
+    }
+
+    fn rich_cell_of(v: &mut Value) -> &mut Value {
+        let cells = v["sheets"][0]["cells"].as_array_mut().expect("cells");
+        let c = cells.iter_mut().find(|c| c.get("richText").is_some());
+        c.expect("rich cell")
     }
 
     #[test]
@@ -2301,7 +2387,22 @@ mod tests {
         restore(&mut host, &cells).expect("cells restore");
 
         type Corrupt = fn(&mut Value);
-        let state_cases: [(&str, Corrupt); 14] = [
+        let state_cases: [(&str, Corrupt); 18] = [
+            ("rich text not a list", |v| {
+                rich_cell_of(v)["richText"] = json!({})
+            }),
+            ("rich run text missing", |v| {
+                rich_cell_of(v)["richText"][0]
+                    .as_object_mut()
+                    .expect("run")
+                    .remove("text");
+            }),
+            ("rich run font not an object", |v| {
+                rich_cell_of(v)["richText"][0]["font"] = json!("bold")
+            }),
+            ("rich run font flag", |v| {
+                rich_cell_of(v)["richText"][2]["font"]["italic"] = json!("yes")
+            }),
             ("cell error value", |v| {
                 let cells = v["sheets"][0]["cells"].as_array_mut().expect("cells");
                 let err = cells.iter_mut().find(|c| c["v"].get("error").is_some());
@@ -2373,7 +2474,13 @@ mod tests {
                 v.as_object_mut().expect("object").remove("cfShifts");
             }),
         ];
-        let cells_cases: [(&str, Corrupt); 3] = [
+        let cells_cases: [(&str, Corrupt); 4] = [
+            ("patch rich run color", |v| {
+                let p = v["cellPatches"].as_array_mut().expect("patches");
+                let p = p.iter_mut().find(|p| p["cell"].get("richText").is_some());
+                p.expect("rich patch")["cell"]["richText"][0]["font"]["color"]["tint"] =
+                    json!("dark")
+            }),
             ("patch cell value", |v| {
                 v["cellPatches"][0]["cell"]["v"] = json!({ "error": null })
             }),

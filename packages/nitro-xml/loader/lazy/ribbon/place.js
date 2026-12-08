@@ -130,6 +130,13 @@ export function armPlacement(el, kind, touched) {
         e.stopPropagation();
         end();
         void commit(80, 80, 80, 80).catch(fail);
+        return;
+      }
+      // Nothing is placed yet: text and navigation keys must not reach the shapes already on the slide (PowerPoint
+      // waits for the click or drag). Ctrl / Meta / Alt chords (undo, zoom, save) and Tab stay live.
+      if (!start && !e.ctrlKey && !e.metaKey && !e.altKey && e.composedPath().includes(el) && ([...e.key].length === 1 || /^(Backspace|Delete|Arrow|Home$|End$|Page)/.test(e.key))) {
+        e.preventDefault();
+        e.stopPropagation();
       }
     },
     { capture: true },

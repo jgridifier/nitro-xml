@@ -10,6 +10,7 @@ use crate::edit::host::XlsxHost;
 use crate::model::CellAddress;
 use crate::numfmt::{step_decimals, BUILTIN_NUMBER_FORMATS};
 use crate::styles::style_at;
+use nitro_xml_opc::edit::EditError;
 
 /// `format.number:<code>` sets the number format of the selection (Format Cells, Number tab).
 pub const NUMBER_FORMAT_PREFIX: &str = "format.number:";
@@ -71,6 +72,8 @@ pub enum MappedCommand {
         structure: bool,
         label: &'static str,
     },
+    /// A command whose payload cannot be read: refused with this error, nothing changes.
+    Refused(EditError),
     Unmapped,
 }
 
@@ -509,9 +512,19 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
 
     match id {
         _ if id.starts_with(FORMAT_APPLY_PREFIX) => {
-            // A spec that is not a JSON object reaches the command as a null patch, which it refuses.
-            let mut spec: Value =
-                serde_json::from_str(&id[FORMAT_APPLY_PREFIX.len()..]).unwrap_or(Value::Null);
+            let mut spec: Value = match serde_json::from_str(&id[FORMAT_APPLY_PREFIX.len()..]) {
+                Ok(v @ Value::Object(_)) => v,
+                Ok(_) => {
+                    return MappedCommand::Refused(EditError::Other {
+                        message: "format.apply needs a JSON object".into(),
+                    })
+                }
+                Err(e) => {
+                    return MappedCommand::Refused(EditError::Other {
+                        message: format!("format.apply payload is not valid JSON: {e}"),
+                    })
+                }
+            };
             let merge = spec.as_object_mut().and_then(|o| o.remove("merge"));
             let confirmed = spec.as_object_mut().and_then(|o| o.remove("confirm"));
             let mut args = json!({

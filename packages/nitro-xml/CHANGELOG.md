@@ -25,6 +25,16 @@ Ships as **0.4.0** (breaking; not a patch release). 0.3.0 was tagged but never p
 
 ### Changed
 
+- **Merging cells that would discard values is refused until confirmed** (#1131).
+  `applyEdit` `mergeCells` (every mode), the chrome ids `home.merge-center`,
+  `home.merge-across` and `home.merge-cells`, and `format.apply:` with
+  `merge: true` now reject with `code: "merge_discards_values"` when a cell other
+  than the top-left one holds a value, a formula or rich text, as Excel warns
+  first. A host confirms by passing `confirm: true` (in the `applyEdit` spec or
+  the `format.apply` JSON) or by sending the id with a `:confirm` suffix
+  (`home.merge-center:confirm`). The built-in viewer shows Excel's OK / Cancel
+  prompt and resends for you. An empty range or one with only a top-left value
+  merges as before. A malformed `format.apply:` payload is now refused by name.
 - Corrected the `initCore()` return type to `Promise<NitroCore>`, matching its
   existing `{glue, exports, memory}` result.
 - Real text-range selection in Word body and PowerPoint text boxes (#561):

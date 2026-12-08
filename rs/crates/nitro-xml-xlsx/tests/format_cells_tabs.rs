@@ -341,3 +341,20 @@ fn a_column_over_a_styled_row_undoes_the_cells_it_created() {
     );
     assert_eq!(one, back);
 }
+
+#[test]
+fn a_malformed_format_apply_payload_is_refused_by_name_and_changes_nothing() {
+    // Catches: a `format.apply:` payload that is not valid JSON (or not an object) read as an empty spec, so the
+    // host's mistake is dropped silently instead of being refused.
+    let bytes = workbook("");
+    let mut ed = EditorSession::open(&bytes).unwrap();
+    let before = format!("{:?}", ed.host().sheets[0].cells);
+    for payload in ["{not json", "[1,2]", "\"merge\"", ""] {
+        let err = ed
+            .dispatch_chrome(&format!("format.apply:{payload}"), &target("A1:B2"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("format.apply"), "{payload}: {err}");
+    }
+    assert_eq!(format!("{:?}", ed.host().sheets[0].cells), before);
+}

@@ -66,6 +66,8 @@ try {
 		window.__errors = [];
 		document.querySelector('nitro-pptx').addEventListener('error', (e) => window.__errors.push(e.detail && e.detail.message));
 	});
+	const railLive = () => document.querySelectorAll('.ox .pl > button').length > 0 && document.querySelectorAll('.ox .pl [data-live]').length === document.querySelectorAll('.ox .pl > button').length;
+	await page.waitForFunction(railLive, null, { timeout: TIMEOUT, polling: 'raf' });
 	const geometry = () => page.evaluate(() => [document.querySelector('.ox .rbn').getBoundingClientRect().height, document.querySelector('.ox .stage').getBoundingClientRect().y]);
 	const before = await geometry();
 	check(before[0] <= 96, `the Home tab is ${before[0]}px tall; it must stay at one big button plus the group label`);
@@ -95,6 +97,9 @@ try {
 	await pickSwatch(page, 'home.font-color', /, Accent 1, Lighter 40%$/);
 	await waitSaved(page, 'font tint', (sp) => sp.includes(`<a:solidFill>${TINT}</a:solidFill>`));
 	check(!/<a:rPr[^>]*><a:solidFill><a:srgbClr/.test(spOf(await slideXml(page), SUB)), 'the theme tint was flattened to srgbClr');
+	// The rail thumbnails stay rendered (never a placeholder) once the colour edit settles, and nothing was reported.
+	await page.waitForFunction(railLive, null, { timeout: TIMEOUT, polling: 'raf' }).catch(() => failures.push('a colour edit left a rail thumbnail as a placeholder'));
+	check((await page.evaluate(() => window.__errors.length)) === 0, 'a colour edit raised an error');
 
 	// Shape Fill: a standard colour is saved as sRGB.
 	await pickSwatch(page, 'home.shape-fill', 'Light Green');

@@ -352,6 +352,14 @@ export function attach(el) {
   }
 
   const openSpecial = async (el) => (await import("./xlsx-special.js")).openSpecial(el);
+  // Find & Select's own entries are Go To Special with its choice made (Excel's "All" for formats and validation).
+  const SELECT_BY = {
+    "home.select-comments": { type: "notes" },
+    "home.select-conditional": { type: "conditionalFormats" },
+    "home.select-constants": { type: "constants" },
+    "home.select-formulas": { type: "formulas" },
+    "home.select-validation": { type: "dataValidation" },
+  };
 
   // F5 and Ctrl+G, in the capture phase: before the grid, the input proxy, the hotkey table and the browser's reload.
   el.addEventListener(
@@ -379,6 +387,10 @@ export function attach(el) {
     }
     if (op === "cmd" && arg === "home.go-to-special") {
       if (!editing()) await openSpecial(el);
+      return { ui: null };
+    }
+    if (op === "cmd" && SELECT_BY[arg]) {
+      if (!editing()) await (await import("./xlsx-special.js")).runSpecial(el, SELECT_BY[arg]);
       return { ui: null };
     }
     return inner(op, arg);

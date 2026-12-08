@@ -212,12 +212,12 @@ impl DocxCommandSurface {
             // TODO(#80): `save_docx` when the writer lands on main.
             "file.save" => Err(EditError::unsupported("file.save")),
             "edit.undo" => {
-                session.undo();
+                session.undo()?;
                 schedule_relayout(print_edit);
                 Ok(())
             }
             "edit.redo" => {
-                session.redo();
+                session.redo()?;
                 schedule_relayout(print_edit);
                 Ok(())
             }

@@ -60,9 +60,8 @@ const SHAPE_COMMANDS: &[&str] = &[
 ];
 
 /// The last coalescible pptx edit, mirroring the docx `Typing` tracker: consecutive
-/// typing / deleting in one shape folds into a single undo step (#527). Pastes arrive
-/// from the loader as one `editorKey` per code point, so the same run folds a whole
-/// paste — including its Enter paragraph breaks — into one undo step.
+/// typing / deleting in one shape folds into a single undo step (#527). A plain-text paste is
+/// its own step: the `pptx-paste` op runs one `pasteText` command, which ends any typing run.
 pub(crate) struct PptxTyping {
     kind: &'static str,
     shape_id: String,
@@ -1119,6 +1118,67 @@ impl PptxState {
         Ok(serde_json::json!([painted, new_offset]))
     }
 
+    /// Paste `text` as one `pasteText` command (one undo step): it replaces the code-point range
+    /// `from..to` of a shape's text, or goes in at `from`. `at` is the viewer's `(shape, from, to)`;
+    /// without it the engine's own text caret is used. Returns the caret after the text as
+    /// `[shape_id, offset]` and the number of control characters removed. Refusals come back as
+    /// `code: message`.
+    pub(crate) fn paste_text(
+        &mut self,
+        at: Option<(&str, usize, Option<usize>)>,
+        text: &str,
+    ) -> Result<(serde_json::Value, usize), String> {
+        let pasted = nitro_xml_pptx::edit::paste::paste_lines(text).map_err(|e| e.to_string())?;
+        self.typing = None;
+        self.sync_editor_selection();
+        let slide = self
+            .edit
+            .as_ref()
+            .map(|e| e.selection.slide_index)
+            .ok_or_else(|| "no edit session".to_string())?;
+        let (painted, from, to) = match at {
+            Some((id, from, to)) => (id.to_owned(), from, to),
+            None => {
+                let (shape, offset) = self
+                    .text_caret
+                    .as_ref()
+                    .map(|tc| (tc.shape_id.clone(), tc.offset))
+                    .ok_or_else(|| {
+                        "paste_bad_range: there is no text caret to paste at".to_string()
+                    })?;
+                (self.painted_shape_id(slide as usize, &shape), offset, None)
+            }
+        };
+        let host = self.host_shape_id(slide as usize, &painted);
+        let mut args = serde_json::json!({
+            "slideIndex": slide, "elementId": host, "offset": from, "text": text,
+        });
+        if let (Some(to), Some(obj)) = (to, args.as_object_mut()) {
+            obj.insert("endOffset".into(), to.into());
+        }
+        self.text_edited = true;
+        self.edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?
+            .dispatch_command("pasteText", &args)
+            .map_err(|e| match e {
+                nitro_xml::opc::edit::EditError::Rollback {
+                    cause,
+                    code: Some(_),
+                    ..
+                } => cause,
+                e => e.to_string(),
+            })?;
+        self.notes_run = None;
+        self.pull_editor_selection();
+        let offset = from.min(to.unwrap_or(from)) + pasted.char_count();
+        self.text_caret = Some(crate::pptx::PptxTextCaret {
+            shape_id: host,
+            offset,
+        });
+        Ok((serde_json::json!([painted, offset]), pasted.removed))
+    }
+
     pub fn ribbon_html(&self) -> String {
         let Some(edit) = &self.edit else {
             return String::new();
@@ -1723,6 +1783,42 @@ mod tests {
         assert!(!state.edit.as_ref().expect("edit").can_undo());
     }
 
+    #[test]
+    fn catches_paste_text_caret_and_undo_depth_and_typing_after_it() {
+        // Catches: pasteText leaving the caret where it was (so the next key lands before the pasted text), merging into the typing run before it, or needing more than one undo.
+        let (mut state, shape_id) = deck_state();
+        type_str(&mut state, &["!"]);
+        let (k, removed) = state
+            .paste_text(Some((shape_id, 10, None)), "\u{0}A\r\nB")
+            .expect("paste");
+        assert_eq!(removed, 1);
+        assert_eq!(k, serde_json::json!([shape_id, 13]));
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML!A\nB")
+        );
+        type_str(&mut state, &["C"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML!A\nBC")
+        );
+        assert_eq!(
+            done_len(&state),
+            3,
+            "typing, paste and typing are three steps"
+        );
+        state.dispatch_chrome("edit.undo").expect("undo typing");
+        state.dispatch_chrome("edit.undo").expect("undo paste");
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some("Nitro XML!")
+        );
+        let err = state
+            .paste_text(Some((shape_id, 99, None)), "x")
+            .expect_err("past the end");
+        assert!(err.starts_with("paste_bad_range: "), "{err}");
+    }
+
     /// Type `keys` with the caret at code-point `at`, then return the title text.
     fn type_at(state: &mut PptxState, shape_id: &str, at: usize, keys: &[&str]) -> String {
         state.set_text_caret(shape_id, at);
@@ -2111,7 +2207,13 @@ mod tests {
             reopened.iter().any(|s| s == "200px"),
             "saved cy carries the refit"
         );
-        state.edit.as_mut().expect("edit").session.undo();
+        state
+            .edit
+            .as_mut()
+            .expect("edit")
+            .session
+            .undo()
+            .expect("undo");
         let undone = state.save_bytes(&original).expect("save");
         let undone = painted_strings(&mut PptxState::open(Arc::from(undone)).unwrap());
         assert!(undone.iter().any(|s| s == "154px") && !undone.iter().any(|s| s == "200px"));

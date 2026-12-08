@@ -84,6 +84,17 @@ impl DocxState {
         };
         let mut host = host;
         host.guard_redlines = true;
+        // A file saved with Track Changes on opens with it on (#1073).
+        if host.base_track_revisions {
+            host.tracking = Some(nitro_xml_docx::edit::host::Tracking {
+                author: if self.review_author.is_empty() {
+                    "Author".to_owned()
+                } else {
+                    self.review_author.clone()
+                },
+                date: crate::docx_review::now_iso(),
+            });
+        }
         let mut edit = DocxEditor::from_host(host);
         edit.set_read_only(false);
         self.edit = Some(edit);
@@ -1916,6 +1927,39 @@ mod tests {
     }
 
     #[test]
+    fn catches_undo_of_an_unreadable_snapshot_reaching_js_as_success() {
+        // Catches: a failed restore being swallowed, so the loader's undo resolves as success
+        // and the history moves while the document is unchanged.
+        use nitro_xml::opc::edit::{
+            ChangeKind, ChangeSet, HistoryEntry, HistoryStep, HostSnapshot,
+        };
+        let mut state = doc_state();
+        state
+            .edit
+            .as_mut()
+            .unwrap()
+            .session
+            .history
+            .push(HistoryStep {
+                label: "edit".into(),
+                structural: false,
+                entries: vec![HistoryEntry {
+                    before: HostSnapshot::bytes(Vec::new()),
+                    after: HostSnapshot::bytes(Vec::new()),
+                }],
+                change: ChangeSet::new(ChangeKind::Cells, "edit"),
+            });
+        let err = state
+            .dispatch_chrome("edit.undo")
+            .expect_err("undo refused");
+        assert!(
+            err.contains("restore_failed") || err.contains("unreadable"),
+            "{err}"
+        );
+        assert_eq!(done_len(&state), 1);
+    }
+
+    #[test]
     fn catches_cell_click_leaving_the_caret_in_the_previous_paragraph() {
         // Catches: #522, a pointer hit on a table-cell paragraph found no block (only top-level
         // paragraphs were searched), so the caret stayed put and typing went into the old paragraph.
@@ -2485,9 +2529,10 @@ mod tests {
         // or splitting the insertion into one revision per line.
         let bytes = fixture_bytes();
         let mut state = doc_state();
-        let saved_before = state.save_bytes(&bytes).unwrap();
         state.dispatch_chrome("review.author=Ada").unwrap();
         state.dispatch_chrome("review.track-on").unwrap();
+        // The toggle itself is saved (w:trackRevisions); one undo only removes the paste.
+        let saved_before = state.save_bytes(&bytes).unwrap();
         let id0 = block_id_at(&state, 0);
         let t0 = para_texts(&state)[0].chars().count();
         // Select "seed" in "Page 1 seed=4".

@@ -795,7 +795,8 @@ impl Handle {
                 })
                 .to_string());
             }
-            return Ok(serde_json::json!({ "changes": changes }).to_string());
+            let tracking = self.docx.as_ref().is_some_and(|d| d.tracking_setting());
+            return Ok(serde_json::json!({ "changes": changes, "tracking": tracking }).to_string());
         }
         // acceptRevision / rejectRevision / acceptAll / rejectAll (#628): validate and name the
         // chrome command the loader then runs (one undo step, same path as the ribbon).
@@ -1241,7 +1242,14 @@ impl Handle {
         // editorKey: Ctrl+V right after a click would otherwise paste at the old selection.
         if matches!(
             op,
-            "copy" | "ui" | "" | "zoom-fit-width" | "zoom-fit-page" | "docx-paste"
+            "copy"
+                | "ui"
+                | ""
+                | "zoom-fit-width"
+                | "zoom-fit-page"
+                | "docx-paste"
+                | "pptx-paste"
+                | "xlsx-edit-paste"
         ) && self.events.len() > 0
         {
             process_frame(self);
@@ -1313,6 +1321,12 @@ impl Handle {
         }
         if op == "docx-paste" {
             return self.docx_paste_op(arg);
+        }
+        if op == "pptx-paste" {
+            return self.pptx_paste_op(arg);
+        }
+        if op == "xlsx-edit-paste" {
+            return self.xlsx_edit_paste_op(arg);
         }
         if op == "ui" || op.is_empty() {
             // `arg` "f" / "b": a JS frame took over the ribbon / handed it back (see `ShellState::frame_chrome`).
@@ -3073,6 +3087,107 @@ impl Handle {
             obj.insert("k".into(), k_val);
         }
         if let Some(obj) = payload.as_object_mut() {
+            obj.insert("removedControlChars".into(), removed.into());
+        }
+        Ok(payload.to_string())
+    }
+
+    /// Plain-text paste into the text being edited in a slide, as one `pasteText` command.
+    /// arg: `{"text": "...", "at": "shapeId:from" | "shapeId:from:to" | null}`; without `at` the
+    /// engine's own text caret is used. The reply carries `k` (the caret after the text) and
+    /// `removedControlChars`.
+    fn pptx_paste_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let bad = |m: &str| JsValue::from(OoxmlError::with_code("paste_bad_argument", m));
+        let v: serde_json::Value = serde_json::from_str(arg).map_err(|e| bad(&e.to_string()))?;
+        let text = v
+            .get("text")
+            .and_then(|t| t.as_str())
+            .ok_or_else(|| bad("text must be a string"))?;
+        let offsets = |parts: &[&str]| -> Option<Vec<usize>> {
+            parts.iter().map(|p| p.parse::<usize>().ok()).collect()
+        };
+        let at = match v.get("at") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(a) => {
+                let a = a.as_str().ok_or_else(|| bad("at must be a string"))?;
+                // Shape ids hold no colon after the last hyphen: peel the offsets off the end.
+                let parts: Vec<&str> = a.rsplitn(3, ':').collect();
+                let parsed = match parts.as_slice() {
+                    [b, a2, id] => offsets(&[a2, b]).map(|o| (*id, o[0], Some(o[1]))),
+                    [b, id] => offsets(&[b]).map(|o| (*id, o[0], None)),
+                    _ => None,
+                };
+                Some(parsed.ok_or_else(|| bad("at must be shapeId:from or shapeId:from:to"))?)
+            }
+        };
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let (k, removed) = pptx.paste_text(at, text).map_err(|e| {
+            let code = nitro_xml_pptx::edit::paste::PASTE_REFUSAL_CODES
+                .iter()
+                .find(|c| e.strip_prefix(**c).is_some_and(|r| r.starts_with(": ")));
+            match code {
+                Some(c) => JsValue::from(OoxmlError::with_code(c, e[c.len() + 2..].to_owned())),
+                None => JsValue::from(OoxmlError::with_code("edit_failed", e)),
+            }
+        })?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("k".into(), k);
+            obj.insert("removedControlChars".into(), removed.into());
+        }
+        Ok(payload.to_string())
+    }
+
+    /// Plain-text paste into the cell being edited, in one operation (Excel keeps the line breaks in the
+    /// cell). arg: `{"text": "..."}`. The reply is what a handled key returns (selection, chrome patch)
+    /// plus `removedControlChars`.
+    fn xlsx_edit_paste_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let bad = |m: &str| JsValue::from(OoxmlError::with_code("paste_bad_argument", m));
+        let v: serde_json::Value = serde_json::from_str(arg).map_err(|e| bad(&e.to_string()))?;
+        let text = v
+            .get("text")
+            .and_then(|t| t.as_str())
+            .ok_or_else(|| bad("text must be a string"))?;
+        let Some(xlsx) = self.xlsx.as_mut() else {
+            return Ok("{}".into());
+        };
+        xlsx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let removed = xlsx.paste_into_edit(text).map_err(|e| {
+            match ["paste_not_editing", "paste_bad_argument", "paste_bad_range"]
+                .into_iter()
+                .find(|c| e.strip_prefix(*c).is_some_and(|r| r.starts_with(": ")))
+            {
+                Some(c) => JsValue::from(OoxmlError::with_code(c, e[c.len() + 2..].to_owned())),
+                None => JsValue::from(OoxmlError::with_code("edit_failed", e)),
+            }
+        })?;
+        if let Some(sel) = self.xlsx.as_ref().and_then(|x| x.selection_ref_now()) {
+            self.shell.selection_ref = sel;
+        }
+        self.refresh_formula_bar();
+        self.shell.touch_ui();
+        let selection = self.xlsx.as_ref().and_then(|x| x.selection_ref_now());
+        let mut payload: serde_json::Value =
+            serde_json::from_str(&editor_key_json(EditorKeyEffect::Handled, selection))
+                .unwrap_or(serde_json::json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            Self::insert_chrome_delta(obj, self.chrome_delta_from_ui());
             obj.insert("removedControlChars".into(), removed.into());
         }
         Ok(payload.to_string())

@@ -894,6 +894,9 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
         .iter()
         .position(|n| matches!(n, Node::Element(p) if is_a(p, "p")))
         .unwrap_or(tx.children.len());
+    // Paste records which opened paragraph each one keeps the `a:pPr` of; without it (or when the
+    // count no longer matches) a paragraph keeps the one at its own position.
+    let para_src = (el.para_src.len() == groups.len()).then_some(el.para_src.as_slice());
     // Every `a:fld` of the body in document order: a field segment names its element by ordinal.
     let fields: Vec<&Element> = existing
         .iter()
@@ -907,12 +910,13 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
         .iter()
         .enumerate()
         .map(|(gi, group)| {
+            let at = para_src.map_or(gi, |m| m[gi]);
             let template = existing
-                .get(gi)
+                .get(at)
                 .or(existing.last())
                 .cloned()
                 .unwrap_or_else(|| elem(ns::A, "p"));
-            rewrite_paragraph(template, group, &fields).map(Node::Element)
+            rewrite_paragraph(template, at, &existing, group, &fields).map(Node::Element)
         })
         .collect::<Result<_, _>>()?;
     tx.children
@@ -922,8 +926,24 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     Ok(())
 }
 
+/// The `a:rPr` of the content run `at` of `p` (the last run when `at` is past the end), if any.
+fn rpr_at(p: &Element, at: usize) -> Option<Element> {
+    let runs: Vec<&Element> = p
+        .children
+        .iter()
+        .filter_map(|n| match n {
+            Node::Element(r) if is_content_run(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    let run = runs.get(at).or(runs.last())?;
+    child_ref(run, "rPr", ns::A).cloned()
+}
+
 fn rewrite_paragraph(
     mut p: Element,
+    template_at: usize,
+    existing: &[Element],
     group: &[&crate::edit::shapes::TextSegmentSnap],
     fields: &[&Element],
 ) -> Result<Element, String> {
@@ -936,16 +956,18 @@ fn rewrite_paragraph(
             _ => None,
         })
         .collect();
+    // A segment pasted from another run (or paragraph) is not "the run at this position".
     let aligned = runs.len() == group.len()
-        && runs
-            .iter()
-            .zip(group)
-            .all(|(&i, seg)| match &p.children[i] {
-                Node::Element(r) => {
-                    is_a(r, "br") == seg.is_line_break && (seg.field.is_none() || is_a(r, "fld"))
+        && runs.iter().zip(group).enumerate().all(|(k, (&i, seg))| {
+            seg.src.is_none_or(|s| s == (template_at, k))
+                && match &p.children[i] {
+                    Node::Element(r) => {
+                        is_a(r, "br") == seg.is_line_break
+                            && (seg.field.is_none() || is_a(r, "fld"))
+                    }
+                    Node::Text(_) => false,
                 }
-                Node::Text(_) => false,
-            });
+        });
     if aligned {
         for (&i, seg) in runs.iter().zip(group) {
             if let Node::Element(r) = &mut p.children[i] {
@@ -986,9 +1008,14 @@ fn rewrite_paragraph(
     let (mut text_n, mut br_n) = (0usize, 0usize);
     let mut fresh: Vec<Node> = Vec::new();
     for seg in group {
+        // The run this segment came from, when paste recorded it.
+        let from_src = seg
+            .src
+            .and_then(|(pi, ri)| existing.get(pi).or(existing.last()).map(|e| (e, ri)))
+            .and_then(|(e, ri)| rpr_at(e, ri));
         if seg.is_line_break {
             let mut br = elem(ns::A, "br");
-            if let Some(rpr) = rpr_of(true, br_n) {
+            if let Some(rpr) = from_src.or_else(|| rpr_of(true, br_n)) {
                 br.children.push(Node::Element(rpr));
             }
             br_n += 1;
@@ -1009,7 +1036,7 @@ fn rewrite_paragraph(
             continue;
         }
         let mut r = elem(ns::A, "r");
-        if let Some(rpr) = rpr_of(false, n) {
+        if let Some(rpr) = from_src.or_else(|| rpr_of(false, n)) {
             r.children.push(Node::Element(rpr));
         } else if runs.is_empty() {
             // First text in an empty paragraph, as PowerPoint writes it.
@@ -1609,25 +1636,28 @@ fn table_cell(cell: &crate::edit::table::TableCellModel) -> Element {
     if cell.v_merge {
         set_attr(&mut tc, "vMerge", "1");
     }
-    let mut p = elem(ns::A, "p");
-    if cell.text.is_empty() {
-        let mut end = elem(ns::A, "endParaRPr");
-        set_attr(&mut end, "lang", "en-US");
-        p.children.push(Node::Element(end));
-    } else {
-        let mut rpr = elem(ns::A, "rPr");
-        set_attr(&mut rpr, "lang", "en-US");
-        let mut t = elem(ns::A, "t");
-        set_text(&mut t, &cell.text);
-        let mut r = elem(ns::A, "r");
-        r.children.push(Node::Element(rpr));
-        r.children.push(Node::Element(t));
-        p.children.push(Node::Element(r));
-    }
     let mut body = elem(ns::A, "txBody");
     body.children.push(Node::Element(elem(ns::A, "bodyPr")));
     body.children.push(Node::Element(elem(ns::A, "lstStyle")));
-    body.children.push(Node::Element(p));
+    // One `a:p` per line of the cell's text (a pasted line break is a paragraph).
+    for line in cell.text.split('\n') {
+        let mut p = elem(ns::A, "p");
+        if line.is_empty() {
+            let mut end = elem(ns::A, "endParaRPr");
+            set_attr(&mut end, "lang", "en-US");
+            p.children.push(Node::Element(end));
+        } else {
+            let mut rpr = elem(ns::A, "rPr");
+            set_attr(&mut rpr, "lang", "en-US");
+            let mut t = elem(ns::A, "t");
+            set_text(&mut t, line);
+            let mut r = elem(ns::A, "r");
+            r.children.push(Node::Element(rpr));
+            r.children.push(Node::Element(t));
+            p.children.push(Node::Element(r));
+        }
+        body.children.push(Node::Element(p));
+    }
     tc.children.push(Node::Element(body));
     tc.children.push(Node::Element(elem(ns::A, "tcPr")));
     tc

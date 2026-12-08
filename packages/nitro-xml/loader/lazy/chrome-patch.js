@@ -6,8 +6,17 @@ export function applyChromePatch(ch, patch) {
   const hf = patch.hf;
   if (hf != null) {
     const x = ch.querySelector(".xfb");
-    if (x) x.outerHTML = hf;
-    else ch.insertAdjacentHTML("afterbegin", hf);
+    if (!x) return void ch.insertAdjacentHTML("afterbegin", hf);
+    const t = document.createElement("template");
+    t.innerHTML = hf;
+    const fx = t.content.firstElementChild;
+    const live = focusedIn(x);
+    const twin = live && fx && twinOf(x, fx, live);
+    if (!twin) return void (x.outerHTML = hf);
+    // Replacing the node under the caret blurs it in every engine (the Name Box would lose what is being typed).
+    syncAttrs(x, fx);
+    graft(x, fx, live, twin);
+    syncFocused(live, twin);
     return;
   }
   const h = patch.h;
@@ -16,10 +25,19 @@ export function applyChromePatch(ch, patch) {
   // that straddles a rebuild would otherwise end on a removed node, and no engine sends a click then (WebKit even
   // keeps aiming the release at the removed node). Everything around it is replaced as before.
   const root = ch.getRootNode();
-  const at = ch.contains(root.activeElement) && root.activeElement.dataset.a;
-  const old = ch.querySelector(".rp");
   const t = document.createElement("template");
   t.innerHTML = h;
+  const focused = focusedIn(ch.querySelector(".xfb"));
+  const ftwin = focused && twinOf(ch, t.content, focused);
+  if (ftwin) {
+    graft(ch, t.content, focused, ftwin);
+    syncFocused(focused, ftwin);
+    const host = root.host;
+    if (host) host.dispatchEvent(new Event("nx-chrome"));
+    return;
+  }
+  const at = ch.contains(root.activeElement) && root.activeElement.dataset.a;
+  const old = ch.querySelector(".rp");
   const fresh = old && t.content.querySelector(".rp");
   if (!(fresh && fresh.outerHTML === old.outerHTML && graft(ch, t.content, old, fresh))) ch.innerHTML = h;
   // A rebuild drops keyboard focus from a chrome button (the Details toggle re-renders on every press).
@@ -28,6 +46,36 @@ export function applyChromePatch(ch, patch) {
   // Ribbon, tabs, find and overlay changed (a formula-bar-only `hf` patch changes none of them).
   const host = ch.getRootNode().host;
   if (host) host.dispatchEvent(new Event("nx-chrome"));
+}
+
+/** The element holding keyboard focus when it sits inside `within` (the formula bar), else null. */
+function focusedIn(within) {
+  const a = within && within.getRootNode().activeElement;
+  return a && within.contains(a) ? a : null;
+}
+
+/** The node in `fresh` at the same child-index path from its root as `node` has from `live`, when it is the same kind of element. */
+function twinOf(live, fresh, node) {
+  const path = [];
+  for (let n = node; n !== live; n = n.parentNode) {
+    if (!n || !n.parentNode) return null;
+    path.push(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+  }
+  let m = fresh;
+  while (path.length && m) m = m.childNodes[path.pop()];
+  return m && m.localName === node.localName && m.className === node.className ? m : null;
+}
+
+function syncAttrs(to, from) {
+  for (const a of [...to.attributes]) from.hasAttribute(a.name) || to.removeAttribute(a.name);
+  for (const a of from.attributes) a.name === "value" && to.localName === "input" || to.setAttribute(a.name, a.value);
+}
+
+/** A kept field is the person's while they type (an input's value and selection); anything else is engine text. */
+function syncFocused(live, twin) {
+  if (/^(input|textarea|select)$/.test(live.localName)) return;
+  syncAttrs(live, twin);
+  live.replaceChildren(...twin.childNodes);
 }
 
 /** Replace everything in `live` except `keep` (and its ancestors, whose attributes are synced) with `fresh`'s content. */

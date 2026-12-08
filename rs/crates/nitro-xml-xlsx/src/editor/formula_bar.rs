@@ -29,7 +29,9 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
     format!(
         r##"<div class="xfb{editing}{expanded}" part="formula-bar" role="group" aria-label="Formula Bar"><style>
 .xfb{{position:relative;display:flex;align-items:stretch;gap:0;min-height:26px;padding:calc(var(--nx-space,8px)*0.375) calc(var(--nx-space,8px)*0.75);box-sizing:border-box;background:var(--nx-bg,#fff);border-bottom:1px solid var(--nx-border,#e1dfdd);font:var(--nx-text-sm,12px)/1.35 var(--nx-font-sans,"Segoe UI",system-ui,sans-serif);color:var(--nx-ink,#242424)}}
-.xfb-name{{display:flex;align-items:center;width:110px;flex:none;border:1px solid var(--nx-border,#c8c6c4);border-radius:var(--nx-radius,2px);padding:0 calc(var(--nx-space,8px)*0.75);height:22px;box-sizing:border-box;overflow:hidden;white-space:nowrap}}
+.xfb-name{{display:flex;align-items:center;width:110px;flex:none;border:1px solid var(--nx-border,#c8c6c4);border-radius:var(--nx-radius,2px);padding:0 calc(var(--nx-space,8px)*0.75);height:22px;box-sizing:border-box;overflow:hidden;white-space:nowrap;margin:0;font:inherit;color:inherit;background:var(--nx-bg,#fff)}}
+.xfb-name:focus{{outline:none;border-color:var(--nx-accent,#107c41)}}
+.xfb-nl{{width:18px}}
 .xfb-actions{{display:flex;align-items:center;flex:none;padding:0 calc(var(--nx-space,8px)*0.5);margin-left:calc(var(--nx-space,8px)*0.5);border-left:1px solid var(--nx-border,#e1dfdd)}}
 .xfb-btn{{border:0;background:transparent;color:inherit;width:24px;height:22px;padding:0;cursor:pointer}}
 .xfb-cancel,.xfb-enter{{display:none}}
@@ -41,7 +43,8 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
 .xfb-caret[hidden]{{display:none}}
 .xfb-save{{margin-left:calc(var(--nx-space,8px)*0.5);font:inherit;padding:0 calc(var(--nx-space,8px)*0.75)}}
 </style>
-<div class="xfb-name" part="name-box" role="textbox" aria-readonly="true" aria-label="Name Box">{name}</div>
+<input class="xfb-name" part="name-box" type="text" spellcheck="false" autocomplete="off" aria-label="Name Box" value="{name}">
+<button type="button" class="xfb-btn xfb-nl" data-a="name-list" aria-label="Name Box list" aria-haspopup="listbox" title="Name Box list"><span aria-hidden="true">▾</span></button>
 <div class="xfb-actions">
 <button type="button" class="xfb-btn xfb-cancel" data-a="formula-cancel" aria-label="Cancel" title="Cancel"><span aria-hidden="true">✕</span></button>
 <button type="button" class="xfb-btn xfb-enter" data-a="formula-commit" aria-label="Enter" title="Enter"><span aria-hidden="true">✓</span></button>
@@ -127,7 +130,9 @@ mod tests {
         assert!(html.contains("data-a=\"formula-commit\""));
         assert!(html.contains("data-a=\"save\""));
         assert!(!html.to_ascii_lowercase().contains("<textarea"));
-        assert!(!html.to_ascii_lowercase().contains("<input"));
+        // The Name Box is the one native input (it must take focus on a press in WebKit); the formula text is not.
+        assert_eq!(html.to_ascii_lowercase().matches("<input").count(), 1);
+        assert!(html.contains("<input class=\"xfb-name\""));
     }
 
     #[test]
@@ -142,7 +147,7 @@ mod tests {
             expanded: false,
         };
         let html = formula_bar_html(&view);
-        assert!(html.contains("aria-label=\"Name Box\">B2<"));
+        assert!(html.contains("aria-label=\"Name Box\" value=\"B2\">"));
         assert!(html.contains("<span aria-hidden=\"true\">✕</span>"));
         assert!(html.contains("<span aria-hidden=\"true\">✓</span>"));
         assert!(html.contains("<i aria-hidden=\"true\">fx</i>"));

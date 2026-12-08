@@ -70,7 +70,7 @@ for (const mode of ['full', 'embedded']) {
 		return { x: hd.right + 30, y: hd.top + 10 };
 	});
 	await page.mouse.click(a1.x, a1.y);
-	await page.waitForFunction(() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.textContent === 'A1', null, { timeout: 30_000 });
+	await page.waitForFunction(() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value === 'A1', null, { timeout: 30_000 });
 	await page.evaluate(
 		() =>
 			new Promise((done) => {
@@ -107,7 +107,7 @@ for (const mode of ['full', 'embedded']) {
 
 	for (const step of route) {
 		await page.keyboard.press(step.key);
-		await page.waitForFunction((ref) => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.textContent === ref, step.ref, { timeout: 30_000 });
+		await page.waitForFunction((ref) => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value === ref, step.ref, { timeout: 30_000 });
 	}
 	// The engine's frame for the last key lands after the Name Box already shows it: wait for the grid to go quiet.
 	await page.evaluate(

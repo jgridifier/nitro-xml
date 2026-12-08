@@ -355,6 +355,17 @@ editor.setAttribute('readonly', 'true');
 // Spreadsheet example: await sheetEditor.setPosition({ sheet: 'Budget' });
 ```
 
+### Excel Name Box, named ranges and Go To (`<nitro-xlsx>`) — #1060
+
+- The Name Box is editable. Its ▾ lists every visible defined name (workbook and sheet scope) with its reference; picking
+  one selects it, switching sheets if needed. Typing a name, `B2:D9`, `Sheet!B3` or `'My Sheet'!B3` and pressing Enter
+  goes there; an entry that leads nowhere shows Excel's message and leaves the selection alone. Typing a new valid name
+  over a selection defines it (one undo step, saved as a `definedName`); a name that exists is selected instead, and
+  names Excel refuses (`A1`, spaces, a leading digit, `R`, `C`) get its message. F5 / Ctrl+G open Go To.
+- `await el.getNames()` resolves to `{ name, ref, scope }[]` (`scope` is `"Workbook"` or the sheet's name; hidden and built-in
+  names are left out). `await el.goTo(nameOrRef)` selects and scrolls, and rejects (`reference_invalid`) for an unknown
+  target. `nitro-goto: CustomEvent<{ target, ref, sheet, sheetName, source }>` bubbles and is composed.
+
 ### PowerPoint Slide Show (`<nitro-pptx>`) — #921
 
 - F5 starts the show from the first slide and Shift+F5 from the current slide while the viewer (or its Office-style

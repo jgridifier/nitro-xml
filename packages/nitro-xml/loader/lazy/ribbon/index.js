@@ -1005,6 +1005,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   edit && full && o.format === "xlsx" && attachSheetTabs({ root, o, act, settled: () => sheetPick, chrome: ch, onChange: () => (track && track.touch(), sync()) });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
 
+  // Search inputs own native undo/redo, but Save belongs to the document (#1046).
+  root.addEventListener("keydown", (e) => {
+    if (edit && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "s" &&
+        e.composedPath().some((n) => n.matches?.(".srch,.nav-pane,.nx-fr,.f"))) {
+      e.preventDefault();
+      e.stopPropagation();
+      act("cmd", "file.save").catch((err) => o.el._emitError(err));
+    }
+  }, true);
+
   // search box → the same find-open / find-query / find-next ops the Rust bar uses
   const si = $(".srch input");
   if (si) {
@@ -1021,7 +1031,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       else if (e.key === "Escape") {
         si.value = "";
         opened = false;
-        act("find-close");
+        e.preventDefault();
+        act("find-close").then(() => host()._v.focus({ preventScroll: true })).catch((err) => o.el._emitError(err));
       }
       e.stopPropagation();
     });

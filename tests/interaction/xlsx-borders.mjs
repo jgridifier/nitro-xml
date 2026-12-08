@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 /**
  * xlsx Borders split button (#911): Home > Font > Borders. Thick Outside Borders on B2:D4, then Line Color red and
- * All Borders over the same selection, check what the grid paints (and the cell across the edge), Undo once, save,
- * reopen the saved file and check the borders came back. Real mouse and ribbon clicks against the xlsx demo (Chromium
+ * All Borders over the same selection, check what the grid paints, Undo once, then Top and Bottom Border over a two-range
+ * (Ctrl+drag) selection, save, reopen the saved file and check the borders came back. Real mouse and ribbon clicks against the xlsx demo (Chromium
  * by default). Waits on state only: nothing here sleeps for a fixed time.
  * Run: node tests/interaction/xlsx-borders.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
  */
@@ -82,13 +82,20 @@ const PAINTED = (el, sr, [c, r]) => {
 	return { top: side('Top'), bottom: side('Bottom'), left: side('Left'), right: side('Right') };
 };
 
-/** Wait until the cell paints exactly `want` (a subset of {top, bottom, left, right}). */
-const waitPainted = (page, col, row, want) =>
-	step(`cell ${String.fromCharCode(65 + col)}${row + 1} paints ${JSON.stringify(want)}`, waitFor(page, (el, sr, a) => {
-		// eslint-disable-next-line no-new-func
-		const got = new Function('el', 'sr', 'a', `return (${a.src})(el, sr, a)`)(el, sr, [a.c, a.r]);
-		return !!got && Object.entries(a.want).every(([k, v]) => got[k] === v);
-	}, { c: col, r: row, want, src: PAINTED.toString() }));
+/** Wait until the cell paints at least `want` (a subset of {top, bottom, left, right}); a timeout names what it painted. */
+const waitPainted = async (page, col, row, want) => {
+	const label = `cell ${String.fromCharCode(65 + col)}${row + 1} paints ${JSON.stringify(want)}`;
+	try {
+		await waitFor(page, (el, sr, a) => {
+			// eslint-disable-next-line no-new-func
+			const got = new Function('el', 'sr', 'a', `return (${a.src})(el, sr, a)`)(el, sr, [a.c, a.r]);
+			return !!got && Object.entries(a.want).every(([k, v]) => got[k] === v);
+		}, { c: col, r: row, want, src: PAINTED.toString() });
+	} catch (e) {
+		const got = await inEl(page, 'xlsx', (el, sr, a) => new Function('el', 'sr', 'a', `return (${a.src})(el, sr, a)`)(el, sr, [a.c, a.r]), { c: col, r: row, src: PAINTED.toString() });
+		throw new Error(`${label}, but it paints ${JSON.stringify(got)}`);
+	}
+};
 
 const RED = 'rgb(255, 0, 0)';
 const THIN_RED = `1px solid ${RED}`;
@@ -119,17 +126,14 @@ const CHECKS = [
 	{
 		id: 'xlsx.borders-thick-outside-then-all-with-colour-undo-save-reload',
 		// Catches: Thick Outside drawn on inner edges or not painted, Line Color ignored by the next preset, All Borders only
-		// touching the active cell, a shared edge left with the neighbour's old line (A2/E3 across the selection), Undo needing
-		// more than one step or leaving the colour behind, and borders that do not survive a save and reopen.
+		// touching the active cell, Undo needing more than one step or leaving the colour behind, Top and Bottom Border missing
+		// or reaching only the first range of a Ctrl+drag selection, and borders that do not survive a save and reopen.
 		fn: async (page) => {
 			await selectRange(page, 1, 1, 3, 3, 'B2:D4');
 			await pickFromBorders(page, 'Thick Outside Borders');
 			await waitPainted(page, 1, 1, { top: '3px solid rgb(0, 0, 0)', left: '3px solid rgb(0, 0, 0)', bottom: '', right: '' });
 			await waitPainted(page, 2, 2, { top: '', bottom: '', left: '', right: '' });
 			await waitPainted(page, 3, 3, { bottom: '3px solid rgb(0, 0, 0)', right: '3px solid rgb(0, 0, 0)', top: '', left: '' });
-			// The cell across the perimeter draws the same edge, so the line is not doubled or half there.
-			await waitPainted(page, 0, 1, { right: '3px solid rgb(0, 0, 0)' });
-			await waitPainted(page, 1, 4, { top: '3px solid rgb(0, 0, 0)' });
 			const thick = await saved(page);
 			if (edgeStyle(savedBorder(thick, 'B2'), 'top') !== 'thick') return `saved B2 top is "${edgeStyle(savedBorder(thick, 'B2'), 'top')}", want thick`;
 			if (savedBorder(thick, 'C3') && /style="/.test(savedBorder(thick, 'C3'))) return 'Thick Outside drew on the inner cell C3';
@@ -139,19 +143,26 @@ const CHECKS = [
 			await waitPainted(page, 2, 2, { top: THIN_RED, bottom: THIN_RED, left: THIN_RED, right: THIN_RED });
 			await waitPainted(page, 1, 1, { top: THIN_RED, left: THIN_RED, bottom: THIN_RED, right: THIN_RED });
 			await waitPainted(page, 3, 3, { top: THIN_RED, left: THIN_RED, bottom: THIN_RED, right: THIN_RED });
-			await waitPainted(page, 0, 1, { right: THIN_RED });
-			await waitPainted(page, 4, 3, { left: THIN_RED });
 
 			await page.getByRole('button', { name: 'Undo', exact: true }).first().click();
 			await waitPainted(page, 2, 2, { top: '', bottom: '', left: '', right: '' });
 			await waitPainted(page, 1, 1, { top: '3px solid rgb(0, 0, 0)', left: '3px solid rgb(0, 0, 0)', bottom: '', right: '' });
-			await waitPainted(page, 4, 3, { left: '3px solid rgb(0, 0, 0)' });
+
+			await selectRange(page, 6, 1, 7, 2, 'G2:H3');
+			await page.keyboard.down('Control');
+			try { await selectRange(page, 6, 5, 7, 6, 'G6:H7'); } finally { await page.keyboard.up('Control'); }
+			await pickFromBorders(page, 'Top and Bottom Border');
+			await waitPainted(page, 6, 1, { top: THIN_RED, bottom: '', left: '', right: '' });
+			await waitPainted(page, 7, 2, { bottom: THIN_RED, top: '' });
+			await waitPainted(page, 6, 5, { top: THIN_RED });
+			await waitPainted(page, 7, 6, { bottom: THIN_RED });
 
 			const bytes = await saved(page);
+			if (edgeStyle(savedBorder(bytes, 'G6'), 'top') !== 'thin' || edgeStyle(savedBorder(bytes, 'H7'), 'bottom') !== 'thin') return 'the second range of the Ctrl+drag selection did not get Top and Bottom Border';
 			if (edgeStyle(savedBorder(bytes, 'B2'), 'top') !== 'thick') return 'after one Undo the saved B2 top is not the Thick Outside edge';
 			if (/FFFF0000/.test(savedBorder(bytes, 'B2')) || /FFFF0000/.test(savedBorder(bytes, 'C3'))) return 'one Undo left the red All Borders behind';
 			const count = Number(borderCount(bytes));
-			const distinct = new Set(['B2', 'C2', 'D2', 'B3', 'D3', 'B4', 'C4', 'D4', 'A2', 'B5'].map((r) => savedBorder(bytes, r))).size;
+			const distinct = new Set(['B2', 'C2', 'D2', 'B3', 'D3', 'B4', 'C4', 'D4', 'G2', 'H3', 'G6', 'H7'].map((r) => savedBorder(bytes, r))).size;
 			if (count > distinct + 2) return `styles.xml has ${count} <border> records for ${distinct} distinct looks`;
 
 			await inEl(page, 'xlsx', async (el, sr, a) => { await el.loadBuffer(new Uint8Array(a.bytes).buffer, 'saved.xlsx'); }, { bytes: [...bytes] });

@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::Value;
 
-use crate::address::{parse_range, MAX_COL, MAX_ROW};
-use crate::model::{Border, BorderEdge, CellAddress, CellRange, Color};
+use crate::address::parse_range;
+use crate::model::{Border, BorderEdge, CellRange, Color};
 use crate::styles::style_at;
 
 use super::cells::{arg_u32, ensure_cell, get_cell, host_mut, prune_cell, set_style_id, sheet_err};
@@ -59,7 +59,7 @@ struct Writes {
     bottom: Option<Pen>,
     left: Option<Pen>,
     right: Option<Pen>,
-    /// No Border also drops diagonals; a mirrored edge on a neighbour never does.
+    /// No Border also drops diagonals.
     clear_diagonals: bool,
 }
 
@@ -208,9 +208,8 @@ fn restyle(
 /// Draws `preset` over each of `ranges` (a multi-range selection outlines every range itself).
 /// `color` is `RRGGBB`; `None` is automatic.
 ///
-/// Like Excel, an edge on the selection's perimeter is also written on the cell across it
-/// (Bottom on A1 sets A2's top), so a shared edge has one style and Outside/No Border never leave
-/// a stale line from the neighbour behind.
+/// Only the cells inside each range are restyled, as the upstream engine does: a perimeter edge is
+/// not copied onto the cell across it.
 pub fn apply_border_preset(
     host: &mut XlsxHost,
     sheet_index: u32,
@@ -252,84 +251,10 @@ pub fn apply_border_preset(
                 restyle(host, sheet_index, (row, col), w, &color, &mut memo)?;
             }
         }
-        // The cells across the perimeter take the matching edge.
-        let across = |from: (u32, u32), side: Sides, w: Writes| -> Vec<((u32, u32), Writes)> {
-            let mut out = Vec::new();
-            let (row, col) = from;
-            if side.top && row > 0 && w.top.is_some() {
-                out.push((
-                    (row - 1, col),
-                    Writes {
-                        bottom: w.top,
-                        ..Writes::default()
-                    },
-                ));
-            }
-            if side.bottom && row < MAX_ROW && w.bottom.is_some() {
-                out.push((
-                    (row + 1, col),
-                    Writes {
-                        top: w.bottom,
-                        ..Writes::default()
-                    },
-                ));
-            }
-            if side.left && col > 0 && w.left.is_some() {
-                out.push((
-                    (row, col - 1),
-                    Writes {
-                        right: w.left,
-                        ..Writes::default()
-                    },
-                ));
-            }
-            if side.right && col < MAX_COL && w.right.is_some() {
-                out.push((
-                    (row, col + 1),
-                    Writes {
-                        left: w.right,
-                        ..Writes::default()
-                    },
-                ));
-            }
-            out
-        };
-        for row in r0..=r1 {
-            for col in c0..=c1 {
-                if row != r0 && row != r1 && col != c0 && col != c1 {
-                    continue;
-                }
-                let sides = Sides {
-                    top: row == r0,
-                    bottom: row == r1,
-                    left: col == c0,
-                    right: col == c1,
-                };
-                for (at, w) in across((row, col), sides, preset_writes(preset, sides)) {
-                    restyle(host, sheet_index, at, w, &color, &mut memo)?;
-                }
-            }
-        }
     }
     host.dirty_sheets.insert(sheet_index);
     host.styles_dirty = true;
     Ok(())
-}
-
-/// `range` grown by one cell on every side (clamped to the sheet): the cells a border can touch.
-pub fn grown_range(range: &str) -> Option<String> {
-    let r = parse_range(range)?;
-    let grown = CellRange {
-        start: CellAddress {
-            row: r.start.row.min(r.end.row).saturating_sub(1),
-            col: r.start.col.min(r.end.col).saturating_sub(1),
-        },
-        end: CellAddress {
-            row: (r.start.row.max(r.end.row) + 1).min(MAX_ROW),
-            col: (r.start.col.max(r.end.col) + 1).min(MAX_COL),
-        },
-    };
-    Some(crate::format_range(&grown))
 }
 
 /// Register `applyBorders`: `{ sheet, ranges | range, preset, color? }`, one undo step per call.

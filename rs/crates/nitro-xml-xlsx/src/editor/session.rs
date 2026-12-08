@@ -793,14 +793,13 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
     let num = |k: &str| args.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
     let ranges = match id {
         "setCellInput" | "setCellValue" => vec![format!("R{}C{}", num("row"), num("col"))],
-        // A border also lands on the cells across the selection's edge: snapshot one cell wider.
         "applyBorders" => args
             .get("ranges")
             .and_then(|v| v.as_array())
             .map(|list| {
                 list.iter()
                     .filter_map(|r| r.as_str())
-                    .map(|r| crate::edit::borders::grown_range(r).unwrap_or_else(|| r.to_owned()))
+                    .map(str::to_owned)
                     .collect()
             })
             .unwrap_or_default(),

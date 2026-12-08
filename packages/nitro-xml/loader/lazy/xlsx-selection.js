@@ -1195,6 +1195,15 @@ export function attach(el) {
         showToast("That command cannot be used on multiple selections.");
         return { ui: null };
       }
+      // Borders apply to every range in ONE command (one undo step): the ranges ride on the id after "@".
+      if (/^home\.borders?(?!-color)(-|$)/.test(arg)) {
+        const res = await origShell("cmd", arg + "@" + state.ranges.map(rangeRef).join(","));
+        if (el.document) el.document._nxPainted = 0;
+        origElTick();
+        updateNameBox();
+        schedulePaint();
+        return res;
+      }
       if (FORMAT_CMDS.has(arg)) {
         let lastRes = { ui: null };
         for (const rg of state.ranges) {

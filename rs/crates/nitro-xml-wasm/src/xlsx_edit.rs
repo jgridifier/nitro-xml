@@ -620,6 +620,23 @@ impl XlsxState {
             // Read now, from the live scroll offsets (never cached): a freeze acts on what is on screen.
             target.top_left = self.visible_top_left();
         }
+        // A multi-range selection reaches the engine as `<id>@<range>,<range>…` for the Borders
+        // commands, so the whole selection is one command and one undo step.
+        let id = match id.split_once('@') {
+            Some((base, list)) if base.starts_with("home.border") => {
+                let mut ranges = list.split(',');
+                let first = ranges.next().unwrap_or_default();
+                for range in std::iter::once(first).chain(ranges.clone()) {
+                    if nitro_xml_xlsx::parse_range(range).is_none() {
+                        return Err(format!("bad selection range {range}"));
+                    }
+                }
+                target.range = first.to_owned();
+                target.extra_ranges = ranges.map(str::to_owned).collect();
+                base
+            }
+            _ => id,
+        };
         let id = whole_line_command(id, &target)?;
         let id = id.as_str();
         if id == "chart.delete" {
@@ -728,25 +745,13 @@ impl XlsxState {
                     None => self.sync_model_from_edit(),
                 }
             } else if id.starts_with("home.border") {
-                // Borders draw on every range of the selection and on the cells across its edge.
-                // A range past the style cap was applied to the active cell only.
-                let cell = format_address(&CellAddress {
-                    row: target.row,
-                    col: target.col,
-                });
+                // Borders draw on every range of the selection. A range past the style cap was
+                // applied to the active cell only.
                 let mut coords = Vec::new();
                 for range in std::iter::once(&target.range).chain(&target.extra_ranges) {
-                    let grown = nitro_xml_xlsx::edit::borders::grown_range(range);
-                    match grown.as_deref().and_then(coords_for_style_range) {
+                    match coords_for_style_range(range) {
                         Some(c) => coords.extend(c),
-                        None => {
-                            let own = nitro_xml_xlsx::edit::borders::grown_range(&cell);
-                            coords.extend(
-                                own.as_deref()
-                                    .and_then(coords_for_style_range)
-                                    .unwrap_or_default(),
-                            );
-                        }
+                        None => coords.push((target.row, target.col)),
                     }
                 }
                 self.sync_cells_from_edit(target.sheet, &coords);

@@ -224,36 +224,23 @@ fn outside_on_a_single_cell_draws_all_four_sides() {
 }
 
 #[test]
-fn shared_edges_get_one_style_on_both_cells_and_no_border_clears_neighbours() {
-    // Catches: a doubled or stale line on a shared edge: Outside leaving the neighbour's old thick edge,
-    // or No Border clearing the range but not the line the cell across it still draws.
+fn no_border_clears_the_range_and_nothing_outside_it_is_restyled() {
+    // Catches: a preset restyling cells across the selection's perimeter (changing saved bytes outside the
+    // selection), or No Border leaving an edge or diagonal inside the range.
     let mut ed = EditorSession::open(FIXTURE).unwrap();
-    ed.dispatch_chrome("home.border-thick-outside", &target("B2:D4"))
+    ed.dispatch_chrome("home.border-all", &target("B2:D4"))
         .unwrap();
-    let thick = Some("thick".to_owned());
-    // Across the bottom edge: B5's top mirrors B4's bottom.
-    assert_eq!(cell_sides(&ed, 4, 1)[0], thick);
-    assert_eq!(cell_sides(&ed, 1, 0)[3], thick);
-    ed.dispatch_chrome("home.border-outside", &target("B5:D6"))
-        .unwrap();
-    assert_eq!(
-        cell_sides(&ed, 3, 1)[1],
-        Some("thin".to_owned()),
-        "B4 bottom follows B5 top"
-    );
+    assert_eq!(grid(&ed), vec!["1111"; 9]);
+    for (row, col) in [(1, 0), (4, 1), (0, 1), (1, 4)] {
+        assert_eq!(
+            code(&ed, row, col),
+            "....",
+            "cell ({row}, {col}) is outside B2:D4"
+        );
+    }
     ed.dispatch_chrome("home.border-none", &target("B2:D4"))
         .unwrap();
     assert_eq!(grid(&ed), vec!["...."; 9]);
-    assert_eq!(
-        cell_sides(&ed, 4, 1)[0],
-        None,
-        "B5 top cleared with B4 bottom"
-    );
-    assert_eq!(
-        cell_sides(&ed, 1, 0)[3],
-        None,
-        "A2 right cleared with B2 left"
-    );
 }
 
 #[test]
@@ -315,8 +302,7 @@ fn save_writes_one_border_record_per_distinct_edge_pattern() {
         .unwrap();
     let bytes = save_xlsx(ed.host(), FIXTURE).unwrap();
     let records = border_records(&bytes);
-    // Distinct patterns over a 3x3 outline: 4 corners, 4 sides, plus the centre (no border: already pooled),
-    // and the neighbours across the perimeter: 4 single-edge records. Both ranges share all of them.
+    // A 3x3 outline has 8 distinct looks plus the centre (no border: already pooled); both ranges share them.
     let added: Vec<&String> = records.iter().skip(before).collect();
     let mut unique = added.clone();
     unique.sort();

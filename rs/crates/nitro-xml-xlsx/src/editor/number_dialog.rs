@@ -140,6 +140,7 @@ pub fn number_dialog(
             "thousands": category == Category::Number,
             "negative": matches!(category, Category::Number | Category::Currency),
             "symbol": matches!(category, Category::Currency | Category::Accounting),
+            "types": !category.types().is_empty(),
             "custom": category == Category::Custom,
         },
         "categories": Category::ALL.iter().map(|c| c.name()).collect::<Vec<_>>(),

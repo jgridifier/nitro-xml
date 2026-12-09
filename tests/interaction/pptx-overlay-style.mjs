@@ -129,7 +129,7 @@ try {
 
 		// Contrast: outline, handle border and guide against the white slide and the desk behind it (3:1).
 		const desk = await page.evaluate(() => getComputedStyle(document.querySelector('nitro-pptx').shadowRoot.querySelector('.v')).backgroundColor);
-		const ring = await page.evaluate(() => window.__o.resolve('var(--nx-focus,var(--nx-canvas-select,#0f6cbd))'));
+		const ring = await page.evaluate(() => window.__o.resolve('var(--nx-canvas-select,#0f6cbd)'));
 		const guide = await page.evaluate(() => window.__o.resolve('var(--nx-canvas-guide,#d13438)'));
 		const canvas = await page.evaluate(() => window.__o.resolve('var(--nx-canvas,#e6e6e6)'));
 		for (const [name, c] of [['outline', o.color], ['focus ring', ring], ['guide', guide], ['handle border', hb]]) {
@@ -219,10 +219,10 @@ try {
 			await step('canvas focused', page.waitForFunction(() => !!document.querySelector('nitro-pptx').shadowRoot.querySelector('.v[data-nxkb]'), null, WAIT));
 			const f = await page.evaluate(() => {
 				const cs = getComputedStyle(document.querySelector('nitro-pptx').shadowRoot.querySelector('.v'), '::after');
-				return { w: cs.borderTopWidth, style: cs.borderTopStyle, color: cs.borderTopColor, shadow: cs.boxShadow, top: cs.top, want: window.__o.resolve('var(--nx-focus,var(--nx-canvas-select,#0f6cbd))') };
+				return { w: cs.borderTopWidth, style: cs.borderTopStyle, color: cs.borderTopColor, shadow: cs.boxShadow, top: cs.top, want: window.__o.resolve('var(--nx-canvas-select,#0f6cbd)') };
 			});
 			check(f.w === '2px' && f.style === 'solid' && f.shadow === 'none' && f.top === '3px', `focus frame is ${JSON.stringify(f)}`);
-			check(f.color === f.want, `focus ring ${f.color} is not the focus colour ${f.want}`);
+			check(f.color === f.want, `focus ring ${f.color} is not the selection colour ${f.want} (the accent, red in PowerPoint, reads as an error)`);
 
 			// Slide-rail drag ghost: lifted into a layer the rail does not clip, so it stays whole over the stage and at the rail's left edge.
 			const b0 = await page.evaluate(() => document.querySelector('.pl > button').getBoundingClientRect().toJSON());

@@ -174,6 +174,10 @@ pub struct EditableSlide {
     /// snapshot so undo restores `None` and the writer leaves `.rels` alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_target: Option<String>,
+    /// `p:sld/@show="0"`: the slide is hidden from the show. Read from the file; the writer sets or clears the
+    /// attribute only when this differs from the part's own. Omitted from snapshots when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// One thumbnail-rail cell. `preview` stays empty until a painter fills it.
@@ -514,6 +518,7 @@ impl PptxHost {
                 elements,
                 source_slide_id: None,
                 layout_target: None,
+                hidden: slide.hidden,
             });
         }
         Ok(Self {
@@ -1322,6 +1327,12 @@ impl PptxHost {
         Ok(())
     }
 
+    /// Hide or show a slide in the slide show (`p:sld/@show`). Marks the slide part for a rewrite.
+    pub fn set_slide_hidden(&mut self, slide_index: u32, hidden: bool) -> Result<(), String> {
+        self.slide_mut(slide_index)?.hidden = hidden;
+        self.touch(slide_index)
+    }
+
     /// Insert a slide at `at` (append when `at` is `None`). Returns the new index.
     /// Like PowerPoint's New Slide, the slide uses the deck's Title and
     /// Content layout with its title/body placeholders materialized as empty
@@ -1362,6 +1373,7 @@ impl PptxHost {
                 elements,
                 source_slide_id: None,
                 layout_target,
+                hidden: false,
             },
         );
         self.structure_dirty = true;

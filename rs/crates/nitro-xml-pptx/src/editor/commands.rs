@@ -82,6 +82,67 @@ fn size_arg_px(args: &Value) -> Result<Option<f64>, EditError> {
     Ok(Some(pt * (96.0 / 72.0)))
 }
 
+/// The spacing `home.line-spacing` was asked for, as `a:spcPct` (100000 = single). `Ok(None)`: no `spacing` argument.
+/// PowerPoint's Multiple takes up to 9.99 in hundredths.
+fn line_spacing_arg_pct(args: &Value) -> Result<Option<i32>, EditError> {
+    let Some(v) = args.get("spacing") else {
+        return Ok(None);
+    };
+    let multiple = v
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| EditError::Other {
+            message:
+                "home.line-spacing: spacing must be a finite number (1.5 is one and a half lines)"
+                    .into(),
+        })?;
+    if !(0.1..=9.99).contains(&multiple) {
+        return Err(EditError::Other {
+            message: "home.line-spacing: spacing must be between 0.1 and 9.99 lines".into(),
+        });
+    }
+    if ((multiple * 100.0).round() - multiple * 100.0).abs() > 1e-6 {
+        return Err(EditError::Other {
+            message: "home.line-spacing: spacing has more than two decimals".into(),
+        });
+    }
+    Ok(Some((multiple * 100.0).round() as i32 * 1000))
+}
+
+/// The line spacing (in lines: 1.15 is `a:spcPct` 115000) every selected shape's text agrees on, for the Line Spacing
+/// menu's check. `paragraph` limits it to that paragraph of the (single) shape. `None` for no text, a paragraph that
+/// inherits its spacing (the inherited value is not read here) or shapes that differ.
+pub fn shape_line_spacing_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+    paragraph: Option<u32>,
+) -> Option<f64> {
+    let s = session.host.slide(slide).ok()?;
+    let mut seen: Option<f64> = None;
+    for id in ids {
+        let el = s.elements.iter().find(|e| e.id == *id)?;
+        let value = crate::edit::text::shared_line_spacing(el, paragraph)?;
+        if seen.is_some_and(|v| (v - value).abs() > f64::EPSILON) {
+            return None;
+        }
+        seen = Some(value);
+    }
+    seen
+}
+
+/// Indexes of the slides hidden from the show (`p:sld/@show="0"`), for the rail's dimming.
+pub fn hidden_slide_indexes(session: &EditSession<PptxHost, EditHistory>) -> Vec<usize> {
+    session
+        .host
+        .slides
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.hidden)
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// The font name and size (points) every selected shape's text agrees on, for the ribbon's font boxes.
 /// `None` for a box when a shape has no text, a run carries no authored value (the inherited one is not read
 /// here), or the shapes differ.
@@ -289,6 +350,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.move-slide-down", "Move Slide Down", None, true),
     pptx_cmd!("insert.move-slide-to", "Move Slide To", None, true),
     pptx_cmd!("home.delete-slide", "Delete Slide", None, true),
+    pptx_cmd!("home.hide-slide", "Hide Slide", None, true),
 ];
 
 /// Chrome + shape registry for one pptx editor session.
@@ -617,11 +679,37 @@ impl PptxCommandSurface {
                 let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
                     message: "home.line-spacing needs a selected shape".into(),
                 })?;
-                let patch = json!({
+                let mut patch = json!({
                     "slideIndex": selection.slide_index,
                     "elementId": element_id,
                 });
+                // A chosen spacing (the Line Spacing menu, `home.line-spacing=1.15`); the argument-less form is the
+                // embedded toolbar's button, which cycles.
+                if let Some(pct) = line_spacing_arg_pct(args)? {
+                    patch["spacingPct"] = json!(pct);
+                    if let Some(p) = args.get("paragraph") {
+                        patch["paragraphIndex"] = p.clone();
+                    }
+                }
                 self.run_shape_op("setShapeLineSpacing", &patch, session)
+            }
+            "home.hide-slide" => {
+                let index = selection.slide_index;
+                let hidden = session
+                    .host
+                    .slide(index)
+                    .map_err(|message| EditError::Other { message })?
+                    .hidden;
+                session.run(
+                    "home.hide-slide",
+                    ChangeKind::Format,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        host.set_slide_hidden(index, !hidden)
+                            .map_err(|message| EditError::Other { message })
+                    },
+                )?;
+                Ok(())
             }
             "home.subscript" | "home.superscript" => {
                 let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
@@ -1603,6 +1691,7 @@ mod tests {
                 ],
                 source_slide_id: None,
                 layout_target: None,
+                hidden: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),

@@ -541,6 +541,17 @@ impl XlsxState {
         if self.edit.is_none() && !self.grid_in_host {
             self.ensure_sheet_parsed(bytes, index)?;
         }
+        // The edit host's workbook is what a save writes `activeTab` from: it must follow the tab the user is on.
+        if let Some(edit) = self.edit.as_mut() {
+            let host = edit.host_mut();
+            if index >= host.sheets.len() {
+                return Err(format!(
+                    "sheet index {index} out of range for the edit session ({} sheets)",
+                    host.sheets.len()
+                ));
+            }
+            host.workbook.active_sheet = index as u32;
+        }
         self.active = index;
         self.workbook.active_sheet = index as u32;
         // Upstream resets scroll then reveal(topLeft) on sheet change.

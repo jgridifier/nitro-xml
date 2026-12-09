@@ -1545,6 +1545,21 @@ impl Handle {
                 xlsx.set_active_sheet(&self.bytes, idx as usize)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("bad_sheet", e)))?;
                 self.shell.nav_index = idx;
+                // The Name Box and the host read the shell's selection: it is the new sheet's, not the one left behind.
+                // An editor opens a sheet nobody has selected on A1, which is where the formula bar already reads.
+                let selection = match xlsx.selection_ref_now() {
+                    Some(sel) => Some(sel),
+                    None if !self.editor.read_only() => Some(
+                        xlsx.apply_selection_ref("A1")
+                            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_sheet", e)))?,
+                    ),
+                    None => None,
+                };
+                if let Some(sel) = selection {
+                    self.shell.selection_ref = sel;
+                    self.shell.touch_ui();
+                    result.reopen_paint = true;
+                }
             }
             if let Some(pptx) = self.pptx.as_mut() {
                 pptx.set_active_slide(idx as usize)
@@ -2418,6 +2433,11 @@ impl Handle {
             let on = xlsx.pressed_commands().into_iter().map(String::from);
             if self.editor.commands.set_checked(on) {
                 self.shell.touch_chrome_rest();
+            }
+            if let Some(name) = xlsx.number_format_name() {
+                if self.editor.set_number_format(name) {
+                    self.shell.touch_chrome_rest();
+                }
             }
         }
     }

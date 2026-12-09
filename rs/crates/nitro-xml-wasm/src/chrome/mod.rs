@@ -47,6 +47,8 @@ pub struct EditorChrome {
     formula_html: String,
     /// Pptx/docx command strip. Empty for xlsx, which keeps [`Self::ribbon_html`].
     office_ribbon: String,
+    /// Number-tab category of the active xlsx cell's format, read by Home's Number Format box. Empty: no cell yet.
+    number_format: &'static str,
     /// Last-applied fill colour hex (e.g. "FFFF00"). Used to colour the face swatch.
     pub last_fill_color: String,
     /// Last-applied font colour hex or "auto" for automatic.
@@ -64,6 +66,7 @@ impl EditorChrome {
             focus: focus::FocusStack::new(),
             formula_html: String::new(),
             office_ribbon: String::new(),
+            number_format: "",
             last_fill_color: "FFFF00".to_string(),
             last_font_color: "FF0000".to_string(),
         }
@@ -85,6 +88,7 @@ impl EditorChrome {
             self.focus.clear();
             self.formula_html.clear();
             self.office_ribbon.clear();
+            self.number_format = "";
         }
     }
 
@@ -139,6 +143,17 @@ impl EditorChrome {
             return;
         }
         self.formula_html = html;
+    }
+
+    pub fn number_format(&self) -> &'static str {
+        self.number_format
+    }
+
+    /// Returns whether the category changed, so the caller only rebuilds the ribbon when needed.
+    pub fn set_number_format(&mut self, name: &'static str) -> bool {
+        let changed = self.number_format != name;
+        self.number_format = name;
+        changed
     }
 
     /// Pptx/docx ribbon fragment. Empty means the xlsx Home ribbon.

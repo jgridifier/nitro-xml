@@ -1035,8 +1035,9 @@ pub fn ribbon_state_html(chrome: &EditorChrome) -> String {
         .map(|(id, flags)| format!("{id}:{flags}"))
         .collect();
     format!(
-        "<i class=\"nx-cs\" hidden data-cs=\"{}\"></i>",
-        esc(&list.join(" "))
+        "<i class=\"nx-cs\" hidden data-cs=\"{}\" data-nf=\"{}\"></i>",
+        esc(&list.join(" ")),
+        esc(chrome.number_format())
     )
 }
 

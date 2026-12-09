@@ -204,6 +204,8 @@ const CHECKS = [
 	},
 ];
 
+export { workbook, open, goTo, waitEditor, waitBar, step, colours, TIMEOUT, BLUE, RED };
+
 export async function runXlsxFormulaEntryChecks(browserNames) {
 	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
 	const server = await startServer();

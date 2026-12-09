@@ -3,7 +3,7 @@
 //! (one colour per distinct reference, cycling through its palette) and the closing parentheses
 //! Excel adds when the formula is committed.
 
-use crate::address::parse_address;
+use crate::address::{column_index, parse_address, MAX_COL, MAX_ROW};
 use crate::model::{CellAddress, CellRange};
 
 /// Excel's reference colours, in the order references first appear in the formula.
@@ -23,6 +23,19 @@ pub struct RefToken {
     /// Names a sheet (`Sheet2!A1`): painted in the text, but not outlined on the grid, which
     /// shows one sheet.
     pub qualified: bool,
+    /// What `range` stands for.
+    pub band: Band,
+}
+
+/// Whether a reference names cells or whole columns / rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Band {
+    /// `A1`, `B2:C3`.
+    Cells,
+    /// `A:A`, `$B:$D`: `range` spans every row.
+    Columns,
+    /// `1:1`, `3:5`: `range` spans every column.
+    Rows,
 }
 
 /// The most references a formula coloured at once; a pasted formula past this keeps its text plain.
@@ -103,21 +116,8 @@ pub fn ref_tokens(text: &str) -> Vec<RefToken> {
         let (Some(first), second, None) = (parts.next(), parts.next(), parts.next()) else {
             continue;
         };
-        let (Some(a), Some(z)) = (
-            parse_address(first),
-            second.map_or_else(|| parse_address(first), parse_address),
-        ) else {
+        let Some((range, band)) = parse_span(first, second) else {
             continue;
-        };
-        let range = CellRange {
-            start: CellAddress {
-                row: a.row.min(z.row),
-                col: a.col.min(z.col),
-            },
-            end: CellAddress {
-                row: a.row.max(z.row),
-                col: a.col.max(z.col),
-            },
         };
         let slot = match seen.iter().position(|(s, r)| *s == sheet && *r == range) {
             Some(p) => p,
@@ -132,14 +132,156 @@ pub fn ref_tokens(text: &str) -> Vec<RefToken> {
             range,
             colour: (slot % PALETTE.len()) as u8,
             qualified,
+            band,
         });
+    }
+    out
+}
+
+/// `A` or `$A` as a column index.
+fn parse_column(s: &str) -> Option<u32> {
+    let col = column_index(s.strip_prefix('$').unwrap_or(s))?;
+    (col <= MAX_COL).then_some(col)
+}
+
+/// `3` or `$3` as a zero-based row index.
+fn parse_row(s: &str) -> Option<u32> {
+    let digits = s.strip_prefix('$').unwrap_or(s);
+    if digits.is_empty() || digits.len() > 7 || !digits.bytes().all(|d| d.is_ascii_digit()) {
+        return None;
+    }
+    let row = digits.parse::<u32>().ok()?.checked_sub(1)?;
+    (row <= MAX_ROW).then_some(row)
+}
+
+/// The cells, columns or rows named by `first` or `first:second`.
+fn parse_span(first: &str, second: Option<&str>) -> Option<(CellRange, Band)> {
+    let span = |lo: CellAddress, hi: CellAddress, band| {
+        (
+            CellRange {
+                start: CellAddress {
+                    row: lo.row.min(hi.row),
+                    col: lo.col.min(hi.col),
+                },
+                end: CellAddress {
+                    row: lo.row.max(hi.row),
+                    col: lo.col.max(hi.col),
+                },
+            },
+            band,
+        )
+    };
+    let Some(second) = second else {
+        let a = parse_address(first)?;
+        return Some(span(a, a, Band::Cells));
+    };
+    if let (Some(a), Some(z)) = (parse_address(first), parse_address(second)) {
+        return Some(span(a, z, Band::Cells));
+    }
+    if let (Some(a), Some(z)) = (parse_column(first), parse_column(second)) {
+        let top = CellAddress { row: 0, col: a };
+        let bottom = CellAddress {
+            row: MAX_ROW,
+            col: z,
+        };
+        return Some(span(top, bottom, Band::Columns));
+    }
+    let (a, z) = (parse_row(first)?, parse_row(second)?);
+    let left = CellAddress { row: a, col: 0 };
+    let right = CellAddress {
+        row: z,
+        col: MAX_COL,
+    };
+    Some(span(left, right, Band::Rows))
+}
+
+/// Byte offsets of the bracket pair the caret is next to (the bracket before the caret wins,
+/// as in Excel), for bolding. `None` when the caret touches no bracket, the bracket has no
+/// partner, or the text is not a formula. Brackets in strings and quoted sheet names are not
+/// brackets, as in [`complete_parens`].
+pub fn paren_pair(text: &str, caret: usize) -> Option<(usize, usize)> {
+    let b = text.as_bytes();
+    if b.first() != Some(&b'=') {
+        return None;
+    }
+    let mut open: Vec<usize> = Vec::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    let mut i = 1;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => match quoted_end(b, i) {
+                Some(end) => i = end,
+                // Nothing after an unterminated string is formula text.
+                None => break,
+            },
+            b'(' => {
+                open.push(i);
+                i += 1;
+            }
+            b')' => {
+                if let Some(o) = open.pop() {
+                    pairs.push((o, i));
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    let partner = |at: usize| pairs.iter().find(|(o, c)| *o == at || *c == at).copied();
+    caret
+        .checked_sub(1)
+        .and_then(partner)
+        .or_else(|| partner(caret))
+}
+
+/// One piece of formula text with the same look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Run {
+    pub start: usize,
+    pub end: usize,
+    /// Index into [`PALETTE`]; `None` for text outside a reference.
+    pub colour: Option<u8>,
+    /// One of the matching brackets next to the caret.
+    pub bold: bool,
+}
+
+/// `text[lo..hi]` cut into runs at the reference boundaries and around the bracket pair
+/// `bold` (see [`paren_pair`]), so each run has one colour and one weight.
+pub fn runs(
+    text: &str,
+    tokens: &[RefToken],
+    bold: Option<(usize, usize)>,
+    lo: usize,
+    hi: usize,
+) -> Vec<Run> {
+    let mut out = Vec::new();
+    for (start, end, colour) in colour_runs(text, tokens, lo, hi) {
+        let mut at = start;
+        let mut cuts: Vec<usize> = bold
+            .into_iter()
+            .flat_map(|(o, c)| [o, o + 1, c, c + 1])
+            .filter(|p| *p > start && *p < end)
+            .collect();
+        cuts.sort_unstable();
+        cuts.dedup();
+        cuts.push(end);
+        for cut in cuts {
+            let is_bold = bold.is_some_and(|(o, c)| at == o || at == c);
+            out.push(Run {
+                start: at,
+                end: cut,
+                colour,
+                bold: is_bold,
+            });
+            at = cut;
+        }
     }
     out
 }
 
 /// `text[lo..hi]` cut into runs at the reference boundaries: `(start, end, colour)`, colour
 /// `None` for text outside a reference.
-pub fn runs(
+fn colour_runs(
     text: &str,
     tokens: &[RefToken],
     lo: usize,
@@ -237,13 +379,83 @@ mod tests {
         // Catches: the caret inside a reference dropping or doubling characters of the coloured text.
         let text = "=SUM(A1:B2)";
         let t = ref_tokens(text);
-        let before = runs(text, &t, 0, 7);
-        let after = runs(text, &t, 7, text.len());
+        let flat = |r: Vec<Run>| -> Vec<(usize, usize, Option<u8>)> {
+            r.into_iter().map(|r| (r.start, r.end, r.colour)).collect()
+        };
+        let before = flat(runs(text, &t, None, 0, 7));
+        let after = flat(runs(text, &t, None, 7, text.len()));
         assert_eq!(
             before,
             vec![(0, 5, None), (5, 7, Some(0))],
             "text before the caret"
         );
         assert_eq!(after, vec![(7, 10, Some(0)), (10, 11, None)]);
+    }
+
+    #[test]
+    fn catches_whole_column_and_row_refs_missed_or_read_from_text_and_names() {
+        // Catches: A:A / 1:1 left uncoloured, read inside a string or a function name, or coloured as a different band.
+        let text = "=SUM(A:A,$B:$D,1:1,$3:5,Sheet2!C:C)+\"A:A\"+COUNT(A:A)";
+        let t = ref_tokens(text);
+        let texts: Vec<_> = t.iter().map(|t| &text[t.start..t.end]).collect();
+        assert_eq!(
+            texts,
+            ["A:A", "$B:$D", "1:1", "$3:5", "Sheet2!C:C", "A:A"],
+            "the string's A:A is skipped"
+        );
+        let bands: Vec<_> = t.iter().map(|t| t.band).collect();
+        assert_eq!(
+            bands,
+            [
+                Band::Columns,
+                Band::Columns,
+                Band::Rows,
+                Band::Rows,
+                Band::Columns,
+                Band::Columns
+            ]
+        );
+        assert_eq!(t[0].colour, t[5].colour, "a repeated A:A shares its colour");
+        assert!(t[4].qualified && !t[0].qualified);
+        assert_eq!((t[1].range.start.col, t[1].range.end.col), (1, 3));
+        assert_eq!(t[1].range.end.row, MAX_ROW);
+        assert_eq!((t[3].range.start.row, t[3].range.end.row), (2, 4));
+        assert_eq!(t[3].range.end.col, MAX_COL);
+        // Not references: a bare number, a column past XFD, a column-to-row mix, row 0.
+        assert!(ref_tokens("=1+2").is_empty());
+        assert!(ref_tokens("=SUM(AAAA:AAAA,ZZZ:ZZZ,A:1,0:0)").is_empty());
+    }
+
+    #[test]
+    fn catches_paren_highlight_on_wrong_pair_string_parens_or_unmatched_brackets() {
+        // Catches: the bold pair taken from a bracket in a string or quoted sheet name, the wrong nesting level, or an unmatched bracket bolded.
+        let nested = "=IF(A1,SUM(B1:B2),0)";
+        assert_eq!(paren_pair(nested, 11), Some((10, 16)), "just after (");
+        assert_eq!(paren_pair(nested, 17), Some((10, 16)), "just after )");
+        assert_eq!(paren_pair(nested, 10), Some((10, 16)), "just before (");
+        assert_eq!(paren_pair(nested, 20), Some((3, 19)), "after the last )");
+        assert_eq!(paren_pair(nested, 6), None, "no bracket beside the caret");
+        let quoted = "=IF(A=\")\",'a)b'!A1,0)";
+        assert_eq!(
+            paren_pair(quoted, 4),
+            Some((3, 20)),
+            "quoted brackets skipped"
+        );
+        assert_eq!(paren_pair("=SUM(A1", 5), None, "unmatched (");
+        assert_eq!(paren_pair("=SUM)A1", 5), None, "unmatched )");
+        assert_eq!(paren_pair("(1+2)", 1), None, "plain text");
+        assert_eq!(paren_pair("=)(", 2), None, "a ) before a ( does not pair");
+        let t = ref_tokens(nested);
+        let r = runs(nested, &t, paren_pair(nested, 11), 0, nested.len());
+        let bold: Vec<_> = r
+            .iter()
+            .filter(|r| r.bold)
+            .map(|r| (r.start, r.end))
+            .collect();
+        assert_eq!(bold, [(10, 11), (16, 17)]);
+        assert_eq!(
+            r.iter().map(|r| r.end - r.start).sum::<usize>(),
+            nested.len()
+        );
     }
 }

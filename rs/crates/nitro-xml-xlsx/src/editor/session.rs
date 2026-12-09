@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::address::{format_address, format_range};
+use crate::edit::autosize;
 use crate::edit::painter::{self, FormatClip};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_cf_commands,
@@ -233,8 +234,22 @@ impl EditorSession {
         &mut self.cell
     }
 
+    /// Formula cells whose shown value is a leftover, for the grid's corner mark. The host's stale set
+    /// also says which formulas a save must flag for recalculation on open (#68); that set is kept
+    /// whether or not the engine has since calculated them. A formula the engine has calculated
+    /// (typed, edited, or reading an edited cell) shows its current value, so the mark is only for
+    /// values nothing has recalculated: calculation off or manual, or an edit still waiting on the
+    /// engine build (#1192).
     pub fn stale_cells(&self, sheet: u32) -> Vec<(u32, u32)> {
-        self.session.host.stale_cells(sheet)
+        let current = self
+            .calculator
+            .as_ref()
+            .is_some_and(|calc| calc.lock().expect("calculator lock").values_current());
+        if current {
+            Vec::new()
+        } else {
+            self.session.host.stale_cells(sheet)
+        }
     }
 
     pub fn input_text(&self, sheet: u32, row: u32, col: u32) -> String {
@@ -582,18 +597,35 @@ impl EditorSession {
         let Some((sheet, row, col, text)) = self.cell.take_commit() else {
             return Ok(false);
         };
-        self.apply_op(
+        self.apply_op_wrapping(
             "setCellInput",
             serde_json::json!({
                 "sheet": sheet,
                 "row": row,
                 "col": col,
                 "text": text,
+                "typed": true,
             }),
             "setCellInput",
             false,
+            true,
         )?;
         Ok(true)
+    }
+
+    /// Ctrl+; and Ctrl+Shift+: while a cell is edited: `text` goes in at the caret, replacing the selection.
+    /// Returns `false` when no cell is being edited (the caller then enters the value into the active cell).
+    pub fn insert_at_caret(&mut self, text: &str) -> bool {
+        if !self.cell.is_editing() {
+            return false;
+        }
+        let (anchor, focus) = (self.cell.anchor(), self.cell.focus());
+        let (start, end) = (anchor.min(focus), anchor.max(focus));
+        let mut buffer = self.cell.text().to_owned();
+        buffer.replace_range(start..end, text);
+        let caret = start + text.len();
+        self.cell.set_buffer(buffer, caret, caret);
+        true
     }
 
     /// `fx`: start a formula, or prefix `=` onto the buffer already being edited.
@@ -631,11 +663,24 @@ impl EditorSession {
         label: &str,
         structure: bool,
     ) -> Result<(), EditError> {
+        self.apply_op_wrapping(id, args, label, structure, false)
+    }
+
+    /// [`Self::apply_op`]. `wrap_newlines` turns Wrap Text on for the written cell when its text holds a line
+    /// break, as Excel does for Alt+Enter, inside the same undo step.
+    fn apply_op_wrapping(
+        &mut self,
+        id: &str,
+        args: Value,
+        label: &str,
+        structure: bool,
+        wrap_newlines: bool,
+    ) -> Result<(), EditError> {
         if let Some(sheet) = args.get("sheet").and_then(Value::as_u64) {
             self.refuse_chart_sheet(sheet as u32)?;
         }
         // `replaceCells` names the cells to snapshot: refuse a malformed list before anything is scoped or run.
-        let (kind, scopes) = if id == "replaceCells" {
+        let (kind, mut scopes) = if id == "replaceCells" {
             (
                 ChangeKind::Cells,
                 replace_scopes(&crate::edit::replace::cells_from_args(&args)?),
@@ -645,6 +690,27 @@ impl EditorSession {
         } else {
             op_meta(id, &args, structure)
         };
+        // Excel sizes columns and rows after a typed value or a format change; the sizes join the edit's snapshot.
+        let sizing = autosize::plan(id, &args)?;
+        let wrap_cell = if wrap_newlines {
+            wrap_target(id, &args)?
+        } else {
+            None
+        };
+        if let Some(plan) = &sizing {
+            let whole_sheet = scopes
+                .iter()
+                .any(|s| matches!(s, EditScope::Sheet { .. } | EditScope::Workbook));
+            if !whole_sheet {
+                match plan.scope_parts() {
+                    Some(parts) => scopes.push(EditScope::Parts {
+                        sheet: plan.sheet,
+                        parts,
+                    }),
+                    None => scopes = vec![EditScope::Sheet { sheet: plan.sheet }],
+                }
+            }
+        }
         // No engine at open: allocate only when a command first needs calculation.
         let existed = self.calculator.is_some();
         let calc = self.calculator.get_or_insert_with(|| {
@@ -683,7 +749,19 @@ impl EditorSession {
         };
         let registry = &self.registry;
         let ran = self.session.run(label, kind, scopes, |host| {
-            registry.run(id, host.as_any(), &args).map(|_| ())
+            registry.run(id, host.as_any(), &args)?;
+            if let Some((sheet, row, col)) = wrap_cell {
+                let wrap = serde_json::json!({
+                    "sheet": sheet,
+                    "range": format_address(&CellAddress { row, col }),
+                    "patch": { "alignment": { "wrapText": true } },
+                });
+                registry.run("applyStyle", host.as_any(), &wrap)?;
+            }
+            if let Some(plan) = &sizing {
+                autosize::apply(host, plan)?;
+            }
+            Ok(())
         });
         if defer {
             self.session.host.set_defer_stale(false);
@@ -723,6 +801,31 @@ impl EditorSession {
         self.session.host.refresh_charts();
         Ok(())
     }
+}
+
+/// The cell `setCellInput` writes when its text holds a line break (Excel turns Wrap Text on for it).
+fn wrap_target(id: &str, args: &Value) -> Result<Option<(u32, u32, u32)>, EditError> {
+    if id != "setCellInput" {
+        return Ok(None);
+    }
+    let num = |key: &str| -> Result<u32, EditError> {
+        args.get(key)
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| EditError::Other {
+                message: format!("missing or invalid `{key}`"),
+            })
+    };
+    let text = args
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| EditError::Other {
+            message: "setCellInput missing text".into(),
+        })?;
+    if !text.contains('\n') {
+        return Ok(None);
+    }
+    Ok(Some((num("sheet")?, num("row")?, num("col")?)))
 }
 
 /// Selection's range as the cells it covers (a single cell when the selection names none).
@@ -1149,7 +1252,15 @@ mod tests {
             .begin_edit(&target, Some("99".into()))
             .expect("begin");
         assert!(session.commit_edit().expect("commit"));
-        let stale = session.stale_cells(0);
+        // Catches: the grid flagging a formula the engine just calculated (#1192): a typed or dependent
+        // formula shows its current value, so the grid marks nothing, while the host keeps the set
+        // that tells a save to flag the workbook for recalculation on open.
+        assert!(
+            session.stale_cells(0).is_empty(),
+            "calculated formulas must not be flagged: {:?}",
+            session.stale_cells(0)
+        );
+        let stale = session.host().stale_cells(0);
         assert!(
             stale.contains(&(0, 2)),
             "C1 should be stale after editing A1, got {stale:?}"

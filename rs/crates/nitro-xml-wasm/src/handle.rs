@@ -2138,8 +2138,11 @@ impl Handle {
                 .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
             xlsx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            if spec.contains("\"createTable\"") {
-                // A headerless table shifts cells down, which checks the file's own tables and autofilter.
+            // A move checks the tables, autofilter and the like of the source file, which are read once, on first need;
+            // so does a headerless table, which shifts cells down.
+            if spec.contains("\"createTable\"")
+                || crate::edit_spec::parse_edit_spec(spec).is_ok_and(|(c, _)| c == "moveCells")
+            {
                 xlsx.load_carried(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
             }
@@ -2238,6 +2241,7 @@ fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::tables::TABLE_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;

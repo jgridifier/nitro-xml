@@ -58,6 +58,9 @@ pub struct AxisShift {
 pub struct BandedShift {
     pub shift: AxisShift,
     pub band: Option<(u32, u32)>,
+    /// A block move (cut and paste, #1190) instead of an axis shift: `shift` and `band` are then unused, and ranges
+    /// follow [`super::move_cells::move_range`].
+    pub rect: Option<super::move_cells::MoveRect>,
 }
 
 /// Formula rewrite target. `count` is positive to insert and negative to delete.
@@ -205,7 +208,7 @@ fn shift_ref(reference: &RefSpec, spec: &ShiftSpec) -> Option<RefSpec> {
     Some(next)
 }
 
-fn plain_cell(token: &Token) -> bool {
+pub(super) fn plain_cell(token: &Token) -> bool {
     token.kind == TokenKind::Ref
         && token
             .reference
@@ -283,7 +286,7 @@ fn ref_in_band(reference: &RefSpec, axis: Axis, band: (i32, i32)) -> bool {
 
 /// Joins `A1 : A5` (spaces around the colon) into one area, the way Excel reads it
 /// when rows or columns shift.
-fn merge_spaced_areas(tokens: Vec<Token>) -> Vec<Token> {
+pub(super) fn merge_spaced_areas(tokens: Vec<Token>) -> Vec<Token> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
@@ -841,12 +844,20 @@ fn rewrite_formulas(host: &mut XlsxHost, spec: &ShiftSpec) {
 }
 
 pub(crate) fn rewrite_formulas_in(host: &mut XlsxHost, spec: &ShiftSpec, band: Option<(i32, i32)>) {
+    rewrite_formulas_with(host, &|formula, home| {
+        shift_formula_in(formula, home, spec, band)
+    });
+}
+
+/// Rewrites every formula that can hold a reference (cells of every sheet, hyperlink locations, defined names) with
+/// `rewrite(formula, sheet the formula lives on)`; `""` is the sheet of a workbook-wide name.
+pub(crate) fn rewrite_formulas_with(host: &mut XlsxHost, rewrite: &dyn Fn(&str, &str) -> String) {
     let sheet_names: Vec<String> = host.sheets.iter().map(|s| s.name.clone()).collect();
     for (index, sheet) in host.sheets.iter_mut().enumerate() {
         let name = &sheet_names[index];
         for cell in &mut sheet.cells {
             if let Some(formula) = &cell.formula {
-                let next = shift_formula_in(formula, name, spec, band);
+                let next = rewrite(formula, name);
                 if next != *formula {
                     cell.formula = Some(next);
                     host.dirty_sheets.insert(index as u32);
@@ -856,7 +867,7 @@ pub(crate) fn rewrite_formulas_in(host: &mut XlsxHost, spec: &ShiftSpec, band: O
         for link in &mut sheet.hyperlinks {
             if let Some(location) = &link.location {
                 if location_is_formula(location) {
-                    let next = shift_formula_in(location, name, spec, band);
+                    let next = rewrite(location, name);
                     if next != *location {
                         link.location = Some(next);
                         host.dirty_sheets.insert(index as u32);
@@ -871,7 +882,7 @@ pub(crate) fn rewrite_formulas_in(host: &mut XlsxHost, spec: &ShiftSpec, band: O
             .and_then(|idx| sheet_names.get(idx as usize))
             .map(|s| s.as_str())
             .unwrap_or("");
-        let next = shift_formula_in(&defined.formula, formula_sheet, spec, band);
+        let next = rewrite(&defined.formula, formula_sheet);
         if next != defined.formula {
             defined.formula = next;
             host.workbook_dirty = true;
@@ -964,7 +975,11 @@ fn apply_axis_shift(
         Some(super::chart_refs::plan_shift(
             host,
             sheet_index,
-            &BandedShift { shift, band: None },
+            &BandedShift {
+                shift,
+                band: None,
+                rect: None,
+            },
         )?)
     } else {
         None
@@ -996,6 +1011,7 @@ fn apply_axis_shift(
         at: shift.at,
         count: shift.count,
         band: None,
+        rect: None,
     });
     Ok(())
 }
@@ -1186,6 +1202,9 @@ fn shift_sqref_token(token: &str, shifts: &[BandedShift]) -> Vec<String> {
 /// `range` after `banded`: the part of it inside the band moves, the rest stays (so up to three areas), and a part
 /// deleted entirely is gone.
 pub(crate) fn shift_range_banded(range: &CellRange, banded: &BandedShift) -> Vec<CellRange> {
+    if let Some(rect) = &banded.rect {
+        return super::move_cells::move_range(range, rect);
+    }
     let Some((b0, b1)) = banded.band else {
         return shift_range(range, &banded.shift).into_iter().collect();
     };
@@ -1227,8 +1246,12 @@ pub(crate) fn shift_range_banded(range: &CellRange, banded: &BandedShift) -> Vec
     out
 }
 
-/// A band shift as it applies to formulas: the spec names the shifted sheet.
-pub(crate) type FormulaShift = (ShiftSpec, (i32, i32));
+/// A band shift or block move as it applies to formulas: the spec names the shifted sheet.
+#[derive(Debug, Clone)]
+pub(crate) enum FormulaShift {
+    Band(ShiftSpec, (i32, i32)),
+    Move(super::move_cells::MoveSpec),
+}
 
 /// `formula` on `formula_sheet` after every shift in `shifts`, in order.
 pub(crate) fn shift_formula_all(
@@ -1237,8 +1260,13 @@ pub(crate) fn shift_formula_all(
     shifts: &[FormulaShift],
 ) -> String {
     let mut out = formula.to_owned();
-    for (spec, band) in shifts {
-        out = shift_formula_in(&out, formula_sheet, spec, Some(*band));
+    for shift in shifts {
+        out = match shift {
+            FormulaShift::Band(spec, band) => {
+                shift_formula_in(&out, formula_sheet, spec, Some(*band))
+            }
+            FormulaShift::Move(spec) => super::move_cells::move_formula(&out, formula_sheet, spec),
+        };
     }
     out
 }

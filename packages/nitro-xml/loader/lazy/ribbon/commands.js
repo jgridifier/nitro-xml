@@ -267,6 +267,13 @@ const pptxFont = {
     ],
   ],
 };
+/**
+ * PowerPoint's Line Spacing list, in lines. A pick is `home.line-spacing=<lines>`; the engine writes `a:lnSpc/a:spcPct` on the
+ * caret's paragraph, or on every paragraph of a selected shape. The check shows the selection's own value (`data-pspacing`
+ * on the chrome; none when a paragraph inherits its spacing or the paragraphs differ). PowerPoint's last entry, Line Spacing
+ * Options, opens its Paragraph dialog; there is no paragraph dialog here yet, so it is left out.
+ */
+const LINE_SPACINGS = ["1.0", "1.15", "1.5", "2.0", "2.5", "3.0"];
 const pptxParagraph = {
   g: "Paragraph",
   rows: [
@@ -276,7 +283,7 @@ const pptxParagraph = {
       it("home.outdent", "outdent", "Decrease List Level", "Decrease List Level (Shift+Tab)"),
       it("home.indent", "indent", "Increase List Level", "Increase List Level (Tab)"),
       {
-        ...menu("spacing", "Line Spacing", [it("home.line-spacing", "spacing", "Line spacing", "Cycle line spacing")], "Line Spacing"),
+        ...menu("spacing", "Line Spacing", LINE_SPACINGS.map((v) => it(`home.line-spacing=${v}`, "spacing", v, `Line spacing ${v}`, { chk: "pspacing", v })), "Line Spacing"),
         tid: "spacing",
       },
     ],

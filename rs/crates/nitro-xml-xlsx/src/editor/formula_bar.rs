@@ -6,6 +6,8 @@
 //! The field is a `role="textbox"` div, not a `<textarea>`. Caret and text live
 //! on [`super::CellEditor`]; the wasm host feeds keys through `text::apply_key`.
 
+use super::formula_refs;
+
 /// Snapshot the chrome fragment is rendered from.
 #[derive(Debug, Clone)]
 pub struct FormulaBarView {
@@ -27,7 +29,12 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
     }
     let editing = if view.editing { " xfb-editing" } else { "" };
     let expanded = if view.expanded { " xfb-expanded" } else { "" };
-    let (before, after) = split_caret(&view.text, view.caret);
+    let (before, after) = field_html(view);
+    let palette_css: String = formula_refs::PALETTE
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!(".xfb-r{i}{{color:{c}}}"))
+        .collect();
     let caret_hidden = if view.editing { "" } else { " hidden" };
     format!(
         r##"<div class="xfb{editing}{expanded}" part="formula-bar" role="group" aria-label="Formula Bar"><style>
@@ -42,6 +49,7 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
 .xfb-field{{flex:1;min-width:0;height:22px;border:1px solid transparent;border-radius:var(--nx-radius,2px);padding:1px calc(var(--nx-space,8px)*0.5);font:var(--nx-text-md,13px)/18px var(--nx-font-sans,"Segoe UI",system-ui,sans-serif);white-space:pre;overflow:hidden;box-sizing:border-box}}
 .xfb-field:focus{{border-color:var(--nx-border,#e1dfdd);outline:none}}
 .xfb-expanded .xfb-field{{height:76px;white-space:pre-wrap}}
+{palette_css}
 .xfb-caret{{display:inline-block;width:1px;height:1em;background:var(--nx-ink,#242424);vertical-align:text-bottom}}
 .xfb-caret[hidden]{{display:none}}
 .xfb-save{{margin-left:calc(var(--nx-space,8px)*0.5);font:inherit;padding:0 calc(var(--nx-space,8px)*0.75)}}
@@ -65,8 +73,9 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
             .defined_name
             .as_deref()
             .map_or_else(String::new, |n| format!(" data-name=\"{}\"", esc(n))),
-        before = esc(before),
-        after = esc(after),
+        before = before,
+        after = after,
+        palette_css = palette_css,
         caret_hidden = caret_hidden,
         multiline = if view.expanded { "true" } else { "false" },
         expand_label = if view.expanded {
@@ -78,12 +87,29 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
     )
 }
 
-fn split_caret(text: &str, caret: usize) -> (&str, &str) {
-    let mut c = caret.min(text.len());
-    while c > 0 && !text.is_char_boundary(c) {
-        c -= 1;
+/// The field's text left and right of the caret as escaped HTML. While a formula is edited each
+/// reference is a span in its colour (`xfb-r<n>`), as Excel colours them to match the grid.
+fn field_html(view: &FormulaBarView) -> (String, String) {
+    let text = view.text.as_str();
+    let mut caret = view.caret.min(text.len());
+    while caret > 0 && !text.is_char_boundary(caret) {
+        caret -= 1;
     }
-    text.split_at(c)
+    let tokens = if view.editing {
+        formula_refs::ref_tokens(text)
+    } else {
+        Vec::new()
+    };
+    let side = |lo: usize, hi: usize| -> String {
+        formula_refs::runs(text, &tokens, lo, hi)
+            .into_iter()
+            .map(|(a, b, colour)| match colour {
+                Some(i) => format!("<span class=\"xfb-r{i}\">{}</span>", esc(&text[a..b])),
+                None => esc(&text[a..b]),
+            })
+            .collect()
+    };
+    (side(0, caret), side(caret, text.len()))
 }
 
 fn esc(s: &str) -> String {

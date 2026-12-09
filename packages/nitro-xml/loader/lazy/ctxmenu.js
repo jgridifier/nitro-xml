@@ -12,10 +12,11 @@ const STYLE = `
 .nx-cx [role^=menuitem][aria-disabled=true]{opacity:.45;cursor:default}
 .nx-cx [role^=menuitem][data-k]{display:flex;align-items:center;justify-content:space-between;gap:24px}
 .nx-cx [role^=menuitem][data-sub]{display:flex;justify-content:space-between;gap:24px}
-.nx-cx [role=menuitemcheckbox]{padding-left:28px;position:relative}
-.nx-cx [role=menuitemcheckbox][aria-checked=true]::before{content:"\\2713" / "";position:absolute;left:9px}
 .nx-cx [role^=menuitem][data-sub]::after{content:"\\25B8" / "";font-size:11px}
 .nx-cx [role^=menuitem][data-k]::after{content:attr(data-k) / "";color:var(--mut,var(--nx-ink-muted,#605e5c));font-size:12px}
+.nx-cx [role=menuitemcheckbox]{position:relative}
+.nx-cx [role=menuitemcheckbox]::before{content:"";position:absolute;left:1px;width:10px;font-size:11px;text-align:center}
+.nx-cx [role=menuitemcheckbox][aria-checked=true]::before{content:"\\2713" / "";font-weight:600}
 .nx-cx [role=separator]{height:1px;margin:4px 2px;background:var(--bd,var(--nx-border,#e1dfdd))}
 @keyframes nx-in{from{opacity:0;transform:translateY(-4px)}}
 @media(prefers-reduced-motion:reduce){.nx-cx{animation-duration:.01ms}.nx-cx [role^=menuitem]{transition-duration:.01ms}}
@@ -30,7 +31,7 @@ const deepActive = () => {
 
 /**
  * Open a context menu inside `root` (a shadow root or an element) and focus its first enabled row.
- * `items`: `{ label, run, disabled?, reason?, id?, shortcut?, sub? }` rows (`reason` is the tooltip of a disabled row; `sub` is a list of rows opening a submenu) and `"-"` separators; `area` names the menu for host rows (cell, row, col, shape, slide). Choosing an enabled row closes the menu,
+ * `items`: `{ label, run, disabled?, reason?, id?, shortcut?, sub?, checked? }` rows (`reason` is the tooltip of a disabled row; `sub` is a list of rows opening a submenu; `checked` makes the row a checkbox) and `"-"` separators; `area` names the menu for host rows (cell, row, col, shape, slide). Choosing an enabled row closes the menu,
  * returns focus to where it was (or `fallback()`) and runs `run`; a rejected `run` goes to `onError`.
  * Esc and Tab close and restore focus; a press outside, a resize and a window blur just close.
  * @returns {{ close: (restore?: boolean) => void }}
@@ -68,9 +69,10 @@ export function openMenu({ root, x, y, label, items, fallback, onError, area }) 
       }
       const b = document.createElement("button");
       b.type = "button";
-      // A row with `checked` (true or false) is a tick box, like Excel's Customize Status Bar list.
-      b.setAttribute("role", typeof it.checked === "boolean" ? "menuitemcheckbox" : "menuitem");
-      if (typeof it.checked === "boolean") b.setAttribute("aria-checked", String(it.checked));
+      // A row with `checked` (true or false) is a toggle: PowerPoint's Hide Slide stays checked while the slide is hidden.
+      const toggle = typeof it.checked === "boolean";
+      b.setAttribute("role", toggle ? "menuitemcheckbox" : "menuitem");
+      if (toggle) b.setAttribute("aria-checked", String(it.checked));
       b.tabIndex = -1;
       b.textContent = it.label;
       if (it.shortcut) {

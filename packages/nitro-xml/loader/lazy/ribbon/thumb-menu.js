@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Right-click / Shift+F10 / Menu-key menu on a slide thumbnail (#557): New Slide, Duplicate Slide, Delete Slide, each with its
-// shortcut. Only rows that do something are listed: the engine has no slide clipboard (Cut, Copy, Paste) and no
-// hidden-slide state (Hide Slide) yet, so those rows are left out rather than shown dead.
+// shortcut, then Layout (a submenu of the deck's layouts, the slide's own checked) and Hide Slide (a toggle, checked while the
+// slide is hidden). Only rows that do something are listed: the engine has no slide clipboard (Cut, Copy, Paste), so those rows
+// are left out rather than shown dead.
 // The thumbnail under the pointer becomes the current slide first (the commands act on the current slide); every
 // row sends the same `cmd` id as its ribbon button and is disabled when the chrome control for that id is.
 import { openMenu, menuOpen } from "../ctxmenu.js";
+import { cmdReader } from "../cmd-state.js";
 
 /**
  * @param {{ pl: HTMLElement, root: HTMLElement, act: (op: string, arg?: string) => Promise<any>,
@@ -17,7 +19,30 @@ export function attachThumbMenu(o) {
   };
   const items = () => {
     const row = (label, id, shortcut, extra = true) => ({ label, id, shortcut, disabled: !(control(id) && extra), run: () => o.act("cmd", id) });
-    return [row("New Slide", "insert.slide", "Ctrl+M"), row("Duplicate Slide", "insert.duplicate-slide", "Ctrl+D"), row("Delete Slide", "home.delete-slide", "Del", o.pl.children.length > 1)];
+    // The deck's layouts and the current slide's own come from the strip, as the Layout gallery reads them.
+    const strip = o.ch() && o.ch().querySelector("[data-playouts]");
+    let names = [];
+    try {
+      names = strip && strip.dataset.playouts ? JSON.parse(strip.dataset.playouts) : [];
+    } catch (e) {
+      o.onError(e);
+    }
+    const current = strip && strip.dataset.player !== "" && strip.dataset.player != null ? Number(strip.dataset.player) : -1;
+    const layout = {
+      label: "Layout",
+      disabled: !(control("home.layout") && names.length),
+      sub: names.map((name, i) => ({ label: name, checked: i === current, run: () => o.act("cmd", `home.layout=${i}`) })),
+    };
+    const hide = cmdReader(o.ch())("home.hide-slide");
+    return [
+      row("New Slide", "insert.slide", "Ctrl+M"),
+      row("Duplicate Slide", "insert.duplicate-slide", "Ctrl+D"),
+      row("Delete Slide", "home.delete-slide", "Del", o.pl.children.length > 1),
+      "-",
+      layout,
+      "-",
+      { label: "Hide Slide", id: "home.hide-slide", checked: hide.on, disabled: !hide.has || hide.dis, run: () => o.act("cmd", "home.hide-slide") },
+    ];
   };
   const open = (x, y) => openMenu({ root: o.root, x, y, label: "Slide", items: items(), fallback: o.fallback, onError: o.onError });
   async function openFor(b, x, y) {

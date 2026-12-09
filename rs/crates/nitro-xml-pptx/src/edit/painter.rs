@@ -488,6 +488,7 @@ mod tests {
             elements: vec![target],
             source_slide_id: None,
             layout_target: None,
+            hidden: false,
         };
         let mut next_id = 100i64;
         let out = crate::write::slide_xml::rewrite_slide_with_pics(

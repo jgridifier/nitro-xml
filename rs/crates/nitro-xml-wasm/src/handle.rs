@@ -1369,6 +1369,9 @@ impl Handle {
         if let Some(r) = self.names_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.cell_menu_op(op, arg) {
+            return r;
+        }
         if let Some(r) = self.go_to_special_op(op, arg) {
             return r;
         }

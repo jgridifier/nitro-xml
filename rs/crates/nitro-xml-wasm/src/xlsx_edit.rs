@@ -1062,7 +1062,10 @@ impl XlsxState {
         } else if command == "setSheetView" {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             self.sync_view_flags_from_edit(sheet);
-        } else if matches!(command.as_str(), "setCellInput" | "setCellValue") {
+        } else if matches!(
+            command.as_str(),
+            "setCellInput" | "setCellValue" | "setHyperlink" | "removeHyperlink"
+        ) {
             let sheet = args.get("sheet").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let row = args.get("row").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             let col = args.get("col").and_then(|x| x.as_u64()).unwrap_or(0) as u32;

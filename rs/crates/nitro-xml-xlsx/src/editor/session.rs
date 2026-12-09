@@ -18,10 +18,10 @@ use crate::edit::painter::{self, FormatClip};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_cf_commands,
     register_chart_commands, register_dv_commands, register_fill_commands,
-    register_filter_commands, register_merge_commands, register_move_cells_commands,
-    register_name_commands, register_painter_commands, register_replace_commands,
-    register_shift_cells_commands, register_shift_commands, register_sort_commands,
-    register_structure_commands, register_table_commands, XlsxHost,
+    register_filter_commands, register_link_commands, register_merge_commands,
+    register_move_cells_commands, register_name_commands, register_painter_commands,
+    register_replace_commands, register_shift_cells_commands, register_shift_commands,
+    register_sort_commands, register_structure_commands, register_table_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::model::{CellAddress, CellRange};
@@ -121,6 +121,7 @@ impl EditorSession {
         register_chart_commands(&mut registry);
         register_painter_commands(&mut registry);
         register_name_commands(&mut registry);
+        register_link_commands(&mut registry);
         register_table_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
@@ -998,6 +999,23 @@ fn op_meta(id: &str, args: &Value, structure: bool) -> (ChangeKind, Vec<EditScop
                 sheet,
                 parts: vec![crate::edit::host::DV_PART.to_owned()],
             }],
+        );
+    }
+    // A hyperlink edit changes the cell it names (text and look) and the sheet's links.
+    if matches!(id, "setHyperlink" | "removeHyperlink") {
+        let num = |k: &str| args.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
+        return (
+            ChangeKind::Format,
+            vec![
+                EditScope::Cells {
+                    sheet,
+                    ranges: vec![format!("R{}C{}", num("row"), num("col"))],
+                },
+                EditScope::Parts {
+                    sheet,
+                    parts: vec![crate::edit::host::LINK_PART.to_owned()],
+                },
+            ],
         );
     }
     // Manage Rules edits a sheet's conditional-format ops; the compact undo snapshot carries them.

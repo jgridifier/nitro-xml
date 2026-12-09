@@ -321,6 +321,7 @@ export function attach(el) {
   let lastCopy = ""; // fallback for ribbon Paste when the browser denies clipboard reads
   // xlsx: input texts (formulas included) of the last in-app copy, so pasting it back keeps formulas.
   let lastCells = null;
+  el._nxpHoldsCells = () => !!lastCells;
   /** Remember what a copy put on the clipboard (Ctrl+C via the shortcut table, copy event, ribbon, menu). */
   const rememberCopy = (r) => {
     if (r && r.c != null) lastCopy = r.c;
@@ -658,6 +659,6 @@ export function attach(el) {
   el._detachInput = () => {
     listeners.abort(); st.remove(); ta.remove();
     el.shellAction = originalAction;
-    el._nxp = 0; el._nxpTa = null; el._nxpPaste = null;
+    el._nxp = 0; el._nxpTa = null; el._nxpPaste = null; el._nxpHoldsCells = null;
   };
 }

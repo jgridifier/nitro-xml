@@ -383,6 +383,11 @@ pub(crate) fn parse_links(chunk: &str, rels: &[Relationship]) -> Result<Vec<Link
     Ok(out)
 }
 
+/// The (escaped) value of attribute `name` on a link's tag.
+pub(crate) fn link_attr<'a>(link: &'a Link, name: &str) -> Option<&'a str> {
+    attr_span(&link.tag, name).map(|(s, e)| &link.tag[s..e])
+}
+
 /// The relationship id a link's tag names.
 pub(crate) fn link_rid(link: &Link) -> Option<&str> {
     rid_span(&link.tag).map(|(s, e)| &link.tag[s..e])

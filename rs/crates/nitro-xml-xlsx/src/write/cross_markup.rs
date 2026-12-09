@@ -12,7 +12,7 @@ use nitro_xml_opc::opc::{relationship_types as rt, relationships_part_for, Packa
 use nitro_xml_opc::write::PackageWriter;
 
 use crate::edit::move_cells_cfdv::{
-    link_rid, parse_links, render_links, simulate, LinkRel, SimSheet,
+    link_attr, link_rid, parse_links, render_links, simulate, Link, LinkRel, SimSheet,
 };
 use crate::edit::XlsxHost;
 
@@ -35,13 +35,101 @@ pub(super) struct CrossPlan {
 }
 
 /// The sheets a move to another sheet left or entered.
-fn involved(host: &XlsxHost) -> BTreeSet<usize> {
+fn moved(host: &XlsxHost) -> BTreeSet<usize> {
     host.axis_shifts
         .iter()
         .filter_map(|rec| rec.rect)
         .filter(|m| m.from != m.to)
         .flat_map(|m| [m.from as usize, m.to as usize])
         .collect()
+}
+
+/// The sheets whose links were edited this session (Link, Edit Link, Remove Link).
+fn link_edited(host: &XlsxHost) -> BTreeSet<usize> {
+    host.sheets
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| host.link_authored.contains(&s.sheet_id))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Sheets whose markup this plan writes: those a move touched and those with edited links.
+fn involved(host: &XlsxHost) -> BTreeSet<usize> {
+    moved(host).union(&link_edited(host)).copied().collect()
+}
+
+/// The escaped text `value` takes inside a double-quoted attribute.
+fn attr(value: &str) -> String {
+    crate::write::xml_out::escape_attr(value)
+}
+
+/// `<hyperlinks>` for a sheet whose links were edited: one element per link of the model. A link the source part
+/// already held (same cells, target and ScreenTip) keeps its element, so its `display` and uid survive; every
+/// hyperlink relationship is made again from what the links name, so one that no link uses any more is dropped.
+fn model_links(
+    host: &XlsxHost,
+    index: usize,
+    chunks: &[(String, String)],
+    source: &[Relationship],
+    rels: &mut RelSet,
+) -> Result<String, String> {
+    for rel in source.iter().filter(|r| r.type_ == rt::HYPERLINK) {
+        rels.remove(&rel.id);
+    }
+    let mut held = Vec::new();
+    for (_, chunk) in chunks.iter().filter(|(name, _)| name == "hyperlinks") {
+        held.extend(parse_links(chunk, source)?);
+    }
+    let mut links = Vec::new();
+    for model in &host.sheets[index].hyperlinks {
+        let range = &model.range;
+        let same = |held: &Link| {
+            held.range == *range
+                && held.rel.as_ref().map(|r| &r.target) == model.target.as_ref()
+                && link_attr(held, "location") == model.location.as_deref().map(attr).as_deref()
+                && link_attr(held, "tooltip") == model.tooltip.as_deref().map(attr).as_deref()
+        };
+        if let Some(found) = held.iter().find(|h| same(h)) {
+            links.push(Link {
+                native: false,
+                ..found.clone()
+            });
+            continue;
+        }
+        let mut tag = format!("<hyperlink ref=\"{}\"", crate::format_range(range));
+        let rel = model.target.as_ref().map(|target| {
+            tag.push_str(" r:id=\"\"");
+            LinkRel {
+                type_: rt::HYPERLINK.to_owned(),
+                target: target.clone(),
+                external: true,
+            }
+        });
+        if let Some(location) = &model.location {
+            tag.push_str(&format!(" location=\"{}\"", attr(location)));
+        }
+        if let Some(tip) = &model.tooltip {
+            tag.push_str(&format!(" tooltip=\"{}\"", attr(tip)));
+        }
+        tag.push_str("/>");
+        links.push(Link {
+            tag,
+            range: range.clone(),
+            rel,
+            native: false,
+        });
+    }
+    let mut rid_of = |rel: &LinkRel| -> String {
+        let existing = rels.entries.iter().find(|(_, r)| {
+            r.type_ == rel.type_ && r.target == rel.target && r.external == rel.external
+        });
+        match existing {
+            Some((id, _)) => id.clone(),
+            None => rels.add(&rel.type_, rel.target.clone(), rel.external),
+        }
+    };
+    render_links(&links, &mut rid_of)
 }
 
 /// The relationships of the source part of each sheet a move to another sheet touched (by sheet index), read before
@@ -104,6 +192,8 @@ pub(super) fn plan(
     table_plans: &mut HashMap<usize, TablePlan>,
 ) -> Result<CrossPlan, String> {
     let involved = involved(host);
+    let moved = moved(host);
+    let edited = link_edited(host);
     let mut plan = CrossPlan {
         markup: HashMap::new(),
         own_rels: Vec::new(),
@@ -125,7 +215,7 @@ pub(super) fn plan(
             .filter(|_| reused[index])
             .unwrap_or(&none);
         let mut links = Vec::new();
-        if involved.contains(&index) {
+        if moved.contains(&index) {
             for (_, chunk) in chunks.iter().filter(|(name, _)| name == "hyperlinks") {
                 links.extend(parse_links(chunk, rels)?);
             }
@@ -180,7 +270,25 @@ pub(super) fn plan(
             })
             .collect();
         let arrived = sheet_end.links.iter().any(|l| !l.native && l.rel.is_some());
-        let hyperlinks = if arrived || !orphaned.is_empty() {
+        let hyperlinks = if edited.contains(&index) {
+            // Edited links come from the model; the simulation of the moves does not apply.
+            let chunks = sheet
+                .part_name
+                .as_deref()
+                .filter(|_| reused[index])
+                .and_then(|p| sheet_sources.get(p))
+                .map(|x| direct_child_xml(x))
+                .unwrap_or_default();
+            let rels = rels_for(
+                index,
+                parts[index],
+                source,
+                chart_plans,
+                table_plans,
+                &mut own,
+            );
+            model_links(host, index, &chunks, source, rels)?
+        } else if arrived || !orphaned.is_empty() {
             let rels = rels_for(
                 index,
                 parts[index],
@@ -208,7 +316,9 @@ pub(super) fn plan(
         plan.markup.insert(
             index,
             SheetMarkup {
-                conditional_formats: (!authored).then(|| sheet_end.cf.clone()),
+                // A sheet only its links were edited on keeps its carried formats on the usual path.
+                conditional_formats: (!authored && moved.contains(&index))
+                    .then(|| sheet_end.cf.clone()),
                 hyperlinks: Some(hyperlinks),
             },
         );

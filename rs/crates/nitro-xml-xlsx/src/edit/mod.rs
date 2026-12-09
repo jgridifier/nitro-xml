@@ -21,6 +21,7 @@ pub mod format_cells;
 mod format_lines;
 pub use format_lines::is_whole_line_range;
 pub mod host;
+pub mod hyperlink_edit;
 pub mod merge;
 pub mod move_cells;
 pub mod move_cells_cfdv;
@@ -47,6 +48,7 @@ pub use fill::{
 };
 pub use filter::{autofilter_menu_json, register_filter_commands};
 pub use host::XlsxHost;
+pub use hyperlink_edit::register_link_commands;
 pub use merge::register_merge_commands;
 pub use move_cells::register_move_cells_commands;
 pub use painter::register_painter_commands;

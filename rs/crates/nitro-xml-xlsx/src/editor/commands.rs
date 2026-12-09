@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-use crate::address::{format_address, parse_range};
+use crate::address::{format_address, parse_range, MAX_COL, MAX_ROW};
 use crate::edit::host::XlsxHost;
 use crate::model::CellAddress;
 use crate::numfmt::{step_decimals, BUILTIN_NUMBER_FORMATS};
@@ -182,7 +182,12 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "edit.redo" => return MappedCommand::Redo,
         // Cut and Paste need the browser clipboard; the loader runs them (setCellBlock) and
         // this arm only records that the ids are known to the editor.
-        "home.cut" | "home.paste" => return MappedCommand::Unmapped,
+        // Paste's options (Values, Formulas, Transpose) are the same clipboard write with another block (xlsx-paste-modes.js).
+        "home.cut"
+        | "home.paste"
+        | "home.paste-values"
+        | "home.paste-formulas"
+        | "home.paste-transpose" => return MappedCommand::Unmapped,
         // Dialogs the loader owns (Manage Rules, Data Validation): the id opens a dialog, and the dialog's OK sends
         // the engine commands (`updateCfRule`, `setDataValidation`, ...) through `applyEdit`.
         // Format Cells is one of them: its OK sends `format.number:<code>` (see `NUMBER_FORMAT_PREFIX`).
@@ -539,6 +544,32 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         };
     }
 
+    // Home's Font and Font Size boxes: the value rides in the id; a refused one changes nothing.
+    if let Some((command, value)) = super::font_pick::split_font_id(id) {
+        let label = match command {
+            "home.font-name" => "Font",
+            "home.font-size" => "Font Size",
+            other => {
+                return MappedCommand::Refused(EditError::Other {
+                    message: format!("{other} is not a font command"),
+                })
+            }
+        };
+        return match super::font_pick::font_choice_patch(command, value) {
+            Ok(patch) => op(
+                "applyStyle",
+                json!({
+                    "sheet": target.sheet,
+                    "range": style_range(target),
+                    "patch": patch,
+                }),
+                false,
+                label,
+            ),
+            Err(refusal) => MappedCommand::Refused(refusal),
+        };
+    }
+
     match id {
         _ if id.starts_with(FORMAT_APPLY_PREFIX) => {
             let mut spec: Value = match serde_json::from_str(&id[FORMAT_APPLY_PREFIX.len()..]) {
@@ -656,11 +687,18 @@ fn fill_op(id: &str, target: &SelectionTarget) -> MappedCommand {
         "home.fill-down" if r1 > r0 => ("down", (r0, c0, r0, c1), r1 - r0),
         "home.fill-down" if r0 > 0 => ("down", (r0 - 1, c0, r0 - 1, c1), 1),
         "home.fill-up" if r1 > r0 => ("up", (r1, c0, r1, c1), r1 - r0),
-        "home.fill-up" => ("up", (r0 + 1, c0, r0 + 1, c1), 1),
+        "home.fill-up" if r0 < MAX_ROW => ("up", (r0 + 1, c0, r0 + 1, c1), 1),
         "home.fill-right" if c1 > c0 => ("right", (r0, c0, r1, c0), c1 - c0),
         "home.fill-right" if c0 > 0 => ("right", (r0, c0 - 1, r1, c0 - 1), 1),
         "home.fill-left" if c1 > c0 => ("left", (r0, c1, r1, c1), c1 - c0),
-        "home.fill-left" => ("left", (r0, c0 + 1, r1, c0 + 1), 1),
+        "home.fill-left" if c0 < MAX_COL => ("left", (r0, c0 + 1, r1, c0 + 1), 1),
+        // A single cell on the edge the fill copies from has no neighbouring line to copy: nothing is filled.
+        "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left" => {
+            return MappedCommand::Refused(EditError::refused(
+                "fill_nothing",
+                "There is nothing to fill: select more than one cell, or a cell next to the cells to copy",
+            ));
+        }
         _ => return MappedCommand::Unmapped,
     };
     let addr = |row, col| format_address(&CellAddress { row, col });

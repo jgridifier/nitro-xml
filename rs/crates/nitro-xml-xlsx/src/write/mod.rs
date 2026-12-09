@@ -36,7 +36,7 @@ use self::dynamic_array::DYNAMIC_ARRAY_METADATA_XML;
 use self::shared_strings::SharedStringTable;
 use self::styles::StyleWriter;
 use self::theme::theme_part;
-use self::workbook_part::{patch_calc_pr, workbook_xml, SheetRef};
+use self::workbook_part::{patch_active_tab, patch_calc_pr, workbook_xml, SheetRef};
 use self::worksheet::{worksheet_xml, SheetWriteExtra};
 use self::xml_out::{escape_attr, relative_target};
 
@@ -532,30 +532,35 @@ pub fn save_xlsx_with_options(
         dynamic_used,
     );
 
-    let needs_workbook = host.workbook_dirty || has_stale || ids_changed;
+    let source = match workbook_raw.as_deref().map(std::str::from_utf8) {
+        Some(Ok(src)) => Some(src),
+        // Not UTF-8 (e.g. UTF-16): cannot patch in place; the model rebuild re-encodes it.
+        Some(Err(_)) | None => None,
+    };
+    // The sheet showing now is not the one the file opens on (the user switched sheets, then edited): workbook.xml
+    // carries it as `activeTab`, so it is written even when nothing else in it changed.
+    let active_moved =
+        source.is_some_and(|src| patch_active_tab(src, active).as_deref() != Some(src));
+    let needs_workbook = host.workbook_dirty || has_stale || ids_changed || active_moved;
     if needs_workbook {
         let book_ct = if kept_vba {
             CT_WORKBOOK_MACRO
         } else {
             CT_WORKBOOK
         };
-        // Stale formulas alone touch only calcPr: patch the original bytes instead of rebuilding
-        // workbook.xml from the model (which drops mc:/x15/xr markup and reorders attributes, #509).
+        // Stale formulas or a switched sheet touch only calcPr and activeTab: patch the original bytes instead of
+        // rebuilding workbook.xml from the model (which drops mc:/x15/xr markup and reorders attributes, #509).
         // Sheet list, names, states or rel ids changing still need the model rebuild.
         let states_kept = states
             .iter()
             .zip(&host.sheets)
             .all(|(state, sheet)| *state == sheet.state);
         let calc_only = !host.workbook_dirty && !ids_changed && states_kept;
-        let source = match workbook_raw.as_deref().map(std::str::from_utf8) {
-            Some(Ok(src)) => Some(src),
-            // Not UTF-8 (e.g. UTF-16): cannot patch in place; the model rebuild re-encodes it.
-            Some(Err(_)) | None => None,
-        };
-        // No parseable <workbook> root also takes the model rebuild (patch_calc_pr returns None).
+        // No parseable <workbook> root also takes the model rebuild (the patchers return None).
         let patched = source
             .filter(|_| calc_only)
-            .and_then(|src| patch_calc_pr(src, full_calc));
+            .and_then(|src| patch_calc_pr(src, full_calc))
+            .and_then(|xml| patch_active_tab(&xml, active));
         match (patched, source) {
             (Some(xml), Some(src)) if xml == src => {}
             (Some(xml), _) => {

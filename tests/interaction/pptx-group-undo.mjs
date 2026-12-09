@@ -133,6 +133,19 @@ const waitTops = (page, label, ids, pred) =>
 		throw new Error(`${e.message.split('\n')[0]} (now ${(await circleTops(page, ids)).join(' ')})`);
 	}));
 
+/** Poll the circles' page rects until two consecutive frames agree (the repaint has landed); returns them. */
+const settledTops = async (page, label, ids) => {
+	const end = Date.now() + TIMEOUT;
+	let prev = (await circleTops(page, ids)).join(' ');
+	for (;;) {
+		await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+		const now = (await circleTops(page, ids)).join(' ');
+		if (now === prev) return now.split(' ');
+		if (Date.now() > end) throw new Error(`${label}: still moving (${prev} then ${now})`);
+		prev = now;
+	}
+};
+
 const CHECKS = [
 	{
 		id: 'pptx.group-of-three-circles-keeps-each-on-top-of-its-card',
@@ -192,8 +205,10 @@ const CHECKS = [
 			await page.mouse.move(points[1].x + 30, points[1].y + 80, { steps: 10 });
 			await page.mouse.up();
 			await waitTops(page, 'both circles moved', ids, (t) => t[0][1] > 440 && t[1][1] > 440);
-			const moved = await circleTops(page, ids);
 			const xml = await waitSaved(page, 'the drag is saved', (x) => offOf(x, OVALS[0]) !== offOf(savedHome, OVALS[0]) && offOf(x, OVALS[1]) !== offOf(savedHome, OVALS[1]));
+			// The mid-drag preview can still be on screen when the first frame past 440px is read (a late move frame);
+			// the drag is committed once the saved file has it, so read the on-screen positions once the repaint stops.
+			const moved = await settledTops(page, 'the committed drag is painted', ids);
 			await page.keyboard.press('Control+z');
 			await waitSaved(page, 'one Ctrl+Z puts both circles back in the saved file', (x) => offOf(x, OVALS[0]) === offOf(savedHome, OVALS[0]) && offOf(x, OVALS[1]) === offOf(savedHome, OVALS[1]));
 			await step('one Ctrl+Z puts both circles back on screen', page.waitForFunction(
@@ -211,8 +226,19 @@ const CHECKS = [
 			}));
 			await page.keyboard.press('Control+y');
 			await waitSaved(page, 'one Ctrl+Y moves both circles again', (x) => offOf(x, OVALS[0]) === offOf(xml, OVALS[0]) && offOf(x, OVALS[1]) === offOf(xml, OVALS[1]));
-			const again = await circleTops(page, ids);
-			if (again.join(' ') !== moved.join(' ')) return `redo put the circles at ${again.join(' ')}, want ${moved.join(' ')}`;
+			await step('one Ctrl+Y puts both circles back where the drag left them', page.waitForFunction(
+				([list, want]) => {
+					const sr = document.querySelector('nitro-pptx').shadowRoot;
+					return list.every((n, k) => {
+						const r = sr.querySelector(`[data-element-id$="slide2.xml-shape-${n}"]`).getBoundingClientRect();
+						return `${Math.round(r.x)},${Math.round(r.y)}` === want[k];
+					});
+				},
+				[ids, moved],
+				{ timeout: TIMEOUT, polling: 'raf' },
+			).catch(async (e) => {
+				throw new Error(`${e.message.split('\n')[0]} (now ${(await circleTops(page, ids)).join(' ')}, want ${moved.join(' ')})`);
+			}));
 			return null;
 		},
 	},

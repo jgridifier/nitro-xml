@@ -267,7 +267,7 @@ fn refuse_objects(
 }
 
 /// The most areas one rule may be split into before the shift is refused instead.
-const MAX_SPLIT_AREAS: usize = 64;
+pub(super) const MAX_SPLIT_AREAS: usize = 64;
 
 fn refuse_code(code: &'static str, message: &str) -> EditError {
     EditError::refused(code, message)
@@ -275,9 +275,9 @@ fn refuse_code(code: &'static str, message: &str) -> EditError {
 
 /// A sheet's conditional formats and data validations after the shift.
 pub(super) struct Moved {
-    sheet: usize,
-    conditional_formats: Vec<ConditionalFormat>,
-    data_validations: Vec<DataValidation>,
+    pub(super) sheet: usize,
+    pub(super) conditional_formats: Vec<ConditionalFormat>,
+    pub(super) data_validations: Vec<DataValidation>,
 }
 
 /// Puts the conditional formats and data validations [`moved_cf_dv`] planned in place, logging each changed
@@ -317,7 +317,7 @@ fn move_areas(ranges: &[CellRange], banded: &BandedShift) -> Result<Vec<CellRang
 
 /// A rule's formulas after the shift; a `cfvo` formula threshold (kept as an attribute in the carried part, which a
 /// cell shift does not rewrite) that would change refuses.
-fn move_rule(
+pub(super) fn move_rule(
     rule: &ConditionalRule,
     holder: &str,
     rewrite: &dyn Fn(&str, &str) -> String,

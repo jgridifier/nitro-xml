@@ -89,26 +89,36 @@ const waitCell = (page, ref, want) =>
 	pollUntil(page, (r) => { const n = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid=cell-${r}]`); return n ? n.textContent.trim() : ''; }, ref, (t) => t === want, { timeout: TIMEOUT, label: `${ref} shows "${want}"` });
 const waitSelection = (page, want) =>
 	pollUntil(page, async () => (await document.querySelector('nitro-xlsx').shellAction('ui')).ui.selection, null, (s) => s === want, { timeout: TIMEOUT, label: `selection is ${want}` });
-/** Centre of the selection's fill handle as drawn, once it is. */
-const handle = (page) =>
-	step('the fill handle is drawn', pollUntil(page, () => {
+/**
+ * Centre of the fill handle once it is drawn at the bottom-right corner of `last`, the selection's last cell. The engine
+ * reports a selection before the overlay repaints, so a handle found earlier is still the previous selection's: pressing
+ * there lands on a cell, not on the handle (a person only ever presses the handle they can see).
+ */
+const handle = (page, g, last) => {
+	const c = COL(last);
+	const r = Number(last.slice(1)) - 1;
+	const corner = { x: g.cols[c][0] + g.cols[c][1], y: g.rows[r][0] + g.rows[r][1] };
+	return step(`the fill handle is drawn at ${last}`, pollUntil(page, (want) => {
 		const sr = document.querySelector('nitro-xlsx').shadowRoot;
 		for (const q of ['.nx-sel-handle', '.xg-handle']) {
 			for (const h of sr.querySelectorAll(q)) {
-				const r = h.getBoundingClientRect();
-				if (r.width && r.height) return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+				const b = h.getBoundingClientRect();
+				if (!b.width || !b.height) continue;
+				const x = b.x + b.width / 2, y = b.y + b.height / 2;
+				if (Math.abs(x - want.x) <= 6 && Math.abs(y - want.y) <= 6) return { x, y };
 			}
 		}
 		return null;
-	}, null, (h) => !!h, { timeout: TIMEOUT, label: 'fill handle' }));
+	}, corner, (h) => !!h, { timeout: TIMEOUT, label: 'fill handle' }));
+};
 /** Click a cell and wait until the engine has selected it. */
 const select = async (page, g, ref) => {
 	const p = point(g, ref);
 	await page.mouse.click(p.x, p.y);
 	await step(`${ref} is selected`, waitSelection(page, ref));
 };
-const dragHandle = async (page, g, to) => {
-	const h = await handle(page);
+const dragHandle = async (page, g, from, to) => {
+	const h = await handle(page, g, from);
 	const p = point(g, to);
 	await page.mouse.move(h.x, h.y);
 	await page.mouse.down();
@@ -130,7 +140,7 @@ const CHECKS = [
 			await select(page, g, 'A1');
 			await page.keyboard.press('Shift+ArrowDown');
 			await step('A1:A2 is selected', waitSelection(page, 'A1:A2'));
-			await dragHandle(page, g, 'A5');
+			await dragHandle(page, g, 'A2', 'A5');
 			await step('A3 is Wed', waitCell(page, 'A3', 'Wed'));
 			await step('A4 is Thu', waitCell(page, 'A4', 'Thu'));
 			await step('A5 is Fri', waitCell(page, 'A5', 'Fri'));
@@ -149,7 +159,7 @@ const CHECKS = [
 		fn: async (page) => {
 			const g = await geom(page);
 			await select(page, g, 'D1');
-			const h = await handle(page);
+			const h = await handle(page, g, 'D1');
 			await page.mouse.dblclick(h.x, h.y);
 			await step('D5 is Item 5', waitCell(page, 'D5', 'Item 5'));
 			await snap(page, 'fill-double-click');
@@ -170,7 +180,7 @@ const CHECKS = [
 		fn: async (page) => {
 			const g = await geom(page);
 			await select(page, g, 'F1');
-			await dragHandle(page, g, 'F3');
+			await dragHandle(page, g, 'F1', 'F3');
 			await step('F3 is Item 3', waitCell(page, 'F3', 'Item 3'));
 			await step('the Auto Fill Options button appears', optionsButton(page).waitFor({ state: 'visible', timeout: TIMEOUT }));
 			await snap(page, 'fill-options-button');
@@ -197,7 +207,7 @@ const CHECKS = [
 		fn: async (page) => {
 			const g = await geom(page);
 			await select(page, g, 'F1');
-			await dragHandle(page, g, 'F3');
+			await dragHandle(page, g, 'F1', 'F3');
 			await step('F3 is Item 3', waitCell(page, 'F3', 'Item 3'));
 			await step('the Auto Fill Options button appears', optionsButton(page).waitFor({ state: 'visible', timeout: TIMEOUT }));
 			await select(page, g, 'H1');

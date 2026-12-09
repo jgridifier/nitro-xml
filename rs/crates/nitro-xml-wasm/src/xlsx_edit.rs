@@ -621,6 +621,14 @@ impl XlsxState {
                 Some(cell) => sh.upsert_dump_cell(cell),
                 None => sh.remove_cell_at_coord(row, col),
             }
+            // The edit may have sized the column or the row automatically (an entry that no longer fit, Wrap Text).
+            match host_sh.row_info.get(&row) {
+                Some(info) => sh.row_info.insert(row, info.clone()),
+                None => sh.row_info.remove(&row),
+            };
+        }
+        if sh.columns != host_sh.columns {
+            sh.columns = host_sh.columns.clone();
         }
         // Recalculation can update dependents on any sheet, including spill cells.
         for (index, source) in host.sheets.iter().enumerate() {
@@ -770,6 +778,10 @@ impl XlsxState {
                 ChromeEffect::Unmapped
             });
         }
+        // Ctrl+; and Ctrl+Shift+:.
+        if matches!(id, "edit.insert-date" | "edit.insert-time") {
+            return self.insert_now(id == "edit.insert-date");
+        }
         // Fill / font colour: apply last-used colour stored on XlsxState (face button).
         if matches!(id, "home.fill-color" | "home.font-color") {
             return self.apply_color_command(id, None);
@@ -867,6 +879,34 @@ impl XlsxState {
             }
         }
         Ok(effect)
+    }
+
+    /// Ctrl+; (`date`) and Ctrl+Shift+: (the time): while a cell is edited the text goes in at the caret; otherwise
+    /// it is entered into the active cell as a typed value, so the cell takes a date or time number format (and
+    /// the column widens to show it), through the same validation and one undo step as typing.
+    fn insert_now(&mut self, date: bool) -> Result<ChromeEffect, String> {
+        let text = if date {
+            nitro_xml_xlsx::current_date_text()
+        } else {
+            nitro_xml_xlsx::current_time_text()
+        };
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        if edit.insert_at_caret(&text) {
+            return Ok(ChromeEffect::Applied { structure: false });
+        }
+        let target = self.selection_target();
+        let spec = serde_json::json!({
+            "command": "setCellInput",
+            "sheet": target.sheet,
+            "row": target.row,
+            "col": target.col,
+            "text": text,
+            "typed": true,
+        });
+        self.apply_raw_edit(&spec.to_string())
     }
 
     /// Apply a fill or font colour. `override_color` is from a palette pick; `None` = last-used.

@@ -679,6 +679,13 @@ impl XlsxState {
         })
     }
 
+    /// What Home's Number Format box reads for the active cell (`None` before the edit session opens).
+    pub fn number_format_name(&self) -> Option<&'static str> {
+        self.edit.as_ref().map(|edit| {
+            nitro_xml_xlsx::editor::number_format_category(edit.host(), &self.selection_target())
+        })
+    }
+
     pub fn formula_bar_html(&self, read_only: bool) -> String {
         let Some(edit) = &self.edit else {
             return String::new();

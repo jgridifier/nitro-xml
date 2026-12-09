@@ -582,6 +582,26 @@ impl<'a> Presentation<'a> {
         )
     }
 
+    /// The theme's Headings (major) and Body (minor) Latin faces, the pair PowerPoint lists first in the font box.
+    /// Either is `None` when the theme names none.
+    pub fn theme_latin_faces(&self) -> (Option<String>, Option<String>) {
+        let face =
+            |pick: fn(&crate::theme::ThemeFontScheme) -> Option<&crate::theme::ThemeFonts>| {
+                self.theme
+                    .as_ref()
+                    .and_then(|t| t.font_scheme.as_ref())
+                    .and_then(pick)
+                    .and_then(|f| f.latin.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
+        (
+            face(|s| s.major_font.as_ref()),
+            face(|s| s.minor_font.as_ref()),
+        )
+    }
+
     /// Slide canvas size in CSS pixels (96 DPI), matching upstream `canvasSize`.
     pub fn canvas_size(&self) -> (f64, f64) {
         (self.width as f64, self.height as f64)

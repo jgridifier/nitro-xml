@@ -78,6 +78,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .dm button{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:var(--sp);width:100%;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.75);font-size:var(--t-sm);cursor:pointer}
 .dm button svg{width:16px;height:16px}
 .dm button:hover:not(:disabled){background:var(--hov)}
+.dm button .tsw{flex:none;width:30px;height:20px;border:1px solid var(--bd);background:linear-gradient(var(--h) 0 5px,var(--a) 5px 10px,var(--b) 10px 15px,var(--a) 15px)}
 .dm button.sg{display:flex;align-items:center;gap:var(--sp)}
 .dm button.sg svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .dm button.sg svg .a{stroke:var(--acc)}

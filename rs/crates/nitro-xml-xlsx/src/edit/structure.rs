@@ -127,6 +127,7 @@ pub(crate) fn empty_worksheet(name: String, sheet_id: u32) -> ActiveWorksheet {
         conditional_formats: Vec::new(),
         auto_filter: None,
         pivot_tables: Vec::new(),
+        tables: Vec::new(),
         dimension: None,
     }
 }
@@ -269,6 +270,7 @@ pub fn duplicate_sheet(host: &mut XlsxHost, index: u32, at: Option<u32>) -> Resu
     copy.name = name;
     copy.sheet_id = next_sheet_id(host);
     copy.part_name = None;
+    copy.tables = super::tables::duplicate_tables(host, &copy.tables);
     copy.state = SheetState::Visible;
     // Selection and scroll belong to the original.
     copy.view = crate::sheet_props::default_sheet_view();

@@ -216,7 +216,6 @@
         "ribbon-command-table.delete-row",
         "ribbon-command-table.insert-column",
         "ribbon-command-table.delete-column",
-        "ribbon-command-table.cell-text",
         "ribbon-command-table.delete",
         "ribbon-command-insert.picture",
         "ribbon-command-insert.shape",

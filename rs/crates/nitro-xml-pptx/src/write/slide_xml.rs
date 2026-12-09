@@ -15,7 +15,7 @@
 //! (`a:buChar` / `a:buAutoNum` / `a:buNone`) are written.
 //! Rich multi-run splits, autofit and notes parts are TODO(#85) / TODO(#86).
 //! An authored table (`table_authored`) is written as `p:graphicFrame` / `a:tbl`.
-//! A picture inserted this session (`image_png`) is a fresh `p:pic` whose
+//! A picture inserted this session (`image`) is a fresh `p:pic` whose
 //! `a:blip/@r:embed` is the id in `pic_rels`.
 
 use std::collections::{HashMap, HashSet};

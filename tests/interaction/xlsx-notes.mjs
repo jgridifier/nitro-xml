@@ -204,6 +204,19 @@ const CHECKS = [
 			await step('undo takes the insert back', waitMark(page, EMPTY, false));
 			await page.keyboard.press('Control+y');
 			await step('redo brings it back', waitMark(page, EMPTY, true));
+			// Clearing every character keeps an empty note (as Excel does); only Delete Note removes it.
+			await click(page, EMPTY);
+			await page.keyboard.press('Shift+F2');
+			await step('editor opens again', waitEditor(page, 'Tester:\nCheck the total', 'the editor holds the note text'));
+			await page.keyboard.press('Control+a');
+			await page.keyboard.press('Delete');
+			await step('editor is empty', waitEditor(page, '', 'the editor is cleared'));
+			await page.keyboard.press('Escape');
+			await step('empty edit closes', waitEditor(page, null, 'the editor closes'));
+			await click(page, OTHER);
+			await step('the note is still there', waitMark(page, EMPTY, true));
+			await hover(page, EMPTY);
+			await step('its box is empty', waitTip(page, (t) => t === 'Tester:' || t === '', 'the empty note shows no text'));
 			return noErrors(page);
 		},
 	},

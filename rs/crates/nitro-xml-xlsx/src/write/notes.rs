@@ -20,8 +20,8 @@ use nitro_xml_opc::write::PackageWriter;
 use crate::address::format_address;
 use crate::edit::XlsxHost;
 use crate::notes::{
-    comments_xml, read_sheet_notes, vml_has_other_content, vml_xml, Note, SheetNotes, CT_COMMENTS,
-    CT_VML,
+    comments_foreign_content, comments_xml, comments_xml_from, read_sheet_notes,
+    vml_has_other_content, vml_xml, Note, SheetNotes, CT_COMMENTS, CT_VML,
 };
 
 use super::charts::SheetPlanCharts;
@@ -183,6 +183,7 @@ pub(super) fn plan(
                     comments_part: None,
                     vml_part: None,
                     vml: None,
+                    comments: None,
                 },
                 Vec::new(),
                 None,
@@ -210,9 +211,14 @@ pub(super) fn plan(
                 .vml_part
                 .clone()
                 .unwrap_or_else(|| unique(taken, "xl/drawings/vmlDrawing", ".vml"));
+            // The part as it was, with only its authors and comments replaced; what cannot be kept is refused.
+            let comments = match &read.comments {
+                Some(source) => comments_xml_from(source, &sheet.notes)?,
+                None => comments_xml(&sheet.notes),
+            };
             plan.writes.push((
                 comments_part.clone(),
-                comments_xml(&sheet.notes),
+                comments,
                 ct_of(&comments_part, CT_COMMENTS),
             ));
             plan.writes.push((
@@ -250,6 +256,15 @@ pub(super) fn plan(
             }
         } else {
             if let Some(part) = &read.comments_part {
+                if read
+                    .comments
+                    .as_deref()
+                    .is_some_and(comments_foreign_content)
+                {
+                    return Err(format!(
+                        "note_comments_unknown_content: {part} holds content besides the notes (an extension list), which deleting the last note would drop"
+                    ));
+                }
                 if let Some(id) = rel_id(rels, rt::COMMENTS) {
                     rels.remove(&id);
                 }

@@ -334,3 +334,97 @@ fn rows_inserted_above_a_threaded_comment_move_its_conversation_with_it() {
     assert!(text_of(&p, "xl/threadedComments/threadedComment1.xml").contains("ref=\"A4\""));
     assert!(!text_of(&p, "xl/threadedComments/threadedComment1.xml").contains("ref=\"A3\""));
 }
+
+const EXT_LST: &str = "<extLst><ext uri=\"{B3E1E1A0-0000-4000-8000-000000000001}\" xmlns:x14=\"http://schemas.microsoft.com/office/spreadsheetml/2009/9/main\"><x14:kept a=\"1\"/></ext></extLst>";
+const BUTTON: &str = "<v:shape id=\"_x0000_s9999\" type=\"#_x0000_t201\" style='position:absolute;margin-left:300pt;margin-top:200pt;width:60pt;height:20pt;z-index:3'>\n  <x:ClientData ObjectType=\"Button\">\n   <x:Anchor>\n    9, 0, 20, 0, 11, 0, 22, 0</x:Anchor>\n   <x:Row>20</x:Row>\n   <x:Column>9</x:Column>\n  </x:ClientData>\n </v:shape>";
+
+/// The Excel fixture with `edit` applied to the text of one part.
+fn with_part(name: &str, edit: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut w = nitro_xml_opc::write::PackageWriter::open(EXCEL).unwrap();
+    let text = text_of(&parts(EXCEL), name);
+    w.replace(name, edit(&text).into_bytes());
+    w.finish().unwrap()
+}
+
+fn with_foreign_content() -> Vec<u8> {
+    let comments = with_part("xl/comments1.xml", |t| {
+        let at = t.rfind("</comments>").unwrap();
+        format!("{}{EXT_LST}{}", &t[..at], &t[at..])
+    });
+    let mut w = nitro_xml_opc::write::PackageWriter::open(&comments).unwrap();
+    let vml = text_of(&parts(EXCEL), "xl/drawings/vmlDrawing1.vml");
+    let at = vml.rfind("</xml>").unwrap();
+    w.replace(
+        "xl/drawings/vmlDrawing1.vml",
+        format!("{}{BUTTON}{}", &vml[..at], &vml[at..]).into_bytes(),
+    );
+    w.finish().unwrap()
+}
+
+#[test]
+fn an_edit_keeps_the_comments_extension_list_and_the_drawings_non_note_shapes() {
+    // Catches: Edit Note regenerating the comments part from the notes alone (an <extLst> of the root is silently
+    // dropped) or the VML drawing losing a form-control shape, its v:shapetype or its o:shapelayout.
+    let src = with_foreign_content();
+    let mut s = open(&src);
+    set_note(&mut s, 0, 1, 0, "Fixture Author:\nnew words").unwrap();
+    let out = s.save(&src).unwrap();
+    let p = parts(&out);
+    well_formed(&p, "xl/comments1.xml");
+    well_formed(&p, "xl/drawings/vmlDrawing1.vml");
+    let comments = text_of(&p, "xl/comments1.xml");
+    assert!(comments.contains(EXT_LST), "the extLst changed or went");
+    assert!(comments.contains("new words") && !comments.contains("Legacy note text"));
+    assert!(comments.find("</commentList>").unwrap() < comments.find("<extLst>").unwrap());
+    assert!(comments.contains("mc:Ignorable=\"xr\""));
+    let vml = text_of(&p, "xl/drawings/vmlDrawing1.vml");
+    assert!(vml.contains(BUTTON), "the Button shape changed or went");
+    let before = text_of(&parts(&src), "xl/drawings/vmlDrawing1.vml");
+    for keep in ["<o:shapelayout", "<v:shapetype"] {
+        assert_eq!(vml.matches(keep).count(), before.matches(keep).count());
+    }
+    let back = notes(&out, 0);
+    assert_eq!(back.len(), 2);
+    assert_eq!(back[0].text(), "Fixture Author:\nnew words");
+}
+
+#[test]
+fn an_edit_that_cannot_keep_the_comments_part_as_it_was_is_refused_with_a_code() {
+    // Catches: foreign elements inside <commentList> being dropped on save, and deleting the last note throwing away a
+    // comments part that holds an extension list, without a word.
+    let list = with_part("xl/comments1.xml", |t| {
+        t.replacen(
+            "<commentList>",
+            "<commentList><x:foreign xmlns:x=\"urn:x\"/>",
+            1,
+        )
+    });
+    let mut s = open(&list);
+    set_note(&mut s, 0, 1, 0, "Fixture Author:\nnew words").unwrap();
+    let err = s.save(&list).expect_err("must refuse");
+    assert!(err.starts_with("note_comments_unknown_content"), "{err}");
+
+    let ext = with_part("xl/comments1.xml", |t| {
+        let at = t.rfind("</comments>").unwrap();
+        format!("{}{EXT_LST}{}", &t[..at], &t[at..])
+    });
+    let mut s = open(&ext);
+    s.host_mut().sheets[0].notes.clear();
+    s.host_mut().dirty_sheets.insert(0);
+    let err = s.save(&ext).expect_err("must refuse");
+    assert!(err.starts_with("note_comments_unknown_content"), "{err}");
+}
+
+#[test]
+fn clearing_all_the_text_of_a_note_keeps_an_empty_note() {
+    // Catches: an edit that empties a note's text deleting the note (Excel keeps an empty note box; only Delete Note
+    // removes one), so the red mark and the shape vanish behind the user's back.
+    let mut s = open(EXCEL);
+    set_note(&mut s, 0, 1, 0, "").unwrap();
+    let out = s.save(EXCEL).unwrap();
+    let back = notes(&out, 0);
+    assert_eq!(back.len(), 2);
+    assert_eq!((back[0].row, back[0].col), (1, 0));
+    assert_eq!(back[0].text(), "");
+    assert!(text_of(&parts(&out), "xl/drawings/vmlDrawing1.vml").contains("<x:Row>1</x:Row>"));
+}

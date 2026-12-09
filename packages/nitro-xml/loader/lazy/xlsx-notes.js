@@ -268,9 +268,8 @@ export function attach(el) {
         await runEdit(el, { command: "setNote", ...at, text, author: cur.author });
       } else if (text === cur.original) {
         return;
-      } else if (bare) {
-        await runEdit(el, { command: "deleteNote", sheet: cur.sheet, range: a1(cur.row, cur.col) });
       } else {
+        // Clearing every character keeps an empty note, as Excel does; Delete Note is the explicit way to remove one.
         await runEdit(el, { command: "setNote", ...at, text });
       }
     } catch (e) {

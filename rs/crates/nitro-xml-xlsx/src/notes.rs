@@ -279,6 +279,155 @@ fn retarget(xml: &str, at: &CellAddress, author_id: usize) -> String {
     out
 }
 
+/// The comment XML of a note for a part whose root declares `root_tag`: the revision id attribute needs its namespace.
+fn fit_to_root(xml: &str, root_tag: &str) -> String {
+    if root_tag.contains("xmlns:xr=") || !xml.contains(" xr:uid=\"") {
+        return xml.to_owned();
+    }
+    let Some(at) = xml.find(" xr:uid=\"") else {
+        return xml.to_owned();
+    };
+    let value = at + " xr:uid=\"".len();
+    match xml[value..].find('"') {
+        Some(end) => format!("{}{}", &xml[..at], &xml[value + end + 1..]),
+        None => xml.to_owned(),
+    }
+}
+
+/// The start tag at the front of `chunk` (`<authors>`), as written, with its end index.
+fn start_tag(chunk: &str) -> Option<(&str, usize)> {
+    let mut quote = None;
+    for (i, c) in chunk.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '>') => return Some((&chunk[..=i], i + 1)),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The comments part after the notes changed, built on the source part: its declaration, root element (namespaces,
+/// attributes) and every child that is not the author or comment list (an `extLst`) stay as written. Refuses, with a
+/// code, what cannot be carried as written: a root with a namespace prefix, or an author or comment list with
+/// attributes or children of its own that are not authors and comments.
+pub fn comments_xml_from(source: &str, notes: &[Note]) -> Result<String, String> {
+    let refuse = |code: &str, what: &str| Err(format!("{code}: {what}"));
+    let Some(root_at) = source
+        .match_indices('<')
+        .find(|(at, _)| !source[at + 1..].starts_with(['?', '!']))
+        .map(|(at, _)| at)
+    else {
+        return refuse(
+            "note_comments_unreadable",
+            "the comments part has no root element",
+        );
+    };
+    let Some((root_tag, _)) = start_tag(&source[root_at..]) else {
+        return refuse(
+            "note_comments_unreadable",
+            "the comments part has no root element",
+        );
+    };
+    let name = root_tag[1..]
+        .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
+        .next()
+        .unwrap_or("");
+    if name != "comments" {
+        return refuse(
+            "note_comments_prefixed",
+            "the comments part uses a namespace prefix on its elements, which cannot be rewritten without changing it",
+        );
+    }
+    let mut authors: Vec<&str> = Vec::new();
+    for n in notes {
+        if !authors.contains(&n.author.as_str()) {
+            authors.push(&n.author);
+        }
+    }
+    let mut order: Vec<&Note> = notes.iter().collect();
+    order.sort_by_key(|n| (n.row, n.col));
+    let list: String = order
+        .iter()
+        .map(|n| {
+            let id = authors
+                .iter()
+                .position(|a| *a == n.author)
+                .unwrap_or_default();
+            fit_to_root(&retarget(&n.xml, &n.address(), id), root_tag)
+        })
+        .collect();
+    let people: String = authors
+        .iter()
+        .map(|a| format!("<author>{}</author>", escape(a)))
+        .collect();
+    let rebuild = |chunk: &str, inner: String, child: &str, what: &str| -> Result<String, String> {
+        let Some((open, _)) = start_tag(chunk) else {
+            return refuse("note_comments_unreadable", what);
+        };
+        if direct_child_xml(chunk).iter().any(|(n, _)| n != child) {
+            return refuse(
+                "note_comments_unknown_content",
+                &format!("the comments part holds elements in its {what} that are not {child}s"),
+            );
+        }
+        let open = open.trim_end_matches("/>").trim_end_matches('>');
+        let tag = open.trim_start_matches('<').trim_end();
+        let name = tag.split_whitespace().next().unwrap_or("");
+        Ok(format!("{open}>{inner}</{name}>"))
+    };
+    let mut body = String::new();
+    let mut wrote = (false, false);
+    let children = direct_child_xml(source);
+    for (child, chunk) in &children {
+        match child.as_str() {
+            "authors" => {
+                body.push_str(&rebuild(chunk, people.clone(), "author", "author list")?);
+                wrote.0 = true;
+            }
+            "commentList" => {
+                if !wrote.0 {
+                    body.push_str(&format!("<authors>{people}</authors>"));
+                    wrote.0 = true;
+                }
+                body.push_str(&rebuild(chunk, list.clone(), "comment", "comment list")?);
+                wrote.1 = true;
+            }
+            _ => {
+                if !wrote.0 {
+                    body.push_str(&format!("<authors>{people}</authors>"));
+                    wrote.0 = true;
+                }
+                if !wrote.1 {
+                    body.push_str(&format!("<commentList>{list}</commentList>"));
+                    wrote.1 = true;
+                }
+                body.push_str(chunk);
+            }
+        }
+    }
+    if !wrote.0 {
+        body.push_str(&format!("<authors>{people}</authors>"));
+    }
+    if !wrote.1 {
+        body.push_str(&format!("<commentList>{list}</commentList>"));
+    }
+    let close = source.rfind("</").map_or("</comments>", |at| &source[at..]);
+    Ok(format!(
+        "{}{root_tag}{body}{}",
+        &source[..root_at],
+        close.trim_end()
+    ))
+}
+
+/// What a comments part holds that the notes do not: any child besides the author and comment lists (an `extLst`).
+pub fn comments_foreign_content(source: &str) -> bool {
+    direct_child_xml(source)
+        .iter()
+        .any(|(n, _)| n != "authors" && n != "commentList")
+}
+
 /// `commentsN.xml` for these notes (row by row, as Excel writes it).
 pub fn comments_xml(notes: &[Note]) -> String {
     let mut authors: Vec<&str> = Vec::new();
@@ -525,6 +674,8 @@ pub struct SheetNotes {
     pub vml_part: Option<String>,
     /// The VML drawing's text.
     pub vml: Option<String>,
+    /// The comments part's text.
+    pub comments: Option<String>,
 }
 
 /// A part whose elements carry a namespace prefix (`<x:comment>`) is written back under the default namespace, so
@@ -606,6 +757,7 @@ pub fn read_sheet_notes(pkg: &mut Package, worksheet_part: &str) -> SheetNotes {
         comments_part: None,
         vml_part: None,
         vml: None,
+        comments: None,
     };
     out.comments_part = pkg
         .target_of_type(worksheet_part, relationship_types::COMMENTS)
@@ -626,6 +778,7 @@ pub fn read_sheet_notes(pkg: &mut Package, worksheet_part: &str) -> SheetNotes {
         return out;
     };
     out.notes = read_notes_outlined(&part, xml, out.vml.as_deref());
+    out.comments = Some(xml.to_owned());
     out
 }
 

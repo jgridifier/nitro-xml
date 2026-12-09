@@ -461,7 +461,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
         apply_paragraph_metrics(shape, el);
     }
     apply_paragraph_levels(shape, el);
-    apply_paragraph_aligns(shape, el);
+    apply_paragraph_aligns(shape, el)?;
     apply_table(shape, el);
     Ok(())
 }
@@ -479,7 +479,7 @@ fn run_count(segments: &[crate::edit::shapes::TextSegmentSnap]) -> usize {
 
 /// Each paragraph's alignment (`a:pPr/@algn`). Only a paragraph whose alignment differs from the file's is written, so
 /// Center on the second paragraph does not touch the first.
-fn apply_paragraph_aligns(shape: &mut Element, el: &EditableElement) {
+fn apply_paragraph_aligns(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     let mut wanted: Vec<Option<&'static str>> = vec![None];
     let mut at_start = true;
     for seg in &el.text_segments {
@@ -488,13 +488,24 @@ fn apply_paragraph_aligns(shape: &mut Element, el: &EditableElement) {
             at_start = true;
         } else if at_start {
             if let Some(last) = wanted.last_mut() {
-                *last = seg.align.as_deref().and_then(ooxml_algn_token);
+                *last = match seg.align.as_deref() {
+                    None => None,
+                    Some(align) => Some(ooxml_algn_token(align).ok_or_else(|| {
+                        format!("shape {}: `{align}` is not a paragraph alignment", el.id)
+                    })?),
+                };
             }
             at_start = false;
         }
     }
+    if wanted.iter().all(Option::is_none) {
+        return Ok(());
+    }
     let Some(tx) = child_mut(shape, "txBody", ns::P) else {
-        return;
+        return Err(format!(
+            "shape {}: paragraph alignment was set but the shape has no p:txBody to write it to",
+            el.id
+        ));
     };
     let paras: Vec<&mut Element> = tx
         .children
@@ -505,7 +516,12 @@ fn apply_paragraph_aligns(shape: &mut Element, el: &EditableElement) {
         })
         .collect();
     if paras.len() != wanted.len() {
-        return;
+        return Err(format!(
+            "shape {}: the model has {} paragraphs but the file has {}, so their alignment cannot be placed",
+            el.id,
+            wanted.len(),
+            paras.len()
+        ));
     }
     for (p, want) in paras.into_iter().zip(wanted) {
         let Some(want) = want else { continue };
@@ -520,6 +536,7 @@ fn apply_paragraph_aligns(shape: &mut Element, el: &EditableElement) {
             set_attr(p_pr, "algn", want);
         }
     }
+    Ok(())
 }
 
 /// Each paragraph's list level (`a:pPr/@lvl`). Only a paragraph whose level differs from the file's is written. As in
@@ -2410,6 +2427,48 @@ fn push_escaped(text: &str, out: &mut String, attr: bool) {
 mod tests {
     use super::*;
     use crate::edit::host::{EditableElement, EditableSlide};
+
+    // Catches: a paragraph alignment the user set being dropped silently on save when the model and the file disagree
+    // on the paragraph count (or the shape has no text body), instead of refusing the save.
+    #[test]
+    fn catches_paragraph_alignment_dropped_when_paragraph_counts_differ() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<p:cSld><p:spTree>
+<p:sp><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>one</a:t></a:r></a:p></p:txBody></p:sp>
+<p:sp><p:spPr/></p:sp>
+</p:spTree></p:cSld>
+</p:sld>"#;
+        let mut nodes = source_nodes(xml).expect("parse");
+        let mut el = EditableElement::blank("shape-7", "shape");
+        let mut first = crate::edit::shapes::TextSegmentSnap {
+            text: "one".into(),
+            align: Some("center".into()),
+            ..Default::default()
+        };
+        let sep = crate::edit::shapes::TextSegmentSnap {
+            text: "\n".into(),
+            is_paragraph_break: true,
+            ..Default::default()
+        };
+        let second = crate::edit::shapes::TextSegmentSnap {
+            text: "two".into(),
+            ..Default::default()
+        };
+        el.text_segments = vec![first.clone(), sep, second];
+        let err = apply_paragraph_aligns(&mut nodes[0], &el).expect_err("2 vs 1 paragraphs");
+        assert!(
+            err.contains("shape-7") && err.contains('2') && err.contains('1'),
+            "{err}"
+        );
+        let err = apply_paragraph_aligns(&mut nodes[1], &el).expect_err("no txBody");
+        assert!(err.contains("shape-7") && err.contains("p:txBody"), "{err}");
+        first.align = Some("sideways".into());
+        el.text_segments = vec![first];
+        let err = apply_paragraph_aligns(&mut nodes[0], &el).expect_err("unknown token");
+        assert!(err.contains("sideways"), "{err}");
+    }
 
     // Catches: patchShapeGeometry lost when shape has empty <p:spPr/> (no <a:xfrm>).
     #[test]

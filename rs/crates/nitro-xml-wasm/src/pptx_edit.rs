@@ -2076,6 +2076,66 @@ mod tests {
     }
 
     #[test]
+    fn catches_bullet_marker_counted_in_the_caret_text_after_toggling_bullets() {
+        // Catches: the flat text the caret and typing use spelling out the list marker the Bullets toggle drew ("• "),
+        // so Home / End / word nav / find land one or two code points off in a bulleted shape and typed text is spliced
+        // inside the marker; the offsets must be the ones range.rs counts (a marker is zero width).
+        let (mut state, shape_id) = deck_state();
+        type_str(
+            &mut state,
+            &[
+                "Enter", "S", "e", "c", "o", "n", "d", " ", "w", "o", "r", "d",
+            ],
+        );
+        state.dispatch_chrome("home.bullets").expect("bullets");
+        let el = |state: &PptxState| {
+            let edit = state.edit.as_ref().expect("edit");
+            let slide = edit.session.host.slide(0).expect("slide");
+            slide
+                .elements
+                .iter()
+                .find(|e| e.id == shape_id)
+                .expect("shape")
+                .clone()
+        };
+        let markers = el(&state)
+            .text_segments
+            .iter()
+            .filter(|s| s.is_list_marker)
+            .count();
+        assert_eq!(markers, 2, "one marker segment per paragraph");
+        let text = state.shape_text_on_slide(0, shape_id).expect("text");
+        assert_eq!(
+            text, "Nitro XML\nSecond word",
+            "no marker in the caret text"
+        );
+        assert_eq!(
+            text.chars().count(),
+            nitro_xml_pptx::edit::range::text_len(&el(&state)),
+            "the caret text and range.rs count the same code points"
+        );
+        // Home in the second paragraph is offset 10; a character typed there is the paragraph's first.
+        let t = type_at(&mut state, shape_id, 10, &["X"]);
+        assert_eq!(t, "Nitro XML\nXSecond word");
+        let el = el(&state);
+        assert_eq!(
+            el.text_segments.iter().filter(|s| s.is_list_marker).count(),
+            2,
+            "typing keeps the list markers"
+        );
+        // Find reports the match in the caret's offsets.
+        let q = nitro_xml_pptx::edit::find::TextQuery {
+            query: "Second".into(),
+            match_case: true,
+            whole_word: false,
+        };
+        let edit = state.edit.as_ref().expect("edit");
+        let hits = nitro_xml_pptx::edit::find::find_text(&edit.session.host, &q);
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].start, hits[0].end), (11, 17));
+    }
+
+    #[test]
     fn catches_typing_run_undoing_as_one_step() {
         // Catches: typing " Rocks" into a pptx title recording one undo step per
         // character, so Ctrl+Z removes only "s" instead of the whole run (#527).

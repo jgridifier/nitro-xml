@@ -560,7 +560,8 @@ S('xlsx.fill-handle-drag', ['xlsx'], 'S3', 'Dragging the fill handle fills cells
 	await page.mouse.move(h.x + h.w / 2, h.y + h.h / 2 + 62, { steps: 8 }); await page.mouse.up();
 	await settle(page);
 	const t = await cellText(page, pt(g, 6, 14));
-	return t.includes('fill1') ? pass() : fail(`cell below = "${t}"`);
+	// Two rows below the seed: Excel continues a lone text+number seed (fill1 -> fill2, fill3), it does not copy it.
+	return t.includes('fill3') ? pass() : fail(`cell two below = "${t}"`);
 });
 
 S('xlsx.click-then-immediate-key-order', ['xlsx'], 'S3', 'A key sent right after a click acts on the new selection (pointer events and key requests are applied in order)', async (ctx) => {

@@ -220,3 +220,80 @@ fn catches_the_inherited_marker_being_lost_when_a_paragraph_is_added() {
     assert_eq!(xml.matches("<a:buNone/>").count(), 4, "{xml}");
     assert!(!xml.contains("<a:buChar"), "{xml}");
 }
+
+#[test]
+fn catches_enter_in_a_bulleted_paragraph_splitting_at_the_marker_or_losing_it() {
+    // Catches: pasteText's flat-text offsets counting a paragraph's list marker as text (Enter mid-line then breaks two
+    // code points early), the new paragraph losing its marker or pPr, and a numbered marker copied as text ("1." twice)
+    // instead of renumbered.
+    use nitro_xml_pptx::edit::shapes::{flat_text_of, TextSegmentSnap};
+    let mut ed = PptxEditor::open(DECK).expect("open");
+    let body_id = |ed: &PptxEditor| {
+        ed.session.host.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.text_segments.iter().any(|s| s.text.starts_with("Second")))
+            .expect("body")
+            .id
+            .clone()
+    };
+    let id = body_id(&ed);
+    ed.select_elements([id.clone()]);
+    // Master bullets: off, then on as the shape's own markers.
+    ed.dispatch_command("home.bullets", &Value::Null)
+        .expect("off");
+    ed.dispatch_command("home.bullets", &Value::Null)
+        .expect("on");
+    let segs = |ed: &PptxEditor| -> Vec<TextSegmentSnap> {
+        ed.session.host.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.id == id)
+            .expect("body")
+            .text_segments
+            .clone()
+    };
+    assert_eq!(flat_text_of(&segs(&ed)).split('\n').count(), 3);
+    // "First bullet\nSecond bullet": Enter after "Second" is flat offset 19 (the marker is not a code point).
+    let split = |ed: &mut PptxEditor| {
+        ed.dispatch_command(
+            "pasteText",
+            &json!({ "slideIndex": 0, "elementId": id, "offset": 19, "text": "\n" }),
+        )
+        .expect("split");
+    };
+    split(&mut ed);
+    let after = segs(&ed);
+    let flat = flat_text_of(&after);
+    let paras: Vec<&str> = flat.split('\n').collect();
+    assert_eq!(&paras[..3], ["First bullet", "Second", " bullet"], "{flat}");
+    assert_eq!(
+        after.iter().filter(|s| s.is_list_marker).count(),
+        4,
+        "one marker per paragraph, the new one included"
+    );
+    assert!(after
+        .iter()
+        .filter(|s| s.is_list_marker)
+        .all(|s| s.bullet_info.as_ref().is_some_and(|b| b.char.is_some())));
+    let xml = slide_xml(&ed.save().expect("save"));
+    assert_eq!(xml.matches(r#"<a:buChar char="•"/>"#).count(), 4, "{xml}");
+    assert!(
+        !xml.contains("• "),
+        "the marker is never saved as text: {xml}"
+    );
+
+    // Numbered: the paragraph the split adds is numbered by its place, not a copy of "2.".
+    ed.dispatch_command("home.numbering", &Value::Null)
+        .expect("numbering");
+    split(&mut ed);
+    let markers: Vec<String> = segs(&ed)
+        .iter()
+        .filter(|s| s.is_list_marker)
+        .map(|s| s.text.clone())
+        .collect();
+    assert_eq!(markers, ["1.", "2.", "3.", "4.", "5."]);
+    let xml = slide_xml(&ed.save().expect("save"));
+    assert_eq!(xml.matches("<a:buAutoNum").count(), 5, "{xml}");
+    assert!(!xml.contains("<a:t>1."), "{xml}");
+}

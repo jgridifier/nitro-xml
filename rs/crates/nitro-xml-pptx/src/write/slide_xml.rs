@@ -495,7 +495,9 @@ fn run_count(segments: &[crate::edit::shapes::TextSegmentSnap]) -> usize {
     segments
         .iter()
         .filter(|s| {
-            !is_separator(s) && (s.is_line_break || s.field.is_some() || !s.text.is_empty())
+            !is_separator(s)
+                && !s.is_list_marker
+                && (s.is_line_break || s.field.is_some() || !s.text.is_empty())
         })
         .count()
 }

@@ -1040,10 +1040,14 @@ pub fn ribbon_state_html(chrome: &EditorChrome) -> String {
     } else {
         format!(" data-ptheme=\"{}\"", esc(&chrome.picker_theme))
     };
+    // The Font and Font Size boxes read the active cell's face and size from here (`data-pfont` / `data-psize`).
+    let (face, size) = chrome.cell_font();
     format!(
-        "<i class=\"nx-cs\" hidden data-cs=\"{}\" data-nf=\"{}\"{theme}></i>",
+        "<i class=\"nx-cs\" hidden data-cs=\"{}\" data-nf=\"{}\" data-pfont=\"{}\" data-psize=\"{}\"{theme}></i>",
         esc(&list.join(" ")),
-        esc(chrome.number_format())
+        esc(chrome.number_format()),
+        esc(face),
+        esc(size)
     )
 }
 

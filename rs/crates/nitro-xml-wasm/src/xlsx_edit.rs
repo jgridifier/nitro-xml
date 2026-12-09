@@ -686,6 +686,21 @@ impl XlsxState {
         })
     }
 
+    /// What Home's Font and Font Size boxes read for the active cell: its face and size, each empty when the
+    /// style does not name one (`None` before the edit session opens).
+    pub fn cell_font_text(&self) -> Option<(String, String)> {
+        self.edit.as_ref().map(|edit| {
+            let (name, size) = nitro_xml_xlsx::editor::font_pick::active_font(
+                edit.host(),
+                &self.selection_target(),
+            );
+            (
+                name.unwrap_or_default(),
+                size.map(|s| s.to_string()).unwrap_or_default(),
+            )
+        })
+    }
+
     pub fn formula_bar_html(&self, read_only: bool) -> String {
         let Some(edit) = &self.edit else {
             return String::new();
@@ -2534,5 +2549,85 @@ mod tests {
         let x = h.xlsx.as_mut().unwrap();
         assert!(x.dispatch_chrome("home.font-color=nope").is_err());
         assert!(x.dispatch_chrome("home.fill-color=theme:99").is_err());
+    }
+
+    fn cells_handle() -> Handle {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let mut h = Handle::new(std::fs::read(&path).expect("cells_1k"));
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.apply_edit(r#"{"command":"setCellInput","sheet":0,"row":0,"col":0,"text":"warm"}"#)
+            .expect("ensure_edit");
+        h
+    }
+
+    #[test]
+    fn catches_fill_up_and_left_doing_nothing_and_a_fill_with_nothing_to_copy_passing_silently() {
+        // Catches: Fill Up / Left copying the wrong end of the selection or taking more than one undo step, and a
+        // Fill on a cell with no neighbouring line to copy (A1 Down / Right) changing nothing without an error.
+        let mut h = cells_handle();
+        let bytes = h.bytes.clone();
+        let x = h.xlsx.as_mut().unwrap();
+        let put = |x: &mut crate::xlsx::XlsxState, row: u32, col: u32, text: &str| {
+            x.apply_raw_edit(&format!(
+                r#"{{"command":"setCellInput","sheet":0,"row":{row},"col":{col},"text":"{text}"}}"#
+            ))
+            .expect("put");
+        };
+        put(x, 51, 25, "bottom");
+        x.apply_selection_ref("Z50:Z52").expect("select");
+        x.dispatch_chrome("home.fill-up").expect("fill up");
+        assert_eq!(cell_text(x, &bytes, "Z50"), "bottom");
+        assert_eq!(cell_text(x, &bytes, "Z51"), "bottom");
+        x.dispatch_chrome("edit.undo").expect("one undo");
+        assert_eq!(cell_text(x, &bytes, "Z50"), "");
+        assert_eq!(cell_text(x, &bytes, "Z51"), "");
+        assert_eq!(cell_text(x, &bytes, "Z52"), "bottom");
+
+        put(x, 59, 29, "right end");
+        x.apply_selection_ref("AB60:AD60").expect("select");
+        x.dispatch_chrome("home.fill-left").expect("fill left");
+        assert_eq!(cell_text(x, &bytes, "AB60"), "right end");
+        assert_eq!(cell_text(x, &bytes, "AC60"), "right end");
+        x.dispatch_chrome("edit.undo").expect("one undo");
+        assert_eq!(cell_text(x, &bytes, "AB60"), "");
+
+        x.apply_selection_ref("A1").expect("select");
+        for id in ["home.fill-down", "home.fill-right"] {
+            let err = x.dispatch_chrome(id).expect_err(id);
+            assert!(err.contains("fill_nothing"), "{id}: {err}");
+        }
+    }
+
+    #[test]
+    fn catches_a_refused_font_size_changing_cells_or_the_boxes_showing_the_old_cell() {
+        // Catches: a typed size of 0, 410 or "abc" being applied, and Home's Font Size box not following the
+        // selection (it must read the active cell's size, and apply a good one as a single undo step).
+        let mut h = cells_handle();
+        let x = h.xlsx.as_mut().unwrap();
+        x.apply_selection_ref("Z70").expect("select");
+        let (before_name, before) = x.cell_font_text().expect("session");
+        for bad in ["0", "410", "abc", "1e2", ""] {
+            let err = x
+                .dispatch_chrome(&format!("home.font-size={bad}"))
+                .expect_err(bad);
+            assert!(err.contains("font_size_invalid"), "{bad}: {err}");
+        }
+        assert_eq!(x.cell_font_text().unwrap().1, before);
+        x.dispatch_chrome("home.font-size=18").expect("18");
+        x.dispatch_chrome("home.font-name=Verdana").expect("name");
+        assert_eq!(
+            x.cell_font_text().unwrap(),
+            ("Verdana".to_owned(), "18".to_owned())
+        );
+        x.apply_selection_ref("Z71").expect("other cell");
+        assert_eq!(x.cell_font_text().unwrap().1, before);
+        x.apply_selection_ref("Z70").expect("back");
+        x.dispatch_chrome("edit.undo").expect("undo name");
+        assert_eq!(x.cell_font_text().unwrap().0, before_name);
+        x.dispatch_chrome("edit.undo").expect("undo size");
+        assert_eq!(x.cell_font_text().unwrap().1, before);
     }
 }

@@ -56,7 +56,8 @@ e.preventDefault();
 if (hit.command) {
 const run = g("cmd", hit.command);
 // Ctrl+Shift+C / Ctrl+Shift+V (Format Painter): a refusal reaches the host and the painter's message.
-if (/^home\.format-/.test(hit.command)) run.then((r) => r && r.pe && this._emitError(Object.assign(new Error(r.pe.message), { code: r.pe.code })), (err) => this._emitError(err));
+// Ctrl+D / Ctrl+R with nothing to fill take the same path: the message box (input-proxy) and the host's error.
+if (/^home\.(format-|fill-(down|right|up|left)$)/.test(hit.command)) run.then((r) => r && r.pe && this._emitError(Object.assign(new Error(r.pe.message), { code: r.pe.code })), (err) => this._emitError(err));
 }
 else if (hit.action === "help") g("diagnostics-toggle");
 return;

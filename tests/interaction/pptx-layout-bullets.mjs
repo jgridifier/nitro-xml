@@ -99,6 +99,21 @@ try {
 	await page.keyboard.press('Control+z');
 	await waitState(page, (s) => s && s.prompts.length === 0 && s.shapes.some((x) => /First bullet/.test(x.text) && x.box.r > 0.8), 'Ctrl+Z back to Title and Content');
 
+	// ---- A master-bulleted body: add a line, then one click on Bullets turns every bullet off ----
+	const body0 = shapeWith(await snap(page), /First bullet/);
+	const slideRect = await page.evaluate(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('.dom [aria-roledescription=slide]').getBoundingClientRect().toJSON());
+	const bodyMid = { x: slideRect.x + slideRect.width * ((body0.box.l + body0.box.r) / 2), y: slideRect.y + slideRect.height * ((body0.box.t + body0.box.b) / 2) };
+	await page.mouse.click(bodyMid.x, bodyMid.y);
+	await waitState(page, (s) => s && s.selected > 0, 'the body selected');
+	await page.mouse.click(bodyMid.x, bodyMid.y);
+	await page.keyboard.press('Control+End');
+	await page.keyboard.press('Enter');
+	await page.keyboard.type('Added line');
+	await waitState(page, (s) => { const b = s && s.shapes.find((x) => /First bullet/.test(x.text)); return b && b.markers.length === 4 && b.markers.every((m) => m.n === 1); }, 'four bulleted body paragraphs');
+	check((await snap(page)).bullets === 'true', 'Bullets does not read as pressed over the master bullets after Enter');
+	await page.locator(BTN('home.bullets')).click();
+	await waitState(page, (s) => { const b = s && s.shapes.find((x) => /First bullet/.test(x.text)); return b && b.markers.length === 4 && b.markers.every((m) => m.n === 0); }, 'one click on Bullets removes every bullet');
+
 	// ---- Bullets and Numbering on the poi-60810 title ----
 	await open(page, 'real/pptx/poi-60810.pptx');
 	await waitState(page, (s) => s && s.shapes.some((x) => /Today/.test(x.text)), 'the poi-60810 title');

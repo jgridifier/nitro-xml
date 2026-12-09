@@ -106,6 +106,10 @@ pub struct BulletInfoSnap {
     pub none: bool,
 }
 
+fn is_zero_level(level: &u8) -> bool {
+    *level == 0
+}
+
 /// One text segment. Style flags are the snapshot fields (`seg.bold`, not `seg.style`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct TextSegmentSnap {
@@ -152,6 +156,9 @@ pub struct TextSegmentSnap {
     pub is_paragraph_break: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_line_break: bool,
+    /// `a:pPr/@lvl` on the first segment of a paragraph (0 when absent): which list level it inherits its marker from.
+    #[serde(default, skip_serializing_if = "is_zero_level")]
+    pub list_level: u8,
     /// The segment is the list marker the Bullets / Numbering toggle put in front of a paragraph's text (the
     /// `bullet_info` it carries is what gets written, as `a:buChar` / `a:buAutoNum`). Its text is never saved as a run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

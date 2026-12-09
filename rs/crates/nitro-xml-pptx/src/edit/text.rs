@@ -59,6 +59,10 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
         }
         let p_pr = child_local(p, "pPr", ns::A);
         let bullet = bullet_from_ppr(p_pr);
+        let list_level = p_pr
+            .and_then(|pp| attr(pp, "lvl"))
+            .and_then(|v| v.parse::<u8>().ok())
+            .map_or(0, |l| l.min(8));
         let align = p_pr.and_then(|pp| attr(pp, "algn")).and_then(ooxml_align);
         let indent_left_emu = paragraph_indent_emu(p_pr);
         let line_spacing_pct = paragraph_line_spacing(p_pr);
@@ -71,6 +75,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 align,
                 indent_left_emu,
                 line_spacing_pct,
+                list_level,
                 ..TextSegmentSnap::default()
             });
             continue;
@@ -109,6 +114,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
             };
             if ri == 0 && !line_break {
                 seg.bullet_info = bullet.clone();
+                seg.list_level = list_level;
                 seg.align = align.clone();
                 seg.indent_left_emu = indent_left_emu;
                 seg.line_spacing_pct = line_spacing_pct;
@@ -406,19 +412,21 @@ fn paragraph_bullet_kind(paragraph: &[TextSegmentSnap]) -> &'static str {
 }
 
 /// What each paragraph of `el` shows as its list marker: the paragraph's own bullet when it has one, else the marker
-/// the list style or master gave it when the element was loaded, else none.
+/// the list style or master gives its current level (looked up now, so added, deleted and pasted paragraphs count), else
+/// none.
 pub fn paragraph_bullet_kinds(el: &EditableElement) -> Vec<&'static str> {
-    let paragraphs = split_paragraphs(&el.text_segments);
-    let inherited =
-        (el.effective_bullets.len() == paragraphs.len()).then_some(&el.effective_bullets);
-    paragraphs
+    split_paragraphs(&el.text_segments)
         .iter()
-        .enumerate()
-        .map(|(i, p)| {
+        .map(|p| {
             if p.segments.first().is_some_and(|s| s.bullet_info.is_some()) {
                 return paragraph_bullet_kind(&p.segments);
             }
-            match inherited.map(|v| v[i].as_str()) {
+            let level = p
+                .segments
+                .iter()
+                .find(|s| !s.is_list_marker)
+                .map_or(0, |s| usize::from(s.list_level));
+            match el.level_bullets.get(level).map(String::as_str) {
                 Some("bullet") => "bullet",
                 Some("numbered") => "numbered",
                 _ => "none",

@@ -418,8 +418,6 @@ pub struct TextPaintParagraph {
     pub default_tab_size_px: Option<f64>,
     /// Bullet glyph or formatted auto-number marker (paint only).
     pub bullet_marker: Option<String>,
-    /// The marker is an auto-number, not a glyph (meaningful with `bullet_marker`).
-    pub bullet_numbered: bool,
     pub margin_left_px: Option<f64>,
     pub text_indent_px: Option<f64>,
     pub level_font_size_px: Option<f64>,
@@ -559,68 +557,61 @@ pub fn parse_text_paint_paragraphs_with_list_styles(
                     })
             });
 
-            let (bullet_marker, bullet_numbered, margin_left_px, text_indent_px) =
-                if let Some(ctx) = list_styles {
-                    // Upstream `buildParagraphs`: "Suppress bullets for paragraphs with no visible text
-                    // content". An authored empty run (`<a:t/>`, what New Slide writes), a bare line break
-                    // or whitespace alone paints no marker; a field or an equation counts as content.
-                    let has_renderable = paragraph_has_renderable_content(p)
-                        && runs.iter().any(|r| {
-                            r.field_type.is_some()
-                                || r.equation_mathml.is_some()
-                                || (!r.line_break && !r.text.trim().is_empty())
-                        });
-                    let bullet = resolve_paragraph_bullet_info(
-                        p,
-                        ctx.own_tx_body,
-                        ctx.inherited_tx_body,
-                        ctx.is_body_placeholder,
-                        ctx.effective_level_styles,
-                        ctx.presentation_level_styles,
-                    );
-                    let auto_num_scheme = bullet.as_ref().and_then(|b| {
-                        if !b.none && b.char.is_none() {
-                            b.auto_num_type.clone()
-                        } else {
-                            None
-                        }
+            let (bullet_marker, margin_left_px, text_indent_px) = if let Some(ctx) = list_styles {
+                // Upstream `buildParagraphs`: "Suppress bullets for paragraphs with no visible text
+                // content". An authored empty run (`<a:t/>`, what New Slide writes), a bare line break
+                // or whitespace alone paints no marker; a field or an equation counts as content.
+                let has_renderable = paragraph_has_renderable_content(p)
+                    && runs.iter().any(|r| {
+                        r.field_type.is_some()
+                            || r.equation_mathml.is_some()
+                            || (!r.line_break && !r.text.trim().is_empty())
                     });
-                    let level = paragraph_level(p);
-                    let mut marker = None;
-                    if let Some(ref info) = bullet {
-                        if !info.none && has_renderable {
-                            if let Some(ch) = &info.char {
-                                marker = Some(ch.clone());
-                            } else if let Some(scheme) = auto_num_scheme.as_ref() {
-                                let start = info.auto_num_start_at;
-                                let ord = next_auto_number(&mut auto_seq, level, scheme, start);
-                                marker = Some(format_auto_number_bullet(scheme, ord));
-                            }
+                let bullet = resolve_paragraph_bullet_info(
+                    p,
+                    ctx.own_tx_body,
+                    ctx.inherited_tx_body,
+                    ctx.is_body_placeholder,
+                    ctx.effective_level_styles,
+                    ctx.presentation_level_styles,
+                );
+                let auto_num_scheme = bullet.as_ref().and_then(|b| {
+                    if !b.none && b.char.is_none() {
+                        b.auto_num_type.clone()
+                    } else {
+                        None
+                    }
+                });
+                let level = paragraph_level(p);
+                let mut marker = None;
+                if let Some(ref info) = bullet {
+                    if !info.none && has_renderable {
+                        if let Some(ch) = &info.char {
+                            marker = Some(ch.clone());
+                        } else if let Some(scheme) = auto_num_scheme.as_ref() {
+                            let start = info.auto_num_start_at;
+                            let ord = next_auto_number(&mut auto_seq, level, scheme, start);
+                            marker = Some(format_auto_number_bullet(scheme, ord));
                         }
                     }
-                    if auto_num_scheme.is_none() {
-                        break_auto_number_run(&mut auto_seq, level);
-                    }
-                    let has_bullet = marker.is_some();
-                    let indent = resolve_paragraph_indent_layout(
-                        p,
-                        ctx.own_tx_body,
-                        ctx.inherited_tx_body,
-                        ctx.is_body_placeholder,
-                        ctx.effective_level_styles,
-                        ctx.presentation_level_styles,
-                        has_bullet,
-                    );
-                    let numbered = has_bullet && auto_num_scheme.is_some();
-                    (
-                        marker,
-                        numbered,
-                        indent.margin_left_px,
-                        indent.text_indent_px,
-                    )
-                } else {
-                    (None, false, None, None)
-                };
+                }
+                if auto_num_scheme.is_none() {
+                    break_auto_number_run(&mut auto_seq, level);
+                }
+                let has_bullet = marker.is_some();
+                let indent = resolve_paragraph_indent_layout(
+                    p,
+                    ctx.own_tx_body,
+                    ctx.inherited_tx_body,
+                    ctx.is_body_placeholder,
+                    ctx.effective_level_styles,
+                    ctx.presentation_level_styles,
+                    has_bullet,
+                );
+                (marker, indent.margin_left_px, indent.text_indent_px)
+            } else {
+                (None, None, None)
+            };
 
             let spacing = resolve_paint_paragraph_spacing(
                 p_pr,
@@ -643,7 +634,6 @@ pub fn parse_text_paint_paragraphs_with_list_styles(
                 tab_stops,
                 default_tab_size_px,
                 bullet_marker,
-                bullet_numbered,
                 margin_left_px,
                 text_indent_px,
                 level_font_size_px: level_run_style.font_size_px,

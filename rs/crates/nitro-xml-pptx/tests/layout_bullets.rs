@@ -179,3 +179,44 @@ fn catches_the_list_buttons_doubling_or_missing_the_marker_a_style_supplies() {
     assert!(!xml.contains("<a:t>1."), "{xml}");
     assert_eq!(painted_markers(&saved), 3);
 }
+
+#[test]
+fn catches_the_inherited_marker_being_lost_when_a_paragraph_is_added() {
+    // Catches: the Bullets button reading "off" (and taking two clicks to turn off) after Enter adds a paragraph to a
+    // body whose bullets come from the master, because the inherited marker was matched to paragraphs by position.
+    use nitro_xml_pptx::edit::shapes::TextSegmentSnap;
+    let mut ed = PptxEditor::open(DECK).expect("open");
+    let host = &mut ed.session.host;
+    let path = host.slides[0].path.clone();
+    let el = host.slides[0]
+        .elements
+        .iter_mut()
+        .find(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("First bullet"))
+        })
+        .expect("body");
+    el.text_segments.push(TextSegmentSnap {
+        text: "\n".into(),
+        is_paragraph_break: true,
+        ..TextSegmentSnap::default()
+    });
+    el.text_segments.push(TextSegmentSnap {
+        text: "Added line".into(),
+        ..TextSegmentSnap::default()
+    });
+    el.text = Some(format!(
+        "{}\nAdded line",
+        el.text.clone().unwrap_or_default()
+    ));
+    let id = el.id.clone();
+    host.dirty_parts.insert(path);
+    ed.select_elements([id.clone()]);
+    assert!(pressed_commands(&ed.session, 0, Some(&id)).contains(&"home.bullets"));
+    ed.dispatch_command("home.bullets", &Value::Null)
+        .expect("off");
+    let xml = slide_xml(&ed.save().expect("save"));
+    assert_eq!(xml.matches("<a:buNone/>").count(), 4, "{xml}");
+    assert!(!xml.contains("<a:buChar"), "{xml}");
+}

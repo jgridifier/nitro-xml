@@ -284,11 +284,12 @@ pub struct EditableElement {
     /// `None` for shapes created in this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_sp_index: Option<usize>,
-    /// What each paragraph shows as its list marker once the list style and master are applied (`none`, `bullet` or
-    /// `numbered`), as loaded. The paragraphs' own `a:pPr` carries only what the author wrote, so the Bullets and
-    /// Numbering buttons read this to know a paragraph already has an inherited marker. Never written to the file.
+    /// The marker (`none`, `bullet` or `numbered`) a paragraph with no bullet of its own gets at list level 0..=8, from
+    /// the shape's list style, the layout and master placeholder and the master text styles. The Bullets and Numbering
+    /// buttons look a paragraph up here by its current level, so adding or deleting paragraphs cannot misalign it.
+    /// Never written to the file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub effective_bullets: Vec<String>,
+    pub level_bullets: Vec<String>,
     /// When set, this element serializes through another element's source XML
     /// node (upstream `cloneElement` shares `rawXml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -396,7 +397,7 @@ impl EditableElement {
             placeholder: None,
             loaded_ph: None,
             ph_retype: None,
-            effective_bullets: Vec::new(),
+            level_bullets: Vec::new(),
             source_sp_index: None,
             xml_share_of: None,
             clone_xml: false,
@@ -702,17 +703,10 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             }
         }),
         ph_retype: None,
-        effective_bullets: el
-            .text_paint_paragraphs
-            .as_deref()
-            .unwrap_or(&[])
+        level_bullets: el
+            .inherited_level_bullets
             .iter()
-            .map(|p| match (&p.bullet_marker, p.bullet_numbered) {
-                (None, _) => "none",
-                (Some(_), true) => "numbered",
-                (Some(_), false) => "bullet",
-            })
-            .map(str::to_owned)
+            .map(|k| (*k).to_owned())
             .collect(),
         source_sp_index: None,
         xml_share_of: None,

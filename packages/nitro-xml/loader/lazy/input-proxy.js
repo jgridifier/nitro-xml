@@ -382,13 +382,16 @@ export function attach(el) {
   };
   /** Whether the copy carries the in-workbook snapshot (formats, merges, validations) that `pasteCells` writes. */
   const hasClip = (cells) => !!cells && Array.isArray(cells.styles);
-  /** One undoable `pasteCells`: the in-workbook copy `clip` written at `row`, `col` (mode `all` or `formats`). */
-  const pasteClip = async (clip, mode, sheet, row, col) => {
+  /**
+   * One undoable `pasteCells`: the in-workbook copy `clip` written at `row`, `col` (mode `all` or `formats`). `fill` is the
+   * selection's size: the engine fills it with copies of the block when it is a whole multiple of it (Excel's tiling).
+   */
+  const pasteClip = async (clip, mode, sheet, row, col, fill) => {
     const d = el.document;
     if (!d || !d.applyEdit) return false;
     let last;
     try {
-      last = await d.applyEdit(JSON.stringify({ command: "pasteCells", sheet, row, col, mode, clip }));
+      last = await d.applyEdit(JSON.stringify({ command: "pasteCells", sheet, row, col, mode, clip, fill }));
     } catch (e) {
       // A refused paste changed nothing; any failure of this command is the engine's answer, never swallowed.
       await refused(e, "Paste");
@@ -580,13 +583,21 @@ export function attach(el) {
    * merges and validations when this workbook made the copy, else the text), `values`, `formulas`, `transpose` or `formats`.
    * Resolves to what was written, or null when nothing was (a move of a cut, a refusal that was said).
    */
-  const pasteInto = async (mode, text, sheet, row, col) => {
+  /** Copies of an `h` by `w` block that fill a selection of `fill.rows` by `fill.cols`: as many as fit whole, else one (the engine's rule). */
+  const tilesOf = (fill, h, w) => (fill && fill.rows % h === 0 && fill.cols % w === 0 ? { down: fill.rows / h, across: fill.cols / w } : { down: 1, across: 1 });
+  const tileGrid = (rows, t) => {
+    const out = [];
+    for (let i = 0; i < t.down; i++) for (const r of rows) out.push(Array.from({ length: t.across }, () => r).flat());
+    return out;
+  };
+  const pasteInto = async (mode, text, sheet, row, col, fill) => {
     const ours = !!lastCells && text === lastCopy;
     const clip = ours && hasClip(lastCells) && !lastCells.cut ? lastCells : null;
     if (mode === "formats") {
       if (!clip) throw refusal("paste_formatting_nothing_copied", "Copy cells in this workbook first, then use Paste Formatting.");
-      if (!(await pasteClip(clip, "formats", sheet, row, col))) return null;
-      return { sheet, row, col, h: clip.rows.length, w: clip.rows[0].length, text, ours, clipped: true, mode };
+      const t = tilesOf(fill, clip.rows.length, clip.rows[0].length);
+      if (!(await pasteClip(clip, "formats", sheet, row, col, fill))) return null;
+      return { sheet, row, col, h: clip.rows.length * t.down, w: clip.rows[0].length * t.across, text, ours, clipped: true, mode, fill, tiled: t.down * t.across > 1 };
     }
     if (mode === "all") {
       // The clipboard still holds our own copy: paste its formulas (relative references shift with the move) instead of the displayed text.
@@ -595,22 +606,30 @@ export function attach(el) {
         return null; // a move of the cut cells: Excel offers no Paste Options for it
       }
       let rows;
+      let t = { down: 1, across: 1 };
       if (clip) {
-        if (!(await pasteClip(clip, "all", sheet, row, col))) return null;
-        rows = clip.rows;
+        t = tilesOf(fill, clip.rows.length, clip.rows[0].length);
+        if (!(await pasteClip(clip, "all", sheet, row, col, fill))) return null;
+        rows = tileGrid(clip.rows, t);
       } else {
         rows = ours ? lastCells.rows : parseTsv(text);
         if (!(await writeBlock(sheet, row, col, rows, ours && !lastCells.cut ? lastCells : null))) return null;
       }
-      return { sheet, row, col, h: rows.length, w: Math.max(1, ...rows.map((r) => r.length)), text, ours, clipped: !!clip, mode };
+      return { sheet, row, col, h: rows.length, w: Math.max(1, ...rows.map((r) => r.length)), text, ours, clipped: !!clip, mode, fill, tiled: t.down * t.across > 1 };
     }
     // Values, Formulas, Transpose: one block write, never a move of a pending cut.
     const block = pasteBlock(mode, { text, copied: lastCells, copiedText: lastCopy, parse: parseTsv });
-    if (!(await writeBlock(sheet, row, col, block.rows, block.from && !block.from.cut ? block.from : null))) return null;
-    return { sheet, row, col, h: block.rows.length, w: Math.max(1, ...block.rows.map((r) => r.length)), text, ours, clipped: !!clip, mode };
+    // Values of cells copied here fill a larger selection the same way the cells do (formulas and Transpose do not tile).
+    const t = mode === "values" && clip ? tilesOf(fill, block.rows.length, Math.max(1, ...block.rows.map((r) => r.length))) : { down: 1, across: 1 };
+    const rows = t.down * t.across > 1 ? tileGrid(block.rows, t) : block.rows;
+    if (!(await writeBlock(sheet, row, col, rows, block.from && !block.from.cut ? block.from : null))) return null;
+    return { sheet, row, col, h: rows.length, w: Math.max(1, ...rows.map((r) => r.length)), text, ours, clipped: !!clip, mode, fill, tiled: t.down * t.across > 1 };
   };
-  /** The options a paste can be re-done as: all five for cells copied here, the ones that make sense for text from elsewhere. */
-  const modesOf = (p) => (p.ours ? (hasClip(lastCells) ? ["all", "values", "formulas", "transpose", "formats"] : ["all", "values", "formulas", "transpose"]) : ["all", "transpose"]);
+  /**
+   * The options a paste can be re-done as: all five for cells copied here, the ones that make sense for text from
+   * elsewhere. A paste that filled a larger selection offers the ones that fill it too (Formulas and Transpose do not).
+   */
+  const modesOf = (p) => (p.tiled ? ["all", "values", "formats"] : p.ours ? (hasClip(lastCells) ? ["all", "values", "formulas", "transpose", "formats"] : ["all", "values", "formulas", "transpose"]) : ["all", "transpose"]);
   const infoOf = (p) => ({ range: { r0: p.row, c0: p.col, r1: p.row + p.h - 1, c1: p.col + p.w - 1 }, mode: p.mode, modes: modesOf(p) });
   /** A paste was made: remember it for the Paste Options and show the button. */
   const afterPaste = async (paste) => {
@@ -635,7 +654,7 @@ export function attach(el) {
           let next = null;
           let refusedBy = null;
           try {
-            next = await pasteInto(mode, paste.text, paste.sheet, paste.row, paste.col);
+            next = await pasteInto(mode, paste.text, paste.sheet, paste.row, paste.col, paste.fill);
           } catch (e) {
             refusedBy = e;
           }
@@ -669,7 +688,10 @@ export function attach(el) {
         if (cancelledCut !== null && text === cancelledCut) return; // the cancelled cut has nothing left to paste
         let paste;
         try {
-          paste = await pasteInto(mode || "all", text, sheet, rg.r0, rg.c0);
+          // A selection of several cells is filled with copies of the block when it is a whole multiple of it (within what a copy holds).
+          const cells = (rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1);
+          const fill = cells > 1 && cells <= 100000 ? { rows: rg.r1 - rg.r0 + 1, cols: rg.c1 - rg.c0 + 1 } : undefined;
+          paste = await pasteInto(mode || "all", text, sheet, rg.r0, rg.c0, fill);
         } catch (err) {
           // A refusal is an answer: nothing was written.
           if (err && err.code === "paste_formatting_nothing_copied") return void (await refused(err, "Paste Formatting"));

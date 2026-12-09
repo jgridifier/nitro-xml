@@ -10,13 +10,20 @@
 //!   column widths.
 //! - `formats`: the same without values or validations (Paste Special > Formats).
 //!
-//! The conditional formats are read from the source cells when the paste runs: each rule that covers the block is
-//! extended over the target (a rule reads its cell relatively, so the extended rule is what a copy of it would be).
+//! The conditional formats are read from the source cells when the paste runs. On the same sheet each rule that covers
+//! the block is extended over the target (a rule reads its cell relatively, so the extended rule is what a copy of it
+//! would be). On another sheet the rules over the block arrive on the target sheet over the pasted cells, with their
+//! formulas read at the new place, and the target sheet's own rules lose the cells the paste covers: the same
+//! machinery as a cut-paste between sheets (`move_cells_cfdv`), saved by replaying the copy over the carried markup.
+//!
+//! A selection that is a whole multiple of the copied block (a single cell over any selection included) is filled
+//! with copies of it, as Excel does: `fill` gives the selection's size.
 //!
 //! Not copied yet: comments, hyperlinks, array and spill formulas (a block holding one carries no snapshot, so it
-//! pastes as text, as before), a rule stored in the file's extension data. Refused with a message, before anything
-//! changes: a target off the sheet, in a PivotTable or part of an array, a merge the target cuts in two, a rule
-//! stored in the file's extension data, and conditional formats copied to another sheet.
+//! pastes as text, as before). Refused with a message, before anything changes: a target off the sheet, in a
+//! PivotTable or part of an array, a merge the target cuts in two, a rule stored in the file's extension data, a
+//! sheet whose conditional formats were edited in this session (for a paste onto another sheet), and a fill larger
+//! than a copy can be.
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError, EditScope};
 use serde_json::{json, Value};
@@ -31,8 +38,10 @@ use super::cells::{
     base_style_id, ensure_cell, get_cell, host_mut, prune_cell, refuse_in_pivot, set_style_id,
     write_input,
 };
-use super::host::{validation_from_snap, validation_to_snap, XlsxHost, DV_PART};
-use super::move_cells::{overlap, range_of, rect_of, subtract, Rect};
+use super::host::{validation_from_snap, validation_to_snap, CfCopyRecord, XlsxHost, DV_PART};
+use super::move_cells::{overlap, range_of, rect_of, subtract, MoveRect, Rect};
+use super::move_cells_cfdv::copied_cf_cross;
+use super::shift_cells::apply_moved;
 use super::style_patch::{cell_style_from_json, intern_style};
 
 /// Refusal codes of `pasteCells`, which the host reports as the error's `code`.
@@ -42,9 +51,16 @@ pub const PASTE_REFUSAL_CODES: &[&str] = &[
     "paste_cells_array",
     "paste_cells_merge",
     "paste_cells_validation_ext",
-    "paste_cells_cf_sheet",
+    "paste_cells_too_large",
     "paste_cells_cf",
+    "paste_cells_cf_ext",
+    "paste_cells_cf_split",
+    "paste_cells_cf_authored",
+    "paste_cells_cf_rename",
 ];
+
+/// Most copies a paste of cells with conditional formats makes in one step (each is replayed at save).
+const CF_TILE_CAP: u64 = 256;
 
 /// Most cells one copy snapshots (the same cap as the text clipboard of a copy).
 pub const CLIP_CELL_CAP: u64 = 100_000;
@@ -345,34 +361,84 @@ struct Plan {
     col: u32,
     mode: PasteMode,
     clip: CopyClip,
+    /// How many copies of the block go down and across (1 and 1 for a plain paste).
+    tiles: (u32, u32),
 }
 
 impl Plan {
+    /// Rows and columns the paste covers.
+    fn span(&self) -> (u32, u32) {
+        (
+            self.clip.height() * self.tiles.0,
+            self.clip.width() * self.tiles.1,
+        )
+    }
+
     fn dest(&self) -> Rect {
+        let (h, w) = self.span();
         (
             i64::from(self.row),
             i64::from(self.col),
-            i64::from(self.row + self.clip.height() - 1),
-            i64::from(self.col + self.clip.width() - 1),
+            i64::from(self.row + h - 1),
+            i64::from(self.col + w - 1),
         )
     }
+
+    /// The paste of one copy of the block: the `i`-th down and `j`-th across.
+    fn tile(&self, i: u32, j: u32) -> Plan {
+        Plan {
+            sheet: self.sheet,
+            row: self.row + i * self.clip.height(),
+            col: self.col + j * self.clip.width(),
+            mode: self.mode,
+            clip: self.clip.clone(),
+            tiles: (1, 1),
+        }
+    }
+}
+
+/// Copies of the block that fill a selection of `fill.rows` by `fill.cols`: as many as fit whole, else one.
+fn tiles_of(args: &Value, clip: &CopyClip) -> Result<(u32, u32), EditError> {
+    let Some(fill) = args.get("fill").filter(|v| !v.is_null()) else {
+        return Ok((1, 1));
+    };
+    let rows = u32_of(field(fill, "rows")?, "`fill.rows`")?;
+    let cols = u32_of(field(fill, "cols")?, "`fill.cols`")?;
+    if rows == 0 || cols == 0 {
+        return Err(bad("`fill` must be at least one row and one column"));
+    }
+    let (h, w) = (clip.height(), clip.width());
+    Ok(if rows % h == 0 && cols % w == 0 {
+        (rows / h, cols / w)
+    } else {
+        (1, 1)
+    })
 }
 
 fn parse_args(args: &Value) -> Result<Plan, EditError> {
     let clip = CopyClip::from_json(field(args, "clip")?)?;
+    let tiles = tiles_of(args, &clip)?;
     let plan = Plan {
         sheet: u32_of(field(args, "sheet")?, "`sheet`")?,
         row: u32_of(field(args, "row")?, "`row`")?,
         col: u32_of(field(args, "col")?, "`col`")?,
         mode: PasteMode::parse(field(args, "mode")?)?,
         clip,
+        tiles,
     };
-    if u64::from(plan.row) + u64::from(plan.clip.height()) > u64::from(MAX_ROW) + 1
-        || u64::from(plan.col) + u64::from(plan.clip.width()) > u64::from(MAX_COL) + 1
+    let (rows, cols) = plan.span();
+    if u64::from(plan.row) + u64::from(rows) > u64::from(MAX_ROW) + 1
+        || u64::from(plan.col) + u64::from(cols) > u64::from(MAX_COL) + 1
     {
         return Err(refuse(
             "paste_cells_off_sheet",
             "You can't paste here: the copied cells do not fit between this cell and the edge of the sheet.",
+        ));
+    }
+    if u64::from(rows) * u64::from(cols) > CLIP_CELL_CAP {
+        return Err(refuse(
+            "paste_cells_too_large",
+            "You can't paste into a selection this large: select fewer cells, or just the first cell to paste once.",
         ));
     }
     Ok(plan)
@@ -382,7 +448,8 @@ fn parse_args(args: &Value) -> Result<Plan, EditError> {
 pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditScope>), EditError> {
     let plan = parse_args(args)?;
     let dest = plan.dest();
-    let area = (plan.clip.height() as u64) * (plan.clip.width() as u64);
+    let (rows, cols) = plan.span();
+    let area = u64::from(rows) * u64::from(cols);
     let ws = host.sheet(plan.sheet).map_err(bad)?;
     let merged = !plan.clip.merges.is_empty()
         || ws
@@ -393,6 +460,20 @@ pub fn op_scope(host: &XlsxHost, args: &Value) -> Result<(ChangeKind, Vec<EditSc
         PasteMode::All => ChangeKind::Cells,
         PasteMode::Formats => ChangeKind::Format,
     };
+    // Conditional formats copied onto another sheet change both sheets' rule models: the whole workbook is snapshotted.
+    if plan.clip.sheet != plan.sheet {
+        let src = plan.clip.source();
+        let covers = |sheet: u32, area: Rect| {
+            host.sheet(sheet).map_err(bad).map(|s| {
+                s.conditional_formats
+                    .iter()
+                    .any(|b| b.ranges.iter().any(|r| overlap(rect_of(r), area).is_some()))
+            })
+        };
+        if covers(plan.clip.sheet, src)? || covers(plan.sheet, dest)? {
+            return Ok((kind, vec![EditScope::Workbook]));
+        }
+    }
     if merged || area > CELL_SCOPE_CAP {
         return Ok((kind, vec![EditScope::Sheet { sheet: plan.sheet }]));
     }
@@ -476,8 +557,33 @@ fn paste_validations(host: &mut XlsxHost, plan: &Plan) -> Result<(), EditError> 
     super::dv::replace_validations(host, plan.sheet, &range_of(dest), copies)
 }
 
+/// The rules over the copied block reach the cells pasted onto another sheet (see `copied_cf_cross`).
+fn paste_conditional_formats_across(host: &mut XlsxHost, plan: &Plan) -> Result<(), EditError> {
+    let rect = MoveRect {
+        r0: plan.clip.row,
+        c0: plan.clip.col,
+        r1: plan.clip.row + plan.clip.height() - 1,
+        c1: plan.clip.col + plan.clip.width() - 1,
+        dr: plan.row as i32 - plan.clip.row as i32,
+        dc: plan.col as i32 - plan.clip.col as i32,
+        from: plan.clip.sheet,
+        to: plan.sheet,
+    };
+    if let Some(moved) = copied_cf_cross(host, &rect)? {
+        apply_moved(host, vec![moved]);
+        host.cf_copies.push(CfCopyRecord {
+            at: host.axis_shifts.len() as u32,
+            rect,
+        });
+    }
+    Ok(())
+}
+
 /// Extend every rule that covers the copied block over the target.
 fn paste_conditional_formats(host: &mut XlsxHost, plan: &Plan) -> Result<(), EditError> {
+    if plan.clip.sheet != plan.sheet {
+        return paste_conditional_formats_across(host, plan);
+    }
     let src = plan.clip.source();
     let blocks: Vec<ConditionalFormat> = host
         .sheet(plan.clip.sheet)
@@ -489,12 +595,6 @@ fn paste_conditional_formats(host: &mut XlsxHost, plan: &Plan) -> Result<(), Edi
         .collect();
     if blocks.is_empty() {
         return Ok(());
-    }
-    if plan.clip.sheet != plan.sheet {
-        return Err(refuse(
-            "paste_cells_cf_sheet",
-            "You can't paste cells with conditional formatting onto another sheet yet. Paste Values or Paste Formulas instead.",
-        ));
     }
     let (dr, dc) = (
         i64::from(plan.row) - i64::from(plan.clip.row),
@@ -587,7 +687,38 @@ pub fn paste_clip(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
             }
         }
     }
-    paste_merges(host, &plan)?;
+    let (down, across) = plan.tiles;
+    if u64::from(down) * u64::from(across) > CF_TILE_CAP && covers_rules(host, &plan)? {
+        return Err(refuse(
+            "paste_cells_cf",
+            "You can't paste here: the copied cells have conditional formatting and the selection holds too many copies of them. Select fewer cells.",
+        ));
+    }
+    for i in 0..down {
+        for j in 0..across {
+            paste_one(host, &plan.tile(i, j))?;
+        }
+    }
+    host.dirty_sheets.insert(plan.sheet);
+    host.styles_dirty = true;
+    Ok(plan.sheet)
+}
+
+/// Whether a rule covers the copied block, or one of the sheet's own covers the cells the paste lands on.
+fn covers_rules(host: &XlsxHost, plan: &Plan) -> Result<bool, EditError> {
+    let covers = |sheet: u32, area: Rect| {
+        host.sheet(sheet).map_err(bad).map(|s| {
+            s.conditional_formats
+                .iter()
+                .any(|b| b.ranges.iter().any(|r| overlap(rect_of(r), area).is_some()))
+        })
+    };
+    Ok(covers(plan.clip.sheet, plan.clip.source())? || covers(plan.sheet, plan.dest())?)
+}
+
+/// One copy of the block written at the plan's cell (a plan of one tile).
+fn paste_one(host: &mut XlsxHost, plan: &Plan) -> Result<(), EditError> {
+    paste_merges(host, plan)?;
     let ids: Vec<u32> = plan
         .clip
         .styles
@@ -622,12 +753,9 @@ pub fn paste_clip(host: &mut XlsxHost, args: &Value) -> Result<u32, EditError> {
         }
     }
     if plan.mode == PasteMode::All {
-        paste_validations(host, &plan)?;
+        paste_validations(host, plan)?;
     }
-    paste_conditional_formats(host, &plan)?;
-    host.dirty_sheets.insert(plan.sheet);
-    host.styles_dirty = true;
-    Ok(plan.sheet)
+    paste_conditional_formats(host, plan)
 }
 
 pub fn register_paste_cells_commands(registry: &mut CommandRegistry) {

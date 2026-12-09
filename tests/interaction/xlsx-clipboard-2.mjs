@@ -211,6 +211,34 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.paste-over-a-larger-selection-fills-it',
+		// Catches: a copied cell pasted over a selection (D6:D9) landing in the first cell only, the copies without the
+		// number format and fill, a selection that is not a whole multiple of the block being tiled anyway, and a fill that
+		// takes more than one undo step.
+		fn: async (page) => {
+			await select(page, [0, 1], [0, 1]);
+			await copy(page);
+			await select(page, [3, 5], [3, 8]);
+			await page.keyboard.press('Control+v');
+			for (const r of ['D6', 'D7', 'D8', 'D9']) {
+				await step(`${r} takes the copy`, waitShown(page, r, '1.50'));
+				await step(`${r} takes the fill`, waitFill(page, r, YELLOW));
+			}
+			if ((await shown(page, 'D10')) !== '') return `D10 shows ${await shown(page, 'D10')}: the fill went past the selection`;
+			await page.keyboard.press('Control+z');
+			await step('one undo empties the selection', waitShown(page, 'D9', ''));
+			await step('one undo empties D6 too', waitShown(page, 'D6', ''));
+			// A 2 by 2 block over 2 rows is a whole multiple; over 3 rows it is not: the block lands once.
+			await select(page, [0, 1], [1, 2]);
+			await copy(page);
+			await select(page, [3, 5], [4, 7]);
+			await page.keyboard.press('Control+v');
+			await step('the block lands once', waitShown(page, 'E6', '3.00'));
+			if ((await shown(page, 'D8')) !== '') return `D8 shows ${await shown(page, 'D8')}: a selection that is not a whole multiple was tiled`;
+			return noErrors(page);
+		},
+	},
+	{
 		id: 'xlsx.paste-formatting-changes-formats-only',
 		// Catches: Paste Formatting that also writes the copied value or formula, that leaves the target unformatted, or
 		// that takes more than one undo step.

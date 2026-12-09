@@ -401,3 +401,171 @@ fn catches_refused_move_changing_cells_formulas_or_the_undo_stack() {
     assert!(merges(s.host()).is_empty());
     assert_eq!(input(&s, "B2"), "3");
 }
+
+/// `paste` with the selection's size: Excel fills a selection that is a whole multiple of the copied block.
+fn paste_filling(
+    s: &mut EditorSession,
+    clip: &Value,
+    at_a1: &str,
+    rows: u32,
+    cols: u32,
+) -> Result<(), EditError> {
+    let a = at(at_a1);
+    s.apply_raw(
+        "pasteCells",
+        json!({
+            "sheet": 0, "row": a.row, "col": a.col, "mode": "all", "clip": clip,
+            "fill": { "rows": rows, "cols": cols },
+        }),
+    )
+}
+
+#[test]
+fn catches_paste_over_a_larger_selection_writing_one_copy_or_tiling_with_stale_references() {
+    // Catches: #778, a copied cell pasted over a larger selection writing only the first cell (Excel fills the
+    // selection), a tile whose formula still reads the first tile's neighbours, merges that are not repeated, a
+    // selection that is not a whole multiple of the block being tiled anyway, and a fill that takes more than one
+    // undo step.
+    let (bytes, mut s) = formatted();
+    let clip = copy(&s, "B3:B3");
+    paste_filling(&mut s, &clip, "E7", 4, 1).expect("fill");
+    for (row, want) in [(7, "=E6*2"), (8, "=E7*2"), (9, "=E8*2"), (10, "=E9*2")] {
+        let cell = format!("E{row}");
+        assert_eq!(input(&s, &cell), want, "{cell} reads its own neighbour");
+        assert_eq!(
+            style_of(&s, &cell),
+            style_of(&s, "B3"),
+            "{cell} is formatted"
+        );
+    }
+    assert_eq!(input(&s, "E11"), "", "the fill stops at the selection");
+
+    // A merge is repeated with each copy.
+    let clip = copy(&s, "B5:C5");
+    paste_filling(&mut s, &clip, "H1", 3, 2).expect("fill merge");
+    let all = merges(s.host());
+    for m in ["H1:I1", "H2:I2", "H3:I3"] {
+        assert!(all.contains(&m.to_owned()), "{m} in {all:?}");
+    }
+
+    // 3 rows is not a whole number of 2-row blocks: one copy at the top-left cell, as Excel does.
+    let clip = copy(&s, "B2:C3");
+    paste_filling(&mut s, &clip, "K1", 3, 2).expect("not a multiple");
+    assert_eq!(input(&s, "K1"), "5");
+    assert_eq!(input(&s, "K3"), "", "no second tile");
+
+    let saved = s.save(&bytes).expect("save");
+    let reopened = EditorSession::open(&saved).expect("reopen");
+    assert_eq!(reopened.input_text(0, 9, 4), "=E9*2");
+    assert!(merges(reopened.host()).contains(&"H3:I3".to_owned()));
+
+    // One undo step each.
+    history(&mut s, "edit.undo");
+    assert_eq!(input(&s, "K1"), "");
+    history(&mut s, "edit.undo");
+    assert!(!merges(s.host()).contains(&"H1:I1".to_owned()));
+    history(&mut s, "edit.undo");
+    assert_eq!(input(&s, "E7"), "");
+    assert_eq!(input(&s, "E10"), "");
+    assert_eq!(style_of(&s, "E10"), plain(&s));
+}
+
+/// cells_1k with, in its sheet part, an expression rule over B2:B10 (`C2>5`), and a second sheet `Other`.
+fn markup_session() -> (Vec<u8>, EditorSession) {
+    let original = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx"),
+    )
+    .expect("fixture");
+    let mut package = nitro_xml_opc::opc::Package::open(&original).expect("package");
+    let xml = package
+        .text("xl/worksheets/sheet1.xml")
+        .expect("read")
+        .expect("sheet part")
+        .to_owned();
+    let from = xml.find("<conditionalFormatting").expect("source CF");
+    let to = xml.find("</conditionalFormatting>").expect("source CF end")
+        + "</conditionalFormatting>".len();
+    let extra = "<conditionalFormatting sqref=\"B2:B10\"><cfRule type=\"expression\" priority=\"1\"><formula>C2&gt;5</formula></cfRule></conditionalFormatting>";
+    let patched = format!("{}{extra}{}", &xml[..from], &xml[to..]);
+    let mut writer = nitro_xml_opc::write::PackageWriter::open(&original).expect("writer");
+    writer.replace("xl/worksheets/sheet1.xml", patched.into_bytes());
+    let bytes = writer.finish().expect("finish");
+    let mut s = EditorSession::open(&bytes).expect("open");
+    s.host_mut().carried = Some(Default::default());
+    s.apply_raw("addSheet", json!({ "name": "Other" }))
+        .expect("add sheet");
+    (bytes, s)
+}
+
+/// The expression rules of a sheet as `area|formula`.
+fn expression_rules(host: &XlsxHost, sheet: u32) -> Vec<String> {
+    host.sheet(sheet)
+        .expect("sheet")
+        .conditional_formats
+        .iter()
+        .flat_map(|b| {
+            let area = b
+                .ranges
+                .iter()
+                .map(format_range)
+                .collect::<Vec<_>>()
+                .join(" ");
+            b.rules.iter().filter_map(move |r| match r {
+                crate::model::ConditionalRule::Expression { formula, .. } => {
+                    Some(format!("{area}|{formula}"))
+                }
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn catches_cross_sheet_paste_refused_or_dropping_the_conditional_format_of_the_copied_cells() {
+    // Catches: #778, a copy of cells under a conditional format pasted onto another sheet being refused (it was) or
+    // arriving without the rule; the rule over the target with the source's formula unshifted (it reads the cells of
+    // the source's neighbours, not the target's), the source sheet losing its rule, the rule not surviving a save, or
+    // the paste taking more than one undo step.
+    let (bytes, mut s) = markup_session();
+    let clip = capture_clip(
+        s.host(),
+        0,
+        &parse_range("B4:B6").expect("range"),
+        CLIP_CELL_CAP,
+    )
+    .expect("capture")
+    .expect("snapshot");
+    let a = at("D2");
+    s.apply_raw(
+        "pasteCells",
+        json!({ "sheet": 1, "row": a.row, "col": a.col, "mode": "all", "clip": clip }),
+    )
+    .expect("a paste of cells with a rule onto another sheet is allowed");
+    assert_eq!(expression_rules(s.host(), 1), ["D2:D4|E2>5"]);
+    assert_eq!(
+        expression_rules(s.host(), 0),
+        ["B2:B10|C2>5"],
+        "a copy leaves the source's rule whole"
+    );
+
+    let saved = s.save(&bytes).expect("save");
+    let reopened = XlsxHost::open(&saved).expect("reopen");
+    assert_eq!(expression_rules(&reopened, 1), ["D2:D4|E2>5"]);
+    assert_eq!(expression_rules(&reopened, 0), ["B2:B10|C2>5"]);
+    let landed = nitro_xml_opc::opc::Package::open(&saved)
+        .expect("package")
+        .text("xl/worksheets/sheet2.xml")
+        .expect("read")
+        .expect("sheet part")
+        .to_owned();
+    assert!(landed.contains("sqref=\"D2:D4\""), "{landed}");
+    assert!(landed.contains("<formula>E2&gt;5</formula>"), "{landed}");
+
+    history(&mut s, "edit.undo");
+    assert!(expression_rules(s.host(), 1).is_empty(), "one undo");
+    let saved = s.save(&bytes).expect("save");
+    let reopened = XlsxHost::open(&saved).expect("reopen");
+    assert!(expression_rules(&reopened, 1).is_empty());
+    assert_eq!(expression_rules(&reopened, 0), ["B2:B10|C2>5"]);
+}

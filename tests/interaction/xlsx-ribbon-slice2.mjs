@@ -235,7 +235,7 @@ try {
 	await visible(page, FILL).click();
 	await expanded(page, FILL, true, 'the Fill menu opens');
 	const fills = await page.getByRole('menuitem').evaluateAll((n) => n.filter((x) => x.offsetParent).map((x) => x.textContent.trim()));
-	check(JSON.stringify(fills) === JSON.stringify(['Down', 'Right', 'Up', 'Left']), `the Fill menu lists ${JSON.stringify(fills)} (Series needs a dialog the editor does not have)`);
+	check(JSON.stringify(fills) === JSON.stringify(['Down', 'Right', 'Up', 'Left', 'Series...']), `the Fill menu lists ${JSON.stringify(fills)} (Series... opens the Series dialog, #1194)`);
 	await page.keyboard.press('Escape');
 	await expanded(page, FILL, false, 'the Fill menu closes');
 

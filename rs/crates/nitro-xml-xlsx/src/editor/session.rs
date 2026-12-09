@@ -228,6 +228,15 @@ impl EditorSession {
         self.session.history.stamp()
     }
 
+    /// How many undo steps are done and how many undone ones wait for a redo: the shape of the history, which
+    /// (unlike `history_stamp`) does not move for changes a save writes that are not undo steps.
+    pub fn history_shape(&self) -> (usize, usize) {
+        (
+            self.session.history.done().len(),
+            self.session.history.undone().len(),
+        )
+    }
+
     /// A change a save writes that is not an undo step (see `EditHistory::note_persisted_change`).
     pub fn note_persisted_change(&mut self) {
         self.session.history.note_persisted_change();
@@ -735,6 +744,22 @@ impl EditorSession {
             )
         } else if id == "paintFormat" {
             painter::op_scope(&args)?
+        } else if id == "fillSeries" {
+            // A stop value on one seed decides how far the series runs: the host's values say, so plan it now.
+            let area = crate::edit::series_area(&self.session.host, &args)?;
+            let sheet = args.get("sheet").and_then(Value::as_u64).ok_or_else(|| {
+                EditError::refused(
+                    "fill_bad_argument",
+                    "`sheet` must be a non-negative integer",
+                )
+            })? as u32;
+            (
+                ChangeKind::Cells,
+                vec![EditScope::Cells {
+                    sheet,
+                    ranges: vec![format_range(&area)],
+                }],
+            )
         } else {
             op_meta(id, &args, structure)
         };
@@ -1549,7 +1574,7 @@ mod tests {
         session
             .apply_raw(
                 "fillRange",
-                json!({"sheet":0,"range":"U1:U2","direction":"down","count":2}),
+                json!({"sheet":0,"range":"U1:U2","direction":"down","count":2,"mode":"series"}),
             )
             .unwrap();
         assert_eq!((at(&session, 2), at(&session, 3)), ("5".into(), "7".into()));

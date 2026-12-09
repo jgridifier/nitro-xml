@@ -9,8 +9,9 @@
 //! `formatChartNumber`) and `chart-number-format-pattern.ts` (`parsePattern`,
 //! `applyPattern`). `None` means "absent, General, or beyond the subset": the
 //! caller keeps its own default text, as `formatAxisValue` in
-//! `chart-view-model-scale.ts` does. Colour tokens are skipped (axis text takes
-//! no section colour). This is deliberately not the xlsx cell formatter.
+//! `chart-view-model-scale.ts` does. A section's named colour token is returned only
+//! by `format_chart_number_with_color` (data labels apply it; axis text takes no section
+//! colour). This is deliberately not the xlsx cell formatter.
 
 const GENERAL: [&str; 3] = ["", "general", "@"];
 
@@ -82,6 +83,23 @@ struct Pattern {
     grouped: bool,
     scale: f64,
     scientific: bool,
+    /// Colour of a recognised `[Red]`/`[Blue]`/... token (`NAMED_FORMAT_COLORS`).
+    color: Option<&'static str>,
+}
+
+/// ECMA-376 18.8.30's fixed colour names for a section's `[Red]`/`[Blue]`/... token.
+fn named_format_color(token: &str) -> Option<&'static str> {
+    match token.trim().to_lowercase().as_str() {
+        "black" => Some("#000000"),
+        "blue" => Some("#0000FF"),
+        "cyan" => Some("#00FFFF"),
+        "green" => Some("#00FF00"),
+        "magenta" => Some("#FF00FF"),
+        "red" => Some("#FF0000"),
+        "white" => Some("#FFFFFF"),
+        "yellow" => Some("#FFFF00"),
+        _ => None,
+    }
 }
 
 /// `parsePattern`.
@@ -89,6 +107,7 @@ fn parse_pattern(code: &str) -> Option<Pattern> {
     let code: Vec<char> = code.chars().collect();
     let mut scale = 1.0f64;
     let mut scientific = false;
+    let mut color: Option<&'static str> = None;
     let mut chars: Vec<(char, bool)> = Vec::new(); // (ch, literal)
     let mut in_quotes = false;
     let mut i = 0;
@@ -114,10 +133,13 @@ fn parse_pattern(code: &str) -> Option<Pattern> {
             chars.push(('E', false));
             i += 1;
         } else if ch == '[' {
-            match code[i..].iter().position(|c| *c == ']') {
-                Some(off) => i += off,
-                None => i = code.len(),
+            let close = code[i..].iter().position(|c| *c == ']');
+            let end = close.map_or(code.len(), |off| i + off);
+            if color.is_none() {
+                let token: String = code[i + 1..end].iter().collect();
+                color = named_format_color(&token);
             }
+            i = end;
         } else {
             chars.push((ch, false));
         }
@@ -188,6 +210,7 @@ fn parse_pattern(code: &str) -> Option<Pattern> {
         grouped,
         scale,
         scientific,
+        color,
     })
 }
 
@@ -303,6 +326,15 @@ fn apply_pattern(value: f64, p: &Pattern, force_positive: bool) -> Option<String
 
 /// `formatChartNumber`: format `value` with `format_code`, or `None` to keep the caller's default.
 pub fn format_chart_number(value: f64, format_code: Option<&str>) -> Option<String> {
+    format_chart_number_with_color(value, format_code).map(|(text, _)| text)
+}
+
+/// `formatChartNumberWithColor`: the text and the `[Red]`/`[Blue]`/... colour of the section
+/// that formatted it (data labels apply it; axis text does not).
+pub fn format_chart_number_with_color(
+    value: f64,
+    format_code: Option<&str>,
+) -> Option<(String, Option<&'static str>)> {
     if !value.is_finite() {
         return None;
     }
@@ -317,7 +349,7 @@ pub fn format_chart_number(value: f64, format_code: Option<&str>) -> Option<Stri
     let parts = sections(&chars);
     let (section, force_positive) = section_for(value, &parts);
     let pattern = parse_pattern(section)?;
-    apply_pattern(value, &pattern, force_positive)
+    apply_pattern(value, &pattern, force_positive).map(|text| (text, pattern.color))
 }
 
 #[cfg(test)]

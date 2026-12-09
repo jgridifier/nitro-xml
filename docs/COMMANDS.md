@@ -70,7 +70,6 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | insert.slide | New Slide | — | no |
 | insert.table | Table | — | no |
 | insert.text-box | Text Box | — | no |
-| table.cell-text | Cell Text | — | no |
 | table.delete | Delete Table | — | no |
 | table.delete-column | Delete Column | — | no |
 | table.delete-row | Delete Row | — | no |

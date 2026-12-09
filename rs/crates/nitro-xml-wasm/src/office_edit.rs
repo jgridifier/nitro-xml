@@ -3600,33 +3600,6 @@ mod tests {
         assert_eq!(h.save_document().expect("second click"), saved);
         h.shell_action("cmd", "edit.undo").expect("undo cell");
         assert_eq!(h.save_document().expect("undone cell"), DOCX);
-
-        let mut h = open_editable(PPTX, "slides.pptx");
-        h.shell_action("cmd", "insert.table").expect("table");
-        let inserted = h.save_document().expect("save table");
-        h.shell_action("cmd", "table.cell-text").expect("cell");
-        let saved = h.save_document().expect("save cell");
-        assert_ne!(saved, inserted);
-        let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
-        let cell = again
-            .session
-            .host
-            .slides
-            .iter()
-            .flat_map(|s| s.elements.iter())
-            .find(|el| el.type_ == "table")
-            .and_then(|el| el.table.as_ref())
-            .and_then(|t| t.rows.first())
-            .and_then(|r| r.cells.first())
-            .map(|c| c.text.as_str())
-            .unwrap_or("");
-        assert_eq!(cell, "Nitro cell", "reopen dropped slide cell text");
-        h.shell_action("cmd", "table.cell-text").expect("noop");
-        assert_eq!(h.save_document().expect("second click"), saved);
-        h.shell_action("cmd", "edit.undo").expect("undo cell");
-        assert_eq!(h.save_document().expect("undone cell"), inserted);
-        h.shell_action("cmd", "edit.undo").expect("undo table");
-        assert_eq!(h.save_document().expect("undone table"), PPTX);
     }
 
     fn docx_first_cell(h: &Handle) -> String {

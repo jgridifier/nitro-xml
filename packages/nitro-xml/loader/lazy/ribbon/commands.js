@@ -359,17 +359,21 @@ const view = (format, edit) => [
     big: [
       ...(format === "docx" ? [{ i: "navPane", l: "Navigation", t: "Show or hide the Navigation pane (Ctrl+F)", p: 1, nv: 1 }] : []),
       ...(format === "pptx" ? [{ i: "slides", l: "Slide pane", t: "Show or hide the slide pane", s: 1, p: 1 }] : []),
-      { i: "diag", l: "Diagnostics", t: "Show or hide load diagnostics", o: "diagnostics-toggle", p: 1, d: 1 },
     ],
     // Excel's View > Show checkboxes: per-sheet `showGridLines` / `showRowColHeaders` (cb: checkbox,
     // vw: the data-* flag the engine's active tab carries when the box is cleared).
     ...(format === "xlsx" && edit
       ? {
+          // Two rows of two: four stacked rows were taller than any other group and grew the ribbon on this tab.
           rows: [
-            [it("view.gridlines", "accept", "Gridlines", "Show or hide the gridlines on this sheet", { cb: 1, vw: "vg" })],
-            [it("view.headings", "accept", "Headings", "Show or hide the row and column headings on this sheet", { cb: 1, vw: "vh" })],
-            [it("view.formulas", "accept", "Formulas", "Show formulas in cells instead of their values on this sheet", { cb: 1, vw: "vf", on1: 1 })],
-            [menu("gridColor", "Gridline color", GRID_COLORS, "Gridline color of this sheet")],
+            [
+              it("view.gridlines", "accept", "Gridlines", "Show or hide the gridlines on this sheet", { cb: 1, vw: "vg" }),
+              it("view.headings", "accept", "Headings", "Show or hide the row and column headings on this sheet", { cb: 1, vw: "vh" }),
+            ],
+            [
+              it("view.formulas", "accept", "Formulas", "Show formulas in cells instead of their values on this sheet", { cb: 1, vw: "vf", on1: 1 }),
+              menu("gridColor", "Gridline color", GRID_COLORS, "Gridline color of this sheet"),
+            ],
           ],
         }
       : {}),

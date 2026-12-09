@@ -6,6 +6,8 @@
 // `home.shape-fill=none`); the engine owns the colour and refuses a bad value. The deck's theme colours arrive on the
 // pptx strip as `data-ptheme` (ten `RRGGBB`, Background 1 to Accent 6). A theme colour is sent as a scheme reference so
 // it is saved as `a:schemeClr` with lumMod/lumOff; the swatch shown here uses the same luminance math the painter does.
+// The menu itself is format-agnostic (#1193): `o.spec` says which commands the pickers run, how a theme cell is written
+// and how a stored choice shows as a swatch. pptx is the default spec below; Excel's is color-spec-xlsx.js.
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => "&#" + c.charCodeAt(0) + ";");
 
@@ -124,11 +126,20 @@ const KIND = {
 };
 
 /**
+ * What a format brings to the menu. `kinds[k]`: the command a pick runs, the menu's name and the entry that clears it
+ * (`[label, test id, value]`, value defaulting to `none`); `last`: where each picker starts; `grid(base)`: the theme grid
+ * as rows of `{ value, hex, name }`; `swatch(value, base)`: the colour a stored choice shows as.
+ */
+export const PPTX_SPEC = { kinds: KIND, last: DEFAULT_LAST, grid: themeGrid, swatch: swatchHex };
+
+/**
  * @param {{ root: HTMLElement, act: (op: string, arg?: string) => Promise<unknown>, ch: () => Element | null,
- *   byKey: Map<string, any>, testId: (x: any) => string, refocus: () => void, fail: (e: unknown) => void, sync: () => void }} o
+ *   byKey: Map<string, any>, testId: (x: any) => string, refocus: () => void, fail: (e: unknown) => void, sync: () => void,
+ *   spec?: typeof PPTX_SPEC }} o
  */
 export function attachColorPickers(o) {
-  const last = { ...DEFAULT_LAST };
+  const { kinds: KIND, last: start, grid: gridOf, swatch } = o.spec || PPTX_SPEC;
+  const last = { ...start };
   const pop = document.createElement("div");
   // `dm` gives it the dropdown look and keeps keys and presses in it away from the document; `cpm` is this menu.
   pop.className = "dm cpm";
@@ -156,7 +167,7 @@ export function attachColorPickers(o) {
   const apply = (k, value, remember = true) =>
     run(KIND[k].cmd, value).then(
       () => {
-        if (remember && value !== "none") last[k] = value;
+        if (remember && value !== "none" && value !== "auto") last[k] = value;
         paint();
       },
       () => {},
@@ -168,13 +179,13 @@ export function attachColorPickers(o) {
   const item = (label, tid, extra = "") => `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="${tid}" ${extra}><span>${esc(label)}</span></button>`;
   function render(k, it) {
     const base = theme();
-    const grid = base ? themeGrid(base) : null;
+    const grid = base ? gridOf(base) : null;
     const std = STANDARD.map(([hex, name]) => ({ value: hex, hex, name }));
     let h = "";
     if (grid) h += `<div class="cpm-h">Theme Colors</div><div class="cpm-g" role="group" aria-label="Theme Colors">${grid.map((r, i) => `<div class="cpm-r" data-row="t${i}">${r.map((c) => sw(c)).join("")}</div>`).join("")}</div>`;
     h += `<div class="cpm-h">Standard Colors</div><div class="cpm-g" role="group" aria-label="Standard Colors"><div class="cpm-r" data-row="s">${std.map((c) => sw(c)).join("")}</div></div>`;
     const none = KIND[k].none;
-    if (none) h += item(none[0], none[1], 'data-v="none"');
+    if (none) h += item(none[0], none[1], `data-v="${none[2] || "none"}"`);
     h += item("More Colors…", "color-more", 'data-more="1"');
     if (k === "outline") {
       for (const [grp, label, tid] of [["weight", "Weight", "color-weight"], ["dash", "Dashes", "color-dashes"]]) {
@@ -367,7 +378,7 @@ export function attachColorPickers(o) {
   function paint() {
     const base = theme() || [];
     for (const b of o.root.querySelectorAll('[data-sp="main"]')) {
-      const hex = swatchHex(last[b.dataset.pick], base);
+      const hex = swatch(last[b.dataset.pick], base);
       b.style.setProperty("--cp", hex ? "#" + hex : "transparent");
     }
   }

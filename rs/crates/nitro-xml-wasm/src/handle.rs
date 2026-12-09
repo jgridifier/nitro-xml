@@ -353,6 +353,24 @@ impl Handle {
         if !read_only {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 let _ = xlsx.ensure_edit(&self.bytes);
+                // The colour menus' theme grid: lt1, dk1, lt2, dk2, accent1..6 (SpreadsheetML theme indexes 0..=9).
+                let colors: Vec<String> = xlsx
+                    .workbook
+                    .theme
+                    .colors
+                    .iter()
+                    .take(10)
+                    .map(|c| c.trim_start_matches('#').to_ascii_uppercase())
+                    .collect();
+                let valid = colors.len() == 10
+                    && colors
+                        .iter()
+                        .all(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()));
+                self.editor.picker_theme = if valid {
+                    colors.join(",")
+                } else {
+                    String::new()
+                };
             } else if let Some(pptx) = self.pptx.as_mut() {
                 let _ = pptx.ensure_edit(&self.bytes);
             } else if let Some(docx) = self.docx.as_mut() {
@@ -3364,7 +3382,7 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-                xlsx.apply_color_command(cmd_id, Some(color))
+                xlsx.dispatch_chrome(&format!("{cmd_id}={color}"))
                     .map_err(|e| JsValue::from(OoxmlError::with_code("color_failed", e)))?;
                 if op == "fill-color" {
                     xlsx.last_fill_color = color.to_string();
@@ -3500,6 +3518,10 @@ impl Handle {
                             "numfmt_failed",
                             message[from..].to_owned(),
                         )));
+                    }
+                    // A Fill / Font Color choice the engine cannot read: the More Colors dialog shows the reason.
+                    Err(e) if nitro_xml_xlsx::editor::color_pick::split_color_id(id).is_some() => {
+                        return Err(JsValue::from(OoxmlError::with_code("color_failed", e)));
                     }
                     // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
                     Err(e) => refusal = pivot_refusal(&e.to_string()),

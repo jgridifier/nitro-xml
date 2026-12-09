@@ -1034,8 +1034,14 @@ pub fn ribbon_state_html(chrome: &EditorChrome) -> String {
         .iter()
         .map(|(id, flags)| format!("{id}:{flags}"))
         .collect();
+    // The colour menus read the workbook's theme colours from here (`data-ptheme`, as the pptx strip does).
+    let theme = if chrome.picker_theme.is_empty() {
+        String::new()
+    } else {
+        format!(" data-ptheme=\"{}\"", esc(&chrome.picker_theme))
+    };
     format!(
-        "<i class=\"nx-cs\" hidden data-cs=\"{}\"></i>",
+        "<i class=\"nx-cs\" hidden data-cs=\"{}\"{theme}></i>",
         esc(&list.join(" "))
     )
 }

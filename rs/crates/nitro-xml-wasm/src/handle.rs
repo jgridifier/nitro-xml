@@ -337,6 +337,9 @@ impl Handle {
     #[wasm_bindgen(js_name = holdRepair)]
     pub fn hold_repair(&mut self, on: bool) {
         self.shell.hold_repair = on;
+        if let Some(pptx) = self.pptx.as_mut() {
+            pptx.editable_open = on;
+        }
         self.shell.touch_chrome_rest();
     }
 

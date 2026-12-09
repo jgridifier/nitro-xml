@@ -148,6 +148,10 @@ pub struct TextSegmentSnap {
     pub align: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bullet_info: Option<BulletInfoSnap>,
+    /// Paragraph list level (`a:pPr/@lvl`, 0 to 8) on the first segment of a paragraph. `None`: the paragraph
+    /// names no level of its own (level 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<u8>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_paragraph_break: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -361,6 +365,7 @@ fn remap_fields(
             if let Some(first) = part.first_mut() {
                 first.align = None;
                 first.indent_left_emu = None;
+                first.level = None;
                 first.line_spacing_pct = None;
                 first.bullet_info = None;
             }
@@ -374,6 +379,7 @@ fn remap_fields(
         if !out.is_empty() {
             kept_field.align = None;
             kept_field.indent_left_emu = None;
+            kept_field.level = None;
             kept_field.line_spacing_pct = None;
             kept_field.bullet_info = None;
         }
@@ -388,12 +394,14 @@ fn remap_fields(
     let attrs = |s: &TextSegmentSnap| {
         s.align.is_some()
             || s.indent_left_emu.is_some()
+            || s.level.is_some()
             || s.line_spacing_pct.is_some()
             || s.bullet_info.is_some()
     };
     if !attrs(&out[0]) && attrs(orig[0]) {
         out[0].align = orig[0].align.clone();
         out[0].indent_left_emu = orig[0].indent_left_emu;
+        out[0].level = orig[0].level;
         out[0].line_spacing_pct = orig[0].line_spacing_pct;
         out[0].bullet_info = orig[0].bullet_info.clone();
     }
@@ -469,6 +477,7 @@ fn remap_paragraph(
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
+            level: first.level,
             line_spacing_pct: first.line_spacing_pct,
             src: first.src,
             ..TextSegmentSnap::default()
@@ -493,6 +502,7 @@ fn remap_paragraph(
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
+            level: first.level,
             line_spacing_pct: first.line_spacing_pct,
             src: first.src,
             ..TextSegmentSnap::default()
@@ -538,6 +548,7 @@ fn remap_paragraph(
                 } else {
                     None
                 },
+                level: if i == 0 { orig_seg.level } else { None },
                 line_spacing_pct: if i == 0 {
                     orig_seg.line_spacing_pct
                 } else {
@@ -572,6 +583,7 @@ fn remap_paragraph(
             align: first.align.clone(),
             bullet_info: first.bullet_info.clone(),
             indent_left_emu: first.indent_left_emu,
+            level: first.level,
             line_spacing_pct: first.line_spacing_pct,
             src: first.src,
             ..TextSegmentSnap::default()

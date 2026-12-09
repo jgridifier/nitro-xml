@@ -662,6 +662,12 @@ export function attach(el) {
     return parts.join("\n");
   };
 
+  /** The caret's, or the selection's, `[from, to]` offsets (code points) in its shape's text. */
+  const selRange = () => {
+    const a = anchor && anchor.shapeId === caret.shapeId ? anchor.offset : caret.offset;
+    return [Math.min(a, caret.offset), Math.max(a, caret.offset)];
+  };
+
   const selArg = () => {
     if (!anchor || !caret || anchor.shapeId !== caret.shapeId) return null;
     if (anchor.offset === caret.offset) return null;
@@ -1126,7 +1132,23 @@ export function attach(el) {
         e.stopImmediatePropagation();
         if (editing && caret) {
           const back = tab ? e.shiftKey : e.key === "ArrowLeft";
-          el.shellAction("cmd", back ? "home.outdent" : "home.indent").then(() => el._tick(), (err) => el._fail && el._fail(err));
+          // Like PowerPoint, a plain Tab in the middle of a paragraph types a tab; at the start of a paragraph, or over
+          // a selection that spans paragraphs, it demotes them. Shift+Tab and Alt+Shift+arrows always change level.
+          // The decision waits for the keys already queued (an End just before Tab has not moved the caret yet); the
+          // action itself is issued after the queue call returns, since the queue is not re-entrant.
+          const decide = () => {
+            if (!caret) return null;
+            const [lo, hi] = selRange();
+            const text = [...shapeTextOf(caret.shapeId)];
+            return { lo, hi, change: back || alt || lo === 0 || text[lo - 1] === "\n" || text.slice(lo, hi).includes("\n") };
+          };
+          const pending = el._nxPptxKeys ? el._nxPptxKeys.order(async () => decide()) : Promise.resolve(decide());
+          pending.then((d) => {
+            if (!d) return null;
+            return d.change
+              ? el.shellAction("cmd", back ? "home.outdent" : "home.indent")
+              : el.document.editorKey({ key: d.lo === d.hi ? "text:\t" : "\t", run: d.lo === d.hi }, mac);
+          }).then(() => el._tick(), (err) => el._fail && el._fail(err));
         }
         return;
       }
@@ -1265,6 +1287,11 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
+    // List level acts on the paragraphs the caret or selection touches, and only those: say where they are.
+    if (op === "cmd" && editing && caret && /^home\.(indent|outdent)$/.test(arg)) {
+      const [lo, hi] = selRange();
+      arg = `${arg}@at:${lo}:${hi}`;
+    }
     // Format Painter paints whole shapes: a text selection that is only part of the text would silently restyle it all.
     if (op === "cmd" && editing && arg === "home.format-paste" && !wholeTextSelected()) {
       return {

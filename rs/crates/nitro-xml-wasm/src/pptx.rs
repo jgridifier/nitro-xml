@@ -73,6 +73,9 @@ pub struct PptxState {
     pub(crate) text_edit: bool,
     /// The deck is editable, so selections draw handles and drags commit.
     pub(crate) interactive: bool,
+    /// The deck was opened for editing but the editor has not unlocked yet (it does so after the first paint):
+    /// the first paint already fits up, so a small deck does not jump to its editor size a moment later.
+    pub(crate) editable_open: bool,
     pub(crate) drag: Option<crate::pptx_drag::Drag>,
     /// Geometry of shapes mid-drag; only the selection chrome follows it.
     pub(crate) live: Vec<nitro_xml_pptx::render::SelectionBox>,
@@ -139,6 +142,7 @@ impl PptxState {
             fresh_box: None,
             text_edit: false,
             interactive: false,
+            editable_open: false,
             drag: None,
             live: Vec::new(),
             pending_edits: Vec::new(),
@@ -275,11 +279,15 @@ impl PptxState {
         self.fit_scale()
     }
 
+    fn fits_up(&self) -> bool {
+        self.interactive || self.editable_open
+    }
+
     /// The scale at which the whole slide fits the desk. The editor fits up like PowerPoint; the read-only
     /// viewer keeps the painter's cap at 100% (the parity and visual gates render that path).
     fn fit_scale(&self) -> f64 {
         let (w, h) = self.pres.canvas_size();
-        if self.interactive {
+        if self.fits_up() {
             fit_slide_scale_up_in(w, h, self.viewport_w, self.viewport_h, self.margin())
         } else {
             fit_slide_scale_in(w, h, self.viewport_w, self.viewport_h, self.margin())
@@ -316,7 +324,7 @@ impl PptxState {
         SlidePaintViewport {
             slide_index: self.active,
             // The editor hands the painter its own (uncapped) fit; the viewer leaves 0 for the painter's capped rule.
-            scale: if self.interactive {
+            scale: if self.fits_up() {
                 self.effective_scale()
             } else {
                 self.scale
@@ -519,6 +527,7 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
     let editable = !handle.editor.read_only();
     if let Some(ref mut pptx) = handle.pptx {
         pptx.interactive = editable;
+        pptx.editable_open = handle.shell.hold_repair;
     }
     let selection = if let Some(ref mut pptx) = handle.pptx {
         pptx.process_events(&events, &handle.strings)

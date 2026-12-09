@@ -29,7 +29,20 @@ const HELPERS = () => {
 	const el = () => document.querySelector('nitro-pptx');
 	const btns = () => [...document.querySelectorAll('.pl > button')];
 	window.addEventListener('wheel', (e) => (window.__wheelAt = e.timeStamp), true);
+	// Every distinct painted scale of a 960-wide slide (the small deck), from its first visible frame on.
+	const scales = [];
+	const sample = () => {
+		const s = el()?.shadowRoot?.querySelector('.dom [aria-roledescription=slide]');
+		if (s && s.offsetWidth === 960) {
+			const r = s.getBoundingClientRect();
+			const v = Math.round((r.width / 960) * 1000) / 1000;
+			if (r.width > 0 && getComputedStyle(s).visibility !== 'hidden' && scales[scales.length - 1] !== v) scales.push(v);
+		}
+		requestAnimationFrame(sample);
+	};
+	requestAnimationFrame(sample);
 	window.__k = {
+		scales,
 		n: () => btns().length,
 		current: () => btns().findIndex((b) => b.getAttribute('aria-current') === 'true'),
 		focused: () => btns().findIndex((b) => b === document.activeElement),
@@ -84,7 +97,7 @@ async function open(file) {
 	if (file) {
 		// Both fixtures have more than the demo's five slides: the rail lists the new deck once it has opened.
 		await page.setInputFiles('input[type=file]', file);
-		await page.waitForFunction(() => window.__k.n() > 5 && window.__k.canvas().length > 0, null, WAIT);
+		await page.waitForFunction(() => window.__k.n() > 5 && !!document.querySelector('nitro-pptx').shadowRoot.querySelector('.dom [aria-roledescription=slide] > *'), null, WAIT);
 	}
 	return page;
 }
@@ -102,27 +115,8 @@ try {
 		await page.waitForFunction(() => window.__k.canvas().includes('Why it matters'), null, WAIT);
 		// The title text box of slide 2 is one paragraph with no indent: click into it for a caret.
 		await page.locator('nitro-pptx').getByText('Why it matters', { exact: true }).click();
-		const marL = (z) => /<a:pPr\b[^>]*\bmarL="(\d+)"/.exec(part(z, 'ppt/slides/slide2.xml'))?.[1] ?? '0';
 		const algn = (z) => /<a:pPr\b[^>]*\balgn="(\w+)"/.exec(part(z, 'ppt/slides/slide2.xml'))?.[1] ?? 'none';
 		const size = (z) => Number(/<a:rPr\b[^>]*\bsz="(\d+)"/.exec(part(z, 'ppt/slides/slide2.xml'))?.[1] ?? 0);
-
-		// Catches: Tab in a text box moving focus to the status bar (and the next Enter opening Notes) instead of changing the list level.
-		await pressK(page, 'Tab');
-		const down = await saved(page, (z) => Number(marL(z)), (v) => v > 0, 'Tab demotes');
-		check('tab-level', down > 0, `Tab left marL at ${down}`);
-		check('tab-focus', await page.evaluate(() => !!document.activeElement && (document.activeElement === document.querySelector('nitro-pptx') || document.querySelector('nitro-pptx').contains(document.activeElement))), 'Tab moved focus out of the text box');
-
-		// Catches: Shift+Tab not promoting the paragraph back (or leaving the text box).
-		await pressK(page, 'Shift+Tab');
-		const up = await saved(page, (z) => Number(marL(z)), (v) => v < down, 'Shift+Tab promotes');
-		check('shift-tab-level', up < down, `Shift+Tab left marL at ${up}`);
-
-		// Catches: Alt+Shift+Right / Left (PowerPoint's other demote / promote chord) doing nothing in a text box.
-		await pressK(page, 'Alt+Shift+ArrowRight');
-		const alt = await saved(page, (z) => Number(marL(z)), (v) => v > up, 'Alt+Shift+Right demotes');
-		await pressK(page, 'Alt+Shift+ArrowLeft');
-		await saved(page, (z) => Number(marL(z)), (v) => v < alt, 'Alt+Shift+Left promotes');
-		check('alt-shift-level', alt > up, `Alt+Shift+Right left marL at ${alt}`);
 
 		// Catches: Ctrl+E / Ctrl+L / Ctrl+R / Ctrl+J doing nothing (or the browser's own Reload / Address bar taking them).
 		for (const [combo, want] of [['Control+e', 'ctr'], ['Control+r', 'r'], ['Control+j', 'just'], ['Control+l', 'l']]) {
@@ -146,6 +140,71 @@ try {
 		await pressK(page, 'Control+Shift+,');
 		await saved(page, size, (v) => v < s5, 'Ctrl+Shift+, shrinks');
 		check('font-size-keys', s1 > s0 && s2 > s1 && s3 > s2 && s4 < s3 && s5 < s4, `sizes ${[s0, s1, s2, s3, s4, s5]}`);
+
+		// Three paragraphs, typed: the title, then "Second" and "Third". Each paragraph's list level and text, from the saved XML.
+		await pressK(page, 'End');
+		await pressK(page, 'Enter');
+		await page.keyboard.type('Second');
+		await pressK(page, 'Enter');
+		await page.keyboard.type('Third');
+		const paras = (z) => {
+			const sp = part(z, 'ppt/slides/slide2.xml').split('<p:sp>').find((s) => s.includes('Third')) ?? '';
+			return [...sp.matchAll(/<a:p>(.*?)<\/a:p>/gs)].map((m) => ({
+				lvl: Number(/<a:pPr\b[^>]*\blvl="(\d)"/.exec(m[1])?.[1] ?? 0),
+				marL: /<a:pPr\b[^>]*\bmarL=/.test(m[1]),
+				text: [...m[1].matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((t) => t[1]).join(''),
+			}));
+		};
+		const lvls = (z) => paras(z).map((p) => p.lvl).join('');
+		await saved(page, (z) => paras(z).length, (n) => n === 3, 'three paragraphs typed');
+		const stillInBox = () => page.evaluate(() => document.activeElement === document.querySelector('nitro-pptx') || document.querySelector('nitro-pptx').contains(document.activeElement));
+
+		// Catches: Tab with the caret at the start of paragraph 3 moving focus to the status bar, or changing paragraph 1 (the old
+		// first-paragraph indent) instead of paragraph 3's a:pPr/@lvl.
+		await pressK(page, 'Home');
+		await pressK(page, 'Tab');
+		await saved(page, lvls, (v) => v !== '000', 'Tab demotes');
+		const afterTab = await savedZip(page);
+		check('tab-level', lvls(afterTab) === '001', `Tab at the start of paragraph 3 gave levels ${lvls(afterTab)}`);
+		check('tab-drops-marL', !paras(afterTab)[2].marL, 'a demoted paragraph kept an explicit marL');
+		check('tab-focus', await stillInBox(), 'Tab moved focus out of the text box');
+
+		// Catches: Shift+Tab not promoting the paragraph back, and Shift+Tab at level 0 doing something.
+		await pressK(page, 'Shift+Tab');
+		await saved(page, lvls, (v) => v === '000', 'Shift+Tab promotes');
+		await pressK(page, 'Shift+Tab');
+		await settle(page);
+		check('shift-tab-level', lvls(await savedZip(page)) === '000' && (await stillInBox()), 'Shift+Tab at level 0 changed something or left the box');
+
+		// Catches: Alt+Shift+Right / Left (PowerPoint's other demote / promote chord) doing nothing, or changing the wrong paragraph.
+		await pressK(page, 'Alt+Shift+ArrowRight');
+		await saved(page, lvls, (v) => v === '001', 'Alt+Shift+Right demotes');
+		await pressK(page, 'Alt+Shift+ArrowLeft');
+		const alt = await saved(page, lvls, (v) => v === '000', 'Alt+Shift+Left promotes');
+		check('alt-shift-level', alt === '000', `Alt+Shift+Left left levels ${alt}`);
+
+		// Catches: Tab in the middle of a paragraph demoting it (PowerPoint types a tab character there).
+		await pressK(page, 'End');
+		await pressK(page, 'Tab');
+		await saved(page, (z) => paras(z)[2].text, (t) => t.includes('\t'), 'Tab mid-text types a tab');
+		check('tab-mid-text', lvls(await savedZip(page)) === '000', `Tab mid-paragraph changed levels to ${lvls(await savedZip(page))}`);
+		await pressK(page, 'Backspace');
+		await saved(page, (z) => paras(z)[2].text, (t) => t === 'Third', 'the tab is removed');
+
+		// Catches: the ribbon's Increase List Level hitting paragraph 1 (or all of them) when the caret is in paragraph 2, and a
+		// whole multi-paragraph selection needing more than one Ctrl+Z to undo.
+		await pressK(page, 'ArrowUp');
+		await pressK(page, 'Home');
+		await page.getByRole('button', { name: 'Increase List Level', exact: true }).click();
+		await saved(page, lvls, (v) => v !== '000', 'ribbon Increase List Level');
+		check('ribbon-level', lvls(await savedZip(page)) === '010', `ribbon Increase List Level gave ${lvls(await savedZip(page))}`);
+		await pressK(page, 'Control+a');
+		await pressK(page, 'Tab');
+		await saved(page, lvls, (v) => v === '121', 'Tab over a three-paragraph selection');
+		check('tab-selection', lvls(await savedZip(page)) === '121', `Tab over three paragraphs gave ${lvls(await savedZip(page))}`);
+		await pressK(page, 'Control+z');
+		await saved(page, lvls, (v) => v === '010', 'one Ctrl+Z undoes the whole selection change');
+		check('tab-selection-undo', lvls(await savedZip(page)) === '010', `Ctrl+Z gave ${lvls(await savedZip(page))}`);
 
 		// Catches: the ribbon tooltips advertising a different shortcut from the one that works.
 		const tips = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll('button[title]')].map((b) => [b.getAttribute('aria-label') || b.textContent, b.title])));
@@ -338,11 +397,16 @@ try {
 		// The editor unlocks just after the first paint (which is the viewer's, capped at 100%) and refits.
 		await page.waitForFunction(() => window.__k.fit().scale > 1.05, null, { timeout: 5000, polling: 'raf' }).catch(() => {});
 		const f = await page.evaluate(() => window.__k.fit());
-		check('fit-up', f.scale > 1.05 && (f.gapX < 30 || f.gapY < 30), `Fit scale ${f.scale.toFixed(2)}, gaps ${f.gapX.toFixed(0)}/${f.gapY.toFixed(0)}`);
+		// Catches: the first painted frame using the viewer's capped scale and then jumping to the editor's fit-up scale: the painted
+		// scale, sampled every frame from the first visible one of the new deck, must be a single value.
+		await settle(page);
+		const seen = await page.evaluate(() => window.__k.scales);
+		check('fit-no-jump', seen.length === 1 && seen[0] > 1.05, `painted scales from the first visible frame: ${JSON.stringify(seen)}`);
+		check('fit-up',f.scale > 1.05 && (f.gapX < 30 || f.gapY < 30), `Fit scale ${f.scale.toFixed(2)}, gaps ${f.gapX.toFixed(0)}/${f.gapY.toFixed(0)}`);
 		await page.context().close();
 	}
 } catch (e) {
-	failures.push(`aborted: ${String(e.message || e).split('\n')[0]}`);
+	failures.push(`aborted: ${String(e.message || e).split('\n')[0]} at ${String(e.stack || '').split('\n').find((l) => l.includes('pptx-everyday-keys.mjs')) ?? '?'}`);
 } finally {
 	await browser.close();
 	server.close();

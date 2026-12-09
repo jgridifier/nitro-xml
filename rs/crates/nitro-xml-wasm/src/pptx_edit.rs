@@ -313,6 +313,12 @@ impl PptxState {
             Some(base) => (base, true),
             None => (id, false),
         };
+        // `home.indent@at:<from>:<to>`: the text being edited has its caret or selection at those code-point
+        // offsets of the shape's flat text, so only the paragraphs they touch change level.
+        let (id, at) = match id.split_once("@at:") {
+            Some((base, at)) => (base, Some(at)),
+            None => (id, None),
+        };
         // The font boxes carry their choice in the id: `home.font-name=<typeface>`, `home.font-size=<points>`.
         // Anything unparseable still goes to the engine as the argument, so it is refused there, not guessed at.
         let font_args = if let Some(face) = id.strip_prefix("home.font-name=") {
@@ -344,6 +350,10 @@ impl PptxState {
             return self.paste_format();
         }
         self.ensure_shape_if_needed(id);
+        let font_args = match at {
+            Some(at) => self.paragraph_range_args(id, at)?,
+            None => font_args,
+        };
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
         }
@@ -359,6 +369,40 @@ impl PptxState {
         self.pull_editor_selection();
         self.note_fresh_box(id);
         Ok(OfficeEffect::Applied)
+    }
+
+    /// The paragraph range for `home.indent@at:<from>:<to>` (offsets into the selected shape's flat text, paragraphs
+    /// joined by `\n`). A malformed or out-of-range pair is refused.
+    fn paragraph_range_args(&self, id: &str, at: &str) -> Result<Value, String> {
+        if !matches!(id, "home.indent" | "home.outdent") {
+            return Err(format!("{id} does not take a text range"));
+        }
+        let bad = || format!("{id}@at:{at}: expected `<from>:<to>` offsets into the shape's text");
+        let (from, to) = at.split_once(':').ok_or_else(bad)?;
+        let from: usize = from.parse().map_err(|_| bad())?;
+        let to: usize = to.parse().map_err(|_| bad())?;
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        let element_id = edit
+            .selection
+            .primary_id()
+            .ok_or_else(|| format!("{id} needs a selected shape"))?;
+        let el = edit
+            .session
+            .host
+            .slide(edit.selection.slide_index)?
+            .elements
+            .iter()
+            .find(|e| e.id == element_id)
+            .ok_or_else(|| format!("{id}: shape {element_id} is not on the slide"))?;
+        let flat: Vec<char> = shape_plain(el).chars().collect();
+        if from > to || to > flat.len() {
+            return Err(format!(
+                "{id}@at:{at}: the shape's text has {} code points",
+                flat.len()
+            ));
+        }
+        let para = |offset: usize| flat[..offset].iter().filter(|c| **c == '\n').count();
+        Ok(serde_json::json!({ "fromParagraph": para(from), "toParagraph": para(to) }))
     }
 
     /// Format Painter: remember the selected shape's formatting (`text_mode`: its first run only).
@@ -1050,7 +1094,7 @@ impl PptxState {
         // after the last of them.
         let run = key
             .strip_prefix("text:")
-            .filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()));
+            .filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control() || c == '\t'));
         if ctrl || meta || alt || (!is_text_key(key) && !is_enter && run.is_none()) {
             return Ok(false);
         }

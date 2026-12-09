@@ -244,6 +244,8 @@ impl PptxState {
     /// `paragraphs` is `[[runLen, ...], ...]` (code-point length per run per paragraph).
     pub fn host_shape(&mut self, id: &str) -> Value {
         let active = self.active;
+        // The edit session's runs are the live text; the painted deck's drop trailing empty paragraphs (#1254).
+        let live = self.live_run_lens(id);
         let Ok(slide) = self.pres.slide(active) else {
             return json!({});
         };
@@ -254,7 +256,7 @@ impl PptxState {
             "shapeId": el.id,
             "shapeName": el.name,
             "shapeText": copy_text(slide, &[id.to_owned()]),
-            "paragraphs": shape_paragraph_run_lens(slide, id),
+            "paragraphs": live.unwrap_or_else(|| shape_paragraph_run_lens(slide, id)),
         })
     }
 

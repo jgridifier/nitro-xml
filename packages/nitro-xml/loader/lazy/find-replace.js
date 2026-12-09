@@ -182,11 +182,21 @@ export function attach(el) {
   const after = (a, b) => (a[0] - b[0] || a[1] - b[1] || a[2] - b[2]) > 0;
   const pptxGoto = async (h) => {
     if ((await slideNow()) !== h.slide) await inner("sheet", String(h.slide));
+    if (h.notes) {
+      // A match in the speaker notes: show the slide's notes pane with the match selected (Find searches notes too).
+      if (!el._nxNotesPane) throw new Error("Selecting found notes text needs the notes pane, which is not attached.");
+      return el._nxNotesPane.reveal(h.start, h.end);
+    }
     await inner("select", h.shape);
     if (!el._nxPptxSelectRange) throw new Error("Selecting found text needs the text editor, which is not attached.");
     await el._nxPptxSelectRange(h.shape, h.start, h.end);
   };
+  /** Notes typed a moment ago are still in the pane's send window: the engine has to hold them before it searches or replaces. */
+  const flushNotes = async () => {
+    if (el._nxNotesPane) await el._nxNotesPane.flush();
+  };
   const pptxStep = async (dir, from) => {
+    await flushNotes();
     const r = await ask("fr-pptx-find", pptxSpec());
     if (!r.total) {
       cur = null;
@@ -202,7 +212,9 @@ export function attach(el) {
   const pptxReplaceOne = async () => {
     if (!cur) return pptxStep(1);
     const done = cur;
+    await flushNotes();
     const r = await run("fr-pptx-replace", { ...pptxSpec(), replacement: o.replace, target: { slide: done.slide, shape: done.shape, start: done.start } });
+    if (done.notes && el._nxNotesPane) await el._nxNotesPane.refresh();
     if (!r.replacements) return pptxStep(1);
     // Continue after the text just written, so a replacement that contains the query is not found again.
     const next = [done.slide, done.element, done.start + Math.max(cpLen(o.replace), 1) - 1];
@@ -210,7 +222,9 @@ export function attach(el) {
     status(`Replaced ${plural(r.replacements, "occurrence")}. ${q(".nx-fr-status").textContent}`, r.replacements);
   };
   const pptxReplaceAll = async () => {
+    await flushNotes();
     const r = await run("fr-pptx-replace", { ...pptxSpec(), replacement: o.replace, target: null });
+    if (el._nxNotesPane) await el._nxNotesPane.refresh();
     cur = null;
     if (!r.replacements) return status("We couldn't find anything to replace.", 0);
     status(`All done. We made ${plural(r.replacements, "replacement")}.`, r.replacements);
@@ -291,15 +305,23 @@ export function attach(el) {
     for (const t of panel.querySelectorAll("[data-tab]")) t.setAttribute("aria-selected", String(t.dataset.tab === mode));
   }
 
-  function open(mode) {
+  /** `query`: a search the host typed elsewhere (the header search box); it becomes the one query, with the caret after it. */
+  function open(mode, query) {
     build();
     show(mode);
     panel.hidden = false;
     const f = q("[data-k=find]");
+    if (typeof query === "string") {
+      f.value = o.find = query;
+      cur = null;
+    }
     f.focus();
-    f.select();
+    if (typeof query === "string") f.setSelectionRange(query.length, query.length);
+    else f.select();
     // A ribbon click hands focus back to the document right after the command ran: take it again if it was stolen.
-    requestAnimationFrame(() => f.focus());
+    requestAnimationFrame(() => {
+      if (!panel.contains(sr.activeElement)) f.focus();
+    });
     el.dispatchEvent(new CustomEvent("nx-find-dialog"));
   }
 
@@ -339,18 +361,23 @@ export function attach(el) {
     true,
   );
 
-  // The ribbon's Find button (`find-open` with `dialog`) opens this dialog, not the Rust find bar. The ribbon's search
-  // box keeps using the bar (a plain `find-open`): typing there must not pull the dialog up.
+  // The ribbon's Find button (`find-open` with `dialog`) opens this dialog, not the Rust find bar. In a presentation every
+  // way into Find is this dialog (one find UI, one query); the workbook's ribbon search box still uses the bar.
   el.shellAction = async (op, arg = "") => {
     if (op === "find-close" && panel && !panel.hidden) {
       close();
       return inner("ui");
     }
-    if (op === "find-open" && arg === "dialog") {
+    if (op === "find-open" && (arg === "dialog" || fmt === "pptx")) {
       open("find");
       return inner("ui");
     }
     return inner(op, arg);
   };
   el._nxFrOpen = open;
+  /** The header search box: open Find with what was typed and go to the first match after the selection. */
+  el._nxFrSearch = (query) => {
+    open("find", query);
+    return queue(ACTIONS.findNext);
+  };
 }

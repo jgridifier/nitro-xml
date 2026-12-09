@@ -39,6 +39,7 @@ mod pptx;
 mod pptx_drag;
 mod pptx_edit;
 mod pptx_incr;
+mod pptx_live_runs;
 mod save;
 mod shell;
 mod spell_ops;

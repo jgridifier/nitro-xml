@@ -22,11 +22,14 @@ const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/jav
 const TIMEOUT = 60_000;
 const HOME_GROUPS = ['Clipboard', 'Font', 'Alignment', 'Number', 'Styles', 'Cells', 'Editing'];
 const TABS = ['Home', 'Insert', 'Data', 'View'];
-/** The two laptop sizes the fit must hold at, then a narrower window that forces Editing into a popup. */
+/** The laptop sizes the fit must hold at (no group folds), then a window under 900 wide where every group is a dropdown chip. */
 const SIZES = [
 	{ width: 1440, height: 900, fits: true },
 	{ width: 1366, height: 768, fits: true },
-	{ width: 1100, height: 800, fits: false },
+	// Catches: groups folding into dropdown chips at 1280 wide (Excel still shows every Home group there), which hid the
+	// Cells, Sheets and Editing buttons that the 1280x800 editing tests click. Labels drop to icons first (fit.js level 2).
+	{ width: 1280, height: 800, fits: true },
+	{ width: 880, height: 800, fits: false },
 ];
 
 rmSync(SITE, { recursive: true, force: true });
@@ -78,10 +81,10 @@ const pickTab = async (page, name) => {
 	await page.click(`.ox [role=tab][data-t="${name}"]`);
 	await page.waitForSelector(`.ox [role=tab][data-t="${name}"][aria-selected="true"]`, { timeout: TIMEOUT });
 };
-/** Opens a group's popup when it is folded into a chip; a group still laid out in full has nothing to open. */
+/** Opens a group's popup when it is folded into a chip (by the fit, or by the narrow-frame rule); a group laid out on the ribbon has nothing to open. */
 const openGroup = async (page, name) => {
 	const group = page.locator(`.ox .rbn .rg[aria-label="${name}"]`);
-	if ((await group.getAttribute('data-lvl')) !== '2') return false;
+	if (!(await group.locator('.rgc').isVisible())) return false;
 	await group.locator('.rgc').click();
 	await page.waitForSelector(`.ox .rbn .rg[aria-label="${name}"][data-open]`, { timeout: TIMEOUT });
 	return true;
@@ -110,7 +113,12 @@ try {
 			}
 			check(g.width > 0 && g.left >= 0 && g.right <= Math.min(m.vw, m.right) + 0.5, `${tag}: Home group ${n} is outside the viewport (left ${g.left}, right ${g.right}, viewport ${m.vw})`);
 		}
-		if (!size.fits) check(m.groups.Editing?.level === '2', `${tag}: Editing did not fold into a dropdown at this width (level ${m.groups.Editing?.level})`);
+		if (size.fits) {
+			for (const n of HOME_GROUPS) check(m.groups[n]?.level !== '3', `${tag}: Home group ${n} folded into a dropdown (it should stay on the ribbon at this width)`);
+			// Icon-only buttons keep their name and tooltip.
+			const bare = await page.evaluate(() => [...document.querySelectorAll('.ox .rbn .rg:not([data-lvl="3"]) .rb')].filter((b) => !b.getAttribute('aria-label') || !b.title).map((b) => b.dataset.testid));
+			check(!bare.length, `${tag}: ribbon buttons without an accessible name or tooltip: ${bare.join(', ')}`);
+		}
 
 		if (process.env.RIBBON_FIT_SHOTS) {
 			mkdirSync(process.env.RIBBON_FIT_SHOTS, { recursive: true });
@@ -134,9 +142,9 @@ try {
 		await page.click('.ox .dm [data-testid="ribbon-command-data.filter"]');
 		await page.waitForFunction(() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-root')?.dataset.af === '1', undefined, { timeout: TIMEOUT });
 
-		// 3. Same ribbon height on every tab: the grid's top does not move when a tab is picked.
+		// 3. Same ribbon height on every tab: the grid's top does not move when a tab is picked (a folded, wrapping narrow ribbon sizes to its rows).
 		const home = await gridTop(page);
-		for (const name of TABS) {
+		for (const name of size.fits ? TABS : []) {
 			await pickTab(page, name);
 			const top = await gridTop(page);
 			check(top === home, `${tag}: grid top is ${top} on ${name} but ${home} on Home (the ribbon changed height)`);

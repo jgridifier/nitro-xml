@@ -170,7 +170,17 @@ const shot = async (page, name) => {
 	await page.screenshot({ path: join(SHOTS, name) });
 	return true;
 };
-const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).first();
+/** A ribbon button by accessible name. When its group is folded into a dropdown chip (narrow window) the click opens the chip first, as a person would. */
+const ribbon = (page, name) => {
+	const target = page.getByRole('button', { name, exact: true }).first();
+	const chip = page.locator('.ox .rbn .rg').filter({ has: page.getByRole('button', { name, exact: true, includeHidden: true }) }).locator('.rgc');
+	return {
+		click: async () => {
+			if (!(await target.isVisible()) && (await chip.first().isVisible())) await chip.first().click();
+			await target.click();
+		},
+	};
+};
 
 const CHECKS = [
 	{

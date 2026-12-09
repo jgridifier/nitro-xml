@@ -231,8 +231,22 @@ impl EditorSession {
         &mut self.cell
     }
 
+    /// Formula cells whose shown value is a leftover, for the grid's corner mark. The host's stale set
+    /// also says which formulas a save must flag for recalculation on open (#68); that set is kept
+    /// whether or not the engine has since calculated them. A formula the engine has calculated
+    /// (typed, edited, or reading an edited cell) shows its current value, so the mark is only for
+    /// values nothing has recalculated: calculation off or manual, or an edit still waiting on the
+    /// engine build (#1192).
     pub fn stale_cells(&self, sheet: u32) -> Vec<(u32, u32)> {
-        self.session.host.stale_cells(sheet)
+        let current = self
+            .calculator
+            .as_ref()
+            .is_some_and(|calc| calc.lock().expect("calculator lock").values_current());
+        if current {
+            Vec::new()
+        } else {
+            self.session.host.stale_cells(sheet)
+        }
     }
 
     pub fn input_text(&self, sheet: u32, row: u32, col: u32) -> String {
@@ -1145,7 +1159,15 @@ mod tests {
             .begin_edit(&target, Some("99".into()))
             .expect("begin");
         assert!(session.commit_edit().expect("commit"));
-        let stale = session.stale_cells(0);
+        // Catches: the grid flagging a formula the engine just calculated (#1192): a typed or dependent
+        // formula shows its current value, so the grid marks nothing, while the host keeps the set
+        // that tells a save to flag the workbook for recalculation on open.
+        assert!(
+            session.stale_cells(0).is_empty(),
+            "calculated formulas must not be flagged: {:?}",
+            session.stale_cells(0)
+        );
+        let stale = session.host().stale_cells(0);
         assert!(
             stale.contains(&(0, 2)),
             "C1 should be stale after editing A1, got {stale:?}"

@@ -231,6 +231,30 @@ const CHECKS = [
 			return null;
 		},
 	},
+	{
+		id: 'xlsx.typed-formula-carries-no-stale-mark',
+		// Catches: a formula just typed (and one reading an edited cell) showing the orange "Stale formula" corner until the
+		// file is saved and reopened, though the engine has calculated it: the mark is for values nothing recalculated.
+		fn: async (page) => {
+			const marks = () => page.evaluate(() => document.querySelector('nitro-xlsx').shadowRoot.querySelectorAll('.xg-stale-mark').length);
+			await press(page, await cellPoint(page, 5, 11));
+			await step('F12 is selected', waitBox(page, 'F12'));
+			await page.keyboard.type('=1+1');
+			await page.keyboard.press('Enter');
+			await step('the formula is calculated', waitCell(page, 'F12', '2'));
+			await press(page, await cellPoint(page, 5, 12));
+			await page.keyboard.type('=B2*2');
+			await page.keyboard.press('Enter');
+			await step('a formula reading a number is calculated', waitCell(page, 'F13', '40'));
+			await press(page, await cellPoint(page, 1, 1));
+			await page.keyboard.type('50');
+			await page.keyboard.press('Enter');
+			await step('editing B2 recalculates its reader', waitCell(page, 'F13', '100'));
+			const n = await marks();
+			if (n !== 0) return `${n} cells carry a stale mark after typed and dependent formulas were calculated`;
+			return null;
+		},
+	},
 ];
 
 export async function runXlsxEverydayClicksChecks(browserNames) {

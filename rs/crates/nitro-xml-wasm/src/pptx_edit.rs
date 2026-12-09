@@ -3136,6 +3136,57 @@ mod tests {
         );
     }
 
+    #[test]
+    fn catches_enter_in_a_table_cell_replacing_the_cell_text_with_nothing() {
+        // Catches: Enter in a table cell writing the (unused, empty) text of the shape Enter path, so the cell is
+        // emptied instead of split into two paragraphs at the caret, and typing then lands in the wrong place.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let cell = cell_id(&table, 1, 0);
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Alpha")
+        );
+        state.set_text_caret(&cell, 2);
+        type_str(&mut state, &["Enter"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Al\npha"),
+            "Enter did not split the cell at the caret"
+        );
+        assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(3));
+        type_str(&mut state, &["x"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Al\nxpha"),
+            "typing after Enter did not go into the second paragraph"
+        );
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Alpha"),
+            "one Undo did not restore the cell text"
+        );
+    }
+
     /// poi-60810 slide 1: shape 1 is the body, with level-1 paragraphs (`<a:pPr lvl="1"/>`) and `buNone` ones.
     fn bullets_state() -> (PptxState, Vec<u8>, &'static str) {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

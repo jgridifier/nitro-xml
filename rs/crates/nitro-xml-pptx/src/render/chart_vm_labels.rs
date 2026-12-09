@@ -338,31 +338,36 @@ impl<'a> DataLabels<'a> {
         }
     }
 
-    /// A clustered column's label (`buildBars`): `rect` is the bar `(x, y, w, h)`.
+    /// A column's label (`buildBars`, `pushStackedBarLabels`): `rect` is the bar or segment
+    /// `(x, y, w, h)`; `default` is the position when no level authors one (none for a clustered
+    /// column, `ctr` for a stacked segment).
     pub(super) fn column_label(
         &self,
         si: usize,
         pi: usize,
         value: f64,
         rect: (f64, f64, f64, f64),
+        default: Option<&'static str>,
         out: &mut Vec<Placed>,
     ) {
         let Some((text, color)) = self.text(si, pi, value) else {
             return;
         };
-        let a = bar_anchor(self.position(si, pi, None), rect, value, true);
+        let a = bar_anchor(self.position(si, pi, default), rect, value, true);
         let a = self.dragged(si, pi, a);
         out.push(self.place(si, pi, text, color, a));
     }
 
-    /// A clustered horizontal bar's label (`buildHorizontalBarViewModel`): upstream prints the
-    /// value in the series number format here, whatever the label flags say.
+    /// A horizontal bar's label (`buildHorizontalBarViewModel`): upstream prints the value in the
+    /// series number format here, whatever the label flags say. `default` is the position when no
+    /// level authors one (none for a clustered bar, `ctr` for a stacked segment).
     pub(super) fn bar_label(
         &self,
         si: usize,
         pi: usize,
         value: f64,
         rect: (f64, f64, f64, f64),
+        default: Option<&'static str>,
         out: &mut Vec<Placed>,
     ) {
         let s = &self.series[si];
@@ -370,9 +375,39 @@ impl<'a> DataLabels<'a> {
             Some((text, _)) => text,
             None => fmt_axis(value),
         };
-        let a = bar_anchor(self.position(si, pi, None), rect, value, false);
+        let a = bar_anchor(self.position(si, pi, default), rect, value, false);
         let a = self.dragged(si, pi, a);
         out.push(self.place(si, pi, text, None, a));
+    }
+
+    /// A percentStacked segment's label (`buildPercentStackedBars`, `buildHorizontalBarViewModel`):
+    /// the rounded share in white bold, centred on the segment whatever the flags, position and
+    /// text say; only the `txPr` cascade restyles it. `at` is the label's anchor; `central` is the
+    /// horizontal bar's `dominant-baseline`, a column's label is nudged down by the caller instead.
+    pub(super) fn percent_label(
+        &self,
+        si: usize,
+        pi: usize,
+        share: f64,
+        at: (f64, f64),
+        central: bool,
+        out: &mut Vec<Placed>,
+    ) {
+        let font = self.font(si, pi);
+        // `Math.round`: halves go up; `as i64` also turns -0 into 0.
+        let text = format!("{}%", (share + 0.5).floor() as i64);
+        out.push(Placed {
+            x: at.0,
+            y: at.1,
+            text,
+            size: font.size_pt.map_or(DEFAULT_LABEL_PX, |p| p * PX_PER_PT),
+            fill: font.color.clone().unwrap_or_else(|| "#ffffff".to_string()),
+            anchor: "middle",
+            central,
+            bold: font.bold.or(Some(true)),
+            italic: font.italic,
+            family: family_css(&font.family),
+        });
     }
 
     /// A line marker's label (`buildLineArea`): `point` is the marker; `value` the point's own

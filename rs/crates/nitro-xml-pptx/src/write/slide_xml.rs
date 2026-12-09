@@ -1158,7 +1158,7 @@ fn insert_before_line(sp_pr: &mut Element, node: Element) {
     }
 }
 
-fn is_a(el: &Element, local: &str) -> bool {
+pub(super) fn is_a(el: &Element, local: &str) -> bool {
     el.ns.as_deref() == Some(ns::A) && el.local == local
 }
 
@@ -1166,7 +1166,7 @@ fn is_content_run(el: &Element) -> bool {
     is_a(el, "r") || is_a(el, "fld") || is_a(el, "br")
 }
 
-fn run_text(run: &Element) -> String {
+pub(super) fn run_text(run: &Element) -> String {
     let Some(t) = child_ref(run, "t", ns::A) else {
         return String::new();
     };
@@ -1903,12 +1903,17 @@ fn apply_table(shape: &mut Element, el: &EditableElement) {
         Node::Element(pr) => Some(pr.clone()),
         Node::Text(_) => None,
     });
+    let opened_rows = super::table_cells::source_rows(tbl);
     tbl.children.clear();
     tbl.children
         .push(Node::Element(kept_pr.unwrap_or_else(default_tbl_pr)));
     tbl.children.push(Node::Element(table_grid(el, model)));
     for row in &model.rows {
-        tbl.children.push(Node::Element(table_row(row)));
+        tbl.children
+            .push(Node::Element(super::table_cells::table_row(
+                row,
+                &opened_rows,
+            )));
     }
 }
 
@@ -1961,58 +1966,6 @@ fn column_emus(el: &EditableElement, model: &crate::edit::table::TableModel) -> 
             }
         })
         .collect()
-}
-
-fn table_row(row: &crate::edit::table::TableRowModel) -> Element {
-    let px = row.height.filter(|h| *h > 0.0).unwrap_or(40.0);
-    let h = (px * EMU_PER_PIXEL as f64).round() as i64;
-    let mut tr = elem(ns::A, "tr");
-    set_attr(&mut tr, "h", &h.max(1).to_string());
-    for cell in &row.cells {
-        tr.children.push(Node::Element(table_cell(cell)));
-    }
-    tr
-}
-
-fn table_cell(cell: &crate::edit::table::TableCellModel) -> Element {
-    let mut tc = elem(ns::A, "tc");
-    if cell.grid_span > 1 {
-        set_attr(&mut tc, "gridSpan", &cell.grid_span.to_string());
-    }
-    if cell.row_span > 1 {
-        set_attr(&mut tc, "rowSpan", &cell.row_span.to_string());
-    }
-    if cell.h_merge {
-        set_attr(&mut tc, "hMerge", "1");
-    }
-    if cell.v_merge {
-        set_attr(&mut tc, "vMerge", "1");
-    }
-    let mut body = elem(ns::A, "txBody");
-    body.children.push(Node::Element(elem(ns::A, "bodyPr")));
-    body.children.push(Node::Element(elem(ns::A, "lstStyle")));
-    // One `a:p` per line of the cell's text (a pasted line break is a paragraph).
-    for line in cell.text.split('\n') {
-        let mut p = elem(ns::A, "p");
-        if line.is_empty() {
-            let mut end = elem(ns::A, "endParaRPr");
-            set_attr(&mut end, "lang", "en-US");
-            p.children.push(Node::Element(end));
-        } else {
-            let mut rpr = elem(ns::A, "rPr");
-            set_attr(&mut rpr, "lang", "en-US");
-            let mut t = elem(ns::A, "t");
-            set_text(&mut t, line);
-            let mut r = elem(ns::A, "r");
-            r.children.push(Node::Element(rpr));
-            r.children.push(Node::Element(t));
-            p.children.push(Node::Element(r));
-        }
-        body.children.push(Node::Element(p));
-    }
-    tc.children.push(Node::Element(body));
-    tc.children.push(Node::Element(elem(ns::A, "tcPr")));
-    tc
 }
 
 #[derive(Clone, Copy)]
@@ -2324,7 +2277,7 @@ fn grp_cnv_mut(sp_tree: &mut Element) -> Option<&mut Element> {
     child_mut(nv, "cNvPr", ns::P)
 }
 
-fn elem(uri: &str, local: &str) -> Element {
+pub(super) fn elem(uri: &str, local: &str) -> Element {
     Element {
         ns: Some(uri.into()),
         local: local.to_owned(),
@@ -2340,7 +2293,7 @@ fn child_index(el: &Element, local: &str, uri: &str) -> Option<usize> {
     })
 }
 
-fn child_ref<'a>(el: &'a Element, local: &str, uri: &str) -> Option<&'a Element> {
+pub(super) fn child_ref<'a>(el: &'a Element, local: &str, uri: &str) -> Option<&'a Element> {
     let i = child_index(el, local, uri)?;
     match &el.children[i] {
         Node::Element(e) => Some(e),
@@ -2348,7 +2301,11 @@ fn child_ref<'a>(el: &'a Element, local: &str, uri: &str) -> Option<&'a Element>
     }
 }
 
-fn child_mut<'a>(el: &'a mut Element, local: &str, uri: &str) -> Option<&'a mut Element> {
+pub(super) fn child_mut<'a>(
+    el: &'a mut Element,
+    local: &str,
+    uri: &str,
+) -> Option<&'a mut Element> {
     let i = child_index(el, local, uri)?;
     match &mut el.children[i] {
         Node::Element(e) => Some(e),
@@ -2388,18 +2345,18 @@ fn remove_children(el: &mut Element, uri: &str, locals: &[&str]) {
     });
 }
 
-fn attr<'a>(el: &'a Element, local: &str) -> Option<&'a str> {
+pub(super) fn attr<'a>(el: &'a Element, local: &str) -> Option<&'a str> {
     el.attrs
         .iter()
         .find(|a| a.ns.is_none() && a.local == local)
         .map(|a| a.value.as_str())
 }
 
-fn remove_attr(el: &mut Element, local: &str) {
+pub(super) fn remove_attr(el: &mut Element, local: &str) {
     el.attrs.retain(|a| !(a.ns.is_none() && a.local == local));
 }
 
-fn set_attr(el: &mut Element, local: &str, value: &str) {
+pub(super) fn set_attr(el: &mut Element, local: &str, value: &str) {
     if let Some(a) = el
         .attrs
         .iter_mut()
@@ -2415,7 +2372,7 @@ fn set_attr(el: &mut Element, local: &str, value: &str) {
     });
 }
 
-fn set_text(el: &mut Element, text: &str) {
+pub(super) fn set_text(el: &mut Element, text: &str) {
     el.children.retain(|n| !matches!(n, Node::Text(_)));
     if !text.is_empty() {
         el.children.push(Node::Text(text.to_owned()));

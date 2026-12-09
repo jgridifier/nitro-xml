@@ -29,9 +29,10 @@ export async function boot(opts) {
     import(LOADER + "index.js"),
     import(LOADER + "lazy/ribbon/index.js"),
   ]);
-  // Demos default to the Nitro Quiet skin; `?theme=office|quiet|dark` switches it (docs/theme.md).
+  // The PowerPoint demo defaults to the Office look; xlsx and docx keep Nitro Quiet. `?theme=office|quiet|dark`
+  // switches either (docs/theme.md).
   const asked = new URLSearchParams(location.search).get("theme");
-  const theme = ["office", "quiet", "dark"].includes(asked) ? asked : "quiet";
+  const theme = ["office", "quiet", "dark"].includes(asked) ? asked : format === "pptx" ? "office" : "quiet";
   document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
   await loader.initCore({ fontSource: false });
   loader[DEFINE[format]]();
@@ -158,7 +159,7 @@ export async function boot(opts) {
       edit: EDITABLE[format] && !VIEWER_ONLY && mode !== "view",
       links: [
         ["./index.html", "All demos"],
-        [`?theme=${theme === "quiet" ? "office" : "quiet"}`, theme === "quiet" ? "Office look" : "Quiet look"],
+        [`?theme=${theme === "office" ? "quiet" : "office"}`, theme === "office" ? "Quiet look" : "Office look"],
         ["#diagnostics", "Diagnostics"],
         ["https://github.com/jgridifier/nitro-xml", "GitHub"],
       ],

@@ -21,6 +21,8 @@ const STYLE =
   ".nxph-r{position:absolute;background:var(--nx-canvas-text-sel,rgba(15,108,189,.3))}" +
   // Selection overlay (chrome over the slide): round handles whose grab area is
   // wider than the dot (--px is one screen pixel in slide pixels, set by the painter); circular-arrow rotate grip.
+  // The outline's optional halo (office: white) sits outside the 1 px line, so a grey line stays visible on any slide fill.
+  ".pptx-sel{outline:var(--px,1px) solid var(--nx-canvas-halo,transparent)}" +
   ".pptx-handle::after{content:'';position:absolute;border-radius:50%;inset:calc(var(--px,1px)*-5)}" +
   ".pptx-handle[data-handle=rot]::after{inset:calc(var(--px,1px)*-1)}" +
   ".pptx-handle[data-handle=rot]::before{content:'';position:absolute;inset:calc(var(--px,1px)*1.5);background:color-mix(in srgb,var(--nx-canvas-handle-border,#8a8a8a) 50%,#000);" +

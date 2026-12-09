@@ -11,7 +11,7 @@
 .xg-scroller{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-x pan-y}
 .xg-space{position:relative}
 .xg-view{position:sticky;left:0;top:0;overflow:hidden;cursor:cell;touch-action:pan-x pan-y}
-.xg-q,.xg-hbox{position:absolute;overflow:hidden}
+.xg-q,.xg-hbox{position:absolute;overflow:hidden;overflow:clip}
 .xg-plane{position:absolute;left:0;top:0;will-change:transform}
 .xg-cells,.xg-lines,.xg-overlay,.xg-drawings{position:absolute;left:0;top:0}
 .xg-gl{position:absolute;background:var(--xg-grid-line,#e1e1e1)}

@@ -25,7 +25,7 @@ this demo (or the WASM payload).
 
 ## Theme
 
-Demos default to the `quiet` theme; append `?theme=office` (or `dark`) to any demo URL, or use the *Office look* link in the title bar. Hosts pass a custom theme as `theme: { accent: "#0b6e4f" }`; see `docs/theme.md`.
+The Excel and Word demos default to the `quiet` theme and the PowerPoint demo to `office`; append `?theme=office|quiet|dark` to any demo URL, or use the *Office look* / *Quiet look* link in the demo strip above the title bar. Hosts pass a custom theme as `theme: { accent: "#0b6e4f" }`; see `docs/theme.md`.
 
 ## Editing
 

@@ -1041,8 +1041,9 @@ pub fn ribbon_state_html(chrome: &EditorChrome) -> String {
         format!(" data-ptheme=\"{}\"", esc(&chrome.picker_theme))
     };
     format!(
-        "<i class=\"nx-cs\" hidden data-cs=\"{}\"{theme}></i>",
-        esc(&list.join(" "))
+        "<i class=\"nx-cs\" hidden data-cs=\"{}\" data-nf=\"{}\"{theme}></i>",
+        esc(&list.join(" ")),
+        esc(chrome.number_format())
     )
 }
 

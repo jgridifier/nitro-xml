@@ -421,6 +421,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       else if (it.v) on = it.v === view;
       else if (it.fit) on = !!pz && pz.isFit();
       b.disabled = dis;
+      // The Number format box names the active cell's format category (Excel's box); it keeps its own name until the engine reports one.
+      if (it.nf) {
+        const face = b.querySelector("span");
+        const shown = ch()?.querySelector(".nx-cs")?.dataset.nf || it.l;
+        if (face && face.textContent !== shown) face.textContent = shown;
+      }
       if (it.p) b.setAttribute("aria-pressed", String(on));
       if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
@@ -660,6 +666,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       act("sheet", t.dataset.g);
       // Rail buttons take focus on click (pointerdown is cancelled to keep the editor focused), so arrows work next.
       if (view !== "sorter" && t.closest(".pane")) t.focus({ preventScroll: true });
+      // A sheet tab press leaves focus on <body> like any ribbon button: give it back so Ctrl+S, typing and arrows reach the sheet.
+      else if (t.closest(".sheets")) back(e);
       return;
     }
     if (t.dataset.sc) {

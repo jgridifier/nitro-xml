@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/ui/src/pptx/render/chart-data-label-text.ts,
-// chart-data-label-anchor.ts, chart-label-lines.ts, chart-manual-layout.ts (`applyLabelManualLayout`)
-// and the label paths of chart-cartesian-bars.ts, chart-horizontal-bars.ts and
+// chart-data-label-anchor.ts, chart-label-lines.ts, chart-manual-layout.ts (`applyLabelManualLayout`),
+// chart-pie-labels.ts (pie text, font and drag hooks) and the label paths of chart-cartesian-bars.ts, chart-horizontal-bars.ts and
 // chart-cartesian-line-area.ts; changes listed in PROVENANCE.md.
-//! Data labels (`c:dLbls`) for the pptx bar / column / line view model: what a label says
+//! Data labels (`c:dLbls`) for the pptx bar / column / line / pie view model: what a label says
 //! (`c:showSerName`, `c:showCatName`, `c:showVal`, `c:showPercent`, `c:separator`, the
 //! point-then-series-then-chart-type cascade and its number format), where it sits (`c:dLblPos`,
 //! a per-point `c:dLbl/c:layout` drag) and how it is drawn (the `txPr` cascade over the chart
@@ -392,6 +392,96 @@ impl<'a> DataLabels<'a> {
         let a = self.dragged(si, pi, a);
         out.push(self.place(si, pi, text, color, a));
     }
+
+    /// A pie slice's label text (`labelText` of `buildPieViewModel`) and the number format's
+    /// colour; `None` when the point's label is deleted or says nothing.
+    pub(super) fn pie_text(&self, pi: usize, value: f64) -> Option<(String, Option<&'static str>)> {
+        self.text(0, pi, value)
+    }
+
+    /// The slice's `c:dLblPos` through the point > series > chart cascade.
+    pub(super) fn pie_position(&self, pi: usize) -> Option<&str> {
+        self.position(0, pi, None)
+    }
+
+    /// `applyManualDrag`: the point's `c:dLbl/c:layout` drag applied in frame space. The pie lays
+    /// out on an `svg`-sized square letterboxed inside the element box, so the offset is converted.
+    pub(super) fn pie_drag(&self, pi: usize, (x, y): (f64, f64), svg: (f64, f64)) -> (f64, f64) {
+        let off = ((self.frame.0 - svg.0) / 2.0, (self.frame.1 - svg.1) / 2.0);
+        let a = self.dragged(
+            0,
+            pi,
+            Anchor {
+                x: x + off.0,
+                y: y + off.1,
+                anchor: "middle",
+                central: true,
+            },
+        );
+        (a.x - off.0, a.y - off.1)
+    }
+
+    /// A pie label ready to paint (`labelTextStyle`): the size and family come from the `txPr`
+    /// cascade, `default_bold` applies unless a `txPr` sets the weight, and the number-format
+    /// colour wins over the `txPr` colour, which wins over `default_fill`. Italic is not carried
+    /// over, as upstream's `labelTextStyle` drops it.
+    pub(super) fn pie_place(
+        &self,
+        pi: usize,
+        text: String,
+        number_color: Option<&str>,
+        default_fill: &str,
+        default_bold: Option<bool>,
+        at: ((f64, f64), &'static str),
+    ) -> Placed {
+        let font = self.font(0, pi);
+        Placed {
+            x: (at.0).0,
+            y: (at.0).1,
+            text,
+            size: font.size_pt.map_or(DEFAULT_LABEL_PX, |p| p * PX_PER_PT),
+            fill: number_color
+                .map(String::from)
+                .or_else(|| font.color.clone())
+                .unwrap_or_else(|| default_fill.to_string()),
+            anchor: at.1,
+            central: true,
+            bold: font.bold.or(default_bold),
+            italic: None,
+            family: family_css(&font.family),
+        }
+    }
+}
+
+impl Placed {
+    /// `dataLabelBoxSize` (px): the widest line plus padding, by the line count.
+    pub(super) fn box_size(&self) -> (f64, f64) {
+        let lines: Vec<&str> = self.text.split('\n').collect();
+        let widest = lines
+            .iter()
+            .map(|l| estimate_text_width(l, self.size))
+            .fold(f64::NEG_INFINITY, f64::max);
+        (
+            widest + PAD_X * 2.0,
+            lines.len() as f64 * self.size * LINE_HEIGHT + PAD_Y * 2.0,
+        )
+    }
+
+    pub(super) fn at(mut self, (x, y): (f64, f64)) -> Self {
+        self.x = x;
+        self.y = y;
+        self
+    }
+}
+
+/// `DATA_LABEL_PAD_X` / `DATA_LABEL_PAD_Y`: COM's 3 pt and 1.5 pt of padding around a label.
+const PAD_X: f64 = 3.0 * PX_PER_PT;
+const PAD_Y: f64 = 1.5 * PX_PER_PT;
+
+/// `estimateChartTextWidth`, upstream's no-canvas fallback of `measureChartTextWidth` (this port
+/// has no canvas to measure with); `text.length` counts UTF-16 code units.
+fn estimate_text_width(text: &str, size: f64) -> f64 {
+    text.encode_utf16().count() as f64 * size * 0.52
 }
 
 fn series_labels<'a>(

@@ -23,6 +23,8 @@ mod labels;
 mod line;
 #[path = "chart_vm_pie.rs"]
 mod pie;
+#[path = "chart_vm_pie_labels.rs"]
+mod pie_labels;
 
 const PX_PER_PT: f64 = 4.0 / 3.0;
 const DEFAULT_TEXT_PX: f64 = 10.0 * PX_PER_PT;

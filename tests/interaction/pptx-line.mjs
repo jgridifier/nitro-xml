@@ -60,6 +60,16 @@ try {
 	let page = null;
 	const openDemo = async () => {
 		page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+		// PPTX_LINE_CPU_SLOWDOWN=6 runs the page on a slow CPU, as a loaded CI runner does.
+		if (process.env.PPTX_LINE_CPU_SLOWDOWN) {
+			const cdp = await page.context().newCDPSession(page);
+			await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.PPTX_LINE_CPU_SLOWDOWN) });
+		}
+		// The viewer's `error` events (a failed thumbnail paint is reported through one), kept for the failure message.
+		await page.addInitScript(() => {
+			window.__nxErrors = [];
+			window.addEventListener('error', (e) => window.__nxErrors.push(String((e.detail && e.detail.message) || e.message || e.type)), true);
+		});
 		await page.goto(`${base}/pptx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 		await page.waitForFunction(() => {
 			const e = document.querySelector('nitro-pptx');
@@ -164,7 +174,8 @@ try {
 	const insertLine = async (from, to, shift = false) => {
 		await page.getByRole('tab', { name: 'Insert', exact: true }).click();
 		await page.getByRole('button', { name: 'Shape', exact: true }).click();
-		await page.getByRole('menuitem', { name: 'Line', exact: true }).click();
+		// The category tile, not the Recently Used copy that appears after the first insert.
+		await page.getByTestId('shape-item-line').click();
 		if (shift) await page.keyboard.down('Shift');
 		await page.mouse.move(from.x, from.y);
 		await page.mouse.down();
@@ -330,7 +341,19 @@ try {
 					})),
 				),
 		);
-	check(await until(async () => (await railLines()).length === 1, 20_000), `the rail's thumbnail does not show the connector as a stroke: ${JSON.stringify(await railLines())}`);
+	const railState = () =>
+		page.evaluate(() => ({
+			thumbs: [...document.querySelectorAll('.th')].map((th) => ({
+				live: th.dataset.live || null,
+				shadowRoot: !!th.shadowRoot,
+				slides: th.shadowRoot ? th.shadowRoot.querySelectorAll('[aria-roledescription=slide]').length : 0,
+				kinds: th.shadowRoot ? [...th.shadowRoot.querySelectorAll('[data-pptx-kind]')].map((n) => n.getAttribute('data-pptx-kind')) : [],
+			})),
+			errors: window.__nxErrors,
+		}));
+	// The current slide's thumbnail is live before its content is judged.
+	check(await until(async () => (await page.locator('.pl > button[aria-current=true] .th[data-live]').count()) === 1, 20_000), `the current slide's rail thumbnail never rendered: ${JSON.stringify(await railState())}`);
+	check(await until(async () => (await railLines()).length === 1, 20_000), `the rail's thumbnail does not show the connector as a stroke: ${JSON.stringify(await railLines())} ${JSON.stringify(await railState())}`);
 	const rl = (await railLines())[0];
 	check(!rl || (rl.y1 === rl.y2 && rl.x2 !== '0' && !!rl.stroke), `the rail's connector is not a level stroke: ${JSON.stringify(rl)}`);
 } finally {

@@ -384,6 +384,25 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
         return r;
       }
+      if (id === "insert.picture" && el.localName === "nitro-pptx") {
+        // The picked file is the command's input: the engine's `insert.picture` edit needs the image, so the command opens the picker.
+        // The picker opens synchronously, inside the click's user gesture (Safari ignores a file input clicked after an await); the insert code loads in parallel.
+        const loaded = import("./pptx-picture.js");
+        const input = document.createElement("input");
+        input.type = "file";
+        input.accept = "image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp";
+        input.multiple = true;
+        const executed = () => el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: "pptx", custom: false, ok: true }, bubbles: true, composed: true }));
+        input.addEventListener("change", () => {
+          const files = [...input.files];
+          if (!files.length) return executed();
+          loaded.then((m) => m.insertImageFiles(el, files)).catch((err) => el._emitError(err)).then(executed);
+        });
+        input.addEventListener("cancel", executed);
+        el._pickInput = input; // held while the picker is open, so the input is not collected before `change`
+        input.click();
+        return {};
+      }
       const r = id === "file.print" || id === "file.export-pdf" ? await (await import("./print.js")).command(el, id) : await origShellAction(op, arg);
       el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok: !(r && r.pe) }, bubbles: true, composed: true }));
       return r;

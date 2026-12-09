@@ -15,7 +15,7 @@
 //! (`a:buChar` / `a:buAutoNum` / `a:buNone`) are written.
 //! Rich multi-run splits, autofit and notes parts are TODO(#85) / TODO(#86).
 //! An authored table (`table_authored`) is written as `p:graphicFrame` / `a:tbl`.
-//! A picture inserted this session (`image_png`) is a fresh `p:pic` whose
+//! A picture inserted this session (`image`) is a fresh `p:pic` whose
 //! `a:blip/@r:embed` is the id in `pic_rels`.
 
 use std::collections::{HashMap, HashSet};
@@ -446,8 +446,64 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     if now.indent != para_before.indent || now.spacing != para_before.spacing {
         apply_paragraph_metrics(shape, el);
     }
+    apply_paragraph_levels(shape, el);
     apply_table(shape, el);
     Ok(())
+}
+
+/// Each paragraph's list level (`a:pPr/@lvl`). Only a paragraph whose level differs from the file's is written. As in
+/// PowerPoint, the level then sets the indent (from the shape's or placeholder's list style), so an explicit `marL` /
+/// `indent` on that paragraph, which would fight it, is dropped; level 0 removes the attribute.
+fn apply_paragraph_levels(shape: &mut Element, el: &EditableElement) {
+    let mut wanted: Vec<Option<u8>> = vec![None];
+    let mut at_start = true;
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            wanted.push(None);
+            at_start = true;
+        } else if at_start {
+            if let Some(last) = wanted.last_mut() {
+                *last = seg.level;
+            }
+            at_start = false;
+        }
+    }
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    let paras: Vec<&mut Element> = tx
+        .children
+        .iter_mut()
+        .filter_map(|n| match n {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .collect();
+    if paras.len() != wanted.len() {
+        return;
+    }
+    for (p, want) in paras.into_iter().zip(wanted) {
+        let Some(want) = want else { continue };
+        let have = child_ref(p, "pPr", ns::A)
+            .and_then(|pp| attr(pp, "lvl"))
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(0);
+        if want == have {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            if want == 0 {
+                remove_attr(p_pr, "lvl");
+            } else {
+                set_attr(p_pr, "lvl", &want.to_string());
+            }
+            remove_attr(p_pr, "marL");
+            remove_attr(p_pr, "indent");
+        }
+    }
 }
 
 /// Another layout was applied (#1172): point the shape's `p:ph` at the placeholder of the new layout it matched.
@@ -2402,5 +2458,35 @@ mod tests {
         assert_eq!(fld.expect("fld kept").1.as_deref(), Some("slidenum"));
         // Deleting the field itself removes it.
         assert_eq!(written("one  two").0, ["one ", " two"]);
+    }
+
+    #[test]
+    fn a_level_change_writes_lvl_on_that_paragraph_only_and_drops_its_indent() {
+        // Catches: Tab with the caret in paragraph 3 rewriting paragraph 1, or a demoted paragraph keeping an
+        // explicit marL / indent that overrides the level's list style.
+        use crate::edit::text::{parse_editor_text, plan_level_change, set_paragraph_level};
+        let xml = r#"<p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:txBody><a:bodyPr/><a:p><a:pPr marL="342900" indent="-342900"/><a:r><a:t>one</a:t></a:r></a:p><a:p><a:r><a:t>two</a:t></a:r></a:p><a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="x"/></a:pPr><a:r><a:t>three</a:t></a:r></a:p></p:txBody></p:sp>"#;
+        let mut shape = parse_xml_str(xml).expect("xml").root;
+        let mut el = EditableElement::blank("t", "shape");
+        el.text_body = true;
+        el.text_segments =
+            parse_editor_text(child_ref(&shape, "txBody", ns::P).expect("txBody")).segments;
+        for (p, level) in plan_level_change(&el, Some(2), Some(2), 1).expect("plan") {
+            set_paragraph_level(&mut el, p, level).expect("set");
+        }
+        apply_paragraph_levels(&mut shape, &el);
+        let out = write_xml(&shape);
+        assert!(
+            out.contains(r#"<a:p><a:pPr indent="-342900" marL="342900"/><a:r><a:t>one</a:t>"#),
+            "paragraph 1 changed: {out}"
+        );
+        assert!(
+            out.contains(r#"<a:pPr lvl="1"><a:buChar char="x"/></a:pPr><a:r><a:t>three"#),
+            "paragraph 3 not demoted without its marL / indent: {out}"
+        );
+        assert!(
+            out.contains("<a:p><a:r><a:t>two</a:t>"),
+            "paragraph 2 changed: {out}"
+        );
     }
 }

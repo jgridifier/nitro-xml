@@ -138,9 +138,24 @@ pub fn fit_slide_scale_in(
     if viewport_w <= 0 || viewport_h <= 0 {
         return 1.0;
     }
+    fit_slide_scale_up_in(canvas_w, canvas_h, viewport_w, viewport_h, margin).min(1.0)
+}
+
+/// [`fit_slide_scale_in`] without the 100% cap: a small slide scales up to fill the desk (PowerPoint's Fit).
+/// The capped form stays the painter's own rule (`scale` 0), so the read-only viewer and the parity gates keep it.
+pub fn fit_slide_scale_up_in(
+    canvas_w: f64,
+    canvas_h: f64,
+    viewport_w: i32,
+    viewport_h: i32,
+    margin: f64,
+) -> f64 {
+    if viewport_w <= 0 || viewport_h <= 0 {
+        return 1.0;
+    }
     let sx = (f64::from(viewport_w) - 2.0 * margin).max(1.0) / canvas_w.max(1.0);
     let sy = (f64::from(viewport_h) - 2.0 * margin).max(1.0) / canvas_h.max(1.0);
-    sx.min(sy).min(1.0)
+    sx.min(sy)
 }
 
 /// Paint one slide into `buffer` and return view-IR nodes for the active slide.

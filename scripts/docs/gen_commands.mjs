@@ -51,7 +51,7 @@ export function parseShortcutTable(src, name) {
     throw new Error(`gen_commands: ${name}: parsed ${structs.length} of ${structTotal} shortcut structs`);
   }
   for (const [, inner] of structs) {
-    const keys = inner.match(/keys:\s*&\[([^\]]*)\]/);
+    const keys = inner.match(/keys:\s*&\[((?:"[^"]*"|[^\]"])*)\]/);
     const label = inner.match(/label:\s*"([^"]*)"/);
     const command = inner.match(/command:\s*Some\("([^"]*)"\)/);
     const action = inner.match(/action:\s*Some\("([^"]*)"\)/);
@@ -60,7 +60,8 @@ export function parseShortcutTable(src, name) {
     }
     rows.push({ keys: quoted(keys[1]), label: label[1], command: command ? command[1] : `(shell) ${action[1]}` });
   }
-  const calls = [...body.matchAll(/\b(cmd|shell)\(\s*&\[([^\]]*)\]\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"/g)];
+  // A key list may hold a quoted `]` ("Mod+]"), so a quoted string is skipped whole.
+  const calls = [...body.matchAll(/\b(cmd|shell)\(\s*&\[((?:"[^"]*"|[^\]"])*)\]\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"/g)];
   const callTotal = (body.match(/\b(cmd|shell)\(/g) || []).length;
   if (calls.length !== callTotal) {
     throw new Error(`gen_commands: ${name}: parsed ${calls.length} of ${callTotal} cmd/shell calls`);

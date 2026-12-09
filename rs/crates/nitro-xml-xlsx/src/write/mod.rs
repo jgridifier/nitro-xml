@@ -336,16 +336,31 @@ pub fn save_xlsx_with_options(
                     count: rec.count,
                 },
                 band: rec.band,
+                rect: rec.rect,
             })
             .collect();
         let mut formula_shifts = Vec::new();
         for rec in &host.axis_shifts {
-            let Some((b0, b1)) = rec.band else { continue };
             let shifted = host
                 .sheets
                 .get(rec.sheet as usize)
                 .ok_or_else(|| format!("cell shift recorded for missing sheet {}", rec.sheet))?;
-            formula_shifts.push((
+            if let Some(rect) = rec.rect {
+                let landed = host
+                    .sheets
+                    .get(rect.to as usize)
+                    .ok_or_else(|| format!("move recorded for missing sheet {}", rect.to))?;
+                formula_shifts.push(crate::edit::shift::FormulaShift::Move(
+                    crate::edit::move_cells::MoveSpec {
+                        sheet: shifted.name.clone(),
+                        to_sheet: landed.name.clone(),
+                        rect,
+                    },
+                ));
+                continue;
+            }
+            let Some((b0, b1)) = rec.band else { continue };
+            formula_shifts.push(crate::edit::shift::FormulaShift::Band(
                 crate::edit::shift::ShiftSpec {
                     sheet: shifted.name.clone(),
                     axis: if rec.row { Axis::Row } else { Axis::Col },

@@ -68,6 +68,42 @@ pub const SHORTCUTS: &[Shortcut] = &[
         global: false,
     },
     Shortcut {
+        keys: &["Mod+E"],
+        label: "Center",
+        command: "home.align-center",
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+L"],
+        label: "Align Left",
+        command: "home.align-left",
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+R"],
+        label: "Align Right",
+        command: "home.align-right",
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+J"],
+        label: "Justify",
+        command: "home.align-justify",
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+>", "Mod+Shift+.", "Mod+]"],
+        label: "Increase Font Size",
+        command: "home.grow-font",
+        global: false,
+    },
+    Shortcut {
+        keys: &["Mod+Shift+<", "Mod+Shift+,", "Mod+["],
+        label: "Decrease Font Size",
+        command: "home.shrink-font",
+        global: false,
+    },
+    Shortcut {
         keys: &["Mod+G"],
         label: "Group",
         command: "home.group",

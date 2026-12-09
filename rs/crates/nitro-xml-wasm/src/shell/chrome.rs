@@ -153,8 +153,13 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool, zoom_keys: bool) 
             .get(index)
             .map(|c| format!(" data-tc=\"{}\"", esc(c)))
             .unwrap_or_default();
+        let key = state
+            .tab_keys
+            .get(*index as usize)
+            .map(|k| format!(" data-sk=\"{}\"", esc(k)))
+            .unwrap_or_default();
         tabs.push_str(&format!(
-            "<button type=\"button\" role=\"tab\" data-a=\"sheet\" data-g=\"{index}\"{cur}{color}{view}>{}</button>",
+            "<button type=\"button\" role=\"tab\" data-a=\"sheet\" data-g=\"{index}\"{cur}{color}{key}{view}>{}</button>",
             esc(name)
         ));
     }

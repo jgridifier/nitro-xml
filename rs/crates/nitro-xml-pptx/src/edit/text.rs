@@ -439,6 +439,23 @@ pub fn paragraph_bullet_kinds(el: &EditableElement) -> Vec<&'static str> {
         .collect()
 }
 
+/// What the paragraphs `from..=to` show as their list marker, for a range counted from the shape's own flat text (the
+/// number of `\n` before each end of the selection, which cannot pass the last paragraph). Unlike
+/// [`touched_bullet_kinds`], which validates a range a host sent, this has no error case.
+pub fn paragraph_kinds_between(el: &EditableElement, from: u32, to: u32) -> Vec<&'static str> {
+    let kinds = paragraph_bullet_kinds(el);
+    debug_assert!(
+        from <= to && (to as usize) < kinds.len(),
+        "paragraphs {from}..={to} counted from the shape's own text are inside its {} paragraph(s)",
+        kinds.len()
+    );
+    kinds
+        .into_iter()
+        .skip(from as usize)
+        .take((to.saturating_sub(from) + 1) as usize)
+        .collect()
+}
+
 /// What paragraphs `from..=to` show as their list marker (every paragraph when none is named). A range the text does
 /// not have is refused, never clamped.
 pub fn touched_bullet_kinds(

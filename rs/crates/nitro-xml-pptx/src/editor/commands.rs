@@ -495,7 +495,9 @@ impl PptxCommandSurface {
                 return self.dispatch_caret_format(id, args, at, selection, session);
             }
             let named = text_range_arg(id, args)?;
-            let whole = if named.is_none() && matches!(id, "home.grow-font" | "home.shrink-font") {
+            // With the shape selected (no range named) every character format applies to all the text in the shape, and
+            // a toggle turns off only when every run already has it.
+            let whole = if named.is_none() {
                 shape_text_range(selection, session)
             } else {
                 None
@@ -2086,10 +2088,14 @@ pub fn pressed_commands_for(
     };
     let ts = el.text_style.as_ref();
     let mut on = Vec::new();
-    if ts.is_some_and(|t| t.bold) {
+    // With run text, a toggle reads pressed when every run has it (what the next press turns off); else the shape's style.
+    if crate::edit::range::every_run(&el, |s| s.bold).unwrap_or_else(|| ts.is_some_and(|t| t.bold))
+    {
         on.push("home.bold");
     }
-    if ts.is_some_and(|t| t.italic) {
+    if crate::edit::range::every_run(&el, |s| s.italic)
+        .unwrap_or_else(|| ts.is_some_and(|t| t.italic))
+    {
         on.push("home.italic");
     }
     let underline = ts
@@ -2102,14 +2108,12 @@ pub fn pressed_commands_for(
     if shape_strike_flags(session, slide, id).0 {
         on.push("home.strikethrough");
     }
-    // Display only: a range the text does not have (the text changed under a stale selection) presses nothing. The
-    // commands themselves refuse such a range.
-    let kinds = crate::edit::text::touched_bullet_kinds(
-        &el,
-        paragraphs.map(|p| p.0),
-        paragraphs.map(|p| p.1),
-    )
-    .unwrap_or_default();
+    // The paragraphs are counted by the caller from this shape's own text, so they exist; the commands validate a
+    // range a host sends.
+    let kinds = match paragraphs {
+        Some((from, to)) => crate::edit::text::paragraph_kinds_between(&el, from, to),
+        None => crate::edit::text::paragraph_bullet_kinds(&el),
+    };
     if !kinds.is_empty() && kinds.iter().all(|k| *k == "bullet") {
         on.push("home.bullets");
     }

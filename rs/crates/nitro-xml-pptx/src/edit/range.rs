@@ -52,6 +52,18 @@ pub fn text_len(el: &EditableElement) -> usize {
     el.text_segments.iter().map(width).sum()
 }
 
+/// Whether every run of text in the shape satisfies `has`; `None` when the shape has no run text. Nothing here can
+/// fail: the whole text is always a valid range.
+pub fn every_run(el: &EditableElement, has: impl Fn(&TextSegmentSnap) -> bool) -> Option<bool> {
+    let mut runs = el
+        .text_segments
+        .iter()
+        .filter(|s| is_styled_text(s))
+        .peekable();
+    runs.peek()?;
+    Some(runs.all(has))
+}
+
 fn check_range(el: &EditableElement, from: usize, to: usize) -> Result<(), String> {
     let total = text_len(el);
     if from > to || to > total {
@@ -625,6 +637,41 @@ mod tests {
         );
         ed.dispatch_command("home.bold", &range).expect("unbold");
         assert!(body(&ed, &id).text_segments.iter().all(|s| !s.bold));
+    }
+
+    #[test]
+    fn catches_a_character_format_on_a_selected_shape_reaching_only_one_run() {
+        // Catches: Bold (or any character format) with the shape selected and no text range changing only the run the
+        // shape's text style is read from, so the other runs stay plain; the toggle not turning off only when every
+        // run has it; the file not carrying every run's format.
+        let (mut ed, id) = open_body(DECK);
+        let bolds = |ed: &PptxEditor, id: &str| -> Vec<bool> {
+            body(ed, id)
+                .text_segments
+                .iter()
+                .filter(|s| is_styled_text(s))
+                .map(|s| s.bold)
+                .collect()
+        };
+        // Mixed runs: only "Purpose" is bold.
+        ed.dispatch_command("home.bold", &json!({ "rangeFrom": 0, "rangeTo": 7 }))
+            .expect("bold a word");
+        let mixed = bolds(&ed, &id);
+        assert!(mixed.iter().any(|b| *b) && mixed.iter().any(|b| !*b));
+        // Not every run has it: Bold turns it on for all of them.
+        ed.dispatch_command("home.bold", &Value::Null)
+            .expect("bold all");
+        assert!(bolds(&ed, &id).iter().all(|b| *b), "every run is bold");
+        let (again, id2) = reopened(&mut ed);
+        assert!(bolds(&again, &id2).iter().all(|b| *b), "saved: every run");
+        // Every run has it: Bold turns it off for all of them.
+        ed.dispatch_command("home.bold", &Value::Null)
+            .expect("unbold all");
+        assert!(bolds(&ed, &id).iter().all(|b| !*b), "every run is plain");
+        // One undo step takes the shape-wide format back.
+        ed.dispatch_command("edit.undo", &Value::Null)
+            .expect("undo");
+        assert!(bolds(&ed, &id).iter().all(|b| *b), "undo restores all bold");
     }
 
     #[test]

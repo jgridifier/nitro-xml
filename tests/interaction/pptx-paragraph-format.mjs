@@ -311,10 +311,12 @@ try {
 		await text(page, 'Purpose').click();
 		await page.keyboard.press('Escape');
 		await until(page, () => page.evaluate(() => document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel')?.dataset.mode ?? ''), (m) => m === 'select', 'the shape is selected');
-		// Catches: the caret rules leaking into a selected shape: Bold must format the shape's text as before (the run the
-		// shape's text style is read from, here "Purpose: " whole), not only the word the caret was last in.
+		// Catches: Bold on a selected shape reaching only one run (or only the word the caret was last in): PowerPoint
+		// formats all the text in the shape, and a second Bold turns it off because every run now has it.
 		await page.locator(BTN('home.bold')).click();
-		await saved(page, (z) => runsOf(z, 0), (v) => v === 'Purpose: |b', 'Bold on the selected shape formats the whole run, not a word');
+		await saved(page, (z) => body(z).flatMap((p) => p.runs).every((r) => r.b), (v) => v, 'Bold on the selected shape bolds every run');
+		await page.locator(BTN('home.bold')).click();
+		await saved(page, (z) => body(z).flatMap((p) => p.runs).every((r) => !r.b), (v) => v, 'a second Bold turns every run off');
 		check('shape-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
 		await page.context().close();
 	}

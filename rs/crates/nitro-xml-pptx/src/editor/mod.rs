@@ -518,21 +518,20 @@ mod tests {
         editor
             .dispatch_command("home.caps", &Value::Null)
             .expect("all caps");
-        let style = editor.session.host.slides[0].elements[0]
-            .text_style
-            .as_ref()
-            .expect("style");
-        assert_eq!(style.all_caps, Some(true));
-        assert_eq!(style.small_caps, Some(false));
+        let runs = |editor: &PptxEditor| -> Vec<(bool, bool)> {
+            editor.session.host.slides[0].elements[0]
+                .text_segments
+                .iter()
+                .filter(|s| !s.text.is_empty() && !s.is_paragraph_break)
+                .map(|s| (s.all_caps, s.small_caps))
+                .collect()
+        };
+        assert!(!runs(&editor).is_empty());
+        assert!(runs(&editor).iter().all(|r| *r == (true, false)));
         editor
             .dispatch_command("home.small-caps", &Value::Null)
             .expect("small caps again");
-        let style = editor.session.host.slides[0].elements[0]
-            .text_style
-            .as_ref()
-            .expect("style");
-        assert_eq!(style.small_caps, Some(true));
-        assert_eq!(style.all_caps, Some(false));
+        assert!(runs(&editor).iter().all(|r| *r == (false, true)));
     }
 
     fn open_first_shape() -> PptxEditor {
@@ -856,21 +855,20 @@ mod tests {
         editor
             .dispatch_command("home.double-strike", &Value::Null)
             .expect("double strike");
-        let style = editor.session.host.slides[0].elements[0]
-            .text_style
-            .as_ref()
-            .expect("style");
-        assert_eq!(style.double_strike, Some(true));
-        assert_eq!(style.strike, Some(false));
+        let runs = |editor: &PptxEditor| -> Vec<(bool, bool)> {
+            editor.session.host.slides[0].elements[0]
+                .text_segments
+                .iter()
+                .filter(|s| !s.text.is_empty() && !s.is_paragraph_break)
+                .map(|s| (s.strike, s.double_strike))
+                .collect()
+        };
+        assert!(!runs(&editor).is_empty());
+        assert!(runs(&editor).iter().all(|r| *r == (false, true)));
         editor
             .dispatch_command("home.strikethrough", &Value::Null)
             .expect("strike again");
-        let style = editor.session.host.slides[0].elements[0]
-            .text_style
-            .as_ref()
-            .expect("style");
-        assert_eq!(style.strike, Some(true));
-        assert_eq!(style.double_strike, Some(false));
+        assert!(runs(&editor).iter().all(|r| *r == (true, false)));
     }
 
     #[test]

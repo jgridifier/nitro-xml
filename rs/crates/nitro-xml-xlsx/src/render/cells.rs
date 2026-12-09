@@ -804,6 +804,7 @@ fn paint_edit_overlay<I: StringIntern>(
     let Some(edit) = &hints.edit else {
         return;
     };
+    super::edit_refs::paint_boxes(buf, intern, metrics, viewport, edit);
     let parent = cell_layer(viewport, edit.row, edit.col) + 1;
     let list_parent = if parent == OVERLAY_ID {
         OVERLAY_ID
@@ -884,9 +885,17 @@ fn paint_edit_overlay_body<I: StringIntern>(
         "13px Calibri,Carlito,sans-serif",
     );
     set_style_v(buf, intern, EDITOR_BOX, keys.padding, "0 2px");
-    let (before, after) = split_caret(&edit.text, edit.caret);
+    let (before, _) = split_caret(&edit.text, edit.caret);
+    let caret = before.len();
     buf.create_element(EDITOR_BEFORE, span, EDITOR_BOX);
-    buf.set_text(EDITOR_BEFORE, intern.intern(before));
+    super::edit_refs::paint_text(
+        buf,
+        intern,
+        edit,
+        EDITOR_BEFORE,
+        (0, caret),
+        super::edit_refs::RUN_BASE,
+    );
     buf.create_element(EDITOR_CARET, span, EDITOR_BOX);
     set_attr_v(buf, intern, EDITOR_CARET, keys.class, "xg-edit-caret");
     set_style_v(buf, intern, EDITOR_CARET, keys.display, "inline-block");
@@ -901,7 +910,14 @@ fn paint_edit_overlay_body<I: StringIntern>(
         "text-bottom",
     );
     buf.create_element(EDITOR_AFTER, span, EDITOR_BOX);
-    buf.set_text(EDITOR_AFTER, intern.intern(after));
+    super::edit_refs::paint_text(
+        buf,
+        intern,
+        edit,
+        EDITOR_AFTER,
+        (caret, edit.text.len()),
+        super::edit_refs::RUN_BASE + super::edit_refs::RUN_AFTER,
+    );
     if edit.suggestions.is_empty() {
         paint_arg_tip(buf, intern, keys, edit, (left, top, h));
         return;

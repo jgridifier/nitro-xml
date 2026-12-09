@@ -4,8 +4,9 @@
 //! the address a commit writes with `setCellInput`.
 
 use super::autocomplete;
-use crate::address::format_address;
-use crate::model::CellAddress;
+use super::formula_refs;
+use crate::address::{format_address, MAX_COL, MAX_ROW};
+use crate::model::{CellAddress, CellRange};
 
 /// One cell's edit session, shared by the formula bar and the in-cell overlay.
 #[derive(Debug, Clone, Default)]
@@ -21,6 +22,9 @@ pub struct CellEditor {
     /// Point mode: the reference last inserted by a grid click, so the next click or drag
     /// replaces it instead of appending another.
     point: Option<PointRef>,
+    /// Excel's Edit mode (F2, a double click, the formula bar): arrow keys move the caret. Off is
+    /// Enter mode (typing started the edit): at an operand position arrows point at cells.
+    edit_mode: bool,
     /// Highlighted row of the function-name list.
     suggest_sel: usize,
 }
@@ -29,8 +33,11 @@ pub struct CellEditor {
 struct PointRef {
     start: usize,
     end: usize,
+    /// The cell the reference grew from, and the cell its far corner is on now.
     row: u32,
     col: u32,
+    end_row: u32,
+    end_col: u32,
 }
 
 impl CellEditor {
@@ -74,8 +81,10 @@ impl CellEditor {
         self.expanded = !self.expanded;
     }
 
-    /// Start editing `text` (existing cell text, or the character that replaced it).
-    pub fn begin(&mut self, sheet: u32, row: u32, col: u32, text: String) {
+    /// Start editing `text` (existing cell text, or the character that replaced it). `edit_mode`
+    /// is Excel's Edit mode: true when the cell was opened (F2, double click, formula bar), false
+    /// when typing replaced it.
+    pub fn begin(&mut self, sheet: u32, row: u32, col: u32, text: String, edit_mode: bool) {
         let end = text.len();
         self.editing = true;
         self.sheet = sheet;
@@ -85,7 +94,60 @@ impl CellEditor {
         self.anchor = end;
         self.focus = end;
         self.point = None;
+        self.edit_mode = edit_mode;
         self.suggest_sel = 0;
+    }
+
+    /// Start editing a formula whose reference at `start..end` is the one being pointed at
+    /// (AutoSum's proposed range): the caret sits at its end and a click or arrow replaces it.
+    pub fn begin_pointing(
+        &mut self,
+        (sheet, row, col): (u32, u32, u32),
+        text: String,
+        (start, end): (usize, usize),
+        pointed: CellRange,
+    ) {
+        self.begin(sheet, row, col, text, false);
+        self.anchor = end;
+        self.focus = end;
+        self.point = Some(PointRef {
+            start,
+            end,
+            row: pointed.start.row,
+            col: pointed.start.col,
+            end_row: pointed.end.row,
+            end_col: pointed.end.col,
+        });
+    }
+
+    /// Start editing a formula with the caret at `caret` (AutoSum with nothing to add up: `=SUM()`).
+    pub fn begin_at(&mut self, at: (u32, u32, u32), text: String, caret: usize) {
+        self.begin(at.0, at.1, at.2, text, false);
+        self.anchor = caret;
+        self.focus = caret;
+    }
+
+    pub fn in_edit_mode(&self) -> bool {
+        self.edit_mode
+    }
+
+    /// F2 while editing: switch between Edit mode (arrows move the caret) and Enter / Point mode.
+    pub fn toggle_edit_mode(&mut self) {
+        self.edit_mode = !self.edit_mode;
+    }
+
+    /// The far corner of the reference being pointed at, when there is one.
+    pub fn pointed_cell(&self) -> Option<(u32, u32)> {
+        self.point.map(|p| (p.end_row, p.end_col))
+    }
+
+    /// Reference colours for the text being edited (empty unless it is a formula).
+    pub fn ref_tokens(&self) -> Vec<formula_refs::RefToken> {
+        if self.editing {
+            formula_refs::ref_tokens(&self.text)
+        } else {
+            Vec::new()
+        }
     }
 
     /// Replace the buffer after a text-surface key. Offsets are UTF-8 bytes.
@@ -179,23 +241,61 @@ impl CellEditor {
         if !self.editing || !self.text.starts_with('=') {
             return false;
         }
-        let (start, end, from_row, from_col) = match self.point {
+        let Some((start, end, from_row, from_col)) = self.point_target(extend, (row, col)) else {
+            return false;
+        };
+        self.write_point(start, end, (from_row, from_col), (row, col));
+        true
+    }
+
+    /// Point mode from the keyboard: in Enter mode an arrow key at an operand position inserts the
+    /// reference to the neighbouring cell (starting from the cell being edited) or moves the one
+    /// already pointed at; Shift grows it into a range. False in Edit mode or anywhere a
+    /// reference is not expected, so the arrow moves the caret instead.
+    pub fn point_arrow(&mut self, d_row: i32, d_col: i32, extend: bool) -> bool {
+        if !self.editing || self.edit_mode || !self.text.starts_with('=') {
+            return false;
+        }
+        let from = match self.point {
+            Some(p) if self.focus == p.end && self.anchor == p.end => (p.end_row, p.end_col),
+            _ => (self.row, self.col),
+        };
+        let step = |at: u32, d: i32, max: u32| (at as i64 + d as i64).clamp(0, max as i64) as u32;
+        let to = (step(from.0, d_row, MAX_ROW), step(from.1, d_col, MAX_COL));
+        let Some((start, end, from_row, from_col)) = self.point_target(extend, to) else {
+            return false;
+        };
+        self.write_point(start, end, (from_row, from_col), to);
+        true
+    }
+
+    /// Where a pointed reference goes: `(start, end, anchor row, anchor col)`, or `None` when the
+    /// caret is not at an operand position and not on the reference last pointed at.
+    fn point_target(&self, extend: bool, to: (u32, u32)) -> Option<(usize, usize, u32, u32)> {
+        match self.point {
             Some(p) if self.focus == p.end && self.anchor == p.end => {
-                let (r, c) = if extend { (p.row, p.col) } else { (row, col) };
-                (p.start, p.end, r, c)
+                let (r, c) = if extend { (p.row, p.col) } else { to };
+                Some((p.start, p.end, r, c))
             }
             _ => {
                 if self.anchor != self.focus || !expects_reference(&self.text[..self.focus]) {
-                    return false;
+                    return None;
                 }
-                (self.focus, self.focus, row, col)
+                Some((self.focus, self.focus, to.0, to.1))
             }
-        };
+        }
+    }
+
+    /// Replace `start..end` with the reference between two cells and remember it as the one pointed at.
+    fn write_point(&mut self, start: usize, end: usize, from: (u32, u32), to: (u32, u32)) {
         let a = CellAddress {
-            row: from_row,
-            col: from_col,
+            row: from.0,
+            col: from.1,
         };
-        let b = CellAddress { row, col };
+        let b = CellAddress {
+            row: to.0,
+            col: to.1,
+        };
         let reference = if a == b {
             format_address(&a)
         } else {
@@ -216,10 +316,11 @@ impl CellEditor {
         self.point = Some(PointRef {
             start,
             end: new_end,
-            row: from_row,
-            col: from_col,
+            row: from.0,
+            col: from.1,
+            end_row: to.0,
+            end_col: to.1,
         });
-        true
     }
 }
 
@@ -237,8 +338,39 @@ mod tests {
 
     fn editing(text: &str) -> CellEditor {
         let mut c = CellEditor::default();
-        c.begin(0, 20, 20, text.to_owned());
+        c.begin(0, 20, 20, text.to_owned(), false);
         c
+    }
+
+    #[test]
+    fn catches_arrows_pointing_in_edit_mode_or_off_an_operand_position() {
+        // Catches: arrows inserting references while F2 Edit mode is on, after an operand, or walking off the sheet.
+        let mut c = editing("=SUM(");
+        assert!(c.point_arrow(-1, 0, false));
+        assert_eq!(
+            c.text(),
+            "=SUM(U20",
+            "first arrow starts from the edited cell"
+        );
+        assert!(c.point_arrow(-1, 0, false));
+        assert_eq!(c.text(), "=SUM(U19");
+        assert!(c.point_arrow(0, 1, true));
+        assert_eq!(c.text(), "=SUM(U19:V19", "shift grows the reference");
+        c.toggle_edit_mode();
+        assert!(
+            !c.point_arrow(1, 0, false),
+            "Edit mode: arrows belong to the caret"
+        );
+        c.toggle_edit_mode();
+        c.set_buffer("=A1".to_owned(), 3, 3);
+        assert!(
+            !c.point_arrow(1, 0, false),
+            "after an operand the caret moves"
+        );
+        let mut top = CellEditor::default();
+        top.begin(0, 0, 0, "=".to_owned(), false);
+        assert!(top.point_arrow(-1, -1, false));
+        assert_eq!(top.text(), "=A1", "clamped at the sheet edge");
     }
 
     #[test]

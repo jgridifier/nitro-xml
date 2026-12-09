@@ -100,6 +100,39 @@ fn name_index(list: &[&str], s: &str) -> Option<(usize, Option<bool>, bool)> {
     })
 }
 
+/// "Qtr 3" -> (prefix "Qtr ", zero-based quarter 2). Prefix is Q, Qtr or Quarter in any case, then optional spaces.
+fn quarter(s: &str) -> Option<(&str, i64)> {
+    let (head, digit) = s.split_at(s.len().checked_sub(1)?);
+    let d = digit.parse::<i64>().ok().filter(|d| (1..=4).contains(d))?;
+    let word = head.trim_end_matches(' ').to_lowercase();
+    matches!(word.as_str(), "q" | "qtr" | "quarter").then_some((head, d - 1))
+}
+
+/// "2nd Period" -> (2, "nd", " Period"); the rest after the suffix must start a new word or be empty.
+fn ordinal(s: &str) -> Option<(i64, &str, &str)> {
+    let cut = s.find(|c: char| !c.is_ascii_digit())?;
+    if cut == 0 || cut > 15 {
+        return None;
+    }
+    let n: i64 = s[..cut].parse().ok()?;
+    let suffix = s.get(cut..cut + 2)?;
+    if !suffix.eq_ignore_ascii_case(ordinal_suffix(n)) {
+        return None;
+    }
+    let rest = &s[cut + 2..];
+    (rest.is_empty() || rest.starts_with(' ')).then_some((n, suffix, rest))
+}
+
+fn ordinal_suffix(n: i64) -> &'static str {
+    match (n % 100, n % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    }
+}
+
 fn cased(name: &str, short: bool, upper: bool) -> String {
     let n = if short { &name[..3] } else { name };
     if upper {
@@ -267,6 +300,21 @@ pub fn fill_line(
                 .collect());
         }
     }
+    // Three or more numbers that are not evenly spaced: Excel fills the least-squares linear trend.
+    if k >= 3 && nums.len() == k {
+        let (kf, mean_x) = (k as f64, (k as f64 - 1.0) / 2.0);
+        let mean_y = nums.iter().sum::<f64>() / kf;
+        let (mut sxy, mut sxx) = (0.0, 0.0);
+        for (i, y) in nums.iter().enumerate() {
+            sxy += (i as f64 - mean_x) * (y - mean_y);
+            sxx += (i as f64 - mean_x) * (i as f64 - mean_x);
+        }
+        let slope = sxy / sxx;
+        let intercept = mean_y - slope * mean_x;
+        return Ok((0..n)
+            .map(|i| fmt_num(intercept + slope * (k + i) as f64))
+            .collect());
+    }
     // Dates.
     let dates: Vec<DateSeed> = src.iter().filter_map(|s| parse_date(s, date1904)).collect();
     if dates.len() == k {
@@ -309,7 +357,43 @@ pub fn fill_line(
             })
             .collect());
     }
-    // Text + trailing number ("Item 1", "Q1"), step 1 for a lone cell else the constant difference.
+    // Quarters: Q, Qtr or Quarter + 1..4 go round a four-item cycle (Q3 -> Q4, Q1, Q2).
+    let quarters: Vec<_> = src.iter().filter_map(|s| quarter(s)).collect();
+    if quarters.len() == k && quarters.iter().all(|q| q.0 == quarters[0].0) {
+        let step = if k == 1 {
+            dir as i64
+        } else {
+            (quarters[1].1 - quarters[0].1).rem_euclid(4)
+        };
+        if quarters
+            .windows(2)
+            .all(|w| (w[1].1 - w[0].1).rem_euclid(4) == step)
+        {
+            let (prefix, idx) = (quarters[0].0, quarters[k - 1].1);
+            return Ok((1..=n as i64)
+                .map(|i| format!("{prefix}{}", (idx + step * i).rem_euclid(4) + 1))
+                .collect());
+        }
+    }
+    // Ordinals ("1st Period" -> "2nd Period", "3rd Period"): the suffix follows the number.
+    let ords: Vec<_> = src.iter().filter_map(|s| ordinal(s)).collect();
+    if ords.len() == k && ords.iter().all(|o| o.2 == ords[0].2) {
+        let step = if k == 1 {
+            dir as i64
+        } else {
+            (ords[k - 1].0 - ords[0].0) / (k as i64 - 1)
+        };
+        if ords.windows(2).all(|w| w[1].0 - w[0].0 == step) {
+            let (last, rest) = (ords[k - 1].0, ords[0].2);
+            return Ok((1..=n as i64)
+                .map(|i| {
+                    let v = (last + step * i).max(0);
+                    format!("{v}{}{rest}", ordinal_suffix(v))
+                })
+                .collect());
+        }
+    }
+    // Text + trailing number ("Item 1"), step 1 for a lone cell else the constant difference.
     let tails: Vec<_> = src.iter().filter_map(|s| split_tail(s)).collect();
     if tails.len() == k && tails.iter().all(|t| t.0 == tails[0].0) {
         let step = if k == 1 {
@@ -384,7 +468,13 @@ mod tests {
     #[test]
     fn catches_text_with_number_ignoring_the_step_between_two_seeds() {
         // Catches: Item 1, Item 3 not stepping by two, or unrelated seeds being guessed into a series.
-        assert_eq!(run(&["Q1", "Q2"], 3, 1), ["Q3", "Q4", "Q5"]);
+        // Quarters wrap (Microsoft: Qtr3 / Q3 / Quarter3 -> Qtr4, Qtr1, Qtr2); other text + number does not.
+        assert_eq!(run(&["Q1", "Q2"], 3, 1), ["Q3", "Q4", "Q1"]);
+        assert_eq!(run(&["Q3"], 3, 1), ["Q4", "Q1", "Q2"]);
+        assert_eq!(run(&["qtr 3"], 2, 1), ["qtr 4", "qtr 1"]);
+        assert_eq!(run(&["Quarter2"], 1, -1), ["Quarter1"]);
+        assert_eq!(run(&["Q2", "Q1"], 2, 1), ["Q4", "Q3"]);
+        assert_eq!(run(&["Product 1"], 2, 1), ["Product 2", "Product 3"]);
         assert_eq!(run(&["Item 1", "Item 3"], 2, 1), ["Item 5", "Item 7"]);
         assert_eq!(run(&["10", "20"], 2, 1), ["30", "40"]);
         assert_eq!(run(&["Item 4", "Item 3"], 2, 1), ["Item 2", "Item 1"]);
@@ -413,6 +503,26 @@ mod tests {
         );
         assert_eq!(run(&["2024-01-01", "2024-01-02"], 1, 1), ["2024-01-03"]);
         assert_eq!(run(&["1/8/2024", "1/1/2024"], 1, 1), ["12/25/2023"]);
+    }
+
+    #[test]
+    fn catches_uneven_numeric_seeds_copied_instead_of_following_the_trend() {
+        // Catches: 1, 3, 4 being copied (1, 3, 4, 1, 3, 4) instead of Excel's best-fit line 5.67, 7.17, 8.67.
+        let got = run(&["1", "3", "4"], 3, 1);
+        let want = [17.0 / 3.0, 43.0 / 6.0, 26.0 / 3.0];
+        for (g, w) in got.iter().zip(want) {
+            assert!((g.parse::<f64>().unwrap() - w).abs() < 1e-9, "{g} vs {w}");
+        }
+        // Evenly spaced seeds keep the exact step.
+        assert_eq!(run(&["2", "4", "6"], 2, 1), ["8", "10"]);
+    }
+
+    #[test]
+    fn catches_ordinals_keeping_the_first_suffix() {
+        // Catches: 1st Period filling 2st Period, 3st Period (or copying), and 11th/12th/13th taking st/nd/rd.
+        assert_eq!(run(&["1st Period"], 2, 1), ["2nd Period", "3rd Period"]);
+        assert_eq!(run(&["9th"], 4, 1), ["10th", "11th", "12th", "13th"]);
+        assert_eq!(run(&["20th", "21st"], 2, 1), ["22nd", "23rd"]);
     }
 
     #[test]

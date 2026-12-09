@@ -235,13 +235,6 @@ export function attach(el) {
     }
     place();
   }
-  // Asking the engine about the fill first lets it finish the release it was sent; the frame that release made is
-  // the engine's to hand over at the next tick, so make sure one runs and the dirty tracker looks again.
-  const nudge = () => {
-    if (el.document) el.document._nxPainted = 0;
-    el._tick();
-    el._dT?.touch?.();
-  };
   // The engine decides whether the button still belongs to the sheet (nothing edited, selected or typed since).
   const recheck = async () => {
     if (!box) return;
@@ -258,7 +251,7 @@ export function attach(el) {
   window.addEventListener("pointerup", () => {
     if (downOnHandle) {
       downOnHandle = false;
-      void hostAction(el, "host-fill-last").then((res) => { nudge(); show(res.fill); }).catch(report);
+      void hostAction(el, "host-fill-last").then((res) => show(res.fill)).catch(report);
     } else recheckSoon();
   });
   // Escape ends the options from anywhere (focus may sit on the document after the menu closes).

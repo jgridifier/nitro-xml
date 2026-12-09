@@ -65,6 +65,8 @@ const open = async (page, base) => {
 		const el = document.querySelector('nitro-xlsx');
 		return [...el.shadowRoot.querySelectorAll('[data-a=sheet]')].map((t) => t.textContent.trim()).join();
 	}, null, (t) => t === 'Fill', { timeout: TIMEOUT, label: 'sheet tabs' }));
+	// The grid is this workbook's (not the demo's, whose geometry differs) once its first cell is painted.
+	await step('the workbook is painted', waitCell(page, 'A1', 'Mon'));
 };
 
 /** Centre of every column and row header, in client pixels. */

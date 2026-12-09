@@ -522,18 +522,13 @@ export const BORDER_MENU = [
   it("home.border-bottom-double", "borderDouble", "Bottom Double Border"),
   it("home.border-thick-bottom", "borderThickBottom", "Thick Bottom Border"),
   it("home.border-top-bottom", "borderTopBottom", "Top and Bottom Border"),
-  ...[
-    ["auto", "Automatic"],
-    ["FF0000", "Red"],
-    ["ED7D31", "Orange"],
-    ["FFC000", "Gold"],
-    ["00B050", "Green"],
-    ["0070C0", "Blue"],
-    ["7030A0", "Purple"],
-  ].map(([hex, name]) => it("home.border-color:" + hex, "borderAll", "Line Color: " + name)),
+  // Line Color and Line Style open the shared colour menu (color-menu.js) under the Borders button; the pen they set is
+  // what the presets above draw with. They are menu-only entries, not engine commands.
+  { i: "borderAll", l: "Line Color", t: "Line Color: the colour of borders drawn next", o: "border-line-color", pick: "border", sub: 1 },
+  { i: "borderAll", l: "Line Style", t: "Line Style: the style of borders drawn next", o: "border-line-style", pick: "borderstyle", sub: 1 },
 ];
 
-const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "chevDown", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, thick bottom, top and bottom, none, line color", m: BORDER_MENU }];
+const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "chevDown", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, thick bottom, top and bottom, none, line color, line style", m: BORDER_MENU }];
 
 /** Excel's size list, in points. */
 const XLSX_FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];

@@ -1253,7 +1253,7 @@ export function attach(el) {
         return { ui: null };
       }
       // Borders apply to every range in ONE command (one undo step): the ranges ride on the id after "@".
-      if (/^home\.borders?(?!-color)(-|$)/.test(arg)) {
+      if (/^home\.borders?(?!-color|-line-style)(-|$)/.test(arg)) {
         const res = await origShell("cmd", arg + "@" + state.ranges.map(rangeRef).join(","));
         if (el.document) el.document._nxPainted = 0;
         origElTick();

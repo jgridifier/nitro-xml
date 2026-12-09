@@ -152,17 +152,6 @@ pub const BORDER_COMMANDS: &[&str] = &[
 /// The Borders button itself: repeats the last preset used.
 pub const BORDERS_BUTTON: &str = "home.borders";
 
-/// Border colour entries: they set the pen the presets draw with and edit nothing themselves.
-pub const BORDER_COLOR_COMMANDS: &[&str] = &[
-    "home.border-color:auto",
-    "home.border-color:FF0000",
-    "home.border-color:ED7D31",
-    "home.border-color:FFC000",
-    "home.border-color:00B050",
-    "home.border-color:0070C0",
-    "home.border-color:7030A0",
-];
-
 /// Ribbon / shortcut ids that correspond to cell, style, or sheet ops.
 pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -> MappedCommand {
     let (id, confirm) = match id.strip_suffix(MERGE_CONFIRM_SUFFIX) {

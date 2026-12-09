@@ -61,6 +61,21 @@ impl PendingValidation {
 /// Prefix of the error `applyEdit` raises for a `setCellInput` a Stop rule refuses.
 pub const VALIDATION_BLOCKED: &str = "validation_blocked: ";
 
+/// The ten theme colours the colour menus' grid is built from (`RRGGBB`, theme index 0..=9: lt1, dk1, lt2, dk2,
+/// accent1..6), or `None` when the workbook's theme does not carry ten valid colours (the menus then omit the grid).
+pub(crate) fn picker_theme_colors(theme_colors: &[String]) -> Option<Vec<String>> {
+    let colors: Vec<String> = theme_colors
+        .iter()
+        .take(10)
+        .map(|c| c.trim_start_matches('#').to_ascii_uppercase())
+        .collect();
+    (colors.len() == 10
+        && colors
+            .iter()
+            .all(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit())))
+    .then_some(colors)
+}
+
 impl XlsxState {
     pub fn pending_validation_json(&self) -> Option<serde_json::Value> {
         self.pending_validation
@@ -87,12 +102,12 @@ impl XlsxState {
         let target = self.selection_target();
         let edit = self.edit.as_ref().ok_or("no edit session")?;
         let mut info = nitro_xml_xlsx::editor::number_dialog(edit.host(), &target, arg)?;
-        // The colours the Fill Color and Font Color menus offer, for the dialog's colour pickers.
+        // The theme colours the dialog's colour pickers build their grid from, as the Fill Color and Font Color menus
+        // do (empty when the theme has no ten colours: the grid is then left out).
         if info["state"].is_object() {
-            info["palette"] = crate::chrome::ribbon::COLOR_SWATCHES
-                .iter()
-                .map(|(hex, name)| serde_json::json!([hex, name]))
-                .collect();
+            info["theme"] = picker_theme_colors(&self.workbook.theme.colors)
+                .unwrap_or_default()
+                .into();
         }
         Ok(info)
     }
@@ -782,7 +797,10 @@ impl XlsxState {
             }
             _ => id,
         };
-        if id.starts_with("home.border") && !id.starts_with("home.border-color") {
+        if id.starts_with("home.border")
+            && !id.starts_with("home.border-color")
+            && !id.starts_with("home.border-line-style")
+        {
             // A block is drawn cell by cell, so one past the style cap is refused up front (nothing is
             // edited) instead of drawing on the wrong cells. Whole rows and columns are drawn through
             // their row and column styles and pass.

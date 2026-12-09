@@ -63,7 +63,7 @@ fn all_none_and_colour_apply_in_one_undo_step_each() {
     // that is forgotten, or Undo not restoring the old border.
     let mut ed = EditorSession::open(FIXTURE).unwrap();
     let t = target("H20:I21");
-    ed.dispatch_chrome("home.border-color:FF0000", &t).unwrap();
+    ed.dispatch_chrome("home.border-color=FF0000", &t).unwrap();
     ed.dispatch_chrome("home.border-all", &t).unwrap();
     let edge = border_at(ed.host(), 20, 8).bottom.unwrap();
     assert_eq!(edge.style, "thin");
@@ -250,7 +250,7 @@ fn line_color_applies_to_later_borders_only_and_multi_range_is_one_undo_step() {
     let mut ed = EditorSession::open(FIXTURE).unwrap();
     ed.dispatch_chrome("home.border-bottom", &target("B2:C2"))
         .unwrap();
-    ed.dispatch_chrome("home.border-color:FF0000", &target("B2:C2"))
+    ed.dispatch_chrome("home.border-color=FF0000", &target("B2:C2"))
         .unwrap();
     let mut multi = target("B5:C5");
     multi.extra_ranges = vec!["F5:G5".to_owned()];

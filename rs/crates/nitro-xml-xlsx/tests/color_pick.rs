@@ -167,3 +167,27 @@ fn a_colour_pick_is_one_undo_step_and_a_bad_one_changes_nothing() {
     }
     assert_eq!(save_xlsx(ed.host(), FIXTURE).unwrap(), before);
 }
+
+#[test]
+fn catches_a_format_cells_theme_pick_saved_as_rgb_or_without_its_tint() {
+    // Catches: the Format Cells dialog (Font colour, Fill background, pattern colour) sending the RGB a theme swatch
+    // looks like instead of the theme index and tint, so the colour stops following the workbook's theme.
+    let mut ed = EditorSession::open(FIXTURE).unwrap();
+    let spec = serde_json::json!({
+        "font": { "color": { "theme": 5, "tint": 0.3999755851924192 } },
+        "fill": { "type": "pattern", "pattern": "solid", "fgColor": { "theme": 4, "tint": -0.249977111117893 } },
+    });
+    ed.dispatch_chrome(&format!("format.apply:{spec}"), &target("H20"))
+        .unwrap();
+    let host = XlsxHost::open(&save_xlsx(ed.host(), FIXTURE).unwrap()).unwrap();
+    let font = font_color(&host, 19, 7).unwrap();
+    assert_eq!(
+        (font.theme, font.tint, font.rgb),
+        (Some(5.0), Some(0.3999755851924192), None)
+    );
+    let fill = fill_fg(&host, 19, 7).unwrap();
+    assert_eq!(
+        (fill.theme, fill.tint, fill.rgb),
+        (Some(4.0), Some(-0.249977111117893), None)
+    );
+}

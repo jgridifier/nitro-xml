@@ -119,6 +119,11 @@ export function attachZoom(o) {
     slack.f.style.removeProperty("margin-bottom");
     slack = null;
   }
+  const putSlack = () => {
+    // `margin: auto` on the frame collapsed to 0 because it overflows, so these are the only space after it.
+    if (slack.x > 0.5) slack.f.style.marginRight = `${slack.x}px`;
+    if (slack.y > 0.5) slack.f.style.marginBottom = `${slack.y}px`;
+  };
   /** The engine's repaint is in the DOM: drop the preview and re-anchor the scroll offset in the same task. */
   function landed(forced) {
     if (!g) return;
@@ -147,10 +152,8 @@ export function attachZoom(o) {
     const needY = dom.scrollTop + m.T + m.sc * g.p.y - g.a.y - (dom.scrollHeight - dom.clientHeight);
     const frame = m.s.parentElement;
     if (frame && (needX > 0.5 || needY > 0.5)) {
-      slack = { f: frame };
-      // `margin: auto` on the frame collapsed to 0 because it overflows, so these are the only space after it.
-      if (needX > 0.5) frame.style.marginRight = `${needX}px`;
-      if (needY > 0.5) frame.style.marginBottom = `${needY}px`;
+      slack = { f: frame, x: needX, y: needY };
+      putSlack();
       m = measure() || m;
     }
     dom.scrollLeft += m.L + m.sc * g.p.x - g.a.x;
@@ -175,6 +178,12 @@ export function attachZoom(o) {
     if (g) return landed(false);
     if (slack && isFit()) clearSlack();
     const s = slide();
+    // The engine repaints the stage frame itself now and then (an overlay or thumbnail pass after the zoom landed): the
+    // room went on the old frame, so put it on the new one before layout can clamp the scroll offset.
+    if (slack && s && s.parentElement && s.parentElement !== slack.f) {
+      slack.f = s.parentElement;
+      putSlack();
+    }
     if (s && recs.some((r) => r.target === s || r.target.contains(s))) paint();
   });
   mo.observe(dom, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });

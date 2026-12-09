@@ -28,12 +28,19 @@ fn is_separator(seg: &TextSegmentSnap) -> bool {
 
 /// Whether the segment is run text a character format applies to (not a break, a separator or a field).
 fn is_styled_text(seg: &TextSegmentSnap) -> bool {
-    !is_separator(seg) && !seg.is_line_break && seg.field.is_none() && !seg.text.is_empty()
+    !is_separator(seg)
+        && !seg.is_list_marker
+        && !seg.is_line_break
+        && seg.field.is_none()
+        && !seg.text.is_empty()
 }
 
-/// Code points the segment takes in the flat text.
+/// Code points the segment takes in the flat text. A list marker takes none: the caret never counts it (it is drawn,
+/// not typed), so the offsets a selection carries skip it.
 fn width(seg: &TextSegmentSnap) -> usize {
-    if is_separator(seg) || seg.is_line_break || seg.field.is_some() {
+    if seg.is_list_marker {
+        0
+    } else if is_separator(seg) || seg.is_line_break || seg.field.is_some() {
         1
     } else {
         seg.text.chars().count()
@@ -89,6 +96,9 @@ fn stamp_run_sources(el: &mut EditableElement) {
         if is_separator(seg) {
             para += 1;
             run = 0;
+            continue;
+        }
+        if seg.is_list_marker {
             continue;
         }
         let origin = if mapped { el.para_src[para] } else { para };
@@ -555,5 +565,56 @@ mod tests {
         assert!(firsts(body(&ed, &id))
             .iter()
             .all(|s| s.align.as_deref() == Some("right")));
+    }
+
+    #[test]
+    fn catches_partial_run_format_in_a_bulleted_paragraph_failing_the_save() {
+        // Catches: Bold or Grow Font on part of a run in a paragraph whose list marker segment is in the model failing
+        // the save with "runs were written for N text segments" (the marker is a segment but never a run), or the
+        // bullet / the other runs' formatting being lost.
+        let (mut ed, id) = open_body(DECK);
+        ed.session
+            .host
+            .set_bullets(0, Some(&id), None, "bullet", Some(0), Some(0))
+            .expect("bullets");
+        let el = body(&ed, &id);
+        assert!(
+            el.text_segments.iter().any(|s| s.is_list_marker),
+            "a list marker segment"
+        );
+        let before = el
+            .text_segments
+            .iter()
+            .filter(|s| is_styled_text(s))
+            .count();
+        // The marker is drawn, not typed, so it has no offsets: "Purp" is 0..4 of the flat text.
+        let range = json!({ "rangeFrom": 0, "rangeTo": 4 });
+        ed.dispatch_command("home.bold", &range).expect("bold");
+        ed.dispatch_command("home.grow-font", &range).expect("grow");
+        let saved = ed.save().expect("save with a bulleted partial format");
+        let again = PptxEditor::open(&saved).expect("reopen");
+        let el = again.session.host.slides[0]
+            .elements
+            .iter()
+            .find(|e| e.text_segments.iter().any(|s| s.text == "Purp"))
+            .expect("body");
+        let first =
+            &el.text_segments[super::super::text::paragraph_ranges(&el.text_segments)[0].start];
+        assert!(first.bullet_info.is_some(), "the bullet survived the save");
+        let runs: Vec<&TextSegmentSnap> = el
+            .text_segments
+            .iter()
+            .filter(|s| is_styled_text(s))
+            .collect();
+        let purp = runs.iter().find(|s| s.text == "Purp").expect("Purp run");
+        assert!(purp.bold);
+        assert_eq!(purp.font_size.map(pt), Some(18.0));
+        let rest = runs
+            .iter()
+            .find(|s| s.text == "ose: ")
+            .expect("rest of the run");
+        assert!(!rest.bold);
+        assert_eq!(rest.font_size.map(pt), Some(16.0));
+        assert_eq!(runs.len(), before + 1, "one run split into two, none lost");
     }
 }

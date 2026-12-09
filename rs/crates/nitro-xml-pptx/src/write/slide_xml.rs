@@ -458,12 +458,18 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
         if !text_changed && run_count(&segments_before) != run_count(&el.text_segments) {
             write_text(shape, el)?;
             let rebuilt = node_segments(shape);
-            if rebuilt.len() != el.text_segments.len() {
+            // A list marker is a segment of the model but never a run of the file.
+            let wanted = el
+                .text_segments
+                .iter()
+                .filter(|s| !s.is_list_marker)
+                .count();
+            if rebuilt.len() != wanted {
                 return Err(format!(
                     "shape {}: {} runs were written for {} text segments, so their formatting cannot be placed",
                     el.id,
                     rebuilt.len(),
-                    el.text_segments.len()
+                    wanted
                 ));
             }
             apply_run_styles(shape, el, &rebuilt);
@@ -862,7 +868,12 @@ fn apply_run_styles(
     el: &EditableElement,
     before: &[crate::edit::shapes::TextSegmentSnap],
 ) {
-    let segs = &el.text_segments;
+    // The file has no run for a list marker segment, so the segments are lined up with the file's without them.
+    let segs: Vec<&crate::edit::shapes::TextSegmentSnap> = el
+        .text_segments
+        .iter()
+        .filter(|s| !s.is_list_marker)
+        .collect();
     if before.len() != segs.len() {
         return;
     }
@@ -870,7 +881,7 @@ fn apply_run_styles(
         .filter(|&i| {
             !segs[i].is_paragraph_break
                 && !segs[i].is_line_break
-                && segment_style(&segs[i]) != segment_style(&before[i])
+                && segment_style(segs[i]) != segment_style(&before[i])
         })
         .collect();
     if changed.is_empty() {
@@ -915,7 +926,7 @@ fn apply_run_styles(
                 if run.local != "br" {
                     upsert_rpr(
                         run,
-                        &segment_style(&segs[i]),
+                        &segment_style(segs[i]),
                         Some(&segment_style(&before[i])),
                     );
                 }

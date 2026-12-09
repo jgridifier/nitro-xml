@@ -180,6 +180,29 @@ try {
 		check('1213-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
 		await page.context().close();
 	}
+
+	// ---- Ctrl+B on one word of a paragraph the Bullets button just bulleted ----
+	{
+		const page = await open();
+		await text(page, 'Purpose').click();
+		await page.locator('.ox .rbn [data-testid="ribbon-command-home.bullets"]').click();
+		const drawn = () => [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para')].find((p) => p.textContent.includes('Purpose'))?.querySelectorAll('[data-pptx-bullet-marker]').length ?? 0;
+		const markers = () => page.evaluate(drawn);
+		await page.waitForFunction(() => {
+			const p = [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para')].find((q) => q.textContent.includes('Purpose'));
+			return !!p?.querySelector('[data-pptx-bullet-marker]');
+		}, null, WAIT);
+		await text(page, 'Purpose').dblclick();
+		await page.waitForFunction(() => document.querySelector('nitro-pptx')._nxPptxSel?.text === 'Purpose', null, WAIT);
+		// Catches: a partial-run format in a paragraph with a list marker failing the save ("runs were written for N text segments"), or losing the bullet.
+		await page.keyboard.press('Control+b');
+		const runs = await saved(page, (z) => body(z)[0].runs.map(run).join(','), (v) => v.startsWith('Purpose|b|'), 'Ctrl+B bolds the word in a bulleted paragraph');
+		check('bullet-bold-word-only', runs === 'Purpose|b|1600,: ||1600', `runs of the bulleted paragraph: ${runs}`);
+		check('bullet-kept-in-file', /<a:bu(Char|AutoNum)\b/.test(body(await savedZip(page))[0].pPr), `pPr after Ctrl+B: ${body(await savedZip(page))[0].pPr}`);
+		check('bullet-still-drawn', (await markers()) === 1, `${await markers()} bullet markers drawn after Ctrl+B`);
+		check('bullet-bold-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
+		await page.context().close();
+	}
 } catch (e) {
 	failures.push(`aborted: ${String(e.message || e).split('\n')[0]} at ${String(e.stack || '').split('\n').find((l) => l.includes('pptx-text-edit.mjs')) ?? '?'}`);
 } finally {

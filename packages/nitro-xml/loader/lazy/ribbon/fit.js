@@ -20,6 +20,8 @@ export const FIT_CSS = `
 .rg[data-lvl="2"] .gl{display:none}
 .rg[data-lvl="2"] .rgc{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:calc(var(--sp) * 0.5);height:32px;padding:0 var(--sp) 0 calc(var(--sp) * 1.25);border:1px solid var(--bd);border-radius:var(--r);background:var(--bg);font-size:var(--t-sm);white-space:nowrap;cursor:pointer;color:var(--fg)}
 .rg[data-lvl="2"] .rgc svg{width:12px;height:12px}
+/* The chip's all:unset above out-ranks the frame's shared focus ring (style.js, last rule block): restate that ring with the same tokens. */
+.rg[data-lvl="2"] .rgc:focus-visible{outline:2px solid var(--focus);outline-offset:-2px;box-shadow:inset 0 0 0 3px var(--fi)}
 .rg[data-lvl="2"] .rgc:hover,.rg[data-lvl="2"][data-open] .rgc{background:var(--hov)}
 .rg[data-lvl="2"][data-open] .rgc{border-color:var(--acc);background:var(--sel)}
 .rg[data-lvl="2"]:not([data-open]) .rr{display:none}

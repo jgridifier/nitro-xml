@@ -10,6 +10,7 @@ import { applyTheme } from "../theme.js";
 import { ICONS } from "./icons.js";
 import { CANVAS_CSS, CSS, DESK_CSS, SHADOW_CSS } from "./style.js";
 import { COLLAPSE_CSS, getRibbonCollapsed, setRibbonCollapsed } from "./collapse.js";
+import { FIT_CSS, attachRibbonFit } from "./fit.js";
 import { CF_PRESETS, CONTEXT_TABS, QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
@@ -83,7 +84,7 @@ export function mountOffice(o) {
   const base = o.theme ?? getTheme();
   applyTheme(root, base);
   const style = document.createElement("style");
-  style.textContent = CSS + COLLAPSE_CSS;
+  style.textContent = CSS + COLLAPSE_CSS + FIT_CSS;
 
   const testId = (x) => "ribbon-command-" + (x.tid || x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
@@ -103,7 +104,7 @@ export function mountOffice(o) {
     tabsSpec[name]
       .map(
         (g) =>
-          `<div class="rg" role="group" aria-label="${esc(g.g)}"><button type="button" class="rgc" aria-haspopup="true" aria-expanded="false" aria-label="${esc(g.g)}"><span>${esc(g.g)}</span>${svg("chevDown")}</button><div class="rr">${g.big
+          `<div class="rg" role="group" aria-label="${esc(g.g)}"${g.co === undefined ? "" : ` data-co="${g.co}"`}><button type="button" class="rgc" aria-haspopup="true" aria-expanded="false" aria-label="${esc(g.g)}"><span>${esc(g.g)}</span>${svg("chevDown")}</button><div class="rr">${g.big
             .map((x, i, all) =>
               x.r ? `<span class="rd" data-r="${x.r}" role="status"></span>` : x.cls === "split-arrow" ? "" : all[i + 1]?.cls === "split-arrow" ? `<div class="spl">${btn(x, "lg split-main")}${btn(all[i + 1], "lg split-arrow")}</div>` : btn(x, "lg"),
             )
@@ -348,7 +349,6 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     page = { at, n: tb.length };
     // The Find & Replace dialog (find-replace.js) is find UI too: the Find toggle follows it.
     const findOpen = (!!q(".f") && !q(".f").hidden) || (!!q(".nx-fr") && !q(".nx-fr").hidden);
-    const diagOpen = !!q(".d") && !q(".d").hidden;
     pzTry();
     const zoomTxt = (pz && pz.text()) || (q(".z") || {}).textContent || "100%";
     const zoom = parseInt(zoomTxt, 10) || 100;
@@ -409,7 +409,6 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       else if (it.tc) on = !!o.el._tc;
       else if (it.rv) on = it.rv === reviewView;
       else if (it.x) on = findOpen;
-      else if (it.d) on = diagOpen;
       else if (it.s) {
         on = !$(".pane").dataset.off && view !== "sorter";
         dis = dis || view === "sorter";
@@ -593,6 +592,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   }
 
   // ---- events ----
+  // The load diagnostics panel is a developer aid, not an Office command: a host reaches it with a `#diagnostics` link in its links strip.
+  root.addEventListener("click", (e) => {
+    if (!e.target.closest?.('.lnks a[href="#diagnostics"]')) return;
+    e.preventDefault();
+    void act("diagnostics-toggle").catch((x) => o.el._emitError && o.el._emitError(x));
+  });
   root.addEventListener("click", (e) => {
     const t = e.target.closest("button");
     if (!t || !root.contains(t) || t.disabled || t.hidden) return;
@@ -736,7 +741,11 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const pop = g.querySelector(".rr");
     g.dataset.open = "1";
     g.querySelector(".rgc").setAttribute("aria-expanded", "true");
-    pop.style.cssText = `top:${r.bottom}px;left:${Math.max(4, Math.min(r.left, innerWidth - 4 - pop.offsetWidth))}px`;
+    // The frame is a size container, so it is the containing block of a fixed popup: place it in frame coordinates.
+    const f = root.getBoundingClientRect();
+    // Measured from the frame's left edge so the popup lays out at its natural width, then slid under its chip.
+    pop.style.cssText = "top:0;left:0";
+    pop.style.cssText = `top:${r.bottom - f.top}px;left:${Math.max(4, Math.min(r.left - f.left, f.width - 4 - pop.offsetWidth))}px`;
     const first = [...pop.querySelectorAll(".rb")].find((b) => !b.disabled && !b.hidden);
     first && first.focus();
   }
@@ -892,6 +901,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   // as an overlay under the tab row until Escape, an outside pointer press, or a ribbon command closes it.
   let ribbonCollapsed = full && getRibbonCollapsed();
   let ribbonPeek = false;
+  // Measure-and-step-down fit of the groups to the frame width (lazy/ribbon/fit.js); an open group popup closes on a refit.
+  const ribbonFit = full ? attachRibbonFit({ root, onRefit: () => group(null) }) : null;
   /** Shows the body unless it is collapsed (and not peeking); keeps the Collapse button and root in step. */
   function renderRibbon() {
     const p = $("#ox-p");
@@ -908,6 +919,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     col.setAttribute("aria-expanded", String(!p.hidden));
     col.setAttribute("aria-label", label);
     col.title = label;
+    ribbonFit && ribbonFit.fit();
   }
   function toggleRibbon() {
     ribbonCollapsed = !ribbonCollapsed;
@@ -1023,10 +1035,15 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
   // A font box's input has to take focus from a press (it is typed into); every other control keeps focus where it was.
   root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .sn, .sa, [role=tab][data-t]") && e.target.localName !== "input" && e.preventDefault());
-  const rv = new MutationObserver(rove);
+  // A control showing or hiding changes the ribbon's width: measure again (a `disabled` flip does not).
+  const rv = new MutationObserver((recs) => {
+    rove();
+    ribbonFit && recs.some((r) => r.type === "childList" || r.attributeName === "hidden") && ribbonFit.fit();
+  });
   // The frame resize path: the document host grows into the freed space (flex body), and the element's own
   // observer re-fits it; here the overlay follows the tab row and the popups/rove state are refreshed.
-  typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow(), ribbonPeek && renderRibbon())).observe(root);
+  typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow(), ribbonPeek ? renderRibbon() : ribbonFit && ribbonFit.fit())).observe(root);
+  full && document.fonts && document.fonts.ready.then(() => ribbonFit.fit());
   $(".sheets")?.addEventListener("scroll", sheetOverflow, { passive: true });
   edit && full && o.format === "xlsx" && attachSheetTabs({ root, o, act, settled: () => sheetPick, chrome: ch, onChange: () => (track && track.touch(), sync()) });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });

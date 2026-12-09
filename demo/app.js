@@ -159,6 +159,7 @@ export async function boot(opts) {
       links: [
         ["./index.html", "All demos"],
         [`?theme=${theme === "quiet" ? "office" : "quiet"}`, theme === "quiet" ? "Office look" : "Quiet look"],
+        ["#diagnostics", "Diagnostics"],
         ["https://github.com/jgridifier/nitro-xml", "GitHub"],
       ],
       async onMode(m) {

@@ -7,8 +7,8 @@ use crate::events::{Event, MOD_CTRL, MOD_META, MOD_SHIFT};
 use crate::shell::{push_text_hits, FindMatch};
 use crate::transport::StringTable;
 use nitro_xml_pptx::render::{
-    contains_id, copy_text, fit_slide_scale_in, hit_top_level, shape_paragraph_run_lens,
-    top_level_ids, SpAutofitPaintState, StringIntern,
+    contains_id, copy_text, fit_slide_scale_in, fit_slide_scale_up_in, hit_top_level,
+    shape_paragraph_run_lens, top_level_ids, SpAutofitPaintState, StringIntern,
 };
 use nitro_xml_pptx::{paint_slide_frame, Presentation, SlidePaintViewport};
 use serde_json::{json, Value};
@@ -73,6 +73,9 @@ pub struct PptxState {
     pub(crate) text_edit: bool,
     /// The deck is editable, so selections draw handles and drags commit.
     pub(crate) interactive: bool,
+    /// The deck was opened for editing but the editor has not unlocked yet (it does so after the first paint):
+    /// the first paint already fits up, so a small deck does not jump to its editor size a moment later.
+    pub(crate) editable_open: bool,
     pub(crate) drag: Option<crate::pptx_drag::Drag>,
     /// Geometry of shapes mid-drag; only the selection chrome follows it.
     pub(crate) live: Vec<nitro_xml_pptx::render::SelectionBox>,
@@ -139,6 +142,7 @@ impl PptxState {
             fresh_box: None,
             text_edit: false,
             interactive: false,
+            editable_open: false,
             drag: None,
             live: Vec::new(),
             pending_edits: Vec::new(),
@@ -272,8 +276,22 @@ impl PptxState {
         if self.scale > 0.0 {
             return self.scale;
         }
+        self.fit_scale()
+    }
+
+    fn fits_up(&self) -> bool {
+        self.interactive || self.editable_open
+    }
+
+    /// The scale at which the whole slide fits the desk. The editor fits up like PowerPoint; the read-only
+    /// viewer keeps the painter's cap at 100% (the parity and visual gates render that path).
+    fn fit_scale(&self) -> f64 {
         let (w, h) = self.pres.canvas_size();
-        fit_slide_scale_in(w, h, self.viewport_w, self.viewport_h, self.margin())
+        if self.fits_up() {
+            fit_slide_scale_up_in(w, h, self.viewport_w, self.viewport_h, self.margin())
+        } else {
+            fit_slide_scale_in(w, h, self.viewport_w, self.viewport_h, self.margin())
+        }
     }
 
     /// Desk margin around the slide; Slide Show fills the viewport instead.
@@ -305,7 +323,12 @@ impl PptxState {
     pub fn viewport(&self) -> SlidePaintViewport {
         SlidePaintViewport {
             slide_index: self.active,
-            scale: self.scale,
+            // The editor hands the painter its own (uncapped) fit; the viewer leaves 0 for the painter's capped rule.
+            scale: if self.fits_up() {
+                self.effective_scale()
+            } else {
+                self.scale
+            },
             viewport_w: self.viewport_w,
             viewport_h: self.viewport_h,
             selected_ids: self.selected_ids.clone(),
@@ -429,7 +452,7 @@ impl PptxState {
             self.scale = present_fit_scale(w, h, self.viewport_w, self.viewport_h);
             return;
         }
-        let fit = fit_slide_scale_in(w, h, self.viewport_w, self.viewport_h, self.margin());
+        let fit = self.fit_scale();
         let factor = (zoom_pct / 100.0).clamp(0.1, 4.0);
         self.scale = fit * factor;
     }
@@ -504,6 +527,7 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
     let editable = !handle.editor.read_only();
     if let Some(ref mut pptx) = handle.pptx {
         pptx.interactive = editable;
+        pptx.editable_open = handle.shell.hold_repair;
     }
     let selection = if let Some(ref mut pptx) = handle.pptx {
         pptx.process_events(&events, &handle.strings)
@@ -524,14 +548,10 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
         .map(PptxState::take_pending_edits)
         .unwrap_or_default();
     if !edits.is_empty() {
-        for spec in &edits {
-            match handle.apply_office_edit(spec) {
-                Ok(_) => handle.committed_geometry.push(spec.clone()),
-                Err(error) => {
-                    handle.geometry_error = Some(error);
-                    break;
-                }
-            }
+        // Every shape of one drag lands in one undo step.
+        match handle.apply_pptx_geometry_batch(&edits) {
+            Ok(_) => handle.committed_geometry.extend(edits),
+            Err(error) => handle.geometry_error = Some(error),
         }
         return;
     }
@@ -595,7 +615,7 @@ mod tests {
 
     #[test]
     fn slide_show_upscales_and_drops_selection_chrome() {
-        // Catches: Slide Show reusing the editor fit (capped at 100%), so a 1080p screen shows a
+        // Catches: Slide Show reusing the editor fit (with a desk margin), so a 1080p screen shows a
         // 1280x720 slide in one corner; and selection handles drawn over a presented slide.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../fixtures/generated/pptx/slides_10.pptx");
@@ -609,9 +629,13 @@ mod tests {
         state.viewport_w = 3840;
         state.viewport_h = 2160;
         state.apply_shell_zoom(100.0);
+        let (cw, ch) = state.pres.canvas_size();
+        let up = ((3840.0 - 2.0 * state.margin()) / cw).min((2160.0 - 2.0 * state.margin()) / ch);
         assert!(
-            state.scale <= 1.0,
-            "editor fit never upscales, got {}",
+            up > 1.0
+                && (state.scale - up).abs() < 1e-9
+                && (state.viewport().scale - up).abs() < 1e-9,
+            "editor fit scales a small slide up to the desk, got {} want {up}",
             state.scale
         );
         let id = state.first_text_element_id().expect("text shape");
@@ -639,7 +663,13 @@ mod tests {
 
         state.set_presenting(false);
         state.apply_shell_zoom(100.0);
-        assert!(state.scale <= 1.0);
+        assert!(state.scale < want && state.scale > 1.0);
+        state.interactive = false;
+        state.apply_shell_zoom(100.0);
+        assert!(
+            state.scale <= 1.0,
+            "the read-only viewer keeps the 100% cap"
+        );
     }
 
     #[test]

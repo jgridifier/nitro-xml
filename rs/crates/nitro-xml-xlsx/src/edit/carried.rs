@@ -16,6 +16,10 @@ pub struct Carried {
     /// `table "Name"` or `autofilter`.
     pub what: String,
     pub range: CellRange,
+    /// Header rows at the top of `range` (a table's `headerRowCount`, 1 by default and for an autofilter).
+    pub header_rows: u32,
+    /// Totals rows at the bottom of `range` (a table's `totalsRowCount`).
+    pub totals_rows: u32,
 }
 
 impl Carried {
@@ -64,6 +68,8 @@ pub fn scan(
             found.push(Carried {
                 what: "autofilter".into(),
                 range,
+                header_rows: 1,
+                totals_rows: 0,
             });
         }
         let rels: Vec<_> = package
@@ -94,6 +100,12 @@ pub fn scan(
                 found.push(Carried {
                     what: format!("table \"{name}\""),
                     range,
+                    header_rows: attr(tag, "headerRowCount")
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(1),
+                    totals_rows: attr(tag, "totalsRowCount")
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(0),
                 });
             }
         }

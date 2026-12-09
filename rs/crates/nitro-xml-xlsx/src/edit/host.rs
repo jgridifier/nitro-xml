@@ -17,6 +17,7 @@ use crate::model::{
 use crate::styles::style_at;
 use crate::workbook::{load_workbook_meta, parse_all_worksheets};
 
+use super::autosize::{ROW_PART_PREFIX, SIZES_PART};
 use super::snap::{
     cell_style_from_snap, nullable_bool, nullable_str, object, opt_bool, opt_f64, opt_str, opt_u32,
     req_f64, req_str, rich_text_from_snap,
@@ -34,6 +35,8 @@ pub struct AxisShiftRecord {
     /// Insert / Delete Cells (#728): only the cells whose position across the axis lies in this inclusive span move.
     /// `None` for a whole row or column.
     pub band: Option<(u32, u32)>,
+    /// A cut and paste (#1190): the block that moved and where it went. The fields above are then unused.
+    pub rect: Option<super::move_cells::MoveRect>,
 }
 
 /// A sheet's conditional-format model before and after one Insert / Delete Cells (#728). The model is not part of
@@ -462,7 +465,22 @@ impl XlsxHost {
         self.axis_shifts = self
             .axis_shifts
             .iter()
-            .filter_map(|rec| map(rec.sheet).map(|sheet| AxisShiftRecord { sheet, ..*rec }))
+            .filter_map(|rec| {
+                let sheet = map(rec.sheet)?;
+                let rect = match rec.rect {
+                    Some(m) => Some(super::move_cells::MoveRect {
+                        from: map(m.from)?,
+                        to: map(m.to)?,
+                        ..m
+                    }),
+                    None => None,
+                };
+                Some(AxisShiftRecord {
+                    sheet,
+                    rect,
+                    ..*rec
+                })
+            })
             .collect();
     }
 
@@ -930,9 +948,38 @@ impl XlsxHost {
                 _ => None,
             })
             .collect();
+        // An edit that may widen columns or grow rows carries the sheet's column widths and the heights of the
+        // rows it names (`row:<n>`), so one undo step takes the automatic sizes back with the value.
+        let size_meta: Vec<Value> = scopes
+            .iter()
+            .filter_map(|s| match s {
+                EditScope::Parts { sheet, parts } if parts.iter().any(|p| p == SIZES_PART) => {
+                    self.sheets.get(*sheet as usize).map(|sh| {
+                        let rows: Vec<Value> = parts
+                            .iter()
+                            .filter_map(|p| p.strip_prefix(ROW_PART_PREFIX))
+                            .filter_map(|n| n.parse::<u32>().ok())
+                            .map(|row| {
+                                json!({
+                                    "row": row,
+                                    "info": sh.row_info.get(&row).map(|i| i.to_json()),
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "sheet": sheet,
+                            "columns": sh.columns.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
+                            "rows": rows,
+                        })
+                    })
+                }
+                _ => None,
+            })
+            .collect();
         json!({
             "kind": "cells",
             "sheetMeta": sheet_meta,
+            "sizeMeta": size_meta,
             "dvMeta": dv_meta,
             "cfOps": self.cf_ops_json(),
             "styles": self.workbook.styles.iter().map(|s| s.to_json()).collect::<Vec<_>>(),
@@ -951,6 +998,7 @@ impl XlsxHost {
                 "at": rec.at,
                 "count": rec.count,
                 "band": rec.band.map(|(a, b)| json!([a, b])),
+                "rect": rec.rect.map(|m| m.to_json()),
             })).collect::<Vec<_>>(),
         })
     }
@@ -1010,6 +1058,35 @@ impl XlsxHost {
                 .collect::<Result<Vec<_>, _>>()?;
             dv_metas.push((sheet, rules, req_bool(meta, "dvAuthored")?));
         }
+        // Written by `cells_scope_json` for every snapshot (empty when the edit could not resize anything).
+        let mut size_metas = Vec::new();
+        for meta in req_array(v, "sizeMeta")? {
+            let sheet = req_u32(meta, "sheet")? as usize;
+            if sheet >= self.sheets.len() {
+                return Err(format!("sizeMeta sheet {sheet} out of range"));
+            }
+            let columns = req_array(meta, "columns")?
+                .iter()
+                .map(column_info_from_json)
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut rows = Vec::new();
+            for entry in req_array(meta, "rows")? {
+                let row = req_u32(entry, "row")?;
+                // `info` is null when the row had no stored properties, and always present.
+                let info = match req(entry, "info")? {
+                    i if i.is_null() => None,
+                    i => {
+                        let mut with_row = i.clone();
+                        if let Some(m) = with_row.as_object_mut() {
+                            m.insert("row".into(), json!(row));
+                        }
+                        Some(row_info_from_json(&with_row)?.1)
+                    }
+                };
+                rows.push((row, info));
+            }
+            size_metas.push((sheet, columns, rows));
+        }
         let book = parse_book_state(v)?;
         let cf_plan = self.plan_cf_ops(v)?;
         self.workbook.styles = styles;
@@ -1027,6 +1104,20 @@ impl XlsxHost {
             let ws = &mut self.sheets[sheet];
             ws.row_info = rows.into_iter().collect();
             ws.auto_filter = auto_filter;
+        }
+        for (sheet, columns, rows) in size_metas {
+            let ws = &mut self.sheets[sheet];
+            ws.columns = columns;
+            for (row, info) in rows {
+                match info {
+                    Some(info) => {
+                        ws.row_info.insert(row, info);
+                    }
+                    None => {
+                        ws.row_info.remove(&row);
+                    }
+                }
+            }
         }
         for (sheet, rules, authored) in dv_metas {
             let ws = &mut self.sheets[sheet];
@@ -1099,6 +1190,7 @@ impl XlsxHost {
                 "at": rec.at,
                 "count": rec.count,
                 "band": rec.band.map(|(a, b)| json!([a, b])),
+                "rect": rec.rect.map(|m| m.to_json()),
             })).collect::<Vec<_>>(),
         })
     }
@@ -1506,6 +1598,7 @@ fn parse_axis_shifts(v: &Value) -> Result<Vec<AxisShiftRecord>, String> {
                 at: req_u32(entry, "at")?,
                 count,
                 band: band_from_json(entry.get("band"))?,
+                rect: super::move_cells::MoveRect::from_json(req(entry, "rect")?)?,
             })
         })
         .collect()
@@ -1662,7 +1755,7 @@ fn scopes_are_chart_only(scopes: &[EditScope]) -> bool {
 
 /// True when every scope is cell-local (Cells / Meta) — safe for compact snaps.
 fn scopes_are_cell_local(scopes: &[EditScope]) -> bool {
-    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART));
+    let filter_part = |s: &EditScope| matches!(s, EditScope::Parts { parts, .. } if parts.iter().any(|p| p == FILTER_PART || p == DV_PART || p == SIZES_PART));
     !scopes.is_empty()
         && scopes
             .iter()

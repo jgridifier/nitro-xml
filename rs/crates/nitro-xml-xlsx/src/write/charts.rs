@@ -61,7 +61,8 @@ pub(super) fn shifted_drawings(
         let shifts: Vec<_> = host
             .axis_shifts
             .iter()
-            .filter(|rec| rec.sheet as usize == index)
+            // A block move leaves a chart's box where it is (its data is checked by the move itself).
+            .filter(|rec| rec.sheet as usize == index && rec.rect.is_none())
             .map(|rec| crate::edit::shift::BandedShift {
                 shift: crate::edit::shift::AxisShift {
                     axis: if rec.row {
@@ -73,6 +74,7 @@ pub(super) fn shifted_drawings(
                     count: rec.count,
                 },
                 band: rec.band,
+                rect: None,
             })
             .collect();
         let (Some(part), false) = (&sheet.part_name, shifts.is_empty()) else {

@@ -170,7 +170,38 @@ const shot = async (page, name) => {
 	await page.screenshot({ path: join(SHOTS, name) });
 	return true;
 };
-const ribbon = (page, name) => page.getByRole('button', { name, exact: true }).first();
+/** A ribbon button by accessible name. When its group is folded into a dropdown chip (narrow window) the click opens the chip first, as a person would. */
+const ribbon = (page, name) => {
+	const target = page.getByRole('button', { name, exact: true }).first();
+	const chip = page.locator('.ox .rbn .rg').filter({ has: page.getByRole('button', { name, exact: true, includeHidden: true }) }).locator('.rgc');
+	return {
+		click: async () => {
+			try {
+				if (!(await target.isVisible()) && (await chip.first().isVisible())) await chip.first().click();
+				await target.click({ timeout: 15_000 });
+			} catch (e) {
+				// Diagnostics only: say where every Home group sits and what the target looked like, so a CI-only failure explains itself.
+				const state = await page.evaluate((label) => {
+					const box = (el) => {
+						const r = el.getBoundingClientRect();
+						return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+					};
+					const btn = [...document.querySelectorAll('.ox button')].find((b) => b.getAttribute('aria-label') === label);
+					const g = btn?.closest('.rg');
+					const body = document.querySelector('.ox .rbn');
+					const at = btn && document.elementFromPoint(btn.getBoundingClientRect().x + 3, btn.getBoundingClientRect().y + 3);
+					return {
+						viewport: [innerWidth, innerHeight],
+						rbn: body && { clientWidth: body.clientWidth, scrollWidth: body.scrollWidth },
+						groups: [...document.querySelectorAll('.ox .rbn .rg')].map((x) => ({ name: x.getAttribute('aria-label'), lvl: x.dataset.lvl || '0', open: x.hasAttribute('data-open'), chipVisible: !!x.querySelector('.rgc')?.offsetParent, hidden: x.hidden })),
+						target: btn && { box: box(btn), visible: !!btn.offsetParent, disabled: btn.disabled, hiddenAttr: btn.hidden, group: g?.getAttribute('aria-label'), hitTest: at ? `${at.localName}.${at.className}` : null },
+					};
+				}, name).catch((x) => ({ evaluateFailed: String(x) }));
+				throw new Error(`ribbon click "${name}" failed: ${String(e.message).split('\n')[0]}; state ${JSON.stringify(state)}`);
+			}
+		},
+	};
+};
 
 const CHECKS = [
 	{
@@ -472,7 +503,7 @@ const CHECKS = [
 	},
 	{
 		id: 'xlsx.clipboard-cut-paste',
-		// Catches: Ctrl+X not removing the source, Ctrl+V / ribbon Paste doing nothing or pasting a block cell by cell (several undo steps), ribbon Cut/Paste missing.
+		// Catches: the source still there after Ctrl+X + Ctrl+V (cut-paste is a move), Ctrl+V / ribbon Paste doing nothing or pasting a block cell by cell (several undo steps), ribbon Cut/Paste missing.
 		fn: async (page) => {
 			const g = await settledGrid(page);
 			const drag = async (a, b) => {
@@ -502,20 +533,21 @@ const CHECKS = [
 			// Keyboard cut + paste moves the block.
 			await drag(a2, b3);
 			await page.keyboard.press('Control+x');
-			if (!(await until(page, async () => !(await text(page, a2)) && !(await text(page, b3))))) return `Ctrl+X left the source: ${await text(page, a2)}`;
+			// Excel: the cut cells stay where they are until the paste moves them.
 			await page.mouse.click(d10.x, d10.y);
 			await sleep(page, 200);
 			await page.keyboard.press('Control+v');
 			if (!(await until(page, async () => (await dest()).join() === src.join()))) return `cut+paste dest=${JSON.stringify(await dest())}, want ${JSON.stringify(src)}`;
+			if (!(await until(page, async () => !(await text(page, a2)) && !(await text(page, b3))))) return `Ctrl+X then Ctrl+V left the source: ${await text(page, a2)}`;
 			// Ribbon: Cut and Paste buttons.
 			await drag(d10, e11);
 			await ribbon(page, 'Cut').click();
-			if (!(await until(page, async () => !(await text(page, d10)) && !(await text(page, e11))))) return 'ribbon Cut left the source';
 			const f14 = at(g, 5, 13), g15 = at(g, 6, 14);
 			await page.mouse.click(f14.x, f14.y);
 			await sleep(page, 200);
 			await ribbon(page, 'Paste').click();
 			if (!(await until(page, async () => (await text(page, f14)) === src[0] && (await text(page, g15)) === src[3]))) return `ribbon Paste F14="${await text(page, f14)}" G15="${await text(page, g15)}"`;
+			if (!(await until(page, async () => !(await text(page, d10)) && !(await text(page, e11))))) return 'ribbon Cut + Paste left the source';
 			return null;
 		},
 	},

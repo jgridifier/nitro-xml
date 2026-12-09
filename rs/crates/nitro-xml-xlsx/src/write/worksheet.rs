@@ -160,6 +160,14 @@ pub fn worksheet_xml(
             }
         }
     }
+    let moves: Vec<_> = extra.shifts.iter().filter_map(|b| b.rect).collect();
+    if !moves.is_empty() {
+        if let Some(chunks) = grouped.get_mut("hyperlinks") {
+            for chunk in chunks {
+                *chunk = crate::edit::move_cells::rewrite_hyperlink_refs(chunk, &moves);
+            }
+        }
+    }
     let mut body = String::new();
     for name in ORDER {
         if OWNED.contains(name) {

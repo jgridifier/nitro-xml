@@ -117,7 +117,7 @@ export async function runPptxContextMenuChecks() {
 		m = await rightClick(title);
 		check(!!m && m.label === 'Shape', `right-click on a shape: menu ${JSON.stringify(m)}`);
 		check((await selCount(page)) === 1, `right-click on an unselected shape left ${await selCount(page)} selected`);
-		const want = ['Cut', 'Copy', 'Paste', 'Bring to Front', 'Send to Back', 'Duplicate', 'Delete'];
+		const want = ['Cut', 'Copy', 'Paste', 'Edit Text', 'Bring to Front', 'Send to Back', 'Duplicate', 'Delete'];
 		check(m && JSON.stringify(m.rows.map((x) => x.label)) === JSON.stringify(want), `shape menu rows: ${m && m.rows.map((x) => x.label)}`);
 		check(m && m.rows.every((x) => !x.disabled), `shape menu has a disabled row: ${m && JSON.stringify(m.rows.filter((x) => x.disabled))}`);
 		check(m && m.focusRow === 'Cut', `focus is not on the first row: ${m && m.focusRow}`);
@@ -181,7 +181,7 @@ export async function runPptxContextMenuChecks() {
 		const slides0 = await slideCount(page);
 		check((await railCount(page)) === slides0, `rail lists ${await railCount(page)} thumbnails for ${slides0} slides`);
 		m = await rightClick(await thumb(2));
-		check(!!m && m.label === 'Slide' && JSON.stringify(m.rows.map((x) => x.label)) === JSON.stringify(['New Slide', 'Duplicate Slide', 'Delete Slide']), `thumbnail menu: ${JSON.stringify(m)}`);
+		check(!!m && m.label === 'Slide' && JSON.stringify(m.rows.map((x) => x.label)) === JSON.stringify(['New Slide', 'Duplicate Slide', 'Delete Slide', 'Layout']), `thumbnail menu: ${JSON.stringify(m)}`);
 		check((await current(page)) === 2, `right-click on thumbnail 3 made slide ${(await current(page)) + 1} current`);
 		check(m && m.rows.every((x) => !x.disabled), `thumbnail menu has a disabled row: ${m && JSON.stringify(m.rows)}`);
 		await pick(page, 'Duplicate Slide');

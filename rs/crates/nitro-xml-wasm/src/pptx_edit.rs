@@ -824,7 +824,11 @@ impl PptxState {
         }
         let selected = self.selected_ids.clone();
         let text_caret = self.text_caret.take();
+        // The same view, rebuilt: a text edit in progress goes on (as in the full refresh below), so the caret's
+        // paragraph still drives the Line Spacing check.
+        let text_edit = self.text_edit;
         self.reset_transient_view_state();
+        self.text_edit = text_edit && text_caret.is_some();
         self.settle_after_refresh(self.active, selected, text_caret, texts_before);
         Ok(true)
     }

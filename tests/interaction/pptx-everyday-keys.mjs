@@ -126,6 +126,8 @@ try {
 		}
 
 		// Catches: Ctrl+Shift+> / Ctrl+] (and the "." variant some layouts send) not growing the font, and < / [ not shrinking it.
+		// With only a caret a size step acts on the word under it (#1241): select the whole title so the first run grows too.
+		await page.keyboard.press('Control+a');
 		const s0 = size(await savedZip(page));
 		await pressK(page, 'Control+Shift+>');
 		const s1 = await saved(page, size, (v) => v > s0, 'Ctrl+Shift+> grows');

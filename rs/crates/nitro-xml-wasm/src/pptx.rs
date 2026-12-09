@@ -29,6 +29,15 @@ pub(crate) struct PptxTextCaret {
     pub offset: usize,
 }
 
+/// The text selection the ribbon reads its paragraph state from (which paragraphs the Bullets and Numbering buttons
+/// press for, which Line Spacing value is checked). The loader keeps the selection's anchor; the engine only knows the
+/// caret, so the loader tells it the range. Valid only while the caret is still at one end of it.
+pub(crate) struct PptxRibbonSelection {
+    pub shape_id: String,
+    pub from: usize,
+    pub to: usize,
+}
+
 /// Clear desk around the slide in the Normal view, in CSS px (PowerPoint-style).
 pub(crate) const VIEW_MARGIN_PX: f64 = 24.0;
 
@@ -85,6 +94,8 @@ pub struct PptxState {
     pub(crate) guides: Vec<nitro_xml_pptx::render::Guide>,
     /// Character-level text caret within a shape text box (#561).
     pub(crate) text_caret: Option<PptxTextCaret>,
+    /// The selection range the ribbon's paragraph state follows (see [`PptxRibbonSelection`]).
+    pub(crate) ribbon_selection: Option<PptxRibbonSelection>,
     /// Last coalescible edit (typing / deleting), see `pptx_edit`.
     pub(crate) typing: Option<crate::pptx_edit::PptxTyping>,
     /// A text edit just ran: the next `refresh_view` asks the shapes whose text changed to refit.
@@ -148,6 +159,7 @@ impl PptxState {
             pending_edits: Vec::new(),
             guides: Vec::new(),
             text_caret: None,
+            ribbon_selection: None,
             typing: None,
             text_edited: false,
             refit_marks: std::collections::BTreeMap::new(),

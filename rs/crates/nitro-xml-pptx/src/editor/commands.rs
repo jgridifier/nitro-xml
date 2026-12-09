@@ -280,8 +280,6 @@ pub fn step_shape_font_px(current_px: Option<f64>, grow: bool) -> f64 {
 /// Authored outline for `home.shape-outline`.
 const SHAPE_OUTLINE: &str = "00B050";
 const SHAPE_OUTLINE_PX: f64 = 1.5;
-/// Plain text written into the first cell by `table.cell-text`.
-const CELL_TEXT: &str = "Nitro cell";
 use crate::edit::shapes::register_shape_commands;
 use crate::edit::table::register_table_commands;
 use crate::edit::text::register_text_commands;
@@ -385,7 +383,6 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("table.delete-row", "Delete Row", None, true),
     pptx_cmd!("table.insert-column", "Insert Column", None, true),
     pptx_cmd!("table.delete-column", "Delete Column", None, true),
-    pptx_cmd!("table.cell-text", "Cell Text", None, true),
     pptx_cmd!("table.delete", "Delete Table", None, true),
     pptx_cmd!("insert.slide", "New Slide", Some("Ctrl+M"), true),
     pptx_cmd!("insert.duplicate-slide", "Duplicate Slide", None, true),
@@ -1234,7 +1231,6 @@ impl PptxCommandSurface {
                 selection.select(std::iter::once(id));
                 Ok(())
             }
-            "table.cell-text" => dispatch_cell_text(selection, session),
             "table.delete" => {
                 let slide = selection.slide_index;
                 let Some(element_id) = table_target(&session.host, selection) else {
@@ -1836,53 +1832,20 @@ fn dispatch_table_structure(
         move |host| -> Result<(), EditError> {
             let result = match op.as_str() {
                 "table.insert-row" => {
-                    host.insert_slide_row(slide, Some(&element_id), None, row, &position)
+                    host.insert_slide_row(slide, Some(&element_id), None, row, &position, false)
                 }
-                "table.delete-row" => host.delete_slide_row(slide, Some(&element_id), None, row),
-                "table.insert-column" => {
-                    host.insert_slide_column(slide, Some(&element_id), None, col, &position)
-                }
-                "table.delete-column" => {
-                    host.delete_slide_column(slide, Some(&element_id), None, col)
-                }
+                "table.delete-row" => host
+                    .delete_slide_row(slide, Some(&element_id), None, row)
+                    .map_err(|e| EditError::Other { message: e }),
+                "table.insert-column" => host
+                    .insert_slide_column(slide, Some(&element_id), None, col, &position)
+                    .map_err(|e| EditError::Other { message: e }),
+                "table.delete-column" => host
+                    .delete_slide_column(slide, Some(&element_id), None, col)
+                    .map_err(|e| EditError::Other { message: e }),
                 _ => Ok(()),
             };
-            result.map_err(|e| EditError::Other { message: e })?;
-            Ok(())
-        },
-    )?;
-    Ok(())
-}
-
-fn dispatch_cell_text(
-    selection: &SelectionState,
-    session: &mut EditSession<PptxHost, EditHistory>,
-) -> Result<(), EditError> {
-    let slide = selection.slide_index;
-    let Some(element_id) = table_target(&session.host, selection) else {
-        return Ok(());
-    };
-    let current = session
-        .host
-        .slide(slide)
-        .ok()
-        .and_then(|s| s.elements.iter().find(|el| el.id == element_id))
-        .and_then(|el| el.table.as_ref())
-        .and_then(|t| t.rows.first())
-        .and_then(|r| r.cells.first())
-        .map(|c| c.text.clone())
-        .unwrap_or_default();
-    if current == CELL_TEXT {
-        return Ok(());
-    }
-    session.run(
-        "table.cell-text",
-        ChangeKind::Other,
-        vec![EditScope::Workbook],
-        move |host| -> Result<(), EditError> {
-            host.set_slide_cell_text(slide, Some(&element_id), None, 0, 0, CELL_TEXT)
-                .map_err(|e| EditError::Other { message: e })?;
-            Ok(())
+            result
         },
     )?;
     Ok(())

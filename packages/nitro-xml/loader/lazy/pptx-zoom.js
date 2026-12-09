@@ -16,11 +16,13 @@ const MIN_REL = 10;
 const MAX_REL = 400;
 const WHEEL_K = 0.0025; // ln(zoom factor) per px of wheel delta: a 40 px notch is about 10%
 const IDLE_MS = 100; // a wheel burst commits to the engine once it pauses this long
+const GESTURE_MS = 250; // plain wheel events closer together than this are one gesture: one slide change
 const SAY_MS = 600; // the screen-reader announcement waits for the zoom to settle
 
 /**
- * @param {{ el: HTMLElement, root: HTMLElement, relNow: () => number, onChange: () => void }} o
- *   `relNow` reads the engine's own (relative) zoom; `onChange` re-syncs the ribbon after a gesture.
+ * @param {{ el: HTMLElement, root: HTMLElement, relNow: () => number, onChange: () => void, nav: (dir: 1 | -1) => void }} o
+ *   `relNow` reads the engine's own (relative) zoom; `onChange` re-syncs the ribbon after a gesture;
+ *   `nav` goes to the next (+1) or previous (-1) slide, for the wheel over a slide that fits.
  */
 export function attachZoom(o) {
   const { el, root } = o;
@@ -237,8 +239,25 @@ export function attachZoom(o) {
   };
   const nowScale = () => (g ? g.t : (measure() || { sc: 1 }).sc);
 
+  // A plain wheel. The viewer's input layer cancels every wheel event (the engine reads it), so the desk is scrolled
+  // here. Over a slide that fits (no vertical scroll range) the wheel changes slide instead, as PowerPoint's Normal
+  // view does: one gesture (a trackpad swipe with its inertia tail, or a run of notches) moves one slide, where wheel
+  // events less than GESTURE_MS apart (by the events' own timestamps) belong to the same gesture.
+  let wheelAt = -Infinity;
+  function slides(e) {
+    if (e.altKey || e.metaKey || g) return;
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? dom.clientHeight : 1;
+    let dx = e.deltaX * unit;
+    let dy = e.deltaY * unit;
+    if (e.shiftKey && !dx) [dx, dy] = [dy, 0];
+    if (dom.scrollHeight > dom.clientHeight + 1 || !dy || Math.abs(dx) > Math.abs(dy)) return void dom.scrollBy(dx, dy);
+    const fresh = e.timeStamp - wheelAt >= GESTURE_MS;
+    wheelAt = e.timeStamp;
+    if (fresh) o.nav(dy > 0 ? 1 : -1);
+  }
   function wheel(e) {
-    if (!e.ctrlKey) return;
+    if (!e.ctrlKey) return slides(e);
     e.preventDefault();
     const px = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * 400 : e.deltaY;
     go(nowScale() * Math.exp(-Math.max(-40, Math.min(40, px)) * WHEEL_K), { x: e.clientX, y: e.clientY }, false);

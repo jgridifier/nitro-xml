@@ -244,8 +244,8 @@ const pptxFont = {
     [
       fontBox("home.font-name", "font", "Font", "Set the font name", "font", "Font name list", FONT_NAMES),
       fontBox("home.font-size", "fontSize", "Size", "Set the font size", "size", "Font size list", FONT_SIZES),
-      it("home.grow-font", "grow", "Increase Font Size", "Increase Font Size"),
-      it("home.shrink-font", "shrink", "Decrease Font Size", "Decrease Font Size"),
+      it("home.grow-font", "grow", "Increase Font Size", "Increase Font Size (Ctrl+Shift+>)"),
+      it("home.shrink-font", "shrink", "Decrease Font Size", "Decrease Font Size (Ctrl+Shift+<)"),
     ],
     [
       it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }),
@@ -273,18 +273,18 @@ const pptxParagraph = {
     [
       it("home.bullets", "bullet", "Bullets", "Bulleted list"),
       it("home.numbering", "numbering", "Numbering", "Numbered list"),
-      it("home.outdent", "outdent", "Decrease List Level"),
-      it("home.indent", "indent", "Increase List Level"),
+      it("home.outdent", "outdent", "Decrease List Level", "Decrease List Level (Shift+Tab)"),
+      it("home.indent", "indent", "Increase List Level", "Increase List Level (Tab)"),
       {
         ...menu("spacing", "Line Spacing", [it("home.line-spacing", "spacing", "Line spacing", "Cycle line spacing")], "Line Spacing"),
         tid: "spacing",
       },
     ],
     [
-      it("home.align-left", "left", "Align left"),
-      it("home.align-center", "center", "Center"),
-      it("home.align-right", "right", "Align right"),
-      it("home.align-justify", "justify", "Justify"),
+      it("home.align-left", "left", "Align left", "Align left (Ctrl+L)"),
+      it("home.align-center", "center", "Center", "Center (Ctrl+E)"),
+      it("home.align-right", "right", "Align right", "Align right (Ctrl+R)"),
+      it("home.align-justify", "justify", "Justify", "Justify (Ctrl+J)"),
     ],
   ],
 };

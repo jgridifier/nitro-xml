@@ -204,6 +204,7 @@ fn split_segs(
             tail.align = None;
             tail.bullet_info = None;
             tail.indent_left_emu = None;
+            tail.level = None;
             tail.line_spacing_pct = None;
             pre.push(head);
             post.push(tail);
@@ -233,6 +234,7 @@ struct ParaProps {
     align: Option<String>,
     bullet_info: Option<super::shapes::BulletInfoSnap>,
     indent_left_emu: Option<i64>,
+    level: Option<u8>,
     line_spacing_pct: Option<i32>,
 }
 
@@ -242,6 +244,7 @@ impl ParaProps {
             align: s.align.clone(),
             bullet_info: s.bullet_info.clone(),
             indent_left_emu: s.indent_left_emu,
+            level: s.level,
             line_spacing_pct: s.line_spacing_pct,
         })
     }
@@ -250,6 +253,7 @@ impl ParaProps {
         seg.align = self.align.clone();
         seg.bullet_info = self.bullet_info.clone();
         seg.indent_left_emu = self.indent_left_emu;
+        seg.level = self.level;
         seg.line_spacing_pct = self.line_spacing_pct;
     }
 }

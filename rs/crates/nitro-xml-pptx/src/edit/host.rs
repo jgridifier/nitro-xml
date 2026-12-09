@@ -1487,6 +1487,38 @@ impl PptxHost {
         Ok(())
     }
 
+    /// Move the slides at `slides` (strictly ascending, each in range) together, keeping their order, so that the first
+    /// of them ends up at index `to` of the deck. `to` is counted in the final deck, so it can be at most
+    /// `len - slides.len()`.
+    pub fn move_slides(&mut self, slides: &[u32], to: u32) -> Result<(), String> {
+        let len = self.slides.len();
+        if slides.is_empty() {
+            return Err("no slides to move".into());
+        }
+        if slides.windows(2).any(|w| w[0] >= w[1]) {
+            return Err("slide indexes must be strictly ascending".into());
+        }
+        if slides.iter().any(|&i| i as usize >= len) {
+            return Err("slide index out of range".into());
+        }
+        let to = to as usize;
+        if to + slides.len() > len {
+            return Err(format!(
+                "cannot put {} slides at index {to} of {len}",
+                slides.len()
+            ));
+        }
+        let mut taken: Vec<_> = slides
+            .iter()
+            .rev()
+            .map(|&i| self.slides.remove(i as usize))
+            .collect();
+        taken.reverse();
+        self.slides.splice(to..to, taken);
+        self.structure_dirty = true;
+        Ok(())
+    }
+
     pub fn set_notes_text(&mut self, slide_index: u32, text: &str) -> Result<(), String> {
         let slide = self.slide_mut(slide_index)?;
         slide.notes = Some(text.to_owned());

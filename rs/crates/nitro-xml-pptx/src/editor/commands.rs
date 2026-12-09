@@ -82,6 +82,39 @@ fn size_arg_px(args: &Value) -> Result<Option<f64>, EditError> {
     Ok(Some(pt * (96.0 / 72.0)))
 }
 
+/// The slides a multi-slide command (`home.delete-slides`, ...) acts on: the `slides` argument, a non-empty list of
+/// distinct zero-based slide indexes, each below `len`. Returned ascending. Anything else is refused, never guessed at.
+fn slide_list_arg(id: &str, args: &Value, len: u32) -> Result<Vec<u32>, EditError> {
+    let refuse = |message: String| EditError::Other {
+        message: format!("{id}: {message}"),
+    };
+    let list = args
+        .get("slides")
+        .and_then(Value::as_array)
+        .ok_or_else(|| refuse("needs `slides`, a list of slide indexes".into()))?;
+    if list.is_empty() {
+        return Err(refuse("`slides` is empty".into()));
+    }
+    let mut slides = Vec::with_capacity(list.len());
+    for v in list {
+        let index = v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| refuse(format!("slide index {v} is not a whole number")))?;
+        if index >= len {
+            return Err(refuse(format!(
+                "slide index {index} is out of range (the deck has {len})"
+            )));
+        }
+        slides.push(index);
+    }
+    slides.sort_unstable();
+    if let Some(w) = slides.windows(2).find(|w| w[0] == w[1]) {
+        return Err(refuse(format!("slide index {} is listed twice", w[0])));
+    }
+    Ok(slides)
+}
+
 /// The spacing `home.line-spacing` was asked for, as `a:spcPct` (100000 = single). `Ok(None)`: no `spacing` argument.
 /// PowerPoint's Multiple takes up to 9.99 in hundredths.
 fn line_spacing_arg_pct(args: &Value) -> Result<Option<i32>, EditError> {
@@ -361,6 +394,10 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.move-slide-to", "Move Slide To", None, true),
     pptx_cmd!("home.delete-slide", "Delete Slide", None, true),
     pptx_cmd!("home.hide-slide", "Hide Slide", None, true),
+    pptx_cmd!("insert.duplicate-slides", "Duplicate Slides", None, true),
+    pptx_cmd!("insert.move-slides-to", "Move Slides To", None, true),
+    pptx_cmd!("home.delete-slides", "Delete Slides", None, true),
+    pptx_cmd!("home.hide-slides", "Hide Slides", None, true),
 ];
 
 /// Chrome + shape registry for one pptx editor session.
@@ -1319,6 +1356,109 @@ impl PptxCommandSurface {
                 )?;
                 let last = (session.host.slides.len() as u32).saturating_sub(1);
                 selection.set_slide(index.min(last));
+                Ok(())
+            }
+            // The rail's multi-selection (`{"slides": [i, ...]}`): each command is ONE undo step for the whole set.
+            "home.delete-slides" => {
+                let len = session.host.slides.len() as u32;
+                let slides = slide_list_arg(id, args, len)?;
+                if slides.len() as u32 == len {
+                    return Err(EditError::Other {
+                        message: "home.delete-slides: cannot delete every slide of the deck".into(),
+                    });
+                }
+                session.run(
+                    "home.delete-slides",
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        // Highest first, so an index still names the slide it did before the ones above went.
+                        for &index in slides.iter().rev() {
+                            host.delete_slide(index)
+                                .map_err(|e| EditError::Other { message: e })?;
+                        }
+                        Ok(())
+                    },
+                )?;
+                let last = (session.host.slides.len() as u32).saturating_sub(1);
+                selection.set_slide(slides[0].min(last));
+                Ok(())
+            }
+            "insert.duplicate-slides" => {
+                let len = session.host.slides.len() as u32;
+                let slides = slide_list_arg(id, args, len)?;
+                session.run(
+                    "insert.duplicate-slides",
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        // Each copy lands right after its original; highest first keeps the lower indexes valid.
+                        for &index in slides.iter().rev() {
+                            host.duplicate_slide(index)
+                                .map_err(|e| EditError::Other { message: e })?;
+                        }
+                        Ok(())
+                    },
+                )?;
+                // The first copy: its original is `slides[0]`, and nothing below it has been duplicated.
+                selection.set_slide(slides[0] + 1);
+                Ok(())
+            }
+            "home.hide-slides" => {
+                let len = session.host.slides.len() as u32;
+                let slides = slide_list_arg(id, args, len)?;
+                let mut all_hidden = true;
+                for &index in &slides {
+                    all_hidden &= session
+                        .host
+                        .slide(index)
+                        .map_err(|message| EditError::Other { message })?
+                        .hidden;
+                }
+                // As PowerPoint: the set is shown only when every slide in it is already hidden; otherwise all are hidden.
+                let hide = !all_hidden;
+                session.run(
+                    "home.hide-slides",
+                    ChangeKind::Format,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        for &index in &slides {
+                            host.set_slide_hidden(index, hide)
+                                .map_err(|message| EditError::Other { message })?;
+                        }
+                        Ok(())
+                    },
+                )?;
+                Ok(())
+            }
+            "insert.move-slides-to" => {
+                let len = session.host.slides.len() as u32;
+                let slides = slide_list_arg(id, args, len)?;
+                let to = args
+                    .get("to")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| EditError::Other {
+                        message: "insert.move-slides-to needs `to`, a slide index".into(),
+                    })?;
+                if to as usize + slides.len() > len as usize {
+                    return Err(EditError::Other {
+                        message: format!(
+                            "insert.move-slides-to: `to` {to} leaves no room for {} slides in a deck of {len}",
+                            slides.len()
+                        ),
+                    });
+                }
+                session.run(
+                    "insert.move-slides-to",
+                    ChangeKind::Structure,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        host.move_slides(&slides, to)
+                            .map_err(|e| EditError::Other { message: e })
+                    },
+                )?;
+                selection.set_slide(to);
                 Ok(())
             }
             // Direct API / script op ids (addShape, deleteShape, …).

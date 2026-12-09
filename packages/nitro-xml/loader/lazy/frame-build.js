@@ -29,6 +29,7 @@ export function lightMutResult(result) {
       t: o.t ?? null,
       p: o.p ?? o.pendingHyperlink ?? null,
       pe: o.pe ?? null,
+      tab: o.tab, // pptx Tab / Shift+Tab: the shape selected now, `{ id, name }`
       removedControlChars: o.removedControlChars,
     });
   } catch {

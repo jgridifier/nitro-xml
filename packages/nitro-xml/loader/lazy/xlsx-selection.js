@@ -57,6 +57,35 @@ function colIndex(label) {
   return n - 1;
 }
 
+/**
+ * Fold the headers drawn now into the cache of line rects (`start`/`size` name the rect's offset and extent). Lines
+ * scrolled out of view keep their rects, but the cache must never disagree with what is drawn: a hidden, shown or
+ * resized line moves every line after it, and a hidden one has no header, so a stale rect still covering the
+ * pointer would win the hit test over the line drawn there (#1187). Any drawn rect that moved, or a cached line
+ * inside the drawn span that is no longer drawn, drops the cache first.
+ */
+function syncAxisMap(cache, drawn, start, size) {
+  let first = Infinity;
+  let last = -1;
+  let moved = false;
+  for (const [index, rect] of drawn) {
+    first = Math.min(first, index);
+    last = Math.max(last, index);
+    const had = cache.get(index);
+    if (had && (had[start] !== rect[start] || had[size] !== rect[size])) moved = true;
+  }
+  if (!moved) {
+    for (const index of cache.keys()) {
+      if (index > first && index < last && !drawn.has(index)) {
+        moved = true;
+        break;
+      }
+    }
+  }
+  if (moved) cache.clear();
+  for (const [index, rect] of drawn) cache.set(index, rect);
+}
+
 export function formatAddr(row, col) {
   return colLabel(col) + (row + 1);
 }
@@ -376,24 +405,28 @@ export function attach(el) {
       state.rowMap.clear();
     }
     if (hdrCol) {
+      const drawn = new Map();
       for (const hd of hdrCol.children) {
         const idx = parseInt(hd.dataset.index, 10);
         if (!Number.isFinite(idx)) continue;
         if (hd.classList.contains("xg-hd-fz")) bandCol = Math.min(bandCol, idx);
         const left = parseFloat(hd.style.left);
         const width = parseFloat(hd.style.width);
-        if (Number.isFinite(left) && Number.isFinite(width)) state.colMap.set(idx, { left, width });
+        if (Number.isFinite(left) && Number.isFinite(width)) drawn.set(idx, { left, width });
       }
+      syncAxisMap(state.colMap, drawn, "left", "width");
     }
     if (hdrRow) {
+      const drawn = new Map();
       for (const hd of hdrRow.children) {
         const idx = parseInt(hd.dataset.index, 10);
         if (!Number.isFinite(idx)) continue;
         if (hd.classList.contains("xg-hd-fz")) bandRow = Math.min(bandRow, idx);
         const top = parseFloat(hd.style.top);
         const height = parseFloat(hd.style.height);
-        if (Number.isFinite(top) && Number.isFinite(height)) state.rowMap.set(idx, { top, height });
+        if (Number.isFinite(top) && Number.isFinite(height)) drawn.set(idx, { top, height });
       }
+      syncAxisMap(state.rowMap, drawn, "top", "height");
     }
 
     if (state.frozenW > 0 && Number.isFinite(bandCol)) state.bandCol = bandCol;

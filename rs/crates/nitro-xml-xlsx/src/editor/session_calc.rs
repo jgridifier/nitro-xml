@@ -226,6 +226,18 @@ impl SessionCalculator {
         !self.pending.is_empty()
     }
 
+    /// Every formula value in the host is what the engine calculated from the cells as they are now:
+    /// calculation is on, the build is done, no edit waits for it, and manual mode holds no
+    /// uncalculated change. Formulas the host marked stale (for the save's `calcPr`) are then
+    /// current, so the grid has nothing to flag.
+    pub fn values_current(&self) -> bool {
+        self.enabled
+            && self.warming.is_none()
+            && self.pending.is_empty()
+            && self.dirty.is_empty()
+            && !self.stale_graph
+    }
+
     /// Whether the engine is still being built.
     pub fn is_warming(&self) -> bool {
         self.warming.is_some()

@@ -530,7 +530,7 @@ const XLSX_HOME = [
     g: "Font",
     rows: [
       [it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }), ...BORDERS],
-      [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size"), it("home.fill-color", "fillColor", "Fill color", "Fill color"), it("home.font-color", "fontColor", "Font color", "Font color")],
+      [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size"), ...colorSplit("home.fill-color", "fillColor", "Fill color", "fill"), ...colorSplit("home.font-color", "fontColor", "Font color", "font")],
     ],
   },
   {

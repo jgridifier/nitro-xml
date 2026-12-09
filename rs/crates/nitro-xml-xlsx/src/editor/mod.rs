@@ -9,6 +9,7 @@
 pub mod autocomplete;
 mod autosum;
 mod cell_editor;
+pub mod color_pick;
 mod commands;
 mod format_state;
 mod formula_bar;

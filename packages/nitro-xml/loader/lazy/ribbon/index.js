@@ -21,6 +21,7 @@ import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachFontBoxes } from "./font-box.js";
 import { attachColorPickers } from "./color-menu.js";
+import { XLSX_SPEC } from "./color-spec-xlsx.js";
 import { attachLayoutGallery } from "./layout-gallery.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { cmdReader, ready } from "../cmd-state.js";
@@ -254,8 +255,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   const pickers =
-    o.format === "pptx" && edit && full
-      ? attachColorPickers({ root, act, ch: () => o.el._ch, byKey, testId, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+    (o.format === "pptx" || o.format === "xlsx") && edit && full
+      ? attachColorPickers({ spec: o.format === "xlsx" ? XLSX_SPEC : undefined, root, act, ch: () => o.el._ch, byKey, testId, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   const layouts =
     o.format === "pptx" && edit && full

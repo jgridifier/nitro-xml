@@ -113,7 +113,7 @@ export function mountOffice(o) {
       .join("");
   const links = (o.links || []).map(([h, t]) => `<a href="${esc(h)}">${esc(t)}</a>`).join("");
   const seg = (m, l) => `<button type="button" data-mode="${m}" aria-pressed="${o.mode === m}" title="${l} toolbar mode">${l}</button>`;
-  root.innerHTML = `
+  root.innerHTML = `${links ? `<nav class="demo" aria-label="Demo links">${links}</nav>` : ""}
 <header class="tb" role="banner">
   <span class="tile" aria-hidden="true">${app.tile}</span>
   <button type="button" class="ib" data-q="open" aria-label="Open file" title="Open file">${svg("open")}</button>
@@ -122,7 +122,6 @@ export function mountOffice(o) {
   <div class="doc"><h1 data-doc>${esc(app.name)}</h1><i data-state aria-live="polite"></i></div>
   ${full ? `<span class="srch"><label class="sr" style="position:absolute;width:1px;height:1px;overflow:hidden" for="ox-q">Search in document</label>${svg("find")}<input id="ox-q" type="search" autocomplete="off" placeholder="Search this ${app.noun}" aria-label="Search in document" /></span>` : `<span class="grow"></span>`}
   <div class="seg" role="group" aria-label="Toolbar mode">${seg("full", "Full")}${seg("embedded", "Embedded")}${seg("view", "View")}</div>
-  <span class="lnks">${links}</span>
   <button type="button" class="ib" data-q="theme" aria-label="Toggle dark theme" title="Toggle light / dark theme">${svg("moon")}</button>
 </header>
 ${
@@ -145,7 +144,7 @@ ${
     : ""
 }
 <div class="body" role="main" aria-label="${esc(app.name)} document">
-  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><h2>Slides</h2><div class="pl" role="listbox" aria-label="Slides"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
+  ${o.format === "pptx" && full ? `<aside class="pane" aria-label="Slide thumbnails"><div class="pl" role="listbox" aria-label="Slides"><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div><div class="sk" aria-hidden="true"><i></i></div></div></aside><div class="prs" role="separator" aria-orientation="vertical" aria-label="Resize slide thumbnails" aria-valuemin="120" aria-valuemax="420" aria-valuenow="176" tabindex="0"></div>` : ""}
   ${o.format === "docx" && full ? `<aside class="nav-pane" aria-label="Navigation" hidden></aside>` : ""}
   <div class="stage"><div class="over" hidden></div></div>
   ${o.format === "docx" && full ? `<aside class="rev-pane" aria-label="Reviewing Pane" hidden></aside><aside class="cm-pane" aria-label="Comments" hidden></aside>` : ""}

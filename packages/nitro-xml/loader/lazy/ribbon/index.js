@@ -748,11 +748,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const pop = g.querySelector(".rr");
     g.dataset.open = "1";
     g.querySelector(".rgc").setAttribute("aria-expanded", "true");
-    // The frame is a size container, so it is the containing block of a fixed popup: place it in frame coordinates.
-    const f = root.getBoundingClientRect();
-    // Measured from the frame's left edge so the popup lays out at its natural width, then slid under its chip.
+    // Where a fixed popup's top/left 0 lands depends on its containing block (the frame is a size container, and engines
+    // differ on that), so measure the origin and place the popup in viewport terms from there: under its chip, on screen.
     pop.style.cssText = "top:0;left:0";
-    pop.style.cssText = `top:${r.bottom - f.top}px;left:${Math.max(4, Math.min(r.left - f.left, f.width - 4 - pop.offsetWidth))}px`;
+    const at = pop.getBoundingClientRect();
+    const f = root.getBoundingClientRect();
+    const left = Math.max(f.left + 4, Math.min(r.left, Math.min(f.right, innerWidth) - 4 - at.width));
+    const top = r.bottom + at.height + 4 > innerHeight && r.top - at.height - 4 >= 0 ? r.top - at.height : r.bottom;
+    pop.style.cssText = `top:${top - at.top}px;left:${left - at.left}px`;
     const first = [...pop.querySelectorAll(".rb")].find((b) => !b.disabled && !b.hidden);
     first && first.focus();
   }

@@ -13,7 +13,9 @@ export const FIT_CSS = `
 @media(pointer:coarse){.ox[data-app=xlsx] .rbn{height:104px}}
 /* A narrow frame folds every group into a chip that wraps (style.js): the body takes the height the rows need. */
 @container ox (max-width:900px){.ox[data-app=xlsx] .rbn{height:auto}}
-.rg:is([data-lvl="1"],[data-lvl="2"]) .rr:has(>.rb.lg){flex-flow:column wrap;align-content:flex-start;align-items:flex-start;gap:1px 2px;height:68px;flex:none}
+/* A grid, not a wrapping flex column: its width counts every column in all engines (Firefox and WebKit size a wrapping column as one). */
+.rg:is([data-lvl="1"],[data-lvl="2"]) .rr:has(>.rb.lg){display:grid;grid-auto-flow:column;grid-template-rows:repeat(3,22px);grid-auto-columns:max-content;justify-items:start;align-items:center;align-content:start;gap:1px 2px;height:68px;flex:none}
+.rg:is([data-lvl="1"],[data-lvl="2"]) .rr:has(>.rb.lg)>.col2{grid-row:1/span 3}
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rb.lg{flex-direction:row;justify-content:flex-start;align-items:center;gap:calc(var(--sp) * 0.5);min-width:0;width:auto;height:22px;padding:0 calc(var(--sp) * 0.75) 0 calc(var(--sp) * 0.5)}
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rb.lg svg{width:16px;height:16px}
 .rg:is([data-lvl="1"],[data-lvl="2"]) .rd{align-self:flex-start;min-width:0;line-height:22px}
@@ -53,9 +55,16 @@ export function attachRibbonFit({ root, onRefit }) {
     const c = root.querySelector(".rbn .rgc");
     return !!c && getComputedStyle(c).display !== "none";
   };
+  let lastWidth = -1;
   function fit() {
     const b = body();
     if (!b || b.hidden) return;
+    // A group popup is open and the window is the width it was measured at: nothing to re-measure, and a pass must not
+    // close the popup under the pointer (hover, focus and load-time flicker all land here).
+    const open = !!root.querySelector(".rg[data-open]");
+    const width = b.clientWidth;
+    if (open && width === lastWidth) return;
+    lastWidth = width;
     const all = groups();
     const before = all.map((g) => g.dataset.lvl || "0").join();
     // The result is what counts: a refit that lands on the same levels (a control flickering while the document

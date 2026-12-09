@@ -176,8 +176,29 @@ const ribbon = (page, name) => {
 	const chip = page.locator('.ox .rbn .rg').filter({ has: page.getByRole('button', { name, exact: true, includeHidden: true }) }).locator('.rgc');
 	return {
 		click: async () => {
-			if (!(await target.isVisible()) && (await chip.first().isVisible())) await chip.first().click();
-			await target.click();
+			try {
+				if (!(await target.isVisible()) && (await chip.first().isVisible())) await chip.first().click();
+				await target.click({ timeout: 15_000 });
+			} catch (e) {
+				// Diagnostics only: say where every Home group sits and what the target looked like, so a CI-only failure explains itself.
+				const state = await page.evaluate((label) => {
+					const box = (el) => {
+						const r = el.getBoundingClientRect();
+						return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+					};
+					const btn = [...document.querySelectorAll('.ox button')].find((b) => b.getAttribute('aria-label') === label);
+					const g = btn?.closest('.rg');
+					const body = document.querySelector('.ox .rbn');
+					const at = btn && document.elementFromPoint(btn.getBoundingClientRect().x + 3, btn.getBoundingClientRect().y + 3);
+					return {
+						viewport: [innerWidth, innerHeight],
+						rbn: body && { clientWidth: body.clientWidth, scrollWidth: body.scrollWidth },
+						groups: [...document.querySelectorAll('.ox .rbn .rg')].map((x) => ({ name: x.getAttribute('aria-label'), lvl: x.dataset.lvl || '0', open: x.hasAttribute('data-open'), chipVisible: !!x.querySelector('.rgc')?.offsetParent, hidden: x.hidden })),
+						target: btn && { box: box(btn), visible: !!btn.offsetParent, disabled: btn.disabled, hiddenAttr: btn.hidden, group: g?.getAttribute('aria-label'), hitTest: at ? `${at.localName}.${at.className}` : null },
+					};
+				}, name).catch((x) => ({ evaluateFailed: String(x) }));
+				throw new Error(`ribbon click "${name}" failed: ${String(e.message).split('\n')[0]}; state ${JSON.stringify(state)}`);
+			}
 		},
 	};
 };

@@ -20,7 +20,7 @@ const GALLERY = '.ox [data-testid="shape-gallery"]';
 const FONT = '.ox .rbn [data-testid="ribbon-command-home.font-name"]';
 const FONT_LIST = '.ox [data-testid="font-list"]';
 const SUB = 'TextBox 2';
-const CATEGORIES = ['Lines', 'Rectangles', 'Basic Shapes', 'Block Arrows', 'Equation Shapes', 'Flowchart', 'Stars and Banners', 'Callouts', 'Action Buttons'];
+const CATEGORIES = ['Rectangles', 'Basic Shapes', 'Block Arrows', 'Equation Shapes', 'Flowchart', 'Stars and Banners', 'Callouts', 'Action Buttons'];
 
 const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
 const server = await startServer();
@@ -90,9 +90,7 @@ try {
 	check((await page.locator(`${GALLERY} [aria-label="Recently Used Shapes"]`).count()) === 0, 'Recently Used Shapes shows while nothing was used');
 
 	// Keyboard: arrows move over the grid, Enter inserts.
-	await activeIs(page, 'Line', 'the gallery opens on its first tile');
-	await page.keyboard.press('ArrowDown');
-	await activeIs(page, 'Rectangle', 'ArrowDown');
+	await activeIs(page, 'Rectangle', 'the gallery opens on its first tile');
 	await page.keyboard.press('ArrowRight');
 	await activeIs(page, 'Rectangle: Rounded Corners', 'ArrowRight');
 	await page.keyboard.press('ArrowDown');
@@ -108,8 +106,7 @@ try {
 	await page.locator(SHAPES).focus();
 	await page.keyboard.press('Enter');
 	await expanded(page, SHAPES, true, 'reopen');
-	await activeIs(page, 'Line', 'reopened on the first tile');
-	await page.keyboard.press('ArrowDown');
+	await activeIs(page, 'Rectangle', 'reopened on the first tile');
 	await page.keyboard.press('ArrowRight');
 	await activeIs(page, 'Rectangle: Rounded Corners', 'ArrowRight again');
 	await page.keyboard.press('Enter');

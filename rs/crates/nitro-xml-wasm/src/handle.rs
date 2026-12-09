@@ -4312,7 +4312,7 @@ mod tests {
             serde_json::from_str(&h.shell_action("pptx-shape-gallery", "").expect("gallery"))
                 .expect("json");
         assert_eq!(
-            g["categories"][1]["shapes"][1]["name"],
+            g["categories"][0]["shapes"][1]["name"],
             "Rectangle: Rounded Corners"
         );
     }

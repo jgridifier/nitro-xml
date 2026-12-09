@@ -21,11 +21,7 @@ struct Category {
 }
 
 const CATEGORIES: &[Category] = &[
-    Category {
-        name: "Lines",
-        size: (100.0, 100.0),
-        shapes: &[("line", "Line")],
-    },
+    // No "Lines" category: the painter fills a `line` preset as a box (it has no line painter yet), so Line stays out.
     Category {
         name: "Rectangles",
         size: (100.0, 70.0),
@@ -245,7 +241,7 @@ fn compact_path(d: &str) -> String {
 /// (a preset the slide renderer would paint as an empty or unfilled shape).
 fn icon_svg(preset: &str, (w, h): (f64, f64)) -> Option<String> {
     let eval = evaluate_preset_shape(preset, w, h, None)?;
-    if eval.svg_path.is_empty() || (eval.fill_none && preset != "line") {
+    if eval.svg_path.is_empty() || eval.fill_none {
         return None;
     }
     let mut body = String::new();
@@ -321,7 +317,8 @@ mod tests {
     #[test]
     fn catches_gallery_entry_the_renderer_cannot_draw_or_would_draw_as_another_shape() {
         // Catches: a gallery preset that is misspelt, has no evaluator geometry, or is one the painter draws as another
-        // shape (snipped corners as round corners, `can` as a rounded box), so the icon promises a shape the slide lacks.
+        // shape (snipped corners as round corners, `can` as a rounded box, `line` as a filled box), so the icon promises
+        // a shape the slide lacks.
         assert_eq!(GALLERY.1, 0, "a gallery preset has no drawable geometry");
         let mut seen = HashSet::new();
         for category in CATEGORIES {
@@ -341,6 +338,7 @@ mod tests {
                             | "snip2samerect"
                             | "can"
                             | "cylinder"
+                            | "line"
                     ),
                     "{preset} is painted as a different shape"
                 );
@@ -366,7 +364,6 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Lines",
                 "Rectangles",
                 "Basic Shapes",
                 "Block Arrows",

@@ -13,6 +13,7 @@ use crate::edit::shift::{
 };
 use crate::model::ActiveWorksheet;
 
+use super::cross_markup::SheetMarkup;
 use super::fragments::direct_child_xml;
 use super::shared_strings::SharedStringTable;
 use super::sheet_data::sheet_data_xml;
@@ -96,6 +97,8 @@ pub struct SheetWriteExtra<'a> {
     pub tab_color: Option<Option<&'a str>>,
     /// Sheet renames this session: carried `<hyperlinks>` locations follow them.
     pub renames: &'a [(String, String)],
+    /// Conditional formats and hyperlinks after the cut-pastes to another sheet: they replace the carried ones.
+    pub moved_markup: Option<&'a SheetMarkup>,
     /// Tables added or removed this session: the sheet's `<tableParts>` is regenerated from these
     /// relationship ids. `None` keeps the carried element.
     pub table_parts: Option<&'a [String]>,
@@ -168,6 +171,21 @@ pub fn worksheet_xml(
             }
         }
     }
+    // The simulation of the moves already applied every shift to these, so they skip the shifts below.
+    let mut final_names: Vec<&str> = Vec::new();
+    if let Some(markup) = extra.moved_markup {
+        if let Some(cf) = &markup.conditional_formats {
+            grouped.insert("conditionalFormatting".to_owned(), cf.clone());
+            final_names.push("conditionalFormatting");
+        }
+        if let Some(links) = &markup.hyperlinks {
+            if links.is_empty() {
+                grouped.remove("hyperlinks");
+            } else {
+                grouped.insert("hyperlinks".to_owned(), vec![links.clone()]);
+            }
+        }
+    }
     let mut body = String::new();
     for name in ORDER {
         if OWNED.contains(name) {
@@ -186,6 +204,10 @@ pub fn worksheet_xml(
             body.push_str(&crate::edit::dv::validations_xml(rules));
         } else if let Some(chunks) = grouped.get(*name) {
             for chunk in chunks {
+                if final_names.contains(name) {
+                    body.push_str(chunk);
+                    continue;
+                }
                 let kept = if extra.shifts.is_empty() || !chunk.contains("sqref") {
                     Some(chunk.clone())
                 } else {

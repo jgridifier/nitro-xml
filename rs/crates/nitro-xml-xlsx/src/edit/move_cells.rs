@@ -14,11 +14,13 @@
 //! To another sheet, a formula that read the block reads it on the destination sheet (`=Sheet2!D9`, or `=D9` on that
 //! sheet), and a moved formula's unqualified references to cells that stayed gain the old sheet's name.
 //!
-//! The merges inside the block move with it, and so do the hyperlinks on the same sheet. Conditional-format and
-//! data-validation areas move the part of each area inside the block and lose the part the move overwrites. The
-//! model is changed here; the carried `sqref`s, hyperlink `ref`s and formulas of the source part are rewritten at save
-//! from the [`MoveRect`] recorded on the host, through the same functions the cell shifts use
-//! ([`super::shift::shift_range_banded`], [`super::shift::rewrite_carried_formulas`]).
+//! The merges inside the block move with it, and so do the hyperlinks. Conditional-format and data-validation areas
+//! move the part of each area inside the block and lose the part the move overwrites; to another sheet, the part
+//! inside the block becomes a rule of the destination sheet ([`super::move_cells_cfdv`]). The model is changed here;
+//! the carried `sqref`s, hyperlink `ref`s and formulas of the source part are rewritten at save from the [`MoveRect`]
+//! recorded on the host, through the same functions the cell shifts use ([`super::shift::shift_range_banded`],
+//! [`super::shift::rewrite_carried_formulas`]), and, for a move to another sheet, by replaying the records over the
+//! carried markup ([`super::move_cells_cfdv::simulate`]).
 //!
 //! A table or the autofilter is not touched by a move inside or out of its body, nor by one wholly outside it; a block
 //! or destination that cuts its header or totals rows, or covers all of it, is refused.
@@ -26,8 +28,9 @@
 //! Refused with a message naming the object, before anything changes: off the sheet, onto itself, onto or out of a
 //! PivotTable, an array or spill, a merge the block or its destination cuts, a table's header or totals row or a whole
 //! table, a comment in either area (the comments part is copied from the source on save), and, to another sheet, a
-//! hyperlink, a conditional-format or validation area or a chart made this session that reaches the block or its
-//! destination, plus what the cell shifts refuse for conditional formats and validations.
+//! chart made this session that reaches the block or its destination, a rule stored in the file's extension data, or
+//! a link that jumps to a cell of its own sheet, plus what the cell shifts refuse for conditional formats and
+//! validations.
 
 use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde_json::{json, Value};
@@ -39,6 +42,7 @@ use crate::model::{CellAddress, CellRange, DumpCell};
 use super::carried::Carried;
 use super::chart::{ChartRef, InsertedChart};
 use super::host::{AxisShiftRecord, XlsxHost};
+use super::move_cells_cfdv::moved_cf_dv_cross;
 use super::shift::{
     arg_u32, host_mut, merge_spaced_areas, rewrite_formulas_with, sheet_err, Axis, AxisShift,
     BandedShift,
@@ -55,7 +59,10 @@ pub const MOVE_REFUSAL_CODES: &[&str] = &[
     "move_cells_table_whole",
     "move_cells_comment",
     "move_cells_hyperlink",
-    "move_cells_cfdv_sheet",
+    "move_cells_cfdv_ext",
+    "move_cells_cfdv_split",
+    "move_cells_cfdv_authored",
+    "move_cells_cfdv_rename",
     "move_cells_chart",
     "move_cells_object",
 ];
@@ -86,10 +93,10 @@ pub struct MoveSpec {
 }
 
 /// `(row0, col0, row1, col1)`, inclusive.
-type Rect = (i64, i64, i64, i64);
+pub(super) type Rect = (i64, i64, i64, i64);
 
 impl MoveRect {
-    fn src(&self) -> Rect {
+    pub(super) fn src(&self) -> Rect {
         (
             i64::from(self.r0),
             i64::from(self.c0),
@@ -98,7 +105,7 @@ impl MoveRect {
         )
     }
 
-    fn dest(&self) -> Rect {
+    pub(super) fn dest(&self) -> Rect {
         let (r0, c0, r1, c1) = self.src();
         let (dr, dc) = (i64::from(self.dr), i64::from(self.dc));
         (r0 + dr, c0 + dc, r1 + dr, c1 + dc)
@@ -146,7 +153,7 @@ fn inside(inner: Rect, outer: Rect) -> bool {
     inner.0 >= outer.0 && inner.1 >= outer.1 && inner.2 <= outer.2 && inner.3 <= outer.3
 }
 
-fn overlap(a: Rect, b: Rect) -> Option<Rect> {
+pub(super) fn overlap(a: Rect, b: Rect) -> Option<Rect> {
     let r = (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3));
     (r.0 <= r.2 && r.1 <= r.3).then_some(r)
 }
@@ -160,7 +167,7 @@ fn cell_rect(row: u32, col: u32) -> Rect {
     )
 }
 
-fn rect_of(range: &CellRange) -> Rect {
+pub(super) fn rect_of(range: &CellRange) -> Rect {
     (
         i64::from(range.start.row.min(range.end.row)),
         i64::from(range.start.col.min(range.end.col)),
@@ -170,7 +177,7 @@ fn rect_of(range: &CellRange) -> Rect {
 }
 
 /// `rect` must lie on the sheet.
-fn range_of(rect: Rect) -> CellRange {
+pub(super) fn range_of(rect: Rect) -> CellRange {
     CellRange {
         start: CellAddress {
             row: rect.0 as u32,
@@ -183,13 +190,13 @@ fn range_of(rect: Rect) -> CellRange {
     }
 }
 
-fn shifted(rect: Rect, m: &MoveRect) -> Rect {
+pub(super) fn shifted(rect: Rect, m: &MoveRect) -> Rect {
     let (dr, dc) = (i64::from(m.dr), i64::from(m.dc));
     (rect.0 + dr, rect.1 + dc, rect.2 + dr, rect.3 + dc)
 }
 
 /// What is left of `k` once `cut` is removed (up to four rectangles).
-fn subtract(k: Rect, cut: Rect) -> Vec<Rect> {
+pub(super) fn subtract(k: Rect, cut: Rect) -> Vec<Rect> {
     let Some(o) = overlap(k, cut) else {
         return vec![k];
     };
@@ -496,34 +503,22 @@ fn validate(host: &XlsxHost, m: &MoveRect) -> Result<(), EditError> {
         }
     }
     if m.cross() {
-        let cfdv = |sheet: &crate::model::ActiveWorksheet, rect: Rect| {
-            sheet
-                .conditional_formats
-                .iter()
-                .flat_map(|b| &b.ranges)
-                .chain(sheet.data_validations.iter().flat_map(|v| &v.ranges))
-                .any(|r| overlap(rect_of(r), rect).is_some())
-        };
+        // A link that jumps to a cell of its own sheet would jump to the other sheet's cell once it moved.
+        if let Some(link) = from.hyperlinks.iter().find(|h| {
+            inside(rect_of(&h.range), src)
+                && h.location
+                    .as_deref()
+                    .is_some_and(|l| !l.contains('!') && parse_range(l).is_some())
+        }) {
+            return Err(refuse(
+                "move_cells_hyperlink",
+                format!(
+                    "You can't move cells to another sheet here: the hyperlink on {} jumps to a cell of this sheet, and would jump to the other sheet's cell once moved.",
+                    crate::address::format_range(&link.range)
+                ),
+            ));
+        }
         for (sheet, rect) in [(from, src), (to, dest)] {
-            if let Some(link) = sheet
-                .hyperlinks
-                .iter()
-                .find(|h| overlap(rect_of(&h.range), rect).is_some())
-            {
-                return Err(refuse(
-                    "move_cells_hyperlink",
-                    format!(
-                        "You can't move cells to another sheet here: a hyperlink ({}) is in the way, and this editor cannot move hyperlinks between sheets yet.",
-                        crate::address::format_range(&link.range)
-                    ),
-                ));
-            }
-            if cfdv(sheet, rect) {
-                return Err(refuse(
-                    "move_cells_cfdv_sheet",
-                    "You can't move cells to another sheet here: a conditional format or data validation covers them, and this editor cannot move those between sheets yet.",
-                ));
-            }
             for chart in host.charts.iter().filter(|c| c.sheet_id == sheet.sheet_id) {
                 if chart_refs(chart)
                     .any(|r| matches!(r, ChartRef::At(a) if overlap(rect_of(a), rect).is_some()))
@@ -614,9 +609,13 @@ pub fn move_cell_block(
         rect: Some(rect),
     };
     // Everything that can refuse has run before the first change.
-    let moved = moved_cf_dv(host, from, &banded, &|formula, holder| {
-        move_formula(formula, holder, &spec)
-    })?;
+    let moved = if rect.cross() {
+        moved_cf_dv_cross(host, &spec)?
+    } else {
+        moved_cf_dv(host, from, &banded, &|formula, holder| {
+            move_formula(formula, holder, &spec)
+        })?
+    };
     let from_id = host.sheet(from).map_err(sheet_err)?.sheet_id;
     let charts = super::chart_refs::plan_move(
         host,
@@ -701,23 +700,55 @@ pub fn move_cell_block(
         }
         sheet.merges = kept;
         // A move on one sheet also replaces the links its destination covers.
-        sheet.hyperlinks = std::mem::take(&mut sheet.hyperlinks)
-            .into_iter()
-            .filter_map(|mut link| {
-                move_hyperlink_range(&link.range, &rect).map(|range| {
-                    link.range = range;
-                    link
+        if !rect.cross() {
+            sheet.hyperlinks = std::mem::take(&mut sheet.hyperlinks)
+                .into_iter()
+                .filter_map(|mut link| {
+                    move_hyperlink_range(&link.range, &rect).map(|range| {
+                        link.range = range;
+                        link
+                    })
                 })
-            })
-            .collect();
+                .collect();
+        }
     }
-    host.sheet_mut(to)
-        .map_err(sheet_err)?
-        .merges
-        .extend(carried_merges);
+    // To another sheet, the links inside the block go with it and the ones the paste lands on are removed.
+    let mut carried_links = Vec::new();
+    if rect.cross() {
+        let sheet = host.sheet_mut(from).map_err(sheet_err)?;
+        let mut left = Vec::with_capacity(sheet.hyperlinks.len());
+        for mut link in std::mem::take(&mut sheet.hyperlinks) {
+            if inside(rect_of(&link.range), src_rect) {
+                link.range = range_of(shifted(rect_of(&link.range), &rect));
+                carried_links.push(link);
+            } else {
+                left.push(link);
+            }
+        }
+        sheet.hyperlinks = left;
+        host.sheet_mut(to)
+            .map_err(sheet_err)?
+            .hyperlinks
+            .retain(|link| overlap(rect_of(&link.range), dest_rect).is_none());
+    }
+    {
+        let landed = host.sheet_mut(to).map_err(sheet_err)?;
+        landed.merges.extend(carried_merges);
+        landed.hyperlinks.extend(carried_links);
+    }
     charts.apply(host);
     for (sheet, r, c) in touched {
         host.mark_touched(sheet, r, c);
+    }
+    if rect.cross() {
+        // The validations of both sheets are written from the model at save, so they follow the cells.
+        for m in &moved {
+            let own = m.sheet == from as usize || m.sheet == to as usize;
+            if own && m.data_validations != host.sheets[m.sheet].data_validations {
+                let id = host.sheets[m.sheet].sheet_id;
+                host.dv_authored.insert(id);
+            }
+        }
     }
     apply_moved(host, moved);
     host.axis_shifts.push(AxisShiftRecord {

@@ -654,7 +654,7 @@ fn subtract(range: &CellRange, cut: &CellRange) -> Vec<CellRange> {
     out
 }
 
-pub(super) fn top_left(ranges: &[CellRange]) -> Option<(u32, u32)> {
+pub(crate) fn top_left(ranges: &[CellRange]) -> Option<(u32, u32)> {
     ranges
         .iter()
         .map(|r| r.start.row)
@@ -672,7 +672,7 @@ fn clip(ranges: &[CellRange], cut: Option<&[CellRange]>) -> Option<Vec<CellRange
     (!left.is_empty()).then_some(left)
 }
 
-pub(super) fn sqref_of(ranges: &[CellRange]) -> String {
+pub(crate) fn sqref_of(ranges: &[CellRange]) -> String {
     ranges
         .iter()
         .map(format_range)
@@ -796,7 +796,7 @@ pub fn dxfs_for(ops: &[CfOp]) -> Vec<&'static str> {
         .collect()
 }
 
-pub(super) fn block_sqref(block: &str) -> Option<(usize, usize)> {
+pub(crate) fn block_sqref(block: &str) -> Option<(usize, usize)> {
     let tag_end = block.find('>')?;
     let at = block[..tag_end].find(" sqref=\"")? + " sqref=\"".len();
     let len = block[at..tag_end].find('"')?;

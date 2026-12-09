@@ -21,6 +21,7 @@ pub use format_lines::is_whole_line_range;
 pub mod host;
 pub mod merge;
 pub mod move_cells;
+pub mod move_cells_cfdv;
 pub mod painter;
 pub mod replace;
 pub mod sheet_refs;

@@ -48,7 +48,7 @@ const open = async (page, base) => {
 	await page.goto(`${base}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 	await step('editor is up', page.waitForFunction(() => {
 		const el = document.querySelector('nitro-xlsx');
-		return !!(el && el.shadowRoot && el.document && !el.document._eR && el.shadowRoot.querySelector('.xg-c') && el.shadowRoot.querySelector('.xfb-name') && el._nxCtxMenu);
+		return !!(el && el.shadowRoot && el.document && !el.document._eR && el.shadowRoot.querySelector('.xg-c') && el.shadowRoot.querySelector('.xfb-name') && el._nxCtxMenu && el._nxGridSel);
 	}, null, { timeout: 60_000, polling: 'raf' }));
 	await page.locator('input[type=file]').setInputFiles({ name: 'clicks.xlsx', mimeType: 'application/octet-stream', buffer: workbook() });
 	await step('workbook opens', page.waitForFunction(() => {
@@ -97,7 +97,7 @@ const selection = (page) => inEl(page, 'xlsx', async (el) => (await el.shellActi
 const waitSelection = (page, want) =>
 	pollUntil(page, async () => (await document.querySelector('nitro-xlsx').shellAction('ui')).ui.selection, null, (s) => s === want, { timeout: TIMEOUT, label: `selection is ${want}` });
 const waitBox = (page, want) =>
-	pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name').value.trim(), null, (s) => s === want, { timeout: TIMEOUT, label: `Name Box reads ${want}` });
+	pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value.trim() ?? null, null, (s) => s === want, { timeout: TIMEOUT, label: `Name Box reads ${want}` });
 const waitCell = (page, ref, want) =>
 	pollUntil(page, (r) => document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`)?.textContent ?? null, ref, (t) => t === want, { timeout: TIMEOUT, label: `cell ${ref} reads ${want}` });
 
@@ -188,6 +188,46 @@ const CHECKS = [
 			await closeMenu(page);
 			await drag(page, need(await headerBox(page, 'col', 4), 'column E header'), need(await headerBox(page, 'col', 5), 'column F header'));
 			await step('a drag over the headers selects E:F', waitSelection(page, 'E:F'));
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.filter-arrow-opens-on-a-real-click',
+		// Catches: a filter arrow that opens for a scripted click and Alt+Down but not for a real press and release, because
+		// the press repaints the grid and replaces the arrow, so the release and click land on the grid and never match it.
+		fn: async (page) => {
+			const menuOpen = (label) =>
+				pollUntil(page, () => {
+					const m = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-af-menu');
+					return !!m && !m.hidden && !!m.querySelector('[data-testid="autofilter-value"]');
+				}, null, (open) => open, { timeout: TIMEOUT, label });
+			const menuClosed = (label) =>
+				pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-af-menu').hidden, null, (shut) => shut, { timeout: TIMEOUT, label });
+			const arrow = async (col) => {
+				const b = await page.evaluate((c) => {
+					const a = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`.xg-af[data-af-col="${c}"]`);
+					if (!a) return null;
+					const r = a.getBoundingClientRect();
+					return { x: r.x, y: r.y, width: r.width, height: r.height };
+				}, col);
+				return need(b, `filter arrow ${col}`);
+			};
+			await press(page, await cellPoint(page, 0, 1));
+			await step('A2 is selected', waitBox(page, 'A2'));
+			await page.keyboard.press('Control+Shift+L');
+			await step('filter arrows appear', pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-af'), null, (on) => on, { timeout: TIMEOUT, label: 'arrows drawn' }));
+			await press(page, await arrow(1));
+			await step('a real click on the arrow opens the menu', menuOpen('menu open after a click'));
+			await press(page, await arrow(1));
+			await step('a second click on the same arrow closes it', menuClosed('menu closed after a second click'));
+			await press(page, await arrow(0));
+			await step('a click on another arrow opens its menu', menuOpen('menu open on the first column'));
+			await page.keyboard.press('Escape');
+			await step('Escape closes it', menuClosed('menu closed by Escape'));
+			await press(page, await cellPoint(page, 0, 0));
+			await page.keyboard.press('Alt+ArrowDown');
+			await step('Alt+Down still opens the menu', menuOpen('menu open by Alt+Down'));
+			await page.keyboard.press('Escape');
 			return null;
 		},
 	},

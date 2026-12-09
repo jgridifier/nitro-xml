@@ -180,6 +180,7 @@ export function attach(el) {
 
   let state = null;
   let openBtn = null;
+  let openCol = null; // the arrow's column, to tell "same arrow" after a repaint replaced its node
   let query = "";
   let openSeq = 0;
 
@@ -240,6 +241,7 @@ export function attach(el) {
     menu.hidden = true;
     openBtn?.isConnected && openBtn.setAttribute("aria-expanded", "false");
     openBtn = null;
+    openCol = null;
     state = null;
     query = "";
     openSeq++;
@@ -365,11 +367,18 @@ export function attach(el) {
     closeMenu(false);
     const seq = ++openSeq;
     openBtn = anchor?.dataset?.afCol !== undefined ? anchor : null;
+    openCol = openBtn ? Number(openBtn.dataset.afCol) : null;
     openBtn?.setAttribute("aria-expanded", "true");
     const data = await hostAction(el, "host-autofilter-menu", String(colId));
     if (!el.isConnected || seq !== openSeq || !data || !Array.isArray(data.values)) {
       if (seq === openSeq) closeMenu(false);
       return false;
+    }
+    // The press that opened the menu repaints the grid, which replaces the arrow: anchor to the live one.
+    if (openCol !== null && !anchor.isConnected) {
+      anchor = sr.querySelector(`.xg-af[data-af-col="${openCol}"]`) || v;
+      openBtn = anchor === v ? null : anchor;
+      openBtn?.setAttribute("aria-expanded", "true");
     }
     state = {
       sheet: data.sheet | 0,
@@ -563,21 +572,32 @@ export function attach(el) {
   const listen = (target, type, fn, capture = false) => target.addEventListener(type, fn, { capture, signal: ac.signal });
 
   const hitArrow = (e) => e.target?.closest?.(".xg-af");
-  for (const type of ["pointerdown", "pointerup"]) {
-    listen(v, type, (e) => {
-      if (e.button === 0 && hitArrow(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    }, true);
-  }
+  const toggleArrow = (btn) => {
+    if (!menu.hidden && openCol === Number(btn.dataset.afCol)) closeMenu(false);
+    else openMenu(Number(btn.dataset.afCol), btn).catch((err) => el._emitError(err));
+  };
+  // A real press repaints the grid and replaces the arrow before the button is released, so pointerup and click land
+  // on the grid, not the arrow (#1188): the press decides. A click that did hit an arrow (keyboard or script, no
+  // pointer: detail 0) toggles it as well.
+  listen(v, "pointerdown", (e) => {
+    const btn = e.button === 0 && hitArrow(e);
+    if (!btn) return;
+    e.preventDefault();
+    e.stopPropagation();
+    toggleArrow(btn);
+  }, true);
+  listen(v, "pointerup", (e) => {
+    if (e.button === 0 && hitArrow(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
   listen(v, "click", (e) => {
     const btn = hitArrow(e);
     if (!btn) return;
     e.preventDefault();
     e.stopPropagation();
-    if (!menu.hidden && openBtn === btn) closeMenu(false);
-    else void openMenu(Number(btn.dataset.afCol), btn);
+    if (e.detail === 0) toggleArrow(btn);
   }, true);
 
   // Alt+Down on a header cell opens that column's menu.

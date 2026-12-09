@@ -26,7 +26,11 @@ const STYLE =
   "color:#fff;font:12px/1.4 system-ui,sans-serif;opacity:0;transition:opacity .2s;pointer-events:none}" +
   ".nxss[data-peek] .nxss-n{opacity:1}" +
   ".nxss[data-blank]{background:var(--nxss-blank,#000)}" +
-  ".nxss-tr{background:#000}";
+  ".nxss-tr{background:#000}" +
+  // The end screen covers the slide: black, the message small and grey at the top left, as PowerPoint draws it.
+  ".nxss-end{position:absolute;inset:0;background:#000;color:#9a9a9a;padding:12px 16px;font:16px/1.4 'Segoe UI',system-ui,sans-serif}";
+
+const END_TEXT = "End of slide show, click to exit.";
 
 /** Pptx elements with a live show. */
 const shows = new WeakMap();
@@ -46,6 +50,18 @@ async function slides(el) {
   const tabs = (r && r.ui && r.ui.tabs) || [];
   const active = tabs.find((t) => t.active);
   return { count: tabs.length, at: active ? active.index : 0 };
+}
+
+/** The slides hidden from the show (`p:sld/@show="0"`), as the editor's chrome lists them (`data-phidden`: comma separated indexes). */
+function hiddenSlides(el) {
+  const s = el._ch && el._ch.querySelector("[data-phidden]");
+  return new Set(s && s.dataset.phidden ? s.dataset.phidden.split(",").map(Number) : []);
+}
+
+/** The next slide from `from` in direction `dir` (1 or -1) that is not hidden, or -1 when there is none. */
+function nextShown(show, from, dir) {
+  for (let i = from + dir; i >= 0 && i < show.count; i += dir) if (!show.hidden.has(i)) return i;
+  return -1;
 }
 
 function emit(el, state, slide, extra) {
@@ -98,7 +114,9 @@ export async function start(el, opts = {}) {
   const slide = sr.querySelector("[aria-roledescription=slide]");
   const sb = slide && slide.getBoundingClientRect();
   if (!sb || !sb.width || !sb.height) throw err("slide_not_painted", "Slide show needs the first slide painted");
-  const show = { aspect: sb.width / sb.height, at: Math.max(0, Math.min(count - 1, Math.trunc(from))), count, num: "", chain: Promise.resolve(), peek: 0, models: new Map(), pvLive: false, pv: null, fx: null, tr: null, cur: null, timer: 0, reducedOverride: opts && opts.reducedMotion != null ? !!opts.reducedMotion : null, debug: [] };
+  const show = { aspect: sb.width / sb.height, at: Math.max(0, Math.min(count - 1, Math.trunc(from))), count, num: "", chain: Promise.resolve(), peek: 0, models: new Map(), pvLive: false, pv: null, fx: null, tr: null, cur: null, timer: 0, reducedOverride: opts && opts.reducedMotion != null ? !!opts.reducedMotion : null, debug: [], hidden: hiddenSlides(el), endScreen: null };
+  // Starting from the beginning skips the slides hidden from the show, as PowerPoint does.
+  if (opts && opts.from === 0 && show.hidden.has(0)) show.at = Math.max(0, nextShown(show, 0, 1));
   shows.set(el, show);
 
   const style = document.createElement("style");
@@ -246,6 +264,8 @@ function debugNote(el, show, slide, notes) {
 
 /** Queue a slide change in order; the counter updates at once, the paint follows the worker. */
 function go(el, show, to, o = {}) {
+  // Any move off the last slide (Back, Home, a slide number) takes the end screen down first.
+  hideEndScreen(show);
   const next = Math.max(0, Math.min(show.count - 1, to));
   if (next === show.at || show.ending) return;
   const from = show.at;
@@ -378,6 +398,8 @@ async function arrive(el, show, index, o, m) {
 
 /** Next click: finish a build in flight, else play the next build, else the next slide. */
 function advance(el, show, click) {
+  // The end screen is up: the next advance leaves the show, as in PowerPoint.
+  if (show.endScreen) return void end(el).catch((x) => closeFailed(el, x));
   if (show.tr) show.tr.finish();
   const fx = show.fx;
   if (fx && fx.busy) {
@@ -395,7 +417,30 @@ function advance(el, show, click) {
     return;
   }
   if (click && show.cur && show.cur.transition && show.cur.transition.advClick === false) return;
-  go(el, show, show.at + 1);
+  const to = nextShown(show, show.at, 1);
+  // After the last slide: a black screen that says so, then the next advance exits.
+  if (to < 0) return showEndScreen(show);
+  go(el, show, to);
+}
+
+/** PowerPoint's black "End of slide show, click to exit." screen after the last slide. */
+function showEndScreen(show) {
+  const end = document.createElement("div");
+  end.className = "nxss-end";
+  end.setAttribute("data-nxss-end", "");
+  end.textContent = END_TEXT;
+  show.ov.appendChild(end);
+  show.endScreen = end;
+  show.live.textContent = END_TEXT;
+  sync(show);
+}
+
+function hideEndScreen(show) {
+  if (!show.endScreen) return;
+  show.endScreen.remove();
+  show.endScreen = null;
+  announceBlank(show, false);
+  sync(show);
 }
 
 /** A build step settled (played to its end or undone): the state a script can wait on instead of a transient animation. */
@@ -405,6 +450,8 @@ function built(el, show, fx, step) {
 
 /** Back: undo the last build step, else the previous slide in its finished state. */
 function retreat(el, show) {
+  // Back from the end screen is the last slide as it was left.
+  if (show.endScreen) return hideEndScreen(show);
   if (show.tr) show.tr.finish();
   const fx = show.fx;
   if (fx && fx.busy) fx.finish();
@@ -414,7 +461,8 @@ function retreat(el, show) {
     built(el, show, fx, { index: fx.index, animations: 0 });
     return;
   }
-  go(el, show, show.at - 1, { back: true, end: true });
+  const to = nextShown(show, show.at, -1);
+  if (to >= 0) go(el, show, to, { back: true, end: true });
 }
 
 async function goto(el, show, index) {

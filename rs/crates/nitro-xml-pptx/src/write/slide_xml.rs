@@ -90,6 +90,7 @@ fn rewrite_document(
     pic_rels: &HashMap<String, String>,
     clones: &CloneSources,
 ) -> Result<(), String> {
+    apply_slide_show_flag(&mut doc.root, slide.hidden);
     let sp_tree = sp_tree_mut(&mut doc.root).ok_or_else(|| "p:spTree missing".to_string())?;
     let (prefix, mut nodes, suffix) = split_shapes(sp_tree);
     // Group cNvPr stays on the tree so id repair can renumber it.
@@ -210,6 +211,23 @@ fn rewrite_document(
         .extend(units.into_iter().map(Node::Element));
     sp_tree.children.extend(suffix);
     Ok(())
+}
+
+/// `p:sld/@show`: `0` hides the slide from the show. Only a difference from the part's own value is written, so a
+/// slide the user never hid or showed keeps its attribute bytes (`show="1"` stays, an absent one stays absent).
+fn apply_slide_show_flag(root: &mut Element, hidden: bool) {
+    if root.local != "sld" {
+        return;
+    }
+    let in_file = matches!(attr(root, "show"), Some(v) if matches!(v.trim().to_lowercase().as_str(), "0" | "false"));
+    if in_file == hidden {
+        return;
+    }
+    if hidden {
+        set_attr(root, "show", "0");
+    } else {
+        remove_attr(root, "show");
+    }
 }
 
 /// Point a cloned `p:grpSp` at the model's position; its children stay as authored.
@@ -443,8 +461,13 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     if now.bullet != para_before.bullet {
         apply_paragraph_bullet(shape, el);
     }
-    if now.indent != para_before.indent || now.spacing != para_before.spacing {
-        apply_paragraph_metrics(shape, el);
+    if now.indent != para_before.indent {
+        apply_paragraph_indent(shape, el);
+    }
+    // Spacing is compared with the node as the text write left it, not with the file as opened: an earlier edit of the
+    // same save may have added paragraphs, and every one the model gives a value must carry it.
+    if now.spacing.iter().any(Option::is_some) {
+        apply_paragraph_spacing(shape, &ParaProps::of_node(shape).spacing, &now.spacing)?;
     }
     apply_paragraph_levels(shape, el);
     apply_table(shape, el);
@@ -809,7 +832,8 @@ struct ParaProps {
     align: Option<String>,
     bullet: Option<BulletInfoSnap>,
     indent: Option<i64>,
-    spacing: Option<i32>,
+    /// `a:lnSpc/a:spcPct` of every paragraph, in order.
+    spacing: Vec<Option<i32>>,
 }
 
 impl ParaProps {
@@ -821,7 +845,7 @@ impl ParaProps {
             align: segments.iter().find_map(|s| s.align.clone()),
             bullet: segments.iter().find_map(|s| s.bullet_info.clone()),
             indent: first.and_then(|s| s.indent_left_emu),
-            spacing: first.and_then(|s| s.line_spacing_pct),
+            spacing: crate::edit::text::paragraph_line_spacings(segments),
         }
     }
 
@@ -835,7 +859,20 @@ impl ParaProps {
 
 /// The first paragraph's `a:pPr`, created as its first child when missing.
 fn first_ppr(shape: &mut Element) -> Option<&mut Element> {
-    let p = child_mut(shape, "txBody", ns::P).and_then(|tx| child_mut(tx, "p", ns::A))?;
+    nth_ppr(shape, 0)
+}
+
+/// The `a:pPr` of paragraph `n`, created as its first child when missing.
+fn nth_ppr(shape: &mut Element, n: usize) -> Option<&mut Element> {
+    let tx = child_mut(shape, "txBody", ns::P)?;
+    let p = tx
+        .children
+        .iter_mut()
+        .filter_map(|c| match c {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .nth(n)?;
     if child_index(p, "pPr", ns::A).is_none() {
         p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
     }
@@ -879,28 +916,40 @@ fn apply_paragraph_bullet(shape: &mut Element, el: &EditableElement) {
     p_pr.children.insert(at, Node::Element(bullet_marker(info)));
 }
 
-/// First paragraph `marL` and `a:lnSpc/a:spcPct`. Absent fields leave the file's values alone.
-fn apply_paragraph_metrics(shape: &mut Element, el: &EditableElement) {
+/// First paragraph `marL`. An absent value leaves the file's alone.
+fn apply_paragraph_indent(shape: &mut Element, el: &EditableElement) {
     let first = el
         .text_segments
         .iter()
         .find(|s| !s.is_paragraph_break && !s.is_line_break);
-    let indent = first.and_then(|s| s.indent_left_emu);
-    let spacing = first.and_then(|s| s.line_spacing_pct);
-    if indent.is_none() && spacing.is_none() {
+    let Some(emu) = first.and_then(|s| s.indent_left_emu) else {
         return;
-    }
+    };
     let Some(p_pr) = first_ppr(shape) else {
         return;
     };
-    if let Some(emu) = indent {
-        if emu <= 0 {
-            remove_attr(p_pr, "marL");
-        } else {
-            set_attr(p_pr, "marL", &emu.to_string());
-        }
+    if emu <= 0 {
+        remove_attr(p_pr, "marL");
+    } else {
+        set_attr(p_pr, "marL", &emu.to_string());
     }
-    if let Some(pct) = spacing {
+}
+
+/// `a:lnSpc/a:spcPct` of each paragraph whose value in the model differs from the node's (`in_node`). A paragraph the
+/// model has no value for leaves the file's alone.
+fn apply_paragraph_spacing(
+    shape: &mut Element,
+    in_node: &[Option<i32>],
+    now: &[Option<i32>],
+) -> Result<(), String> {
+    for (n, pct) in now.iter().enumerate() {
+        let Some(pct) = *pct else { continue };
+        if in_node.get(n) == Some(&Some(pct)) {
+            continue;
+        }
+        let Some(p_pr) = nth_ppr(shape, n) else {
+            return Err(format!("paragraph {n} has no a:p to hold its line spacing"));
+        };
         remove_children(p_pr, ns::A, &["lnSpc"]);
         let mut spc_pct = elem(ns::A, "spcPct");
         set_attr(&mut spc_pct, "val", &pct.to_string());
@@ -909,6 +958,7 @@ fn apply_paragraph_metrics(shape: &mut Element, el: &EditableElement) {
         // `a:lnSpc` is the first child of `a:pPr`.
         p_pr.children.insert(0, Node::Element(ln));
     }
+    Ok(())
 }
 
 fn bullet_marker(info: &BulletInfoSnap) -> Element {
@@ -2380,6 +2430,7 @@ mod tests {
             elements: vec![el],
             source_slide_id: None,
             layout_target: None,
+            hidden: false,
         };
         let mut next_id = 100i64;
         let result = rewrite_slide_with_pics(xml, &slide, &mut next_id, &Default::default())

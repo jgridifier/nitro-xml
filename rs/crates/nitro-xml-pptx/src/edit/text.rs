@@ -851,8 +851,46 @@ pub fn register_text_commands(registry: &mut CommandRegistry) {
         Command::stub("setShapeLineSpacing", "setShapeLineSpacing").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;
-            h.cycle_line_spacing(slide, arg_id(args), arg_u32_opt(args, "elementIndex"))
-                .map_err(map_err)?;
+            // With `spacingPct` the value is set (on `paragraphIndex`, else every paragraph); without it the
+            // embedded toolbar's button cycles the first paragraph.
+            match args.get("spacingPct") {
+                None => h
+                    .cycle_line_spacing(slide, arg_id(args), arg_u32_opt(args, "elementIndex"))
+                    .map_err(map_err)?,
+                Some(v) => {
+                    let pct = v
+                        .as_i64()
+                        .and_then(|n| i32::try_from(n).ok())
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| {
+                            map_err(
+                                "setShapeLineSpacing spacingPct must be a positive whole number"
+                                    .to_owned(),
+                            )
+                        })?;
+                    let paragraph = match args.get("paragraphIndex") {
+                        None | Some(serde_json::Value::Null) => None,
+                        Some(p) => Some(
+                            p.as_u64()
+                                .and_then(|n| u32::try_from(n).ok())
+                                .ok_or_else(|| {
+                                    map_err(
+                                        "setShapeLineSpacing paragraphIndex must be a paragraph number"
+                                            .to_owned(),
+                                    )
+                                })?,
+                        ),
+                    };
+                    h.set_line_spacing(
+                        slide,
+                        arg_id(args),
+                        arg_u32_opt(args, "elementIndex"),
+                        pct,
+                        paragraph,
+                    )
+                    .map_err(map_err)?;
+                }
+            }
             Ok(change(ChangeKind::Format, "setShapeLineSpacing"))
         }),
     );
@@ -1021,7 +1059,113 @@ pub fn cycle_paragraph_spacing(el: &mut EditableElement) -> Result<(), String> {
     Ok(())
 }
 
+/// The segment that carries a paragraph's `a:pPr` values: its first one that is not a soft line break.
+fn paragraph_carrier(segments: &[TextSegmentSnap], para: &[usize]) -> Option<usize> {
+    para.iter().copied().find(|&i| !segments[i].is_line_break)
+}
+
+/// Each paragraph's `a:lnSpc/a:spcPct/@val` as the model holds it, one entry per paragraph.
+pub fn paragraph_line_spacings(segments: &[TextSegmentSnap]) -> Vec<Option<i32>> {
+    content_runs(segments)
+        .iter()
+        .map(|para| paragraph_carrier(segments, para).and_then(|i| segments[i].line_spacing_pct))
+        .collect()
+}
+
+/// The line spacing the text agrees on, as a multiple of single spacing: the caret's paragraph when `paragraph` is
+/// given, else every paragraph. `None` when a paragraph has no authored value (it inherits) or they differ.
+pub fn shared_line_spacing(el: &EditableElement, paragraph: Option<u32>) -> Option<f64> {
+    let all = paragraph_line_spacings(&el.text_segments);
+    let mine: Vec<Option<i32>> = match paragraph {
+        Some(p) => vec![*all.get(p as usize)?],
+        None => all,
+    };
+    let first = (*mine.first()?)?;
+    mine.iter()
+        .all(|v| *v == Some(first))
+        .then(|| f64::from(first) / f64::from(LINE_SINGLE_PCT))
+}
+
+/// Set `a:lnSpc/a:spcPct` (`pct`, 100000 = single) on one paragraph, or on every paragraph when `paragraph` is `None`.
+/// Refuses a paragraph the text does not have.
+pub fn set_paragraph_spacing(
+    el: &mut EditableElement,
+    pct: i32,
+    paragraph: Option<u32>,
+) -> Result<(), String> {
+    if !has_text_properties(el) {
+        return Err("element has no text".into());
+    }
+    if el.text_segments.is_empty() {
+        el.text_segments.push(TextSegmentSnap::default());
+    }
+    let count = content_runs(&el.text_segments).len();
+    if let Some(p) = paragraph {
+        if p as usize >= count {
+            return Err(format!(
+                "paragraph {p} out of range: the text has {count} paragraphs"
+            ));
+        }
+    }
+    // Back to front, so a carrier inserted for a paragraph without one leaves the earlier ones where they are.
+    for index in (0..count).rev() {
+        if paragraph.is_some_and(|p| p as usize != index) {
+            continue;
+        }
+        let paras = content_runs(&el.text_segments);
+        match paragraph_carrier(&el.text_segments, &paras[index]) {
+            Some(i) => el.text_segments[i].line_spacing_pct = Some(pct),
+            None => {
+                // A paragraph with no segment to hold the value (only soft line breaks, or none): add an empty one
+                // at its start, which is right after the previous paragraph's break.
+                let at = paras[index]
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| paragraph_start(&el.text_segments, index));
+                el.text_segments.insert(
+                    at,
+                    TextSegmentSnap {
+                        line_spacing_pct: Some(pct),
+                        ..TextSegmentSnap::default()
+                    },
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Index in `segments` where paragraph `index` starts: after the `index`-th paragraph break.
+fn paragraph_start(segments: &[TextSegmentSnap], index: usize) -> usize {
+    if index == 0 {
+        return 0;
+    }
+    segments
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| is_paragraph_separator(s))
+        .nth(index - 1)
+        .map_or(segments.len(), |(i, _)| i + 1)
+}
+
 impl PptxHost {
+    /// `setShapeLineSpacing` with a value: set it on the given paragraph, or on all of them.
+    pub fn set_line_spacing(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        pct: i32,
+        paragraph: Option<u32>,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let idx = Self::resolve_index(slide, element_id, element_index)?;
+            set_paragraph_spacing(&mut slide.elements[idx], pct, paragraph)?;
+        }
+        self.touch(slide_index)
+    }
+
     pub fn set_run_style(
         &mut self,
         slide_index: u32,

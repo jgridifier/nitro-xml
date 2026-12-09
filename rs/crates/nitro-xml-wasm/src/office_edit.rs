@@ -899,6 +899,60 @@ mod tests {
     }
 
     #[test]
+    fn catches_thumbnail_menu_picks_landing_on_the_wrong_slide_or_missing_from_the_strip() {
+        // Catches: the thumbnail menu's Layout (right-click a slide that is not the current one: `sheet`, then
+        // `home.layout=<i>`) changing the slide that was current, Hide Slide not marking its slide in the strip
+        // (`data-phidden`, the toggle's `aria-pressed`) the rail's dimming and the menu read, and a Line Spacing pick
+        // not coming back as the checked value (`data-pspacing`).
+        const DECK: &[u8] = include_bytes!("../../../../fixtures/agent-generated/python-pptx.pptx");
+        let mut pptx = open_editable(DECK, "python-pptx.pptx");
+        let strip = |p: &Handle| p.pptx.as_ref().unwrap().ribbon_html();
+        assert!(
+            strip(&pptx).contains("data-phidden=\"\""),
+            "{}",
+            strip(&pptx)
+        );
+        pptx.shell_action("sheet", "1")
+            .expect("right-clicked slide");
+        pptx.shell_action("cmd", "home.layout=5").expect("layout");
+        pptx.shell_action("cmd", "home.hide-slide").expect("hide");
+        let now = strip(&pptx);
+        assert!(now.contains("data-phidden=\"1\""), "{now}");
+        assert!(
+            now.contains(
+                "data-g=\"home.hide-slide\" aria-label=\"Hide Slide\" aria-pressed=\"true\""
+            ),
+            "{now}"
+        );
+        let saved = pptx.save_document().expect("save");
+        let mut pkg = nitro_xml::opc::opc::Package::open(&saved).expect("reopen");
+        let rels = |pkg: &mut nitro_xml::opc::opc::Package, n: u32| {
+            pkg.text(&format!("ppt/slides/_rels/slide{n}.xml.rels"))
+                .unwrap()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(rels(&mut pkg, 2).contains("slideLayout6.xml"));
+        assert!(
+            !rels(&mut pkg, 1).contains("slideLayout6.xml"),
+            "slide 1 keeps its layout"
+        );
+        pptx.shell_action("sheet", "0").expect("first slide");
+        pptx.shell_action("cmd", "home.line-spacing=1.15")
+            .expect("spacing");
+        let now = strip(&pptx);
+        assert!(now.contains("data-pspacing=\"1.15\""), "{now}");
+        assert!(
+            pptx.pptx
+                .as_mut()
+                .unwrap()
+                .dispatch_chrome("home.line-spacing=wide")
+                .is_err(),
+            "a spacing that is no number is refused"
+        );
+    }
+
+    #[test]
     fn catches_layout_choice_lost_between_the_id_string_and_the_strip() {
         // Catches: `insert.slide=<name>` / `home.layout=<index>` not reaching the engine as a layout argument (the
         // argument-less cycle or a Title and Content slide saved instead), a refused value changing the deck, or the

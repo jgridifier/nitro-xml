@@ -41,6 +41,7 @@ Source: `rs/crates/nitro-xml-pptx/src/editor/commands.rs`. Args: the tables decl
 | home.font-size | Font Size | — | no |
 | home.group | Group | — | no |
 | home.grow-font | Grow Font | — | no |
+| home.hide-slide | Hide Slide | — | no |
 | home.indent | Increase Indent | — | no |
 | home.italic | Italic | — | no |
 | home.layout | Layout | — | no |

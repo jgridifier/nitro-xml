@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 // PowerPoint right-click / Shift+F10 / Menu-key context menus on the slide (#557), lazy: off the eager budget.
-// A shape menu (Cut, Copy, Paste, Bring to Front, Send to Back, Duplicate, Delete) and an empty-slide menu
-// (Paste, Layout). Every row sends the same `cmd` id as its ribbon button and is disabled when the chrome control
-// for that id is. A right-click on a shape that is not selected selects it first, as a left click would; on a
-// selected shape it keeps the selection (several shapes stay selected). While text is edited the browser's own
-// menu stays: Cut, Copy and Paste there act on the text.
+// A shape menu (Cut, Copy, Paste, Edit Text, Group, Ungroup, Bring to Front, Send to Back, Duplicate, Delete, each with its
+// shortcut), an empty-slide menu (Paste, Layout) and, while text is edited, a text menu (Cut, Copy, Paste on the text). Rows
+// that need something the engine does not have are left out rather than shown dead: Font and Paragraph (no such dialogs yet) and
+// Format Shape (no format pane yet). Every row sends the same `cmd` id as its ribbon button and is disabled when the chrome
+// control for that id is. A right-click on a shape that is not selected selects it first, as a left click would; on a
+// selected shape it keeps the selection (several shapes stay selected). A right-click inside the shape whose text is edited
+// opens the text menu and leaves the caret and the selection alone; one anywhere else leaves the edit and opens that menu.
 import { openMenu, menuOpen } from "./ctxmenu.js";
 import { markEdited } from "./ribbon/dirty.js";
 
@@ -18,13 +20,19 @@ export function attach(el) {
   const refocus = () => (el._nxpTa || v).focus({ preventScroll: true });
   const fail = (err) => el._emitError(err);
   const selected = () => [...sr.querySelectorAll(".pptx-sel")];
+  /** What kind of shape an outline marks (`text`, `shape`, `group`, `media`, ...), from the painted element it outlines. */
+  const kindOf = (outline) => {
+    const target = sr.querySelector(`[data-element-id="${CSS.escape(outline.dataset.for)}"]`);
+    return target ? target.dataset.pptxKind : "";
+  };
 
   const control = (id) => el._ch && el._ch.querySelector(`[data-a="cmd"][data-g="${id}"]`);
-  const cmd = (label, id) => {
+  const cmd = (label, id, shortcut) => {
     const c = control(id);
     return {
       label,
       id,
+      shortcut,
       disabled: !c || c.disabled || c.getAttribute("aria-disabled") === "true",
       run: async () => {
         el._d && el._d._events && el._d._events.flushNow && el._d._events.flushNow();
@@ -34,23 +42,53 @@ export function attach(el) {
       },
     };
   };
-  const items = (onShape) =>
-    onShape
-      ? [
-          cmd("Cut", "home.cut"),
-          cmd("Copy", "home.copy"),
-          cmd("Paste", "home.paste"),
-          "-",
-          cmd("Bring to Front", "home.bring-to-front"),
-          cmd("Send to Back", "home.send-to-back"),
-          "-",
-          cmd("Duplicate", "home.duplicate"),
-          cmd("Delete", "home.delete"),
-        ]
-      : [cmd("Paste", "home.paste"), "-", cmd("Layout", "home.layout")];
+  /** Cut / Copy / Paste on the text being edited: the browser's own clipboard commands on the input proxy, which
+   * the same handlers as Ctrl+X / C / V answer (the selection, not the whole shape). Paste reads the system clipboard. */
+  const textRow = (label, name, shortcut) => ({
+    label,
+    id: `text.${name}`,
+    shortcut,
+    run: async () => {
+      if (name === "paste") {
+        let text;
+        try {
+          text = await navigator.clipboard.readText();
+        } catch (err) {
+          return void (await import("./clipboard-denied.js")).report(el, err, "paste");
+        }
+        if (text && el._nxpPaste) await el._nxpPaste(text);
+        return;
+      }
+      refocus();
+      if (!document.execCommand(name)) throw new Error(`The browser refused ${label} on the text`);
+    },
+  });
+  const items = (kind) => {
+    if (kind === "text") return [textRow("Cut", "cut", "Ctrl+X"), textRow("Copy", "copy", "Ctrl+C"), textRow("Paste", "paste", "Ctrl+V")];
+    if (kind === "slide") return [cmd("Paste", "home.paste", "Ctrl+V"), "-", cmd("Layout", "home.layout")];
+    const sel = selected();
+    const kinds = sel.map(kindOf);
+    const edit = sel.length === 1 && (kinds[0] === "text" || kinds[0] === "shape") && !!el._nxPptxInserted;
+    return [
+      cmd("Cut", "home.cut", "Ctrl+X"),
+      cmd("Copy", "home.copy", "Ctrl+C"),
+      cmd("Paste", "home.paste", "Ctrl+V"),
+      ...(edit ? ["-", { label: "Edit Text", id: "text.edit", run: () => el._nxPptxInserted(true) }] : []),
+      ...(sel.length > 1 || kinds.includes("group") ? ["-"] : []),
+      ...(sel.length > 1 ? [cmd("Group", "home.group", "Ctrl+G")] : []),
+      ...(kinds.includes("group") ? [cmd("Ungroup", "home.ungroup", "Ctrl+Shift+G")] : []),
+      "-",
+      cmd("Bring to Front", "home.bring-to-front"),
+      cmd("Send to Back", "home.send-to-back"),
+      "-",
+      cmd("Duplicate", "home.duplicate", "Ctrl+D"),
+      cmd("Delete", "home.delete", "Del"),
+    ];
+  };
   const open = (x, y) => {
-    const onShape = selected().length > 0;
-    openMenu({ root: sr, x, y, label: onShape ? "Shape" : "Slide", area: onShape ? "shape" : "slide", items: items(onShape), fallback: refocus, onError: fail });
+    const kind = editingText() ? "text" : selected().length > 0 ? "shape" : "slide";
+    const label = { text: "Text", shape: "Shape", slide: "Slide" }[kind];
+    openMenu({ root: sr, x, y, label, area: kind === "text" ? "shape" : kind, items: items(kind), fallback: refocus, onError: fail });
   };
 
   /** Shift+F10 / Menu key: at the selected shape, else the top-left of the slide. */
@@ -71,14 +109,24 @@ export function attach(el) {
     if (el._nxPptxEdit) el._nxPptxEdit(false);
   }
 
+  /** Whether a viewport point is inside the outline of the shape whose text is being edited. */
+  const inEditedShape = (x, y) =>
+    selected().some((s) => {
+      const r = s.getBoundingClientRect();
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    });
+
   el.addEventListener("contextmenu", (e) => {
-    if (e.defaultPrevented || !e.composedPath().includes(v) || inChrome(e) || editingText() || !el.document) return;
+    if (e.defaultPrevented || !e.composedPath().includes(v) || inChrome(e) || !el.document) return;
+    // Text being edited: the menu for it, never the browser's. A right-click outside the edited shape is the other shape's or the slide's.
+    const here = editingText() && (e.button !== 2 || inEditedShape(e.clientX, e.clientY));
     e.preventDefault();
     if (e.button !== 2) {
       if (!menuOpen(sr)) openAtSelection();
       return;
     }
-    const keep = e.composedPath().some((n) => n.classList && n.classList.contains("pptx-sel"));
+    if (here) return void open(e.clientX, e.clientY);
+    const keep = !editingText() && e.composedPath().some((n) => n.classList && n.classList.contains("pptx-sel"));
     const { clientX: x, clientY: y } = e;
     (keep ? Promise.resolve() : selectUnder(e)).then(() => open(x, y)).catch(fail);
   });
@@ -86,7 +134,7 @@ export function attach(el) {
     "keydown",
     (e) => {
       const key = e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
-      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || inChrome(e) || editingText() || !el.document) return;
+      if (!key || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented || inChrome(e) || !el.document) return;
       if (e.composedPath().some((n) => n.getAttribute && n.getAttribute("role") === "menu")) return;
       e.preventDefault();
       e.stopPropagation();

@@ -68,6 +68,9 @@ pub struct DumpElement {
     pub placeholder_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placeholder_sz: Option<String>,
+    /// `p:ph/@idx` (editor model only, never part of a dump).
+    #[serde(skip)]
+    pub placeholder_idx: Option<String>,
     pub x: f64,
     pub y: f64,
     pub width: f64,
@@ -2052,6 +2055,7 @@ fn build_dump(
         alt_decorative,
         placeholder_type: ph_info.as_ref().and_then(|p| p.type_.clone()),
         placeholder_sz: ph_info.as_ref().and_then(|p| p.sz.clone()),
+        placeholder_idx: ph_info.as_ref().and_then(|p| p.idx.clone()),
         x,
         y,
         width: w,

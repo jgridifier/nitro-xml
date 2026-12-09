@@ -48,6 +48,8 @@ pub mod sparklines;
 pub mod style_parts;
 pub mod styles;
 pub mod tab_color;
+pub mod table;
+pub mod table_style;
 pub mod theme;
 pub mod validation;
 pub mod view;

@@ -161,6 +161,15 @@ pub(super) struct SheetPlanCharts {
     drawing_rels: RelSet,
 }
 
+impl SheetPlanCharts {
+    /// The sheet's relationships, for another part type (tables) that changes them; the chart
+    /// writer then writes the changed set.
+    pub(super) fn rels_mut(&mut self) -> &mut RelSet {
+        self.sheet_rels_changed = true;
+        &mut self.sheet_rels
+    }
+}
+
 pub(super) fn unique_part(taken: &mut HashSet<String>, dir: &str, stem: &str) -> String {
     let mut n = 1;
     loop {

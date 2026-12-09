@@ -134,6 +134,44 @@ impl XlsxState {
         Ok(out)
     }
 
+    /// What the table commands need to know (`host-table-detect`). Arg `{"range"?: "A1:C9", "onlyTable"?: true}`
+    /// (default: the selection). Answers `{sheet, range, hasHeaders, name}` for Create Table, or the refusal as an
+    /// error, plus `selection`, `row`, `col` and `table` (the name of the live table under the active cell, else
+    /// null) for Convert to Range; `onlyTable` skips the Create Table half. A read: it adds no undo step.
+    pub fn table_detect(&mut self, bytes: &[u8], arg: &str) -> Result<serde_json::Value, String> {
+        let spec: serde_json::Value = if arg.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(arg).map_err(|e| format!("bad host-table-detect argument: {e}"))?
+        };
+        let target = self.selection_target();
+        let range = match spec.get("range") {
+            None | Some(serde_json::Value::Null) => target.range.clone(),
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(_) => return Err("`range` must be a string".into()),
+        };
+        self.ensure_edit(bytes)?;
+        let edit = self.edit.as_mut().ok_or("no edit session")?;
+        let table = edit
+            .host()
+            .sheets
+            .get(target.sheet as usize)
+            .and_then(|s| nitro_xml_xlsx::table::table_at(s, target.row, target.col))
+            .map(|t| t.display_name.to_string());
+        let mut out = if spec.get("onlyTable").and_then(|v| v.as_bool()) == Some(true) {
+            serde_json::json!({})
+        } else {
+            nitro_xml_xlsx::edit::tables::detect_json(edit.host_mut(), target.sheet, &range)
+                .map_err(|e| e.to_string())?
+        };
+        out["selection"] = target.range.into();
+        out["sheet"] = target.sheet.into();
+        out["row"] = target.row.into();
+        out["col"] = target.col.into();
+        out["table"] = table.into();
+        Ok(out)
+    }
+
     /// The data validation of a cell, for the Data Validation dialog (`host-dv-get`). The arg is
     /// `{"sheet"?: n, "row"?: r, "col"?: c}` with all three or none (none = the active cell). A read: it opens
     /// the edit session but changes nothing and adds no undo step. The answer is `{"rule": null | {...}}` plus
@@ -947,7 +985,9 @@ impl XlsxState {
         if structure
             || matches!(
                 command.as_str(),
-                "insertRows"
+                "createTable"
+                    | "convertTableToRange"
+                    | "insertRows"
                     | "deleteRows"
                     | "insertColumns"
                     | "deleteColumns"

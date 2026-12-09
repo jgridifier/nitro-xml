@@ -8,6 +8,8 @@ mod chart_user_shapes;
 mod chart_vm;
 #[cfg(test)]
 mod chart_vm_axis_format_tests;
+#[cfg(test)]
+mod chart_vm_axis_options_tests;
 mod comments;
 mod compound_line;
 mod connector;
@@ -260,6 +262,7 @@ mod tests {
             alt_decorative: false,
             placeholder_type: None,
             placeholder_sz: None,
+            placeholder_idx: None,
             x: 1.0,
             y: 2.0,
             width: 10.0,

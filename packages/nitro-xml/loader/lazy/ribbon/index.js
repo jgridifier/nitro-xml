@@ -21,6 +21,7 @@ import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachFontBoxes } from "./font-box.js";
 import { attachColorPickers } from "./color-menu.js";
+import { attachLayoutGallery } from "./layout-gallery.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { cmdReader, ready } from "../cmd-state.js";
 import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
@@ -254,6 +255,10 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const pickers =
     o.format === "pptx" && edit && full
       ? attachColorPickers({ root, act, ch: () => o.el._ch, byKey, testId, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      : null;
+  const layouts =
+    o.format === "pptx" && edit && full
+      ? attachLayoutGallery({ root, el: o.el, act, ch: () => o.el._ch, testId, svg, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   // pptx Notes pane: its code is a lazy chunk, fetched on the first click of the status-bar button.
   let pz = null;
@@ -620,6 +625,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
+      if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.rs) return void stepReview(it.rs);
       if (it.rp || it.rc) return void toggleReviewPane();
@@ -694,6 +700,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       return void (focus && b && b.focus());
     }
     pickers && pickers.close();
+    layouts && layouts.close();
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
     const afOn = xg?.dataset.af === "1";
     const afFiltered = xg?.dataset.afFiltered === "1";
@@ -708,7 +715,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         const dis = (m.c === "data.filter-clear" && !afFiltered) || (m.c === "data.filter-reapply" && !afOn);
         const on = mode(m);
         const a = on ? ` role="menuitemradio" aria-checked="${on === "true"}"` : ' role="menuitem"';
-        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : ""}${dis ? " disabled" : ""}>${m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
+        return `<button type="button"${a} tabindex="-1" data-testid="${esc(testId(m))}" data-k="${m.k}"${m.pl ? ' class="sg"' : m.tx ? ' class="tx"' : ""}${dis ? " disabled" : ""}>${m.sw ? `<i class="tsw" aria-hidden="true" style="--h:${m.sw[0]};--a:${m.sw[1]};--b:${m.sw[2]}"></i>` : m.i ? svg(m.i) : ""}<span>${esc(m.l)}</span></button>`;
       })
       .join("");
     dm.setAttribute("aria-label", it.l);
@@ -860,6 +867,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   function selectTab(name, focus) {
     dropdown(false);
     pickers && pickers.close();
+    layouts && layouts.close();
     for (const t of $$("[role=tab][data-t]")) {
       const on = t.dataset.t === name;
       t.setAttribute("aria-selected", String(on));
@@ -1508,6 +1516,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       docName = name;
       liveThumbs && (liveThumbs.reset(), liveThumbs.watch());
       thumbs.start(bytes, name, slideCount());
+      layouts && layouts.reset();
       const pl = $(".pl");
       if (pl) {
         pl.dataset.sig = "";
@@ -1541,6 +1550,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       pz && pz.destroy();
       fontBoxes && fontBoxes.destroy();
       pickers && pickers.destroy();
+      layouts && layouts.destroy();
       removeEventListener("beforeunload", warn);
       o.el._dirtyFrame = null;
       document.removeEventListener("keydown", onRibbonEscape, true);

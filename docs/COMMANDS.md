@@ -332,3 +332,4 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | sheet.rename | Rename Sheet | — | no |
 | sheet.tab-color | Tab Color | — | no |
 | sheet.unhide | Unhide Sheet... | — | no |
+| table.convert-to-range | Convert to Range | — | no |

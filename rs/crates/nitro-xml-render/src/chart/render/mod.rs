@@ -54,6 +54,7 @@ pub use render_space::{
 };
 pub use svg_text_metrics::ChartSvgMeasureOptions;
 pub use undrawn_plot::{
-    group_shows_data_labels, note_undrawn_data_labels, note_undrawn_plot, note_unmodelled_elements,
+    group_shows_data_labels, note_undrawn_axis_options, note_undrawn_data_labels,
+    note_undrawn_plot, note_unmodelled_elements, undrawn_axis_options_message,
     undrawn_plot_message,
 };

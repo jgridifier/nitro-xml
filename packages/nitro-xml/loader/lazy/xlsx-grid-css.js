@@ -100,6 +100,7 @@ export const GRID_CSS = `
 .xg-dd.xg-af-on::before{border-top-color:var(--nx-accent,#217346)}
 .xg-pv{pointer-events:none}
 .xg-dd.xg-pv{cursor:default;background:var(--nx-bg-subtle,#f3f3f3)}
+.xg-dd.xg-tb{cursor:default;pointer-events:none;background:var(--nx-bg-subtle,#f3f3f3)}
 .xg-pv-drill{position:absolute;z-index:6;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border:1px solid #868686;background:#fff;color:#333;font:700 10px/1 Arial,sans-serif}
 .xg-pv-drill::before{content:"+"}
 .xg-pv-drill[data-pivot-drill=expanded]::before{content:"\\2212"}

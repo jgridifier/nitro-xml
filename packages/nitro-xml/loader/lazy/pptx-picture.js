@@ -6,8 +6,6 @@
 // event (never dropped silently).
 import { applyChromePatch } from "./chrome-patch.js";
 
-const ACCEPT = "image/png,image/jpeg,image/gif,image/bmp,.png,.jpg,.jpeg,.gif,.bmp";
-
 const stageOf = (el) => el.shadowRoot && el.shadowRoot.querySelector("[aria-roledescription=slide]");
 
 /** Standard base64 of a file's bytes, in chunks the argument limit of `fromCharCode` allows. */
@@ -43,26 +41,6 @@ export async function insertImageFiles(el, files, at) {
       el._emitError(err);
     }
   }
-}
-
-/**
- * Insert > Picture: open the file picker. Resolves once the choice is handled (inserted, refused or cancelled).
- * @returns {Promise<{ok:boolean}>}
- */
-export function pickPicture(el) {
-  return new Promise((done) => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = ACCEPT;
-    input.multiple = true;
-    input.addEventListener("change", () => {
-      const files = [...input.files];
-      if (!files.length) return done({ ok: true });
-      insertImageFiles(el, files).then(() => done({ ok: true }));
-    });
-    input.addEventListener("cancel", () => done({ ok: true }));
-    input.click();
-  });
 }
 
 /** The first `image/*` file of a paste's or drop's data, or null. */

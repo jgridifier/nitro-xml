@@ -494,4 +494,94 @@ mod tests {
         let (b1x, b1y) = corner(&n, 1.0, 1.0);
         assert!((b1x - tx).abs() < 1e-6 && (b1y - ty).abs() < 1e-6);
     }
+
+    /// Two shapes on slide 0, both selected, and their current boxes.
+    fn two_selected() -> (crate::handle::Handle, Vec<(String, f64, f64)>) {
+        let bytes = include_bytes!("../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut h = crate::handle::Handle::new(bytes.to_vec());
+        h.open_document("slides.pptx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        h.shell_action("cmd", "insert.shape").expect("second shape");
+        let boxes: Vec<(String, f64, f64)> = {
+            let edit = h.pptx.as_ref().unwrap().edit.as_ref().unwrap();
+            edit.session.host.slides[0]
+                .elements
+                .iter()
+                .take(2)
+                .map(|el| (el.id.clone(), el.x, el.y))
+                .collect()
+        };
+        assert_eq!(boxes.len(), 2);
+        h.pptx.as_mut().unwrap().selected_ids = boxes.iter().map(|b| b.0.clone()).collect();
+        (h, boxes)
+    }
+
+    fn undo_depth(h: &crate::handle::Handle) -> usize {
+        let edit = h.pptx.as_ref().unwrap().edit.as_ref().unwrap();
+        edit.session.history.done().len()
+    }
+
+    #[test]
+    fn catches_multi_shape_gesture_taking_one_undo_step_per_shape() {
+        // Catches: a drag, resize, rotate or arrow nudge over several selected shapes committing
+        // one history step per shape, so one Ctrl+Z moves a single shape back and leaves the
+        // pair out of step (and Ctrl+Y needs as many presses).
+        for kind in ["move", "resize", "rotate"] {
+            let (mut h, boxes) = two_selected();
+            let before = h.save_document().expect("save before");
+            let depth = undo_depth(&h);
+            let specs: Vec<String> = boxes
+                .iter()
+                .map(|(id, x, y)| {
+                    let mut spec = json!({
+                        "command": "patchShapeGeometry",
+                        "slideIndex": 0,
+                        "elementId": id,
+                    });
+                    let m = spec.as_object_mut().unwrap();
+                    match kind {
+                        "move" => {
+                            m.insert("x".into(), (x + 40.0).into());
+                            m.insert("y".into(), (y + 24.0).into());
+                        }
+                        "resize" => {
+                            m.insert("width".into(), 210.0.into());
+                            m.insert("height".into(), 90.0.into());
+                        }
+                        _ => {
+                            m.insert("rotation".into(), 30.0.into());
+                        }
+                    }
+                    spec.to_string()
+                })
+                .collect();
+            h.pptx.as_mut().unwrap().pending_edits = specs;
+            crate::pptx::process_frame(&mut h);
+            assert!(h.geometry_error.is_none(), "{kind}: commit failed");
+            assert_eq!(undo_depth(&h), depth + 1, "{kind}: not one history step");
+            let after = h.save_document().expect("save after");
+            assert_ne!(after, before, "{kind}: nothing changed");
+            h.shell_action("cmd", "edit.undo").expect("undo");
+            assert_eq!(h.save_document().expect("undone"), before, "{kind}: undo");
+            h.shell_action("cmd", "edit.redo").expect("redo");
+            assert_eq!(h.save_document().expect("redone"), after, "{kind}: redo");
+        }
+
+        let (mut h, _) = two_selected();
+        let before = h.save_document().expect("save before nudge");
+        let depth = undo_depth(&h);
+        assert!(h
+            .pptx
+            .as_mut()
+            .unwrap()
+            .type_key("ArrowRight", false, false, false)
+            .expect("nudge"));
+        assert_eq!(undo_depth(&h), depth + 1, "nudge: not one history step");
+        let after = h.save_document().expect("save after nudge");
+        h.shell_action("cmd", "edit.undo").expect("undo nudge");
+        assert_eq!(h.save_document().expect("undone"), before, "nudge: undo");
+        h.shell_action("cmd", "edit.redo").expect("redo nudge");
+        assert_eq!(h.save_document().expect("redone"), after, "nudge: redo");
+    }
 }

@@ -599,6 +599,38 @@ impl PptxState {
         Ok(())
     }
 
+    /// The `patchShapeGeometry` specs of one gesture (a drag or an arrow press over several selected
+    /// shapes) as ONE undo step. A single spec is just [`Self::apply_raw_edit`].
+    pub fn apply_geometry_batch(&mut self, specs: &[String]) -> Result<OfficeEffect, String> {
+        if let [only] = specs {
+            return self.apply_raw_edit(only);
+        }
+        self.typing = None;
+        let mut parsed = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
+            if command != "patchShapeGeometry" {
+                return Err(format!(
+                    "apply_geometry_batch: expected patchShapeGeometry, got {command}"
+                ));
+            }
+            parsed.push((command, args));
+        }
+        if parsed.is_empty() {
+            return Err("apply_geometry_batch: no edits".to_string());
+        }
+        self.ensure_shape_if_needed("patchShapeGeometry");
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.dispatch_batch("patchShapeGeometry", &parsed)
+            .map_err(|e| e.to_string())?;
+        self.notes_run = None;
+        self.pull_editor_selection();
+        Ok(OfficeEffect::Applied)
+    }
+
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
         let (command, mut args) = crate::edit_spec::parse_edit_spec(spec)?;
@@ -1017,9 +1049,7 @@ impl PptxState {
                     let Some(specs) = self.nudge_by(key, ctrl, i) else {
                         return Ok(false);
                     };
-                    for spec in &specs {
-                        self.apply_raw_edit(spec)?;
-                    }
+                    self.apply_geometry_batch(&specs)?;
                 }
                 return Ok(true);
             }
@@ -1036,9 +1066,7 @@ impl PptxState {
                 }
                 return Ok(true);
             };
-            for spec in &specs {
-                self.apply_raw_edit(spec)?;
-            }
+            self.apply_geometry_batch(&specs)?;
             return Ok(true);
         }
         // Enter inserts a paragraph break (`\n` in the flat shape text, #527): the caret

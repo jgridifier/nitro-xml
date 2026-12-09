@@ -2582,6 +2582,28 @@ impl Handle {
         Ok(payload.to_string())
     }
 
+    /// A finished pptx drag's `patchShapeGeometry` specs as one undo step, then one repaint.
+    pub(crate) fn apply_pptx_geometry_batch(
+        &mut self,
+        specs: &[String],
+    ) -> Result<String, JsValue> {
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "no_document",
+                "not opened",
+            )));
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        pptx.apply_geometry_batch(specs)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        Ok(self.chrome_payload(false))
+    }
+
     pub(crate) fn apply_office_edit(&mut self, spec: &str) -> Result<String, JsValue> {
         let effect = if let Some(pptx) = self.pptx.as_mut() {
             pptx.ensure_edit(&self.bytes)

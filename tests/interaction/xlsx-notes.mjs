@@ -328,6 +328,35 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.notes-cell-menu-offers-insert-edit-and-delete',
+		// Catches: a cell menu without Insert Note on a cell with none, or without Edit / Delete Note on one that has a note,
+		// and an Insert Note that does not open the editor on the right-clicked cell.
+		fn: async (page) => {
+			const menu = () => pollUntil(page, () => {
+				const m = document.querySelector('nitro-xlsx').shadowRoot.querySelector('[role=menu]');
+				return m ? [...m.querySelectorAll('[role=menuitem]')].map((r) => r.textContent.trim()) : null;
+			}, null, (v) => !!v, { timeout: TIMEOUT, label: 'the cell menu opens' });
+			const rightClick = async (ref) => {
+				const p = await centre(page, ref);
+				await page.mouse.click(p.x, p.y, { button: 'right' });
+				return menu();
+			};
+			const bare = await rightClick(EMPTY);
+			if (!bare.includes('Insert Note') || bare.includes('Edit Note')) return `a cell with no note offers ${JSON.stringify(bare.filter((r) => /Note/.test(r)))}`;
+			await page.getByRole('menuitem', { name: 'Insert Note', exact: true }).click();
+			await step('editor opens', waitEditor(page, 'Tester:\n', 'Insert Note opens the editor with the author line'));
+			await page.keyboard.type('From the menu');
+			await page.keyboard.press('Escape');
+			await step('mark', waitMark(page, EMPTY, true));
+			const noted = await rightClick(EMPTY);
+			const wants = ['Edit Note', 'Delete Note', 'Show/Hide Note'];
+			if (!wants.every((w) => noted.includes(w)) || noted.includes('Insert Note')) return `a noted cell offers ${JSON.stringify(noted.filter((r) => /Note/.test(r)))}`;
+			await page.getByRole('menuitem', { name: 'Delete Note', exact: true }).click();
+			await step('delete', waitMark(page, EMPTY, false));
+			return noErrors(page);
+		},
+	},
+	{
 		id: 'xlsx.notes-the-announcement-reads-the-note',
 		// Catches: a cell move that says only "comment" (never the note's text), so a screen-reader user cannot read a note.
 		fn: async (page) => {

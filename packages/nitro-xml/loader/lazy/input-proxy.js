@@ -341,12 +341,14 @@ export function attach(el) {
     return { rg: rangeOf(ui.selection), sheet: tab ? tab.index : 0 };
   };
   /** One undoable setCellBlock for a grid of cell input texts. */
-  const writeBlock = async (sheet, row, col, rows, from) => {
+  const writeBlock = async (sheet, row, col, rows, from, withNotes) => {
     const d = el.document;
     if (!d || !d.applyEdit) return;
     let last;
     try {
-      last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col }));
+      // A plain paste of a copy brings the copied cells' notes; the paste options (Values, Formulas, ...) do not.
+      const fromSheet = withNotes && from ? from.sheet : undefined;
+      last = await d.applyEdit(JSON.stringify({ command: "setCellBlock", sheet, row, col, rows, fromRow: from && from.row, fromCol: from && from.col, fromSheet }));
     } catch (e) {
       // Paste or Cut into a PivotTable: nothing changed; say why in Excel's words.
       if (!(e && e.code === "pivot_cell_read_only")) throw e;
@@ -541,7 +543,7 @@ export function attach(el) {
         // with the move) instead of the displayed text.
         if (lastCells && text === lastCopy) {
           if (pendingCut && pendingCut.text === text) return void (await moveBlock(pendingCut, sheet, rg.r0, rg.c0));
-          await writeBlock(sheet, rg.r0, rg.c0, lastCells.rows, lastCells.cut ? null : lastCells);
+          await writeBlock(sheet, rg.r0, rg.c0, lastCells.rows, lastCells.cut ? null : lastCells, true);
           return;
         }
         await writeBlock(sheet, rg.r0, rg.c0, parseTsv(text));

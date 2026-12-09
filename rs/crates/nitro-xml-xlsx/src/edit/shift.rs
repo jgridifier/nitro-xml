@@ -582,7 +582,7 @@ fn assert_insert_fits(sheet: &ActiveWorksheet, shift: &AxisShift) -> Result<(), 
         }
     }
     if sheet
-        .comment_addresses
+        .notes
         .iter()
         .any(|c| point_in_range(c.row, c.col, &lost))
         || sheet
@@ -767,10 +767,17 @@ fn shift_sheet_content(sheet: &mut ActiveWorksheet, shift: &AxisShift) -> Result
             })
         })
         .collect();
-    sheet.comment_addresses = sheet
-        .comment_addresses
+    sheet.notes = sheet
+        .notes
         .iter()
-        .filter_map(|address| shift_address(*address, shift))
+        .filter_map(|note| {
+            shift_address(note.address(), shift).map(|at| {
+                let mut next = note.clone();
+                next.row = at.row;
+                next.col = at.col;
+                next
+            })
+        })
         .collect();
     sheet.data_validations = sheet
         .data_validations

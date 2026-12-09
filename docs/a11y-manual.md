@@ -27,7 +27,7 @@ reader would from the accessibility tree (`ariaSnapshot`, CDP `getFullAXTree`) a
 
 | App | Asserted |
 |-----|----------|
-| xlsx | `role=grid` named "Spreadsheet grid" with `aria-rowcount`/`aria-colcount` for the whole sheet; every painted cell a `gridcell` in a `row` with 1-based sheet `aria-rowindex`/`aria-colindex`; sheet tabs a `tablist`; labelled Formula Bar and Name Box; a cell move says "ref, value, formula, merged, comment"; a held key repeat does not storm; a range says "A1 to C5 selected"; a validation input message is announced |
+| xlsx | `role=grid` named "Spreadsheet grid" with `aria-rowcount`/`aria-colcount` for the whole sheet; every painted cell a `gridcell` in a `row` with 1-based sheet `aria-rowindex`/`aria-colindex`; sheet tabs a `tablist`; labelled Formula Bar and Name Box; a cell move says "ref, value, formula, merged, comment: the note's text"; a held key repeat does not storm; a range says "A1 to C5 selected"; a validation input message is announced |
 | docx | document region named after the file; headings with `aria-level`; lists, tables, pages as roles; picture alt text from `docPr@descr`/`@title`, decorative pictures hidden; the page break is not read; Home/Left/Right/Shift+Right say the line, character and selected text |
 | pptx | slide region "Slide n of m, <title>" and the change announced; alt text from `cNvPr@descr`/`@title`; decorative and text-less filler shapes hidden; spTree reading order; thumbnail rail a `listbox` with the current slide `aria-selected`; slide show announces each slide |
 | all | ribbon `tablist` + `toolbar` panel + roving tab stop; no unnamed button in the tree; modal dialogs named, focus trapped and restored; context menu and submenu roles; an unreadable file raises a `role=alert` |

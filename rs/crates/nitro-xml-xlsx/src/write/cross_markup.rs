@@ -30,8 +30,8 @@ pub(super) struct SheetMarkup {
 
 pub(super) struct CrossPlan {
     pub markup: HashMap<usize, SheetMarkup>,
-    /// Relationships of sheets that no chart or table plan writes: `(sheet part, relationships)`.
-    pub own_rels: Vec<(String, RelSet)>,
+    /// Relationships of sheets (by index) that no chart or table plan writes: `(sheet part, relationships)`.
+    pub own_rels: HashMap<usize, (String, RelSet)>,
 }
 
 /// The sheets a move to another sheet left or entered.
@@ -64,7 +64,7 @@ pub(super) fn gather(
 }
 
 /// The relationships of the sheet at `index`: the ones its chart or table plan writes, else its own set.
-fn rels_for<'a>(
+pub(super) fn rels_for<'a>(
     index: usize,
     part: &str,
     source: &[Relationship],
@@ -106,7 +106,7 @@ pub(super) fn plan(
     let involved = involved(host);
     let mut plan = CrossPlan {
         markup: HashMap::new(),
-        own_rels: Vec::new(),
+        own_rels: HashMap::new(),
     };
     if involved.is_empty() {
         return Ok(plan);
@@ -213,13 +213,13 @@ pub(super) fn plan(
             },
         );
     }
-    plan.own_rels = own.into_values().collect();
+    plan.own_rels = own;
     Ok(plan)
 }
 
 /// Write the relationships of the sheets no chart or table plan wrote.
-pub(super) fn write(writer: &mut PackageWriter<'_>, own_rels: Vec<(String, RelSet)>) {
-    for (part, rels) in own_rels {
+pub(super) fn write(writer: &mut PackageWriter<'_>, own_rels: HashMap<usize, (String, RelSet)>) {
+    for (part, rels) in own_rels.into_values() {
         writer.add_text(relationships_part_for(&part), rels.xml(), None);
     }
 }

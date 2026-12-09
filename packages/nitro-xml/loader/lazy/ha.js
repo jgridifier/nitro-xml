@@ -22,6 +22,8 @@ export async function attach(el) {
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-names.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-pivot.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-rules.js")).attach(el);
+  // Notes are shown in a read-only viewer too; New / Edit Note need the editor.
+  if (el.localName === "nitro-xlsx") (await import("./xlsx-notes.js")).attach(el);
   if ((el.localName === "nitro-xlsx" || el.localName === "nitro-pptx") && !el._readonly) (await import("./find-replace.js")).attach(el);
   await (await import("./host-ribbon.js")).attachRibbon(el);
   await (await import("./ext.js")).attach(el);

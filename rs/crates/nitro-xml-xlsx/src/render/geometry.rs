@@ -228,7 +228,7 @@ mod tests {
             cells: Vec::new(),
             cell_pos: Default::default(),
             data_validations: Vec::new(),
-            comment_addresses: Vec::new(),
+            notes: Vec::new(),
             hyperlinks: Vec::new(),
             ext_lst: Vec::new(),
             sparkline_groups: Vec::new(),

@@ -221,6 +221,11 @@ export const ICONS = {
   filter: '<path class="a" d="M4 5h16l-6.5 7.5V19l-3 1.5v-8z"/>',
   filterClear: '<path d="M4 5h14l-5.5 6.5V18l-2.5 1.2v-7.7z"/><path class="a" d="M15.5 14.5l5 5M20.5 14.5l-5 5"/>',
   validation: '<rect x="4" y="4" width="14" height="14" rx="1.5"/><path d="M7 11.5l2.5 2.5 5-5.5"/><path class="a" d="M9 19.5h7l-3.5 2.5z"/>',
+  noteAdd: '<path d="M4 4h16v12H11l-4 3.5V16H4z"/><path class="a" d="M12 7v6M9 10h6"/>',
+  noteEdit: '<path d="M4 4h16v12H11l-4 3.5V16H4z"/><path class="a" d="M8 12.5l.6-2.4 5-5 1.8 1.8-5 5z"/>',
+  noteDel: '<path d="M4 4h16v12H11l-4 3.5V16H4z"/><path class="a" d="M9 7.5l6 6M15 7.5l-6 6"/>',
+  noteShow: '<path d="M4 4h16v12H11l-4 3.5V16H4z"/><path class="a" d="M7 10h10M7 7h6M7 13h8"/>',
+  noteShowAll: '<path d="M3 3h13v9H9l-3 2.5V12H3z"/><path class="a" d="M8 8h13v9h-3v2.5L14.5 17H8z"/>',
   filterReapply: '<path d="M4 5h14l-5.5 6.5V18l-2.5 1.2v-7.7z"/><path class="a" d="M15 15a3.5 3.5 0 1 1 1 2.5M15 12v3h3"/>',
   navPane: '<rect x="3" y="4" width="18" height="16" rx="2"/><path class="a" d="M3 9h8v11H3z" fill="none"/><path d="M14 12h4M14 15.5h4M14 8.5h4"/>',
 };

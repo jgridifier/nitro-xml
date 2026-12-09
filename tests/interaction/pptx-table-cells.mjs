@@ -182,10 +182,32 @@ try {
 		return n && !n.hidden ? n.textContent : '';
 	});
 	const selection = () => page.evaluate(() => document.querySelector('nitro-pptx').getSelection());
+	/** The middle of an element, scrolled into the viewport first: a page laid out taller (other fonts) must not push it off screen. */
 	const centre = async (sel) => {
-		const r = await rect(sel);
+		// The slide is fitted to its desk and repainted after a load or a resize: read the box again until it holds still,
+		// scrolling it into view each time, so the click lands where the cell is when the button goes down.
+		let last = '';
+		let r = null;
+		await until(async () => {
+			await page.evaluate((s) => {
+				const n = document.querySelector('nitro-pptx').shadowRoot.querySelector(s);
+				if (n) n.scrollIntoView({ block: 'center', inline: 'center' });
+			}, sel);
+			r = await rect(sel);
+			const now = JSON.stringify(r);
+			const still = !!r && now === last;
+			last = now;
+			return still;
+		});
 		return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
 	};
+	/** What the click point lands on, for a failure message that says why a click did nothing. */
+	const probe = (pt) =>
+		page.evaluate(([x, y]) => {
+			const sr = document.querySelector('nitro-pptx').shadowRoot;
+			const top = sr.elementFromPoint(x, y);
+			return JSON.stringify({ x, y, viewport: [innerWidth, innerHeight], scroll: [scrollX, scrollY], top: top && `${top.localName}.${top.className}`, cell: top && !!top.closest('td') });
+		}, [pt.x, pt.y]);
 
 	// ---- a deck with a formatted table ----
 	await open(DECK, 'table.pptx');
@@ -196,7 +218,7 @@ try {
 	let p = await centre(td(1, 0));
 	await page.mouse.click(p.x, p.y);
 	// Catches: a click on a table cell selecting only the table, so the cell the next keys act on is unknown (and unseen).
-	check(await until(() => sameCell(1, 0)), 'a click on a cell did not select that cell');
+	check(await until(() => sameCell(1, 0)), `a click on a cell did not select that cell: ${await probe(p)} ${pageErrors}`);
 	check((await selection()).shapeId, 'the click did not select the table');
 	await page.keyboard.type('Z');
 	// Catches: typing on a selected cell appending to its text or being refused, instead of replacing it as PowerPoint does.
@@ -216,6 +238,7 @@ try {
 	check(await until(async () => JSON.stringify(await texts()) === '[["Name","Value"],["Alpha","42"]]'), 'second Undo did not restore the cell text');
 
 	// Double-click edits the cell with the caret at the point clicked (here past the end of "42").
+	await centre(`${td(1, 1)} span`); // scrolls the text into view
 	const t11 = await rect(`${td(1, 1)} span`);
 	await page.mouse.dblclick(t11.x + t11.w - 0.5, t11.y + t11.h / 2);
 	// Catches: a double-click selecting a word, or the whole cell, instead of putting the caret in the cell.

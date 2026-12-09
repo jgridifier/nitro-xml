@@ -30,25 +30,12 @@ const splitMenu = (id, l, items) => ({ i: "chevDown", l: "", tid: `${id}-options
 /** Revision count; its label is refreshed from the engine (`rc`). Opens the Reviewing Pane. */
 const reviewCount = () => ({ i: "reviewPane", l: "0 changes", t: "Tracked changes: show the Reviewing Pane", rc: 1 });
 const menu = (i, l, items, t) => ({ i, l, t: t || l, m: items });
-/** Presets `insert.shape` accepts (`INSERTABLE_SHAPE_PRESETS` in the pptx core); `pl` is the `a:prstGeom` preset placed through `c`. */
-export const SHAPE_GALLERY = [
-  { c: "insert.shape", pl: "rect", i: "shapeRect", l: "Rectangle" },
-  { c: "insert.shape", pl: "roundRect", i: "shapeRoundRect", l: "Rounded Rectangle" },
-  { c: "insert.shape", pl: "ellipse", i: "shapeEllipse", l: "Oval" },
-  { c: "insert.shape", pl: "triangle", i: "shapeTriangle", l: "Triangle" },
-  { c: "insert.shape", pl: "rtTriangle", i: "shapeRtTriangle", l: "Right Triangle" },
-  { c: "insert.shape", pl: "diamond", i: "shapeDiamond", l: "Diamond" },
-  { c: "insert.shape", pl: "pentagon", i: "shapePentagon", l: "Pentagon" },
-  { c: "insert.shape", pl: "hexagon", i: "shapeHexagon", l: "Hexagon" },
-  { c: "insert.shape", pl: "rightArrow", i: "shapeRightArrow", l: "Right Arrow" },
-  { c: "insert.shape", pl: "leftArrow", i: "shapeLeftArrow", l: "Left Arrow" },
-  { c: "insert.shape", pl: "upArrow", i: "shapeUpArrow", l: "Up Arrow" },
-  { c: "insert.shape", pl: "downArrow", i: "shapeDownArrow", l: "Down Arrow" },
-  { c: "insert.shape", pl: "star5", i: "shapeStar5", l: "Star" },
-  { c: "insert.shape", pl: "line", i: "shapeLine", l: "Line" },
-  { c: "insert.shape", pl: "chevron", i: "shapeChevron", l: "Chevron" },
-  { c: "insert.shape", pl: "wedgeRectCallout", i: "shapeCallout", l: "Rectangular Callout" },
-];
+/**
+ * The Shapes button (Home > Drawing, Insert > Illustrations). Its gallery is the engine's own list of the presets the
+ * renderer draws, grouped like PowerPoint's (`pptx-shape-gallery`, shape-gallery.js), so the entries are not listed here;
+ * `shg` sends a press there.
+ */
+const shapesMenu = (l) => ({ ...menu("shape", l, [], l), c: "insert.shape", shg: 1 });
 /**
  * A big split button's lower half (PowerPoint's Paste, New Slide): the label and its arrow open a menu, the icon above
  * keeps the face command. The frame draws the two as one block (`split-main` over `split-arrow`).
@@ -116,7 +103,7 @@ const OUTLINE_DASHES = [
 const pptxDrawing = {
   g: "Drawing",
   big: [
-    { ...menu("shape", "Shapes", SHAPE_GALLERY.map((x) => ({ ...x })), "Shapes"), tid: "shapes" },
+    { ...shapesMenu("Shapes"), tid: "shapes" },
     { ...menu("arrange", "Arrange", ARRANGE_MENU, "Arrange"), tid: "arrange" },
   ],
   rows: [
@@ -769,7 +756,7 @@ export function tabsFor(format, unit, edit) {
               {
                 g: "Illustrations",
                 big: [
-                  menu("shape", "Shape", SHAPE_GALLERY),
+                  shapesMenu("Shape"),
                   { c: "insert.text-box", pl: "text-box", i: "text", l: "Text Box", t: "Text Box" },
                 ],
               },

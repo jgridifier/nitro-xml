@@ -168,8 +168,9 @@ pub(crate) fn docx_content(
     v
 }
 
-/// pptx `getContent()`: per slide, the title, text of each shape in reading (document) order
-/// with its shape id, and the speaker notes. Slides are paged by `offset` and `limit`.
+/// pptx `getContent()`: per slide, the title, every top-level shape in z-order (document order)
+/// with its shape id, name, type, frame in slide px and text (empty for a picture), and the
+/// speaker notes. Slides are paged by `offset` and `limit`.
 pub(crate) fn pptx_content(
     p: &mut PptxState,
     offset: usize,
@@ -186,10 +187,9 @@ pub(crate) fn pptx_content(
         let mut title: Option<String> = None;
         let mut shapes = Vec::new();
         for el in &slide.elements {
+            // Every top-level shape is listed, text or not: a picture, table or line has no text
+            // but is still on the slide (#1220).
             let text = copy_text(slide, std::slice::from_ref(&el.id));
-            if text.is_empty() {
-                continue;
-            }
             let is_title = matches!(el.placeholder_type.as_deref(), Some("title" | "ctrTitle"));
             if is_title && title.is_none() {
                 title = Some(text.clone());
@@ -198,6 +198,7 @@ pub(crate) fn pptx_content(
                 "id": el.id,
                 "name": el.name,
                 "type": el.type_,
+                "frame": { "x": el.x, "y": el.y, "width": el.width, "height": el.height },
                 "title": is_title,
                 "text": text,
             }));

@@ -3,6 +3,7 @@
 
 use super::chart;
 use super::connector;
+use super::connector_geometry::is_open_line_preset;
 use super::content_part;
 use super::context::{PaintContext, StringIntern};
 use super::dom::set_attr;
@@ -69,6 +70,10 @@ fn apply_a11y<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, 
 
 fn paint_kind<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, parent: u32) {
     match el.type_.as_str() {
+        // A Line on a `p:sp` is an open stroke like a `p:cxnSp` connector: it must not paint as a filled box.
+        "shape" if is_open_line_preset(el.shape_type.as_deref()) => {
+            connector::paint(ctx, el, parent)
+        }
         "shape" => shape::paint(ctx, el, parent),
         "text" => text::paint(ctx, el, parent),
         "picture" | "image" => picture::paint(ctx, el, parent),

@@ -730,15 +730,38 @@ impl PptxState {
         Ok(())
     }
 
+    /// `spec` with its `elementId` (a painted-deck id) as the edit session names that shape.
+    fn geometry_spec_for_session(&mut self, spec: &str) -> Result<String, String> {
+        let mut value: serde_json::Value =
+            serde_json::from_str(spec).map_err(|e| format!("geometry edit is not JSON: {e}"))?;
+        let slide = value
+            .get("slideIndex")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "geometry edit has no slideIndex".to_string())?;
+        let painted = value
+            .get("elementId")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        if let Some(painted) = painted {
+            value["elementId"] = self.host_shape_id(slide as usize, &painted).into();
+        }
+        Ok(value.to_string())
+    }
+
     /// The `patchShapeGeometry` specs of one gesture (a drag or an arrow press over several selected
     /// shapes) as ONE undo step. A single spec is just [`Self::apply_raw_edit`].
     pub fn apply_geometry_batch(&mut self, specs: &[String]) -> Result<OfficeEffect, String> {
-        if let [only] = specs {
+        // A drag or nudge names shapes as the painted deck does; the session names one added this session otherwise.
+        let specs = specs
+            .iter()
+            .map(|spec| self.geometry_spec_for_session(spec))
+            .collect::<Result<Vec<String>, String>>()?;
+        if let [only] = specs.as_slice() {
             return self.apply_raw_edit(only);
         }
         self.typing = None;
         let mut parsed = Vec::with_capacity(specs.len());
-        for spec in specs {
+        for spec in &specs {
             let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
             if command != "patchShapeGeometry" {
                 return Err(format!(

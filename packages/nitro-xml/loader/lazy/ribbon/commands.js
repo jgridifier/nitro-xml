@@ -535,13 +535,52 @@ export const BORDER_MENU = [
 
 const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "chevDown", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, thick bottom, top and bottom, none, line color", m: BORDER_MENU }];
 
+/** Excel's size list, in points. */
+const XLSX_FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+/**
+ * Excel's Paste options the editor can do (xlsx-paste-modes.js). Formatting, Paste Special and Paste Link are not
+ * here: the clipboard carries no cell formats and the model has no link.
+ */
+const XLSX_PASTE_MENU = [
+  it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
+  it("home.paste-values", "paste", "Values", "Paste Values: the displayed text, never a formula"),
+  it("home.paste-formulas", "paste", "Formulas", "Paste Formulas: the copied formulas without a cut's move"),
+  it("home.paste-transpose", "paste", "Transpose", "Paste Transpose: swap rows and columns of values"),
+];
+/** Excel's Clipboard: a big split Paste, then Cut, Copy and Format Painter as small labelled buttons. */
+const XLSX_CLIP = {
+  g: "Clipboard",
+  big: [it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"), splitBig("paste", "Paste", XLSX_PASTE_MENU)],
+  rows: [[it("home.cut", "cut", "Cut", "Cut (Ctrl+X)", { lbl: 1 })], [{ ...copy, lbl: 1 }], [{ ...formatPainter, lbl: 1 }]],
+};
+/** Home > Editing > Fill: the editor's own Fill commands (Ctrl+D and Ctrl+R are two of them). */
+const FILL_MENU = [
+  it("home.fill-down", "fillDown", "Down", "Fill Down (Ctrl+D)"),
+  it("home.fill-right", "fillRight", "Right", "Fill Right (Ctrl+R)"),
+  it("home.fill-up", "fillUp", "Up", "Fill Up: copy the bottom cells of the selection upward"),
+  it("home.fill-left", "fillLeft", "Left", "Fill Left: copy the rightmost cells of the selection leftward"),
+];
+
 const XLSX_HOME = [
-  { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"), formatPainter] },
+  XLSX_CLIP,
   {
     g: "Font",
     rows: [
-      [it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }), ...BORDERS],
-      [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size"), ...colorSplit("home.fill-color", "fillColor", "Fill color", "fill"), ...colorSplit("home.font-color", "fontColor", "Font color", "font")],
+      [
+        fontBox("home.font-name", "font", "Font", "Font", "font", "Font name list", FONT_NAMES),
+        fontBox("home.font-size", "fontSize", "Font size", "Font size", "size", "Font size list", XLSX_FONT_SIZES),
+        it("home.grow-font", "grow", "Increase font size"),
+        it("home.shrink-font", "shrink", "Decrease font size"),
+      ],
+      [
+        it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }),
+        it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }),
+        it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }),
+        it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }),
+        ...BORDERS,
+        ...colorSplit("home.fill-color", "fillColor", "Fill color", "fill"),
+        ...colorSplit("home.font-color", "fontColor", "Font color", "font"),
+      ],
     ],
   },
   {
@@ -585,6 +624,7 @@ const XLSX_HOME = [
         it("home.autosum-max", "sum", "Max"),
         it("home.autosum-min", "sum", "Min"),
       ], "AutoSum (Alt+=)"),
+      menu("fillDown", "Fill", FILL_MENU, "Fill: copy the selection down, right, up or left"),
       it("home.clear-contents", "clear", "Clear", "Clear contents"),
       menu("filter", "Sort & Filter", [
         it("data.sort-asc", "sortAsc", "Sort A to Z"),

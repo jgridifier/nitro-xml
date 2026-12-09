@@ -49,6 +49,8 @@ pub struct EditorChrome {
     office_ribbon: String,
     /// Number-tab category of the active xlsx cell's format, read by Home's Number Format box. Empty: no cell yet.
     number_format: &'static str,
+    /// Font name and size of the active xlsx cell, read by Home's Font and Font Size boxes. Empty: the style names none.
+    cell_font: (String, String),
     /// Last-applied fill colour hex (e.g. "FFFF00"). Used to colour the face swatch.
     pub last_fill_color: String,
     /// Last-applied font colour hex or "auto" for automatic.
@@ -69,6 +71,7 @@ impl EditorChrome {
             formula_html: String::new(),
             office_ribbon: String::new(),
             number_format: "",
+            cell_font: (String::new(), String::new()),
             last_fill_color: "FFFF00".to_string(),
             last_font_color: "FF0000".to_string(),
             picker_theme: String::new(),
@@ -92,6 +95,7 @@ impl EditorChrome {
             self.formula_html.clear();
             self.office_ribbon.clear();
             self.number_format = "";
+            self.cell_font = (String::new(), String::new());
         }
     }
 
@@ -156,6 +160,18 @@ impl EditorChrome {
     pub fn set_number_format(&mut self, name: &'static str) -> bool {
         let changed = self.number_format != name;
         self.number_format = name;
+        changed
+    }
+
+    pub fn cell_font(&self) -> (&str, &str) {
+        (&self.cell_font.0, &self.cell_font.1)
+    }
+
+    /// Returns whether the boxes' text changed, so the caller only rebuilds the ribbon when needed.
+    pub fn set_cell_font(&mut self, name: String, size: String) -> bool {
+        let next = (name, size);
+        let changed = self.cell_font != next;
+        self.cell_font = next;
         changed
     }
 

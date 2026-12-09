@@ -11,6 +11,7 @@ mod autosum;
 mod cell_editor;
 pub mod color_pick;
 mod commands;
+pub mod font_pick;
 mod format_state;
 mod formula_bar;
 pub mod formula_refs;

@@ -463,7 +463,22 @@ impl XlsxHost {
         self.axis_shifts = self
             .axis_shifts
             .iter()
-            .filter_map(|rec| map(rec.sheet).map(|sheet| AxisShiftRecord { sheet, ..*rec }))
+            .filter_map(|rec| {
+                let sheet = map(rec.sheet)?;
+                let rect = match rec.rect {
+                    Some(m) => Some(super::move_cells::MoveRect {
+                        from: map(m.from)?,
+                        to: map(m.to)?,
+                        ..m
+                    }),
+                    None => None,
+                };
+                Some(AxisShiftRecord {
+                    sheet,
+                    rect,
+                    ..*rec
+                })
+            })
             .collect();
     }
 

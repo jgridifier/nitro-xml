@@ -317,9 +317,14 @@ pub fn save_xlsx_with_options(
                 .get(rec.sheet as usize)
                 .ok_or_else(|| format!("cell shift recorded for missing sheet {}", rec.sheet))?;
             if let Some(rect) = rec.rect {
+                let landed = host
+                    .sheets
+                    .get(rect.to as usize)
+                    .ok_or_else(|| format!("move recorded for missing sheet {}", rect.to))?;
                 formula_shifts.push(crate::edit::shift::FormulaShift::Move(
                     crate::edit::move_cells::MoveSpec {
                         sheet: shifted.name.clone(),
+                        to_sheet: landed.name.clone(),
                         rect,
                     },
                 ));

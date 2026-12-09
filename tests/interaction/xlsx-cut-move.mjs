@@ -21,7 +21,7 @@ const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
 const CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
-/** One sheet, `Data`: A1 = 3, B1 = A1*10, A3 = 3, B3 = A3*10 (cached 30). */
+/** Two sheets, `Data` and `Other` (A1 = 1), `Data`: A1 = 3, B1 = A1*10, A3 = 3, B3 = A3*10 (cached 30). */
 const workbook = () => {
 	const sheet =
 		`${XML}<worksheet ${NS}><sheetData>` +
@@ -29,12 +29,13 @@ const workbook = () => {
 		'<row r="3"><c r="A3"><v>3</v></c><c r="B3"><f>A3*10</f><v>30</v></c></row>' +
 		'</sheetData></worksheet>';
 	return zip([
-		['[Content_Types].xml', `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${CT}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${CT}.styles+xml"/></Types>`],
+		['[Content_Types].xml', `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${CT}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${CT}.styles+xml"/></Types>`],
 		['_rels/.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-		['xl/workbook.xml', `${XML}<workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>`],
-		['xl/_rels/workbook.xml.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
+		['xl/workbook.xml', `${XML}<workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Other" sheetId="2" r:id="rId3"/></sheets></workbook>`],
+		['xl/_rels/workbook.xml.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rId3" Type="${REL}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>`],
 		['xl/styles.xml', `${XML}<styleSheet ${NS}><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`],
 		['xl/worksheets/sheet1.xml', sheet],
+		['xl/worksheets/sheet2.xml', `${XML}<worksheet ${NS}><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`],
 	]);
 };
 
@@ -68,7 +69,7 @@ const open = async (page, base) => {
 		const sr = document.querySelector('nitro-xlsx').shadowRoot;
 		const tabs = [...sr.querySelectorAll('[data-a=sheet]')].map((t) => t.textContent.trim());
 		const b3 = sr.querySelector('[data-testid="cell-B3"]');
-		return tabs.join() === 'Data' && !!b3 && b3.textContent.trim() === '30';
+		return tabs.join() === 'Data,Other' && !!b3 && b3.textContent.trim() === '30';
 	}, null, { timeout: TIMEOUT, polling: 'raf' }));
 };
 
@@ -105,7 +106,7 @@ const grid = async (page) => {
 };
 
 /** Real Ctrl+X on `from` (a cell, or a range given by its two corner cells), then real Ctrl+V on `to` (zero-based col, row). */
-const cutPaste = async (page, from, to) => {
+const cutPaste = async (page, from, to, between) => {
 	const at = await grid(page);
 	const [first, last] = from;
 	const p = at(...first);
@@ -120,9 +121,32 @@ const cutPaste = async (page, from, to) => {
 	await page.evaluate(() => navigator.clipboard.writeText(''));
 	await page.keyboard.press('Control+x');
 	await pollUntil(page, () => navigator.clipboard.readText(), null, (t) => t.length > 0, { timeout: TIMEOUT, label: 'Ctrl+X puts the cells on the clipboard' });
+	if (between) await between();
 	const t = at(...to);
 	await page.mouse.click(t.x, t.y);
 	await page.keyboard.press('Control+v');
+};
+
+/** Selects a sheet tab by name. */
+const openTab = async (page, name) => {
+	await page.locator('.shbar .sheets [role=tab]', { hasText: new RegExp(`^${name}$`) }).click();
+	await step(`sheet ${name} opens`, page.waitForFunction((n) => {
+		const t = [...document.querySelectorAll('.shbar .sheets [role=tab]')].find((x) => x.textContent.trim() === n);
+		return !!t && t.getAttribute('aria-current') === 'true';
+	}, name, { timeout: TIMEOUT, polling: 'raf' }));
+};
+
+const outlined = (page) => page.evaluate(() => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.nx-sel-cut'));
+const waitOutline = (page, want) => pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.nx-sel-cut'), null, (v) => v === want, { timeout: TIMEOUT, label: `cut outline ${want ? 'shown' : 'gone'}` });
+
+/** Types `text` into the cell at `to` and waits until it shows: everything queued before it has been handled. */
+const typeAt = async (page, ref, col, row, text) => {
+	const at = await grid(page);
+	const p = at(col, row);
+	await page.mouse.click(p.x, p.y);
+	await page.keyboard.type(text);
+	await page.keyboard.press('Enter');
+	await step(`${ref} shows ${text}`, waitShown(page, ref, text));
 };
 
 export { open, grid, shown, waitShown, waitFormulaBar, formulaBar };
@@ -177,6 +201,68 @@ const CHECKS = [
 			await reselect();
 			await step('redo rewrites B1', waitFormulaBar(page, '=D9*10'));
 			if ((await shown(page, 'B1')) !== '30') return `after redo B1 shows ${await shown(page, 'B1')}`;
+			const e = await errors(page);
+			return e.length ? `errors: ${JSON.stringify(e)}` : null;
+		},
+	},
+	{
+		id: 'xlsx.cut-paste-to-another-sheet',
+		// Catches: #1190, a cut-paste to another sheet that refused or left B1 reading the emptied A1; the moved cell's
+		// formula must read through to the sheet it left.
+		fn: async (page) => {
+			await cutPaste(page, [[0, 0]], [3, 8], () => openTab(page, 'Other'));
+			await step('D9 holds the 3 on Other', waitShown(page, 'D9', '3'));
+			await openTab(page, 'Data');
+			await step('A1 left Data', waitShown(page, 'A1', ''));
+			await step('B1 still shows 30', waitShown(page, 'B1', '30'));
+			const at = await grid(page);
+			const b1 = at(1, 0);
+			await page.mouse.click(b1.x, b1.y);
+			await step('B1 reads Other', waitFormulaBar(page, '=Other!D9*10'));
+			const e = await errors(page);
+			return e.length ? `errors: ${JSON.stringify(e)}` : null;
+		},
+	},
+	{
+		id: 'xlsx.cut-paste-escape-cancels-the-cut',
+		// Catches: a cut that keeps its outline after Escape, or that still moves the cells when pasted afterwards.
+		fn: async (page) => {
+			const at = await grid(page);
+			const a1 = at(0, 0);
+			await page.mouse.click(a1.x, a1.y);
+			await page.evaluate(() => navigator.clipboard.writeText(''));
+			await page.keyboard.press('Control+x');
+			await step('outline shows', waitOutline(page, true));
+			await page.keyboard.press('Escape');
+			await step('outline goes', waitOutline(page, false));
+			const d9 = at(3, 8);
+			await page.mouse.click(d9.x, d9.y);
+			await page.keyboard.press('Control+v');
+			await typeAt(page, 'G7', 6, 6, '8');
+			if ((await shown(page, 'D9')) !== '') return `D9 shows ${await shown(page, 'D9')} after a paste of a cancelled cut`;
+			if ((await shown(page, 'A1')) !== '3') return `A1 shows ${await shown(page, 'A1')}`;
+			const e = await errors(page);
+			return e.length ? `errors: ${JSON.stringify(e)}` : null;
+		},
+	},
+	{
+		id: 'xlsx.cut-paste-an-edit-cancels-the-cut',
+		// Catches: a cut that survives an edit made after it (the outline stays and the paste still moves the cells).
+		fn: async (page) => {
+			const at = await grid(page);
+			const a1 = at(0, 0);
+			await page.mouse.click(a1.x, a1.y);
+			await page.evaluate(() => navigator.clipboard.writeText(''));
+			await page.keyboard.press('Control+x');
+			await step('outline shows', waitOutline(page, true));
+			await typeAt(page, 'G5', 6, 4, '9');
+			await step('outline goes', waitOutline(page, false));
+			const d9 = at(3, 8);
+			await page.mouse.click(d9.x, d9.y);
+			await page.keyboard.press('Control+v');
+			await typeAt(page, 'G7', 6, 6, '8');
+			if ((await shown(page, 'D9')) !== '') return `D9 shows ${await shown(page, 'D9')} after an edit cancelled the cut`;
+			if ((await shown(page, 'A1')) !== '3') return `A1 shows ${await shown(page, 'A1')}`;
 			const e = await errors(page);
 			return e.length ? `errors: ${JSON.stringify(e)}` : null;
 		},

@@ -434,12 +434,26 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
         }
     }
     if !el.text_painted {
-        apply_run_styles(shape, el, &segments_before);
+        // A format on part of a run split it in two (the text is the same, the runs are not): the paragraph is
+        // rebuilt from its segments, each new run starting from the `a:rPr` of the run it was cut from, and the
+        // style the model gives it is then written on top.
+        if !text_changed && run_count(&segments_before) != run_count(&el.text_segments) {
+            write_text(shape, el)?;
+            let rebuilt = node_segments(shape);
+            if rebuilt.len() != el.text_segments.len() {
+                return Err(format!(
+                    "shape {}: {} runs were written for {} text segments, so their formatting cannot be placed",
+                    el.id,
+                    rebuilt.len(),
+                    el.text_segments.len()
+                ));
+            }
+            apply_run_styles(shape, el, &rebuilt);
+        } else {
+            apply_run_styles(shape, el, &segments_before);
+        }
     }
     let now = ParaProps::of_segments(&el.text_segments);
-    if now.align != para_before.align {
-        apply_paragraph_align(shape, el);
-    }
     if now.bullet != para_before.bullet {
         apply_paragraph_bullet(shape, el);
     }
@@ -447,8 +461,65 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
         apply_paragraph_metrics(shape, el);
     }
     apply_paragraph_levels(shape, el);
+    apply_paragraph_aligns(shape, el);
     apply_table(shape, el);
     Ok(())
+}
+
+/// How many runs a list of segments holds: text, line breaks and fields, not the paragraph separators or the empty
+/// placeholder of an empty paragraph.
+fn run_count(segments: &[crate::edit::shapes::TextSegmentSnap]) -> usize {
+    segments
+        .iter()
+        .filter(|s| {
+            !is_separator(s) && (s.is_line_break || s.field.is_some() || !s.text.is_empty())
+        })
+        .count()
+}
+
+/// Each paragraph's alignment (`a:pPr/@algn`). Only a paragraph whose alignment differs from the file's is written, so
+/// Center on the second paragraph does not touch the first.
+fn apply_paragraph_aligns(shape: &mut Element, el: &EditableElement) {
+    let mut wanted: Vec<Option<&'static str>> = vec![None];
+    let mut at_start = true;
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            wanted.push(None);
+            at_start = true;
+        } else if at_start {
+            if let Some(last) = wanted.last_mut() {
+                *last = seg.align.as_deref().and_then(ooxml_algn_token);
+            }
+            at_start = false;
+        }
+    }
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    let paras: Vec<&mut Element> = tx
+        .children
+        .iter_mut()
+        .filter_map(|n| match n {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .collect();
+    if paras.len() != wanted.len() {
+        return;
+    }
+    for (p, want) in paras.into_iter().zip(wanted) {
+        let Some(want) = want else { continue };
+        let have = child_ref(p, "pPr", ns::A).and_then(|pp| attr(pp, "algn"));
+        if have == Some(want) {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            set_attr(p_pr, "algn", want);
+        }
+    }
 }
 
 /// Each paragraph's list level (`a:pPr/@lvl`). Only a paragraph whose level differs from the file's is written. As in
@@ -806,7 +877,6 @@ fn apply_run_styles(
 
 /// The first-paragraph properties the writer can change, as the editor model carries them.
 struct ParaProps {
-    align: Option<String>,
     bullet: Option<BulletInfoSnap>,
     indent: Option<i64>,
     spacing: Option<i32>,
@@ -818,7 +888,6 @@ impl ParaProps {
             .iter()
             .find(|s| !s.is_paragraph_break && !s.is_line_break);
         Self {
-            align: segments.iter().find_map(|s| s.align.clone()),
             bullet: segments.iter().find_map(|s| s.bullet_info.clone()),
             indent: first.and_then(|s| s.indent_left_emu),
             spacing: first.and_then(|s| s.line_spacing_pct),
@@ -840,20 +909,6 @@ fn first_ppr(shape: &mut Element) -> Option<&mut Element> {
         p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
     }
     child_mut(p, "pPr", ns::A)
-}
-
-/// First paragraph `a:pPr/@algn`. Editor tokens (`center`) become OOXML (`ctr`).
-fn apply_paragraph_align(shape: &mut Element, el: &EditableElement) {
-    let Some(align) = el.text_segments.iter().find_map(|s| s.align.as_deref()) else {
-        return;
-    };
-    let Some(token) = ooxml_algn_token(align) else {
-        return;
-    };
-    let Some(p_pr) = first_ppr(shape) else {
-        return;
-    };
-    set_attr(p_pr, "algn", token);
 }
 
 /// First paragraph list marker. Skipped when the model has no bullet info, so an

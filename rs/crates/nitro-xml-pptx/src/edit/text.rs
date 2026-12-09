@@ -923,7 +923,7 @@ fn is_para_separator(seg: &TextSegmentSnap) -> bool {
 }
 
 /// Where each paragraph's segments start and end (`start..end`, the separator excluded), in paragraph order.
-fn paragraph_ranges(segs: &[TextSegmentSnap]) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn paragraph_ranges(segs: &[TextSegmentSnap]) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut start = 0;
     for (i, seg) in segs.iter().enumerate() {

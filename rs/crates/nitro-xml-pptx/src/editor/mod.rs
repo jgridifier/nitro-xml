@@ -921,4 +921,31 @@ mod tests {
         assert!(err.to_string().contains("notAShape"), "{err}");
         assert_eq!(editor.session.host.slides[0].elements.len(), before);
     }
+
+    #[test]
+    fn catches_gallery_shape_the_insert_command_refuses_or_saves_as_another_preset() {
+        // Catches: a Shapes gallery entry (any category) that insert.shape refuses, or that is saved under a
+        // different a:prstGeom preset than the one the icon showed.
+        use crate::edit::shape_gallery::gallery_presets;
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        let presets: Vec<&str> = gallery_presets().collect();
+        let before = editor.session.host.slides[0].elements.len();
+        for preset in &presets {
+            editor
+                .dispatch_command("insert.shape", &json!({ "shapeType": preset }))
+                .expect(preset);
+        }
+        let saved = editor.save().expect("save");
+        let reopened = crate::edit::host::PptxHost::open(&saved).expect("reopen");
+        let types: Vec<Option<&str>> = reopened.slides[0]
+            .elements
+            .iter()
+            .map(|el| el.shape_type.as_deref())
+            .collect();
+        assert_eq!(types.len(), before + presets.len());
+        for (got, want) in types[before..].iter().zip(&presets) {
+            assert_eq!(*got, Some(*want));
+        }
+    }
 }

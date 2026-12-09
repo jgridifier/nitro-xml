@@ -15,9 +15,10 @@ const BAND =
  * @param {HTMLElement} el the nitro-pptx element
  * @param {string} kind "text-box" or an `a:prstGeom` preset
  * @param {() => void} touched called after the document changed (dirty tracking, panes)
+ * @param {boolean} [now] the pick came from the keyboard: place the default size at the default position at once
  * @returns {() => void} cancel
  */
-export function armPlacement(el, kind, touched) {
+export function armPlacement(el, kind, touched, now) {
   const sr = el.shadowRoot;
   const stage = () => sr && sr.querySelector("[aria-roledescription=slide]");
   const isBox = kind === "text-box";
@@ -143,5 +144,9 @@ export function armPlacement(el, kind, touched) {
   );
   // Focus the viewer's input proxy so the keyboard can place or cancel.
   el._nxpTa && el._nxpTa.focus({ preventScroll: true });
+  if (now) {
+    end();
+    void commit(80, 80, 80, 80).catch(fail);
+  }
   return end;
 }

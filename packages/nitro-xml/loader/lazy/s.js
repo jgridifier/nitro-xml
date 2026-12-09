@@ -180,10 +180,19 @@ async function pptxSel(el) {
   const selState = el._nxPptxSel;
   // A multi-shape selection reports its first shape; "A1" means nothing is selected.
   // Fall back to the active text-selection shapeId (e.g. overflowing/zero-height shapes).
+  // Text selected inside a table cell names the cell `<table id>#<row>,<col>`.
+  const inCell = selState && selState.anchorPos && /^(.*)#(\d+),(\d+)$/.exec(selState.anchorPos.shapeId);
   const id = (ui.selection && ui.selection !== "A1" ? ui.selection.split(",")[0] : null) ||
-    (selState && selState.anchorPos && selState.anchorPos.shapeId) || null;
+    (inCell ? inCell[1] : selState && selState.anchorPos && selState.anchorPos.shapeId) || null;
   const s = id ? await hostAction(el, "host-selection", id) : {};
   if (!s.shapeId) return { format: "pptx", slide, shapeId: null, shapeName: null, text: null, textRange: null, collapsed: true };
+  if (inCell && selState.text) {
+    return {
+      format: "pptx", slide, shapeId: s.shapeId, shapeName: s.shapeName || null,
+      text: s.shapeText || "", textRange: null, collapsed: false,
+      cell: { row: +inCell[2], col: +inCell[3], text: selState.text },
+    };
+  }
 
   if (selState && selState.text && selState.anchorPos && selState.caretPos) {
     const ap = selState.anchorPos;

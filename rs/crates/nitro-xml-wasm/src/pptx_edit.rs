@@ -1281,6 +1281,10 @@ impl PptxState {
             .iter()
             .map(|id| (*id, pressed.contains(id)))
             .collect();
+        // The list buttons read as pressed when every selected paragraph shows that kind of marker, inherited or not.
+        for id in ["home.bullets", "home.numbering"] {
+            toggles.push((id, pressed.contains(&id)));
+        }
         toggles.push(("arrange.align-to-slide", to_slide));
         toggles.push(("arrange.align-to-selection", !to_slide));
         let strip = command_ribbon_pressed(

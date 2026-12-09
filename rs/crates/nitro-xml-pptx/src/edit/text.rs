@@ -241,7 +241,7 @@ fn read_autofit(tx: &Element) -> (Option<bool>, Option<String>) {
     (None, None)
 }
 
-fn bullet_from_ppr(p_pr: Option<&Element>) -> Option<BulletInfoSnap> {
+pub(crate) fn bullet_from_ppr(p_pr: Option<&Element>) -> Option<BulletInfoSnap> {
     let p_pr = p_pr?;
     let parsed = parse_level_bullet_from_ppr(p_pr);
     if parsed.bullet_none {
@@ -405,6 +405,39 @@ fn paragraph_bullet_kind(paragraph: &[TextSegmentSnap]) -> &'static str {
     "none"
 }
 
+/// What each paragraph of `el` shows as its list marker: the paragraph's own bullet when it has one, else the marker
+/// the list style or master gave it when the element was loaded, else none.
+pub fn paragraph_bullet_kinds(el: &EditableElement) -> Vec<&'static str> {
+    let paragraphs = split_paragraphs(&el.text_segments);
+    let inherited =
+        (el.effective_bullets.len() == paragraphs.len()).then_some(&el.effective_bullets);
+    paragraphs
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            if p.segments.first().is_some_and(|s| s.bullet_info.is_some()) {
+                return paragraph_bullet_kind(&p.segments);
+            }
+            match inherited.map(|v| v[i].as_str()) {
+                Some("bullet") => "bullet",
+                Some("numbered") => "numbered",
+                _ => "none",
+            }
+        })
+        .collect()
+}
+
+/// The kind the Bullets (`bullet`) or Numbering (`numbered`) button sets: the button is a toggle, so when every
+/// paragraph already shows that kind (its own or inherited) it turns the list off.
+pub fn toggled_bullet_kind(el: &EditableElement, pressed: &'static str) -> &'static str {
+    let kinds = paragraph_bullet_kinds(el);
+    if !kinds.is_empty() && kinds.iter().all(|k| *k == pressed) {
+        "none"
+    } else {
+        pressed
+    }
+}
+
 fn toggle_paragraph(
     paragraph: &[TextSegmentSnap],
     kind: &str,
@@ -462,6 +495,7 @@ fn toggle_paragraph(
         color: marker_style.color,
         align,
         bullet_info: Some(info),
+        is_list_marker: true,
         ..TextSegmentSnap::default()
     };
     let mut out = vec![marker, body];

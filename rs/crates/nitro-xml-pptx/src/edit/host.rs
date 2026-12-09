@@ -235,6 +235,10 @@ pub struct EditableElement {
     /// An explicit geometry edit must materialize an inherited transform on save.
     #[serde(default)]
     pub geometry_dirty: bool,
+    /// Applying a layout matched this loaded placeholder to the layout's: save drops its own `a:xfrm` so the shape
+    /// inherits the new layout's position and size. Cleared by a later geometry edit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inherit_geometry: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x_emu: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -280,6 +284,11 @@ pub struct EditableElement {
     /// `None` for shapes created in this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_sp_index: Option<usize>,
+    /// What each paragraph shows as its list marker once the list style and master are applied (`none`, `bullet` or
+    /// `numbered`), as loaded. The paragraphs' own `a:pPr` carries only what the author wrote, so the Bullets and
+    /// Numbering buttons read this to know a paragraph already has an inherited marker. Never written to the file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effective_bullets: Vec<String>,
     /// When set, this element serializes through another element's source XML
     /// node (upstream `cloneElement` shares `rawXml`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -369,6 +378,7 @@ impl EditableElement {
             height: 0.0,
             rotation: 0.0,
             geometry_dirty: false,
+            inherit_geometry: false,
             x_emu: None,
             y_emu: None,
             width_emu: None,
@@ -386,6 +396,7 @@ impl EditableElement {
             placeholder: None,
             loaded_ph: None,
             ph_retype: None,
+            effective_bullets: Vec::new(),
             source_sp_index: None,
             xml_share_of: None,
             clone_xml: false,
@@ -405,6 +416,7 @@ impl EditableElement {
     /// Write pixel geometry and refresh stored EMUs (`resolve_xfrm_emu`).
     pub fn set_box(&mut self, x: f64, y: f64, width: f64, height: f64, rotation: f64) {
         self.geometry_dirty = true;
+        self.inherit_geometry = false;
         self.x = x;
         self.y = y;
         self.width = width;
@@ -655,6 +667,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         height: el.height,
         rotation: el.rotation.unwrap_or(0.0),
         geometry_dirty: false,
+        inherit_geometry: false,
         x_emu: el.x_emu,
         y_emu: el.y_emu,
         width_emu: el.width_emu,
@@ -689,6 +702,18 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             }
         }),
         ph_retype: None,
+        effective_bullets: el
+            .text_paint_paragraphs
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|p| match (&p.bullet_marker, p.bullet_numbered) {
+                (None, _) => "none",
+                (Some(_), true) => "numbered",
+                (Some(_), false) => "bullet",
+            })
+            .map(str::to_owned)
+            .collect(),
         source_sp_index: None,
         xml_share_of: None,
         clone_xml: false,

@@ -440,7 +440,7 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     if now.align != para_before.align {
         apply_paragraph_align(shape, el);
     }
-    if now.bullet != para_before.bullet {
+    if !apply_paragraph_bullets(shape, el) && now.bullet != para_before.bullet {
         apply_paragraph_bullet(shape, el);
     }
     if now.indent != para_before.indent || now.spacing != para_before.spacing {
@@ -478,6 +478,13 @@ fn apply_xfrm(shape: &mut Element, el: &EditableElement) {
     let Some(sp_pr) = child_mut(shape, "spPr", ns::P) else {
         return;
     };
+    if el.inherit_geometry {
+        // A layout was applied: the placeholder takes the layout's position and size.
+        if let Some(at) = child_index(sp_pr, "xfrm", ns::A) {
+            sp_pr.children.remove(at);
+        }
+        return;
+    }
     if child_index(sp_pr, "xfrm", ns::A).is_none() {
         if !el.geometry_dirty {
             return;
@@ -809,6 +816,65 @@ fn apply_paragraph_bullet(shape: &mut Element, el: &EditableElement) {
     let Some(p_pr) = first_ppr(shape) else {
         return;
     };
+    set_bullet_in_ppr(p_pr, info);
+}
+
+/// Every paragraph's list marker, from the model's per-paragraph bullet info. Writes only the paragraphs whose marker
+/// differs from the node's (after the text was written), so an untouched paragraph keeps its `a:pPr` as authored.
+/// Returns false, writing nothing, when the model and the node disagree on how many paragraphs there are.
+fn apply_paragraph_bullets(shape: &mut Element, el: &EditableElement) -> bool {
+    let mut groups: Vec<Option<&BulletInfoSnap>> = vec![None];
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            groups.push(None);
+        } else if let Some(last) = groups.last_mut() {
+            if last.is_none() {
+                *last = seg.bullet_info.as_ref();
+            }
+        }
+    }
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return false;
+    };
+    let paragraphs: Vec<usize> = tx
+        .children
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| matches!(n, Node::Element(p) if is_a(p, "p")).then_some(i))
+        .collect();
+    if paragraphs.len() != groups.len() {
+        return false;
+    }
+    for (at, want) in paragraphs.into_iter().zip(groups) {
+        let Some(want) = want else { continue };
+        let Node::Element(p) = &mut tx.children[at] else {
+            continue;
+        };
+        let have = crate::edit::text::bullet_from_ppr(child_ref(p, "pPr", ns::A));
+        if have.as_ref().is_some_and(|h| same_bullet(h, want)) {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            set_bullet_in_ppr(p_pr, want);
+        }
+    }
+    true
+}
+
+/// Two bullets write the same `a:bu*` element (the ordinal an auto-number was shown with is not written).
+fn same_bullet(a: &BulletInfoSnap, b: &BulletInfoSnap) -> bool {
+    if a.none || b.none {
+        return a.none == b.none;
+    }
+    a.char == b.char
+        && a.auto_num_type == b.auto_num_type
+        && a.auto_num_start_at.unwrap_or(1) == b.auto_num_start_at.unwrap_or(1)
+}
+
+fn set_bullet_in_ppr(p_pr: &mut Element, info: &BulletInfoSnap) {
     // The marker sits after buClr/buSz/buFont and before tabLst/defRPr/extLst.
     let at = p_pr
         .children
@@ -977,6 +1043,8 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     for seg in &el.text_segments {
         if is_separator(seg) {
             groups.push(Vec::new());
+        } else if seg.is_list_marker {
+            // The Bullets / Numbering toggle's marker is drawn from `a:buChar` / `a:buAutoNum`, never written as text.
         } else if let Some(last) = groups.last_mut() {
             last.push(seg);
         }

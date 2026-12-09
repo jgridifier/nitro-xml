@@ -271,8 +271,8 @@ const pptxParagraph = {
   g: "Paragraph",
   rows: [
     [
-      it("home.bullets", "bullet", "Bullets", "Bulleted list"),
-      it("home.numbering", "numbering", "Numbering", "Numbered list"),
+      it("home.bullets", "bullet", "Bullets", "Bulleted list", { p: 1 }),
+      it("home.numbering", "numbering", "Numbering", "Numbered list", { p: 1 }),
       it("home.outdent", "outdent", "Decrease List Level"),
       it("home.indent", "indent", "Increase List Level"),
       {

@@ -4434,6 +4434,81 @@ mod tests {
     }
 
     #[test]
+    fn catches_host_content_pptx_omitting_textless_shapes_added_in_the_session() {
+        // Catches: pptx getContent() listing only shapes with text, so an inserted picture (and table) is missing, or undo/redo/delete leaving the list out of step (#1220).
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/generated/pptx/slides_10.pptx").to_vec(),
+        );
+        h.open_document("slides.pptx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        let shapes = |h: &mut Handle| -> Vec<serde_json::Value> {
+            host_json(h, "host-content", "")["slides"][0]["shapes"]
+                .as_array()
+                .expect("shapes")
+                .clone()
+        };
+        let pictures = |s: &[serde_json::Value]| -> Vec<serde_json::Value> {
+            s.iter()
+                .filter(|v| v["type"] == "picture")
+                .cloned()
+                .collect()
+        };
+        let before = shapes(&mut h);
+        let png = nitro_xml_pptx::edit::picture::encode_base64(
+            nitro_xml_pptx::edit::picture::INSERTED_PNG,
+        );
+        h.apply_edit(&format!(
+            r#"{{"command":"insert.picture","data":"{png}","x":300,"y":200}}"#
+        ))
+        .expect("picture");
+        let after = shapes(&mut h);
+        assert_eq!(after.len(), before.len() + 1, "inserted picture not listed");
+        let last = after.last().expect("last");
+        // The new shape is on top, and its id is one getSelection() resolves.
+        let id = last["id"].as_str().expect("id").to_owned();
+        assert!(id.contains("-pic-"), "{id}");
+        assert_eq!(host_json(&mut h, "host-selection", &id)["shapeId"], id);
+        assert_eq!(last["type"], "picture");
+        assert_eq!(last["text"], "");
+        assert!(last["name"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("Picture")));
+        let (w, hh) = (
+            last["frame"]["width"].as_f64().expect("w"),
+            last["frame"]["height"].as_f64().expect("h"),
+        );
+        assert!(w > 0.0 && hh > 0.0, "picture frame is empty: {last}");
+        assert!((last["frame"]["x"].as_f64().expect("x") + w / 2.0 - 300.0).abs() < 1.0);
+
+        // Duplicate lists the copy; delete removes the selected copy again.
+        h.shell_action("cmd", "home.duplicate").expect("duplicate");
+        assert_eq!(pictures(&shapes(&mut h)).len(), pictures(&after).len() + 1);
+        h.shell_action("cmd", "home.delete").expect("delete");
+        assert_eq!(shapes(&mut h), after, "delete left the copy listed");
+
+        // Other session-added shapes are listed too.
+        for cmd in ["insert.shape", "insert.text-box", "insert.table"] {
+            let n = shapes(&mut h).len();
+            h.shell_action("cmd", cmd).expect(cmd);
+            assert_eq!(shapes(&mut h).len(), n + 1, "{cmd} not listed");
+        }
+        // Undo the three inserts.
+        for _ in 0..3 {
+            h.shell_action("cmd", "edit.undo").expect("undo");
+        }
+        assert_eq!(shapes(&mut h), after);
+        // Undo the delete, the duplicate and the insert.
+        for _ in 0..3 {
+            h.shell_action("cmd", "edit.undo").expect("undo");
+        }
+        assert_eq!(shapes(&mut h), before, "undo left the picture listed");
+        // Redo the insert only: the picture is back, the duplicate is not.
+        h.shell_action("cmd", "edit.redo").expect("redo");
+        assert_eq!(shapes(&mut h), after, "redo did not bring the picture back");
+    }
+
+    #[test]
     fn catches_host_reads_missing_unsaved_edits_or_moving_selection() {
         // Catches: getContent()/getRange() reading the opened bytes instead of the edited model, or a read moving the selection (#630).
         let editable = |bytes: &[u8], name: &str| {

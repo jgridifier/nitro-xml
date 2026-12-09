@@ -86,7 +86,9 @@ try {
 
 	// ---- New Slide: both empty placeholders show their prompt in the overlay layer ----
 	await page.getByRole('tab', { name: 'Home', exact: true }).click();
-	await page.getByRole('button', { name: 'New Slide', exact: true }).first().click();
+	// The face adds a slide with the current slide's layout (this deck's slide 1 is Blank), so pick Title and Content in the gallery.
+	await page.locator('[data-testid="ribbon-command-slide-options"]').click();
+	await page.getByRole('menuitemradio', { name: 'Title and Content', exact: true }).click();
 	await waitState(page, (s, n) => s.slides === n + 1 && s.current === 1 && s.prompts.some((p) => p.visible && p.text === 'Click to add title'), n0, 'New Slide shows "Click to add title"');
 	const fresh = await snap(page);
 	check(visible(fresh, 'Click to add text').length === 1, `no "Click to add text" prompt: ${JSON.stringify(fresh.prompts)}`);

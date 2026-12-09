@@ -155,6 +155,16 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .cpm-ln{width:40px;height:8px;flex:none}
 .cfd-e{margin:0;min-height:1.2em;color:var(--err);font-size:var(--t-xs)}
 .cpd-prev{display:block;width:40px;height:18px;border:1px solid var(--bd)}
+/* Layout galleries (New Slide, Layout): a grid of layout thumbnails with names. */
+.lgm{max-height:none;overflow:visible;padding:calc(var(--sp) * 1) 0;min-width:0}
+.lgm-h{padding:4px calc(var(--sp) * 1.75) 2px;color:var(--mut);font-size:var(--t-xs)}
+.lgm-g{display:grid;grid-template-columns:repeat(3,152px);gap:6px;padding:4px calc(var(--sp) * 1.75) 6px}
+.dm.lgm button.lgi{display:flex;flex-direction:column;align-items:stretch;gap:2px;height:auto;padding:2px;border:1px solid transparent;border-radius:var(--r);background:transparent}
+.dm.lgm button.lgi:hover:not(:disabled),.dm.lgm button.lgi:focus-visible{outline:2px solid var(--acc);outline-offset:0}
+.dm.lgm button.lgi[data-current]{border-color:var(--acc);background:var(--hov)}
+.lgi .th{display:block;position:relative;box-sizing:border-box;width:146px;height:82px;overflow:hidden;border:1px solid var(--bd);background:var(--paper,#fff)}
+.lgi .lgn{font-size:var(--t-xs);text-align:center;white-space:normal}
+.lgm-s{height:1px;margin:4px 0;background:var(--bd)}
 .rg .col2{gap:calc(var(--sp) * 0.25);justify-content:flex-start;padding-top:1px}
 .rg .r1{display:flex;align-items:center;gap:2px;min-height:26px}
 .rb span{white-space:nowrap;font-size:var(--t-sm)}

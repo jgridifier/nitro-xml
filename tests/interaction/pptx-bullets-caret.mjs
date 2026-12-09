@@ -69,9 +69,9 @@ async function open() {
 }
 const lineLocator = (page) => page.locator('nitro-pptx').getByText('To provide', { exact: false }).first();
 /** Bullets on, then a caret in the second paragraph. */
-async function bulleted(page) {
+async function bulleted(page, kind = 'bullets') {
 	await lineLocator(page).click();
-	await page.locator('.ox .rbn [data-testid="ribbon-command-home.bullets"]').click();
+	await page.locator(`.ox .rbn [data-testid="ribbon-command-home.${kind}"]`).click();
 	await page.waitForFunction(() => {
 		const p = [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para')].find((q) => q.textContent.includes('To provide'));
 		return !!p?.querySelector('[data-pptx-bullet-marker]');
@@ -142,6 +142,30 @@ try {
 		check('enter-bullet', /<a:bu(Char|AutoNum)\b/.test(p1) && /<a:bu(Char|AutoNum)\b/.test(p2), `pPr of the two halves: ${p1} / ${p2}`);
 		check('enter-level', lvl(p1) === lvl(p2), `levels ${p1} / ${p2}`);
 		check('enter-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
+		await page.context().close();
+	}
+
+	// ---- Enter mid-line in a numbered paragraph: the new paragraph is numbered by its place, nothing is saved as text ----
+	{
+		const page = await open();
+		await bulleted(page, 'numbering');
+		const numbers = () => page.evaluate(() => [...document.querySelector('nitro-pptx').shadowRoot.querySelectorAll('.pptxv-para')].filter((p) => p.querySelector('[data-pptx-bullet-marker]')).map((p) => `${p.querySelector('[data-pptx-bullet-marker]').textContent.trim()}|${p.textContent.replace(p.querySelector('[data-pptx-bullet-marker]').textContent, '')}`));
+		const before = await until(page, numbers, (n) => n.some((x) => x.includes('To provide')), 'numbered paragraphs are painted');
+		await page.keyboard.press('Home');
+		await until(page, () => caret(page), (c) => c === START, 'Home before the numbered Enter');
+		await page.keyboard.press('Control+ArrowRight');
+		await until(page, () => caret(page), (c) => c === START + 3, 'Ctrl+Right before the numbered Enter');
+		await page.keyboard.press('Enter');
+		const after = await until(page, numbers, (n) => n.length === before.length + 1, 'the new numbered paragraph is painted');
+		// Catches: the copied marker painting or saving the old number ("2." twice), or later items keeping their old numbers.
+		const at = after.findIndex((x) => x.includes('To '));
+		const num = (x) => Number(/^(\d+)\./.exec(x)?.[1]);
+		check('numbered-split', after[at].endsWith('|To ') && after[at + 1].includes('provide an overview') && num(after[at + 1]) === num(after[at]) + 1, `painted numbers after the split: ${JSON.stringify(after)}`);
+		const outcomes = after.find((x) => x.includes('Outcomes:'));
+		check('numbered-later-items', num(outcomes) === num(after[at + 1]) + 1, `the item after the split is "${outcomes}", want number ${num(after[at + 1]) + 1}: ${JSON.stringify(after)}`);
+		const xml = (await savedZip(page))['ppt/slides/slide1.xml']().toString('utf8');
+		check('numbered-saved', !/<a:t>\d+\.\s*<\/a:t>/.test(xml) && (xml.match(/<a:buAutoNum\b/g) ?? []).length >= 2, `saved numbering: ${(xml.match(/<a:t>\d+\.[^<]*<\/a:t>/g) ?? []).join(',')} autonum ${(xml.match(/<a:buAutoNum\b/g) ?? []).length}`);
+		check('numbered-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
 		await page.context().close();
 	}
 

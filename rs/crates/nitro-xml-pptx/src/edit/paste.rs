@@ -461,6 +461,15 @@ fn paste_into_body(
         .flat_map(|p| p.marker.into_iter().chain(p.segs).chain(p.sep))
         .collect();
     el.para_src = para_src;
+    // A paragraph the paste added copied a numbered marker: its number follows from its place in the list.
+    if el.text_segments.iter().any(|s| {
+        s.is_list_marker
+            && s.bullet_info
+                .as_ref()
+                .is_some_and(|b| b.auto_num_type.is_some())
+    }) {
+        super::text::renumber_list_markers(el);
+    }
     Ok(())
 }
 

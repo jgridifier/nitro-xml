@@ -5,6 +5,7 @@
 pub mod color;
 pub mod find;
 pub mod host;
+pub mod layouts;
 pub mod painter;
 pub mod paste;
 pub mod picture;

@@ -29,7 +29,7 @@ fn js_opt(n: Option<f64>) -> Value {
     }
 }
 
-use crate::presentation::{NewSlideTemplate, Presentation};
+use crate::presentation::{LayoutCatalog, NewSlideTemplate, Presentation};
 use crate::slide::DumpElement;
 
 use super::shapes::{self, BulletInfoSnap, TextSegmentSnap, TextStyleSnap};
@@ -270,6 +270,12 @@ pub struct EditableElement {
     /// snapshots when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placeholder: Option<PlaceholderSnap>,
+    /// The `p:ph` a shape loaded from a slide part carries (type as parsed, lower-cased). `None` for other shapes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loaded_ph: Option<LoadedPh>,
+    /// Applying another layout retyped this loaded placeholder: save writes these `p:ph` attributes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ph_retype: Option<PlaceholderSnap>,
     /// Index of this shape among the slide part's spTree children at open.
     /// `None` for shapes created in this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -328,6 +334,15 @@ pub struct EditableElement {
     pub para_src: Vec<usize>,
 }
 
+/// `p:ph` of a shape loaded from a slide part (#1172): what Layout matches against the new layout's placeholders.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoadedPh {
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub type_: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idx: Option<String>,
+}
+
 /// Layout placeholder a fresh element materializes on save (#528).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlaceholderSnap {
@@ -369,6 +384,8 @@ impl EditableElement {
             children: Vec::new(),
             shape_type: None,
             placeholder: None,
+            loaded_ph: None,
+            ph_retype: None,
             source_sp_index: None,
             xml_share_of: None,
             clone_xml: false,
@@ -455,6 +472,10 @@ pub struct PptxHost {
     /// undo snapshots of an unedited host stay the same shape.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub structure_dirty: bool,
+    /// The deck's layouts and the layout each slide opened with (#1172). Not part of an undo snapshot: layouts are
+    /// not edited, so a restore keeps the catalog it has.
+    #[serde(skip)]
+    pub catalog: std::sync::Arc<LayoutCatalog>,
 }
 
 impl PptxHost {
@@ -501,6 +522,7 @@ impl PptxHost {
             dirty_parts: BTreeSet::new(),
             notes_dirty: BTreeSet::new(),
             structure_dirty: false,
+            catalog: std::sync::Arc::new(pres.layout_catalog().map_err(|e| e.to_string())?),
         })
     }
 
@@ -660,6 +682,13 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
             .unwrap_or_default(),
         shape_type: el.shape_type.clone(),
         placeholder: None,
+        loaded_ph: (el.placeholder_type.is_some() || el.placeholder_idx.is_some()).then(|| {
+            LoadedPh {
+                type_: el.placeholder_type.clone(),
+                idx: el.placeholder_idx.clone(),
+            }
+        }),
+        ph_retype: None,
         source_sp_index: None,
         xml_share_of: None,
         clone_xml: false,
@@ -1443,7 +1472,9 @@ impl EditHost for PptxHost {
                 format!("presentation snapshot unreadable: {e}"),
             )
         })?;
+        let catalog = std::mem::take(&mut self.catalog);
         *self = restored;
+        self.catalog = catalog;
         Ok(())
     }
 

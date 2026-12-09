@@ -186,7 +186,14 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         // Dialogs the loader owns (Manage Rules, Data Validation): the id opens a dialog, and the dialog's OK sends
         // the engine commands (`updateCfRule`, `setDataValidation`, ...) through `applyEdit`.
         // Format Cells is one of them: its OK sends `format.number:<code>` (see `NUMBER_FORMAT_PREFIX`).
-        "home.cf-manage" | "data.validation" | "format.cells" => return MappedCommand::Unmapped,
+        // Create Table (Ctrl+T, Insert > Table, Home > Format as Table) opens the Create Table dialog; its OK sends
+        // `createTable`. Convert to Range sends `convertTableToRange` from the cell the dialog layer reads.
+        "home.cf-manage"
+        | "data.validation"
+        | "format.cells"
+        | "insert.table"
+        | "home.format-as-table"
+        | "table.convert-to-range" => return MappedCommand::Unmapped,
         // Format Painter copy and paste need the session's clip: `EditorSession::dispatch_chrome` runs them
         // before this map, so they are known here and never reach it.
         "home.format-painter" | "home.format-copy" | "home.format-paste" => {

@@ -201,9 +201,19 @@ fn refuse_objects(
         .as_ref()
         .ok_or_else(|| refuse("The tables and autofilter of the source file were not read."))?;
     for c in carried.get(&sheet.sheet_id).into_iter().flatten() {
-        if ranges_intersect(&c.range, area) {
+        // Tables are modelled now (and change in a session), so the live list answers for them;
+        // what was scanned from the source file still answers for the sheet's autofilter.
+        if !c.what.starts_with("table ") && ranges_intersect(&c.range, area) {
             return Err(no(format!("a {}", c.describe())));
         }
+    }
+    if let Some(table) = crate::table::live_tables(sheet).find(|t| ranges_intersect(&t.range, area))
+    {
+        return Err(no(format!(
+            "a table \"{}\" ({})",
+            table.display_name,
+            crate::address::format_range(&table.range)
+        )));
     }
     if let Some(link) = sheet
         .hyperlinks

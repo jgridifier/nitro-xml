@@ -288,19 +288,26 @@ const pptxParagraph = {
     ],
   ],
 };
-/** New Slide is a split button; Duplicate, Delete and Move live in its menu (there is no layout-choosing command yet, Layout cycles). */
+/**
+ * New Slide is a split button: the face adds a slide with the current slide's layout, the arrow opens the layout gallery
+ * (layout-gallery.js) with Duplicate, Delete and Move under it. Layout opens the same gallery. `lay` marks both; the
+ * gallery draws its own menu, so Layout's `m` is empty (it is there for the chevron and `aria-haspopup`).
+ */
 const pptxSlides = {
   g: "Slides",
   big: [
     it("insert.slide", "slide", "New Slide"),
-    splitBig("slide", "New Slide", [
-      it("insert.duplicate-slide", "duplicate", "Duplicate Slide"),
-      it("home.delete-slide", "trash", "Delete Slide"),
-      it("insert.move-slide-up", "chevUp", "Move Slide Up"),
-      it("insert.move-slide-down", "chevDown", "Move Slide Down"),
-    ]),
+    {
+      ...splitBig("slide", "New Slide", [
+        it("insert.duplicate-slide", "duplicate", "Duplicate Slide"),
+        it("home.delete-slide", "trash", "Delete Slide"),
+        it("insert.move-slide-up", "chevUp", "Move Slide Up"),
+        it("insert.move-slide-down", "chevDown", "Move Slide Down"),
+      ]),
+      lay: "new",
+    },
   ],
-  rows: [[it("home.layout", "layout", "Layout", "Change slide layout", { lbl: 1 })]],
+  rows: [[it("home.layout", "layout", "Layout", "Change slide layout", { lbl: 1, lay: "layout", m: [] })]],
 };
 const pptxEditing = {
   g: "Editing",
@@ -422,7 +429,24 @@ export const CHART_TYPES = [
   it("insert.chart-pie", "chart", "Pie", "Pie chart of the selected range"),
 ];
 
+/** Office theme accents for the gallery swatches: black (Excel's "no accent" column), then accent 1 to 6. */
+const TABLE_ACCENTS = ["#262626", "#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47"];
+const tint = (hex, t) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - t) + 255 * t).toString(16).padStart(2, "0")).join("");
+/** Home > Format as Table: the 60 built-in styles (Light 1-21, Medium 1-28, Dark 1-11) as swatch entries; the engine paints the real look. */
+export const TABLE_STYLES = [
+  ...[["Light", 21], ["Medium", 28], ["Dark", 11]].flatMap(([family, count]) =>
+    Array.from({ length: count }, (_, n) => {
+      const c = TABLE_ACCENTS[n % 7];
+      const solid = family !== "Light" || (n >= 7 && n < 14);
+      const sw = family === "Dark" ? [tint(c, 0), tint(c, 0.35), tint(c, 0.2)] : [solid ? c : "#FFFFFF", tint(c, 0.8), "#FFFFFF"];
+      return { c: `home.format-as-table=TableStyle${family}${n + 1}`, i: "table", tid: `home.format-as-table-${family.toLowerCase()}-${n + 1}`, l: `${family} ${n + 1}`, t: `Format as Table: ${family} ${n + 1}`, sw };
+    }),
+  ),
+  it("table.convert-to-range", "table", "Convert to Range", "Convert the table under the active cell back to a plain range, keeping its formatting"),
+];
+
 const XLSX_INSERT = [
+  { g: "Tables", big: [it("insert.table", "table", "Table", "Table (Ctrl+T): make the selected cells a table")] },
   { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: CHART_TYPES }] },
 ];
 
@@ -527,7 +551,13 @@ const XLSX_HOME = [
       [it("home.accounting", "accounting", "Accounting number format"), it("home.percent", "percent", "Percent style"), it("home.comma", "comma", "Comma style"), it("home.decimal-increase", "decimalIncrease", "Increase Decimal"), it("home.decimal-decrease", "decimalDecrease", "Decrease Decimal")],
     ],
   },
-  { g: "Styles", big: [{ i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_PRESETS }] },
+  {
+    g: "Styles",
+    big: [
+      { i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_PRESETS },
+      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", m: TABLE_STYLES },
+    ],
+  },
   {
     g: "Cells",
     big: [

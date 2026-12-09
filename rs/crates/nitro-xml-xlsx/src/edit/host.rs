@@ -169,6 +169,7 @@ impl XlsxHost {
                         conditional_formats: Vec::new(),
                         auto_filter: None,
                         pivot_tables: Vec::new(),
+                        tables: Vec::new(),
                         dimension: None,
                     }
                 })
@@ -1079,6 +1080,7 @@ impl XlsxHost {
                     "commentAddresses": sh.comment_addresses.iter().map(|a| json!({ "row": a.row, "col": a.col })).collect::<Vec<_>>(),
                     "dataValidations": sh.data_validations.iter().map(validation_to_snap).collect::<Vec<_>>(),
                     "autoFilter": sh.auto_filter.as_ref().map(auto_filter_to_snap),
+                    "tables": sh.tables.iter().map(crate::table::Table::to_json).collect::<Vec<_>>(),
                 })
             }).collect::<Vec<_>>(),
             "touched": self.touched.iter().map(|(s, r, c)| json!([s, r, c])).collect::<Vec<_>>(),
@@ -1219,6 +1221,7 @@ impl XlsxHost {
                     conditional_formats: Vec::new(),
                     auto_filter: None,
                     pivot_tables: Vec::new(),
+                    tables: Vec::new(),
                     dimension: None,
                 }
             };
@@ -1273,6 +1276,11 @@ impl XlsxHost {
                 af if af.is_null() => None,
                 af => Some(auto_filter_from_snap(af)?),
             };
+            ws.tables = req_array(sheet_v, "tables")?
+                .iter()
+                .map(crate::table::Table::from_json)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("snapshot sheet {i}: {e}"))?;
             restored.push(ws);
         }
         self.workbook.styles = new_styles;

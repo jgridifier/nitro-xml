@@ -393,6 +393,32 @@ fn with_axis_bounds(auto: Range, axis: &ChartAxis) -> Range {
     }
 }
 
+/// `generateIntervalTicks` (chart-axis-range.ts): every multiple of `unit` inside the range, at
+/// most 2000. Empty for an absent, non-finite or non-positive unit.
+fn interval_ticks(range: &Range, unit: Option<f64>) -> Vec<f64> {
+    let Some(u) = unit.filter(|u| u.is_finite() && *u > 0.0) else {
+        return Vec::new();
+    };
+    let tol = 1f64.max(range.min.abs()).max(range.max.abs()) * 1e-12;
+    let first = ((range.min - tol) / u).ceil() as i64;
+    let last = ((range.max + tol) / u).floor() as i64;
+    let count = (last - first + 1).clamp(0, 2000);
+    (0..count).map(|i| (first + i) as f64 * u).collect()
+}
+
+/// `generateMinorAxisTicks`: the `c:minorUnit` ticks, less those on a major unit.
+fn minor_ticks(range: &Range, axis: &ChartAxis) -> Vec<f64> {
+    let minor = interval_ticks(range, axis.minor_unit);
+    let Some(major) = axis.major_unit.filter(|m| m.is_finite() && *m > 0.0) else {
+        return minor;
+    };
+    let tol = 1f64.max(range.min.abs()).max(range.max.abs()) * 1e-10;
+    minor
+        .into_iter()
+        .filter(|v| (v / major - (v / major).round()).abs() > tol)
+        .collect()
+}
+
 fn n(v: f64) -> String {
     format!("{v}")
 }
@@ -652,7 +678,10 @@ pub fn render(
     if pa.axes.len() != 2
         || (!is_radar
             && (false
-                || cat_ax.deleted == Some(true)
+                // Upstream's category axis drops its labels and tick marks when `c:delete` is set
+                // (`buildCategoryAxisPlan`), but its horizontal-bar axis and every value axis
+                // ignore `c:delete`: those keep falling back to the shared painter.
+                || (horizontal && cat_ax.deleted == Some(true))
                 || val_ax.deleted == Some(true)
                 || val_ax.position.as_deref() == Some("r")
                 || cat_ax.scaling.orientation.as_deref() == Some("maxMin")
@@ -670,14 +699,24 @@ pub fn render(
                     a.sp_pr.is_some()
                         || a.major_gridlines_sp_pr.is_some()
                         || a.title.is_some()
-                        || a.crosses_at.is_some()
                         || a.tick_label_skip.is_some()
                         || a.tick_mark_skip.is_some()
                         || matches!(a.tick_label_position.as_deref(), Some("high") | Some("low"))
-                        || matches!(a.crosses.as_deref(), Some("max") | Some("min"))
                 })
+                // Where the category axis crosses the value axis (`horizontalAxisY`) is read from
+                // the value axis for a column or line chart; the value axis' own x position
+                // (`verticalAxisX`, read from the category axis) and the horizontal bar axes
+                // are not ported.
+                || cat_ax.crosses_at.is_some()
+                || matches!(cat_ax.crosses.as_deref(), Some("max") | Some("min"))
+                || (horizontal
+                    && (val_ax.crosses_at.is_some()
+                        || matches!(val_ax.crosses.as_deref(), Some("max") | Some("min"))))
                 || (horizontal && val_ax.major_unit.is_some())
-                || val_ax.minor_unit.is_some()
+                // Minor gridlines are drawn from `c:minorUnit` (`generateMinorAxisTicks`) with
+                // the default style only; a styled minor line or horizontal bars are not ported.
+                || (horizontal && val_ax.minor_unit.is_some())
+                || (val_ax.minor_gridlines && val_ax.minor_gridlines_sp_pr.is_some())
                 || val_ax.tick_label_position.as_deref() == Some("none")
                 || cat_ax.tick_label_position.as_deref() == Some("none")
                 || cat_ax.label_align.as_deref().is_some_and(|a| a != "ctr")))
@@ -688,9 +727,10 @@ pub fn render(
         && (space.style.is_some()
             || [cat_ax, val_ax].iter().any(|a| {
                 a.major_tick_mark.as_deref().is_some_and(|m| m != "none")
-                    || a.scaling.min.is_some()
-                    || a.scaling.max.is_some()
-            }))
+            })
+            // A category axis' own bounds are a date-axis feature, not ported.
+            || cat_ax.scaling.min.is_some()
+            || cat_ax.scaling.max.is_some())
     {
         return None;
     }
@@ -988,22 +1028,32 @@ pub fn render(
     } else if !horizontal {
         // Value axis (buildPrimaryAxis / buildGridlinesAndLabels)
         let show_grid = val_ax.major_gridlines;
-        // An authored `c:majorUnit` steps the ticks (generateAxisTicks); the range stays automatic.
-        let tick_unit = val_ax
-            .major_unit
-            .filter(|u| u.is_finite() && *u > 0.0)
-            .or(range.unit);
-        let ticks: Vec<f64> = match tick_unit {
-            Some(u) if u > 0.0 => {
-                let tol = 1f64.max(range.min.abs()).max(range.max.abs()) * 1e-12;
-                let first = ((range.min - tol) / u).ceil() as i64;
-                let last = ((range.max + tol) / u).floor() as i64;
-                (first..=last).map(|i| i as f64 * u).collect()
+        // generateAxisTicks: an authored `c:majorUnit` first, then the automatic unit, then
+        // five even steps.
+        let explicit = interval_ticks(&range, val_ax.major_unit);
+        let ticks: Vec<f64> = if !explicit.is_empty() {
+            explicit
+        } else {
+            let automatic = interval_ticks(&range, range.unit);
+            if !automatic.is_empty() {
+                automatic
+            } else {
+                (0..=5)
+                    .map(|i| range.min + range.span / 5.0 * i as f64)
+                    .collect()
             }
-            _ => (0..=5)
-                .map(|i| range.min + range.span / 5.0 * i as f64)
-                .collect(),
         };
+        // `buildPrimaryAxis`: minor gridlines come before the major ticks, from `c:minorUnit`.
+        if val_ax.minor_gridlines {
+            for v in minor_ticks(&range, val_ax) {
+                let y = value_y(v, &range, l.top, l.bottom);
+                let _ = write!(
+                    o,
+                    "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{GRIDLINE_COLOR}\" stroke-width=\"0.5\" stroke-dasharray=\"1 2\" opacity=\"0.5\"></line>",
+                    n(l.left), n(y), n(l.right), n(y)
+                );
+            }
+        }
         let mut labels = String::new();
         let val_fam = family_css(&val_style.family);
         let val_fill = val_style
@@ -1041,11 +1091,18 @@ pub fn render(
         }
 
         // Category labels (buildMultiLevelCategoryLabels) at the zero crossing
-        let axis_y = if val_ax.crosses_at.is_some() || val_ax.crosses.as_deref() == Some("autoZero")
-        {
-            value_y(0f64.clamp(range.min, range.max), &range, l.top, l.bottom)
-        } else {
-            l.bottom
+        // `horizontalAxisY`: the value axis' `c:crosses` / `c:crossesAt` place the category axis.
+        let axis_y = match (val_ax.crosses.as_deref(), val_ax.crosses_at) {
+            (Some("max"), _) => l.top,
+            (Some("min"), _) => l.bottom,
+            (crosses, at) if at.is_some() || crosses == Some("autoZero") => value_y(
+                at.unwrap_or(0.0).clamp(range.min, range.max),
+                &range,
+                l.top,
+                l.bottom,
+            ),
+            _ if cat_top => l.top,
+            _ => l.bottom,
         };
         let cat_count = categories.len().max(1);
         let group_w = l.pw() / cat_count as f64;
@@ -1054,8 +1111,10 @@ pub fn render(
             .color
             .clone()
             .unwrap_or_else(|| AXIS_LABEL_COLOR.into());
+        // `buildCategoryAxisPlan`: a deleted category axis draws no labels (nor tick marks).
+        let cat_deleted = cat_ax.deleted == Some(true);
         for (i, c) in categories.iter().enumerate() {
-            if c.is_empty() {
+            if c.is_empty() || cat_deleted {
                 continue;
             }
             let x = if is_line {
@@ -1186,7 +1245,9 @@ pub fn render(
             }
         }
         // Category tick marks
-        if let Some((a, b)) = cat_tick(cat_ax.major_tick_mark.as_deref(), 4.0, cat_top) {
+        if let Some((a, b)) =
+            cat_tick(cat_ax.major_tick_mark.as_deref(), 4.0, cat_top).filter(|_| !cat_deleted)
+        {
             for i in 0..cat_count {
                 let x = l.left + group_w * (i as f64 + 0.5);
                 push_line(&mut o, x, axis_y + a, x, axis_y + b, AXIS_LABEL_COLOR);

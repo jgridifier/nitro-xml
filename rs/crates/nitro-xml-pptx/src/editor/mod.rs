@@ -222,6 +222,16 @@ impl PptxEditor {
             .dispatch(id, args, &mut self.selection, &mut self.session)
     }
 
+    /// `specs` (command id, args) applied as one undo step; any failure rolls the whole step back.
+    pub fn dispatch_batch(
+        &mut self,
+        label: &str,
+        specs: &[(String, Value)],
+    ) -> Result<(), EditError> {
+        self.commands
+            .dispatch_batch(label, specs, &self.selection, &mut self.session)
+    }
+
     /// Find & Replace's write over every slide's shape text (or only the match at `only`): one
     /// undo step. Nothing to replace means no undo step. Returns the number of replacements.
     pub fn replace_text(

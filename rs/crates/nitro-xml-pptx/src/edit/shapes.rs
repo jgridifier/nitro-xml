@@ -644,8 +644,23 @@ pub fn reorder(elements: &[EditableElement], id: &str, op: ZOrder) -> Vec<Editab
     }
 }
 
-/// `groupElements`: union bbox, children relative to the group's top-left,
-/// inserted where the lowest-index member was. Fewer than 2 matches is a no-op.
+/// The axis-aligned box a shape paints in once its rotation (degrees, about its centre) is applied.
+fn rotated_bounds(el: &EditableElement) -> (f64, f64, f64, f64) {
+    if el.rotation == 0.0 {
+        // Exact: the centre round trip below would add float noise to an unrotated frame.
+        return (el.x, el.y, el.x + el.width, el.y + el.height);
+    }
+    let (sin, cos) = el.rotation.to_radians().sin_cos();
+    let half_w = (el.width * cos.abs() + el.height * sin.abs()) / 2.0;
+    let half_h = (el.width * sin.abs() + el.height * cos.abs()) / 2.0;
+    let cx = el.x + el.width / 2.0;
+    let cy = el.y + el.height / 2.0;
+    (cx - half_w, cy - half_h, cx + half_w, cy + half_h)
+}
+
+/// `groupElements`: union of the members' rotated bounds, children relative to the group's
+/// top-left, inserted where the front-most member was (PowerPoint; upstream uses the back-most
+/// member's slot). Fewer than 2 matches is a no-op.
 pub fn group_elements(
     elements: &[EditableElement],
     ids: &[String],
@@ -653,27 +668,25 @@ pub fn group_elements(
 ) -> Vec<EditableElement> {
     let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
     let mut gathered: Vec<&EditableElement> = Vec::new();
+    // PowerPoint puts the group at the front-most member's slot; upstream's first-member
+    // slot sends members that sat in front of other shapes behind them.
     let mut insertion_index = None;
     for (i, el) in elements.iter().enumerate() {
         if id_set.contains(el.id.as_str()) {
-            if insertion_index.is_none() {
-                insertion_index = Some(i);
-            }
+            insertion_index = Some(i);
             gathered.push(el);
         }
     }
     if gathered.len() < 2 {
         return elements.to_vec();
     }
-    let mut min_x = gathered[0].x;
-    let mut min_y = gathered[0].y;
-    let mut max_x = gathered[0].x + gathered[0].width;
-    let mut max_y = gathered[0].y + gathered[0].height;
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = rotated_bounds(gathered[0]);
     for el in gathered.iter().skip(1) {
-        min_x = min_x.min(el.x);
-        min_y = min_y.min(el.y);
-        max_x = max_x.max(el.x + el.width);
-        max_y = max_y.max(el.y + el.height);
+        let (x0, y0, x1, y1) = rotated_bounds(el);
+        min_x = min_x.min(x0);
+        min_y = min_y.min(y0);
+        max_x = max_x.max(x1);
+        max_y = max_y.max(y1);
     }
     let emu = EMU_PER_PIXEL as f64;
     let children: Vec<EditableElement> = gathered
@@ -1058,4 +1071,76 @@ pub fn register_shape_commands(registry: &mut CommandRegistry) {
             Ok(change(h, slide, ChangeKind::Format, "setShapeLine"))
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape(id: &str, x: f64, y: f64, w: f64, h: f64, rotation: f64) -> EditableElement {
+        let mut el = EditableElement::blank(id, "shape");
+        el.set_box(x, y, w, h, rotation);
+        el
+    }
+
+    fn ids(elements: &[EditableElement]) -> Vec<&str> {
+        elements.iter().map(|el| el.id.as_str()).collect()
+    }
+
+    fn strings(ids: &[&str]) -> Vec<String> {
+        ids.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn catches_group_placed_behind_shapes_that_were_in_front_of_its_members() {
+        // Catches: the group taking the back-most member's z slot (upstream), so a member that was
+        // in front of a card paints behind it once grouped. PowerPoint uses the front-most slot.
+        let deck = vec![
+            shape("circle-a", 0.0, 0.0, 10.0, 10.0, 0.0),
+            shape("card", 0.0, 0.0, 50.0, 50.0, 0.0),
+            shape("circle-b", 20.0, 0.0, 10.0, 10.0, 0.0),
+            shape("top", 0.0, 0.0, 5.0, 5.0, 0.0),
+        ];
+        let out = group_elements(&deck, &strings(&["circle-a", "circle-b"]), "g");
+        assert_eq!(ids(&out), ["card", "g", "top"]);
+        let kids: Vec<&str> = ids(&out[1].children);
+        assert_eq!(kids, ["circle-a", "circle-b"], "members keep their order");
+    }
+
+    #[test]
+    fn catches_group_frame_ignoring_a_rotated_members_rotated_bounds() {
+        // Catches: the group frame using a rotated member's unrotated box, so the painted member
+        // sticks out of the group (PowerPoint's frame encloses the rotated bounds).
+        let deck = vec![
+            shape("flat", 0.0, 0.0, 10.0, 10.0, 0.0),
+            // 100x20 turned 90 degrees about its centre (150, 60): paints as x 140..160, y 10..110.
+            shape("turned", 100.0, 50.0, 100.0, 20.0, 90.0),
+        ];
+        let out = group_elements(&deck, &strings(&["flat", "turned"]), "g");
+        let g = &out[0];
+        assert!((g.x - 0.0).abs() < 1e-9 && (g.y - 0.0).abs() < 1e-9);
+        assert!((g.width - 160.0).abs() < 1e-9, "width {}", g.width);
+        assert!((g.height - 110.0).abs() < 1e-9, "height {}", g.height);
+        let turned = &g.children[1];
+        assert!((turned.x - 100.0).abs() < 1e-9 && (turned.y - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn catches_ungroup_not_returning_members_at_the_groups_slot_in_order() {
+        // Catches: Ungroup scattering members or reversing them instead of putting them back at
+        // the group's z position in their relative order.
+        let deck = vec![
+            shape("a", 0.0, 0.0, 10.0, 10.0, 0.0),
+            shape("card", 0.0, 0.0, 50.0, 50.0, 0.0),
+            shape("b", 20.0, 5.0, 10.0, 10.0, 0.0),
+            shape("c", 40.0, 9.0, 10.0, 10.0, 0.0),
+            shape("top", 0.0, 0.0, 5.0, 5.0, 0.0),
+        ];
+        let grouped = group_elements(&deck, &strings(&["a", "b", "c"]), "g");
+        assert_eq!(ids(&grouped), ["card", "g", "top"]);
+        let flat = ungroup_elements(&grouped, "g", &[]);
+        assert_eq!(ids(&flat), ["card", "a", "b", "c", "top"]);
+        let b = &flat[2];
+        assert!((b.x - 20.0).abs() < 1e-9 && (b.y - 5.0).abs() < 1e-9);
+    }
 }

@@ -1217,6 +1217,34 @@ impl PptxCommandSurface {
         }
     }
 
+    /// Registry commands (`patchShapeGeometry` for each shape of a multi-shape drag or nudge) as
+    /// ONE undo step: one Ctrl+Z puts every shape back, one Ctrl+Y moves them all again.
+    pub fn dispatch_batch(
+        &mut self,
+        label: &str,
+        specs: &[(String, Value)],
+        selection: &SelectionState,
+        session: &mut EditSession<PptxHost, EditHistory>,
+    ) -> Result<(), EditError> {
+        if let Some((id, _)) = specs.iter().find(|(id, _)| !self.registry.is_enabled(id)) {
+            return Err(self.registry.unsupported_error(id));
+        }
+        self.last_command = specs.last().map(|(id, _)| id.clone());
+        let merged: Vec<(&str, Value)> = specs
+            .iter()
+            .map(|(id, args)| (id.as_str(), merge_selection_args(id, args, selection)))
+            .collect();
+        let registry = &self.registry;
+        session
+            .batch(label, |host| {
+                for (id, args) in &merged {
+                    registry.run(id, host.as_any(), args)?;
+                }
+                Ok(())
+            })
+            .map(|_| ())
+    }
+
     /// Align or Distribute the selection: every move lands in one undo step.
     fn align(
         &self,

@@ -548,14 +548,10 @@ pub(crate) fn process_frame(handle: &mut crate::handle::Handle) {
         .map(PptxState::take_pending_edits)
         .unwrap_or_default();
     if !edits.is_empty() {
-        for spec in &edits {
-            match handle.apply_office_edit(spec) {
-                Ok(_) => handle.committed_geometry.push(spec.clone()),
-                Err(error) => {
-                    handle.geometry_error = Some(error);
-                    break;
-                }
-            }
+        // Every shape of one drag lands in one undo step.
+        match handle.apply_pptx_geometry_batch(&edits) {
+            Ok(_) => handle.committed_geometry.extend(edits),
+            Err(error) => handle.geometry_error = Some(error),
         }
         return;
     }

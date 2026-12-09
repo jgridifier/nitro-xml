@@ -4,12 +4,14 @@
 
 pub mod color;
 pub mod find;
+pub mod font_catalog;
 pub mod host;
 pub mod layouts;
 pub mod painter;
 pub mod paste;
 pub mod picture;
 pub mod range;
+pub mod shape_gallery;
 pub mod shapes;
 pub mod slides;
 pub mod table;

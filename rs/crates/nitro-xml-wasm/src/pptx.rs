@@ -22,7 +22,8 @@ impl StringIntern for StringTable {
     }
 }
 
-/// Character-level caret position within a text box shape (#561).
+/// Character-level caret position within a text box shape (#561), or a table cell (`<table id>#<row>,<col>`).
+#[derive(Clone)]
 pub(crate) struct PptxTextCaret {
     pub shape_id: String,
     /// Code-point offset within the shape's flat text (paragraphs joined by '\n').
@@ -98,6 +99,11 @@ pub struct PptxState {
     pub(crate) ribbon_selection: Option<PptxRibbonSelection>,
     /// Last coalescible edit (typing / deleting), see `pptx_edit`.
     pub(crate) typing: Option<crate::pptx_edit::PptxTyping>,
+    /// Where the caret was and went for each table cell edit still in the undo list, so Undo and Redo put the
+    /// selected cell back with its text.
+    pub(crate) cell_marks: Vec<crate::pptx_edit::CellMark>,
+    /// The marks of undone cell edits, for Redo.
+    pub(crate) cell_redo: Vec<crate::pptx_edit::CellMark>,
     /// A text edit just ran: the next `refresh_view` asks the shapes whose text changed to refit.
     pub(crate) text_edited: bool,
     /// `(slide, painted id)` of an `a:spAutoFit` shape awaiting its measured height, with the
@@ -161,6 +167,8 @@ impl PptxState {
             text_caret: None,
             ribbon_selection: None,
             typing: None,
+            cell_marks: Vec::new(),
+            cell_redo: Vec::new(),
             text_edited: false,
             refit_marks: std::collections::BTreeMap::new(),
             refit_commits: 0,

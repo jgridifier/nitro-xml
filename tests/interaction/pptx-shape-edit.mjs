@@ -229,8 +229,9 @@ try {
 
 	// ---- Insert > Shape gallery, placement, one undo ----
 	await page.getByRole('button', { name: 'Shape', exact: true }).click();
-	const items = await page.getByRole('menuitem').allTextContents();
-	for (const want of ['Rectangle', 'Rounded Rectangle', 'Oval', 'Right Arrow']) check(items.includes(want), `shape gallery lacks ${want}: ${items}`);
+	await page.getByRole('menuitem', { name: 'Oval', exact: true }).waitFor();
+	const items = await page.getByRole('menuitem').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')));
+	for (const want of ['Rectangle', 'Rectangle: Rounded Corners', 'Oval', 'Arrow: Right']) check(items.includes(want), `shape gallery lacks ${want}: ${items}`);
 	await page.getByRole('menuitem', { name: 'Oval', exact: true }).click();
 	await page.mouse.move(r.x + 120, r.y + 300);
 	await page.mouse.down();

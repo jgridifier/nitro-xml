@@ -59,6 +59,33 @@ const SHAPE_COMMANDS: &[&str] = &[
     "arrange.distribute-vertical",
 ];
 
+/// Text formatting commands: a table cell's text is flat in the model, so they are refused on a selected table.
+const TABLE_TEXT_COMMANDS: &[&str] = &[
+    "home.bold",
+    "home.italic",
+    "home.underline",
+    "home.strikethrough",
+    "home.double-strike",
+    "home.small-caps",
+    "home.caps",
+    "home.align-left",
+    "home.align-center",
+    "home.align-right",
+    "home.align-justify",
+    "home.bullets",
+    "home.numbering",
+    "home.font-size",
+    "home.grow-font",
+    "home.shrink-font",
+    "home.font-color",
+    "home.font-name",
+    "home.indent",
+    "home.outdent",
+    "home.line-spacing",
+    "home.subscript",
+    "home.superscript",
+];
+
 /// The last coalescible pptx edit, mirroring the docx `Typing` tracker: consecutive
 /// typing / deleting in one shape folds into a single undo step (#527). A plain-text paste is
 /// its own step: the `pptx-paste` op runs one `pasteText` command, which ends any typing run.
@@ -67,6 +94,44 @@ pub(crate) struct PptxTyping {
     shape_id: String,
     offset: usize,
     done_len: usize,
+}
+
+/// The caret before and after one table cell edit, and the undo-list length once the edit was in it.
+/// Undo puts the caret back where it was before the edit (the cell and the offset), Redo where it went.
+pub(crate) struct CellMark {
+    done_len: usize,
+    before: crate::pptx::PptxTextCaret,
+    after: crate::pptx::PptxTextCaret,
+}
+
+/// A table cell as the caret and the text edits name it: `<table element id>#<row>,<column>`.
+pub(crate) fn cell_id(table: &str, row: usize, col: usize) -> String {
+    format!("{table}#{row},{col}")
+}
+
+/// The table id, row and column of a cell id; `None` for the id of a shape.
+pub(crate) fn split_cell_id(id: &str) -> Option<(&str, usize, usize)> {
+    let (table, at) = id.rsplit_once('#')?;
+    let (row, col) = at.split_once(',')?;
+    Some((table, row.parse().ok()?, col.parse().ok()?))
+}
+
+/// Refusal codes of table cell edits (`code: message` in the error text).
+const CELL_REFUSAL_CODES: &[&str] = &[
+    "table_cell_merged",
+    "table_cell_rich",
+    "table_cell_range",
+    "table_row_range",
+    "table_not_table",
+];
+
+/// A table cell refusal (possibly wrapped by the history's `rolled back ...: `) as `(code, message)`.
+/// It is an answer, not a failure: it travels in the result (`pe`) so the viewer can say why.
+pub(crate) fn cell_refusal(e: &str) -> Option<(String, String)> {
+    CELL_REFUSAL_CODES.iter().find_map(|code| {
+        let at = e.find(&format!("{code}: "))?;
+        Some(((*code).to_owned(), e[at + code.len() + 2..].to_owned()))
+    })
 }
 
 /// `home.font-color=<v>`, `home.shape-fill=<v>`, `home.shape-outline=<v>` and `home.shape-dash=<preset>` carry their
@@ -231,10 +296,14 @@ impl PptxState {
         } else {
             (&host, &painted)
         };
+        let map = |id: &str| match from.iter().position(|f| f == id) {
+            Some(i) => to[i].clone(),
+            None => id.to_owned(),
+        };
         ids.iter()
-            .map(|id| match from.iter().position(|f| f == id) {
-                Some(i) => to[i].clone(),
-                None => id.clone(),
+            .map(|id| match split_cell_id(id) {
+                Some((table, row, col)) => cell_id(&map(table), row, col),
+                None => map(id),
             })
             .collect()
     }
@@ -371,6 +440,14 @@ impl PptxState {
             return self.paste_format();
         }
         self.ensure_shape_if_needed(id);
+        // The table model keeps a cell's text flat: Bold, alignment, lists, font and the like have nowhere to go.
+        // Refuse them out loud rather than failing on a missing text body (before any text range is looked up).
+        if TABLE_TEXT_COMMANDS.contains(&id) && self.selected_table().is_some() {
+            return Ok(OfficeEffect::Refused {
+                code: "table_cell_format".to_owned(),
+                message: "Formatting text in a table cell isn't supported here yet.".to_owned(),
+            });
+        }
         // While text is edited and the loader did not say where (`@at`), a paragraph command goes to the paragraph
         // with the caret; with a shape selected it goes to all of them.
         if at.is_none() && id == "home.line-spacing" && font_args.get("spacing").is_some() {
@@ -400,12 +477,19 @@ impl PptxState {
         if matches!(id, "home.cut" | "home.copy" | "home.paste") {
             return self.clipboard_command(id, text_mode);
         }
+        let history_move = matches!(id, "edit.undo" | "edit.redo");
+        if !history_move {
+            self.cell_redo.clear();
+        }
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
         edit.dispatch_command(id, &font_args)
             .map_err(|e| e.to_string())?;
+        if history_move {
+            self.restore_cell_caret();
+        }
         self.pull_editor_selection();
         self.note_fresh_box(id);
         Ok(OfficeEffect::Applied)
@@ -782,6 +866,7 @@ impl PptxState {
             return self.apply_raw_edit(only);
         }
         self.typing = None;
+        self.cell_redo.clear();
         let mut parsed = Vec::with_capacity(specs.len());
         for spec in specs {
             let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
@@ -809,6 +894,8 @@ impl PptxState {
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
         self.typing = None;
+        // A new edit ends the redo list: the cells' carets that went with it go too.
+        self.cell_redo.clear();
         let (command, mut args) = crate::edit_spec::parse_edit_spec(spec)?;
         if command == "file.save" {
             return Ok(OfficeEffect::Save);
@@ -1280,14 +1367,27 @@ impl PptxState {
                 .slide(slide)
                 .ok()
                 .and_then(|s| s.elements.iter().find(|e| e.id == id));
-            // A table, picture, chart or group has no text body: typing is not an edit there, so the
-            // key goes unhandled and the selection stays (no `text_body_missing` rollback). Cell editing
-            // is TODO(#1211).
-            if target.is_some_and(|e| !e.text_body) {
-                return Ok(false);
+            if target.is_some_and(|e| e.type_ == "table") {
+                // A table takes the key in a cell: the one the caret is in (clicked, or Tab moved to), else the first.
+                let in_table = self
+                    .text_caret
+                    .as_ref()
+                    .map(|tc| tc.shape_id.as_str())
+                    .filter(|c| split_cell_id(c).is_some_and(|(t, ..)| t == id));
+                let cell = in_table.map_or_else(|| cell_id(&id, 0, 0), str::to_owned);
+                let text = self
+                    .shape_text_on_slide(slide, &cell)
+                    .ok_or_else(|| format!("table_cell_range: the table has no cell {cell}"))?;
+                (slide, cell, text)
+            } else {
+                // A picture, chart or group has no text body: typing is not an edit there, so the
+                // key goes unhandled and the selection stays (no `text_body_missing` rollback).
+                if target.is_some_and(|e| !e.text_body) {
+                    return Ok(false);
+                }
+                let text = target.map(shape_plain).unwrap_or_default();
+                (slide, id, text)
             }
-            let text = target.map(shape_plain).unwrap_or_default();
-            (slide, id, text)
         };
         // Use text_caret position for this shape; fall back to end of text (#561 insertion fix).
         let caret_cp = self
@@ -1304,7 +1404,13 @@ impl PptxState {
         let (kind, next) = if is_enter {
             // The text the key leaves behind is not used: Enter goes through the paste command, which keeps the
             // properties (list level, bullet, alignment) of the paragraph being split on both halves.
-            ("ins", String::new())
+            // A table cell holds flat text, so there the break goes into the text itself.
+            let mut s = String::new();
+            if split_cell_id(&id).is_some() {
+                s = text.clone();
+                s.insert(byte_off, '\n');
+            }
+            ("ins", s)
         } else if let Some(typed) = run {
             let mut s = text.clone();
             s.insert_str(byte_off, typed);
@@ -1337,25 +1443,32 @@ impl PptxState {
                 && Some(t.done_len) == self.done_len()
         });
         let id_for_caret = id.clone();
-        if is_enter {
+        if is_enter && split_cell_id(&id).is_none() {
             self.split_paragraph(slide, &id, caret_cp)?;
         } else {
-            let spec = serde_json::json!({
-                "command": "setShapeText",
-                "slideIndex": slide,
-                "elementId": id,
-                "text": next,
-            });
-            self.apply_raw_edit(&spec.to_string())?;
+            self.write_text(slide, &id, &next)?;
         }
         if continues {
             if let Some(edit) = self.edit.as_mut() {
                 edit.session.history.merge_last_into_previous();
             }
         }
+        let in_cell = split_cell_id(&id).is_some();
+        if in_cell {
+            let before = crate::pptx::PptxTextCaret {
+                shape_id: id_for_caret.clone(),
+                offset: caret_cp,
+            };
+            let after = crate::pptx::PptxTextCaret {
+                shape_id: id_for_caret.clone(),
+                offset: new_cp,
+            };
+            self.mark_cell_edit(before, after, continues);
+        }
         // A character format held for the caret (Ctrl+B at a word edge) goes on the text just typed, in the same undo
-        // step as the typing. Deleting and Enter move the caret off it: the held format is dropped there.
-        if kind == "ins" && !is_enter {
+        // step as the typing. Deleting and Enter move the caret off it: the held format is dropped there. A table
+        // cell's text is written through its own path, which holds no format: the held format is dropped.
+        if kind == "ins" && !is_enter && !in_cell {
             self.format_typed_text(slide, &id_for_caret, caret_cp, new_cp)?;
         } else if let Some(edit) = self.edit.as_mut() {
             edit.commands.caret_moved_to(&id_for_caret, new_cp);
@@ -1468,18 +1581,20 @@ impl PptxState {
             .chain(insert.chars())
             .chain(cps[to..].iter().copied())
             .collect();
-        let spec = serde_json::json!({
-            "command": "setShapeText",
-            "slideIndex": slide,
-            "elementId": shape_id,
-            "text": new_text,
-        });
-        self.apply_raw_edit(&spec.to_string())?;
+        self.write_text(slide, shape_id, &new_text)?;
         let new_offset = from + insert.chars().count();
-        self.text_caret = Some(crate::pptx::PptxTextCaret {
+        let after = crate::pptx::PptxTextCaret {
             shape_id: shape_id.to_owned(),
             offset: new_offset,
-        });
+        };
+        if split_cell_id(shape_id).is_some() {
+            let before = crate::pptx::PptxTextCaret {
+                shape_id: shape_id.to_owned(),
+                offset: off1.min(off2).min(cps.len()),
+            };
+            self.mark_cell_edit(before, after.clone(), false);
+        }
+        self.text_caret = Some(after);
         Ok(serde_json::json!([painted, new_offset]))
     }
 
@@ -1495,6 +1610,7 @@ impl PptxState {
     ) -> Result<(serde_json::Value, usize), String> {
         let pasted = nitro_xml_pptx::edit::paste::paste_lines(text).map_err(|e| e.to_string())?;
         self.typing = None;
+        self.cell_redo.clear();
         self.sync_editor_selection();
         let slide = self
             .edit
@@ -1515,9 +1631,15 @@ impl PptxState {
             }
         };
         let host = self.host_shape_id(slide as usize, &painted);
-        let mut args = serde_json::json!({
-            "slideIndex": slide, "elementId": host, "offset": from, "text": text,
-        });
+        let mut args = match split_cell_id(&host) {
+            Some((table, row, col)) => serde_json::json!({
+                "slideIndex": slide, "elementId": table, "row": row, "col": col,
+                "offset": from, "text": text,
+            }),
+            None => serde_json::json!({
+                "slideIndex": slide, "elementId": host, "offset": from, "text": text,
+            }),
+        };
         if let (Some(to), Some(obj)) = (to, args.as_object_mut()) {
             obj.insert("endOffset".into(), to.into());
         }
@@ -1532,15 +1654,30 @@ impl PptxState {
                     code: Some(_),
                     ..
                 } => cause,
-                e => e.to_string(),
+                e => {
+                    let e = e.to_string();
+                    // A merged cell is a refused paste target; the viewer reports `paste_*` codes without failing.
+                    match cell_refusal(&e) {
+                        Some((_, message)) => format!("paste_bad_target: {message}"),
+                        None => e,
+                    }
+                }
             })?;
         self.notes_run = None;
         self.pull_editor_selection();
         let offset = from.min(to.unwrap_or(from)) + pasted.char_count();
-        self.text_caret = Some(crate::pptx::PptxTextCaret {
+        let after = crate::pptx::PptxTextCaret {
             shape_id: host,
             offset,
-        });
+        };
+        if split_cell_id(&after.shape_id).is_some() {
+            let before = crate::pptx::PptxTextCaret {
+                shape_id: after.shape_id.clone(),
+                offset: from.min(to.unwrap_or(from)),
+            };
+            self.mark_cell_edit(before, after.clone(), false);
+        }
+        self.text_caret = Some(after);
         Ok((serde_json::json!([painted, offset]), pasted.removed))
     }
 
@@ -2015,11 +2152,215 @@ fn shape_plain(el: &nitro_xml_pptx::edit::host::EditableElement) -> String {
 impl PptxState {
     /// Return the flat text of a shape on the current active slide.
     pub(crate) fn shape_text_on_slide(&self, slide: u32, shape_id: &str) -> Option<String> {
-        self.edit
+        let slide = self
+            .edit
+            .as_ref()
+            .and_then(|e| e.session.host.slide(slide).ok())?;
+        if let Some((table, row, col)) = split_cell_id(shape_id) {
+            return slide
+                .elements
+                .iter()
+                .find(|e| e.id == table)?
+                .table
+                .as_ref()?
+                .rows
+                .get(row)?
+                .cells
+                .get(col)
+                .map(|c| c.text.clone());
+        }
+        slide
+            .elements
+            .iter()
+            .find(|e| e.id == shape_id)
+            .map(shape_plain)
+    }
+
+    /// The selected element when it is a table.
+    fn selected_table(&self) -> Option<&nitro_xml_pptx::edit::host::EditableElement> {
+        let edit = self.edit.as_ref()?;
+        let id = edit.selection.primary_id()?;
+        edit.session
+            .host
+            .slide(edit.selection.slide_index)
+            .ok()?
+            .elements
+            .iter()
+            .find(|e| e.id == id && e.type_ == "table")
+    }
+
+    /// Tab (`back` false) or Shift+Tab in a table: the caret goes to the next (previous) cell in reading order,
+    /// skipping the cells a merge covers, and Tab past the last cell adds a row after it, copying the last row's cell
+    /// properties and height, as one undo step. Shift+Tab in the first cell stays there. Returns `[cell id, length of
+    /// its text]` with the cell id as the viewer names it, so the viewer selects the whole text of the cell.
+    pub(crate) fn move_cell(&mut self, back: bool) -> Result<serde_json::Value, String> {
+        self.typing = None;
+        self.sync_editor_selection();
+        let slide = self
+            .edit
+            .as_ref()
+            .map(|e| e.selection.slide_index)
+            .ok_or_else(|| "no edit session".to_string())?;
+        let in_cell = self
+            .text_caret
+            .as_ref()
+            .and_then(|tc| split_cell_id(&tc.shape_id).map(|(t, r, c)| (t.to_owned(), r, c)));
+        let (table_id, here) = match in_cell {
+            Some((table, row, col)) => (table, Some((row, col))),
+            None => {
+                let selected = self
+                    .edit
+                    .as_ref()
+                    .and_then(|e| e.selection.primary_id())
+                    .map(str::to_owned)
+                    .ok_or_else(|| "table_not_table: no table is selected".to_string())?;
+                (selected, None)
+            }
+        };
+        // Which cells exist and which a merge covers (they are not stops).
+        let covered: Vec<Vec<bool>> = self
+            .edit
             .as_ref()
             .and_then(|e| e.session.host.slide(slide).ok())
-            .and_then(|s| s.elements.iter().find(|e| e.id == shape_id))
-            .map(shape_plain)
+            .and_then(|s| {
+                s.elements
+                    .iter()
+                    .find(|e| e.id == table_id && e.type_ == "table")
+            })
+            .and_then(|e| e.table.as_ref())
+            .map(|t| {
+                t.rows
+                    .iter()
+                    .map(|r| r.cells.iter().map(|c| c.h_merge || c.v_merge).collect())
+                    .collect()
+            })
+            .ok_or_else(|| "table_not_table: the selection is not a table".to_string())?;
+        let stops: Vec<(usize, usize)> = covered
+            .iter()
+            .enumerate()
+            .flat_map(|(r, row)| {
+                row.iter()
+                    .enumerate()
+                    .filter(|(_, covered)| !**covered)
+                    .map(move |(c, _)| (r, c))
+            })
+            .collect();
+        let first = stops
+            .first()
+            .copied()
+            .ok_or_else(|| "table_cell_range: the table has no cells".to_string())?;
+        let at = here.and_then(|h| stops.iter().position(|s| *s == h));
+        let (target, added) = match (at, back) {
+            (None, _) => (first, false),
+            (Some(i), true) => (stops[i.saturating_sub(1)], false),
+            (Some(i), false) => match stops.get(i + 1) {
+                Some(next) => (*next, false),
+                None => ((covered.len(), 0), true),
+            },
+        };
+        let before = here.map_or(
+            crate::pptx::PptxTextCaret {
+                shape_id: cell_id(&table_id, first.0, first.1),
+                offset: 0,
+            },
+            |(r, c)| crate::pptx::PptxTextCaret {
+                shape_id: cell_id(&table_id, r, c),
+                offset: self.text_caret.as_ref().map_or(0, |tc| tc.offset),
+            },
+        );
+        if added {
+            let spec = serde_json::json!({
+                "command": "insertSlideTableRow",
+                "slideIndex": slide,
+                "elementId": table_id,
+                "row": covered.len() - 1,
+                "position": "below",
+                "copyRow": true,
+            });
+            self.apply_raw_edit(&spec.to_string())?;
+        }
+        let cell = cell_id(&table_id, target.0, target.1);
+        let len = self
+            .shape_text_on_slide(slide, &cell)
+            .ok_or_else(|| format!("table_cell_range: the table has no cell {cell}"))?
+            .chars()
+            .count();
+        let after = crate::pptx::PptxTextCaret {
+            shape_id: cell.clone(),
+            offset: len,
+        };
+        if added {
+            self.mark_cell_edit(before, after.clone(), false);
+        }
+        self.text_caret = Some(after);
+        Ok(serde_json::json!([
+            self.painted_shape_id(slide as usize, &cell),
+            len
+        ]))
+    }
+
+    /// Replace the whole text of a shape, or of a table cell (`<table>#<row>,<col>`), as one edit.
+    fn write_text(&mut self, slide: u32, id: &str, text: &str) -> Result<(), String> {
+        let spec = match split_cell_id(id) {
+            Some((table, row, col)) => serde_json::json!({
+                "command": "setSlideCellText",
+                "slideIndex": slide,
+                "elementId": table,
+                "row": row,
+                "col": col,
+                "text": text,
+            }),
+            None => serde_json::json!({
+                "command": "setShapeText",
+                "slideIndex": slide,
+                "elementId": id,
+                "text": text,
+            }),
+        };
+        self.apply_raw_edit(&spec.to_string())?;
+        Ok(())
+    }
+
+    /// Record the caret of a table cell edit that just landed (`before` it, `after` it) for Undo and Redo. An edit
+    /// that folded into the previous undo step moves that step's `after` instead.
+    fn mark_cell_edit(
+        &mut self,
+        before: crate::pptx::PptxTextCaret,
+        after: crate::pptx::PptxTextCaret,
+        folded: bool,
+    ) {
+        let done_len = self.done_len().unwrap_or(0);
+        self.cell_redo.clear();
+        self.cell_marks.retain(|m| m.done_len <= done_len);
+        match self.cell_marks.last_mut() {
+            Some(last) if folded && last.done_len == done_len => last.after = after,
+            _ => self.cell_marks.push(CellMark {
+                done_len,
+                before,
+                after,
+            }),
+        }
+    }
+
+    /// After Undo or Redo: the caret goes where it was before the undone cell edit, or where the redone one left it.
+    fn restore_cell_caret(&mut self) {
+        let now = self.done_len().unwrap_or(0);
+        let mut caret = None;
+        while self.cell_marks.last().is_some_and(|m| m.done_len > now) {
+            if let Some(m) = self.cell_marks.pop() {
+                caret = Some(m.before.clone());
+                self.cell_redo.push(m);
+            }
+        }
+        while self.cell_redo.last().is_some_and(|m| m.done_len <= now) {
+            if let Some(m) = self.cell_redo.pop() {
+                caret = Some(m.after.clone());
+                self.cell_marks.push(m);
+            }
+        }
+        if let Some(caret) = caret {
+            self.text_caret = Some(caret);
+        }
     }
 
     /// Set or update the pptx text caret, clamped to the shape text length.
@@ -2087,17 +2428,19 @@ impl PptxState {
         let from = off1.min(off2).min(cps.len());
         let to = off1.max(off2).min(cps.len());
         let new_text: String = cps[..from].iter().chain(&cps[to..]).collect();
-        let spec = serde_json::json!({
-            "command": "setShapeText",
-            "slideIndex": slide,
-            "elementId": shape_id,
-            "text": new_text,
-        });
-        self.apply_raw_edit(&spec.to_string())?;
-        self.text_caret = Some(crate::pptx::PptxTextCaret {
+        self.write_text(slide, shape_id, &new_text)?;
+        let after = crate::pptx::PptxTextCaret {
             shape_id: shape_id.to_owned(),
             offset: from,
-        });
+        };
+        if split_cell_id(shape_id).is_some() {
+            let before = crate::pptx::PptxTextCaret {
+                shape_id: shape_id.to_owned(),
+                offset: to,
+            };
+            self.mark_cell_edit(before, after.clone(), false);
+        }
+        self.text_caret = Some(after);
         Ok(serde_json::json!([painted, from]))
     }
 }
@@ -2895,6 +3238,133 @@ mod tests {
             "the line break survives: {body}"
         );
         assert!(body.contains("<a:t>Q XML</a:t>") && body.contains("<a:t>Nitro</a:t>"));
+    }
+
+    fn table_rows(state: &PptxState, table: &str) -> usize {
+        let host = &state.edit.as_ref().expect("edit").session.host;
+        host.slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.id == table)
+            .and_then(|e| e.table.as_ref())
+            .expect("table")
+            .rows
+            .len()
+    }
+
+    #[test]
+    fn catches_undo_of_a_cell_edit_or_tab_row_losing_the_selected_cell() {
+        // Catches: Undo restoring a table cell's text or removing Tab's new row but leaving the caret on a cell that
+        // is gone (or on none), so the next key lands in the wrong cell or nowhere; and Redo not returning it.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let last = cell_id(&table, 1, 1);
+        state.set_text_caret(&last, 2);
+        type_str(&mut state, &["7"]);
+        assert_eq!(state.shape_text_on_slide(0, &last).as_deref(), Some("427"));
+        // Tab in the last cell: one more row, the caret in its first cell.
+        state.move_cell(false).expect("tab");
+        assert_eq!(table_rows(&state, &table), 3);
+        let new_cell = cell_id(&table, 2, 0);
+        assert_eq!(
+            state.text_caret.as_ref().map(|c| c.shape_id.as_str()),
+            Some(new_cell.as_str())
+        );
+        state.dispatch_chrome("edit.undo").expect("undo row");
+        assert_eq!(table_rows(&state, &table), 2, "Undo leaves Tab's row");
+        let caret = state.text_caret.as_ref().expect("caret after undo");
+        assert_eq!(
+            (caret.shape_id.as_str(), caret.offset),
+            (last.as_str(), 3),
+            "Undo of the row did not put the caret back in the last cell"
+        );
+        state.dispatch_chrome("edit.undo").expect("undo text");
+        assert_eq!(state.shape_text_on_slide(0, &last).as_deref(), Some("42"));
+        let caret = state.text_caret.as_ref().expect("caret after undo");
+        assert_eq!((caret.shape_id.as_str(), caret.offset), (last.as_str(), 2));
+        state.dispatch_chrome("edit.redo").expect("redo text");
+        assert_eq!(state.shape_text_on_slide(0, &last).as_deref(), Some("427"));
+        assert_eq!(
+            state.text_caret.as_ref().map(|c| c.offset),
+            Some(3),
+            "Redo did not return the caret"
+        );
+        state.dispatch_chrome("edit.redo").expect("redo row");
+        assert_eq!(table_rows(&state, &table), 3);
+        assert_eq!(
+            state.text_caret.as_ref().map(|c| c.shape_id.as_str()),
+            Some(new_cell.as_str())
+        );
+    }
+
+    #[test]
+    fn catches_enter_in_a_table_cell_replacing_the_cell_text_with_nothing() {
+        // Catches: Enter in a table cell writing the (unused, empty) text of the shape Enter path, so the cell is
+        // emptied instead of split into two paragraphs at the caret, and typing then lands in the wrong place.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/agent-generated/pptxgenjs.pptx");
+        let bytes: Arc<[u8]> = Arc::from(std::fs::read(&path).expect("pptxgenjs.pptx"));
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let table = state
+            .edit
+            .as_ref()
+            .expect("edit")
+            .session
+            .host
+            .slide(0)
+            .expect("slide")
+            .elements
+            .iter()
+            .find(|e| e.type_ == "table")
+            .expect("the fixture has a table")
+            .id
+            .clone();
+        state.selected_ids = vec![table.clone()];
+        let cell = cell_id(&table, 1, 0);
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Alpha")
+        );
+        state.set_text_caret(&cell, 2);
+        type_str(&mut state, &["Enter"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Al\npha"),
+            "Enter did not split the cell at the caret"
+        );
+        assert_eq!(state.text_caret.as_ref().map(|c| c.offset), Some(3));
+        type_str(&mut state, &["x"]);
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Al\nxpha"),
+            "typing after Enter did not go into the second paragraph"
+        );
+        state.dispatch_chrome("edit.undo").expect("undo");
+        assert_eq!(
+            state.shape_text_on_slide(0, &cell).as_deref(),
+            Some("Alpha"),
+            "one Undo did not restore the cell text"
+        );
     }
 
     /// poi-60810 slide 1: shape 1 is the body, with level-1 paragraphs (`<a:pPr lvl="1"/>`) and `buNone` ones.

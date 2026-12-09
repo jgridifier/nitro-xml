@@ -223,7 +223,7 @@ const CHECKS = [
 		fn: async (page) => {
 			const g = await geom(page);
 			await select(page, g, 'H1');
-			await page.getByRole('button', { name: 'Fill', exact: true }).first().click();
+			await page.locator('.ox .rbn [data-testid="ribbon-command-fill"]').locator('visible=true').first().click();
 			await page.getByRole('menuitem', { name: 'Series...', exact: true }).click();
 			await step('the Series dialog opens', page.getByTestId('fill-series-dialog').waitFor({ state: 'visible', timeout: TIMEOUT }));
 			await snap(page, 'fill-series-dialog');

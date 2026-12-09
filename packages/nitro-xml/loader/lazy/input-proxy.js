@@ -16,6 +16,7 @@
  * candidate window opens next to the text being edited.
  */
 import { applyChromePatch } from "./chrome-patch.js";
+import { PASTE_MODES, pasteBlock } from "./xlsx-paste-modes.js";
 
 const STYLE =
   ".nxp{position:absolute;z-index:6;margin:0;padding:0;border:0;outline:0;resize:none;overflow:hidden;" +
@@ -520,13 +521,24 @@ export function attach(el) {
     if (text || (isXlsx && lastCells)) void pasteText(text);
   });
   // Text paste (docx, pptx, a cell being edited) dispatches at once like typed text; only xlsx's range paste waits (clipboard / selection reads).
-  const pasteText = (text) => {
+  const pasteText = (text, mode) => {
     if (isXlsx && !editingCell()) {
       return enqueue(async () => {
         const { rg, sheet } = await sel();
         if (!rg) return;
         await checkCut(); // an edit since the cut cancels it
         if (cancelledCut !== null && text === cancelledCut) return; // the cancelled cut has nothing left to paste
+        // Paste options (Values, Formulas, Transpose): one block write, never a move of a pending cut.
+        if (mode) {
+          let block;
+          try {
+            block = pasteBlock(mode, { text, copied: lastCells, copiedText: lastCopy, parse: parseTsv });
+          } catch (err) {
+            return void pasteFail(err); // a refusal is an answer: nothing was written
+          }
+          await writeBlock(sheet, rg.r0, rg.c0, block.rows, block.from && !block.from.cut ? block.from : null);
+          return;
+        }
         // The clipboard still holds our own copy: paste its formulas (relative references shift
         // with the move) instead of the displayed text.
         if (lastCells && text === lastCopy) {
@@ -595,7 +607,7 @@ export function attach(el) {
     const shell = el.shellAction.bind(el);
     el.shellAction = async (op, arg) => {
       if (op === "cmd" && arg === "home.cut") return void (await cutCells());
-      if (op === "cmd" && arg === "home.paste") {
+      if (op === "cmd" && (arg === "home.paste" || PASTE_MODES[arg])) {
         let text = "";
         try {
           text = await navigator.clipboard.readText();
@@ -603,9 +615,19 @@ export function attach(el) {
           // Denied or unsupported: the last in-app copy still pastes; with none, say so instead of pasting nothing.
           if (!lastCopy) return void (await import("./clipboard-denied.js")).report(el, err, "paste");
         }
-        return void (await pasteText(text || lastCopy));
+        return void (await pasteText(text || lastCopy, PASTE_MODES[arg]));
       }
-      const r = await shell(op, arg);
+      let r;
+      try {
+        r = await shell(op, arg);
+      } catch (err) {
+        // A refused Font box value or Fill with nothing to copy: say why in a message box, and still raise the error.
+        if (op === "cmd" && err && typeof err.code === "string") {
+          const { HOME_REFUSALS, showHomeRefusal } = await import("./xlsx-refusal.js");
+          if (HOME_REFUSALS.has(err.code)) void showHomeRefusal(el, err);
+        }
+        throw err;
+      }
       return op === "copy" ? rememberCopy(r) : r;
     };
   }

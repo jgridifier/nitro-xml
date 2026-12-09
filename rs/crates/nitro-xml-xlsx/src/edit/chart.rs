@@ -245,8 +245,28 @@ fn refs_for(range: &CellRange, layout: &Layout) -> (Option<ChartRef>, Vec<ChartS
     (cat, series)
 }
 
-fn auto_title(range: Option<CellRange>) -> String {
-    range.map_or_else(|| "Chart".to_owned(), |r| format_range(&r))
+/// What Excel titles a chart with before anyone edits the title: one series with a header cell uses that cell's text
+/// (the series name); several series, or no header text, use the placeholder "Chart Title" (newer Excel shows the
+/// placeholder for several series, older Excel shows no title; this editor always shows one the person can rename).
+/// A header Excel could not hold as a title (over 255 characters or with a control character) also gets the placeholder.
+fn auto_title(sheet: &ActiveWorksheet, series: &[ChartSeries]) -> String {
+    const PLACEHOLDER: &str = "Chart Title";
+    let [only] = series else {
+        return PLACEHOLDER.to_owned();
+    };
+    let Some(ChartRef::At(name)) = &only.name else {
+        return PLACEHOLDER.to_owned();
+    };
+    match text_at(sheet, name.start.row, name.start.col) {
+        Some(t)
+            if !t.is_empty()
+                && t.chars().count() <= MAX_TITLE_CHARS
+                && !t.chars().any(|c| c.is_control() && c != '\n') =>
+        {
+            t
+        }
+        _ => PLACEHOLDER.to_owned(),
+    }
 }
 
 impl InsertedChart {
@@ -887,15 +907,16 @@ pub fn insert_chart(
     };
     let layout = resolve_layout(sheet, &range)?;
     let sheet_id = sheet.sheet_id;
+    let (cat, series) = refs_for(&range, &layout);
+    let title = auto_title(sheet, &series);
     let id = host.next_chart_id;
     let anchor = default_anchor(&range);
     host.next_chart_id += 1;
-    let (cat, series) = refs_for(&range, &layout);
     host.charts.push(InsertedChart {
         id,
         sheet_id,
         kind,
-        title: Some(auto_title(Some(range))),
+        title: Some(title),
         title_auto: true,
         cat,
         series,
@@ -971,6 +992,7 @@ pub fn set_chart_range(host: &mut XlsxHost, id: u32, range: &str) -> Result<u32,
     };
     let layout = resolve_layout(sheet, &range)?;
     let (cat, series) = refs_for(&range, &layout);
+    let auto = auto_title(sheet, &series);
     let chart = &mut host.charts[pos];
     if chart.cat == cat && chart.series == series {
         return Err(EditError::refused(
@@ -981,7 +1003,7 @@ pub fn set_chart_range(host: &mut XlsxHost, id: u32, range: &str) -> Result<u32,
     chart.cat = cat;
     chart.series = series;
     if chart.title_auto {
-        chart.title = Some(auto_title(Some(range)));
+        chart.title = Some(auto);
     }
     host.dirty_sheets.insert(index as u32);
     host.refresh_charts();
@@ -1227,6 +1249,38 @@ mod tests {
             .filter(|d| matches!(d, DrawingObject::Chart { .. }))
             .count();
         assert_eq!(painted, 4);
+    }
+
+    #[test]
+    fn catches_chart_titled_with_the_range_instead_of_the_series_name_or_placeholder() {
+        // Catches: Insert Chart titling the chart with its range text ("AE51:AF53") instead of Excel's default (the
+        // header cell for one series, "Chart Title" for several series or with no header), and the title costing
+        // more than the one undo step the insert already is.
+        let (mut s, _) = session_with_table();
+        insert(&mut s, "AE51:AF53", "column");
+        assert_eq!(
+            s.host().charts[0].title.as_deref(),
+            Some("Q1"),
+            "one series"
+        );
+        insert(&mut s, "AE51:AG53", "column");
+        assert_eq!(
+            s.host().charts[1].title.as_deref(),
+            Some("Chart Title"),
+            "several series"
+        );
+        insert(&mut s, "AF52:AF53", "column");
+        assert_eq!(
+            s.host().charts[2].title.as_deref(),
+            Some("Chart Title"),
+            "no header"
+        );
+        undo(&mut s);
+        undo(&mut s);
+        assert_eq!(s.host().charts.len(), 1, "each insert is one undo step");
+        assert_eq!(s.host().charts[0].title.as_deref(), Some("Q1"));
+        undo(&mut s);
+        assert!(s.host().charts.is_empty());
     }
 
     #[test]
@@ -1578,7 +1632,8 @@ mod tests {
         // Clearing the title leaves a chart with none, and the auto title follows the range until edited.
         s.apply_raw("setChartRange", json!({ "id": 1, "range": "AE51:AF53" }))
             .expect("range");
-        assert_eq!(s.host().charts[0].title.as_deref(), Some("AE51:AF53"));
+        // Two series gave "Chart Title"; one series column now, so the header cell names it.
+        assert_eq!(s.host().charts[0].title.as_deref(), Some("Q1"));
         s.apply_raw("setChartTitle", json!({ "id": 1, "title": "" }))
             .expect("clear");
         assert_eq!(s.host().charts[0].title, None);

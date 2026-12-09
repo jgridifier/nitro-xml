@@ -187,16 +187,29 @@ export function attach(el) {
       chart("Line Chart", "insert.chart-line"),
       chart("Pie Chart", "insert.chart-pie"),
     ];
+    // Excel's order: Filter, Sort, then the cell-level rows. Insert Chart is this editor's own row (before Format Cells).
+    // Not offered, because the editor has no command or dialog for them: Paste Special…, Insert Note, Pick From
+    // Drop-down List…, Define Name…, Link.
     return [
       "-",
-      { label: "Sort", id: "sort", sub: sort },
       { label: "Filter", id: "filter", sub: filter },
+      { label: "Sort", id: "sort", sub: sort },
       { label: "Insert Chart", id: "chart", disabled: charts.every((c) => c.disabled), reason: charts[0].reason, sub: charts },
+      "-",
+      {
+        ...row("Format Cells…", "format.cells", !readOnly() && usable("format.cells"), readOnly() ? "This document is open read-only." : "Not available for the current selection.", () => run("format.cells")),
+        shortcut: "Ctrl+1",
+      },
     ];
   }
 
   function items(kind, fc) {
-    const clip = [cmd("Cut", "home.cut"), cmd("Copy", "home.copy"), cmd("Paste", "home.paste")];
+    const withKey = (r, shortcut) => ({ ...r, shortcut });
+    const clip = [
+      withKey(cmd("Cut", "home.cut"), "Ctrl+X"),
+      withKey(cmd("Copy", "home.copy"), "Ctrl+C"),
+      withKey(cmd("Paste", "home.paste"), "Ctrl+V"),
+    ];
     if (kind === "row" || kind === "col") {
       const rows = kind === "row";
       const lines = selectedLines(kind);

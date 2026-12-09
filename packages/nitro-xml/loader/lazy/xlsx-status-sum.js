@@ -1,14 +1,84 @@
 // SPDX-License-Identifier: MIT
-// Selection stats (Sum / Average / Count) in the Excel status bar — issue #540.
+// Selection stats in the Excel status bar — issue #540. Right-click on the status bar opens Excel's "Customize Status
+// Bar" tick list for the six aggregates (#1197); the choice is kept in localStorage (Excel's defaults: Average,
+// Count, Sum), and every storage read and write is guarded so a blocked or full store falls back to the defaults.
+
+/** Excel's order in the status bar and in the Customize Status Bar list. `short` is what the bar prints. */
+const AGGREGATES = [
+  { id: 'average', label: 'Average', short: 'Average' },
+  { id: 'count', label: 'Count', short: 'Count' },
+  { id: 'numerical-count', label: 'Numerical Count', short: 'Numerical Count' },
+  { id: 'minimum', label: 'Minimum', short: 'Min' },
+  { id: 'maximum', label: 'Maximum', short: 'Max' },
+  { id: 'sum', label: 'Sum', short: 'Sum' },
+];
+const DEFAULT_ON = ['average', 'count', 'sum'];
+const STORAGE_KEY = 'nitro-xml:xlsx-status-aggregates';
+
+function loadEnabled() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw === null) return new Set(DEFAULT_ON);
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list)) throw new TypeError('stored status-bar choice is not a list');
+    return new Set(list.filter((id) => AGGREGATES.some((a) => a.id === id)));
+  } catch (err) {
+    console.warn('xlsx-status-sum: could not read the saved status-bar choice; using the defaults', err);
+    return new Set(DEFAULT_ON);
+  }
+}
+
+function saveEnabled(enabled) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(AGGREGATES.filter((a) => enabled.has(a.id)).map((a) => a.id)));
+  } catch (err) {
+    console.warn('xlsx-status-sum: could not save the status-bar choice; it lasts until the page closes', err);
+  }
+}
+
 export function mountSelStats(el, span, getChrome) {
   if (!span) return;
   let timer = 0;
   let lastKey = '';
   let watched = null;
+  let stats = null; // the last selection's numbers, or null when the bar shows nothing
+  const enabled = loadEnabled();
+
+  function render() {
+    const parts = stats ? AGGREGATES.filter((a) => enabled.has(a.id) && a.id in stats.values).map((a) => `${a.short}: ${stats.values[a.id]}`) : [];
+    span.textContent = parts.join('  ');
+    span.hidden = parts.length === 0;
+  }
+
+  async function customize(e) {
+    e.preventDefault();
+    const { openMenu } = await import('./ctxmenu.js');
+    openMenu({
+      root: el.shadowRoot, // where the cell menu is drawn; the status bar itself may sit outside it
+      x: e.clientX,
+      y: e.clientY,
+      label: 'Customize Status Bar',
+      items: AGGREGATES.map((a) => ({
+        label: a.label,
+        id: `status-${a.id}`,
+        checked: enabled.has(a.id),
+        run: () => {
+          if (!enabled.delete(a.id)) enabled.add(a.id);
+          saveEnabled(enabled);
+          render();
+        },
+      })),
+      onError: (err) => el._emitError(err),
+    });
+  }
+  const bar = span.closest('.sb') || span;
+  bar.addEventListener('contextmenu', (e) => {
+    customize(e).catch((err) => el._emitError(err));
+  });
 
   async function update() {
     const ch = getChrome();
-    if (!ch) { span.hidden = true; return; }
+    if (!ch) { stats = null; render(); return; }
     const nameEl = ch.querySelector('.xfb-name');
     // The box may show a defined name; the selection's address rides in data-sel (the loader's writes) or data-addr (Rust's).
     const ref = nameEl ? (nameEl.dataset.sel || nameEl.dataset.addr || nameEl.value).trim() : '';
@@ -19,10 +89,10 @@ export function mountSelStats(el, span, getChrome) {
     if (key === lastKey) return;
     lastKey = key;
 
-    if (n < 2 || n > 100000) { span.hidden = true; return; }
+    if (n < 2 || n > 100000) { stats = null; render(); return; }
 
     const doc = el._d;
-    if (!doc) { span.hidden = true; return; }
+    if (!doc) { stats = null; render(); return; }
 
     let tsv = '';
     try {
@@ -34,25 +104,38 @@ export function mountSelStats(el, span, getChrome) {
         );
         tsv = (msg && msg.result) || '';
       } else {
-        span.hidden = true;
+        stats = null;
+        render();
         return;
       }
     } catch (err) {
       console.error(`xlsx-status-sum: cell-text failed for ${sheet}!${ref}`, err);
-      span.hidden = true;
+      stats = null;
+      render();
       return;
     }
 
+    // Count is Excel's: every non-empty cell. The numeric aggregates need at least one number.
     const cells = tsv.split(/[\t\n]/).filter(s => s);
-    let sum = 0, cnt = 0;
+    let sum = 0, min = Infinity, max = -Infinity;
+    const nums = [];
     for (const c of cells) {
       const v = parseVal(c);
-      if (v !== null) { sum += v; cnt++; }
+      if (v !== null) { sum += v; nums.push(v); if (v < min) min = v; if (v > max) max = v; }
     }
-
-    if (cnt < 2) { span.hidden = true; return; }
-    span.textContent = `Average: ${fmt(sum / cnt)}  Count: ${cnt}  Sum: ${fmt(sum)}`;
-    span.hidden = false;
+    // Excel shows nothing unless at least two cells in the selection are non-empty.
+    if (cells.length < 2) { stats = null; render(); return; }
+    const values = {};
+    values.count = String(cells.length);
+    if (nums.length) {
+      values.average = fmt(sum / nums.length);
+      values['numerical-count'] = String(nums.length);
+      values.minimum = fmt(min);
+      values.maximum = fmt(max);
+      values.sum = fmt(sum);
+    }
+    stats = { values };
+    render();
   }
 
   function schedule() { clearTimeout(timer); timer = setTimeout(update, 60); }

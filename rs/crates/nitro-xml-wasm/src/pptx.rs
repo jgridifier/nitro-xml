@@ -7,8 +7,8 @@ use crate::events::{Event, MOD_CTRL, MOD_META, MOD_SHIFT};
 use crate::shell::{push_text_hits, FindMatch};
 use crate::transport::StringTable;
 use nitro_xml_pptx::render::{
-    contains_id, copy_text, fit_slide_scale_in, hit_top_level, shape_paragraph_run_lens,
-    top_level_ids, SpAutofitPaintState, StringIntern,
+    contains_id, copy_text, fit_slide_scale_in, fit_slide_scale_up_in, hit_top_level,
+    shape_paragraph_run_lens, top_level_ids, SpAutofitPaintState, StringIntern,
 };
 use nitro_xml_pptx::{paint_slide_frame, Presentation, SlidePaintViewport};
 use serde_json::{json, Value};
@@ -272,8 +272,18 @@ impl PptxState {
         if self.scale > 0.0 {
             return self.scale;
         }
+        self.fit_scale()
+    }
+
+    /// The scale at which the whole slide fits the desk. The editor fits up like PowerPoint; the read-only
+    /// viewer keeps the painter's cap at 100% (the parity and visual gates render that path).
+    fn fit_scale(&self) -> f64 {
         let (w, h) = self.pres.canvas_size();
-        fit_slide_scale_in(w, h, self.viewport_w, self.viewport_h, self.margin())
+        if self.interactive {
+            fit_slide_scale_up_in(w, h, self.viewport_w, self.viewport_h, self.margin())
+        } else {
+            fit_slide_scale_in(w, h, self.viewport_w, self.viewport_h, self.margin())
+        }
     }
 
     /// Desk margin around the slide; Slide Show fills the viewport instead.
@@ -305,7 +315,12 @@ impl PptxState {
     pub fn viewport(&self) -> SlidePaintViewport {
         SlidePaintViewport {
             slide_index: self.active,
-            scale: self.scale,
+            // The editor hands the painter its own (uncapped) fit; the viewer leaves 0 for the painter's capped rule.
+            scale: if self.interactive {
+                self.effective_scale()
+            } else {
+                self.scale
+            },
             viewport_w: self.viewport_w,
             viewport_h: self.viewport_h,
             selected_ids: self.selected_ids.clone(),
@@ -429,7 +444,7 @@ impl PptxState {
             self.scale = present_fit_scale(w, h, self.viewport_w, self.viewport_h);
             return;
         }
-        let fit = fit_slide_scale_in(w, h, self.viewport_w, self.viewport_h, self.margin());
+        let fit = self.fit_scale();
         let factor = (zoom_pct / 100.0).clamp(0.1, 4.0);
         self.scale = fit * factor;
     }
@@ -595,7 +610,7 @@ mod tests {
 
     #[test]
     fn slide_show_upscales_and_drops_selection_chrome() {
-        // Catches: Slide Show reusing the editor fit (capped at 100%), so a 1080p screen shows a
+        // Catches: Slide Show reusing the editor fit (with a desk margin), so a 1080p screen shows a
         // 1280x720 slide in one corner; and selection handles drawn over a presented slide.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../fixtures/generated/pptx/slides_10.pptx");
@@ -609,9 +624,13 @@ mod tests {
         state.viewport_w = 3840;
         state.viewport_h = 2160;
         state.apply_shell_zoom(100.0);
+        let (cw, ch) = state.pres.canvas_size();
+        let up = ((3840.0 - 2.0 * state.margin()) / cw).min((2160.0 - 2.0 * state.margin()) / ch);
         assert!(
-            state.scale <= 1.0,
-            "editor fit never upscales, got {}",
+            up > 1.0
+                && (state.scale - up).abs() < 1e-9
+                && (state.viewport().scale - up).abs() < 1e-9,
+            "editor fit scales a small slide up to the desk, got {} want {up}",
             state.scale
         );
         let id = state.first_text_element_id().expect("text shape");
@@ -639,7 +658,13 @@ mod tests {
 
         state.set_presenting(false);
         state.apply_shell_zoom(100.0);
-        assert!(state.scale <= 1.0);
+        assert!(state.scale < want && state.scale > 1.0);
+        state.interactive = false;
+        state.apply_shell_zoom(100.0);
+        assert!(
+            state.scale <= 1.0,
+            "the read-only viewer keeps the 100% cap"
+        );
     }
 
     #[test]

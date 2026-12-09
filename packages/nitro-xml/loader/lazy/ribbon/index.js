@@ -268,7 +268,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const pzTry = () => {
     if (o.format !== "pptx" || !full || pzLoad || !o.el.shadowRoot?.querySelector(".dom")) return;
     pzLoad = import("../pptx-zoom.js")
-      .then((m) => (pz = m.attachZoom({ el: o.el, root, relNow: () => parseInt(q(".z")?.textContent, 10) || 100, onChange: () => sync() })))
+      .then((m) => (pz = m.attachZoom({ el: o.el, root, relNow: () => parseInt(q(".z")?.textContent, 10) || 100, onChange: () => sync(), nav: (dir) => void act(dir > 0 ? "nav-next" : "nav-prev").catch((e) => o.el._emitError(e)) })))
       .catch((e) => (o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: zoom", e)));
   };
   let notes = null;
@@ -1137,10 +1137,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const pl = $(".pl");
     if (pl) pl.dataset.sig = "";
     sync();
+    // A drag leaves focus on <body> (the lifted thumbnail was rebuilt under the pointer): hand it to the moved slide,
+    // so Ctrl+Z, Ctrl+Y and Ctrl+Up / Down work right after the drop.
+    if (pl && pl.children[to] && !pl.contains(root.getRootNode().activeElement)) pl.children[to].focus({ preventScroll: true });
   }
   // Slides the viewer's chrome lists now (null while it lists none).
   const slideCount = () => (ch() ? ch().querySelectorAll(".t button").length : 0) || null;
-  // Reopen the thumbnail renderer on the current bytes (after a delete, duplicate, undo or redo).
+  // The slides in the order the viewer lists them: each tab's slide part (`data-sk`), so a reorder that keeps the
+  // count and the "Slide N" labels still reads as a change.
+  const order = () => (ch() ? [...ch().querySelectorAll(".t button")].map((b) => b.dataset.sk ?? b.dataset.g).join("|") : "");
+  // Reopen the thumbnail renderer on the current bytes (after a delete, duplicate, move, undo or redo).
   async function refreshThumbs() {
     const d = o.el._d;
     if (!thumbs || !d || !edit) return;
@@ -1225,6 +1231,21 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
             e.preventDefault();
             e.stopPropagation();
             act("cmd", cmd).catch((err) => o.el._emitError(err));
+            return;
+          }
+        }
+        // Ctrl+Up / Ctrl+Down move the focused slide up or down, and Enter adds a new slide after it (as Ctrl+M does).
+        // The commands act on the current slide, so the focused one is made current first.
+        if (rb && edit && !e.altKey && !e.shiftKey && typeof e.key === "string") {
+          const mod = e.ctrlKey || e.metaKey;
+          const cmd = mod ? (e.key === "ArrowUp" ? "insert.move-slide-up" : e.key === "ArrowDown" ? "insert.move-slide-down" : null) : e.key === "Enter" ? "insert.slide" : null;
+          if (cmd) {
+            e.preventDefault();
+            e.stopPropagation();
+            (async () => {
+              if (rb.getAttribute("aria-current") !== "true") await act("sheet", rb.dataset.g);
+              await act("cmd", cmd);
+            })().catch((err) => o.el._emitError(err));
             return;
           }
         }
@@ -1411,12 +1432,13 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // The engine's chrome and the typed-cell path both mutate behind the element: re-check after an action.
     const shell = o.el.shellAction.bind(o.el);
     o.el.shellAction = async (op, arg) => {
-      const was = ch() ? ch().querySelectorAll(".t button").length : 0;
+      const was = order();
       const r = await shell(op, arg);
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
-      // New, delete, duplicate, undo and redo change the slide list the thumbnails were rendered from;
-      // in Normal view only a changed count matters (text edits are not re-rendered until the sorter opens).
-      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || arg === "edit.undo" || arg === "edit.redo" || (ch() ? ch().querySelectorAll(".t button").length : 0) !== was)) await refreshThumbs();
+      // New, delete, duplicate, move, undo and redo change the slide list the thumbnails were rendered from;
+      // in Normal view only a changed slide order (which includes the count) matters, whatever command did it
+      // (text edits are not re-rendered until the sorter opens).
+      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || arg === "edit.undo" || arg === "edit.redo" || order() !== was)) await refreshThumbs();
       // Undo, redo and slide edits change the notes the pane shows.
       if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;

@@ -483,6 +483,7 @@ impl Handle {
                 .collect(),
             state.active as u32,
         );
+        self.shell.set_tab_keys(state.pres.slide_paths().to_vec());
         match state.unsupported_labels() {
             Ok(kinds) => {
                 for kind in kinds {
@@ -2447,6 +2448,7 @@ impl Handle {
             if self.shell.tabs.len() != n || self.shell.nav_index != active {
                 self.shell.set_tabs(tabs, active);
             }
+            self.shell.set_tab_keys(pptx.pres.slide_paths().to_vec());
         } else if let Some(docx) = self.docx.as_ref() {
             let tabs = docx.page_tabs();
             let active = docx.active as u32;

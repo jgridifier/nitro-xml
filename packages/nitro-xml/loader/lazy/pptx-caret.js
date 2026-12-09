@@ -1113,6 +1113,25 @@ export function attach(el) {
       return;
     }
 
+    // Tab / Shift+Tab and Alt+Shift+Right / Left demote and promote the paragraph, as PowerPoint does, through the
+    // ribbon's Increase / Decrease List Level. Tab never leaves a text box that is being edited, or a selected
+    // table (cell editing is #1211: until then Tab there keeps focus and does nothing).
+    if (!e.isComposing && !e.ctrlKey && !e.metaKey) {
+      const tab = e.key === "Tab" && !e.altKey;
+      const alt = e.altKey && e.shiftKey && (e.key === "ArrowRight" || e.key === "ArrowLeft");
+      const sel = [...sr.querySelectorAll(".pptx-sel[data-for]")].map((n) => sr.querySelector(`[data-element-id="${CSS.escape(n.dataset.for)}"]`));
+      const table = sel.length > 0 && sel.every((n) => n && n.getAttribute("data-pptx-kind") === "table");
+      if ((tab || alt) && ((editing && caret) || (tab && table))) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (editing && caret) {
+          const back = tab ? e.shiftKey : e.key === "ArrowLeft";
+          el.shellAction("cmd", back ? "home.outdent" : "home.indent").then(() => el._tick(), (err) => el._fail && el._fail(err));
+        }
+        return;
+      }
+    }
+
     // Handle caret navigation within a text box directly (pptx type_key treats
     // Arrow keys as slide navigation and ignores Home/End). Plain arrows move the
     // caret only while editing text; a single click selects the shape, so plain

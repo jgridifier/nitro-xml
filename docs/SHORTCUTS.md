@@ -39,9 +39,13 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | F9 | formulas.calculate-now | Calculate Now |
 | xlsx | Mod+`, Mod+code:Backquote | formulas.show-formulas | Show Formulas |
 | docx | Mod+E | home.align-center | Center |
+| pptx | Mod+E | home.align-center | Center |
 | docx | Mod+J | home.align-justify | Justify |
+| pptx | Mod+J | home.align-justify | Justify |
 | docx | Mod+L | home.align-left | Align Left |
+| pptx | Mod+L | home.align-left | Align Left |
 | docx | Mod+R | home.align-right | Align Right |
+| pptx | Mod+R | home.align-right | Align Right |
 | xlsx | Alt+= | home.autosum | AutoSum |
 | docx, pptx | Mod+B | home.bold | Bold |
 | xlsx | Mod+B, Mod+2 | home.bold | Bold |
@@ -64,6 +68,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | xlsx | Mod+Shift+@, Mod+Shift+code:Digit2 | home.format-time | Time format |
 | xlsx | Mod+G, F5 | home.go-to | Go To |
 | pptx | Mod+G | home.group | Group |
+| pptx | Mod+Shift+>, Mod+Shift+., Mod+] | home.grow-font | Increase Font Size |
 | docx | Mod+M | home.indent | Increase Indent |
 | docx, pptx | Mod+I | home.italic | Italic |
 | xlsx | Mod+I, Mod+3 | home.italic | Italic |
@@ -75,6 +80,7 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/shortcuts.rs`. `Mod` is Cmd on Appl
 | docx, pptx | Mod+H | home.replace | Replace |
 | xlsx | Mod+H | home.replace | Replace |
 | pptx | Mod+A | home.select-all | Select All |
+| pptx | Mod+Shift+<, Mod+Shift+,, Mod+[ | home.shrink-font | Decrease Font Size |
 | xlsx | Mod+5 | home.strikethrough | Strikethrough |
 | docx, pptx | Mod+U | home.underline | Underline |
 | xlsx | Mod+U, Mod+4 | home.underline | Underline |

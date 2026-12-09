@@ -625,6 +625,21 @@ const PPTX_SHORTCUTS: &[Shortcut] = &[
     cmd(&["Mod+Shift+G"], "Ungroup", "home.ungroup"),
     cmd(&["Mod+Shift+C"], "Copy Formatting", "home.format-copy"),
     cmd(&["Mod+Shift+V"], "Paste Formatting", "home.format-paste"),
+    cmd(&["Mod+E"], "Center", "home.align-center"),
+    cmd(&["Mod+L"], "Align Left", "home.align-left"),
+    cmd(&["Mod+R"], "Align Right", "home.align-right"),
+    cmd(&["Mod+J"], "Justify", "home.align-justify"),
+    // Ctrl+Shift+> arrives as key ">" or, on layouts where Shift+. is another glyph, as key "." with Shift.
+    cmd(
+        &["Mod+Shift+>", "Mod+Shift+.", "Mod+]"],
+        "Increase Font Size",
+        "home.grow-font",
+    ),
+    cmd(
+        &["Mod+Shift+<", "Mod+Shift+,", "Mod+["],
+        "Decrease Font Size",
+        "home.shrink-font",
+    ),
 ];
 
 /// Shortcut tables live for one format: `xlsx` gets the Excel table, `docx` the shared Office

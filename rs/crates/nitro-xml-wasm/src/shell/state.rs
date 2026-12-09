@@ -97,6 +97,9 @@ pub struct ShellState {
     pub hidden_tabs: Vec<(u32, String)>,
     /// `#RRGGBB` tab colours by tab index (xlsx `sheetPr/tabColor`).
     pub tab_colors: std::collections::HashMap<u32, String>,
+    /// pptx: the package part of each slide tab (`data-sk`), empty for the other formats. Moving a slide keeps the
+    /// labels ("Slide N") and the count, so this is what shows the order changed.
+    pub tab_keys: Vec<String>,
     /// xlsx View > Show: `(gridlines hidden, headings hidden)` for the active sheet. Only the
     /// hidden state reaches the chrome HTML, so the default (both shown) leaves it unchanged.
     pub view_hidden: (bool, bool),
@@ -131,6 +134,7 @@ impl Default for ShellState {
             tabs: Vec::new(),
             hidden_tabs: Vec::new(),
             tab_colors: std::collections::HashMap::new(),
+            tab_keys: Vec::new(),
             view_hidden: (false, false),
             view_extra: (false, None),
             view_frozen: false,
@@ -326,6 +330,14 @@ impl ShellState {
     pub fn set_view_frozen(&mut self, frozen: bool) {
         if self.view_frozen != frozen {
             self.view_frozen = frozen;
+            self.touch_chrome_rest();
+        }
+    }
+
+    /// Identity of each tab's slide (its package part), so the host can tell a reorder from an unchanged list.
+    pub fn set_tab_keys(&mut self, keys: Vec<String>) {
+        if self.tab_keys != keys {
+            self.tab_keys = keys;
             self.touch_chrome_rest();
         }
     }

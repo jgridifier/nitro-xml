@@ -554,6 +554,7 @@ const FILL_MENU = [
   it("home.fill-right", "fillRight", "Right", "Fill Right (Ctrl+R)"),
   it("home.fill-up", "fillUp", "Up", "Fill Up: copy the bottom cells of the selection upward"),
   it("home.fill-left", "fillLeft", "Left", "Fill Left: copy the rightmost cells of the selection leftward"),
+  it("home.fill-series", "fillDown", "Series...", "Fill Series: linear, growth or date"),
 ];
 
 const XLSX_HOME = [
@@ -619,7 +620,7 @@ const XLSX_HOME = [
         it("home.autosum-max", "sum", "Max"),
         it("home.autosum-min", "sum", "Min"),
       ], "AutoSum (Alt+=)"),
-      menu("fillDown", "Fill", FILL_MENU, "Fill: copy the selection down, right, up or left"),
+      menu("fillDown", "Fill", FILL_MENU, "Fill: copy the selection down, right, up or left, or fill a series"),
       it("home.clear-contents", "clear", "Clear", "Clear contents"),
       menu("filter", "Sort & Filter", [
         it("data.sort-asc", "sortAsc", "Sort A to Z"),

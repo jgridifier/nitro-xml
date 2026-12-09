@@ -1339,6 +1339,9 @@ impl Handle {
         if let Some(r) = self.go_to_special_op(op, arg) {
             return r;
         }
+        if let Some(r) = self.fill_op(op, arg) {
+            return r;
+        }
         if op == "cmd" {
             if self.pptx.is_some() && self.events.len() > 0 {
                 // A click right before Delete / Ctrl+V must select before the command acts.
@@ -2255,9 +2258,10 @@ impl Handle {
 
 /// An xlsx edit error for the loader: a chart or Format Painter refusal (`chart_no_numeric_series: ...`, possibly
 /// wrapped in the history's `rolled back ...: `) carries its own code, anything else is `edit_failed`.
-fn xlsx_edit_error(e: String) -> JsValue {
+pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
     let refusal = nitro_xml_xlsx::edit::chart::CHART_REFUSAL_CODES
         .iter()
+        .chain(nitro_xml_xlsx::edit::fill::FILL_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())

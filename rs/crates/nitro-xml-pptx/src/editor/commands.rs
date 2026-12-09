@@ -585,7 +585,7 @@ impl PptxCommandSurface {
                 self.run_shape_op("setShapeParagraphAlign", &patch, session)
             }
             "home.bullets" | "home.numbering" => {
-                let kind = if id == "home.bullets" {
+                let pressed = if id == "home.bullets" {
                     "bullet"
                 } else {
                     "numbered"
@@ -593,6 +593,15 @@ impl PptxCommandSurface {
                 let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
                     message: format!("{id} needs a selected shape"),
                 })?;
+                // The buttons are toggles: one already showing its kind (own or inherited) turns the list off.
+                let kind = session
+                    .host
+                    .slide(selection.slide_index)
+                    .ok()
+                    .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
+                    .map_or(pressed, |el| {
+                        crate::edit::text::toggled_bullet_kind(el, pressed)
+                    });
                 let patch = json!({
                     "slideIndex": selection.slide_index,
                     "elementId": element_id,
@@ -1698,6 +1707,13 @@ pub fn pressed_commands(
     }
     if shape_strike_flags(session, slide, id).0 {
         on.push("home.strikethrough");
+    }
+    let kinds = crate::edit::text::paragraph_bullet_kinds(&el);
+    if !kinds.is_empty() && kinds.iter().all(|k| *k == "bullet") {
+        on.push("home.bullets");
+    }
+    if !kinds.is_empty() && kinds.iter().all(|k| *k == "numbered") {
+        on.push("home.numbering");
     }
     on
 }

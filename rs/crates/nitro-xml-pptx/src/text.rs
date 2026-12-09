@@ -344,6 +344,40 @@ pub(crate) fn paragraph_level(p: &Element) -> i32 {
     lvl.unwrap_or(0)
 }
 
+/// What a paragraph with no `a:buNone` / `a:bu*` of its own shows at each list level 0..=8 once the shape's
+/// `a:lstStyle`, the layout and master placeholder and the master `p:txStyles` apply: `none`, `bullet` or `numbered`.
+/// Uses [`resolve_paragraph_bullet_info`], the resolver the painter runs, on a bare paragraph of each level.
+pub(crate) fn inherited_level_bullet_kinds(
+    tx_body: Option<&Element>,
+    inherited_tx_body: Option<&Element>,
+    is_body_placeholder: bool,
+    effective_level_styles: Option<&LevelStylesMap>,
+    presentation_level_styles: Option<&LevelStylesMap>,
+) -> Vec<&'static str> {
+    (0..9)
+        .map(|level| {
+            let xml = format!(
+                r#"<a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:pPr lvl="{level}"/></a:p>"#
+            );
+            let Ok(doc) = nitro_xml_opc::xml::parse_xml_str(&xml) else {
+                return "none";
+            };
+            match resolve_paragraph_bullet_info(
+                &doc.root,
+                tx_body,
+                inherited_tx_body,
+                is_body_placeholder,
+                effective_level_styles,
+                presentation_level_styles,
+            ) {
+                Some(b) if !b.none && b.char.is_some() => "bullet",
+                Some(b) if !b.none && b.auto_num_type.is_some() => "numbered",
+                _ => "none",
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn resolve_paragraph_bullet_info(
     paragraph: &Element,
     tx_body: Option<&Element>,

@@ -31,7 +31,12 @@ const CONTENT = {
  * (the sheet carrying tabSelected), so a save can be told apart from the one the user left showing.
  */
 const workbook = (activeTab) => {
-	const view = (i) => (i === activeTab ? '<sheetViews><sheetView tabSelected="1" workbookViewId="0"/></sheetViews>' : '');
+	// Sheet "Two" was saved with its cursor on C3: switching to it must land there, not on A1.
+	const view = (i) => {
+		const tabSelected = i === activeTab ? ' tabSelected="1"' : '';
+		const cursor = i === 1 ? '<selection activeCell="C3" sqref="C3"/>' : '';
+		return tabSelected || cursor ? `<sheetViews><sheetView${tabSelected} workbookViewId="0">${cursor}</sheetView></sheetViews>` : '';
+	};
 	const text = (r, t) => `<c r="${r}" t="inlineStr"><is><t>${t}</t></is></c>`;
 	const one =
 		`${XML}<worksheet ${NS}>${view(0)}<sheetData>` +
@@ -158,6 +163,7 @@ const CHECKS = [
 			await clickTab(page, 'Two');
 			const seen = await step('bar follows the switch', pollUntil(page, observeBar, null, (s) => s.name !== null && s.bar === (CONTENT.Two[s.name] ?? ''), { timeout: TIMEOUT, label: 'bar of Two' }));
 			const sel = await inEl(page, 'xlsx', async (el) => (await el.shellAction('ui')).ui.selection);
+			if (seen.name !== 'C3' || seen.bar !== 'two-c3') return `Two was saved on C3 but the Name Box shows ${seen.name} and the bar "${seen.bar}"`;
 			if (seen.name !== sel) return `Name Box shows ${seen.name} but the selection is ${sel}`;
 			if (seen.bar !== (CONTENT.Two[sel] ?? '')) return `bar shows "${seen.bar}" for ${sel} of Two`;
 			await clickTab(page, 'One');

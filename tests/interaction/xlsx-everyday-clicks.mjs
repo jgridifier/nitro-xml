@@ -53,7 +53,9 @@ const open = async (page, base) => {
 	await page.locator('input[type=file]').setInputFiles({ name: 'clicks.xlsx', mimeType: 'application/octet-stream', buffer: workbook() });
 	await step('workbook opens', page.waitForFunction(() => {
 		const sr = document.querySelector('nitro-xlsx').shadowRoot;
-		return [...sr.querySelectorAll('[data-a=sheet]')].map((t) => t.textContent.trim()).join() === 'Data' && !!sr.querySelector('[data-testid="cell-D10"]');
+		return [...sr.querySelectorAll('[data-a=sheet]')].map((t) => t.textContent.trim()).join() === 'Data' && !!sr.querySelector('[data-testid="cell-D10"]')
+			// The "Opening…" skeleton covers the grid and takes every pointer event until the load is done.
+			&& !sr.querySelector('.sk[data-state="loading"]');
 	}, null, { timeout: TIMEOUT, polling: 'raf' }));
 };
 

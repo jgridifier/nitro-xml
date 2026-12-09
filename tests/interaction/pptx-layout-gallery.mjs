@@ -192,6 +192,27 @@ try {
 	await expanded(page, BTN('home.layout'), false, 'Enter picks');
 	await waitState(page, 'Enter applied the first layout', async () => slideLayouts(await savedPackage(page))[slide1], (f) => f === files[state.names[0]]);
 	check(JSON.stringify(await geometry()) === JSON.stringify(before), 'the galleries moved the ribbon or the canvas');
+
+	// The panel is opaque in every theme (once its entrance fade has ended), and the current tile has no outside checkmark.
+	for (const q of ['', '?theme=quiet', '?theme=office', '?theme=dark']) {
+		await page.goto(`${server.url}/pptx-full.html${q}`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+		await page.waitForFunction(() => {
+			const e = document.querySelector('nitro-pptx');
+			return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('[aria-roledescription=slide]');
+		}, null, { timeout: 60_000, polling: 'raf' });
+		await page.waitForFunction((s) => !document.querySelector(s)?.disabled, BTN('home.layout'), { timeout: TIMEOUT, polling: 'raf' });
+		await open(page, 'home.layout');
+		await page.waitForFunction((s) => document.querySelector(s).getAnimations().length === 0, GALLERY, { timeout: TIMEOUT, polling: 'raf' });
+		const look = await page.evaluate((s) => {
+			const p = document.querySelector(s);
+			const cur = p.querySelector('.lgi[data-current]');
+			return { bg: getComputedStyle(p).backgroundColor, mark: cur ? getComputedStyle(cur, '::before').content : 'no current tile' };
+		}, GALLERY);
+		const alpha = /^rgb\(/.test(look.bg) ? 1 : Number((/rgba\([^)]*,\s*([\d.]+)\)$/.exec(look.bg) || [])[1]);
+		const label = q || 'default theme';
+		check(alpha === 1, `the Layout gallery background is ${look.bg} in the ${label}; it must be fully opaque`);
+		check(look.mark === 'none', `the current layout tile draws a checkmark (${look.mark}) in the ${label}`);
+	}
 	await context.close();
 } finally {
 	await browser.close();

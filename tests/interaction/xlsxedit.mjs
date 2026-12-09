@@ -472,7 +472,7 @@ const CHECKS = [
 	},
 	{
 		id: 'xlsx.clipboard-cut-paste',
-		// Catches: Ctrl+X not removing the source, Ctrl+V / ribbon Paste doing nothing or pasting a block cell by cell (several undo steps), ribbon Cut/Paste missing.
+		// Catches: the source still there after Ctrl+X + Ctrl+V (cut-paste is a move), Ctrl+V / ribbon Paste doing nothing or pasting a block cell by cell (several undo steps), ribbon Cut/Paste missing.
 		fn: async (page) => {
 			const g = await settledGrid(page);
 			const drag = async (a, b) => {
@@ -502,20 +502,21 @@ const CHECKS = [
 			// Keyboard cut + paste moves the block.
 			await drag(a2, b3);
 			await page.keyboard.press('Control+x');
-			if (!(await until(page, async () => !(await text(page, a2)) && !(await text(page, b3))))) return `Ctrl+X left the source: ${await text(page, a2)}`;
+			// Excel: the cut cells stay where they are until the paste moves them.
 			await page.mouse.click(d10.x, d10.y);
 			await sleep(page, 200);
 			await page.keyboard.press('Control+v');
 			if (!(await until(page, async () => (await dest()).join() === src.join()))) return `cut+paste dest=${JSON.stringify(await dest())}, want ${JSON.stringify(src)}`;
+			if (!(await until(page, async () => !(await text(page, a2)) && !(await text(page, b3))))) return `Ctrl+X then Ctrl+V left the source: ${await text(page, a2)}`;
 			// Ribbon: Cut and Paste buttons.
 			await drag(d10, e11);
 			await ribbon(page, 'Cut').click();
-			if (!(await until(page, async () => !(await text(page, d10)) && !(await text(page, e11))))) return 'ribbon Cut left the source';
 			const f14 = at(g, 5, 13), g15 = at(g, 6, 14);
 			await page.mouse.click(f14.x, f14.y);
 			await sleep(page, 200);
 			await ribbon(page, 'Paste').click();
 			if (!(await until(page, async () => (await text(page, f14)) === src[0] && (await text(page, g15)) === src[3]))) return `ribbon Paste F14="${await text(page, f14)}" G15="${await text(page, g15)}"`;
+			if (!(await until(page, async () => !(await text(page, d10)) && !(await text(page, e11))))) return 'ribbon Cut + Paste left the source';
 			return null;
 		},
 	},

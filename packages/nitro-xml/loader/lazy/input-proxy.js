@@ -322,6 +322,7 @@ export function attach(el) {
   const rememberCopy = (r) => {
     if (r && r.c != null) lastCopy = r.c;
     lastCells = (r && r.cells) || null;
+    pendingCut = null; // a new copy ends a pending cut (cutCells marks its own after copying)
     return r;
   };
   const copyOut = async () => {
@@ -360,15 +361,48 @@ export function attach(el) {
     if (patch && el._ch) applyChromePatch(el._ch, patch);
     el._tick();
   };
-  /** Cut: copy the selection, then clear it in a single undo step (Ctrl+X, ribbon Cut, context menu). */
+  /** The cells a Cut marked (sheet, range and the clipboard text it put out), moved by the next Paste of that text. */
+  let pendingCut = null;
+  /** Paste of a cut: ONE engine move (undo step) that takes the cells, and every reference to them, to the target. */
+  const moveBlock = async (cut, toSheet, row, col) => {
+    const d = el.document;
+    if (!d || !d.applyEdit) return;
+    const colName = (c) => {
+      let s = "";
+      for (let n = c + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
+      return s;
+    };
+    const a1 = (r, c) => colName(c) + (r + 1);
+    const { rg } = cut;
+    // Pasting a cut onto itself does nothing (and is not an edit).
+    if (cut.sheet === toSheet && rg.r0 === row && rg.c0 === col) return void (pendingCut = null);
+    let last;
+    try {
+      last = await d.applyEdit(JSON.stringify({ command: "moveCells", sheet: cut.sheet, toSheet, range: `${a1(rg.r0, rg.c0)}:${a1(rg.r1, rg.c1)}`, row, col }));
+    } catch (e) {
+      // A refused move changed nothing: say why (the cut stays pending), in Excel's words for a PivotTable.
+      if (e && e.code === "pivot_cell_read_only") return void (await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e));
+      if (e && /^move_cells_/.test(e.code || "")) return void el._emitError(e);
+      throw e;
+    }
+    pendingCut = null;
+    lastCells = lastCells && { ...lastCells, cut: true }; // a second Paste writes the cells as they are
+    let patch = null;
+    try {
+      patch = last && JSON.parse(last);
+    } catch {
+      /* chrome payload is optional */
+    }
+    if (patch && el._ch) applyChromePatch(el._ch, patch);
+    el._tick();
+  };
+  /** Cut: copy the selection and mark it; the cells leave when the text is pasted (Ctrl+X, ribbon Cut, context menu). */
   const cutCells = () =>
     enqueue(async () => {
-      // Both requests go out before any later click is flushed, so the cleared cells are the ones cut.
+      // Both requests go out before any later click is flushed, so the cells marked are the ones cut.
       const [, { rg, sheet }] = await Promise.all([copyOut(), sel()]);
       if (!rg || (rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1) > 100000) return;
-      const rows = Array.from({ length: rg.r1 - rg.r0 + 1 }, () => Array(rg.c1 - rg.c0 + 1).fill(""));
-      await writeBlock(sheet, rg.r0, rg.c0, rows);
-      lastCells = lastCells && { ...lastCells, cut: true }; // a moved formula keeps its references
+      pendingCut = { sheet, rg, text: lastCopy };
     });
   // PowerPoint: with a shape selected (not text editing) the clipboard keys run the ribbon's
   // Copy / Cut / Paste commands on the shapes; while text is edited they act on the text.
@@ -435,6 +469,7 @@ export function attach(el) {
         // The clipboard still holds our own copy: paste its formulas (relative references shift
         // with the move) instead of the displayed text.
         if (lastCells && text === lastCopy) {
+          if (pendingCut && pendingCut.text === text) return void (await moveBlock(pendingCut, sheet, rg.r0, rg.c0));
           await writeBlock(sheet, rg.r0, rg.c0, lastCells.rows, lastCells.cut ? null : lastCells);
           return;
         }

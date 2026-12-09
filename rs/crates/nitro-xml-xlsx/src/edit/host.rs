@@ -34,6 +34,8 @@ pub struct AxisShiftRecord {
     /// Insert / Delete Cells (#728): only the cells whose position across the axis lies in this inclusive span move.
     /// `None` for a whole row or column.
     pub band: Option<(u32, u32)>,
+    /// A cut and paste (#1190): the block that moved and where it went. The fields above are then unused.
+    pub rect: Option<super::move_cells::MoveRect>,
 }
 
 /// A sheet's conditional-format model before and after one Insert / Delete Cells (#728). The model is not part of
@@ -950,6 +952,7 @@ impl XlsxHost {
                 "at": rec.at,
                 "count": rec.count,
                 "band": rec.band.map(|(a, b)| json!([a, b])),
+                "rect": rec.rect.map(|m| m.to_json()),
             })).collect::<Vec<_>>(),
         })
     }
@@ -1097,6 +1100,7 @@ impl XlsxHost {
                 "at": rec.at,
                 "count": rec.count,
                 "band": rec.band.map(|(a, b)| json!([a, b])),
+                "rect": rec.rect.map(|m| m.to_json()),
             })).collect::<Vec<_>>(),
         })
     }
@@ -1498,6 +1502,7 @@ fn parse_axis_shifts(v: &Value) -> Result<Vec<AxisShiftRecord>, String> {
                 at: req_u32(entry, "at")?,
                 count,
                 band: band_from_json(entry.get("band"))?,
+                rect: super::move_cells::MoveRect::from_json(req(entry, "rect")?)?,
             })
         })
         .collect()

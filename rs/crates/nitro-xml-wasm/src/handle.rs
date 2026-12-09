@@ -2122,6 +2122,11 @@ impl Handle {
                 .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
             xlsx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            // A move checks the tables, autofilter and the like of the source file, which are read once, on first need.
+            if crate::edit_spec::parse_edit_spec(spec).is_ok_and(|(c, _)| c == "moveCells") {
+                xlsx.load_carried(&self.bytes)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
+            }
             let effect = xlsx.apply_raw_edit(spec).map_err(|e| {
                 if let Some(message) = e.strip_prefix(crate::xlsx_edit::VALIDATION_BLOCKED) {
                     JsValue::from(OoxmlError::with_code("validation_blocked", message))
@@ -2217,6 +2222,7 @@ fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some((*code, e[at + code.len() + 2..].to_owned()))

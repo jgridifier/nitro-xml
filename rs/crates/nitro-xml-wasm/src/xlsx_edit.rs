@@ -953,6 +953,7 @@ impl XlsxState {
                     | "deleteColumns"
                     | "mergeCells"
                     | "unmerge"
+                    | "moveCells"
             )
         {
             self.sync_model_from_edit();

@@ -325,7 +325,7 @@ pub(crate) fn tag_at(s: &str, at: usize) -> Option<(&str, bool, usize)> {
 }
 
 /// Spans `(start, end)` of the text of every `f` element (`<c:f>…</c:f>`) in a chart part.
-fn formula_spans(xml: &str) -> Result<Vec<(usize, usize)>, EditError> {
+pub(crate) fn formula_spans(xml: &str) -> Result<Vec<(usize, usize)>, EditError> {
     let mut spans = Vec::new();
     let mut at = 0;
     while let Some(i) = xml[at..].find('<') {
@@ -1226,6 +1226,7 @@ mod tests {
         let shifts = [BandedShift {
             shift: rows(0, 1),
             band: None,
+            rect: None,
         }];
         assert!(shift_drawing_xml(&chunk(" editAs=\"sideways\""), &shifts).is_err());
         let moved = shift_drawing_xml(&chunk(""), &shifts).expect("absent editAs is twoCell");

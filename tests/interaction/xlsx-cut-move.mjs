@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: MIT
+/**
+ * xlsx cut and paste is a MOVE (#1190): real Ctrl+X then Ctrl+V on the issue's two scenarios.
+ * - A3 = 3, B3 = `A3*10`; cut A3:B3, paste at G5: H5 reads `=G5*10` and shows 30 (it showed 0).
+ * - B1 = `A1*10`; cut A1, paste at D9: B1 reads `=D9*10` and still shows 30.
+ * The moved cells leave their old place only when pasted, and the whole move is one undo step (Ctrl+Z restores every
+ * formula and value, Ctrl+Y moves again). Waits on state only: nothing here sleeps.
+ * Run: node tests/interaction/xlsx-cut-move.mjs  (needs scripts/build-wasm.sh output in packages/nitro-xml/pkg).
+ */
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { startServer } from './server.mjs';
+import { inEl, pollUntil } from './lib.mjs';
+import { zip } from './xlsx-rules-fixture.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const TIMEOUT = 15_000;
+
+const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
+const CT = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+
+/** One sheet, `Data`: A1 = 3, B1 = A1*10, A3 = 3, B3 = A3*10 (cached 30). */
+const workbook = () => {
+	const sheet =
+		`${XML}<worksheet ${NS}><sheetData>` +
+		'<row r="1"><c r="A1"><v>3</v></c><c r="B1"><f>A1*10</f><v>30</v></c></row>' +
+		'<row r="3"><c r="A3"><v>3</v></c><c r="B3"><f>A3*10</f><v>30</v></c></row>' +
+		'</sheetData></worksheet>';
+	return zip([
+		['[Content_Types].xml', `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${CT}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${CT}.styles+xml"/></Types>`],
+		['_rels/.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+		['xl/workbook.xml', `${XML}<workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>`],
+		['xl/_rels/workbook.xml.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
+		['xl/styles.xml', `${XML}<styleSheet ${NS}><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`],
+		['xl/worksheets/sheet1.xml', sheet],
+	]);
+};
+
+const step = (label, p) =>
+	p.catch((e) => {
+		throw new Error(`${label}: ${String(e.message || e).split('\n')[0]}`);
+	});
+
+const ready = (page) =>
+	page.waitForFunction(
+		() => {
+			const el = document.querySelector('nitro-xlsx');
+			return !!(el && el.shadowRoot && el.document && !el.document._eR && el.shadowRoot.querySelector('.xg-c'));
+		},
+		null,
+		{ timeout: 60_000, polling: 'raf' },
+	);
+
+/** The demo with this test's workbook loaded, an editor, with the host's `error` events recorded. */
+const open = async (page, base) => {
+	await page.goto(`${base}/xlsx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await ready(page);
+	await page.evaluate(() => {
+		window.__errors = [];
+		document.querySelector('nitro-xlsx').addEventListener('error', (e) => window.__errors.push({ code: e.detail && e.detail.code, message: e.detail && e.detail.message }));
+	});
+	await step('editor chrome is up', page.waitForFunction(() => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name'), null, { timeout: 60_000, polling: 'raf' }));
+	await page.locator('input[type=file]').setInputFiles({ name: 'cut.xlsx', mimeType: 'application/octet-stream', buffer: workbook() });
+	// Sync predicate (the old document is torn down while the new one opens): the new workbook's tab and cell are up.
+	await step('workbook opens', page.waitForFunction(() => {
+		const sr = document.querySelector('nitro-xlsx').shadowRoot;
+		const tabs = [...sr.querySelectorAll('[data-a=sheet]')].map((t) => t.textContent.trim());
+		const b3 = sr.querySelector('[data-testid="cell-B3"]');
+		return tabs.join() === 'Data' && !!b3 && b3.textContent.trim() === '30';
+	}, null, { timeout: TIMEOUT, polling: 'raf' }));
+};
+
+/** The text a cell shows ('' for an empty or not rendered cell). */
+const shown = (page, ref) =>
+	page.evaluate((r) => {
+		const c = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`);
+		return c ? c.textContent.trim() : '';
+	}, ref);
+const waitShown = (page, ref, want) => pollUntil(page, (r) => {
+	const c = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`);
+	return c ? c.textContent.trim() : '';
+}, ref, (t) => t === want, { timeout: TIMEOUT, label: `${ref} shows ${JSON.stringify(want)}` });
+const formulaBar = (page) => inEl(page, 'xlsx', (el, sr) => (sr.querySelector('.xfb-field') || {}).textContent?.trim() ?? '');
+const waitFormulaBar = (page, want) => pollUntil(page, () => {
+	const f = document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-field');
+	return f ? f.textContent.trim() : '';
+}, null, (t) => t === want, { timeout: TIMEOUT, label: `formula bar reads ${want}` });
+const errors = (page) => page.evaluate(() => window.__errors.slice());
+
+/** Where grid cell (col, row) is on screen, from the cells A1, B1 and A3, which this workbook always paints. */
+const grids = new WeakMap();
+const grid = async (page) => {
+	// Measured once, while all three cells are still painted (a cut empties one of them).
+	if (grids.has(page)) return grids.get(page);
+	for (const r of ['A1', 'B1', 'A3']) await page.getByTestId(`cell-${r}`).waitFor({ state: 'visible', timeout: TIMEOUT });
+	const [a1, b1, a3] = await Promise.all(['A1', 'B1', 'A3'].map((r) => page.getByTestId(`cell-${r}`).boundingBox()));
+	if (!a1 || !b1 || !a3) throw new Error('A1, B1 and A3 are not painted');
+	const w = b1.x - a1.x;
+	const h = (a3.y - a1.y) / 2;
+	const at = (col, row) => ({ x: a1.x + w * col + w / 2, y: a1.y + h * row + h / 2 });
+	grids.set(page, at);
+	return at;
+};
+
+/** Real Ctrl+X on `from` (a cell, or a range given by its two corner cells), then real Ctrl+V on `to` (zero-based col, row). */
+const cutPaste = async (page, from, to) => {
+	const at = await grid(page);
+	const [first, last] = from;
+	const p = at(...first);
+	await page.mouse.click(p.x, p.y);
+	if (last) {
+		const q = at(...last);
+		await page.keyboard.down('Shift');
+		await page.mouse.click(q.x, q.y);
+		await page.keyboard.up('Shift');
+	}
+	// The cut reaches the system clipboard a moment after the key; a paste before that would find nothing to paste.
+	await page.evaluate(() => navigator.clipboard.writeText(''));
+	await page.keyboard.press('Control+x');
+	await pollUntil(page, () => navigator.clipboard.readText(), null, (t) => t.length > 0, { timeout: TIMEOUT, label: 'Ctrl+X puts the cells on the clipboard' });
+	const t = at(...to);
+	await page.mouse.click(t.x, t.y);
+	await page.keyboard.press('Control+v');
+};
+
+export { open, grid, shown, waitShown, waitFormulaBar, formulaBar };
+
+const CHECKS = [
+	{
+		id: 'xlsx.cut-paste-block-moves-its-formulas',
+		// Catches: #1190, a cut A3:B3 pasted at G5 keeping `=A3*10` in H5 (reading the emptied A3: 0), the moved block
+		// still on the sheet after the paste, or the cells leaving at the cut instead of the paste.
+		fn: async (page) => {
+			await cutPaste(page, [[0, 2], [1, 2]], [6, 4]);
+			await step('H5 shows 30', waitShown(page, 'H5', '30'));
+			await step('G5 holds the 3', waitShown(page, 'G5', '3'));
+			await step('A3 left', waitShown(page, 'A3', ''));
+			await step('B3 left', waitShown(page, 'B3', ''));
+			const at = await grid(page);
+			const h5 = at(7, 4);
+			await page.mouse.click(h5.x, h5.y);
+			await step('H5 formula', waitFormulaBar(page, '=G5*10'));
+			const e = await errors(page);
+			return e.length ? `errors: ${JSON.stringify(e)}` : null;
+		},
+	},
+	{
+		id: 'xlsx.cut-paste-cell-moves-the-formulas-that-read-it',
+		// Catches: #1190, a formula outside the cut (B1 = A1*10) still reading A1 after A1 moved to D9 (dropping to 0),
+		// a move that takes more than one undo step, and an undo or redo that leaves a formula or value behind.
+		fn: async (page) => {
+			await cutPaste(page, [[0, 0]], [3, 8]);
+			await step('D9 holds the 3', waitShown(page, 'D9', '3'));
+			await step('B1 still shows 30', waitShown(page, 'B1', '30'));
+			await step('A1 left', waitShown(page, 'A1', ''));
+			const at = await grid(page);
+			const b1 = at(1, 0);
+			await page.mouse.click(b1.x, b1.y);
+			await step('B1 formula follows the move', waitFormulaBar(page, '=D9*10'));
+			// One undo step: the 3 is back in A1, D9 is empty again and B1 reads A1 again.
+			await page.keyboard.press('Control+z');
+			await step('undo puts A1 back', waitShown(page, 'A1', '3'));
+			await step('undo empties D9', waitShown(page, 'D9', ''));
+			// (The formula bar is not repainted by an undo; reselect the cell to read what it holds now.)
+			const reselect = async () => {
+				const away = at(5, 5);
+				await page.mouse.click(away.x, away.y);
+				await page.mouse.click(b1.x, b1.y);
+			};
+			await reselect();
+			await step('undo restores B1', waitFormulaBar(page, '=A1*10'));
+			if ((await shown(page, 'B1')) !== '30') return `after undo B1 shows ${await shown(page, 'B1')}`;
+			await page.keyboard.press('Control+y');
+			await step('redo moves again', waitShown(page, 'D9', '3'));
+			await reselect();
+			await step('redo rewrites B1', waitFormulaBar(page, '=D9*10'));
+			if ((await shown(page, 'B1')) !== '30') return `after redo B1 shows ${await shown(page, 'B1')}`;
+			const e = await errors(page);
+			return e.length ? `errors: ${JSON.stringify(e)}` : null;
+		},
+	},
+];
+
+export async function runXlsxCutMoveChecks(browserNames) {
+	const pw = await import(pathToFileURL(join(HERE, '../../parity/visual/node_modules/playwright/index.mjs')).href);
+	const server = await startServer();
+	const rows = [];
+	try {
+		for (const name of browserNames) {
+			const browser = await pw[name].launch();
+			try {
+				for (const c of CHECKS.filter((k) => !process.env.ONLY || k.id.includes(process.env.ONLY))) {
+					const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'], viewport: { width: 1280, height: 800 } });
+					const page = await context.newPage();
+					let msg;
+					try {
+						await open(page, server.url);
+						await grid(page);
+						msg = await c.fn(page, server);
+					} catch (e) {
+						msg = `error: ${String(e.message || e).split('\n')[0]}`;
+						const seen = await page.evaluate(async () => ({ errors: window.__errors, selection: (await document.querySelector('nitro-xlsx').shellAction('ui')).ui.selection, cells: ['A1', 'B1', 'A3', 'B3', 'D9', 'G5', 'H5'].map((r) => { const n = document.querySelector('nitro-xlsx').shadowRoot.querySelector(`[data-testid="cell-${r}"]`); return `${r}=${n ? n.textContent.trim() : '-'}`; }) })).catch(() => null);
+						msg += ` (page: ${JSON.stringify(seen)})`;
+					}
+					rows.push({ case: `${c.id}@${name}`, ok: !msg, detail: msg || '' });
+					await context.close();
+				}
+			} finally {
+				await browser.close();
+			}
+		}
+	} finally {
+		server.close();
+	}
+	const bad = rows.filter((r) => !r.ok);
+	const summary = `xlsx cut move: ${rows.length - bad.length}/${rows.length} ok` + bad.map((r) => `\n  FAIL ${r.case}: ${r.detail}`).join('');
+	return { ok: bad.length === 0, rows, summary };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+	const res = await runXlsxCutMoveChecks((process.env.SELECTION_BROWSERS || 'chromium').split(','));
+	console.log(res.summary);
+	process.exit(res.ok ? 0 : 1);
+}

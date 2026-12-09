@@ -148,7 +148,6 @@ pub fn paint<I: StringIntern>(ctx: &mut PaintContext<'_, I>, el: &DumpElement, p
                 }
             } else {
                 nitro_xml_render::chart::note_undrawn_data_labels(part, &parsed.chart_space);
-                nitro_xml_render::chart::note_undrawn_axis_options(part, &parsed.chart_space);
             }
         }
     } else {

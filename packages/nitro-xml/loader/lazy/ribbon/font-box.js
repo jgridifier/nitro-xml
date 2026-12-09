@@ -8,7 +8,8 @@ const COMMANDS = { font: "home.font-name", size: "home.font-size" };
 
 /**
  * @param {{ root: HTMLElement, act: (op: string, arg?: string) => Promise<unknown>, ch: () => Element | null,
- *   refocus: () => void, fail: (e: unknown) => void, sync: () => void }} o
+ *   refocus: () => void, fail: (e: unknown) => void, sync: () => void,
+ *   onApplied?: (box: string, value: string) => void }} o  `onApplied`: the engine took a value from the box or its list.
  */
 export function attachFontBoxes(o) {
   const inputs = () => [...o.root.querySelectorAll("input.fbi")];
@@ -28,6 +29,7 @@ export function attachFontBoxes(o) {
     Promise.resolve(o.act("cmd", `${COMMANDS[input.dataset.box]}=${raw}`)).then(
       () => {
         delete input.dataset.pending;
+        o.onApplied && o.onApplied(input.dataset.box, raw);
         o.sync();
       },
       (e) => {
@@ -68,6 +70,13 @@ export function attachFontBoxes(o) {
     /** Show the selection's values (not while the user is typing in the box). */
     sync() {
       for (const input of inputs()) if (!typing(input)) revert(input);
+    },
+    /** Put the selection's value back in a box (Escape in a list that is open over the box). */
+    revert,
+    /** Apply a value picked from a list as if it had been typed and entered. */
+    apply(input, value) {
+      input.value = value;
+      apply(input);
     },
     destroy: () => watcher.disconnect(),
   };

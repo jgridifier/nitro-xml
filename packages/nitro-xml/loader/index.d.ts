@@ -280,8 +280,18 @@ export type NitroPptxContent = {
   slides: {
     index: number;
     title: string | null;
-    /** Shapes with text, in reading order; `id` matches `getSelection().shapeId`. */
-    shapes: { id: string; name: string | null; type: string; title: boolean; text: string }[];
+    /**
+     * Every top-level shape in z-order (back to front), including pictures, tables and lines; `id`
+     * matches `getSelection().shapeId`. `frame` is the box in slide pixels; `text` is empty for a shape without text.
+     */
+    shapes: {
+      id: string;
+      name: string | null;
+      type: string;
+      frame: { x: number; y: number; width: number; height: number };
+      title: boolean;
+      text: string;
+    }[];
     notes: string | null;
   }[];
   truncated: boolean;

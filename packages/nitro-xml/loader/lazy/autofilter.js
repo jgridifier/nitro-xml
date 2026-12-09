@@ -111,6 +111,10 @@ export function hostAction(el, op, arg = "") {
   if (!d) return Promise.resolve({});
   if (!d._worker || typeof d._request !== "function") return Promise.resolve(d.shellAction(op, arg));
   d._events && d._events.flushNow && d._events.flushNow();
+  // The worker may process the events just flushed (a pointer release that finished a fill) and paint them inside this
+  // op; a mutation count that does not move lets the next tick short-circuit on the older painted grid (`wp.js`).
+  // `shellAction` bumps it for the same reason; this path posts the op itself.
+  d._nxMutGen = (d._nxMutGen | 0) + 1;
   return d
     ._request("sa", () => d._worker.postMessage({ type: "sa", op, arg: String(arg) }))
     .then((m) => JSON.parse(m.result || "{}"));

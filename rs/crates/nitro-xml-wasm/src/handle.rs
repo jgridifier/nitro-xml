@@ -919,6 +919,39 @@ impl Handle {
                 .map_err(|e| JsValue::from(OoxmlError::with_code("layout_preview_failed", e)))?;
             return Ok(serde_json::json!({ "deck": deck }).to_string());
         }
+        // The Shapes gallery: PowerPoint's categories, each preset the renderer draws with its name and an icon drawn from
+        // its own geometry. Built once per process, so a second read is a copy.
+        if op == "pptx-shape-gallery" {
+            if self.pptx.is_none() {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "the shapes gallery is for presentations",
+                )));
+            }
+            return Ok(nitro_xml_pptx::edit::shape_gallery::gallery_json().to_owned());
+        }
+        // The Font box's deck faces: the theme's Headings and Body faces and every face the slides name.
+        if op == "pptx-fonts" {
+            let Some(p) = self.pptx.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "the font list is for presentations",
+                )));
+            };
+            let Some(edit) = p.edit.as_ref() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "read_only",
+                    "the font list needs an editable presentation",
+                )));
+            };
+            let (major, minor) = p.pres.theme_latin_faces();
+            return Ok(nitro_xml_pptx::edit::font_catalog::font_catalog_json(
+                major,
+                minor,
+                &edit.session.host,
+            )
+            .to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});
@@ -1337,6 +1370,9 @@ impl Handle {
             return r;
         }
         if let Some(r) = self.go_to_special_op(op, arg) {
+            return r;
+        }
+        if let Some(r) = self.fill_op(op, arg) {
             return r;
         }
         if op == "cmd" {
@@ -2258,9 +2294,10 @@ impl Handle {
 
 /// An xlsx edit error for the loader: a chart or Format Painter refusal (`chart_no_numeric_series: ...`, possibly
 /// wrapped in the history's `rolled back ...: `) carries its own code, anything else is `edit_failed`.
-fn xlsx_edit_error(e: String) -> JsValue {
+pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
     let refusal = nitro_xml_xlsx::edit::chart::CHART_REFUSAL_CODES
         .iter()
+        .chain(nitro_xml_xlsx::edit::fill::FILL_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
@@ -4327,6 +4364,27 @@ mod tests {
     }
 
     #[test]
+    fn catches_font_list_read_that_names_no_theme_face() {
+        // Catches: the Font box's "Theme Fonts" entries coming up empty because the theme's Headings and Body faces were
+        // not read from the presentation's theme.
+        let mut h = Handle::new(include_bytes!("../../../../demo/samples/deck.pptx").to_vec());
+        h.open_document("deck.pptx").expect("open");
+        h.set_read_only(false);
+        let v: serde_json::Value =
+            serde_json::from_str(&h.shell_action("pptx-fonts", "").expect("fonts")).expect("json");
+        assert!(v["major"].as_str().is_some_and(|f| !f.is_empty()), "{v}");
+        assert!(v["minor"].as_str().is_some_and(|f| !f.is_empty()), "{v}");
+        assert!(v["used"].is_array(), "{v}");
+        let g: serde_json::Value =
+            serde_json::from_str(&h.shell_action("pptx-shape-gallery", "").expect("gallery"))
+                .expect("json");
+        assert_eq!(
+            g["categories"][0]["shapes"][1]["name"],
+            "Rectangle: Rounded Corners"
+        );
+    }
+
+    #[test]
     fn catches_host_selection_shape_name_missing() {
         // Catches: getSelection() pptx shapeId/shapeName left null for a selected shape (#561).
         let mut h = Handle::new(include_bytes!("../../../../demo/samples/deck.pptx").to_vec());
@@ -4494,6 +4552,81 @@ mod tests {
         let id = shapes[0]["id"].as_str().expect("id");
         let sel = host_json(&mut h, "host-selection", id);
         assert_eq!(sel["shapeId"], id);
+    }
+
+    #[test]
+    fn catches_host_content_pptx_omitting_textless_shapes_added_in_the_session() {
+        // Catches: pptx getContent() listing only shapes with text, so an inserted picture (and table) is missing, or undo/redo/delete leaving the list out of step (#1220).
+        let mut h = Handle::new(
+            include_bytes!("../../../../fixtures/generated/pptx/slides_10.pptx").to_vec(),
+        );
+        h.open_document("slides.pptx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        let shapes = |h: &mut Handle| -> Vec<serde_json::Value> {
+            host_json(h, "host-content", "")["slides"][0]["shapes"]
+                .as_array()
+                .expect("shapes")
+                .clone()
+        };
+        let pictures = |s: &[serde_json::Value]| -> Vec<serde_json::Value> {
+            s.iter()
+                .filter(|v| v["type"] == "picture")
+                .cloned()
+                .collect()
+        };
+        let before = shapes(&mut h);
+        let png = nitro_xml_pptx::edit::picture::encode_base64(
+            nitro_xml_pptx::edit::picture::INSERTED_PNG,
+        );
+        h.apply_edit(&format!(
+            r#"{{"command":"insert.picture","data":"{png}","x":300,"y":200}}"#
+        ))
+        .expect("picture");
+        let after = shapes(&mut h);
+        assert_eq!(after.len(), before.len() + 1, "inserted picture not listed");
+        let last = after.last().expect("last");
+        // The new shape is on top, and its id is one getSelection() resolves.
+        let id = last["id"].as_str().expect("id").to_owned();
+        assert!(id.contains("-pic-"), "{id}");
+        assert_eq!(host_json(&mut h, "host-selection", &id)["shapeId"], id);
+        assert_eq!(last["type"], "picture");
+        assert_eq!(last["text"], "");
+        assert!(last["name"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("Picture")));
+        let (w, hh) = (
+            last["frame"]["width"].as_f64().expect("w"),
+            last["frame"]["height"].as_f64().expect("h"),
+        );
+        assert!(w > 0.0 && hh > 0.0, "picture frame is empty: {last}");
+        assert!((last["frame"]["x"].as_f64().expect("x") + w / 2.0 - 300.0).abs() < 1.0);
+
+        // Duplicate lists the copy; delete removes the selected copy again.
+        h.shell_action("cmd", "home.duplicate").expect("duplicate");
+        assert_eq!(pictures(&shapes(&mut h)).len(), pictures(&after).len() + 1);
+        h.shell_action("cmd", "home.delete").expect("delete");
+        assert_eq!(shapes(&mut h), after, "delete left the copy listed");
+
+        // Other session-added shapes are listed too.
+        for cmd in ["insert.shape", "insert.text-box", "insert.table"] {
+            let n = shapes(&mut h).len();
+            h.shell_action("cmd", cmd).expect(cmd);
+            assert_eq!(shapes(&mut h).len(), n + 1, "{cmd} not listed");
+        }
+        // Undo the three inserts.
+        for _ in 0..3 {
+            h.shell_action("cmd", "edit.undo").expect("undo");
+        }
+        assert_eq!(shapes(&mut h), after);
+        // Undo the delete, the duplicate and the insert.
+        for _ in 0..3 {
+            h.shell_action("cmd", "edit.undo").expect("undo");
+        }
+        assert_eq!(shapes(&mut h), before, "undo left the picture listed");
+        // Redo the insert only: the picture is back, the duplicate is not.
+        h.shell_action("cmd", "edit.redo").expect("redo");
+        assert_eq!(shapes(&mut h), after, "redo did not bring the picture back");
     }
 
     #[test]

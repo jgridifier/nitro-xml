@@ -69,14 +69,14 @@ pub fn find_in_text(text: &str, q: &TextQuery) -> Vec<(usize, usize)> {
     out
 }
 
+/// The text Find searches: the caret's flat text. The shape's stored `text` also spells out the list markers the
+/// list style draws ("• " before each line), which the caret never counts, so a match found in it would be selected
+/// one or two code points off; the segments hold what is painted as typed text (a list marker takes none).
 fn flat_text(el: &EditableElement) -> String {
-    if el.text_segments.iter().any(|s| s.field.is_some()) {
+    if !el.text_segments.is_empty() {
         return flat_text_of(&el.text_segments);
     }
-    match el.text.as_deref() {
-        Some(t) => t.to_owned(),
-        None => el.text_segments.iter().map(|s| s.text.as_str()).collect(),
-    }
+    el.text.clone().unwrap_or_default()
 }
 
 /// Every match in the deck, in document order (slide, shape, offset).
@@ -260,5 +260,30 @@ mod tests {
         assert!(splice_segments(&mut s, 1, 3, "X"));
         let got: Vec<(&str, bool)> = s.iter().map(|x| (x.text.as_str(), x.bold)).collect();
         assert_eq!(got, [("aX", true), ("d", false)]);
+    }
+
+    #[test]
+    fn find_offsets_ignore_the_list_markers_the_stored_text_spells_out() {
+        // Catches: Find searching the shape's stored text, which spells out the drawn list markers ("• "), so the
+        // match range it selects is one or two code points to the right of the word.
+        let seg = |t: &str, marker: bool| TextSegmentSnap {
+            text: t.into(),
+            is_list_marker: marker,
+            ..TextSegmentSnap::default()
+        };
+        let mut el = EditableElement::blank("b", "shape");
+        el.text = Some("• one\n• two".into());
+        el.text_segments = vec![
+            seg("• ", true),
+            seg("one", false),
+            seg("\n", false),
+            seg("• ", true),
+            seg("two", false),
+        ];
+        assert_eq!(flat_text(&el), "one\ntwo");
+        assert_eq!(
+            find_in_text(&flat_text(&el), &q("two", true, true)),
+            [(4, 7)]
+        );
     }
 }

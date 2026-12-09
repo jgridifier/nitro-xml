@@ -50,6 +50,9 @@ async function edit() {
   status.value = "editing";
   if (format.value === "xlsx") {
     await v.applyEdit({ command: "setCellInput", sheet: 0, row: 0, col: 0, text: "NxVue" });
+  } else if (format.value === "pptx") {
+    // Keys with nothing selected are ignored (editorKey reports handled:false), so edit the title explicitly.
+    await v.applyEdit({ command: "setShapeText", slideIndex: 0, elementIndex: 0, text: "NxVue" });
   } else {
     v.element.focus();
     for (const key of ["N", "x"]) {

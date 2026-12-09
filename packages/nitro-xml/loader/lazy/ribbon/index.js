@@ -251,7 +251,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
 
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
   const fontBoxes =
-    o.format === "pptx" && edit && full
+    (o.format === "pptx" || o.format === "xlsx") && edit && full
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   const pickers =
@@ -421,6 +421,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       else if (it.v) on = it.v === view;
       else if (it.fit) on = !!pz && pz.isFit();
       b.disabled = dis;
+      // The Number format box names the active cell's format category (Excel's box); it keeps its own name until the engine reports one.
+      if (it.nf) {
+        const face = b.querySelector("span");
+        const shown = ch()?.querySelector(".nx-cs")?.dataset.nf || it.l;
+        if (face && face.textContent !== shown) face.textContent = shown;
+      }
       if (it.p) b.setAttribute("aria-pressed", String(on));
       if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
@@ -628,11 +634,13 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dropdown(false);
       if (m && m.pl) return void place(m.pl);
       dropdown(false, true);
+      // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
+      if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
       if (m && m.cf) {
         const presets = CF_PRESETS.filter((x) => !x.cf && !/^home\.cf-(clear|manage)/.test(x.c)).map((x) => [x.c, x.l]);
         return void openCfDialog(root, m.cf, presets, (id) => act("cmd", id), opener);
       }
-      return void (m && (act("cmd", m.c), back(e)));
+      return void (m && (act("cmd", m.c).catch(fail), back(e)));
     }
     if (t.dataset.k) {
       const it = byKey.get(t.dataset.k);
@@ -651,13 +659,15 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.v) return setView(it.v);
       if (it.pl) return void (group(null), place(it.pl));
       if (it.c === "home.format-painter" && painter) return void (group(null), painter.press(e.detail), back(e));
-      if (it.c) return void (group(null), act("cmd", it.c), back(e));
+      if (it.c) return void (group(null), act("cmd", it.c).catch(fail), back(e));
       return void (group(null), act(it.x && t.getAttribute("aria-pressed") === "true" ? it.x : it.o, it.a), back(e));
     }
     if (t.closest(".pane, .sheets")) {
       act("sheet", t.dataset.g);
       // Rail buttons take focus on click (pointerdown is cancelled to keep the editor focused), so arrows work next.
       if (view !== "sorter" && t.closest(".pane")) t.focus({ preventScroll: true });
+      // A sheet tab press leaves focus on <body> like any ribbon button: give it back so Ctrl+S, typing and arrows reach the sheet.
+      else if (t.closest(".sheets")) back(e);
       return;
     }
     if (t.dataset.sc) {

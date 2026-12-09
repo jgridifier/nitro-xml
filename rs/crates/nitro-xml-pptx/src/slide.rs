@@ -186,6 +186,10 @@ pub struct DumpElement {
     /// Authored runs, bullets and autofit for the edit host (not in the issue-24 dump).
     #[serde(skip)]
     pub editor_text: Option<crate::edit::text::EditorText>,
+    /// The list marker (`none` / `bullet` / `numbered`) a paragraph without its own gets at each level 0..=8, from the
+    /// list style chain. For the edit host's Bullets / Numbering buttons (not in the dump).
+    #[serde(skip)]
+    pub inherited_level_bullets: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chart_r_id: Option<String>,
     /// Chart part XML. Not part of the issue-24 dump.
@@ -2107,6 +2111,7 @@ fn build_dump(
         text_stroke_color: extras.text_stroke_color,
         text_body_layout: extras.text_body_layout,
         text_paint_paragraphs: extras.text_paint_paragraphs,
+        inherited_level_bullets: extras.inherited_level_bullets,
         presentation_kinsoku: extras.presentation_kinsoku,
         compat_line_spacing: extras.compat_line_spacing,
         auto_fit_mode: extras.auto_fit_mode,
@@ -2470,6 +2475,7 @@ struct PaintExtras {
     text_stroke_color: Option<String>,
     text_body_layout: Option<crate::text_layout::TextBodyLayout>,
     text_paint_paragraphs: Option<Vec<crate::text_layout::TextPaintParagraph>>,
+    inherited_level_bullets: Vec<&'static str>,
     presentation_kinsoku: bool,
     compat_line_spacing: bool,
     auto_fit_mode: Option<crate::text_layout::TextAutoFitMode>,
@@ -2934,6 +2940,13 @@ fn shape_paint_extras(
             }
         }
         extras.text_paint_paragraphs = Some(paragraphs);
+        extras.inherited_level_bullets = crate::text::inherited_level_bullet_kinds(
+            own_tx,
+            inherited_tx,
+            is_body_ph,
+            effective_levels.as_ref(),
+            ctx.presentation_level_styles,
+        );
         extras.presentation_kinsoku =
             presentation_default_ea_line_break(ctx.presentation_level_styles);
         extras.compat_line_spacing = compat_line_spacing;

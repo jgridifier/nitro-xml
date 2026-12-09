@@ -251,7 +251,7 @@ fn read_autofit(tx: &Element) -> (Option<bool>, Option<String>) {
     (None, None)
 }
 
-fn bullet_from_ppr(p_pr: Option<&Element>) -> Option<BulletInfoSnap> {
+pub(crate) fn bullet_from_ppr(p_pr: Option<&Element>) -> Option<BulletInfoSnap> {
     let p_pr = p_pr?;
     let parsed = parse_level_bullet_from_ppr(p_pr);
     if parsed.bullet_none {
@@ -415,6 +415,41 @@ fn paragraph_bullet_kind(paragraph: &[TextSegmentSnap]) -> &'static str {
     "none"
 }
 
+/// What each paragraph of `el` shows as its list marker: the paragraph's own bullet when it has one, else the marker
+/// the list style or master gives its current level (looked up now, so added, deleted and pasted paragraphs count), else
+/// none.
+pub fn paragraph_bullet_kinds(el: &EditableElement) -> Vec<&'static str> {
+    split_paragraphs(&el.text_segments)
+        .iter()
+        .map(|p| {
+            if p.segments.first().is_some_and(|s| s.bullet_info.is_some()) {
+                return paragraph_bullet_kind(&p.segments);
+            }
+            let level = p
+                .segments
+                .iter()
+                .find(|s| !s.is_list_marker)
+                .map_or(0, |s| usize::from(s.level.unwrap_or(0)));
+            match el.level_bullets.get(level).map(String::as_str) {
+                Some("bullet") => "bullet",
+                Some("numbered") => "numbered",
+                _ => "none",
+            }
+        })
+        .collect()
+}
+
+/// The kind the Bullets (`bullet`) or Numbering (`numbered`) button sets: the button is a toggle, so when every
+/// paragraph already shows that kind (its own or inherited) it turns the list off.
+pub fn toggled_bullet_kind(el: &EditableElement, pressed: &'static str) -> &'static str {
+    let kinds = paragraph_bullet_kinds(el);
+    if !kinds.is_empty() && kinds.iter().all(|k| *k == pressed) {
+        "none"
+    } else {
+        pressed
+    }
+}
+
 fn toggle_paragraph(
     paragraph: &[TextSegmentSnap],
     kind: &str,
@@ -472,6 +507,9 @@ fn toggle_paragraph(
         color: marker_style.color,
         align,
         bullet_info: Some(info),
+        // The paragraph's level is read off its first segment, which is now the marker.
+        level: body.level,
+        is_list_marker: true,
         ..TextSegmentSnap::default()
     };
     let mut out = vec![marker, body];
@@ -961,7 +999,7 @@ fn is_para_separator(seg: &TextSegmentSnap) -> bool {
 }
 
 /// Where each paragraph's segments start and end (`start..end`, the separator excluded), in paragraph order.
-fn paragraph_ranges(segs: &[TextSegmentSnap]) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn paragraph_ranges(segs: &[TextSegmentSnap]) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut start = 0;
     for (i, seg) in segs.iter().enumerate() {

@@ -1288,6 +1288,60 @@ fn xml_escape(text: &str) -> String {
 /// Rewrites the cell references in the formula elements of a carried CF / DV chunk (`formula`, `formula1`,
 /// `formula2` and the x14 `xm:f`) on `sheet` for band shifts, leaving every other byte as it was.
 pub(crate) fn rewrite_carried_formulas(xml: &str, sheet: &str, shifts: &[FormulaShift]) -> String {
+    map_carried_formulas(xml, &|formula| shift_formula_all(formula, sheet, shifts))
+}
+
+/// The recorded shift as the save applies it to the `sqref`s of its sheet.
+pub(crate) fn banded_of(rec: &super::host::AxisShiftRecord) -> BandedShift {
+    BandedShift {
+        shift: AxisShift {
+            axis: if rec.row { Axis::Row } else { Axis::Col },
+            at: rec.at,
+            count: rec.count,
+        },
+        band: rec.band,
+        rect: rec.rect,
+    }
+}
+
+/// The recorded shift as it applies to formulas (`None` for a whole row or column shift, which the carried
+/// formulas do not follow).
+pub(crate) fn formula_shift_of(
+    host: &XlsxHost,
+    rec: &super::host::AxisShiftRecord,
+) -> Result<Option<FormulaShift>, String> {
+    let shifted = host
+        .sheets
+        .get(rec.sheet as usize)
+        .ok_or_else(|| format!("cell shift recorded for missing sheet {}", rec.sheet))?;
+    if let Some(rect) = rec.rect {
+        let landed = host
+            .sheets
+            .get(rect.to as usize)
+            .ok_or_else(|| format!("move recorded for missing sheet {}", rect.to))?;
+        return Ok(Some(FormulaShift::Move(super::move_cells::MoveSpec {
+            sheet: shifted.name.clone(),
+            to_sheet: landed.name.clone(),
+            rect,
+        })));
+    }
+    let Some((b0, b1)) = rec.band else {
+        return Ok(None);
+    };
+    Ok(Some(FormulaShift::Band(
+        ShiftSpec {
+            sheet: shifted.name.clone(),
+            axis: if rec.row { Axis::Row } else { Axis::Col },
+            at: rec.at as i32,
+            count: rec.count,
+        },
+        (b0 as i32, b1 as i32),
+    )))
+}
+
+/// `xml` with the text of each formula element (`formula`, `formula1`, `formula2`, `xm:f`) replaced by `map` of it,
+/// every other byte as it was.
+pub(crate) fn map_carried_formulas(xml: &str, map: &dyn Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
     while let Some(lt) = rest.find('<') {
@@ -1304,7 +1358,7 @@ pub(crate) fn rewrite_carried_formulas(xml: &str, sheet: &str, shifts: &[Formula
         if is_formula && !tag.ends_with("/>") {
             if let Some(end) = rest[gt + 1..].find(&close) {
                 let body = &rest[gt + 1..gt + 1 + end];
-                let next = shift_formula_all(&xml_unescape(body), sheet, shifts);
+                let next = map(&xml_unescape(body));
                 out.push_str(tag);
                 if next == xml_unescape(body) {
                     out.push_str(body);

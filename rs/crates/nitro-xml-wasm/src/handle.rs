@@ -354,23 +354,10 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 let _ = xlsx.ensure_edit(&self.bytes);
                 // The colour menus' theme grid: lt1, dk1, lt2, dk2, accent1..6 (SpreadsheetML theme indexes 0..=9).
-                let colors: Vec<String> = xlsx
-                    .workbook
-                    .theme
-                    .colors
-                    .iter()
-                    .take(10)
-                    .map(|c| c.trim_start_matches('#').to_ascii_uppercase())
-                    .collect();
-                let valid = colors.len() == 10
-                    && colors
-                        .iter()
-                        .all(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()));
-                self.editor.picker_theme = if valid {
-                    colors.join(",")
-                } else {
-                    String::new()
-                };
+                self.editor.picker_theme =
+                    crate::xlsx_edit::picker_theme_colors(&xlsx.workbook.theme.colors)
+                        .map(|c| c.join(","))
+                        .unwrap_or_default();
             } else if let Some(pptx) = self.pptx.as_mut() {
                 let _ = pptx.ensure_edit(&self.bytes);
             } else if let Some(docx) = self.docx.as_mut() {
@@ -1570,6 +1557,21 @@ impl Handle {
                 xlsx.set_active_sheet(&self.bytes, idx as usize)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("bad_sheet", e)))?;
                 self.shell.nav_index = idx;
+                // The Name Box and the host read the shell's selection: it is the new sheet's, not the one left behind.
+                // An editor opens a sheet nobody has selected on A1, which is where the formula bar already reads.
+                let selection = match xlsx.selection_ref_now() {
+                    Some(sel) => Some(sel),
+                    None if !self.editor.read_only() => Some(
+                        xlsx.apply_selection_ref("A1")
+                            .map_err(|e| JsValue::from(OoxmlError::with_code("bad_sheet", e)))?,
+                    ),
+                    None => None,
+                };
+                if let Some(sel) = selection {
+                    self.shell.selection_ref = sel;
+                    self.shell.touch_ui();
+                    result.reopen_paint = true;
+                }
             }
             if let Some(pptx) = self.pptx.as_mut() {
                 pptx.set_active_slide(idx as usize)
@@ -2274,6 +2276,17 @@ fn xlsx_edit_error(e: String) -> JsValue {
     }
 }
 
+/// The refusal codes of the Font boxes and of Fill, with the message after the code.
+const FONT_FILL_REFUSAL_CODES: &[&str] =
+    &["font_size_invalid", "font_name_invalid", "fill_nothing"];
+
+fn xlsx_refusal_code(e: &str) -> Option<(&'static str, String)> {
+    FONT_FILL_REFUSAL_CODES.iter().find_map(|code| {
+        let at = e.find(&format!("{code}: "))?;
+        Some((*code, e[at + code.len() + 2..].to_owned()))
+    })
+}
+
 /// A Format Painter refusal (`painter_merge_overlap: ...`, possibly wrapped by the history's `rolled back ...: `)
 /// as `(code, message)`. A refusal is an answer, not a failure: it travels in the command's result (`pe`) so it
 /// cannot reject whatever else the worker has in flight and take the whole viewer down.
@@ -2447,6 +2460,16 @@ impl Handle {
             let on = xlsx.pressed_commands().into_iter().map(String::from);
             if self.editor.commands.set_checked(on) {
                 self.shell.touch_chrome_rest();
+            }
+            if let Some(name) = xlsx.number_format_name() {
+                if self.editor.set_number_format(name) {
+                    self.shell.touch_chrome_rest();
+                }
+            }
+            if let Some((face, size)) = xlsx.cell_font_text() {
+                if self.editor.set_cell_font(face, size) {
+                    self.shell.touch_chrome_rest();
+                }
             }
         }
     }
@@ -3583,8 +3606,34 @@ impl Handle {
                         )));
                     }
                     // A Fill / Font Color choice the engine cannot read: the More Colors dialog shows the reason.
-                    Err(e) if nitro_xml_xlsx::editor::color_pick::split_color_id(id).is_some() => {
+                    Err(e)
+                        if nitro_xml_xlsx::editor::color_pick::split_color_id(id).is_some()
+                            || nitro_xml_xlsx::editor::color_pick::split_border_color_id(id)
+                                .is_some() =>
+                    {
                         return Err(JsValue::from(OoxmlError::with_code("color_failed", e)));
+                    }
+                    // A typed size or name the Font boxes refuse, and Fill with nothing to copy: the code reaches the host.
+                    Err(e)
+                        if nitro_xml_xlsx::editor::font_pick::split_font_id(id).is_some()
+                            || matches!(
+                                id,
+                                "home.fill-down"
+                                    | "home.fill-up"
+                                    | "home.fill-right"
+                                    | "home.fill-left"
+                            ) =>
+                    {
+                        match xlsx_refusal_code(&e) {
+                            Some((code, message)) => {
+                                return Err(JsValue::from(OoxmlError::with_code(code, message)))
+                            }
+                            // Over a PivotTable: Excel's refusal, shown by the loader; anything else is an error.
+                            None => match pivot_refusal(&e) {
+                                Some(r) => refusal = Some(r),
+                                None => return Err(xlsx_edit_error(e)),
+                            },
+                        }
                     }
                     // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
                     Err(e) => refusal = pivot_refusal(&e.to_string()),

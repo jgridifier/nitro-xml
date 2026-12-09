@@ -140,6 +140,15 @@ export const PPTX_SPEC = { kinds: KIND, last: DEFAULT_LAST, grid: themeGrid, swa
 export function attachColorPickers(o) {
   const { kinds: KIND, last: start, grid: gridOf, swatch } = o.spec || PPTX_SPEC;
   const last = { ...start };
+  // Recent Colors live for the life of this ribbon (one per element): never written anywhere, so nothing can fail to save.
+  const RECENT_MAX = 10;
+  const recent = [];
+  const remember = (hex) => {
+    const at = recent.indexOf(hex);
+    if (at >= 0) recent.splice(at, 1);
+    recent.unshift(hex);
+    recent.length = Math.min(recent.length, RECENT_MAX);
+  };
   const pop = document.createElement("div");
   // `dm` gives it the dropdown look and keeps keys and presses in it away from the document; `cpm` is this menu.
   pop.className = "dm cpm";
@@ -178,12 +187,25 @@ export function attachColorPickers(o) {
     `<button type="button" role="menuitem" class="sw" tabindex="-1" data-v="${esc(c.value)}" data-testid="${esc(tid || "color-swatch-" + c.value.replace(/[^A-Za-z0-9]+/g, "-"))}" aria-label="${esc(c.name)}" title="${esc(c.name)}" style="--c:#${c.hex}"></button>`;
   const item = (label, tid, extra = "") => `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="${tid}" ${extra}><span>${esc(label)}</span></button>`;
   function render(k, it) {
+    // A line-style list (Excel's Borders > Line Style): previews of the lines, no palette.
+    if (KIND[k].lines) {
+      pop.innerHTML = KIND[k].lines
+        .map(([v, label, w, dash, dbl]) => {
+          const path = dbl ? `<path d="M1 2.5h38M1 5.5h38" stroke="currentColor" stroke-width="1" fill="none"/>` : `<path d="M1 4h38" stroke="currentColor" stroke-width="${w}" fill="none"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`;
+          return `<button type="button" role="menuitem" class="it" tabindex="-1" data-testid="line-style-${esc(v)}" data-c="${esc(KIND[k].cmd)}=${esc(v)}"><svg class="cpm-ln" viewBox="0 0 40 8" aria-hidden="true">${path}</svg><span>${esc(label)}</span></button>`;
+        })
+        .join("");
+      pop.setAttribute("aria-label", KIND[k].label);
+      return;
+    }
     const base = theme();
     const grid = base ? gridOf(base) : null;
     const std = STANDARD.map(([hex, name]) => ({ value: hex, hex, name }));
     let h = "";
     if (grid) h += `<div class="cpm-h">Theme Colors</div><div class="cpm-g" role="group" aria-label="Theme Colors">${grid.map((r, i) => `<div class="cpm-r" data-row="t${i}">${r.map((c) => sw(c)).join("")}</div>`).join("")}</div>`;
     h += `<div class="cpm-h">Standard Colors</div><div class="cpm-g" role="group" aria-label="Standard Colors"><div class="cpm-r" data-row="s">${std.map((c) => sw(c)).join("")}</div></div>`;
+    // Excel's Recent Colors: the custom colours picked in More Colors, newest first, shared by every picker.
+    if (recent.length) h += `<div class="cpm-h">Recent Colors</div><div class="cpm-g" role="group" aria-label="Recent Colors"><div class="cpm-r" data-row="r">${recent.map((hex) => sw({ value: hex, hex, name: "#" + hex }, "color-recent-" + hex)).join("")}</div></div>`;
     const none = KIND[k].none;
     if (none) h += item(none[0], none[1], `data-v="${none[2] || "none"}"`);
     h += item("More Colors…", "color-more", 'data-more="1"');
@@ -278,6 +300,7 @@ export function attachColorPickers(o) {
       run(KIND[k].cmd, text).then(
         () => {
           last[k] = text.replace(/^#/, "").toUpperCase();
+          remember(last[k]);
           paint();
           done();
         },

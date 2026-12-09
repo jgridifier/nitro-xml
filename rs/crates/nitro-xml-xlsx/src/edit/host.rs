@@ -552,6 +552,13 @@ impl XlsxHost {
     pub fn cf_apply(&mut self, index: u32, op: CfOp) -> Result<(), String> {
         let sheet = self.sheet(index)?;
         let id = sheet.sheet_id;
+        if sheet
+            .conditional_formats
+            .iter()
+            .any(|b| b.uid >= super::move_cells_cfdv::IMPORTED_UID_BASE)
+        {
+            return Err("This sheet has conditional formats moved from another sheet in this session, and they cannot be edited yet. Save and reopen the file first.".into());
+        }
         let base = match self.cf_base.get(&id) {
             Some(base) => base.clone(),
             None => sheet.conditional_formats.clone(),

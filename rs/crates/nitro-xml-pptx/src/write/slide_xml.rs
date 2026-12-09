@@ -452,13 +452,33 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
         }
     }
     if !el.text_painted {
-        apply_run_styles(shape, el, &segments_before);
+        // A format on part of a run split it in two (the text is the same, the runs are not): the paragraph is
+        // rebuilt from its segments, each new run starting from the `a:rPr` of the run it was cut from, and the
+        // style the model gives it is then written on top.
+        if !text_changed && run_count(&segments_before) != run_count(&el.text_segments) {
+            write_text(shape, el)?;
+            let rebuilt = node_segments(shape);
+            // A list marker is a segment of the model but never a run of the file.
+            let wanted = el
+                .text_segments
+                .iter()
+                .filter(|s| !s.is_list_marker)
+                .count();
+            if rebuilt.len() != wanted {
+                return Err(format!(
+                    "shape {}: {} runs were written for {} text segments, so their formatting cannot be placed",
+                    el.id,
+                    rebuilt.len(),
+                    wanted
+                ));
+            }
+            apply_run_styles(shape, el, &rebuilt);
+        } else {
+            apply_run_styles(shape, el, &segments_before);
+        }
     }
     let now = ParaProps::of_segments(&el.text_segments);
-    if now.align != para_before.align {
-        apply_paragraph_align(shape, el);
-    }
-    if now.bullet != para_before.bullet {
+    if !apply_paragraph_bullets(shape, el) && now.bullet != para_before.bullet {
         apply_paragraph_bullet(shape, el);
     }
     if now.indent != para_before.indent {
@@ -470,7 +490,83 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
         apply_paragraph_spacing(shape, &ParaProps::of_node(shape).spacing, &now.spacing)?;
     }
     apply_paragraph_levels(shape, el);
+    apply_paragraph_aligns(shape, el)?;
     apply_table(shape, el);
+    Ok(())
+}
+
+/// How many runs a list of segments holds: text, line breaks and fields, not the paragraph separators or the empty
+/// placeholder of an empty paragraph.
+fn run_count(segments: &[crate::edit::shapes::TextSegmentSnap]) -> usize {
+    segments
+        .iter()
+        .filter(|s| {
+            !is_separator(s)
+                && !s.is_list_marker
+                && (s.is_line_break || s.field.is_some() || !s.text.is_empty())
+        })
+        .count()
+}
+
+/// Each paragraph's alignment (`a:pPr/@algn`). Only a paragraph whose alignment differs from the file's is written, so
+/// Center on the second paragraph does not touch the first.
+fn apply_paragraph_aligns(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
+    let mut wanted: Vec<Option<&'static str>> = vec![None];
+    let mut at_start = true;
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            wanted.push(None);
+            at_start = true;
+        } else if at_start {
+            if let Some(last) = wanted.last_mut() {
+                *last = match seg.align.as_deref() {
+                    None => None,
+                    Some(align) => Some(ooxml_algn_token(align).ok_or_else(|| {
+                        format!("shape {}: `{align}` is not a paragraph alignment", el.id)
+                    })?),
+                };
+            }
+            at_start = false;
+        }
+    }
+    if wanted.iter().all(Option::is_none) {
+        return Ok(());
+    }
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return Err(format!(
+            "shape {}: paragraph alignment was set but the shape has no p:txBody to write it to",
+            el.id
+        ));
+    };
+    let paras: Vec<&mut Element> = tx
+        .children
+        .iter_mut()
+        .filter_map(|n| match n {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .collect();
+    if paras.len() != wanted.len() {
+        return Err(format!(
+            "shape {}: the model has {} paragraphs but the file has {}, so their alignment cannot be placed",
+            el.id,
+            wanted.len(),
+            paras.len()
+        ));
+    }
+    for (p, want) in paras.into_iter().zip(wanted) {
+        let Some(want) = want else { continue };
+        let have = child_ref(p, "pPr", ns::A).and_then(|pp| attr(pp, "algn"));
+        if have == Some(want) {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            set_attr(p_pr, "algn", want);
+        }
+    }
     Ok(())
 }
 
@@ -557,6 +653,13 @@ fn apply_xfrm(shape: &mut Element, el: &EditableElement) {
     let Some(sp_pr) = child_mut(shape, "spPr", ns::P) else {
         return;
     };
+    if el.inherit_geometry {
+        // A layout was applied: the placeholder takes the layout's position and size.
+        if let Some(at) = child_index(sp_pr, "xfrm", ns::A) {
+            sp_pr.children.remove(at);
+        }
+        return;
+    }
     if child_index(sp_pr, "xfrm", ns::A).is_none() {
         if !el.geometry_dirty {
             return;
@@ -765,7 +868,12 @@ fn apply_run_styles(
     el: &EditableElement,
     before: &[crate::edit::shapes::TextSegmentSnap],
 ) {
-    let segs = &el.text_segments;
+    // The file has no run for a list marker segment, so the segments are lined up with the file's without them.
+    let segs: Vec<&crate::edit::shapes::TextSegmentSnap> = el
+        .text_segments
+        .iter()
+        .filter(|s| !s.is_list_marker)
+        .collect();
     if before.len() != segs.len() {
         return;
     }
@@ -773,7 +881,7 @@ fn apply_run_styles(
         .filter(|&i| {
             !segs[i].is_paragraph_break
                 && !segs[i].is_line_break
-                && segment_style(&segs[i]) != segment_style(&before[i])
+                && segment_style(segs[i]) != segment_style(&before[i])
         })
         .collect();
     if changed.is_empty() {
@@ -818,7 +926,7 @@ fn apply_run_styles(
                 if run.local != "br" {
                     upsert_rpr(
                         run,
-                        &segment_style(&segs[i]),
+                        &segment_style(segs[i]),
                         Some(&segment_style(&before[i])),
                     );
                 }
@@ -829,7 +937,6 @@ fn apply_run_styles(
 
 /// The first-paragraph properties the writer can change, as the editor model carries them.
 struct ParaProps {
-    align: Option<String>,
     bullet: Option<BulletInfoSnap>,
     indent: Option<i64>,
     /// `a:lnSpc/a:spcPct` of every paragraph, in order.
@@ -842,7 +949,6 @@ impl ParaProps {
             .iter()
             .find(|s| !s.is_paragraph_break && !s.is_line_break);
         Self {
-            align: segments.iter().find_map(|s| s.align.clone()),
             bullet: segments.iter().find_map(|s| s.bullet_info.clone()),
             indent: first.and_then(|s| s.indent_left_emu),
             spacing: crate::edit::text::paragraph_line_spacings(segments),
@@ -879,20 +985,6 @@ fn nth_ppr(shape: &mut Element, n: usize) -> Option<&mut Element> {
     child_mut(p, "pPr", ns::A)
 }
 
-/// First paragraph `a:pPr/@algn`. Editor tokens (`center`) become OOXML (`ctr`).
-fn apply_paragraph_align(shape: &mut Element, el: &EditableElement) {
-    let Some(align) = el.text_segments.iter().find_map(|s| s.align.as_deref()) else {
-        return;
-    };
-    let Some(token) = ooxml_algn_token(align) else {
-        return;
-    };
-    let Some(p_pr) = first_ppr(shape) else {
-        return;
-    };
-    set_attr(p_pr, "algn", token);
-}
-
 /// First paragraph list marker. Skipped when the model has no bullet info, so an
 /// unrelated edit does not strip a `buFont` the parser did not load.
 fn apply_paragraph_bullet(shape: &mut Element, el: &EditableElement) {
@@ -902,6 +994,65 @@ fn apply_paragraph_bullet(shape: &mut Element, el: &EditableElement) {
     let Some(p_pr) = first_ppr(shape) else {
         return;
     };
+    set_bullet_in_ppr(p_pr, info);
+}
+
+/// Every paragraph's list marker, from the model's per-paragraph bullet info. Writes only the paragraphs whose marker
+/// differs from the node's (after the text was written), so an untouched paragraph keeps its `a:pPr` as authored.
+/// Returns false, writing nothing, when the model and the node disagree on how many paragraphs there are.
+fn apply_paragraph_bullets(shape: &mut Element, el: &EditableElement) -> bool {
+    let mut groups: Vec<Option<&BulletInfoSnap>> = vec![None];
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            groups.push(None);
+        } else if let Some(last) = groups.last_mut() {
+            if last.is_none() {
+                *last = seg.bullet_info.as_ref();
+            }
+        }
+    }
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return false;
+    };
+    let paragraphs: Vec<usize> = tx
+        .children
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| matches!(n, Node::Element(p) if is_a(p, "p")).then_some(i))
+        .collect();
+    if paragraphs.len() != groups.len() {
+        return false;
+    }
+    for (at, want) in paragraphs.into_iter().zip(groups) {
+        let Some(want) = want else { continue };
+        let Node::Element(p) = &mut tx.children[at] else {
+            continue;
+        };
+        let have = crate::edit::text::bullet_from_ppr(child_ref(p, "pPr", ns::A));
+        if have.as_ref().is_some_and(|h| same_bullet(h, want)) {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            set_bullet_in_ppr(p_pr, want);
+        }
+    }
+    true
+}
+
+/// Two bullets write the same `a:bu*` element (the ordinal an auto-number was shown with is not written).
+fn same_bullet(a: &BulletInfoSnap, b: &BulletInfoSnap) -> bool {
+    if a.none || b.none {
+        return a.none == b.none;
+    }
+    a.char == b.char
+        && a.auto_num_type == b.auto_num_type
+        && a.auto_num_start_at.unwrap_or(1) == b.auto_num_start_at.unwrap_or(1)
+}
+
+fn set_bullet_in_ppr(p_pr: &mut Element, info: &BulletInfoSnap) {
     // The marker sits after buClr/buSz/buFont and before tabLst/defRPr/extLst.
     let at = p_pr
         .children
@@ -1083,6 +1234,8 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     for seg in &el.text_segments {
         if is_separator(seg) {
             groups.push(Vec::new());
+        } else if seg.is_list_marker {
+            // The Bullets / Numbering toggle's marker is drawn from `a:buChar` / `a:buAutoNum`, never written as text.
         } else if let Some(last) = groups.last_mut() {
             last.push(seg);
         }
@@ -2362,6 +2515,48 @@ fn push_escaped(text: &str, out: &mut String, attr: bool) {
 mod tests {
     use super::*;
     use crate::edit::host::{EditableElement, EditableSlide};
+
+    // Catches: a paragraph alignment the user set being dropped silently on save when the model and the file disagree
+    // on the paragraph count (or the shape has no text body), instead of refusing the save.
+    #[test]
+    fn catches_paragraph_alignment_dropped_when_paragraph_counts_differ() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<p:cSld><p:spTree>
+<p:sp><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:t>one</a:t></a:r></a:p></p:txBody></p:sp>
+<p:sp><p:spPr/></p:sp>
+</p:spTree></p:cSld>
+</p:sld>"#;
+        let mut nodes = source_nodes(xml).expect("parse");
+        let mut el = EditableElement::blank("shape-7", "shape");
+        let mut first = crate::edit::shapes::TextSegmentSnap {
+            text: "one".into(),
+            align: Some("center".into()),
+            ..Default::default()
+        };
+        let sep = crate::edit::shapes::TextSegmentSnap {
+            text: "\n".into(),
+            is_paragraph_break: true,
+            ..Default::default()
+        };
+        let second = crate::edit::shapes::TextSegmentSnap {
+            text: "two".into(),
+            ..Default::default()
+        };
+        el.text_segments = vec![first.clone(), sep, second];
+        let err = apply_paragraph_aligns(&mut nodes[0], &el).expect_err("2 vs 1 paragraphs");
+        assert!(
+            err.contains("shape-7") && err.contains('2') && err.contains('1'),
+            "{err}"
+        );
+        let err = apply_paragraph_aligns(&mut nodes[1], &el).expect_err("no txBody");
+        assert!(err.contains("shape-7") && err.contains("p:txBody"), "{err}");
+        first.align = Some("sideways".into());
+        el.text_segments = vec![first];
+        let err = apply_paragraph_aligns(&mut nodes[0], &el).expect_err("unknown token");
+        assert!(err.contains("sideways"), "{err}");
+    }
 
     // Catches: patchShapeGeometry lost when shape has empty <p:spPr/> (no <a:xfrm>).
     #[test]

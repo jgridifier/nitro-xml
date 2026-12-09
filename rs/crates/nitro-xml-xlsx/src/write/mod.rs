@@ -3,6 +3,7 @@
 
 mod chart_cache;
 mod charts;
+mod cross_markup;
 mod dynamic_array;
 mod fragments;
 mod shared_strings;
@@ -27,7 +28,6 @@ use nitro_xml_opc::opc::{
 use nitro_xml_opc::write::{PackageWriter, PartWrite};
 use nitro_xml_opc::xml::ns;
 
-use crate::edit::shift::Axis;
 use crate::edit::XlsxHost;
 use crate::metadata::parse_dynamic_array_metadata;
 use crate::model::SheetState;
@@ -36,7 +36,7 @@ use self::dynamic_array::DYNAMIC_ARRAY_METADATA_XML;
 use self::shared_strings::SharedStringTable;
 use self::styles::StyleWriter;
 use self::theme::theme_part;
-use self::workbook_part::{patch_calc_pr, workbook_xml, SheetRef};
+use self::workbook_part::{patch_active_tab, patch_calc_pr, workbook_xml, SheetRef};
 use self::worksheet::{worksheet_xml, SheetWriteExtra};
 use self::xml_out::{escape_attr, relative_target};
 
@@ -175,6 +175,7 @@ pub fn save_xlsx_with_options(
     let shifted_drawings = charts::shifted_drawings(&mut package, host, &sheet_sources)?;
     let chart_sources = charts::gather(&mut package, host, &sheet_sources, &shifted_drawings)?;
     let table_sources = table_parts::gather(&mut package, host)?;
+    let cross_sources = cross_markup::gather(&mut package, host)?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -320,6 +321,18 @@ pub fn save_xlsx_with_options(
         table_plans.insert(index, table_plan);
     }
 
+    // Conditional formats and hyperlinks a cut-paste moved to another sheet, with the relationships they need.
+    let reused: Vec<bool> = assigned.iter().map(Option::is_some).collect();
+    let mut cross = cross_markup::plan(
+        host,
+        &sheet_sources,
+        cross_sources,
+        &plans.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
+        &reused,
+        &mut chart_plans,
+        &mut table_plans,
+    )?;
+
     let render = |index: usize,
                   part: &str,
                   strings: &mut SharedStringTable,
@@ -329,46 +342,13 @@ pub fn save_xlsx_with_options(
             .axis_shifts
             .iter()
             .filter(|rec| rec.sheet == index as u32)
-            .map(|rec| crate::edit::shift::BandedShift {
-                shift: crate::edit::shift::AxisShift {
-                    axis: if rec.row { Axis::Row } else { Axis::Col },
-                    at: rec.at,
-                    count: rec.count,
-                },
-                band: rec.band,
-                rect: rec.rect,
-            })
+            .map(crate::edit::shift::banded_of)
             .collect();
         let mut formula_shifts = Vec::new();
         for rec in &host.axis_shifts {
-            let shifted = host
-                .sheets
-                .get(rec.sheet as usize)
-                .ok_or_else(|| format!("cell shift recorded for missing sheet {}", rec.sheet))?;
-            if let Some(rect) = rec.rect {
-                let landed = host
-                    .sheets
-                    .get(rect.to as usize)
-                    .ok_or_else(|| format!("move recorded for missing sheet {}", rect.to))?;
-                formula_shifts.push(crate::edit::shift::FormulaShift::Move(
-                    crate::edit::move_cells::MoveSpec {
-                        sheet: shifted.name.clone(),
-                        to_sheet: landed.name.clone(),
-                        rect,
-                    },
-                ));
-                continue;
+            if let Some(shift) = crate::edit::shift::formula_shift_of(host, rec)? {
+                formula_shifts.push(shift);
             }
-            let Some((b0, b1)) = rec.band else { continue };
-            formula_shifts.push(crate::edit::shift::FormulaShift::Band(
-                crate::edit::shift::ShiftSpec {
-                    sheet: shifted.name.clone(),
-                    axis: if rec.row { Axis::Row } else { Axis::Col },
-                    at: rec.at as i32,
-                    count: rec.count,
-                },
-                (b0 as i32, b1 as i32),
-            ));
         }
         worksheet_xml(
             &host.sheets[index],
@@ -394,6 +374,7 @@ pub fn save_xlsx_with_options(
                     .contains(&host.sheets[index].sheet_id)
                     .then_some(host.sheets[index].data_validations.as_slice()),
                 renames: &host.sheet_renames,
+                moved_markup: cross.markup.get(&index),
                 table_parts: table_plans.get(&index).map(|p| p.rids.as_slice()),
                 tab_color: host
                     .tab_color_edits
@@ -476,6 +457,7 @@ pub fn save_xlsx_with_options(
     for (_, table_plan) in table_plans {
         table_parts::write(&mut writer, table_plan);
     }
+    cross_markup::write(&mut writer, std::mem::take(&mut cross.own_rels));
 
     let out_strings = strings_part
         .clone()
@@ -532,30 +514,35 @@ pub fn save_xlsx_with_options(
         dynamic_used,
     );
 
-    let needs_workbook = host.workbook_dirty || has_stale || ids_changed;
+    let source = match workbook_raw.as_deref().map(std::str::from_utf8) {
+        Some(Ok(src)) => Some(src),
+        // Not UTF-8 (e.g. UTF-16): cannot patch in place; the model rebuild re-encodes it.
+        Some(Err(_)) | None => None,
+    };
+    // The sheet showing now is not the one the file opens on (the user switched sheets, then edited): workbook.xml
+    // carries it as `activeTab`, so it is written even when nothing else in it changed.
+    let active_moved =
+        source.is_some_and(|src| patch_active_tab(src, active).as_deref() != Some(src));
+    let needs_workbook = host.workbook_dirty || has_stale || ids_changed || active_moved;
     if needs_workbook {
         let book_ct = if kept_vba {
             CT_WORKBOOK_MACRO
         } else {
             CT_WORKBOOK
         };
-        // Stale formulas alone touch only calcPr: patch the original bytes instead of rebuilding
-        // workbook.xml from the model (which drops mc:/x15/xr markup and reorders attributes, #509).
+        // Stale formulas or a switched sheet touch only calcPr and activeTab: patch the original bytes instead of
+        // rebuilding workbook.xml from the model (which drops mc:/x15/xr markup and reorders attributes, #509).
         // Sheet list, names, states or rel ids changing still need the model rebuild.
         let states_kept = states
             .iter()
             .zip(&host.sheets)
             .all(|(state, sheet)| *state == sheet.state);
         let calc_only = !host.workbook_dirty && !ids_changed && states_kept;
-        let source = match workbook_raw.as_deref().map(std::str::from_utf8) {
-            Some(Ok(src)) => Some(src),
-            // Not UTF-8 (e.g. UTF-16): cannot patch in place; the model rebuild re-encodes it.
-            Some(Err(_)) | None => None,
-        };
-        // No parseable <workbook> root also takes the model rebuild (patch_calc_pr returns None).
+        // No parseable <workbook> root also takes the model rebuild (the patchers return None).
         let patched = source
             .filter(|_| calc_only)
-            .and_then(|src| patch_calc_pr(src, full_calc));
+            .and_then(|src| patch_calc_pr(src, full_calc))
+            .and_then(|xml| patch_active_tab(&xml, active));
         match (patched, source) {
             (Some(xml), Some(src)) if xml == src => {}
             (Some(xml), _) => {

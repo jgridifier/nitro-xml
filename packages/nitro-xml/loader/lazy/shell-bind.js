@@ -46,7 +46,10 @@ const inFind = (e.composedPath ? e.composedPath() : []).some(
 (n) => n.classList && n.classList.contains("q"),
 );
 
-if (!this._readonly && (e.ctrlKey || e.metaKey || e.altKey)) {
+// Alt+Enter is a line break in the cell, never a shortcut: it goes to the editor now, in order with the keys typed around it
+// (after the async shortcut match below it landed behind the characters typed next).
+const lineBreak = e.altKey && !e.ctrlKey && !e.metaKey && e.key == "Enter";
+if (!this._readonly && !lineBreak && (e.ctrlKey || e.metaKey || e.altKey)) {
 void this._d.matchShortcut(e, mac).then((hit) => {
 if (hit && (hit.command || hit.action)) {
 e.preventDefault();

@@ -81,10 +81,35 @@ export function xlsxSwatch(value, base) {
   return hex ? (t ? shade(hex, Number(t)) : hex) : null;
 }
 
+/**
+ * Borders > Line Style: `[file-format style, name, stroke width, dash array, double]`, in Excel's order. The first
+ * is the default thin line. A pick is `home.border-line-style=<style>`; plain presets draw with it (Thick and Double
+ * presets keep the weight they name).
+ */
+export const LINE_STYLES = [
+  ["thin", "Thin", 1, ""],
+  ["hair", "Hair", 0.5, ""],
+  ["dotted", "Dotted", 1, "1 2"],
+  ["dashed", "Dashed", 1, "4 2"],
+  ["dashDot", "Dash Dot", 1, "6 2 1 2"],
+  ["dashDotDot", "Dash Dot Dot", 1, "6 2 1 2 1 2"],
+  ["medium", "Medium", 2, ""],
+  ["mediumDashed", "Medium Dashed", 2, "5 2"],
+  ["mediumDashDot", "Medium Dash Dot", 2, "6 2 1 2"],
+  ["mediumDashDotDot", "Medium Dash Dot Dot", 2, "6 2 1 2 1 2"],
+  ["slantDashDot", "Slanted Dash Dot", 2, "6 2 1 2"],
+  ["thick", "Thick", 3, ""],
+  ["double", "Double", 1, "", true],
+];
+
 export const XLSX_SPEC = {
   kinds: {
     font: { cmd: "home.font-color", label: "Font Color", none: ["Automatic", "color-automatic", "auto"] },
     fill: { cmd: "home.fill-color", label: "Fill Color", none: ["No Fill", "color-no-fill"] },
+    /** Borders > Line Color: the same palette; Automatic is the pen's default. */
+    border: { cmd: "home.border-color", label: "Line Color", none: ["Automatic", "color-automatic", "auto"] },
+    /** Borders > Line Style: a list of line previews, no palette. */
+    borderstyle: { cmd: "home.border-line-style", label: "Line Style", lines: LINE_STYLES },
   },
   /** Excel's face buttons start at yellow (Fill) and red (Font). */
   last: { font: "FF0000", fill: "FFFF00" },

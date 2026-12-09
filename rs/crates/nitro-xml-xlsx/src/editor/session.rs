@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::address::{format_address, format_range};
 use crate::edit::autosize;
+use crate::edit::borders::Ink;
 use crate::edit::painter::{self, FormatClip};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_cf_commands,
@@ -29,9 +30,9 @@ use crate::view::sheets_ref::AllSheetsRef;
 use crate::write::save_xlsx;
 
 use super::cell_editor::CellEditor;
+use super::color_pick;
 use super::commands::{
-    map_chrome_command, MappedCommand, SelectionTarget, BORDERS_BUTTON, BORDER_COLOR_COMMANDS,
-    BORDER_COMMANDS,
+    map_chrome_command, MappedCommand, SelectionTarget, BORDERS_BUTTON, BORDER_COMMANDS,
 };
 use super::formula_bar::FormulaBarView;
 use super::input_text::cell_input_text;
@@ -73,8 +74,12 @@ pub struct EditorSession {
     /// The host calls [`Self::warm_calc`] on idle ticks, so an edit may leave the engine build to
     /// them instead of finishing it first.
     driven: bool,
-    /// Pen colour (`RRGGBB`) the Borders presets draw with; `None` is automatic (Excel's "Border colour").
-    border_color: Option<String>,
+    /// Pen colour object (`{rgb}` or `{theme, tint?}`) the Borders presets draw with; `None` is automatic
+    /// (Excel's Borders > Line Color).
+    border_color: Option<Value>,
+    /// Line style (one of the file format's) that replaces the plain thin line of later Borders presets;
+    /// `None` is Excel's default thin line (Borders > Line Style).
+    border_line_style: Option<String>,
     /// Last Borders preset applied: what a click on the Borders button itself repeats.
     last_border: Option<&'static str>,
     /// Formatting copied by Format Painter, painted by `home.format-paste`.
@@ -124,6 +129,7 @@ impl EditorSession {
             calculator: None,
             driven: false,
             border_color: None,
+            border_line_style: None,
             last_border: None,
             format_clip: None,
             last_paint: None,
@@ -335,10 +341,16 @@ impl EditorSession {
         if self.cell.is_editing() && !matches!(id, "edit.undo" | "edit.redo" | "file.save") {
             self.commit_edit()?;
         }
-        // Border colour only sets the pen for later presets; it edits nothing and takes no undo step.
-        if BORDER_COLOR_COMMANDS.contains(&id) {
-            let color = &id["home.border-color:".len()..];
-            self.border_color = (color != "auto").then(|| color.to_owned());
+        // Line Color and Line Style only set the pen for later presets; they edit nothing and take no undo step.
+        // A bad value is refused and leaves the pen as it was.
+        if let Some(value) = color_pick::split_border_color_id(id) {
+            self.border_color = color_pick::border_color_choice(value)
+                .map_err(|message| EditError::Other { message })?;
+            return Ok(ChromeEffect::Unmapped);
+        }
+        if let Some(style) = color_pick::split_border_line_style_id(id) {
+            Ink::new(None, Some(style))?;
+            self.border_line_style = Some(style.to_owned());
             return Ok(ChromeEffect::Unmapped);
         }
         // The Borders button itself repeats the last preset used (Excel starts at Bottom Border).
@@ -412,8 +424,13 @@ impl EditorSession {
             } => {
                 let mut args = args;
                 if op == "applyBorders" {
-                    if let (Some(color), Some(obj)) = (&self.border_color, args.as_object_mut()) {
-                        obj.insert("color".into(), Value::String(color.clone()));
+                    if let Some(obj) = args.as_object_mut() {
+                        if let Some(color) = &self.border_color {
+                            obj.insert("color".into(), color.clone());
+                        }
+                        if let Some(style) = &self.border_line_style {
+                            obj.insert("style".into(), Value::String(style.clone()));
+                        }
                     }
                 }
                 self.apply_op(op, args, label, structure)?;

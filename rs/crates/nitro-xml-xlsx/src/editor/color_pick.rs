@@ -32,7 +32,18 @@ pub fn color_choice_patch(command: &str, value: &str) -> Result<Value, String> {
             Ok(json!({ "font": { "color": null } }))
         };
     }
-    let color = if let Some(rest) = value.strip_prefix("theme:") {
+    let color = color_json(what, value)?;
+    Ok(if fill {
+        json!({ "fill": { "type": "pattern", "pattern": "solid", "fgColor": color } })
+    } else {
+        json!({ "font": { "color": color } })
+    })
+}
+
+/// The colour object (`{rgb}` or `{theme, tint?}`) for `RRGGBB` or `theme:<N>[:<tint>]`, or the reason it is refused.
+/// `what` names the picker in the refusal.
+pub fn color_json(what: &str, value: &str) -> Result<Value, String> {
+    if let Some(rest) = value.strip_prefix("theme:") {
         let (index, tint) = match rest.split_once(':') {
             Some((i, t)) => (i, Some(t)),
             None => (rest, None),
@@ -53,21 +64,36 @@ pub fn color_choice_patch(command: &str, value: &str) -> Result<Value, String> {
                 color["tint"] = json!(t);
             }
         }
-        color
-    } else {
-        let hex = value.strip_prefix('#').unwrap_or(value);
-        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(format!(
-                "{what}: a colour is 6 hex digits (RRGGBB) or a theme colour, not \"{value}\""
-            ));
-        }
-        json!({ "rgb": format!("FF{}", hex.to_ascii_uppercase()) })
-    };
-    Ok(if fill {
-        json!({ "fill": { "type": "pattern", "pattern": "solid", "fgColor": color } })
-    } else {
-        json!({ "font": { "color": color } })
-    })
+        return Ok(color);
+    }
+    let hex = value.strip_prefix('#').unwrap_or(value);
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "{what}: a colour is 6 hex digits (RRGGBB) or a theme colour, not \"{value}\""
+        ));
+    }
+    Ok(json!({ "rgb": format!("FF{}", hex.to_ascii_uppercase()) }))
+}
+
+pub const BORDER_COLOR: &str = "home.border-color";
+pub const BORDER_LINE_STYLE: &str = "home.border-line-style";
+
+/// The pen colour for `home.border-color=<v>`: `None` is Automatic (`auto`), else the colour object.
+pub fn border_color_choice(value: &str) -> Result<Option<Value>, String> {
+    if value == "auto" {
+        return Ok(None);
+    }
+    color_json("Line Color", value).map(Some)
+}
+
+/// The value of `home.border-color=<v>`.
+pub fn split_border_color_id(id: &str) -> Option<&str> {
+    id.strip_prefix(BORDER_COLOR)?.strip_prefix('=')
+}
+
+/// The value of `home.border-line-style=<style>`.
+pub fn split_border_line_style_id(id: &str) -> Option<&str> {
+    id.strip_prefix(BORDER_LINE_STYLE)?.strip_prefix('=')
 }
 
 /// `(command, value)` when `id` is `home.fill-color=<v>` or `home.font-color=<v>`.

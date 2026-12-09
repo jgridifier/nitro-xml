@@ -354,23 +354,10 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 let _ = xlsx.ensure_edit(&self.bytes);
                 // The colour menus' theme grid: lt1, dk1, lt2, dk2, accent1..6 (SpreadsheetML theme indexes 0..=9).
-                let colors: Vec<String> = xlsx
-                    .workbook
-                    .theme
-                    .colors
-                    .iter()
-                    .take(10)
-                    .map(|c| c.trim_start_matches('#').to_ascii_uppercase())
-                    .collect();
-                let valid = colors.len() == 10
-                    && colors
-                        .iter()
-                        .all(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()));
-                self.editor.picker_theme = if valid {
-                    colors.join(",")
-                } else {
-                    String::new()
-                };
+                self.editor.picker_theme =
+                    crate::xlsx_edit::picker_theme_colors(&xlsx.workbook.theme.colors)
+                        .map(|c| c.join(","))
+                        .unwrap_or_default();
             } else if let Some(pptx) = self.pptx.as_mut() {
                 let _ = pptx.ensure_edit(&self.bytes);
             } else if let Some(docx) = self.docx.as_mut() {
@@ -3520,7 +3507,11 @@ impl Handle {
                         )));
                     }
                     // A Fill / Font Color choice the engine cannot read: the More Colors dialog shows the reason.
-                    Err(e) if nitro_xml_xlsx::editor::color_pick::split_color_id(id).is_some() => {
+                    Err(e)
+                        if nitro_xml_xlsx::editor::color_pick::split_color_id(id).is_some()
+                            || nitro_xml_xlsx::editor::color_pick::split_border_color_id(id)
+                                .is_some() =>
+                    {
                         return Err(JsValue::from(OoxmlError::with_code("color_failed", e)));
                     }
                     // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.

@@ -628,6 +628,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dropdown(false);
       if (m && m.pl) return void place(m.pl);
       dropdown(false, true);
+      // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
+      if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
       if (m && m.cf) {
         const presets = CF_PRESETS.filter((x) => !x.cf && !/^home\.cf-(clear|manage)/.test(x.c)).map((x) => [x.c, x.l]);
         return void openCfDialog(root, m.cf, presets, (id) => act("cmd", id), opener);

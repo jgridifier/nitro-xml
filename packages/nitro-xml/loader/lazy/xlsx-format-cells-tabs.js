@@ -2,6 +2,12 @@
 // Format Cells, Alignment / Font / Border / Fill / Protection tabs (#1059), lazy with the dialog. The engine reads the selection and says,
 // per property, the value every selected cell shares or `mixed` (`state` of `format-cells`). A mixed field shows
 // indeterminate, and only fields the person touched go back in the one `format.apply:` command, as Excel does.
+// Every colour here (Font, Fill background and pattern, Border line) is the ribbon's palette (ribbon/color-menu.js,
+// #1193): the workbook's theme grid and Excel's standard colours. A colour is `RRGGBB` or `theme:<N>[:<tint>]`, and a
+// theme pick goes back as a theme colour with its tint, not as the RGB it looks like.
+
+import { xlsxSwatch, xlsxGrid } from "./ribbon/color-spec-xlsx.js";
+import { STANDARD } from "./ribbon/color-menu.js";
 
 const STYLE = `
 .nx-fc-tabs{display:flex;gap:2px;border-bottom:1px solid var(--bd,var(--nx-border,#c8c6c4));margin:0 0 8px}
@@ -18,6 +24,7 @@ const STYLE = `
 .nx-fc-sw{display:grid;grid-template-columns:repeat(10,18px);gap:3px}
 .nx-fc-sw button{width:18px;height:18px;padding:0;border:1px solid var(--bd,var(--nx-border,#8a8886));cursor:pointer}
 .nx-fc-sw button[aria-pressed=true]{outline:2px solid var(--acc,var(--nx-accent,#185abd));outline-offset:1px}
+.nx-fc-sw .nx-fc-sh{grid-column:1/-1;color:var(--mut,var(--nx-ink-muted,#605e5c))}
 .nx-fc-sw button.nx-fc-none{grid-column:1/-1;width:auto;height:auto;padding:2px 6px;text-align:left;background:var(--bg,var(--nx-bg,#fff));color:inherit;font:inherit}
 .nx-fc-prev{display:flex;align-items:center;justify-content:center;min-height:56px;padding:6px;border:1px solid var(--bd,var(--nx-border,#c8c6c4));background:#fff;color:#000;overflow:hidden}
 .nx-fc-wide{grid-column:1/-1}
@@ -98,7 +105,7 @@ const LINES = [
 ];
 
 /** The dialog's values: what the engine said for each property, and whether the person has changed it. */
-export function makeModel(state, palette) {
+export function makeModel(state, theme) {
   const f = {};
   const { border, ...fields } = state;
   for (const [k, s] of Object.entries(fields)) f[k] = s.mixed ? { v: null, mixed: true, touched: false } : { v: s.v, mixed: false, touched: false };
@@ -108,14 +115,22 @@ export function makeModel(state, palette) {
   return {
     tab: 0,
     f,
-    palette,
+    // The ten theme colours (`RRGGBB`, Background 1 to Accent 6), or null when the workbook's theme has none to offer.
+    theme: Array.isArray(theme) && theme.length === 10 ? theme : null,
     fill: { ...fill, mixed: !!state.fill.mixed, touched: false, gradient: fill.pattern === "gradient" },
     border: { rows: border.rows, cols: border.cols, style: "thin", color: null, edges },
   };
 }
 
 const set = (m, k, v) => Object.assign(m.f[k], { v, mixed: false, touched: true });
-const argb = (hex) => ({ rgb: "FF" + hex });
+/** The colour a stored choice shows as, `RRGGBB`, or null for none. */
+const hexOf = (m, v) => (v ? xlsxSwatch(v, m.theme || []) : null);
+/** The file's colour for a choice: `theme:<N>[:<tint>]` is a theme colour with its tint, a hex is an rgb. */
+function colorOf(v) {
+  if (!v.startsWith("theme:")) return { rgb: "FF" + v };
+  const [, n, tint] = v.split(":");
+  return tint === undefined ? { theme: Number(n) } : { theme: Number(n), tint: Number(tint) };
+}
 
 /** The `format.apply:` payload (no `numFmt`): only touched fields; `null` when the tabs changed nothing. */
 export function specOf(m) {
@@ -129,7 +144,7 @@ export function specOf(m) {
   if (t("underline")) font.underline = v("underline");
   if (t("strike")) font.strike = v("strike") || null;
   if (t("vertAlign")) font.vertAlign = v("vertAlign");
-  if (t("color")) font.color = v("color") ? argb(v("color")) : null;
+  if (t("color")) font.color = v("color") ? colorOf(v("color")) : null;
   if (t("horizontal")) alignment.horizontal = v("horizontal");
   if (t("vertical")) alignment.vertical = v("vertical") === "bottom" ? null : v("vertical");
   if (t("indent")) alignment.indent = v("indent") || null;
@@ -146,15 +161,15 @@ export function specOf(m) {
   if (Object.keys(protection).length) spec.protection = protection;
   const border = {};
   for (const [name, e] of Object.entries(m.border.edges)) {
-    if (e.touched) border[name] = e.v ? { style: e.v.style, color: e.v.color ? argb(e.v.color) : { auto: true } } : null;
+    if (e.touched) border[name] = e.v ? { style: e.v.style, color: e.v.color ? colorOf(e.v.color) : { auto: true } } : null;
   }
   if (Object.keys(border).length) spec.border = border;
   const fl = m.fill;
   if (fl.touched) {
     const solid = !fl.pattern || fl.pattern === "none" || fl.pattern === "solid";
     spec.fill = solid
-      ? fl.background ? { type: "pattern", pattern: "solid", fgColor: argb(fl.background) } : { type: "pattern", pattern: "none" }
-      : { type: "pattern", pattern: fl.pattern, ...(fl.patternColor && { fgColor: argb(fl.patternColor) }), ...(fl.background && { bgColor: argb(fl.background) }) };
+      ? fl.background ? { type: "pattern", pattern: "solid", fgColor: colorOf(fl.background) } : { type: "pattern", pattern: "none" }
+      : { type: "pattern", pattern: fl.pattern, ...(fl.patternColor && { fgColor: colorOf(fl.patternColor) }), ...(fl.background && { bgColor: colorOf(fl.background) }) };
   }
   return Object.keys(spec).length ? spec : null;
 }
@@ -162,19 +177,30 @@ export function specOf(m) {
 /** A row of colour swatches: `none` is the first button (No Color / Automatic); `cur` is the pressed hex or null. */
 function swatches(m, noneLabel, cur, pick, testid) {
   const box = el("div", { className: "nx-fc-sw", testid });
-  const hexes = m.palette.map(([h]) => h);
-  const all = cur && !hexes.includes(cur) ? [...m.palette, [cur, "#" + cur]] : m.palette;
   const none = el("button", { type: "button", className: "nx-fc-none", textContent: noneLabel, testid: testid + "-none" });
   none.setAttribute("aria-pressed", String(cur === null));
   none.addEventListener("click", () => pick(null));
   box.append(none);
-  for (const [hex, name] of all) {
-    const b = el("button", { type: "button", title: name, testid: `${testid}-${hex}` });
+  const heading = (text) => box.append(el("span", { className: "nx-fc-sh", textContent: text }));
+  /** A swatch; a theme one is named `<testid>-theme-<N>[-<tint>]`, a plain colour `<testid>-<RRGGBB>`. */
+  const add = (value, hex, name) => {
+    const b = el("button", { type: "button", title: name, testid: `${testid}-${value.replace(/:/g, "-")}` });
     b.style.background = "#" + hex;
     b.setAttribute("aria-label", name);
-    b.setAttribute("aria-pressed", String(cur === hex));
-    b.addEventListener("click", () => pick(hex));
+    b.setAttribute("aria-pressed", String(cur === value));
+    b.addEventListener("click", () => pick(value));
     box.append(b);
+  };
+  if (m.theme) {
+    heading("Theme Colors");
+    for (const row of xlsxGrid(m.theme)) for (const c of row) add(c.value, c.hex, c.name);
+  }
+  heading("Standard Colors");
+  for (const [hex, name] of STANDARD) add(hex, hex, name);
+  // The colour in force when it is none of the above (a custom colour in the file): shown, so it can be kept.
+  if (cur && !cur.startsWith("theme:") && !STANDARD.some(([h]) => h === cur) && !(m.theme && xlsxGrid(m.theme).some((r) => r.some((c) => c.value === cur)))) {
+    heading("Current Color");
+    add(cur, cur, "#" + cur);
   }
   return box;
 }
@@ -291,7 +317,7 @@ function fontPanel(m, redraw) {
     const u = v("underline", null);
     s.textDecoration = [u ? "underline" : "", v("strike", false) ? "line-through" : ""].filter(Boolean).join(" ") || "none";
     s.textDecorationStyle = u && u.startsWith("double") ? "double" : "solid";
-    s.color = "#" + (v("color", null) || "000000");
+    s.color = "#" + (hexOf(m, v("color", null)) || "000000");
     const va = v("vertAlign", null);
     s.verticalAlign = va === "superscript" ? "super" : va === "subscript" ? "sub" : "baseline";
   };
@@ -342,8 +368,9 @@ function fillPanel(m, redraw) {
   pat.addEventListener("change", () => touch({ pattern: PATTERNS[Number(pat.value)][0] || "none" }));
   const p = PATTERNS.find((x) => x[0] === fl.pattern);
   const patterned = p && p[0] !== "";
-  Object.assign(sample.style, { backgroundImage: "none", backgroundColor: fl.background ? "#" + fl.background : "#fff" });
-  if (patterned) Object.assign(sample.style, patternCss(p[1], p[0], "#" + (fl.patternColor || "000000"), fl.background ? "#" + fl.background : "#fff"));
+  const bgHex = hexOf(m, fl.background);
+  Object.assign(sample.style, { backgroundImage: "none", backgroundColor: bgHex ? "#" + bgHex : "#fff" });
+  if (patterned) Object.assign(sample.style, patternCss(p[1], p[0], "#" + (hexOf(m, fl.patternColor) || "000000"), bgHex ? "#" + bgHex : "#fff"));
   sample.dataset.pattern = patterned ? p[0] : fl.background ? "solid" : "none";
   const note = fl.gradient && !fl.touched ? el("div", { className: "nx-fc-wide", textContent: "This cell has a gradient fill. Choosing a colour or pattern replaces it." }) : null;
   const panel = el("div", { className: "nx-fc-panel", role: "tabpanel", testid: "fmt-panel-fill" });
@@ -358,9 +385,9 @@ function fillPanel(m, redraw) {
 
 
 /** The line as the preview and the edge buttons draw it. */
-function lineCss(edge) {
+function lineCss(edge, m) {
   const l = edge && LINES.find((x) => x[0] === edge.style);
-  return l ? `${l[2]}px ${l[3]} #${edge.color || "000000"}` : "";
+  return l ? `${l[2]}px ${l[3]} #${hexOf(m, edge.color) || "000000"}` : "";
 }
 
 function borderPanel(m, redraw) {
@@ -406,7 +433,7 @@ function borderPanel(m, redraw) {
     const d = el("div", { testid: "fmt-border-preview-" + name });
     d.dataset.edgeState = state(e);
     Object.assign(d.style, css);
-    const line = e.mixed ? "1px dotted #8a8886" : lineCss(e.v);
+    const line = e.mixed ? "1px dotted #8a8886" : lineCss(e.v, m);
     if (line) d.style[prop] = line;
     return d;
   };
@@ -434,7 +461,7 @@ function borderPanel(m, redraw) {
     for (const [k, v] of Object.entries({ x1, y1, x2, y2 })) ln.setAttribute(k, v);
     const l = e.mixed ? { color: "8a8886", style: "hair" } : e.v;
     const def = LINES.find((x) => x[0] === l.style);
-    ln.setAttribute("stroke", "#" + (l.color || "000000"));
+    ln.setAttribute("stroke", "#" + (hexOf(m, l.color) || "000000"));
     ln.setAttribute("stroke-width", String(def[2]));
     ln.setAttribute("vector-effect", "non-scaling-stroke");
     if (def[3] === "dashed") ln.setAttribute("stroke-dasharray", "4 2");

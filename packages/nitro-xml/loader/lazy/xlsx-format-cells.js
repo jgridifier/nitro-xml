@@ -34,7 +34,7 @@ export async function formatCells({ inner, modal, refocus, confirmMerge }) {
   const first = await ask(null);
   // `num` is the Number tab (the engine's last answer, and whether it was used); `model` is every other field.
   const num = { info: first, touched: false };
-  const model = makeModel(first.state, first.palette);
+  const model = makeModel(first.state, first.theme);
   let error = null;
   for (;;) {
     const answer = await dialog(modal, ask, num, model, error);

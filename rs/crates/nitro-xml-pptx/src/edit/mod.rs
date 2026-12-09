@@ -4,11 +4,14 @@
 
 pub mod color;
 pub mod find;
+pub mod font_catalog;
 pub mod host;
 pub mod layouts;
 pub mod painter;
 pub mod paste;
 pub mod picture;
+pub mod range;
+pub mod shape_gallery;
 pub mod shapes;
 pub mod slides;
 pub mod table;
@@ -17,6 +20,7 @@ pub mod text;
 pub use host::PptxHost;
 pub use painter::register_painter_commands;
 pub use paste::register_paste_commands;
+pub use range::register_range_commands;
 pub use shapes::register_shape_commands;
 pub use slides::{register_notes_command, register_slide_commands};
 pub use table::register_table_commands;

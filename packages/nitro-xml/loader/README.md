@@ -252,7 +252,7 @@ and they work in read-only and edit mode; they include unsaved edits. The JSON i
 | Element | `getContent()` returns |
 |---|---|
 | `<nitro-docx>` | `{ schema, format, title, outline[{id,level,text,block}], blocks[], blockCount, truncated }`. Blocks are `paragraph` (`text`, `style`, `listLevel`), `table` (`rows` of cell text) and `image` (`alt`). `opts.offset` / `opts.limit` page the blocks (default limit 10 000); the outline is always complete. |
-| `<nitro-pptx>` | `{ schema, format, title, slideCount, slides[{index,title,shapes[{id,name,type,title,text}],notes}], truncated }`, shapes in reading order. `opts.offset` / `opts.limit` page the slides. |
+| `<nitro-pptx>` | `{ schema, format, title, slideCount, slides[{index,title,shapes[{id,name,type,frame{x,y,width,height},title,text}],notes}], truncated }`, every top-level shape (pictures too) in z-order, `text` empty when a shape has none. `opts.offset` / `opts.limit` page the slides. |
 | `<nitro-xlsx>` | `{ schema, format, activeSheet, sheets[{name,index,hidden,usedRange}] }` |
 
 `<nitro-xlsx>.getRange("Sheet1!A1:F200", { formulas: true, formats: true })` reads any

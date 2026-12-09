@@ -14,6 +14,8 @@ pub mod chart_refs;
 pub mod defined_names;
 pub mod dv;
 pub mod fill;
+mod fill_pattern;
+mod fill_series;
 pub mod filter;
 pub mod format_cells;
 mod format_lines;
@@ -21,6 +23,7 @@ pub use format_lines::is_whole_line_range;
 pub mod host;
 pub mod merge;
 pub mod move_cells;
+pub mod move_cells_cfdv;
 pub mod painter;
 pub mod replace;
 pub mod sheet_refs;
@@ -40,7 +43,9 @@ pub use cf_commands::register_cf_commands;
 pub use chart::register_chart_commands;
 pub use defined_names::register_name_commands;
 pub use dv::register_dv_commands;
-pub use fill::{fill_area, register_fill_commands};
+pub use fill::{
+    double_click_extent, fill_area, register_fill_commands, series_area, FillExtent, FillMode,
+};
 pub use filter::{autofilter_menu_json, register_filter_commands};
 pub use host::XlsxHost;
 pub use merge::register_merge_commands;

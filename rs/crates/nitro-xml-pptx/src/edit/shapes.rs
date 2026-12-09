@@ -180,10 +180,12 @@ pub const FIELD_CHAR: char = '\u{fffc}';
 pub const LINE_BREAK_CHAR: char = '\u{b}';
 
 /// A shape's flat text from its segments: paragraphs joined by `\n`, an `a:br` one `U+000B`, a
-/// field one `FIELD_CHAR`. The loader's caret DOM counts code points the same way.
+/// field one `FIELD_CHAR`. The loader's caret DOM counts code points the same way. A list marker takes none: it is drawn,
+/// not typed, so the caret never counts it (the same widths `range.rs` uses).
 pub fn flat_text_of(segments: &[TextSegmentSnap]) -> String {
     segments
         .iter()
+        .filter(|s| !s.is_list_marker)
         .map(|s| {
             if s.is_line_break {
                 LINE_BREAK_CHAR.to_string()
@@ -200,6 +202,7 @@ pub fn flat_text_of(segments: &[TextSegmentSnap]) -> String {
 pub fn stored_text_of(segments: &[TextSegmentSnap]) -> String {
     segments
         .iter()
+        .filter(|s| !s.is_list_marker)
         .map(|s| {
             if s.is_line_break {
                 LINE_BREAK_CHAR.to_string()
@@ -258,10 +261,16 @@ pub fn remap_text_to_segments(
 
     // A paragraph separator is a `\n` segment that is not an `a:br`; a soft line break is
     // `U+000B` in the new text.
+    // A list marker is drawn, not typed: `new_text` (the caret's flat text) never holds it, so it is set aside here and
+    // put back in front of its paragraph, whatever the paragraph's text became.
     let mut original_paras: Vec<Vec<&TextSegmentSnap>> = vec![Vec::new()];
+    let mut markers: Vec<Option<&TextSegmentSnap>> = vec![None];
     for seg in original {
         if seg.text == "\n" && !seg.is_line_break {
             original_paras.push(Vec::new());
+            markers.push(None);
+        } else if seg.is_list_marker {
+            *markers.last_mut().expect("para") = Some(seg);
         } else {
             original_paras.last_mut().expect("para").push(seg);
         }
@@ -273,7 +282,11 @@ pub fn remap_text_to_segments(
             let break_style = original_paras
                 .get(pi - 1)
                 .and_then(|p| p.first().copied())
-                .or_else(|| original.iter().find(|s| s.text != "\n"));
+                .or_else(|| {
+                    original
+                        .iter()
+                        .find(|s| s.text != "\n" && !s.is_list_marker)
+                });
             output.push(TextSegmentSnap {
                 text: "\n".to_owned(),
                 bold: break_style.map(|s| s.bold).unwrap_or(false),
@@ -290,6 +303,9 @@ pub fn remap_text_to_segments(
                 is_paragraph_break: true,
                 ..TextSegmentSnap::default()
             });
+        }
+        if let Some(marker) = markers.get(pi).copied().flatten() {
+            output.push(marker.clone());
         }
         let orig = original_paras.get(pi).map(Vec::as_slice).unwrap_or(&[]);
         if orig.iter().any(|s| s.field.is_some()) {

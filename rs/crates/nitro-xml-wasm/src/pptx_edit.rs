@@ -379,7 +379,15 @@ impl PptxState {
             }
         }
         let font_args = match at {
-            Some(at) => self.paragraph_range_args(id, at)?,
+            Some(at) => {
+                let mut range = self.text_range_args(id, at)?;
+                // The font boxes and colour pickers carry their choice next to the range.
+                if let (Some(range), Some(choice)) = (range.as_object_mut(), font_args.as_object())
+                {
+                    range.extend(choice.clone());
+                }
+                range
+            }
             None => font_args,
         };
         if id == "file.save" {
@@ -399,10 +407,38 @@ impl PptxState {
         Ok(OfficeEffect::Applied)
     }
 
-    /// The paragraph range for `home.indent@at:<from>:<to>` (offsets into the selected shape's flat text, paragraphs
-    /// joined by `\n`). A malformed or out-of-range pair is refused.
-    fn paragraph_range_args(&self, id: &str, at: &str) -> Result<Value, String> {
-        if !matches!(id, "home.indent" | "home.outdent") {
+    /// The range a command named by `home.indent@at:<from>:<to>` acts on (offsets into the selected shape's flat text,
+    /// paragraphs joined by `\n`): the paragraphs they touch for a paragraph command, the characters themselves for a
+    /// character format. A malformed or out-of-range pair is refused.
+    fn text_range_args(&self, id: &str, at: &str) -> Result<Value, String> {
+        let characters = matches!(
+            id,
+            "home.bold"
+                | "home.italic"
+                | "home.underline"
+                | "home.strikethrough"
+                | "home.double-strike"
+                | "home.small-caps"
+                | "home.caps"
+                | "home.subscript"
+                | "home.superscript"
+                | "home.font-name"
+                | "home.font-size"
+                | "home.font-color"
+                | "home.grow-font"
+                | "home.shrink-font"
+        );
+        if !characters
+            && !matches!(
+                id,
+                "home.indent"
+                    | "home.outdent"
+                    | "home.align-left"
+                    | "home.align-center"
+                    | "home.align-right"
+                    | "home.align-justify"
+            )
+        {
             return Err(format!("{id} does not take a text range"));
         }
         let bad = || format!("{id}@at:{at}: expected `<from>:<to>` offsets into the shape's text");
@@ -428,6 +464,9 @@ impl PptxState {
                 "{id}@at:{at}: the shape's text has {} code points",
                 flat.len()
             ));
+        }
+        if characters {
+            return Ok(serde_json::json!({ "rangeFrom": from, "rangeTo": to }));
         }
         let para = |offset: usize| flat[..offset].iter().filter(|c| **c == '\n').count();
         Ok(serde_json::json!({ "fromParagraph": para(from), "toParagraph": para(to) }))
@@ -1178,18 +1217,18 @@ impl PptxState {
         if ctrl || meta || alt || (!is_text_key(key) && !is_enter && run.is_none()) {
             return Ok(false);
         }
-        self.ensure_shape_target();
+        // Keys only ever edit the shape that is selected: with nothing selected they do nothing, as in PowerPoint
+        // (the first shape of the slide, usually its title, must never take them).
+        self.sync_editor_selection();
         let (slide, id, text) = {
             let edit = self
                 .edit
                 .as_ref()
                 .ok_or_else(|| "no edit session".to_string())?;
             let slide = edit.selection.slide_index;
-            let id = edit
-                .selection
-                .primary_id()
-                .ok_or_else(|| "no shape to type into".to_string())?
-                .to_owned();
+            let Some(id) = edit.selection.primary_id().map(str::to_owned) else {
+                return Ok(false);
+            };
             let target = edit
                 .session
                 .host
@@ -1217,9 +1256,13 @@ impl PptxState {
             .nth(caret_cp)
             .map(|(i, _)| i)
             .unwrap_or(text.len());
-        let (kind, next) = if is_enter || run.is_some() {
+        let (kind, next) = if is_enter {
+            // The text the key leaves behind is not used: Enter goes through the paste command, which keeps the
+            // properties (list level, bullet, alignment) of the paragraph being split on both halves.
+            ("ins", String::new())
+        } else if let Some(typed) = run {
             let mut s = text.clone();
-            s.insert_str(byte_off, run.unwrap_or("\n"));
+            s.insert_str(byte_off, typed);
             ("ins", s)
         } else {
             let Some(next) = edit_plain(&text, byte_off, key) else {
@@ -1249,13 +1292,17 @@ impl PptxState {
                 && Some(t.done_len) == self.done_len()
         });
         let id_for_caret = id.clone();
-        let spec = serde_json::json!({
-            "command": "setShapeText",
-            "slideIndex": slide,
-            "elementId": id,
-            "text": next,
-        });
-        self.apply_raw_edit(&spec.to_string())?;
+        if is_enter {
+            self.split_paragraph(slide, &id, caret_cp)?;
+        } else {
+            let spec = serde_json::json!({
+                "command": "setShapeText",
+                "slideIndex": slide,
+                "elementId": id,
+                "text": next,
+            });
+            self.apply_raw_edit(&spec.to_string())?;
+        }
         if continues {
             if let Some(edit) = self.edit.as_mut() {
                 edit.session.history.merge_last_into_previous();
@@ -1272,6 +1319,24 @@ impl PptxState {
             done_len: self.done_len().unwrap_or(0),
         });
         Ok(true)
+    }
+
+    /// Enter at code point `at` of a shape's text: a paragraph break. The paste command does the splitting, so both
+    /// halves keep the `a:pPr` (list level, bullet, alignment) of the paragraph that was split.
+    fn split_paragraph(&mut self, slide: u32, id: &str, at: usize) -> Result<(), String> {
+        self.typing = None;
+        self.text_edited = true;
+        let args = serde_json::json!({
+            "slideIndex": slide, "elementId": id, "offset": at, "text": "\n",
+        });
+        self.edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?
+            .dispatch_command("pasteText", &args)
+            .map_err(|e| e.to_string())?;
+        self.notes_run = None;
+        self.pull_editor_selection();
+        Ok(())
     }
 
     fn done_len(&self) -> Option<usize> {
@@ -1814,7 +1879,9 @@ const LINE_BREAK: char = '\u{b}';
 /// same way. A field is one `U+FFFC` whatever its cached or painted text, so a caret never lands
 /// inside it. Text already edited carries its `U+000B` and is returned as it is.
 fn shape_plain(el: &nitro_xml_pptx::edit::host::EditableElement) -> String {
-    if el.text_segments.iter().any(|s| s.field.is_some()) {
+    // The caret's text: what the painted spans hold. The shape's stored `text` also spells out the bullet markers the
+    // list style draws ("• " in front of each line), which the caret never counts, so it is not the caret's text.
+    if !el.text_segments.is_empty() {
         return nitro_xml_pptx::edit::shapes::flat_text_of(&el.text_segments);
     }
     if let Some(text) = el.text.as_deref() {
@@ -2006,6 +2073,66 @@ mod tests {
             "the caret must be on the title, not on {}",
             caret.shape_id
         );
+    }
+
+    #[test]
+    fn catches_bullet_marker_counted_in_the_caret_text_after_toggling_bullets() {
+        // Catches: the flat text the caret and typing use spelling out the list marker the Bullets toggle drew ("• "),
+        // so Home / End / word nav / find land one or two code points off in a bulleted shape and typed text is spliced
+        // inside the marker; the offsets must be the ones range.rs counts (a marker is zero width).
+        let (mut state, shape_id) = deck_state();
+        type_str(
+            &mut state,
+            &[
+                "Enter", "S", "e", "c", "o", "n", "d", " ", "w", "o", "r", "d",
+            ],
+        );
+        state.dispatch_chrome("home.bullets").expect("bullets");
+        let el = |state: &PptxState| {
+            let edit = state.edit.as_ref().expect("edit");
+            let slide = edit.session.host.slide(0).expect("slide");
+            slide
+                .elements
+                .iter()
+                .find(|e| e.id == shape_id)
+                .expect("shape")
+                .clone()
+        };
+        let markers = el(&state)
+            .text_segments
+            .iter()
+            .filter(|s| s.is_list_marker)
+            .count();
+        assert_eq!(markers, 2, "one marker segment per paragraph");
+        let text = state.shape_text_on_slide(0, shape_id).expect("text");
+        assert_eq!(
+            text, "Nitro XML\nSecond word",
+            "no marker in the caret text"
+        );
+        assert_eq!(
+            text.chars().count(),
+            nitro_xml_pptx::edit::range::text_len(&el(&state)),
+            "the caret text and range.rs count the same code points"
+        );
+        // Home in the second paragraph is offset 10; a character typed there is the paragraph's first.
+        let t = type_at(&mut state, shape_id, 10, &["X"]);
+        assert_eq!(t, "Nitro XML\nXSecond word");
+        let el = el(&state);
+        assert_eq!(
+            el.text_segments.iter().filter(|s| s.is_list_marker).count(),
+            2,
+            "typing keeps the list markers"
+        );
+        // Find reports the match in the caret's offsets.
+        let q = nitro_xml_pptx::edit::find::TextQuery {
+            query: "Second".into(),
+            match_case: true,
+            whole_word: false,
+        };
+        let edit = state.edit.as_ref().expect("edit");
+        let hits = nitro_xml_pptx::edit::find::find_text(&edit.session.host, &q);
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].start, hits[0].end), (11, 17));
     }
 
     #[test]
@@ -2650,5 +2777,116 @@ mod tests {
             "the line break survives: {body}"
         );
         assert!(body.contains("<a:t>Q XML</a:t>") && body.contains("<a:t>Nitro</a:t>"));
+    }
+
+    /// poi-60810 slide 1: shape 1 is the body, with level-1 paragraphs (`<a:pPr lvl="1"/>`) and `buNone` ones.
+    fn bullets_state() -> (PptxState, Vec<u8>, &'static str) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/real/pptx/poi-60810.pptx");
+        let original = std::fs::read(&path).expect("poi-60810.pptx");
+        let bytes: Arc<[u8]> = Arc::from(original.clone());
+        let mut state = PptxState::open(Arc::clone(&bytes)).expect("open");
+        state.ensure_edit(&bytes).expect("ensure_edit");
+        let shape_id = "ppt/slides/slide1.xml-shape-1";
+        state.selected_ids = vec![shape_id.to_owned()];
+        (state, original, shape_id)
+    }
+
+    /// The body's `p:txBody` XML after a save.
+    fn saved_body(state: &PptxState, original: &[u8]) -> String {
+        let saved = state.save_bytes(original).expect("save");
+        let mut zip = nitro_xml::opc::zip::ZipPackage::open(&saved).expect("zip");
+        let xml = String::from_utf8(zip.read("ppt/slides/slide1.xml").unwrap().unwrap()).unwrap();
+        let from = xml.find("Content Placeholder").expect("body shape");
+        let body = &xml[from..];
+        body[..body.find("</p:txBody>").expect("end")].to_owned()
+    }
+
+    /// The code-point offset where `needle` ends in the shape's text.
+    fn end_of(state: &PptxState, shape_id: &str, needle: &str) -> usize {
+        let text = state.shape_text_on_slide(0, shape_id).expect("text");
+        let at = text.find(needle).expect("needle");
+        text[..at + needle.len()].chars().count()
+    }
+
+    #[test]
+    fn catches_enter_in_a_level_one_line_making_a_level_zero_paragraph() {
+        // Catches: Enter inside or at the end of an indented line (#1223) creating the new paragraph at level 0 with
+        // no pPr, or shifting every later paragraph's pPr down one place.
+        let (mut state, original, shape_id) = bullets_state();
+        let before = saved_body(&state, &original);
+        assert_eq!(before.matches("lvl=\"1\"").count(), 3);
+        // End of "What we do and why we do it", then a second Enter in the middle of "Each stage".
+        let at = end_of(&state, shape_id, "What we do and why we do it");
+        state.set_text_caret(shape_id, at);
+        type_str(&mut state, &["Enter", "N", "e", "w"]);
+        let at = end_of(&state, shape_id, "Each ");
+        state.set_text_caret(shape_id, at);
+        type_str(&mut state, &["Enter"]);
+        let body = saved_body(&state, &original);
+        assert_eq!(
+            body.matches("lvl=\"1\"").count(),
+            5,
+            "both new paragraphs keep level 1: {body}"
+        );
+        assert!(
+            body.contains("<a:pPr lvl=\"1\"/><a:r>") && body.contains("<a:t>New</a:t>"),
+            "{body}"
+        );
+        assert_eq!(
+            body.matches("<a:buNone/>").count(),
+            before.matches("<a:buNone/>").count(),
+            "later paragraphs keep their own pPr: {body}"
+        );
+        // Enter after a bulletless `buNone` line copies that pPr too.
+        let at = end_of(&state, shape_id, "Purpose: ");
+        state.set_text_caret(shape_id, at);
+        type_str(&mut state, &["Enter"]);
+        let body = saved_body(&state, &original);
+        assert_eq!(
+            body.matches("<a:buNone/>").count(),
+            before.matches("<a:buNone/>").count() + 1,
+            "{body}"
+        );
+        assert_eq!(body.matches("lvl=\"1\"").count(), 5, "{body}");
+    }
+
+    #[test]
+    fn catches_paste_of_several_lines_into_a_level_one_line_dropping_the_level() {
+        // Catches: a multi-line paste into an indented line (#1223) starting its later paragraphs at level 0.
+        let (mut state, original, shape_id) = bullets_state();
+        let at = end_of(&state, shape_id, "Each stage of the process");
+        state
+            .paste_text(Some((shape_id, at, None)), "one\ntwo\nthree")
+            .expect("paste");
+        let body = saved_body(&state, &original);
+        assert_eq!(body.matches("lvl=\"1\"").count(), 5, "{body}");
+    }
+
+    #[test]
+    fn catches_keys_with_nothing_selected_editing_the_first_shape() {
+        // Catches: typing, Enter and Delete with no shape selected (#1213 item 3, #1047) landing in the slide's first
+        // shape (its title) because the engine selected "the first shape" for them.
+        let (mut state, original, shape_id) = bullets_state();
+        state.selected_ids.clear();
+        let text = state.shape_text_on_slide(0, shape_id).expect("text");
+        let title = "ppt/slides/slide1.xml-shape-0";
+        let title_text = state.shape_text_on_slide(0, title).expect("title");
+        for key in ["End", "Enter", "x", "Backspace", "Delete"] {
+            assert!(
+                !state.type_key(key, false, false, false).expect("key"),
+                "{key} must be left unhandled with nothing selected"
+            );
+        }
+        assert_eq!(
+            state.shape_text_on_slide(0, shape_id).as_deref(),
+            Some(text.as_str())
+        );
+        assert_eq!(
+            state.shape_text_on_slide(0, title).as_deref(),
+            Some(title_text.as_str())
+        );
+        assert_eq!(done_len(&state), 0);
+        assert!(saved_body(&state, &original).contains("Purpose"));
     }
 }

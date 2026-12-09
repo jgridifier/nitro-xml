@@ -546,13 +546,32 @@ pub fn set_element_bullets(
             return Ok(());
         }
     }
+    apply_list_kind(el, &paragraphs, Some(kind), range);
+    Ok(())
+}
+
+/// Give every numbered paragraph the marker its place in the run of numbered paragraphs calls for (after a paragraph
+/// was added or removed): the marker is derived from the paragraph's position, never copied text.
+pub fn renumber_list_markers(el: &mut EditableElement) {
+    let paragraphs = split_paragraphs(&el.text_segments);
+    apply_list_kind(el, &paragraphs, None, None);
+}
+
+/// Rebuild the paragraphs' list markers: `kind` is set on the paragraphs in `range` (all when `None`), and with no
+/// `kind` nothing is toggled and only the auto-numbers are recomputed.
+fn apply_list_kind(
+    el: &mut EditableElement,
+    paragraphs: &[Paragraph],
+    kind: Option<&str>,
+    range: Option<(u32, u32)>,
+) {
     let mut sequence = AutoNumberSequence::default();
     let mut next = Vec::new();
     for (index, paragraph) in paragraphs.iter().enumerate() {
-        let selected =
-            range.is_none_or(|(start, end)| index >= start as usize && index <= end as usize);
+        let selected = kind.is_some()
+            && range.is_none_or(|(start, end)| index >= start as usize && index <= end as usize);
         let mut segments = paragraph.segments.clone();
-        if selected {
+        if let (true, Some(kind)) = (selected, kind) {
             if segments.is_empty() {
                 segments.push(TextSegmentSnap::default());
             }
@@ -582,7 +601,6 @@ pub fn set_element_bullets(
         }
     }
     el.text_segments = next;
-    Ok(())
 }
 
 fn content_runs(segments: &[TextSegmentSnap]) -> Vec<Vec<usize>> {
@@ -999,7 +1017,7 @@ fn is_para_separator(seg: &TextSegmentSnap) -> bool {
 }
 
 /// Where each paragraph's segments start and end (`start..end`, the separator excluded), in paragraph order.
-fn paragraph_ranges(segs: &[TextSegmentSnap]) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn paragraph_ranges(segs: &[TextSegmentSnap]) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut start = 0;
     for (i, seg) in segs.iter().enumerate() {

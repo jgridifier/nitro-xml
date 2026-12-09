@@ -983,7 +983,9 @@ export function attach(el) {
         }
         return { handled: true };
       }
-      if (isTyping || isDelete || isEnter) setEditing(true); // typing into a shape enters text edit
+      // Typing into a shape enters text edit. With nothing selected there is no shape to type into: the keys do nothing
+      // (the engine ignores them too), and no text edit starts on a shape the user never picked.
+      if ((isTyping || isDelete || isEnter) && (caret || sr.querySelector(".pptx-sel"))) setEditing(true);
       const isUndo = !ev.shiftKey && (ev.ctrlKey || ev.metaKey) && (ev.key === "z" || ev.key === "Z");
 
       // Undo: restore pre-replace selection state if available (#561).
@@ -1275,6 +1277,10 @@ export function attach(el) {
     }
   };
   const origAction = el.shellAction.bind(el);
+  /** Commands that format characters; the font boxes and colour pickers append `=<choice>`. */
+  const CHARACTER_FORMATS = /^home\.(bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font)(=|$)/;
+  /** Every format command: the selection the user made is still theirs afterwards. */
+  const KEEPS_SELECTION = /^home\.((bold|italic|underline|strikethrough|double-strike|small-caps|caps|subscript|superscript|font-name|font-size|font-color|grow-font|shrink-font)(=|@|$)|(indent|outdent|align-(left|center|right|justify)|bullets|numbering|line-spacing)(@|$))/;
   const cmdAction = async (op, arg) => {
     if (op === "cmd" && editable() && arg === "edit.undo" && preReplaceState) {
       const saved = preReplaceState;
@@ -1291,11 +1297,19 @@ export function attach(el) {
       return r;
     }
     if (op === "cmd" && editable()) preReplaceState = null;
-    // List level acts on the paragraphs the caret or selection touches, and only those: say where they are.
-    if (op === "cmd" && editing && caret && /^home\.(indent|outdent)$/.test(arg)) {
+    // Paragraph commands (list level, alignment) act on the paragraphs the caret or selection touches, and only those;
+    // character formats act on the selected characters. Say where they are. A caret alone names no characters, so a
+    // character format then stays on the whole shape.
+    const paragraphCmd = op === "cmd" && /^home\.(indent|outdent|align-(left|center|right|justify))$/.test(arg);
+    const characterCmd = op === "cmd" && CHARACTER_FORMATS.test(arg);
+    if (editing && caret && (paragraphCmd || characterCmd)) {
       const [lo, hi] = selRange();
-      arg = `${arg}@at:${lo}:${hi}`;
+      if (paragraphCmd || lo !== hi) arg = `${arg}@at:${lo}:${hi}`;
     }
+    // A format keeps what is selected, as PowerPoint does: the same characters stay selected for the next command.
+    const keptSelection = op === "cmd" && editing && caret && anchor && anchor.shapeId === caret.shapeId && anchor.offset !== caret.offset && KEEPS_SELECTION.test(arg)
+      ? { anchor: { ...anchor }, anchorK, caret: { ...caret }, caretK }
+      : null;
     // Format Painter paints whole shapes: a text selection that is only part of the text would silently restyle it all.
     if (op === "cmd" && editing && arg === "home.format-paste" && !wholeTextSelected()) {
       return {
@@ -1309,7 +1323,11 @@ export function attach(el) {
     if (op === "cmd" && /^home\.(delete|cut|paste|duplicate)$/.test(arg)) setEditing(false);
     const r = await origAction(op, textClip ? arg + "@text" : arg);
     if (r && r.t != null) void clipOut(r.t); // shapes copied or cut: their text goes to the system clipboard
-    if (op === "cmd" && editable()) {
+    if (keptSelection && editable()) {
+      // Formatting changes no text, so the offsets still name the same characters.
+      ({ anchor, anchorK, caret, caretK } = keptSelection);
+      updateSel(); drawHighlights(); place(true);
+    } else if (op === "cmd" && editable()) {
       anchor = null; anchorK = null; el._nxPptxSel = null;
       const c = await origAction("pptx-caret", "");
       setFromK(c && c.k);

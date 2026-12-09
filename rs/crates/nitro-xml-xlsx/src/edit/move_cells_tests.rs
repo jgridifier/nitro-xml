@@ -279,7 +279,7 @@ fn catches_chart_series_left_on_the_old_cells() {
 #[test]
 fn catches_unsafe_moves_going_through() {
     // Catches: a move off the sheet, onto itself, cutting a merge or onto an array going through, and a cross-sheet
-    // move over a hyperlink going through (its link would stay behind).
+    // move of a link that jumps to a cell of its own sheet going through (it would jump to the other sheet's cell).
     let mut s = session();
     put(&mut s, 0, "A1", "1");
     assert!(code(mv(&mut s, "A1", "A1")).contains("move_cells_same_place"));
@@ -296,11 +296,12 @@ fn catches_unsafe_moves_going_through() {
         .push(parse_range("A1:A2").unwrap());
     assert!(code(mv(&mut s, "A1", "C3")).contains("move_cells_merge"));
     s.host_mut().sheet_mut(0).unwrap().merges.clear();
+    // A link to a cell of its own sheet would point at the other sheet's cell once moved.
     s.host_mut().sheet_mut(0).unwrap().hyperlinks = vec![HyperlinkInfo {
         range: parse_range("A1").unwrap(),
         tooltip: None,
-        target: Some("https://example.com/".into()),
-        location: None,
+        target: None,
+        location: Some("B2".into()),
     }];
     assert!(code(mv_to(&mut s, 0, 1, "A1", "C3")).contains("move_cells_hyperlink"));
     assert_eq!(input(&s, 0, "A1"), "1");
@@ -362,4 +363,317 @@ fn catches_session_tables_ignored_by_the_move_rules() {
     assert!(code(mv(&mut s, "A1", "F1")).contains("move_cells_table_header"));
     assert!(code(mv(&mut s, "F9", "B1")).contains("move_cells_table_header"));
     assert!(code(mv(&mut s, "A1:B4", "E1")).contains("move_cells_table_whole"));
+}
+
+const REL_HYPERLINK: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+
+/// cells_1k with, in its sheet part: an expression CF over B2:B10 (`C2>5`), a CF over the whole of column E, a list
+/// validation over G2:G6 (`$A$1:$A$3`), and links on A2 and D2 with a relationship each.
+fn markup_fixture() -> Vec<u8> {
+    let original = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx"),
+    )
+    .expect("fixture");
+    let mut package = nitro_xml_opc::opc::Package::open(&original).expect("package");
+    let xml = package
+        .text("xl/worksheets/sheet1.xml")
+        .expect("read")
+        .expect("sheet part")
+        .to_owned();
+    let from = xml.find("<conditionalFormatting").expect("source CF");
+    let to = xml.find("</conditionalFormatting>").expect("source CF end")
+        + "</conditionalFormatting>".len();
+    let extra = "<conditionalFormatting sqref=\"B2:B10\"><cfRule type=\"expression\" priority=\"1\"><formula>C2&gt;5</formula></cfRule></conditionalFormatting><conditionalFormatting sqref=\"E1:E1048576\"><cfRule type=\"cellIs\" operator=\"greaterThan\" priority=\"2\"><formula>100</formula></cfRule></conditionalFormatting><dataValidations count=\"1\"><dataValidation type=\"list\" sqref=\"G2:G6\"><formula1>$A$1:$A$3</formula1></dataValidation></dataValidations><hyperlinks><hyperlink ref=\"A2\" r:id=\"rIdLa\"/><hyperlink ref=\"D2\" r:id=\"rIdLd\" display=\"d\"/></hyperlinks>";
+    let patched = format!("{}{extra}{}", &xml[..from], &xml[to..]);
+    let rels = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rIdLa\" Type=\"{REL_HYPERLINK}\" Target=\"https://example.com/a\" TargetMode=\"External\"/><Relationship Id=\"rIdLd\" Type=\"{REL_HYPERLINK}\" Target=\"https://example.com/d\" TargetMode=\"External\"/></Relationships>"
+    );
+    let mut writer = nitro_xml_opc::write::PackageWriter::open(&original).expect("writer");
+    writer.replace("xl/worksheets/sheet1.xml", patched.into_bytes());
+    writer.add_text("xl/worksheets/_rels/sheet1.xml.rels", rels, None);
+    writer.finish().expect("finish")
+}
+
+/// The fixture opened for editing, with a second sheet `Other` (a new sheet: it has no part in the file).
+fn markup_session() -> (Vec<u8>, EditorSession) {
+    let bytes = markup_fixture();
+    let mut s = EditorSession::open(&bytes).expect("open");
+    s.host_mut().carried = Some(Default::default());
+    s.apply_raw("addSheet", json!({ "name": "Other" }))
+        .expect("add sheet");
+    (bytes, s)
+}
+
+fn part(bytes: &[u8], name: &str) -> String {
+    nitro_xml_opc::opc::Package::open(bytes)
+        .expect("package")
+        .text(name)
+        .expect("read")
+        .unwrap_or_else(|| panic!("no part {name}"))
+        .to_owned()
+}
+
+fn has_part(bytes: &[u8], name: &str) -> bool {
+    nitro_xml_opc::opc::Package::open(bytes)
+        .expect("package")
+        .text(name)
+        .expect("read")
+        .is_some()
+}
+
+fn reopen(s: &EditorSession, original: &[u8]) -> (Vec<u8>, crate::edit::XlsxHost) {
+    let saved = s.save(original).expect("save");
+    let host = crate::edit::XlsxHost::open(&saved).expect("reopen");
+    (saved, host)
+}
+
+/// Each conditional-format block as `area|rules`, in order.
+fn cf_summary(host: &crate::edit::XlsxHost, sheet: u32) -> Vec<String> {
+    host.sheet(sheet)
+        .expect("sheet")
+        .conditional_formats
+        .iter()
+        .map(|b| {
+            let area = b
+                .ranges
+                .iter()
+                .map(crate::address::format_range)
+                .collect::<Vec<_>>()
+                .join(" ");
+            let rules = b
+                .rules
+                .iter()
+                .map(|r| match r {
+                    crate::model::ConditionalRule::Expression {
+                        formula, priority, ..
+                    } => format!("expr:{formula}@{priority}"),
+                    crate::model::ConditionalRule::CellIs {
+                        operator,
+                        formulas,
+                        priority,
+                        ..
+                    } => format!("{operator}:{}@{priority}", formulas.join(",")),
+                    other => format!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+                .join(";");
+            format!("{area}|{rules}")
+        })
+        .collect()
+}
+
+fn link_summary(host: &crate::edit::XlsxHost, sheet: u32) -> Vec<String> {
+    host.sheet(sheet)
+        .expect("sheet")
+        .hyperlinks
+        .iter()
+        .map(|h| {
+            format!(
+                "{} {}",
+                crate::address::format_range(&h.range),
+                h.target.as_deref().unwrap_or("-")
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn catches_cross_sheet_move_leaving_the_hyperlink_or_its_relationship_behind() {
+    // Catches: #1203, a cut-paste to another sheet refused (or, once allowed, leaving the link on the emptied cell,
+    // saving the moved link without a relationship on its new sheet so it opens as a dead link, or keeping the
+    // relationship of a link that left).
+    let (bytes, mut s) = markup_session();
+    mv_to(&mut s, 0, 1, "A1:A3", "B5").expect("move");
+    assert_eq!(link_summary(s.host(), 0), ["D2 https://example.com/d"]);
+    assert_eq!(link_summary(s.host(), 1), ["B6 https://example.com/a"]);
+
+    let (saved, reopened) = reopen(&s, &bytes);
+    assert_eq!(link_summary(&reopened, 0), ["D2 https://example.com/d"]);
+    assert_eq!(link_summary(&reopened, 1), ["B6 https://example.com/a"]);
+    let moved_rels = part(&saved, "xl/worksheets/_rels/sheet2.xml.rels");
+    assert!(moved_rels.contains("https://example.com/a"), "{moved_rels}");
+    assert!(
+        moved_rels.contains("TargetMode=\"External\""),
+        "{moved_rels}"
+    );
+    let source_rels = part(&saved, "xl/worksheets/_rels/sheet1.xml.rels");
+    assert!(!source_rels.contains("example.com/a"), "{source_rels}");
+    assert!(
+        source_rels.contains("rIdLd"),
+        "kept link keeps its id: {source_rels}"
+    );
+    let source = part(&saved, "xl/worksheets/sheet1.xml");
+    assert!(
+        source.contains("<hyperlink ref=\"D2\" r:id=\"rIdLd\" display=\"d\"/>"),
+        "{source}"
+    );
+    assert!(!source.contains("ref=\"A2\""), "{source}");
+}
+
+#[test]
+fn catches_cross_sheet_move_dropping_the_cf_of_the_cells_or_keeping_the_old_area_whole() {
+    // Catches: #1203, a cut-paste to another sheet that leaves the source rule over the cells that moved, drops the
+    // rule from the moved cells, or copies its formula unchanged (it then reads the cell beside D2, not beside B4).
+    let (bytes, mut s) = markup_session();
+    mv_to(&mut s, 0, 1, "B4:B6", "D2").expect("move");
+    assert_eq!(cf_summary(s.host(), 0)[0], "B2:B3 B7:B10|expr:C2>5@1");
+    assert_eq!(cf_summary(s.host(), 1), ["D2:D4|expr:Sheet1!C4>5@1"]);
+
+    let (saved, reopened) = reopen(&s, &bytes);
+    assert_eq!(cf_summary(&reopened, 0), cf_summary(s.host(), 0));
+    assert_eq!(cf_summary(&reopened, 1), cf_summary(s.host(), 1));
+    let source = part(&saved, "xl/worksheets/sheet1.xml");
+    assert!(source.contains("sqref=\"B2:B3 B7:B10\""), "{source}");
+    let landed = part(&saved, "xl/worksheets/sheet2.xml");
+    assert!(landed.contains("sqref=\"D2:D4\""), "{landed}");
+    assert!(
+        landed.contains("<formula>Sheet1!C4&gt;5</formula>"),
+        "{landed}"
+    );
+
+    // The cells that stayed keep reading their own neighbours when the top of the area is what moved.
+    let (_, mut s) = markup_session();
+    mv_to(&mut s, 0, 1, "B2:B3", "D2").expect("move");
+    assert_eq!(cf_summary(s.host(), 0)[0], "B4:B10|expr:C4>5@1");
+    assert_eq!(cf_summary(s.host(), 1), ["D2:D3|expr:Sheet1!C2>5@1"]);
+}
+
+#[test]
+fn catches_whole_column_rule_lost_or_refused_by_a_cross_sheet_move() {
+    // Catches: #1203, a rule over a whole column refusing a cut of a few of its cells, or the source losing the rule
+    // over the rest of the column.
+    let (bytes, mut s) = markup_session();
+    mv_to(&mut s, 0, 1, "E5:E6", "A1").expect("move");
+    assert_eq!(
+        cf_summary(s.host(), 0)[1],
+        "E1:E4 E7:E1048576|greaterThan:100@2"
+    );
+    assert_eq!(cf_summary(s.host(), 1), ["A1:A2|greaterThan:100@2"]);
+    let (_, reopened) = reopen(&s, &bytes);
+    assert_eq!(cf_summary(&reopened, 0), cf_summary(s.host(), 0));
+    assert_eq!(cf_summary(&reopened, 1), cf_summary(s.host(), 1));
+
+    // Cutting the whole column leaves the source with no rule for it.
+    let (_, mut s) = markup_session();
+    mv_to(&mut s, 0, 1, "E1:E1048576", "C1").expect("move");
+    assert_eq!(cf_summary(s.host(), 0), ["B2:B10|expr:C2>5@1"]);
+    assert_eq!(cf_summary(s.host(), 1), ["C1:C1048576|greaterThan:100@2"]);
+}
+
+#[test]
+fn catches_validation_staying_on_the_source_or_pointing_at_the_wrong_sheet_after_a_move() {
+    // Catches: #1203, a validation that stays over the cells that moved, or whose list `$A$1:$A$3` (the source
+    // sheet's cells) reads the destination sheet's A1:A3 once it moves.
+    let (bytes, mut s) = markup_session();
+    mv_to(&mut s, 0, 1, "G3:G4", "A1").expect("move");
+    let areas = |h: &crate::edit::XlsxHost, i: u32| -> Vec<String> {
+        h.sheet(i)
+            .expect("sheet")
+            .data_validations
+            .iter()
+            .map(|v| {
+                let at = v
+                    .ranges
+                    .iter()
+                    .map(crate::address::format_range)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("{at} {}", v.formula1.as_deref().unwrap_or("-"))
+            })
+            .collect()
+    };
+    assert_eq!(areas(s.host(), 0), ["G2 G5:G6 $A$1:$A$3"]);
+    assert_eq!(areas(s.host(), 1), ["A1:A2 Sheet1!$A$1:$A$3"]);
+    let (saved, reopened) = reopen(&s, &bytes);
+    assert_eq!(areas(&reopened, 0), areas(s.host(), 0));
+    assert_eq!(areas(&reopened, 1), areas(s.host(), 1));
+    let source = part(&saved, "xl/worksheets/sheet1.xml");
+    assert!(source.contains("sqref=\"G2 G5:G6\""), "{source}");
+}
+
+#[test]
+fn catches_cross_sheet_paste_leaving_the_rules_and_links_it_covered() {
+    // Catches: #1203, a paste onto cells that already carry a rule or a link from an earlier move leaving them
+    // there (two rules over one cell, or a link on a cell the paste overwrote), and the saved rules or links
+    // disagreeing with the model after such a chain.
+    let (bytes, mut s) = markup_session();
+    mv_to(&mut s, 0, 1, "B4:B6", "D2").expect("seed the rule");
+    mv_to(&mut s, 0, 1, "B8:B9", "D3").expect("overwrite part of it");
+    assert_eq!(
+        cf_summary(s.host(), 1),
+        ["D2|expr:Sheet1!C4>5@1", "D3:D4|expr:Sheet1!C8>5@2"]
+    );
+    let (_, reopened) = reopen(&s, &bytes);
+    assert_eq!(cf_summary(&reopened, 1), cf_summary(s.host(), 1));
+
+    mv_to(&mut s, 0, 1, "A1:A3", "B2").expect("seed the link");
+    assert_eq!(link_summary(s.host(), 1), ["B3 https://example.com/a"]);
+    mv_to(&mut s, 0, 1, "D1:D3", "B2").expect("replace the link");
+    assert_eq!(link_summary(s.host(), 1), ["B3 https://example.com/d"]);
+    assert!(link_summary(s.host(), 0).is_empty());
+    let (saved, reopened) = reopen(&s, &bytes);
+    assert_eq!(link_summary(&reopened, 1), ["B3 https://example.com/d"]);
+    assert!(link_summary(&reopened, 0).is_empty());
+    let rels = part(&saved, "xl/worksheets/_rels/sheet2.xml.rels");
+    assert!(
+        rels.contains("example.com/d") && !rels.contains("example.com/a"),
+        "{rels}"
+    );
+    assert!(
+        !part(&saved, "xl/worksheets/_rels/sheet1.xml.rels").contains("example.com"),
+        "the source keeps no relationship for links that left"
+    );
+
+    // Moving the block back onto the area it came from trims the source's own rule.
+    let (_, mut s) = markup_session();
+    mv_to(&mut s, 0, 1, "B4:B6", "D2").expect("out");
+    mv_to(&mut s, 1, 0, "D2:D4", "B2").expect("back over the top of the area");
+    assert_eq!(cf_summary(s.host(), 0)[0], "B7:B10|expr:C7>5@1");
+    assert_eq!(cf_summary(s.host(), 1), Vec::<String>::new());
+}
+
+#[test]
+fn catches_undo_of_a_cross_sheet_move_leaving_rules_links_or_relationships_behind() {
+    // Catches: #1203, undoing a cut-paste to another sheet that restores the cells but leaves the rule, validation
+    // or link on the destination (or the area split on the source), or a saved file whose relationships differ from
+    // the one saved before the move.
+    let (bytes, mut s) = markup_session();
+    let before = |s: &EditorSession| {
+        let h = s.host();
+        (
+            cf_summary(h, 0),
+            cf_summary(h, 1),
+            link_summary(h, 0),
+            link_summary(h, 1),
+            h.sheet(0).unwrap().data_validations.clone(),
+            h.sheet(1).unwrap().data_validations.clone(),
+        )
+    };
+    let untouched = before(&s);
+    let saved_before = s.save(&bytes).expect("save");
+    mv_to(&mut s, 0, 1, "A1:G6", "A1").expect("move everything");
+    assert_ne!(before(&s), untouched);
+    assert_eq!(link_summary(s.host(), 1).len(), 2);
+    history(&mut s, "edit.undo");
+    assert_eq!(before(&s), untouched);
+    assert!(s.host().axis_shifts.is_empty());
+    let saved_after = s.save(&bytes).expect("save");
+    for name in [
+        "xl/worksheets/sheet1.xml",
+        "xl/worksheets/_rels/sheet1.xml.rels",
+    ] {
+        assert_eq!(
+            part(&saved_after, name),
+            part(&saved_before, name),
+            "{name}"
+        );
+    }
+    assert!(
+        !has_part(&saved_after, "xl/worksheets/_rels/sheet2.xml.rels")
+            || !part(&saved_after, "xl/worksheets/_rels/sheet2.xml.rels").contains("example.com")
+    );
+    history(&mut s, "edit.redo");
+    assert_eq!(link_summary(s.host(), 1).len(), 2);
 }

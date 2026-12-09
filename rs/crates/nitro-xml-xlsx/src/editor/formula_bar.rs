@@ -50,6 +50,7 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
 .xfb-field:focus{{border-color:var(--nx-border,#e1dfdd);outline:none}}
 .xfb-expanded .xfb-field{{height:76px;white-space:pre-wrap}}
 {palette_css}
+.xfb-b{{font-weight:700}}
 .xfb-caret{{display:inline-block;width:1px;height:1em;background:var(--nx-ink,#242424);vertical-align:text-bottom}}
 .xfb-caret[hidden]{{display:none}}
 .xfb-save{{margin-left:calc(var(--nx-space,8px)*0.5);font:inherit;padding:0 calc(var(--nx-space,8px)*0.75)}}
@@ -88,7 +89,8 @@ pub fn formula_bar_html(view: &FormulaBarView) -> String {
 }
 
 /// The field's text left and right of the caret as escaped HTML. While a formula is edited each
-/// reference is a span in its colour (`xfb-r<n>`), as Excel colours them to match the grid.
+/// reference is a span in its colour (`xfb-r<n>`), as Excel colours them to match the grid, and
+/// the bracket pair next to the caret is bold (`xfb-b`).
 fn field_html(view: &FormulaBarView) -> (String, String) {
     let text = view.text.as_str();
     let mut caret = view.caret.min(text.len());
@@ -100,12 +102,24 @@ fn field_html(view: &FormulaBarView) -> (String, String) {
     } else {
         Vec::new()
     };
+    let pair = if view.editing {
+        formula_refs::paren_pair(text, caret)
+    } else {
+        None
+    };
     let side = |lo: usize, hi: usize| -> String {
-        formula_refs::runs(text, &tokens, lo, hi)
+        formula_refs::runs(text, &tokens, pair, lo, hi)
             .into_iter()
-            .map(|(a, b, colour)| match colour {
-                Some(i) => format!("<span class=\"xfb-r{i}\">{}</span>", esc(&text[a..b])),
-                None => esc(&text[a..b]),
+            .map(|run| {
+                let piece = esc(&text[run.start..run.end]);
+                let colour = run.colour.map(|i| format!("xfb-r{i}"));
+                let class = match (colour, run.bold) {
+                    (Some(c), true) => format!("{c} xfb-b"),
+                    (Some(c), false) => c,
+                    (None, true) => "xfb-b".to_owned(),
+                    (None, false) => return piece,
+                };
+                format!("<span class=\"{class}\">{piece}</span>")
             })
             .collect()
     };

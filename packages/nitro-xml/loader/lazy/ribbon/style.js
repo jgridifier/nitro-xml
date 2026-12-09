@@ -180,6 +180,19 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .dm.tgm button.tgi svg{display:block;width:48px;height:36px}
 .tgi .tg-d{stroke:var(--nx-paper-ink,#595959)}
 .tgm-n{min-height:1.5em;padding:2px calc(var(--sp) * 1.75) 4px;color:var(--mut);font-size:var(--t-xs)}
+/* Shapes gallery (Home > Shapes, Insert > Shape): category headings over grids of icon tiles. */
+.sgm{min-width:0;max-height:min(75vh,34rem);padding:calc(var(--sp) * 1) 0}
+.sgm-h{padding:4px calc(var(--sp) * 1.75) 2px;color:var(--mut);font-size:var(--t-xs)}
+.sgm-g{display:grid;grid-template-columns:repeat(8,32px);gap:2px;padding:2px calc(var(--sp) * 1.75) 6px}
+.dm.sgm button.sgi{display:flex;align-items:center;justify-content:center;width:32px;height:32px;padding:3px;border:1px solid transparent;border-radius:var(--r);color:var(--acc)}
+.dm.sgm button.sgi svg{width:24px;height:24px}
+.dm.sgm button.sgi:hover:not(:disabled){background:var(--hov);border-color:var(--bd)}
+.dm.sgm button.sgi:focus-visible{outline:2px solid var(--focus);outline-offset:1px;background:transparent;box-shadow:none}
+/* Font list (Home > Font): Theme Fonts, Recently Used Fonts, All Fonts; each entry in its own face. */
+.flm{width:260px;max-height:min(70vh,26rem);padding:calc(var(--sp) * 1) 0}
+.flm-h{padding:4px calc(var(--sp) * 1.75) 2px;color:var(--mut);font-size:var(--t-xs)}
+.dm.flm button.fli{display:block;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.75);font-size:var(--t-md);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dm.flm button.fli[data-current]::before{content:"\\2713";display:inline-block;width:1.2em;margin-left:-1.2em}
 .rg .col2{gap:calc(var(--sp) * 0.25);justify-content:flex-start;padding-top:1px}
 .rg .r1{display:flex;align-items:center;gap:2px;min-height:26px}
 .rb span{white-space:nowrap;font-size:var(--t-sm)}

@@ -210,10 +210,16 @@ pub fn shape_font_state(
     (face, pt)
 }
 
-/// Office Grow Font / Shrink Font sizes, in points. Same list Word and Excel use.
+/// PowerPoint's Increase / Decrease Font Size steps, in points: the sizes of its Font Size list (the ribbon's list
+/// shows the same ones).
 const SHAPE_FONT_SIZES_PT: &[f64] = &[
-    8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0, 72.0,
+    8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0, 36.0, 40.0, 44.0,
+    48.0, 54.0, 60.0, 66.0, 72.0, 80.0, 88.0, 96.0,
 ];
+
+/// A size within this many points of a step counts as that step (`pt * 96/72 * 72/96` is not exact in floats, and
+/// a 14 pt run must step to 16, not to 14 again).
+const SIZE_STEP_TOLERANCE_PT: f64 = 1e-6;
 
 /// Next shape font size in CSS px. `current_px` is the editor's stored size (`pt * 96/72`).
 pub fn step_shape_font_px(current_px: Option<f64>, grow: bool) -> f64 {
@@ -225,14 +231,14 @@ pub fn step_shape_font_px(current_px: Option<f64>, grow: bool) -> f64 {
         SHAPE_FONT_SIZES_PT
             .iter()
             .copied()
-            .find(|s| *s > pt + f64::EPSILON)
+            .find(|s| *s > pt + SIZE_STEP_TOLERANCE_PT)
             .unwrap_or_else(|| (pt + 10.0).min(409.0))
     } else {
         SHAPE_FONT_SIZES_PT
             .iter()
             .rev()
             .copied()
-            .find(|s| *s < pt - f64::EPSILON)
+            .find(|s| *s < pt - SIZE_STEP_TOLERANCE_PT)
             .unwrap_or_else(|| (pt - 1.0).max(1.0))
     };
     next * (96.0 / 72.0)
@@ -375,6 +381,7 @@ impl PptxCommandSurface {
         crate::edit::register_notes_command(&mut registry);
         register_text_commands(&mut registry);
         crate::edit::register_paste_commands(&mut registry);
+        crate::edit::register_range_commands(&mut registry);
         crate::edit::register_painter_commands(&mut registry);
         register_editor_commands(&mut registry);
         register_table_commands(&mut registry);
@@ -428,6 +435,20 @@ impl PptxCommandSurface {
             return Err(self.registry.unsupported_error(id));
         }
         self.last_command = Some(id.to_string());
+
+        // Character formats act on the characters a text selection covers (`rangeFrom` / `rangeTo`, code points of
+        // the shape's text). Grow / Shrink Font with no selection step every run of the shape.
+        if RANGE_STYLE_COMMANDS.contains(&id) {
+            let named = text_range_arg(id, args)?;
+            let whole = if named.is_none() && matches!(id, "home.grow-font" | "home.shrink-font") {
+                shape_text_range(selection, session)
+            } else {
+                None
+            };
+            if let Some((from, to)) = named.or(whole) {
+                return self.dispatch_range_style(id, args, from, to, selection, session);
+            }
+        }
 
         match id {
             // Handled by [`crate::editor::PptxEditor::dispatch_command`] via `save_pptx`.
@@ -576,13 +597,17 @@ impl PptxCommandSurface {
                 let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
                     message: format!("{id} needs a selected shape"),
                 })?;
+                // The paragraphs the caret or selection touches (`fromParagraph` / `toParagraph`), or every paragraph of
+                // the shape when none is named (the shape is selected, not its text).
+                let (from, to) = paragraph_range_args(id, args)?;
                 let patch = json!({
                     "slideIndex": selection.slide_index,
                     "elementId": element_id,
-                    "paragraphIndex": 0,
+                    "fromParagraph": from,
+                    "toParagraph": to,
                     "align": align,
                 });
-                self.run_shape_op("setShapeParagraphAlign", &patch, session)
+                self.run_shape_op("setShapeParagraphsAlign", &patch, session)
             }
             "home.bullets" | "home.numbering" => {
                 let pressed = if id == "home.bullets" {
@@ -663,17 +688,7 @@ impl PptxCommandSurface {
                 })?;
                 // Increase / Decrease List Level: every paragraph the caret or selection touches (`fromParagraph`
                 // / `toParagraph`), or all of the shape's paragraphs when none is named, each one level.
-                let para = |k: &str| match args.get(k) {
-                    None => Ok(None),
-                    Some(v) => v
-                        .as_u64()
-                        .and_then(|n| u32::try_from(n).ok())
-                        .map(Some)
-                        .ok_or_else(|| EditError::Other {
-                            message: format!("{id}: `{k}` must be a paragraph number"),
-                        }),
-                };
-                let (from, to) = (para("fromParagraph")?, para("toParagraph")?);
+                let (from, to) = paragraph_range_args(id, args)?;
                 let delta: i32 = if id == "home.indent" { 1 } else { -1 };
                 let plan = {
                     let el = session
@@ -1442,6 +1457,191 @@ impl PptxCommandSurface {
             })
             .map(|_| ())
     }
+
+    /// A character format on `from..to` of the selected shape's text (`setShapeRangeStyle`). A toggle (Bold,
+    /// Underline, ...) turns off when every run in the range already has it, else on, as PowerPoint does.
+    fn dispatch_range_style(
+        &self,
+        id: &str,
+        args: &Value,
+        from: usize,
+        to: usize,
+        selection: &SelectionState,
+        session: &mut EditSession<PptxHost, EditHistory>,
+    ) -> Result<(), EditError> {
+        let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
+            message: format!("{id} needs a selected shape"),
+        })?;
+        let slide = selection.slide_index;
+        let mut patch = json!({
+            "slideIndex": slide,
+            "elementId": element_id,
+            "from": from,
+            "to": to,
+        });
+        {
+            let el = session
+                .host
+                .slide(slide)
+                .ok()
+                .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
+                .ok_or_else(|| EditError::Other {
+                    message: format!("{id}: shape {element_id} is not on the slide"),
+                })?;
+            let all = |has: &dyn Fn(&crate::edit::shapes::TextSegmentSnap) -> bool| {
+                crate::edit::range::range_all(el, from, to, has)
+                    .map_err(|message| EditError::Other { message })
+            };
+            match id {
+                "home.bold" => patch["bold"] = json!(!all(&|s| s.bold)?),
+                "home.italic" => patch["italic"] = json!(!all(&|s| s.italic)?),
+                "home.underline" => patch["underline"] = json!(!all(&|s| s.underline)?),
+                "home.strikethrough" => {
+                    let on = !all(&|s| s.strike)?;
+                    patch["strike"] = json!(on);
+                    if on {
+                        patch["doubleStrike"] = json!(false);
+                    }
+                }
+                "home.double-strike" => {
+                    let on = !all(&|s| s.double_strike)?;
+                    patch["doubleStrike"] = json!(on);
+                    if on {
+                        patch["strike"] = json!(false);
+                    }
+                }
+                "home.small-caps" => {
+                    let on = !all(&|s| s.small_caps)?;
+                    patch["smallCaps"] = json!(on);
+                    if on {
+                        patch["allCaps"] = json!(false);
+                    }
+                }
+                "home.caps" => {
+                    let on = !all(&|s| s.all_caps)?;
+                    patch["allCaps"] = json!(on);
+                    if on {
+                        patch["smallCaps"] = json!(false);
+                    }
+                }
+                "home.subscript" | "home.superscript" => {
+                    let want = if id == "home.superscript" {
+                        crate::edit::text::BASELINE_SUPERSCRIPT
+                    } else {
+                        crate::edit::text::BASELINE_SUBSCRIPT
+                    };
+                    let on = all(&|s| s.baseline == Some(want))?;
+                    patch["baseline"] = json!(if on { 0 } else { want });
+                }
+                "home.font-name" => {
+                    patch["typeface"] = match typeface_arg(args)? {
+                        Some(name) => json!(name),
+                        None if all(&|s| s.typeface.as_deref() == Some("Georgia"))? => {
+                            json!("Calibri")
+                        }
+                        None => json!("Georgia"),
+                    };
+                }
+                "home.font-size" => {
+                    patch["fontSize"] = json!(size_arg_px(args)?.unwrap_or(32.0));
+                }
+                "home.font-color" => {
+                    patch["color"] = match color::parse(id, args, color::FONT_COLOR)? {
+                        None => json!("C00000"),
+                        Some(color::ColorArgs {
+                            paint: Some(color::Paint::Color(c)),
+                            ..
+                        }) => json!(c),
+                        Some(_) => return Err(no_color(id)),
+                    };
+                }
+                "home.grow-font" => patch["fontStep"] = json!("grow"),
+                "home.shrink-font" => patch["fontStep"] = json!("shrink"),
+                other => {
+                    return Err(EditError::Other {
+                        message: format!("{other} does not take a text range"),
+                    })
+                }
+            }
+        }
+        self.run_shape_op("setShapeRangeStyle", &patch, session)
+    }
+}
+
+/// The paragraphs a paragraph command names (`fromParagraph` / `toParagraph`), `None` for both when it names none.
+fn paragraph_range_args(id: &str, args: &Value) -> Result<(Option<u32>, Option<u32>), EditError> {
+    let para = |k: &str| match args.get(k) {
+        None => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| EditError::Other {
+                message: format!("{id}: `{k}` must be a paragraph number"),
+            }),
+    };
+    Ok((para("fromParagraph")?, para("toParagraph")?))
+}
+
+/// The commands that format characters, so act on a text range when one is named.
+const RANGE_STYLE_COMMANDS: &[&str] = &[
+    "home.bold",
+    "home.italic",
+    "home.underline",
+    "home.strikethrough",
+    "home.double-strike",
+    "home.small-caps",
+    "home.caps",
+    "home.subscript",
+    "home.superscript",
+    "home.font-name",
+    "home.font-size",
+    "home.font-color",
+    "home.grow-font",
+    "home.shrink-font",
+];
+
+/// The code-point range of text a command names (`rangeFrom` and `rangeTo` go together). `None` for a caret
+/// (empty range) or no range at all.
+fn text_range_arg(id: &str, args: &Value) -> Result<Option<(usize, usize)>, EditError> {
+    let get = |k: &str| -> Result<Option<usize>, EditError> {
+        match args.get(k) {
+            None => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .map(Some)
+                .ok_or_else(|| EditError::Other {
+                    message: format!("{id}: `{k}` must be a text offset"),
+                }),
+        }
+    };
+    match (get("rangeFrom")?, get("rangeTo")?) {
+        (None, None) => Ok(None),
+        (Some(from), Some(to)) if from <= to => Ok((from < to).then_some((from, to))),
+        _ => Err(EditError::Other {
+            message: format!("{id}: `rangeFrom` and `rangeTo` go together, from not after to"),
+        }),
+    }
+}
+
+/// All of the selected shape's text, when it holds any run text a size step can act on.
+fn shape_text_range(
+    selection: &SelectionState,
+    session: &EditSession<PptxHost, EditHistory>,
+) -> Option<(usize, usize)> {
+    let id = selection.primary_id()?;
+    let el = session
+        .host
+        .slide(selection.slide_index)
+        .ok()?
+        .elements
+        .iter()
+        .find(|e| e.id == id)?;
+    let total = crate::edit::range::text_len(el);
+    crate::edit::range::range_all(el, 0, total, |_| true)
+        .ok()?
+        .then_some((0, total))
 }
 
 fn no_color(id: &str) -> EditError {
@@ -1598,6 +1798,8 @@ fn kind_for_op(id: &str) -> ChangeKind {
         "setShapeFill"
         | "setShapeLine"
         | "setShapeTextStyle"
+        | "setShapeRangeStyle"
+        | "setShapeParagraphsAlign"
         | "setShapeParagraphIndent"
         | "setShapeParagraphLevel"
         | "setShapeLineSpacing"

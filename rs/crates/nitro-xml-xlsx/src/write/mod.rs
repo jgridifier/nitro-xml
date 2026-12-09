@@ -3,6 +3,7 @@
 
 mod chart_cache;
 mod charts;
+mod cross_markup;
 mod dynamic_array;
 mod fragments;
 mod shared_strings;
@@ -27,7 +28,6 @@ use nitro_xml_opc::opc::{
 use nitro_xml_opc::write::{PackageWriter, PartWrite};
 use nitro_xml_opc::xml::ns;
 
-use crate::edit::shift::Axis;
 use crate::edit::XlsxHost;
 use crate::metadata::parse_dynamic_array_metadata;
 use crate::model::SheetState;
@@ -176,6 +176,7 @@ pub fn save_xlsx_with_options(
     let chart_sources = charts::gather(&mut package, host, &sheet_sources, &shifted_drawings)?;
     let table_sources = table_parts::gather(&mut package, host)?;
     let table_part_edits = table_parts::edited_parts(&mut package, host)?;
+    let cross_sources = cross_markup::gather(&mut package, host)?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -321,6 +322,18 @@ pub fn save_xlsx_with_options(
         table_plans.insert(index, table_plan);
     }
 
+    // Conditional formats and hyperlinks a cut-paste moved to another sheet, with the relationships they need.
+    let reused: Vec<bool> = assigned.iter().map(Option::is_some).collect();
+    let mut cross = cross_markup::plan(
+        host,
+        &sheet_sources,
+        cross_sources,
+        &plans.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
+        &reused,
+        &mut chart_plans,
+        &mut table_plans,
+    )?;
+
     let render = |index: usize,
                   part: &str,
                   strings: &mut SharedStringTable,
@@ -330,46 +343,13 @@ pub fn save_xlsx_with_options(
             .axis_shifts
             .iter()
             .filter(|rec| rec.sheet == index as u32)
-            .map(|rec| crate::edit::shift::BandedShift {
-                shift: crate::edit::shift::AxisShift {
-                    axis: if rec.row { Axis::Row } else { Axis::Col },
-                    at: rec.at,
-                    count: rec.count,
-                },
-                band: rec.band,
-                rect: rec.rect,
-            })
+            .map(crate::edit::shift::banded_of)
             .collect();
         let mut formula_shifts = Vec::new();
         for rec in &host.axis_shifts {
-            let shifted = host
-                .sheets
-                .get(rec.sheet as usize)
-                .ok_or_else(|| format!("cell shift recorded for missing sheet {}", rec.sheet))?;
-            if let Some(rect) = rec.rect {
-                let landed = host
-                    .sheets
-                    .get(rect.to as usize)
-                    .ok_or_else(|| format!("move recorded for missing sheet {}", rect.to))?;
-                formula_shifts.push(crate::edit::shift::FormulaShift::Move(
-                    crate::edit::move_cells::MoveSpec {
-                        sheet: shifted.name.clone(),
-                        to_sheet: landed.name.clone(),
-                        rect,
-                    },
-                ));
-                continue;
+            if let Some(shift) = crate::edit::shift::formula_shift_of(host, rec)? {
+                formula_shifts.push(shift);
             }
-            let Some((b0, b1)) = rec.band else { continue };
-            formula_shifts.push(crate::edit::shift::FormulaShift::Band(
-                crate::edit::shift::ShiftSpec {
-                    sheet: shifted.name.clone(),
-                    axis: if rec.row { Axis::Row } else { Axis::Col },
-                    at: rec.at as i32,
-                    count: rec.count,
-                },
-                (b0 as i32, b1 as i32),
-            ));
         }
         worksheet_xml(
             &host.sheets[index],
@@ -395,6 +375,7 @@ pub fn save_xlsx_with_options(
                     .contains(&host.sheets[index].sheet_id)
                     .then_some(host.sheets[index].data_validations.as_slice()),
                 renames: &host.sheet_renames,
+                moved_markup: cross.markup.get(&index),
                 table_parts: table_plans.get(&index).map(|p| p.rids.as_slice()),
                 tab_color: host
                     .tab_color_edits
@@ -480,6 +461,7 @@ pub fn save_xlsx_with_options(
     for (part, xml) in table_part_edits {
         writer.replace(&part, xml.into_bytes());
     }
+    cross_markup::write(&mut writer, std::mem::take(&mut cross.own_rels));
 
     let out_strings = strings_part
         .clone()

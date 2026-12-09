@@ -25,6 +25,8 @@ import { attachColorPickers } from "./color-menu.js";
 import { XLSX_SPEC } from "./color-spec-xlsx.js";
 import { attachLayoutGallery } from "./layout-gallery.js";
 import { attachTableGallery } from "./table-gallery.js";
+import { attachShapeGallery } from "./shape-gallery.js";
+import { attachFontList } from "./font-list.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { cmdReader, ready } from "../cmd-state.js";
 import { markCurrentStyle, previewStyles, quickStyleRows, readQuickStyles } from "./gallery.js";
@@ -235,9 +237,9 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const painter = edit && full && (o.format === "xlsx" || o.format === "pptx") ? createPainter({ el: o.el, root, act, sync: () => sync() }) : null;
   // Insert > Shape / Text Box: arm click-or-drag placement on the slide (one placement at a time).
   let cancelPlace = null;
-  const place = (kind) => {
+  const place = (kind, now) => {
     cancelPlace && cancelPlace();
-    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()));
+    cancelPlace = armPlacement(o.el, kind, () => (track && track.touch(), sync()), now);
   };
 
   // ---- injected rules for the viewer's shadow root ----
@@ -253,7 +255,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const thumbs = o.format === "pptx" && full ? createThumbs() : null;
   const fontBoxes =
     (o.format === "pptx" || o.format === "xlsx") && edit && full
-      ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+      ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync(), onApplied: (box, v) => fontList && fontList.note(box, v) })
+      : null;
+  // pptx: the Font box's list (Theme Fonts, Recently Used Fonts, All Fonts, each in its own face) and the Shapes gallery.
+  const fontList =
+    o.format === "pptx" && edit && full
+      ? attachFontList({ root, el: o.el, ch: () => o.el._ch, boxes: () => fontBoxes, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e) })
+      : null;
+  const shapes =
+    o.format === "pptx" && edit && full
+      ? attachShapeGallery({ root, el: o.el, place: (kind, now) => place(kind, now), fail: (e) => o.el._emitError && o.el._emitError(e) })
       : null;
   const pickers =
     (o.format === "pptx" || o.format === "xlsx") && edit && full
@@ -640,6 +651,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       dropdown(false);
       if (m && m.pl) return void place(m.pl);
       dropdown(false, true);
+      // Borders > Line Color / Line Style: the colour menu opens under the Borders button.
+      if (m && m.pick && pickers) return void pickers.press(opener, { sp: "arrow", pick: m.pick });
       if (m && m.cf) {
         const presets = CF_PRESETS.filter((x) => !x.cf && !/^home\.cf-(clear|manage)/.test(x.c)).map((x) => [x.c, x.l]);
         return void openCfDialog(root, m.cf, presets, (id) => act("cmd", id), opener);
@@ -651,6 +664,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       if (it.sp && pickers) return void (group(null), pickers.press(t, it, e));
       if (it.lay && layouts) return void (group(null), layouts.press(t, it));
       if (it.tbl && tables) return void (group(null), tables.press(t, it));
+      if (it.shg && shapes) return void (group(null), shapes.press(t));
+      if (it.box === "font" && fontList) return void (group(null), fontList.press(t));
       if (it.m) return dropdown(dm.hidden || dm._for !== t, false, t, it);
       if (it.rs) return void stepReview(it.rs);
       if (it.rp || it.rc) return void toggleReviewPane();
@@ -729,6 +744,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     pickers && pickers.close();
     layouts && layouts.close();
     tables && tables.close();
+    shapes && shapes.close();
+    fontList && fontList.close();
     const xg = o.el.shadowRoot?.querySelector(".xg-root");
     const afOn = xg?.dataset.af === "1";
     const afFiltered = xg?.dataset.afFiltered === "1";
@@ -910,6 +927,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     pickers && pickers.close();
     layouts && layouts.close();
     tables && tables.close();
+    shapes && shapes.close();
+    fontList && fontList.close();
     for (const t of $$("[role=tab][data-t]")) {
       const on = t.dataset.t === name;
       t.setAttribute("aria-selected", String(on));
@@ -1623,6 +1642,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       notes && notes.destroy();
       pz && pz.destroy();
       fontBoxes && fontBoxes.destroy();
+      fontList && fontList.destroy();
+      shapes && shapes.destroy();
       pickers && pickers.destroy();
       layouts && layouts.destroy();
       tables && tables.destroy();

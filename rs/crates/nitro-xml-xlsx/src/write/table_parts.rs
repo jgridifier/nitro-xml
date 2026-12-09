@@ -177,6 +177,13 @@ pub(super) fn plan(
     })
 }
 
+impl TablePlan {
+    /// The sheet's relationships, when this plan (and not a chart plan) writes them.
+    pub(super) fn own_rels_mut(&mut self) -> Option<&mut RelSet> {
+        self.own_rels.as_mut().map(|(_, rels)| rels)
+    }
+}
+
 /// Write the new table parts, drop the removed ones and, when no chart plan does, the sheet's relationships.
 pub(super) fn write(writer: &mut PackageWriter<'_>, plan: TablePlan) {
     for (part, xml) in plan.new_parts {

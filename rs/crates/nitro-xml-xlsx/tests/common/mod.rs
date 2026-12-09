@@ -61,6 +61,22 @@ const STYLES: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\
 
 /// Numbers 1..=20 down column A, `Open`/`Closed` down column B, then `tail` (rules) after `sheetData`.
 pub fn workbook(tail: &str) -> Vec<u8> {
+    package(
+        tail,
+        "<sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets>",
+        false,
+    )
+}
+
+/// The same workbook with a second, empty sheet `My Sheet` and `names` (`<definedName>` elements) after the sheets.
+pub fn workbook_with_names(names: &str) -> Vec<u8> {
+    let sheets = format!(
+        "<sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"My Sheet\" sheetId=\"2\" r:id=\"rId3\"/></sheets><definedNames>{names}</definedNames>"
+    );
+    package("", &sheets, true)
+}
+
+fn package(tail: &str, sheets_xml: &str, two: bool) -> Vec<u8> {
     let mut rows = String::new();
     for r in 1..=20 {
         let status = if r % 2 == 0 { "Open" } else { "Closed" };
@@ -71,7 +87,8 @@ pub fn workbook(tail: &str) -> Vec<u8> {
     let sheet = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:xr=\"http://schemas.microsoft.com/office/spreadsheetml/2014/revision\"><sheetData>{rows}</sheetData>{tail}</worksheet>"
     );
-    zip(&[
+    let second = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData/></worksheet>";
+    let mut parts = vec![
         (
             "[Content_Types].xml",
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/></Types>".into(),
@@ -82,7 +99,7 @@ pub fn workbook(tail: &str) -> Vec<u8> {
         ),
         (
             "xl/workbook.xml",
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>".into(),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">".to_owned() + sheets_xml + "</workbook>",
         ),
         (
             "xl/_rels/workbook.xml.rels",
@@ -90,7 +107,13 @@ pub fn workbook(tail: &str) -> Vec<u8> {
         ),
         ("xl/styles.xml", STYLES.into()),
         ("xl/worksheets/sheet1.xml", sheet),
-    ])
+    ];
+    if two {
+        parts[0].1 = parts[0].1.replace("</Types>", "<Override PartName=\"/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>");
+        parts[3].1 = parts[3].1.replace("</Relationships>", "<Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/></Relationships>");
+        parts.push(("xl/worksheets/sheet2.xml", second.into()));
+    }
+    zip(&parts)
 }
 
 /// One part of a saved package, as text.

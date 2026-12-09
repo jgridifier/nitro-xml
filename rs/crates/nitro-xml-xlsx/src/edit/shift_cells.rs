@@ -201,9 +201,19 @@ fn refuse_objects(
         .as_ref()
         .ok_or_else(|| refuse("The tables and autofilter of the source file were not read."))?;
     for c in carried.get(&sheet.sheet_id).into_iter().flatten() {
-        if ranges_intersect(&c.range, area) {
+        // Tables are modelled now (and change in a session), so the live list answers for them;
+        // what was scanned from the source file still answers for the sheet's autofilter.
+        if !c.what.starts_with("table ") && ranges_intersect(&c.range, area) {
             return Err(no(format!("a {}", c.describe())));
         }
+    }
+    if let Some(table) = crate::table::live_tables(sheet).find(|t| ranges_intersect(&t.range, area))
+    {
+        return Err(no(format!(
+            "a table \"{}\" ({})",
+            table.display_name,
+            crate::address::format_range(&table.range)
+        )));
     }
     if let Some(link) = sheet
         .hyperlinks
@@ -525,6 +535,12 @@ pub fn shift_cell_block(
         at: line.0,
         count: if insert { n } else { -n },
     };
+    crate::pivot::refuse_pivot_shift(
+        host.sheet(sheet_index).map_err(sheet_err)?,
+        axis == Axis::Row,
+        line.0,
+        Some(band),
+    )?;
     let sheet_name = host.sheet(sheet_index).map_err(sheet_err)?.name.clone();
     validate(
         host,
@@ -984,13 +1000,13 @@ mod tests {
         use nitro_xml_opc::edit::EditHost;
         let (bytes, mut host) = open_cf_dv();
         let before = host.sheet(0).expect("sheet").clone();
-        let snap = host.capture(&[]);
+        let snap = host.capture(&[]).expect("capture");
         let range = parse_range("D2:E3").expect("range");
         shift_cell_block(&mut host, 0, &range, CellShift::Down, true).expect("insert");
         let after = host.sheet(0).expect("sheet").clone();
-        let after_snap = host.capture(&[]);
+        let after_snap = host.capture(&[]).expect("capture");
         assert_ne!(after.conditional_formats, before.conditional_formats);
-        host.restore(&snap);
+        host.restore(&snap).expect("restore");
         let undone = host.sheet(0).expect("sheet");
         assert_eq!(undone.conditional_formats, before.conditional_formats);
         assert_eq!(undone.data_validations, before.data_validations);
@@ -1000,7 +1016,7 @@ mod tests {
         );
         let xml = saved_sheet(&host, &bytes);
         assert!(xml.contains("<formula>D12&gt;D20</formula>"), "{xml}");
-        host.restore(&after_snap);
+        host.restore(&after_snap).expect("restore");
         let redone = host.sheet(0).expect("sheet");
         assert_eq!(redone.conditional_formats, after.conditional_formats);
         assert_eq!(redone.data_validations, after.data_validations);

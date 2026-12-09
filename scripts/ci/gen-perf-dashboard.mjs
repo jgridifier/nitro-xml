@@ -180,7 +180,7 @@ function fmtSection(fmt) {
 
     return `<tr>
   <td>${h(fid)}</td><td class="r">${h(tier)}</td>
-  <td class="r"${p95title(tsFp, tsFpP95, tsN)}>${fmtMs(tsFp)}</td><td class="r"${p95title(tsFp4, tsFp4P95, null)}>${fmtMs(tsFp4)}</td>
+  <td class="r"${p95title(tsFp, tsFpP95, tsN)}>${fmtMs(tsFp)}</td><td class="r"${p95title(tsFp4, tsFp4P95, null)}>${tsFp4 == null ? '<span class="na">not yet measured</span>' : fmtMs(tsFp4)}</td>
   <td class="r">${fmtMs(tsParse)}</td><td class="r">${fmtMiB(tsHeap)}</td>
   <td class="r"${p95title(tsTti, tsTtiP95, null)}>${fmtMs(tsTti)}</td>
   ${wasmCols}
@@ -268,6 +268,7 @@ td{border-top:1px solid var(--rule);padding:4px 8px;vertical-align:middle;white-
 .win{color:#1a7f37;font-weight:600}
 .loss{color:#c0392b;font-weight:600}
 .muted{color:var(--muted)}
+.na{color:var(--muted);font-style:italic}
 .note{background:var(--tint);border-left:4px solid var(--navy);padding:8px 12px;margin:.6rem 0;font-size:.9rem}
 .note-sm{padding:5px 10px;font-size:.85rem;margin:.35rem 0}
 .spark-dot{color:var(--navy);font-size:1.1rem;line-height:1}
@@ -296,7 +297,7 @@ td{border-top:1px solid var(--rule);padding:4px 8px;vertical-align:middle;white-
   latest commit <code>${h((latestRow?.commit ?? '—').slice(0, 7))}</code> (${h((latestRow?.date ?? '').slice(0, 10))}) &middot;
   Chrome ${h(chrome)} &middot; ${h(hostDesc)} &middot;
   Engine: <strong>ts</strong> = upstream ChristopherVR/ooxml @ e66aaec; <strong>wasm</strong> = Nitro XML Rust/WASM (not yet measured) &middot;
-  Losses vs TS shown as prominently as wins. Cross-host rows ⚠ are not directly comparable. ⟳ = post-scroll-fix rerun (scroll capped 200 steps; <code>full_render_ms</code> and scroll step metrics not comparable with hinted fixtures). &middot;
+  The 1× and 4× columns are not compared with each other; L at 4× CPU is <em>not yet measured</em>. Losses vs TS (same throttle only) shown as prominently as wins. Cross-host rows ⚠ are not directly comparable. ⟳ = post-scroll-fix rerun (scroll capped 200 steps; <code>full_render_ms</code> and scroll step metrics not comparable with hinted fixtures). &middot;
   <a href="baseline/">Full TS baseline report</a>
 </div>
 ${sections}

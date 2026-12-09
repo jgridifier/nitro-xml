@@ -14,6 +14,13 @@
     spellchecker,
     gridlines,
     headings,
+    // Extension API: declarative lists, diffed by `id`; registration errors reach `onError`.
+    commands,
+    contextItems,
+    panes,
+    activePane,
+    hideCommands,
+    disableCommands,
     mode = "embedded",
     onReady,
     onProgress,
@@ -30,6 +37,9 @@
     onHighlightClick,
     onSpellAdd,
     onModeChange,
+    onSelectionChange,
+    onCommandExecuted,
+    onPaneChange,
     class: className,
     style,
   } = $props();
@@ -62,6 +72,14 @@
   export const getContent = (opts) => live("getContent")(opts);
   /** xlsx only: values, formulas and number formats of a range; rejects `bad_range`, `unsupported` on docx/pptx. */
   export const getRange = (address, opts) => live("getRange")(address, opts);
+  /** xlsx only: the visible defined names the Name Box and Go To list. Rejects `no_document`. */
+  export const getNames = () => live("getNames")();
+  /** xlsx only: go to a name, A1 reference, range or `Sheet!ref`. Rejects `reference_invalid`, `bad_argument`, `no_document`. */
+  export const goTo = (target) => live("goTo")(target);
+  /** xlsx only: the references Go To lists above the names (last four, most recent first, session only). Rejects `no_document`. */
+  export const recentGoTo = () => live("recentGoTo")();
+  /** xlsx only: Go To Special; resolves to the selected ranges as A1 strings. Rejects `no_cells`, `too_many_areas`, `bad_argument`, `no_document`. */
+  export const goToSpecial = (spec) => live("goToSpecial")(spec);
   // Comment methods (docx): missing on another format is `unsupported_format`; missing before load is `NITRO_NOT_READY`.
   async function comment(name, ...args) {
     if (element && typeof element[name] !== "function" && element.tagName.toLowerCase() !== "nitro-docx") {
@@ -115,6 +133,11 @@
   export const clearHighlights = () => live("clearHighlights")();
   export const getHighlights = () => element?.getHighlights?.() ?? [];
   export const revealHighlight = (id) => live("revealHighlight")(id);
+  // Extension API (docs/extension-api.md). Built-in commands take no `args`.
+  export const executeCommand = (id, args) => live("executeCommand")(id, args);
+  export const queryCommandState = (id) => live("queryCommandState")(id);
+  export const openPane = (id) => live("openPane")(id);
+  export const closePane = (id) => live("closePane")(id);
   export async function applyEdit(spec) {
     const d = element?.document;
     if (!d?.applyEdit) throw notReady();
@@ -188,6 +211,30 @@
     if (h === "show" || h === "hide") element.setAttribute("headings", h);
     else element.removeAttribute("headings");
   });
+  // Extension API: the shared registrar is a lazy chunk, fetched only once a list is used.
+  let sync = null;
+  let syncEl = null;
+  const dropSync = () => {
+    sync?.dispose();
+    sync = null;
+    syncEl = null;
+  };
+  $effect(() => {
+    const x = { commands, contextItems, panes, openPane: activePane, hide: hideCommands, disable: disableCommands };
+    const el = element;
+    if (syncEl && syncEl !== el) dropSync();
+    const used = !!(x.commands?.length || x.contextItems?.length || x.panes?.length || x.hide?.length || x.disable?.length || x.openPane);
+    if (!el || (!sync && !used)) return;
+    (async () => {
+      if (!sync) {
+        const m = await import("nitro-xml/loader/lazy/ext-sync.js");
+        if (element !== el || sync) return;
+        syncEl = el;
+        sync = m.createExtensionSync(el, (e) => onError?.(e));
+      }
+      if (element === el) sync.update(x);
+    })().catch((e) => onError?.(e instanceof Error ? e : new Error(String(e))));
+  });
   $effect(() => {
     const checker = spellchecker;
     if (!element) return;
@@ -231,6 +278,9 @@
     const onCommentEv = (ev) => onCommentChange?.(ev.detail);
     const onSpell = (ev) => onSpellAdd?.(ev.detail);
     const onMode = (ev) => onModeChange?.(ev.detail);
+    const onSel = (ev) => onSelectionChange?.(ev.detail);
+    const onExec = (ev) => onCommandExecuted?.(ev.detail);
+    const onPane = (ev) => onPaneChange?.(ev.detail);
 
     (async () => {
       const loader = await import("nitro-xml/loader");
@@ -273,6 +323,9 @@
       el.addEventListener("nitro-progress", onProgressEv);
       el.addEventListener("nitro-load", onLoadEv);
       el.addEventListener("nitro-mode", onMode);
+      el.addEventListener("nitro-selectionchange", onSel);
+      el.addEventListener("nitro-commandexecuted", onExec);
+      el.addEventListener("nitro-pane", onPane);
 
       await el.loadBuffer(bytes, name);
       if (cancelled) return;
@@ -300,8 +353,12 @@
         el.removeEventListener("nitro-progress", onProgressEv);
         el.removeEventListener("nitro-load", onLoadEv);
         el.removeEventListener("nitro-mode", onMode);
+        el.removeEventListener("nitro-selectionchange", onSel);
+        el.removeEventListener("nitro-commandexecuted", onExec);
+        el.removeEventListener("nitro-pane", onPane);
         el.remove();
       }
+      dropSync();
       element = null;
       host.replaceChildren();
     };

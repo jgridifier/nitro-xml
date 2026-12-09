@@ -19,6 +19,7 @@ export const TOKENS = [
   "ink", "ink-muted", "bg", "bg-subtle", "border", "accent", "accent-contrast", "sel",
   "highlight", "font-sans", "font-mono", "text-xs", "text-sm", "text-md", "text-lg",
   "radius", "space", "titlebar", "titlebar-ink", "canvas", "ok", "warn", "danger", "caret",
+  "canvas-select", "canvas-handle-fill", "canvas-handle-border", "canvas-guide", "canvas-text-sel", "canvas-halo",
   ...NEW_TOKENS,
 ];
 
@@ -65,6 +66,7 @@ export const THEMES = {
     ...TYPE_SCALE,
     radius: "4px", space: "8px", canvas: "#e6e6e6",
     ok: "#9be4b4", warn: "#ffd166", danger: "#d13438", caret: "#000000",
+    "canvas-select": "#5f5f5f", "canvas-halo": "#ffffff", "canvas-handle-fill": "#ffffff", "canvas-handle-border": "#767676", "canvas-guide": "#d13438", "canvas-text-sel": "rgba(15,108,189,.3)",
     ...SHARED, "radius-lg": "6px", "surface-1": "#ffffff", "surface-2": "#ffffff", "surface-3": "#ffffff",
     "ink-disabled": "#a19f9d", "border-strong": "#8a8886", checked: "var(--nx-sel)", "focus-inner": "#ffffff",
   },
@@ -74,6 +76,7 @@ export const THEMES = {
     ...TYPE_SCALE,
     radius: "2px", space: "8px", titlebar: "#ffffff", "titlebar-ink": "#121212", canvas: "#eceef2",
     ok: "#2e8b57", warn: "#b86e00", danger: "#c4262b", caret: "#000000",
+    "canvas-select": "#0f6cbd", "canvas-handle-fill": "#ffffff", "canvas-handle-border": "#767676", "canvas-guide": "#d13438", "canvas-text-sel": "rgba(15,108,189,.3)",
     ...SHARED, "radius-lg": "4px", "surface-1": "#ffffff", "surface-2": "#ffffff", "surface-3": "#ffffff",
     "ink-disabled": "#a3a6ad", "border-strong": "#8a8d94", checked: "var(--nx-sel)", "focus-inner": "#ffffff",
   },
@@ -83,6 +86,7 @@ export const THEMES = {
     ...TYPE_SCALE,
     radius: "2px", space: "8px", titlebar: "#161618", "titlebar-ink": "#f2f2f5", canvas: "#0b0b0c",
     ok: "#6fcf97", warn: "#f2c94c", danger: "#ff6b6b", caret: "#000000",
+    "canvas-select": "#2f7fe0", "canvas-handle-fill": "#ffffff", "canvas-handle-border": "#767676", "canvas-guide": "#e5322d", "canvas-text-sel": "rgba(47,127,224,.38)",
     ...SHARED, "radius-lg": "4px", "surface-1": "#161618", "surface-2": "#161618", "surface-3": "#161618",
     "ink-disabled": "#6b6b6b", "border-strong": "#8a8a8a", checked: "var(--nx-sel)", "focus-inner": "#161618",
   },

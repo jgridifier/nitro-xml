@@ -9,7 +9,8 @@ mod selection;
 mod shortcuts;
 
 pub use commands::{
-    pressed_commands, step_shape_font_px, CommandMeta, PptxCommandSurface, PPTX_EDITOR_COMMANDS,
+    pressed_commands, shape_font_state, step_shape_font_px, CommandMeta, PptxCommandSurface,
+    MAX_TYPEFACE_CHARS, PPTX_EDITOR_COMMANDS,
 };
 pub use ribbon::{ribbon_html, slide_nav_html};
 pub use selection::SelectionState;
@@ -178,7 +179,7 @@ impl PptxEditor {
             return Ok(false);
         }
         if self.session.history.undo_label() == Some("insert.text-box") {
-            self.session.undo();
+            self.session.undo()?;
             self.session.history.drop_last_undone();
         } else {
             self.session.run(
@@ -215,7 +216,7 @@ impl PptxEditor {
             return Ok(());
         }
         if id == "home.layout" {
-            return self.cycle_layout();
+            return self.layout_command(args);
         }
         self.commands
             .dispatch(id, args, &mut self.selection, &mut self.session)
@@ -261,6 +262,31 @@ impl PptxEditor {
         let bytes = save_pptx(&self.session.host, self.original.as_ref())?;
         self.saved = Some(Arc::from(bytes.clone()));
         Ok(bytes)
+    }
+
+    /// `home.layout`: with `{"layout": <index or name>}` apply that layout to the current slide; with no argument (the
+    /// embedded toolbar's button) cycle to the next one. A bad pick is refused and the deck is left as it was.
+    fn layout_command(&mut self, args: &Value) -> Result<(), EditError> {
+        if self.read_only {
+            return Err(EditError::unsupported("home.layout"));
+        }
+        let Some(pick) = crate::edit::layouts::layout_pick("home.layout", args)? else {
+            return self.cycle_layout();
+        };
+        let layout = self.session.host.resolve_layout(&pick)?;
+        self.commands.last_command = Some("home.layout".into());
+        let index = self.selection.slide_index;
+        self.session
+            .run(
+                "home.layout",
+                ChangeKind::Format,
+                vec![EditScope::Workbook],
+                |host| {
+                    host.apply_layout(index, layout)
+                        .map_err(|message| EditError::Other { message })
+                },
+            )
+            .map(|_| ())
     }
 
     /// Cycle the active slide to the next layout part in the open package.
@@ -364,6 +390,7 @@ mod tests {
             dirty_parts: Default::default(),
             notes_dirty: Default::default(),
             structure_dirty: false,
+            catalog: Default::default(),
         };
         PptxEditor::from_host(host)
     }
@@ -493,6 +520,314 @@ mod tests {
             .expect("style");
         assert_eq!(style.small_caps, Some(true));
         assert_eq!(style.all_caps, Some(false));
+    }
+
+    fn open_first_shape() -> PptxEditor {
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut editor = PptxEditor::open(bytes.as_slice()).expect("open");
+        let id = editor.session.host.slides[0].elements[0].id.clone();
+        editor.select_elements(vec![id]);
+        editor
+    }
+
+    #[test]
+    fn catches_font_name_and_size_args_ignored_or_written_in_the_wrong_unit() {
+        // Catches: the ribbon's font boxes still running the Georgia / 32 px stubs, or a point size saved as px.
+        let mut editor = open_first_shape();
+        editor
+            .dispatch_command("home.font-name", &json!({ "typeface": "Verdana" }))
+            .expect("font name");
+        editor
+            .dispatch_command("home.font-size", &json!({ "size": 10.5 }))
+            .expect("font size");
+        editor
+            .dispatch_command("file.save", &Value::Null)
+            .expect("save");
+        let mut pkg = nitro_xml_opc::opc::Package::open(editor.original_bytes()).expect("reopen");
+        let xml = pkg
+            .text("ppt/slides/slide1.xml")
+            .expect("part")
+            .expect("slide1");
+        assert!(xml.contains("typeface=\"Verdana\""), "{xml}");
+        assert!(xml.contains("sz=\"1050\""), "{xml}");
+        let id = editor.session.host.slides[0].elements[0].id.clone();
+        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()]);
+        assert_eq!(face.as_deref(), Some("Verdana"));
+        assert_eq!(pt, Some(10.5));
+    }
+
+    #[test]
+    fn catches_bad_font_name_or_size_being_clamped_or_defaulted() {
+        // Catches: an empty or over-long typeface, or a size outside 1-4000 pt, non-finite or finer than
+        // hundredths, being clamped or replaced by a default instead of refused (the deck must not change).
+        let mut editor = open_first_shape();
+        let before = editor.session.host.slides[0].elements[0].clone();
+        let long = "x".repeat(MAX_TYPEFACE_CHARS + 1);
+        for args in [
+            json!({ "typeface": "" }),
+            json!({ "typeface": "   " }),
+            json!({ "typeface": long }),
+            json!({ "typeface": 12 }),
+            json!({ "typeface": "Bad\nName" }),
+        ] {
+            assert!(
+                editor.dispatch_command("home.font-name", &args).is_err(),
+                "{args}"
+            );
+        }
+        for args in [
+            json!({ "size": 0.5 }),
+            json!({ "size": 4000.5 }),
+            json!({ "size": -3 }),
+            json!({ "size": "12" }),
+            json!({ "size": null }),
+            json!({ "size": 12.345 }),
+        ] {
+            assert!(
+                editor.dispatch_command("home.font-size", &args).is_err(),
+                "{args}"
+            );
+        }
+        for ok in [1.0, 4000.0] {
+            editor
+                .dispatch_command("home.font-size", &json!({ "size": ok }))
+                .expect("range ends are allowed");
+        }
+        let after = &editor.session.host.slides[0].elements[0];
+        assert_eq!(before.text_segments.len(), after.text_segments.len());
+        assert_eq!(
+            after.text_style.as_ref().and_then(|t| t.typeface.clone()),
+            before.text_style.as_ref().and_then(|t| t.typeface.clone())
+        );
+    }
+
+    /// The first shape's `p:sp` in the saved slide, and the saved package reopened.
+    fn saved_first_shape(editor: &mut PptxEditor) -> (String, Vec<u8>) {
+        editor
+            .dispatch_command("file.save", &Value::Null)
+            .expect("save");
+        let bytes = editor.original_bytes().to_vec();
+        let mut pkg = nitro_xml_opc::opc::Package::open(&bytes).expect("reopen");
+        let xml = pkg
+            .text("ppt/slides/slide1.xml")
+            .expect("part")
+            .expect("slide1");
+        let sp = xml.split("<p:sp>").nth(1).expect("a shape").to_owned();
+        (sp, bytes)
+    }
+
+    #[test]
+    fn catches_theme_colours_flattened_to_rgb_or_missing_their_luminance_steps_on_save() {
+        // Catches: a theme colour picked from the grid saved as a:srgbClr (so it no longer follows the theme), or its
+        // lumMod/lumOff children dropped, for the shape fill, the outline and the font colour.
+        let mut editor = open_first_shape();
+        editor
+            .dispatch_command(
+                "home.shape-fill",
+                &json!({ "scheme": "accent1", "lumMod": 60000, "lumOff": 40000 }),
+            )
+            .expect("fill");
+        editor
+            .dispatch_command(
+                "home.shape-outline",
+                &json!({ "scheme": "accent2", "lumMod": 75000 }),
+            )
+            .expect("outline");
+        editor
+            .dispatch_command(
+                "home.font-color",
+                &json!({ "scheme": "tx1", "lumMod": 65000, "lumOff": 35000 }),
+            )
+            .expect("font colour");
+        let (sp, bytes) = saved_first_shape(&mut editor);
+        assert!(
+            sp.contains(r#"<a:solidFill><a:schemeClr val="accent1"><a:lumMod val="60000"/><a:lumOff val="40000"/></a:schemeClr></a:solidFill>"#),
+            "{sp}"
+        );
+        assert!(
+            sp.contains(r#"<a:ln w="12700"><a:solidFill><a:schemeClr val="accent2"><a:lumMod val="75000"/></a:schemeClr></a:solidFill></a:ln>"#),
+            "{sp}"
+        );
+        assert!(
+            sp.contains(r#"<a:schemeClr val="tx1"><a:lumMod val="65000"/><a:lumOff val="35000"/></a:schemeClr>"#),
+            "{sp}"
+        );
+        // Reopened, the painter resolves the theme colour and its steps to a concrete colour.
+        let mut pres = crate::Presentation::open(&bytes).expect("reopen");
+        let slide = pres.slide(0).expect("slide");
+        let path = slide.path.clone();
+        let el = slide
+            .elements
+            .iter()
+            .find(|e| e.id.starts_with(&path))
+            .expect("shape");
+        // The deck's theme is Office 2007's: Accent 1 4F81BD, Accent 2 C0504D. PowerPoint shows "Lighter 40%" of the
+        // first as 95B3D7 and "Darker 25%" of the second as 953735.
+        assert_eq!(el.fill_color.as_deref(), Some("#95B3D7"));
+        assert_eq!(el.stroke_color.as_deref(), Some("#953735"));
+    }
+
+    #[test]
+    fn catches_grid_swatch_colours_differing_from_what_the_saved_tint_paints() {
+        // Catches: the ribbon's tint math (loader/lazy/ribbon/color-menu.js `tint`) drifting from the painter's
+        // lumMod/lumOff, so a grid swatch shows a colour other than the one the shape gets. The same five values are
+        // asserted in the loader's color-menu test.
+        let mut editor = open_first_shape();
+        for (steps, want) in [
+            (json!({"lumMod": 20000, "lumOff": 80000}), "#DCE6F2"),
+            (json!({"lumMod": 40000, "lumOff": 60000}), "#B9CDE5"),
+            (json!({"lumMod": 60000, "lumOff": 40000}), "#95B3D7"),
+            (json!({"lumMod": 75000}), "#376092"),
+            (json!({"lumMod": 50000}), "#254061"),
+        ] {
+            let mut args = steps;
+            args["scheme"] = json!("accent1");
+            editor
+                .dispatch_command("home.shape-fill", &args)
+                .expect("fill");
+            let (_, bytes) = saved_first_shape(&mut editor);
+            let mut pres = crate::Presentation::open(&bytes).expect("reopen");
+            let slide = pres.slide(0).expect("slide");
+            let path = slide.path.clone();
+            let el = slide
+                .elements
+                .iter()
+                .find(|e| e.id.starts_with(&path))
+                .expect("shape");
+            assert_eq!(el.fill_color.as_deref(), Some(want), "{args}");
+        }
+    }
+
+    #[test]
+    fn catches_picker_colour_forms_saving_the_wrong_element() {
+        // Catches: an sRGB colour saved as a scheme colour or the reverse, "No Fill" writing a solid fill, and
+        // "No Outline" leaving a line colour behind.
+        let mut editor = open_first_shape();
+        editor
+            .dispatch_command("home.shape-fill", &json!({ "color": "#92d050" }))
+            .expect("fill");
+        editor
+            .dispatch_command("home.shape-outline", &json!({ "none": true }))
+            .expect("no outline");
+        let (sp, _) = saved_first_shape(&mut editor);
+        assert!(
+            sp.contains(r#"<a:solidFill><a:srgbClr val="92D050"/></a:solidFill>"#),
+            "{sp}"
+        );
+        assert!(sp.contains("<a:ln><a:noFill/></a:ln>"), "{sp}");
+        editor
+            .dispatch_command("home.shape-fill", &json!({ "none": true }))
+            .expect("no fill");
+        let (sp, _) = saved_first_shape(&mut editor);
+        assert!(sp.contains("<a:noFill/>"), "{sp}");
+        assert!(!sp.contains("92D050"), "{sp}");
+    }
+
+    #[test]
+    fn catches_outline_weight_or_dash_edit_resetting_the_rest_of_the_line() {
+        // Catches: picking a Weight or a Dash rebuilding a:ln from nothing, so the colour just chosen is lost; the
+        // weight saved in the wrong unit; Solid leaving the old a:prstDash.
+        let mut editor = open_first_shape();
+        editor
+            .dispatch_command("home.shape-outline", &json!({ "color": "0070C0" }))
+            .expect("colour");
+        editor
+            .dispatch_command("home.shape-outline", &json!({ "weight": 2.25 }))
+            .expect("weight");
+        editor
+            .dispatch_command("home.shape-dash", &json!({ "dash": "sysDash" }))
+            .expect("dash");
+        let (sp, _) = saved_first_shape(&mut editor);
+        assert!(
+            sp.contains(r#"<a:ln w="28575"><a:solidFill><a:srgbClr val="0070C0"/></a:solidFill><a:prstDash val="sysDash"/></a:ln>"#),
+            "{sp}"
+        );
+        editor
+            .dispatch_command("home.shape-dash", &json!({ "dash": "solid" }))
+            .expect("solid");
+        let (sp, _) = saved_first_shape(&mut editor);
+        assert!(!sp.contains("prstDash"), "{sp}");
+        assert!(sp.contains(r#"w="28575""#) && sp.contains("0070C0"), "{sp}");
+    }
+
+    #[test]
+    fn catches_refused_colour_arguments_changing_the_deck() {
+        // Catches: a bad hex, unknown scheme, out-of-range lumMod, absurd weight or unknown dash reaching the model
+        // (saved, or half applied) instead of being refused with the deck untouched.
+        let mut editor = open_first_shape();
+        let (before, _) = saved_first_shape(&mut editor);
+        for (id, args) in [
+            ("home.font-color", json!({ "color": "C0000" })),
+            ("home.shape-fill", json!({ "color": "red" })),
+            ("home.shape-fill", json!({ "scheme": "accent7" })),
+            (
+                "home.shape-fill",
+                json!({ "scheme": "accent1", "lumMod": 250000 }),
+            ),
+            ("home.shape-outline", json!({ "weight": -2 })),
+            ("home.shape-outline", json!({ "weight": 5000 })),
+            ("home.shape-outline", json!({ "weight": 1e308 })),
+            (
+                "home.shape-outline",
+                json!({ "color": "00FF00", "dash": "wavy" }),
+            ),
+            ("home.shape-dash", json!({ "dash": "wavy" })),
+            ("home.shape-dash", json!({ "none": true })),
+        ] {
+            assert!(editor.dispatch_command(id, &args).is_err(), "{id} {args}");
+        }
+        let (after, _) = saved_first_shape(&mut editor);
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn catches_theme_grid_swatches_not_matching_what_a_scheme_colour_paints() {
+        // Catches: the picker grid's ten swatches empty or not the deck's own theme colours, so a swatch would not
+        // show the colour the scheme reference it sends paints.
+        let bytes = include_bytes!("../../../../../fixtures/generated/pptx/slides_10.pptx");
+        let mut pres = crate::Presentation::open(bytes.as_slice()).expect("open");
+        pres.slide(0).expect("slide");
+        let grid = pres.picker_theme_colors(0).expect("loaded slide");
+        assert_eq!(
+            grid,
+            [
+                "FFFFFF", "000000", "EEECE1", "1F497D", "4F81BD", "C0504D", "9BBB59", "8064A2",
+                "4BACC6", "F79646"
+            ]
+        );
+        assert_eq!(pres.picker_theme_colors(9), None);
+    }
+
+    #[test]
+    fn catches_font_boxes_showing_one_value_for_a_mixed_selection() {
+        // Catches: the ribbon's font boxes inventing a value when the selected text mixes faces or sizes.
+        let mut editor = open_first_shape();
+        let id = editor.session.host.slides[0].elements[0].id.clone();
+        let segs = &mut editor.session.host.slides[0].elements[0].text_segments;
+        assert!(!segs.is_empty());
+        segs[0].typeface = Some("Verdana".into());
+        segs[0].font_size = Some(20.0);
+        let mut second = segs[0].clone();
+        second.typeface = Some("Georgia".into());
+        second.font_size = Some(40.0);
+        segs.push(second);
+        assert_eq!(
+            shape_font_state(&editor.session, 0, &[id.as_str()]),
+            (None, None)
+        );
+        assert_eq!(
+            shape_font_state(&editor.session, 0, &["no-such-shape"]),
+            (None, None)
+        );
+        // A shape-wide choice is written onto every run, so it is what the boxes show.
+        editor
+            .dispatch_command("home.font-name", &json!({ "typeface": "Tahoma" }))
+            .expect("font name");
+        editor
+            .dispatch_command("home.font-size", &json!({ "size": 12 }))
+            .expect("font size");
+        let (face, pt) = shape_font_state(&editor.session, 0, &[id.as_str()]);
+        assert_eq!((face.as_deref(), pt), (Some("Tahoma"), Some(12.0)));
     }
 
     #[test]

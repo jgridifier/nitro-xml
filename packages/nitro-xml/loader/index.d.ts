@@ -444,11 +444,11 @@ export type NitroCommandId =
   | "home.fill-up" | "home.fill-left" | "home.fill-series" | "home.clear-all"
   | "home.clear-formats" | "home.clear-contents" | "home.clear-comments" | "home.clear-hyperlinks"
   | "data.sort-asc" | "data.sort-desc" | "data.sort-custom" | "data.filter"
-  | "data.filter-cell-value" | "data.filter-clear" | "data.filter-reapply"
+  | "data.filter-cell-value" | "data.filter-clear" | "data.filter-reapply" | "data.validation"
   | "home.find" | "home.replace" | "home.go-to" | "home.go-to-special"
   | "home.select-formulas" | "home.select-comments" | "home.select-conditional"
   | "home.select-constants" | "home.select-validation"
-  | "file.save" | "file.open" | "file.new" | "file.print" | "edit.undo" | "edit.redo"
+  | "file.save" | "file.open" | "file.new" | "file.print" | "file.export-pdf" | "edit.undo" | "edit.redo"
   | "home.format-general" | "home.format-currency" | "home.format-percent"
   | "home.format-scientific" | "home.format-date" | "home.format-time" | "home.format-number"
   | "edit.insert-date" | "edit.insert-time" | "formulas.show-formulas"
@@ -562,7 +562,29 @@ export interface NitroLoadEventMap {
   "nitro-ready": CustomEvent<Record<string, never>>;
   /** Everything is loaded. */
   "nitro-load": CustomEvent<Record<string, never>>;
+  /** The print pages exist (`whenPrintReady()`, `print()`). */
+  "nitro-print-ready": CustomEvent<NitroPrintReady>;
   "nitro-error": CustomEvent<NitroErrorDetail>;
+}
+/** One repair made while opening a damaged file (Office's "We found a problem with some content" recovery).
+ * `part` is the package part (or `"package"`); `what` is `"dropped"` (content removed), `"defaulted"` (an
+ * invalid value replaced by its default) or `"truncated"` (only the readable beginning of a part was kept);
+ * `detail` says what was wrong. Also appears in the shell diagnostics `warnings` (code `repaired`) and `repairs`. */
+export interface NitroRepairNote {
+  part: string;
+  what: "dropped" | "defaulted" | "truncated";
+  detail: string;
+}
+/** Detail of `nitro-repaired`. */
+export interface NitroRepairedDetail {
+  notes: NitroRepairNote[];
+}
+/** Fired once after open when the file had to be repaired, with every note found by then. A part that is only
+ * read later (a sheet scrolled into view) can add notes: the event then fires again with just the new ones.
+ * Unlike the load events above it marks the document dirty (`nitro-change`) when saving would write different
+ * bytes, as in Office, where a repaired file prompts to save. The viewer also shows a dismissible notice. */
+export interface NitroRepairEventMap {
+  "nitro-repaired": CustomEvent<NitroRepairedDetail>;
 }
 export interface NitroOpenOptions {
   /**
@@ -782,6 +804,26 @@ export class ShellViewerElement extends ViewerElement {
   executeCommand(id: NitroCommandId | (string & {}), args?: unknown): Promise<NitroCommandResult>;
   /** Enabled, pressed and value of a command, from the live ribbon. */
   queryCommandState(id: NitroCommandId | (string & {})): Promise<NitroCommandState>;
+  /**
+   * Open the browser's print dialog on a print-accurate layout (also File > Print, Ctrl+P and `file.print`):
+   * docx one page per laid-out page at each section's size, pptx one page per visible slide at the deck size,
+   * xlsx the active sheet's print area (or used range) paginated down then over. No ribbon, rulers, caret, comment
+   * rail, notes or overlays. Resolves when the dialog closes. Rejects with a `NitroError`: `no_document`,
+   * `print_timeout`, `print_empty`, `print_too_large`, `print_area_unsupported`, `print_setup_invalid`, `print_layout`.
+   */
+  print(): Promise<void>;
+  /** Same as `print()` with a hint to choose "Save as PDF" (File > Export > Save as PDF…, `file.export-pdf`). */
+  exportPdf(): Promise<void>;
+  /**
+   * Lay the document out for print and resolve once the print pages exist (`nitro-print-ready` also fires). The
+   * layout stays in place, so a headless browser's `page.pdf()` prints it; `@nitro-xml/node/convert` does exactly this.
+   */
+  whenPrintReady(): Promise<NitroPrintReady>;
+}
+/** Result of `whenPrintReady()`: printed page count and notes about anything the file asked for that is not printed. */
+export interface NitroPrintReady {
+  pages: number;
+  notes: string[];
 }
 export class NitroXmlElement extends ShellViewerElement {}
 
@@ -798,7 +840,67 @@ export class NitroXlsxElement extends ShellViewerElement {
    * `no_document`.
    */
   getRange(address: string, opts?: NitroRangeOptions): Promise<NitroRange>;
+  /**
+   * Defined names the Name Box and Go To list (#1060): visible names, workbook- and sheet-scoped, that refer to a
+   * range. Hidden names and built-ins (`_xlnm.*`, filter databases) are left out, as in Excel. Resolves after the
+   * document is loaded; rejects with `no_document` before.
+   */
+  getNames(): Promise<NitroDefinedName[]>;
+  /**
+   * Go to a defined name, A1 reference, range (`B2:D9`) or `Sheet!ref` / `'My Sheet'!B3`: switch sheet, select it
+   * (first cell active) and scroll it into view. Fires `nitro-goto`. Rejects with a `NitroError`, leaving the
+   * selection where it was: `reference_invalid` (unknown name, sheet or malformed reference), `bad_argument`
+   * (not a non-empty string), `no_document`.
+   */
+  goTo(target: string): Promise<NitroGoTo>;
+  /**
+   * The references Go To lists above the defined names (#1060): the last four places gone to (the Go To dialog, the Name
+   * Box or {@link goTo}), most recent first, no duplicates, absolute with their sheet (`Sheet2!$A$1:$B$4`). Kept for the
+   * session only; Excel does not save the list in the file. Rejects with `no_document` before a document is loaded.
+   */
+  recentGoTo(): Promise<string[]>;
+  /**
+   * Excel's Go To Special (#1126, #1060): select the cells of one kind on the active sheet as a multi-range selection, adjacent
+   * cells joined into rectangles, the first match (row-major) active. A selection of more than one cell is searched
+   * within itself; one cell means the sheet's used range (the whole sheet for `notes`, `conditionalFormats` and
+   * `dataValidation`; `precedents` and `dependents` start from the selection itself, `currentArray` from the active cell).
+   * Excel's Objects is not offered: the selection holds cells, not drawings. Resolves to the selected ranges as A1 strings. Rejects with a
+   * `NitroError` and leaves the selection alone: `no_cells` ("No cells were found."), `too_many_areas` (more than 1000
+   * rectangles; nothing is truncated), `bad_argument` (unknown type, unknown field, `values` on a type that takes none,
+   * a flag that is not a boolean, or every value type off, `which` or `levels` on a type without it or with another
+   * spelling), `no_document`.
+   */
+  goToSpecial(spec: NitroGoToSpecial): Promise<string[]>;
 }
+/** The argument of {@link NitroXlsxElement.goToSpecial}. `values` (all `true` when left out) narrows constants and formulas by value type; a formula's type is that of its result. */
+export type NitroGoToSpecial =
+  | { type: "constants" | "formulas"; values?: { numbers?: boolean; text?: boolean; logicals?: boolean; errors?: boolean } }
+  | { type: "blanks" | "currentRegion" | "lastCell" | "visibleCells" | "notes" | "rowDifferences" | "columnDifferences" | "currentArray" }
+  /** `which` (`"all"` when left out): every cell with one, or those whose rules are the active cell's (`no_cells` if it has none). */
+  | { type: "conditionalFormats" | "dataValidation"; which?: "all" | "same" }
+  /** `levels` (`"direct"` when left out): the cells one step away, or the whole chain, on the active sheet. */
+  | { type: "precedents" | "dependents"; levels?: "direct" | "all" };
+/** One entry of {@link NitroXlsxElement.getNames}. `scope` is `"Workbook"` or the name of the sheet the name belongs to. */
+export interface NitroDefinedName {
+  name: string;
+  /** What the name refers to, as the file stores it, e.g. `Model!$B$2:$B$13`. */
+  ref: string;
+  scope: string;
+}
+/** Where a {@link NitroXlsxElement.goTo} landed, also the detail of `nitro-goto`. */
+export interface NitroGoTo {
+  /** What was asked for: the name or reference as given. */
+  target: string;
+  /** The selected range as A1 (`B2:B13`, whole columns as `B1:B1048576`). */
+  ref: string;
+  /** Zero-based sheet index and its name. */
+  sheet: number;
+  sheetName: string;
+  /** What asked: the host API, the Name Box typed entry, the Name Box list, or the Go To dialog. */
+  source: "api" | "name-box" | "list" | "go-to";
+}
+/** Fires on the xlsx element, bubbling and composed, after the selection moved to a name or reference (host `goTo`, the Name Box, Go To). */
+export type NitroGoToEvent = CustomEvent<NitroGoTo>;
 export function defineNitroPptx(): void;
 export class NitroPptxElement extends ShellViewerElement {
   /**
@@ -933,8 +1035,10 @@ declare global {
     "nitro-copy": NitroCopyEvent;
     "nitro-find": NitroFindEvent;
     "nitro-validation": NitroValidationEvent;
+    "nitro-goto": NitroGoToEvent;
     "nitro-slideshow": NitroSlideShowEvent;
     "nitro-comment-change": NitroCommentChangeEvent;
+    "nitro-repaired": NitroRepairEventMap["nitro-repaired"];
     "nitro-edit": CustomEvent<NitroEditEvent>;
     "nitro-command": NitroCommandEvent;
     "nitro-commandexecuted": NitroCommandExecutedEvent;

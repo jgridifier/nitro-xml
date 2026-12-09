@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Ported from ChristopherVR/ooxml@e66aaec src/core/chart/render/render-space.ts (S1); changes listed in PROVENANCE.md.
 
+mod number_format;
 #[allow(dead_code)]
 mod render;
 
@@ -16,6 +17,7 @@ use crate::command_buffer::StringTable;
 use crate::measure::MeasureBatch;
 use crate::CommandBuffer;
 
+pub use number_format::{format_chart_number, format_chart_number_with_color};
 pub use render::bar_cluster_geometry::clustered_bar_geometry;
 pub use render::chart_axis_nice::{
     axis_target_intervals, nice_value_axis_bounds, VALUE_AXIS_HEADROOM,
@@ -23,7 +25,11 @@ pub use render::chart_axis_nice::{
 pub use render::chart_blip_rel_ids;
 pub use render::manual_layout_resolve::{resolve_manual_layout_rect, ChartLayoutRect};
 pub use render::theme_palette::{DEFAULT_THEME_COLORS, THEME_SLOTS};
-pub use render::{chart_space_kind, ChartSvgMeasureOptions, ChartThemeFonts, DRAWN_CHART_TYPES};
+pub use render::{
+    chart_space_kind, group_shows_data_labels, note_undrawn_axis_options, note_undrawn_data_labels,
+    note_undrawn_plot, note_unmodelled_elements, undrawn_axis_options_message,
+    undrawn_plot_message, ChartSvgMeasureOptions, ChartThemeFonts, DRAWN_CHART_TYPES,
+};
 
 pub struct ChartSvgOptions {
     /// Prior-frame `measureText` widths consumed in document order by the painter.
@@ -51,6 +57,9 @@ pub struct ChartSvgOptions {
     pub legend_font_size_pt: Option<f64>,
     /// Override title size in points from the chart style part.
     pub title_font_size_pt: Option<f64>,
+    /// Join line points across a blank (`c:dispBlanksAs val="span"`) instead of breaking the line.
+    /// Off for S1 oracle parity (upstream always breaks the line).
+    pub span_blanks: bool,
 }
 
 impl Default for ChartSvgOptions {
@@ -72,6 +81,7 @@ impl Default for ChartSvgOptions {
             axis_font_size_pt: None,
             legend_font_size_pt: None,
             title_font_size_pt: None,
+            span_blanks: false,
         }
     }
 }
@@ -103,6 +113,7 @@ pub fn render_chart_space_svg(space: &ChartSpace, options: &RenderChartSpaceOpti
             axis_font_size_pt: options.svg.axis_font_size_pt,
             legend_font_size_pt: options.svg.legend_font_size_pt,
             title_font_size_pt: options.svg.title_font_size_pt,
+            span_blanks: options.svg.span_blanks,
         },
     )
 }
@@ -157,6 +168,7 @@ pub fn render_chart_space_svg_probing(
             axis_font_size_pt: options.svg.axis_font_size_pt,
             legend_font_size_pt: options.svg.legend_font_size_pt,
             title_font_size_pt: options.svg.title_font_size_pt,
+            span_blanks: options.svg.span_blanks,
         },
     )
 }
@@ -197,6 +209,7 @@ pub fn paint_chart_space(
                 axis_font_size_pt: options.svg.axis_font_size_pt,
                 legend_font_size_pt: options.svg.legend_font_size_pt,
                 title_font_size_pt: options.svg.title_font_size_pt,
+                span_blanks: options.svg.span_blanks,
             },
         },
     );

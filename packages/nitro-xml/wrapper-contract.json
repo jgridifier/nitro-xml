@@ -12,7 +12,13 @@
     { "name": "spellcheck", "type": "boolean", "element": "spellcheck attribute", "notes": "Word editor squiggles; `false` disables them and never loads the dictionary" },
     { "name": "gridlines", "type": "\"show\" | \"hide\"", "element": "gridlines attribute", "notes": "Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live" },
     { "name": "headings", "type": "\"show\" | \"hide\"", "element": "headings attribute", "notes": "Excel sheets: `hide` paints no row/column headings (default follows each sheet's own View setting); view-only, never saved; the ribbon's Headings checkbox supersedes it. Toggles live" },
-    { "name": "spellchecker", "type": "NitroSpellchecker", "element": "spellchecker property", "notes": "Host `check(words, lang)` replaces the built-in en-US dictionary" }
+    { "name": "spellchecker", "type": "NitroSpellchecker", "element": "spellchecker property", "notes": "Host `check(words, lang)` replaces the built-in en-US dictionary" },
+    { "name": "commands", "type": "NitroCommandDef[]", "element": "registerCommand", "notes": "Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`; closures may change without re-registering; registration errors go to `onError`" },
+    { "name": "contextItems", "type": "NitroContextItemDef[]", "element": "registerContextItem", "notes": "Extension API: right-click rows shown while `when(ctx)` holds" },
+    { "name": "panes", "type": "NitroPaneDef[]", "element": "registerPane", "notes": "Extension API: side panes with the Comments pane chrome" },
+    { "name": "activePane", "type": "string | null", "element": "openPane / closePane", "notes": "Id of the extension pane to show; `null` closes it. A pane the user closes stays closed until this changes (`onPaneChange` reports it)" },
+    { "name": "hideCommands", "type": "NitroCommandId[]", "element": "configureCommands({ hide })", "notes": "Built-in commands removed from the ribbon; they still run through `executeCommand`" },
+    { "name": "disableCommands", "type": "NitroCommandId[]", "element": "configureCommands({ disable })", "notes": "Built-in commands disabled in the ribbon, shortcuts and `executeCommand`" }
   ],
   "events": [
     { "name": "onReady", "type": "(el: HTMLElement) => void", "element": null, "notes": "After open + first tick" },
@@ -29,7 +35,10 @@
     { "name": "onModeChange", "type": "(mode: { readonly: boolean }) => void", "element": "nitro-mode", "detail": "{ readonly: boolean }", "notes": "After a live readonly transition finishes" },
     { "name": "onSlideShow", "type": "(detail: NitroSlideShowDetail) => void", "element": "nitro-slideshow", "detail": "NitroSlideShowDetail", "notes": "pptx only: fires when a slide show starts and ends" },
     { "name": "onCommentChange", "type": "(detail: NitroCommentChangeDetail) => void", "element": "nitro-comment-change", "detail": "NitroCommentChangeDetail", "notes": "docx only: a comment was added, replied to, edited, resolved, reopened or deleted (`{ action, id, parentId? }`); fires for the host API and the comments pane, not for undo/redo" },
-    { "name": "onRequestEdit", "type": "(el: HTMLElement) => void", "element": "nitro-request-edit", "detail": "{}", "notes": "`mode=\"view\"` only: \"Open in editor\" was chosen. The element does nothing else; the host decides what editing means" }
+    { "name": "onRequestEdit", "type": "(el: HTMLElement) => void", "element": "nitro-request-edit", "detail": "{}", "notes": "`mode=\"view\"` only: \"Open in editor\" was chosen. The element does nothing else; the host decides what editing means" },
+    { "name": "onSelectionChange", "type": "(detail: NitroSelectionChangeDetail) => void", "element": "nitro-selectionchange", "detail": "NitroSelectionChangeDetail", "notes": "Extension API: the selection settled on something new; coarse (range, caret, shape count). Call `getSelection()` for the full snapshot" },
+    { "name": "onCommandExecuted", "type": "(detail: NitroCommandExecutedDetail) => void", "element": "nitro-commandexecuted", "detail": "NitroCommandExecutedDetail", "notes": "Extension API: a built-in or custom command finished (`{ id, format, custom, ok }`)" },
+    { "name": "onPaneChange", "type": "(detail: { id: string; open: boolean }) => void", "element": "nitro-pane", "detail": "{ id: string; open: boolean }", "notes": "Extension API: an extension pane opened or closed (including by its close button)" }
   ],
   "methods": [
     { "name": "element", "type": "HTMLElement | null", "notes": "Underlying custom element (getter)" },
@@ -44,6 +53,10 @@
     { "name": "getSelection", "type": "() => Promise<NitroSelection | null>", "element": "getSelection" },
     { "name": "getContent", "type": "(opts?: NitroContentOptions) => Promise<NitroContent>", "element": "getContent", "notes": "Document as `schema: 1` data (docx blocks and outline, pptx slides, xlsx sheet list); includes unsaved edits; read-only; rejects `no_document`" },
     { "name": "getRange", "type": "(address: string, opts?: NitroRangeOptions) => Promise<NitroRange>", "element": "getRange", "notes": "xlsx only: values, formulas and number formats of `Sheet!A1:F200`, at most 50,000 cells per call (`truncated`, `nextRange`); rejects `bad_range`, `unsupported` on docx/pptx" },
+    { "name": "getNames", "type": "() => Promise<NitroDefinedName[]>", "element": "getNames", "notes": "xlsx only: the visible defined names the Name Box and Go To list; rejects `no_document`" },
+    { "name": "goTo", "type": "(target: string) => Promise<NitroGoTo>", "element": "goTo", "notes": "xlsx only: go to a name, A1 reference, range or `Sheet!ref`; rejects `reference_invalid`, `bad_argument`, `no_document`" },
+    { "name": "recentGoTo", "type": "() => Promise<string[]>", "element": "recentGoTo", "notes": "xlsx only: the references Go To lists above the names (last four, most recent first, session only); rejects `no_document`" },
+    { "name": "goToSpecial", "type": "(spec: NitroGoToSpecial) => Promise<string[]>", "element": "goToSpecial", "notes": "xlsx only: Excel's Go To Special; resolves to the selected ranges as A1 strings; rejects `no_cells`, `too_many_areas`, `bad_argument`, `no_document`" },
     { "name": "getComments", "type": "() => Promise<NitroComments>", "element": "getComments", "notes": "docx only: comment threads in document order (`schema: 1`, with anchors, excerpts and replies); rejects `no_document`, `unsupported_format` on xlsx/pptx" },
     { "name": "addComment", "type": "(opts: NitroAddCommentOptions) => Promise<NitroComment>", "element": "addComment", "notes": "docx only, editable: comment on a `range` or the current `selection`, authored as `reviewAuthor`; one undo step; rejects `read_only`, `no_document`, `bad_argument`, `comment_bad_range`, `unsupported_format`" },
     { "name": "replyComment", "type": "(id: string, text: string) => Promise<NitroCommentReply>", "element": "replyComment", "notes": "docx only, editable: reply in the thread holding `id`; rejects `comment_not_found`, `read_only`, `bad_argument`, `unsupported_format`" },
@@ -59,7 +72,11 @@
     { "name": "reload", "type": "(bytes: ArrayBuffer | Uint8Array, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>", "element": "reload" },
     { "name": "isDirty", "type": "() => boolean", "element": "dirty", "notes": "True when the document has unsaved edits; false before load or in read-only mode. Pair with `onDirtyChange`" },
     { "name": "startSlideShow", "type": "(opts?: { from?: number }) => Promise<void>", "element": "startSlideShow", "notes": "pptx only; rejects with NitroError on other formats" },
-    { "name": "endSlideShow", "type": "() => Promise<void>", "element": "endSlideShow", "notes": "pptx only; rejects with NitroError on other formats" }
+    { "name": "endSlideShow", "type": "() => Promise<void>", "element": "endSlideShow", "notes": "pptx only; rejects with NitroError on other formats" },
+    { "name": "executeCommand", "type": "(id: NitroCommandId | string, args?: unknown) => Promise<NitroCommandResult>", "element": "executeCommand", "notes": "Run a built-in or registered command; built-ins take no `args`. Rejects `unknown_command`, `readonly`, `disabled`, `bad_argument`, `no_document`" },
+    { "name": "queryCommandState", "type": "(id: NitroCommandId | string) => Promise<NitroCommandState>", "element": "queryCommandState", "notes": "`{ id, available, enabled, pressed, value }` from the live ribbon" },
+    { "name": "openPane", "type": "(id: string) => Promise<void>", "element": "openPane", "notes": "Open a registered extension pane; rejects `unknown_pane`" },
+    { "name": "closePane", "type": "(id?: string) => Promise<void>", "element": "closePane", "notes": "Close the open extension pane" }
   ],
   "deferred": []
 }

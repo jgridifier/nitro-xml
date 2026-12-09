@@ -72,7 +72,7 @@ def row_hdr_xy(g, row):
 
 
 def name_box(page):
-    return page.evaluate("() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.textContent || ''")
+    return page.evaluate("() => document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xfb-name')?.value || ''")
 
 
 def check_all(browser, port, save_shots):

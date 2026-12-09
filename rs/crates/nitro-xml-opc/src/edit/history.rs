@@ -10,6 +10,7 @@
 //! 6. Failed `run`/`batch` rolls back and records nothing.
 
 use crate::edit::change_set::ChangeSet;
+use crate::edit::error::EditError;
 use crate::edit::transaction::{EditHost, HostSnapshot};
 
 /// One scope's before/after host snapshots inside a history step.
@@ -49,6 +50,16 @@ pub struct EditHistory {
     done: Vec<HistoryStep>,
     undone: Vec<HistoryStep>,
     limit: usize,
+    /// One id per `done` step (same order) naming the document state that step produced.
+    done_ids: Vec<u64>,
+    /// One id per `undone` step (same order).
+    undone_ids: Vec<u64>,
+    /// The state before the oldest kept step: 0 is the state the session opened with; trimming the
+    /// oldest step moves it to that step's id, so the opened state is no longer reachable.
+    floor_id: u64,
+    next_id: u64,
+    /// Bumped by changes to what a save writes that are not undo steps (see [`Self::note_persisted_change`]).
+    persisted_gen: u64,
     /// Labels of rolled-back (failed) transactions — test/debug only.
     pub rolled_back: Vec<String>,
 }
@@ -59,8 +70,40 @@ impl EditHistory {
             done: Vec::new(),
             undone: Vec::new(),
             limit: 100,
+            done_ids: Vec::new(),
+            undone_ids: Vec::new(),
+            floor_id: 0,
+            next_id: 1,
+            persisted_gen: 0,
             rolled_back: Vec::new(),
         }
+    }
+
+    fn fresh_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    /// Names the document state the history is at. Equal positions mean equal content: every step
+    /// (and every merge of steps) gets a fresh id, undo and redo walk back onto earlier ids, and a
+    /// state trimmed off the limit can never be named again. Unsaved changes are
+    /// `position() != position at save`, with no serialising.
+    pub fn position(&self) -> u64 {
+        self.done_ids.last().copied().unwrap_or(self.floor_id)
+    }
+
+    /// Record a change that a save writes but that is not an undo step (a sheet's zoom, the track-changes
+    /// setting). It moves [`Self::stamp`] and no undo or redo moves it back, so the document stays modified
+    /// until it is saved (Word does the same when such a setting is toggled back).
+    pub fn note_persisted_change(&mut self) {
+        self.persisted_gen += 1;
+    }
+
+    /// [`Self::position`] together with the persisted-change count, as one number a host compares for
+    /// equality (both parts stay far below 2^32 and 2^21, so it is exact in an f64).
+    pub fn stamp(&self) -> f64 {
+        self.position() as f64 + self.persisted_gen as f64 * 4_294_967_296.0
     }
 
     pub fn with_limit(mut self, limit: usize) -> Self {
@@ -102,12 +145,17 @@ impl EditHistory {
         if step.entries.is_empty() {
             return;
         }
+        let id = self.fresh_id();
         self.done.push(step);
+        self.done_ids.push(id);
         if self.done.len() > self.limit {
             let drop_n = self.done.len() - self.limit;
             self.done.drain(0..drop_n);
+            self.floor_id = self.done_ids[drop_n - 1];
+            self.done_ids.drain(0..drop_n);
         }
         self.undone.clear();
+        self.undone_ids.clear();
     }
 
     /// Fold the newest step into the one before it (typing coalescing, UI-driven): the merged
@@ -124,32 +172,88 @@ impl EditHistory {
         let prev = self.done.last_mut().expect("len checked");
         prev.entries[0].after = last.entries[0].after.clone();
         prev.change = last.change;
+        self.done_ids.pop();
+        let merged = self.fresh_id();
+        *self.done_ids.last_mut().expect("len checked") = merged;
         true
     }
 
     /// Forget the newest undone step so it cannot be redone (an insert that was taken back for good).
     pub fn drop_last_undone(&mut self) {
         self.undone.pop();
+        self.undone_ids.pop();
     }
 
     /// Restore each entry's `before` in reverse order; move step to redo stack.
-    pub fn undo<H: EditHost>(&mut self, host: &mut H) -> Option<HistoryStep> {
-        let step = self.done.pop()?;
-        for entry in step.entries.iter().rev() {
-            host.restore(&entry.before);
+    /// `Ok(None)` when there is nothing to undo. When a restore fails the step stays on the undo
+    /// stack, the entries already restored are put back (best effort), and the error is returned.
+    pub fn undo<H: EditHost>(&mut self, host: &mut H) -> Result<Option<HistoryStep>, EditError> {
+        let Some(step) = self.done.pop() else {
+            return Ok(None);
+        };
+        for (n, entry) in step.entries.iter().rev().enumerate() {
+            if let Err(err) = host.restore(&entry.before) {
+                let unwind = step
+                    .entries
+                    .iter()
+                    .rev()
+                    .take(n)
+                    .rev()
+                    .map(|applied| host.restore(&applied.after))
+                    .collect::<Vec<_>>();
+                self.done.push(step);
+                return Err(with_unwind_failures(err, unwind));
+            }
         }
+        let id = self.done_ids.pop().expect("ids track steps");
+        self.undone_ids.push(id);
         self.undone.push(step.clone());
-        Some(step)
+        Ok(Some(step))
     }
 
-    /// Restore each entry's `after` in order; move step back to undo stack.
-    pub fn redo<H: EditHost>(&mut self, host: &mut H) -> Option<HistoryStep> {
-        let step = self.undone.pop()?;
-        for entry in &step.entries {
-            host.restore(&entry.after);
+    /// Restore each entry's `after` in order; move step back to undo stack. A failed restore
+    /// leaves the step on the redo stack, like [`Self::undo`].
+    pub fn redo<H: EditHost>(&mut self, host: &mut H) -> Result<Option<HistoryStep>, EditError> {
+        let Some(step) = self.undone.pop() else {
+            return Ok(None);
+        };
+        for (n, entry) in step.entries.iter().enumerate() {
+            if let Err(err) = host.restore(&entry.after) {
+                let unwind = step
+                    .entries
+                    .iter()
+                    .take(n)
+                    .rev()
+                    .map(|applied| host.restore(&applied.before))
+                    .collect::<Vec<_>>();
+                self.undone.push(step);
+                return Err(with_unwind_failures(err, unwind));
+            }
         }
+        let id = self.undone_ids.pop().expect("ids track steps");
+        self.done_ids.push(id);
         self.done.push(step.clone());
-        Some(step)
+        Ok(Some(step))
+    }
+}
+
+/// `err` with the failures of putting the already-restored entries back appended, so the caller
+/// learns the host may be inconsistent. `err` is returned as is when the unwind succeeded.
+fn with_unwind_failures(err: EditError, unwind: Vec<Result<(), EditError>>) -> EditError {
+    let failures: Vec<String> = unwind
+        .into_iter()
+        .filter_map(|r| r.err().map(|e| e.to_string()))
+        .collect();
+    if failures.is_empty() {
+        return err;
+    }
+    EditError::Rollback {
+        label: "undo/redo".into(),
+        cause: format!(
+            "{err}; putting back the entries already restored also failed, the document may be inconsistent: {}",
+            failures.join("; ")
+        ),
+        code: Some(err.kind()),
     }
 }
 
@@ -231,16 +335,17 @@ mod tests {
     }
 
     impl EditHost for CounterHost {
-        fn capture(&self, _scopes: &[EditScope]) -> HostSnapshot {
-            HostSnapshot(self.value.to_le_bytes().to_vec())
+        fn capture(&self, _scopes: &[EditScope]) -> Result<HostSnapshot, EditError> {
+            Ok(HostSnapshot::bytes(self.value.to_le_bytes().to_vec()))
         }
 
-        fn restore(&mut self, snap: &HostSnapshot) {
+        fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
             if snap.0.len() == 4 {
                 let mut buf = [0u8; 4];
                 buf.copy_from_slice(&snap.0);
                 self.value = i32::from_le_bytes(buf);
             }
+            Ok(())
         }
 
         fn as_any(&mut self) -> &mut dyn Any {
@@ -257,8 +362,8 @@ mod tests {
             label: label.into(),
             structural: false,
             entries: vec![HistoryEntry {
-                before: HostSnapshot(before.to_le_bytes().to_vec()),
-                after: HostSnapshot(after.to_le_bytes().to_vec()),
+                before: HostSnapshot::bytes(before.to_le_bytes().to_vec()),
+                after: HostSnapshot::bytes(after.to_le_bytes().to_vec()),
             }],
             change: ChangeSet::new(ChangeKind::Cells, label),
         }
@@ -275,16 +380,16 @@ mod tests {
         host.value = 2;
 
         assert!(hist.can_undo());
-        hist.undo(&mut host);
+        hist.undo(&mut host).unwrap();
         assert_eq!(host.value, 1);
-        hist.undo(&mut host);
+        hist.undo(&mut host).unwrap();
         assert_eq!(host.value, 0);
         assert!(!hist.can_undo());
         assert!(hist.can_redo());
 
-        hist.redo(&mut host);
+        hist.redo(&mut host).unwrap();
         assert_eq!(host.value, 1);
-        hist.redo(&mut host);
+        hist.redo(&mut host).unwrap();
         assert_eq!(host.value, 2);
         assert!(!hist.can_redo());
     }
@@ -296,7 +401,7 @@ mod tests {
         let mut host = NullHost;
         hist.push(step("a", 0, 1));
         hist.push(step("b", 1, 2));
-        hist.undo(&mut host);
+        hist.undo(&mut host).unwrap();
         assert!(hist.can_redo());
         hist.push(step("c", 1, 3));
         assert!(!hist.can_redo());
@@ -312,6 +417,55 @@ mod tests {
     }
 
     #[test]
+    fn catches_position_reading_clean_after_the_saved_state_was_edited_or_trimmed_away() {
+        // Catches: an unsaved-changes check that reads clean when undo lands on a different state
+        // than the saved one (a merged typing step, or the opened state trimmed off the limit).
+        let mut host = NullHost;
+        let mut hist = EditHistory::new();
+        let opened = hist.position();
+        hist.push(step("a", 0, 1));
+        hist.push(step("b", 1, 2));
+        let saved = hist.position();
+        assert_ne!(saved, opened);
+        hist.undo(&mut host).expect("undo");
+        hist.redo(&mut host).expect("redo");
+        assert_eq!(hist.position(), saved);
+        hist.push(step("c", 2, 3));
+        hist.merge_last_into_previous();
+        assert_ne!(
+            hist.position(),
+            saved,
+            "the merged step holds more than was saved"
+        );
+
+        let at = hist.stamp();
+        hist.note_persisted_change();
+        assert_ne!(
+            hist.stamp(),
+            at,
+            "a setting saved outside the undo stack is a change"
+        );
+        hist.undo(&mut host).expect("undo");
+        hist.redo(&mut host).expect("redo");
+        assert_ne!(
+            hist.stamp(),
+            at,
+            "undo and redo do not take the setting back"
+        );
+
+        let mut small = EditHistory::new().with_limit(1);
+        let opened = small.position();
+        small.push(step("a", 0, 1));
+        small.push(step("b", 1, 2));
+        small.undo(&mut host).expect("undo");
+        assert_ne!(
+            small.position(),
+            opened,
+            "the opened state is gone once trimmed"
+        );
+    }
+
+    #[test]
     fn catches_empty_entries_are_not_pushed() {
         // Catches: finish() with no entries must not create an undo step.
         let mut hist = EditHistory::new();
@@ -322,5 +476,48 @@ mod tests {
             change: ChangeSet::new(ChangeKind::Other, "noop"),
         });
         assert!(!hist.can_undo());
+    }
+
+    #[test]
+    fn catches_unwind_failure_being_dropped_from_a_refused_undo() {
+        // Catches: the best-effort put-back after a failed undo swallowing its own error, so the
+        // caller is told only the first failure and never that the document may be inconsistent.
+        #[derive(Debug, Default)]
+        struct Fussy;
+        impl EditHost for Fussy {
+            fn capture(&self, _s: &[EditScope]) -> Result<HostSnapshot, EditError> {
+                Ok(HostSnapshot::bytes(Vec::new()))
+            }
+            fn restore(&mut self, snap: &HostSnapshot) -> Result<(), EditError> {
+                match snap.0.as_slice() {
+                    b"ok" => Ok(()),
+                    b"bad" => Err(EditError::refused("restore_failed", "bad before")),
+                    _ => Err(EditError::refused("restore_failed", "bad after")),
+                }
+            }
+            fn as_any(&mut self) -> &mut dyn Any {
+                self
+            }
+            fn as_any_ref(&self) -> &dyn Any {
+                self
+            }
+        }
+        let entry = |before: &[u8], after: &[u8]| HistoryEntry {
+            before: HostSnapshot::bytes(before.to_vec()),
+            after: HostSnapshot::bytes(after.to_vec()),
+        };
+        let mut hist = EditHistory::new();
+        let mut s = step("multi", 0, 0);
+        // Undo runs the last entry first (restores `ok`), then fails on the first one.
+        s.entries = vec![entry(b"bad", b"x"), entry(b"ok", b"unwind-fails")];
+        hist.push(s);
+        let err = hist.undo(&mut Fussy).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("bad before") && msg.contains("inconsistent"),
+            "{msg}"
+        );
+        assert!(msg.contains("bad after"), "{msg}");
+        assert!(hist.can_undo() && !hist.can_redo());
     }
 }

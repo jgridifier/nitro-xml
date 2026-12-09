@@ -4,7 +4,8 @@
 // chart-axis-render.ts, chart-category-axis.ts, chart-legend-build.ts, chart-legend-layout.ts,
 // chart-style-palette.ts and chart-view-model-dom.ts (clustered column subset);
 // changes listed in PROVENANCE.md.
-//! pptx chart view-model engine (flat clustered columns, radar; pie / doughnut in
+//! pptx chart view-model engine (flat clustered columns, 2D stacked / percentStacked column and
+//! bar in `chart_vm_stacked.rs`, radar; pie / doughnut in
 //! `chart_vm_pie.rs`). `render` returns `None` for any chart feature not yet ported so the
 //! caller falls back to the S1 SVG painter.
 
@@ -13,14 +14,20 @@ use std::fmt::Write as _;
 
 use nitro_xml_opc::chart::{ChartAxis, ChartGroupKind, ChartSpace, ChartTextBody};
 use nitro_xml_opc::drawingml::{resolve_drawing_color, DrawingFill};
-use nitro_xml_render::chart::THEME_SLOTS;
+use nitro_xml_render::chart::{group_shows_data_labels, THEME_SLOTS};
 
 use super::font_substitution::substitute_font_family_stack;
 
+#[path = "chart_vm_labels.rs"]
+mod labels;
 #[path = "chart_vm_line.rs"]
 mod line;
 #[path = "chart_vm_pie.rs"]
 mod pie;
+#[path = "chart_vm_pie_labels.rs"]
+mod pie_labels;
+#[path = "chart_vm_stacked.rs"]
+mod stacked;
 
 const PX_PER_PT: f64 = 4.0 / 3.0;
 const DEFAULT_TEXT_PX: f64 = 10.0 * PX_PER_PT;
@@ -389,6 +396,32 @@ fn with_axis_bounds(auto: Range, axis: &ChartAxis) -> Range {
     }
 }
 
+/// `generateIntervalTicks` (chart-axis-range.ts): every multiple of `unit` inside the range, at
+/// most 2000. Empty for an absent, non-finite or non-positive unit.
+fn interval_ticks(range: &Range, unit: Option<f64>) -> Vec<f64> {
+    let Some(u) = unit.filter(|u| u.is_finite() && *u > 0.0) else {
+        return Vec::new();
+    };
+    let tol = 1f64.max(range.min.abs()).max(range.max.abs()) * 1e-12;
+    let first = ((range.min - tol) / u).ceil() as i64;
+    let last = ((range.max + tol) / u).floor() as i64;
+    let count = (last - first + 1).clamp(0, 2000);
+    (0..count).map(|i| (first + i) as f64 * u).collect()
+}
+
+/// `generateMinorAxisTicks`: the `c:minorUnit` ticks, less those on a major unit.
+fn minor_ticks(range: &Range, axis: &ChartAxis) -> Vec<f64> {
+    let minor = interval_ticks(range, axis.minor_unit);
+    let Some(major) = axis.major_unit.filter(|m| m.is_finite() && *m > 0.0) else {
+        return minor;
+    };
+    let tol = 1f64.max(range.min.abs()).max(range.max.abs()) * 1e-10;
+    minor
+        .into_iter()
+        .filter(|v| (v / major - (v / major).round()).abs() > tol)
+        .collect()
+}
+
 fn n(v: f64) -> String {
     format!("{v}")
 }
@@ -435,6 +468,16 @@ fn estimate_text_width(text: &str, size: f64) -> f64 {
             r * size
         })
         .sum()
+}
+
+/// Vertical value-axis tick: the axis `c:numFmt` through the chart number formatter
+/// (`formatTick` in `chart-axis-render.ts`), else the compact `fmt_axis` text.
+fn fmt_val_tick(v: f64, axis: &ChartAxis) -> String {
+    nitro_xml_render::chart::format_chart_number(
+        v,
+        axis.number_format.as_ref().map(|f| f.format_code.as_str()),
+    )
+    .unwrap_or_else(|| fmt_axis(v))
 }
 
 fn fmt_axis(v: f64) -> String {
@@ -563,6 +606,18 @@ fn push_legend(
     }
 }
 
+/// The data-label features of `space`'s first group that [`render`] leaves out when it draws the
+/// chart (label boxes, leader lines, legend keys, cell ranges, run formatting), for a notice.
+pub fn undrawn_data_labels(space: &ChartSpace) -> Vec<&'static str> {
+    space
+        .plot_area
+        .groups
+        .first()
+        .filter(|g| group_shows_data_labels(g))
+        .map(labels::undrawn_features)
+        .unwrap_or_default()
+}
+
 /// Render the chart, or `None` when it uses a feature this port does not cover yet.
 pub fn render(
     space: &ChartSpace,
@@ -605,6 +660,12 @@ pub fn render(
     let is_radar = g.kind == ChartGroupKind::Radar;
     let is_line = g.kind == ChartGroupKind::Line;
     let stacked = is_line && g.grouping.as_deref() == Some("stacked");
+    // 2D stacked / percentStacked column and bar (`buildBars`, `buildHorizontalBarViewModel`).
+    let bar_stack = match (g.kind == ChartGroupKind::Bar, g.grouping.as_deref()) {
+        (true, Some("stacked")) => Some(stacked::Mode::Stacked),
+        (true, Some("percentStacked")) => Some(stacked::Mode::Percent),
+        _ => None,
+    };
     if !(is_radar || is_line || g.kind == ChartGroupKind::Bar)
         || g.is3_d
         || !(if is_line {
@@ -613,15 +674,11 @@ pub fn render(
                 None | Some("standard") | Some("stacked")
             )
         } else {
-            matches!(g.grouping.as_deref(), None | Some("clustered"))
+            bar_stack.is_some() || matches!(g.grouping.as_deref(), None | Some("clustered"))
         })
         || g.vary_colors == Some(true)
-        || g.data_labels.as_ref().is_some_and(|d| {
-            d.options.show_value == Some(true)
-                || d.options.show_category_name == Some(true)
-                || d.options.show_series_name == Some(true)
-                || d.options.show_percent == Some(true)
-        })
+        // Radar labels are not ported: the shared painter draws the chart, without labels.
+        || (is_radar && group_shows_data_labels(g))
     {
         return None;
     }
@@ -630,16 +687,15 @@ pub fn render(
     if pa.axes.len() != 2
         || (!is_radar
             && (false
-                || cat_ax.deleted == Some(true)
+                // Upstream's category axis drops its labels and tick marks when `c:delete` is set
+                // (`buildCategoryAxisPlan`), but its horizontal-bar axis and every value axis
+                // ignore `c:delete`: those keep falling back to the shared painter.
+                || (horizontal && cat_ax.deleted == Some(true))
                 || val_ax.deleted == Some(true)
                 || val_ax.position.as_deref() == Some("r")
                 || cat_ax.scaling.orientation.as_deref() == Some("maxMin")
                 || val_ax.scaling.log_base.is_some()
                 || val_ax.display_units.is_some()
-                || val_ax
-                    .number_format
-                    .as_ref()
-                    .is_some_and(|f| !f.format_code.eq_ignore_ascii_case("general"))
                 || val_ax
                     .minor_tick_mark
                     .as_deref()
@@ -652,14 +708,24 @@ pub fn render(
                     a.sp_pr.is_some()
                         || a.major_gridlines_sp_pr.is_some()
                         || a.title.is_some()
-                        || a.crosses_at.is_some()
                         || a.tick_label_skip.is_some()
                         || a.tick_mark_skip.is_some()
                         || matches!(a.tick_label_position.as_deref(), Some("high") | Some("low"))
-                        || matches!(a.crosses.as_deref(), Some("max") | Some("min"))
                 })
+                // Where the category axis crosses the value axis (`horizontalAxisY`) is read from
+                // the value axis for a column or line chart; the value axis' own x position
+                // (`verticalAxisX`, read from the category axis) and the horizontal bar axes
+                // are not ported.
+                || cat_ax.crosses_at.is_some()
+                || matches!(cat_ax.crosses.as_deref(), Some("max") | Some("min"))
+                || (horizontal
+                    && (val_ax.crosses_at.is_some()
+                        || matches!(val_ax.crosses.as_deref(), Some("max") | Some("min"))))
                 || (horizontal && val_ax.major_unit.is_some())
-                || val_ax.minor_unit.is_some()
+                // Minor gridlines are drawn from `c:minorUnit` (`generateMinorAxisTicks`) with
+                // the default style only; a styled minor line or horizontal bars are not ported.
+                || (horizontal && val_ax.minor_unit.is_some())
+                || (val_ax.minor_gridlines && val_ax.minor_gridlines_sp_pr.is_some())
                 || val_ax.tick_label_position.as_deref() == Some("none")
                 || cat_ax.tick_label_position.as_deref() == Some("none")
                 || cat_ax.label_align.as_deref().is_some_and(|a| a != "ctr")))
@@ -670,9 +736,10 @@ pub fn render(
         && (space.style.is_some()
             || [cat_ax, val_ax].iter().any(|a| {
                 a.major_tick_mark.as_deref().is_some_and(|m| m != "none")
-                    || a.scaling.min.is_some()
-                    || a.scaling.max.is_some()
-            }))
+            })
+            // A category axis' own bounds are a date-axis feature, not ported.
+            || cat_ax.scaling.min.is_some()
+            || cat_ax.scaling.max.is_some())
     {
         return None;
     }
@@ -682,21 +749,32 @@ pub fn render(
         return None;
     }
 
+    let labels_shown = group_shows_data_labels(g);
     let mut series = Vec::new();
     let mut line_series: Vec<line::LineSeries> = Vec::new();
     let mut categories: Vec<String> = Vec::new();
     for (i, s) in g.series.iter().enumerate() {
         let ls = if is_line {
-            Some(line::parse_series(s, i, &theme.scheme)?)
+            Some(line::parse_series(s, i, &theme.scheme, labels_shown)?)
         } else {
             None
         };
         if !is_line
-            && (!s.data_points.is_empty() || s.data_labels.is_some() || s.picture_options.is_some())
+            && (!s.data_points.is_empty()
+                || (s.data_labels.is_some() && !labels_shown)
+                || s.picture_options.is_some())
         {
             return None;
         }
         let mut picture = None;
+        // Stacked segments are not painted with picture fills here.
+        if bar_stack.is_some()
+            && s.sp_pr
+                .as_ref()
+                .is_some_and(|p| matches!(p.fill, Some(DrawingFill::Picture { .. })))
+        {
+            return None;
+        }
         let color = match s.sp_pr.as_ref().and_then(|p| p.fill.as_ref()) {
             _ if ls.is_some() => ls.as_ref().and_then(|l| l.color.clone()),
             None => None,
@@ -869,22 +947,10 @@ pub fn render(
         let vals: Vec<Vec<f64>> = series.iter().map(|s| s.values.clone()).collect();
         line::stacked_cumulative(&vals, line_cat_count)
     });
-    let all: Vec<f64> = if stacked {
+    let series_values: Vec<Vec<f64>> = series.iter().map(|s| s.values.clone()).collect();
+    let all: Vec<f64> = if stacked || bar_stack == Some(stacked::Mode::Stacked) {
         // computeStackedValueRange: per-category positive / negative totals, anchored at zero.
-        let (mut hi, mut lo) = (0.0f64, 0.0f64);
-        for ci in 0..line_cat_count {
-            let (mut p, mut ng) = (0.0, 0.0);
-            for s in &series {
-                let v = s.values.get(ci).copied().unwrap_or(0.0);
-                if v >= 0.0 {
-                    p += v;
-                } else {
-                    ng += v;
-                }
-            }
-            hi = hi.max(p);
-            lo = lo.min(ng);
-        }
+        let (lo, hi) = stacked::extent(&series_values, line_cat_count);
         vec![lo, hi]
     } else {
         series
@@ -917,7 +983,31 @@ pub fn render(
             reverse: false,
         }
     };
-    let range = with_axis_bounds(range, val_ax);
+    // percentStacked runs 0 to 100 whatever the axis bounds say.
+    let range = if bar_stack == Some(stacked::Mode::Percent) {
+        stacked::percent_range(
+            &series_values,
+            line_cat_count,
+            ph,
+            val_ax.scaling.orientation.as_deref() == Some("maxMin"),
+        )
+    } else {
+        with_axis_bounds(range, val_ax)
+    };
+
+    let label_series: Vec<(&str, &[f64])> = series
+        .iter()
+        .map(|s| (s.name.as_str(), s.values.as_slice()))
+        .collect();
+    let data_labels = labels::DataLabels::new(
+        g,
+        &label_series,
+        &categories,
+        chart_style.clone(),
+        &theme.scheme,
+        (wf, hf),
+    );
+    let mut placed: Vec<labels::Placed> = Vec::new();
 
     let palette = style_palette(space.style, theme_accents(&theme.scheme));
     let mut o = String::new();
@@ -953,22 +1043,32 @@ pub fn render(
     } else if !horizontal {
         // Value axis (buildPrimaryAxis / buildGridlinesAndLabels)
         let show_grid = val_ax.major_gridlines;
-        // An authored `c:majorUnit` steps the ticks (generateAxisTicks); the range stays automatic.
-        let tick_unit = val_ax
-            .major_unit
-            .filter(|u| u.is_finite() && *u > 0.0)
-            .or(range.unit);
-        let ticks: Vec<f64> = match tick_unit {
-            Some(u) if u > 0.0 => {
-                let tol = 1f64.max(range.min.abs()).max(range.max.abs()) * 1e-12;
-                let first = ((range.min - tol) / u).ceil() as i64;
-                let last = ((range.max + tol) / u).floor() as i64;
-                (first..=last).map(|i| i as f64 * u).collect()
+        // generateAxisTicks: an authored `c:majorUnit` first, then the automatic unit, then
+        // five even steps.
+        let explicit = interval_ticks(&range, val_ax.major_unit);
+        let ticks: Vec<f64> = if !explicit.is_empty() {
+            explicit
+        } else {
+            let automatic = interval_ticks(&range, range.unit);
+            if !automatic.is_empty() {
+                automatic
+            } else {
+                (0..=5)
+                    .map(|i| range.min + range.span / 5.0 * i as f64)
+                    .collect()
             }
-            _ => (0..=5)
-                .map(|i| range.min + range.span / 5.0 * i as f64)
-                .collect(),
         };
+        // `buildPrimaryAxis`: minor gridlines come before the major ticks, from `c:minorUnit`.
+        if val_ax.minor_gridlines {
+            for v in minor_ticks(&range, val_ax) {
+                let y = value_y(v, &range, l.top, l.bottom);
+                let _ = write!(
+                    o,
+                    "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{GRIDLINE_COLOR}\" stroke-width=\"0.5\" stroke-dasharray=\"1 2\" opacity=\"0.5\"></line>",
+                    n(l.left), n(y), n(l.right), n(y)
+                );
+            }
+        }
         let mut labels = String::new();
         let val_fam = family_css(&val_style.family);
         let val_fill = val_style
@@ -989,7 +1089,7 @@ pub fn render(
                 &Text {
                     x: l.left - 4.0,
                     y,
-                    text: &fmt_axis(*v),
+                    text: &fmt_val_tick(*v, val_ax),
                     anchor: "end",
                     size: val_px,
                     fill: &val_fill,
@@ -1006,11 +1106,18 @@ pub fn render(
         }
 
         // Category labels (buildMultiLevelCategoryLabels) at the zero crossing
-        let axis_y = if val_ax.crosses_at.is_some() || val_ax.crosses.as_deref() == Some("autoZero")
-        {
-            value_y(0f64.clamp(range.min, range.max), &range, l.top, l.bottom)
-        } else {
-            l.bottom
+        // `horizontalAxisY`: the value axis' `c:crosses` / `c:crossesAt` place the category axis.
+        let axis_y = match (val_ax.crosses.as_deref(), val_ax.crosses_at) {
+            (Some("max"), _) => l.top,
+            (Some("min"), _) => l.bottom,
+            (crosses, at) if at.is_some() || crosses == Some("autoZero") => value_y(
+                at.unwrap_or(0.0).clamp(range.min, range.max),
+                &range,
+                l.top,
+                l.bottom,
+            ),
+            _ if cat_top => l.top,
+            _ => l.bottom,
         };
         let cat_count = categories.len().max(1);
         let group_w = l.pw() / cat_count as f64;
@@ -1019,8 +1126,10 @@ pub fn render(
             .color
             .clone()
             .unwrap_or_else(|| AXIS_LABEL_COLOR.into());
+        // `buildCategoryAxisPlan`: a deleted category axis draws no labels (nor tick marks).
+        let cat_deleted = cat_ax.deleted == Some(true);
         for (i, c) in categories.iter().enumerate() {
-            if c.is_empty() {
+            if c.is_empty() || cat_deleted {
                 continue;
             }
             let x = if is_line {
@@ -1068,6 +1177,12 @@ pub fn render(
                     .color
                     .clone()
                     .unwrap_or_else(|| palette[si % palette.len()].clone());
+                if let Some(dl) = &data_labels {
+                    for (i, (x, y)) in xs.iter().zip(&ys).enumerate() {
+                        let own = s.values.get(i).copied().unwrap_or(0.0);
+                        dl.line_label(si, i, own, (*x, *y), &mut placed);
+                    }
+                }
                 line::series_markup(
                     &mut o,
                     ls,
@@ -1093,7 +1208,67 @@ pub fn render(
             overlap,
         );
         let offs = (group_w - geo.cluster_width) / 2.0;
-        for ci in 0..(if is_line { 0 } else { cat_count }) {
+        if let Some(mode) = bar_stack {
+            // One bar per category, sized by `c:gapWidth` alone (`stackedBarWidth`).
+            let bar_w = stacked::bar_width(group_w, gap);
+            let bar_x = (group_w - bar_w) / 2.0;
+            let min_size = if mode == stacked::Mode::Stacked {
+                1.0
+            } else {
+                0.5
+            };
+            for seg in stacked::segments(&series_values, cat_count, mode, &range, min_size, |v| {
+                value_y(v, &range, l.top, l.bottom)
+            }) {
+                let (si, ci) = (seg.series, seg.point);
+                let s = &series[si];
+                let x = l.left + group_w * ci as f64 + bar_x;
+                let base = s
+                    .color
+                    .clone()
+                    .unwrap_or_else(|| palette[si % palette.len()].clone());
+                let fill = if seg.raw < 0.0 && s.invert {
+                    tint(&base, 0.5)
+                } else {
+                    base
+                };
+                let cat = categories.get(ci).map(String::as_str).unwrap_or("");
+                let tip = tooltip(&s.name, cat, seg.raw);
+                stacked::push_rect(
+                    &mut o,
+                    (x, seg.start, bar_w, seg.size),
+                    &fill,
+                    u8::from(mode == stacked::Mode::Stacked),
+                    (si, ci),
+                    &tip,
+                );
+                if let Some(dl) = &data_labels {
+                    match mode {
+                        stacked::Mode::Stacked => dl.column_label(
+                            si,
+                            ci,
+                            seg.raw,
+                            (x, seg.start, bar_w, seg.size),
+                            Some("ctr"),
+                            &mut placed,
+                        ),
+                        stacked::Mode::Percent => dl.percent_label(
+                            si,
+                            ci,
+                            seg.share,
+                            (x + bar_w / 2.0, seg.start + seg.size / 2.0 + 3.0),
+                            false,
+                            &mut placed,
+                        ),
+                    }
+                }
+            }
+        }
+        for ci in 0..(if is_line || bar_stack.is_some() {
+            0
+        } else {
+            cat_count
+        }) {
             for (si, s) in series.iter().enumerate() {
                 let val = s.values.get(ci).copied().unwrap_or(0.0);
                 let x = l.left + group_w * ci as f64 + offs + geo.step * si as f64;
@@ -1121,6 +1296,16 @@ pub fn render(
                     format!("{tip}: {}", fmt_axis(val))
                 };
                 let (ry, rh) = (zero_y.min(vy), (zero_y - vy).abs().max(1.0));
+                if let Some(dl) = &data_labels {
+                    dl.column_label(
+                        si,
+                        ci,
+                        val,
+                        (x, ry, geo.single_bar_width, rh),
+                        None,
+                        &mut placed,
+                    );
+                }
                 let (fill, opacity) = match &s.picture {
                     Some((href, alpha)) => {
                         // buildPictureFillPatternDef: a stretch pattern over the mark's own box.
@@ -1142,7 +1327,9 @@ pub fn render(
             }
         }
         // Category tick marks
-        if let Some((a, b)) = cat_tick(cat_ax.major_tick_mark.as_deref(), 4.0, cat_top) {
+        if let Some((a, b)) =
+            cat_tick(cat_ax.major_tick_mark.as_deref(), 4.0, cat_top).filter(|_| !cat_deleted)
+        {
             for i in 0..cat_count {
                 let x = l.left + group_w * (i as f64 + 0.5);
                 push_line(&mut o, x, axis_y + a, x, axis_y + b, AXIS_LABEL_COLOR);
@@ -1226,7 +1413,50 @@ pub fn render(
         );
         let offs = (band - geo.cluster_width) / 2.0;
         let zero_x = x_of(0.0);
-        for ci in 0..cat_count {
+        if let Some(mode) = bar_stack {
+            let bar_h = stacked::bar_width(band, gap);
+            let bar_y = (band - bar_h) / 2.0;
+            for seg in stacked::segments(&series_values, cat_count, mode, &range, 0.5, x_of) {
+                let (si, ci) = (seg.series, seg.point);
+                let s = &series[si];
+                let y = l.top + band * ci as f64 + bar_y;
+                let fill = s
+                    .color
+                    .clone()
+                    .unwrap_or_else(|| palette[si % palette.len()].clone());
+                let cat = categories.get(ci).map(String::as_str).unwrap_or("");
+                let tip = tooltip(&s.name, cat, seg.raw);
+                stacked::push_rect(
+                    &mut o,
+                    (seg.start, y, seg.size, bar_h),
+                    &fill,
+                    1,
+                    (si, ci),
+                    &tip,
+                );
+                if let Some(dl) = &data_labels {
+                    match mode {
+                        stacked::Mode::Stacked => dl.bar_label(
+                            si,
+                            ci,
+                            seg.raw,
+                            (seg.start, y, seg.size, bar_h),
+                            Some("ctr"),
+                            &mut placed,
+                        ),
+                        stacked::Mode::Percent => dl.percent_label(
+                            si,
+                            ci,
+                            seg.share,
+                            (seg.start + seg.size / 2.0, y + bar_h / 2.0),
+                            true,
+                            &mut placed,
+                        ),
+                    }
+                }
+            }
+        }
+        for ci in 0..(if bar_stack.is_some() { 0 } else { cat_count }) {
             for (si, s) in series.iter().enumerate() {
                 let val = s.values.get(ci).copied().unwrap_or(0.0);
                 let vx = x_of(val);
@@ -1241,12 +1471,27 @@ pub fn render(
                 };
                 let cat = categories.get(ci).map(String::as_str).unwrap_or("");
                 let tip = tooltip(&s.name, cat, val);
+                let (bx, by, bw) = (
+                    zero_x.min(vx),
+                    l.top + band * ci as f64 + offs + geo.step * si as f64,
+                    (vx - zero_x).abs().max(1.0),
+                );
+                if let Some(dl) = &data_labels {
+                    dl.bar_label(
+                        si,
+                        ci,
+                        val,
+                        (bx, by, bw, geo.single_bar_width),
+                        None,
+                        &mut placed,
+                    );
+                }
                 let _ = write!(
                     o,
                     "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\" rx=\"1\" opacity=\"1\" data-chart-part=\"dataPoint\" data-chart-series=\"{si}\" data-chart-point=\"{ci}\"><title>{}</title></rect>",
-                    n(zero_x.min(vx)),
-                    n(l.top + band * ci as f64 + offs + geo.step * si as f64),
-                    n((vx - zero_x).abs().max(1.0)),
+                    n(bx),
+                    n(by),
+                    n(bw),
                     n(geo.single_bar_width),
                     fill,
                     esc(&tip)
@@ -1264,6 +1509,8 @@ pub fn render(
             &theme.scheme,
         ));
     }
+    // Data labels paint over the marks and the user-shape overlay, under the legend.
+    labels::write_labels(&mut o, &placed);
     // Legend (buildLegend + computeChartLegendLayout)
     if legend.is_some() {
         let (lx, ly, vertical) = match side {

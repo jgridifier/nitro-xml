@@ -16,7 +16,8 @@ const ids = (tabs) =>
     .flat()
     .flatMap((g) => [...g.big, ...g.rows.flat()])
     .flatMap((x) => [x, ...(x.m || [])])
-    .map((x) => x.c)
+    // A list choice carries its value after `=` (`home.font-size=12`): the command is what comes before it.
+    .map((x) => x.c && x.c.split("=")[0])
     .filter(Boolean);
 
 describe("Office ribbon manifests", () => {
@@ -94,6 +95,8 @@ describe("Office ribbon manifests", () => {
       "home.send-to-back",
       "home.group",
       "home.ungroup",
+      // Home > Editing > Select > Select All selects every shape on the slide (Ctrl+A); the engine maps it.
+      "home.select-all",
       "insert.table",
       "table.insert-row",
       "table.delete-row",
@@ -158,14 +161,14 @@ describe("Office ribbon manifests", () => {
     }
   });
 
-  it("PowerPoint Arrange keeps two rows and carries the Align menu with every command bound", () => {
-    // Catches: Align/Distribute growing Arrange to a third row, or menu entries with no command id (#619).
-    const arrange = tabsFor("pptx", "Slide", true).Home.find((g) => g.g === "Arrange");
-    assert.ok(arrange.rows.length <= 2, `Arrange has ${arrange.rows.length} rows, max is 2`);
-    const align = arrange.rows.flat().find((x) => x.m && x.l === "Align");
-    assert.ok(align, "Align menu missing from Arrange");
+  it("PowerPoint Arrange is one Drawing dropdown that carries the Align entries with every command bound", () => {
+    // Catches: Align/Distribute entries losing their command id when Arrange moved into Drawing as a dropdown (#619), or a second Arrange group returning.
+    const home = tabsFor("pptx", "Slide", true).Home;
+    assert.equal(home.find((g) => g.g === "Arrange"), undefined, "Arrange is a dropdown in Drawing, not a group");
+    const arrange = home.find((g) => g.g === "Drawing").big.find((x) => x.m && x.l === "Arrange");
+    assert.ok(arrange, "Arrange dropdown missing from Drawing");
     assert.deepEqual(
-      align.m.map((x) => x.c),
+      arrange.m.map((x) => x.c).filter((c) => c.startsWith("arrange.")),
       ["arrange.align-left", "arrange.align-center", "arrange.align-right", "arrange.align-top", "arrange.align-middle", "arrange.align-bottom", "arrange.distribute-horizontal", "arrange.distribute-vertical", "arrange.align-to-slide", "arrange.align-to-selection"],
     );
   });
@@ -483,7 +486,7 @@ describe("Office ribbon manifests", () => {
     assert.equal(officeCommandHidden("docx", false, false), false);
     assert.equal(officeCommandHidden("xlsx", true, false), false);
     const frame = readFileSync(new URL("../lazy/ribbon/index.js", import.meta.url), "utf8");
-    assert.match(frame, /b\.hidden = officeCommandHidden\(o\.format, !!ch\(\)\?\.querySelector\(.\[data-a="cmd"\].\), !!m\)/);
+    assert.match(frame, /b\.hidden = officeCommandHidden\(o\.format, ready\(ch\(\)\), m\.has\)/);
   });
 
   it("keeps PowerPoint and Word ribbons inside the WASM strip", () => {
@@ -543,15 +546,22 @@ describe("Office ribbon manifests", () => {
 
 function fakeElement(initial) {
   const listeners = new Map();
-  let bytes = initial;
+  let ep = initial;
+  const saves = new WeakMap();
   const el = {
     _d: {
       _worker: { postMessage() {} },
-      _request: async () => ({ bytes }),
+      _request: async () => ({ ep }),
+      _savedPositions: saves,
     },
     addEventListener: (e, f) => listeners.set(e, f),
     removeEventListener: (e) => listeners.delete(e),
-    edit: (b) => (bytes = b),
+    edit: (p) => (ep = p),
+    save: () => {
+      const bytes = new Uint8Array(1);
+      saves.set(bytes, ep);
+      return bytes;
+    },
     fire: (e) => listeners.get(e)(),
   };
   return el;
@@ -560,15 +570,15 @@ function fakeElement(initial) {
 describe("unsaved-changes tracking", () => {
   it("goes dirty on a change, clean on undo back to the original, clean after save", async () => {
     // Catches: the unsaved dot sticking after Save, or never lighting for typed edits.
-    const el = fakeElement(new Uint8Array([1, 2, 3]));
+    const el = fakeElement(0);
     const seen = [];
     const t = trackDirty(el, (d) => seen.push(d));
     await t.rebase();
-    el.edit(new Uint8Array([1, 2, 4]));
+    el.edit(1);
     t.touch();
     await new Promise((r) => setTimeout(r, 450));
     assert.deepEqual(seen, [true]);
-    t.saved(new Uint8Array([1, 2, 4]));
+    t.saved(el.save());
     assert.deepEqual(seen, [true, false]);
     t.touch();
     await new Promise((r) => setTimeout(r, 450));
@@ -578,7 +588,7 @@ describe("unsaved-changes tracking", () => {
 
   it("stays dirty after a reopen that carried edits until saved", async () => {
     // Catches: switching Full/Embedded silently clearing the unsaved flag while the edits are still unsaved.
-    const el = fakeElement(new Uint8Array([9]));
+    const el = fakeElement(0);
     const seen = [];
     const t = trackDirty(el, (d) => seen.push(d));
     await t.rebase();

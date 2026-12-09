@@ -49,3 +49,6 @@ cd "$ROOT/rs"
 cargo build --release --locked -p nitro-xml-wasm --target wasm32-unknown-unknown
 ls -l target/wasm32-unknown-unknown/release/*.wasm
 cargo test --workspace --locked --target wasm32-unknown-unknown --exclude nitro-xml-py
+
+# #1062: the scoreboard's xlsx shim is otherwise built for wasm32 only by the main-only scoreboard job.
+cargo check --locked --manifest-path "$ROOT/perf/scoreboard/adapters/rust/Cargo.toml" --target wasm32-unknown-unknown -p scoreboard-nitro-xlsx

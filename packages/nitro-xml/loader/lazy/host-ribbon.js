@@ -122,6 +122,7 @@ const CHROME_META = [
   { id: "data.filter-cell-value",  label: "Filter by Selected Cell's Value", shortcut: null,            editing: true  },
   { id: "data.filter-clear",       label: "Clear",                           shortcut: null,            editing: true  },
   { id: "data.filter-reapply",     label: "Reapply",                         shortcut: null,            editing: true  },
+  { id: "data.validation",         label: "Data Validation...",              shortcut: null,            editing: true  },
   { id: "home.find",               label: "Find...",                         shortcut: "Ctrl+F",        editing: false },
   { id: "home.replace",            label: "Replace...",                      shortcut: "Ctrl+H",        editing: true  },
   { id: "home.go-to",              label: "Go To...",                        shortcut: "Ctrl+G",        editing: false },
@@ -135,7 +136,8 @@ const CHROME_META = [
   { id: "file.save",               label: "Save",                            shortcut: "Ctrl+S",        editing: true  },
   { id: "file.open",               label: "Open",                            shortcut: "Ctrl+O",        editing: true  },
   { id: "file.new",                label: "New workbook",                    shortcut: "Ctrl+N",        editing: true  },
-  { id: "file.print",              label: "Print",                           shortcut: "Ctrl+P",        editing: true  },
+  { id: "file.print",              label: "Print",                           shortcut: "Ctrl+P",        editing: false },
+  { id: "file.export-pdf",          label: "Save as PDF",                     shortcut: null,            editing: false },
   { id: "edit.undo",               label: "Undo",                            shortcut: "Ctrl+Z",        editing: true  },
   { id: "edit.redo",               label: "Redo",                            shortcut: "Ctrl+Y",        editing: true  },
   // Number formats
@@ -214,6 +216,10 @@ const CHROME_META = [
   { id: "home.border-all", label: "All borders", shortcut: null, editing: true  },
   { id: "home.border-outside", label: "Outside borders", shortcut: null, editing: true  },
   { id: "home.border-thick-box", label: "Thick box border", shortcut: null, editing: true  },
+  { id: "home.border-thick-outside", label: "Thick Outside Borders", shortcut: null, editing: true  },
+  { id: "home.border-bottom-double", label: "Bottom Double Border", shortcut: null, editing: true  },
+  { id: "home.border-thick-bottom", label: "Thick Bottom Border", shortcut: null, editing: true  },
+  { id: "home.border-top-bottom", label: "Top and Bottom Border", shortcut: null, editing: true  },
   { id: "home.style-normal",       label: "Normal",                          shortcut: null,            editing: true  },
   { id: "home.style-title",        label: "Title",                           shortcut: null,            editing: true  },
   { id: "home.style-heading-1",    label: "Heading 1",                       shortcut: null,            editing: true  },
@@ -378,7 +384,7 @@ export function attachRibbon(el) {
         el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: true, ok: !(r && r.pe) }, bubbles: true, composed: true }));
         return r;
       }
-      const r = await origShellAction(op, arg);
+      const r = id === "file.print" || id === "file.export-pdf" ? await (await import("./print.js")).command(el, id) : await origShellAction(op, arg);
       el.dispatchEvent(new CustomEvent("nitro-commandexecuted", { detail: { id, format: formatOf(el), custom: false, ok: !(r && r.pe) }, bubbles: true, composed: true }));
       return r;
     }

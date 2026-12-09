@@ -188,15 +188,17 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | data.sort-asc | Sort A to Z | — | no |
 | data.sort-custom | Custom Sort... | — | no |
 | data.sort-desc | Sort Z to A | — | no |
+| data.validation | Data Validation... | — | no |
 | edit.insert-date | Insert the current date | — | no |
 | edit.insert-time | Insert the current time | — | no |
 | edit.redo | Redo | — | no |
 | edit.select-column | Select the entire column | — | no |
 | edit.select-row | Select the entire row | — | no |
 | edit.undo | Undo | — | no |
+| file.export-pdf | Save as PDF | — | yes |
 | file.new | New workbook | — | no |
 | file.open | Open | — | no |
-| file.print | Print | — | no |
+| file.print | Print | — | yes |
 | file.save | Save | — | no |
 | format.autofit-columns | AutoFit Column Width | — | no |
 | format.autofit-rows | AutoFit Row Height | — | no |
@@ -229,12 +231,16 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | home.bold | Bold | — | no |
 | home.border-all | All Borders | — | no |
 | home.border-bottom | Bottom Border | — | no |
+| home.border-bottom-double | Bottom Double Border | — | no |
 | home.border-left | Left Border | — | no |
 | home.border-none | No Border | — | no |
 | home.border-outside | Outside Borders | — | no |
 | home.border-right | Right Border | — | no |
+| home.border-thick-bottom | Thick Bottom Border | — | no |
 | home.border-thick-box | Thick Box Border | — | no |
+| home.border-thick-outside | Thick Outside Borders | — | no |
 | home.border-top | Top Border | — | no |
+| home.border-top-bottom | Top and Bottom Border | — | no |
 | home.borders | Borders | — | no |
 | home.borders-more | More Borders... | — | no |
 | home.cell-styles | Cell Styles | — | no |
@@ -326,3 +332,4 @@ Source: `rs/crates/nitro-xml-wasm/src/chrome/commands.rs`. Args: the tables decl
 | sheet.rename | Rename Sheet | — | no |
 | sheet.tab-color | Tab Color | — | no |
 | sheet.unhide | Unhide Sheet... | — | no |
+| table.convert-to-range | Convert to Range | — | no |

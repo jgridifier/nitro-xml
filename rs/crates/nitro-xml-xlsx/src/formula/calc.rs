@@ -21,6 +21,7 @@ use crate::formula::graph::{
     same_range, sheet_index, spec_range, Area, AreaIndex, ColumnIndex, DepHost, FormulaNode,
     InsSet, ReverseIndex,
 };
+use crate::formula::grid::{HostCell, HostValue, SheetGrid};
 use crate::formula::parser::parse_formula;
 use crate::model::{CellAddress, CellRange, DumpCellValue};
 use crate::number_format::js_number_string;
@@ -31,7 +32,7 @@ use nitro_xml_opc::opc::{relationship_types, Package, Relationship};
 use nitro_xml_opc::xml::parse_xml_str;
 use regex::Regex;
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
 
@@ -99,7 +100,7 @@ pub struct CalculatedCell {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Scalar {
+pub(super) enum Scalar {
     Empty,
     Number(f64),
     Text(String),
@@ -238,8 +239,8 @@ enum Halt {
     Deferred(u32),
 }
 
-#[derive(Clone)]
-struct TableMeta {
+#[derive(Clone, Debug)]
+pub(super) struct TableMeta {
     name: String,
     display: String,
     range: CellRange,
@@ -252,22 +253,6 @@ struct NameDef {
     name: String,
     formula: String,
     local_sheet: Option<u32>,
-}
-
-struct HostCell {
-    value: Scalar,
-    formula: Option<String>,
-    spill_anchor: Option<CellAddress>,
-    legacy: bool,
-    array_range: Option<CellRange>,
-}
-
-struct SheetGrid {
-    cells: FastMap<u64, HostCell>,
-    rows: BTreeMap<u32, BTreeSet<u32>>,
-    merges: Vec<CellRange>,
-    tables: Vec<TableMeta>,
-    hidden: BTreeSet<u32>,
 }
 
 struct FpChange {
@@ -298,6 +283,15 @@ pub struct CalcEngine {
     by_cell: FastMap<(u32, u32, u32), u32>,
     formula_locs: Vec<(u32, u32, u32)>,
     reverse: ReverseIndex,
+    /// Spill, blocked-spill, and array footprints of the live nodes, kept in step with them.
+    footprints: AreaIndex,
+    /// The live nodes by sheet and column, kept in step with them.
+    columns: ColumnIndex,
+    /// Every node that was volatile when created; dead ones are skipped on use.
+    volatile_ids: Vec<u32>,
+    /// Cells whose stored value or spill marker changed since the last [`Self::take_changed`].
+    changed: Vec<(u32, u32, u32)>,
+    track_changes: bool,
     prep_at: usize,
     dynamic_ids: Vec<u32>,
     unvalued_ids: Vec<u32>,
@@ -360,25 +354,17 @@ impl CalcEngine {
                     }
                 }
             }
-            let mut grid = SheetGrid {
-                cells: FastMap::default(),
-                rows: BTreeMap::new(),
-                merges: worksheet
+            let mut grid = SheetGrid::new(
+                worksheet
                     .map(|sheet| sheet.merges.clone())
                     .unwrap_or_default(),
-                tables: tables.get(index).cloned().unwrap_or_default(),
+                tables.get(index).cloned().unwrap_or_default(),
                 hidden,
-            };
+            );
             if let Some(worksheet) = worksheet {
                 for cell in &worksheet.cells {
-                    let host = HostCell {
-                        value: scalar_from_dump(&cell.value),
-                        formula: cell.formula.clone(),
-                        spill_anchor: cell.spill_anchor().cloned(),
-                        legacy: cell.legacy_formula() == Some(true) && cell.array_range().is_none(),
-                        array_range: cell.array_range().cloned(),
-                    };
-                    if host.formula.is_some() {
+                    let host = host_cell_of(cell);
+                    if host.formula().is_some() {
                         formula_locs.push((index as u32, cell.row, cell.col));
                     }
                     grid.insert(cell.row, cell.col, host);
@@ -426,6 +412,11 @@ impl CalcEngine {
             by_cell: FastMap::default(),
             formula_locs: Vec::new(),
             reverse: ReverseIndex::new(),
+            footprints: AreaIndex::new(),
+            columns: ColumnIndex::new(),
+            volatile_ids: Vec::new(),
+            changed: Vec::new(),
+            track_changes: false,
             prep_at: 0,
             dynamic_ids: Vec::new(),
             unvalued_ids: Vec::new(),
@@ -473,19 +464,31 @@ impl CalcEngine {
         true
     }
 
+    /// Formulas whose nodes are built, and how many there are.
+    pub(crate) fn prepare_progress(&self) -> (usize, usize) {
+        (self.prep_at, self.formula_locs.len())
+    }
+
     /// Drop a graph prepared before the first recalculation.
     pub fn discard_preparation(&mut self) {
         if !self.fresh || self.needs_full {
             return;
         }
+        self.reset_graph();
+        self.built = false;
+        self.ranked = false;
+    }
+
+    fn reset_graph(&mut self) {
         self.nodes.clear();
         self.by_cell.clear();
         self.reverse = ReverseIndex::new();
+        self.footprints = AreaIndex::new();
+        self.columns = ColumnIndex::new();
+        self.volatile_ids.clear();
         self.prep_at = 0;
         self.dynamic_ids.clear();
         self.unvalued_ids.clear();
-        self.built = false;
-        self.ranked = false;
     }
 
     /// Evaluate every formula cell.
@@ -562,8 +565,9 @@ impl CalcEngine {
             let Some(grid) = self.sheets.get(change.sheet as usize) else {
                 continue;
             };
-            let key = pos_key(change.row, change.col);
-            let formula = grid.cells.get(&key).and_then(|cell| cell.formula.clone());
+            let formula = grid
+                .get(change.row, change.col)
+                .and_then(|cell| cell.formula().map(str::to_owned));
             let existing = self
                 .by_cell
                 .get(&(change.sheet, change.row, change.col))
@@ -593,8 +597,7 @@ impl CalcEngine {
                 range: cell_range(change.row, change.col),
             });
             let mut anchors = InsSet::default();
-            let footprints = build_footprints(&self.nodes);
-            footprints.dependents_into(
+            self.footprints.dependents_into(
                 change.sheet,
                 &cell_range(change.row, change.col),
                 &mut anchors,
@@ -612,7 +615,6 @@ impl CalcEngine {
             }
         }
         if structural {
-            self.rebuild_reverse();
             self.ranked = false;
         }
         for area in &changed {
@@ -622,9 +624,9 @@ impl CalcEngine {
                 seeds.insert(id);
             }
         }
-        for (id, node) in self.nodes.iter().enumerate() {
-            if node.volatile {
-                seeds.insert(id as u32);
+        for id in &self.volatile_ids {
+            if self.nodes[*id as usize].alive {
+                seeds.insert(*id);
             }
         }
         self.run(seeds.into_iter().collect(), false);
@@ -633,16 +635,105 @@ impl CalcEngine {
     /// Forget the graph. The next recalculation rebuilds it.
     pub fn invalidate(&mut self) {
         self.release_spills();
-        self.nodes.clear();
-        self.by_cell.clear();
-        self.reverse = ReverseIndex::new();
-        self.prep_at = 0;
-        self.dynamic_ids.clear();
-        self.unvalued_ids.clear();
+        self.reset_graph();
         self.built = false;
         self.needs_full = true;
         self.ranked = false;
         self.cycles = InsSet::default();
+    }
+
+    /// Live formula nodes whose cell, or array or spill footprint, meets `range` on `sheet`.
+    fn nodes_meeting(&self, sheet: u32, range: &CellRange, out: &mut InsSet) {
+        let mut ids = Vec::new();
+        self.columns.nodes_in(
+            &Area {
+                sheet,
+                range: range.clone(),
+            },
+            &mut ids,
+        );
+        for id in ids {
+            out.insert(id);
+        }
+        self.footprints.dependents_into(sheet, range, out);
+    }
+
+    /// Go To Special's Precedents (#1060): the areas the formulas in `ranges` of `sheet` read, as `(sheet, area)`.
+    /// `all_levels` follows each area into the formulas it holds, to a fixed point. Needs a built graph (`prepare`).
+    pub fn precedent_areas(
+        &self,
+        sheet: u32,
+        ranges: &[CellRange],
+        all_levels: bool,
+    ) -> Vec<(u32, CellRange)> {
+        let mut queue = InsSet::default();
+        for range in ranges {
+            self.nodes_meeting(sheet, range, &mut queue);
+        }
+        let mut areas: Vec<(u32, CellRange)> = Vec::new();
+        let mut seen: HashSet<(u32, u32, u32, u32, u32)> = HashSet::new();
+        let mut at = 0;
+        while at < queue.order.len() {
+            let node = &self.nodes[queue.order[at] as usize];
+            at += 1;
+            if !node.alive {
+                continue;
+            }
+            for area in node.deps.iter().chain(&node.dynamic_deps) {
+                let r = &area.range;
+                if seen.insert((area.sheet, r.start.row, r.start.col, r.end.row, r.end.col)) {
+                    areas.push((area.sheet, r.clone()));
+                    if all_levels {
+                        self.nodes_meeting(area.sheet, r, &mut queue);
+                    }
+                }
+            }
+        }
+        areas
+    }
+
+    /// Go To Special's Dependents (#1060): the cells whose formulas read `ranges` of `sheet`, as `(sheet, area)`; an
+    /// array formula contributes its whole array. `all_levels` follows them to a fixed point. Needs a built graph.
+    pub fn dependent_areas(
+        &self,
+        sheet: u32,
+        ranges: &[CellRange],
+        all_levels: bool,
+    ) -> Vec<(u32, CellRange)> {
+        let mut found = InsSet::default();
+        for range in ranges {
+            self.reverse.dependents(sheet, range, &mut found);
+        }
+        let mut at = 0;
+        while all_levels && at < found.order.len() {
+            let node = &self.nodes[found.order[at] as usize];
+            at += 1;
+            if !node.alive {
+                continue;
+            }
+            let mut more = InsSet::default();
+            self.reverse
+                .dependents(node.sheet, &cell_range(node.row, node.col), &mut more);
+            if let Some(fp) = node.spill.clone().or(node.array_range.clone()) {
+                self.reverse.dependents(node.sheet, &fp, &mut more);
+            }
+            for id in more.order {
+                found.insert(id);
+            }
+        }
+        found
+            .order
+            .iter()
+            .map(|&id| &self.nodes[id as usize])
+            .filter(|node| node.alive)
+            .map(|node| {
+                let range = node
+                    .array_range
+                    .clone()
+                    .unwrap_or_else(|| cell_range(node.row, node.col));
+                (node.sheet, range)
+            })
+            .collect()
     }
 
     /// Warnings recorded by the last recalculation (circular references).
@@ -672,13 +763,11 @@ impl CalcEngine {
         let mut sheets = Vec::with_capacity(seed.sheets.len());
         let mut formula_locs = Vec::new();
         for (index, sheet) in seed.sheets.into_iter().enumerate() {
-            let mut grid = SheetGrid {
-                cells: FastMap::default(),
-                rows: BTreeMap::new(),
-                merges: sheet.merges,
-                tables: Vec::new(),
-                hidden: sheet.hidden_rows.into_iter().collect(),
-            };
+            let mut grid = SheetGrid::new(
+                sheet.merges,
+                Vec::new(),
+                sheet.hidden_rows.into_iter().collect(),
+            );
             for cell in sheet.cells {
                 let empty = matches!(cell.value, DumpCellValue::Null)
                     && cell.formula.is_none()
@@ -692,13 +781,13 @@ impl CalcEngine {
                 grid.insert(
                     cell.row,
                     cell.col,
-                    HostCell {
-                        value: scalar_from_dump(&cell.value),
-                        formula: cell.formula,
-                        spill_anchor: cell.spill_anchor,
-                        legacy: cell.legacy,
-                        array_range: cell.array_range,
-                    },
+                    HostCell::new(
+                        HostValue::from_scalar(scalar_from_dump(&cell.value)),
+                        cell.formula,
+                        cell.spill_anchor,
+                        cell.legacy,
+                        cell.array_range,
+                    ),
                 );
             }
             sheets.push(grid);
@@ -722,52 +811,127 @@ impl CalcEngine {
             return;
         }
         let scalar = scalar_from_dump(&input.value);
-        let key = pos_key(row, col);
-        if let Some(cell) = grid.cells.get_mut(&key) {
-            let formula_changed = cell.formula != input.formula;
-            cell.value = scalar;
-            cell.formula = input.formula;
-            cell.legacy = input.legacy;
-            cell.array_range = input.array_range;
+        if let Some(cell) = grid.get_mut(row, col) {
+            let formula_changed = cell.formula() != input.formula.as_deref();
+            cell.value = HostValue::from_scalar(scalar);
+            cell.set_formula(input.formula);
+            cell.set_legacy(input.legacy);
+            cell.set_array_range(input.array_range);
             if formula_changed {
-                cell.spill_anchor = None;
+                cell.set_spill_anchor(None);
             }
         } else {
             grid.insert(
                 row,
                 col,
-                HostCell {
-                    value: scalar,
-                    formula: input.formula,
-                    spill_anchor: None,
-                    legacy: input.legacy,
-                    array_range: input.array_range,
-                },
+                HostCell::new(
+                    HostValue::from_scalar(scalar),
+                    input.formula,
+                    None,
+                    input.legacy,
+                    input.array_range,
+                ),
             );
         }
+    }
+
+    /// Copy one host cell into the grid while a book is being seeded cell by cell
+    /// (see [`Self::replace_book`], which takes the cells ready-made).
+    pub(crate) fn seed_cell(&mut self, sheet: u32, cell: &crate::model::DumpCell) {
+        let empty = matches!(cell.value, DumpCellValue::Null)
+            && cell.formula.is_none()
+            && cell.spill_anchor().is_none();
+        if empty {
+            return;
+        }
+        let Some(grid) = self.sheets.get_mut(sheet as usize) else {
+            return;
+        };
+        if cell.formula.is_some() {
+            self.formula_locs.push((sheet, cell.row, cell.col));
+        }
+        grid.insert(cell.row, cell.col, host_cell_of(cell));
+    }
+
+    /// Make room for `count` cells of a sheet about to be seeded, so a table that doubles in the
+    /// middle of a slice does not stall it.
+    pub(crate) fn reserve_cells(&mut self, _sheet: u32, _count: usize) {}
+
+    /// Declare the seeded grid complete. With `trust_stored` the engine behaves like one opened
+    /// from the file: formulas keep their stored values until a change reaches them, and only
+    /// the graph is built. Without it, the first recalculation evaluates every formula.
+    pub(crate) fn finish_seeding(&mut self, trust_stored: bool) {
+        self.needs_full = !trust_stored;
+        self.fresh = trust_stored;
+        // The graph is built a slice at a time; size its tables now so none doubles mid-slice.
+        let formulas = self.formula_locs.len();
+        self.nodes.reserve(formulas);
+        self.by_cell.reserve(formulas);
+        self.volatile_ids.reserve(formulas / 64);
+        let mut per_sheet = vec![0usize; self.sheets.len()];
+        for (sheet, _, _) in &self.formula_locs {
+            per_sheet[*sheet as usize] += 1;
+        }
+        for (sheet, count) in per_sheet.into_iter().enumerate() {
+            // Precedent cells outnumber formulas a few times over.
+            self.reverse
+                .reserve_cells(sheet as u32, count.saturating_mul(4));
+        }
+    }
+
+    /// Record which cells a recalculation changes, for [`Self::take_changed`].
+    pub(crate) fn track_changes(&mut self, on: bool) {
+        self.track_changes = on;
+        self.changed.clear();
+    }
+
+    /// Formula anchors and spill cells whose value changed since the last call (or since
+    /// tracking began). Unlike [`Self::export_calculated`] this costs what changed, not the
+    /// size of the workbook.
+    pub(crate) fn take_changed(&mut self) -> Vec<CalculatedCell> {
+        let mut positions = std::mem::take(&mut self.changed);
+        positions.sort_unstable();
+        positions.dedup();
+        let mut out = Vec::with_capacity(positions.len());
+        for (sheet, row, col) in positions {
+            let Some(cell) = self
+                .sheets
+                .get(sheet as usize)
+                .and_then(|grid| grid.get(row, col))
+            else {
+                continue;
+            };
+            if cell.formula().is_none() && cell.spill_anchor().is_none() {
+                continue;
+            }
+            out.push(CalculatedCell {
+                sheet,
+                row,
+                col,
+                value: scalar_to_dump(&cell.value.to_scalar()),
+                has_formula: cell.formula().is_some(),
+                spill_anchor: cell.spill_anchor(),
+            });
+        }
+        out
     }
 
     /// Formula anchors and spill cells produced by the last recalculation.
     pub fn export_calculated(&self) -> Vec<CalculatedCell> {
         let mut out = Vec::new();
         for (sheet, grid) in self.sheets.iter().enumerate() {
-            for (&row, cols) in &grid.rows {
-                for &col in cols {
-                    let Some(cell) = grid.cells.get(&pos_key(row, col)) else {
-                        continue;
-                    };
-                    if cell.formula.is_none() && cell.spill_anchor.is_none() {
-                        continue;
-                    }
-                    out.push(CalculatedCell {
-                        sheet: sheet as u32,
-                        row,
-                        col,
-                        value: scalar_to_dump(&cell.value),
-                        has_formula: cell.formula.is_some(),
-                        spill_anchor: cell.spill_anchor,
-                    });
+            for (row, col, cell) in grid.iter() {
+                if cell.formula().is_none() && cell.spill_anchor().is_none() {
+                    continue;
                 }
+                out.push(CalculatedCell {
+                    sheet: sheet as u32,
+                    row,
+                    col,
+                    value: scalar_to_dump(&cell.value.to_scalar()),
+                    has_formula: cell.formula().is_some(),
+                    spill_anchor: cell.spill_anchor(),
+                });
             }
         }
         out
@@ -850,27 +1014,14 @@ impl CalcEngine {
     }
 
     fn rebuild(&mut self) {
-        self.nodes.clear();
-        self.by_cell.clear();
-        self.reverse = ReverseIndex::new();
-        self.prep_at = 0;
-        self.dynamic_ids.clear();
-        self.unvalued_ids.clear();
+        self.reset_graph();
         self.built = false;
         self.needs_full = false;
         self.formula_locs.clear();
         for (sheet_index, sheet) in self.sheets.iter().enumerate() {
-            for (row, cols) in &sheet.rows {
-                for col in cols {
-                    let key = pos_key(*row, *col);
-                    if sheet
-                        .cells
-                        .get(&key)
-                        .and_then(|cell| cell.formula.as_ref())
-                        .is_some()
-                    {
-                        self.formula_locs.push((sheet_index as u32, *row, *col));
-                    }
+            for (row, col, cell) in sheet.iter() {
+                if cell.formula().is_some() {
+                    self.formula_locs.push((sheet_index as u32, row, col));
                 }
             }
         }
@@ -882,12 +1033,14 @@ impl CalcEngine {
         let legacy = self.cell_legacy(sheet, row, col);
         let array_range = self.cell_array_range(sheet, row, col);
         let value_empty = self.cell_scalar(sheet, row, col).is_empty();
-        let parsed = self.parse_cached(&formula);
+        // Not through the cache: a node keeps its own tree, and a second copy of every formula's
+        // tree and text was a quarter of the engine's memory.
+        let parsed = parse_formula(&formula);
         let mut node = FormulaNode::blank(sheet, row, col, formula);
         match parsed {
             Ok(ast) => {
                 let info = analyze(&ast, self, sheet, row, col);
-                node.ast = Some(ast);
+                node.parsed = true;
                 node.deps = info.deps;
                 node.dynamic_deps = info.dynamic_deps;
                 node.volatile = info.volatile;
@@ -905,15 +1058,24 @@ impl CalcEngine {
         } else if legacy {
             node.legacy = true;
         }
-        node.keep_cached = initial && (node.ast.is_none() || node.unsupported) && !value_empty;
+        node.keep_cached = initial && (!node.parsed || node.unsupported) && !value_empty;
         let dynamic = !node.legacy && node.array_range.is_none();
         let unvalued = value_empty && !node.keep_cached;
         let deps = node.deps.clone();
         let dynamic_deps = node.dynamic_deps.clone();
         let id = self.nodes.len() as u32;
+        let volatile = node.volatile;
+        let footprint = footprint_of(&node);
         self.nodes.push(node);
         self.by_cell.insert((sheet, row, col), id);
         self.reverse.add_node(id, &deps, &dynamic_deps);
+        self.columns.insert(sheet, row, col, id);
+        if let Some(range) = footprint {
+            self.footprints.add(&Area { sheet, range }, id);
+        }
+        if volatile {
+            self.volatile_ids.push(id);
+        }
         if dynamic {
             self.dynamic_ids.push(id);
         }
@@ -931,6 +1093,12 @@ impl CalcEngine {
         if let Some(spill) = node.spill.clone() {
             self.clear_footprint(sheet, &spill, row, col);
         }
+        let node = &self.nodes[id as usize];
+        self.reverse.remove_node(id, &node.deps, &node.dynamic_deps);
+        if let Some(range) = footprint_of(node) {
+            self.footprints.remove(&Area { sheet, range }, id);
+        }
+        self.columns.remove(sheet, row, col, id);
         self.by_cell.remove(&(sheet, row, col));
         self.nodes[id as usize].alive = false;
         self.nodes[id as usize].formula.clear();
@@ -1026,8 +1194,8 @@ impl CalcEngine {
         let mut order_ids: Vec<u32> = dirty.iter().copied().collect();
         order_ids.sort_unstable();
         let components = {
-            let columns = ColumnIndex::build(&self.nodes);
-            let footprints = build_footprints(&self.nodes);
+            let columns = &self.columns;
+            let footprints = &self.footprints;
             let mut cache: HashMap<u32, Vec<u32>> = HashMap::new();
             // A range read by many formulas becomes one shared virtual node (id >= nodes.len())
             // whose successors are the formulas inside it, so a whole-column SUM in every row
@@ -1218,7 +1386,11 @@ impl CalcEngine {
         let row = self.nodes[id as usize].row;
         let col = self.nodes[id as usize].col;
         let legacy = self.nodes[id as usize].legacy;
-        let ast = self.nodes[id as usize].ast.clone();
+        let ast = if self.nodes[id as usize].parsed {
+            parse_formula(&formula).ok()
+        } else {
+            None
+        };
         let parse_error = self.nodes[id as usize].parse_error.clone();
         let cell_formula = self.cell_formula(sheet, row, col);
         if cell_formula.as_deref() != Some(formula.as_str()) || keep {
@@ -1327,6 +1499,7 @@ impl CalcEngine {
         let array_range = self.nodes[id as usize].array_range.clone();
         let before = self.nodes[id as usize].spill.clone();
         let blocked_before = self.nodes[id as usize].blocked_spill.clone();
+        let footprint_before = footprint_of(&self.nodes[id as usize]);
         match result {
             Stored::Scalar(scalar) => {
                 if let Some(range) = array_range {
@@ -1389,6 +1562,15 @@ impl CalcEngine {
         if !same_range(&before, &spill_now) || !same_range(&blocked_before, &blocked_now) {
             self.ranked = false;
         }
+        let footprint_after = footprint_of(&self.nodes[id as usize]);
+        if !same_range(&footprint_before, &footprint_after) {
+            if let Some(range) = footprint_before {
+                self.footprints.remove(&Area { sheet, range }, id);
+            }
+            if let Some(range) = footprint_after {
+                self.footprints.add(&Area { sheet, range }, id);
+            }
+        }
     }
 
     fn note_spill(&mut self, id: u32, sheet: u32, before: &Option<CellRange>, spill: &CellRange) {
@@ -1427,28 +1609,17 @@ impl CalcEngine {
         }
     }
 
-    fn rebuild_reverse(&mut self) {
-        let mut reverse = ReverseIndex::new();
-        for (id, node) in self.nodes.iter().enumerate() {
-            if node.alive {
-                reverse.add_node(id as u32, &node.deps, &node.dynamic_deps);
-            }
-        }
-        self.reverse = reverse;
-    }
-
     fn release_spills(&mut self) {
         for sheet in &mut self.sheets {
-            let keys: Vec<u64> = sheet
-                .cells
+            let keys: Vec<(u32, u32)> = sheet
                 .iter()
-                .filter(|(_, cell)| cell.spill_anchor.is_some() && cell.formula.is_none())
-                .map(|(key, _)| *key)
+                .filter(|(_, _, cell)| cell.spill_anchor().is_some() && cell.formula().is_none())
+                .map(|(row, col, _)| (row, col))
                 .collect();
-            for key in keys {
-                if let Some(cell) = sheet.cells.get_mut(&key) {
-                    cell.value = Scalar::Empty;
-                    cell.spill_anchor = None;
+            for (row, col) in keys {
+                if let Some(cell) = sheet.get_mut(row, col) {
+                    cell.value = HostValue::Empty;
+                    cell.set_spill_anchor(None);
                 }
             }
         }
@@ -1457,31 +1628,30 @@ impl CalcEngine {
     fn cell_formula(&self, sheet: u32, row: u32, col: u32) -> Option<String> {
         self.sheets
             .get(sheet as usize)?
-            .cells
-            .get(&pos_key(row, col))?
-            .formula
-            .clone()
+            .get(row, col)?
+            .formula()
+            .map(str::to_owned)
     }
 
     fn cell_legacy(&self, sheet: u32, row: u32, col: u32) -> bool {
         self.sheets
             .get(sheet as usize)
-            .and_then(|grid| grid.cells.get(&pos_key(row, col)))
-            .is_some_and(|cell| cell.legacy)
+            .and_then(|grid| grid.get(row, col))
+            .is_some_and(|cell| cell.legacy())
     }
 
     fn cell_array_range(&self, sheet: u32, row: u32, col: u32) -> Option<CellRange> {
         self.sheets
             .get(sheet as usize)
-            .and_then(|grid| grid.cells.get(&pos_key(row, col)))
-            .and_then(|cell| cell.array_range.clone())
+            .and_then(|grid| grid.get(row, col))
+            .and_then(|cell| cell.array_range().cloned())
     }
 
     fn cell_scalar(&self, sheet: u32, row: u32, col: u32) -> Scalar {
         self.sheets
             .get(sheet as usize)
-            .and_then(|grid| grid.cells.get(&pos_key(row, col)))
-            .map(|cell| cell.value.clone())
+            .and_then(|grid| grid.get(row, col))
+            .map(|cell| cell.value.to_scalar())
             .unwrap_or(Scalar::Empty)
     }
 
@@ -1494,20 +1664,16 @@ impl CalcEngine {
         let Some(grid) = self.sheets.get_mut(sheet as usize) else {
             return;
         };
-        let key = pos_key(row, col);
-        if let Some(cell) = grid.cells.get_mut(&key) {
-            cell.value = value;
+        if self.track_changes {
+            self.changed.push((sheet, row, col));
+        }
+        if let Some(cell) = grid.get_mut(row, col) {
+            cell.value = HostValue::from_scalar(value);
         } else {
             grid.insert(
                 row,
                 col,
-                HostCell {
-                    value,
-                    formula: None,
-                    spill_anchor: None,
-                    legacy: false,
-                    array_range: None,
-                },
+                HostCell::new(HostValue::from_scalar(value), None, None, false, None),
             );
         }
     }
@@ -1545,8 +1711,8 @@ impl CalcEngine {
         let anchor = self
             .sheets
             .get(sheet as usize)
-            .and_then(|grid| grid.cells.get(&pos_key(row, col)))
-            .and_then(|cell| cell.spill_anchor);
+            .and_then(|grid| grid.get(row, col))
+            .and_then(|cell| cell.spill_anchor());
         if self.eval_active {
             if let Some(anchor) = anchor {
                 if let Some(id) = self.by_cell.get(&(sheet, anchor.row, anchor.col)).copied() {
@@ -1588,7 +1754,7 @@ impl CalcEngine {
                     continue;
                 }
                 rows = rows.max(row.saturating_add(1));
-                if let Some(col) = row_cols.iter().next_back() {
+                if let Some(col) = row_cols.last_col() {
                     cols = cols.max(col.saturating_add(1));
                 }
             }
@@ -1693,13 +1859,15 @@ impl CalcEngine {
                 let Some(grid) = self.sheets.get_mut(sheet as usize) else {
                     return;
                 };
-                let key = pos_key(r, c);
-                let Some(cell) = grid.cells.get_mut(&key) else {
+                let Some(cell) = grid.get_mut(r, c) else {
                     continue;
                 };
-                if cell.spill_anchor == Some(CellAddress { row, col }) {
-                    cell.spill_anchor = None;
-                    cell.value = Scalar::Empty;
+                if cell.spill_anchor() == Some(CellAddress { row, col }) {
+                    cell.set_spill_anchor(None);
+                    cell.value = HostValue::Empty;
+                    if self.track_changes {
+                        self.changed.push((sheet, r, c));
+                    }
                 }
             }
         }
@@ -1720,11 +1888,11 @@ impl CalcEngine {
                 }
                 self.set_cell(sheet, row, col, value);
                 if let Some(grid) = self.sheets.get_mut(sheet as usize) {
-                    if let Some(cell) = grid.cells.get_mut(&pos_key(row, col)) {
-                        cell.spill_anchor = Some(CellAddress {
+                    if let Some(cell) = grid.get_mut(row, col) {
+                        cell.set_spill_anchor(Some(CellAddress {
                             row: origin_row,
                             col: origin_col,
-                        });
+                        }));
                     }
                 }
             }
@@ -1754,13 +1922,13 @@ impl CalcEngine {
                 if r == row && c == col {
                     continue;
                 }
-                let Some(cell) = grid.cells.get(&pos_key(r, c)) else {
+                let Some(cell) = grid.get(r, c) else {
                     continue;
                 };
-                if cell.formula.is_some() {
+                if cell.formula().is_some() {
                     return false;
                 }
-                if let Some(anchor) = cell.spill_anchor {
+                if let Some(anchor) = cell.spill_anchor() {
                     if anchor.row == row && anchor.col == col {
                         continue;
                     }
@@ -2440,9 +2608,9 @@ impl EvalHost for EngineHost {
                 return;
             };
             let mut coords = Vec::new();
-            for (row, cols) in grid.rows.range(start_row..=end_row) {
-                for col in cols.range(start_col..=end_col) {
-                    coords.push((*row, *col));
+            for (row, cells) in grid.rows.range(start_row..=end_row) {
+                for (col, _) in cells.range(start_col, end_col) {
+                    coords.push((*row, col));
                 }
             }
             coords
@@ -2530,11 +2698,11 @@ impl EvalHost for EngineHost {
         let Some(cell) = engine
             .sheets
             .get(sheet)
-            .and_then(|grid| grid.cells.get(&pos_key(row as u32, col as u32)))
+            .and_then(|grid| grid.get(row as u32, col as u32))
         else {
             return false;
         };
-        cell.formula.is_some() || cell.spill_anchor.is_some() || !cell.value.is_empty()
+        cell.formula().is_some() || cell.spill_anchor().is_some() || !cell.value.is_empty()
     }
 }
 
@@ -2685,49 +2853,23 @@ impl DepHost for CalcEngine {
     }
 }
 
-impl SheetGrid {
-    fn insert(&mut self, row: u32, col: u32, cell: HostCell) {
-        self.rows.entry(row).or_default().insert(col);
-        self.cells.insert(pos_key(row, col), cell);
-    }
-
-    fn remove_at(&mut self, row: u32, col: u32) {
-        self.cells.remove(&pos_key(row, col));
-        if let Some(cols) = self.rows.get_mut(&row) {
-            cols.remove(&col);
-            if cols.is_empty() {
-                self.rows.remove(&row);
-            }
-        }
-    }
+/// The engine's copy of one host cell.
+fn host_cell_of(cell: &crate::model::DumpCell) -> HostCell {
+    HostCell::new(
+        HostValue::from_scalar(scalar_from_dump(&cell.value)),
+        cell.formula.clone(),
+        cell.spill_anchor().cloned(),
+        cell.legacy_formula() == Some(true) && cell.array_range().is_none(),
+        cell.array_range().cloned(),
+    )
 }
 
-fn build_footprints(nodes: &[FormulaNode]) -> AreaIndex {
-    let mut index = AreaIndex::new();
-    for (id, node) in nodes.iter().enumerate() {
-        let fp = node
-            .spill
-            .clone()
-            .or(node.blocked_spill.clone())
-            .or(node.array_range.clone());
-        if !node.alive {
-            continue;
-        }
-        if let Some(range) = fp {
-            index.add(
-                &Area {
-                    sheet: node.sheet,
-                    range,
-                },
-                id as u32,
-            );
-        }
-    }
-    index
-}
-
-fn pos_key(row: u32, col: u32) -> u64 {
-    (row as u64) * 16_384 + col as u64
+/// The range a node claims on its sheet: its spill, else the one that was blocked, else its array.
+fn footprint_of(node: &FormulaNode) -> Option<CellRange> {
+    node.spill
+        .clone()
+        .or(node.blocked_spill.clone())
+        .or(node.array_range.clone())
 }
 
 fn is_cell(area: &Area) -> bool {
@@ -3809,18 +3951,59 @@ pub fn load_calc_engine(bytes: &[u8]) -> Result<CalcEngine, String> {
 static REGEX: std::sync::LazyLock<std::sync::Mutex<HashMap<String, Regex>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
+/// The value a formula would have, worked out from the constants it reads and nothing else, for
+/// when the engine that would calculate it is still being built. `None` when it cannot be known
+/// that way: the formula does not parse, is volatile, calls a function the engine lacks, builds its
+/// references at run time, spills, or reads a cell `constants` refuses (it returns the cells of an
+/// area, or `None` when any of them is not a plain host value).
+pub(crate) fn lone_formula_value(
+    seed: impl Fn() -> CalcBookSeed,
+    sheet: u32,
+    cell: &crate::model::DumpCell,
+    mut constants: impl FnMut(u32, &CellRange) -> Option<Vec<crate::model::DumpCell>>,
+) -> Option<DumpCellValue> {
+    let mut probe = CalcEngine::from_book(seed());
+    probe.seed_cell(sheet, cell);
+    // Trusting what is stored lets `prepare` build the graph without calculating anything.
+    probe.finish_seeding(true);
+    probe.prepare(None);
+    let id = *probe.by_cell.get(&(sheet, cell.row, cell.col))?;
+    let node = &probe.nodes[id as usize];
+    if !node.parsed
+        || node.volatile
+        || node.unsupported
+        || node.has_call
+        || !node.dynamic_deps.is_empty()
+        || node.array_range.is_some()
+    {
+        return None;
+    }
+    let areas = node.deps.clone();
+    let mut engine = CalcEngine::from_book(seed());
+    engine.seed_cell(sheet, cell);
+    for area in &areas {
+        for seeded in constants(area.sheet, &area.range)? {
+            engine.seed_cell(area.sheet, &seeded);
+        }
+    }
+    engine.finish_seeding(false);
+    engine.recalculate_all();
+    let id = *engine.by_cell.get(&(sheet, cell.row, cell.col))?;
+    let node = &engine.nodes[id as usize];
+    if node.spill.is_some() || node.blocked_spill.is_some() {
+        return None;
+    }
+    Some(scalar_to_dump(
+        &engine.cell_scalar(sheet, cell.row, cell.col),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn engine(cells: &[(u32, u32, Option<&str>, f64)]) -> CalcEngine {
-        let mut grid = SheetGrid {
-            cells: FastMap::default(),
-            rows: BTreeMap::new(),
-            merges: Vec::new(),
-            tables: Vec::new(),
-            hidden: BTreeSet::new(),
-        };
+        let mut grid = SheetGrid::new(Vec::new(), Vec::new(), BTreeSet::new());
         let mut locs = Vec::new();
         for (row, col, formula, value) in cells {
             if formula.is_some() {
@@ -3829,51 +4012,21 @@ mod tests {
             grid.insert(
                 *row,
                 *col,
-                HostCell {
-                    value: Scalar::Number(*value),
-                    formula: formula.map(str::to_owned),
-                    spill_anchor: None,
-                    legacy: formula.is_some(),
-                    array_range: None,
-                },
+                HostCell::new(
+                    HostValue::Number(*value),
+                    formula.map(str::to_owned),
+                    None,
+                    formula.is_some(),
+                    None,
+                ),
             );
         }
-        CalcEngine {
-            sheet_names: vec!["Sheet1".to_owned()],
-            date1904: false,
-            iterate: None,
-            warnings: Vec::new(),
-            defined: Vec::new(),
-            sheets: vec![grid],
-            nodes: Vec::new(),
-            by_cell: FastMap::default(),
-            formula_locs: locs,
-            reverse: ReverseIndex::new(),
-            prep_at: 0,
-            dynamic_ids: Vec::new(),
-            unvalued_ids: Vec::new(),
-            built: false,
-            needs_full: false,
-            fresh: true,
-            ranked: false,
-            eval_active: false,
-            iterating: false,
-            pending: FastSet::default(),
-            in_progress: FastSet::default(),
-            cycles: InsSet::default(),
-            dynamic_hits: HashSet::new(),
-            dynamic_hit: false,
-            compute_depth: 0,
-            evaluations: 0,
-            evaluated_at: HashMap::new(),
-            footprint_changes: Vec::new(),
-            bounds_cache: vec![None],
-            parsed: HashMap::new(),
-            rand_seed: Cell::new(42),
-            work: 0,
-            work_limit: u64::MAX,
-            budget_hit: false,
-        }
+        let mut engine = CalcEngine::empty();
+        engine.sheet_names = vec!["Sheet1".to_owned()];
+        engine.sheets = vec![grid];
+        engine.formula_locs = locs;
+        engine.bounds_cache = vec![None];
+        engine
     }
 
     fn node(engine: &CalcEngine, row: u32, col: u32) -> &FormulaNode {

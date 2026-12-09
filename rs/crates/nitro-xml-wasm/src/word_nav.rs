@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Word's Ctrl+Left / Ctrl+Right stops inside one paragraph.
+//! Word's and PowerPoint's Ctrl+Left / Ctrl+Right stops inside one paragraph (shared by docx and pptx).
 //!
 //! A "word" here is what Word treats as one caret stop: a run of letters and digits (UAX #29, so
 //! `don't` and `3.14` stay whole), or a run of punctuation, plus the spaces that follow it. Ctrl+Right
@@ -83,10 +83,14 @@ enum Class {
     Space,
     Word,
     Punct,
+    /// A pptx field (`U+FFFC`): one stop of its own, never merged with its neighbours.
+    Field,
 }
 
 fn classify(segment: &str) -> Class {
-    if segment.chars().all(char::is_whitespace) {
+    if segment == "\u{fffc}" {
+        Class::Field
+    } else if segment.chars().all(char::is_whitespace) {
         Class::Space
     } else if segment.chars().any(char::is_alphanumeric) {
         Class::Word
@@ -103,7 +107,9 @@ fn runs(text: &str) -> Vec<(usize, usize, Class)> {
         let class = classify(segment);
         let end = i + segment.len();
         match out.last_mut() {
-            Some(last) if class != Class::Word && last.2 == class => last.1 = end,
+            Some(last) if !matches!(class, Class::Word | Class::Field) && last.2 == class => {
+                last.1 = end
+            }
             _ => out.push((i, end, class)),
         }
     }
@@ -131,7 +137,7 @@ pub(crate) fn word_range(text: &str, at: usize) -> (usize, usize) {
     let after = run_at(to_byte(at));
     let before = at.checked_sub(1).and_then(|p| run_at(to_byte(p)));
     let rank = |class: Class| match class {
-        Class::Word => 0,
+        Class::Word | Class::Field => 0,
         Class::Punct => 1,
         Class::Space => 2,
     };
@@ -159,6 +165,55 @@ pub(crate) fn word_at_json(arg: &str) -> Result<String, String> {
         .ok_or("docx-word-at: at must be a non-negative integer")? as usize;
     let (start, end) = word_range(text, at);
     Ok(serde_json::json!({ "w": [start, end] }).to_string())
+}
+
+/// PowerPoint's caret targets in a text body: `text` is the flat shape text (`\n` between paragraphs)
+/// and `at` a code point offset. Word steps reuse the docx stops; they cross paragraph edges but
+/// never leave the body (the end of the text stays put). `wl` / `wr` / `pu` / `pd` move the caret;
+/// `dl` / `dr` give the far end of what Ctrl+Backspace / Ctrl+Delete remove (a bare paragraph break
+/// when the caret sits at a paragraph edge).
+pub(crate) fn pptx_target(text: &str, at: usize, kind: &str) -> Result<usize, String> {
+    let to_byte = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    let to_cp = |b: usize| text[..b].chars().count();
+    let pos = to_byte(at);
+    let mut starts = vec![0usize];
+    starts.extend(text.match_indices('\n').map(|(i, _)| i + 1));
+    let n = starts.partition_point(|&s| s <= pos) - 1;
+    let end_of = |i: usize| starts.get(i + 1).map_or(text.len(), |&s| s - 1);
+    let vis = |i: usize| VisibleText::new([(&text[starts[i]..end_of(i)], false)]);
+    let local = pos - starts[n];
+    let byte = match kind {
+        "wr" | "dr" => match vis(n).right(local) {
+            _ if kind == "dr" && pos == end_of(n) && pos < text.len() => pos + 1,
+            Some(o) => starts[n] + o,
+            None => starts.get(n + 1).copied().unwrap_or(pos),
+        },
+        "wl" | "dl" => match vis(n).left(local) {
+            _ if kind == "dl" && local == 0 && n > 0 => pos - 1,
+            Some(o) => starts[n] + o,
+            None if n > 0 => starts[n - 1] + vis(n - 1).last_start(),
+            None => 0,
+        },
+        "pd" => starts.get(n + 1).copied().unwrap_or(text.len()),
+        "pu" if local > 0 => starts[n],
+        "pu" => starts[n.saturating_sub(1)],
+        other => return Err(format!("pptx-word-nav: unknown kind {other:?}")),
+    };
+    Ok(to_cp(byte))
+}
+
+/// The `pptx-word-nav` shell op: `{"text", "at", "k"}` in, `{"o": <code points>}` out.
+pub(crate) fn pptx_nav_json(arg: &str) -> Result<String, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(arg).map_err(|e| format!("pptx-word-nav: {e}"))?;
+    let text = v.get("text").and_then(|t| t.as_str());
+    let at = v.get("at").and_then(|t| t.as_u64());
+    let kind = v.get("k").and_then(|t| t.as_str());
+    let (Some(text), Some(at), Some(kind)) = (text, at, kind) else {
+        return Err("pptx-word-nav: text, at and k are required".into());
+    };
+    let o = pptx_target(text, at as usize, kind)?;
+    Ok(serde_json::json!({ "o": o }).to_string())
 }
 
 #[cfg(test)]
@@ -259,5 +314,77 @@ mod tests {
         assert_eq!(word_range("a, b", 2), (1, 2));
         assert_eq!(word_range("a, b", 1), (0, 1), "a word wins at a boundary");
         assert_eq!(word_range("Straße x", 3), (0, 6));
+    }
+
+    /// Every stop `kind` makes over `text`, from offset 0 until it stops moving.
+    fn pptx_walk(text: &str, kind: &str, from: usize) -> Vec<usize> {
+        let mut out = vec![];
+        let mut at = from;
+        loop {
+            let n = pptx_target(text, at, kind).unwrap();
+            if n == at {
+                return out;
+            }
+            out.push(n);
+            at = n;
+        }
+    }
+
+    #[test]
+    fn catches_pptx_word_steps_leaking_or_sticking_at_paragraph_and_body_edges() {
+        // Catches: a pptx caret that stops at a paragraph end for good, skips an empty paragraph,
+        // or runs past the body; the flat text has `\n` between paragraphs and one `a:r` per rPr,
+        // so run splits ("bo" + "ld", "two" bold) never show up and must not become stops.
+        let t = "bold  two\n\nlast one";
+        assert_eq!(pptx_walk(t, "wr", 0), vec![6, 9, 10, 11, 16, 19]);
+        assert_eq!(pptx_walk(t, "wl", 19), vec![16, 11, 10, 6, 0]);
+        assert_eq!(pptx_target("", 0, "wr"), Ok(0));
+        assert_eq!(pptx_target("ab", 2, "wr"), Ok(2));
+        assert_eq!(pptx_target("ab", 0, "wl"), Ok(0));
+    }
+
+    #[test]
+    fn catches_pptx_paragraph_steps_and_word_deletes_crossing_wrongly() {
+        // Catches: Ctrl+Down leaving the body, Ctrl+Up skipping the current paragraph's start, and
+        // Ctrl+Backspace at a paragraph start swallowing the previous paragraph's last word.
+        let t = "one two\nthree\n\nfour";
+        assert_eq!(pptx_walk(t, "pd", 0), vec![8, 14, 15, 19]);
+        assert_eq!(pptx_walk(t, "pu", 18), vec![15, 14, 8, 0]);
+        assert_eq!(pptx_target(t, 11, "pu"), Ok(8));
+        assert_eq!(pptx_target(t, 8, "dl"), Ok(7));
+        assert_eq!(pptx_target(t, 7, "dr"), Ok(8));
+        assert_eq!(pptx_target(t, 4, "dl"), Ok(0));
+        assert_eq!(pptx_target(t, 4, "dr"), Ok(7));
+        assert_eq!(pptx_target(t, 19, "dr"), Ok(19));
+        assert!(pptx_target(t, 0, "zz").is_err());
+    }
+
+    #[test]
+    fn catches_pptx_punctuation_and_multibyte_offsets_in_code_points() {
+        // Catches: byte offsets leaking out of the op (the loader counts code points) and a
+        // punctuation run taking more than one stop.
+        let t = "caf\u{e9}, \u{1f600}x... y";
+        assert_eq!(pptx_walk(t, "wr", 0), vec![4, 6, 7, 8, 12, 13]);
+    }
+
+    #[test]
+    fn catches_a_soft_line_break_acting_as_a_paragraph_edge() {
+        // Catches: an `a:br` (U+000B in the flat text) treated like the `\n` between paragraphs, so
+        // Ctrl+Down stopped on the second line of a split title and Ctrl+Up on its first line start.
+        let t = "ab cd\u{b}ef gh\nnext";
+        assert_eq!(pptx_walk(t, "pd", 0), vec![12, 16]);
+        assert_eq!(pptx_walk(t, "pu", 14), vec![12, 0]);
+        // The break is a gap between words: Ctrl+Right lands after it, Ctrl+Left before the word.
+        assert_eq!(pptx_walk(t, "wr", 0), vec![3, 6, 9, 11, 12, 16]);
+        assert_eq!(pptx_target(t, 6, "wl"), Ok(3));
+        assert_eq!(pptx_target(t, 6, "dl"), Ok(3));
+    }
+
+    #[test]
+    fn catches_a_field_merging_with_the_punctuation_or_word_beside_it() {
+        // Catches: a pptx field (U+FFFC in the flat text) joining the punctuation run next to it, or
+        // Ctrl+Right running through it, so the field was not one stop.
+        let t = "see,\u{fffc}\u{fffc} ab\u{fffc}";
+        assert_eq!(pptx_walk(t, "wr", 0), vec![3, 4, 5, 7, 9, 10]);
     }
 }

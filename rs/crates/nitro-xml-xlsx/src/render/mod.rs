@@ -3,6 +3,8 @@
 
 mod autofilter;
 mod cells;
+pub(crate) mod chart_refs;
+mod chart_sheet;
 mod cond_format;
 mod drawings;
 mod geometry;
@@ -11,14 +13,20 @@ mod gridlines;
 mod headers;
 mod navigate;
 mod paint_encode;
+mod pivot;
+mod print_page;
 mod selection;
 mod selection_ops;
+mod table_buttons;
 mod viewport;
 
+pub use chart_refs::chart_ref_sheets;
+pub(crate) use drawings::is_pivot_chart;
 pub use geometry::{
     clamped_hit, col_at_x, header_sizes, hit, row_at_y, scroll_to_reveal, Hit, HitArea, HitInput,
 };
 pub use navigate::{arrow_origin, navigate_arrow, Arrow};
+pub use print_page::paint_print_page;
 pub use selection::FILL_HANDLE_PX;
 pub use selection_ops::{
     all_range, ctrl_arrow_target, current_region, current_region_or_all, extend_selection,
@@ -49,6 +57,10 @@ pub struct GridPaintViewport {
     pub gridlines: Option<bool>,
     /// Host `headings` option, as `gridlines` is for the gridlines.
     pub headings: Option<bool>,
+    /// Paint PivotTables as plain cached cells: no pivot style, indent, buttons or status hint. A
+    /// per-document, paint-only switch for the visual parity harness (the upstream oracle never
+    /// paints pivots); never saved and never set by the viewer itself.
+    pub hide_pivots: bool,
 }
 
 /// In-cell editor overlay drawn on top of the active cell (#69).
@@ -78,7 +90,8 @@ pub struct EditorPaintHints {
     pub selected_chart: Option<String>,
 }
 
-/// Build one frame's command buffer for the cell grid (X1–X6).
+/// Build one frame's command buffer for the cell grid (X1–X6). Returns the byte offset where the overlay
+/// (selection, autofilter buttons, headers: the part a selection change alone redraws) starts.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_grid_frame<I: StringIntern>(
     buf: &mut CommandBuffer,
@@ -90,7 +103,7 @@ pub fn paint_grid_frame<I: StringIntern>(
     all_sheets: &[Option<ActiveWorksheet>],
     viewport: &GridPaintViewport,
     hints: &EditorPaintHints,
-) {
+) -> usize {
     let metrics = create_grid_metrics(
         sheet,
         GridMetricsOptions {
@@ -99,6 +112,17 @@ pub fn paint_grid_frame<I: StringIntern>(
             ..GridMetricsOptions::default()
         },
     );
+    if sheet.is_chart_sheet() {
+        return chart_sheet::paint(
+            buf,
+            intern,
+            measures,
+            workbook,
+            sheet,
+            AllSheetsRef::Sparse(all_sheets),
+            viewport,
+        );
+    }
     buf.begin();
     // First-frame cells_1k cmdbuf is ~100 KiB; reserve avoids repeated reallocs
     // during SetStyle/SetAttr encode (#30 WASM encode cut).
@@ -125,13 +149,19 @@ pub fn paint_grid_frame<I: StringIntern>(
         measures,
         workbook,
         sheet,
+        sheet_index,
+        AllSheetsRef::Sparse(all_sheets),
         &metrics,
         hints.selected_chart.as_deref(),
     );
+    let overlay = buf.as_slice().len();
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
+    pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
+    table_buttons::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
+    overlay
 }
 
 /// Like [`paint_grid_frame`] but reads cross-sheet data from a dense edit-host grid (no viewer clone).
@@ -145,10 +175,21 @@ pub fn paint_grid_frame_host<I: StringIntern>(
     sheet_index: usize,
     viewport: &GridPaintViewport,
     hints: &EditorPaintHints,
-) {
+) -> usize {
     let sheet = all_sheets
         .get(sheet_index)
         .expect("paint_grid_frame_host: sheet index");
+    if sheet.is_chart_sheet() {
+        return chart_sheet::paint(
+            buf,
+            intern,
+            measures,
+            workbook,
+            sheet,
+            AllSheetsRef::Dense(all_sheets),
+            viewport,
+        );
+    }
     let metrics = create_grid_metrics(
         sheet,
         GridMetricsOptions {
@@ -180,13 +221,19 @@ pub fn paint_grid_frame_host<I: StringIntern>(
         measures,
         workbook,
         sheet,
+        sheet_index,
+        AllSheetsRef::Dense(all_sheets),
         &metrics,
         hints.selected_chart.as_deref(),
     );
+    let overlay = buf.as_slice().len();
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
+    pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
+    table_buttons::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
+    overlay
 }
 
 /// Convenience: allocate a fresh buffer (tests / dumps).

@@ -15,6 +15,7 @@ if (typeof customElements === "undefined" || customElements.get(t)) return;
 pw();
 customElements.define(t, C);
 }
+const L=()=>import("./lazy/load-url.js").catch(e=>{throw Object.assign(e,{code:e.code||"load_chunk_failed"})});
 export class ViewerElement extends HTMLElement {
 constructor() {
 super();
@@ -25,7 +26,7 @@ if (!ws()) return this._fail(ube());
 this._surf();
 this._bind();
 const s = this.getAttribute("src");
-if (s) this.loadUrl(s).catch(() => {});
+if (s) this.loadUrl(s).catch((e) => this._emitError(e));
 else this._st("empty");
 }
 disconnectedCallback() {
@@ -37,9 +38,9 @@ this._d = null;
 get document() {
 return this._d;
 }
-async loadFile(f,n,opts){return(await import("./lazy/load-url.js")).loadFile(this,f,n,opts);}
-async loadUrl(u,opts){return(await import("./lazy/load-url.js")).loadUrl(this,u,opts);}
-async loadBuffer(b,n,opts){return(await import("./lazy/load-url.js")).loadBuffer(this,b,n,opts);}
+async loadFile(f,n,opts){return(await L()).loadFile(this,f,n,opts);}
+async loadUrl(u,opts){return(await L()).loadUrl(this,u,opts);}
+async loadBuffer(b,n,opts){return(await L()).loadBuffer(this,b,n,opts);}
 _ok(n) {
 return !n || ok(n);
 }
@@ -206,7 +207,7 @@ if (this._d) this._modeReady = (this._modeReady || Promise.resolve()).then(() =>
 }
 if (n == "theme") this._tm(v);
 if (n == "mode") {
-if (v == "embedded") import("./lazy/preload.js").then((m) => m.preload()).catch(() => {});
+if (v == "embedded") import("./lazy/preload.js").then((m) => m.preload()).catch(() => {/*best-effort: open reports*/});
 if (this._ch) this._em();
 }
 }
@@ -247,7 +248,7 @@ getHighlights(){return(this._hl||[]).map(h=>({...h}))}
 async _ao() {
 await this._boundShell;
 if (this._d && this._ch) this._d._chromeEl = this._ch;
-await this.shellAction("ui");
+await this.shellAction("ui", this._frameChrome || this.mode == "embedded" ? "f" : "");
 const z=this.getAttribute("zoom");if(z)await this.shellAction("zoom-set",z);
 await this._em();
 await (await import("./lazy/ha.js")).attach(this);
@@ -284,25 +285,14 @@ return (await import("./lazy/download.js")).download(this, name);
 async shellAction(op, arg = "") {
 if (!this._d) return null;
 const r = await this._d.shellAction(op, arg);
-if (this._ch && r.h != null) this._ch.innerHTML = r.h;
-if (r.save && !this._readonly && this._d?.save) {
-const bytes = await this.save();
-this.dispatchEvent(new CustomEvent("nitro-save", { detail: bytes, bubbles: !0 }));
-await this._downloadBytes(bytes);
-}
-if (r.c != null) {
-navigator.clipboard && navigator.clipboard.writeText && navigator.clipboard.writeText(r.c);
-this.dispatchEvent(new CustomEvent("nitro-copy", { detail: r.c, bubbles: !0 }));
-}
-if (r.p) {
-(await import("./lazy/hyperlink.js")).emit(this, r.p);
-}
+r.h!=null&&this._ch&&(await import("./lazy/chrome-patch.js")).applyChromePatch(this._ch,{h:r.h});
+if (r.save || r.c != null || r.p) await (await import("./lazy/shell-result.js")).settle(this, r);
 r.ui&&r.ui.find&&!op.indexOf("find")&&this.dispatchEvent(new CustomEvent("nitro-find",{detail:r.ui.find,bubbles:!0}));
 this._tick();
 return r;
 }
 }
-for(const n of"setHighlights addHighlights removeHighlight clearHighlights revealHighlight registerCommand registerContextItem registerPane openPane closePane configureCommands executeCommand queryCommandState".split(" "))ShellViewerElement.prototype[n]=function(...a){return import("./lazy/ext.js").then(m=>m[n](this,...a))};
+for(const n of"setHighlights addHighlights removeHighlight clearHighlights revealHighlight registerCommand registerContextItem registerPane openPane closePane configureCommands executeCommand queryCommandState print exportPdf whenPrintReady".split(" "))ShellViewerElement.prototype[n]=function(...a){return import("./lazy/ext.js").then(m=>m[n](this,...a))};
 ShellViewerElement.prototype.extensionApiVersion=1;
 export function defineNitroXml() {
 defineTag("nitro-xml", NitroXmlElement);

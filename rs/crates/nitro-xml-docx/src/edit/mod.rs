@@ -16,6 +16,7 @@ pub mod range_format;
 pub mod restore_format;
 pub mod revisions;
 pub mod section;
+pub mod snapshot;
 pub mod table;
 pub mod table_ops;
 pub mod text;
@@ -130,13 +131,13 @@ pub fn undo_parity_checkpoints(bytes: &[u8], script_json: &str) -> Result<Vec<Va
 
     while session.can_undo() {
         let label = session.undo_label().unwrap_or("undo").to_owned();
-        session.undo();
+        session.undo()?;
         push("undo", &label, &session);
     }
 
     while session.can_redo() {
         let label = session.redo_label().unwrap_or("redo").to_owned();
-        session.redo();
+        session.redo()?;
         push("redo", &label, &session);
     }
 

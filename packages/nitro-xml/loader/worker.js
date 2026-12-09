@@ -11,7 +11,7 @@ let glue = null;
 let chain = Promise.resolve();
 let _isDirty = false;
 function unlockChrome(op) {
-if (/^(ui|zoom-set|sheet|nav-next|nav-prev|nav-headings|select|host-.*)$/.test(op)) return;
+if (op !== undefined && !handle.shellOpEdits(op)) return;
 _isDirty = true;
 if (!self._pendingEditorChrome) return;
 self._pendingEditorChrome = 0;
@@ -22,6 +22,10 @@ self.onmessage = (ev) => {
 const msg = ev.data || {};
 chain = chain
 .then(async () => {
+if (self._calcWarmIntent) {
+if (msg.type === "editor-key" || msg.type === "mut-frame") self._calcWarmIntent();
+if (msg.type === "apply-edit" || (msg.type === "mut-frame" && msg.op !== "k") || /^(Enter|Tab|Delete|Backspace)$/.test(msg.key)) self._calcWarmCommit();
+}
 switch (msg.type) {
 case "prewarm": {
 if (msg.module) {
@@ -33,6 +37,7 @@ self.postMessage({type:"ready"});
 break;
 }
 case "open": {
+self._calcWarmRun = self._calcWarmCommit = self._calcWarmIntent = self._calcWarmFinish = null;
 if (msg.name && !isSupportedExtension(msg.name)) {
 throw unsupportedFormatError();
 }
@@ -42,8 +47,7 @@ glue = core.glue;
 if (handle) {
 try {
 handle.free();
-} catch {
-}
+} catch {/*best-effort*/}
 }
 _isDirty = false;
 self._strs = null;
@@ -55,11 +59,7 @@ self.postMessage({ type: "progress", phase: "parse", loaded: 1, total: 4 });
 handle = new glue.Handle(bytes);
 bytes = null;
 }
-if (msg.fontSource !== undefined && typeof msg.fontSource !== "function") {
-applyFontSourceToHandle(handle, msg.fontSource);
-} else {
-applyFontSourceToHandle(handle, undefined);
-}
+applyFontSourceToHandle(handle, typeof msg.fontSource != "function" ? msg.fontSource : void 0);
 self.postMessage({ type: "progress", phase: "fonts", loaded: 2, total: 4 });
 await(await import("./lazy/load-fonts.js")).wof(msg);
 self._openFrameApplied = false;
@@ -68,24 +68,17 @@ if (msg.name) {
 try {
 handle.openDocument(msg.name);
 } catch (e) {
-try { handle.free(); } catch {}
+try{handle.free()}catch{/*best-effort*/}
 handle = null;
 throw e;
 }
 }
 handle.setReadOnly(true);
 self._pendingEditorChrome = msg.readonly === false ? 1 : 0;
+handle.holdRepair(msg.readonly === false);
 // `er` is owed to an editable open even if another op unlocks the chrome first.
 self._erOwed = self._pendingEditorChrome;
 self.postMessage({type:"opened",byteLength:handle.byteLength,format:handle.documentFormat(),t:handle.t!==false});
-break;
-}
-case "host-mode": {
-self._pendingEditorChrome = 0;
-self._erOwed = 0;
-handle.setReadOnly(msg.readonly);
-if (!msg.readonly) handle.loadEditorChrome();
-self.postMessage({ type: "host-mode" });
 break;
 }
 case "events": {
@@ -116,25 +109,12 @@ await buildAndPostFrame(handle, self, { type: "mut-frame", result });
 }
 break;
 }
-case "measure-results": {
+case "measure-results":
+case "outline-results":
+case "layout-results":
 if (!handle) throw new Error("no document");
-// Drop replies for older takes.
-if (msg.gen === undefined || msg.gen === (self._measureGen | 0)) handle.setMeasureResults(msg.widths);
-self.postMessage({type:"measure-acked",count:msg.widths.length});
+self.postMessage((await import("./lazy/worker-results.js")).results(handle, msg));
 break;
-}
-case "outline-results": {
-if (!handle) throw new Error("no document");
-const ow = await import("./lazy/outline-worker.js");
-self.postMessage({type:"outline-acked",count:ow.applyOutlineResults(handle,msg)});
-break;
-}
-case "layout-results": {
-if (!handle) throw new Error("no document");
-if (msg.gen === undefined || msg.gen === (self._layoutGen | 0)) handle.setLayoutResults(msg.values);
-self.postMessage({type:"layout-acked",count:msg.values.length});
-break;
-}
 case "sa":
 if (!handle) throw new Error("no document");
 {
@@ -146,22 +126,20 @@ break;
 case "editor-key":
 case "match-shortcut":
 case "cell-text":
+case "edit-pos":
 if (!handle) throw new Error("no document");
 if (msg.type === "editor-key") unlockChrome();
 {const{v}=await import("./lazy/worker-extra.js");self.postMessage(v(handle,msg));}
 break;
 case "editor-chrome":
+case "host-mode":
 if (!handle) throw new Error("no document");
-if (self._pendingEditorChrome) {
-self._pendingEditorChrome = 0;
-handle.setReadOnly(false);
-}
-handle.loadEditorChrome();
-self.postMessage({ type: "editor-chrome", ok: true });
+self.postMessage((await import("./lazy/worker-chrome.js")).chrome(handle, msg));
 break;
 case "original-bytes":
 case "save": {
 if (!handle) throw new Error("no document");
+if (msg.type === "save" && self._calcWarmFinish) await self._calcWarmFinish();
 const { postSave } = await import("./lazy/save.js");
 postSave(handle, self, msg.type, _isDirty);
 break;
@@ -172,14 +150,14 @@ unlockChrome();
 self.postMessage({type:"apply-edit",result:handle.applyEdit(msg.spec||"")});
 break;
 case "dispose": {
+self._calcWarmRun = self._calcWarmCommit = self._calcWarmIntent = self._calcWarmFinish = null;
 self._pendingEditorChrome = 0;
 self._erOwed = 0;
 _isDirty = false;
 if (handle) {
 try {
 handle.free();
-} catch {
-}
+} catch {/*best-effort*/}
 handle = null;
 }
 glue = null;

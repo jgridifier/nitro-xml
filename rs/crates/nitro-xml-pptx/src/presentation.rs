@@ -27,7 +27,9 @@ use crate::slide::{
 use crate::table_style::{parse_table_style_list, TableStyleMap};
 use crate::theme::{default_scheme_color_map, is_presentation_theme_path, parse_theme_part, Theme};
 use nitro_xml_opc::chart::parse_chart_space_xml;
-use nitro_xml_opc::drawingml::{parse_theme_color_map, ThemeColorMap, ThemeFormatScheme};
+use nitro_xml_opc::drawingml::{
+    parse_theme_color_map, theme_color_slot_for, ThemeColorMap, ThemeFormatScheme,
+};
 use nitro_xml_render::chart::chart_blip_rel_ids;
 
 use crate::edit::shapes::TextSegmentSnap;
@@ -350,6 +352,9 @@ fn notes_tx_body_text(tx_body: &Element) -> String {
     chunks.join("").trim().to_owned()
 }
 
+/// What an unreadable slide is shown as: a slide with no shapes.
+const EMPTY_SLIDE: &str = "<p:sld xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld></p:sld>";
+
 fn missing_part(name: impl Into<String>) -> Error {
     OpcError::MissingPart { name: name.into() }
 }
@@ -379,6 +384,8 @@ pub struct Slide {
     pub layout_path: Option<String>,
     pub master_path: Option<String>,
     pub show_master_shapes: Option<bool>,
+    /// `p:sld/@show="0"`: the slide is hidden from the show and from the default print.
+    pub hidden: bool,
     pub has_notes: bool,
     /// Speaker-notes body text (`slide.notes`). Empty notes stay `None`.
     pub notes_text: Option<String>,
@@ -426,6 +433,28 @@ pub struct NewSlidePlaceholder {
     pub y: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// One layout of the deck as the New Slide and Layout galleries list it (#1172), in the master's
+/// `sldLayoutIdLst` order (masters in package order).
+#[derive(Debug, Clone)]
+pub struct LayoutChoice {
+    /// Part file name, e.g. `slideLayout2.xml`.
+    pub file: String,
+    /// `p:cSld/@name` ("Title Slide"); the file stem when the layout has none.
+    pub name: String,
+    /// `p:sldLayout/@type` (`title`, `obj`, ...).
+    pub type_: Option<String>,
+    /// Every placeholder a slide of this layout shows, in layout order (no date, footer or slide number).
+    pub placeholders: Vec<NewSlidePlaceholder>,
+}
+
+/// The deck's layouts and which one each slide opened with.
+#[derive(Debug, Clone, Default)]
+pub struct LayoutCatalog {
+    pub layouts: Vec<LayoutChoice>,
+    /// Slide part → layout file name, as authored in the opened package.
+    pub authored: BTreeMap<String, String>,
 }
 
 pub struct MasterPlaceholder {
@@ -527,6 +556,30 @@ impl<'a> Presentation<'a> {
 
     pub fn slide_count(&self) -> usize {
         self.slide_paths.len()
+    }
+
+    /// The ten theme colours of PowerPoint's colour grid, left to right: Background 1, Text 1, Background 2, Text 2,
+    /// Accent 1 to 6, as `RRGGBB`. Resolved through the slide's master colour map, as painting resolves `bg1` and
+    /// `tx1` (a dark theme maps Background 1 to its dark slot). `None` while the slide is not parsed.
+    pub fn picker_theme_colors(&self, slide_index: usize) -> Option<Vec<String>> {
+        let slide = self.slide_if_loaded(slide_index)?;
+        let map = self.master_color_map(slide.master_path.as_deref());
+        let colors = self.theme_colors_owned();
+        Some(
+            [
+                "bg1", "tx1", "bg2", "tx2", "accent1", "accent2", "accent3", "accent4", "accent5",
+                "accent6",
+            ]
+            .iter()
+            .map(|name| {
+                theme_color_slot_for(name, &map)
+                    .and_then(|slot| colors.get(slot.as_str()))
+                    .or_else(|| colors.get(*name))
+                    .map(|hex| hex.trim_start_matches('#').to_ascii_uppercase())
+                    .unwrap_or_default()
+            })
+            .collect(),
+        )
     }
 
     /// Slide canvas size in CSS pixels (96 DPI), matching upstream `canvasSize`.
@@ -679,10 +732,14 @@ impl<'a> Presentation<'a> {
     fn load_theme(&mut self) -> Result<Option<Theme>, Error> {
         let theme_path = self.resolve_primary_theme_path()?;
         if let Some(path) = theme_path {
-            let xml = self
-                .package
-                .take_text(&path)?
-                .ok_or_else(|| missing_part(&path))?;
+            let Some(xml) = self.package.take_text(&path)? else {
+                nitro_xml_opc::opc::repair::note(
+                    &path,
+                    nitro_xml_opc::opc::repair::What::Defaulted,
+                    "the theme could not be read; default colours and fonts were used",
+                );
+                return Ok(None);
+            };
             let doc = parse_xml_str(&xml)?;
             let theme = parse_theme_part(&doc.root);
             return Ok(Some(theme));
@@ -734,10 +791,14 @@ impl<'a> Presentation<'a> {
             .map(str::to_owned)
             .collect();
         for path in master_paths {
-            let xml = self
-                .package
-                .take_text(&path)?
-                .ok_or_else(|| missing_part(&path))?;
+            let Some(xml) = self.package.take_text(&path)? else {
+                nitro_xml_opc::opc::repair::note(
+                    &path,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    "the slide master could not be read; it and its layouts were dropped",
+                );
+                continue;
+            };
             let doc = parse_xml_str(&xml)?;
             self.master_xml.insert(path.clone(), doc.clone());
             let sld_master =
@@ -784,11 +845,16 @@ impl<'a> Presentation<'a> {
         &mut self,
         layout_path: &str,
     ) -> Result<Option<SlideMasterLayout>, Error> {
-        let xml = self
-            .package
-            .take_text(layout_path)?
-            .ok_or_else(|| missing_part(layout_path))?;
+        let Some(xml) = self.package.take_text(layout_path)? else {
+            nitro_xml_opc::opc::repair::note(
+                layout_path,
+                nitro_xml_opc::opc::repair::What::Dropped,
+                "the slide layout could not be read; slides that use it show no layout shapes",
+            );
+            return Ok(None);
+        };
         let doc = parse_xml_str(&xml)?;
+        nitro_xml_opc::opc::repair::note_invalid_enums(layout_path, &doc.root);
         self.layout_xml.insert(layout_path.to_owned(), doc.clone());
         let sld_layout =
             part_root(&doc.root, "sldLayout").ok_or_else(|| missing_part("p:sldLayout"))?;
@@ -848,6 +914,38 @@ impl<'a> Presentation<'a> {
         None
     }
 
+    /// The deck's layouts for the galleries (#1172), and the layout each slide opened with.
+    pub fn layout_catalog(&mut self) -> Result<LayoutCatalog, Error> {
+        self.ensure_all_slides()?;
+        let mut catalog = LayoutCatalog::default();
+        for master in &self.slide_masters {
+            for layout in &master.layouts {
+                let Some(file) = layout.path.rsplit('/').next() else {
+                    continue;
+                };
+                catalog.layouts.push(LayoutChoice {
+                    file: file.to_owned(),
+                    name: layout
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| file.trim_end_matches(".xml").to_owned()),
+                    type_: layout.type_.clone(),
+                    placeholders: self.layout_placeholders_in(layout, master, true),
+                });
+            }
+        }
+        for slide in self.slides.iter().flatten() {
+            if let Some(file) = slide
+                .layout_path
+                .as_deref()
+                .and_then(|p| p.rsplit('/').next())
+            {
+                catalog.authored.insert(slide.path.clone(), file.to_owned());
+            }
+        }
+        Ok(catalog)
+    }
+
     /// Title/body placeholders of `layout` with resolved geometry (#528).
     /// Date/footer/slide-number placeholders are layout decorations, not
     /// slide content, so PowerPoint does not materialize them onto a new slide.
@@ -855,6 +953,16 @@ impl<'a> Presentation<'a> {
         &self,
         layout: &SlideMasterLayout,
         master: &SlideMasterInfo,
+    ) -> Vec<NewSlidePlaceholder> {
+        self.layout_placeholders_in(layout, master, false)
+    }
+
+    /// `all`: every content placeholder (subtitle, picture, chart, ...), not only title and body.
+    fn layout_placeholders_in(
+        &self,
+        layout: &SlideMasterLayout,
+        master: &SlideMasterInfo,
+        all: bool,
     ) -> Vec<NewSlidePlaceholder> {
         let Some(doc) = self.layout_xml.get(&layout.path) else {
             return Vec::new();
@@ -880,13 +988,24 @@ impl<'a> Presentation<'a> {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| "body".to_owned());
-            if !matches!(type_.as_str(), "title" | "ctrTitle" | "body") {
+            let wanted = if all {
+                !matches!(type_.as_str(), "dt" | "ftr" | "sldNum" | "hdr")
+            } else {
+                matches!(type_.as_str(), "title" | "ctrTitle" | "body")
+            };
+            if !wanted {
                 continue;
             }
             let idx = attr(ph, "idx").map(str::to_owned);
-            let Some((x, y, width, height)) =
-                layout_placeholder_geom(sp, master, &type_, idx.as_deref())
-            else {
+            // A subtitle or content placeholder with no box of its own sits where the master's body does.
+            let geom = layout_placeholder_geom(sp, master, &type_, idx.as_deref()).or_else(|| {
+                if all {
+                    master_body_box(master)
+                } else {
+                    None
+                }
+            });
+            let Some((x, y, width, height)) = geom else {
                 continue;
             };
             let name = child_path(sp, &[("nvSpPr", ns::P), ("cNvPr", ns::P)])
@@ -925,7 +1044,19 @@ impl<'a> Presentation<'a> {
                 if let Some(rid) = rel_id {
                     if let Some(target) = self.resolve_rel_target("ppt/presentation.xml", rid)? {
                         paths.push(target);
+                    } else {
+                        nitro_xml_opc::opc::repair::note(
+                            "ppt/presentation.xml",
+                            nitro_xml_opc::opc::repair::What::Dropped,
+                            format!("slide reference {rid} points at no slide part; the slide was dropped"),
+                        );
                     }
+                } else {
+                    nitro_xml_opc::opc::repair::note(
+                        "ppt/presentation.xml",
+                        nitro_xml_opc::opc::repair::What::Dropped,
+                        "a slide reference has no relationship id; the slide was dropped",
+                    );
                 }
             }
         }
@@ -934,13 +1065,46 @@ impl<'a> Presentation<'a> {
 
     fn parse_slide_index(&mut self, index: usize) -> Result<(), Error> {
         let path = self.slide_paths[index].clone();
-        let raw = self
-            .package
-            .take_text(&path)?
-            .ok_or_else(|| missing_part(&path))?;
+        let raw = match self.package.take_text(&path)? {
+            Some(raw) => raw,
+            None => {
+                nitro_xml_opc::opc::repair::note(
+                    &path,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    "the slide could not be read; it is shown empty",
+                );
+                EMPTY_SLIDE.to_owned()
+            }
+        };
+        let slide = self.parse_slide_xml(index, raw)?;
+        self.slides[index] = Some(slide);
+        Ok(())
+    }
+
+    /// Parse slide `index` from `raw`, the slide part's XML, while everything else the parse reads
+    /// (the slide's relationships, its layout, notes, media) comes from the package this
+    /// presentation was opened on. This is what [`Presentation::slide`] would parse over a package
+    /// whose slide part is `raw`, for an edit that left the slide's relationships alone. The
+    /// presentation is unchanged until [`Presentation::install_slide`].
+    pub fn parse_slide_from_xml(&mut self, index: usize, raw: String) -> Result<Slide, Error> {
+        if index >= self.slide_paths.len() {
+            return Err(missing_part("slide index"));
+        }
+        self.parse_slide_xml(index, raw)
+    }
+
+    /// Replace slide `index` with `slide` from [`Presentation::parse_slide_from_xml`].
+    pub fn install_slide(&mut self, index: usize, slide: Slide) {
+        self.slides[index] = Some(slide);
+    }
+
+    fn parse_slide_xml(&mut self, index: usize, raw: String) -> Result<Slide, Error> {
+        let path = self.slide_paths[index].clone();
         let doc = parse_xml_str(&raw)?;
+        nitro_xml_opc::opc::repair::note_invalid_enums(&path, &doc.root);
         let sld = part_root(&doc.root, "sld").ok_or_else(|| missing_part("p:sld"))?;
         let show_master_shapes = attr(sld, "showMasterSp").map(parse_bool_attr_val);
+        let hidden = attr(sld, "show").map(parse_bool_attr_val) == Some(false);
         let layout_path = self.find_layout_for_slide(&path)?;
         if let Some(ref lp) = layout_path {
             if !self.layout_xml.contains_key(lp) {
@@ -1029,6 +1193,7 @@ impl<'a> Presentation<'a> {
             layout_path,
             master_path,
             show_master_shapes,
+            hidden,
             has_notes,
             notes_text,
             show: crate::slide_show::parse_slide_show(sld),
@@ -1040,8 +1205,7 @@ impl<'a> Presentation<'a> {
             background_image,
             scheme_colors: theme_colors.clone(),
         };
-        self.slides[index] = Some(slide);
-        Ok(())
+        Ok(slide)
     }
 
     /// Master's `p:clrMap`. An empty map means PowerPoint alias defaults.
@@ -1162,9 +1326,14 @@ impl<'a> Presentation<'a> {
         self.part_xml_by_rel(owner_part, r_id)
     }
 
+    /// The target of a relationship, or `None` with a note when it could not be resolved.
+    fn rel_target_noted(&mut self, owner: &str, rel_id: &str) -> Option<String> {
+        nitro_xml_opc::opc::repair::ok_or_note(owner, self.resolve_rel_target(owner, rel_id))
+    }
+
     fn part_xml_by_rel(&mut self, owner: &str, r_id: &str) -> Option<String> {
-        let path = self.resolve_rel_target(owner, r_id).ok().flatten()?;
-        self.package.take_text(&path).ok().flatten()
+        let path = self.rel_target_noted(owner, r_id)?;
+        nitro_xml_opc::opc::repair::ok_or_note(&path, self.package.take_text(&path))
     }
 
     /// Cached `dsp:drawing` for a diagram data relationship.
@@ -1174,7 +1343,7 @@ impl<'a> Presentation<'a> {
     /// owner lists several drawings, the target that shares the data part's
     /// stem (`data1` → `drawing1`) wins; otherwise the first drawing rel.
     fn smartart_drawing(&mut self, owner: &str, dm_r_id: &str) -> (Option<String>, Option<String>) {
-        let Some(data_path) = self.resolve_rel_target(owner, dm_r_id).ok().flatten() else {
+        let Some(data_path) = self.rel_target_noted(owner, dm_r_id) else {
             return (None, None);
         };
         if let Some(found) = self.diagram_drawing_on(&data_path, None) {
@@ -1207,7 +1376,7 @@ impl<'a> Presentation<'a> {
             .find(|r| prefer_stem.is_some_and(|stem| diagram_file_stem(&r.target) == Some(stem)))
             .unwrap_or(&rels[0]);
         let path = self.package.target(part, chosen)?;
-        let xml = self.package.take_text(&path).ok().flatten();
+        let xml = nitro_xml_opc::opc::repair::ok_or_note(&path, self.package.take_text(&path));
         Some((Some(path), xml))
     }
 
@@ -1288,15 +1457,57 @@ impl<'a> Presentation<'a> {
         }
     }
 
+    /// The bytes behind a relationship, or `None` with a repair note saying why not.
+    fn rel_bytes(&mut self, owner: &str, rel_id: &str, what: &str) -> Option<(String, Vec<u8>)> {
+        let path = match self.resolve_rel_target(owner, rel_id) {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                nitro_xml_opc::opc::repair::note(
+                    owner,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    format!("the {what} relationship {rel_id} has no target part; it is not shown"),
+                );
+                return None;
+            }
+            Err(e) => {
+                nitro_xml_opc::opc::repair::note(
+                    owner,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    format!(
+                        "the {what} relationship {rel_id} could not be read ({e}); it is not shown"
+                    ),
+                );
+                return None;
+            }
+        };
+        match self.package.read(&path) {
+            Ok(Some(bytes)) => Some((path, bytes)),
+            Ok(None) => {
+                nitro_xml_opc::opc::repair::note(
+                    owner,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    format!("the {what} {path} is missing; it is not shown"),
+                );
+                None
+            }
+            Err(e) => {
+                nitro_xml_opc::opc::repair::note(
+                    owner,
+                    nitro_xml_opc::opc::repair::What::Dropped,
+                    format!("the {what} {path} could not be read ({e}); it is not shown"),
+                );
+                None
+            }
+        }
+    }
+
     fn media_data_url_for_rel(&mut self, owner: &str, rel_id: &str) -> Option<String> {
-        let path = self.resolve_rel_target(owner, rel_id).ok().flatten()?;
-        let bytes = self.package.read(&path).ok().flatten()?;
+        let (path, bytes) = self.rel_bytes(owner, rel_id, "media")?;
         media_data_url(&bytes, &path)
     }
 
     fn image_data_url_for_rel(&mut self, owner: &str, rel_id: &str) -> Option<String> {
-        let path = self.resolve_rel_target(owner, rel_id).ok().flatten()?;
-        let bytes = self.package.read(&path).ok().flatten()?;
+        let (path, bytes) = self.rel_bytes(owner, rel_id, "picture")?;
         if let Some(url) = image_data_url(&bytes, &path) {
             return Some(url);
         }
@@ -1305,7 +1516,9 @@ impl<'a> Presentation<'a> {
             let base = path.rsplit_once('.').map(|(b, _)| b).unwrap_or(&path);
             for alt in ["png", "jpg", "jpeg", "gif"] {
                 let alt_path = format!("{base}.{alt}");
-                if let Some(alt_bytes) = self.package.read(&alt_path).ok().flatten() {
+                if let Some(alt_bytes) =
+                    nitro_xml_opc::opc::repair::ok_or_note(&alt_path, self.package.read(&alt_path))
+                {
                     if let Some(url) = image_data_url(&alt_bytes, &alt_path) {
                         return Some(url);
                     }
@@ -1353,7 +1566,7 @@ impl<'a> Presentation<'a> {
         for el in elements.iter_mut() {
             if el.chart_xml.is_none() {
                 if let Some(rid) = el.chart_r_id.clone() {
-                    if let Some(path) = self.resolve_rel_target(owner, &rid).ok().flatten() {
+                    if let Some(path) = self.rel_target_noted(owner, &rid) {
                         el.chart_part_path = Some(path);
                     }
                     el.chart_xml = self.chart_part_xml(owner, &rid);
@@ -1733,6 +1946,18 @@ fn layout_placeholder_geom(
         })
 }
 
+/// The box of the master's body placeholder.
+fn master_body_box(master: &SlideMasterInfo) -> Option<(f64, f64, f64, f64)> {
+    master
+        .placeholders
+        .iter()
+        .find(|m| m.type_ == "body")
+        .and_then(|m| match (m.x, m.y, m.width, m.height) {
+            (Some(x), Some(y), Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some((x, y, w, h)),
+            _ => None,
+        })
+}
+
 fn resolve_slide_layout_order(
     sld_master: &Element,
     relationships: &[Relationship],
@@ -1965,7 +2190,7 @@ fn media_mime(part_name: &str) -> Option<&'static str> {
     }
 }
 
-fn base64_encode(data: &[u8]) -> String {
+pub(crate) fn base64_encode(data: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     let (chunks, rest) = data.as_chunks::<3>();

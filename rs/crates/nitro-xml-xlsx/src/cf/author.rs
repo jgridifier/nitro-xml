@@ -506,23 +506,50 @@ impl CfOp {
 
     pub fn from_json(v: &Value) -> Result<CfOp, String> {
         let text = |k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_owned);
+        // `to_json` writes every key of an op, so a rule or spec is held to the full shape below.
+        let strict_rule = |r: &Value| -> Result<(), String> {
+            match r.get("stopIfTrue") {
+                Some(Value::Bool(_)) => Ok(()),
+                _ => Err("cf rule stopIfTrue is not a boolean".to_owned()),
+            }
+        };
         match v.get("op").and_then(|x| x.as_str()) {
             Some("add") => Ok(CfOp::Add {
                 range: text("range").ok_or("cf add op missing range")?,
                 preset: text("preset").ok_or("cf add op missing preset")?,
             }),
-            Some("highlight") => Ok(CfOp::Highlight {
-                range: text("range").ok_or("cf highlight op missing range")?,
-                rule: Highlight::from_json(v.get("rule").ok_or("cf highlight op missing rule")?)?,
-            }),
+            Some("highlight") => {
+                let rule = v.get("rule").ok_or("cf highlight op missing rule")?;
+                strict_rule(rule)?;
+                Ok(CfOp::Highlight {
+                    range: text("range").ok_or("cf highlight op missing range")?,
+                    rule: Highlight::from_json(rule)?,
+                })
+            }
+            // `range` is null for "the whole sheet".
             Some("clear") => Ok(CfOp::Clear {
-                range: text("range"),
+                range: match v.get("range") {
+                    Some(Value::Null) => None,
+                    Some(Value::String(r)) => Some(r.clone()),
+                    _ => return Err("cf clear op range is not text or null".to_owned()),
+                },
             }),
-            Some("update") => Ok(CfOp::Update {
-                uid: num_u32(v, "uid")?,
-                rule: num_u32(v, "rule")? as usize,
-                spec: RuleSpec::from_json(v.get("spec").ok_or("cf update op missing spec")?)?,
-            }),
+            Some("update") => {
+                let spec = v.get("spec").ok_or("cf update op missing spec")?;
+                // A highlight spec always carries `stopIfTrue`; a preset spec always `keepStyle`.
+                if spec.get("kind").is_some() {
+                    strict_rule(spec)?;
+                } else if spec.get("preset").is_some()
+                    && !matches!(spec.get("keepStyle"), Some(Value::Bool(_)))
+                {
+                    return Err("cf preset keepStyle is not a boolean".to_owned());
+                }
+                Ok(CfOp::Update {
+                    uid: num_u32(v, "uid")?,
+                    rule: num_u32(v, "rule")? as usize,
+                    spec: RuleSpec::from_json(spec)?,
+                })
+            }
             Some("delete") => Ok(CfOp::Delete {
                 uid: num_u32(v, "uid")?,
                 rule: num_u32(v, "rule")? as usize,

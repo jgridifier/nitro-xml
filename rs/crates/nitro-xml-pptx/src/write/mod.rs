@@ -16,7 +16,7 @@ use nitro_xml_opc::opc::rel_types::SLIDE_LAYOUT;
 use nitro_xml_opc::opc::{relationships_part_for, Package, Relationship};
 use nitro_xml_opc::write::PackageWriter;
 
-use crate::edit::host::PptxHost;
+use crate::edit::host::{EditableSlide, PptxHost};
 
 use self::clones::CloneSources;
 use self::notes::NotesWriter;
@@ -33,6 +33,33 @@ pub struct PptxSaveOptions {
 /// Save `host` over `original` package bytes.
 pub fn save_pptx(host: &PptxHost, original: &[u8]) -> Result<Vec<u8>, String> {
     save_pptx_with_options(host, original, &PptxSaveOptions::default())
+}
+
+/// How a save numbered new shapes: from one past the largest id of the opened package, across the
+/// rewritten slides in slide order. Only a save that rewrites slide parts in place has one.
+#[derive(Debug, Clone, Default)]
+pub struct SaveIds {
+    /// The largest numeric shape id in the opened package's slide parts.
+    pub max_id: i64,
+    /// `(slide part, first id handed out, next free id)` of each rewritten slide.
+    pub slides: Vec<(String, i64, i64)>,
+}
+
+/// [`save_pptx`], also reporting how it numbered new shapes: `None` for a save that is the
+/// opened package itself or that rebuilds the slide list.
+pub fn save_pptx_reporting(
+    host: &PptxHost,
+    original: &[u8],
+) -> Result<(Vec<u8>, Option<SaveIds>), String> {
+    let mut ids = None;
+    let bytes = save_impl(
+        host,
+        original,
+        &PptxSaveOptions::default(),
+        original,
+        Some(&mut ids),
+    )?;
+    Ok((bytes, ids))
 }
 
 /// [`save_pptx`] with explicit options (see [`PptxSaveOptions::skip_slide_rewrite`]).
@@ -52,7 +79,7 @@ pub fn save_pptx_with_options(
     original: &[u8],
     options: &PptxSaveOptions,
 ) -> Result<Vec<u8>, String> {
-    save_impl(host, original, options, original)
+    save_impl(host, original, options, original, None)
 }
 
 /// [`save_pptx`] for a session that already saved once: `original` is the latest saved package
@@ -63,7 +90,7 @@ pub fn save_pptx_with_sources(
     original: &[u8],
     sources: &[u8],
 ) -> Result<Vec<u8>, String> {
-    save_impl(host, original, &PptxSaveOptions::default(), sources)
+    save_impl(host, original, &PptxSaveOptions::default(), sources, None)
 }
 
 fn save_impl(
@@ -71,6 +98,7 @@ fn save_impl(
     original: &[u8],
     options: &PptxSaveOptions,
     sources: &[u8],
+    report: Option<&mut Option<SaveIds>>,
 ) -> Result<Vec<u8>, String> {
     if !host.is_dirty() || options.skip_slide_rewrite {
         return PackageWriter::open(original)
@@ -158,6 +186,10 @@ fn save_impl(
     // Upstream `PptxElementXmlBuilder.nextId` is one past the max `@_id` across
     // every slide part, then incremented as new shapes are serialized.
     let mut next_id = max_id + 1;
+    let mut ids = SaveIds {
+        max_id,
+        slides: Vec::new(),
+    };
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
     for slide in &host.slides {
         let content_dirty = host.dirty_parts.contains(&slide.path);
@@ -168,8 +200,10 @@ fn save_impl(
             let (rels, map, planned, clone_sources) = pic_plans
                 .get(&slide.path)
                 .ok_or_else(|| format!("missing picture plan {}", slide.path))?;
+            let first_id = next_id;
             let rewritten =
                 rewrite_slide_with_clones(src, slide, &mut next_id, map, clone_sources)?;
+            ids.slides.push((slide.path.clone(), first_id, next_id));
             // `replace` keeps content types. Picture saves also add media and a slide rel.
             writer.replace(&slide.path, rewritten.into_bytes());
             let rels_out = layout_rels.get(&slide.path).unwrap_or(rels);
@@ -196,7 +230,82 @@ fn save_impl(
             );
         }
     }
-    writer.finish().map_err(|e| e.to_string())
+    let bytes = writer.finish().map_err(|e| e.to_string())?;
+    if let Some(report) = report {
+        *report = Some(ids);
+    }
+    Ok(bytes)
+}
+
+/// True when saving `slide` leaves its relationships and every other part alone: only the slide
+/// part itself is rewritten. That is the case for the view refresh to rebuild just this slide
+/// (see [`rewrite_plain_slide`]): no layout override, no inserted picture (a new media part and
+/// relationship), and no copy of a shape of another slide (its relationships are copied across).
+pub fn slide_rewrite_is_plain(slide: &EditableSlide) -> bool {
+    if slide.layout_target.is_some() || slide.elements.iter().any(|el| el.image_png.is_some()) {
+        return false;
+    }
+    let own = slide.origin_part();
+    slide
+        .elements
+        .iter()
+        .filter(|el| el.clone_xml)
+        .filter_map(|el| el.clone_origin.as_ref())
+        .all(|origin| own == Some(origin.part.as_str()))
+}
+
+/// The largest numeric shape id over the slide parts of `original` that `host` lists: one less
+/// than the first id a save hands to a new shape.
+pub fn original_max_shape_id(host: &PptxHost, original: &[u8]) -> Result<i64, String> {
+    let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
+    let mut max_id = 0i64;
+    for slide in &host.slides {
+        if let Some(xml) = pkg.text(&slide.path).map_err(|e| e.to_string())? {
+            max_id = max_id.max(max_numeric_id(xml)?);
+        }
+    }
+    Ok(max_id)
+}
+
+/// The text of slide part `path` in `original`.
+pub fn original_slide_text(original: &[u8], path: &str) -> Result<String, String> {
+    let mut pkg = Package::open(original).map_err(|e| e.to_string())?;
+    pkg.text(path)
+        .map_err(|e| e.to_string())?
+        .map(str::to_owned)
+        .ok_or_else(|| format!("missing part {path}"))
+}
+
+/// The slide part [`save_pptx`] writes for a dirty `slide` with [`slide_rewrite_is_plain`]
+/// (`src_xml` is its part in `original`), without writing the package: the XML, and the next free
+/// shape id after it. `first_id` is the id the save hands to the slide's first new shape, which
+/// depends on the dirty slides before it. `Err` when the slide is not plain or cannot be written.
+pub fn rewrite_plain_slide(
+    original: &[u8],
+    slide: &EditableSlide,
+    src_xml: &str,
+    first_id: i64,
+) -> Result<(String, i64), String> {
+    if !slide_rewrite_is_plain(slide) {
+        return Err(format!("{} is not a plain slide rewrite", slide.path));
+    }
+    let clones = if slide.elements.iter().any(|el| el.clone_xml) {
+        let mut source_pkg = Package::open(original).map_err(|e| e.to_string())?;
+        // Same-slide copies only: nothing is added to the relationships.
+        let mut rels = IndexMap::new();
+        let (clones, added) = CloneSources::prepare(slide, &mut rels, &mut |part| {
+            clones::load_part(&mut source_pkg, part)
+        })?;
+        if added {
+            return Err(format!("{} copies relationships", slide.path));
+        }
+        clones
+    } else {
+        CloneSources::default()
+    };
+    let mut next_id = first_id;
+    let xml = rewrite_slide_with_clones(src_xml, slide, &mut next_id, &HashMap::new(), &clones)?;
+    Ok((xml, next_id))
 }
 
 /// Next layout override for `slide_index`.
@@ -1704,7 +1813,7 @@ mod tests {
             .expect("duplicate");
         assert_eq!(count(&editor), before + 2);
         assert_eq!(editor.selection.element_ids.len(), 2, "copies are selected");
-        editor.session.undo();
+        editor.session.undo().expect("undo");
         assert_eq!(count(&editor), before, "one undo takes back both copies");
         editor.select_elements(ids.clone());
         editor
@@ -1735,7 +1844,7 @@ mod tests {
             (last.x - src.x - 19.2).abs() < 1e-6,
             "second paste steps a further 0.1in"
         );
-        editor.session.undo();
+        editor.session.undo().expect("undo");
         assert_eq!(
             count(&editor),
             before + 4 + 2,
@@ -1781,7 +1890,7 @@ mod tests {
             .dispatch_command("home.delete", &null)
             .expect("delete");
         assert_eq!(count(&editor), n - 2);
-        editor.session.undo();
+        editor.session.undo().expect("undo");
         assert_eq!(count(&editor), n, "one undo restores every deleted shape");
     }
 
@@ -2097,5 +2206,417 @@ mod rpr_save_tests {
             .expect_err("a picture cannot hold text");
         assert!(err.starts_with("text_body_missing"), "{err}");
         assert!(!host.is_dirty());
+    }
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::tests::package_with_slide;
+    use super::*;
+    use crate::edit::paste::{paste_lines, PASTE_MAX_BYTES};
+    use crate::editor::PptxEditor;
+    use serde_json::{json, Value};
+
+    // Paragraph 0 "Hello world" (bold run, then an italic fr-FR run), no pPr; paragraph 1 "Tail"
+    // with marL, a small-caps de-DE run and an endParaRPr. Flat offsets: 0..=11, then 12..=16.
+    const SLIDE: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/><p:sp><p:nvSpPr><p:cNvPr id="2" name="Box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="10000" y="20000"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" b="1"/><a:t>Hello </a:t></a:r><a:r><a:rPr lang="fr-FR" i="1" kern="1200"/><a:t>world</a:t></a:r></a:p><a:p><a:pPr marL="285750" indent="-285750"/><a:r><a:rPr lang="de-DE" cap="small"/><a:t>Tail</a:t></a:r><a:endParaRPr lang="de-DE"/></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"#;
+
+    fn open() -> (PptxEditor, Vec<u8>) {
+        let bytes = package_with_slide(SLIDE);
+        (PptxEditor::open(&bytes).expect("open"), bytes)
+    }
+
+    fn id(ed: &PptxEditor) -> String {
+        ed.session.host.slides[0].elements[0].id.clone()
+    }
+
+    fn slide_xml(ed: &PptxEditor, bytes: &[u8]) -> String {
+        let out = save_pptx(&ed.session.host, bytes).expect("save");
+        let mut pkg = Package::open(&out).expect("reopen");
+        pkg.text("ppt/slides/slide1.xml")
+            .expect("read")
+            .expect("slide1")
+            .to_owned()
+    }
+
+    fn paste(ed: &mut PptxEditor, at: usize, end: Option<usize>, text: &str) {
+        let mut args = json!({
+            "slideIndex": 0, "elementId": id(ed), "offset": at, "text": text,
+        });
+        if let Some(e) = end {
+            args["endOffset"] = json!(e);
+        }
+        ed.dispatch_command("pasteText", &args).expect("paste");
+    }
+
+    fn paragraphs(xml: &str) -> Vec<&str> {
+        xml.split("<a:p>")
+            .skip(1)
+            .map(|rest| &rest[..rest.find("</a:p>").expect("p end")])
+            .collect()
+    }
+
+    #[test]
+    fn paste_counts_a_field_as_one_code_point_and_keeps_its_element() {
+        // Catches: a paste measuring an a:fld by its cached text ("12" is two characters, the caret counts one), so text pasted after a slide-number field landed one character off, or the field was cut or duplicated.
+        let slide = String::from_utf8(SLIDE.to_vec()).unwrap().replace(
+            "<a:r><a:rPr lang=\"en-US\" b=\"1\"/><a:t>Hello </a:t></a:r><a:r><a:rPr lang=\"fr-FR\" i=\"1\" kern=\"1200\"/><a:t>world</a:t></a:r>",
+            "<a:r><a:rPr lang=\"en-US\"/><a:t>Page </a:t></a:r><a:fld id=\"{B0F4B4A1-0000-4000-8000-000000000001}\" type=\"slidenum\"><a:rPr lang=\"en-US\"/><a:t>12</a:t></a:fld><a:r><a:rPr lang=\"en-US\"/><a:t> end</a:t></a:r>",
+        );
+        assert!(slide.contains("<a:fld"), "fixture edit did not apply");
+        let bytes = package_with_slide(slide.as_bytes());
+        let mut ed = PptxEditor::open(&bytes).expect("open");
+        // "Page " is 0..5, the field is the one code point 5..6, " end" follows.
+        paste(&mut ed, 6, None, "X\nY");
+        let xml = slide_xml(&ed, &bytes);
+        assert_eq!(xml.matches("<a:fld").count(), 1, "{xml}");
+        let p = paragraphs(&xml);
+        assert_eq!(p.len(), 3, "{xml}");
+        assert!(
+            p[0].contains("<a:t>Page </a:t>")
+                && p[0].contains("<a:fld")
+                && p[0].contains("<a:t>X</a:t>"),
+            "{}",
+            p[0]
+        );
+        assert!(
+            p[1].contains("<a:t>Y</a:t>")
+                && p[1].contains("<a:t> end</a:t>")
+                && !p[1].contains("<a:fld"),
+            "{}",
+            p[1]
+        );
+    }
+
+    #[test]
+    fn paste_in_the_middle_of_the_body_keeps_every_paragraph_its_own_properties() {
+        // Catches: a pasted paragraph (or the one after it) taking the pPr and rPr of the paragraph at the same position instead of the one it was split from, so "Tail" lost its indent and the split-off tail of the italic run turned bold.
+        let (mut ed, bytes) = open();
+        paste(&mut ed, 7, None, "X\nY");
+        let xml = slide_xml(&ed, &bytes);
+        let p = paragraphs(&xml);
+        assert_eq!(p.len(), 3, "{xml}");
+        assert!(
+            p[0].contains("<a:t>Hello </a:t>") && p[0].contains("<a:t>wX</a:t>"),
+            "{}",
+            p[0]
+        );
+        assert!(
+            p[0].contains("b=\"1\"") && p[0].contains("fr-FR"),
+            "{}",
+            p[0]
+        );
+        assert!(!p[0].contains("marL"), "{}", p[0]);
+        assert!(p[1].contains("<a:t>Yorld</a:t>"), "{}", p[1]);
+        assert!(
+            p[1].contains("fr-FR") && p[1].contains("i=\"1\"") && p[1].contains("kern=\"1200\""),
+            "{}",
+            p[1]
+        );
+        assert!(
+            !p[1].contains("b=\"1\"") && !p[1].contains("marL"),
+            "{}",
+            p[1]
+        );
+        assert!(
+            p[2].contains("<a:t>Tail</a:t>")
+                && p[2].contains("marL=\"285750\"")
+                && p[2].contains("cap=\"small\""),
+            "{}",
+            p[2]
+        );
+    }
+
+    #[test]
+    fn paste_at_the_end_adds_paragraphs_that_copy_the_last_paragraph() {
+        // Catches: paragraphs added by a paste at the end of the body losing the paragraph's pPr, run properties or endParaRPr.
+        let (mut ed, bytes) = open();
+        paste(&mut ed, 16, None, "!\nNext\n\nLast");
+        let xml = slide_xml(&ed, &bytes);
+        let p = paragraphs(&xml);
+        assert_eq!(p.len(), 5, "{xml}");
+        assert!(p[1].contains("<a:t>Tail!</a:t>"), "{}", p[1]);
+        for (i, text) in [(2, "Next"), (4, "Last")] {
+            assert!(p[i].contains(&format!("<a:t>{text}</a:t>")), "{}", p[i]);
+            assert!(
+                p[i].contains("marL=\"285750\"")
+                    && p[i].contains("cap=\"small\"")
+                    && p[i].contains("de-DE"),
+                "{}",
+                p[i]
+            );
+        }
+        assert!(
+            p[3].contains("marL=\"285750\"") && !p[3].contains("<a:t>"),
+            "{}",
+            p[3]
+        );
+    }
+
+    #[test]
+    fn control_characters_follow_powerpoints_table() {
+        // Catches: a vertical tab pasted as a literal control character (invalid XML) or as a paragraph, a form feed or NUL kept, tabs dropped, or CR/CRLF not folded into paragraph breaks.
+        let got = paste_lines("a\u{0}b\u{7}\u{C}c\u{B}d\r\ne\rf\tg\u{FFFE}\u{85}").expect("lines");
+        assert_eq!(got.lines, ["abc\u{B}d", "e", "f\tg"]);
+        assert_eq!(got.removed, 5);
+        assert_eq!(got.char_count(), 5 + 1 + 3 + 2);
+
+        let (mut ed, bytes) = open();
+        paste(&mut ed, 3, None, "p\u{B}q\tr");
+        let xml = slide_xml(&ed, &bytes);
+        let p = paragraphs(&xml);
+        assert_eq!(
+            p.len(),
+            2,
+            "a vertical tab is a line break, not a paragraph: {xml}"
+        );
+        assert!(p[0].contains("<a:t>Help</a:t>"), "{}", p[0]);
+        assert!(
+            p[0].contains("<a:br><a:rPr b=\"1\" lang=\"en-US\"/></a:br>"),
+            "{}",
+            p[0]
+        );
+        assert!(p[0].contains("<a:t>q\tr"), "{}", p[0]);
+        let reopened =
+            PptxHost::open(&save_pptx(&ed.session.host, &bytes).expect("save")).expect("reopen");
+        assert_eq!(
+            reopened.slides[0].elements[0].text.as_deref(),
+            Some("Help\nq\trlo world\nTail")
+        );
+    }
+
+    #[test]
+    fn a_paste_is_one_undo_step_and_undo_restores_the_slide_exactly() {
+        // Catches: a multi-paragraph paste (or its selection replacement) being several history steps, or undo leaving a changed slide part.
+        let (mut ed, bytes) = open();
+        let original = slide_xml(&ed, &bytes);
+        paste(&mut ed, 3, Some(14), "one\ntwo\nthree");
+        assert_eq!(ed.session.history.done().len(), 1);
+        assert_ne!(slide_xml(&ed, &bytes), original);
+        ed.dispatch_command("edit.undo", &Value::Null)
+            .expect("undo");
+        assert_eq!(slide_xml(&ed, &bytes), original);
+        ed.dispatch_command("edit.redo", &Value::Null)
+            .expect("redo");
+        assert!(slide_xml(&ed, &bytes).contains("<a:t>three"));
+    }
+
+    #[test]
+    fn typing_after_a_paste_keeps_the_pasted_paragraphs_templates() {
+        // Catches: the next typed character (a flat-text setShapeText) dropping the paste's record of which paragraph and run each segment came from, so the pasted paragraph and "Tail" fall back to the paragraph at their position.
+        let (mut ed, bytes) = open();
+        paste(&mut ed, 7, None, "X\nY");
+        let shape = id(&ed);
+        ed.session
+            .run(
+                "type",
+                nitro_xml_opc::edit::ChangeKind::Other,
+                vec![],
+                |h: &mut PptxHost| {
+                    h.set_shape_text(0, Some(&shape), None, "Hello wXa\nYorld\nTail")
+                        .map_err(|message| nitro_xml_opc::edit::EditError::Other { message })
+                },
+            )
+            .expect("type");
+        let xml = slide_xml(&ed, &bytes);
+        let p = paragraphs(&xml);
+        assert_eq!(p.len(), 3, "{xml}");
+        assert!(
+            p[1].contains("<a:t>Yorld</a:t>") && p[1].contains("fr-FR") && !p[1].contains("marL"),
+            "{}",
+            p[1]
+        );
+        assert!(
+            p[2].contains("marL=\"285750\"") && p[2].contains("cap=\"small\""),
+            "{}",
+            p[2]
+        );
+    }
+
+    #[test]
+    fn replacing_a_selection_across_paragraphs_merges_them_and_keeps_the_first_pprs() {
+        // Catches: a replaced selection spanning two paragraphs leaving the paragraph break, taking the second paragraph's pPr, or losing the run formatting of the surviving tail.
+        let (mut ed, bytes) = open();
+        paste(&mut ed, 14, Some(6), "Z"); // reversed range: the same selection
+        let xml = slide_xml(&ed, &bytes);
+        let p = paragraphs(&xml);
+        assert_eq!(p.len(), 1, "{xml}");
+        assert!(
+            p[0].contains("<a:t>Hello Z</a:t>") && p[0].contains("b=\"1\""),
+            "{}",
+            p[0]
+        );
+        assert!(
+            p[0].contains("<a:t>il</a:t>") && p[0].contains("cap=\"small\""),
+            "{}",
+            p[0]
+        );
+        assert!(
+            !p[0].contains("marL") && !p[0].contains("world"),
+            "{}",
+            p[0]
+        );
+    }
+
+    #[test]
+    fn paste_into_a_table_cell_writes_one_paragraph_per_line() {
+        // Catches: a pasted line break landing inside one a:t of a table cell (a raw newline in the text run) instead of a new paragraph.
+        let (mut ed, bytes) = open();
+        ed.dispatch_command("insert.table", &Value::Null)
+            .expect("table");
+        let table = ed.session.host.slides[0]
+            .elements
+            .last()
+            .expect("table")
+            .id
+            .clone();
+        let cell = |at: usize, end: Option<usize>, text: &str| {
+            json!({
+                "slideIndex": 0, "elementId": table, "row": 0, "col": 1, "offset": at, "endOffset": end, "text": text,
+            })
+        };
+        ed.dispatch_command("pasteText", &cell(0, None, "a\nb\u{B}c"))
+            .expect("paste");
+        ed.dispatch_command("pasteText", &cell(0, Some(1), "Q"))
+            .expect("replace");
+        let reopened =
+            PptxHost::open(&save_pptx(&ed.session.host, &bytes).expect("save")).expect("reopen");
+        let cell = reopened.slides[0]
+            .elements
+            .last()
+            .and_then(|e| e.table.as_ref())
+            .expect("table")
+            .rows[0]
+            .cells[1]
+            .text
+            .clone();
+        assert_eq!(cell, "Q\nb\nc");
+    }
+
+    #[test]
+    fn every_bad_paste_is_refused_with_a_code_and_changes_nothing() {
+        // Catches: a malformed paste being clamped or defaulted (offset past the end pasted at the end, a missing target using the selection) or leaving a half-applied edit and an undo step.
+        let (mut ed, bytes) = open();
+        ed.dispatch_command("insert.table", &Value::Null)
+            .expect("table");
+        let table = ed.session.host.slides[0]
+            .elements
+            .last()
+            .expect("table")
+            .id
+            .clone();
+        let before = ed.session.history.done().len();
+        let xml_before = slide_xml(&ed, &bytes);
+        let shape = id(&ed);
+        let big = "x".repeat(PASTE_MAX_BYTES + 1);
+        let ok = json!({ "slideIndex": 0, "elementId": shape, "offset": 1, "text": "x" });
+        let with = |k: &str, v: Value| {
+            let mut a = ok.clone();
+            a[k] = v;
+            a
+        };
+        let without = |k: &str| {
+            let mut a = ok.clone();
+            a.as_object_mut().unwrap().remove(k);
+            a
+        };
+        let cases: Vec<(&str, Value, &str)> = vec![
+            ("no text", without("text"), "paste_bad_argument"),
+            (
+                "text not a string",
+                with("text", json!(5)),
+                "paste_bad_argument",
+            ),
+            ("empty", with("text", json!("")), "paste_bad_argument"),
+            (
+                "only controls",
+                with("text", json!("\u{0}\u{1b}")),
+                "paste_bad_argument",
+            ),
+            ("too big", with("text", json!(big)), "paste_bad_argument"),
+            ("no element", without("elementId"), "paste_bad_argument"),
+            ("no slide", without("slideIndex"), "paste_bad_argument"),
+            ("no offset", without("offset"), "paste_bad_argument"),
+            (
+                "negative offset",
+                with("offset", json!(-1)),
+                "paste_bad_argument",
+            ),
+            (
+                "fractional offset",
+                with("offset", json!(1.5)),
+                "paste_bad_argument",
+            ),
+            (
+                "string end",
+                with("endOffset", json!("2")),
+                "paste_bad_argument",
+            ),
+            (
+                "row without col",
+                with("row", json!(0)),
+                "paste_bad_argument",
+            ),
+            (
+                "offset past end",
+                with("offset", json!(17)),
+                "paste_bad_range",
+            ),
+            (
+                "end past end",
+                with("endOffset", json!(17)),
+                "paste_bad_range",
+            ),
+            (
+                "unknown element",
+                with("elementId", json!("nope")),
+                "paste_bad_target",
+            ),
+            (
+                "unknown slide",
+                with("slideIndex", json!(7)),
+                "paste_bad_target",
+            ),
+            (
+                "cell of a text shape",
+                {
+                    let mut a = ok.clone();
+                    a["row"] = json!(0);
+                    a["col"] = json!(0);
+                    a
+                },
+                "paste_bad_target",
+            ),
+            (
+                "table without a cell",
+                with("elementId", json!(table)),
+                "paste_bad_target",
+            ),
+            (
+                "cell out of range",
+                json!({ "slideIndex": 0, "elementId": table, "row": 0, "col": 9, "offset": 0, "text": "x" }),
+                "paste_bad_range",
+            ),
+            (
+                "cell offset past end",
+                json!({ "slideIndex": 0, "elementId": table, "row": 0, "col": 0, "offset": 3, "text": "x" }),
+                "paste_bad_range",
+            ),
+        ];
+        for (what, args, code) in cases {
+            let err = ed.dispatch_command("pasteText", &args).expect_err(what);
+            assert_eq!(err.kind(), code, "{what}: {err}");
+            assert_eq!(
+                ed.session.history.done().len(),
+                before,
+                "{what} left a history step"
+            );
+            assert_eq!(
+                slide_xml(&ed, &bytes),
+                xml_before,
+                "{what} changed the slide"
+            );
+        }
     }
 }

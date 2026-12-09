@@ -1,0 +1,18 @@
+{
+  "id": "xlsx-style-whole-column",
+  "format": "xlsx",
+  "fixture": "gen-xlsx-cells-1k",
+  "description": "Bold whole columns B:C (column style plus the stored cells)",
+  "ops": [
+    {
+      "op": "applyStyle",
+      "sheet": 0,
+      "range": "B:C",
+      "patch": {
+        "font": {
+          "bold": true
+        }
+      }
+    }
+  ]
+}

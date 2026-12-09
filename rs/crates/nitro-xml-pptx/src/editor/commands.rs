@@ -8,7 +8,9 @@ use nitro_xml_opc::edit::{
 };
 use serde_json::{json, Value};
 
+use crate::edit::color;
 use crate::edit::host::{GeometryPatch, PptxHost};
+use crate::edit::layouts::layout_pick;
 use crate::editor::align::{self, AlignOp};
 
 /// Authored solid fill for `home.shape-fill`. Distinct from the font-color red.
@@ -16,6 +18,136 @@ const SHAPE_FILL: &str = "5B2C6F";
 
 /// Paint default when a run has no `a:rPr/@sz`: 18 pt, which is 24 CSS px.
 const DEFAULT_SHAPE_FONT_PT: f64 = 18.0;
+
+/// Longest font name Office accepts (a Windows face name, `LF_FACESIZE` 32 including the terminator).
+pub const MAX_TYPEFACE_CHARS: usize = 31;
+/// PowerPoint's font size range, in points (`a:rPr/@sz` is 100..=400000 hundredths).
+pub const MIN_FONT_PT: f64 = 1.0;
+pub const MAX_FONT_PT: f64 = 4000.0;
+
+/// The typeface `home.font-name` was asked for. `Ok(None)`: no `typeface` argument (the argument-less
+/// form the embedded toolbar and host commands still send). Never trimmed into a different name, never defaulted.
+fn typeface_arg(args: &Value) -> Result<Option<String>, EditError> {
+    let Some(v) = args.get("typeface") else {
+        return Ok(None);
+    };
+    let name = v.as_str().ok_or_else(|| EditError::Other {
+        message: "home.font-name: typeface must be a string".into(),
+    })?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(EditError::Other {
+            message: "home.font-name: typeface is empty".into(),
+        });
+    }
+    if name.chars().count() > MAX_TYPEFACE_CHARS {
+        return Err(EditError::Other {
+            message: format!(
+                "home.font-name: typeface is longer than {MAX_TYPEFACE_CHARS} characters"
+            ),
+        });
+    }
+    if name.chars().any(char::is_control) {
+        return Err(EditError::Other {
+            message: "home.font-name: typeface has control characters".into(),
+        });
+    }
+    Ok(Some(name.to_owned()))
+}
+
+/// The size in points `home.font-size` was asked for, as the editor's CSS px. `Ok(None)`: no `size` argument.
+fn size_arg_px(args: &Value) -> Result<Option<f64>, EditError> {
+    let Some(v) = args.get("size") else {
+        return Ok(None);
+    };
+    let pt = v
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| EditError::Other {
+            message: "home.font-size: size must be a finite number of points".into(),
+        })?;
+    if !(MIN_FONT_PT..=MAX_FONT_PT).contains(&pt) {
+        return Err(EditError::Other {
+            message: format!(
+                "home.font-size: size must be between {MIN_FONT_PT} and {MAX_FONT_PT} points"
+            ),
+        });
+    }
+    // `a:rPr/@sz` stores hundredths of a point: a finer size would not survive a save.
+    if ((pt * 100.0).round() - pt * 100.0).abs() > 1e-6 {
+        return Err(EditError::Other {
+            message: "home.font-size: size has more than two decimals".into(),
+        });
+    }
+    Ok(Some(pt * (96.0 / 72.0)))
+}
+
+/// The font name and size (points) every selected shape's text agrees on, for the ribbon's font boxes.
+/// `None` for a box when a shape has no text, a run carries no authored value (the inherited one is not read
+/// here), or the shapes differ.
+pub fn shape_font_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+) -> (Option<String>, Option<f64>) {
+    let Ok(s) = session.host.slide(slide) else {
+        return (None, None);
+    };
+    let mut faces: Vec<Option<String>> = Vec::new();
+    let mut sizes: Vec<Option<f64>> = Vec::new();
+    for id in ids {
+        let Some(el) = s.elements.iter().find(|e| e.id == *id) else {
+            return (None, None);
+        };
+        let style = el.text_style.as_ref();
+        // A shape-wide edit (the style differs from the opened one) is written onto every run, so it is the value
+        // shown; otherwise each run speaks for itself.
+        let orig = el.orig_text_style.as_ref();
+        let edited_face = style
+            .filter(|t| orig.is_some_and(|o| o.typeface != t.typeface))
+            .and_then(|t| t.typeface.clone());
+        let edited_size = style
+            .filter(|t| orig.is_some_and(|o| o.font_size != t.font_size))
+            .and_then(|t| t.font_size);
+        let runs: Vec<_> = el
+            .text_segments
+            .iter()
+            .filter(|seg| !seg.is_line_break)
+            .collect();
+        if runs.is_empty() {
+            return (None, None);
+        }
+        for seg in runs {
+            faces.push(
+                edited_face
+                    .clone()
+                    .or_else(|| seg.typeface.clone())
+                    .or_else(|| style.and_then(|t| t.typeface.clone())),
+            );
+            sizes.push(
+                edited_size
+                    .or(seg.font_size)
+                    .or_else(|| style.and_then(|t| t.font_size)),
+            );
+        }
+    }
+    let face = faces
+        .first()
+        .cloned()
+        .flatten()
+        .filter(|f| faces.iter().all(|x| x.as_deref() == Some(f.as_str())));
+    let pt = sizes
+        .first()
+        .copied()
+        .flatten()
+        .filter(|p| {
+            sizes
+                .iter()
+                .all(|x| x.is_some_and(|v| (v - p).abs() < 1e-6))
+        })
+        .map(|px| (px * 72.0 / 96.0 * 100.0).round() / 100.0);
+    (face, pt)
+}
 
 /// Office Grow Font / Shrink Font sizes, in points. Same list Word and Excel use.
 const SHAPE_FONT_SIZES_PT: &[f64] = &[
@@ -176,6 +308,7 @@ impl PptxCommandSurface {
         register_shape_commands(&mut registry);
         crate::edit::register_notes_command(&mut registry);
         register_text_commands(&mut registry);
+        crate::edit::register_paste_commands(&mut registry);
         crate::edit::register_painter_commands(&mut registry);
         register_editor_commands(&mut registry);
         register_table_commands(&mut registry);
@@ -236,11 +369,11 @@ impl PptxCommandSurface {
                 message: "file.save must go through PptxEditor::save".into(),
             }),
             "edit.undo" => {
-                session.undo();
+                session.undo()?;
                 Ok(())
             }
             "edit.redo" => {
-                session.redo();
+                session.redo()?;
                 Ok(())
             }
             "home.select-all" => {
@@ -432,9 +565,20 @@ impl PptxCommandSurface {
                     "elementId": element_id,
                 });
                 if id == "home.font-size" {
-                    patch["fontSize"] = json!(32.0);
+                    // A chosen size (the ribbon's size box); the argument-less form is the embedded
+                    // toolbar's button, which has no box to type in.
+                    patch["fontSize"] = json!(size_arg_px(args)?.unwrap_or(32.0));
                 } else {
-                    patch["color"] = json!("C00000");
+                    // A chosen colour (the ribbon's picker); the argument-less form is the embedded toolbar's
+                    // button, which has no picker, and keeps its fixed red.
+                    patch["color"] = match color::parse(id, args, color::FONT_COLOR)? {
+                        None => json!("C00000"),
+                        Some(color::ColorArgs {
+                            paint: Some(color::Paint::Color(c)),
+                            ..
+                        }) => json!(c),
+                        Some(_) => return Err(no_color(id)),
+                    };
                 }
                 self.run_shape_op("setShapeTextStyle", &patch, session)
             }
@@ -526,10 +670,10 @@ impl PptxCommandSurface {
                             .or_else(|| e.text_segments.iter().find_map(|seg| seg.typeface.clone()))
                     })
                     .unwrap_or_default();
-                let next = if current == "Georgia" {
-                    "Calibri"
-                } else {
-                    "Georgia"
+                let next = match typeface_arg(args)? {
+                    Some(name) => name,
+                    None if current == "Georgia" => "Calibri".to_owned(),
+                    None => "Georgia".to_owned(),
                 };
                 let patch = json!({
                     "slideIndex": slide,
@@ -543,6 +687,20 @@ impl PptxCommandSurface {
                     message: "home.shape-fill needs a selected shape".into(),
                 })?;
                 let slide = selection.slide_index;
+                if let Some(chosen) = color::parse(id, args, color::SHAPE_FILL)? {
+                    let (mode, color) = match chosen.paint {
+                        Some(color::Paint::None) => ("none", "transparent".to_owned()),
+                        Some(color::Paint::Color(c)) => ("solid", c),
+                        None => return Err(no_color(id)),
+                    };
+                    let patch = json!({
+                        "slideIndex": slide,
+                        "elementId": element_id,
+                        "fillMode": mode,
+                        "fillColor": color,
+                    });
+                    return self.run_shape_op("setShapeFill", &patch, session);
+                }
                 let already = session
                     .host
                     .slide(slide)
@@ -568,6 +726,21 @@ impl PptxCommandSurface {
                     message: "home.shape-outline needs a selected shape".into(),
                 })?;
                 let slide = selection.slide_index;
+                if let Some(chosen) = color::parse(id, args, color::SHAPE_OUTLINE)? {
+                    let mut patch = json!({ "slideIndex": slide, "elementId": element_id });
+                    match chosen.paint {
+                        Some(color::Paint::None) => patch["strokeColor"] = json!(color::NO_LINE),
+                        Some(color::Paint::Color(c)) => patch["strokeColor"] = json!(c),
+                        None => {}
+                    }
+                    if let Some(px) = chosen.weight_px {
+                        patch["strokeWidth"] = json!(px);
+                    }
+                    if let Some(dash) = chosen.dash {
+                        patch["strokeDash"] = json!(dash);
+                    }
+                    return self.run_shape_op("setShapeLine", &patch, session);
+                }
                 let already = session
                     .host
                     .slide(slide)
@@ -576,7 +749,7 @@ impl PptxCommandSurface {
                     .is_some_and(|e| {
                         same_hex(e.stroke_color.as_deref(), SHAPE_OUTLINE)
                             && e.stroke_width == Some(SHAPE_OUTLINE_PX)
-                            && e.stroke_dash.is_none()
+                            && e.stroke_dash.as_deref().is_none_or(|d| d == "solid")
                     });
                 if already {
                     return Ok(());
@@ -586,7 +759,7 @@ impl PptxCommandSurface {
                     "elementId": element_id,
                     "strokeColor": SHAPE_OUTLINE,
                     "strokeWidth": SHAPE_OUTLINE_PX,
-                    "strokeDash": Value::Null,
+                    "strokeDash": "solid",
                 });
                 self.run_shape_op("setShapeLine", &patch, session)
             }
@@ -595,6 +768,17 @@ impl PptxCommandSurface {
                     message: "home.shape-dash needs a selected shape".into(),
                 })?;
                 let slide = selection.slide_index;
+                if let Some(chosen) = color::parse(id, args, color::SHAPE_DASH)? {
+                    let dash = chosen.dash.ok_or_else(|| EditError::Other {
+                        message: format!("{id}: dash is required"),
+                    })?;
+                    let patch = json!({
+                        "slideIndex": slide,
+                        "elementId": element_id,
+                        "strokeDash": dash,
+                    });
+                    return self.run_shape_op("setShapeLine", &patch, session);
+                }
                 let already = session
                     .host
                     .slide(slide)
@@ -610,7 +794,7 @@ impl PptxCommandSurface {
                     "elementId": element_id,
                     "strokeColor": SHAPE_OUTLINE,
                     "strokeWidth": SHAPE_OUTLINE_PX,
-                    "strokeDash": if already { Value::Null } else { json!("dash") },
+                    "strokeDash": if already { json!("solid") } else { json!("dash") },
                 });
                 self.run_shape_op("setShapeLine", &patch, session)
             }
@@ -919,14 +1103,23 @@ impl PptxCommandSurface {
             }
             "insert.slide" => {
                 let at = selection.slide_index.saturating_add(1);
+                // `{"layout": <index or name>}` picks the layout; with no argument the new slide takes the layout of
+                // the current slide, as PowerPoint's New Slide does. A bad pick is refused before anything changes.
+                let layout = match layout_pick(id, args)? {
+                    Some(pick) => Some(session.host.resolve_layout(&pick)?),
+                    None => session.host.next_slide_layout(selection.slide_index),
+                };
                 session.run(
                     "insert.slide",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| -> Result<(), EditError> {
-                        host.add_slide(Some(at))
-                            .map(|_| ())
-                            .map_err(|e| EditError::Other { message: e })
+                        match layout {
+                            Some(layout) => host.add_slide_with_layout(Some(at), layout),
+                            None => host.add_slide(Some(at)),
+                        }
+                        .map(|_| ())
+                        .map_err(|e| EditError::Other { message: e })
                     },
                 )?;
                 let last = (session.host.slides.len() as u32).saturating_sub(1);
@@ -1072,6 +1265,12 @@ impl PptxCommandSurface {
                 registry.run(id, host.as_any(), args).map(|_| ())
             })
             .map(|_| ())
+    }
+}
+
+fn no_color(id: &str) -> EditError {
+    EditError::Other {
+        message: format!("{id}: no colour was given"),
     }
 }
 
@@ -1235,6 +1434,10 @@ fn kind_for_op(id: &str) -> ChangeKind {
 
 /// Fill slideIndex / elementId from selection when the API caller omitted them.
 fn merge_selection_args(id: &str, args: &Value, selection: &SelectionState) -> Value {
+    // Paste names its target itself: a missing one is refused, not filled from the selection.
+    if id == "pasteText" {
+        return args.clone();
+    }
     let mut map = match args {
         Value::Object(m) => m.clone(),
         _ => serde_json::Map::new(),
@@ -1405,6 +1608,7 @@ mod tests {
             dirty_parts: Default::default(),
             notes_dirty: Default::default(),
             structure_dirty: false,
+            catalog: Default::default(),
         };
         EditSession::new(host, EditHistory::new())
     }
@@ -1454,7 +1658,7 @@ mod tests {
             .map(|e| e.x)
             .collect();
         assert_eq!(xs, vec![10.0, 10.0]);
-        session.undo();
+        session.undo().expect("undo");
         let xs: Vec<f64> = session.host.slides[0]
             .elements
             .iter()

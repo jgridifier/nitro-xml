@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import type { Component } from "svelte";
-import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroContent, NitroContentOptions, NitroRange, NitroRangeOptions, NitroRevisions, NitroPosition, NitroPositionInput, NitroHighlight, NitroHighlightClickDetail, NitroHighlightsResult, NitroComment, NitroComments, NitroCommentReply, NitroAddCommentOptions, NitroCommentChangeDetail } from "nitro-xml/loader";
+import type { NitroTheme, NitroSpellchecker, NitroSlideShowDetail, NitroEditEvent, NitroSelection, NitroContent, NitroContentOptions, NitroRange, NitroRangeOptions, NitroDefinedName, NitroGoTo, NitroGoToSpecial, NitroRevisions, NitroPosition, NitroPositionInput, NitroHighlight, NitroHighlightClickDetail, NitroHighlightsResult, NitroComment, NitroComments, NitroCommentReply, NitroAddCommentOptions, NitroCommentChangeDetail, NitroCommandDef, NitroContextItemDef, NitroPaneDef, NitroCommandId, NitroCommandResult, NitroCommandState, NitroSelectionChangeDetail, NitroCommandExecutedDetail, NitroPaneDetail } from "nitro-xml/loader";
 
 export type NitroViewerMode = "embedded" | "full" | "view";
 export type NitroViewerError = Error & { code?: string; limit?: number; actual?: number; part?: string };
@@ -24,7 +24,25 @@ export type NitroViewerProps = {
   gridlines?: "show" | "hide";
   /** Excel sheets: `"hide"` paints no row/column headings, `"show"` forces them on; unset follows each sheet's View setting. View-only (never saved); toggles live. */
   headings?: "show" | "hide";
+  /** Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`; a change to a closure alone re-registers nothing. Registration errors reach `onError`. */
+  commands?: NitroCommandDef[];
+  /** Extension API: right-click rows, shown while `when(ctx)` holds. */
+  contextItems?: NitroContextItemDef[];
+  /** Extension API: side panes with the Comments pane chrome. */
+  panes?: NitroPaneDef[];
+  /** Id of the extension pane to show; `null` closes it. */
+  activePane?: string | null;
+  /** Built-in commands to remove from the ribbon (they still run through `executeCommand`). */
+  hideCommands?: NitroCommandId[];
+  /** Built-in commands to disable in the ribbon, shortcuts and `executeCommand`. */
+  disableCommands?: NitroCommandId[];
   mode?: NitroViewerMode;
+  /** The selection settled on something new (`nitro-selectionchange`); coarse. Call `getSelection()` for the full snapshot. */
+  onSelectionChange?: (detail: NitroSelectionChangeDetail) => void;
+  /** A built-in or custom command finished (`nitro-commandexecuted`): `{ id, format, custom, ok }`. */
+  onCommandExecuted?: (detail: NitroCommandExecutedDetail) => void;
+  /** An extension pane opened or closed, including by its close button (`nitro-pane`). */
+  onPaneChange?: (detail: NitroPaneDetail) => void;
   onReady?: (el: HTMLElement) => void;
   /** Load progress (`nitro-progress`), at most once per animation frame. */
   onProgress?: (detail: { phase: "download" | "init" | "parse" | "fonts" | "layout"; loaded: number; total: number }) => void;
@@ -61,6 +79,14 @@ export type NitroViewerHandle = {
   getContent: (opts?: NitroContentOptions) => Promise<NitroContent>;
   /** xlsx only: values, formulas and number formats of a range; rejects `bad_range`, `unsupported` on docx/pptx. */
   getRange: (address: string, opts?: NitroRangeOptions) => Promise<NitroRange>;
+  /** xlsx only: the visible defined names the Name Box and Go To list. Rejects `no_document`. */
+  getNames: () => Promise<NitroDefinedName[]>;
+  /** xlsx only: go to a name, A1 reference, range or `Sheet!ref`. Rejects `reference_invalid`, `bad_argument`, `no_document`. */
+  goTo: (target: string) => Promise<NitroGoTo>;
+  /** xlsx only: the references Go To lists above the names (last four, most recent first, session only). Rejects `no_document`. */
+  recentGoTo: () => Promise<string[]>;
+  /** xlsx only: Go To Special; resolves to the selected ranges as A1 strings. Rejects `no_cells`, `too_many_areas`, `bad_argument`, `no_document`. */
+  goToSpecial: (spec: NitroGoToSpecial) => Promise<string[]>;
   /** docx only: comment threads in document order. Rejects `no_document`, or `unsupported_format` on xlsx/pptx. */
   getComments: () => Promise<NitroComments>;
   /** docx only, editable: add a comment on `range` or the selection. Rejects `read_only`, `bad_argument`, `comment_bad_range`, `no_document`. */
@@ -89,6 +115,14 @@ export type NitroViewerHandle = {
   ) => Promise<void>;
   /** True when the document has unsaved edits; false before load or in read-only mode. */
   isDirty: () => boolean;
+  /** Run a built-in or registered command. Built-ins take no `args`. Rejects `unknown_command`, `readonly`, `disabled`, `bad_argument`, `no_document`. */
+  executeCommand: (id: NitroCommandId | (string & {}), args?: unknown) => Promise<NitroCommandResult>;
+  /** `{ id, available, enabled, pressed, value }` from the live ribbon. */
+  queryCommandState: (id: NitroCommandId | (string & {})) => Promise<NitroCommandState>;
+  /** Open a registered extension pane. Rejects `unknown_pane`. */
+  openPane: (id: string) => Promise<void>;
+  /** Close the open extension pane. */
+  closePane: (id?: string) => Promise<void>;
   /** pptx only; rejects with `code: "unsupported_format"` on other formats. */
   startSlideShow: (opts?: { from?: number }) => Promise<void>;
   /** pptx only; rejects with `code: "unsupported_format"` on other formats. */

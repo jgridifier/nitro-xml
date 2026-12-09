@@ -51,21 +51,26 @@ const mmin = (r, key) => r?.metrics?.[key]?.min ?? null;
 const mmax = (r, key) => r?.metrics?.[key]?.max ?? null;
 const heapKey = r => r?.metrics?.peak_heap_used_bytes ? 'peak_heap_used_bytes' : 'JSHeapUsedSize';
 
-// One head-to-head per fixture (cold, 1x CPU). Never mixes hosts.
-function compare(fid, metric) {
-  const w = pick(fid, 'wasm', 'cold', 1);
-  const tsAny = pick(fid, 'ts', 'cold', 1);
-  if (!w) return { fid, status: 'unmeasured', ts: tsAny, wasm: null };
-  const ts = pick(fid, 'ts', 'cold', 1, r => sameConditions(r, w));
-  if (!ts) return { fid, status: tsAny ? 'cross-host' : 'unmeasured', ts: tsAny, wasm: w };
+// One head-to-head per fixture at a single CPU throttle (default cold, 1x).
+// Never mixes hosts, Chrome builds, fixture bytes, or throttle levels.
+function compare(fid, metric, cpu = 1) {
+  const w = pick(fid, 'wasm', 'cold', cpu);
+  const tsAny = pick(fid, 'ts', 'cold', cpu);
+  if (!w) return { fid, cpu, status: 'unmeasured', ts: tsAny, wasm: null };
+  const sameBytes = r => !r.fixture_sha256 || !w.fixture_sha256 || r.fixture_sha256 === w.fixture_sha256;
+  const ts = pick(fid, 'ts', 'cold', cpu, r => sameConditions(r, w) && sameBytes(r));
+  if (!ts) {
+    const mismatch = tsAny && w && tsAny.fixture_sha256 && w.fixture_sha256 && tsAny.fixture_sha256 !== w.fixture_sha256;
+    return { fid, cpu, status: mismatch ? 'mismatch' : (tsAny ? 'cross-host' : 'unmeasured'), ts: tsAny, wasm: w };
+  }
   const key = metric ?? 'first_paint_ms';
   const k = key === 'heap' ? heapKey(ts) : key;
   const [tm, wm] = [mv(ts, k), mv(w, k)];
-  if (tm == null || wm == null || tm <= 0) return { fid, status: 'unmeasured', ts, wasm: w };
+  if (tm == null || wm == null || tm <= 0) return { fid, cpu, status: 'unmeasured', ts, wasm: w };
   const ratio = wm / tm;
   const lo = mmin(w, k) / mmax(ts, k), hi = mmax(w, k) / mmin(ts, k);
   const status = ratio > 1 ? 'loss' : (Number.isFinite(hi) && hi < 1 ? 'win' : 'tie');
-  return { fid, status, ts, wasm: w, ratio, lo, hi, tsVal: tm, wasmVal: wm };
+  return { fid, cpu, status, ts, wasm: w, ratio, lo, hi, tsVal: tm, wasmVal: wm, metricKey: k };
 }
 const ORDER = { loss: 0, tie: 1, win: 2, 'cross-host': 3, unmeasured: 4 };
 const byLossFirst = (a, b) => (ORDER[a.status] - ORDER[b.status]) || ((b.ratio ?? 0) - (a.ratio ?? 0)) || a.fid.localeCompare(b.fid);
@@ -83,6 +88,19 @@ const h = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').repl
 const NA = '<span class="na">not yet measured</span>';
 const fmtMs = v => v == null ? NA : `${v >= 100 ? Math.round(v).toLocaleString('en-US') : v.toFixed(1)} ms`;
 const fmtMiB = v => v == null ? NA : `${(v / 1_048_576).toFixed(1)} MiB`;
+// Show the recorded n always. A 95% CI is shown only when the row recorded one (n>=10); never invent or pad it.
+function fmtMeasured(row, key, fmtFn) {
+  const v = mv(row, key);
+  if (row == null || v == null) return NA;
+  const n = row.n;
+  const ci = (n >= 10 && Array.isArray(row.metrics?.[key]?.median_ci95)) ? row.metrics[key].median_ci95 : null;
+  const bits = [];
+  if (n != null) bits.push(`n=${n}`);
+  if (ci) bits.push(`95% CI ${fmtFn(ci[0])}–${fmtFn(ci[1])}`);
+  const note = bits.length ? ` <span class="muted">(${bits.join(', ')})</span>` : '';
+  return `${fmtFn(v)}${note}`;
+}
+const cpuLabel = cpu => `${cpu}× CPU`;
 const runLink = r => {
   if (!r) return '';
   const id = String(r.ci_job ?? '').replace(/[^0-9]/g, '');
@@ -94,32 +112,54 @@ const verdictCell = c => {
     case 'tie': return `<td class="tie"><span aria-hidden="true">●</span> ratio ${c.ratio.toFixed(2)}, min–max range spans 1.0 (not a win)</td>`;
     case 'win': return `<td class="win"><span aria-hidden="true">▲</span> ratio ${c.ratio.toFixed(2)}, range ${c.lo.toFixed(2)}–${c.hi.toFixed(2)}</td>`;
     case 'cross-host': return '<td class="xhost">not comparable: TS and WASM measured on different hosts</td>';
+    case 'mismatch': return '<td class="xhost">not comparable: TS and WASM used different fixture bytes</td>';
     default: return '<td class="na">not yet measured</td>';
   }
 };
 
-// Sections of results: one table per format, losses first.
-function resultsTable(fmt, metric) {
-  const fixtures = allFixtures.filter(f => fmtOf(f) === fmt);
-  const cmp = fixtures.map(fid => compare(fid, metric)).filter(c => c.ts || c.wasm);
+// Sections of results: one table per format and CPU throttle, losses first.
+// A table at 1× never contains 4× numbers, and vice versa; L at 4× is always emitted as "not yet measured".
+function resultsTable(fmt, metric, cpu = 1) {
+  const mem = metric === 'heap';
+  const fixtures = new Set(allFixtures.filter(f => fmtOf(f) === fmt));
+  if (cpu === 4) fixtures.add(canonical(fmt, 'L'));
+  const cmp = [...fixtures].map(fid => compare(fid, metric, cpu)).filter(c => cpu === 4 || c.ts || c.wasm);
   if (!cmp.length) return '<p class="na-block">No data yet for this format.</p>';
   cmp.sort(byLossFirst);
-  const mem = metric === 'heap';
-  const f = mem ? fmtMiB : fmtMs;
-  const key = c => mem ? heapKey(c.ts) : 'first_paint_ms';
-  const body = cmp.map(c => `<tr>
-  <td data-label="Fixture">${h(c.fid)}</td>
-  <td data-label="TS" class="r num">${f(mv(c.ts, mem ? heapKey(c.ts) : 'first_paint_ms'))}</td>
-  <td data-label="WASM" class="r num">${f(mv(c.wasm, mem ? heapKey(c.wasm) : 'first_paint_ms'))}</td>
+  const body = cmp.map(c => {
+    const tsKey = mem ? heapKey(c.ts) : 'first_paint_ms';
+    const wasmKey = mem ? heapKey(c.wasm) : 'first_paint_ms';
+    const isL = (c.fid.split('-').pop() === 'L');
+    const label = `${h(c.fid)} <span class="muted">${h(cpuLabel(cpu))}</span>`;
+    if (cpu === 4 && isL && c.status === 'unmeasured') {
+      return `<tr>
+  <td data-label="Fixture">${label}</td>
+  <td data-label="TS" class="r num">${NA}</td>
+  <td data-label="WASM" class="r num">${NA}</td>
+  <td class="na">not yet measured</td>
+  <td data-label="Run"></td>
+</tr>`;
+    }
+    return `<tr>
+  <td data-label="Fixture">${label}</td>
+  <td data-label="TS" class="r num">${fmtMeasured(c.ts, tsKey, mem ? fmtMiB : fmtMs)}</td>
+  <td data-label="WASM" class="r num">${fmtMeasured(c.wasm, wasmKey, mem ? fmtMiB : fmtMs)}</td>
   ${verdictCell(c)}
   <td data-label="Run">${runLink(c.wasm ?? c.ts)}</td>
-</tr>`).join('\n');
+</tr>`;
+  }).join('\n');
   return `<div class="scroll"><table class="stack">
-<caption>${h(FORMAT_LABEL[fmt])} — ${mem ? 'JS heap after cold parse' : 'first paint, cold load'}, 1× CPU; median of n runs per row; sorted losses first</caption>
+<caption>${h(FORMAT_LABEL[fmt])} — ${mem ? 'JS heap after cold parse' : 'first paint, cold load'}, ${h(cpuLabel(cpu))}; median of the recorded n per row; sorted losses first. This table only contains ${h(cpuLabel(cpu))} measurements.</caption>
 <thead><tr><th>Fixture</th><th>TS</th><th>WASM</th><th>WASM vs TS</th><th>Source</th></tr></thead>
 <tbody>
 ${body}
 </tbody></table></div>`;
+}
+function resultsBlock(fmt, metric) {
+  return `${resultsTable(fmt, metric, 1)}
+<h4>${h(FORMAT_LABEL[fmt])} — ${h(cpuLabel(4))}</h4>
+<p class="muted">These rows are not compared with the 1× CPU table above. L at 4× CPU has not been recorded.</p>
+${resultsTable(fmt, metric, 4)}`;
 }
 
 // --- Headline: format × tier grid + chart (canonical S/M/L/XL fixtures only) ---
@@ -135,7 +175,8 @@ function headlineGrid() {
     else if (c.status === 'win') body = `<strong class="win">▲ lower time</strong><span>ratio ${c.ratio.toFixed(2)}</span>`;
     else if (c.status === 'cross-host') body = '<strong class="xhost">not comparable</strong><span>different hosts</span>';
     else body = '<strong class="na">not yet measured</strong><span>no WASM run</span>';
-    return `<li class="cell ${c.status}"><b>${h(FORMAT_LABEL[c.fmt])} · ${c.tier}</b>${body}</li>`;
+    const cpu = c.tier === 'L' ? `<span class="muted">1× CPU</span>` : '';
+    return `<li class="cell ${c.status}"><b>${h(FORMAT_LABEL[c.fmt])} · ${c.tier}</b>${cpu}${body}</li>`;
   }).join('\n');
   return `<ul class="grid">\n${cells}\n</ul>`;
 }
@@ -163,6 +204,16 @@ ${bars}
 <line x1="${x(1)}" x2="${x(1)}" y1="${padT}" y2="${H - 22}" class="one"/>
 <text x="${x(1)}" y="${H - 6}" text-anchor="middle" class="lbl">1.0 = parity</text>
 </svg>`;
+}
+
+// L at 4× CPU is a separate, uncompared block. Never placed on the 1× chart.
+function l4xSection() {
+  const cells = FORMATS.map(fmt => `<li class="cell unmeasured"><b>${h(FORMAT_LABEL[fmt])} · L</b><span class="muted">4× CPU</span><strong class="na">not yet measured</strong><span>no 4× CPU run</span></li>`).join('\n');
+  return `<h3>L at 4× CPU</h3>
+<p>These cells are not compared with the 1× CPU results above, and they are not on the chart.</p>
+<ul class="grid">
+${cells}
+</ul>`;
 }
 
 // --- Timeouts / failures (kept, from failure-provenance) ---
@@ -215,6 +266,7 @@ const nextClaim = hasWasm
 const css = `
 /* Shared theme: ../assets/site.css (tokens, header, footer, .page typography). Only report-specific rules live here. */
 .page .na{color:var(--mut);font-style:italic}
+.page .muted{color:var(--mut);font-weight:400}
 .page .na-block{color:var(--mut);font-style:italic;padding:1rem 0}
 .page .na-badge{display:inline-block;background:var(--sunken);border:1px solid var(--line);color:var(--fg);padding:4px 12px;border-radius:999px;font-weight:600}
 .page .chart-placeholder{border:2px dashed var(--line);border-radius:var(--r);padding:1.2rem;margin:1rem 0;text-align:center;color:var(--mut)}
@@ -291,17 +343,18 @@ const page = `<!doctype html>
 </div>
 
 <h2>Headline: WASM vs TypeScript by format and tier</h2>
-<p>First paint, cold load, 1× CPU, canonical S/M/L/XL fixtures. Losses and no-clear-win cells come first.</p>
+<p>First paint, cold load, 1× CPU, canonical S/M/L/XL fixtures. L rows are labelled 1× CPU. Losses and no-clear-win cells come first. This chart only contains 1× CPU measurements.</p>
 ${headlineGrid()}
 ${headlineChart()}
+${l4xSection()}
 
 <h2>All results</h2>
-<p>Every fixture in the history, losses first within each format. <em>Not yet measured</em> is never replaced by an estimate.</p>
-${FORMATS.map(fmt => `<h3>${h(FORMAT_LABEL[fmt])} &mdash; speed</h3>\n${resultsTable(fmt)}`).join('\n')}
+<p>Every fixture in the history, losses first within each format. <em>Not yet measured</em> is never replaced by an estimate. 1× CPU and 4× CPU are in separate tables and are not compared with each other.</p>
+${FORMATS.map(fmt => `<h3>${h(FORMAT_LABEL[fmt])} &mdash; speed</h3>\n${resultsBlock(fmt)}`).join('\n')}
 
 <h3>Memory</h3>
-<p>JS heap after a cold parse. It excludes WASM linear memory, so on its own it flatters WASM; a like-for-like peak-RSS comparison is produced by the <code>perf-beats-ts</code> job, not by this history.</p>
-${FORMATS.map(fmt => `<h4>${h(FORMAT_LABEL[fmt])}</h4>\n${resultsTable(fmt, 'heap')}`).join('\n')}
+<p>JS heap after a cold parse. It excludes WASM linear memory, so on its own it flatters WASM; a like-for-like peak-RSS comparison is produced by the <code>perf-beats-ts</code> job, not by this history. 1× CPU and 4× CPU stay in separate tables.</p>
+${FORMATS.map(fmt => `<h4>${h(FORMAT_LABEL[fmt])}</h4>\n${resultsBlock(fmt, 'heap')}`).join('\n')}
 
 <h3>Bundle size</h3>
 ${bundleSection()}
@@ -320,9 +373,9 @@ ${failuresSection()}
   <dt>Fixtures</dt>
   <dd>Canonical tiers S/M/L/XL per format from <code>perf/fixtures.json</code>, plus the generated and real-world corpus in <code>perf/history.jsonl</code>.</dd>
   <dt>Runs (n)</dt>
-  <dd>Median of the n recorded in each row (cold ${latestRow?.n ?? 'n'} on the latest row). The min–max range shown is the envelope of the recorded runs, not a bootstrap confidence interval; the bootstrap interval is produced by the <code>perf-beats-ts</code> job and linked from the CI run.</dd>
+  <dd>Each cell shows the median of the n recorded on that row (never padded). A 95% bootstrap CI of the median is shown only when the row recorded one, which is when n≥10. L is measured at 1× CPU only (cold and warm, same host, same fixture bytes, TS and WASM).</dd>
   <dt>Timing</dt>
-  <dd><code>first_paint_ms</code>: navigation start to first painted frame; cold = no cache, 1× CPU.</dd>
+  <dd><code>first_paint_ms</code>: navigation start to first painted frame; cold = no cache. Comparisons are only made between rows at the same CPU throttle. L at 4× CPU is <em>not yet measured</em>.</dd>
   <dt>Source</dt>
   <dd><code>perf/history.jsonl</code> and <code>perf/baselines/failure-provenance.json</code>; generated by <code>scripts/ci/gen-benchmarks.mjs</code> via <code>scripts/ci/pages.sh</code> on every Pages build. Reproduce with <code>node perf/run.mjs</code> (see <a href="https://github.com/jgridifier/nitro-xml/blob/main/perf/README.md">perf/README</a>).</dd>
 </dl>

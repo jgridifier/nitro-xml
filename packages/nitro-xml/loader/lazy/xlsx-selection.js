@@ -2,7 +2,9 @@
 // Fast main-thread xlsx selection overlay, header selection, edge auto-scroll,
 // size tip, and multi-range controller (#612). Lazy chunk: off eager brotli budget.
 import { EventKind as EK } from "../events.js";
+import { copyText } from "./clipboard-copy.js";
 import { applyChromePatch } from "./chrome-patch.js";
+import { announceSelection } from "./sr-xlsx.js";
 
 const MAX_ROW = 1_048_575;
 const MAX_COL = 16_383;
@@ -15,6 +17,7 @@ const FORMAT_CMDS = new Set([
   "home.percent", "home.format-percent", "home.comma", "home.accounting",
   "home.format-general", "home.format-number", "home.format-currency",
   "home.format-scientific", "home.format-date", "home.format-time",
+  "home.decimal-increase", "home.decimal-decrease",
 ]);
 const STRUCT_CMDS = new Set([
   "cells.insert-rows", "cells.delete-rows", "cells.insert-columns", "cells.delete-columns",
@@ -52,6 +55,35 @@ function colIndex(label) {
   let n = 0;
   for (const ch of label.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
   return n - 1;
+}
+
+/**
+ * Fold the headers drawn now into the cache of line rects (`start`/`size` name the rect's offset and extent). Lines
+ * scrolled out of view keep their rects, but the cache must never disagree with what is drawn: a hidden, shown or
+ * resized line moves every line after it, and a hidden one has no header, so a stale rect still covering the
+ * pointer would win the hit test over the line drawn there (#1187). Any drawn rect that moved, or a cached line
+ * inside the drawn span that is no longer drawn, drops the cache first.
+ */
+function syncAxisMap(cache, drawn, start, size) {
+  let first = Infinity;
+  let last = -1;
+  let moved = false;
+  for (const [index, rect] of drawn) {
+    first = Math.min(first, index);
+    last = Math.max(last, index);
+    const had = cache.get(index);
+    if (had && (had[start] !== rect[start] || had[size] !== rect[size])) moved = true;
+  }
+  if (!moved) {
+    for (const index of cache.keys()) {
+      if (index > first && index < last && !drawn.has(index)) {
+        moved = true;
+        break;
+      }
+    }
+  }
+  if (moved) cache.clear();
+  for (const [index, rect] of drawn) cache.set(index, rect);
 }
 
 export function formatAddr(row, col) {
@@ -196,6 +228,7 @@ export function attach(el) {
     toastTimer: 0,
     lastDoc: null,
     syncSeq: 0,
+    spoken: "A1|0,0", // selection key last handed to the screen-reader announcer
     keysChained: 0, // editor keys put on the selection-sync chain so far
     syncPending: Promise.resolve(),
     localGen: 0, // bumped by every local selection change (press, key, explicit select); an engine answer that predates it is stale
@@ -372,24 +405,28 @@ export function attach(el) {
       state.rowMap.clear();
     }
     if (hdrCol) {
+      const drawn = new Map();
       for (const hd of hdrCol.children) {
         const idx = parseInt(hd.dataset.index, 10);
         if (!Number.isFinite(idx)) continue;
         if (hd.classList.contains("xg-hd-fz")) bandCol = Math.min(bandCol, idx);
         const left = parseFloat(hd.style.left);
         const width = parseFloat(hd.style.width);
-        if (Number.isFinite(left) && Number.isFinite(width)) state.colMap.set(idx, { left, width });
+        if (Number.isFinite(left) && Number.isFinite(width)) drawn.set(idx, { left, width });
       }
+      syncAxisMap(state.colMap, drawn, "left", "width");
     }
     if (hdrRow) {
+      const drawn = new Map();
       for (const hd of hdrRow.children) {
         const idx = parseInt(hd.dataset.index, 10);
         if (!Number.isFinite(idx)) continue;
         if (hd.classList.contains("xg-hd-fz")) bandRow = Math.min(bandRow, idx);
         const top = parseFloat(hd.style.top);
         const height = parseFloat(hd.style.height);
-        if (Number.isFinite(top) && Number.isFinite(height)) state.rowMap.set(idx, { top, height });
+        if (Number.isFinite(top) && Number.isFinite(height)) drawn.set(idx, { top, height });
       }
+      syncAxisMap(state.rowMap, drawn, "top", "height");
     }
 
     if (state.frozenW > 0 && Number.isFinite(bandCol)) state.bandCol = bandCol;
@@ -469,14 +506,32 @@ export function attach(el) {
     state.anchors = parsed.map((r) => ({ row: r.r0, col: r.c0 }));
   }
 
+  /** Speak the selection when it moved: the cell for one cell (a merge counts as one), the range for more. */
+  function speakSelection() {
+    const key = selectionText() + "|" + state.active.row + "," + state.active.col;
+    if (state.spoken === key) return;
+    state.spoken = key;
+    const { row, col } = state.active;
+    const only = state.ranges.length === 1 ? rangeRef(state.ranges[0]) : "";
+    const m = mergeAt(row, col);
+    const single = only === formatAddr(row, col) || only === rangeRef(m);
+    announceSelection(el, formatAddr(row, col), single ? null : state.ranges.map(rangeRef).join(", "));
+  }
+
   function updateNameBox() {
+    speakSelection();
     const nb = el._ch && el._ch.querySelector(".xfb-name");
-    if (!nb) return;
+    // While the Name Box is being typed into it is the person's text, not the selection's address.
+    if (!nb || sr.activeElement === nb) return;
     const txt = selectionText();
-    if (nb.textContent !== txt) {
-      nb.textContent = txt;
-      nb.setAttribute("aria-label", "Name Box " + txt);
-    }
+    // Rust renders the defined name the selection exactly is (data-name, for the range in data-addr); any other
+    // selection shows its address. data-sel is the address the stats read, whatever the box displays.
+    const shown = nb.dataset.name && nb.dataset.addr === txt ? nb.dataset.name : txt;
+    if (nb.value === shown && nb.dataset.sel === txt) return;
+    nb.value = shown;
+    nb.dataset.sel = txt;
+    // A value write is not a DOM mutation: tell the status-bar stats the selection moved.
+    nb.dispatchEvent(new Event("nx-name-box", { bubbles: true, composed: true }));
   }
 
   function updateHeaderClasses() {
@@ -1022,6 +1077,16 @@ export function attach(el) {
   }
 
   async function clearRanges(ranges) {
+    try {
+      await clearRangesNow(ranges);
+    } catch (e) {
+      // Delete over a PivotTable: nothing changed; say why in Excel's words.
+      if (!(e && e.code === "pivot_cell_read_only")) throw e;
+      await (await import("./xlsx-pivot.js")).showPivotRefusal(el, e);
+    }
+  }
+
+  async function clearRangesNow(ranges) {
     const doc = el.document;
     if (!doc || el._readonly !== false || typeof doc.applyEdit !== "function") return;
     await state.syncPending;
@@ -1158,7 +1223,7 @@ export function attach(el) {
         ? parts.map((p) => p.split("\n")).reduce((acc, rows) => acc.map((line, i) => line + "\t" + (rows[i] ?? "")))
             .join("\n")
         : parts.join("\n");
-      navigator.clipboard && navigator.clipboard.writeText && navigator.clipboard.writeText(text);
+      void copyText(el, text); // copy only (a multi-range cut is refused above), so nothing is lost when it fails
       el.dispatchEvent(new CustomEvent("nitro-copy", { detail: text, bubbles: true }));
       updateNameBox();
       schedulePaint();
@@ -1173,7 +1238,16 @@ export function attach(el) {
         showToast("That command cannot be used on multiple selections.");
         return { ui: null };
       }
-      if (FORMAT_CMDS.has(arg)) {
+      // Borders apply to every range in ONE command (one undo step): the ranges ride on the id after "@".
+      if (/^home\.borders?(?!-color)(-|$)/.test(arg)) {
+        const res = await origShell("cmd", arg + "@" + state.ranges.map(rangeRef).join(","));
+        if (el.document) el.document._nxPainted = 0;
+        origElTick();
+        updateNameBox();
+        schedulePaint();
+        return res;
+      }
+      if (FORMAT_CMDS.has(arg) || arg.startsWith("format.number:")) {
         let lastRes = { ui: null };
         for (const rg of state.ranges) {
           await origShell("select", rangeRef(rg));
@@ -1205,7 +1279,7 @@ export function attach(el) {
   };
 
   // Observe `.dom` replacements (scroll, zoom, edit, sheet switch) to keep overlay glued
-  const mo = new MutationObserver(() => {
+  const onFrame = () => {
     readGridMetrics();
     if (state.awaitFrame && !state.dragging && !suppressViewer) {
       state.awaitFrame = false;
@@ -1213,8 +1287,11 @@ export function attach(el) {
       if (state.ranges.length === 1) setLive(false);
     }
     paintOverlayNow();
-  });
+  };
+  const mo = new MutationObserver(onFrame);
   mo.observe(el._r, { childList: true });
+  // A frame that repaints only the overlay keeps the grid nodes, so `.dom` sees no change: it says so itself.
+  el._r.addEventListener("nx-frame", onFrame);
 
   // Observe `.chrome` patches so Name Box keeps normalized header/multi-range refs
   // Keys the viewer handles itself (Ctrl+Home, Ctrl+arrows, a commit that moves on, ...) change the engine's selection
@@ -1333,6 +1410,27 @@ export function attach(el) {
       return rg ? formatAddr(rg.r0, rg.c0) : null;
     },
     sync: () => syncSelectionToWorker(),
+    /** The Name Box shows the selection's address again (after an entry was taken or refused). */
+    nameBox: updateNameBox,
+    toast: showToast,
+    /** A Name Box / Go To / host `goTo` moved the engine's selection (and maybe the sheet and scroll): follow it. */
+    afterGoto: async (res) => {
+      state.localGen++;
+      state.colMap.clear();
+      state.rowMap.clear();
+      if (res && res.ui && res.ui.selection) adoptSingleOrMultiRef(res.ui.selection);
+      // Go To Special names the active cell (the first match), which is not the last range's corner.
+      const first = res && res.active ? parseSingleRange(res.active) : null;
+      if (first) {
+        state.active = { row: first.r0, col: first.c0 };
+        state.anchor = { ...state.active };
+      }
+      state.awaitFrame = true;
+      schedulePaint();
+      if (el.document) el.document._nxPainted = 0;
+      origElTick();
+      updateNameBox();
+    },
     /**
      * Selects the single cell under a client point in the overlay and the engine, and resolves once the engine has it.
      * A double-click edit uses this instead of trusting the earlier press to have synced (a press that found the editor

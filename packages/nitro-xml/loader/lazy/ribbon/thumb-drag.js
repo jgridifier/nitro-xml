@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Drag-to-reorder for the pptx slide pane. Pointer-driven (not HTML5 drag and drop) so it behaves the same in
 // Chromium and WebKit; touch keeps scrolling the pane. The dragged thumbnail lifts (scale 1.02, elevated) and
-// follows the pointer while its neighbours slide apart to open the drop gap. Everything per frame is a transform,
+// follows the pointer while its neighbours slide apart to open the drop gap. The lifted picture is a copy in a
+// fixed layer outside the frame, so neither the pane's nor the frame's overflow clips it at the rail's edge; the
+// real thumbnail keeps its slot, hidden. Everything per frame is a transform,
 // so a move costs no layout: slot rectangles are measured once, when the drag starts. Dropping settles the lifted
 // thumbnail into its slot before the edit is applied; Esc (or a cancelled pointer) settles it back. The rail
 // edges auto-scroll. Alt+Up / Alt+Down (Alt+Left / Alt+Right in the sorter grid) moves the focused slide one step
@@ -67,11 +69,40 @@ export function attachThumbDrag(pl, { enabled, move }) {
     for (const b of items()) {
       b.style.transform = "";
       b.style.willChange = "";
-      b.classList.remove("ghost");
+      b.classList.remove("lifted");
     }
+    if (d && d.gh) d.gh.remove();
     delete pl.dataset.lift;
     delete pl.dataset.settle;
   };
+
+  /** Copy the dragged thumbnail into a fixed layer on the document (or shadow root) that holds the frame. */
+  function lift(g) {
+    const ox = pl.closest(".ox");
+    const gh = ox ? ox.cloneNode(false) : document.createElement("div");
+    gh.removeAttribute("id");
+    gh.classList.add("ox", "nx-ghost");
+    const r = g.b.getBoundingClientRect();
+    gh.style.cssText += `;position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;margin:0;overflow:visible;container-type:normal;pointer-events:none;z-index:2147483000;display:block`;
+    const pane = document.createElement("div");
+    pane.className = "pane";
+    const copy = g.b.cloneNode(true);
+    copy.removeAttribute("id");
+    copy.tabIndex = -1;
+    copy.setAttribute("aria-hidden", "true");
+    // Live thumbnails keep their picture in a shadow root, which a deep clone leaves behind.
+    const src = g.b.querySelectorAll(".th");
+    copy.querySelectorAll(".th").forEach((th, i) => {
+      const sr = src[i] && src[i].shadowRoot;
+      if (sr) th.attachShadow({ mode: "open" }).append(...[...sr.childNodes].map((n) => n.cloneNode(true)));
+    });
+    pane.append(copy);
+    gh.append(pane);
+    const root = pl.getRootNode();
+    (root.body || root).append(gh);
+    g.gh = gh;
+    g.copy = copy;
+  }
 
   function start() {
     const sc = pl.closest(".pane") || pl;
@@ -89,7 +120,8 @@ export function attachThumbDrag(pl, { enabled, move }) {
     d.on = true;
     pl.dataset.lift = "1";
     for (const b of l) b.style.willChange = "transform";
-    d.b.classList.add("ghost");
+    d.b.classList.add("lifted");
+    lift(d);
     try {
       pl.setPointerCapture(d.id);
     } catch {
@@ -126,10 +158,8 @@ export function attachThumbDrag(pl, { enabled, move }) {
     const down = d.cy - (d.view.bottom - EDGE);
     if (up > 0) sc.scrollTop -= Math.ceil((Math.min(up, EDGE) / EDGE) * 14);
     else if (down > 0) sc.scrollTop += Math.ceil((Math.min(down, EDGE) / EDGE) * 14);
-    const sx = sc.scrollLeft - d.sc0[0];
-    const sy = sc.scrollTop - d.sc0[1];
-    // The lifted thumbnail stays under the pointer, scrolled or not.
-    place(d.b, d.cx - d.x + sx, d.cy - d.y + sy, true);
+    // The lifted copy is fixed to the viewport, so it stays under the pointer whatever the pane does.
+    place(d.copy, d.cx - d.x, d.cy - d.y, true);
     const to = dropAt(d);
     if (to !== d.to) {
       d.to = to;
@@ -155,14 +185,14 @@ export function attachThumbDrag(pl, { enabled, move }) {
     g.over = true;
     cancelAnimationFrame(g.raf);
     document.removeEventListener("keydown", onKey, true);
-    const b = g.b;
     neighbours(to);
     pl.dataset.settle = "1";
+    g.gh.dataset.settle = "1";
     const a = g.rects[g.from];
     const z = g.rects[to];
-    // Slot rectangles are in content coordinates, so the pane having scrolled since does not matter.
-    place(b, z.x - a.x, z.y - a.y, false);
-    await settled(b, true);
+    // Slot rectangles are in content coordinates; the copy sits in the viewport, where the pane may have scrolled since.
+    place(g.copy, z.x - a.x - (g.sc.scrollLeft - g.sc0[0]), z.y - a.y - (g.sc.scrollTop - g.sc0[1]), false);
+    await settled(g.copy, true);
     try {
       tr("drag.finish", { from: g.from, to });
       if (to !== g.from) {

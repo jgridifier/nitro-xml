@@ -230,3 +230,39 @@ pub fn format_value(
 pub fn is_date_format(format: &str) -> bool {
     compile_format(format).is_date
 }
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    fn fit(n: f64, code: &str, width: f64) -> String {
+        let measure = |t: &str| t.chars().count() as f64;
+        format_value(
+            &CellValue::Number(n),
+            code,
+            &FormatOptions {
+                date1904: false,
+                width: Some(width),
+                measure: Some(&measure),
+            },
+        )
+        .text
+    }
+
+    #[test]
+    fn fixed_formats_hash_fill_when_too_wide() {
+        // Catches: fixed (non-General) codes shrinking to scientific instead of `####` (#1170).
+        let phone = "[<=9999999]###-####;(###) ###-####";
+        assert_eq!(fit(2_125_551_234.0, phone, 8.0), "########");
+        assert_eq!(fit(1e12, "0.00", 8.0), "########");
+        assert_eq!(fit(1234567.0, "$#,##0.00", 6.0), "######");
+        assert_eq!(fit(45000.0, "dddd, mmmm d, yyyy", 6.0), "######");
+    }
+
+    #[test]
+    fn general_still_shrinks() {
+        // Catches: the General shrink-to-fit being lost when fixed codes hash-fill.
+        assert_eq!(fit(2_125_551_234.0, "General", 8.0), "2.13E+09");
+        assert_eq!(fit(1.23456789, "General", 6.0), "1.2346");
+    }
+}

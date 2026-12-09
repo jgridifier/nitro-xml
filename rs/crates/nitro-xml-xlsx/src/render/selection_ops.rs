@@ -437,6 +437,8 @@ mod tests {
             drawings: Vec::new(),
             conditional_formats: Vec::new(),
             auto_filter: None,
+            pivot_tables: Vec::new(),
+            tables: Vec::new(),
             dimension: None,
         }
     }

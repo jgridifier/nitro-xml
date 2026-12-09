@@ -49,41 +49,79 @@ export const SHAPE_GALLERY = [
   { c: "insert.shape", pl: "chevron", i: "shapeChevron", l: "Chevron" },
   { c: "insert.shape", pl: "wedgeRectCallout", i: "shapeCallout", l: "Rectangular Callout" },
 ];
-const drawing = {
+/**
+ * A big split button's lower half (PowerPoint's Paste, New Slide): the label and its arrow open a menu, the icon above
+ * keeps the face command. The frame draws the two as one block (`split-main` over `split-arrow`).
+ */
+const splitBig = (id, l, items) => ({ i: "chevDown", l, tid: `${id}-options`, o: `${id}-options`, t: `${l} options`, m: items, cls: "split-arrow" });
+/** The names the font box lists (the same set the Format Cells font tab offers). */
+const FONT_NAMES = ["Calibri", "Arial", "Times New Roman", "Courier New", "Verdana", "Georgia", "Cambria", "Tahoma", "Segoe UI", "Consolas"];
+/** PowerPoint's size list, in points. */
+const FONT_SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96];
+/** An editable box with a list: the box types a value, the list picks one; both send `<command>=<value>`. */
+const fontBox = (c, i, l, t, box, lt, values) => it(c, i, l, t, { box, lt, m: values.map((v) => ({ c: `${c}=${v}`, i, l: String(v), t: `${t}: ${v}`, tx: 1 })) });
+/** PowerPoint's Arrange menu: z-order, group, then the Align entries; Duplicate and Delete stay here so the ribbon still reaches them. */
+const ARRANGE_MENU = [
+  it("home.bring-to-front", "front", "Bring to Front"),
+  it("home.send-to-back", "toBack", "Send to Back"),
+  it("home.bring-forward", "forward", "Bring Forward"),
+  it("home.send-backward", "back", "Send Backward"),
+  it("home.group", "group", "Group", "Group the selected shapes"),
+  it("home.ungroup", "ungroup", "Ungroup", "Ungroup the selected shapes"),
+  it("arrange.align-left", "alignLeft", "Align Left", "Align the selected shapes to the left edge"),
+  it("arrange.align-center", "alignCenter", "Align Center", "Align the selected shapes to their horizontal centre"),
+  it("arrange.align-right", "alignRight", "Align Right", "Align the selected shapes to the right edge"),
+  it("arrange.align-top", "alignTop", "Align Top", "Align the selected shapes to the top edge"),
+  it("arrange.align-middle", "alignMiddle", "Align Middle", "Align the selected shapes to their vertical middle"),
+  it("arrange.align-bottom", "alignBottom", "Align Bottom", "Align the selected shapes to the bottom edge"),
+  it("arrange.distribute-horizontal", "distributeH", "Distribute Horizontally", "Space the selected shapes evenly across"),
+  it("arrange.distribute-vertical", "distributeV", "Distribute Vertically", "Space the selected shapes evenly down"),
+  it("arrange.align-to-slide", "slide", "Align to Slide", "Align and distribute relative to the slide"),
+  it("arrange.align-to-selection", "alignSel", "Align Selected Objects", "Align and distribute relative to the selection"),
+  it("home.duplicate", "duplicate", "Duplicate", "Duplicate shape"),
+  it("home.delete", "trash", "Delete", "Delete shape"),
+];
+/**
+ * A colour split button (PowerPoint's Font Color, Shape Fill, Shape Outline): the face applies the last-used colour, the
+ * arrow opens the picker (color-menu.js). Both carry the command, so both follow its enabled state. `pick` names the
+ * picker; `sub` are the picker's Weight and Dashes entries, each `c=<value>`.
+ */
+const colorSplit = (c, i, l, pick, extra, sub) => [
+  it(c, i, l, l, { pick, sp: "main", ...extra }),
+  { c, i: "chevDown", l: `${l} options`, t: `${l} options`, pick, sp: "arrow", tid: `${c}-options`, ...(sub ? { m: sub } : {}) },
+];
+/** Shape Outline > Weight: PowerPoint's list, in points. */
+const OUTLINE_WEIGHTS = [
+  ["0.25", "\u00bc pt"],
+  ["0.5", "\u00bd pt"],
+  ["0.75", "\u00be pt"],
+  ["1", "1 pt"],
+  ["1.5", "1\u00bd pt"],
+  ["2.25", "2\u00bc pt"],
+  ["3", "3 pt"],
+  ["4.5", "4\u00bd pt"],
+  ["6", "6 pt"],
+].map(([v, l]) => it(`home.shape-outline=weight:${v}`, "outline", l, `Weight ${l}`, { grp: "weight" }));
+/** Shape Outline > Dashes: the preset dashes the renderer draws. `dash` keeps the old Dashed Outline test id. */
+const OUTLINE_DASHES = [
+  ["solid", "Solid"],
+  ["sysDot", "Dot"],
+  ["sysDash", "Short Dash"],
+  ["dash", "Dash"],
+  ["dashDot", "Dash Dot"],
+  ["lgDash", "Long Dash"],
+  ["lgDashDot", "Long Dash Dot"],
+  ["lgDashDotDot", "Long Dash Dot Dot"],
+].map(([v, l]) => it(`home.shape-dash=${v}`, "borderDash", l, `Dashes: ${l}`, { grp: "dash", dash: v, ...(v === "dash" ? { tid: "home.shape-dash" } : {}) }));
+const pptxDrawing = {
   g: "Drawing",
-  rows: [[
-    it("home.shape-fill", "fill", "Fill", "Shape fill"),
-    it("home.shape-outline", "outline", "Outline", "Shape outline"),
-    it("home.shape-dash", "borderDash", "Dashed outline", "Dashed shape outline"),
-  ]],
-};
-const arrange = {
-  g: "Arrange",
+  big: [
+    { ...menu("shape", "Shapes", SHAPE_GALLERY.map((x) => ({ ...x })), "Shapes"), tid: "shapes" },
+    { ...menu("arrange", "Arrange", ARRANGE_MENU, "Arrange"), tid: "arrange" },
+  ],
   rows: [
-    [
-      it("home.duplicate", "duplicate", "Duplicate", "Duplicate shape"),
-      it("home.delete", "trash", "Delete", "Delete shape"),
-      it("home.group", "group", "Group", "Group the selected shapes"),
-      it("home.ungroup", "ungroup", "Ungroup", "Ungroup the selected shapes"),
-    ],
-    [
-      it("home.bring-forward", "forward", "Bring Forward"),
-      it("home.send-backward", "back", "Send Backward"),
-      it("home.bring-to-front", "front", "Bring to Front"),
-      it("home.send-to-back", "toBack", "Send to Back"),
-      menu("alignLeft", "Align", [
-        it("arrange.align-left", "alignLeft", "Align Left", "Align the selected shapes to the left edge"),
-        it("arrange.align-center", "alignCenter", "Align Center", "Align the selected shapes to their horizontal centre"),
-        it("arrange.align-right", "alignRight", "Align Right", "Align the selected shapes to the right edge"),
-        it("arrange.align-top", "alignTop", "Align Top", "Align the selected shapes to the top edge"),
-        it("arrange.align-middle", "alignMiddle", "Align Middle", "Align the selected shapes to their vertical middle"),
-        it("arrange.align-bottom", "alignBottom", "Align Bottom", "Align the selected shapes to the bottom edge"),
-        it("arrange.distribute-horizontal", "distributeH", "Distribute Horizontally", "Space the selected shapes evenly across"),
-        it("arrange.distribute-vertical", "distributeV", "Distribute Vertically", "Space the selected shapes evenly down"),
-        it("arrange.align-to-slide", "slide", "Align to Slide", "Align and distribute relative to the slide"),
-        it("arrange.align-to-selection", "alignSel", "Align Selected Objects", "Align and distribute relative to the selection"),
-      ], "Align and distribute shapes"),
-    ],
+    colorSplit("home.shape-fill", "fill", "Shape Fill", "fill", { lbl: 1 }),
+    colorSplit("home.shape-outline", "outline", "Shape Outline", "outline", { lbl: 1 }, [...OUTLINE_WEIGHTS, ...OUTLINE_DASHES]),
   ],
 };
 const wordStyles = {
@@ -114,6 +152,19 @@ const editorClip = {
   ],
 };
 
+/** PowerPoint Clipboard: a big split Paste, then Cut, Copy and Format Painter as small labelled buttons. */
+const pptxClip = {
+  g: "Clipboard",
+  big: [
+    it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"),
+    splitBig("paste", "Paste", [it("home.paste", "paste", "Paste", "Paste (Ctrl+V)")]),
+  ],
+  rows: [
+    [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)", { lbl: 1 })],
+    [it("home.copy", "copy", "Copy", "Copy (Ctrl+C)", { lbl: 1 })],
+    [{ ...formatPainter, lbl: 1 }],
+  ],
+};
 
 // Word / PowerPoint Font: at most two rows (face/size, then emphasis).
 // Less-common effects go in a dropdown. Alignment is not a Font command.
@@ -185,14 +236,16 @@ const wordParagraph = {
     ],
   ],
 };
+// PowerPoint Font. The font name and size boxes send `home.font-name=<face>` / `home.font-size=<pt>` and show the
+// selection's own value (blank for no text or a mixed selection).
 const pptxFont = {
   g: "Font",
   rows: [
     [
-      it("home.font-name", "font", "Font", "Set the font name"),
-      it("home.font-size", "fontSize", "Font size", "Set the font size"),
-      it("home.grow-font", "grow", "Grow font", "Increase the font size"),
-      it("home.shrink-font", "shrink", "Shrink font", "Decrease the font size"),
+      fontBox("home.font-name", "font", "Font", "Set the font name", "font", "Font name list", FONT_NAMES),
+      fontBox("home.font-size", "fontSize", "Size", "Set the font size", "size", "Font size list", FONT_SIZES),
+      it("home.grow-font", "grow", "Increase Font Size", "Increase Font Size"),
+      it("home.shrink-font", "shrink", "Decrease Font Size", "Decrease Font Size"),
     ],
     [
       it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }),
@@ -201,12 +254,16 @@ const pptxFont = {
       it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }),
       it("home.subscript", "subscript", "Subscript"),
       it("home.superscript", "superscript", "Superscript"),
-      it("home.font-color", "color", "Font color", "Set the font color"),
-      menu("smallCaps", "Effects", [
-        it("home.small-caps", "smallCaps", "Small caps", "Small caps"),
-        it("home.caps", "caps", "All caps", "All caps"),
-        it("home.double-strike", "doubleStrike", "Double strikethrough", "Double strikethrough"),
-      ], "Font effects"),
+      ...colorSplit("home.font-color", "color", "Font Color", "font"),
+      // PowerPoint keeps these in the Font dialog; there is no "Effects" menu, so this one is named for what it holds.
+      {
+        ...menu("smallCaps", "More font options", [
+          it("home.small-caps", "smallCaps", "Small caps", "Small caps"),
+          it("home.caps", "caps", "All caps", "All caps"),
+          it("home.double-strike", "doubleStrike", "Double strikethrough", "Double strikethrough"),
+        ], "More font options"),
+        tid: "effects",
+      },
     ],
   ],
 };
@@ -216,36 +273,46 @@ const pptxParagraph = {
     [
       it("home.bullets", "bullet", "Bullets", "Bulleted list"),
       it("home.numbering", "numbering", "Numbering", "Numbered list"),
-      it("home.outdent", "outdent", "Decrease indent"),
-      it("home.indent", "indent", "Increase indent"),
+      it("home.outdent", "outdent", "Decrease List Level"),
+      it("home.indent", "indent", "Increase List Level"),
+      {
+        ...menu("spacing", "Line Spacing", [it("home.line-spacing", "spacing", "Line spacing", "Cycle line spacing")], "Line Spacing"),
+        tid: "spacing",
+      },
     ],
     [
       it("home.align-left", "left", "Align left"),
       it("home.align-center", "center", "Center"),
       it("home.align-right", "right", "Align right"),
       it("home.align-justify", "justify", "Justify"),
-      menu("spacing", "Spacing", [
-        it("home.line-spacing", "spacing", "Line spacing", "Cycle line spacing"),
-      ], "Paragraph spacing"),
     ],
   ],
 };
+/**
+ * New Slide is a split button: the face adds a slide with the current slide's layout, the arrow opens the layout gallery
+ * (layout-gallery.js) with Duplicate, Delete and Move under it. Layout opens the same gallery. `lay` marks both; the
+ * gallery draws its own menu, so Layout's `m` is empty (it is there for the chevron and `aria-haspopup`).
+ */
 const pptxSlides = {
   g: "Slides",
-  big: [it("insert.slide", "slide", "New Slide")],
-  rows: [
-    [
-      it("insert.duplicate-slide", "duplicate", "Duplicate Slide"),
-      it("home.layout", "layout", "Layout", "Change slide layout"),
-      it("home.delete-slide", "trash", "Delete Slide"),
-    ],
-    [
-      it("insert.move-slide-up", "chevUp", "Move Slide Up"),
-      it("insert.move-slide-down", "chevDown", "Move Slide Down"),
-    ],
+  big: [
+    it("insert.slide", "slide", "New Slide"),
+    {
+      ...splitBig("slide", "New Slide", [
+        it("insert.duplicate-slide", "duplicate", "Duplicate Slide"),
+        it("home.delete-slide", "trash", "Delete Slide"),
+        it("insert.move-slide-up", "chevUp", "Move Slide Up"),
+        it("insert.move-slide-down", "chevDown", "Move Slide Down"),
+      ]),
+      lay: "new",
+    },
   ],
+  rows: [[it("home.layout", "layout", "Layout", "Change slide layout", { lbl: 1, lay: "layout", m: [] })]],
 };
-
+const pptxEditing = {
+  g: "Editing",
+  big: [find.big[0], menu("select", "Select", [it("home.select-all", "select", "Select All", "Select All (Ctrl+A)")], "Select")],
+};
 
 /** Indexed `colorId`s Excel's gridline colour picker writes (`view.gridcolor:<id>`). */
 export const GRID_COLORS = [
@@ -340,6 +407,7 @@ export const NUMBER_FORMATS = [
   it("home.format-scientific", "numFmtSci", "Scientific", "Scientific (0.00E+00)"),
   it("home.format-date", "numFmtDate", "Date", "Short date"),
   it("home.format-time", "numFmtTime", "Time"),
+  it("format.cells", "numFmtNumber", "More Number Formats...", "Format Cells (Ctrl+1)"),
 ];
 
 /** Quick-access bar (title bar), editable workbooks only. */
@@ -357,7 +425,24 @@ export const CHART_TYPES = [
   it("insert.chart-pie", "chart", "Pie", "Pie chart of the selected range"),
 ];
 
+/** Office theme accents for the gallery swatches: black (Excel's "no accent" column), then accent 1 to 6. */
+const TABLE_ACCENTS = ["#262626", "#4472C4", "#ED7D31", "#A5A5A5", "#FFC000", "#5B9BD5", "#70AD47"];
+const tint = (hex, t) => "#" + [1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - t) + 255 * t).toString(16).padStart(2, "0")).join("");
+/** Home > Format as Table: the 60 built-in styles (Light 1-21, Medium 1-28, Dark 1-11) as swatch entries; the engine paints the real look. */
+export const TABLE_STYLES = [
+  ...[["Light", 21], ["Medium", 28], ["Dark", 11]].flatMap(([family, count]) =>
+    Array.from({ length: count }, (_, n) => {
+      const c = TABLE_ACCENTS[n % 7];
+      const solid = family !== "Light" || (n >= 7 && n < 14);
+      const sw = family === "Dark" ? [tint(c, 0), tint(c, 0.35), tint(c, 0.2)] : [solid ? c : "#FFFFFF", tint(c, 0.8), "#FFFFFF"];
+      return { c: `home.format-as-table=TableStyle${family}${n + 1}`, i: "table", tid: `home.format-as-table-${family.toLowerCase()}-${n + 1}`, l: `${family} ${n + 1}`, t: `Format as Table: ${family} ${n + 1}`, sw };
+    }),
+  ),
+  it("table.convert-to-range", "table", "Convert to Range", "Convert the table under the active cell back to a plain range, keeping its formatting"),
+];
+
 const XLSX_INSERT = [
+  { g: "Tables", big: [it("insert.table", "table", "Table", "Table (Ctrl+T): make the selected cells a table")] },
   { g: "Charts", big: [{ i: "chart", l: "Insert Chart", t: "Insert a chart from the selected range", m: CHART_TYPES }] },
 ];
 
@@ -424,6 +509,8 @@ export const BORDER_MENU = [
   it("home.border-outside", "borderOutside", "Outside Borders"),
   it("home.border-thick-outside", "borderThick", "Thick Outside Borders"),
   it("home.border-bottom-double", "borderDouble", "Bottom Double Border"),
+  it("home.border-thick-bottom", "borderThickBottom", "Thick Bottom Border"),
+  it("home.border-top-bottom", "borderTopBottom", "Top and Bottom Border"),
   ...[
     ["auto", "Automatic"],
     ["FF0000", "Red"],
@@ -432,10 +519,10 @@ export const BORDER_MENU = [
     ["00B050", "Green"],
     ["0070C0", "Blue"],
     ["7030A0", "Purple"],
-  ].map(([hex, name]) => it("home.border-color:" + hex, "borderAll", "Border colour: " + name)),
+  ].map(([hex, name]) => it("home.border-color:" + hex, "borderAll", "Line Color: " + name)),
 ];
 
-const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "chevDown", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, none, colour", m: BORDER_MENU }];
+const BORDERS = [it("home.borders", "borderAll", "Borders", "Borders: repeat the last border applied to the selection"), { i: "chevDown", l: "", o: "borders-menu", t: "Borders options: all, outside, thick outside, bottom, top, left, right, double, thick bottom, top and bottom, none, line color", m: BORDER_MENU }];
 
 const XLSX_HOME = [
   { g: "Clipboard", big: [it("home.cut", "cut", "Cut", "Cut (Ctrl+X)"), copy, it("home.paste", "paste", "Paste", "Paste (Ctrl+V)"), formatPainter] },
@@ -457,10 +544,16 @@ const XLSX_HOME = [
     g: "Number",
     rows: [
       [{ i: "numFmt", l: "Number format", t: "Number format", m: NUMBER_FORMATS, wide: 1, sm: 1 }],
-      [it("home.accounting", "accounting", "Accounting number format"), it("home.percent", "percent", "Percent style"), it("home.comma", "comma", "Comma style")],
+      [it("home.accounting", "accounting", "Accounting number format"), it("home.percent", "percent", "Percent style"), it("home.comma", "comma", "Comma style"), it("home.decimal-increase", "decimalIncrease", "Increase Decimal"), it("home.decimal-decrease", "decimalDecrease", "Decrease Decimal")],
     ],
   },
-  { g: "Styles", big: [{ i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_PRESETS }] },
+  {
+    g: "Styles",
+    big: [
+      { i: "condFormat", l: "Conditional Formatting", t: "Conditional Formatting: highlight, data bars, color scales and icon sets", m: CF_PRESETS },
+      { i: "table", l: "Format as Table", t: "Format as Table: pick a style for the selected cells", tid: "home.format-as-table", m: TABLE_STYLES },
+    ],
+  },
   {
     g: "Cells",
     big: [
@@ -508,6 +601,10 @@ const XLSX_DATA = [
       [it("data.filter-clear", "filterClear", "Clear", "Clear filter", { lbl: 1 })],
       [it("data.filter-reapply", "filterReapply", "Reapply", "Reapply filter", { lbl: 1 })],
     ],
+  },
+  {
+    g: "Data Tools",
+    big: [it("data.validation", "validation", "Data Validation", "Data Validation: restrict what can be typed")],
   },
 ];
 
@@ -602,7 +699,7 @@ export function tabsFor(format, unit, edit) {
         }
       : format === "pptx" && edit
         ? {
-            Home: [{ ...editorClip, big: [...editorClip.big, formatPainter] }, pptxSlides, pptxFont, pptxParagraph, drawing, arrange, find],
+            Home: [pptxClip, pptxSlides, pptxFont, pptxParagraph, pptxDrawing, pptxEditing],
             Insert: [
               {
                 g: "Slides",

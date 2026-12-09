@@ -21,6 +21,10 @@ Machine: cloud agent VM, Chromium headless (Playwright), cold page per scenario.
 
 `mode="embedded"` also kicks `lazy/preload.js` as soon as the attribute is set.
 Hosts can still call `preload()` earlier from route layout for maximum overlap.
+`preload()` rejects with `code: "wasm_preload_failed"` (the original error is on
+`cause`) when the module does not compile; the parked worker is still prewarmed,
+and the auto-preload from `mode="embedded"` ignores the rejection because open
+reports the same failure. Earlier versions resolved to `null` instead.
 
 ## Phase breakdown (mount → first paint)
 
@@ -94,7 +98,7 @@ RT. Drop (drain) those payloads on xlsx mut-frame only; docx/pptx unchanged.
 ## Module-seeded preload (no host instantiate)
 
 `preload()` compiles once, parks a worker seeded with that `WebAssembly.Module`,
-and **does not** call host `initCore()`. React embed opens via `WorkerDocument`
+and **does not** call host `initCore()` (a compile failure rejects with `wasm_preload_failed`). React embed opens via `WorkerDocument`
 only — a second host-side instance was wasted peak memory. Worker drops the
 transferred open buffer after `Handle.new`. Bench: `node measure-open-mem.mjs`
 (S/M/L). Same VM, Chromium headless, embed-path harness (no host `initCore`).

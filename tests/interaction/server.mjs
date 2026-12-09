@@ -6,7 +6,8 @@ import { createReadStream, statSync } from 'node:fs';
 import { join, extname, normalize, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
+// FRAME_COST_SITE_ROOT: serve another checkout's demo/loader/pkg (before/after runs of tests/interaction/frame-cost.mjs).
+const ROOT = process.env.FRAME_COST_SITE_ROOT || join(dirname(fileURLToPath(import.meta.url)), '../..');
 const MIME = {
 	'.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
 	'.wasm': 'application/wasm', '.json': 'application/json', '.svg': 'image/svg+xml',

@@ -32,6 +32,9 @@ pub fn icon_path(name: &str) -> Option<&'static str> {
         "borderNone" => Some("M3 3h.1M7 3h.1M11 3h.1M15 3h.1M17 3h.1M3 7h.1M17 7h.1M3 11h.1M17 11h.1M3 17h.1M7 17h.1M11 17h.1M15 17h.1M17 17h.1"),
         "borderAll" => Some("M3 3h14v14H3zM3 10h14M10 3v14"),
         "borderOutside" => Some("M3 3h14v14H3zM10 7h.1M10 10h.1M10 13h.1M7 10h.1M13 10h.1"),
+        "borderDouble" => Some("M3 3h.1M7 3h.1M11 3h.1M15 3h.1M17 3h.1M3 7h.1M17 7h.1M3 11h.1M17 11h.1M3 15h14M3 18h14"),
+        "borderThickBottom" => Some("M3 3h.1M7 3h.1M11 3h.1M15 3h.1M17 3h.1M3 7h.1M17 7h.1M3 11h.1M17 11h.1M3 16h14M3 17.5h14"),
+        "borderTopBottom" => Some("M3 3h14M3 17h14M3 7h.1M17 7h.1M3 11h.1M17 11h.1"),
         "borderThickBox" => Some("M3 3h14v14H3zM5 5h10v10H5z"),
         "alignTop" => Some("M3 3h14M7 6h6M7 9h6M10 9v6"),
         "alignMiddle" => Some("M3 10h14M7 5h6M7 15h6M10 2v4M10 14v4"),
@@ -125,7 +128,10 @@ pub fn command_icon(command: &str) -> Option<&'static str> {
         "home.border-none" => icon_path("borderNone"),
         "home.border-all" => icon_path("borderAll"),
         "home.border-outside" => icon_path("borderOutside"),
-        "home.border-thick-box" => icon_path("borderThickBox"),
+        "home.border-thick-box" | "home.border-thick-outside" => icon_path("borderThickBox"),
+        "home.border-bottom-double" => icon_path("borderDouble"),
+        "home.border-thick-bottom" => icon_path("borderThickBottom"),
+        "home.border-top-bottom" => icon_path("borderTopBottom"),
         "home.fill-color" => icon_path("fillColor"),
         "home.font-color" => icon_path("fontColor"),
         "home.font-settings" | "home.alignment-settings" | "home.number-settings" => {
@@ -202,6 +208,7 @@ pub fn command_icon(command: &str) -> Option<&'static str> {
         "data.filter" | "data.filter-cell-value" | "data.filter-clear" | "data.filter-reapply" => {
             icon_path("filter")
         }
+        "data.validation" => icon_path("validation"),
         "home.find" | "home.replace" | "home.go-to" => icon_path("find"),
         "home.go-to-special" => icon_path("goTo"),
         "home.select-comments" => icon_path("comment"),

@@ -13,7 +13,7 @@ return flushLayoutReadBatch(
 layoutCount: reqs.length,
 resolve: (id) => s._handle.resolve(id),
 takeLayoutReqs: () => reqs,
-setLayoutResults: (values) => s._handle.setLayoutResults(values),
+setLayoutResults: (values, gen) => s._handle.setLayoutResults(values, gen),
 },
 s._nodes,
 );
@@ -25,7 +25,7 @@ s._pendingLayoutReqs = null;
 return;
 }
 const taken = h.takeLayoutReqs();
-s._pendingLayoutReqs = packLayoutReqs(taken[0], taken[1], taken[2]);
+s._pendingLayoutReqs = packLayoutReqs(taken[0], taken[1], taken[2], taken[3]);
 }
 function ensureMeasureCtx(s) {
 if (typeof document === "undefined") {
@@ -46,7 +46,7 @@ get measureCount() {
 return h.measureCount;
 },
 resolve: (id) => h.resolve(id),
-setMeasureResults: (widths) => h.setMeasureResults(widths),
+setMeasureResults: (widths, gen) => h.setMeasureResults(widths, gen),
 takeMeasureReqs: () => h.takeMeasureReqs(),
 _ctx: ctx,
 };
@@ -70,7 +70,7 @@ const commands = this._handle.takeFrameCommands();
 const drawCtx = this._canvas && this._canvas.getContext
 ? this._canvas.getContext("2d")
 : null;
-const { ops, error } = applyCommandBuffer(commands, {
+const { ops, error, part } = applyCommandBuffer(commands, {
 canvas: drawCtx,
 root: this._root,
 resolve: (id) => this._handle.resolve(id),
@@ -78,6 +78,7 @@ images: this._images,
 nodes: this._nodes,
 append: this._handle.frameAppend,
 });
+if (part) this._root.dispatchEvent(new Event("nx-frame"));
 takeLayoutAfterApply(this);
 this._events.flushNow();
 return { measured, outlined, ops, layoutReads, error };

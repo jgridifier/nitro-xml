@@ -392,7 +392,7 @@ export function flushOutlineBatch(handle, ctx) {
     (i) => handle.resolve(t[0][i]),
     (i) => t[2][i],
   );
-  handle.setOutlineResults(packOutlineContours(contours));
+  handle.setOutlineResults(packOutlineContours(contours), t[3]);
   return n;
 }
 

@@ -5,10 +5,11 @@
  *
  * Catches: tracked deletions and insertions painting run together with no markup; the
  * All Markup / No Markup / Original views showing both texts; Accept / Reject not resolving
- * the change (or not being one undo step); Accept All leaving w:ins / w:del in the saved file.
+ * the change (or not being one undo step); Accept All leaving w:ins / w:del in the saved file;
+ * the Track Changes toggle not surviving save and reopen (w:trackRevisions in word/settings.xml).
  */
 import { createServer } from 'node:http';
-import { cpSync, createReadStream, mkdirSync, rmSync, statSync } from 'node:fs';
+import { cpSync, createReadStream, readFileSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { dirname, extname, join, normalize } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { zipEntries } from './lib.mjs';
@@ -335,6 +336,125 @@ try {
 	await page.waitForTimeout(500);
 	xml = await docXml();
 	check(!/<w:pPr><w:rPr><w:ins [^>]*w:author="Carol"/.test(xml), 'Backspace over your own tracked Enter left the mark behind');
+
+	// Catches: Track Changes living only in the session (#1073), so a saved file reopens with the toggle off.
+	// 12. Toggling writes w:trackRevisions; a fresh viewer opening the saved bytes shows it pressed. Waits are on state only.
+	const trackBtn = 'button.rb[data-testid="ribbon-command-track-changes"]';
+	const fresh = await context.newPage();
+	await fresh.goto(`${base}/docx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	// The demo loads its own sample first; wait for that so its parse-complete is not taken for ours.
+	const sampleShown = (pg) =>
+		pg.waitForFunction(() => {
+			const e = document.querySelector('nitro-docx');
+			return e && e.document && e.shadowRoot && e.shadowRoot.querySelector('.dve-print-line');
+		}, null, { timeout: 60_000 });
+	const open = (pg, args) =>
+		pg.evaluate(async ([u, n, arr]) => {
+			const el = document.querySelector('nitro-docx');
+			const ready = new Promise((r) => el.addEventListener('nitro-parse-complete', r, { once: true }));
+			const buf = arr ? new Uint8Array(arr).buffer : await (await fetch(u)).arrayBuffer();
+			await el.loadBuffer(buf, n);
+			await ready;
+		}, args);
+	await sampleShown(fresh);
+	await open(fresh, ['./fixtures/flat.docx', 'flat.docx', null]);
+	await fresh.locator('[role=tab][data-t="Review"]').click();
+	await fresh.locator(`${trackBtn}[aria-pressed="false"]`).waitFor({ timeout: 30_000 });
+	// The pressed state flips at once; `nitro-track-changes` fires once the engine has the mode, so save after it.
+	await fresh.evaluate(() => {
+		const el = document.querySelector('nitro-docx');
+		window.__trackApplied = new Promise((r) => el.addEventListener('nitro-track-changes', r, { once: true }));
+	});
+	await fresh.locator(trackBtn).click();
+	await fresh.locator(`${trackBtn}[aria-pressed="true"]`).waitFor({ timeout: 30_000 });
+	await fresh.evaluate(() => window.__trackApplied);
+	const savedTrack = await fresh.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save()));
+	const settings = zipEntries(Buffer.from(savedTrack))['word/settings.xml']?.().toString('utf8') || '';
+	check(/<w:trackRevisions\/>/.test(settings), 'toggling Track Changes did not write w:trackRevisions to word/settings.xml');
+	const reopened = await context.newPage();
+	await reopened.goto(`${base}/docx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await sampleShown(reopened);
+	await open(reopened, [null, 'saved.docx', savedTrack]);
+	await reopened.locator('[role=tab][data-t="Review"]').click();
+	await reopened
+		.locator(`${trackBtn}[aria-pressed="true"]`)
+		.waitFor({ timeout: 30_000 })
+		.catch(() => check(false, 'a saved file with w:trackRevisions did not open with Track Changes pressed'));
+	await reopened.close();
+	await fresh.close();
+
+	// Catches: Track Changes carrying over from one document to the next in the same element (#1073), so an untouched file
+	// is saved with w:trackRevisions, or a tracked file opens with the toggle off.
+	// 13. One page, several documents: each starts from its own file; a host-set trackChanges stands as an override.
+	await ro.close();
+	const multi = await context.newPage();
+	await multi.goto(`${base}/docx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await sampleShown(multi);
+	const pressed = (on) => multi.locator(`${trackBtn}[aria-pressed="${on}"]`).waitFor({ timeout: 30_000 });
+	const savedSettings = async () => {
+		const bytes = Buffer.from(await multi.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
+		return zipEntries(bytes)['word/settings.xml']?.().toString('utf8') || '';
+	};
+	// The engine has the mode once `nitro-track-changes` fires for the document now showing.
+	await multi.evaluate(() => {
+		const el = document.querySelector('nitro-docx');
+		el.addEventListener('nitro-track-changes', (e) => (window.__trackSeen = { on: e.detail.on, doc: el.document }));
+	});
+	const trackedAs = (on) =>
+		multi.waitForFunction((v) => window.__trackSeen && window.__trackSeen.on === v && window.__trackSeen.doc === document.querySelector('nitro-docx').document, on, { timeout: 30_000 });
+	const setOverride = (v) => multi.evaluate((on) => (document.querySelector('nitro-docx').trackChanges = on), v);
+	await open(multi, ['./fixtures/flat.docx', 'flat.docx', null]);
+	await multi.locator('[role=tab][data-t="Review"]').click();
+	await pressed(false);
+	await multi.locator(trackBtn).click();
+	await pressed(true);
+	await trackedAs(true);
+	await open(multi, ['./fixtures/two.docx', 'two.docx', null]);
+	await pressed(false);
+	check(!/trackRevisions/.test(await savedSettings()), 'a second untracked document inherited Track Changes from the first');
+	await open(multi, ['./fixtures/delins.docx', 'delins.docx', null]);
+	await pressed(true);
+	// A host-set property is a standing override, saved when it differs from the file.
+	await setOverride(true);
+	await open(multi, ['./fixtures/two.docx', 'two.docx', null]);
+	await trackedAs(true);
+	await pressed(true);
+	check(/<w:trackRevisions\/>/.test(await savedSettings()), 'the host trackChanges override was not saved into the next document');
+	await setOverride(false);
+	await open(multi, ['./fixtures/delins.docx', 'delins.docx', null]);
+	await trackedAs(false);
+	await pressed(false);
+	check(!/trackRevisions/.test(await savedSettings()), 'the host trackChanges=false override did not turn off a tracked document');
+	await multi.close();
+
+	// Catches: seeding the Track Changes toggle from the file sending an engine command, so a document that was only opened reads as edited.
+	// 14. A tracked file opened and not touched: the ribbon is pressed, no Track Changes command went to the engine, nothing reads dirty, and Save returns the input bytes.
+	const clean = await context.newPage();
+	await clean.goto(`${base}/docx-full.html`, { waitUntil: 'domcontentloaded', timeout: 60_000 });
+	await sampleShown(clean);
+	await clean.evaluate(() => {
+		const el = document.querySelector('nitro-docx');
+		const inner = el.shellAction.bind(el);
+		window.__cmds = [];
+		el.shellAction = (op, arg) => (op === 'cmd' && window.__cmds.push(String(arg)), inner(op, arg));
+	});
+	await open(clean, ['./fixtures/delins.docx', 'delins.docx', null]);
+	await clean.locator('[role=tab][data-t="Review"]').click();
+	await clean.locator(`${trackBtn}[aria-pressed="true"]`).waitFor({ timeout: 30_000 });
+	// Let the edit session settle and a worker round trip finish, so a command the seed would send has been sent.
+	await clean.evaluate(async () => {
+		const el = document.querySelector('nitro-docx');
+		await el.document.whenEditReady();
+		await el.shellAction('ui');
+	});
+	// The ribbon's own markup-view command is not ours; any track or author command from the seed would be.
+	const sent = await clean.evaluate(() => window.__cmds.filter((c) => /^review\.(track|author)/.test(c)));
+	check(sent.length === 0, 'opening a tracked file sent engine commands: ' + sent.join());
+	check(await clean.evaluate(() => !document.querySelector('nitro-docx').dirty), 'a tracked file that was only opened reads dirty');
+	check(await clean.evaluate(() => !document.querySelector('nitro-docx').shadowRoot.querySelector('[data-dirty]')), 'the ribbon shows unsaved changes on a tracked file that was only opened');
+	const cleanSaved = Buffer.from(await clean.evaluate(async () => Array.from(await document.querySelector('nitro-docx').save())));
+	check(cleanSaved.equals(readFileSync(join(ROOT, 'fixtures/real/docx/poi-delins.docx'))), 'saving an untouched tracked file changed its bytes');
+	await clean.close();
 } finally {
 	await browser.close();
 	server.close();

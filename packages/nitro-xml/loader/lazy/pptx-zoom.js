@@ -112,6 +112,18 @@ export function attachZoom(o) {
     paint();
     o.onChange();
   }
+  let slack = null; // over-scroll room `landed` added after the stage frame, with the frame it went on
+  function clearSlack() {
+    if (!slack) return;
+    slack.f.style.removeProperty("margin-right");
+    slack.f.style.removeProperty("margin-bottom");
+    slack = null;
+  }
+  const putSlack = () => {
+    // `margin: auto` on the frame collapsed to 0 because it overflows, so these are the only space after it.
+    if (slack.x > 0.5) slack.f.style.marginRight = `${slack.x}px`;
+    if (slack.y > 0.5) slack.f.style.marginBottom = `${slack.y}px`;
+  };
   /** The engine's repaint is in the DOM: drop the preview and re-anchor the scroll offset in the same task. */
   function landed(forced) {
     if (!g) return;
@@ -130,8 +142,20 @@ export function attachZoom(o) {
     clearTimeout(g.guard);
     clearPreview(g.s);
     clearPreview(s);
-    const m = measure();
+    clearSlack();
+    let m = measure();
     if (!m || forced) return end();
+    // A slide that only just overflows the desk cannot be scrolled far enough to keep the pointer's slide point
+    // in place (the preview showed it there, so landing would snap). Give the scroller the missing room at its
+    // far edges, like an editor's over-scroll; it is dropped again at the next landing and on Fit.
+    const needX = dom.scrollLeft + m.L + m.sc * g.p.x - g.a.x - (dom.scrollWidth - dom.clientWidth);
+    const needY = dom.scrollTop + m.T + m.sc * g.p.y - g.a.y - (dom.scrollHeight - dom.clientHeight);
+    const frame = m.s.parentElement;
+    if (frame && (needX > 0.5 || needY > 0.5)) {
+      slack = { f: frame, x: needX, y: needY };
+      putSlack();
+      m = measure() || m;
+    }
     dom.scrollLeft += m.L + m.sc * g.p.x - g.a.x;
     dom.scrollTop += m.T + m.sc * g.p.y - g.a.y;
     const m2 = measure();
@@ -147,7 +171,21 @@ export function attachZoom(o) {
     show();
     g.timer = setTimeout(commit, IDLE_MS);
   }
-  const mo = new MutationObserver(() => landed(false));
+  // A repaint of the slide itself (a window-resize refit, a hotkey or host zoom) moves the true scale with no sync
+  // after it (the ribbon's 400 ms poll is gone): the readout and the Fit state follow it here. Shape-level and
+  // overlay mutations under the slide do not touch the scale, so they cost nothing.
+  const mo = new MutationObserver((recs) => {
+    if (g) return landed(false);
+    if (slack && isFit()) clearSlack();
+    const s = slide();
+    // The engine repaints the stage frame itself now and then (an overlay or thumbnail pass after the zoom landed): the
+    // room went on the old frame, so put it on the new one before layout can clamp the scroll offset.
+    if (slack && s && s.parentElement && s.parentElement !== slack.f) {
+      slack.f = s.parentElement;
+      putSlack();
+    }
+    if (s && recs.some((r) => r.target === s || r.target.contains(s))) paint();
+  });
   mo.observe(dom, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
 
   /** Move a gesture to true scale `t`, keeping client point `a` over slide point `pin` (default: what is under it now). */

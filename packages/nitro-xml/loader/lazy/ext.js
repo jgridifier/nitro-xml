@@ -16,6 +16,11 @@ export const addHighlights = hl("addHighlights");
 export const removeHighlight = hl("removeHighlight");
 export const clearHighlights = hl("clearHighlights");
 export const revealHighlight = hl("revealHighlight");
+// Print / PDF export (print.js); named here because the element's single eager stub list routes by method name.
+const pr = (n) => (el) => import("./print.js").then((m) => m[n](el));
+export const print = pr("print");
+export const exportPdf = pr("exportPdf");
+export const whenPrintReady = pr("whenPrintReady");
 const FORMATS = ["xlsx", "docx", "pptx"];
 const AREAS = { cell: "xlsx", row: "xlsx", col: "xlsx", shape: "pptx", slide: "pptx", text: "docx" };
 const ID = /^[a-z][a-z0-9-]*(\.[a-z0-9][a-z0-9-]*)+$/;

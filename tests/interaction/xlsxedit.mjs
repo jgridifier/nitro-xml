@@ -19,7 +19,7 @@ const geom = (page) =>
 const at = (g, c, r) => ({ x: g.cols[c][0] + g.cols[c][1] / 2, y: g.rows[r][0] + g.rows[r][1] / 2 });
 const selection = async (page) => (await uiState(page, 'xlsx')).selection;
 const nameBox = (page) =>
-	inEl(page, 'xlsx', (el, sr) => sr.querySelector('.xfb-name')?.textContent?.trim() ?? '');
+	inEl(page, 'xlsx', (el, sr) => sr.querySelector('.xfb-name')?.value?.trim() ?? '');
 const activeBox = (page) =>
 	inEl(page, 'xlsx', (el, sr) => {
 		const a = sr.querySelector('.xg-outline:not([hidden])');
@@ -77,7 +77,7 @@ const traceOn = (page) =>
 		window.__nxTrace = [];
 		if (window.__nxTraceInstalled) return;
 		window.__nxTraceInstalled = true;
-		const t = (k, d) => window.__nxTrace.push({ k, t: Math.round(performance.now()), nm: sr.querySelector('.xfb-name')?.textContent?.trim() ?? '', ...d });
+		const t = (k, d) => window.__nxTrace.push({ k, t: Math.round(performance.now()), nm: sr.querySelector('.xfb-name')?.value?.trim() ?? '', ...d });
 		const desc = (n) => (n && n.tagName ? `${n.tagName.toLowerCase()}.${String(n.className || '').split(' ').join('.')}` : String(n));
 		for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick']) {
 			const f = (e) => t(`dom.${type}`, { detail: e.detail, pt: e.pointerType, b: e.button, tg: desc(e.composedPath()[0]) });
@@ -260,6 +260,48 @@ const CHECKS = [
 			await ribbon(page, 'AutoSum').click();
 			await page.getByRole('menuitem', { name: 'Average', exact: true }).click();
 			if (!(await until(page, async () => (await text(page, sum)).includes('20')))) return `AutoSum > Average gave "${await text(page, sum)}", want 20`;
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.cells-shift-dialog-arrows-move-the-radio-not-the-sheet',
+		// Catches: the Insert Cells dialog losing its data-nx-ui guard, so ArrowDown moves the sheet selection instead of the checked radio.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			await dragSelect(page, g, [3, 12], [4, 13]); // D13:E14, a block (not whole rows or columns), so Insert asks
+			const before = await selection(page);
+			await page.keyboard.press('Control+Shift+Equal');
+			const dlg = page.getByTestId('cells-shift-dialog');
+			await dlg.waitFor({ state: 'visible', timeout: 15000 });
+			const focused = await until(page, () => inEl(page, 'xlsx', (el, sr) => sr.activeElement?.dataset?.testid ?? ''));
+			if (focused !== 'cells-shift-right') return `focus on "${focused}" when the dialog opened, want the checked radio cells-shift-right`;
+			await page.keyboard.press('ArrowDown');
+			const checked = await until(page, () => inEl(page, 'xlsx', (el, sr) => sr.querySelector('.nx-cs-dlg input:checked')?.dataset?.testid ?? ''));
+			if (checked !== 'cells-shift-down') return `after ArrowDown the checked radio is "${checked}", want cells-shift-down`;
+			await sleep(page, 200);
+			const after = await selection(page);
+			if (after !== before) return `ArrowDown moved the sheet selection from ${before} to ${after} while the dialog was open`;
+			await page.keyboard.press('Escape');
+			await dlg.waitFor({ state: 'detached', timeout: 15000 });
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.kit-dialog-arrows-move-the-field-not-the-sheet',
+		// Catches: arrow keys in a dialog built with openDialog (Go To's reference box) moving the sheet selection, because the viewer's key handler does not skip the dialog's own UI.
+		fn: async (page) => {
+			const g = await settledGrid(page);
+			const d = at(g, 3, 12);
+			await page.mouse.click(d.x, d.y);
+			const before = await selection(page);
+			await page.keyboard.press('Control+g');
+			await page.getByTestId('goto-ref').waitFor({ state: 'visible', timeout: 15000 });
+			await page.getByTestId('goto-ref').focus();
+			await page.keyboard.press('ArrowLeft');
+			await sleep(page, 200);
+			const after = await selection(page);
+			if (after !== before) return `ArrowLeft in Go To moved the sheet selection from ${before} to ${after}`;
+			await page.keyboard.press('Escape');
 			return null;
 		},
 	},
@@ -879,7 +921,12 @@ const CHECKS = [
 			await page.mouse.move(c2.x, c2.y, { steps: 4 });
 			await page.mouse.up();
 			await click('Merge & Center');
-			if (!(await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"'))) return 'saved sheet XML missing <mergeCell ref="D13:E13">';
+			// D13 and E13 both hold values, so Excel's warning comes first (#1131): check its text, then OK.
+			const warning = page.getByTestId('cells-shift-dialog');
+			await warning.waitFor({ state: 'visible', timeout: 15000 });
+			if (!/Merging cells only keeps the upper-left value and discards other values\./.test(await warning.innerText())) return `merge warning text: ${await warning.innerText()}`;
+			await page.getByTestId('cells-shift-ok').click();
+			if (!(await until(page, () => savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"')))) return 'saved sheet XML missing <mergeCell ref="D13:E13">';
 			await page.keyboard.press('Control+z');
 			await sleep(page, 400);
 			if (await savedContains(page, 'xlsx', '<mergeCell ref="D13:E13"')) return 'undo did not remove the D13:E13 merge';

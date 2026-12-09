@@ -40,7 +40,7 @@ if (!input) {
 try {
 const res = await fetch(String(wasmUrl));
 if (!res.ok) throw new Error(`wasm fetch failed: ${res.status}`);
-void compileWasmModule(res.clone()).catch(() => {});
+void compileWasmModule(res.clone()).catch(() => {/*best-effort: open reports*/});
 input = res;
 } catch {
 input = String(wasmUrl);
@@ -60,20 +60,10 @@ export function getWasmMemory() {
 return wasmMemory;
 }
 export async function loadFormatModule(formatExt) {
-if (!isSupportedExtension(formatExt)) {
-const err = new Error(UNSUPPORTED_FORMAT_MESSAGE);
-err.code = "unsupported_format";
-throw err;
-}
-await initCore();
-return "core";
+return (await import("./lazy/modules.js")).loadFormatModule(formatExt);
 }
 export async function loadEditorModule() {
-const core = await initCore();
-if (typeof core.exports.loadEditorChromeModule === "function") {
-core.exports.loadEditorChromeModule();
-}
-return "editor-chrome";
+return (await import("./lazy/modules.js")).loadEditorModule();
 }
 export function prewarmWorker(workerUrl) {
 if (typeof Worker === "undefined") return null;

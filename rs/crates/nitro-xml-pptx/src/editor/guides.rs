@@ -154,34 +154,47 @@ fn line(horizontal: bool, along: f64, c1: f64, c2: f64, gap: bool) -> Guide {
     }
 }
 
-/// Guides for `m` once snapped: lines for matching edges/centres and gap markers.
-fn guides_axis(
-    m: &Span,
-    others: &[Span],
-    centre: f64,
-    cross_extent: f64,
-    horizontal: bool,
-    out: &mut Vec<Guide>,
-) {
+/// The alignment line to draw on one axis once `m` has snapped. Every sibling edge or centre that
+/// lines up with `m` is a candidate; candidates on the same line merge into one that spans exactly the
+/// aligned objects (the moving box and the siblings on it), never the whole slide. Only the nearest
+/// line is kept (the one `m` was snapped to, the longest when two are equally near) so a drag shows
+/// one line per axis, as PowerPoint's smart guides do.
+fn align_line(m: &Span, others: &[Span], centre: f64, horizontal: bool) -> Option<Guide> {
+    // (position, residual of the closest edge/centre of `m`, cross-axis span)
+    let mut cands: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let mut add = |t: f64, c1: f64, c2: f64| {
+        let r = [m.lo, m.mid(), m.hi]
+            .iter()
+            .map(|v| (v - t).abs())
+            .fold(f64::INFINITY, f64::min);
+        if r >= EPS {
+            return;
+        }
+        match cands.iter_mut().find(|c| (c.0 - t).abs() < EPS) {
+            Some(c) => {
+                c.1 = c.1.min(r);
+                c.2 = c.2.min(c1);
+                c.3 = c.3.max(c2);
+            }
+            None => cands.push((t, r, c1, c2)),
+        }
+    };
     for o in others {
         for t in [o.lo, o.mid(), o.hi] {
-            if [m.lo, m.mid(), m.hi].iter().any(|v| (v - t).abs() < EPS) {
-                out.push(line(
-                    horizontal,
-                    t,
-                    m.clo.min(o.clo),
-                    m.chi.max(o.chi),
-                    false,
-                ));
-            }
+            add(t, m.clo.min(o.clo), m.chi.max(o.chi));
         }
     }
-    if [m.lo, m.mid(), m.hi]
-        .iter()
-        .any(|v| (v - centre).abs() < EPS)
-    {
-        out.push(line(horizontal, centre, 0.0, cross_extent, false));
-    }
+    add(centre, m.clo, m.chi);
+    let best = cands.into_iter().min_by(|a, b| {
+        a.1.total_cmp(&b.1)
+            .then((b.3 - b.2).total_cmp(&(a.3 - a.2)))
+    })?;
+    Some(line(horizontal, best.0, best.2, best.3, false))
+}
+
+/// Guides for `m` once snapped: the nearest alignment line and the equal-gap markers.
+fn guides_axis(m: &Span, others: &[Span], centre: f64, horizontal: bool, out: &mut Vec<Guide>) {
+    out.extend(align_line(m, others, centre, horizontal));
     let gap_marker = |a: &Span, b: &Span| {
         // `a` ends where `b` begins; the marker runs through the middle of their shared rows.
         let c = (a.clo.max(b.clo) + a.chi.min(b.chi)) / 2.0;
@@ -237,22 +250,8 @@ pub fn snap_move(moving: Rect, others: &[Rect], slide: (f64, f64), threshold: f6
     let dy = snap_axis(&spans(moving, false), &oy, slide.1 / 2.0, threshold);
     let m = (moving.0 + dx, moving.1 + dy, moving.2 + dx, moving.3 + dy);
     let mut guides = Vec::new();
-    guides_axis(
-        &spans(m, true),
-        &ox,
-        slide.0 / 2.0,
-        slide.1,
-        true,
-        &mut guides,
-    );
-    guides_axis(
-        &spans(m, false),
-        &oy,
-        slide.1 / 2.0,
-        slide.0,
-        false,
-        &mut guides,
-    );
+    guides_axis(&spans(m, true), &ox, slide.0 / 2.0, true, &mut guides);
+    guides_axis(&spans(m, false), &oy, slide.1 / 2.0, false, &mut guides);
     Snap { dx, dy, guides }
 }
 
@@ -306,5 +305,17 @@ mod tests {
         let s = snap_move((450.0, 100.0, 520.0, 150.0), &[], SLIDE, 5.0);
         assert_eq!(s.dx, -5.0);
         assert_eq!(s.guides.len(), 1);
+    }
+
+    #[test]
+    fn catches_guides_spanning_the_slide_or_stacking_per_axis() {
+        // Catches: a drag that lines up with two siblings drawing every matching line (or one running
+        // the full slide) instead of the nearest line cropped to the aligned objects.
+        let others = [(300.0, 100.0, 380.0, 160.0), (500.0, 100.0, 540.0, 130.0)];
+        let s = snap_move((100.0, 102.0, 180.0, 162.0), &others, SLIDE, 5.0);
+        let g: Vec<_> = s.guides.iter().filter(|g| !g.gap).collect();
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert_eq!((g[0].y1, g[0].y2), (100.0, 100.0));
+        assert_eq!((g[0].x1, g[0].x2), (100.0, 540.0));
     }
 }

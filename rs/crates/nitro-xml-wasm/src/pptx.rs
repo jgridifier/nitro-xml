@@ -100,7 +100,9 @@ pub struct PptxState {
     /// chrome, and pointer and key events no longer edit. Same painter as the editor view.
     pub(crate) presenting: bool,
     /// Desk margin around the slide in the Normal view (CSS px).
-    desk_margin: f64,
+    pub(crate) desk_margin: f64,
+    /// What the view last showed, so a refresh can rebuild only the slides an edit changed.
+    pub(crate) incr: Option<crate::pptx_incr::IncrView>,
 }
 
 impl PptxState {
@@ -150,6 +152,7 @@ impl PptxState {
             notes_run: None,
             presenting: false,
             desk_margin: VIEW_MARGIN_PX,
+            incr: None,
         })
     }
 
@@ -179,6 +182,25 @@ impl PptxState {
         }
         self.active = index;
         Ok(())
+    }
+
+    /// What the print path needs: the slide canvas (CSS px, from `p:sldSz`) and which slides are hidden
+    /// (`show="0"`, skipped by PowerPoint's default print). Parses every slide.
+    pub fn print_plan(&mut self) -> Result<Value, String> {
+        self.pres.ensure_all_slides().map_err(|e| e.to_string())?;
+        let (width, height) = self.pres.canvas_size();
+        let mut hidden = Vec::with_capacity(self.pres.slide_count());
+        for i in 0..self.pres.slide_count() {
+            let slide = self.pres.slide(i).map_err(|e| e.to_string())?;
+            hidden.push(slide.hidden);
+        }
+        Ok(json!({
+            "format": "pptx",
+            "width": width,
+            "height": height,
+            "active": self.active,
+            "hidden": hidden,
+        }))
     }
 
     /// Select one top-level element id on the active slide.

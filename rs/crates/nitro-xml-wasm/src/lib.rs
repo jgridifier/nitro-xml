@@ -17,28 +17,32 @@ use wasm_bindgen::prelude::*;
 
 #[cfg(feature = "bench")]
 mod bench;
+mod chart_notice_tests;
 mod chrome;
 mod docx;
 mod docx_comments;
 mod docx_edit;
 mod docx_refresh;
 mod docx_review;
-mod docx_word_nav;
-mod edit;
+
 mod edit_spec;
 mod events;
 mod find_replace;
+mod go_to_special_op;
 mod handle;
 mod host_content;
+mod names_op;
 mod office_edit;
 mod pptx;
 mod pptx_drag;
 mod pptx_edit;
+mod pptx_incr;
 mod save;
 mod shell;
 mod spell_ops;
 mod text;
 mod transport;
+mod word_nav;
 mod xlsx;
 mod xlsx_edit;
 

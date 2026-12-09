@@ -172,11 +172,18 @@ def _render_units(page, fmt, stem, out_dir, units, formats, viewport):
     for i in units:
         _goto(page, fmt, i)
         if fmt == 'pptx':
-            # The slide paints at 100% when the viewer is at least its native size (EMU box).
+            # The viewer fits the slide inside a padded desk frame, so the slide only paints at 100% (1280x720 for
+            # a 16:9 deck) when the viewer is its native size plus the frame's padding on each side. Shoot the
+            # slide itself, not the frame around it.
             native = page.evaluate(
-                '() => { const e = viewer.shadowRoot.querySelector(".dom > div"); return [e.offsetWidth, e.offsetHeight]; }')
-            _fit(page, fmt, native[0], native[1])
-            target = page.locator('nitro-pptx').locator('css=.dom > div')
+                '''() => { const s = viewer.shadowRoot.querySelector(".dom [aria-roledescription=slide]");
+                const pad = parseFloat(getComputedStyle(s.closest(".dom > div")).paddingLeft) || 0;
+                return [s.offsetWidth, s.offsetHeight, pad]; }''')
+            _fit(page, fmt, native[0] + 2 * native[2], native[1] + 2 * native[2])
+            page.wait_for_function(
+                '''([w, h]) => { const r = viewer.shadowRoot.querySelector(".dom [aria-roledescription=slide]").getBoundingClientRect();
+                return Math.abs(r.width - w) < 0.5 && Math.abs(r.height - h) < 0.5; }''', arg=[native[0], native[1]], timeout=15000)
+            target = page.locator('nitro-pptx').locator('css=.dom [aria-roledescription=slide]').first
         else:
             _fit(page, fmt, viewport[0], viewport[1])
             page.wait_for_function('() => viewer.shadowRoot.querySelector(".xg-cells")?.textContent.trim()', timeout=15000)
@@ -188,12 +195,22 @@ def _render_units(page, fmt, stem, out_dir, units, formats, viewport):
             written.append(f)
         if 'pdf' in formats:
             f = out_dir / f'{name}.pdf'
+            if fmt == 'pptx':
+                # One page per slide at the slide's own size: drop the desk frame (padding, centring, fit scale).
+                page.evaluate(
+                    '''([w, h]) => { const s = document.createElement("style"); s.id = "nr-bare-slide";
+                    s.textContent = `.dom > div{padding:0!important;margin:0!important;width:${w}px!important;height:${h}px!important}
+                    [aria-roledescription=slide]{transform:none!important}`;
+                    viewer.shadowRoot.append(s); viewer.style.width = w + "px"; viewer.style.height = h + "px"; }''', native[:2])
+                page.wait_for_timeout(300)
             box = page.locator('nitro-' + fmt).bounding_box()
             page.emulate_media(media='print')
             page.pdf(path=str(f), width=f'{round(box["width"])}px', height=f'{round(box["height"])}px',
                      margin={'top': '0', 'right': '0', 'bottom': '0', 'left': '0'},
                      print_background=True, page_ranges='1')
             page.emulate_media(media='screen')
+            if fmt == 'pptx':
+                page.evaluate('() => viewer.shadowRoot.getElementById("nr-bare-slide").remove()')
             written.append(f)
     return written
 

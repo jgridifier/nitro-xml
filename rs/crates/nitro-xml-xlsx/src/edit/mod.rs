@@ -2,14 +2,22 @@
 //! Xlsx cell value, number-format, style, and structure edits on the shared command registry (#66, #67).
 //! Undo/redo uses the shared [`EditHistory`] (#64).
 
+pub mod autosize;
+mod border_lines;
+pub mod border_spec;
 pub mod borders;
 pub mod carried;
 pub mod cells;
 pub mod cf_commands;
 pub mod chart;
 pub mod chart_refs;
+pub mod defined_names;
+pub mod dv;
 pub mod fill;
 pub mod filter;
+pub mod format_cells;
+mod format_lines;
+pub use format_lines::is_whole_line_range;
 pub mod host;
 pub mod merge;
 pub mod painter;
@@ -17,14 +25,19 @@ pub mod replace;
 pub mod sheet_refs;
 pub mod shift;
 pub mod shift_cells;
+mod snap;
 pub mod sort;
 pub mod structure;
+pub mod style_check;
 pub mod style_patch;
+pub mod tables;
 
 pub use borders::register_border_commands;
 pub use cells::register_cell_commands;
 pub use cf_commands::register_cf_commands;
 pub use chart::register_chart_commands;
+pub use defined_names::register_name_commands;
+pub use dv::register_dv_commands;
 pub use fill::{fill_area, register_fill_commands};
 pub use filter::{autofilter_menu_json, register_filter_commands};
 pub use host::XlsxHost;
@@ -35,6 +48,7 @@ pub use shift::register_shift_commands;
 pub use shift_cells::register_shift_cells_commands;
 pub use sort::register_sort_commands;
 pub use structure::register_structure_commands;
+pub use tables::register_table_commands;
 
 use nitro_xml_opc::edit::{
     parse_edit_script, replay_script, CommandRegistry, EditError, EditHistory, EditScript,
@@ -112,11 +126,11 @@ pub fn replay_formula_checkpoints(
         push("do", &session);
     }
     while session.can_undo() {
-        undo_with_calc(&mut session, &mut calc);
+        undo_with_calc(&mut session, &mut calc)?;
         push("undo", &session);
     }
     while session.can_redo() {
-        redo_with_calc(&mut session, &mut calc);
+        redo_with_calc(&mut session, &mut calc)?;
         push("redo", &session);
     }
     Ok(json!({ "checkpoints": checkpoints }))
@@ -147,6 +161,7 @@ fn open_xlsx_edit(
     register_fill_commands(&mut registry);
     register_filter_commands(&mut registry);
     register_cf_commands(&mut registry);
+    register_dv_commands(&mut registry);
     register_sort_commands(&mut registry);
     register_structure_commands(&mut registry);
     register_shift_commands(&mut registry);
@@ -154,6 +169,8 @@ fn open_xlsx_edit(
     register_merge_commands(&mut registry);
     register_chart_commands(&mut registry);
     register_painter_commands(&mut registry);
+    register_name_commands(&mut registry);
+    register_table_commands(&mut registry);
     Ok((EditSession::new(host, EditHistory::new()), registry, calc))
 }
 
@@ -216,9 +233,12 @@ fn apply_op_with_calc(
     Ok(report)
 }
 
-fn undo_with_calc(session: &mut EditSession<XlsxHost, EditHistory>, calc: &mut SessionCalculator) {
+fn undo_with_calc(
+    session: &mut EditSession<XlsxHost, EditHistory>,
+    calc: &mut SessionCalculator,
+) -> Result<(), EditError> {
     let step = session.history.done().last().cloned();
-    session.undo();
+    session.undo()?;
     if let Some(step) = step {
         calc.after_step(
             &mut session.host,
@@ -226,11 +246,15 @@ fn undo_with_calc(session: &mut EditSession<XlsxHost, EditHistory>, calc: &mut S
             StepMode::Undo,
         );
     }
+    Ok(())
 }
 
-fn redo_with_calc(session: &mut EditSession<XlsxHost, EditHistory>, calc: &mut SessionCalculator) {
+fn redo_with_calc(
+    session: &mut EditSession<XlsxHost, EditHistory>,
+    calc: &mut SessionCalculator,
+) -> Result<(), EditError> {
     let step = session.history.undone().last().cloned();
-    session.redo();
+    session.redo()?;
     if let Some(step) = step {
         calc.after_step(
             &mut session.host,
@@ -238,6 +262,7 @@ fn redo_with_calc(session: &mut EditSession<XlsxHost, EditHistory>, calc: &mut S
             StepMode::Redo,
         );
     }
+    Ok(())
 }
 
 pub(crate) fn editor_step_from_history(step: &HistoryStep) -> EditorStep {
@@ -345,13 +370,13 @@ pub fn undo_parity_checkpoints(bytes: &[u8], script_json: &str) -> Result<Vec<Va
 
     while session.can_undo() {
         let label = session.undo_label().unwrap_or("undo").to_owned();
-        undo_with_calc(&mut session, &mut calc);
+        undo_with_calc(&mut session, &mut calc)?;
         push("undo", &label, &session);
     }
 
     while session.can_redo() {
         let label = session.redo_label().unwrap_or("redo").to_owned();
-        redo_with_calc(&mut session, &mut calc);
+        redo_with_calc(&mut session, &mut calc)?;
         push("redo", &label, &session);
     }
 
@@ -707,7 +732,7 @@ mod tests {
         );
 
         while session.can_undo() {
-            session.undo();
+            session.undo().expect("undo");
         }
         assert!(!session.can_undo());
         let cell0 = session.host.sheets[0]

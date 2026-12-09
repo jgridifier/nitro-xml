@@ -117,7 +117,12 @@ pub fn parse_styles(xml: Option<&str>, warnings: &mut Vec<String>) -> ParsedStyl
     };
     let root = match parse_xml_str(xml) {
         Ok(doc) => doc.root,
-        Err(_) => {
+        Err(e) => {
+            nitro_xml_opc::opc::repair::note(
+                "styles",
+                nitro_xml_opc::opc::repair::What::Defaulted,
+                format!("the styles could not be parsed ({e}); the default cell style was used"),
+            );
             return ParsedStyles {
                 styles: vec![fallback.clone()],
                 xf_map: vec![0],

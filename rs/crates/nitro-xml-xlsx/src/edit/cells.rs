@@ -18,6 +18,7 @@ use crate::model::{ActiveWorksheet, CellRange, DumpCell, DumpCellValue};
 use crate::numfmt::{parse_cell_input, CellValue, FormatOptions};
 use crate::styles::style_at;
 
+use super::format_lines::{is_whole_line, patch_lines, Boundary};
 use super::host::XlsxHost;
 use super::style_patch::{apply_style_patch, style_patch_from_value, StylePatch};
 
@@ -44,6 +45,13 @@ pub fn base_style_id(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<u32>
 
 fn find_cell_index(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<usize> {
     sheet.find_cell_pos(row, col)
+}
+
+/// The style a cell shows: its own, else its row's or column's.
+pub fn cell_style_id(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<u32> {
+    get_cell(sheet, row, col)
+        .map(|c| c.style_id)
+        .unwrap_or_else(|| base_style_id(sheet, row, col))
 }
 
 pub(super) fn get_cell(sheet: &ActiveWorksheet, row: u32, col: u32) -> Option<&DumpCell> {
@@ -90,10 +98,13 @@ pub fn prune_cell(sheet: &mut ActiveWorksheet, row: u32, col: u32) {
         return;
     };
     let cell = &sheet.cells[i];
+    // A blank cell with no style of its own still matters under a styled row or column: it shows
+    // the default style where the cell would otherwise show the line's.
     let empty = matches!(cell.value, DumpCellValue::Null)
         && cell.formula.is_none()
         && cell.style_id.is_none()
-        && cell.rich_text().is_none();
+        && cell.rich_text().is_none()
+        && base_style_id(sheet, row, col).is_none();
     if empty {
         sheet.remove_cell_pos(i);
     }
@@ -137,6 +148,17 @@ pub(super) fn sheet_err(e: String) -> EditError {
     EditError::Other { message: e }
 }
 
+/// A PivotTable's cells are read-only: typing into one is refused with Excel's own message.
+pub fn refuse_in_pivot(
+    host: &XlsxHost,
+    sheet_index: u32,
+    row: u32,
+    col: u32,
+) -> Result<(), EditError> {
+    let sheet = host.sheet(sheet_index).map_err(sheet_err)?;
+    crate::pivot::refuse_pivot_cell(sheet, row, col)
+}
+
 /// Writes typed text into a cell without opening an undo step.
 pub fn write_input(
     host: &mut XlsxHost,
@@ -145,6 +167,7 @@ pub fn write_input(
     col: u32,
     text: &str,
 ) -> Result<(), EditError> {
+    refuse_in_pivot(host, sheet_index, row, col)?;
     host.mark_touched(sheet_index, row, col);
     let date1904 = host.workbook.date1904;
     let format = {
@@ -234,6 +257,7 @@ pub fn write_value(
     col: u32,
     value: &CellValue,
 ) -> Result<(), EditError> {
+    refuse_in_pivot(host, sheet_index, row, col)?;
     host.mark_touched(sheet_index, row, col);
     {
         let sheet = host.sheet_mut(sheet_index).map_err(sheet_err)?;
@@ -275,7 +299,29 @@ fn normalize_range(range: CellRange) -> CellRange {
     }
 }
 
-/// Applies a patch to every cell of a range in place (no undo step).
+/// Most cells one format command (Bold, a fill, a number format, Borders, Merge) writes cell by cell.
+pub const FORMAT_CELL_CAP: u64 = 4_096;
+
+/// Refuse a range of more than [`FORMAT_CELL_CAP`] cells before anything is written, naming the
+/// range and the cap. A format command never falls back to a smaller range (the active cell) instead.
+pub(super) fn refuse_over_cap(range: &CellRange, text: &str, what: &str) -> Result<(), EditError> {
+    let r = normalize_range(range.clone());
+    let rows = u64::from(r.end.row - r.start.row) + 1;
+    let cols = u64::from(r.end.col - r.start.col) + 1;
+    if rows * cols > FORMAT_CELL_CAP {
+        return Err(EditError::refused(
+            "format_range_too_large",
+            format!(
+                "{what} cannot cover {text}: that is more than {FORMAT_CELL_CAP} cells. \
+                 Select a smaller block, or whole rows or columns."
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Applies a patch to every cell of a range in place (no undo step). A whole-row or whole-column
+/// range sets the row or column styles instead, and the stored cells in them.
 pub fn patch_range(
     host: &mut XlsxHost,
     sheet_index: u32,
@@ -284,12 +330,30 @@ pub fn patch_range(
 ) -> Result<(), EditError> {
     let r = normalize_range(range.clone());
     let mut memo: HashMap<u32, u32> = HashMap::new();
+    if is_whole_line(&r) {
+        let sheet = host
+            .sheets
+            .get_mut(sheet_index as usize)
+            .ok_or_else(|| sheet_err(format!("No sheet at index {sheet_index}")))?;
+        let (styles, cache) = (&mut host.workbook.styles, &mut host.style_cache);
+        let touched = patch_lines(sheet, &r, Boundary::default(), &mut |id, _| {
+            *memo
+                .entry(id.unwrap_or(0))
+                .or_insert_with(|| apply_style_patch(styles, cache, id, patch))
+        })?;
+        finish_lines(host, sheet_index, touched);
+        return Ok(());
+    }
     for row in r.start.row..=r.end.row {
         for col in r.start.col..=r.end.col {
             host.mark_touched(sheet_index, row, col);
+            // A cell with no record of its own shows its row's or column's style: that is what
+            // the patch merges into.
             let style_id = {
                 let sheet = host.sheet(sheet_index).map_err(sheet_err)?;
-                get_cell(sheet, row, col).and_then(|c| c.style_id)
+                get_cell(sheet, row, col)
+                    .map(|c| c.style_id)
+                    .unwrap_or_else(|| base_style_id(sheet, row, col))
             };
             let key = style_id.unwrap_or(0);
             let next = if let Some(&n) = memo.get(&key) {
@@ -315,6 +379,21 @@ pub fn patch_range(
     Ok(())
 }
 
+/// Bookkeeping after a whole-line format: the cells it wrote are touched, blank cells that carry
+/// nothing are dropped, and the sheet and style table are dirty.
+pub(super) fn finish_lines(host: &mut XlsxHost, sheet_index: u32, touched: Vec<(u32, u32)>) {
+    for &(row, col) in &touched {
+        host.mark_touched(sheet_index, row, col);
+    }
+    if let Some(sheet) = host.sheets.get_mut(sheet_index as usize) {
+        for (row, col) in touched {
+            prune_cell(sheet, row, col);
+        }
+    }
+    host.dirty_sheets.insert(sheet_index);
+    host.styles_dirty = true;
+}
+
 pub(super) fn arg_u32(args: &Value, key: &str) -> Result<u32, EditError> {
     args.get(key)
         .and_then(|v| v.as_u64())
@@ -322,6 +401,52 @@ pub(super) fn arg_u32(args: &Value, key: &str) -> Result<u32, EditError> {
         .ok_or_else(|| EditError::Other {
             message: format!("missing or invalid `{key}`"),
         })
+}
+
+/// `applyStyle` arguments, all parsed and checked before anything changes: a number format Excel cannot use and
+/// a property value Excel cannot store (see `style_check`) never reach styles.xml.
+pub(super) fn parse_style_args(
+    args: &Value,
+) -> Result<
+    (
+        u32,
+        CellRange,
+        StylePatch,
+        Option<super::border_spec::BorderSpec>,
+    ),
+    EditError,
+> {
+    let sheet = arg_u32(args, "sheet")?;
+    let range_str = args
+        .get("range")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| EditError::Other {
+            message: "applyStyle missing range".into(),
+        })?;
+    let range = parse_range(range_str).ok_or_else(|| EditError::Other {
+        message: format!("bad range {range_str}"),
+    })?;
+    let patch_v = args.get("patch").ok_or_else(|| EditError::Other {
+        message: "applyStyle missing patch".into(),
+    })?;
+    let patch = style_patch_from_value(patch_v).map_err(|e| EditError::Other { message: e })?;
+    // Whole rows and columns are formatted through their row and column styles instead.
+    if !is_whole_line(&normalize_range(range.clone())) {
+        refuse_over_cap(&range, range_str, "Formatting")?;
+    }
+    if let Some(code) = &patch.num_fmt {
+        crate::numfmt::choices::validate(code).map_err(|message| EditError::Other { message })?;
+    }
+    if let Some(fill) = patch_v.get("fill") {
+        super::style_check::check_fill_json(fill)
+            .map_err(|message| EditError::Other { message })?;
+    }
+    super::style_check::check_patch(&patch).map_err(|message| EditError::Other { message })?;
+    if let Some(p) = &patch.protection {
+        super::border_spec::check_protection(p)?;
+    }
+    let border = super::border_spec::BorderSpec::parse(args.get("border"))?;
+    Ok((sheet, range, patch, border))
 }
 
 /// Register `setCellInput`, `setCellValue`, and `applyStyle` runners.
@@ -405,25 +530,15 @@ pub fn register_cell_commands(registry: &mut CommandRegistry) {
     registry.register(
         Command::stub("applyStyle", "applyStyle").with_runner(|host, args| {
             let h = host_mut(host)?;
-            let sheet = arg_u32(args, "sheet")?;
-            let range_str =
-                args.get("range")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| EditError::Other {
-                        message: "applyStyle missing range".into(),
-                    })?;
-            let range = parse_range(range_str).ok_or_else(|| EditError::Other {
-                message: format!("bad range {range_str}"),
-            })?;
-            let patch_v = args.get("patch").ok_or_else(|| EditError::Other {
-                message: "applyStyle missing patch".into(),
-            })?;
-            let patch =
-                style_patch_from_value(patch_v).map_err(|e| EditError::Other { message: e })?;
+            let (sheet, range, patch, border) = parse_style_args(args)?;
             patch_range(h, sheet, &range, &patch)?;
+            if let Some(spec) = &border {
+                super::border_spec::apply_border_spec(h, sheet, &range, spec)?;
+            }
             Ok(ChangeSet::new(ChangeKind::Format, "applyStyle").with_sheet(sheet))
         }),
     );
+    super::format_cells::register_format_cells(registry);
     // Conditional formatting authoring (#618): one undo step per rule.
     registry.register(
         Command::stub("addConditionalFormat", "addConditionalFormat").with_runner(|host, args| {

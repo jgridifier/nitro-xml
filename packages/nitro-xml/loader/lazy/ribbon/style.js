@@ -42,8 +42,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .tb .seg button{all:unset;box-sizing:border-box;padding:calc(var(--sp) * 0.5) calc(var(--sp) * 1.25);font-size:var(--t-sm);cursor:pointer}
 .tb .seg button:hover{background:color-mix(in srgb,var(--tbf) 18%,transparent)}
 .tb .seg button[aria-pressed=true]{background:var(--tbf);color:var(--tb)}
-.tb a{white-space:nowrap;color:inherit;text-decoration:none;font-size:var(--t-sm);padding:calc(var(--sp) * 0.75) var(--sp);border-radius:var(--r)}
-.tb a:hover{background:color-mix(in srgb,var(--tbf) 18%,transparent)}
+.demo{flex:none;display:flex;justify-content:flex-end;gap:var(--sp);align-items:center;min-height:28px;padding:0 var(--sp);background:var(--tabs);border-bottom:1px solid var(--bd);font-size:var(--t-xs)}
+.demo a{white-space:nowrap;color:var(--mut);text-decoration:underline;padding:2px var(--sp);min-height:24px;box-sizing:border-box;display:inline-flex;align-items:center;border-radius:var(--r)}
+.demo a:hover{background:var(--hov);color:var(--fg)}
 /* tabs */
 .tabs{display:flex;align-items:stretch;height:36px;padding:0 var(--sp);background:var(--tabs);border-bottom:1px solid var(--bd)}
 .tabs [role=tab],.tabs .file{all:unset;box-sizing:border-box;position:relative;display:flex;align-items:center;padding:0 calc(var(--sp) * 1.75);font-size:var(--t-md);cursor:pointer;color:var(--mut)}
@@ -78,6 +79,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .dm button{all:unset;box-sizing:border-box;display:flex;align-items:center;gap:var(--sp);width:100%;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.75);font-size:var(--t-sm);cursor:pointer}
 .dm button svg{width:16px;height:16px}
 .dm button:hover:not(:disabled){background:var(--hov)}
+.dm button .tsw{flex:none;width:30px;height:20px;border:1px solid var(--bd);background:linear-gradient(var(--h) 0 5px,var(--a) 5px 10px,var(--b) 10px 15px,var(--a) 15px)}
 .dm button.sg{display:flex;align-items:center;gap:var(--sp)}
 .dm button.sg svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
 .dm button.sg svg .a{stroke:var(--acc)}
@@ -117,6 +119,56 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rb.sm.dd{padding:0 calc(var(--sp) * 0.5) 0 calc(var(--sp) * 0.625);gap:calc(var(--sp) * 0.25);min-width:auto}
 .rb.sm.dd>span{font-size:var(--t-xs)}
 .rb.dd[aria-expanded=true]{background:var(--sel);border-color:var(--acc)}
+/* PowerPoint's three stacked labelled buttons (Clipboard) fit the 66px a big button takes, so the ribbon keeps one height whatever a tab holds. */
+.ox[data-app=pptx] .rb.sm.lbl{height:22px}
+.ox[data-app=pptx] .rg .col2:has(>.r1>.rb.lbl){gap:0;padding-top:0}
+.ox[data-app=pptx] .rg .r1:has(>.rb.lbl){min-height:22px}
+.spl{display:flex;flex-direction:column;align-items:stretch;min-width:54px;height:66px}
+.spl>.rb.lg{height:auto;min-width:0;width:100%}
+.spl>.split-main{justify-content:center;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 0.75) 0;height:36px}
+.spl>.split-main>span{display:none}
+.spl>.split-arrow{flex-direction:row;justify-content:center;align-items:center;gap:calc(var(--sp) * 0.25);height:28px;padding:0 calc(var(--sp) * 0.5)}
+.spl>.split-arrow>svg:first-child{display:none}
+.fb{display:inline-flex;align-items:center;box-sizing:border-box;height:26px;border:1px solid var(--bd);border-radius:var(--r);background:var(--bg)}
+.fb:focus-within{border-color:var(--acc)}
+.fb.font{width:130px}
+.fb.size{width:56px}
+input.rb.fbi{all:unset;box-sizing:border-box;flex:1;min-width:0;height:100%;padding:0 calc(var(--sp) * 0.75);font-size:var(--t-sm);color:var(--fg);cursor:text}
+input.rb.fbi:disabled{opacity:.42;cursor:default}
+.fb .rb.fba{height:24px;min-width:16px;width:16px;padding:0;justify-content:center;border-color:transparent}
+.dm button.tx svg{display:none}
+/* Colour split buttons (Font Color, Shape Fill, Shape Outline): the face and its arrow read as one control. */
+.cps{display:inline-flex;align-items:center;min-width:0}
+.cps:has(>.lbl){width:100%}
+.cps>.rb.sm.lbl{width:auto;flex:1;min-width:0}
+.cps>.rb.sm[data-sp=main]{position:relative}
+.cps>.rb.sm.dd[data-sp=arrow]{min-width:14px;width:14px;padding:0;justify-content:center;gap:0}
+.cps:hover>.rb:not(:disabled){background:var(--hov)}
+.cpsw{position:absolute;left:calc(50% - 8px);bottom:1px;width:16px;height:3px;background:var(--cp,transparent);pointer-events:none}
+.rb.lbl>.cpsw{left:6px}
+.cpm{max-height:none;overflow:visible;padding:calc(var(--sp) * 1) 0;min-width:0}
+.cpm-h{padding:4px calc(var(--sp) * 1.75) 2px;color:var(--mut);font-size:var(--t-xs)}
+.cpm-g{display:grid;gap:2px;padding:2px calc(var(--sp) * 1.75) 6px}
+.cpm-r{display:grid;grid-template-columns:repeat(10,18px);gap:2px}
+.dm.cpm button.sw{display:block;height:18px;width:18px;padding:0;border:1px solid var(--bd);border-radius:var(--r);background:var(--c)}
+.dm.cpm button.sw:hover:not(:disabled),.dm.cpm button.sw:focus-visible{background:var(--c);box-shadow:none;outline:2px solid var(--acc);outline-offset:1px}
+.dm.cpm button.it.sub{justify-content:space-between}
+.cpm-fly{position:absolute;min-width:150px;padding:calc(var(--sp) * 0.5) 0}
+.cpm-ln{width:40px;height:8px;flex:none}
+.cfd-e{margin:0;min-height:1.2em;color:var(--err);font-size:var(--t-xs)}
+.cpd-prev{display:block;width:40px;height:18px;border:1px solid var(--bd)}
+/* Layout galleries (New Slide, Layout): a grid of layout thumbnails with names. */
+.lgm{max-height:none;overflow:visible;padding:calc(var(--sp) * 1) 0;min-width:0;background:var(--nx-surface-2,var(--bg))}
+.lgm-h{padding:4px calc(var(--sp) * 1.75) 2px;color:var(--mut);font-size:var(--t-xs)}
+.lgm-g{display:grid;grid-template-columns:repeat(3,152px);gap:6px;padding:4px calc(var(--sp) * 1.75) 6px}
+.dm.lgm button.lgi{display:flex;flex-direction:column;align-items:stretch;gap:2px;height:auto;padding:2px;border:1px solid transparent;border-radius:var(--r);background:transparent}
+.dm.lgm button.lgi::before{content:none;display:none}
+.dm.lgm button.lgi:hover:not(:disabled){background:var(--hov)}
+.dm.lgm button.lgi:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.dm.lgm button.lgi[aria-checked=true]{border-color:var(--acc);background:var(--sel)}
+.lgi .th{display:block;position:relative;box-sizing:border-box;width:146px;height:82px;overflow:hidden;border:1px solid var(--bd);background:var(--bg)}
+.lgi .lgn{font-size:var(--t-xs);text-align:center;white-space:normal}
+.lgm-s{height:1px;margin:4px 0;background:var(--bd)}
 .rg .col2{gap:calc(var(--sp) * 0.25);justify-content:flex-start;padding-top:1px}
 .rg .r1{display:flex;align-items:center;gap:2px;min-height:26px}
 .rb span{white-space:nowrap;font-size:var(--t-sm)}
@@ -138,7 +190,6 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .body{flex:1;display:flex;min-height:0;min-width:0;background:var(--canvas);position:relative}
 .pane{flex:none;width:176px;overflow-y:auto;background:var(--tabs);border-right:1px solid var(--bd);padding:var(--sp) 0}
 .pane[hidden]{display:none}
-.pane h2{margin:0 calc(var(--sp) * 1.5) calc(var(--sp) * 0.75);font-size:var(--t-xs);font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--mut)}
 .pane button{all:unset;box-sizing:border-box;display:flex;align-items:flex-start;gap:var(--sp);width:100%;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.25);cursor:pointer}
 .pane button:hover{background:var(--hov)}
 .pane button .n{width:18px;text-align:right;color:var(--mut);padding-top:2px;font-variant-numeric:tabular-nums}
@@ -148,10 +199,12 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .pane .sk{display:flex;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.25)}.pane .sk i{flex:1;margin-left:calc(18px + var(--sp));aspect-ratio:16/9;background:var(--hov);border-radius:var(--r)}
 .pane .pl{user-select:none}
 .pane .pl[data-lift] button{will-change:transform;cursor:grabbing}
-.pane .pl[data-lift] button:not(.ghost){transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1))}
-.pane .pl[data-lift] button.ghost{position:relative;z-index:3;pointer-events:none;background:var(--bg);border-radius:var(--r2);box-shadow:var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22));transition:none}
-.pane .pl[data-settle] button.ghost{transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)),box-shadow var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1));box-shadow:none}
-@media(prefers-reduced-motion:reduce){.pane .pl[data-lift] button:not(.ghost),.pane .pl[data-settle] button.ghost{transition:none}}
+.pane .pl[data-lift] button{transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1))}
+.pane .pl[data-lift] button.lifted{visibility:hidden}
+.ox.nx-ghost .pane{position:static!important;display:block;width:100%;padding:0;border:0;background:none;overflow:visible}
+.ox.nx-ghost button{will-change:transform;cursor:grabbing;pointer-events:none;background:var(--bg);border-radius:var(--r2);box-shadow:var(--nx-elev-3,0 8px 24px rgba(0,0,0,.22));transition:none}
+.ox.nx-ghost[data-settle] button{transition:transform var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1)),box-shadow var(--nx-dur-2,150ms) var(--nx-ease-out,cubic-bezier(.1,.9,.2,1));box-shadow:none}
+@media(prefers-reduced-motion:reduce){.pane .pl[data-lift] button,.ox.nx-ghost[data-settle] button{transition:none}}
 .pane button[aria-current=true]{background:color-mix(in srgb,var(--acc) 12%,transparent)}
 .pane button[aria-current=true] .th{outline:2px solid var(--acc);outline-offset:2px}
 .pane button[aria-current=true] .n{color:var(--acc);font-weight:600}
@@ -367,9 +420,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .wcd .wcd-close{all:unset;box-sizing:border-box;cursor:pointer;padding:5px 20px;background:var(--acc);color:var(--acf);border-radius:var(--r);font-size:var(--t-md);font-weight:500}
 .wcd .wcd-close:hover{background:var(--acc-h)}
 .wcd .wcd-close:focus-visible{outline:2px solid var(--acf);outline-offset:-2px}
-[data-sel-stats]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
+[data-sel-stats],[data-calc]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rgc{display:none}
-@media(max-width:820px){.tb .srch,.tb .doc i,.tb .lnks{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}
+@media(max-width:820px){.tb .srch,.tb .doc i{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}
 /* narrow frames: ribbon groups collapse to chips that open as popups (like Office's collapsed groups) */
 @container ox (max-width:900px){
 .rbn{min-height:0;padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75);gap:calc(var(--sp) * 0.5);align-items:center;flex-wrap:wrap;overflow:visible}
@@ -386,12 +439,11 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .rn{display:none}
 }
 @media(max-height:500px){.rbn{flex-wrap:nowrap;overflow-x:auto}}
-@container ox (max-width:900px){.tb .lnks{display:none}}
 @container ox (max-width:560px){.pane{display:none}.tb .seg button{padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75)}.tb .tile,.tb .sep{display:none}.tb .doc h1{max-width:30vw}.tb{gap:2px;padding:0 calc(var(--sp) * 0.5)}}
 /* Base motion (docs/theme.md "Motion"): fast colour transitions on controls, a medium decelerate entrance on popups.
    Entrances never set pointer-events or visibility, so an item clicked mid-animation still runs. */
 @keyframes nx-in{from{opacity:0;transform:translateY(-4px)}}
-.ox .rb,.ox .tabs [role=tab],.ox .tabs .file,.ox .dm button,.ox .fm button,.ox .pane button,.ox .sheets button,.ox .sn,.ox .sa,.ox .tb .ib,.ox .tb .seg button,.ox .tb a,.ox .nav-tab,.ox .nav-h-item,.ox .nav-pg-item,.ox .btn,.ox .rgc,.ox .shm button,.ox .sb .ib,.ox .sb .zl,.ox .sb .nb,.ox .sb .wc,.ox .sb .spst,.ox .cm-b,.ox .rib>.col{transition:background-color var(--d1) linear,border-color var(--d1) linear,color var(--d1) linear}
+.ox .rb,.ox .tabs [role=tab],.ox .tabs .file,.ox .dm button,.ox .fm button,.ox .pane button,.ox .sheets button,.ox .sn,.ox .sa,.ox .tb .ib,.ox .tb .seg button,.ox .demo a,.ox .nav-tab,.ox .nav-h-item,.ox .nav-pg-item,.ox .btn,.ox .rgc,.ox .shm button,.ox .sb .ib,.ox .sb .zl,.ox .sb .nb,.ox .sb .wc,.ox .sb .spst,.ox .cm-b,.ox .rib>.col{transition:background-color var(--d1) linear,border-color var(--d1) linear,color var(--d1) linear}
 .ox .rb:active,.ox .btn:active,.ox .tb .ib:active{transition-duration:0s}
 .ox .dm:not([hidden]),.ox .fm:not([hidden]),.ox .shm,.ox .rg[data-open] .rr{animation:nx-in var(--d2) var(--ez-out)}
 @media(prefers-reduced-motion:reduce){.ox{--d1:.01ms;--d2:.01ms;--d3:.01ms;--d4:.01ms}.spin{animation:none}}
@@ -407,7 +459,7 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .tb{height:52px}
 .tb .ib,.tb .qat .ib{width:44px;height:44px}
 .tb .seg button{min-height:34px;display:grid;align-items:center;padding:0 calc(var(--sp) * 1.5)}
-.tb a{padding:calc(var(--sp) * 1.5) calc(var(--sp) * 1.25)}
+.demo a{min-height:44px;display:inline-flex;align-items:center}
 .tabs{height:44px}
 .tabs [role=tab],.tabs .file{padding:0 calc(var(--sp) * 1.75)}
 .rib>.col{width:44px;height:44px}

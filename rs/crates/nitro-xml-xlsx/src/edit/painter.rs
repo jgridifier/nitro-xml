@@ -930,7 +930,7 @@ mod tests {
         let reopened = XlsxHost::open(&saved).expect("reopen");
         assert_eq!(style(&reopened, 1, 1), bold(true));
         assert_eq!(style(&reopened, 2, 2), italic_num());
-        session.undo();
+        session.undo().expect("undo");
         assert_eq!(style(&session.host, 1, 1), before[0]);
         assert_eq!(style(&session.host, 2, 2), before[1]);
     }

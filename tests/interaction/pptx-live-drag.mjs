@@ -82,7 +82,7 @@ const slideBytes = async (page) => {
 async function select(page, id) {
 	const r = await rectOf(page, id);
 	await page.mouse.click(r.x + r.w - 14, r.y + r.h / 2);
-	await step('select', page.waitForFunction(() => window.__t.sel().length === 1 && !!window.__t.handle('e'), null, WAIT));
+	await step('select', page.waitForFunction(() => window.__t.sel().length === 1 && !!window.__t.handle('se'), null, WAIT));
 	return rectOf(page, id);
 }
 /** Wait until the preview has stopped moving: four frames in a row at the same place. */
@@ -147,6 +147,46 @@ async function settles(page, id, last, label, angle) {
 	}, id);
 	const d = (((end - angle) % 360) + 540) % 360 - 180;
 	if (Math.abs(d) > 0.3) throw new Error(`${label}: committed angle ${end} differs from the preview ${angle}`);
+}
+
+/**
+ * Turn a plain shape by its rotate handle and require the engine's live angle to follow the pointer about the shape's
+ * on-screen centre. Pointer positions are whole pixels: Playwright's Firefox floors every mouse coordinate and WebKit
+ * delivers whole pixels too, so a fractional position would make the expected angle differ from what the engine is
+ * sent (about 1 degree at a 20px radius), in those engines only. The engine's centre and scale are not under test here
+ * but are what the angle is measured against, so any drift in them at a fractional scale fails this.
+ */
+async function rotateFollowsPointer(page) {
+	// A plain shape: a text box's rotation is not drawn after the commit on main (outline turns, text stays).
+	const id = await page.evaluate(() => window.__t.kindId('shape'));
+	await select(page, id);
+	const h0 = await page.evaluate(() => window.__t.handle('rot'));
+	const h = { x: Math.round(h0.x), y: Math.round(h0.y) };
+	// The engine turns the shape about the centre of its model box, which the outline shows.
+	const sel = (await page.evaluate(() => window.__t.sel()))[0];
+	const c = { x: sel.x + sel.w / 2, y: sel.y + sel.h / 2 };
+	const deg = (x, y) => (Math.atan2(y - c.y, x - c.x) * 180) / Math.PI;
+	const a0 = deg(h.x, h.y);
+	await page.mouse.move(h.x, h.y);
+	await page.mouse.down();
+	let angle = 0;
+	for (let i = 1; i <= 10; i++) {
+		const px = h.x + i * 14;
+		const py = h.y + i * 3;
+		await page.mouse.move(px, py);
+		const want = deg(px, py) - a0;
+		await step(
+			`rotate step ${i}`,
+			page.waitForFunction(([w]) => {
+				const a = window.__t.liveAngle();
+				return a !== null && Math.abs((((a - w) % 360) + 540) % 360 - 180) <= 0.6;
+			}, [want], WAIT).catch(async (e) => {
+				throw new Error(`${e.message} (angle ${await page.evaluate(() => window.__t.liveAngle())}, want ${want})`);
+			}),
+		);
+		angle = await page.evaluate(() => window.__t.liveAngle());
+	}
+	await settles(page, id, null, 'rotate', angle);
 }
 
 const cases = [
@@ -299,40 +339,11 @@ const cases = [
 			await settles(page, id, last, 'resize');
 		},
 	},
-	{
-		id: 'live-rotate',
-		fn: async (page) => {
-			// A plain shape: a text box's rotation is not drawn after the commit on main (outline turns, text stays).
-			const id = await page.evaluate(() => window.__t.kindId('shape'));
-			await select(page, id);
-			const h = await page.evaluate(() => window.__t.handle('rot'));
-			// The engine turns the shape about the centre of its model box, which the outline shows.
-			const sel = (await page.evaluate(() => window.__t.sel()))[0];
-			const c = { x: sel.x + sel.w / 2, y: sel.y + sel.h / 2 };
-			const deg = (x, y) => (Math.atan2(y - c.y, x - c.x) * 180) / Math.PI;
-			const a0 = deg(h.x, h.y);
-			await page.mouse.move(h.x, h.y);
-			await page.mouse.down();
-			let angle = 0;
-			for (let i = 1; i <= 10; i++) {
-				const px = h.x + i * 14;
-				const py = h.y + i * 3;
-				await page.mouse.move(px, py);
-				const want = deg(px, py) - a0;
-				await step(
-					`rotate step ${i}`,
-					page.waitForFunction(([w]) => {
-						const a = window.__t.liveAngle();
-						return a !== null && Math.abs((((a - w) % 360) + 540) % 360 - 180) <= 0.6;
-					}, [want], WAIT).catch(async (e) => {
-						throw new Error(`${e.message} (angle ${await page.evaluate(() => window.__t.liveAngle())}, want ${want})`);
-					}),
-				);
-				angle = await page.evaluate(() => window.__t.liveAngle());
-			}
-			await settles(page, id, null, 'rotate', angle);
-		},
-	},
+	// Rotation follows the pointer at every fit scale, not only at the default viewport's. The stage heights give slide
+	// scales of about 0.91 (default), 0.886 and 0.77, none of them a whole number.
+	{ id: 'live-rotate', fn: (page) => rotateFollowsPointer(page) },
+	{ id: 'live-rotate-fit-886', height: 883, fn: (page) => rotateFollowsPointer(page) },
+	{ id: 'live-rotate-fit-771', height: 800, fn: (page) => rotateFollowsPointer(page) },
 	{
 		id: 'marquee',
 		fn: async (page) => {
@@ -489,7 +500,7 @@ export async function runPptxLiveDragChecks(browsers) {
 			const browser = await pw[name].launch();
 			try {
 				for (const c of cases) {
-					const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+					const context = await browser.newContext({ viewport: { width: 1440, height: c.height || 900 } });
 					const page = await context.newPage();
 					const errors = [];
 					page.on('pageerror', (e) => errors.push(String(e)));

@@ -12,6 +12,7 @@ mod paragraph;
 mod picture;
 pub mod revisions;
 mod run;
+mod settings_part;
 mod table;
 mod xml_escape;
 
@@ -97,10 +98,14 @@ pub fn save_docx_with_options(
     options: &DocxSaveOptions,
 ) -> Result<Vec<u8>, String> {
     if !host.is_dirty() {
-        return PackageWriter::open(original)
-            .map_err(|e| e.to_string())?
-            .finish()
-            .map_err(|e| e.to_string());
+        let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
+        let mut wants = Vec::new();
+        settings_part::write_track_setting(&mut writer, original, host, &mut wants)?;
+        if !wants.is_empty() {
+            let mut p = Package::open(original).map_err(|e| e.to_string())?;
+            numbering_part::add_rels(&mut writer, &mut p, &wants)?;
+        }
+        return writer.finish().map_err(|e| e.to_string());
     }
     if options.skip_document_rewrite {
         return PackageWriter::open(original)
@@ -132,10 +137,13 @@ pub fn save_docx_with_options(
         wants = comment_parts::write_parts(&mut writer, &mut p, host, &plan)?;
         pkg = Some(p);
     }
+    settings_part::write_track_setting(&mut writer, original, host, &mut wants)?;
     if !write_numbering(&mut writer, original, host, &wants)? && !wants.is_empty() {
-        if let Some(p) = pkg.as_mut() {
-            numbering_part::add_rels(&mut writer, p, &wants)?;
-        }
+        let p = match pkg.as_mut() {
+            Some(p) => p,
+            None => pkg.insert(Package::open(original).map_err(|e| e.to_string())?),
+        };
+        numbering_part::add_rels(&mut writer, p, &wants)?;
     }
     ensure_gallery_styles(&mut writer, original, host)?;
     writer.finish().map_err(|e| e.to_string())

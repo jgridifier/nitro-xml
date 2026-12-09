@@ -120,7 +120,15 @@ pub(crate) fn parse_workbook_part(xml: &str) -> Result<WorkbookPart, String> {
         let state = match att(Some(node), "state") {
             Some("hidden") => SheetState::Hidden,
             Some("veryHidden") => SheetState::VeryHidden,
-            _ => SheetState::Visible,
+            Some("visible") | None => SheetState::Visible,
+            Some(other) => {
+                nitro_xml_opc::opc::repair::note(
+                    "xl/workbook.xml",
+                    nitro_xml_opc::opc::repair::What::Defaulted,
+                    format!("<sheet state=\"{other}\"> is not a valid state; the sheet is shown"),
+                );
+                SheetState::Visible
+            }
         };
         sheets.push(SheetEntry {
             name: att(Some(node), "name")
@@ -440,6 +448,7 @@ pub(crate) fn load_workbook_shell(pkg: &mut Package) -> Result<WorkbookShell, St
         workbook_password_hash: book.workbook_password_hash,
         workbook_modern_hash: book.workbook_modern_hash,
         active_worksheet: None,
+        charts_follow_cells: false,
     };
     lift_print_areas(&mut workbook);
 
@@ -547,8 +556,49 @@ pub(crate) fn stub_worksheet(stub: &SheetStub) -> crate::model::ActiveWorksheet 
         drawings: Vec::new(),
         conditional_formats: Vec::new(),
         auto_filter: None,
+        pivot_tables: Vec::new(),
+        tables: Vec::new(),
         dimension: None,
     }
+}
+
+/// The sheet for a workbook entry that is not a worksheet. A chart sheet carries the drawing its
+/// part points at (the chart it shows); with no readable drawing or chart a repair note says so,
+/// and the painter shows the "not shown" frame. Other kinds stay an empty stub.
+pub(crate) fn non_worksheet_sheet(
+    pkg: &mut Package,
+    stub: &SheetStub,
+) -> crate::model::ActiveWorksheet {
+    let mut ws = stub_worksheet(stub);
+    if !ws.is_chart_sheet() {
+        return ws;
+    }
+    let Some(part) = stub.part_name.clone() else {
+        return ws;
+    };
+    let root = nitro_xml_opc::opc::repair::ok_or_note(&part, pkg.text(&part))
+        .and_then(|xml| nitro_xml_opc::xml::parse_xml_str(xml).ok());
+    ws.drawings = crate::drawing::load_sheet_drawings(
+        pkg,
+        &part,
+        root.as_ref().map(|d| &d.root),
+        &mut |_| {},
+    );
+    if !ws
+        .drawings
+        .iter()
+        .any(|d| matches!(d, crate::model::DrawingObject::Chart { .. }))
+    {
+        nitro_xml_opc::opc::repair::note(
+            &part,
+            nitro_xml_opc::opc::repair::What::Dropped,
+            format!(
+                "chart sheet {} has no readable chart; it is not shown",
+                stub.name
+            ),
+        );
+    }
+    ws
 }
 
 /// Parse every worksheet part (for view-IR dumps). Chart sheets and other non-worksheet parts use
@@ -618,7 +668,7 @@ pub fn parse_all_worksheets(
             ws.ensure_dump_cells(&sst);
             out.push(Some(ws));
         } else {
-            out.push(Some(stub_worksheet(stub)));
+            out.push(Some(non_worksheet_sheet(&mut pkg, stub)));
         }
     }
     Ok(out)

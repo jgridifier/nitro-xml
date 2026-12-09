@@ -8,8 +8,8 @@ use nitro_xml_docx::{is_run_hidden_for_review, save_docx, DocxEditor};
 use serde_json::Value;
 
 use crate::docx::DocxState;
-use crate::docx_word_nav::VisibleText;
 use crate::office_edit::{command_ribbon, esc, is_text_key, OfficeEffect, RibbonItem};
+use crate::word_nav::VisibleText;
 
 /// What a key did at the caret: nothing, moved it (no relayout), or changed the document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,9 +84,21 @@ impl DocxState {
         };
         let mut host = host;
         host.guard_redlines = true;
+        // A file saved with Track Changes on opens with it on (#1073).
+        if host.base_track_revisions {
+            host.tracking = Some(nitro_xml_docx::edit::host::Tracking {
+                author: if self.review_author.is_empty() {
+                    "Author".to_owned()
+                } else {
+                    self.review_author.clone()
+                },
+                date: crate::docx_review::now_iso(),
+            });
+        }
         let mut edit = DocxEditor::from_host(host);
         edit.set_read_only(false);
         self.edit = Some(edit);
+        self.session.retain_layout_input();
         Ok(())
     }
 
@@ -1252,6 +1264,15 @@ impl DocxState {
     /// The view from the bytes a save would produce: the reference the incremental path matches.
     pub(crate) fn refresh_view_full(&mut self, original: &[u8]) -> Result<(), String> {
         let bytes = self.save_bytes(original)?;
+        // process_frame calls flush_pending_body with handle.bytes (the original pre-edit
+        // bytes), which would overwrite the edited view session.  Complete the body now
+        // using the edited bytes so the deferred load never fires with wrong bytes.
+        // flush_pending_body is a no-op when body_truncated is already false.
+        let mut next = Self::open(&bytes)?;
+        next.flush_pending_body(&bytes)?;
+        if self.adopt_edited_paragraphs(&mut next)? {
+            return Ok(());
+        }
         let active = self.active;
         let zoom = self.zoom;
         let review_mode = self.session.review_mode;
@@ -1263,32 +1284,13 @@ impl DocxState {
         let author = self.review_author.clone();
         let sync = self.view_sync.take();
         let floor = self.painted_pages();
-        let opened = Self::open(&bytes);
-        let mut next = match opened {
-            Ok(state) => state,
-            Err(e) => {
-                self.edit = edit;
-                self.typing = typing;
-                self.view_sync = sync;
-                return Err(e);
-            }
-        };
-        // process_frame calls flush_pending_body with handle.bytes (the original pre-edit
-        // bytes), which would overwrite the edited view session.  Complete the body now
-        // using the edited bytes so the deferred load never fires with wrong bytes.
-        // flush_pending_body is a no-op when body_truncated is already false.
-        if let Err(e) = next.flush_pending_body(&bytes) {
-            self.edit = edit;
-            self.typing = typing;
-            self.view_sync = sync;
-            return Err(e);
-        }
         // Widths depend on font and text, not on the document: the next layout starts warm.
         let cache = self.session.take_measure_cache();
         next.session.set_measure_cache(cache);
         next.session.review_mode = review_mode;
         next.session.review_markup = review_markup;
         next.session.review_comments = review_comments;
+        next.session.retain_layout_input();
         next.edit = edit;
         next.typing = typing;
         next.text_clip = clip;
@@ -1925,6 +1927,39 @@ mod tests {
     }
 
     #[test]
+    fn catches_undo_of_an_unreadable_snapshot_reaching_js_as_success() {
+        // Catches: a failed restore being swallowed, so the loader's undo resolves as success
+        // and the history moves while the document is unchanged.
+        use nitro_xml::opc::edit::{
+            ChangeKind, ChangeSet, HistoryEntry, HistoryStep, HostSnapshot,
+        };
+        let mut state = doc_state();
+        state
+            .edit
+            .as_mut()
+            .unwrap()
+            .session
+            .history
+            .push(HistoryStep {
+                label: "edit".into(),
+                structural: false,
+                entries: vec![HistoryEntry {
+                    before: HostSnapshot::bytes(Vec::new()),
+                    after: HostSnapshot::bytes(Vec::new()),
+                }],
+                change: ChangeSet::new(ChangeKind::Cells, "edit"),
+            });
+        let err = state
+            .dispatch_chrome("edit.undo")
+            .expect_err("undo refused");
+        assert!(
+            err.contains("restore_failed") || err.contains("unreadable"),
+            "{err}"
+        );
+        assert_eq!(done_len(&state), 1);
+    }
+
+    #[test]
     fn catches_cell_click_leaving_the_caret_in_the_previous_paragraph() {
         // Catches: #522, a pointer hit on a table-cell paragraph found no block (only top-level
         // paragraphs were searched), so the caret stayed put and typing went into the old paragraph.
@@ -2494,9 +2529,10 @@ mod tests {
         // or splitting the insertion into one revision per line.
         let bytes = fixture_bytes();
         let mut state = doc_state();
-        let saved_before = state.save_bytes(&bytes).unwrap();
         state.dispatch_chrome("review.author=Ada").unwrap();
         state.dispatch_chrome("review.track-on").unwrap();
+        // The toggle itself is saved (w:trackRevisions); one undo only removes the paste.
+        let saved_before = state.save_bytes(&bytes).unwrap();
         let id0 = block_id_at(&state, 0);
         let t0 = para_texts(&state)[0].chars().count();
         // Select "seed" in "Page 1 seed=4".

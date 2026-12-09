@@ -355,6 +355,33 @@ editor.setAttribute('readonly', 'true');
 // Spreadsheet example: await sheetEditor.setPosition({ sheet: 'Budget' });
 ```
 
+### Excel Name Box, named ranges and Go To (`<nitro-xlsx>`) — #1060
+
+- The Name Box is editable. Its ▾ lists every visible defined name (workbook and sheet scope) with its reference; picking
+  one selects it, switching sheets if needed. Typing a name, `B2:D9`, `Sheet!B3` or `'My Sheet'!B3` and pressing Enter
+  goes there; an entry that leads nowhere shows Excel's message and leaves the selection alone. Typing a new valid name
+  over a selection defines it (one undo step, saved as a `definedName`); a name that exists is selected instead, and
+  names Excel refuses (`A1`, spaces, a leading digit, `R`, `C`) get its message. F5 / Ctrl+G open Go To.
+- `await el.getNames()` resolves to `{ name, ref, scope }[]` (`scope` is `"Workbook"` or the sheet's name; hidden and built-in
+  names are left out). `await el.goTo(nameOrRef)` selects and scrolls, and rejects (`reference_invalid`) for an unknown
+  target. `nitro-goto: CustomEvent<{ target, ref, sheet, sheetName, source }>` bubbles and is composed.
+- Go To lists the references you went to recently above the defined names, most recent first, as Excel does: absolute with
+  their sheet (`Sheet2!$A$1:$B$4`), no duplicates, the last four. Every successful Go To pushes its target (the dialog, the
+  Name Box, `el.goTo()`). The list lives for the session only; Excel does not write it to the file either. `await
+  el.recentGoTo()` resolves to that `string[]`, read-only.
+- Go To Special (Go To's **Special…**, or Home > Find & Select > Go To Special): Constants and Formulas (each by Numbers /
+  Text / Logicals / Errors; a formula's type is its result's), Blanks, Current region, Last cell, Visible cells only, Notes,
+  Conditional formats and Data validation (All, or Same as the active cell's rules), Row and Column differences (against
+  the active cell's column or row; formulas compare as relative formulas, not by value), Precedents and Dependents
+  (Direct only, or All levels; on the active sheet only) and Current array. Objects is not offered: the engine's
+  selection holds cells, not drawings. More than one cell selected searches within it; one cell searches the used range
+  (the whole sheet for Notes, formats and validation, which can sit below the data; Precedents and Dependents take the
+  selection itself). Home > Find & Select's Notes, Conditional Formatting and Data Validation (and Constants and Formulas)
+  run the same search. The matches become a multi-range
+  selection (adjacent cells joined into rectangles, the first match active); none shows "No cells were found." and keeps
+  the selection; more than 1000 rectangles is refused, never truncated. `await el.goToSpecial({ type, values?, which?, levels? })` does the
+  same and resolves to the ranges (`no_cells`, `too_many_areas`, `bad_argument` reject).
+
 ### PowerPoint Slide Show (`<nitro-pptx>`) — #921
 
 - F5 starts the show from the first slide and Shift+F5 from the current slide while the viewer (or its Office-style
@@ -611,6 +638,21 @@ per-sheet `showGridLines` / `showRowColHeaders` flags and goes through Undo. In 
 sets the saved flags from code (`showFormulas` and `gridColorId` (an indexed colour, `null` for
 automatic) work the same way). The View tab also has Show Formulas, a per-sheet Gridline color,
 and zoom changes made from the ribbon or status bar are kept per sheet and saved as `zoomScale`.
+
+### Excel PivotTables (read-only)
+
+A PivotTable is shown the way Excel shows it: its stored cells painted in the pivot's built-in style
+(`PivotStyleLight1` to `PivotStyleDark28`: header band, subheadings, subtotals, grand totals, stripes),
+compact-form row labels indented by level, drawn field buttons on the header cells and expand/collapse
+boxes beside row items. The status bar names the PivotTable while the active cell is inside it. The
+pivot cannot be changed yet: typing, Delete, paste or Cut over it is refused with Excel's message
+("We can't change this part of the PivotTable.", a `nitro-error` with code `pivot_cell_read_only`), and
+the pivot parts are kept byte for byte on save. Because the pivot parts do not move with the cells,
+anything that would move or cut through a PivotTable is refused too with "We can't make this change
+for the selected cells because it will affect a PivotTable." (code `pivot_would_move`): inserting or
+deleting rows, columns or cells at or above the pivot's last row or column (inserting above or left of
+a pivot is refused as well, although Excel allows it), sort, filter, merge and fill over it. Formatting
+pivot cells is allowed. Refresh, filtering and drag-to-rearrange are not supported.
 
 ### Authenticated document URLs
 

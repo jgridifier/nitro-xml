@@ -35,6 +35,15 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `gridlines` | `"show" \| "hide"` | Excel sheets: `hide` paints no gridlines (default follows each sheet's own View setting); view-only, never saved; the ribbon's Gridlines checkbox supersedes it. Toggles live |
 | `headings` | `"show" \| "hide"` | Excel sheets: `hide` paints no row/column headings (default follows each sheet's own View setting); view-only, never saved; the ribbon's Headings checkbox supersedes it. Toggles live |
 | `spellchecker` | `NitroSpellchecker` | Host `check(words, lang)` replaces the built-in en-US dictionary |
+| `commands` | `NitroCommandDef[]` | Extension API: custom ribbon buttons and dropdowns (docs/extension-api.md). Diffed by `id`; closures may change without re-registering; registration errors go to `onError` |
+| `contextItems` | `NitroContextItemDef[]` | Extension API: right-click rows shown while `when(ctx)` holds |
+| `panes` | `NitroPaneDef[]` | Extension API: side panes with the Comments pane chrome |
+| `activePane` | `string \| null` | Id of the extension pane to show; `null` closes it |
+| `hideCommands` | `NitroCommandId[]` | Built-in commands removed from the ribbon; they still run through `executeCommand` |
+| `disableCommands` | `NitroCommandId[]` | Built-in commands disabled in the ribbon, shortcuts and `executeCommand` |
+| `onSelectionChange` | `(detail: NitroSelectionChangeDetail) => void` | The selection settled on something new; coarse (`getSelection()` has the full snapshot) |
+| `onCommandExecuted` | `(detail: NitroCommandExecutedDetail) => void` | A built-in or custom command finished: `{ id, format, custom, ok }` |
+| `onPaneChange` | `(detail: NitroPaneDetail) => void` | An extension pane opened or closed: `{ id, open }` |
 | `onReady` | `(el: HTMLElement) => void` | After open + first tick |
 | `onProgress` | `(detail: { phase: "download" \| "init" \| "parse" \| "fonts" \| "layout"; loaded: number; total: number }) => void` | Load progress, at most once per animation frame |
 | `onLoad` | `(el: HTMLElement) => void` | Everything is loaded (`onReady` fires earlier on first paint) |
@@ -62,6 +71,10 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `getSelection` | `() => Promise<NitroSelection \| null>` | |
 | `getContent` | `(opts?: NitroContentOptions) => Promise<NitroContent>` | Document as `schema: 1` data, with unsaved edits; read-only; rejects `no_document` |
 | `getRange` | `(address: string, opts?: NitroRangeOptions) => Promise<NitroRange>` | xlsx only; rejects `bad_range`, `unsupported` on docx/pptx |
+| `getNames` | `() => Promise<NitroDefinedName[]>` | xlsx only: the visible defined names the Name Box and Go To list; rejects `no_document` |
+| `goTo` | `(target: string) => Promise<NitroGoTo>` | xlsx only: go to a name, A1 reference, range or `Sheet!ref`; rejects `reference_invalid`, `bad_argument`, `no_document` |
+| `recentGoTo` | `() => Promise<string[]>` | xlsx only: the references Go To lists above the names (last four, most recent first, session only); rejects `no_document` |
+| `goToSpecial` | `(spec: NitroGoToSpecial) => Promise<string[]>` | xlsx only: Excel's Go To Special; resolves to the selected ranges; rejects `no_cells`, `too_many_areas`, `bad_argument`, `no_document` |
 | `getComments` | `() => Promise<NitroComments>` | docx only: comment threads in document order; rejects `no_document`, `unsupported_format` on xlsx/pptx |
 | `addComment` | `(opts: NitroAddCommentOptions) => Promise<NitroComment>` | docx only, editable: comment on `range` or the selection; rejects `read_only`, `bad_argument`, `comment_bad_range` |
 | `replyComment` | `(id: string, text: string) => Promise<NitroCommentReply>` | docx only, editable; rejects `comment_not_found`, `read_only` |
@@ -72,6 +85,10 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `rejectRevision` | `(id: string) => Promise<void>` | docx only: reject one change by id, one undo step; same rejections |
 | `acceptAll` | `() => Promise<void>` | docx only: accept every change, one undo step; rejects `no_revisions` when none |
 | `rejectAll` | `() => Promise<void>` | docx only: reject every change, one undo step; rejects `no_revisions` when none |
+| `executeCommand` | `(id: NitroCommandId \| string, args?: unknown) => Promise<NitroCommandResult>` | Run a built-in or registered command; built-ins take no `args`; rejects `unknown_command`, `readonly`, `disabled`, `bad_argument`, `no_document` |
+| `queryCommandState` | `(id: NitroCommandId \| string) => Promise<NitroCommandState>` | `{ id, available, enabled, pressed, value }` from the live ribbon |
+| `openPane` | `(id: string) => Promise<void>` | Open a registered extension pane; rejects `unknown_pane` |
+| `closePane` | `(id?: string) => Promise<void>` | Close the open extension pane |
 | `getPosition` | `() => NitroPosition` | |
 | `setPosition` | `(pos: NitroPositionInput) => Promise<void>` | |
 | `reload` | `(bytes, opts?: { keepPosition?: boolean; name?: string }) => Promise<void>` | |

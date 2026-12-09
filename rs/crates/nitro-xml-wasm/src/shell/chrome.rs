@@ -62,8 +62,14 @@ pub fn chrome_rest_html(state: &ShellState, editor: &EditorChrome) -> String {
     #[cfg(test)]
     CHROME_REST_HTML_CALLS.fetch_add(1, Ordering::Relaxed);
     // Empty office ribbon keeps the xlsx Home ribbon byte-for-byte.
+    // While the JS Office frame (or the embedded toolbar) owns the chrome it hides this ribbon anyway, so an
+    // xlsx editor sends only the command state it reads from it (`frame_chrome`; bare mode never sets it).
     let ribbon = if editor.office_ribbon().is_empty() {
-        editor.ribbon_html()
+        if state.frame_chrome && state.format == FormatKind::Xlsx {
+            editor.ribbon_state_html()
+        } else {
+            editor.ribbon_html()
+        }
     } else {
         editor.office_ribbon().to_owned()
     };
@@ -180,6 +186,7 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool, zoom_keys: bool) 
             esc(&item.message)
         ));
     }
+    let repair_bar = repair_bar_html(state);
     for item in &d.font_substitutions {
         diag_body.push_str(&format!("· font: {}\n", esc(&item.message)));
     }
@@ -202,6 +209,12 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool, zoom_keys: bool) 
 .b button,.f button,.t button{{font:inherit;padding:calc(var(--nx-space,8px)*0.25) calc(var(--nx-space,8px)*0.75)}}
 .t button[aria-current=true]{{font-weight:700}}
 .lim{{flex-basis:100%;padding:2px 6px;border:1px solid var(--nx-warn-border,#c19c00);background:var(--nx-warn-bg,#fff4ce);color:var(--nx-ink,#242424)}}
+.rp{{display:flex;flex-wrap:wrap;gap:calc(var(--nx-space,8px)*0.5);align-items:center;padding:calc(var(--nx-space,8px)*0.5) calc(var(--nx-space,8px)*0.75);border-bottom:1px solid var(--nx-warn-border,#c19c00);background:var(--nx-warn-bg,#fff4ce);color:var(--nx-ink,#242424);font:var(--nx-text-sm,12px)/1.35 var(--nx-font-sans,"Segoe UI",system-ui,sans-serif)}}
+.rp .rm{{flex:1 1 12rem}}
+.rp button{{font:inherit;padding:calc(var(--nx-space,8px)*0.25) calc(var(--nx-space,8px)*0.75);border:1px solid var(--nx-warn-border,#c19c00);background:transparent;color:inherit;cursor:pointer}}
+.rp button:focus-visible{{outline:2px solid var(--nx-focus,#005fcc);outline-offset:1px}}
+.rp .rl{{flex-basis:100%;margin:0;padding-left:1.25em;max-height:8rem;overflow:auto}}
+.rp .rl[hidden]{{display:none!important}}
 .f[hidden],.d[hidden]{{display:none!important}}
 .f input{{flex:1;min-width:6rem;font:inherit}}
 .d{{align-items:flex-start;white-space:pre-wrap;max-height:8rem;overflow:auto;background:var(--nx-bg-subtle,#f7f7f7);font:var(--nx-text-xs,11px)/1.4 var(--nx-font-mono,ui-monospace,Consolas,monospace)}}
@@ -215,6 +228,7 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool, zoom_keys: bool) 
 <button type="button" data-a="diagnostics-toggle">Diagnostics</button>
 {limit_banner}
 </div>
+{repair_bar}
 <div class="f" part="find"{find_hidden}>
 <input class="q" type="search" placeholder="Find" aria-label="Find" value="{find_query}"{find_autofocus}/>
 <button type="button" data-a="find-prev" aria-label="Find previous"><span aria-hidden="true">↑</span></button>
@@ -234,6 +248,51 @@ fn chrome_html_with(state: &ShellState, arrows_navigate: bool, zoom_keys: bool) 
         tabs = tabs,
         diag_hidden = diag_hidden,
         diag = diag_body.trim_end(),
+        repair_bar = repair_bar,
+    )
+}
+
+/// Office's yellow message bar for a file that was repaired on open: what happened, a Details
+/// list of parts, and a Dismiss button. A polite status region, so a screen reader reads it once.
+/// The notes also ride along as JSON (`data-repair`) for the host's `nitro-repaired` event.
+fn repair_bar_html(state: &ShellState) -> String {
+    let repairs = &state.diagnostics.repairs;
+    if repairs.is_empty() || state.repair_dismissed || state.hold_repair {
+        return String::new();
+    }
+    let json = serde_json::to_string(
+        &repairs
+            .iter()
+            .map(|r| serde_json::json!({"part": r.part, "what": r.what, "detail": r.detail}))
+            .collect::<Vec<_>>(),
+    )
+    .unwrap_or_default();
+    let mut list = String::new();
+    for r in repairs {
+        list.push_str(&format!(
+            "<li><code>{}</code> {}: {}</li>",
+            esc(&r.part),
+            esc(&r.what),
+            esc(&r.detail)
+        ));
+    }
+    let (open, hidden) = if state.repair_open {
+        ("true", "")
+    } else {
+        ("false", " hidden")
+    };
+    let saves = if state.diagnostics.repair_saves {
+        " data-repair-save=\"1\""
+    } else {
+        ""
+    };
+    format!(
+        "<div class=\"rp\" part=\"repair-notice\" role=\"status\" data-repair=\"{json}\"{saves}>\
+<span class=\"rm\">This file was repaired. Some content couldn't be read.</span>\
+<button type=\"button\" data-a=\"repair-details\" aria-expanded=\"{open}\" aria-controls=\"rpl\">Details</button>\
+<button type=\"button\" data-a=\"repair-dismiss\" aria-label=\"Dismiss repair notice\"><span aria-hidden=\"true\">✕</span></button>\
+<ul class=\"rl\" id=\"rpl\" part=\"repair-details\"{hidden}>{list}</ul></div>",
+        json = esc(&json),
     )
 }
 

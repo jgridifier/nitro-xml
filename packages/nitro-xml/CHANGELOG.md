@@ -25,6 +25,25 @@ Ships as **0.4.0** (breaking; not a patch release). 0.3.0 was tagged but never p
 
 ### Changed
 
+- **Format Cells Border and Protection tabs** (#1059). `format.apply:` and `applyEdit` `formatCells` accept
+  `border` (edges `top`, `bottom`, `left`, `right`, `insideHorizontal`, `insideVertical`, `diagonalUp`,
+  `diagonalDown`, each `null` to clear or `{ style, color? }` with one of thin, medium, thick, dashed, dotted,
+  double, hair, mediumDashed, dashDot, mediumDashDot, dashDotDot, mediumDashDotDot, slantDashDot) and
+  `protection` (`{ locked?, hidden? }`, booleans). A bad value is refused with `border_unknown_style`,
+  `border_unknown_edge`, `border_bad_edge`, `border_bad_color`, `border_diagonal_conflict`,
+  `border_no_inside_edge`, `borders_whole_sheet`, `protection_bad_flag` or `protection_unknown_field`.
+  Locked on and Hidden off are the defaults and write no `<protection>` element.
+
+- **Merging cells that would discard values is refused until confirmed** (#1131).
+  `applyEdit` `mergeCells` (every mode), the chrome ids `home.merge-center`,
+  `home.merge-across` and `home.merge-cells`, and `format.apply:` with
+  `merge: true` now reject with `code: "merge_discards_values"` when a cell other
+  than the top-left one holds a value, a formula or rich text, as Excel warns
+  first. A host confirms by passing `confirm: true` (in the `applyEdit` spec or
+  the `format.apply` JSON) or by sending the id with a `:confirm` suffix
+  (`home.merge-center:confirm`). The built-in viewer shows Excel's OK / Cancel
+  prompt and resends for you. An empty range or one with only a top-left value
+  merges as before. A malformed `format.apply:` payload is now refused by name.
 - Corrected the `initCore()` return type to `Promise<NitroCore>`, matching its
   existing `{glue, exports, memory}` result.
 - Real text-range selection in Word body and PowerPoint text boxes (#561):
@@ -33,6 +52,12 @@ Ships as **0.4.0** (breaking; not a patch release). 0.3.0 was tagged but never p
 
 ### Fixed
 
+- **Discarded loader failures reported (#1127)**: `preload()` now rejects with
+  `code: "wasm_preload_failed"` (original error on `cause`) when the wasm module
+  does not compile, where it used to resolve to `null`; the parked worker is still
+  prewarmed. A failed EMF/WMF conversion, a worker font load failure and a slide
+  show that fails to close now raise an `error` event (`metafile_convert_failed`,
+  `font_load_failed`, `slideshow_close_failed`).
 - **docx typing repaint (#593)**: typed text now appears in the rendered page of
   a multi-page Word document immediately after typing. The deferred body
   re-parse in `refresh_view` now uses the edited bytes, preventing the original

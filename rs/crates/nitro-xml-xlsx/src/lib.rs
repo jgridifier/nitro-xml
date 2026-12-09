@@ -22,14 +22,20 @@ pub mod find;
 pub mod formula;
 pub mod formula_text;
 pub mod formula_translate;
+pub mod go_to_special;
 pub mod hyperlinks;
 pub mod intern;
 pub mod lazy;
 pub mod metadata;
 pub mod model;
+pub mod names;
 pub mod number_format;
 pub mod numfmt;
 pub mod password_hash;
+pub mod pivot;
+pub mod pivot_style;
+pub mod pivot_view;
+pub mod print;
 pub mod read_api;
 pub mod render;
 pub mod row_blocks;
@@ -42,6 +48,8 @@ pub mod sparklines;
 pub mod style_parts;
 pub mod styles;
 pub mod tab_color;
+pub mod table;
+pub mod table_style;
 pub mod theme;
 pub mod validation;
 pub mod view;
@@ -51,6 +59,7 @@ pub mod write;
 pub mod xml_util;
 
 pub use address::{format_address, format_range, parse_address, parse_range};
+pub use clock::{current_date_text, current_time_text};
 pub use display_text::{display_text, Cell};
 pub use engine_api::{
     cell_range_json, cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims,

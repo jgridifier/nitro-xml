@@ -10,6 +10,30 @@ const RIBBON_SKIN: &str = include_str!("ribbon_skin.css");
 
 const RIBBON_VARS: &str = r#"--xl:#217346;--ink:#444444;--muted:#666666;--line:#e1e1e1;--surface:#ffffff;--chrome:#f5f5f5;--accent-soft:rgb(33 115 70 / 0.12);"#;
 
+/// The palette of the Fill Color and Font Color menus; Format Cells offers the same colours.
+pub(crate) const COLOR_SWATCHES: &[(&str, &str)] = &[
+    ("FFFFFF", "White"),
+    ("000000", "Black"),
+    ("FF0000", "Red"),
+    ("FF6600", "Orange"),
+    ("FFFF00", "Yellow"),
+    ("00FF00", "Lime"),
+    ("00FFFF", "Cyan"),
+    ("0000FF", "Blue"),
+    ("FF00FF", "Magenta"),
+    ("808080", "Gray"),
+    ("F2F2F2", "Light Gray"),
+    ("C00000", "Dark Red"),
+    ("ED7D31", "Orange2"),
+    ("FFC000", "Gold"),
+    ("70AD47", "Green"),
+    ("00B0F0", "Sky Blue"),
+    ("0070C0", "Dark Blue"),
+    ("7030A0", "Purple"),
+    ("4472C4", "Accent Blue"),
+    ("A5A5A5", "Medium Gray"),
+];
+
 fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -84,6 +108,10 @@ const BORDERS_MENU: &[MenuEntry] = &[
     MenuEntry::Cmd("home.border-all"),
     MenuEntry::Cmd("home.border-outside"),
     MenuEntry::Cmd("home.border-thick-box"),
+    MenuEntry::Sep,
+    MenuEntry::Cmd("home.border-bottom-double"),
+    MenuEntry::Cmd("home.border-thick-bottom"),
+    MenuEntry::Cmd("home.border-top-bottom"),
 ];
 const INSERT_MENU: &[MenuEntry] = &[
     MenuEntry::Cmd("cells.insert"),
@@ -598,13 +626,7 @@ fn render_group(chrome: &EditorChrome, group: &Group, out: &mut String) {
         layout_small(chrome, &run, out);
     }
     // Dialog launchers (upstream Font / Alignment / Number).
-    let launcher = match group.label {
-        "Font" => Some(("home.font-settings", "Font Settings")),
-        "Alignment" => Some(("home.alignment-settings", "Format Cell Alignment")),
-        "Number" => Some(("home.number-settings", "Number Format Settings")),
-        _ => None,
-    };
-    if let Some((id, label)) = launcher {
+    if let Some((id, label)) = group_launcher(group.label) {
         let path = icon_path("launcher").unwrap_or("M14 4v6h6M10 14H4v6");
         out.push_str(&format!(
             "<button type=\"button\" class=\"ribbon-launcher\" data-a=\"cmd\" data-g=\"{}\" aria-label=\"{}\" data-launcher=\"\">{}</button>",
@@ -614,6 +636,16 @@ fn render_group(chrome: &EditorChrome, group: &Group, out: &mut String) {
         ));
     }
     out.push_str("</div>");
+}
+
+/// The dialog launcher a group ends with: `(command, label)`.
+fn group_launcher(group: &str) -> Option<(&'static str, &'static str)> {
+    match group {
+        "Font" => Some(("home.font-settings", "Font Settings")),
+        "Alignment" => Some(("home.alignment-settings", "Format Cell Alignment")),
+        "Number" => Some(("home.number-settings", "Number Format Settings")),
+        _ => None,
+    }
 }
 
 fn icon_markup(command: &str, label: &str, large: bool) -> String {
@@ -755,30 +787,8 @@ fn render_control(chrome: &EditorChrome, c: &Control, out: &mut String) {
                     "<div id=\"{pid}\" popover class=\"rb-palette\">",
                     pid = esc(&pid)
                 ));
-                const SWATCHES: &[(&str, &str)] = &[
-                    ("FFFFFF", "White"),
-                    ("000000", "Black"),
-                    ("FF0000", "Red"),
-                    ("FF6600", "Orange"),
-                    ("FFFF00", "Yellow"),
-                    ("00FF00", "Lime"),
-                    ("00FFFF", "Cyan"),
-                    ("0000FF", "Blue"),
-                    ("FF00FF", "Magenta"),
-                    ("808080", "Gray"),
-                    ("F2F2F2", "Light Gray"),
-                    ("C00000", "Dark Red"),
-                    ("ED7D31", "Orange2"),
-                    ("FFC000", "Gold"),
-                    ("70AD47", "Green"),
-                    ("00B0F0", "Sky Blue"),
-                    ("0070C0", "Dark Blue"),
-                    ("7030A0", "Purple"),
-                    ("4472C4", "Accent Blue"),
-                    ("A5A5A5", "Medium Gray"),
-                ];
                 out.push_str("<div class=\"rb-palette-swatches\">");
-                for (hex, name) in SWATCHES {
+                for (hex, name) in COLOR_SWATCHES {
                     out.push_str(&format!(
                         "<button type=\"button\" class=\"rb-swatch\" style=\"background:#{hex}\" aria-label=\"{name}\" data-a=\"{op}\" data-g=\"{hex}\" title=\"{name}\"></button>",
                         hex = hex,
@@ -937,6 +947,99 @@ pub fn ribbon_html(chrome: &EditorChrome) -> String {
     )
 }
 
+/// Command-state flags for [`ribbon_state_html`].
+const ST_ENABLED: u8 = 1;
+const ST_PRESSED: u8 = 2;
+/// The rendered control carries an `aria-pressed` attribute (a toggle, or a mode radio).
+const ST_PRESSABLE: u8 = 4;
+
+fn push_state(id: &'static str, flags: u8, out: &mut Vec<(&'static str, u8)>) {
+    // `querySelector` finds the first control for an id, so the first one decides.
+    if !out.iter().any(|(seen, _)| *seen == id) {
+        out.push((id, flags));
+    }
+}
+
+fn collect_state(chrome: &EditorChrome, c: &Control, out: &mut Vec<(&'static str, u8)>) {
+    let enabled = |id: &str| if chrome.is_enabled(id) { ST_ENABLED } else { 0 };
+    let toggle = |id: &str| ST_PRESSABLE | if chrome.is_checked(id) { ST_PRESSED } else { 0 };
+    match c.kind {
+        ControlKind::Separator => {}
+        ControlKind::Stack => {
+            for sc in STACK_CLIP {
+                collect_state(chrome, sc, out);
+            }
+        }
+        ControlKind::Button => {
+            if let Some(id) = c.command {
+                push_state(id, enabled(id), out);
+            }
+        }
+        // Colour and select controls render without a `disabled` attribute.
+        ControlKind::Color | ControlKind::Select => {
+            if let Some(id) = c.command {
+                push_state(id, ST_ENABLED, out);
+            }
+        }
+        ControlKind::Toggle => {
+            if let Some(id) = c.command {
+                push_state(id, enabled(id) | toggle(id), out);
+            }
+        }
+        ControlKind::Split => {
+            if let Some(id) = c.command {
+                let pressed = if id == "home.underline" {
+                    toggle(id)
+                } else {
+                    0
+                };
+                push_state(id, enabled(id) | pressed, out);
+            }
+        }
+        ControlKind::Menu | ControlKind::Gallery => {
+            if let Some(id) = c.command {
+                push_state(id, ST_ENABLED, out);
+            }
+        }
+    }
+    if matches!(
+        c.kind,
+        ControlKind::Split | ControlKind::Menu | ControlKind::Gallery
+    ) {
+        for entry in c.menu {
+            if let MenuEntry::Cmd(id) = entry {
+                push_state(id, ST_ENABLED, out);
+            }
+        }
+    }
+}
+
+/// What the Office frame and the embedded toolbar read from the Home ribbon, without the ribbon's markup:
+/// one hidden element whose `data-cs` lists `id:flags` per command (1 enabled, 2 pressed, 4 has `aria-pressed`),
+/// first control per id, as `querySelector` would find it. Empty when the ribbon itself is empty.
+pub fn ribbon_state_html(chrome: &EditorChrome) -> String {
+    if chrome.read_only() || !chrome.loaded() {
+        return String::new();
+    }
+    let mut entries = Vec::new();
+    for g in HOME_GROUPS {
+        for c in g.controls {
+            collect_state(chrome, c, &mut entries);
+        }
+        if let Some((id, _)) = group_launcher(g.label) {
+            push_state(id, ST_ENABLED, &mut entries);
+        }
+    }
+    let list: Vec<String> = entries
+        .iter()
+        .map(|(id, flags)| format!("{id}:{flags}"))
+        .collect();
+    format!(
+        "<i class=\"nx-cs\" hidden data-cs=\"{}\"></i>",
+        esc(&list.join(" "))
+    )
+}
+
 #[cfg(test)]
 pub(super) fn all_ribbon_command_ids() -> Vec<&'static str> {
     let mut ids = Vec::new();
@@ -1007,6 +1110,59 @@ mod tests {
         assert!(html.contains(
             "data-g=\"home.align-bottom\" aria-label=\"Bottom Align\" aria-pressed=\"true\""
         ));
+    }
+
+    #[test]
+    fn state_strip_matches_rendered_ribbon() {
+        // Catches: the frame's command-state strip drifting from the ribbon it replaces (a command shown
+        // enabled or pressed in the Office frame that the engine reports otherwise).
+        let mut chrome = EditorChrome::new();
+        chrome.load();
+        chrome.set_read_only(false);
+        let html = ribbon_html(&chrome);
+        let strip = ribbon_state_html(&chrome);
+        let data = strip
+            .split("data-cs=\"")
+            .nth(1)
+            .and_then(|r| r.split('"').next())
+            .expect("strip carries data-cs");
+        let mut seen = std::collections::HashSet::new();
+        let mut at = 0;
+        while let Some(i) = html[at..].find("data-a=\"cmd\"") {
+            let i = at + i;
+            at = i + 1;
+            let start = html[..i].rfind('<').unwrap();
+            let end = i + html[i..].find('>').unwrap();
+            let tag = &html[start..end];
+            let Some(g) = tag
+                .split("data-g=\"")
+                .nth(1)
+                .and_then(|r| r.split('"').next())
+            else {
+                continue;
+            };
+            if !seen.insert(g.to_owned()) {
+                continue;
+            }
+            let mut want = if tag.contains(" disabled") {
+                0
+            } else {
+                ST_ENABLED
+            };
+            if tag.contains("aria-pressed=\"") {
+                want |= ST_PRESSABLE;
+            }
+            if tag.contains("aria-pressed=\"true\"") {
+                want |= ST_PRESSED;
+            }
+            let entry = data
+                .split(' ')
+                .find(|e| e.rsplit_once(':').is_some_and(|(id, _)| id == g))
+                .unwrap_or_else(|| panic!("{g} missing from the state strip"));
+            assert_eq!(entry, format!("{g}:{want}"), "state of {g}");
+        }
+        assert!(seen.len() > 40);
+        assert_eq!(data.split(' ').count(), seen.len());
     }
 
     #[test]

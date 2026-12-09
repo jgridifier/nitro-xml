@@ -26,7 +26,7 @@ Speed testing beyond the transfer contrast below is deferred (Jared, 2026-10-11)
 - **`free()`.** wasm-bindgen generates `Handle.free()`. Embedders must call it. Linear memory does not shrink; dropping the handle releases the Rust allocations.
 - **`FinalizationRegistry`.** The loader (#37) registers every handle so a GC'd JS reference still calls `free()`. That is a safety net, not the primary API.
 - **Errors.** `OoxmlError { code, message, part? }` — stable `code` strings are the machine API; `part` is set only for part-local failures.
-- **Warnings.** Same shape as errors; collected on the handle and read with `warnings()` / `warningCount`.
+- **Warnings.** Same shape as errors; collected on the handle and reported through the shell diagnostics. `Warning` is a Rust-only type: no JS code reads one, so it is not a `wasm_bindgen` export (#878).
 
 ## Worker pattern
 
@@ -75,6 +75,7 @@ One `Uint8Array` of opcodes per frame, taken with `takeFrameCommands()` and appl
 | SetStyle | 9 | `u32 id, prop_id, val_id` |
 | SetInnerMarkup | 10 | `u32 parent, markup` — parse SVG/HTML fragment into `parent` in one pass (#28 charts) |
 | PlaceBox | 11 | `u32 id` `i32 x,y,w,h` — CSSOM `left/top/width/height` without style-string intern (#30 xlsx S) |
+| ReplaceChild | 13 | `u32 old` `u32 new` `u32 end` — node `new` takes `old`'s place (`new` 0 removes `old`); node ids `old..end` are forgotten (docx page replaced after an edit) |
 
 Opcodes **8–9** (xlsx grid #18) cover DOM `textContent` and `style` property writes for the cell layer. Opcode **10** (`SetInnerMarkup`) is **trusted, Rust-generated markup only** (chart S1 SVG writer in `nitro-xml-render`). Opcode **11** (`PlaceBox`) places grid/chrome boxes via CSSOM so first-frame paint skips unique geometry style strings. Remaining gaps below still apply to SVG NS creates, etc. Keep this table aligned with `rs/crates/nitro-xml-render/src/command_buffer/ops.rs` and `packages/nitro-xml/loader/apply.js` — that Rust module is the single source of truth for tag numbers.
 
@@ -106,7 +107,7 @@ Fonts and measurement follow upstream for now. Rust queues `{font_id, size_px, t
 
 ### Post-apply layout read-back
 
-Node-layout queries run **after** a frame is applied. Types live in `nitro-xml-render::measure` (`LayoutReadBatch`). Rust queues requests keyed by command-buffer **node id**; the loader takes them with the frame (`takeLayoutReqs` / worker `frame.layoutReqs`) and answers the whole batch on the **next** frame with one `setLayoutResults` (`packages/nitro-xml/loader/layout-readback.js`). No per-element WASM→JS calls; iterative autofit uses this batch channel.
+Node-layout queries run **after** a frame is applied. Types live in `nitro-xml-render::measure` (`LayoutReadBatch`). Rust queues requests keyed by command-buffer **node id**; the loader takes them with the frame (`takeLayoutReqs` / worker `frame.layoutReqs`) and answers the whole batch on the **next** frame with one `setLayoutResults` (`packages/nitro-xml/loader/layout-readback.js`). No per-element WASM→JS calls; iterative autofit uses this batch channel. Measure, outline and layout takes each return a batch generation as the last element (`takeMeasureReqs`, `takeOutlineReqs`, `takeLayoutReqs`); the reply must echo it as the last argument of `setMeasureResults` / `setOutlineResults` / `setLayoutResults`. A reply from an older generation is dropped and counted (`Handle.staleBatchReplies`); a reply with no generation is refused with `batch_generation_missing`.
 
 | Kind | Tag | Request fields | Result (`f64` × 4 per request) | Upstream |
 |---|---:|---|---|---|
@@ -157,7 +158,7 @@ bash scripts/build-wasm.sh                # must stay near the pre-#14 size
 | Post-apply layout (span rect, scrollHeight, computed style, naturalWidth) | Batched node-id SoA + 4-lane reply next frame | Autofit / span probe / tile math without per-element calls |
 | Input / pointer / wheel / keyboard / composition / resize | One binary event batch per frame | Loader coalesce; ≤1 message/frame |
 | Open document | `ArrayBuffer` transfer into worker, one copy into wasm | Zero-copy into worker |
-| `OoxmlError` / `Warning` | Typed `wasm_bindgen` objects | Stable `code`; optional `part` |
+| `OoxmlError` | Typed `wasm_bindgen` object (read-only getters; JS never constructs one) | Stable `code`; optional `part` |
 | Rare diagnostics / debug dumps | JSON string OK | Infrequent; clarity over speed |
 | Never | Per-cell or per-element render calls | Erases WASM gains (PRODUCT_SPEC §5) |
 

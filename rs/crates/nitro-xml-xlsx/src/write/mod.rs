@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Workbook writer (#68): dirty saves rebuild modeled parts; a clean host returns the original bytes.
 
+mod chart_cache;
 mod charts;
 mod dynamic_array;
 mod fragments;
@@ -10,7 +11,9 @@ mod sheet_props;
 mod stale;
 mod style_xml;
 mod styles;
+mod table_parts;
 mod theme;
+mod value_patch;
 mod workbook_part;
 mod worksheet;
 pub(crate) mod xml_out;
@@ -37,7 +40,7 @@ use self::workbook_part::{patch_calc_pr, workbook_xml, SheetRef};
 use self::worksheet::{worksheet_xml, SheetWriteExtra};
 use self::xml_out::{escape_attr, relative_target};
 
-pub(crate) use stale::{stale_formula_cells, RefCache};
+pub(crate) use stale::{stale_formula_cells, RefCache, StaleTable};
 
 const CT_WORKSHEET: &str =
     "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
@@ -134,33 +137,44 @@ pub fn save_xlsx_with_options(
         }
     }
     // Charts loaded from the file: their part text follows this session's row/column shifts (the drawing
-    // model holds the rewritten text) and sheet renames, and is written back only when it changed.
+    // model holds the rewritten text) and sheet renames, and each series' cache is rewritten to the cells'
+    // values (`chart_cache`). A part is written back only when its text changed.
     let mut chart_rewrites: Vec<(String, String)> = Vec::new();
-    if !host.sheet_renames.is_empty() || !host.axis_shifts.is_empty() {
-        for sheet in &host.sheets {
-            for drawing in &sheet.drawings {
-                if let crate::model::DrawingObject::Chart {
-                    part_name,
-                    chart_xml,
-                    ..
-                } = drawing
+    let renamed_or_shifted = !host.sheet_renames.is_empty() || !host.axis_shifts.is_empty();
+    for (index, sheet) in host.sheets.iter().enumerate() {
+        for drawing in &sheet.drawings {
+            if let crate::model::DrawingObject::Chart {
+                part_name,
+                chart_xml,
+                ..
+            } = drawing
+            {
+                // Charts made this session have no part in the source package.
+                if part_name.starts_with(crate::edit::chart::SESSION_PART_PREFIX) {
+                    continue;
+                }
+                let renamed =
+                    crate::edit::sheet_refs::rename_in_xml(chart_xml, &host.sheet_renames);
+                let base = renamed.as_deref().unwrap_or(chart_xml);
+                let scope = (!sheet.is_chart_sheet()).then_some(index as u32);
+                // Only once cells were edited can a cache have gone out of date.
+                let cached = if host.cells_edited() {
+                    chart_cache::refresh(base, &host.workbook, &host.sheets, scope)
+                } else {
+                    None
+                };
+                let next = cached.as_deref().unwrap_or(base);
+                if (renamed_or_shifted || cached.is_some())
+                    && part_text(&mut package, Some(part_name))?.as_deref() != Some(next)
                 {
-                    // Charts made this session have no part in the source package.
-                    if part_name.starts_with(crate::edit::chart::SESSION_PART_PREFIX) {
-                        continue;
-                    }
-                    let renamed =
-                        crate::edit::sheet_refs::rename_in_xml(chart_xml, &host.sheet_renames);
-                    let next = renamed.as_deref().unwrap_or(chart_xml);
-                    if part_text(&mut package, Some(part_name))?.as_deref() != Some(next) {
-                        chart_rewrites.push((part_name.clone(), next.to_owned()));
-                    }
+                    chart_rewrites.push((part_name.clone(), next.to_owned()));
                 }
             }
         }
     }
     let shifted_drawings = charts::shifted_drawings(&mut package, host, &sheet_sources)?;
     let chart_sources = charts::gather(&mut package, host, &sheet_sources, &shifted_drawings)?;
+    let table_sources = table_parts::gather(&mut package, host)?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -252,7 +266,8 @@ pub fn save_xlsx_with_options(
         } else {
             None
         };
-        let dirty = host.dirty_sheets.contains(&(index as u32));
+        let dirty = host.dirty_sheets.contains(&(index as u32))
+            || table_parts::changed(&host.sheets[index]);
         plans.push(SheetPlan {
             part,
             special,
@@ -277,6 +292,32 @@ pub fn save_xlsx_with_options(
                 &mut taken,
             )
         });
+    }
+
+    // Tables added or removed this session; a sheet with none keeps its carried `<tableParts>`.
+    let mut table_plans: HashMap<usize, table_parts::TablePlan> = HashMap::new();
+    for (index, sheet) in host.sheets.iter().enumerate() {
+        if !table_parts::changed(sheet) {
+            continue;
+        }
+        let reused = assigned[index].is_some();
+        let own_xml = sheet
+            .part_name
+            .as_ref()
+            .filter(|_| reused)
+            .and_then(|p| sheet_sources.get(p))
+            .map(String::as_str);
+        let table_plan = table_parts::plan(
+            host,
+            index,
+            &plans[index].part,
+            reused,
+            table_sources.get(&index),
+            own_xml,
+            &mut taken,
+            &mut chart_plans,
+        )?;
+        table_plans.insert(index, table_plan);
     }
 
     let render = |index: usize,
@@ -333,7 +374,12 @@ pub fn save_xlsx_with_options(
                     .get(&host.sheets[index].sheet_id)
                     .map_or(&[], Vec::as_slice),
                 cf_first_dxf: cf_first_dxf[index],
+                validations: host
+                    .dv_authored
+                    .contains(&host.sheets[index].sheet_id)
+                    .then_some(host.sheets[index].data_validations.as_slice()),
                 renames: &host.sheet_renames,
+                table_parts: table_plans.get(&index).map(|p| p.rids.as_slice()),
                 tab_color: host
                     .tab_color_edits
                     .get(&host.sheets[index].sheet_id)
@@ -348,6 +394,26 @@ pub fn save_xlsx_with_options(
     for (index, plan) in plans.iter().enumerate() {
         if needs_render(plan) {
             sheet_xml[index] = Some(render(index, &plan.part, &mut strings, &mut dynamic_used)?);
+            continue;
+        }
+        // A part no edit rewrote still holds the cached values from before the session: patch the
+        // ones a recalculation changed (a formula here may read a cell edited on another sheet).
+        let sheet = &host.sheets[index];
+        let wanted = host.recalc_candidates(index);
+        if let (None, Some(_), Some(source), Some(wanted)) = (
+            plan.special,
+            &plan.reused_rel,
+            sheet_sources.get(&plan.part),
+            wanted,
+        ) {
+            match value_patch::patch_cached_values(source, sheet, &wanted) {
+                value_patch::Patched::Same => {}
+                value_patch::Patched::Xml(xml) => sheet_xml[index] = Some(xml),
+                value_patch::Patched::Unpatchable => {
+                    sheet_xml[index] =
+                        Some(render(index, &plan.part, &mut strings, &mut dynamic_used)?);
+                }
+            }
         }
     }
     let ids_changed = plans.iter().any(|plan| plan.reused_rel.is_none());
@@ -391,6 +457,9 @@ pub fn save_xlsx_with_options(
             &host.sheets[index],
             &mut taken,
         )?;
+    }
+    for (_, table_plan) in table_plans {
+        table_parts::write(&mut writer, table_plan);
     }
 
     let out_strings = strings_part
@@ -771,6 +840,11 @@ impl RelSet {
             },
         ));
         id
+    }
+
+    /// Drops the relationship with this id (a table part that was removed).
+    fn remove(&mut self, id: &str) {
+        self.entries.retain(|(existing, _)| existing != id);
     }
 
     fn xml(&self) -> String {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Routes the xlsx rule dialogs: Home > Conditional Formatting > Manage Rules… (`home.cf-manage`) and Data > Data
-// Validation… (`data.validation`). Both are dialogs the loader owns, so the command never reaches the engine; the
+// Validation… (`data.validation`), plus the table commands (Ctrl+T `insert.table`, `home.format-as-table[=Style]`,
+// `table.convert-to-range`). All are dialogs the loader owns, so the command never reaches the engine; the
 // dialogs themselves are separate lazy chunks, imported on first use.
 export function attach(el) {
   if (el._nxRules || el.localName !== "nitro-xlsx") return;
@@ -10,6 +11,20 @@ export function attach(el) {
   el.shellAction = async (op, arg) => {
     if (op === "cmd" && arg === "home.cf-manage") {
       await import("./xlsx-cf-manager.js").then((m) => m.open(el)).catch(fail);
+      return {};
+    }
+    if (op === "cmd" && arg === "data.validation") {
+      await import("./xlsx-dv-dialog.js").then((m) => m.open(el)).catch(fail);
+      return {};
+    }
+    // Ctrl+T / Insert > Table (`insert.table`) and Home > Format as Table (`home.format-as-table[=TableStyleName]`).
+    if (op === "cmd" && (arg === "insert.table" || arg === "home.format-as-table" || arg.startsWith("home.format-as-table="))) {
+      const style = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : undefined;
+      await import("./xlsx-table-dialog.js").then((m) => m.open(el, { style })).catch(fail);
+      return {};
+    }
+    if (op === "cmd" && arg === "table.convert-to-range") {
+      await import("./xlsx-table-dialog.js").then((m) => m.convertToRange(el)).catch(fail);
       return {};
     }
     return inner(op, arg);

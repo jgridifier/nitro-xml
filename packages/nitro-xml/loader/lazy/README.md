@@ -20,6 +20,7 @@ same way it skips `loader/test/`.
 | `pptx-show-transition.js`, `pptx-show-builds.js` | Imported by `pptx-slideshow.js`: the file's `p:transition` (two stacked DOM-snapshot layers, WAAPI on opacity / transform / clip-path) and `p:timing` build steps (entrance, emphasis and exit effects, click order, Back). Data comes from the `host-slideshow` shell action (Rust `slide_show.rs`). Morph and the p14/p15 types without a player fall back to a cross-fade with a debug note; `prefers-reduced-motion` gives a 150 ms fade and instant builds. |
 | `pptx-presenter.js`, `pptx-presenter-view.js` | `startSlideShow({ presenter: true })`, the ribbon's Presenter View, Alt+F5 (in-page): a same-origin popup whose page script is `pptx-presenter-view.js` (current slide, next slide, speaker notes with a font-size control, timer with pause / reset, counter, prev / next, B / W, number + Enter, Esc). State goes out and commands come in over `postMessage`; the next-slide preview reuses `ribbon/thumbs.js`. A blocked popup falls back to the same view in-page (`presenter` event reports `mode` and `reason`). |
 | `pptx-zoom.js` | pptx ribbon status bar (full mode): true-percent readout, Fit to Window, button zoom around the viewport centre (150 ms compositor tween), Ctrl+wheel and pinch around the pointer; repaints crisply through one `zoom-set` and swaps the preview in the same task. |
+| `sr-live.js`, `sr-xlsx.js`, `sr-docx.js` | Screen-reader layer, loaded by `input-bind.js` (`sr-live.js`) and by the xlsx selection, xlsx validation and docx caret chunks. One polite `role=status` live region per element (`[data-nx-sr-live]`, in the shadow root, outside the painted frame) carries every spoken update, debounced so a held key speaks where it stops: the active cell ("B3, 42, formula, merged, comment"), a range ("A1 to C5 selected"), a data-validation input message, the Word caret (line, character, word or selection text) and a PowerPoint slide change. Also names the Word document region after the file. ARIA that the Rust painters can emit (grid, heading, list, table, picture, slide roles and labels) stays in Rust. |
 | `theme.js` | Element `theme` attribute/property or `mountOffice({ theme })`: applies `data-theme` + `--nx-*` tokens to the host (`docs/theme.md`). |
 | `preload.js` | Host `preload()` — compile+cache wasm, hand Module to worker, prewarm (no host `initCore`; React embed). |
 | `wp.js` | Microtask `applyEdit` coalesce + **mut-frame** edit+paint for docx/pptx (one worker RT); xlsx keeps coalesce + separate tick. |
@@ -27,6 +28,13 @@ same way it skips `loader/test/`.
 | `paint-frame.js` | Host paint for a frame already returned by mut-frame (avoids a second take-frame). |
 | `session-tick.js` | First `DocumentSession.tick()` (main-thread path): apply, measure and layout read-back work, plus its helpers. |
 | `wd-layout.js` | `WorkerDocument` layout read-back and measure-canvas methods; installed on the prototype by `wp.js` `patch()` at first tick, before any caller (`tickBody`, `paint-frame.js`) runs. |
+| `print.js` | `el.print()`, `el.exportPdf()`, `el.whenPrintReady()`, File → Print / Export → Save as PDF and Ctrl/Cmd+P (read-only viewers). Builds print-only page surfaces (docx pages at section sizes, pptx visible slides, xlsx planned pages from the `host-print-*` ops), isolates them with `@media print`, fires `nitro-print-ready`, and releases on `afterprint`. Also what `@nitro-xml/node/convert` waits on. |
+| `shell-result.js` | A shell action reply that carries a save, a copy or a hyperlink (`ShellViewerElement.shellAction`). Ordinary replies never load it. |
+| `session-open.js` | First `openDocument()` (main-thread `DocumentSession` path); `session.js` keeps the class. |
+| `metafile-resolve.js` | An `<img src>` set to `nitro-metafile:` by the command buffer (EMF/WMF to PNG, #27); `apply.js` loads it on the first such attribute. |
+| `worker-chrome.js` | Worker `editor-chrome` and `host-mode` messages (editable open, read-only flip). |
+| `worker-results.js` | Worker `measure-results`, `outline-results` and `layout-results` replies; runs on the worker's serial message chain. |
+| `modules.js` | `loadFormatModule()` / `loadEditorModule()` (public hooks re-exposed by `bootstrap.js`). |
 
 Keep this directory for on-demand host work that must not grow the initial loader.
 

@@ -34,6 +34,13 @@ export function fakeLoader() {
     async getSelection() { return { format: "docx" }; }
     async getContent(o: unknown) { return { schema: 1, opts: o }; }
     async getRange(a: string, o: unknown) { return { range: a, opts: o }; }
+    async getNames() { return [{ name: "Revenue", ref: "Inputs!$B$2:$B$13", scope: "Workbook" }]; }
+    async goTo(t: string) {
+      if (t === "Nowhere") throw Object.assign(new Error("Reference isn't valid."), { code: "reference_invalid" });
+      return { target: t };
+    }
+    async recentGoTo() { return ["Inputs!$A$1"]; }
+    async goToSpecial(s: unknown) { return [JSON.stringify(s)]; }
     rev: unknown[][] = [];
     async getRevisions() { return { schema: 1, count: 0, revisions: [] }; }
     async acceptRevision(id: string) { this.rev.push(["acceptRevision", id]); }

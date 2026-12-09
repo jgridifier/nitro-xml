@@ -9,7 +9,6 @@
  */
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -119,13 +118,12 @@ function overTotalUncompressedZip() {
 }
 
 function ensureWasm() {
-  if (existsSync(PKG) && existsSync(WASM)) return;
-  const r = spawnSync("bash", ["scripts/build-wasm.sh"], {
-    cwd: ROOT,
-    encoding: "utf8",
-    maxBuffer: 32 * 1024 * 1024,
-  });
-  if (r.status !== 0) throw new Error(`build-wasm: ${r.stderr || r.stdout}`);
+  // Catches: building wasm inside a test while sibling files run in parallel and import the
+  // half-written pkg/ at load time (random file-level failures, a multi-minute "hang").
+  // Build first with `npm run test:loader` (its pretest builds) or scripts/build-wasm.sh.
+  if (!existsSync(PKG) || !existsSync(WASM)) {
+    throw new Error("wasm pkg missing: run scripts/build-wasm.sh before the loader tests");
+  }
 }
 
 describe("package size limits (#30)", () => {

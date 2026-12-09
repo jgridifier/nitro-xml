@@ -1360,6 +1360,12 @@ pub struct ActiveWorksheet {
     pub conditional_formats: Vec<ConditionalFormat>,
     /// Active AutoFilter range and column filter state (`<autoFilter>`). Omitted from [`Self::to_json`].
     pub auto_filter: Option<AutoFilter>,
+    /// PivotTable layouts, read-only: the cells are shown as pivots and edits to them are refused;
+    /// the pivot parts are never rewritten. Omitted from [`Self::to_json`].
+    pub pivot_tables: Vec<crate::pivot::PivotTable>,
+    /// Tables (`xl/tables/*`): painted with their built-in style, and created or converted to a
+    /// range by the edit commands. Omitted from [`Self::to_json`].
+    pub tables: Vec<crate::table::Table>,
     /// Full grid extent for metrics. `None` on the full-fidelity load path (extent comes from
     /// stored cells). The lazy first view sets this from `<dimension>` or the streamed row
     /// prefix plus a stub so the grid does not collapse to the loaded window. Omitted from
@@ -1368,6 +1374,14 @@ pub struct ActiveWorksheet {
 }
 
 impl ActiveWorksheet {
+    /// A chart sheet (`xl/chartsheets/sheetN.xml`): one chart in `drawings`, no cell grid. Cell
+    /// edits are refused on it and it paints as the chart alone.
+    pub fn is_chart_sheet(&self) -> bool {
+        self.part_name
+            .as_deref()
+            .is_some_and(|p| p.starts_with("xl/chartsheets/"))
+    }
+
     /// JSON dump when shared strings are unavailable (materialized [`Self::cells`] only).
     pub fn to_json(&self) -> Value {
         self.to_json_with_sst(&[])
@@ -1397,6 +1411,10 @@ pub struct WorkbookSlice {
     pub workbook_password_hash: Option<String>,
     pub workbook_modern_hash: Option<ModernPasswordHash>,
     pub active_worksheet: Option<ActiveWorksheet>,
+    /// Paint-time switch, set by the host from its edit state and never read from or written to a file:
+    /// charts are drawn from the cells their series name rather than from their cached values (the
+    /// workbook has been edited since it was opened, so a cache may be out of date).
+    pub charts_follow_cells: bool,
 }
 
 impl WorkbookSlice {

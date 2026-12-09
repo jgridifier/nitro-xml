@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use nitro_xml_opc::chart::ChartSpace;
+use nitro_xml_opc::chart::ChartSpaceParseResult;
 
 use super::line_numbers::PrintLineNumbering;
 use super::page_borders::PageBorders;
@@ -39,7 +39,7 @@ pub struct PrintLayoutOptions<'a> {
     pub page_borders: &'a [Option<PageBorders>],
     pub suppressed_line_number_paragraphs: &'a HashSet<String>,
     pub picture_urls: &'a HashMap<String, String>,
-    pub chart_spaces: &'a HashMap<String, ChartSpace>,
+    pub chart_spaces: &'a HashMap<String, ChartSpaceParseResult>,
     pub chart_color_palettes: &'a HashMap<String, i32>,
     pub model: Option<&'a DocumentModel>,
     pub review_mode: ReviewDisplayMode,

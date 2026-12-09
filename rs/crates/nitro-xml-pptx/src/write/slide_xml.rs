@@ -376,6 +376,9 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     // so an untouched `a:pPr` keeps its children, order and values.
     let para_before = ParaProps::of_node(shape);
     let segments_before = node_segments(shape);
+    if let Some(ph) = el.ph_retype.as_ref() {
+        retarget_placeholder(shape, ph);
+    }
     apply_xfrm(shape, el);
     if let Some(mode) = el.fill_mode.as_deref() {
         apply_fill(shape, mode, el.fill_color.as_deref());
@@ -445,6 +448,28 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     }
     apply_table(shape, el);
     Ok(())
+}
+
+/// Another layout was applied (#1172): point the shape's `p:ph` at the placeholder of the new layout it matched.
+fn retarget_placeholder(shape: &mut Element, ph: &crate::edit::host::PlaceholderSnap) {
+    for node in &mut shape.children {
+        let Node::Element(nv) = node else { continue };
+        if !nv.local.starts_with("nv") {
+            continue;
+        }
+        let Some(nv_pr) = child_mut(nv, "nvPr", ns::P) else {
+            continue;
+        };
+        let Some(ph_el) = child_mut(nv_pr, "ph", ns::P) else {
+            continue;
+        };
+        set_attr(ph_el, "type", &ph.type_);
+        match ph.idx.as_deref() {
+            Some(idx) => set_attr(ph_el, "idx", idx),
+            None => remove_attr(ph_el, "idx"),
+        }
+        return;
+    }
 }
 
 /// Write `a:off` / `a:ext` with [`resolve_xfrm_emu`]. An explicit geometry edit
@@ -523,40 +548,109 @@ fn apply_fill(shape: &mut Element, mode: &str, color: Option<&str>) {
         elem(ns::A, "noFill")
     } else {
         let mut fill = elem(ns::A, "solidFill");
-        let mut clr = elem(ns::A, "srgbClr");
-        if let Some(color) = color {
-            set_attr(&mut clr, "val", &hex_val(color));
-        }
+        let clr = color.map_or_else(|| elem(ns::A, "srgbClr"), color_node);
         fill.children.push(Node::Element(clr));
         fill
     };
     insert_before_line(sp_pr, node);
 }
 
+/// `a:srgbClr` for a plain hex colour, or `a:schemeClr` with its `a:lumMod` / `a:lumOff` children for a theme colour
+/// (see `edit::color`): a theme choice is saved the way PowerPoint writes it, not flattened to RGB.
+fn color_node(color: &str) -> Element {
+    if let Some((name, lum_mod, lum_off)) = crate::edit::color::scheme_parts(color) {
+        let mut clr = elem(ns::A, "schemeClr");
+        set_attr(&mut clr, "val", name);
+        for (local, v) in [("lumMod", lum_mod), ("lumOff", lum_off)] {
+            if let Some(v) = v {
+                let mut m = elem(ns::A, local);
+                set_attr(&mut m, "val", &v.to_string());
+                clr.children.push(Node::Element(m));
+            }
+        }
+        return clr;
+    }
+    let mut clr = elem(ns::A, "srgbClr");
+    set_attr(&mut clr, "val", &hex_val(color));
+    clr
+}
+
+fn solid_fill_of(color: &str) -> Element {
+    let mut fill = elem(ns::A, "solidFill");
+    fill.children.push(Node::Element(color_node(color)));
+    fill
+}
+
+/// Write the outline the model carries onto the shape's own `a:ln`, keeping what the edit did not touch (cap, join,
+/// arrowheads, an authored width when only the colour changed). `NO_LINE` is `a:noFill`; the dash `solid` removes
+/// the authored `a:prstDash` (a solid line is the default).
 fn apply_line(shape: &mut Element, color: Option<&str>, width: Option<f64>, dash: Option<&str>) {
+    let has_line_style =
+        child_ref(shape, "style", ns::P).is_some_and(|st| child_ref(st, "lnRef", ns::A).is_some());
     let sp_pr = ensure_child(shape, "spPr", ns::P);
-    remove_children(sp_pr, ns::A, &["ln"]);
-    let mut ln = elem(ns::A, "ln");
+    if child_index(sp_pr, "ln", ns::A).is_none() {
+        let at = sp_pr
+            .children
+            .iter()
+            .position(|c| match c {
+                Node::Element(el) => {
+                    el.ns.as_deref() == Some(ns::A)
+                        && matches!(
+                            el.local.as_str(),
+                            "effectLst" | "effectDag" | "scene3d" | "sp3d" | "extLst"
+                        )
+                }
+                _ => false,
+            })
+            .unwrap_or(sp_pr.children.len());
+        sp_pr.children.insert(at, Node::Element(elem(ns::A, "ln")));
+    }
+    let Some(ln) = child_mut(sp_pr, "ln", ns::A) else {
+        return;
+    };
+    let had_width = attr(ln, "w").is_some();
     if let Some(width) = width {
         let w = (width * EMU_PER_PIXEL as f64).round() as i64;
-        set_attr(&mut ln, "w", &w.to_string());
+        set_attr(ln, "w", &w.to_string());
     }
     if let Some(color) = color {
-        let mut fill = elem(ns::A, "solidFill");
-        let mut clr = elem(ns::A, "srgbClr");
-        set_attr(&mut clr, "val", &hex_val(color));
-        fill.children.push(Node::Element(clr));
-        ln.children.push(Node::Element(fill));
+        remove_children(ln, ns::A, &["noFill", "solidFill", "gradFill", "pattFill"]);
+        let fill = if color == crate::edit::color::NO_LINE {
+            elem(ns::A, "noFill")
+        } else {
+            solid_fill_of(color)
+        };
+        ln.children.insert(0, Node::Element(fill));
+        // A line with no width and no theme line style behind it has none to draw with: PowerPoint gives a new
+        // outline its default 1 pt.
+        if color != crate::edit::color::NO_LINE && width.is_none() && !had_width && !has_line_style
+        {
+            set_attr(ln, "w", "12700");
+        }
     }
-    if let Some(dash) = dash.filter(|token| {
-        let token = token.trim();
-        !token.is_empty() && !token.eq_ignore_ascii_case("solid")
-    }) {
-        let mut node = elem(ns::A, "prstDash");
-        set_attr(&mut node, "val", dash.trim());
-        ln.children.push(Node::Element(node));
+    if let Some(dash) = dash.map(str::trim).filter(|d| !d.is_empty()) {
+        remove_children(ln, ns::A, &["prstDash", "custDash"]);
+        if !dash.eq_ignore_ascii_case("solid") {
+            let mut node = elem(ns::A, "prstDash");
+            set_attr(&mut node, "val", dash);
+            // Schema order: fill, dash, join, head and tail ends.
+            let at = ln
+                .children
+                .iter()
+                .position(|c| match c {
+                    Node::Element(el) => {
+                        el.ns.as_deref() == Some(ns::A)
+                            && !matches!(
+                                el.local.as_str(),
+                                "noFill" | "solidFill" | "gradFill" | "pattFill"
+                            )
+                    }
+                    _ => false,
+                })
+                .unwrap_or(ln.children.len());
+            ln.children.insert(at, Node::Element(node));
+        }
     }
-    sp_pr.children.push(Node::Element(ln));
 }
 
 fn node_segments(shape: &Element) -> Vec<crate::edit::shapes::TextSegmentSnap> {
@@ -792,7 +886,13 @@ fn ooxml_algn_token(align: &str) -> Option<&'static str> {
 
 fn insert_before_line(sp_pr: &mut Element, node: Element) {
     let idx = sp_pr.children.iter().position(|c| match c {
-        Node::Element(el) => el.local == "ln" && el.ns.as_deref() == Some(ns::A),
+        Node::Element(el) => {
+            el.ns.as_deref() == Some(ns::A)
+                && matches!(
+                    el.local.as_str(),
+                    "ln" | "effectLst" | "effectDag" | "scene3d" | "sp3d" | "extLst"
+                )
+        }
         _ => false,
     });
     match idx {
@@ -894,18 +994,31 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
         .iter()
         .position(|n| matches!(n, Node::Element(p) if is_a(p, "p")))
         .unwrap_or(tx.children.len());
+    // Paste records which opened paragraph each one keeps the `a:pPr` of; without it (or when the
+    // count no longer matches) a paragraph keeps the one at its own position.
+    let para_src = (el.para_src.len() == groups.len()).then_some(el.para_src.as_slice());
+    // Every `a:fld` of the body in document order: a field segment names its element by ordinal.
+    let fields: Vec<&Element> = existing
+        .iter()
+        .flat_map(|p| p.children.iter())
+        .filter_map(|n| match n {
+            Node::Element(r) if is_a(r, "fld") => Some(r),
+            _ => None,
+        })
+        .collect();
     let rebuilt: Vec<Node> = groups
         .iter()
         .enumerate()
         .map(|(gi, group)| {
+            let at = para_src.map_or(gi, |m| m[gi]);
             let template = existing
-                .get(gi)
+                .get(at)
                 .or(existing.last())
                 .cloned()
                 .unwrap_or_else(|| elem(ns::A, "p"));
-            Node::Element(rewrite_paragraph(template, group))
+            rewrite_paragraph(template, at, &existing, group, &fields).map(Node::Element)
         })
-        .collect();
+        .collect::<Result<_, _>>()?;
     tx.children
         .retain(|n| !matches!(n, Node::Element(p) if is_a(p, "p")));
     let at = first_p.min(tx.children.len());
@@ -913,7 +1026,27 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     Ok(())
 }
 
-fn rewrite_paragraph(mut p: Element, group: &[&crate::edit::shapes::TextSegmentSnap]) -> Element {
+/// The `a:rPr` of the content run `at` of `p` (the last run when `at` is past the end), if any.
+fn rpr_at(p: &Element, at: usize) -> Option<Element> {
+    let runs: Vec<&Element> = p
+        .children
+        .iter()
+        .filter_map(|n| match n {
+            Node::Element(r) if is_content_run(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    let run = runs.get(at).or(runs.last())?;
+    child_ref(run, "rPr", ns::A).cloned()
+}
+
+fn rewrite_paragraph(
+    mut p: Element,
+    template_at: usize,
+    existing: &[Element],
+    group: &[&crate::edit::shapes::TextSegmentSnap],
+    fields: &[&Element],
+) -> Result<Element, String> {
     let runs: Vec<usize> = p
         .children
         .iter()
@@ -923,14 +1056,18 @@ fn rewrite_paragraph(mut p: Element, group: &[&crate::edit::shapes::TextSegmentS
             _ => None,
         })
         .collect();
+    // A segment pasted from another run (or paragraph) is not "the run at this position".
     let aligned = runs.len() == group.len()
-        && runs
-            .iter()
-            .zip(group)
-            .all(|(&i, seg)| match &p.children[i] {
-                Node::Element(r) => is_a(r, "br") == seg.is_line_break,
-                Node::Text(_) => false,
-            });
+        && runs.iter().zip(group).enumerate().all(|(k, (&i, seg))| {
+            seg.src.is_none_or(|s| s == (template_at, k))
+                && match &p.children[i] {
+                    Node::Element(r) => {
+                        is_a(r, "br") == seg.is_line_break
+                            && (seg.field.is_none() || is_a(r, "fld"))
+                    }
+                    Node::Text(_) => false,
+                }
+        });
     if aligned {
         for (&i, seg) in runs.iter().zip(group) {
             if let Node::Element(r) = &mut p.children[i] {
@@ -941,10 +1078,10 @@ fn rewrite_paragraph(mut p: Element, group: &[&crate::edit::shapes::TextSegmentS
                 }
             }
         }
-        return p;
+        return Ok(p);
     }
     if runs.is_empty() && group.iter().all(|s| s.text.is_empty() && !s.is_line_break) {
-        return p;
+        return Ok(p);
     }
     let rpr_of = |want_br: bool, n: usize| -> Option<Element> {
         let of_kind: Vec<&Element> = runs
@@ -971,9 +1108,14 @@ fn rewrite_paragraph(mut p: Element, group: &[&crate::edit::shapes::TextSegmentS
     let (mut text_n, mut br_n) = (0usize, 0usize);
     let mut fresh: Vec<Node> = Vec::new();
     for seg in group {
+        // The run this segment came from, when paste recorded it.
+        let from_src = seg
+            .src
+            .and_then(|(pi, ri)| existing.get(pi).or(existing.last()).map(|e| (e, ri)))
+            .and_then(|(e, ri)| rpr_at(e, ri));
         if seg.is_line_break {
             let mut br = elem(ns::A, "br");
-            if let Some(rpr) = rpr_of(true, br_n) {
+            if let Some(rpr) = from_src.or_else(|| rpr_of(true, br_n)) {
                 br.children.push(Node::Element(rpr));
             }
             br_n += 1;
@@ -982,11 +1124,19 @@ fn rewrite_paragraph(mut p: Element, group: &[&crate::edit::shapes::TextSegmentS
         }
         let n = text_n;
         text_n += 1;
+        if let Some(ordinal) = seg.field {
+            // The field keeps its element, attributes and run properties; only its place moves.
+            let field = fields.get(ordinal as usize).ok_or_else(|| {
+                format!("text field {ordinal} has no a:fld element in the text body to write back")
+            })?;
+            fresh.push(Node::Element((*field).clone()));
+            continue;
+        }
         if seg.text.is_empty() {
             continue;
         }
         let mut r = elem(ns::A, "r");
-        if let Some(rpr) = rpr_of(false, n) {
+        if let Some(rpr) = from_src.or_else(|| rpr_of(false, n)) {
             r.children.push(Node::Element(rpr));
         } else if runs.is_empty() {
             // First text in an empty paragraph, as PowerPoint writes it.
@@ -1017,7 +1167,7 @@ fn rewrite_paragraph(mut p: Element, group: &[&crate::edit::shapes::TextSegmentS
     }
     kept.append(&mut fresh);
     p.children = kept;
-    p
+    Ok(p)
 }
 
 /// Apply the style edit to the first run with text (the style is that run's).
@@ -1094,11 +1244,7 @@ fn paint_rpr(run: &mut Element, style: &TextStyleSnap) {
     }
     // Schema order: fill, then typeface, then the hyperlink.
     if let Some(color) = style.color.as_deref() {
-        let mut fill = elem(ns::A, "solidFill");
-        let mut clr = elem(ns::A, "srgbClr");
-        set_attr(&mut clr, "val", &hex_val(color));
-        fill.children.push(Node::Element(clr));
-        rpr.children.push(Node::Element(fill));
+        rpr.children.push(Node::Element(solid_fill_of(color)));
     }
     if let Some(face) = style.typeface.as_deref().filter(|s| !s.is_empty()) {
         let mut latin = elem(ns::A, "latin");
@@ -1232,10 +1378,7 @@ fn upsert_rpr(run: &mut Element, style: &TextStyleSnap, orig: Option<&TextStyleS
     }
     if style.color != base.color {
         if let Some(color) = style.color.as_deref() {
-            let mut fill = elem(ns::A, "solidFill");
-            let mut clr = elem(ns::A, "srgbClr");
-            set_attr(&mut clr, "val", &hex_val(color));
-            fill.children.push(Node::Element(clr));
+            let fill = solid_fill_of(color);
             set_rpr_child(
                 rpr,
                 &[
@@ -1586,25 +1729,28 @@ fn table_cell(cell: &crate::edit::table::TableCellModel) -> Element {
     if cell.v_merge {
         set_attr(&mut tc, "vMerge", "1");
     }
-    let mut p = elem(ns::A, "p");
-    if cell.text.is_empty() {
-        let mut end = elem(ns::A, "endParaRPr");
-        set_attr(&mut end, "lang", "en-US");
-        p.children.push(Node::Element(end));
-    } else {
-        let mut rpr = elem(ns::A, "rPr");
-        set_attr(&mut rpr, "lang", "en-US");
-        let mut t = elem(ns::A, "t");
-        set_text(&mut t, &cell.text);
-        let mut r = elem(ns::A, "r");
-        r.children.push(Node::Element(rpr));
-        r.children.push(Node::Element(t));
-        p.children.push(Node::Element(r));
-    }
     let mut body = elem(ns::A, "txBody");
     body.children.push(Node::Element(elem(ns::A, "bodyPr")));
     body.children.push(Node::Element(elem(ns::A, "lstStyle")));
-    body.children.push(Node::Element(p));
+    // One `a:p` per line of the cell's text (a pasted line break is a paragraph).
+    for line in cell.text.split('\n') {
+        let mut p = elem(ns::A, "p");
+        if line.is_empty() {
+            let mut end = elem(ns::A, "endParaRPr");
+            set_attr(&mut end, "lang", "en-US");
+            p.children.push(Node::Element(end));
+        } else {
+            let mut rpr = elem(ns::A, "rPr");
+            set_attr(&mut rpr, "lang", "en-US");
+            let mut t = elem(ns::A, "t");
+            set_text(&mut t, line);
+            let mut r = elem(ns::A, "r");
+            r.children.push(Node::Element(rpr));
+            r.children.push(Node::Element(t));
+            p.children.push(Node::Element(r));
+        }
+        body.children.push(Node::Element(p));
+    }
     tc.children.push(Node::Element(body));
     tc.children.push(Node::Element(elem(ns::A, "tcPr")));
     tc
@@ -2191,5 +2337,70 @@ mod tests {
             result.contains("<a:ext cx=\"2667000\" cy=\"857250\""),
             "{result}"
         );
+    }
+
+    /// The text of the `a:r` / `a:fld` runs of the shape's one paragraph, a field as `[cached]`.
+    fn run_texts(shape: &Element) -> Vec<String> {
+        let tx = child_ref(shape, "txBody", ns::P).expect("txBody");
+        let p = child_ref(tx, "p", ns::A).expect("p");
+        p.children
+            .iter()
+            .filter_map(|n| match n {
+                Node::Element(r) if is_a(r, "r") => Some(run_text(r)),
+                Node::Element(r) if is_a(r, "fld") => Some(format!("[{}]", run_text(r))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Catches: typing next to a slide-number field landing in its cached text, or the save turning
+    // the `a:fld` into a plain run (losing its id and type) when the paragraph is rebuilt.
+    #[test]
+    fn text_next_to_a_field_never_enters_it_and_the_field_survives_a_rebuild() {
+        use crate::edit::shapes::{remap_text_to_segments, stored_text_of, FIELD_CHAR};
+        let xml = r#"<p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:txBody><a:bodyPr/><a:p><a:r><a:t>one </a:t></a:r><a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum"><a:rPr lang="en-US"/><a:t>12</a:t></a:fld><a:r><a:t> two</a:t></a:r></a:p></p:txBody></p:sp>"#;
+        let shape = parse_xml_str(xml).expect("xml").root;
+        let segments = crate::edit::text::parse_editor_text(
+            child_ref(&shape, "txBody", ns::P).expect("txBody"),
+        )
+        .segments;
+        let written = |new_text: &str| {
+            let mut shape = shape.clone();
+            let mut el = EditableElement::blank("t", "shape");
+            el.text_body = true;
+            el.text_segments = remap_text_to_segments(new_text, &segments, None);
+            el.text = Some(stored_text_of(&el.text_segments));
+            write_text(&mut shape, &el).expect("write");
+            let tx = child_ref(&shape, "txBody", ns::P).expect("txBody");
+            let fld = child_ref(child_ref(tx, "p", ns::A).expect("p"), "fld", ns::A).map(|f| {
+                (
+                    attr(f, "id").map(str::to_owned),
+                    attr(f, "type").map(str::to_owned),
+                )
+            });
+            (run_texts(&shape), fld)
+        };
+        let f = FIELD_CHAR;
+        // After the field: the field text stays "12", the text lands in the run after it.
+        let (runs, fld) = written(&format!("one {f}Q two"));
+        assert_eq!(runs, ["one ", "[12]", "Q two"]);
+        let (id, ty) = fld.expect("fld kept");
+        assert_eq!(
+            id.as_deref(),
+            Some("{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}")
+        );
+        assert_eq!(ty.as_deref(), Some("slidenum"));
+        // Before the field.
+        assert_eq!(
+            written(&format!("one Q{f} two")).0,
+            ["one Q", "[12]", " two"]
+        );
+        // Removing the run after the field changes the run count: the paragraph is rebuilt and the
+        // field element still comes back whole.
+        let (runs, fld) = written(&format!("one {f}"));
+        assert_eq!(runs, ["one ", "[12]"]);
+        assert_eq!(fld.expect("fld kept").1.as_deref(), Some("slidenum"));
+        // Deleting the field itself removes it.
+        assert_eq!(written("one  two").0, ["one ", " two"]);
     }
 }

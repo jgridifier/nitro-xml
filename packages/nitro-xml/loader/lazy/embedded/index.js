@@ -5,6 +5,7 @@
 // from the (hidden) Rust chrome, which stays the single source of truth.
 import { ICONS } from "../ribbon/icons.js";
 import { MANIFEST } from "./manifest.js";
+import { cmdReader, hasRibbon } from "../cmd-state.js";
 import { CSS } from "./style.js";
 
 const svg = (i) => `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">${ICONS[i] || ""}</svg>`;
@@ -82,9 +83,12 @@ function build(host, spec) {
   const q = (s) => chrome.querySelector(s);
 
   const tabs = () => [...chrome.querySelectorAll(".t button")];
-  const mirror = (it) => (it.c ? q(`[data-a="cmd"][data-g="${it.c}"]`) : null);
+  // The engine renders no ribbon under this toolbar: it sends the command state `cmdReader` reads (the first
+  // `ui` call below tells it), so a chrome change costs this toolbar one pass over its own buttons.
+  host._frameChrome || (host._d && host.shellAction("ui", "f").catch((e) => host._emitError(e)));
 
   function sync(forceLayout) {
+    const rd = cmdReader(chrome);
     const tb = tabs();
     const at = tb.findIndex((b) => b.getAttribute("aria-current") === "true");
     const dlg = host.shadowRoot && host.shadowRoot.querySelector(".nx-fr");
@@ -96,13 +100,13 @@ function build(host, spec) {
       let dis = false;
       let pressed = null;
       if (it.c) {
-        const m = it.u ? q(".rb") : mirror(it);
-        on = !!m && !(hide && hide.has(it.c));
-        dis = !m || (!it.u && m.disabled);
-        pressed = !it.u && m && m.getAttribute("aria-pressed");
+        const m = it.u ? { has: hasRibbon(chrome), dis: false, on: false } : rd(it.c);
+        on = m.has && !(hide && hide.has(it.c));
+        dis = !m.has || m.dis;
+        pressed = String(m.on);
       } else if (it.v) {
         // Shell Copy only while the editor's home.copy is absent (read-only chrome).
-        on = !q('[data-a="cmd"][data-g="home.copy"]');
+        on = !rd("home.copy").has;
       } else if (it.n) {
         on = tb.length > 1; // a single page/slide has nothing to step through
         const to = at + it.n;
@@ -296,10 +300,10 @@ function build(host, spec) {
     hostGrp.hidden = !hostGrp.querySelector(".nx-b:not([hidden])");
   }
 
-  // The Rust chrome is re-rendered with innerHTML on every action: re-sync after each swap.
-  const mo = new MutationObserver(() => sync());
-  host.addEventListener("nx-find-dialog", () => sync());
-  mo.observe(chrome, { childList: true });
+  // The Rust chrome is re-rendered with innerHTML on a ribbon, tab, find or overlay change: re-sync after each swap.
+  const onChrome = () => sync();
+  host.addEventListener("nx-find-dialog", onChrome);
+  host.addEventListener("nx-chrome", onChrome);
   const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => fit());
   ro && ro.observe(bar);
   sync();
@@ -307,7 +311,9 @@ function build(host, spec) {
   return {
     k: "embedded",
     destroy() {
-      mo.disconnect();
+      host.removeEventListener("nx-find-dialog", onChrome);
+      host.removeEventListener("nx-chrome", onChrome);
+      host._frameChrome || (host._d && host.shellAction("ui", "b").catch((e) => host._emitError(e)));
       ro && ro.disconnect();
       document.removeEventListener("pointerdown", outside);
       bar.remove();

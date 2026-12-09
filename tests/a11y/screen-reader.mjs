@@ -311,7 +311,21 @@ async function excel(browser, base, r) {
 		r.check('xlsx sheet tabs are a tablist with the active tab selected', /tablist/.test(tree) && /tab "[^"]+" \[selected\]/.test(tree), tree.slice(0, 300));
 		r.check('xlsx formula bar and name box are labelled textboxes', /textbox "Formula Bar"/.test(tree) && /textbox "Name Box"/.test(tree), tree.slice(0, 300));
 
-		const click = (ref) => page.locator(`[data-testid="cell-${ref}"]`).click();
+		// Click the centre of the part of the cell a person can see. A merged cell across a freeze split has a DOM box wider
+		// than its pane, and panes are `overflow:clip` (see tests/interaction/xlsx-grid-clip.mjs), so the centre of the
+		// box itself can lie outside the pane where nothing can be clicked.
+		const click = async (ref) => {
+			const cell = page.locator(`[data-testid="cell-${ref}"]`);
+			const vis = await cell.evaluate((c) => {
+				const b = c.getBoundingClientRect();
+				const p = c.closest('.xg-q, .xg-hbox').getBoundingClientRect();
+				const l = Math.max(b.left, p.left), t = Math.max(b.top, p.top);
+				const rr = Math.min(b.right, p.right), bb = Math.min(b.bottom, p.bottom);
+				return rr > l && bb > t ? { x: (l + rr) / 2 - b.left, y: (t + bb) / 2 - b.top } : null;
+			});
+			if (!vis) throw new Error(`cell ${ref} has no visible part inside its grid pane`);
+			await cell.click({ position: vis });
+		};
 		await click('A1');
 		await page.keyboard.press('ArrowDown');
 		const withComment = await waitLive(page, 'xlsx', /^A2, .+, comment$/);

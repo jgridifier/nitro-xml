@@ -572,6 +572,14 @@ export function attach(el) {
   const listen = (target, type, fn, capture = false) => target.addEventListener(type, fn, { capture, signal: ac.signal });
 
   const hitArrow = (e) => e.target?.closest?.(".xg-af");
+  let pressOpened = false; // a pointer press toggled an arrow and its click has not arrived yet
+  // Escape closes an open menu wherever focus is, and focus returns to the grid.
+  listen(document, "keydown", (e) => {
+    if (e.key !== "Escape" || menu.hidden) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closeMenu(true);
+  }, true);
   const toggleArrow = (btn) => {
     if (!menu.hidden && openCol === Number(btn.dataset.afCol)) closeMenu(false);
     else openMenu(Number(btn.dataset.afCol), btn).catch((err) => el._emitError(err));
@@ -584,6 +592,7 @@ export function attach(el) {
     if (!btn) return;
     e.preventDefault();
     e.stopPropagation();
+    pressOpened = true;
     toggleArrow(btn);
   }, true);
   listen(v, "pointerup", (e) => {
@@ -592,7 +601,13 @@ export function attach(el) {
       e.stopPropagation();
     }
   }, true);
+  // WebKit and Firefox still move focus to the grid on the press's mousedown (cancelling pointerdown does not stop
+  // that), which can land after the menu took focus: the click that ends the press puts it back on the menu.
   listen(v, "click", (e) => {
+    if (pressOpened && e.detail > 0) {
+      pressOpened = false;
+      if (!menu.hidden) searchEl.focus({ preventScroll: true });
+    }
     const btn = hitArrow(e);
     if (!btn) return;
     e.preventDefault();

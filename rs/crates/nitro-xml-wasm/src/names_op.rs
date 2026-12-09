@@ -16,6 +16,10 @@ use wasm_bindgen::JsValue;
 use crate::handle::{Handle, OoxmlError};
 use crate::xlsx::{process_frame, XlsxState};
 
+/// How many recent references Excel's Go To dialog lists: the last four places gone to.
+// Excel's Go To history size (unverified offline, per the PR body).
+const RECENT_GOTO_MAX: usize = 4;
+
 /// The workbook as names see it: sheet names, which sheets a person can be taken to, and the names.
 struct Book {
     sheets: Vec<String>,
@@ -28,6 +32,11 @@ impl XlsxState {
     fn selection_range_count(&self) -> Option<usize> {
         let sheet = self.sheet_ref(self.active)?;
         Some(sheet.view.selection.as_ref().map_or(1, |s| s.ranges.len()))
+    }
+
+    /// Push a reference that was gone to onto the front of Go To's list: no duplicates, at most `RECENT_GOTO_MAX`.
+    fn remember_goto(&mut self, reference: String) {
+        push_recent(&mut self.recent_goto, reference);
     }
 
     /// Read from the edit session when one is open (it holds names defined or undone since the file opened).
@@ -87,7 +96,7 @@ impl Handle {
         let book = x.name_book();
         let active = x.active as u32;
         match op {
-            "host-names" => Ok(names_json(&book, active).to_string()),
+            "host-names" => Ok(names_json(&book, &x.recent_goto).to_string()),
             "host-goto" => {
                 let target = go_target(&book, active, arg)?;
                 self.go_to(&book, &target)
@@ -139,6 +148,7 @@ impl Handle {
         self.shell_action("select", &format_range(range))?;
         let x = self.xlsx.as_mut().ok_or_else(no_sheet)?;
         // A whole column keeps the rows on screen, a whole row the columns.
+        x.remember_goto(range_formula(&book.sheets[sheet as usize], range));
         let (top, left) = x.visible_top_left();
         let whole_rows = range.start.col == 0 && range.end.col == MAX_COL;
         let whole_cols = range.start.row == 0 && range.end.row == MAX_ROW;
@@ -157,9 +167,19 @@ impl Handle {
             m.insert("sheet".into(), json!(sheet));
             m.insert("sheetName".into(), json!(book.sheets[sheet as usize]));
             m.insert("ref".into(), json!(format_range(range)));
+            m.insert(
+                "recent".into(),
+                json!(self.xlsx.as_ref().map(|x| x.recent_goto.clone())),
+            );
         }
         Ok(out.to_string())
     }
+}
+
+fn push_recent(list: &mut Vec<String>, reference: String) {
+    list.retain(|r| *r != reference);
+    list.insert(0, reference);
+    list.truncate(RECENT_GOTO_MAX);
 }
 
 fn reference_invalid() -> NameError {
@@ -199,7 +219,7 @@ fn go_target(book: &Book, active: u32, arg: &str) -> Result<Target, JsValue> {
     resolve_reference(&book.sheets, &book.defined, active, arg).map_err(refuse)
 }
 
-fn names_json(book: &Book, _active: u32) -> Value {
+fn names_json(book: &Book, recent: &[String]) -> Value {
     let list: Vec<Value> = list_names(&book.sheets, &book.defined)
         .into_iter()
         .map(|n| {
@@ -211,5 +231,20 @@ fn names_json(book: &Book, _active: u32) -> Value {
             })
         })
         .collect();
-    json!({ "names": list })
+    json!({ "names": list, "recent": recent })
+}
+
+#[cfg(test)]
+mod recent_tests {
+    use super::*;
+
+    #[test]
+    fn a_repeat_moves_to_the_front_and_the_oldest_falls_off() {
+        // Catches: a repeated Go To listing twice, or the fifth reference growing the list past Excel's four
+        let mut l = Vec::new();
+        for r in ["A", "B", "C", "D", "B", "E"] {
+            push_recent(&mut l, r.to_owned());
+        }
+        assert_eq!(l, ["E", "B", "D", "C"]);
+    }
 }

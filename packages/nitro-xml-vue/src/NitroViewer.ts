@@ -27,6 +27,9 @@ type ContentOpts = import("nitro-xml/loader").NitroContentOptions;
 type RangeOpts = import("nitro-xml/loader").NitroRangeOptions;
 export type NitroContent = import("nitro-xml/loader").NitroContent;
 export type NitroRange = import("nitro-xml/loader").NitroRange;
+export type NitroDefinedName = import("nitro-xml/loader").NitroDefinedName;
+export type NitroGoTo = import("nitro-xml/loader").NitroGoTo;
+export type NitroGoToSpecial = import("nitro-xml/loader").NitroGoToSpecial;
 export type NitroRevisions = import("nitro-xml/loader").NitroRevisions;
 export type NitroHighlight = import("nitro-xml/loader").NitroHighlight;
 export type NitroHighlightClickDetail = import("nitro-xml/loader").NitroHighlightClickDetail;
@@ -47,6 +50,12 @@ export type NitroViewerHandle = {
   getContent: (opts?: ContentOpts) => Promise<NitroContent>;
   // xlsx only; rejects `bad_range`, or `unsupported` on docx/pptx.
   getRange: (address: string, opts?: RangeOpts) => Promise<NitroRange>;
+  // xlsx only (#1060): defined names, Go To, the recent Go To references (last four, most recent first, session only) and
+  // Go To Special. Reject with the element's error code (`reference_invalid`, `no_cells`, `bad_argument`, `no_document`, ...).
+  getNames: () => Promise<NitroDefinedName[]>;
+  goTo: (target: string) => Promise<NitroGoTo>;
+  recentGoTo: () => Promise<string[]>;
+  goToSpecial: (spec: NitroGoToSpecial) => Promise<string[]>;
   // docx only; other formats reject `unsupported_format`, an unloaded element `NITRO_NOT_READY`.
   getComments: () => Promise<NitroComments>;
   addComment: (opts: NitroAddCommentOptions) => Promise<NitroComment>;
@@ -88,6 +97,10 @@ type NitroEl = HTMLElement & {
   getSelection(): Promise<Sel | null>;
   getContent(opts?: ContentOpts): Promise<NitroContent>;
   getRange(address: string, opts?: RangeOpts): Promise<NitroRange>;
+  getNames(): Promise<NitroDefinedName[]>;
+  goTo(target: string): Promise<NitroGoTo>;
+  recentGoTo(): Promise<string[]>;
+  goToSpecial(spec: NitroGoToSpecial): Promise<string[]>;
   getComments?: () => Promise<NitroComments>;
   addComment?: (opts: NitroAddCommentOptions) => Promise<NitroComment>;
   replyComment?: (id: string, text: string) => Promise<NitroCommentReply>;
@@ -360,6 +373,10 @@ export const NitroViewer = defineComponent({
       getSelection: () => live().getSelection(),
       getContent: (opts) => live().getContent(opts),
       getRange: (address, opts) => live().getRange(address, opts),
+      getNames: () => live().getNames(),
+      goTo: (target) => live().goTo(target),
+      recentGoTo: () => live().recentGoTo(),
+      goToSpecial: (spec) => live().goToSpecial(spec),
       getComments: async () => cm("getComments")(),
       addComment: async (opts) => cm("addComment")(opts),
       replyComment: async (id, text) => cm("replyComment")(id, text),

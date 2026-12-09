@@ -365,6 +365,10 @@ editor.setAttribute('readonly', 'true');
 - `await el.getNames()` resolves to `{ name, ref, scope }[]` (`scope` is `"Workbook"` or the sheet's name; hidden and built-in
   names are left out). `await el.goTo(nameOrRef)` selects and scrolls, and rejects (`reference_invalid`) for an unknown
   target. `nitro-goto: CustomEvent<{ target, ref, sheet, sheetName, source }>` bubbles and is composed.
+- Go To lists the references you went to recently above the defined names, most recent first, as Excel does: absolute with
+  their sheet (`Sheet2!$A$1:$B$4`), no duplicates, the last four. Every successful Go To pushes its target (the dialog, the
+  Name Box, `el.goTo()`). The list lives for the session only; Excel does not write it to the file either. `await
+  el.recentGoTo()` resolves to that `string[]`, read-only.
 - Go To Special (Go To's **Special…**, or Home > Find & Select > Go To Special): Constants and Formulas (each by Numbers /
   Text / Logicals / Errors; a formula's type is its result's), Blanks, Current region, Last cell, Visible cells only, Notes,
   Conditional formats and Data validation (All, or Same as the active cell's rules), Row and Column differences (against

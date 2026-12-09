@@ -23,6 +23,9 @@ export class NitroXlsxElement extends ShellViewerElement {
   goTo(t) {
     return import("./lazy/xlsx-names.js").then((m) => m.goTo(this, t));
   }
+  recentGoTo() {
+    return import("./lazy/xlsx-names.js").then((m) => m.recentGoTo(this));
+  }
   goToSpecial(spec) {
     return import("./lazy/xlsx-special.js").then((m) => m.goToSpecial(this, spec));
   }

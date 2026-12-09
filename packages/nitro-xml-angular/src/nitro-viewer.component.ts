@@ -29,6 +29,9 @@ export type NitroContent = import("nitro-xml/loader").NitroContent;
 export type NitroContentOptions = import("nitro-xml/loader").NitroContentOptions;
 export type NitroRange = import("nitro-xml/loader").NitroRange;
 export type NitroRangeOptions = import("nitro-xml/loader").NitroRangeOptions;
+export type NitroDefinedName = import("nitro-xml/loader").NitroDefinedName;
+export type NitroGoTo = import("nitro-xml/loader").NitroGoTo;
+export type NitroGoToSpecial = import("nitro-xml/loader").NitroGoToSpecial;
 export type NitroRevisions = import("nitro-xml/loader").NitroRevisions;
 export type NitroEditEvent = import("nitro-xml/loader").NitroEditEvent;
 export type NitroSlideShowDetail = import("nitro-xml/loader").NitroSlideShowDetail;
@@ -65,6 +68,10 @@ type NitroEl = HTMLElement & {
   getSelection?: () => Promise<NitroSelection | null>;
   getContent?: (opts?: NitroContentOptions) => Promise<NitroContent>;
   getRange?: (address: string, opts?: NitroRangeOptions) => Promise<NitroRange>;
+  getNames?: () => Promise<NitroDefinedName[]>;
+  goTo?: (target: string) => Promise<NitroGoTo>;
+  recentGoTo?: () => Promise<string[]>;
+  goToSpecial?: (spec: NitroGoToSpecial) => Promise<string[]>;
   getComments?: () => Promise<NitroComments>;
   addComment?: (opts: NitroAddCommentOptions) => Promise<NitroComment>;
   replyComment?: (id: string, text: string) => Promise<NitroCommentReply>;
@@ -337,6 +344,22 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
   getRange(address: string, opts?: NitroRangeOptions): Promise<NitroRange> {
     return this.call("getRange", address, opts);
   }
+  /** xlsx only: the visible defined names the Name Box and Go To list. Rejects `no_document`. */
+  getNames(): Promise<NitroDefinedName[]> {
+    return this.call("getNames");
+  }
+  /** xlsx only: go to a name, A1 reference, range or `Sheet!ref`. Rejects `reference_invalid`, `bad_argument`, `no_document`. */
+  goTo(target: string): Promise<NitroGoTo> {
+    return this.call("goTo", target);
+  }
+  /** xlsx only: the references Go To lists above the names (last four, most recent first, session only). Rejects `no_document`. */
+  recentGoTo(): Promise<string[]> {
+    return this.call("recentGoTo");
+  }
+  /** xlsx only: Go To Special; resolves to the selected ranges as A1 strings. Rejects `no_cells`, `too_many_areas`, `bad_argument`, `no_document`. */
+  goToSpecial(spec: NitroGoToSpecial): Promise<string[]> {
+    return this.call("goToSpecial", spec);
+  }
   /** docx only (#628): tracked changes as `schema: 1` data, in document order; works read-only. Rejects `no_document`, `unsupported`. */
   getRevisions(): Promise<NitroRevisions> {
     return this.call("getRevisions");
@@ -454,7 +477,7 @@ export class NitroViewerComponent implements OnChanges, OnDestroy {
     return fn.apply(el, args);
   }
 
-  private call<K extends "save" | "getSelection" | "getContent" | "getRange" | "getRevisions" | "acceptRevision" | "rejectRevision" | "acceptAll" | "rejectAll" | "getPosition" | "setPosition" | "reload">(
+  private call<K extends "save" | "getSelection" | "getContent" | "getRange" | "getNames" | "goTo" | "recentGoTo" | "goToSpecial" | "getRevisions" | "acceptRevision" | "rejectRevision" | "acceptAll" | "rejectAll" | "getPosition" | "setPosition" | "reload">(
     name: K,
     ...args: Parameters<NonNullable<NitroEl[K]>>
   ): ReturnType<NonNullable<NitroEl[K]>> {

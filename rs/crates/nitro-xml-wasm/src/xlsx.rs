@@ -123,6 +123,8 @@ pub struct XlsxState {
     pub(crate) validation_allow: bool,
     /// Print pass: the plan of the active sheet and the page being painted in place of the grid view.
     print: Option<(nitro_xml_xlsx::print::PrintPlan, Option<usize>)>,
+    /// Go To's recent references, most recent first (`Sheet2!$A$1:$B$4`); session-only, never saved (#1060).
+    pub(crate) recent_goto: Vec<String>,
 }
 
 impl XlsxState {
@@ -179,6 +181,7 @@ impl XlsxState {
                 pending_validation: None,
                 validation_allow: false,
                 print: None,
+                recent_goto: Vec::new(),
             },
             warnings,
         ))

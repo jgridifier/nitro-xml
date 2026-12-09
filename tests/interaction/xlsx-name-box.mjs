@@ -347,6 +347,43 @@ const CHECKS = [
 		},
 	},
 	{
+		id: 'xlsx.go-to-lists-recent-references-first-most-recent-first',
+		// Catches: Go To keeping no recent references (or listing them below the names), listing them oldest first, as relative
+		// refs without the sheet, twice when repeated, past Excel's four, or remembering a Go To that was refused.
+		fn: async (page) => {
+			const asked = (target) => inEl(page, 'xlsx', async (el, sr, t) => el.goTo(t).then(() => null, (e) => e.code), target);
+			const recent = (p) => inEl(p, 'xlsx', (el) => el.recentGoTo());
+			const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+			let got = await recent(page);
+			if (got.length) return `a fresh workbook already has recent references ${JSON.stringify(got)}`;
+			if (await asked('Revenue')) return 'goTo(Revenue) failed';
+			await typeToGo(page, "'My Sheet'!C3:D4");
+			await step('Name Box entry goes there', waitState(page, (s) => s.sheet === 'My Sheet' && s.selection === 'C3:D4'));
+			got = await recent(page);
+			const two = ["'My Sheet'!$C$3:$D$4", 'Inputs!$B$2:$B$13'];
+			if (!same(got, two)) return `after two Go Tos recentGoTo() is ${JSON.stringify(got)}`;
+			if ((await asked('Nowhere')) !== 'reference_invalid') return 'goTo(Nowhere) should reject';
+			if (!same(await recent(page), two)) return 'a refused Go To was remembered';
+
+			await page.keyboard.press('F5');
+			await step('F5 opens Go To', page.getByTestId('goto-dialog').waitFor({ state: 'visible', timeout: TIMEOUT }));
+			const order = await page.getByTestId('goto-list').locator('[role=option]').evaluateAll((rows) => rows.map((r) => r.dataset.testid + ':' + (r.dataset.ref || r.dataset.name)));
+			const want = ["goto-recent:'My Sheet'!$C$3:$D$4", 'goto-recent:Inputs!$B$2:$B$13', 'goto-option:Revenue', 'goto-option:TaxRate', 'goto-option:Local'];
+			if (!same(order, want)) return `Go To lists ${JSON.stringify(order)}`;
+			await page.getByTestId('goto-recent').filter({ hasText: 'Inputs!$B$2:$B$13' }).click();
+			if ((await page.getByTestId('goto-ref').inputValue()) !== 'Inputs!$B$2:$B$13') return `the Reference box reads ${await page.getByTestId('goto-ref').inputValue()}`;
+			await page.getByTestId('goto-ok').click();
+			await step('a recent reference goes there', waitState(page, (s) => s.sheet === 'Inputs' && s.selection === 'B2:B13'));
+			// Going to one already listed moves it to the front; the list does not grow.
+			if (!same(await recent(page), ['Inputs!$B$2:$B$13', "'My Sheet'!$C$3:$D$4"])) return `a repeat gave ${JSON.stringify(await recent(page))}`;
+
+			for (const r of ['A1', 'B1', 'C1', 'D1', 'E1']) if (await asked(`Inputs!${r}`)) return `goTo(${r}) failed`;
+			got = await recent(page);
+			if (!same(got, ['Inputs!$E$1', 'Inputs!$D$1', 'Inputs!$C$1', 'Inputs!$B$1'])) return `the cap gave ${JSON.stringify(got)}`;
+			return null;
+		},
+	},
+	{
 		id: 'xlsx.host-api-names-and-goto',
 		// Catches: `el.goTo` not selecting or not switching sheet, not scrolling a far target into view, an unknown target
 		// resolved silently (or moving the selection) instead of rejecting, no `nitro-goto` event, and `el.getNames()` leaking

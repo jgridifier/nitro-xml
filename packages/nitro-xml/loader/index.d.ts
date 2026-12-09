@@ -854,6 +854,12 @@ export class NitroXlsxElement extends ShellViewerElement {
    */
   goTo(target: string): Promise<NitroGoTo>;
   /**
+   * The references Go To lists above the defined names (#1060): the last four places gone to (the Go To dialog, the Name
+   * Box or {@link goTo}), most recent first, no duplicates, absolute with their sheet (`Sheet2!$A$1:$B$4`). Kept for the
+   * session only; Excel does not save the list in the file. Rejects with `no_document` before a document is loaded.
+   */
+  recentGoTo(): Promise<string[]>;
+  /**
    * Excel's Go To Special (#1126, #1060): select the cells of one kind on the active sheet as a multi-range selection, adjacent
    * cells joined into rectangles, the first match (row-major) active. A selection of more than one cell is searched
    * within itself; one cell means the sheet's used range (the whole sheet for `notes`, `conditionalFormats` and

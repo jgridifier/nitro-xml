@@ -34,6 +34,12 @@ export async function names(el) {
   return r.names.map(({ name, ref, scope }) => ({ name, ref, scope }));
 }
 
+/** The references gone to this session, most recent first, absolute with their sheet (`Sheet2!$A$1:$B$4`); never saved. */
+export async function recentGoTo(el) {
+  if (!el.document) throw coded("no_document", "no document");
+  return (await hostAction(el, "host-names")).recent;
+}
+
 /**
  * Go to a defined name, A1 reference, range or `Sheet!ref`: switch sheet, select, scroll. A target that leads
  * nowhere rejects (`reference_invalid`) and leaves the selection where it was. Fires `nitro-goto`.
@@ -261,7 +267,9 @@ export function attach(el) {
 
   async function openGoTo() {
     if (editing()) return;
-    const raw = (await hostAction(el, "host-names")).names;
+    const listed = await hostAction(el, "host-names");
+    // Excel lists the references gone to recently (most recent first) above the defined names.
+    const raw = [...listed.recent.map((ref) => ({ recent: true, ref })), ...listed.names];
     const { dlg, done } = openDialog(el, {
       testid: "goto-dialog",
       title: "Go To",
@@ -276,7 +284,7 @@ export function attach(el) {
     const err = dlg.querySelector(".err");
     const select = (row, n) => {
       gl.querySelectorAll("[role=option]").forEach((r) => r.setAttribute("aria-selected", String(r === row)));
-      input.value = n.sheet != null ? `${quoteSheet(n.scope)}!${n.name}` : n.name;
+      input.value = n.recent ? n.ref : n.sheet != null ? `${quoteSheet(n.scope)}!${n.name}` : n.name;
       err.textContent = "";
     };
     if (!raw.length) gl.insertAdjacentHTML("beforeend", `<div class="empty">No defined names</div>`);
@@ -284,14 +292,18 @@ export function attach(el) {
       const row = document.createElement("div");
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", "false");
-      row.dataset.testid = "goto-option";
-      row.dataset.name = n.name;
+      row.dataset.testid = n.recent ? "goto-recent" : "goto-option";
+      if (n.recent) row.dataset.ref = n.ref;
+      else row.dataset.name = n.name;
       const nm = document.createElement("span");
-      nm.textContent = n.sheet != null ? `${n.name} (${n.scope})` : n.name;
-      const rf = document.createElement("span");
-      rf.className = "r";
-      rf.textContent = n.ref;
-      row.append(nm, rf);
+      nm.textContent = n.recent ? n.ref : n.sheet != null ? `${n.name} (${n.scope})` : n.name;
+      row.append(nm);
+      if (!n.recent) {
+        const rf = document.createElement("span");
+        rf.className = "r";
+        rf.textContent = n.ref;
+        row.append(rf);
+      }
       row.addEventListener("click", () => select(row, n));
       row.addEventListener("dblclick", () => dlg.querySelector(".ok").click());
       gl.appendChild(row);

@@ -71,6 +71,10 @@ The loader and WASM are imported inside `$effect`, so the component renders an e
 | `getSelection` | `() => Promise<NitroSelection \| null>` | |
 | `getContent` | `(opts?: NitroContentOptions) => Promise<NitroContent>` | Document as `schema: 1` data, with unsaved edits; read-only; rejects `no_document` |
 | `getRange` | `(address: string, opts?: NitroRangeOptions) => Promise<NitroRange>` | xlsx only; rejects `bad_range`, `unsupported` on docx/pptx |
+| `getNames` | `() => Promise<NitroDefinedName[]>` | xlsx only: the visible defined names the Name Box and Go To list; rejects `no_document` |
+| `goTo` | `(target: string) => Promise<NitroGoTo>` | xlsx only: go to a name, A1 reference, range or `Sheet!ref`; rejects `reference_invalid`, `bad_argument`, `no_document` |
+| `recentGoTo` | `() => Promise<string[]>` | xlsx only: the references Go To lists above the names (last four, most recent first, session only); rejects `no_document` |
+| `goToSpecial` | `(spec: NitroGoToSpecial) => Promise<string[]>` | xlsx only: Excel's Go To Special; resolves to the selected ranges; rejects `no_cells`, `too_many_areas`, `bad_argument`, `no_document` |
 | `getComments` | `() => Promise<NitroComments>` | docx only: comment threads in document order; rejects `no_document`, `unsupported_format` on xlsx/pptx |
 | `addComment` | `(opts: NitroAddCommentOptions) => Promise<NitroComment>` | docx only, editable: comment on `range` or the selection; rejects `read_only`, `bad_argument`, `comment_bad_range` |
 | `replyComment` | `(id: string, text: string) => Promise<NitroCommentReply>` | docx only, editable; rejects `comment_not_found`, `read_only` |

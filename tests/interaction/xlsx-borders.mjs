@@ -138,7 +138,9 @@ const CHECKS = [
 			if (edgeStyle(savedBorder(thick, 'B2'), 'top') !== 'thick') return `saved B2 top is "${edgeStyle(savedBorder(thick, 'B2'), 'top')}", want thick`;
 			if (savedBorder(thick, 'C3') && /style="/.test(savedBorder(thick, 'C3'))) return 'Thick Outside drew on the inner cell C3';
 
-			await pickFromBorders(page, 'Line Color: Red');
+			await pickFromBorders(page, 'Line Color');
+			await page.locator('[data-testid="color-menu"]:not([hidden])').getByRole('menuitem', { name: 'Red', exact: true }).click();
+			await page.locator('[data-testid="color-menu"]:not([hidden])').waitFor({ state: 'hidden', timeout: 15_000 });
 			await pickFromBorders(page, 'All Borders');
 			await waitPainted(page, 2, 2, { top: THIN_RED, bottom: THIN_RED, left: THIN_RED, right: THIN_RED });
 			await waitPainted(page, 1, 1, { top: THIN_RED, left: THIN_RED, bottom: THIN_RED, right: THIN_RED });

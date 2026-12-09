@@ -4,7 +4,8 @@
 // chart-axis-render.ts, chart-category-axis.ts, chart-legend-build.ts, chart-legend-layout.ts,
 // chart-style-palette.ts and chart-view-model-dom.ts (clustered column subset);
 // changes listed in PROVENANCE.md.
-//! pptx chart view-model engine (flat clustered columns, radar; pie / doughnut in
+//! pptx chart view-model engine (flat clustered columns, 2D stacked / percentStacked column and
+//! bar in `chart_vm_stacked.rs`, radar; pie / doughnut in
 //! `chart_vm_pie.rs`). `render` returns `None` for any chart feature not yet ported so the
 //! caller falls back to the S1 SVG painter.
 
@@ -25,6 +26,8 @@ mod line;
 mod pie;
 #[path = "chart_vm_pie_labels.rs"]
 mod pie_labels;
+#[path = "chart_vm_stacked.rs"]
+mod stacked;
 
 const PX_PER_PT: f64 = 4.0 / 3.0;
 const DEFAULT_TEXT_PX: f64 = 10.0 * PX_PER_PT;
@@ -631,6 +634,12 @@ pub fn render(
     let is_radar = g.kind == ChartGroupKind::Radar;
     let is_line = g.kind == ChartGroupKind::Line;
     let stacked = is_line && g.grouping.as_deref() == Some("stacked");
+    // 2D stacked / percentStacked column and bar (`buildBars`, `buildHorizontalBarViewModel`).
+    let bar_stack = match (g.kind == ChartGroupKind::Bar, g.grouping.as_deref()) {
+        (true, Some("stacked")) => Some(stacked::Mode::Stacked),
+        (true, Some("percentStacked")) => Some(stacked::Mode::Percent),
+        _ => None,
+    };
     if !(is_radar || is_line || g.kind == ChartGroupKind::Bar)
         || g.is3_d
         || !(if is_line {
@@ -639,7 +648,7 @@ pub fn render(
                 None | Some("standard") | Some("stacked")
             )
         } else {
-            matches!(g.grouping.as_deref(), None | Some("clustered"))
+            bar_stack.is_some() || matches!(g.grouping.as_deref(), None | Some("clustered"))
         })
         || g.vary_colors == Some(true)
         // Radar labels are not ported: the shared painter draws the chart, without labels.
@@ -718,6 +727,14 @@ pub fn render(
             return None;
         }
         let mut picture = None;
+        // Stacked segments are not painted with picture fills here.
+        if bar_stack.is_some()
+            && s.sp_pr
+                .as_ref()
+                .is_some_and(|p| matches!(p.fill, Some(DrawingFill::Picture { .. })))
+        {
+            return None;
+        }
         let color = match s.sp_pr.as_ref().and_then(|p| p.fill.as_ref()) {
             _ if ls.is_some() => ls.as_ref().and_then(|l| l.color.clone()),
             None => None,
@@ -890,22 +907,10 @@ pub fn render(
         let vals: Vec<Vec<f64>> = series.iter().map(|s| s.values.clone()).collect();
         line::stacked_cumulative(&vals, line_cat_count)
     });
-    let all: Vec<f64> = if stacked {
+    let series_values: Vec<Vec<f64>> = series.iter().map(|s| s.values.clone()).collect();
+    let all: Vec<f64> = if stacked || bar_stack == Some(stacked::Mode::Stacked) {
         // computeStackedValueRange: per-category positive / negative totals, anchored at zero.
-        let (mut hi, mut lo) = (0.0f64, 0.0f64);
-        for ci in 0..line_cat_count {
-            let (mut p, mut ng) = (0.0, 0.0);
-            for s in &series {
-                let v = s.values.get(ci).copied().unwrap_or(0.0);
-                if v >= 0.0 {
-                    p += v;
-                } else {
-                    ng += v;
-                }
-            }
-            hi = hi.max(p);
-            lo = lo.min(ng);
-        }
+        let (lo, hi) = stacked::extent(&series_values, line_cat_count);
         vec![lo, hi]
     } else {
         series
@@ -938,7 +943,17 @@ pub fn render(
             reverse: false,
         }
     };
-    let range = with_axis_bounds(range, val_ax);
+    // percentStacked runs 0 to 100 whatever the axis bounds say.
+    let range = if bar_stack == Some(stacked::Mode::Percent) {
+        stacked::percent_range(
+            &series_values,
+            line_cat_count,
+            ph,
+            val_ax.scaling.orientation.as_deref() == Some("maxMin"),
+        )
+    } else {
+        with_axis_bounds(range, val_ax)
+    };
 
     let label_series: Vec<(&str, &[f64])> = series
         .iter()
@@ -1134,7 +1149,67 @@ pub fn render(
             overlap,
         );
         let offs = (group_w - geo.cluster_width) / 2.0;
-        for ci in 0..(if is_line { 0 } else { cat_count }) {
+        if let Some(mode) = bar_stack {
+            // One bar per category, sized by `c:gapWidth` alone (`stackedBarWidth`).
+            let bar_w = stacked::bar_width(group_w, gap);
+            let bar_x = (group_w - bar_w) / 2.0;
+            let min_size = if mode == stacked::Mode::Stacked {
+                1.0
+            } else {
+                0.5
+            };
+            for seg in stacked::segments(&series_values, cat_count, mode, &range, min_size, |v| {
+                value_y(v, &range, l.top, l.bottom)
+            }) {
+                let (si, ci) = (seg.series, seg.point);
+                let s = &series[si];
+                let x = l.left + group_w * ci as f64 + bar_x;
+                let base = s
+                    .color
+                    .clone()
+                    .unwrap_or_else(|| palette[si % palette.len()].clone());
+                let fill = if seg.raw < 0.0 && s.invert {
+                    tint(&base, 0.5)
+                } else {
+                    base
+                };
+                let cat = categories.get(ci).map(String::as_str).unwrap_or("");
+                let tip = tooltip(&s.name, cat, seg.raw);
+                stacked::push_rect(
+                    &mut o,
+                    (x, seg.start, bar_w, seg.size),
+                    &fill,
+                    u8::from(mode == stacked::Mode::Stacked),
+                    (si, ci),
+                    &tip,
+                );
+                if let Some(dl) = &data_labels {
+                    match mode {
+                        stacked::Mode::Stacked => dl.column_label(
+                            si,
+                            ci,
+                            seg.raw,
+                            (x, seg.start, bar_w, seg.size),
+                            Some("ctr"),
+                            &mut placed,
+                        ),
+                        stacked::Mode::Percent => dl.percent_label(
+                            si,
+                            ci,
+                            seg.share,
+                            (x + bar_w / 2.0, seg.start + seg.size / 2.0 + 3.0),
+                            false,
+                            &mut placed,
+                        ),
+                    }
+                }
+            }
+        }
+        for ci in 0..(if is_line || bar_stack.is_some() {
+            0
+        } else {
+            cat_count
+        }) {
             for (si, s) in series.iter().enumerate() {
                 let val = s.values.get(ci).copied().unwrap_or(0.0);
                 let x = l.left + group_w * ci as f64 + offs + geo.step * si as f64;
@@ -1163,7 +1238,14 @@ pub fn render(
                 };
                 let (ry, rh) = (zero_y.min(vy), (zero_y - vy).abs().max(1.0));
                 if let Some(dl) = &data_labels {
-                    dl.column_label(si, ci, val, (x, ry, geo.single_bar_width, rh), &mut placed);
+                    dl.column_label(
+                        si,
+                        ci,
+                        val,
+                        (x, ry, geo.single_bar_width, rh),
+                        None,
+                        &mut placed,
+                    );
                 }
                 let (fill, opacity) = match &s.picture {
                     Some((href, alpha)) => {
@@ -1270,7 +1352,50 @@ pub fn render(
         );
         let offs = (band - geo.cluster_width) / 2.0;
         let zero_x = x_of(0.0);
-        for ci in 0..cat_count {
+        if let Some(mode) = bar_stack {
+            let bar_h = stacked::bar_width(band, gap);
+            let bar_y = (band - bar_h) / 2.0;
+            for seg in stacked::segments(&series_values, cat_count, mode, &range, 0.5, x_of) {
+                let (si, ci) = (seg.series, seg.point);
+                let s = &series[si];
+                let y = l.top + band * ci as f64 + bar_y;
+                let fill = s
+                    .color
+                    .clone()
+                    .unwrap_or_else(|| palette[si % palette.len()].clone());
+                let cat = categories.get(ci).map(String::as_str).unwrap_or("");
+                let tip = tooltip(&s.name, cat, seg.raw);
+                stacked::push_rect(
+                    &mut o,
+                    (seg.start, y, seg.size, bar_h),
+                    &fill,
+                    1,
+                    (si, ci),
+                    &tip,
+                );
+                if let Some(dl) = &data_labels {
+                    match mode {
+                        stacked::Mode::Stacked => dl.bar_label(
+                            si,
+                            ci,
+                            seg.raw,
+                            (seg.start, y, seg.size, bar_h),
+                            Some("ctr"),
+                            &mut placed,
+                        ),
+                        stacked::Mode::Percent => dl.percent_label(
+                            si,
+                            ci,
+                            seg.share,
+                            (seg.start + seg.size / 2.0, y + bar_h / 2.0),
+                            true,
+                            &mut placed,
+                        ),
+                    }
+                }
+            }
+        }
+        for ci in 0..(if bar_stack.is_some() { 0 } else { cat_count }) {
             for (si, s) in series.iter().enumerate() {
                 let val = s.values.get(ci).copied().unwrap_or(0.0);
                 let vx = x_of(val);
@@ -1291,7 +1416,14 @@ pub fn render(
                     (vx - zero_x).abs().max(1.0),
                 );
                 if let Some(dl) = &data_labels {
-                    dl.bar_label(si, ci, val, (bx, by, bw, geo.single_bar_width), &mut placed);
+                    dl.bar_label(
+                        si,
+                        ci,
+                        val,
+                        (bx, by, bw, geo.single_bar_width),
+                        None,
+                        &mut placed,
+                    );
                 }
                 let _ = write!(
                     o,

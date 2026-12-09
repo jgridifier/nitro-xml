@@ -2014,7 +2014,7 @@ fn band_from_json(v: Option<&Value>) -> Result<Option<(u32, u32)>, String> {
     }
 }
 
-fn validation_to_snap(rule: &DataValidation) -> Value {
+pub(super) fn validation_to_snap(rule: &DataValidation) -> Value {
     let mut m = Map::new();
     m.insert(
         "ranges".into(),
@@ -2051,7 +2051,7 @@ fn validation_to_snap(rule: &DataValidation) -> Value {
     Value::Object(m)
 }
 
-fn validation_from_snap(v: &Value) -> Result<DataValidation, String> {
+pub(super) fn validation_from_snap(v: &Value) -> Result<DataValidation, String> {
     object(v, "data validation")?;
     // `validation_to_snap` always writes `ranges` and `type`; every other key only when set, and
     // the four flags only when true (absent is false).

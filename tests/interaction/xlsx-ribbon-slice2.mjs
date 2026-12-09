@@ -189,7 +189,7 @@ try {
 	await visible(page, BTN('paste-options')).click();
 	await expanded(page, BTN('paste-options'), true, 'the Paste arrow opens');
 	const names = await page.getByRole('menuitem').evaluateAll((n) => n.filter((x) => x.offsetParent).map((x) => x.textContent.trim()));
-	check(JSON.stringify(names) === JSON.stringify(['Paste', 'Values', 'Formulas', 'Transpose']), `the Paste arrow lists ${JSON.stringify(names)}`);
+	check(JSON.stringify(names) === JSON.stringify(['Paste', 'Values', 'Formulas', 'Formatting', 'Transpose']), `the Paste arrow lists ${JSON.stringify(names)}`);
 	await page.keyboard.press('Escape');
 	await expanded(page, BTN('paste-options'), false, 'the Paste arrow closes');
 

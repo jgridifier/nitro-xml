@@ -17,6 +17,7 @@ export async function attach(el) {
   if (el.localName === "nitro-docx") (await import("./docx-comments.js")).attach(el);
   if (el.localName === "nitro-xlsx") await (await import("./xlsx-selection.js")).attach(el);
   if (!el._readonly) await (await import("./input-proxy.js")).attach(el);
+  if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-drag-move.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-validation.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-cell-shift.js")).attach(el);
   if (el.localName === "nitro-xlsx" && !el._readonly) (await import("./xlsx-names.js")).attach(el);

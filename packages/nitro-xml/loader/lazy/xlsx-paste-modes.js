@@ -3,10 +3,12 @@
 // undo step). Paste writes the copied cells' formulas (references shift with the move) or, for text from outside, the
 // text. Values writes the text as displayed, never a formula. Formulas is the copied formulas without a cut's move.
 // Transpose swaps rows and columns of values; a block with formulas is refused (their references would have to be
-// rewritten) rather than pasted wrong. Not here, because the model cannot do them: Formatting (the cells carry no
-// format on the clipboard), Paste Special, Paste Link, Keep Source Formatting, Column Widths, Merge Conditional Formatting.
+// rewritten) rather than pasted wrong. Formatting (formats, merges and conditional formats of cells copied in this
+// workbook, no values) and a plain Paste of cells copied here (formats, merges and validations along with the values) are
+// the engine's `pasteCells`, written by the input proxy, not blocks of text. Not done, because the model cannot: Paste
+// Special, Paste Link, Column Widths.
 
-export const PASTE_MODES = Object.assign(Object.create(null), { "home.paste-values": "values", "home.paste-formulas": "formulas", "home.paste-transpose": "transpose" });
+export const PASTE_MODES = Object.assign(Object.create(null), { "home.paste-values": "values", "home.paste-formulas": "formulas", "home.paste-transpose": "transpose", "home.paste-formatting": "formats" });
 
 /** @param {string} message @param {string} code */
 const refusal = (code, message) => Object.assign(new Error(message), { code });

@@ -1934,6 +1934,14 @@ impl XlsxState {
     ) -> Result<Option<Value>, String> {
         let r = parse_range(range).ok_or_else(|| format!("invalid range {}", range))?;
         let sheet = if let Some(host) = self.edit_host_grid() {
+            // Once editing, the copy also snapshots the block's formats, merges and validations, so a paste
+            // inside the workbook brings them (the text clipboard carries none).
+            let clip =
+                nitro_xml_xlsx::edit::paste_cells::capture_clip(host, sheet_index as u32, &r, cap)
+                    .map_err(|e| e.to_string())?;
+            if clip.is_some() {
+                return Ok(clip);
+            }
             host.sheets
                 .get(sheet_index)
                 .ok_or_else(|| format!("sheet index {} out of range", sheet_index))?

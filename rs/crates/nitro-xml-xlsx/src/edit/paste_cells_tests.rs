@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::address::parse_range;
+use crate::editor::{EditorSession, SelectionTarget};
+use crate::model::CellStyle;
+
+/// cells_1k with sheet 0 emptied; its bytes are returned for the save round trips.
+fn session() -> (Vec<u8>, EditorSession) {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+    let bytes = std::fs::read(path).expect("fixture");
+    let mut s = EditorSession::open(&bytes).expect("open");
+    let host = s.host_mut();
+    host.carried = Some(Default::default());
+    let sheet = host.sheet_mut(0).expect("sheet");
+    sheet.replace_cells(Vec::new());
+    sheet.conditional_formats.clear();
+    sheet.data_validations.clear();
+    sheet.hyperlinks.clear();
+    sheet.comment_addresses.clear();
+    sheet.drawings.clear();
+    sheet.merges.clear();
+    (bytes, s)
+}
+
+fn at(a1: &str) -> CellAddress {
+    parse_range(a1).expect("address").start
+}
+
+fn put(s: &mut EditorSession, a1: &str, text: &str) {
+    let a = at(a1);
+    s.apply_raw(
+        "setCellInput",
+        json!({ "sheet": 0, "row": a.row, "col": a.col, "text": text }),
+    )
+    .expect("write");
+}
+
+fn input(s: &EditorSession, a1: &str) -> String {
+    let a = at(a1);
+    s.input_text(0, a.row, a.col)
+}
+
+fn style_of(s: &EditorSession, a1: &str) -> CellStyle {
+    let a = at(a1);
+    let ws = s.host().sheet(0).expect("sheet");
+    style_at(
+        &s.host().workbook.styles,
+        super::super::cells::cell_style_id(ws, a.row, a.col),
+    )
+    .clone()
+}
+
+/// The format of a cell nothing formats.
+fn plain(s: &EditorSession) -> CellStyle {
+    style_at(&s.host().workbook.styles, None).clone()
+}
+
+fn history(s: &mut EditorSession, id: &str) {
+    s.dispatch_chrome(id, &SelectionTarget::cell(0, 0, 0))
+        .expect("history step");
+}
+
+/// The in-workbook copy of `range`, as the host puts it on the clipboard.
+fn copy(s: &EditorSession, range: &str) -> Value {
+    capture_clip(
+        s.host(),
+        0,
+        &parse_range(range).expect("range"),
+        CLIP_CELL_CAP,
+    )
+    .expect("capture")
+    .expect("a block with a snapshot")
+}
+
+fn paste(s: &mut EditorSession, clip: &Value, mode: &str, at_a1: &str) -> Result<(), EditError> {
+    let a = at(at_a1);
+    s.apply_raw(
+        "pasteCells",
+        json!({ "sheet": 0, "row": a.row, "col": a.col, "mode": mode, "clip": clip }),
+    )
+}
+
+/// A formatted block: B2:C3 holds a number, a formula, text and a number, in bold with a fill, a border and a
+/// number format. B5:C5 is merged, a validation covers B2:B3 and a rule highlights B2:B3.
+fn formatted() -> (Vec<u8>, EditorSession) {
+    let (bytes, mut s) = session();
+    put(&mut s, "B2", "5");
+    put(&mut s, "B3", "=B2*2");
+    put(&mut s, "C2", "note");
+    put(&mut s, "C3", "7");
+    s.apply_raw(
+        "applyStyle",
+        json!({
+            "sheet": 0,
+            "range": "B2:C3",
+            "patch": {
+                "font": { "bold": true },
+                "fill": { "type": "pattern", "pattern": "solid", "fgColor": { "rgb": "FFFFFF00" } },
+                "numFmt": "0.00",
+                "border": { "bottom": { "style": "thin" } },
+            },
+        }),
+    )
+    .expect("style");
+    s.apply_raw("mergeCells", json!({ "sheet": 0, "range": "B5:C5" }))
+        .expect("merge");
+    s.apply_raw(
+        "setDataValidation",
+        json!({ "sheet": 0, "sqref": "B2:B3", "spec": { "type": "whole", "operator": "between", "formula1": "1", "formula2": "9" } }),
+    )
+    .expect("validation");
+    s.apply_raw(
+        "addConditionalFormat",
+        json!({
+            "sheet": 0,
+            "range": "B2:B3",
+            "rule": { "kind": "greaterThan", "values": ["4"], "style": "light-red", "stopIfTrue": false },
+        }),
+    )
+    .expect("conditional format");
+    (bytes, s)
+}
+
+fn merges(host: &XlsxHost) -> Vec<String> {
+    host.sheet(0)
+        .expect("sheet")
+        .merges
+        .iter()
+        .map(format_range)
+        .collect()
+}
+
+fn validations(host: &XlsxHost) -> Vec<String> {
+    host.sheet(0)
+        .expect("sheet")
+        .data_validations
+        .iter()
+        .map(|r| {
+            let area = r
+                .ranges
+                .iter()
+                .map(format_range)
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!(
+                "{area}|{}|{:?}|{:?}",
+                r.validation_type, r.formula1, r.formula2
+            )
+        })
+        .collect()
+}
+
+fn rules(host: &XlsxHost) -> Vec<String> {
+    host.sheet(0)
+        .expect("sheet")
+        .conditional_formats
+        .iter()
+        .map(|b| {
+            b.ranges
+                .iter()
+                .map(format_range)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+#[test]
+fn catches_in_workbook_paste_dropping_formats_merges_validations_and_rules() {
+    // Catches: #778, Ctrl+C then Ctrl+V inside the workbook pasting the text only: the bold, fill, number format and
+    // border, the merge, the data validation and the conditional format of the source stayed behind, and the formula
+    // read the source's cells instead of shifting with the paste.
+    let (bytes, mut s) = formatted();
+    let source = style_of(&s, "B2");
+    assert_ne!(source, plain(&s), "the fixture formats B2");
+    let clip = copy(&s, "B2:C3");
+    paste(&mut s, &clip, "all", "E7").expect("paste");
+    assert_eq!(input(&s, "E7"), "5");
+    assert_eq!(
+        input(&s, "E8"),
+        "=E7*2",
+        "relative references shift with the paste"
+    );
+    assert_eq!(input(&s, "F7"), "note");
+    for (from, to) in [("B2", "E7"), ("B3", "E8"), ("C2", "F7"), ("C3", "F8")] {
+        assert_eq!(
+            style_of(&s, to),
+            style_of(&s, from),
+            "{to} takes the format of {from}"
+        );
+    }
+    assert_eq!(style_of(&s, "F7").num_fmt, source.num_fmt);
+    assert_eq!(
+        validations(s.host()),
+        [
+            "B2:B3|whole|Some(\"1\")|Some(\"9\")",
+            "E7:E8|whole|Some(\"1\")|Some(\"9\")"
+        ]
+    );
+    assert_eq!(rules(s.host()), ["B2:B3 E7:E8"]);
+
+    // A copied merge comes with the block.
+    let clip = copy(&s, "B5:C5");
+    paste(&mut s, &clip, "all", "E10").expect("paste merge");
+    assert_eq!(merges(s.host()), ["B5:C5", "E10:F10"]);
+
+    // The whole paste is one undo step, and survives a save.
+    let saved = s.save(&bytes).expect("save");
+    let reopened = XlsxHost::open(&saved).expect("reopen");
+    assert_eq!(merges(&reopened), ["B5:C5", "E10:F10"]);
+    assert_eq!(validations(&reopened), validations(s.host()));
+    // (The fixture's own rule over B1:T10 comes back from the file's markup, which the test session only cleared in the model.)
+    assert!(
+        rules(&reopened).contains(&"B2:B3 E7:E8".to_owned()),
+        "{:?}",
+        rules(&reopened)
+    );
+    let ws = reopened.sheet(0).expect("sheet");
+    let a = at("E7");
+    assert_eq!(
+        style_at(
+            &reopened.workbook.styles,
+            super::super::cells::cell_style_id(ws, a.row, a.col)
+        ),
+        &source
+    );
+    history(&mut s, "edit.undo");
+    assert!(merges(s.host()) == ["B5:C5"]);
+    history(&mut s, "edit.undo");
+    assert_eq!(input(&s, "E7"), "");
+    assert_eq!(style_of(&s, "E7"), plain(&s));
+    assert_eq!(
+        validations(s.host()),
+        ["B2:B3|whole|Some(\"1\")|Some(\"9\")"]
+    );
+    assert_eq!(rules(s.host()), ["B2:B3"]);
+    history(&mut s, "edit.redo");
+    assert_eq!(input(&s, "E8"), "=E7*2");
+}
+
+#[test]
+fn catches_paste_formatting_changing_values_or_taking_more_than_one_undo_step() {
+    // Catches: #778, Paste Formatting writing the copied values or validations over the target (it is formats, merges
+    // and conditional formats only), and taking more than one undo step.
+    let (bytes, mut s) = formatted();
+    put(&mut s, "E7", "keep");
+    put(&mut s, "E8", "=1+1");
+    let clip = copy(&s, "B2:C3");
+    paste(&mut s, &clip, "formats", "E7").expect("paste formatting");
+    assert_eq!(input(&s, "E7"), "keep");
+    assert_eq!(input(&s, "E8"), "=1+1");
+    assert_eq!(style_of(&s, "E7"), style_of(&s, "B2"));
+    assert_eq!(style_of(&s, "F8"), style_of(&s, "C3"));
+    assert_eq!(
+        validations(s.host()),
+        ["B2:B3|whole|Some(\"1\")|Some(\"9\")"]
+    );
+    assert_eq!(rules(s.host()), ["B2:B3 E7:E8"]);
+    let saved = s.save(&bytes).expect("save");
+    let reopened = XlsxHost::open(&saved).expect("reopen");
+    let ws = reopened.sheet(0).expect("sheet");
+    let a = at("E7");
+    assert_eq!(
+        style_at(
+            &reopened.workbook.styles,
+            super::super::cells::cell_style_id(ws, a.row, a.col)
+        ),
+        &style_of(&s, "B2")
+    );
+    history(&mut s, "edit.undo");
+    assert_eq!(style_of(&s, "E7"), plain(&s));
+    assert_eq!(input(&s, "E7"), "keep");
+    assert_eq!(rules(s.host()), ["B2:B3"]);
+}
+
+#[test]
+fn catches_paste_options_repaste_leaving_the_first_paste_on_the_undo_stack() {
+    // Catches: #778, choosing Formatting from Paste Options after a paste adding a second undo step (undo then
+    // brought back the first paste), or leaving the first paste's cells in place.
+    let (_, mut s) = formatted();
+    put(&mut s, "H1", "before");
+    let clip = copy(&s, "B2:C3");
+    paste(&mut s, &clip, "all", "E7").expect("paste");
+    // What the host does for a choice: take the paste back, then write the chosen one.
+    history(&mut s, "edit.undo");
+    paste(&mut s, &clip, "formats", "E7").expect("re-paste as formatting");
+    assert_eq!(input(&s, "E7"), "", "the formats-only paste wrote no value");
+    assert_eq!(style_of(&s, "E7"), style_of(&s, "B2"));
+    history(&mut s, "edit.undo");
+    assert_eq!(style_of(&s, "E7"), plain(&s));
+    assert_eq!(input(&s, "E7"), "");
+    assert_eq!(input(&s, "H1"), "before");
+    // The next undo reaches the edits made before the copy, not a leftover paste.
+    history(&mut s, "edit.undo");
+    assert_eq!(
+        rules(s.host()),
+        ["B2:B3"],
+        "undo steps back past the paste, one step each"
+    );
+    assert_eq!(merges(s.host()), ["B5:C5"]);
+}
+
+#[test]
+fn catches_refused_paste_changing_anything() {
+    // Catches: #778, a paste refused part-way (here a merge it would cut) leaving the cells it had already written.
+    let (bytes, mut s) = formatted();
+    let clip = copy(&s, "B2:C3");
+    let before = s.save(&bytes).expect("save");
+    let err = paste(&mut s, &clip, "all", "C5").expect_err("cuts the merge B5:C5");
+    assert!(err.to_string().contains("paste_cells_merge"), "{err}");
+    assert_eq!(s.save(&bytes).expect("save"), before);
+    assert_eq!(input(&s, "C5"), "");
+    let err = paste(&mut s, &clip, "all", "XFD1").expect_err("off the sheet");
+    assert!(err.to_string().contains("paste_cells_off_sheet"), "{err}");
+}
+
+fn move_session() -> (Vec<u8>, EditorSession) {
+    let (bytes, mut s) = session();
+    s.apply_raw("addSheet", json!({ "name": "Other" }))
+        .expect("sheet");
+    put(&mut s, "B2", "3");
+    put(&mut s, "B3", "4");
+    put(&mut s, "A1", "=SUM(B2:B3)");
+    put(&mut s, "A2", "=B2+B3");
+    let o = at("A1");
+    s.apply_raw(
+        "setCellInput",
+        json!({ "sheet": 1, "row": o.row, "col": o.col, "text": "=Sheet1!B2*10" }),
+    )
+    .expect("other sheet");
+    (bytes, s)
+}
+
+fn mv(s: &mut EditorSession, range: &str, to: &str) -> Result<(), EditError> {
+    let a = at(to);
+    s.apply_raw(
+        "moveCells",
+        json!({ "sheet": 0, "range": range, "row": a.row, "col": a.col }),
+    )
+}
+
+#[test]
+fn catches_drag_move_leaving_dependents_pointing_at_the_old_cells() {
+    // Catches: #778, a drag-move written as a copy plus a clear: formulas that read the dragged cells (on the sheet and
+    // on another sheet) kept pointing at the emptied cells, and the move took more than one undo step.
+    let (bytes, mut s) = move_session();
+    mv(&mut s, "B2:B3", "D2").expect("move");
+    assert_eq!(input(&s, "A1"), "=SUM(D2:D3)");
+    assert_eq!(input(&s, "A2"), "=D2+D3");
+    assert_eq!(s.input_text(1, 0, 0), "=Sheet1!D2*10");
+    assert_eq!(input(&s, "D2"), "3");
+    assert_eq!(input(&s, "B2"), "");
+    let saved = s.save(&bytes).expect("save");
+    let reopened = EditorSession::open(&saved).expect("reopen");
+    assert_eq!(reopened.input_text(0, 0, 0), "=SUM(D2:D3)");
+    assert_eq!(reopened.input_text(1, 0, 0), "=Sheet1!D2*10");
+    history(&mut s, "edit.undo");
+    assert_eq!(input(&s, "A1"), "=SUM(B2:B3)");
+    assert_eq!(s.input_text(1, 0, 0), "=Sheet1!B2*10");
+    assert_eq!(input(&s, "B2"), "3");
+    assert_eq!(input(&s, "D2"), "");
+}
+
+#[test]
+fn catches_ctrl_drag_copy_moving_the_source_or_rewriting_dependents() {
+    // Catches: #778, Ctrl+drag running the move: the source cells vanished and the formulas that read them followed
+    // them. A copy leaves the source and its dependents alone and shifts the copied formulas.
+    let (bytes, mut s) = move_session();
+    put(&mut s, "C2", "=B2+1");
+    let clip = copy(&s, "B2:C2");
+    paste(&mut s, &clip, "all", "B6").expect("copy");
+    assert_eq!(input(&s, "B2"), "3");
+    assert_eq!(input(&s, "A1"), "=SUM(B2:B3)");
+    assert_eq!(s.input_text(1, 0, 0), "=Sheet1!B2*10");
+    assert_eq!(input(&s, "B6"), "3");
+    assert_eq!(input(&s, "C6"), "=B6+1");
+    let saved = s.save(&bytes).expect("save");
+    let reopened = EditorSession::open(&saved).expect("reopen");
+    assert_eq!(reopened.input_text(0, 5, 2), "=B6+1");
+    assert_eq!(reopened.input_text(0, 0, 0), "=SUM(B2:B3)");
+    history(&mut s, "edit.undo");
+    assert_eq!(input(&s, "B6"), "");
+}
+
+#[test]
+fn catches_refused_move_changing_cells_formulas_or_the_undo_stack() {
+    // Catches: #778, a drag onto a merge it would cut (the engine refuses) leaving cells moved or formulas rewritten
+    // before the refusal, or adding an undo step for nothing.
+    let (bytes, mut s) = move_session();
+    s.apply_raw("mergeCells", json!({ "sheet": 0, "range": "D2:E2" }))
+        .expect("merge");
+    let before = s.save(&bytes).expect("save");
+    let err = mv(&mut s, "B2:B3", "E2").expect_err("lands on half of the merge D2:E2");
+    assert!(err.to_string().contains("move_cells_merge"), "{err}");
+    assert_eq!(s.save(&bytes).expect("save"), before);
+    assert_eq!(input(&s, "A1"), "=SUM(B2:B3)");
+    assert_eq!(input(&s, "B2"), "3");
+    // The one undo step still undoes the merge, not a phantom move.
+    history(&mut s, "edit.undo");
+    assert!(merges(s.host()).is_empty());
+    assert_eq!(input(&s, "B2"), "3");
+}

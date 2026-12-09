@@ -11,6 +11,7 @@ mod sheet_props;
 mod stale;
 mod style_xml;
 mod styles;
+mod table_parts;
 mod theme;
 mod value_patch;
 mod workbook_part;
@@ -173,6 +174,7 @@ pub fn save_xlsx_with_options(
     }
     let shifted_drawings = charts::shifted_drawings(&mut package, host, &sheet_sources)?;
     let chart_sources = charts::gather(&mut package, host, &sheet_sources, &shifted_drawings)?;
+    let table_sources = table_parts::gather(&mut package, host)?;
     drop(package);
 
     let mut writer = PackageWriter::open(original).map_err(|e| e.to_string())?;
@@ -264,7 +266,8 @@ pub fn save_xlsx_with_options(
         } else {
             None
         };
-        let dirty = host.dirty_sheets.contains(&(index as u32));
+        let dirty = host.dirty_sheets.contains(&(index as u32))
+            || table_parts::changed(&host.sheets[index]);
         plans.push(SheetPlan {
             part,
             special,
@@ -289,6 +292,32 @@ pub fn save_xlsx_with_options(
                 &mut taken,
             )
         });
+    }
+
+    // Tables added or removed this session; a sheet with none keeps its carried `<tableParts>`.
+    let mut table_plans: HashMap<usize, table_parts::TablePlan> = HashMap::new();
+    for (index, sheet) in host.sheets.iter().enumerate() {
+        if !table_parts::changed(sheet) {
+            continue;
+        }
+        let reused = assigned[index].is_some();
+        let own_xml = sheet
+            .part_name
+            .as_ref()
+            .filter(|_| reused)
+            .and_then(|p| sheet_sources.get(p))
+            .map(String::as_str);
+        let table_plan = table_parts::plan(
+            host,
+            index,
+            &plans[index].part,
+            reused,
+            table_sources.get(&index),
+            own_xml,
+            &mut taken,
+            &mut chart_plans,
+        )?;
+        table_plans.insert(index, table_plan);
     }
 
     let render = |index: usize,
@@ -350,6 +379,7 @@ pub fn save_xlsx_with_options(
                     .contains(&host.sheets[index].sheet_id)
                     .then_some(host.sheets[index].data_validations.as_slice()),
                 renames: &host.sheet_renames,
+                table_parts: table_plans.get(&index).map(|p| p.rids.as_slice()),
                 tab_color: host
                     .tab_color_edits
                     .get(&host.sheets[index].sheet_id)
@@ -427,6 +457,9 @@ pub fn save_xlsx_with_options(
             &host.sheets[index],
             &mut taken,
         )?;
+    }
+    for (_, table_plan) in table_plans {
+        table_parts::write(&mut writer, table_plan);
     }
 
     let out_strings = strings_part
@@ -807,6 +840,11 @@ impl RelSet {
             },
         ));
         id
+    }
+
+    /// Drops the relationship with this id (a table part that was removed).
+    fn remove(&mut self, id: &str) {
+        self.entries.retain(|(existing, _)| existing != id);
     }
 
     fn xml(&self) -> String {

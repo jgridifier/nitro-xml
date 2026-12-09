@@ -1207,6 +1207,18 @@ impl Handle {
                 .map(|v| v.to_string())
                 .map_err(|e| JsValue::from(OoxmlError::with_code("dv_get_failed", e)));
         }
+        if op == "host-table-detect" {
+            let Some(x) = self.xlsx.as_mut() else {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "no_document",
+                    "not an xlsx",
+                )));
+            };
+            return x
+                .table_detect(&self.bytes, arg)
+                .map(|v| v.to_string())
+                .map_err(|e| JsValue::from(OoxmlError::with_code("table_detect_failed", e)));
+        }
         if op == "host-cf-describe" {
             let Some(x) = self.xlsx.as_mut() else {
                 return Err(JsValue::from(OoxmlError::with_code(
@@ -2122,6 +2134,11 @@ impl Handle {
                 .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
             xlsx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+            if spec.contains("\"createTable\"") {
+                // A headerless table shifts cells down, which checks the file's own tables and autofilter.
+                xlsx.load_carried(&self.bytes)
+                    .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
+            }
             let effect = xlsx.apply_raw_edit(spec).map_err(|e| {
                 if let Some(message) = e.strip_prefix(crate::xlsx_edit::VALIDATION_BLOCKED) {
                     JsValue::from(OoxmlError::with_code("validation_blocked", message))
@@ -2217,6 +2234,7 @@ fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::tables::TABLE_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
             Some((*code, e[at + code.len() + 2..].to_owned()))

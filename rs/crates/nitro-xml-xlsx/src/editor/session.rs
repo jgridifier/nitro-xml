@@ -335,6 +335,9 @@ impl EditorSession {
         if self.cell.is_editing() && !matches!(id, "edit.undo" | "edit.redo" | "file.save") {
             self.commit_edit()?;
         }
+        if self.begin_autosum_edit(id, target)? {
+            return Ok(ChromeEffect::Unmapped);
+        }
         // Border colour only sets the pen for later presets; it edits nothing and takes no undo step.
         if BORDER_COLOR_COMMANDS.contains(&id) {
             let color = &id["home.border-color:".len()..];
@@ -549,12 +552,34 @@ impl EditorSession {
         if self.cell.is_editing() && seed.is_none() {
             return Ok(());
         }
+        let edit_mode = seed.is_none();
         let text = match seed {
             Some(s) => s,
             None => self.input_text(target.sheet, target.row, target.col),
         };
-        self.cell.begin(target.sheet, target.row, target.col, text);
+        self.cell
+            .begin(target.sheet, target.row, target.col, text, edit_mode);
         Ok(())
+    }
+
+    /// AutoSum on one cell: Excel does not write the total, it enters the formula for editing with the
+    /// proposed range pointed at, so Enter commits it and a click or arrow changes the range.
+    /// Returns false when the command is not an AutoSum or the selection is more than one cell.
+    fn begin_autosum_edit(
+        &mut self,
+        id: &str,
+        target: &SelectionTarget,
+    ) -> Result<bool, EditError> {
+        let Some(proposal) = super::autosum::edit_proposal(id, target, &self.session.host) else {
+            return Ok(false);
+        };
+        self.begin_edit(target, Some(String::new()))?;
+        let at = (target.sheet, target.row, target.col);
+        match proposal.pointed {
+            Some((span, range)) => self.cell.begin_pointing(at, proposal.text, span, range),
+            None => self.cell.begin_at(at, proposal.text, proposal.caret),
+        }
+        Ok(true)
     }
 
     pub fn cancel_edit(&mut self) {
@@ -596,9 +621,13 @@ impl EditorSession {
     }
 
     pub fn commit_edit(&mut self) -> Result<bool, EditError> {
-        let Some((sheet, row, col, text)) = self.cell.take_commit() else {
+        let Some((sheet, row, col, mut text)) = self.cell.take_commit() else {
             return Ok(false);
         };
+        // Excel closes the parentheses a formula left open when Enter is pressed.
+        if let Some(closed) = super::formula_refs::complete_parens(&text) {
+            text = closed;
+        }
         self.apply_op_wrapping(
             "setCellInput",
             serde_json::json!({
@@ -1693,15 +1722,29 @@ mod tests {
         for (i, v) in ["1", "2", "", "3", "4", "5"].iter().enumerate() {
             set(&mut session, 11 + i as u32, 23, v);
         }
+        // On one cell AutoSum opens the formula for editing (Enter commits), nothing is written yet.
         let t = SelectionTarget::cell(0, 17, 23);
         session.dispatch_chrome("home.autosum", &t).unwrap();
+        assert_eq!(session.cell().text(), "=SUM(X15:X17)");
+        assert_eq!(session.input_text(0, 17, 23), "");
+        assert!(session.commit_edit().unwrap());
         assert_eq!(session.input_text(0, 17, 23), "=SUM(X15:X17)");
         // Left fallback: nothing above Y1 (row 0), numbers to its left.
         set(&mut session, 40, 24, "7");
         set(&mut session, 40, 25, "9");
         let t = SelectionTarget::cell(0, 40, 26);
         session.dispatch_chrome("home.autosum-max", &t).unwrap();
+        assert_eq!(session.cell().text(), "=MAX(Y41:Z41)");
+        assert!(session.commit_edit().unwrap());
         assert_eq!(session.input_text(0, 40, 26), "=MAX(Y41:Z41)");
+        // Nothing to add up: the empty call opens with the caret inside it.
+        let t = SelectionTarget::cell(0, 60, 30);
+        session.dispatch_chrome("home.autosum", &t).unwrap();
+        assert_eq!(
+            (session.cell().text(), session.cell().focus()),
+            ("=SUM()", 5)
+        );
+        session.cancel_edit();
         // Block: totals in the row below for every column, one undo step.
         let mut block = SelectionTarget::cell(0, 11, 23);
         block.range = "X12:Y17".into();
@@ -1713,6 +1756,25 @@ mod tests {
         session.dispatch_chrome("edit.undo", &block).unwrap();
         assert_eq!(session.input_text(0, 17, 24), "");
         assert_eq!(session.input_text(0, 17, 23), "=SUM(X15:X17)");
+    }
+
+    #[test]
+    fn enter_closes_the_parentheses_a_formula_left_open() {
+        // Catches: `=SUM(X15:X17` committing as typed (#NAME?) instead of Excel's `=SUM(X15:X17)`, or
+        // a plain-text cell that merely contains "(" being given a ")".
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let t = SelectionTarget::cell(0, 17, 23);
+        session
+            .begin_edit(&t, Some("=SUM(X15:X17".to_owned()))
+            .unwrap();
+        assert!(session.commit_edit().unwrap());
+        assert_eq!(session.input_text(0, 17, 23), "=SUM(X15:X17)");
+        session
+            .begin_edit(&t, Some("note (draft".to_owned()))
+            .unwrap();
+        assert!(session.commit_edit().unwrap());
+        assert_eq!(session.input_text(0, 17, 23), "note (draft");
     }
 
     #[test]

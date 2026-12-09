@@ -252,6 +252,9 @@ const CHECKS = [
 			await put(1, 3, '10'); await put(1, 4, '20'); await put(1, 5, '30');
 			await click(1, 6);
 			await page.keyboard.press('Alt+=');
+				// Excel opens the formula for editing and Enter commits it (xlsx-formula-entry.mjs covers the editing state).
+				await page.waitForFunction(() => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit'), null, { timeout: 15_000, polling: 'raf' });
+				await page.keyboard.press('Enter');
 			const sum = at(g, 1, 6);
 			if (!(await until(page, async () => (await text(page, sum)).includes('60')))) return `Alt+= gave "${await text(page, sum)}", want 60 (SUM(B4:B6), stopping at the blank); ${await column()}`;
 			await page.keyboard.press('Control+z');
@@ -259,6 +262,8 @@ const CHECKS = [
 			await click(1, 6);
 			await ribbon(page, 'AutoSum').click();
 			await page.getByRole('menuitem', { name: 'Average', exact: true }).click();
+				await page.waitForFunction(() => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit'), null, { timeout: 15_000, polling: 'raf' });
+				await page.keyboard.press('Enter');
 			if (!(await until(page, async () => (await text(page, sum)).includes('20')))) return `AutoSum > Average gave "${await text(page, sum)}", want 20`;
 			return null;
 		},

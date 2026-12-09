@@ -7,6 +7,7 @@ pub(crate) mod chart_refs;
 mod chart_sheet;
 mod cond_format;
 mod drawings;
+mod edit_refs;
 mod geometry;
 mod grid;
 mod gridlines;
@@ -75,6 +76,8 @@ pub struct EditOverlay {
     pub suggestion: usize,
     /// Signature hint for the call the caret is in: `(name, argument labels, highlighted index)`.
     pub tooltip: Option<(String, Vec<String>, Option<usize>)>,
+    /// References in the formula being edited, painted in their colours and outlined on the grid.
+    pub tokens: Vec<crate::editor::formula_refs::RefToken>,
 }
 
 /// Stale-formula marks and the in-cell editor for one paint (#69). Empty in the viewer.

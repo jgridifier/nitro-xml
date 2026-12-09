@@ -12,6 +12,7 @@ mod cell_editor;
 mod commands;
 mod format_state;
 mod formula_bar;
+pub mod formula_refs;
 pub(crate) mod input_text;
 mod number_dialog;
 mod session;

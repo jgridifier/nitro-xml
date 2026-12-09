@@ -260,6 +260,7 @@ mod tests {
             alt_decorative: false,
             placeholder_type: None,
             placeholder_sz: None,
+            placeholder_idx: None,
             x: 1.0,
             y: 2.0,
             width: 10.0,

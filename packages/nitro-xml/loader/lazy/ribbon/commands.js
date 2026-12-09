@@ -288,19 +288,26 @@ const pptxParagraph = {
     ],
   ],
 };
-/** New Slide is a split button; Duplicate, Delete and Move live in its menu (there is no layout-choosing command yet, Layout cycles). */
+/**
+ * New Slide is a split button: the face adds a slide with the current slide's layout, the arrow opens the layout gallery
+ * (layout-gallery.js) with Duplicate, Delete and Move under it. Layout opens the same gallery. `lay` marks both; the
+ * gallery draws its own menu, so Layout's `m` is empty (it is there for the chevron and `aria-haspopup`).
+ */
 const pptxSlides = {
   g: "Slides",
   big: [
     it("insert.slide", "slide", "New Slide"),
-    splitBig("slide", "New Slide", [
-      it("insert.duplicate-slide", "duplicate", "Duplicate Slide"),
-      it("home.delete-slide", "trash", "Delete Slide"),
-      it("insert.move-slide-up", "chevUp", "Move Slide Up"),
-      it("insert.move-slide-down", "chevDown", "Move Slide Down"),
-    ]),
+    {
+      ...splitBig("slide", "New Slide", [
+        it("insert.duplicate-slide", "duplicate", "Duplicate Slide"),
+        it("home.delete-slide", "trash", "Delete Slide"),
+        it("insert.move-slide-up", "chevUp", "Move Slide Up"),
+        it("insert.move-slide-down", "chevDown", "Move Slide Down"),
+      ]),
+      lay: "new",
+    },
   ],
-  rows: [[it("home.layout", "layout", "Layout", "Change slide layout", { lbl: 1 })]],
+  rows: [[it("home.layout", "layout", "Layout", "Change slide layout", { lbl: 1, lay: "layout", m: [] })]],
 };
 const pptxEditing = {
   g: "Editing",

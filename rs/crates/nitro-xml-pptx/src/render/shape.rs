@@ -393,6 +393,7 @@ mod tests {
             alt_decorative: false,
             placeholder_type: None,
             placeholder_sz: None,
+            placeholder_idx: None,
             x: 0.0,
             y: 0.0,
             width: 100.0,

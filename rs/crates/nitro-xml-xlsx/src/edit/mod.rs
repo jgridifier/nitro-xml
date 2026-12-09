@@ -30,6 +30,7 @@ pub mod sort;
 pub mod structure;
 pub mod style_check;
 pub mod style_patch;
+pub mod tables;
 
 pub use borders::register_border_commands;
 pub use cells::register_cell_commands;
@@ -48,6 +49,7 @@ pub use shift::register_shift_commands;
 pub use shift_cells::register_shift_cells_commands;
 pub use sort::register_sort_commands;
 pub use structure::register_structure_commands;
+pub use tables::register_table_commands;
 
 use nitro_xml_opc::edit::{
     parse_edit_script, replay_script, CommandRegistry, EditError, EditHistory, EditScript,
@@ -170,6 +172,7 @@ fn open_xlsx_edit(
     register_chart_commands(&mut registry);
     register_painter_commands(&mut registry);
     register_name_commands(&mut registry);
+    register_table_commands(&mut registry);
     Ok((EditSession::new(host, EditHistory::new()), registry, calc))
 }
 

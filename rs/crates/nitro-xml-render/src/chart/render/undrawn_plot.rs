@@ -2,7 +2,8 @@
 //! Tell the host which plot groups and axes the shared chart painter leaves out.
 
 use nitro_xml_opc::chart::{
-    ChartDataLabelOptions, ChartDataLabels, ChartParseIssue, ChartPlotGroup, ChartSpace,
+    ChartDataLabelOptions, ChartDataLabels, ChartGroupKind, ChartParseIssue, ChartPlotGroup,
+    ChartSpace,
 };
 use nitro_xml_opc::opc::notices::{note, Notice};
 
@@ -42,6 +43,83 @@ pub fn undrawn_plot_message(space: &ChartSpace) -> Option<String> {
 /// Record a notice for `part` when [`undrawn_plot_message`] finds anything. Never changes the SVG.
 pub fn note_undrawn_plot(part: &str, space: &ChartSpace) {
     if let Some(message) = undrawn_plot_message(space) {
+        note(Notice {
+            code: "unsupported_content",
+            part: part.to_string(),
+            message: format!("Chart {part}: {message}"),
+        });
+    }
+}
+
+/// The axis options the shared painter ignores on the axes of `space`'s first plot group, as
+/// upstream's S1 painter does (`chart-value-axis.ts` scales from the data alone, and
+/// `chart-svg-cartesian.ts` draws its major gridlines and no axis title unconditionally). `None`
+/// when no option is set or the first group has no cartesian axes the painter draws.
+pub fn undrawn_axis_options_message(space: &ChartSpace) -> Option<String> {
+    let first = space.plot_area.groups.first()?;
+    if !matches!(
+        first.kind,
+        ChartGroupKind::Bar | ChartGroupKind::Line | ChartGroupKind::Area | ChartGroupKind::Scatter
+    ) {
+        return None;
+    }
+    let mut left_out: Vec<&str> = Vec::new();
+    let mut add = |what: &'static str| {
+        if !left_out.contains(&what) {
+            left_out.push(what);
+        }
+    };
+    for axis in space
+        .plot_area
+        .axes
+        .iter()
+        .filter(|a| a.id.is_some_and(|id| first.axis_ids.contains(&(id as i64))))
+    {
+        let value = axis.kind == "val";
+        if value && (axis.scaling.min.is_some() || axis.scaling.max.is_some()) {
+            add("axis minimum and maximum");
+        }
+        if value && axis.major_unit.is_some() {
+            add("major unit");
+        }
+        if value && axis.scaling.log_base.is_some() {
+            add("logarithmic scale");
+        }
+        if value && axis.display_units.is_some() {
+            add("display units");
+        }
+        if value && !axis.major_gridlines {
+            add("major gridlines turned off");
+        }
+        if value && axis.minor_gridlines {
+            add("minor gridlines");
+        }
+        if axis.deleted == Some(true) {
+            add("deleted axis");
+        }
+        if axis.scaling.orientation.as_deref() == Some("maxMin") {
+            add("reversed axis order");
+        }
+        if axis.crosses_at.is_some() || matches!(axis.crosses.as_deref(), Some("max" | "min")) {
+            add("axis crossing");
+        }
+        if axis.title.is_some() {
+            add("axis title");
+        }
+    }
+    if left_out.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "axis options are not drawn (the shared chart painter scales the value axis from the data and always draws major gridlines): {}.",
+        left_out.join(", ")
+    ))
+}
+
+/// Record a notice for `part` when [`undrawn_axis_options_message`] finds anything. Never changes
+/// the SVG.
+pub fn note_undrawn_axis_options(part: &str, space: &ChartSpace) {
+    if let Some(message) = undrawn_axis_options_message(space) {
         note(Notice {
             code: "unsupported_content",
             part: part.to_string(),
@@ -245,5 +323,37 @@ mod tests {
         note_unmodelled_elements("ppt/charts/chart1.xml", &parsed.issues);
         let messages: Vec<String> = take_notices().into_iter().map(|n| n.message).collect();
         assert!(messages.is_empty(), "{messages:?}");
+    }
+
+    #[test]
+    fn shared_painter_names_each_axis_option_it_ignores_and_nothing_else() {
+        // Catches: axis options the shared painter ignores (as upstream's does) vanishing without
+        // a notice, and a plain chart with gridlines on raising one anyway.
+        let plain = PICTURE_OPTIONS.replace("<c:pictureOptions><c:applyToFront val=\"1\"/><c:pictureFormat val=\"stretch\"/></c:pictureOptions>", "")
+            .replace("<c:dPt><c:idx val=\"0\"/><c:pictureOptions><c:pictureFormat val=\"stack\"/></c:pictureOptions></c:dPt>", "")
+            .replace("<c:axPos val=\"l\"/>", "<c:axPos val=\"l\"/><c:majorGridlines/>");
+        let space = parse_chart_space_xml(&plain).chart_space;
+        assert_eq!(undrawn_axis_options_message(&space), None);
+        let set = plain
+            .replace(
+                "<c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"l\"/>",
+                "<c:orientation val=\"maxMin\"/><c:max val=\"9\"/><c:min val=\"1\"/></c:scaling><c:delete val=\"1\"/><c:axPos val=\"l\"/>",
+            )
+            .replace("<c:crossAx val=\"1\"/>", "<c:crossAx val=\"1\"/><c:crossesAt val=\"3\"/><c:majorUnit val=\"2\"/>");
+        let message = undrawn_axis_options_message(&parse_chart_space_xml(&set).chart_space)
+            .expect("options set");
+        for what in [
+            "axis minimum and maximum",
+            "major unit",
+            "deleted axis",
+            "reversed axis order",
+            "axis crossing",
+        ] {
+            assert!(message.contains(what), "{what}: {message}");
+        }
+        let no_grid = plain.replace("<c:majorGridlines/>", "");
+        let message = undrawn_axis_options_message(&parse_chart_space_xml(&no_grid).chart_space)
+            .expect("gridlines off");
+        assert!(message.contains("major gridlines turned off"), "{message}");
     }
 }

@@ -96,6 +96,9 @@ pub struct SheetWriteExtra<'a> {
     pub tab_color: Option<Option<&'a str>>,
     /// Sheet renames this session: carried `<hyperlinks>` locations follow them.
     pub renames: &'a [(String, String)],
+    /// Tables added or removed this session: the sheet's `<tableParts>` is regenerated from these
+    /// relationship ids. `None` keeps the carried element.
+    pub table_parts: Option<&'a [String]>,
 }
 
 pub fn worksheet_xml(
@@ -177,6 +180,8 @@ pub fn worksheet_xml(
             if let Some(rid) = extra.new_drawing_rid {
                 body.push_str(&format!("<drawing r:id=\"{rid}\"/>"));
             }
+        } else if let (true, Some(rids)) = (*name == "tableParts", extra.table_parts) {
+            body.push_str(&super::table_parts::table_parts_xml(rids));
         } else if let (true, Some(rules)) = (*name == "dataValidations", extra.validations) {
             body.push_str(&crate::edit::dv::validations_xml(rules));
         } else if let Some(chunks) = grouped.get(*name) {

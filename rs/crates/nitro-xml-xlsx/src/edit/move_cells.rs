@@ -384,7 +384,17 @@ fn refuse(code: &'static str, message: impl Into<String>) -> EditError {
 /// A table or the autofilter against one area a move reaches: its header and totals rows may not be cut, nor all of it
 /// covered; its body may be moved into, out of and within.
 fn check_carried(c: &Carried, area: Rect) -> Result<(), EditError> {
-    let r = rect_of(&c.range);
+    check_table(&c.describe(), &c.range, c.header_rows, c.totals_rows, area)
+}
+
+fn check_table(
+    what: &str,
+    range: &CellRange,
+    header_rows: u32,
+    totals_rows: u32,
+    area: Rect,
+) -> Result<(), EditError> {
+    let r = rect_of(range);
     if overlap(area, r).is_none() {
         return Ok(());
     }
@@ -392,12 +402,11 @@ fn check_carried(c: &Carried, area: Rect) -> Result<(), EditError> {
         return Err(refuse(
             "move_cells_table_whole",
             format!(
-                "You can't move cells here: they cover all of a {}. Move the whole table another way.",
-                c.describe()
+                "You can't move cells here: they cover all of a {what}. Move the whole table another way."
             ),
         ));
     }
-    let (header, totals) = (i64::from(c.header_rows), i64::from(c.totals_rows));
+    let (header, totals) = (i64::from(header_rows), i64::from(totals_rows));
     let header_band = (r.0, r.1, r.0 + header - 1, r.3);
     let totals_band = (r.2 - totals + 1, r.1, r.2, r.3);
     if (header > 0 && overlap(area, header_band).is_some())
@@ -405,10 +414,7 @@ fn check_carried(c: &Carried, area: Rect) -> Result<(), EditError> {
     {
         return Err(refuse(
             "move_cells_table_header",
-            format!(
-                "You can't move cells here: they reach the header or totals row of a {}.",
-                c.describe()
-            ),
+            format!("You can't move cells here: they reach the header or totals row of a {what}."),
         ));
     }
     Ok(())
@@ -463,6 +469,16 @@ fn validate(host: &XlsxHost, m: &MoveRect) -> Result<(), EditError> {
     for (sheet, rect) in [(from, src), (to, dest)] {
         for c in carried.get(&sheet.sheet_id).into_iter().flatten() {
             check_carried(c, rect)?;
+        }
+        // Tables of the model: the ones read from the file and those made this session.
+        for t in crate::table::live_tables(sheet) {
+            check_table(
+                &format!("table \"{}\"", t.display_name),
+                &t.range,
+                u32::from(t.header_row),
+                u32::from(t.totals_row),
+                rect,
+            )?;
         }
         // The comments part is copied from the source file on save, so a comment cannot follow the cells yet.
         if let Some(at) = sheet

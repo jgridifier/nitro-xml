@@ -17,6 +17,7 @@ mod pivot;
 mod print_page;
 mod selection;
 mod selection_ops;
+mod table_buttons;
 mod viewport;
 
 pub use chart_refs::chart_ref_sheets;
@@ -157,6 +158,7 @@ pub fn paint_grid_frame<I: StringIntern>(
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
+    table_buttons::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
     overlay
@@ -228,6 +230,7 @@ pub fn paint_grid_frame_host<I: StringIntern>(
     selection::paint(buf, intern, &chrome, sheet, &metrics, viewport, hints);
     autofilter::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     pivot::paint(buf, intern, &chrome, workbook, sheet, &metrics, viewport);
+    table_buttons::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     headers::paint(buf, intern, &chrome, sheet, &metrics, viewport);
     cond_format::paint(buf);
     overlay

@@ -131,8 +131,8 @@ pub struct CellViewOptions<'a> {
     pub comment_at: Option<&'a dyn Fn(u32, u32) -> bool>,
     /// Per-frame cache of style→font/fill/borders (cells_1k is all style 0; #30).
     pub style_cache: Option<&'a mut StylePaintCache>,
-    /// Show PivotTable cells as plain cells. The upstream oracle never paints pivots, so the view-IR
-    /// dumps compared against it set this.
+    /// Show PivotTable cells (and table-styled cells) as plain cells. The upstream oracle never
+    /// paints pivots or table styles, so the view-IR dumps compared against it set this.
     pub hide_pivots: bool,
 }
 
@@ -256,6 +256,26 @@ pub fn cell_view_with_cf_cache(
     let cf = match pivot.as_ref().and_then(|p| p.style.as_ref()) {
         Some(pivot_style) => {
             let base = crate::pivot_view::under_cell_style(pivot_style, style);
+            let mut applied = cf.unwrap_or_default();
+            applied.style = Some(match applied.style.take() {
+                Some(dxf) => crate::pivot_view::merge_differential(base, &dxf),
+                None => base,
+            });
+            Some(applied)
+        }
+        None => cf,
+    };
+    // A table's built-in style underlies the cell's own formatting the same way, and (as for a
+    // pivot) conditional formatting wins over both. The view-IR dumps compared against the upstream
+    // oracle, which never paints tables, set `hide_pivots`.
+    let table_style = if options.hide_pivots || sheet.tables.is_empty() {
+        None
+    } else {
+        crate::table_style::table_cell_style(sheet, row, col)
+    };
+    let cf = match table_style {
+        Some(table_style) => {
+            let base = crate::table_style::under_cell_style(&table_style, style);
             let mut applied = cf.unwrap_or_default();
             applied.style = Some(match applied.style.take() {
                 Some(dxf) => crate::pivot_view::merge_differential(base, &dxf),
@@ -609,6 +629,7 @@ mod tests {
             }],
             auto_filter: None,
             pivot_tables: Vec::new(),
+            tables: Vec::new(),
             dimension: None,
         };
         let index = CellIndex::build(&sheet);

@@ -333,3 +333,33 @@ fn catches_carried_sqref_and_formula_not_following_a_move() {
         vec![parse_range("B1:B2").unwrap(), parse_range("E5:E6").unwrap()]
     );
 }
+
+#[test]
+fn catches_session_tables_ignored_by_the_move_rules() {
+    // Catches: a table made this session (Ctrl+T) treated as plain cells, so a cut-paste could cut its header row or
+    // cover it whole, or a move inside its data body being refused.
+    let mut s = session();
+    for (at, v) in [
+        ("A1", "Name"),
+        ("B1", "Qty"),
+        ("A2", "x"),
+        ("B2", "1"),
+        ("A3", "y"),
+        ("B3", "2"),
+        ("A4", "z"),
+        ("B4", "3"),
+    ] {
+        put(&mut s, 0, at, v);
+    }
+    s.apply_raw(
+        "createTable",
+        json!({ "sheet": 0, "range": "A1:B4", "headers": true }),
+    )
+    .expect("table");
+    mv(&mut s, "B2", "B4").expect("within the data body");
+    assert_eq!(input(&s, 0, "B4"), "1");
+    mv(&mut s, "B3", "F9").expect("out of the body");
+    assert!(code(mv(&mut s, "A1", "F1")).contains("move_cells_table_header"));
+    assert!(code(mv(&mut s, "F9", "B1")).contains("move_cells_table_header"));
+    assert!(code(mv(&mut s, "A1:B4", "E1")).contains("move_cells_table_whole"));
+}

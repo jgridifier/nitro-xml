@@ -19,7 +19,7 @@ use crate::edit::{
     register_filter_commands, register_merge_commands, register_move_cells_commands,
     register_name_commands, register_painter_commands, register_replace_commands,
     register_shift_cells_commands, register_shift_commands, register_sort_commands,
-    register_structure_commands, XlsxHost,
+    register_structure_commands, register_table_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::model::{CellAddress, CellRange};
@@ -115,6 +115,7 @@ impl EditorSession {
         register_chart_commands(&mut registry);
         register_painter_commands(&mut registry);
         register_name_commands(&mut registry);
+        register_table_commands(&mut registry);
         Self {
             session: EditSession::new(host, EditHistory::new()),
             registry,
@@ -504,6 +505,8 @@ impl EditorSession {
                 | "mergeCells"
                 | "unmerge"
                 | "moveCells"
+                | "createTable"
+                | "convertTableToRange"
         );
         self.apply_op(id, args, id, structure)
     }

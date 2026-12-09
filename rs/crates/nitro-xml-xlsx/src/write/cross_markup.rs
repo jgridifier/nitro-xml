@@ -74,9 +74,6 @@ fn model_links(
     source: &[Relationship],
     rels: &mut RelSet,
 ) -> Result<String, String> {
-    for rel in source.iter().filter(|r| r.type_ == rt::HYPERLINK) {
-        rels.remove(&rel.id);
-    }
     let mut held = Vec::new();
     for (_, chunk) in chunks.iter().filter(|(name, _)| name == "hyperlinks") {
         held.extend(parse_links(chunk, source)?);
@@ -119,6 +116,14 @@ fn model_links(
             rel,
             native: false,
         });
+    }
+    // A relationship a kept link still holds stays under its id; every other hyperlink relationship of the source
+    // part belongs to a link that is gone or changed.
+    let in_use: HashSet<&str> = links.iter().filter_map(link_rid).collect();
+    for rel in source.iter().filter(|r| r.type_ == rt::HYPERLINK) {
+        if !in_use.contains(rel.id.as_str()) {
+            rels.remove(&rel.id);
+        }
     }
     let mut rid_of = |rel: &LinkRel| -> String {
         let existing = rels.entries.iter().find(|(_, r)| {

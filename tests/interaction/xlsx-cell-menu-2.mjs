@@ -24,7 +24,15 @@ const waitCell = (page, ref, want) =>
 const menuLabels = (page) =>
 	inEl(page, 'xlsx', (el, sr) => [...(sr.querySelector('.nx-cx')?.children ?? [])].filter((c) => c.getAttribute('role') !== 'separator').map((c) => c.textContent));
 const rightClick = async (page, ref) => {
-	const box = await page.getByTestId(`cell-${ref}`).boundingBox();
+	// The grid repaints its cells after an edit: wait for a laid-out one rather than the first node found.
+	const cell = page.getByTestId(`cell-${ref}`);
+	const end = Date.now() + TIMEOUT;
+	let box = null;
+	while (!box && Date.now() < end) {
+		box = await cell.boundingBox().catch(() => null);
+		if (!box) await page.evaluate(() => new Promise((r) => requestAnimationFrame(r)));
+	}
+	if (!box) throw new Error(`cell ${ref} was not laid out within ${TIMEOUT} ms`);
 	await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2, { button: 'right' });
 	await pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.nx-cx'), null, (v) => v === true, { timeout: TIMEOUT, label: 'cell menu open' });
 };

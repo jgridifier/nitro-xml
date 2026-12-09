@@ -139,6 +139,20 @@ try {
 		}
 		void desk;
 
+		// Catches: an accent-coloured outline that vanishes on a slide filled with that accent (the demo deck's orange title
+		// slide). The office look draws a neutral line with a white halo outside it, so it reads on white and on a saturated dark fill.
+		if (!theme) {
+			const halo = await page.evaluate(() => {
+				const cs = getComputedStyle(document.querySelector('nitro-pptx').shadowRoot.querySelector('.pptx-sel'));
+				return { color: cs.outlineColor, style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) };
+			});
+			const orange = 'rgb(196, 62, 28)';
+			check(halo.style === 'solid' && halo.width > 0, `${label}: outline has no halo (${halo.style} ${halo.width}px)`);
+			check(ratio(o.color, halo.color) >= 3, `${label}: outline ${o.color} is ${ratio(o.color, halo.color).toFixed(2)}:1 against its halo ${halo.color}`);
+			check(ratio(halo.color, orange) >= 3, `${label}: halo ${halo.color} is ${ratio(halo.color, orange).toFixed(2)}:1 on the orange slide ${orange}`);
+			check(ratio(o.color, white) >= 3, `${label}: outline ${o.color} is under 3:1 on white`);
+		}
+
 		// Hover state: the handle picks up the select colour.
 		await page.mouse.move(e.x, e.y);
 		await step('hover state', page.waitForFunction((c) => window.__o.handle('e').border === c, o.token, WAIT));

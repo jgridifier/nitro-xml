@@ -10,7 +10,7 @@ The theme covers **chrome only** (ribbon, embedded toolbar, title bar, panes, st
 | Name | Look |
 | --- | --- |
 | `office` | Familiar: per-app accent (Excel green, PowerPoint orange-red, Word blue), coloured title bar, Segoe UI. The default of the library. |
-| `quiet` | Nitro Quiet: ink `#121212`, soft `#F7F7FA` surfaces, hairline borders, Inter / system sans, near-black accent, 2 px radius, light title bar. The GitHub Pages demos default to this. |
+| `quiet` | Nitro Quiet: ink `#121212`, soft `#F7F7FA` surfaces, hairline borders, Inter / system sans, near-black accent, 2 px radius, light title bar. The GitHub Pages Excel and Word demos default to this; the PowerPoint demo defaults to `office` (the theme is not app-wide: each demo page picks its own default, and `?theme=quiet` opts the PowerPoint demo back in). |
 | `dark` | Dark chrome with a restrained gold accent. |
 
 ```html
@@ -38,6 +38,10 @@ You can also skip the API and set variables from CSS on the element or any ances
 ```
 
 Inline values from `theme` win over page CSS on the same element; set one or the other.
+
+## Demo strip
+
+The demo pages pass `links` to `mountOffice`. They render in a separate strip (`nav[aria-label="Demo links"]`) above the title bar, so the title bar holds only product chrome (tile, quick access, title, search, mode switch). Hosts that pass no `links` get no strip. The PowerPoint slide rail has no visible heading (PowerPoint has none); it keeps its accessible name through `aria-label="Slide thumbnails"` on the rail and `aria-label="Slides"` on its listbox.
 
 ## React
 
@@ -68,7 +72,7 @@ Inline values from `theme` win over page CSS on the same element; set one or the
 | `--nx-canvas` | Backdrop behind pages and slides | `#e6e6e6` | `#eceef2` | `#0b0b0c` |
 | `--nx-ok`, `--nx-warn`, `--nx-danger` | Status colours: saved dot, unsaved dot / pending, error banner | `#9be4b4` / `#ffd166` / `#d13438` | `#2e8b57` / `#b86e00` / `#c4262b` | `#6fcf97` / `#f2c94c` / `#ff6b6b` |
 | `--nx-caret` | Text caret drawn over the docx page (paper is never themed, so it stays dark in every theme) | `#000000` | `#000000` | `#000000` |
-| `--nx-canvas-select`, `--nx-canvas-handle-fill`, `--nx-canvas-handle-border`, `--nx-canvas-guide`, `--nx-canvas-text-sel` | PowerPoint canvas overlay (editor chrome over the slide, never document paint): selection outline and marquee, handle dot and its border, smart guides, translucent text-selection highlight. The outline, handle border and guides keep at least 3:1 against white and the theme canvas | `#0f6cbd` / `#fff` / `#767676` / `#d13438` / 30% blue | same | `#2f7fe0` / `#fff` / `#767676` / `#e5322d` / 38% blue |
+| `--nx-canvas-select`, `--nx-canvas-handle-fill`, `--nx-canvas-handle-border`, `--nx-canvas-guide`, `--nx-canvas-text-sel` | PowerPoint canvas overlay (editor chrome over the slide, never document paint): selection outline and marquee, handle dot and its border, smart guides, translucent text-selection highlight. The outline, handle border and guides keep at least 3:1 against white and the theme canvas | neutral `#5f5f5f` outline with a white 1 px halo outside it (`--nx-canvas-halo`, transparent when unset), as PowerPoint draws it, so it reads on any slide fill / `#fff` / `#767676` / `#d13438` / 30% blue | `#0f6cbd` / `#fff` / `#767676` / `#d13438` / 30% blue | `#2f7fe0` / `#fff` / `#767676` / `#e5322d` / 38% blue |
 | `--nx-shadow` | Popup shadow (optional; defaults to `--nx-elev-3`) | soft | soft | soft |
 | `--nx-text-xl` | Largest heading step (new) | `20px` | `20px` | `20px` |
 | `--nx-lh`, `--nx-lh-tight` | Body and compact line height | `1.35` / `1.25` | `1.35` / `1.25` | `1.35` / `1.25` |

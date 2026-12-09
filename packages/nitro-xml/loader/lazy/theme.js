@@ -19,7 +19,7 @@ export const TOKENS = [
   "ink", "ink-muted", "bg", "bg-subtle", "border", "accent", "accent-contrast", "sel",
   "highlight", "font-sans", "font-mono", "text-xs", "text-sm", "text-md", "text-lg",
   "radius", "space", "titlebar", "titlebar-ink", "canvas", "ok", "warn", "danger", "caret",
-  "canvas-select", "canvas-handle-fill", "canvas-handle-border", "canvas-guide", "canvas-text-sel",
+  "canvas-select", "canvas-handle-fill", "canvas-handle-border", "canvas-guide", "canvas-text-sel", "canvas-halo",
   ...NEW_TOKENS,
 ];
 
@@ -66,7 +66,7 @@ export const THEMES = {
     ...TYPE_SCALE,
     radius: "4px", space: "8px", canvas: "#e6e6e6",
     ok: "#9be4b4", warn: "#ffd166", danger: "#d13438", caret: "#000000",
-    "canvas-select": "var(--acc,#0f6cbd)", "canvas-handle-fill": "#ffffff", "canvas-handle-border": "#767676", "canvas-guide": "#d13438", "canvas-text-sel": "color-mix(in srgb,var(--acc,#0f6cbd) 30%,transparent)",
+    "canvas-select": "#5f5f5f", "canvas-halo": "#ffffff", "canvas-handle-fill": "#ffffff", "canvas-handle-border": "#767676", "canvas-guide": "#d13438", "canvas-text-sel": "rgba(15,108,189,.3)",
     ...SHARED, "radius-lg": "6px", "surface-1": "#ffffff", "surface-2": "#ffffff", "surface-3": "#ffffff",
     "ink-disabled": "#a19f9d", "border-strong": "#8a8886", checked: "var(--nx-sel)", "focus-inner": "#ffffff",
   },

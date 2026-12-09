@@ -95,6 +95,9 @@ fn bad_target(msg: impl Into<String>) -> EditError {
 /// One paragraph of a text body: its segments and the separator segment that ends it.
 #[derive(Debug, Clone)]
 struct Para {
+    /// The list marker the Bullets / Numbering toggle put in front of the paragraph. It is drawn, not typed: it takes
+    /// no code point of the flat text, so it is kept out of `segs` and written back in front of them.
+    marker: Option<TextSegmentSnap>,
     segs: Vec<TextSegmentSnap>,
     sep: Option<TextSegmentSnap>,
 }
@@ -123,6 +126,7 @@ fn is_separator(seg: &TextSegmentSnap) -> bool {
 fn paragraphs_of(el: &EditableElement) -> Vec<Para> {
     let mut paras: Vec<Para> = Vec::new();
     let mut cur = Para {
+        marker: None,
         segs: Vec::new(),
         sep: None,
     };
@@ -138,6 +142,7 @@ fn paragraphs_of(el: &EditableElement) -> Vec<Para> {
                 ..seg.copy_run_style()
             });
             paras.push(Para {
+                marker: None,
                 segs: vec![seg],
                 sep,
             });
@@ -150,10 +155,13 @@ fn paragraphs_of(el: &EditableElement) -> Vec<Para> {
             paras.push(std::mem::replace(
                 &mut cur,
                 Para {
+                    marker: None,
                     segs: Vec::new(),
                     sep: None,
                 },
             ));
+        } else if seg.is_list_marker {
+            cur.marker = Some(seg.clone());
         } else {
             let mut seg = seg.clone();
             seg.src.get_or_insert((paras.len(), cur.segs.len()));
@@ -327,6 +335,7 @@ fn splice(
         }
         if li < last {
             region.push(Para {
+                marker: None,
                 segs: std::mem::take(&mut cur),
                 sep: Some(TextSegmentSnap {
                     text: "\n".to_owned(),
@@ -338,10 +347,13 @@ fn splice(
     }
     cur.extend(suffix);
     region.push(Para {
+        marker: None,
         segs: cur,
         sep: paras[p2].sep.clone(),
     });
     for para in &mut region {
+        // Every paragraph the paste starts keeps the list marker of the one it starts in.
+        para.marker = paras[p1].marker.clone();
         if para.segs.is_empty() {
             para.segs.push(donor.clone());
         }
@@ -446,7 +458,7 @@ fn paste_into_body(
     el.text = Some(text_of(&paras));
     el.text_segments = paras
         .into_iter()
-        .flat_map(|p| p.segs.into_iter().chain(p.sep))
+        .flat_map(|p| p.marker.into_iter().chain(p.segs).chain(p.sep))
         .collect();
     el.para_src = para_src;
     Ok(())

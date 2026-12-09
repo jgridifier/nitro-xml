@@ -44,9 +44,9 @@ async function until(page, read, ok, label) {
 	}
 }
 /** The second paragraph of the body placeholder on slide 1, as saved: its text and its `a:pPr`. */
-const second = (z) => {
+const second = (z, at = 1) => {
 	const sp = z['ppt/slides/slide1.xml']().toString('utf8').split('<p:sp>').find((s) => s.includes('Content Placeholder')) ?? '';
-	const p = [...sp.matchAll(/<a:p>(.*?)<\/a:p>/gs)][1]?.[1] ?? '';
+	const p = [...sp.matchAll(/<a:p>(.*?)<\/a:p>/gs)][at]?.[1] ?? '';
 	return { text: [...p.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((t) => t[1]).join(''), pPr: /<a:pPr\b.*?(<\/a:pPr>|\/>)/s.exec(p)?.[0] ?? '' };
 };
 const savedLine = async (page, ok, label) => until(page, async () => second(await savedZip(page)).text, ok, label);
@@ -118,6 +118,30 @@ try {
 		const end = await until(page, () => caret(page), (c) => c === START + LINE.length, 'End reaches the paragraph end');
 		check('end-offset', end === START + LINE.length, `End put the caret at ${end}, want ${START + LINE.length}`);
 		check('word-nav-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
+		await page.context().close();
+	}
+
+	// ---- Enter mid-line: the new paragraph keeps the bullet and level, the caret lands after its marker, typing goes in it ----
+	{
+		const page = await open();
+		await bulleted(page);
+		await page.keyboard.press('Home');
+		await until(page, () => caret(page), (c) => c === START, 'Home before Enter');
+		await page.keyboard.press('Control+ArrowRight');
+		await until(page, () => caret(page), (c) => c === START + 3, 'Ctrl+Right before Enter');
+		await page.keyboard.press('Enter');
+		// Catches: the new paragraph losing its bullet or level, or the caret landing before / inside the marker so the typed text goes elsewhere.
+		const after = await until(page, () => caret(page), (c) => c === START + 4, 'caret after Enter');
+		await page.keyboard.type('Z');
+		const tail = await until(page, async () => second(await savedZip(page), 2).text, (t) => t.startsWith('Z'), 'Z is saved in the new paragraph');
+		const z = await savedZip(page);
+		check('enter-split', second(z).text === 'To ' && tail === `Zprovide${LINE.slice('To provide'.length)}`, `paragraphs after Enter and Z: "${second(z).text}" / "${tail}"`);
+		check('enter-caret', after === START + 4, `caret after Enter ${after}, want ${START + 4}`);
+		const [p1, p2] = [second(z, 1).pPr, second(z, 2).pPr];
+		const lvl = (p) => /\blvl="(\d)"/.exec(p)?.[1] ?? '0';
+		check('enter-bullet', /<a:bu(Char|AutoNum)\b/.test(p1) && /<a:bu(Char|AutoNum)\b/.test(p2), `pPr of the two halves: ${p1} / ${p2}`);
+		check('enter-level', lvl(p1) === lvl(p2), `levels ${p1} / ${p2}`);
+		check('enter-errors', page.errors.length === 0, `page errors ${JSON.stringify(page.errors)}`);
 		await page.context().close();
 	}
 

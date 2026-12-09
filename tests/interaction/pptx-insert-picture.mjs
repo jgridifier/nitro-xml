@@ -298,7 +298,7 @@ try {
 	// Catches: a successful insert, paste or drop also raising an error event.
 	check(errors.length === 3, `unexpected error events: ${errors.slice(3)}`);
 
-	// ---- #1211: typing, F2 and a double-click on a selected table refuse cleanly ----
+	// ---- #1211: typing, F2 and a double-click on a selected table edit a cell without errors ----
 	await page.getByRole('button', { name: 'Insert a table' }).click();
 	// Catches: Insert > Table not adding the table the next checks type on.
 	check(await until(async () => (await slideXml()).includes('<a:tbl>')), 'Insert > Table did not add a table');
@@ -330,11 +330,12 @@ try {
 	await barrier();
 	// Catches: typing, F2 or a double-click on a table throwing an uncaught page error (rolled back setShapeText: text_body_missing).
 	check(pageErrors.length === 0, `typing on a table threw an uncaught page error: ${pageErrors}`);
-	// Catches: the refusal surfacing as an error event instead of a clean no-op.
+	// Catches: a cell edit surfacing as an error event.
 	check(errors.length === errsBefore, `typing on a table raised error events: ${errors.slice(errsBefore)}`);
-	// Catches: typing on a table editing the slide (a cell, or a stray text body).
-	check((await slideXml()) === xmlBefore, 'typing on a table changed the saved slide');
-	// Catches: the refused typing dropping the table selection.
+	// Catches: typing on a table not reaching a cell (it is a cell now, not a stray text body).
+	const xmlAfter = await slideXml();
+	check(/<a:tc><a:txBody>(?:(?!<\/a:tc>).)*<a:t>[^<]+<\/a:t>/s.test(xmlAfter.slice(xmlAfter.indexOf('<a:tbl>'))),'typing on a table did not edit a cell');
+	// Catches: the cell edit dropping the table selection.
 	check((await selection()).shapeId === table, `the table lost its selection: ${JSON.stringify(await selection())}`);
 } finally {
 	await browser.close();
@@ -344,4 +345,4 @@ if (failures.length) {
 	console.error('FAIL pptx insert picture:\n  ' + failures.join('\n  '));
 	process.exit(1);
 }
-console.log('ok pptx insert picture: picker, paste and drop insert at natural size, refusals report, undo is one step, typing on a table is refused cleanly');
+console.log('ok pptx insert picture: picker, paste and drop insert at natural size, refusals report, undo is one step, typing on a table edits a cell cleanly');

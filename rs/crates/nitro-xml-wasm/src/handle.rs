@@ -1422,6 +1422,9 @@ impl Handle {
         if op == "pptx-mode" {
             return self.pptx_mode_op(arg);
         }
+        if op == "pptx-cell" {
+            return self.pptx_cell_op(arg);
+        }
         if op == "pptx-discard-empty" {
             return self.pptx_discard_empty_op();
         }
@@ -2602,8 +2605,11 @@ impl Handle {
         let handled = if let Some(pptx) = self.pptx.as_mut() {
             pptx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            pptx.type_key(key, ctrl, meta, alt)
-                .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?
+            match pptx.type_key(key, ctrl, meta, alt) {
+                Ok(handled) => handled,
+                // Typing into a merged table cell: nothing changed; say why in the result, not as a failure.
+                Err(e) => return self.cell_refusal_reply(e),
+            }
         } else if let Some(docx) = self.docx.as_mut() {
             docx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
@@ -3114,6 +3120,61 @@ impl Handle {
         Ok("{}".into())
     }
 
+    /// A refused table cell edit as the result of the key or action that asked for it (`pe`: code and message), so a
+    /// merged cell is an answer and not a failure that takes the viewer down. Any other error still fails.
+    fn cell_refusal_reply(&self, e: String) -> Result<String, JsValue> {
+        match crate::pptx_edit::cell_refusal(&e) {
+            Some((code, message)) => {
+                let mut payload: serde_json::Value =
+                    serde_json::from_str(&editor_key_json(EditorKeyEffect::Ignored, None))
+                        .unwrap_or(serde_json::json!({}));
+                payload["pe"] = serde_json::json!({ "code": code, "message": message });
+                Ok(payload.to_string())
+            }
+            None => Err(JsValue::from(OoxmlError::with_code("edit_failed", e))),
+        }
+    }
+
+    /// Tab (`next`) or Shift+Tab (`prev`) in a table: the caret goes to another cell, a row is added after the last
+    /// one (one undo step). Reply: the chrome payload with `k` = `[cell id, text length]`, or `pe` for a refusal.
+    fn pptx_cell_op(&mut self, arg: &str) -> Result<String, JsValue> {
+        if self.editor.read_only() {
+            return Ok("{}".into());
+        }
+        let back = match arg {
+            "next" => false,
+            "prev" => true,
+            _ => {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "bad_shell_action",
+                    format!("unknown pptx-cell {arg}"),
+                )))
+            }
+        };
+        if self.events.len() > 0 {
+            process_frame(self);
+        }
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Ok("{}".into());
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        let k = match pptx.move_cell(back) {
+            Ok(k) => k,
+            Err(e) => return self.cell_refusal_reply(e),
+        };
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        let mut payload = serde_json::from_str::<serde_json::Value>(&self.chrome_payload(false))
+            .unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("k".into(), k);
+        }
+        Ok(payload.to_string())
+    }
+
     /// After a click away from a fresh, still empty Insert > Text Box: remove the box.
     /// Reply `{ "d": removed, "k": still being typed into }`.
     fn pptx_discard_empty_op(&mut self) -> Result<String, JsValue> {
@@ -3170,9 +3231,10 @@ impl Handle {
         let Some(pptx) = self.pptx.as_mut() else {
             return Ok("{}".into());
         };
-        let k = pptx
-            .delete_text_range(shape_id, off1, off2)
-            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        let k = match pptx.delete_text_range(shape_id, off1, off2) {
+            Ok(k) => k,
+            Err(e) => return self.cell_refusal_reply(e),
+        };
         self.refresh_office_view()?;
         self.sync_office_tabs();
         process_frame(self);
@@ -3209,9 +3271,10 @@ impl Handle {
         let Some(pptx) = self.pptx.as_mut() else {
             return Ok("{}".into());
         };
-        let k = pptx
-            .replace_range_with_char(shape_id, off1, off2, ch)
-            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        let k = match pptx.replace_range_with_char(shape_id, off1, off2, ch) {
+            Ok(k) => k,
+            Err(e) => return self.cell_refusal_reply(e),
+        };
         self.refresh_office_view()?;
         self.sync_office_tabs();
         process_frame(self);

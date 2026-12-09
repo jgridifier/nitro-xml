@@ -4,7 +4,7 @@
 
 //! Slide table edits. Op names are pptx-specific so they do not overload docx table ops (#85).
 
-use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry};
+use nitro_xml_opc::edit::{ChangeKind, ChangeSet, Command, CommandRegistry, EditError};
 use serde::{Deserialize, Serialize};
 
 use super::host::{EditableElement, PptxHost};
@@ -25,6 +25,11 @@ pub struct TableRowModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<f64>,
     pub cells: Vec<TableCellModel>,
+    /// The `a:tr` of the opened file this row stands for (its attributes and extension list are kept on save).
+    /// A row added by a command copies it from the row it was modelled on. Kept in undo snapshots (which are the
+    /// serialised host), so Undo does not turn the table into one the model made up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_row: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -38,6 +43,13 @@ pub struct TableCellModel {
     pub h_merge: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "vMerge")]
     pub v_merge: bool,
+    /// `(row, column)` of the `a:tc` of the opened file whose `a:tcPr` and run properties this cell keeps on save.
+    /// A cell of a row added by Tab names the cell above it; one the model made up has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<(usize, usize)>,
+    /// The source cell holds a line break or a field, which the flat `text` cannot carry back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rich_content: bool,
 }
 
 fn span_is_one(n: &u32) -> bool {
@@ -52,6 +64,26 @@ impl TableCellModel {
             row_span: 1,
             h_merge: false,
             v_merge: false,
+            source: None,
+            rich_content: false,
+        }
+    }
+
+    /// Why the cell cannot be typed into, as `(code, message)`. Merged cells and cells with line breaks or fields
+    /// are not modelled for editing yet; refusing keeps the file as it was.
+    pub fn edit_refusal(&self) -> Option<(&'static str, &'static str)> {
+        if self.grid_span > 1 || self.row_span > 1 || self.h_merge || self.v_merge {
+            Some((
+                "table_cell_merged",
+                "This cell is part of a merged cell, and merged cells can't be edited here yet.",
+            ))
+        } else if self.rich_content {
+            Some((
+                "table_cell_rich",
+                "This cell has line breaks or fields, which can't be edited here yet.",
+            ))
+        } else {
+            None
         }
     }
 
@@ -78,6 +110,7 @@ impl TableModel {
                 .map(|_| TableRowModel {
                     height: Some(DEFAULT_INSERTED_ROW_HEIGHT),
                     cells: (0..cols).map(|_| TableCellModel::blank()).collect(),
+                    source_row: None,
                 })
                 .collect(),
         }
@@ -89,44 +122,58 @@ impl TableModel {
             rows: data
                 .rows
                 .iter()
-                .map(|row| TableRowModel {
+                .enumerate()
+                .map(|(ri, row)| TableRowModel {
                     height: row.height_px.filter(|h| *h > 0.0),
                     cells: row
                         .cells
                         .iter()
-                        .map(|cell| TableCellModel {
+                        .enumerate()
+                        .map(|(ci, cell)| TableCellModel {
                             text: cell.text.clone(),
                             grid_span: cell.grid_span.max(1),
                             row_span: cell.row_span.max(1),
                             h_merge: cell.h_merge,
                             v_merge: cell.v_merge,
+                            source: Some((ri, ci)),
+                            rich_content: cell.has_break_or_field,
                         })
                         .collect(),
+                    source_row: Some(ri),
                 })
                 .collect(),
         }
     }
 }
 
-/// `setCellText`. Rejected when the element is not a table (negative control).
+/// `setCellText`. Refused when the element is not a table (negative control), the cell does not exist, or the
+/// cell is merged or holds a line break or field. Nothing changes when it refuses.
 pub fn set_cell_text(
     el: &mut EditableElement,
     row: u32,
     col: u32,
     text: &str,
-) -> Result<(), String> {
+) -> Result<(), EditError> {
+    let not_table =
+        || EditError::refused("table_not_table", "setSlideCellText rejected: not a table");
     if el.type_ != "table" {
-        return Err("setSlideCellText rejected: not a table".into());
+        return Err(not_table());
     }
-    let table = el
-        .table
-        .as_mut()
-        .ok_or_else(|| "setSlideCellText rejected: not a table".to_owned())?;
-    if let Some(row) = table.rows.get_mut(row as usize) {
-        if let Some(cell) = row.cells.get_mut(col as usize) {
-            cell.text = text.to_owned();
-        }
+    let table = el.table.as_mut().ok_or_else(not_table)?;
+    let cell = table
+        .rows
+        .get_mut(row as usize)
+        .and_then(|r| r.cells.get_mut(col as usize))
+        .ok_or_else(|| {
+            EditError::refused(
+                "table_cell_range",
+                format!("The table has no cell at row {row}, column {col}."),
+            )
+        })?;
+    if let Some((code, message)) = cell.edit_refusal() {
+        return Err(EditError::refused(code, message));
     }
+    cell.text = text.to_owned();
     Ok(())
 }
 
@@ -181,9 +228,39 @@ pub fn insert_row(table: &mut TableModel, row_idx: usize, position: &str) {
     let row = TableRowModel {
         height: Some(DEFAULT_INSERTED_ROW_HEIGHT),
         cells: new_cells,
+        source_row: None,
     };
     let at = insert_idx.min(table.rows.len());
     table.rows.insert(at, row);
+}
+
+/// A row below `row_idx` that copies that row's height and every cell's properties (`a:tcPr`, run properties)
+/// with the text emptied, as Tab in the last cell of a PowerPoint table does. A row holding a merged cell is
+/// refused: the copy would need the merge continued, which the model does not do here.
+pub fn insert_row_like(table: &mut TableModel, row_idx: usize) -> Result<(), EditError> {
+    let source = table.rows.get(row_idx).ok_or_else(|| {
+        EditError::refused(
+            "table_row_range",
+            format!("table has no row {row_idx} to add a row after"),
+        )
+    })?;
+    if let Some((code, message)) = source.cells.iter().find_map(TableCellModel::edit_refusal) {
+        return Err(EditError::refused(code, message));
+    }
+    let row = TableRowModel {
+        height: source.height,
+        cells: source
+            .cells
+            .iter()
+            .map(|cell| TableCellModel {
+                text: String::new(),
+                ..cell.clone()
+            })
+            .collect(),
+        source_row: source.source_row,
+    };
+    table.rows.insert(row_idx + 1, row);
+    Ok(())
 }
 
 /// `deleteTableRow`. One-row tables and out-of-range indexes are unchanged.
@@ -379,8 +456,7 @@ pub fn register_table_commands(registry: &mut CommandRegistry) {
                 row,
                 col,
                 &text,
-            )
-            .map_err(map_err)?;
+            )?;
             Ok(change(ChangeKind::Other, "setSlideCellText"))
         }),
     );
@@ -390,14 +466,21 @@ pub fn register_table_commands(registry: &mut CommandRegistry) {
             let slide = arg_u32(args, "slideIndex")?;
             let row = arg_u32(args, "row")?;
             let position = arg_str(args, "position")?.to_owned();
+            // `copyRow` (Tab in the last cell): the new row copies the cell properties and height of `row`.
+            let copy_row = match args.get("copyRow") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(|| EditError::Other {
+                    message: "`copyRow` must be a boolean".into(),
+                })?,
+            };
             h.insert_slide_row(
                 slide,
                 arg_id(args),
                 arg_u32_opt(args, "elementIndex"),
                 row,
                 &position,
-            )
-            .map_err(map_err)?;
+                copy_row,
+            )?;
             Ok(change(ChangeKind::Structure, "insertSlideTableRow"))
         }),
     );
@@ -453,10 +536,10 @@ impl PptxHost {
         row: u32,
         col: u32,
         text: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), EditError> {
         let changed = {
-            let slide = self.slide_mut(slide_index)?;
-            let idx = Self::resolve_index(slide, element_id, element_index)?;
+            let slide = self.slide_mut(slide_index).map_err(map_err)?;
+            let idx = Self::resolve_index(slide, element_id, element_index).map_err(map_err)?;
             let before = slide.elements[idx]
                 .table
                 .as_ref()
@@ -476,7 +559,7 @@ impl PptxHost {
             before != after
         };
         if changed {
-            self.touch(slide_index)?;
+            self.touch(slide_index).map_err(map_err)?;
         }
         Ok(())
     }
@@ -488,23 +571,28 @@ impl PptxHost {
         element_index: Option<u32>,
         row: u32,
         position: &str,
-    ) -> Result<(), String> {
+        copy_row: bool,
+    ) -> Result<(), EditError> {
         if !matches!(position, "above" | "below") {
-            return Err(format!("insertSlideTableRow position {position}"));
+            return Err(map_err(format!("insertSlideTableRow position {position}")));
+        }
+        if copy_row && position != "below" {
+            return Err(map_err("copyRow goes with position below".to_owned()));
         }
         let changed = {
-            let slide = self.slide_mut(slide_index)?;
-            let idx = Self::resolve_index(slide, element_id, element_index)?;
+            let slide = self.slide_mut(slide_index).map_err(map_err)?;
+            let idx = Self::resolve_index(slide, element_id, element_index).map_err(map_err)?;
             let before = slide.elements[idx]
                 .table
                 .as_ref()
                 .map(|t| t.rows.len())
                 .unwrap_or(0);
-            insert_row(
-                require_table(&mut slide.elements[idx])?,
-                row as usize,
-                position,
-            );
+            let table = require_table(&mut slide.elements[idx]).map_err(map_err)?;
+            if copy_row {
+                insert_row_like(table, row as usize)?;
+            } else {
+                insert_row(table, row as usize, position);
+            }
             let after = slide.elements[idx]
                 .table
                 .as_ref()
@@ -516,7 +604,7 @@ impl PptxHost {
             after != before
         };
         if changed {
-            self.touch(slide_index)?;
+            self.touch(slide_index).map_err(map_err)?;
         }
         Ok(())
     }

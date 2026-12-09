@@ -7,6 +7,7 @@ mod notes;
 mod pictures;
 pub(crate) mod slide_xml;
 mod structure;
+mod table_cells;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -881,7 +882,7 @@ mod tests {
         let mut host = PptxHost::open(bytes.as_slice()).expect("open");
         host.add_table(0, "table-0", 80.0, 80.0, 360.0, 120.0)
             .expect("table");
-        host.insert_slide_row(0, Some("table-0"), None, 1, "below")
+        host.insert_slide_row(0, Some("table-0"), None, 1, "below", false)
             .expect("row");
         host.insert_slide_column(0, Some("table-0"), None, 1, "right")
             .expect("col");

@@ -13,14 +13,18 @@ use std::fmt::Write as _;
 
 use nitro_xml_opc::chart::{ChartAxis, ChartGroupKind, ChartSpace, ChartTextBody};
 use nitro_xml_opc::drawingml::{resolve_drawing_color, DrawingFill};
-use nitro_xml_render::chart::THEME_SLOTS;
+use nitro_xml_render::chart::{group_shows_data_labels, THEME_SLOTS};
 
 use super::font_substitution::substitute_font_family_stack;
 
+#[path = "chart_vm_labels.rs"]
+mod labels;
 #[path = "chart_vm_line.rs"]
 mod line;
 #[path = "chart_vm_pie.rs"]
 mod pie;
+#[path = "chart_vm_pie_labels.rs"]
+mod pie_labels;
 
 const PX_PER_PT: f64 = 4.0 / 3.0;
 const DEFAULT_TEXT_PX: f64 = 10.0 * PX_PER_PT;
@@ -573,6 +577,18 @@ fn push_legend(
     }
 }
 
+/// The data-label features of `space`'s first group that [`render`] leaves out when it draws the
+/// chart (label boxes, leader lines, legend keys, cell ranges, run formatting), for a notice.
+pub fn undrawn_data_labels(space: &ChartSpace) -> Vec<&'static str> {
+    space
+        .plot_area
+        .groups
+        .first()
+        .filter(|g| group_shows_data_labels(g))
+        .map(labels::undrawn_features)
+        .unwrap_or_default()
+}
+
 /// Render the chart, or `None` when it uses a feature this port does not cover yet.
 pub fn render(
     space: &ChartSpace,
@@ -626,12 +642,8 @@ pub fn render(
             matches!(g.grouping.as_deref(), None | Some("clustered"))
         })
         || g.vary_colors == Some(true)
-        || g.data_labels.as_ref().is_some_and(|d| {
-            d.options.show_value == Some(true)
-                || d.options.show_category_name == Some(true)
-                || d.options.show_series_name == Some(true)
-                || d.options.show_percent == Some(true)
-        })
+        // Radar labels are not ported: the shared painter draws the chart, without labels.
+        || (is_radar && group_shows_data_labels(g))
     {
         return None;
     }
@@ -688,17 +700,20 @@ pub fn render(
         return None;
     }
 
+    let labels_shown = group_shows_data_labels(g);
     let mut series = Vec::new();
     let mut line_series: Vec<line::LineSeries> = Vec::new();
     let mut categories: Vec<String> = Vec::new();
     for (i, s) in g.series.iter().enumerate() {
         let ls = if is_line {
-            Some(line::parse_series(s, i, &theme.scheme)?)
+            Some(line::parse_series(s, i, &theme.scheme, labels_shown)?)
         } else {
             None
         };
         if !is_line
-            && (!s.data_points.is_empty() || s.data_labels.is_some() || s.picture_options.is_some())
+            && (!s.data_points.is_empty()
+                || (s.data_labels.is_some() && !labels_shown)
+                || s.picture_options.is_some())
         {
             return None;
         }
@@ -925,6 +940,20 @@ pub fn render(
     };
     let range = with_axis_bounds(range, val_ax);
 
+    let label_series: Vec<(&str, &[f64])> = series
+        .iter()
+        .map(|s| (s.name.as_str(), s.values.as_slice()))
+        .collect();
+    let data_labels = labels::DataLabels::new(
+        g,
+        &label_series,
+        &categories,
+        chart_style.clone(),
+        &theme.scheme,
+        (wf, hf),
+    );
+    let mut placed: Vec<labels::Placed> = Vec::new();
+
     let palette = style_palette(space.style, theme_accents(&theme.scheme));
     let mut o = String::new();
     let mut defs = String::new();
@@ -1074,6 +1103,12 @@ pub fn render(
                     .color
                     .clone()
                     .unwrap_or_else(|| palette[si % palette.len()].clone());
+                if let Some(dl) = &data_labels {
+                    for (i, (x, y)) in xs.iter().zip(&ys).enumerate() {
+                        let own = s.values.get(i).copied().unwrap_or(0.0);
+                        dl.line_label(si, i, own, (*x, *y), &mut placed);
+                    }
+                }
                 line::series_markup(
                     &mut o,
                     ls,
@@ -1127,6 +1162,9 @@ pub fn render(
                     format!("{tip}: {}", fmt_axis(val))
                 };
                 let (ry, rh) = (zero_y.min(vy), (zero_y - vy).abs().max(1.0));
+                if let Some(dl) = &data_labels {
+                    dl.column_label(si, ci, val, (x, ry, geo.single_bar_width, rh), &mut placed);
+                }
                 let (fill, opacity) = match &s.picture {
                     Some((href, alpha)) => {
                         // buildPictureFillPatternDef: a stretch pattern over the mark's own box.
@@ -1247,12 +1285,20 @@ pub fn render(
                 };
                 let cat = categories.get(ci).map(String::as_str).unwrap_or("");
                 let tip = tooltip(&s.name, cat, val);
+                let (bx, by, bw) = (
+                    zero_x.min(vx),
+                    l.top + band * ci as f64 + offs + geo.step * si as f64,
+                    (vx - zero_x).abs().max(1.0),
+                );
+                if let Some(dl) = &data_labels {
+                    dl.bar_label(si, ci, val, (bx, by, bw, geo.single_bar_width), &mut placed);
+                }
                 let _ = write!(
                     o,
                     "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{}\" rx=\"1\" opacity=\"1\" data-chart-part=\"dataPoint\" data-chart-series=\"{si}\" data-chart-point=\"{ci}\"><title>{}</title></rect>",
-                    n(zero_x.min(vx)),
-                    n(l.top + band * ci as f64 + offs + geo.step * si as f64),
-                    n((vx - zero_x).abs().max(1.0)),
+                    n(bx),
+                    n(by),
+                    n(bw),
                     n(geo.single_bar_width),
                     fill,
                     esc(&tip)
@@ -1270,6 +1316,8 @@ pub fn render(
             &theme.scheme,
         ));
     }
+    // Data labels paint over the marks and the user-shape overlay, under the legend.
+    labels::write_labels(&mut o, &placed);
     // Legend (buildLegend + computeChartLegendLayout)
     if legend.is_some() {
         let (lx, ly, vertical) = match side {

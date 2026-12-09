@@ -72,6 +72,14 @@
   export const getContent = (opts) => live("getContent")(opts);
   /** xlsx only: values, formulas and number formats of a range; rejects `bad_range`, `unsupported` on docx/pptx. */
   export const getRange = (address, opts) => live("getRange")(address, opts);
+  /** xlsx only: the visible defined names the Name Box and Go To list. Rejects `no_document`. */
+  export const getNames = () => live("getNames")();
+  /** xlsx only: go to a name, A1 reference, range or `Sheet!ref`. Rejects `reference_invalid`, `bad_argument`, `no_document`. */
+  export const goTo = (target) => live("goTo")(target);
+  /** xlsx only: the references Go To lists above the names (last four, most recent first, session only). Rejects `no_document`. */
+  export const recentGoTo = () => live("recentGoTo")();
+  /** xlsx only: Go To Special; resolves to the selected ranges as A1 strings. Rejects `no_cells`, `too_many_areas`, `bad_argument`, `no_document`. */
+  export const goToSpecial = (spec) => live("goToSpecial")(spec);
   // Comment methods (docx): missing on another format is `unsupported_format`; missing before load is `NITRO_NOT_READY`.
   async function comment(name, ...args) {
     if (element && typeof element[name] !== "function" && element.tagName.toLowerCase() !== "nitro-docx") {

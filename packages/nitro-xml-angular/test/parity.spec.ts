@@ -119,6 +119,17 @@ test("handle methods delegate to the element", async () => {
   assert.deepEqual(calls.slice(1), [["setPosition", { page: 3 }], ["reload", { keepPosition: true }]]);
 });
 
+test("Go To handle methods delegate and a failing goTo rejects with the element's code", async () => {
+  // Catches: a wrapper swallowing the element's reference_invalid or replacing its code
+  const { ref } = await mount();
+  const h = ref.instance as any;
+  assert.deepEqual(await h.getNames(), [{ name: "Revenue", ref: "Inputs!$B$2:$B$13", scope: "Workbook" }]);
+  assert.deepEqual(await h.goTo("Revenue"), { target: "Revenue" });
+  assert.deepEqual(await h.recentGoTo(), ["Inputs!$A$1"]);
+  assert.deepEqual(await h.goToSpecial({ type: "blanks" }), ['{"type":"blanks"}']);
+  await assert.rejects(h.goTo("Nowhere"), { code: "reference_invalid" });
+});
+
 test("handle methods before ready throw NITRO_NOT_READY", async () => {
   const { ref, seen } = await mount({});
   assert.throws(() => (ref.instance as any).save(), { code: "NITRO_NOT_READY" });

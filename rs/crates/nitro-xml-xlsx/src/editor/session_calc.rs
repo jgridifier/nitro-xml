@@ -661,6 +661,20 @@ fn book_meta(host: &XlsxHost) -> CalcBookSeed {
     }
 }
 
+/// A calc engine with the dependency graph of the live workbook built and nothing calculated, for Go To Special's
+/// Precedents and Dependents (#1060). Built on demand from the host, so it never trails an edit.
+pub fn link_graph(host: &XlsxHost) -> CalcEngine {
+    let mut engine = CalcEngine::from_book(book_meta(host));
+    for (index, sheet) in host.sheets.iter().enumerate() {
+        for cell in &sheet.cells {
+            engine.seed_cell(index as u32, cell);
+        }
+    }
+    engine.finish_seeding(true);
+    engine.prepare(None);
+    engine
+}
+
 fn book_seed(host: &XlsxHost) -> CalcBookSeed {
     let mut seed = book_meta(host);
     for (sheet, grid) in seed.sheets.iter_mut().zip(&host.sheets) {

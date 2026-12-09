@@ -23,7 +23,9 @@ const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships
 
 /**
  * `Data`: numbers A1, B1, A2, A5, text D1, a formula B2; its used range is A1:D5. `Many`: a number on every other row
- * (A1, A3, ... A2003), which is more separate areas than a selection can carry.
+ * (A1, A3, ... A2003), which is more separate areas than a selection can carry. `Extra` (#1060): notes on C1 and F9; a colour
+ * scale on A1:A2 and F1 (the same rule) and another on B1; whole-number validation on C1:C2 and E5 and a list on D1; a formula
+ * chain D1 > D2 > D3; relative formulas A2, B2 and the odd one C2; an array A4:B5.
  */
 const workbook = () => {
 	const data =
@@ -32,15 +34,31 @@ const workbook = () => {
 		'<row r="5"><c r="A5"><v>5</v></c></row>';
 	const many = [];
 	for (let r = 1; r <= 2003; r += 2) many.push(`<row r="${r}"><c r="A${r}"><v>${r}</v></c></row>`);
+	const extra =
+		'<row r="1"><c r="A1"><v>1</v></c><c r="B1"><v>1</v></c><c r="C1"><v>5</v></c><c r="D1"><v>7</v></c></row>' +
+		'<row r="2"><c r="A2"><f>A1+1</f><v>2</v></c><c r="B2"><f>B1+1</f><v>2</v></c><c r="C2"><f>$A$1+1</f><v>2</v></c><c r="D2"><f>D1*2</f><v>14</v></c></row>' +
+		'<row r="3"><c r="D3"><f>D2+1</f><v>15</v></c></row>' +
+		'<row r="4"><c r="A4"><f t="array" ref="A4:B5">A1:B2*2</f><v>2</v></c><c r="B4"><v>2</v></c></row>' +
+		'<row r="5"><c r="A5"><v>4</v></c><c r="B5"><v>4</v></c></row>';
+	const scale = (priority, hi) => `<cfRule type="colorScale" priority="${priority}"><colorScale><cfvo type="min"/><cfvo type="max"/><color rgb="FFFF0000"/><color rgb="${hi}"/></colorScale></cfRule>`;
+	const extraRules =
+		`<conditionalFormatting sqref="A1:A2">${scale(1, 'FF00FF00')}</conditionalFormatting>` +
+		`<conditionalFormatting sqref="B1">${scale(2, 'FF0000FF')}</conditionalFormatting>` +
+		`<conditionalFormatting sqref="F1">${scale(3, 'FF00FF00')}</conditionalFormatting>` +
+		'<dataValidations count="2"><dataValidation type="whole" operator="between" sqref="C1:C2 E5"><formula1>0</formula1><formula2>9</formula2></dataValidation>' +
+		'<dataValidation type="list" sqref="D1"><formula1>"a,b"</formula1></dataValidation></dataValidations>';
 	const sheet = (rows) => `${XML}<worksheet ${NS}><sheetData>${rows}</sheetData></worksheet>`;
 	return zip([
-		['[Content_Types].xml', `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${CT}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="${CT}.styles+xml"/></Types>`],
+		['[Content_Types].xml', `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="${CT}.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/worksheets/sheet2.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/worksheets/sheet3.xml" ContentType="${CT}.worksheet+xml"/><Override PartName="/xl/comments1.xml" ContentType="${CT}.comments+xml"/><Override PartName="/xl/styles.xml" ContentType="${CT}.styles+xml"/></Types>`],
 		['_rels/.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
-		['xl/workbook.xml', `${XML}<workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Many" sheetId="2" r:id="rId2"/></sheets></workbook>`],
-		['xl/_rels/workbook.xml.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="${REL}/styles" Target="styles.xml"/></Relationships>`],
+		['xl/workbook.xml', `${XML}<workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Many" sheetId="2" r:id="rId2"/><sheet name="Extra" sheetId="3" r:id="rId4"/></sheets></workbook>`],
+		['xl/_rels/workbook.xml.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="${REL}/styles" Target="styles.xml"/><Relationship Id="rId4" Type="${REL}/worksheet" Target="worksheets/sheet3.xml"/></Relationships>`],
 		['xl/styles.xml', `${XML}<styleSheet ${NS}><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="1"><xf/></cellXfs></styleSheet>`],
 		['xl/worksheets/sheet1.xml', sheet(data)],
 		['xl/worksheets/sheet2.xml', sheet(many.join(''))],
+		['xl/worksheets/sheet3.xml', `${XML}<worksheet ${NS} xmlns:r="${REL}"><sheetData>${extra}</sheetData>${extraRules}</worksheet>`],
+		['xl/worksheets/_rels/sheet3.xml.rels', `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/comments" Target="../comments1.xml"/></Relationships>`],
+		['xl/comments1.xml', `${XML}<comments ${NS}><authors><author>a</author></authors><commentList><comment ref="C1" authorId="0"><text><r><t>on C1</t></r></text></comment><comment ref="F9" authorId="0"><text><r><t>far below</t></r></text></comment></commentList></comments>`],
 	]);
 };
 
@@ -71,7 +89,7 @@ const open = async (page, base) => {
 	await step('workbook opens', page.waitForFunction(() => {
 		const el = document.querySelector('nitro-xlsx');
 		const tabs = [...el.shadowRoot.querySelectorAll('[data-a=sheet]')].map((t) => t.textContent.trim());
-		return tabs.join() === 'Data,Many' && !!el.shadowRoot.querySelector('.xfb-name');
+		return tabs.join() === 'Data,Many,Extra' && !!el.shadowRoot.querySelector('.xfb-name');
 	}, null, { timeout: TIMEOUT, polling: 'raf' }));
 	await step('Data is active', waitState(page, (s) => s.sheet === 'Data'));
 	// Focus the grid, where F5 is heard.
@@ -204,6 +222,62 @@ const CHECKS = [
 			return null;
 		},
 	},
+	...[
+		// [type, dialog sub-option radio, active selection typed in the Name Box, wanted selection]
+		['notes', null, 'A1', 'C1,F9'],
+		['conditionalFormats', ['which', 'all'], 'A1', 'A1:A2,B1,F1'],
+		['conditionalFormats', ['which', 'same'], 'A1', 'A1:A2,F1'],
+		['dataValidation', ['which', 'all'], 'A1', 'C1:C2,D1,E5'],
+		['dataValidation', ['which', 'same'], 'C1', 'C1:C2,E5'],
+		['rowDifferences', null, 'A1:C2', 'C1:C2'],
+		['columnDifferences', null, 'A1:C2', 'A2:C2'],
+		['precedents', ['levels', 'direct'], 'D3', 'D2'],
+		['precedents', ['levels', 'all'], 'D3', 'D1:D2'],
+		['dependents', ['levels', 'direct'], 'D1', 'D2'],
+		['dependents', ['levels', 'all'], 'D1', 'D2:D3'],
+		['currentArray', null, 'B5', 'A4:B5'],
+	].map(([type, sub, at, want]) => ({
+		id: `xlsx.go-to-special.new.${type}${sub ? `-${sub[1]}` : ''}`,
+		// Catches: the option missing from the dialog or not wired to the engine, a sub-option (All / Same, Direct only / All
+		// levels) ignored, the wrong scope (one cell versus a selection), and an active cell that is not the first match.
+		fn: async (page) => {
+			await inEl(page, 'xlsx', (el, sr, ref) => el.goTo(ref), `Extra!${at}`);
+			await step('on Extra', waitState(page, (s) => s.sheet === 'Extra' && s.selection === at));
+			await openSpecial(page);
+			await page.getByTestId(`gs-${type}`).check();
+			if (sub) await page.getByTestId(`gs-${sub[0]}-${sub[1]}`).check();
+			await accept(page);
+			await step(`${type} selects ${want}`, waitState(page, (s) => s.selection === want));
+			await step('the Name Box lists them', waitBox(page, want));
+			const a = await anchor(page);
+			if (a !== want.split(/[,:]/)[0]) return `the active cell is ${a}, not the first match`;
+			return null;
+		},
+	})),
+	{
+		id: 'xlsx.go-to-special.new.nothing-found-and-find-and-select-entries',
+		// Catches: Same with no format under the active cell selecting something, no precedents selecting the selection, a note
+		// search that finds nothing not saying so, and the Find & Select entries (Notes, Conditional Formatting, Data
+		// Validation) still selecting nothing.
+		fn: async (page) => {
+			await inEl(page, 'xlsx', (el, sr, ref) => el.goTo(ref), 'Extra!C3');
+			await step('on Extra', waitState(page, (s) => s.sheet === 'Extra' && s.selection === 'C3'));
+			for (const spec of [{ type: 'conditionalFormats', which: 'same' }, { type: 'dataValidation', which: 'same' }, { type: 'precedents' }, { type: 'dependents', levels: 'all' }, { type: 'currentArray' }]) {
+				const r = await goToSpecial(page, spec);
+				if (r.code !== 'no_cells') return `${JSON.stringify(spec)} gave ${JSON.stringify(r)}, wanted no_cells`;
+			}
+			const s = await state(page);
+			if (s.selection !== 'C3') return `a refusal moved the selection to ${s.selection}`;
+			for (const [cmd, want] of [['home.select-comments', 'C1,F9'], ['home.select-conditional', 'A1:A2,B1,F1'], ['home.select-validation', 'C1:C2,D1,E5']]) {
+				// Like Go To Special, they search the selection when it is more than one cell, so start from one cell.
+				await inEl(page, 'xlsx', (el, sr, ref) => el.goTo(ref), 'Extra!C3');
+				await step('C3 is selected', waitState(page, (st) => st.selection === 'C3'));
+				await inEl(page, 'xlsx', (el, sr, c) => { void el.shellAction('cmd', c); }, cmd);
+				await step(`${cmd} selects ${want}`, waitState(page, (st) => st.selection === want));
+			}
+			return null;
+		},
+	},
 	{
 		id: 'xlsx.go-to-special.host-api-and-refusals',
 		// Catches: el.goToSpecial defaulting an unknown type, taking `values` for a type that has none, a flag that is not a
@@ -222,6 +296,14 @@ const CHECKS = [
 				[{ type: 'constants', values: { numbers: 'yes' } }, 'bad_argument'],
 				[{ type: 'constants', values: { numbers: false, text: false, logicals: false, errors: false } }, 'bad_argument'],
 				[{ type: 'constants', extra: 1 }, 'bad_argument'],
+				[{ type: 'objects' }, 'bad_argument'],
+				[{ type: 'notes', which: 'all' }, 'bad_argument'],
+				[{ type: 'notes', levels: 'direct' }, 'bad_argument'],
+				[{ type: 'conditionalFormats', which: 'every' }, 'bad_argument'],
+				[{ type: 'dataValidation', which: 1 }, 'bad_argument'],
+				[{ type: 'dataValidation', levels: 'direct' }, 'bad_argument'],
+				[{ type: 'precedents', levels: 'deep' }, 'bad_argument'],
+				[{ type: 'dependents', which: 'all' }, 'bad_argument'],
 				[{ type: 'formulas', values: { errors: true, numbers: false, text: false, logicals: false } }, 'no_cells'],
 			];
 			for (const [spec, code] of bad) {

@@ -101,6 +101,10 @@ Ref handle (`NitroViewerHandle`):
 | `getSelection` | `() => Promise<NitroSelection \| null>` |  |
 | `getContent` | `(opts?: NitroContentOptions) => Promise<NitroContent>` | Document as `schema: 1` data (docx blocks and outline, pptx slides, xlsx sheet list); includes unsaved edits; read-only; rejects `no_document` |
 | `getRange` | `(address: string, opts?: NitroRangeOptions) => Promise<NitroRange>` | xlsx only: values, formulas and number formats of `Sheet!A1:F200`, at most 50,000 cells per call (`truncated`, `nextRange`); rejects `bad_range`, `unsupported` on docx/pptx |
+| `getNames` | `() => Promise<NitroDefinedName[]>` | xlsx only: the visible defined names the Name Box and Go To list; rejects `no_document` |
+| `goTo` | `(target: string) => Promise<NitroGoTo>` | xlsx only: go to a name, A1 reference, range or `Sheet!ref`; rejects `reference_invalid`, `bad_argument`, `no_document` |
+| `recentGoTo` | `() => Promise<string[]>` | xlsx only: the references Go To lists above the names (last four, most recent first, session only); rejects `no_document` |
+| `goToSpecial` | `(spec: NitroGoToSpecial) => Promise<string[]>` | xlsx only: Excel's Go To Special; resolves to the selected ranges as A1 strings; rejects `no_cells`, `too_many_areas`, `bad_argument`, `no_document` |
 | `getComments` | `() => Promise<NitroComments>` | docx only: comment threads in document order (`schema: 1`, with anchors, excerpts and replies); rejects `no_document`, `unsupported_format` on xlsx/pptx |
 | `addComment` | `(opts: NitroAddCommentOptions) => Promise<NitroComment>` | docx only, editable: comment on a `range` or the current `selection`, authored as `reviewAuthor`; one undo step; rejects `read_only`, `no_document`, `bad_argument`, `comment_bad_range`, `unsupported_format` |
 | `replyComment` | `(id: string, text: string) => Promise<NitroCommentReply>` | docx only, editable: reply in the thread holding `id`; rejects `comment_not_found`, `read_only`, `bad_argument`, `unsupported_format` |

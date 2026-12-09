@@ -854,19 +854,32 @@ export class NitroXlsxElement extends ShellViewerElement {
    */
   goTo(target: string): Promise<NitroGoTo>;
   /**
-   * Excel's Go To Special (#1126): select the cells of one kind on the active sheet as a multi-range selection, adjacent
+   * The references Go To lists above the defined names (#1060): the last four places gone to (the Go To dialog, the Name
+   * Box or {@link goTo}), most recent first, no duplicates, absolute with their sheet (`Sheet2!$A$1:$B$4`). Kept for the
+   * session only; Excel does not save the list in the file. Rejects with `no_document` before a document is loaded.
+   */
+  recentGoTo(): Promise<string[]>;
+  /**
+   * Excel's Go To Special (#1126, #1060): select the cells of one kind on the active sheet as a multi-range selection, adjacent
    * cells joined into rectangles, the first match (row-major) active. A selection of more than one cell is searched
-   * within itself; one cell means the sheet's used range. Resolves to the selected ranges as A1 strings. Rejects with a
+   * within itself; one cell means the sheet's used range (the whole sheet for `notes`, `conditionalFormats` and
+   * `dataValidation`; `precedents` and `dependents` start from the selection itself, `currentArray` from the active cell).
+   * Excel's Objects is not offered: the selection holds cells, not drawings. Resolves to the selected ranges as A1 strings. Rejects with a
    * `NitroError` and leaves the selection alone: `no_cells` ("No cells were found."), `too_many_areas` (more than 1000
    * rectangles; nothing is truncated), `bad_argument` (unknown type, unknown field, `values` on a type that takes none,
-   * a flag that is not a boolean, or every value type off), `no_document`.
+   * a flag that is not a boolean, or every value type off, `which` or `levels` on a type without it or with another
+   * spelling), `no_document`.
    */
   goToSpecial(spec: NitroGoToSpecial): Promise<string[]>;
 }
 /** The argument of {@link NitroXlsxElement.goToSpecial}. `values` (all `true` when left out) narrows constants and formulas by value type; a formula's type is that of its result. */
 export type NitroGoToSpecial =
   | { type: "constants" | "formulas"; values?: { numbers?: boolean; text?: boolean; logicals?: boolean; errors?: boolean } }
-  | { type: "blanks" | "currentRegion" | "lastCell" | "visibleCells" };
+  | { type: "blanks" | "currentRegion" | "lastCell" | "visibleCells" | "notes" | "rowDifferences" | "columnDifferences" | "currentArray" }
+  /** `which` (`"all"` when left out): every cell with one, or those whose rules are the active cell's (`no_cells` if it has none). */
+  | { type: "conditionalFormats" | "dataValidation"; which?: "all" | "same" }
+  /** `levels` (`"direct"` when left out): the cells one step away, or the whole chain, on the active sheet. */
+  | { type: "precedents" | "dependents"; levels?: "direct" | "all" };
 /** One entry of {@link NitroXlsxElement.getNames}. `scope` is `"Workbook"` or the name of the sheet the name belongs to. */
 export interface NitroDefinedName {
   name: string;

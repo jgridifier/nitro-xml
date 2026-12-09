@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Tell the host which plot groups and axes the shared chart painter leaves out.
 
-use nitro_xml_opc::chart::{ChartParseIssue, ChartSpace};
+use nitro_xml_opc::chart::{
+    ChartDataLabelOptions, ChartDataLabels, ChartParseIssue, ChartPlotGroup, ChartSpace,
+};
 use nitro_xml_opc::opc::notices::{note, Notice};
 
 /// What the painter does not draw of `space`: every plot group after the first (the line half of a
@@ -44,6 +46,58 @@ pub fn note_undrawn_plot(part: &str, space: &ChartSpace) {
             code: "unsupported_content",
             part: part.to_string(),
             message: format!("Chart {part}: {message}"),
+        });
+    }
+}
+
+/// Whether the group's data labels show anything, as pptx's `style.hasDataLabels` reads it
+/// (`PptxHandlerRuntimePresentationProps`, `chart-data-labels-visibility.ts`): the group-level
+/// `c:dLbls` decides first (`c:delete` turns them off, a `show*` flag on the group or on one
+/// of its `c:dLbl` points turns them on), and a group that says neither defers to its series.
+pub fn group_shows_data_labels(group: &ChartPlotGroup) -> bool {
+    let shows = |labels: &ChartDataLabels| {
+        let flags = |o: &ChartDataLabelOptions| {
+            o.deleted != Some(true)
+                && [
+                    o.show_value,
+                    o.show_category_name,
+                    o.show_series_name,
+                    o.show_percent,
+                    o.show_bubble_size,
+                ]
+                .contains(&Some(true))
+        };
+        labels.options.deleted != Some(true)
+            && (flags(&labels.options) || labels.labels.iter().any(|l| flags(&l.options)))
+    };
+    if let Some(labels) = &group.data_labels {
+        if labels.options.deleted == Some(true) {
+            // Explicit group-level delete: only a series can still switch labels on.
+        } else if shows(labels) {
+            return true;
+        }
+    }
+    group
+        .series
+        .iter()
+        .any(|s| s.data_labels.as_ref().is_some_and(shows))
+}
+
+/// Record a notice when the first plot group shows data labels and the shared painter drew the
+/// chart: it draws no labels, as upstream's S1 painter does not. Never changes the SVG.
+pub fn note_undrawn_data_labels(part: &str, space: &ChartSpace) {
+    if space
+        .plot_area
+        .groups
+        .first()
+        .is_some_and(group_shows_data_labels)
+    {
+        note(Notice {
+            code: "unsupported_content",
+            part: part.to_string(),
+            message: format!(
+                "Chart {part}: data labels are not drawn (this chart is drawn by the shared chart painter, which has no data labels)."
+            ),
         });
     }
 }
@@ -114,6 +168,36 @@ mod tests {
         let messages: Vec<String> = take_notices().into_iter().map(|n| n.message).collect();
         assert!(messages.contains(&"Chart ppt/charts/chart1.xml: trendline is not drawn.".into()));
         assert!(messages.contains(&"Chart ppt/charts/chart1.xml: errBars is not drawn.".into()));
+    }
+
+    #[test]
+    fn shared_painter_notes_shown_labels_but_not_powerpoints_all_zero_group() {
+        // Catches: labels the shared painter cannot draw being dropped without a notice, and the
+        // all-zero `c:dLbls` PowerPoint writes on every chart raising one on every chart.
+        let shown = TRENDLINE_AND_ERROR_BARS.replace(
+            "<c:trendline>",
+            "<c:dLbls><c:showVal val=\"1\"/></c:dLbls><c:trendline>",
+        );
+        let zero = TRENDLINE_AND_ERROR_BARS.replace(
+            "<c:trendline>",
+            "<c:dLbls><c:showVal val=\"0\"/><c:showCatName val=\"0\"/></c:dLbls><c:trendline>",
+        );
+        let _ = take_notices();
+        note_undrawn_data_labels(
+            "ppt/charts/chart1.xml",
+            &parse_chart_space_xml(&zero).chart_space,
+        );
+        assert!(take_notices().is_empty());
+        note_undrawn_data_labels(
+            "ppt/charts/chart1.xml",
+            &parse_chart_space_xml(&shown).chart_space,
+        );
+        let messages: Vec<String> = take_notices().into_iter().map(|n| n.message).collect();
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(
+            messages[0].contains("data labels are not drawn"),
+            "{messages:?}"
+        );
     }
 
     #[test]

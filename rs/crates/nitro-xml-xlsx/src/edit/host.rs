@@ -475,10 +475,10 @@ impl XlsxHost {
             }
         }
         self.stale = next;
-        self.axis_shifts = self
+        let mapped: Vec<Option<AxisShiftRecord>> = self
             .axis_shifts
             .iter()
-            .filter_map(|rec| {
+            .map(|rec| {
                 let sheet = map(rec.sheet)?;
                 let rect = match rec.rect {
                     Some(m) => Some(super::move_cells::MoveRect {
@@ -495,20 +495,26 @@ impl XlsxHost {
                 })
             })
             .collect();
+        // A copy is replayed after the shifts recorded before it (`at`): count only the ones that are kept.
+        let kept_before = |at: u32| {
+            let upto = (at as usize).min(mapped.len());
+            mapped[..upto].iter().filter(|m| m.is_some()).count() as u32
+        };
         self.cf_copies = self
             .cf_copies
             .iter()
             .filter_map(|rec| {
                 Some(CfCopyRecord {
+                    at: kept_before(rec.at),
                     rect: super::move_cells::MoveRect {
                         from: map(rec.rect.from)?,
                         to: map(rec.rect.to)?,
                         ..rec.rect
                     },
-                    ..*rec
                 })
             })
             .collect();
+        self.axis_shifts = mapped.into_iter().flatten().collect();
     }
 
     /// Formula cells on `sheet` that need a recalc, sorted by row then column.

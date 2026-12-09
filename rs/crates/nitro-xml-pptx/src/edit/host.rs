@@ -325,11 +325,11 @@ pub struct EditableElement {
     /// Omitted when false so an unedited host snapshot stays the same shape.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub table_authored: bool,
-    /// PNG bytes for a picture inserted this session. Omitted so an unedited
+    /// Image of a picture inserted this session. Omitted so an unedited
     /// snapshot stays the same shape. Existing package pictures keep `None`
     /// and are rewritten from their source `p:pic`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_png: Option<Vec<u8>>,
+    pub image: Option<super::picture::PictureData>,
     /// For each paragraph of `text_segments`, the index of the `a:p` in the opened package whose
     /// `a:pPr` it keeps. Paste sets it so a paragraph it adds inherits the paragraph at the
     /// caret, wherever that sits in the body. Empty means "the paragraph at the same position"
@@ -401,7 +401,7 @@ impl EditableElement {
             orig_text_style: None,
             table: None,
             table_authored: false,
-            image_png: None,
+            image: None,
             para_src: Vec::new(),
         }
     }
@@ -480,6 +480,10 @@ pub struct PptxHost {
     /// not edited, so a restore keeps the catalog it has.
     #[serde(skip)]
     pub catalog: std::sync::Arc<LayoutCatalog>,
+    /// Slide canvas in CSS pixels (96 dpi), for placing an inserted picture. Fixed by the opened
+    /// deck, so it is not part of an undo snapshot.
+    #[serde(skip)]
+    pub slide_px: (f64, f64),
 }
 
 impl PptxHost {
@@ -528,6 +532,7 @@ impl PptxHost {
             notes_dirty: BTreeSet::new(),
             structure_dirty: false,
             catalog: std::sync::Arc::new(pres.layout_catalog().map_err(|e| e.to_string())?),
+            slide_px: pres.canvas_size(),
         })
     }
 
@@ -705,7 +710,7 @@ fn editable_from_dump(el: &DumpElement) -> EditableElement {
         orig_text_style: text_style_orig,
         table: el.table_data.as_ref().map(TableModel::from_parsed),
         table_authored: false,
-        image_png: None,
+        image: None,
         para_src: Vec::new(),
     }
 }
@@ -1064,14 +1069,35 @@ impl PptxHost {
         self.touch(slide_index)
     }
 
-    /// Append a picture (`p:pic` / `a:blip`) at a fixed box. `png` is written to
-    /// `ppt/media` on save. Fill mode stays unset so `apply_fill` does not replace the blip.
-    pub fn add_picture(&mut self, slide_index: u32, id: &str, png: &[u8]) -> Result<(), String> {
+    /// Append a picture (`p:pic` / `a:blip`) from image file bytes (PNG, JPEG, GIF or BMP), at the
+    /// image's natural size (96 dpi) scaled down to fit the slide and centred on `centre` (the slide
+    /// centre when `None`), clamped onto the slide. The bytes are written to `ppt/media` on save.
+    /// Fill mode stays unset so `apply_fill` does not replace the blip. A non-image or a header cut
+    /// short is refused with `picture_*: ...` and nothing is added.
+    pub fn add_picture(
+        &mut self,
+        slide_index: u32,
+        id: &str,
+        bytes: &[u8],
+        centre: Option<(f64, f64)>,
+    ) -> Result<(), String> {
+        let info = super::picture::sniff(bytes).map_err(|e| e.to_string())?;
+        let (x, y, width, height) =
+            super::picture::placement((info.width, info.height), self.slide_px, centre)
+                .map_err(|e| e.to_string())?;
         {
             let slide = self.slide_mut(slide_index)?;
+            if element_id_in_use(&slide.elements, id) {
+                return Err(format!(
+                    "{DUPLICATE_ID_IN_USE}: element id {id} is already on the slide"
+                ));
+            }
             let mut el = EditableElement::blank(id, "picture");
-            el.set_box(120.0, 120.0, 160.0, 120.0, 0.0);
-            el.image_png = Some(png.to_vec());
+            el.set_box(x, y, width, height, 0.0);
+            el.image = Some(super::picture::PictureData {
+                format: info.format,
+                bytes: bytes.to_vec(),
+            });
             slide.elements.push(el);
         }
         self.touch(slide_index)
@@ -1485,8 +1511,10 @@ impl EditHost for PptxHost {
             )
         })?;
         let catalog = std::mem::take(&mut self.catalog);
+        let slide_px = self.slide_px;
         *self = restored;
         self.catalog = catalog;
+        self.slide_px = slide_px;
         Ok(())
     }
 

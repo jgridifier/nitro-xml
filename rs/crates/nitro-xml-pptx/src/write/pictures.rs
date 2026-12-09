@@ -11,15 +11,14 @@ use nitro_xml_opc::write::{PackageWriter, PartWrite};
 
 use crate::edit::host::EditableSlide;
 
-const CT_PNG: &str = "image/png";
-
 pub struct PlannedPicture {
     pub rel_id: String,
     pub part_name: String,
     pub bytes: Vec<u8>,
+    pub content_type: &'static str,
 }
 
-/// Assign a fresh `rId` and `ppt/media/nitro-N.png` for each element that carries PNG bytes.
+/// Assign a fresh `rId` and `ppt/media/imageN.<ext>` for each element that carries image bytes.
 pub fn plan_pictures(
     slide: &EditableSlide,
     rels: &IndexMap<String, Relationship>,
@@ -34,31 +33,37 @@ pub fn plan_pictures(
     let mut map = HashMap::new();
     let mut planned = Vec::new();
     for el in &slide.elements {
-        let Some(bytes) = el.image_png.clone() else {
+        let Some(image) = el.image.as_ref() else {
             continue;
         };
         let rel_id = format!("rId{next}");
         next += 1;
-        let part_name = alloc_media(used_parts);
+        let part_name = alloc_media(used_parts, image.format.ext());
         map.insert(el.id.clone(), rel_id.clone());
         planned.push(PlannedPicture {
             rel_id,
             part_name,
-            bytes,
+            bytes: image.bytes.clone(),
+            content_type: image.format.content_type(),
         });
     }
     (map, planned)
 }
 
-fn alloc_media(used: &mut BTreeSet<String>) -> String {
+/// `ppt/media/imageN.<ext>` with the lowest `N` no media part uses, whatever its extension (the
+/// way PowerPoint numbers them).
+fn alloc_media(used: &mut BTreeSet<String>, ext: &str) -> String {
+    let taken = |used: &BTreeSet<String>, n: u32| {
+        let stem = format!("ppt/media/image{n}.");
+        used.iter().any(|p| p.starts_with(&stem))
+    };
     let mut n = 1u32;
-    loop {
-        let name = format!("ppt/media/nitro-{n}.png");
-        if used.insert(name.clone()) {
-            return name;
-        }
+    while taken(used, n) {
         n += 1;
     }
+    let name = format!("ppt/media/image{n}.{ext}");
+    used.insert(name.clone());
+    name
 }
 
 /// Add the PNG parts and merge image relationships into the slide `.rels`.
@@ -88,10 +93,26 @@ pub fn attach_pictures(
                 mode: RelMode::Internal,
             },
         );
-        writer.add(
-            pic.part_name.as_str(),
-            PartWrite::bytes(pic.bytes.clone()).with_content_type(CT_PNG),
-        );
+        // A Default for the extension covers every part of that kind (what PowerPoint writes). Only a
+        // package whose Default for it names another type gets an Override for this part.
+        let ext = file
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let default = writer.content_types().defaults.get(&ext).cloned();
+        let mut part = PartWrite::bytes(pic.bytes.clone());
+        match default.as_deref() {
+            Some(ct) if ct == pic.content_type => {}
+            Some(_) => part = part.with_content_type(pic.content_type),
+            None => {
+                writer
+                    .content_types_mut()
+                    .defaults
+                    .insert(ext, pic.content_type.to_owned());
+            }
+        }
+        writer.add(pic.part_name.as_str(), part);
     }
     writer.add_text(relationships_part_for(slide_path), rels_xml(&map), None);
     Ok(())

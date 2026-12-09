@@ -337,6 +337,9 @@ impl Handle {
     #[wasm_bindgen(js_name = holdRepair)]
     pub fn hold_repair(&mut self, on: bool) {
         self.shell.hold_repair = on;
+        if let Some(pptx) = self.pptx.as_mut() {
+            pptx.editable_open = on;
+        }
         self.shell.touch_chrome_rest();
     }
 
@@ -483,6 +486,7 @@ impl Handle {
                 .collect(),
             state.active as u32,
         );
+        self.shell.set_tab_keys(state.pres.slide_paths().to_vec());
         match state.unsupported_labels() {
             Ok(kinds) => {
                 for kind in kinds {
@@ -2134,8 +2138,11 @@ impl Handle {
                 .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
             xlsx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            if spec.contains("\"createTable\"") {
-                // A headerless table shifts cells down, which checks the file's own tables and autofilter.
+            // A move checks the tables, autofilter and the like of the source file, which are read once, on first need;
+            // so does a headerless table, which shifts cells down.
+            if spec.contains("\"createTable\"")
+                || crate::edit_spec::parse_edit_spec(spec).is_ok_and(|(c, _)| c == "moveCells")
+            {
                 xlsx.load_carried(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
             }
@@ -2234,6 +2241,7 @@ fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::tables::TABLE_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
@@ -2447,6 +2455,7 @@ impl Handle {
             if self.shell.tabs.len() != n || self.shell.nav_index != active {
                 self.shell.set_tabs(tabs, active);
             }
+            self.shell.set_tab_keys(pptx.pres.slide_paths().to_vec());
         } else if let Some(docx) = self.docx.as_ref() {
             let tabs = docx.page_tabs();
             let active = docx.active as u32;
@@ -2580,6 +2589,28 @@ impl Handle {
             }
         }
         Ok(payload.to_string())
+    }
+
+    /// A finished pptx drag's `patchShapeGeometry` specs as one undo step, then one repaint.
+    pub(crate) fn apply_pptx_geometry_batch(
+        &mut self,
+        specs: &[String],
+    ) -> Result<String, JsValue> {
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "no_document",
+                "not opened",
+            )));
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        pptx.apply_geometry_batch(specs)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        Ok(self.chrome_payload(false))
     }
 
     pub(crate) fn apply_office_edit(&mut self, spec: &str) -> Result<String, JsValue> {

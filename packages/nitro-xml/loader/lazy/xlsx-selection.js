@@ -33,6 +33,9 @@ const STYLE = `
 .nx-sel-q{position:absolute;overflow:hidden;pointer-events:none}
 .nx-sel-shade{position:absolute;background:var(--xve-selection,rgba(33,115,70,.14));pointer-events:none}
 .nx-sel-outline{position:absolute;box-sizing:border-box;border:2px solid var(--xve-selection-border,#217346);pointer-events:none}
+.nx-sel-cut{position:absolute;box-sizing:border-box;border:2px dashed var(--xve-selection-border,#217346);pointer-events:none;animation:nx-ants 1s linear infinite}
+@keyframes nx-ants{50%{border-color:#fff}}
+@media (prefers-reduced-motion:reduce){.nx-sel-cut{animation:none}}
 .nx-sel-active{position:absolute;box-sizing:border-box;border:1px solid var(--xve-selection-border,#217346);pointer-events:none}
 .nx-sel-handle{position:absolute;box-sizing:border-box;width:7px;height:7px;background:var(--xve-selection-border,#217346);border:1px solid #fff;pointer-events:none}
 .nx-sel-tip{position:absolute;z-index:12;pointer-events:none;background:rgba(32,32,32,.88);color:#fff;font:600 11px/1.2 system-ui,sans-serif;padding:3px 7px;border-radius:3px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.22)}
@@ -665,6 +668,17 @@ export function attach(el) {
 
         if (editable && singleRange && rg.kind === "cell" && b.x1 >= 0 && b.x1 <= q.w + 4 && b.y1 >= 0 && b.y1 <= q.h + 4) {
           addBox(qEl, "nx-sel-handle", b.x1 - 4, b.y1 - 4, 7, 7);
+        }
+      }
+
+      // The cells a Cut marked: a dashed outline until they are pasted, or the cut is cancelled (Escape, an edit).
+      const cut = el._nxCut;
+      if (cut && cut.sheet === state.sheet) {
+        const b = boxInQuad(cut.rg, q);
+        if (!(b.x1 <= -4 || b.x0 >= q.w + 4 || b.y1 <= -4 || b.y0 >= q.h + 4)) {
+          hasContent = true;
+          const cl = Math.max(-4, b.x0 - 1), ct = Math.max(-4, b.y0 - 1);
+          addBox(qEl, "nx-sel-cut", cl, ct, Math.min(q.w + 4, b.x1) - cl, Math.min(q.h + 4, b.y1) - ct);
         }
       }
 
@@ -1452,6 +1466,8 @@ export function attach(el) {
     },
     /** Resolves once every selection sync queued so far has reached the engine. */
     settled: () => state.syncPending,
+    /** Repaints the overlay (the cut outline, `el._nxCut`, changed). */
+    repaint: () => schedulePaint(true),
     onDocAttach: () => {
       if (el.document && el.document !== state.lastDoc) {
         state.lastDoc = el.document;

@@ -117,10 +117,9 @@ const cutPaste = async (page, from, to, between) => {
 		await page.mouse.click(q.x, q.y);
 		await page.keyboard.up('Shift');
 	}
-	// The cut reaches the system clipboard a moment after the key; a paste before that would find nothing to paste.
-	await page.evaluate(() => navigator.clipboard.writeText(''));
+	// The cut is marked (its outline is up) once the editor has taken the cells; a paste before that has nothing to move.
 	await page.keyboard.press('Control+x');
-	await pollUntil(page, () => navigator.clipboard.readText(), null, (t) => t.length > 0, { timeout: TIMEOUT, label: 'Ctrl+X puts the cells on the clipboard' });
+	await step('cut outline shows', waitOutline(page, true));
 	if (between) await between();
 	const t = at(...to);
 	await page.mouse.click(t.x, t.y);
@@ -230,7 +229,6 @@ const CHECKS = [
 			const at = await grid(page);
 			const a1 = at(0, 0);
 			await page.mouse.click(a1.x, a1.y);
-			await page.evaluate(() => navigator.clipboard.writeText(''));
 			await page.keyboard.press('Control+x');
 			await step('outline shows', waitOutline(page, true));
 			await page.keyboard.press('Escape');
@@ -252,7 +250,6 @@ const CHECKS = [
 			const at = await grid(page);
 			const a1 = at(0, 0);
 			await page.mouse.click(a1.x, a1.y);
-			await page.evaluate(() => navigator.clipboard.writeText(''));
 			await page.keyboard.press('Control+x');
 			await step('outline shows', waitOutline(page, true));
 			await typeAt(page, 'G5', 6, 4, '9');
@@ -278,7 +275,9 @@ export async function runXlsxCutMoveChecks(browserNames) {
 			const browser = await pw[name].launch();
 			try {
 				for (const c of CHECKS.filter((k) => !process.env.ONLY || k.id.includes(process.env.ONLY))) {
-					const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'], viewport: { width: 1280, height: 800 } });
+					const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+					// Only Chromium has these permission names; the other engines paste from the copy event's own data.
+					if (name === 'chromium') await context.grantPermissions(['clipboard-read', 'clipboard-write']);
 					const page = await context.newPage();
 					let msg;
 					try {

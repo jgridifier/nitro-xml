@@ -574,6 +574,13 @@ const XLSX_HOME = [
         it("home.autosum-max", "sum", "Max"),
         it("home.autosum-min", "sum", "Min"),
       ], "AutoSum (Alt+=)"),
+      menu("fill", "Fill", [
+        it("home.fill-down", "fill", "Down", "Fill Down (Ctrl+D)"),
+        it("home.fill-right", "fill", "Right", "Fill Right (Ctrl+R)"),
+        it("home.fill-up", "fill", "Up"),
+        it("home.fill-left", "fill", "Left"),
+        it("home.fill-series", "fill", "Series...", "Fill Series: linear, growth or date"),
+      ], "Fill"),
       it("home.clear-contents", "clear", "Clear", "Clear contents"),
       menu("filter", "Sort & Filter", [
         it("data.sort-asc", "sortAsc", "Sort A to Z"),

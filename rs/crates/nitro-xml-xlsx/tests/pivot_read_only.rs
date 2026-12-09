@@ -134,7 +134,7 @@ fn structural_edits_through_a_pivot_are_refused_and_change_nothing() {
         ),
         (
             "fillRange",
-            json!({"sheet": 1, "range": "B5:B5", "direction": "down"}),
+            json!({"sheet": 1, "range": "B5:B5", "direction": "down", "count": 1, "mode": "series"}),
         ),
     ];
     for (command, args) in refused {

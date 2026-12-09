@@ -65,6 +65,29 @@ impl FillDrag {
     }
 }
 
+/// A finished fill-handle drag (or double-click), as the Auto Fill Options button re-does it.
+#[derive(Clone)]
+pub(crate) struct LastFill {
+    src: CellRange,
+    dir: &'static str,
+    count: u32,
+    /// The mode of the fill now on the sheet: "series", "copy", "formats" or "noformats".
+    mode: &'static str,
+    /// The undo history's shape right after the fill (steps done, steps waiting for a redo): any later edit or undo moves it.
+    shape: (usize, usize),
+}
+
+impl LastFill {
+    /// The block the fill covers: the source plus the lines added.
+    fn area(&self) -> CellRange {
+        FillDrag {
+            src: self.src.clone(),
+            to: Some((self.dir, self.count)),
+        }
+        .area()
+    }
+}
+
 pub struct XlsxState {
     pub workbook: WorkbookSlice,
     pub sheets: Vec<Option<ActiveWorksheet>>,
@@ -81,6 +104,8 @@ pub struct XlsxState {
     point_drag: bool,
     /// In-flight fill-handle drag (#fill): the source block and the area it will cover.
     fill: Option<FillDrag>,
+    /// The fill the Auto Fill Options button can still re-do: nothing has been edited, selected or typed since.
+    pub(crate) last_fill: Option<LastFill>,
     /// The inserted chart (by id) drawn as selected; Delete removes it.
     pub(crate) selected_chart: Option<u32>,
     chart_drag: Option<ChartDrag>,
@@ -161,6 +186,7 @@ impl XlsxState {
                 drag: None,
                 point_drag: false,
                 fill: None,
+                last_fill: None,
                 selected_chart: None,
                 chart_drag: None,
                 lazy: Some(first),
@@ -245,6 +271,10 @@ impl XlsxState {
         self.selected_chart = None;
         let _ = self.ensure_merges_ready();
         let range = parse_range(range_ref).ok_or_else(|| format!("invalid range {range_ref}"))?;
+        // The viewer syncs its own selection here: any other block than the one just filled ends the fill's options.
+        if self.last_fill.as_ref().is_some_and(|l| l.area() != range) {
+            self.last_fill = None;
+        }
         let sheet = self
             .sheet_mut(self.active)
             .ok_or_else(|| "no active sheet".to_string())?;
@@ -850,6 +880,10 @@ impl XlsxState {
     }
 
     fn on_pointer(&mut self, type_: u8, button: u8, x: f32, y: f32, mods: u8) -> Option<String> {
+        // A press moves the selection (or starts a new fill): the last fill's options are gone.
+        if type_ == 0 {
+            self.last_fill = None;
+        }
         let px = x.round() as i32;
         let py = y.round() as i32;
         match type_ {
@@ -1195,15 +1229,33 @@ impl XlsxState {
     fn fill_finish(&mut self) -> Option<String> {
         let fill = self.fill.take()?;
         let (dir, count) = fill.to?;
+        self.run_fill(&fill.src, dir, count, "series").ok()
+    }
+
+    /// One `fillRange` (one undo step), then select the filled block and remember the fill for the Auto Fill
+    /// Options button. Returns the new selection's text.
+    pub(crate) fn run_fill(
+        &mut self,
+        src: &CellRange,
+        dir: &'static str,
+        count: u32,
+        mode: &'static str,
+    ) -> Result<String, String> {
         let sheet = self.active as u32;
         let args = serde_json::json!({
             "command": "fillRange", "sheet": sheet,
-            "range": nitro_xml_xlsx::address::format_range(&fill.src),
-            "direction": dir, "count": count,
+            "range": nitro_xml_xlsx::address::format_range(src),
+            "direction": dir, "count": count, "mode": mode,
         });
-        self.apply_raw_edit(&args.to_string()).ok()?;
-        let area = fill.area();
-        let active_sheet = self.sheet_mut(self.active)?;
+        self.apply_raw_edit(&args.to_string())?;
+        let area = FillDrag {
+            src: src.clone(),
+            to: Some((dir, count)),
+        }
+        .area();
+        let active_sheet = self
+            .sheet_mut(self.active)
+            .ok_or_else(|| "no active sheet".to_string())?;
         let active = active_sheet
             .view
             .selection
@@ -1216,10 +1268,134 @@ impl XlsxState {
         };
         let text = selection_ref(&next);
         active_sheet.view.selection = Some(next);
-        Some(text)
+        let shape = self
+            .edit
+            .as_ref()
+            .ok_or_else(|| "no edit session".to_string())?
+            .history_shape();
+        self.last_fill = Some(LastFill {
+            src: src.clone(),
+            dir,
+            count,
+            mode,
+            shape,
+        });
+        Ok(text)
+    }
+
+    /// Double-click on the fill handle: fill down to the end of the data next to the selection.
+    pub(crate) fn fill_double_click(&mut self) -> Result<String, String> {
+        let sel = self
+            .active_sheet()
+            .and_then(|s| s.view.selection.as_ref())
+            .ok_or_else(|| "nothing is selected".to_string())?;
+        let [range] = sel.ranges.as_slice() else {
+            return Err("Fill needs a single selection".into());
+        };
+        let range = range.clone();
+        let extent = {
+            let edit = self
+                .edit
+                .as_ref()
+                .ok_or_else(|| "no edit session".to_string())?;
+            nitro_xml_xlsx::edit::double_click_extent(edit.host(), self.active as u32, &range)
+                .map_err(|e| e.to_string())?
+        };
+        self.run_fill(&extent.range, "down", extent.count, "series")
+    }
+
+    /// Auto Fill Options: undo the fill just made and make it again in `mode`, so the drag and the re-do are
+    /// one undo step in all. Refused when anything was edited, selected or typed since the fill.
+    pub(crate) fn fill_option(&mut self, mode: &str) -> Result<String, String> {
+        let mode: &'static str = match mode {
+            "series" => "series",
+            "copy" => "copy",
+            "formats" => "formats",
+            "noformats" => "noformats",
+            other => return Err(format!("unknown fill option \"{other}\"")),
+        };
+        let last = self
+            .last_fill
+            .clone()
+            .ok_or_else(|| "there is no fill to change".to_string())?;
+        let shape = self
+            .edit
+            .as_ref()
+            .ok_or_else(|| "no edit session".to_string())?
+            .history_shape();
+        if shape != last.shape {
+            self.last_fill = None;
+            return Err("the sheet changed after the fill".into());
+        }
+        self.dispatch_chrome("edit.undo")?;
+        self.run_fill(&last.src, last.dir, last.count, mode)
+    }
+
+    /// Home > Fill > Series...: `fillSeries` over the one selected block, with the dialog's answers in `spec`
+    /// (`axis`, `type`, `dateUnit` for dates, `step`, `stop`). The filled block becomes the selection.
+    pub(crate) fn fill_series(&mut self, spec: &str) -> Result<String, String> {
+        let mut args: serde_json::Value = serde_json::from_str(spec)
+            .map_err(|e| format!("fill_bad_argument: not valid JSON: {e}"))?;
+        let obj = args
+            .as_object_mut()
+            .ok_or_else(|| "fill_bad_argument: expected a JSON object".to_string())?;
+        let sel = self
+            .active_sheet()
+            .and_then(|s| s.view.selection.as_ref())
+            .ok_or_else(|| "nothing is selected".to_string())?;
+        let [range] = sel.ranges.as_slice() else {
+            return Err("fill_bad_argument: Series needs a single selection".into());
+        };
+        let active = sel.active;
+        obj.insert(
+            "range".into(),
+            nitro_xml_xlsx::address::format_range(range).into(),
+        );
+        obj.insert("sheet".into(), (self.active as u64).into());
+        obj.insert("command".into(), "fillSeries".into());
+        let area = {
+            let edit = self
+                .edit
+                .as_ref()
+                .ok_or_else(|| "no edit session".to_string())?;
+            nitro_xml_xlsx::edit::series_area(edit.host(), &args).map_err(|e| e.to_string())?
+        };
+        self.apply_raw_edit(&args.to_string())?;
+        let sheet = self
+            .sheet_mut(self.active)
+            .ok_or_else(|| "no active sheet".to_string())?;
+        let next = SheetSelection {
+            active,
+            anchor: area.start,
+            ranges: vec![area],
+        };
+        let text = selection_ref(&next);
+        sheet.view.selection = Some(next);
+        Ok(text)
+    }
+
+    /// The fill the options button belongs to, as JSON, while it can still be changed.
+    pub(crate) fn last_fill_json(&self) -> serde_json::Value {
+        let Some(last) = self.last_fill.as_ref() else {
+            return serde_json::Value::Null;
+        };
+        let fresh = self
+            .edit
+            .as_ref()
+            .is_some_and(|e| e.history_shape() == last.shape);
+        if !fresh {
+            return serde_json::Value::Null;
+        }
+        let area = last.area();
+        serde_json::json!({
+            "area": nitro_xml_xlsx::address::format_range(&area),
+            "direction": last.dir,
+            "mode": last.mode,
+        })
     }
 
     fn on_key(&mut self, key: &str, mods: u8) -> Option<String> {
+        self.last_fill = None;
         if let Some(edit) = self.edit.as_mut().filter(|edit| edit.cell().is_editing()) {
             // Arrows reach the host as grid key events, not through `editor_key`: the function
             // list's highlight moves here; with no list showing they do nothing mid-edit.

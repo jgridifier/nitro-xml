@@ -174,6 +174,8 @@ export function attach(el) {
     const openAtPoint = (e) => {
       tr("loader.dblclick", { editable: editable(), button: e.button, detail: e.detail });
       if (!editable() || e.button !== 0) return;
+      // A double-click on the fill handle fills down to the end of the data beside the selection; it does not edit.
+      if (el._nxFill && el._nxFill.dblclick(e)) return;
       // Cells sit under the pointer-transparent grid layer, so hit-test by point (headers are not cells).
       const onCell = sr.elementsFromPoint(e.clientX, e.clientY).some((n) => n.classList.contains("xg-c") || n.classList.contains("xg-tx"));
       // F2 edits the engine's active cell, and the pointer selection reaches the engine asynchronously (and not at all

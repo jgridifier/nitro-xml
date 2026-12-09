@@ -439,6 +439,14 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         "home.fill-down" | "home.fill-up" | "home.fill-right" | "home.fill-left" => {
             return fill_op(id, target);
         }
+        // Series needs the dialog's answers (rows or columns, type, step, stop): the host opens the dialog and sends
+        // `fillSeries` with them. Reaching here without them is refused, not guessed at.
+        "home.fill-series" => {
+            return MappedCommand::Refused(EditError::refused(
+                "fill_series_needs_options",
+                "Series needs its options: send fillSeries with axis, type, step and stop",
+            ));
+        }
         "home.autosum"
         | "home.autosum-average"
         | "home.autosum-count"
@@ -652,7 +660,7 @@ fn fill_op(id: &str, target: &SelectionTarget) -> MappedCommand {
             "range": range,
             "direction": direction,
             "count": count,
-            "copy": true,
+            "mode": "copy",
         }),
         false,
         "Fill",

@@ -687,6 +687,7 @@ impl XlsxState {
     }
 
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
+        self.last_fill = None;
         let frozen = self.frozen_state();
         let effect = self.dispatch_chrome_inner(id)?;
         self.rehome_scroll_if_split_moved(frozen);
@@ -921,6 +922,7 @@ impl XlsxState {
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<ChromeEffect, String> {
+        self.last_fill = None;
         let frozen = self.frozen_state();
         let effect = self.apply_raw_edit_inner(spec)?;
         self.rehome_scroll_if_split_moved(frozen);
@@ -1062,6 +1064,7 @@ impl XlsxState {
         alt: bool,
         mac: bool,
     ) -> Result<EditorKeyEffect, String> {
+        self.last_fill = None;
         let target = self.selection_target();
         let editing = self
             .edit

@@ -27,6 +27,7 @@ mod docx_review;
 
 mod edit_spec;
 mod events;
+mod fill_op;
 mod find_replace;
 mod go_to_special_op;
 mod handle;

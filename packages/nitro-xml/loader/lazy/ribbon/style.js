@@ -42,8 +42,9 @@ display:flex;flex-direction:column;width:100%;height:100%;min-height:0;backgroun
 .tb .seg button{all:unset;box-sizing:border-box;padding:calc(var(--sp) * 0.5) calc(var(--sp) * 1.25);font-size:var(--t-sm);cursor:pointer}
 .tb .seg button:hover{background:color-mix(in srgb,var(--tbf) 18%,transparent)}
 .tb .seg button[aria-pressed=true]{background:var(--tbf);color:var(--tb)}
-.tb a{white-space:nowrap;color:inherit;text-decoration:none;font-size:var(--t-sm);padding:calc(var(--sp) * 0.75) var(--sp);border-radius:var(--r)}
-.tb a:hover{background:color-mix(in srgb,var(--tbf) 18%,transparent)}
+.demo{flex:none;display:flex;justify-content:flex-end;gap:var(--sp);align-items:center;min-height:28px;padding:0 var(--sp);background:var(--tabs);border-bottom:1px solid var(--bd);font-size:var(--t-xs)}
+.demo a{white-space:nowrap;color:var(--mut);text-decoration:underline;padding:2px var(--sp);min-height:24px;box-sizing:border-box;display:inline-flex;align-items:center;border-radius:var(--r)}
+.demo a:hover{background:var(--hov);color:var(--fg)}
 /* tabs */
 .tabs{display:flex;align-items:stretch;height:36px;padding:0 var(--sp);background:var(--tabs);border-bottom:1px solid var(--bd)}
 .tabs [role=tab],.tabs .file{all:unset;box-sizing:border-box;position:relative;display:flex;align-items:center;padding:0 calc(var(--sp) * 1.75);font-size:var(--t-md);cursor:pointer;color:var(--mut)}
@@ -176,7 +177,6 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .body{flex:1;display:flex;min-height:0;min-width:0;background:var(--canvas);position:relative}
 .pane{flex:none;width:176px;overflow-y:auto;background:var(--tabs);border-right:1px solid var(--bd);padding:var(--sp) 0}
 .pane[hidden]{display:none}
-.pane h2{margin:0 calc(var(--sp) * 1.5) calc(var(--sp) * 0.75);font-size:var(--t-xs);font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--mut)}
 .pane button{all:unset;box-sizing:border-box;display:flex;align-items:flex-start;gap:var(--sp);width:100%;padding:calc(var(--sp) * 0.75) calc(var(--sp) * 1.25);cursor:pointer}
 .pane button:hover{background:var(--hov)}
 .pane button .n{width:18px;text-align:right;color:var(--mut);padding-top:2px;font-variant-numeric:tabular-nums}
@@ -409,7 +409,7 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .wcd .wcd-close:focus-visible{outline:2px solid var(--acf);outline-offset:-2px}
 [data-sel-stats],[data-calc]{color:var(--fg);font-variant-numeric:tabular-nums;white-space:nowrap}
 .rgc{display:none}
-@media(max-width:820px){.tb .srch,.tb .doc i,.tb .lnks{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}
+@media(max-width:820px){.tb .srch,.tb .doc i{display:none}.sb input[type=range]{width:70px}.pane{width:132px}}
 /* narrow frames: ribbon groups collapse to chips that open as popups (like Office's collapsed groups) */
 @container ox (max-width:900px){
 .rbn{min-height:0;padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75);gap:calc(var(--sp) * 0.5);align-items:center;flex-wrap:wrap;overflow:visible}
@@ -426,12 +426,11 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .rn{display:none}
 }
 @media(max-height:500px){.rbn{flex-wrap:nowrap;overflow-x:auto}}
-@container ox (max-width:900px){.tb .lnks{display:none}}
 @container ox (max-width:560px){.pane{display:none}.tb .seg button{padding:calc(var(--sp) * 0.5) calc(var(--sp) * 0.75)}.tb .tile,.tb .sep{display:none}.tb .doc h1{max-width:30vw}.tb{gap:2px;padding:0 calc(var(--sp) * 0.5)}}
 /* Base motion (docs/theme.md "Motion"): fast colour transitions on controls, a medium decelerate entrance on popups.
    Entrances never set pointer-events or visibility, so an item clicked mid-animation still runs. */
 @keyframes nx-in{from{opacity:0;transform:translateY(-4px)}}
-.ox .rb,.ox .tabs [role=tab],.ox .tabs .file,.ox .dm button,.ox .fm button,.ox .pane button,.ox .sheets button,.ox .sn,.ox .sa,.ox .tb .ib,.ox .tb .seg button,.ox .tb a,.ox .nav-tab,.ox .nav-h-item,.ox .nav-pg-item,.ox .btn,.ox .rgc,.ox .shm button,.ox .sb .ib,.ox .sb .zl,.ox .sb .nb,.ox .sb .wc,.ox .sb .spst,.ox .cm-b,.ox .rib>.col{transition:background-color var(--d1) linear,border-color var(--d1) linear,color var(--d1) linear}
+.ox .rb,.ox .tabs [role=tab],.ox .tabs .file,.ox .dm button,.ox .fm button,.ox .pane button,.ox .sheets button,.ox .sn,.ox .sa,.ox .tb .ib,.ox .tb .seg button,.ox .demo a,.ox .nav-tab,.ox .nav-h-item,.ox .nav-pg-item,.ox .btn,.ox .rgc,.ox .shm button,.ox .sb .ib,.ox .sb .zl,.ox .sb .nb,.ox .sb .wc,.ox .sb .spst,.ox .cm-b,.ox .rib>.col{transition:background-color var(--d1) linear,border-color var(--d1) linear,color var(--d1) linear}
 .ox .rb:active,.ox .btn:active,.ox .tb .ib:active{transition-duration:0s}
 .ox .dm:not([hidden]),.ox .fm:not([hidden]),.ox .shm,.ox .rg[data-open] .rr{animation:nx-in var(--d2) var(--ez-out)}
 @media(prefers-reduced-motion:reduce){.ox{--d1:.01ms;--d2:.01ms;--d3:.01ms;--d4:.01ms}.spin{animation:none}}
@@ -447,7 +446,7 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .tb{height:52px}
 .tb .ib,.tb .qat .ib{width:44px;height:44px}
 .tb .seg button{min-height:34px;display:grid;align-items:center;padding:0 calc(var(--sp) * 1.5)}
-.tb a{padding:calc(var(--sp) * 1.5) calc(var(--sp) * 1.25)}
+.demo a{min-height:44px;display:inline-flex;align-items:center}
 .tabs{height:44px}
 .tabs [role=tab],.tabs .file{padding:0 calc(var(--sp) * 1.75)}
 .rib>.col{width:44px;height:44px}

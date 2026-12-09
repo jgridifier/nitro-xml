@@ -33,6 +33,9 @@ const STYLE = `
 .nx-sel-q{position:absolute;overflow:hidden;pointer-events:none}
 .nx-sel-shade{position:absolute;background:var(--xve-selection,rgba(33,115,70,.14));pointer-events:none}
 .nx-sel-outline{position:absolute;box-sizing:border-box;border:2px solid var(--xve-selection-border,#217346);pointer-events:none}
+.nx-sel-cut{position:absolute;box-sizing:border-box;border:2px dashed var(--xve-selection-border,#217346);pointer-events:none;animation:nx-ants 1s linear infinite}
+@keyframes nx-ants{50%{border-color:#fff}}
+@media (prefers-reduced-motion:reduce){.nx-sel-cut{animation:none}}
 .nx-sel-active{position:absolute;box-sizing:border-box;border:1px solid var(--xve-selection-border,#217346);pointer-events:none}
 .nx-sel-handle{position:absolute;box-sizing:border-box;width:7px;height:7px;background:var(--xve-selection-border,#217346);border:1px solid #fff;pointer-events:none}
 .nx-sel-tip{position:absolute;z-index:12;pointer-events:none;background:rgba(32,32,32,.88);color:#fff;font:600 11px/1.2 system-ui,sans-serif;padding:3px 7px;border-radius:3px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.22)}
@@ -55,6 +58,35 @@ function colIndex(label) {
   let n = 0;
   for (const ch of label.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
   return n - 1;
+}
+
+/**
+ * Fold the headers drawn now into the cache of line rects (`start`/`size` name the rect's offset and extent). Lines
+ * scrolled out of view keep their rects, but the cache must never disagree with what is drawn: a hidden, shown or
+ * resized line moves every line after it, and a hidden one has no header, so a stale rect still covering the
+ * pointer would win the hit test over the line drawn there (#1187). Any drawn rect that moved, or a cached line
+ * inside the drawn span that is no longer drawn, drops the cache first.
+ */
+function syncAxisMap(cache, drawn, start, size) {
+  let first = Infinity;
+  let last = -1;
+  let moved = false;
+  for (const [index, rect] of drawn) {
+    first = Math.min(first, index);
+    last = Math.max(last, index);
+    const had = cache.get(index);
+    if (had && (had[start] !== rect[start] || had[size] !== rect[size])) moved = true;
+  }
+  if (!moved) {
+    for (const index of cache.keys()) {
+      if (index > first && index < last && !drawn.has(index)) {
+        moved = true;
+        break;
+      }
+    }
+  }
+  if (moved) cache.clear();
+  for (const [index, rect] of drawn) cache.set(index, rect);
 }
 
 export function formatAddr(row, col) {
@@ -376,24 +408,28 @@ export function attach(el) {
       state.rowMap.clear();
     }
     if (hdrCol) {
+      const drawn = new Map();
       for (const hd of hdrCol.children) {
         const idx = parseInt(hd.dataset.index, 10);
         if (!Number.isFinite(idx)) continue;
         if (hd.classList.contains("xg-hd-fz")) bandCol = Math.min(bandCol, idx);
         const left = parseFloat(hd.style.left);
         const width = parseFloat(hd.style.width);
-        if (Number.isFinite(left) && Number.isFinite(width)) state.colMap.set(idx, { left, width });
+        if (Number.isFinite(left) && Number.isFinite(width)) drawn.set(idx, { left, width });
       }
+      syncAxisMap(state.colMap, drawn, "left", "width");
     }
     if (hdrRow) {
+      const drawn = new Map();
       for (const hd of hdrRow.children) {
         const idx = parseInt(hd.dataset.index, 10);
         if (!Number.isFinite(idx)) continue;
         if (hd.classList.contains("xg-hd-fz")) bandRow = Math.min(bandRow, idx);
         const top = parseFloat(hd.style.top);
         const height = parseFloat(hd.style.height);
-        if (Number.isFinite(top) && Number.isFinite(height)) state.rowMap.set(idx, { top, height });
+        if (Number.isFinite(top) && Number.isFinite(height)) drawn.set(idx, { top, height });
       }
+      syncAxisMap(state.rowMap, drawn, "top", "height");
     }
 
     if (state.frozenW > 0 && Number.isFinite(bandCol)) state.bandCol = bandCol;
@@ -632,6 +668,17 @@ export function attach(el) {
 
         if (editable && singleRange && rg.kind === "cell" && b.x1 >= 0 && b.x1 <= q.w + 4 && b.y1 >= 0 && b.y1 <= q.h + 4) {
           addBox(qEl, "nx-sel-handle", b.x1 - 4, b.y1 - 4, 7, 7);
+        }
+      }
+
+      // The cells a Cut marked: a dashed outline until they are pasted, or the cut is cancelled (Escape, an edit).
+      const cut = el._nxCut;
+      if (cut && cut.sheet === state.sheet) {
+        const b = boxInQuad(cut.rg, q);
+        if (!(b.x1 <= -4 || b.x0 >= q.w + 4 || b.y1 <= -4 || b.y0 >= q.h + 4)) {
+          hasContent = true;
+          const cl = Math.max(-4, b.x0 - 1), ct = Math.max(-4, b.y0 - 1);
+          addBox(qEl, "nx-sel-cut", cl, ct, Math.min(q.w + 4, b.x1) - cl, Math.min(q.h + 4, b.y1) - ct);
         }
       }
 
@@ -1419,6 +1466,8 @@ export function attach(el) {
     },
     /** Resolves once every selection sync queued so far has reached the engine. */
     settled: () => state.syncPending,
+    /** Repaints the overlay (the cut outline, `el._nxCut`, changed). */
+    repaint: () => schedulePaint(true),
     onDocAttach: () => {
       if (el.document && el.document !== state.lastDoc) {
         state.lastDoc = el.document;

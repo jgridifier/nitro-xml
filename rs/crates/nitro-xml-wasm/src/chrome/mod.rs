@@ -51,6 +51,8 @@ pub struct EditorChrome {
     pub last_fill_color: String,
     /// Last-applied font colour hex or "auto" for automatic.
     pub last_font_color: String,
+    /// The workbook's ten picker colours (`RRGGBB`, Background 1 to Accent 6, comma separated) for the colour menus.
+    pub picker_theme: String,
 }
 
 impl EditorChrome {
@@ -66,6 +68,7 @@ impl EditorChrome {
             office_ribbon: String::new(),
             last_fill_color: "FFFF00".to_string(),
             last_font_color: "FF0000".to_string(),
+            picker_theme: String::new(),
         }
     }
 

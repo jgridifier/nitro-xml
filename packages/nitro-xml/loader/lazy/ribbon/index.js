@@ -10,6 +10,7 @@ import { applyTheme } from "../theme.js";
 import { ICONS } from "./icons.js";
 import { CANVAS_CSS, CSS, DESK_CSS, SHADOW_CSS } from "./style.js";
 import { COLLAPSE_CSS, getRibbonCollapsed, setRibbonCollapsed } from "./collapse.js";
+import { FIT_CSS, attachRibbonFit } from "./fit.js";
 import { CF_PRESETS, CONTEXT_TABS, QAT, officeCommandHidden, tabsFor } from "./commands.js";
 import { trackDirty } from "./dirty.js";
 import { createThumbs } from "./thumbs.js";
@@ -21,6 +22,7 @@ import { armPlacement } from "./place.js";
 import { openCfDialog } from "./cf-dialog.js";
 import { attachFontBoxes } from "./font-box.js";
 import { attachColorPickers } from "./color-menu.js";
+import { XLSX_SPEC } from "./color-spec-xlsx.js";
 import { attachLayoutGallery } from "./layout-gallery.js";
 import { attachSheetTabs } from "./sheet-tabs.js";
 import { cmdReader, ready } from "../cmd-state.js";
@@ -84,7 +86,7 @@ export function mountOffice(o) {
   const base = o.theme ?? getTheme();
   applyTheme(root, base);
   const style = document.createElement("style");
-  style.textContent = CSS + COLLAPSE_CSS;
+  style.textContent = CSS + COLLAPSE_CSS + FIT_CSS;
 
   const testId = (x) => "ribbon-command-" + (x.tid || x.c || x.o || x.l.toLowerCase().replace(/[^a-z0-9]+/g, "-"));
   const lbl = (x) => esc(plain(x.t || x.l));
@@ -104,7 +106,7 @@ export function mountOffice(o) {
     tabsSpec[name]
       .map(
         (g) =>
-          `<div class="rg" role="group" aria-label="${esc(g.g)}"><button type="button" class="rgc" aria-haspopup="true" aria-expanded="false" aria-label="${esc(g.g)}"><span>${esc(g.g)}</span>${svg("chevDown")}</button><div class="rr">${g.big
+          `<div class="rg" role="group" aria-label="${esc(g.g)}"${g.co === undefined ? "" : ` data-co="${g.co}"`}><button type="button" class="rgc" aria-haspopup="true" aria-expanded="false" aria-label="${esc(g.g)}"><span>${esc(g.g)}</span>${svg("chevDown")}</button><div class="rr">${g.big
             .map((x, i, all) =>
               x.r ? `<span class="rd" data-r="${x.r}" role="status"></span>` : x.cls === "split-arrow" ? "" : all[i + 1]?.cls === "split-arrow" ? `<div class="spl">${btn(x, "lg split-main")}${btn(all[i + 1], "lg split-arrow")}</div>` : btn(x, "lg"),
             )
@@ -253,8 +255,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       ? attachFontBoxes({ root, act, ch: () => o.el._ch, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   const pickers =
-    o.format === "pptx" && edit && full
-      ? attachColorPickers({ root, act, ch: () => o.el._ch, byKey, testId, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
+    (o.format === "pptx" || o.format === "xlsx") && edit && full
+      ? attachColorPickers({ spec: o.format === "xlsx" ? XLSX_SPEC : undefined, root, act, ch: () => o.el._ch, byKey, testId, refocus: () => (o.el._v || o.el).focus({ preventScroll: true }), fail: (e) => o.el._emitError && o.el._emitError(e), sync: () => sync() })
       : null;
   const layouts =
     o.format === "pptx" && edit && full
@@ -267,7 +269,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   const pzTry = () => {
     if (o.format !== "pptx" || !full || pzLoad || !o.el.shadowRoot?.querySelector(".dom")) return;
     pzLoad = import("../pptx-zoom.js")
-      .then((m) => (pz = m.attachZoom({ el: o.el, root, relNow: () => parseInt(q(".z")?.textContent, 10) || 100, onChange: () => sync() })))
+      .then((m) => (pz = m.attachZoom({ el: o.el, root, relNow: () => parseInt(q(".z")?.textContent, 10) || 100, onChange: () => sync(), nav: (dir) => void act(dir > 0 ? "nav-next" : "nav-prev").catch((e) => o.el._emitError(e)) })))
       .catch((e) => (o.el._emitError ? o.el._emitError(e) : console.error("nitro-xml: zoom", e)));
   };
   let notes = null;
@@ -352,7 +354,6 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     page = { at, n: tb.length };
     // The Find & Replace dialog (find-replace.js) is find UI too: the Find toggle follows it.
     const findOpen = (!!q(".f") && !q(".f").hidden) || (!!q(".nx-fr") && !q(".nx-fr").hidden);
-    const diagOpen = !!q(".d") && !q(".d").hidden;
     pzTry();
     const zoomTxt = (pz && pz.text()) || (q(".z") || {}).textContent || "100%";
     const zoom = parseInt(zoomTxt, 10) || 100;
@@ -413,7 +414,6 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       else if (it.tc) on = !!o.el._tc;
       else if (it.rv) on = it.rv === reviewView;
       else if (it.x) on = findOpen;
-      else if (it.d) on = diagOpen;
       else if (it.s) {
         on = !$(".pane").dataset.off && view !== "sorter";
         dis = dis || view === "sorter";
@@ -462,8 +462,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         if (thumbs) for (const b of pane.children) thumbs.mount(b.querySelector(".th"), thumbs.peek(b.dataset.g), false);
         lazyThumbs();
       }
+      // Slides hidden from the show are dimmed, as PowerPoint draws them (`data-phidden` on the chrome lists their indexes).
+      const hid = (ch()?.querySelector("[data-phidden]")?.dataset.phidden || "").split(",");
       // Roving tabindex: the rail is one Tab stop (the current slide); the arrow keys move within it.
       [...pane.children].forEach((b, i) => {
+        const hidden = hid.includes(String(i));
+        b.toggleAttribute("data-hidden", hidden);
+        b.dataset.lb ||= b.getAttribute("aria-label");
+        b.setAttribute("aria-label", hidden ? `${b.dataset.lb} (hidden)` : b.dataset.lb);
         if (i === at) b.setAttribute("aria-current", "true");
         else b.removeAttribute("aria-current");
         b.setAttribute("aria-selected", String(i === at));
@@ -597,6 +603,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   }
 
   // ---- events ----
+  // The load diagnostics panel is a developer aid, not an Office command: a host reaches it with a `#diagnostics` link in its links strip.
+  root.addEventListener("click", (e) => {
+    if (!e.target.closest?.('.lnks a[href="#diagnostics"]')) return;
+    e.preventDefault();
+    void act("diagnostics-toggle").catch((x) => o.el._emitError && o.el._emitError(x));
+  });
   root.addEventListener("click", (e) => {
     const t = e.target.closest("button");
     if (!t || !root.contains(t) || t.disabled || t.hidden) return;
@@ -707,6 +719,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // A mode item whose Rust control carries aria-pressed is a radio: the active mode shows a check.
     const rdm = cmdReader(ch());
     const mode = (m) => {
+      // A value item (`chk`, Line Spacing) is checked when it is the value the engine reports for the selection (`data-p…` on the chrome).
+      if (m.chk) {
+        const s = ch() && ch().querySelector(`[data-${m.chk}]`);
+        const have = s ? s.dataset[m.chk] : "";
+        return String(have !== "" && Number(have) === Number(m.v));
+      }
       const c = m.c && rdm(m.c);
       return c && c.pr ? String(c.on) : null;
     };
@@ -742,7 +760,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const pop = g.querySelector(".rr");
     g.dataset.open = "1";
     g.querySelector(".rgc").setAttribute("aria-expanded", "true");
-    pop.style.cssText = `top:${r.bottom}px;left:${Math.max(4, Math.min(r.left, innerWidth - 4 - pop.offsetWidth))}px`;
+    // Where a fixed popup's top/left 0 lands depends on its containing block (the frame is a size container, and engines
+    // differ on that), so measure the origin and place the popup in viewport terms from there: under its chip, on screen.
+    pop.style.cssText = "top:0;left:0";
+    const at = pop.getBoundingClientRect();
+    const f = root.getBoundingClientRect();
+    const left = Math.max(f.left + 4, Math.min(r.left, Math.min(f.right, innerWidth) - 4 - at.width));
+    const top = r.bottom + at.height + 4 > innerHeight && r.top - at.height - 4 >= 0 ? r.top - at.height : r.bottom;
+    pop.style.cssText = `top:${top - at.top}px;left:${left - at.left}px`;
     const first = [...pop.querySelectorAll(".rb")].find((b) => !b.disabled && !b.hidden);
     first && first.focus();
   }
@@ -899,6 +924,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   // as an overlay under the tab row until Escape, an outside pointer press, or a ribbon command closes it.
   let ribbonCollapsed = full && getRibbonCollapsed();
   let ribbonPeek = false;
+  // Measure-and-step-down fit of the groups to the frame width (lazy/ribbon/fit.js); an open group popup closes on a refit.
+  const ribbonFit = full ? attachRibbonFit({ root, onRefit: () => group(null) }) : null;
   /** Shows the body unless it is collapsed (and not peeking); keeps the Collapse button and root in step. */
   function renderRibbon() {
     const p = $("#ox-p");
@@ -915,6 +942,7 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     col.setAttribute("aria-expanded", String(!p.hidden));
     col.setAttribute("aria-label", label);
     col.title = label;
+    ribbonFit && ribbonFit.fit();
   }
   function toggleRibbon() {
     ribbonCollapsed = !ribbonCollapsed;
@@ -1030,10 +1058,15 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
   root.addEventListener("focusin", (e) => e.target.classList?.contains("rb") && ((cur = e.target), rove()));
   // A font box's input has to take focus from a press (it is typed into); every other control keeps focus where it was.
   root.addEventListener("pointerdown", (e) => e.target.closest(".rb, .dm button, .pane button, .sheets button, .sn, .sa, [role=tab][data-t]") && e.target.localName !== "input" && e.preventDefault());
-  const rv = new MutationObserver(rove);
+  // A control showing or hiding changes the ribbon's width: measure again (a `disabled` flip does not).
+  const rv = new MutationObserver((recs) => {
+    rove();
+    ribbonFit && recs.some((r) => r.type === "childList" || r.attributeName === "hidden") && ribbonFit.fit();
+  });
   // The frame resize path: the document host grows into the freed space (flex body), and the element's own
   // observer re-fits it; here the overlay follows the tab row and the popups/rove state are refreshed.
-  typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow(), ribbonPeek && renderRibbon())).observe(root);
+  typeof ResizeObserver !== "undefined" && new ResizeObserver(() => (group(null), rove(), sheetOverflow(), ribbonPeek ? renderRibbon() : ribbonFit && ribbonFit.fit())).observe(root);
+  full && document.fonts && document.fonts.ready.then(() => ribbonFit.fit());
   $(".sheets")?.addEventListener("scroll", sheetOverflow, { passive: true });
   edit && full && o.format === "xlsx" && attachSheetTabs({ root, o, act, settled: () => sheetPick, chrome: ch, onChange: () => (track && track.touch(), sync()) });
   full && rv.observe($(".rbn-in"), { subtree: true, attributes: true, childList: true, attributeFilter: ["disabled", "hidden"] });
@@ -1136,10 +1169,16 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     const pl = $(".pl");
     if (pl) pl.dataset.sig = "";
     sync();
+    // A drag leaves focus on <body> (the lifted thumbnail was rebuilt under the pointer): hand it to the moved slide,
+    // so Ctrl+Z, Ctrl+Y and Ctrl+Up / Down work right after the drop.
+    if (pl && pl.children[to] && !pl.contains(root.getRootNode().activeElement)) pl.children[to].focus({ preventScroll: true });
   }
   // Slides the viewer's chrome lists now (null while it lists none).
   const slideCount = () => (ch() ? ch().querySelectorAll(".t button").length : 0) || null;
-  // Reopen the thumbnail renderer on the current bytes (after a delete, duplicate, undo or redo).
+  // The slides in the order the viewer lists them: each tab's slide part (`data-sk`), so a reorder that keeps the
+  // count and the "Slide N" labels still reads as a change.
+  const order = () => (ch() ? [...ch().querySelectorAll(".t button")].map((b) => b.dataset.sk ?? b.dataset.g).join("|") : "");
+  // Reopen the thumbnail renderer on the current bytes (after a delete, duplicate, move, undo or redo).
   async function refreshThumbs() {
     const d = o.el._d;
     if (!thumbs || !d || !edit) return;
@@ -1224,6 +1263,21 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
             e.preventDefault();
             e.stopPropagation();
             act("cmd", cmd).catch((err) => o.el._emitError(err));
+            return;
+          }
+        }
+        // Ctrl+Up / Ctrl+Down move the focused slide up or down, and Enter adds a new slide after it (as Ctrl+M does).
+        // The commands act on the current slide, so the focused one is made current first.
+        if (rb && edit && !e.altKey && !e.shiftKey && typeof e.key === "string") {
+          const mod = e.ctrlKey || e.metaKey;
+          const cmd = mod ? (e.key === "ArrowUp" ? "insert.move-slide-up" : e.key === "ArrowDown" ? "insert.move-slide-down" : null) : e.key === "Enter" ? "insert.slide" : null;
+          if (cmd) {
+            e.preventDefault();
+            e.stopPropagation();
+            (async () => {
+              if (rb.getAttribute("aria-current") !== "true") await act("sheet", rb.dataset.g);
+              await act("cmd", cmd);
+            })().catch((err) => o.el._emitError(err));
             return;
           }
         }
@@ -1410,12 +1464,13 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // The engine's chrome and the typed-cell path both mutate behind the element: re-check after an action.
     const shell = o.el.shellAction.bind(o.el);
     o.el.shellAction = async (op, arg) => {
-      const was = ch() ? ch().querySelectorAll(".t button").length : 0;
+      const was = order();
       const r = await shell(op, arg);
       if (op === "cmd" || op.startsWith("formula-")) track.touch();
-      // New, delete, duplicate, undo and redo change the slide list the thumbnails were rendered from;
-      // in Normal view only a changed count matters (text edits are not re-rendered until the sorter opens).
-      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || arg === "edit.undo" || arg === "edit.redo" || (ch() ? ch().querySelectorAll(".t button").length : 0) !== was)) await refreshThumbs();
+      // New, delete, duplicate, move, undo and redo change the slide list the thumbnails were rendered from;
+      // in Normal view only a changed slide order (which includes the count) matters, whatever command did it
+      // (text edits are not re-rendered until the sorter opens).
+      if (op === "cmd" && arg !== "file.save" && (view === "sorter" || arg === "edit.undo" || arg === "edit.redo" || order() !== was)) await refreshThumbs();
       // Undo, redo and slide edits change the notes the pane shows.
       if (op === "cmd" && notes && notes.open) notes.refresh();
       return r;

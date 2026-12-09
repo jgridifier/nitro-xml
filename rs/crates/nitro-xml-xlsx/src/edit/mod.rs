@@ -2,6 +2,7 @@
 //! Xlsx cell value, number-format, style, and structure edits on the shared command registry (#66, #67).
 //! Undo/redo uses the shared [`EditHistory`] (#64).
 
+pub mod autosize;
 mod border_lines;
 pub mod border_spec;
 pub mod borders;
@@ -21,6 +22,7 @@ mod format_lines;
 pub use format_lines::is_whole_line_range;
 pub mod host;
 pub mod merge;
+pub mod move_cells;
 pub mod painter;
 pub mod replace;
 pub mod sheet_refs;
@@ -45,6 +47,7 @@ pub use fill::{
 pub use filter::{autofilter_menu_json, register_filter_commands};
 pub use host::XlsxHost;
 pub use merge::register_merge_commands;
+pub use move_cells::register_move_cells_commands;
 pub use painter::register_painter_commands;
 pub use replace::register_replace_commands;
 pub use shift::register_shift_commands;
@@ -169,6 +172,7 @@ fn open_xlsx_edit(
     register_structure_commands(&mut registry);
     register_shift_commands(&mut registry);
     register_shift_cells_commands(&mut registry);
+    register_move_cells_commands(&mut registry);
     register_merge_commands(&mut registry);
     register_chart_commands(&mut registry);
     register_painter_commands(&mut registry);

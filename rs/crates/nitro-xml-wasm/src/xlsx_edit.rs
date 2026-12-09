@@ -621,6 +621,14 @@ impl XlsxState {
                 Some(cell) => sh.upsert_dump_cell(cell),
                 None => sh.remove_cell_at_coord(row, col),
             }
+            // The edit may have sized the column or the row automatically (an entry that no longer fit, Wrap Text).
+            match host_sh.row_info.get(&row) {
+                Some(info) => sh.row_info.insert(row, info.clone()),
+                None => sh.row_info.remove(&row),
+            };
+        }
+        if sh.columns != host_sh.columns {
+            sh.columns = host_sh.columns.clone();
         }
         // Recalculation can update dependents on any sheet, including spill cells.
         for (index, source) in host.sheets.iter().enumerate() {
@@ -689,7 +697,27 @@ impl XlsxState {
     pub fn dispatch_chrome(&mut self, id: &str) -> Result<ChromeEffect, String> {
         self.last_fill = None;
         let frozen = self.frozen_state();
+        // The bare Fill / Font Color command applies the last-used colour; a pick carries its colour in the id.
+        let last_used;
+        let id = match id {
+            "home.fill-color" => {
+                last_used = format!("{id}={}", self.last_fill_color);
+                last_used.as_str()
+            }
+            "home.font-color" => {
+                last_used = format!("{id}={}", self.last_font_color);
+                last_used.as_str()
+            }
+            _ => id,
+        };
         let effect = self.dispatch_chrome_inner(id)?;
+        if let Some((command, value)) = nitro_xml_xlsx::editor::color_pick::split_color_id(id) {
+            if command == nitro_xml_xlsx::editor::color_pick::FILL_COLOR {
+                self.last_fill_color = value.to_owned();
+            } else {
+                self.last_font_color = value.to_owned();
+            }
+        }
         self.rehome_scroll_if_split_moved(frozen);
         Ok(effect)
     }
@@ -771,9 +799,9 @@ impl XlsxState {
                 ChromeEffect::Unmapped
             });
         }
-        // Fill / font colour: apply last-used colour stored on XlsxState (face button).
-        if matches!(id, "home.fill-color" | "home.font-color") {
-            return self.apply_color_command(id, None);
+        // Ctrl+; and Ctrl+Shift+:.
+        if matches!(id, "edit.insert-date" | "edit.insert-time") {
+            return self.insert_now(id == "edit.insert-date");
         }
         // Insert/Delete Rows/Columns keep the selection on the same cells (the engine shifts it with the content).
         let keep_selection = id
@@ -870,55 +898,32 @@ impl XlsxState {
         Ok(effect)
     }
 
-    /// Apply a fill or font colour. `override_color` is from a palette pick; `None` = last-used.
-    pub fn apply_color_command(
-        &mut self,
-        id: &str,
-        override_color: Option<&str>,
-    ) -> Result<ChromeEffect, String> {
-        let target = self.selection_target();
-        let color = override_color.map(str::to_owned).unwrap_or_else(|| {
-            if id == "home.fill-color" {
-                self.last_fill_color.clone()
-            } else {
-                self.last_font_color.clone()
-            }
-        });
-        let patch = if id == "home.fill-color" {
-            if color == "none" {
-                serde_json::json!({ "fill": { "type": "pattern", "pattern": "none" } })
-            } else {
-                serde_json::json!({
-                    "fill": {
-                        "type": "pattern",
-                        "pattern": "solid",
-                        "fgColor": { "rgb": format!("FF{}", color) }
-                    }
-                })
-            }
-        } else if color == "auto" {
-            serde_json::json!({ "font": { "color": null } })
+    /// Ctrl+; (`date`) and Ctrl+Shift+: (the time): while a cell is edited the text goes in at the caret; otherwise
+    /// it is entered into the active cell as a typed value, so the cell takes a date or time number format (and
+    /// the column widens to show it), through the same validation and one undo step as typing.
+    fn insert_now(&mut self, date: bool) -> Result<ChromeEffect, String> {
+        let text = if date {
+            nitro_xml_xlsx::current_date_text()
         } else {
-            serde_json::json!({ "font": { "color": { "rgb": format!("FF{}", color) } } })
+            nitro_xml_xlsx::current_time_text()
         };
         let edit = self
             .edit
             .as_mut()
             .ok_or_else(|| "no edit session".to_string())?;
-        edit.apply_raw(
-            "applyStyle",
-            serde_json::json!({
-                "sheet": target.sheet,
-                "range": target.range,
-                "patch": patch,
-            }),
-        )
-        .map_err(|e| e.to_string())?;
-        match coords_for_style_range(&target.range) {
-            Some(coords) => self.sync_cells_from_edit(target.sheet, &coords),
-            None => self.sync_model_from_edit(),
+        if edit.insert_at_caret(&text) {
+            return Ok(ChromeEffect::Applied { structure: false });
         }
-        Ok(ChromeEffect::Applied { structure: false })
+        let target = self.selection_target();
+        let spec = serde_json::json!({
+            "command": "setCellInput",
+            "sheet": target.sheet,
+            "row": target.row,
+            "col": target.col,
+            "text": text,
+            "typed": true,
+        });
+        self.apply_raw_edit(&spec.to_string())
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<ChromeEffect, String> {
@@ -995,6 +1000,7 @@ impl XlsxState {
                     | "deleteColumns"
                     | "mergeCells"
                     | "unmerge"
+                    | "moveCells"
             )
         {
             self.sync_model_from_edit();
@@ -1073,6 +1079,26 @@ impl XlsxState {
             .unwrap_or(false);
         if !editing {
             return self.editor_key_idle(key, shift, ctrl, meta, alt, &target);
+        }
+        if !ctrl && !meta && !alt {
+            let edit = self
+                .edit
+                .as_mut()
+                .ok_or_else(|| "no edit session".to_string())?;
+            // F2 flips between Edit mode (arrows move the caret) and Enter / Point mode.
+            if key == "F2" {
+                edit.cell_mut().toggle_edit_mode();
+                return Ok(EditorKeyEffect::Handled);
+            }
+            // Point mode: an arrow where a reference is expected moves the pointed cell.
+            if let Some((d_row, d_col)) = arrow_delta(key) {
+                if edit.cell_mut().point_arrow(d_row, d_col, shift) {
+                    if let Some((row, col)) = edit.cell().pointed_cell() {
+                        self.scroll_to_cell(row, col);
+                    }
+                    return Ok(EditorKeyEffect::Handled);
+                }
+            }
         }
         let effect = {
             let edit = self
@@ -1459,14 +1485,14 @@ fn coords_for_style_range(range: &str) -> Option<Vec<(u32, u32)>> {
     Some(out)
 }
 
-enum Surface {
+pub(crate) enum Surface {
     Commit,
     Cancel,
     Edited,
     Ignored,
 }
 
-fn apply_surface_key(
+pub(crate) fn apply_surface_key(
     edit: &mut EditorSession,
     key: &str,
     shift: bool,
@@ -1525,6 +1551,16 @@ fn apply_surface_key(
             Surface::Edited
         }
     }
+}
+
+pub(crate) fn arrow_delta(key: &str) -> Option<(i32, i32)> {
+    Some(match key {
+        "ArrowUp" => (-1, 0),
+        "ArrowDown" => (1, 0),
+        "ArrowLeft" => (0, -1),
+        "ArrowRight" => (0, 1),
+        _ => return None,
+    })
 }
 
 fn nudge_for(key: &str, shift: bool) -> (i32, i32) {
@@ -2456,5 +2492,43 @@ mod tests {
         )
         .unwrap();
         assert!(plain["v"]["info"].is_null());
+    }
+
+    #[test]
+    fn catches_the_colour_menu_missing_its_theme_or_the_bare_button_forgetting_the_last_pick() {
+        // Catches: the workbook's ten theme colours never reaching the ribbon state (the menu would have no theme grid),
+        // the face button re-applying its built-in default instead of the colour last picked, and a bad pick that is
+        // applied or defaulted instead of refused.
+        use nitro_xml_xlsx::edit::XlsxHost;
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../fixtures/generated/xlsx/cells_1k.xlsx");
+        let mut h = Handle::new(std::fs::read(&path).expect("cells_1k"));
+        h.open_document("cells_1k.xlsx").expect("open");
+        h.load_editor_chrome();
+        h.set_read_only(false);
+        assert_eq!(h.editor.picker_theme.split(',').count(), 10);
+        assert!(h
+            .editor
+            .ribbon_state_html()
+            .contains(&format!("data-ptheme=\"{}\"", h.editor.picker_theme)));
+        h.shell_action("cmd", "home.fill-color=theme:4:0.39997558519241921")
+            .expect("pick");
+        h.xlsx.as_mut().unwrap().apply_selection_ref("C3").unwrap();
+        h.shell_action("cmd", "home.fill-color").expect("face");
+        let host: &XlsxHost = h.xlsx.as_ref().unwrap().edit.as_ref().unwrap().host();
+        let id = host.sheets[0]
+            .cells
+            .iter()
+            .find(|c| (c.row, c.col) == (2, 2))
+            .and_then(|c| c.style_id);
+        let fill = &nitro_xml_xlsx::styles::style_at(&host.workbook.styles, id).fill;
+        let nitro_xml_xlsx::model::Fill::Pattern { fg_color, .. } = fill else {
+            panic!("C3 should have a pattern fill, got {fill:?}");
+        };
+        let fg = fg_color.as_ref().expect("fg");
+        assert_eq!((fg.theme, fg.tint), (Some(4.0), Some(0.3999755851924192)));
+        let x = h.xlsx.as_mut().unwrap();
+        assert!(x.dispatch_chrome("home.font-color=nope").is_err());
+        assert!(x.dispatch_chrome("home.fill-color=theme:99").is_err());
     }
 }

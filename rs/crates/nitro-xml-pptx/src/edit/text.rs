@@ -20,6 +20,8 @@ use super::shapes::{
     BulletInfoSnap, TextSegmentSnap, TextStyleSnap,
 };
 
+/// The deepest list level a paragraph can have (`a:pPr/@lvl` is 0 to 8).
+pub const MAX_LEVEL: u8 = 8;
 const DEFAULT_BULLET_CHAR: &str = "•";
 const DEFAULT_AUTONUM_TYPE: &str = "arabicPeriod";
 
@@ -62,6 +64,10 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
         let align = p_pr.and_then(|pp| attr(pp, "algn")).and_then(ooxml_align);
         let indent_left_emu = paragraph_indent_emu(p_pr);
         let line_spacing_pct = paragraph_line_spacing(p_pr);
+        let level = p_pr
+            .and_then(|pp| attr(pp, "lvl"))
+            .and_then(|v| v.parse::<u8>().ok())
+            .filter(|n| *n <= MAX_LEVEL);
         let drawing_para = parsed.as_ref().and_then(|b| b.paragraphs.get(pi));
         let runs = drawing_para.map(|p| p.runs.as_slice()).unwrap_or(&[]);
         let xml_runs = paragraph_content_runs(p);
@@ -71,6 +77,7 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 align,
                 indent_left_emu,
                 line_spacing_pct,
+                level,
                 ..TextSegmentSnap::default()
             });
             continue;
@@ -107,6 +114,9 @@ pub fn parse_editor_text(tx: &Element) -> EditorText {
                 field: field.filter(|_| !run.text.is_empty()),
                 ..TextSegmentSnap::default()
             };
+            if ri == 0 {
+                seg.level = level;
+            }
             if ri == 0 && !line_break {
                 seg.bullet_info = bullet.clone();
                 seg.align = align.clone();
@@ -241,7 +251,7 @@ fn read_autofit(tx: &Element) -> (Option<bool>, Option<String>) {
     (None, None)
 }
 
-fn bullet_from_ppr(p_pr: Option<&Element>) -> Option<BulletInfoSnap> {
+pub(crate) fn bullet_from_ppr(p_pr: Option<&Element>) -> Option<BulletInfoSnap> {
     let p_pr = p_pr?;
     let parsed = parse_level_bullet_from_ppr(p_pr);
     if parsed.bullet_none {
@@ -405,6 +415,41 @@ fn paragraph_bullet_kind(paragraph: &[TextSegmentSnap]) -> &'static str {
     "none"
 }
 
+/// What each paragraph of `el` shows as its list marker: the paragraph's own bullet when it has one, else the marker
+/// the list style or master gives its current level (looked up now, so added, deleted and pasted paragraphs count), else
+/// none.
+pub fn paragraph_bullet_kinds(el: &EditableElement) -> Vec<&'static str> {
+    split_paragraphs(&el.text_segments)
+        .iter()
+        .map(|p| {
+            if p.segments.first().is_some_and(|s| s.bullet_info.is_some()) {
+                return paragraph_bullet_kind(&p.segments);
+            }
+            let level = p
+                .segments
+                .iter()
+                .find(|s| !s.is_list_marker)
+                .map_or(0, |s| usize::from(s.level.unwrap_or(0)));
+            match el.level_bullets.get(level).map(String::as_str) {
+                Some("bullet") => "bullet",
+                Some("numbered") => "numbered",
+                _ => "none",
+            }
+        })
+        .collect()
+}
+
+/// The kind the Bullets (`bullet`) or Numbering (`numbered`) button sets: the button is a toggle, so when every
+/// paragraph already shows that kind (its own or inherited) it turns the list off.
+pub fn toggled_bullet_kind(el: &EditableElement, pressed: &'static str) -> &'static str {
+    let kinds = paragraph_bullet_kinds(el);
+    if !kinds.is_empty() && kinds.iter().all(|k| *k == pressed) {
+        "none"
+    } else {
+        pressed
+    }
+}
+
 fn toggle_paragraph(
     paragraph: &[TextSegmentSnap],
     kind: &str,
@@ -462,6 +507,9 @@ fn toggle_paragraph(
         color: marker_style.color,
         align,
         bullet_info: Some(info),
+        // The paragraph's level is read off its first segment, which is now the marker.
+        level: body.level,
+        is_list_marker: true,
         ..TextSegmentSnap::default()
     };
     let mut out = vec![marker, body];
@@ -813,11 +861,74 @@ pub fn register_text_commands(registry: &mut CommandRegistry) {
         ),
     );
     registry.register(
+        Command::stub("setShapeParagraphLevel", "setShapeParagraphLevel").with_runner(
+            |host, args| {
+                let h = host_mut(host)?;
+                let slide = arg_u32(args, "slideIndex")?;
+                let delta = args
+                    .get("delta")
+                    .and_then(|v| v.as_i64())
+                    .filter(|d| *d == 1 || *d == -1)
+                    .ok_or_else(|| nitro_xml_opc::edit::EditError::Other {
+                        message: "setShapeParagraphLevel needs `delta` of 1 or -1".into(),
+                    })?;
+                h.adjust_level(
+                    slide,
+                    arg_id(args),
+                    arg_u32_opt(args, "elementIndex"),
+                    arg_u32_opt(args, "fromParagraph"),
+                    arg_u32_opt(args, "toParagraph"),
+                    delta as i32,
+                )
+                .map_err(map_err)?;
+                Ok(change(ChangeKind::Format, "setShapeParagraphLevel"))
+            },
+        ),
+    );
+    registry.register(
         Command::stub("setShapeLineSpacing", "setShapeLineSpacing").with_runner(|host, args| {
             let h = host_mut(host)?;
             let slide = arg_u32(args, "slideIndex")?;
-            h.cycle_line_spacing(slide, arg_id(args), arg_u32_opt(args, "elementIndex"))
-                .map_err(map_err)?;
+            // With `spacingPct` the value is set (on `paragraphIndex`, else every paragraph); without it the
+            // embedded toolbar's button cycles the first paragraph.
+            match args.get("spacingPct") {
+                None => h
+                    .cycle_line_spacing(slide, arg_id(args), arg_u32_opt(args, "elementIndex"))
+                    .map_err(map_err)?,
+                Some(v) => {
+                    let pct = v
+                        .as_i64()
+                        .and_then(|n| i32::try_from(n).ok())
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| {
+                            map_err(
+                                "setShapeLineSpacing spacingPct must be a positive whole number"
+                                    .to_owned(),
+                            )
+                        })?;
+                    let paragraph = match args.get("paragraphIndex") {
+                        None | Some(serde_json::Value::Null) => None,
+                        Some(p) => Some(
+                            p.as_u64()
+                                .and_then(|n| u32::try_from(n).ok())
+                                .ok_or_else(|| {
+                                    map_err(
+                                        "setShapeLineSpacing paragraphIndex must be a paragraph number"
+                                            .to_owned(),
+                                    )
+                                })?,
+                        ),
+                    };
+                    h.set_line_spacing(
+                        slide,
+                        arg_id(args),
+                        arg_u32_opt(args, "elementIndex"),
+                        pct,
+                        paragraph,
+                    )
+                    .map_err(map_err)?;
+                }
+            }
             Ok(change(ChangeKind::Format, "setShapeLineSpacing"))
         }),
     );
@@ -883,6 +994,87 @@ pub fn adjust_paragraph_indent(el: &mut EditableElement, delta: i64) -> Result<b
     Ok(true)
 }
 
+fn is_para_separator(seg: &TextSegmentSnap) -> bool {
+    seg.is_paragraph_break || (seg.text == "\n" && !seg.is_line_break)
+}
+
+/// Where each paragraph's segments start and end (`start..end`, the separator excluded), in paragraph order.
+fn paragraph_ranges(segs: &[TextSegmentSnap]) -> Vec<std::ops::Range<usize>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, seg) in segs.iter().enumerate() {
+        if is_para_separator(seg) {
+            out.push(start..i);
+            start = i + 1;
+        }
+    }
+    out.push(start..segs.len());
+    out
+}
+
+/// How many paragraphs the shape's text has.
+pub fn paragraph_count(el: &EditableElement) -> usize {
+    paragraph_ranges(&el.text_segments).len()
+}
+
+/// The list level of paragraph `para` (0 when it names none).
+pub fn paragraph_level(el: &EditableElement, para: usize) -> u8 {
+    paragraph_ranges(&el.text_segments)
+        .get(para)
+        .and_then(|r| el.text_segments[r.clone()].first())
+        .and_then(|s| s.level)
+        .unwrap_or(0)
+}
+
+/// The paragraphs `from..=to` (all of them when none is named) and the level each would take after `delta` steps
+/// (clamped to 0..=8), only for those whose level changes.
+pub fn plan_level_change(
+    el: &EditableElement,
+    from: Option<u32>,
+    to: Option<u32>,
+    delta: i32,
+) -> Result<Vec<(usize, u8)>, String> {
+    let count = paragraph_count(el);
+    let (from, to) = match (from, to) {
+        (Some(f), Some(t)) => (f as usize, t as usize),
+        (None, None) => (0, count - 1),
+        _ => return Err("fromParagraph and toParagraph go together".into()),
+    };
+    if from > to || to >= count {
+        return Err(format!(
+            "paragraphs {from}..={to} are outside the shape's {count} paragraph(s)"
+        ));
+    }
+    if !has_text_properties(el) {
+        return Err("element has no text".into());
+    }
+    Ok((from..=to)
+        .filter_map(|p| {
+            let cur = paragraph_level(el, p);
+            let next = (i32::from(cur) + delta).clamp(0, i32::from(MAX_LEVEL)) as u8;
+            (next != cur).then_some((p, next))
+        })
+        .collect())
+}
+
+/// Give paragraph `para` list level `level`. Its own indent no longer applies: the level's list style sets it.
+pub fn set_paragraph_level(el: &mut EditableElement, para: usize, level: u8) -> Result<(), String> {
+    let ranges = paragraph_ranges(&el.text_segments);
+    let range = ranges
+        .get(para)
+        .ok_or_else(|| format!("paragraph {para} does not exist"))?
+        .clone();
+    if range.is_empty() {
+        // An empty paragraph has no segment to carry the level yet.
+        el.text_segments
+            .insert(range.start, TextSegmentSnap::default());
+    }
+    let seg = &mut el.text_segments[range.start];
+    seg.level = Some(level);
+    seg.indent_left_emu = None;
+    Ok(())
+}
+
 pub fn current_indent_emu(el: &EditableElement) -> i64 {
     first_paragraph_segment(el)
         .ok()
@@ -905,7 +1097,113 @@ pub fn cycle_paragraph_spacing(el: &mut EditableElement) -> Result<(), String> {
     Ok(())
 }
 
+/// The segment that carries a paragraph's `a:pPr` values: its first one that is not a soft line break.
+fn paragraph_carrier(segments: &[TextSegmentSnap], para: &[usize]) -> Option<usize> {
+    para.iter().copied().find(|&i| !segments[i].is_line_break)
+}
+
+/// Each paragraph's `a:lnSpc/a:spcPct/@val` as the model holds it, one entry per paragraph.
+pub fn paragraph_line_spacings(segments: &[TextSegmentSnap]) -> Vec<Option<i32>> {
+    content_runs(segments)
+        .iter()
+        .map(|para| paragraph_carrier(segments, para).and_then(|i| segments[i].line_spacing_pct))
+        .collect()
+}
+
+/// The line spacing the text agrees on, as a multiple of single spacing: the caret's paragraph when `paragraph` is
+/// given, else every paragraph. `None` when a paragraph has no authored value (it inherits) or they differ.
+pub fn shared_line_spacing(el: &EditableElement, paragraph: Option<u32>) -> Option<f64> {
+    let all = paragraph_line_spacings(&el.text_segments);
+    let mine: Vec<Option<i32>> = match paragraph {
+        Some(p) => vec![*all.get(p as usize)?],
+        None => all,
+    };
+    let first = (*mine.first()?)?;
+    mine.iter()
+        .all(|v| *v == Some(first))
+        .then(|| f64::from(first) / f64::from(LINE_SINGLE_PCT))
+}
+
+/// Set `a:lnSpc/a:spcPct` (`pct`, 100000 = single) on one paragraph, or on every paragraph when `paragraph` is `None`.
+/// Refuses a paragraph the text does not have.
+pub fn set_paragraph_spacing(
+    el: &mut EditableElement,
+    pct: i32,
+    paragraph: Option<u32>,
+) -> Result<(), String> {
+    if !has_text_properties(el) {
+        return Err("element has no text".into());
+    }
+    if el.text_segments.is_empty() {
+        el.text_segments.push(TextSegmentSnap::default());
+    }
+    let count = content_runs(&el.text_segments).len();
+    if let Some(p) = paragraph {
+        if p as usize >= count {
+            return Err(format!(
+                "paragraph {p} out of range: the text has {count} paragraphs"
+            ));
+        }
+    }
+    // Back to front, so a carrier inserted for a paragraph without one leaves the earlier ones where they are.
+    for index in (0..count).rev() {
+        if paragraph.is_some_and(|p| p as usize != index) {
+            continue;
+        }
+        let paras = content_runs(&el.text_segments);
+        match paragraph_carrier(&el.text_segments, &paras[index]) {
+            Some(i) => el.text_segments[i].line_spacing_pct = Some(pct),
+            None => {
+                // A paragraph with no segment to hold the value (only soft line breaks, or none): add an empty one
+                // at its start, which is right after the previous paragraph's break.
+                let at = paras[index]
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| paragraph_start(&el.text_segments, index));
+                el.text_segments.insert(
+                    at,
+                    TextSegmentSnap {
+                        line_spacing_pct: Some(pct),
+                        ..TextSegmentSnap::default()
+                    },
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Index in `segments` where paragraph `index` starts: after the `index`-th paragraph break.
+fn paragraph_start(segments: &[TextSegmentSnap], index: usize) -> usize {
+    if index == 0 {
+        return 0;
+    }
+    segments
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| is_paragraph_separator(s))
+        .nth(index - 1)
+        .map_or(segments.len(), |(i, _)| i + 1)
+}
+
 impl PptxHost {
+    /// `setShapeLineSpacing` with a value: set it on the given paragraph, or on all of them.
+    pub fn set_line_spacing(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        pct: i32,
+        paragraph: Option<u32>,
+    ) -> Result<(), String> {
+        {
+            let slide = self.slide_mut(slide_index)?;
+            let idx = Self::resolve_index(slide, element_id, element_index)?;
+            set_paragraph_spacing(&mut slide.elements[idx], pct, paragraph)?;
+        }
+        self.touch(slide_index)
+    }
+
     pub fn set_run_style(
         &mut self,
         slide_index: u32,
@@ -954,6 +1252,33 @@ impl PptxHost {
             set_element_bullets(&mut slide.elements[idx], kind, start, end)?;
         }
         self.touch(slide_index)
+    }
+
+    /// Demote (`delta` 1) or promote (-1) the paragraphs `from..=to` of a shape (all of them when none is named).
+    /// Returns whether any paragraph's level changed; one that is already at 0 or 8 stays.
+    pub fn adjust_level(
+        &mut self,
+        slide_index: u32,
+        element_id: Option<&str>,
+        element_index: Option<u32>,
+        from: Option<u32>,
+        to: Option<u32>,
+        delta: i32,
+    ) -> Result<bool, String> {
+        let changed = {
+            let slide = self.slide_mut(slide_index)?;
+            let idx = Self::resolve_index(slide, element_id, element_index)?;
+            let el = &mut slide.elements[idx];
+            let plan = plan_level_change(el, from, to, delta)?;
+            for (para, level) in &plan {
+                set_paragraph_level(el, *para, *level)?;
+            }
+            !plan.is_empty()
+        };
+        if changed {
+            self.touch(slide_index)?;
+        }
+        Ok(changed)
     }
 
     pub fn adjust_indent(

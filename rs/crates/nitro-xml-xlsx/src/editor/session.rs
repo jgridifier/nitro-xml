@@ -12,14 +12,15 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::address::{format_address, format_range};
+use crate::edit::autosize;
 use crate::edit::painter::{self, FormatClip};
 use crate::edit::{
     fill_area, register_border_commands, register_cell_commands, register_cf_commands,
     register_chart_commands, register_dv_commands, register_fill_commands,
-    register_filter_commands, register_merge_commands, register_name_commands,
-    register_painter_commands, register_replace_commands, register_shift_cells_commands,
-    register_shift_commands, register_sort_commands, register_structure_commands,
-    register_table_commands, XlsxHost,
+    register_filter_commands, register_merge_commands, register_move_cells_commands,
+    register_name_commands, register_painter_commands, register_replace_commands,
+    register_shift_cells_commands, register_shift_commands, register_sort_commands,
+    register_structure_commands, register_table_commands, XlsxHost,
 };
 use crate::find::{find_cells, replace_text, FindSpec, LookIn};
 use crate::model::{CellAddress, CellRange};
@@ -109,6 +110,7 @@ impl EditorSession {
         register_structure_commands(&mut registry);
         register_shift_commands(&mut registry);
         register_shift_cells_commands(&mut registry);
+        register_move_cells_commands(&mut registry);
         register_merge_commands(&mut registry);
         register_replace_commands(&mut registry);
         register_chart_commands(&mut registry);
@@ -242,8 +244,22 @@ impl EditorSession {
         &mut self.cell
     }
 
+    /// Formula cells whose shown value is a leftover, for the grid's corner mark. The host's stale set
+    /// also says which formulas a save must flag for recalculation on open (#68); that set is kept
+    /// whether or not the engine has since calculated them. A formula the engine has calculated
+    /// (typed, edited, or reading an edited cell) shows its current value, so the mark is only for
+    /// values nothing has recalculated: calculation off or manual, or an edit still waiting on the
+    /// engine build (#1192).
     pub fn stale_cells(&self, sheet: u32) -> Vec<(u32, u32)> {
-        self.session.host.stale_cells(sheet)
+        let current = self
+            .calculator
+            .as_ref()
+            .is_some_and(|calc| calc.lock().expect("calculator lock").values_current());
+        if current {
+            Vec::new()
+        } else {
+            self.session.host.stale_cells(sheet)
+        }
     }
 
     pub fn input_text(&self, sheet: u32, row: u32, col: u32) -> String {
@@ -327,6 +343,9 @@ impl EditorSession {
     ) -> Result<ChromeEffect, EditError> {
         if self.cell.is_editing() && !matches!(id, "edit.undo" | "edit.redo" | "file.save") {
             self.commit_edit()?;
+        }
+        if self.begin_autosum_edit(id, target)? {
+            return Ok(ChromeEffect::Unmapped);
         }
         // Border colour only sets the pen for later presets; it edits nothing and takes no undo step.
         if BORDER_COLOR_COMMANDS.contains(&id) {
@@ -512,6 +531,7 @@ impl EditorSession {
                 | "deleteColumns"
                 | "mergeCells"
                 | "unmerge"
+                | "moveCells"
                 | "createTable"
                 | "convertTableToRange"
         );
@@ -541,12 +561,34 @@ impl EditorSession {
         if self.cell.is_editing() && seed.is_none() {
             return Ok(());
         }
+        let edit_mode = seed.is_none();
         let text = match seed {
             Some(s) => s,
             None => self.input_text(target.sheet, target.row, target.col),
         };
-        self.cell.begin(target.sheet, target.row, target.col, text);
+        self.cell
+            .begin(target.sheet, target.row, target.col, text, edit_mode);
         Ok(())
+    }
+
+    /// AutoSum on one cell: Excel does not write the total, it enters the formula for editing with the
+    /// proposed range pointed at, so Enter commits it and a click or arrow changes the range.
+    /// Returns false when the command is not an AutoSum or the selection is more than one cell.
+    fn begin_autosum_edit(
+        &mut self,
+        id: &str,
+        target: &SelectionTarget,
+    ) -> Result<bool, EditError> {
+        let Some(proposal) = super::autosum::edit_proposal(id, target, &self.session.host) else {
+            return Ok(false);
+        };
+        self.begin_edit(target, Some(String::new()))?;
+        let at = (target.sheet, target.row, target.col);
+        match proposal.pointed {
+            Some((span, range)) => self.cell.begin_pointing(at, proposal.text, span, range),
+            None => self.cell.begin_at(at, proposal.text, proposal.caret),
+        }
+        Ok(true)
     }
 
     pub fn cancel_edit(&mut self) {
@@ -588,21 +630,42 @@ impl EditorSession {
     }
 
     pub fn commit_edit(&mut self) -> Result<bool, EditError> {
-        let Some((sheet, row, col, text)) = self.cell.take_commit() else {
+        let Some((sheet, row, col, mut text)) = self.cell.take_commit() else {
             return Ok(false);
         };
-        self.apply_op(
+        // Excel closes the parentheses a formula left open when Enter is pressed.
+        if let Some(closed) = super::formula_refs::complete_parens(&text) {
+            text = closed;
+        }
+        self.apply_op_wrapping(
             "setCellInput",
             serde_json::json!({
                 "sheet": sheet,
                 "row": row,
                 "col": col,
                 "text": text,
+                "typed": true,
             }),
             "setCellInput",
             false,
+            true,
         )?;
         Ok(true)
+    }
+
+    /// Ctrl+; and Ctrl+Shift+: while a cell is edited: `text` goes in at the caret, replacing the selection.
+    /// Returns `false` when no cell is being edited (the caller then enters the value into the active cell).
+    pub fn insert_at_caret(&mut self, text: &str) -> bool {
+        if !self.cell.is_editing() {
+            return false;
+        }
+        let (anchor, focus) = (self.cell.anchor(), self.cell.focus());
+        let (start, end) = (anchor.min(focus), anchor.max(focus));
+        let mut buffer = self.cell.text().to_owned();
+        buffer.replace_range(start..end, text);
+        let caret = start + text.len();
+        self.cell.set_buffer(buffer, caret, caret);
+        true
     }
 
     /// `fx`: start a formula, or prefix `=` onto the buffer already being edited.
@@ -640,11 +703,24 @@ impl EditorSession {
         label: &str,
         structure: bool,
     ) -> Result<(), EditError> {
+        self.apply_op_wrapping(id, args, label, structure, false)
+    }
+
+    /// [`Self::apply_op`]. `wrap_newlines` turns Wrap Text on for the written cell when its text holds a line
+    /// break, as Excel does for Alt+Enter, inside the same undo step.
+    fn apply_op_wrapping(
+        &mut self,
+        id: &str,
+        args: Value,
+        label: &str,
+        structure: bool,
+        wrap_newlines: bool,
+    ) -> Result<(), EditError> {
         if let Some(sheet) = args.get("sheet").and_then(Value::as_u64) {
             self.refuse_chart_sheet(sheet as u32)?;
         }
         // `replaceCells` names the cells to snapshot: refuse a malformed list before anything is scoped or run.
-        let (kind, scopes) = if id == "replaceCells" {
+        let (kind, mut scopes) = if id == "replaceCells" {
             (
                 ChangeKind::Cells,
                 replace_scopes(&crate::edit::replace::cells_from_args(&args)?),
@@ -670,6 +746,27 @@ impl EditorSession {
         } else {
             op_meta(id, &args, structure)
         };
+        // Excel sizes columns and rows after a typed value or a format change; the sizes join the edit's snapshot.
+        let sizing = autosize::plan(id, &args)?;
+        let wrap_cell = if wrap_newlines {
+            wrap_target(id, &args)?
+        } else {
+            None
+        };
+        if let Some(plan) = &sizing {
+            let whole_sheet = scopes
+                .iter()
+                .any(|s| matches!(s, EditScope::Sheet { .. } | EditScope::Workbook));
+            if !whole_sheet {
+                match plan.scope_parts() {
+                    Some(parts) => scopes.push(EditScope::Parts {
+                        sheet: plan.sheet,
+                        parts,
+                    }),
+                    None => scopes = vec![EditScope::Sheet { sheet: plan.sheet }],
+                }
+            }
+        }
         // No engine at open: allocate only when a command first needs calculation.
         let existed = self.calculator.is_some();
         let calc = self.calculator.get_or_insert_with(|| {
@@ -708,7 +805,19 @@ impl EditorSession {
         };
         let registry = &self.registry;
         let ran = self.session.run(label, kind, scopes, |host| {
-            registry.run(id, host.as_any(), &args).map(|_| ())
+            registry.run(id, host.as_any(), &args)?;
+            if let Some((sheet, row, col)) = wrap_cell {
+                let wrap = serde_json::json!({
+                    "sheet": sheet,
+                    "range": format_address(&CellAddress { row, col }),
+                    "patch": { "alignment": { "wrapText": true } },
+                });
+                registry.run("applyStyle", host.as_any(), &wrap)?;
+            }
+            if let Some(plan) = &sizing {
+                autosize::apply(host, plan)?;
+            }
+            Ok(())
         });
         if defer {
             self.session.host.set_defer_stale(false);
@@ -748,6 +857,31 @@ impl EditorSession {
         self.session.host.refresh_charts();
         Ok(())
     }
+}
+
+/// The cell `setCellInput` writes when its text holds a line break (Excel turns Wrap Text on for it).
+fn wrap_target(id: &str, args: &Value) -> Result<Option<(u32, u32, u32)>, EditError> {
+    if id != "setCellInput" {
+        return Ok(None);
+    }
+    let num = |key: &str| -> Result<u32, EditError> {
+        args.get(key)
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| EditError::Other {
+                message: format!("missing or invalid `{key}`"),
+            })
+    };
+    let text = args
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| EditError::Other {
+            message: "setCellInput missing text".into(),
+        })?;
+    if !text.contains('\n') {
+        return Ok(None);
+    }
+    Ok(Some((num("sheet")?, num("row")?, num("col")?)))
 }
 
 /// Selection's range as the cells it covers (a single cell when the selection names none).
@@ -1174,7 +1308,15 @@ mod tests {
             .begin_edit(&target, Some("99".into()))
             .expect("begin");
         assert!(session.commit_edit().expect("commit"));
-        let stale = session.stale_cells(0);
+        // Catches: the grid flagging a formula the engine just calculated (#1192): a typed or dependent
+        // formula shows its current value, so the grid marks nothing, while the host keeps the set
+        // that tells a save to flag the workbook for recalculation on open.
+        assert!(
+            session.stale_cells(0).is_empty(),
+            "calculated formulas must not be flagged: {:?}",
+            session.stale_cells(0)
+        );
+        let stale = session.host().stale_cells(0);
         assert!(
             stale.contains(&(0, 2)),
             "C1 should be stale after editing A1, got {stale:?}"
@@ -1605,15 +1747,29 @@ mod tests {
         for (i, v) in ["1", "2", "", "3", "4", "5"].iter().enumerate() {
             set(&mut session, 11 + i as u32, 23, v);
         }
+        // On one cell AutoSum opens the formula for editing (Enter commits), nothing is written yet.
         let t = SelectionTarget::cell(0, 17, 23);
         session.dispatch_chrome("home.autosum", &t).unwrap();
+        assert_eq!(session.cell().text(), "=SUM(X15:X17)");
+        assert_eq!(session.input_text(0, 17, 23), "");
+        assert!(session.commit_edit().unwrap());
         assert_eq!(session.input_text(0, 17, 23), "=SUM(X15:X17)");
         // Left fallback: nothing above Y1 (row 0), numbers to its left.
         set(&mut session, 40, 24, "7");
         set(&mut session, 40, 25, "9");
         let t = SelectionTarget::cell(0, 40, 26);
         session.dispatch_chrome("home.autosum-max", &t).unwrap();
+        assert_eq!(session.cell().text(), "=MAX(Y41:Z41)");
+        assert!(session.commit_edit().unwrap());
         assert_eq!(session.input_text(0, 40, 26), "=MAX(Y41:Z41)");
+        // Nothing to add up: the empty call opens with the caret inside it.
+        let t = SelectionTarget::cell(0, 60, 30);
+        session.dispatch_chrome("home.autosum", &t).unwrap();
+        assert_eq!(
+            (session.cell().text(), session.cell().focus()),
+            ("=SUM()", 5)
+        );
+        session.cancel_edit();
         // Block: totals in the row below for every column, one undo step.
         let mut block = SelectionTarget::cell(0, 11, 23);
         block.range = "X12:Y17".into();
@@ -1625,6 +1781,25 @@ mod tests {
         session.dispatch_chrome("edit.undo", &block).unwrap();
         assert_eq!(session.input_text(0, 17, 24), "");
         assert_eq!(session.input_text(0, 17, 23), "=SUM(X15:X17)");
+    }
+
+    #[test]
+    fn enter_closes_the_parentheses_a_formula_left_open() {
+        // Catches: `=SUM(X15:X17` committing as typed (#NAME?) instead of Excel's `=SUM(X15:X17)`, or
+        // a plain-text cell that merely contains "(" being given a ")".
+        let bytes = cells_1k();
+        let mut session = EditorSession::open(&bytes).expect("open");
+        let t = SelectionTarget::cell(0, 17, 23);
+        session
+            .begin_edit(&t, Some("=SUM(X15:X17".to_owned()))
+            .unwrap();
+        assert!(session.commit_edit().unwrap());
+        assert_eq!(session.input_text(0, 17, 23), "=SUM(X15:X17)");
+        session
+            .begin_edit(&t, Some("note (draft".to_owned()))
+            .unwrap();
+        assert!(session.commit_edit().unwrap());
+        assert_eq!(session.input_text(0, 17, 23), "note (draft");
     }
 
     #[test]

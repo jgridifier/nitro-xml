@@ -527,6 +527,26 @@ pub fn map_chrome_command(id: &str, target: &SelectionTarget, host: &XlsxHost) -
         );
     }
 
+    if let Some((command, value)) = super::color_pick::split_color_id(id) {
+        return match super::color_pick::color_choice_patch(command, value) {
+            Ok(patch) => op(
+                "applyStyle",
+                json!({
+                    "sheet": target.sheet,
+                    "range": style_range(target),
+                    "patch": patch,
+                }),
+                false,
+                if command == super::color_pick::FILL_COLOR {
+                    "Fill Color"
+                } else {
+                    "Font Color"
+                },
+            ),
+            Err(message) => MappedCommand::Refused(EditError::Other { message }),
+        };
+    }
+
     match id {
         _ if id.starts_with(FORMAT_APPLY_PREFIX) => {
             let mut spec: Value = match serde_json::from_str(&id[FORMAT_APPLY_PREFIX.len()..]) {

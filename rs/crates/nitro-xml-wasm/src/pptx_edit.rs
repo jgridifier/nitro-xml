@@ -132,6 +132,25 @@ fn layout_args(id: &str) -> Option<(&'static str, Value)> {
     Some((base, serde_json::json!({ "layout": layout })))
 }
 
+/// `home.line-spacing=<v>`: the Line Spacing menu's pick, `v` lines (1.5 is one and a half). A value that is no number
+/// goes to the engine as the text it is, which refuses it.
+fn line_spacing_args(id: &str) -> Option<(&'static str, Value)> {
+    let value = id.strip_prefix("home.line-spacing=")?;
+    let spacing = match value
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .and_then(serde_json::Number::from_f64)
+    {
+        Some(n) => Value::Number(n),
+        None => Value::from(value),
+    };
+    Some((
+        "home.line-spacing",
+        serde_json::json!({ "spacing": spacing }),
+    ))
+}
+
 impl PptxState {
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
@@ -313,6 +332,12 @@ impl PptxState {
             Some(base) => (base, true),
             None => (id, false),
         };
+        // `home.indent@at:<from>:<to>`: the text being edited has its caret or selection at those code-point
+        // offsets of the shape's flat text, so only the paragraphs they touch change level.
+        let (id, at) = match id.split_once("@at:") {
+            Some((base, at)) => (base, Some(at)),
+            None => (id, None),
+        };
         // The font boxes carry their choice in the id: `home.font-name=<typeface>`, `home.font-size=<points>`.
         // Anything unparseable still goes to the engine as the argument, so it is refused there, not guessed at.
         let font_args = if let Some(face) = id.strip_prefix("home.font-name=") {
@@ -333,7 +358,9 @@ impl PptxState {
         // So do the layout galleries: `insert.slide=<index or name>` adds a slide with that layout, `home.layout=<...>`
         // applies it to the current slide. Empty or unknown values go to the engine, which refuses them.
         let font_args = font_args.or_else(|| layout_args(id));
-        let (id, font_args) = match font_args {
+        // And Line Spacing: `home.line-spacing=1.15`.
+        let font_args = font_args.or_else(|| line_spacing_args(id));
+        let (id, mut font_args) = match font_args {
             Some((base, args)) => (base, args),
             None => (id, Value::Null),
         };
@@ -344,6 +371,17 @@ impl PptxState {
             return self.paste_format();
         }
         self.ensure_shape_if_needed(id);
+        // While text is edited the spacing goes to the paragraph with the caret, as PowerPoint applies it to the
+        // paragraphs of the selection; with a shape selected it goes to all of them.
+        if id == "home.line-spacing" && font_args.get("spacing").is_some() {
+            if let Some(paragraph) = self.caret_paragraph() {
+                font_args["paragraph"] = Value::from(paragraph);
+            }
+        }
+        let font_args = match at {
+            Some(at) => self.paragraph_range_args(id, at)?,
+            None => font_args,
+        };
         if id == "file.save" {
             return Ok(OfficeEffect::Save);
         }
@@ -359,6 +397,40 @@ impl PptxState {
         self.pull_editor_selection();
         self.note_fresh_box(id);
         Ok(OfficeEffect::Applied)
+    }
+
+    /// The paragraph range for `home.indent@at:<from>:<to>` (offsets into the selected shape's flat text, paragraphs
+    /// joined by `\n`). A malformed or out-of-range pair is refused.
+    fn paragraph_range_args(&self, id: &str, at: &str) -> Result<Value, String> {
+        if !matches!(id, "home.indent" | "home.outdent") {
+            return Err(format!("{id} does not take a text range"));
+        }
+        let bad = || format!("{id}@at:{at}: expected `<from>:<to>` offsets into the shape's text");
+        let (from, to) = at.split_once(':').ok_or_else(bad)?;
+        let from: usize = from.parse().map_err(|_| bad())?;
+        let to: usize = to.parse().map_err(|_| bad())?;
+        let edit = self.edit.as_ref().ok_or("no edit session")?;
+        let element_id = edit
+            .selection
+            .primary_id()
+            .ok_or_else(|| format!("{id} needs a selected shape"))?;
+        let el = edit
+            .session
+            .host
+            .slide(edit.selection.slide_index)?
+            .elements
+            .iter()
+            .find(|e| e.id == element_id)
+            .ok_or_else(|| format!("{id}: shape {element_id} is not on the slide"))?;
+        let flat: Vec<char> = shape_plain(el).chars().collect();
+        if from > to || to > flat.len() {
+            return Err(format!(
+                "{id}@at:{at}: the shape's text has {} code points",
+                flat.len()
+            ));
+        }
+        let para = |offset: usize| flat[..offset].iter().filter(|c| **c == '\n').count();
+        Ok(serde_json::json!({ "fromParagraph": para(from), "toParagraph": para(to) }))
     }
 
     /// Format Painter: remember the selected shape's formatting (`text_mode`: its first run only).
@@ -456,6 +528,26 @@ impl PptxState {
             }
             _ => Err(format!("unknown clipboard command {id}")),
         }
+    }
+
+    /// The paragraph the text caret is in, while the selected shape's text is being edited: the count of paragraph
+    /// breaks before the caret in the shape's flat text. `None` when no text is being edited in the selected shape.
+    fn caret_paragraph(&self) -> Option<u32> {
+        if !self.text_edit {
+            return None;
+        }
+        let caret = self.text_caret.as_ref()?;
+        let edit = self.edit.as_ref()?;
+        if edit.selection.primary_id() != Some(caret.shape_id.as_str()) {
+            return None;
+        }
+        let text = self.shape_text_on_slide(edit.selection.slide_index, &caret.shape_id)?;
+        let breaks = text
+            .chars()
+            .take(caret.offset)
+            .filter(|c| *c == '\n')
+            .count();
+        u32::try_from(breaks).ok()
     }
 
     /// Remember a text box that Insert > Text Box just placed (it is the selection).
@@ -597,6 +689,38 @@ impl PptxState {
         });
         self.apply_raw_edit(&spec.to_string())?;
         Ok(())
+    }
+
+    /// The `patchShapeGeometry` specs of one gesture (a drag or an arrow press over several selected
+    /// shapes) as ONE undo step. A single spec is just [`Self::apply_raw_edit`].
+    pub fn apply_geometry_batch(&mut self, specs: &[String]) -> Result<OfficeEffect, String> {
+        if let [only] = specs {
+            return self.apply_raw_edit(only);
+        }
+        self.typing = None;
+        let mut parsed = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let (command, args) = crate::edit_spec::parse_edit_spec(spec)?;
+            if command != "patchShapeGeometry" {
+                return Err(format!(
+                    "apply_geometry_batch: expected patchShapeGeometry, got {command}"
+                ));
+            }
+            parsed.push((command, args));
+        }
+        if parsed.is_empty() {
+            return Err("apply_geometry_batch: no edits".to_string());
+        }
+        self.ensure_shape_if_needed("patchShapeGeometry");
+        let edit = self
+            .edit
+            .as_mut()
+            .ok_or_else(|| "no edit session".to_string())?;
+        edit.dispatch_batch("patchShapeGeometry", &parsed)
+            .map_err(|e| e.to_string())?;
+        self.notes_run = None;
+        self.pull_editor_selection();
+        Ok(OfficeEffect::Applied)
     }
 
     pub fn apply_raw_edit(&mut self, spec: &str) -> Result<OfficeEffect, String> {
@@ -776,7 +900,11 @@ impl PptxState {
         }
         let selected = self.selected_ids.clone();
         let text_caret = self.text_caret.take();
+        // The same view, rebuilt: a text edit in progress goes on (as in the full refresh below), so the caret's
+        // paragraph still drives the Line Spacing check.
+        let text_edit = self.text_edit;
         self.reset_transient_view_state();
+        self.text_edit = text_edit && text_caret.is_some();
         self.settle_after_refresh(self.active, selected, text_caret, texts_before);
         Ok(true)
     }
@@ -1017,9 +1145,7 @@ impl PptxState {
                     let Some(specs) = self.nudge_by(key, ctrl, i) else {
                         return Ok(false);
                     };
-                    for spec in &specs {
-                        self.apply_raw_edit(spec)?;
-                    }
+                    self.apply_geometry_batch(&specs)?;
                 }
                 return Ok(true);
             }
@@ -1036,9 +1162,7 @@ impl PptxState {
                 }
                 return Ok(true);
             };
-            for spec in &specs {
-                self.apply_raw_edit(spec)?;
-            }
+            self.apply_geometry_batch(&specs)?;
             return Ok(true);
         }
         // Enter inserts a paragraph break (`\n` in the flat shape text, #527): the caret
@@ -1050,7 +1174,7 @@ impl PptxState {
         // after the last of them.
         let run = key
             .strip_prefix("text:")
-            .filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control()));
+            .filter(|t| !t.is_empty() && t.chars().all(|c| !c.is_control() || c == '\t'));
         if ctrl || meta || alt || (!is_text_key(key) && !is_enter && run.is_none()) {
             return Ok(false);
         }
@@ -1066,14 +1190,19 @@ impl PptxState {
                 .primary_id()
                 .ok_or_else(|| "no shape to type into".to_string())?
                 .to_owned();
-            let text = edit
+            let target = edit
                 .session
                 .host
                 .slide(slide)
                 .ok()
-                .and_then(|s| s.elements.iter().find(|e| e.id == id))
-                .map(shape_plain)
-                .unwrap_or_default();
+                .and_then(|s| s.elements.iter().find(|e| e.id == id));
+            // A table, picture, chart or group has no text body: typing is not an edit there, so the
+            // key goes unhandled and the selection stays (no `text_body_missing` rollback). Cell editing
+            // is TODO(#1211).
+            if target.is_some_and(|e| !e.text_body) {
+                return Ok(false);
+            }
+            let text = target.map(shape_plain).unwrap_or_default();
             (slide, id, text)
         };
         // Use text_caret position for this shape; fall back to end of text (#561 insertion fix).
@@ -1281,8 +1410,14 @@ impl PptxState {
             .iter()
             .map(|id| (*id, pressed.contains(id)))
             .collect();
+        // The list buttons read as pressed when every selected paragraph shows that kind of marker, inherited or not.
+        for id in ["home.bullets", "home.numbering"] {
+            toggles.push((id, pressed.contains(&id)));
+        }
         toggles.push(("arrange.align-to-slide", to_slide));
         toggles.push(("arrange.align-to-selection", !to_slide));
+        let hidden = nitro_xml_pptx::editor::hidden_slide_indexes(&edit.session);
+        toggles.push(("home.hide-slide", hidden.contains(&self.active)));
         let strip = command_ribbon_pressed(
             "Presentation",
             &[
@@ -1592,11 +1727,6 @@ impl PptxState {
                     enabled: true,
                 },
                 RibbonItem {
-                    id: "table.cell-text",
-                    label: "Cell Text",
-                    enabled: true,
-                },
-                RibbonItem {
                     id: "table.delete",
                     label: "Delete Table",
                     enabled: true,
@@ -1626,6 +1756,11 @@ impl PptxState {
                     label: "Delete Slide",
                     enabled: true,
                 },
+                RibbonItem {
+                    id: "home.hide-slide",
+                    label: "Hide Slide",
+                    enabled: true,
+                },
             ],
             &toggles,
         );
@@ -1634,6 +1769,19 @@ impl PptxState {
         let ids: Vec<&str> = self.selected_ids.iter().map(String::as_str).collect();
         let (face, pt) =
             nitro_xml_pptx::editor::shape_font_state(&edit.session, self.active as u32, &ids);
+        // The Line Spacing menu's check: the caret's paragraph while text is edited, else the whole shape.
+        let spacing = nitro_xml_pptx::editor::shape_line_spacing_state(
+            &edit.session,
+            self.active as u32,
+            &ids,
+            self.caret_paragraph(),
+        );
+        // The slides hidden from the show (`data-phidden`, comma separated indexes) dim in the rail.
+        let hidden_list = hidden
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         // The deck's theme colours for the colour grid, as ten `RRGGBB` values (Background 1 .. Accent 6).
         let theme = self
             .pres
@@ -1646,9 +1794,11 @@ impl PptxState {
         let layouts = serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
         let current = host.layout_index_of(self.active as u32);
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-pspacing=\"{}\" data-phidden=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\"></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
+            spacing.map(|s| s.to_string()).unwrap_or_default(),
+            hidden_list,
             esc(&theme),
             current.map(|i| i.to_string()).unwrap_or_default(),
             esc(current.map(|i| names[i]).unwrap_or("")),

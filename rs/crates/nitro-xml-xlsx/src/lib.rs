@@ -59,6 +59,7 @@ pub mod write;
 pub mod xml_util;
 
 pub use address::{format_address, format_range, parse_address, parse_range};
+pub use clock::{current_date_text, current_time_text};
 pub use display_text::{display_text, Cell};
 pub use engine_api::{
     cell_range_json, cell_text_tsv, cell_text_tsv_in, cell_values_json, clipped_dims,

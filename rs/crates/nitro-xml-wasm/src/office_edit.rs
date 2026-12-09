@@ -141,6 +141,17 @@ mod tests {
         h
     }
 
+    /// Insert > Picture of a 1x1 PNG on the active slide, the way the loader sends a picked file.
+    fn insert_pptx_picture(h: &mut Handle) {
+        let data = nitro_xml_pptx::edit::picture::encode_base64(
+            nitro_xml_pptx::edit::picture::INSERTED_PNG,
+        );
+        h.apply_edit(&format!(
+            r#"{{"command":"insert.picture","data":"{data}"}}"#
+        ))
+        .expect("picture");
+    }
+
     #[test]
     fn catches_pptx_edit_missing_from_saved_bytes_after_reopen() {
         // Catches: pptx applyEdit/save still rejected, or a save that drops the new shape text.
@@ -445,7 +456,7 @@ mod tests {
         h.shell_action("cmd", "edit.undo").expect("undo paste");
         assert_eq!(h.save_document().expect("paste undone"), PPTX);
 
-        h.shell_action("cmd", "insert.picture").expect("picture");
+        insert_pptx_picture(&mut h);
         let with_picture = h.save_document().expect("save picture");
         h.shell_action("cmd", "home.copy").expect("copy picture");
         assert_eq!(h.save_document().expect("copy picture"), with_picture);
@@ -885,6 +896,60 @@ mod tests {
             );
         }
         assert_eq!(pptx.save_document().expect("unchanged"), saved);
+    }
+
+    #[test]
+    fn catches_thumbnail_menu_picks_landing_on_the_wrong_slide_or_missing_from_the_strip() {
+        // Catches: the thumbnail menu's Layout (right-click a slide that is not the current one: `sheet`, then
+        // `home.layout=<i>`) changing the slide that was current, Hide Slide not marking its slide in the strip
+        // (`data-phidden`, the toggle's `aria-pressed`) the rail's dimming and the menu read, and a Line Spacing pick
+        // not coming back as the checked value (`data-pspacing`).
+        const DECK: &[u8] = include_bytes!("../../../../fixtures/agent-generated/python-pptx.pptx");
+        let mut pptx = open_editable(DECK, "python-pptx.pptx");
+        let strip = |p: &Handle| p.pptx.as_ref().unwrap().ribbon_html();
+        assert!(
+            strip(&pptx).contains("data-phidden=\"\""),
+            "{}",
+            strip(&pptx)
+        );
+        pptx.shell_action("sheet", "1")
+            .expect("right-clicked slide");
+        pptx.shell_action("cmd", "home.layout=5").expect("layout");
+        pptx.shell_action("cmd", "home.hide-slide").expect("hide");
+        let now = strip(&pptx);
+        assert!(now.contains("data-phidden=\"1\""), "{now}");
+        assert!(
+            now.contains(
+                "data-g=\"home.hide-slide\" aria-label=\"Hide Slide\" aria-pressed=\"true\""
+            ),
+            "{now}"
+        );
+        let saved = pptx.save_document().expect("save");
+        let mut pkg = nitro_xml::opc::opc::Package::open(&saved).expect("reopen");
+        let rels = |pkg: &mut nitro_xml::opc::opc::Package, n: u32| {
+            pkg.text(&format!("ppt/slides/_rels/slide{n}.xml.rels"))
+                .unwrap()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(rels(&mut pkg, 2).contains("slideLayout6.xml"));
+        assert!(
+            !rels(&mut pkg, 1).contains("slideLayout6.xml"),
+            "slide 1 keeps its layout"
+        );
+        pptx.shell_action("sheet", "0").expect("first slide");
+        pptx.shell_action("cmd", "home.line-spacing=1.15")
+            .expect("spacing");
+        let now = strip(&pptx);
+        assert!(now.contains("data-pspacing=\"1.15\""), "{now}");
+        assert!(
+            pptx.pptx
+                .as_mut()
+                .unwrap()
+                .dispatch_chrome("home.line-spacing=wide")
+                .is_err(),
+            "a spacing that is no number is refused"
+        );
     }
 
     #[test]
@@ -3144,7 +3209,7 @@ mod tests {
             .flat_map(|s| s.elements.iter())
             .filter(|el| el.type_ == "picture")
             .count();
-        h.shell_action("cmd", "insert.picture").expect("picture");
+        insert_pptx_picture(&mut h);
         let saved = h.save_document().expect("save");
         assert_ne!(saved, PPTX);
         let again = nitro_xml_pptx::editor::PptxEditor::open(&saved).expect("reopen");
@@ -3159,6 +3224,51 @@ mod tests {
         assert_eq!(after, before + 1, "reopen dropped the picture");
         h.shell_action("cmd", "edit.undo").expect("undo");
         assert_eq!(h.save_document().expect("undone"), PPTX);
+    }
+
+    #[test]
+    fn catches_pptx_picture_refusals_changing_the_deck_or_the_undo_stack() {
+        // Catches: a non-image, a truncated image or a missing `data` being dropped silently or half-applied, leaving a broken
+        // picture in the deck or an extra undo step.
+        let mut h = open_editable(PPTX, "slides.pptx");
+        let png = nitro_xml_pptx::edit::picture::INSERTED_PNG;
+        let b64 = nitro_xml_pptx::edit::picture::encode_base64;
+        for (spec, code) in [
+            (
+                format!(
+                    r#"{{"command":"insert.picture","data":"{}"}}"#,
+                    b64(b"just some text")
+                ),
+                "picture_unsupported",
+            ),
+            (
+                format!(
+                    r#"{{"command":"insert.picture","data":"{}"}}"#,
+                    b64(&png[..20])
+                ),
+                "picture_corrupt",
+            ),
+            (
+                r#"{"command":"insert.picture"}"#.to_owned(),
+                "picture_data_missing",
+            ),
+            (
+                format!(
+                    r#"{{"command":"insert.picture","data":"{}","x":5}}"#,
+                    b64(png)
+                ),
+                "picture_position_invalid",
+            ),
+        ] {
+            let err = h
+                .pptx
+                .as_mut()
+                .unwrap()
+                .apply_raw_edit(&spec)
+                .expect_err("must refuse");
+            assert!(err.starts_with(code), "{code}: {err}");
+            assert_eq!(h.save_document().expect("save"), PPTX, "{code} edited");
+        }
     }
 
     #[test]

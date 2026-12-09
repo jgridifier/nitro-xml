@@ -208,6 +208,8 @@ input.rb.fbi:disabled{opacity:.42;cursor:default}
 .pane button[aria-current=true]{background:color-mix(in srgb,var(--acc) 12%,transparent)}
 .pane button[aria-current=true] .th{outline:2px solid var(--acc);outline-offset:2px}
 .pane button[aria-current=true] .n{color:var(--acc);font-weight:600}
+.pane button[data-hidden] .th{opacity:.4}
+.pane button[data-hidden] .n{text-decoration:line-through}
 .nav-pane{flex:none;width:230px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-right:1px solid var(--bd);overflow:hidden}
 .nav-pane[hidden]{display:none}
 .rev-pane{flex:none;width:260px;display:flex;flex-direction:column;min-height:0;background:var(--tabs);border-left:1px solid var(--bd);overflow:hidden}

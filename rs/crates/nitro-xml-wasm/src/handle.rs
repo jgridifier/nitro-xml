@@ -337,6 +337,9 @@ impl Handle {
     #[wasm_bindgen(js_name = holdRepair)]
     pub fn hold_repair(&mut self, on: bool) {
         self.shell.hold_repair = on;
+        if let Some(pptx) = self.pptx.as_mut() {
+            pptx.editable_open = on;
+        }
         self.shell.touch_chrome_rest();
     }
 
@@ -350,6 +353,24 @@ impl Handle {
         if !read_only {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 let _ = xlsx.ensure_edit(&self.bytes);
+                // The colour menus' theme grid: lt1, dk1, lt2, dk2, accent1..6 (SpreadsheetML theme indexes 0..=9).
+                let colors: Vec<String> = xlsx
+                    .workbook
+                    .theme
+                    .colors
+                    .iter()
+                    .take(10)
+                    .map(|c| c.trim_start_matches('#').to_ascii_uppercase())
+                    .collect();
+                let valid = colors.len() == 10
+                    && colors
+                        .iter()
+                        .all(|c| c.len() == 6 && c.bytes().all(|b| b.is_ascii_hexdigit()));
+                self.editor.picker_theme = if valid {
+                    colors.join(",")
+                } else {
+                    String::new()
+                };
             } else if let Some(pptx) = self.pptx.as_mut() {
                 let _ = pptx.ensure_edit(&self.bytes);
             } else if let Some(docx) = self.docx.as_mut() {
@@ -483,6 +504,7 @@ impl Handle {
                 .collect(),
             state.active as u32,
         );
+        self.shell.set_tab_keys(state.pres.slide_paths().to_vec());
         match state.unsupported_labels() {
             Ok(kinds) => {
                 for kind in kinds {
@@ -2137,8 +2159,11 @@ impl Handle {
                 .ok_or_else(|| JsValue::from(OoxmlError::with_code("no_document", "not opened")))?;
             xlsx.ensure_edit(&self.bytes)
                 .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-            if spec.contains("\"createTable\"") {
-                // A headerless table shifts cells down, which checks the file's own tables and autofilter.
+            // A move checks the tables, autofilter and the like of the source file, which are read once, on first need;
+            // so does a headerless table, which shifts cells down.
+            if spec.contains("\"createTable\"")
+                || crate::edit_spec::parse_edit_spec(spec).is_ok_and(|(c, _)| c == "moveCells")
+            {
                 xlsx.load_carried(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("cells_failed", e)))?;
             }
@@ -2238,6 +2263,7 @@ pub(crate) fn xlsx_edit_error(e: String) -> JsValue {
         .chain(nitro_xml_xlsx::edit::painter::PAINTER_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::pivot::PIVOT_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::merge::MERGE_REFUSAL_CODES.iter())
+        .chain(nitro_xml_xlsx::edit::move_cells::MOVE_REFUSAL_CODES.iter())
         .chain(nitro_xml_xlsx::edit::tables::TABLE_REFUSAL_CODES.iter())
         .find_map(|code| {
             let at = e.find(&format!("{code}: "))?;
@@ -2451,6 +2477,7 @@ impl Handle {
             if self.shell.tabs.len() != n || self.shell.nav_index != active {
                 self.shell.set_tabs(tabs, active);
             }
+            self.shell.set_tab_keys(pptx.pres.slide_paths().to_vec());
         } else if let Some(docx) = self.docx.as_ref() {
             let tabs = docx.page_tabs();
             let active = docx.active as u32;
@@ -2584,6 +2611,28 @@ impl Handle {
             }
         }
         Ok(payload.to_string())
+    }
+
+    /// A finished pptx drag's `patchShapeGeometry` specs as one undo step, then one repaint.
+    pub(crate) fn apply_pptx_geometry_batch(
+        &mut self,
+        specs: &[String],
+    ) -> Result<String, JsValue> {
+        let Some(pptx) = self.pptx.as_mut() else {
+            return Err(JsValue::from(OoxmlError::with_code(
+                "no_document",
+                "not opened",
+            )));
+        };
+        pptx.ensure_edit(&self.bytes)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
+        pptx.apply_geometry_batch(specs)
+            .map_err(|e| JsValue::from(OoxmlError::with_code("edit_failed", e)))?;
+        self.refresh_office_view()?;
+        self.sync_office_tabs();
+        process_frame(self);
+        self.shell.touch_chrome_rest();
+        Ok(self.chrome_payload(false))
     }
 
     pub(crate) fn apply_office_edit(&mut self, spec: &str) -> Result<String, JsValue> {
@@ -3337,7 +3386,7 @@ impl Handle {
             if let Some(xlsx) = self.xlsx.as_mut() {
                 xlsx.ensure_edit(&self.bytes)
                     .map_err(|e| JsValue::from(OoxmlError::with_code("open_failed", e)))?;
-                xlsx.apply_color_command(cmd_id, Some(color))
+                xlsx.dispatch_chrome(&format!("{cmd_id}={color}"))
                     .map_err(|e| JsValue::from(OoxmlError::with_code("color_failed", e)))?;
                 if op == "fill-color" {
                     xlsx.last_fill_color = color.to_string();
@@ -3473,6 +3522,10 @@ impl Handle {
                             "numfmt_failed",
                             message[from..].to_owned(),
                         )));
+                    }
+                    // A Fill / Font Color choice the engine cannot read: the More Colors dialog shows the reason.
+                    Err(e) if nitro_xml_xlsx::editor::color_pick::split_color_id(id).is_some() => {
+                        return Err(JsValue::from(OoxmlError::with_code("color_failed", e)));
                     }
                     // Fill, clear and the like over a PivotTable: Excel's refusal, shown by the loader.
                     Err(e) => refusal = pivot_refusal(&e.to_string()),

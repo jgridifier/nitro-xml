@@ -82,6 +82,67 @@ fn size_arg_px(args: &Value) -> Result<Option<f64>, EditError> {
     Ok(Some(pt * (96.0 / 72.0)))
 }
 
+/// The spacing `home.line-spacing` was asked for, as `a:spcPct` (100000 = single). `Ok(None)`: no `spacing` argument.
+/// PowerPoint's Multiple takes up to 9.99 in hundredths.
+fn line_spacing_arg_pct(args: &Value) -> Result<Option<i32>, EditError> {
+    let Some(v) = args.get("spacing") else {
+        return Ok(None);
+    };
+    let multiple = v
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| EditError::Other {
+            message:
+                "home.line-spacing: spacing must be a finite number (1.5 is one and a half lines)"
+                    .into(),
+        })?;
+    if !(0.1..=9.99).contains(&multiple) {
+        return Err(EditError::Other {
+            message: "home.line-spacing: spacing must be between 0.1 and 9.99 lines".into(),
+        });
+    }
+    if ((multiple * 100.0).round() - multiple * 100.0).abs() > 1e-6 {
+        return Err(EditError::Other {
+            message: "home.line-spacing: spacing has more than two decimals".into(),
+        });
+    }
+    Ok(Some((multiple * 100.0).round() as i32 * 1000))
+}
+
+/// The line spacing (in lines: 1.15 is `a:spcPct` 115000) every selected shape's text agrees on, for the Line Spacing
+/// menu's check. `paragraph` limits it to that paragraph of the (single) shape. `None` for no text, a paragraph that
+/// inherits its spacing (the inherited value is not read here) or shapes that differ.
+pub fn shape_line_spacing_state(
+    session: &EditSession<PptxHost, EditHistory>,
+    slide: u32,
+    ids: &[&str],
+    paragraph: Option<u32>,
+) -> Option<f64> {
+    let s = session.host.slide(slide).ok()?;
+    let mut seen: Option<f64> = None;
+    for id in ids {
+        let el = s.elements.iter().find(|e| e.id == *id)?;
+        let value = crate::edit::text::shared_line_spacing(el, paragraph)?;
+        if seen.is_some_and(|v| (v - value).abs() > f64::EPSILON) {
+            return None;
+        }
+        seen = Some(value);
+    }
+    seen
+}
+
+/// Indexes of the slides hidden from the show (`p:sld/@show="0"`), for the rail's dimming.
+pub fn hidden_slide_indexes(session: &EditSession<PptxHost, EditHistory>) -> Vec<usize> {
+    session
+        .host
+        .slides
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.hidden)
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// The font name and size (points) every selected shape's text agrees on, for the ribbon's font boxes.
 /// `None` for a box when a shape has no text, a run carries no authored value (the inherited one is not read
 /// here), or the shapes differ.
@@ -182,7 +243,6 @@ const SHAPE_OUTLINE: &str = "00B050";
 const SHAPE_OUTLINE_PX: f64 = 1.5;
 /// Plain text written into the first cell by `table.cell-text`.
 const CELL_TEXT: &str = "Nitro cell";
-use crate::edit::picture::INSERTED_PNG;
 use crate::edit::shapes::register_shape_commands;
 use crate::edit::table::register_table_commands;
 use crate::edit::text::register_text_commands;
@@ -219,15 +279,20 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("home.double-strike", "Double Strikethrough", None, true),
     pptx_cmd!("home.small-caps", "Small Caps", None, true),
     pptx_cmd!("home.caps", "All Caps", None, true),
-    pptx_cmd!("home.align-left", "Align Left", None, true),
-    pptx_cmd!("home.align-center", "Center", None, true),
-    pptx_cmd!("home.align-right", "Align Right", None, true),
-    pptx_cmd!("home.align-justify", "Justify", None, true),
+    pptx_cmd!("home.align-left", "Align Left", Some("Ctrl+L"), true),
+    pptx_cmd!("home.align-center", "Center", Some("Ctrl+E"), true),
+    pptx_cmd!("home.align-right", "Align Right", Some("Ctrl+R"), true),
+    pptx_cmd!("home.align-justify", "Justify", Some("Ctrl+J"), true),
     pptx_cmd!("home.bullets", "Bullets", None, true),
     pptx_cmd!("home.numbering", "Numbering", None, true),
     pptx_cmd!("home.font-size", "Font Size", None, true),
-    pptx_cmd!("home.grow-font", "Grow Font", None, true),
-    pptx_cmd!("home.shrink-font", "Shrink Font", None, true),
+    pptx_cmd!("home.grow-font", "Grow Font", Some("Ctrl+Shift+>"), true),
+    pptx_cmd!(
+        "home.shrink-font",
+        "Shrink Font",
+        Some("Ctrl+Shift+<"),
+        true
+    ),
     pptx_cmd!("home.font-color", "Font Color", None, true),
     pptx_cmd!("home.indent", "Increase Indent", None, true),
     pptx_cmd!("home.outdent", "Decrease Indent", None, true),
@@ -289,6 +354,7 @@ pub const PPTX_EDITOR_COMMANDS: &[CommandMeta] = &[
     pptx_cmd!("insert.move-slide-down", "Move Slide Down", None, true),
     pptx_cmd!("insert.move-slide-to", "Move Slide To", None, true),
     pptx_cmd!("home.delete-slide", "Delete Slide", None, true),
+    pptx_cmd!("home.hide-slide", "Hide Slide", None, true),
 ];
 
 /// Chrome + shape registry for one pptx editor session.
@@ -519,7 +585,7 @@ impl PptxCommandSurface {
                 self.run_shape_op("setShapeParagraphAlign", &patch, session)
             }
             "home.bullets" | "home.numbering" => {
-                let kind = if id == "home.bullets" {
+                let pressed = if id == "home.bullets" {
                     "bullet"
                 } else {
                     "numbered"
@@ -527,6 +593,15 @@ impl PptxCommandSurface {
                 let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
                     message: format!("{id} needs a selected shape"),
                 })?;
+                // The buttons are toggles: one already showing its kind (own or inherited) turns the list off.
+                let kind = session
+                    .host
+                    .slide(selection.slide_index)
+                    .ok()
+                    .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
+                    .map_or(pressed, |el| {
+                        crate::edit::text::toggled_bullet_kind(el, pressed)
+                    });
                 let patch = json!({
                     "slideIndex": selection.slide_index,
                     "elementId": element_id,
@@ -586,42 +661,80 @@ impl PptxCommandSurface {
                 let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
                     message: format!("{id} needs a selected shape"),
                 })?;
-                let delta = if id == "home.indent" {
-                    crate::edit::text::INDENT_STEP_EMU
-                } else {
-                    -crate::edit::text::INDENT_STEP_EMU
+                // Increase / Decrease List Level: every paragraph the caret or selection touches (`fromParagraph`
+                // / `toParagraph`), or all of the shape's paragraphs when none is named, each one level.
+                let para = |k: &str| match args.get(k) {
+                    None => Ok(None),
+                    Some(v) => v
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .map(Some)
+                        .ok_or_else(|| EditError::Other {
+                            message: format!("{id}: `{k}` must be a paragraph number"),
+                        }),
                 };
-                let current = session
-                    .host
-                    .slide(selection.slide_index)
-                    .ok()
-                    .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
-                    .map(crate::edit::text::current_indent_emu)
-                    .unwrap_or(0);
-                let next = if delta < 0 {
-                    current.saturating_sub(delta.unsigned_abs() as i64).max(0)
-                } else {
-                    current.saturating_add(delta)
+                let (from, to) = (para("fromParagraph")?, para("toParagraph")?);
+                let delta: i32 = if id == "home.indent" { 1 } else { -1 };
+                let plan = {
+                    let el = session
+                        .host
+                        .slide(selection.slide_index)
+                        .ok()
+                        .and_then(|s| s.elements.iter().find(|e| e.id == element_id))
+                        .ok_or_else(|| EditError::Other {
+                            message: format!("{id}: shape {element_id} is not on the slide"),
+                        })?;
+                    crate::edit::text::plan_level_change(el, from, to, delta)
+                        .map_err(|message| EditError::Other { message })?
                 };
-                if next == current {
+                // Nothing to change (Shift+Tab at level 0, Tab at level 8): no edit and no undo step.
+                if plan.is_empty() {
                     return Ok(());
                 }
                 let patch = json!({
                     "slideIndex": selection.slide_index,
                     "elementId": element_id,
+                    "fromParagraph": from,
+                    "toParagraph": to,
                     "delta": delta,
                 });
-                self.run_shape_op("setShapeParagraphIndent", &patch, session)
+                self.run_shape_op("setShapeParagraphLevel", &patch, session)
             }
             "home.line-spacing" => {
                 let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
                     message: "home.line-spacing needs a selected shape".into(),
                 })?;
-                let patch = json!({
+                let mut patch = json!({
                     "slideIndex": selection.slide_index,
                     "elementId": element_id,
                 });
+                // A chosen spacing (the Line Spacing menu, `home.line-spacing=1.15`); the argument-less form is the
+                // embedded toolbar's button, which cycles.
+                if let Some(pct) = line_spacing_arg_pct(args)? {
+                    patch["spacingPct"] = json!(pct);
+                    if let Some(p) = args.get("paragraph") {
+                        patch["paragraphIndex"] = p.clone();
+                    }
+                }
                 self.run_shape_op("setShapeLineSpacing", &patch, session)
+            }
+            "home.hide-slide" => {
+                let index = selection.slide_index;
+                let hidden = session
+                    .host
+                    .slide(index)
+                    .map_err(|message| EditError::Other { message })?
+                    .hidden;
+                session.run(
+                    "home.hide-slide",
+                    ChangeKind::Format,
+                    vec![EditScope::Workbook],
+                    |host| -> Result<(), EditError> {
+                        host.set_slide_hidden(index, !hidden)
+                            .map_err(|message| EditError::Other { message })
+                    },
+                )?;
+                Ok(())
             }
             "home.subscript" | "home.superscript" => {
                 let element_id = selection.primary_id().ok_or_else(|| EditError::Other {
@@ -1014,19 +1127,54 @@ impl PptxCommandSurface {
                 Ok(())
             }
             "insert.picture" => {
+                // `data`: the image file as base64. `x` and `y` (both or neither): the slide pixel the
+                // picture is centred on, e.g. the drop point; absent centres it on the slide.
+                let refuse = |code: &'static str, message: &str| EditError::refused(code, message);
+                let data = match args.get("data") {
+                    Some(Value::String(data)) => data,
+                    _ => {
+                        return Err(refuse(
+                            "picture_data_missing",
+                            "insert.picture needs `data`: the image file as base64",
+                        ))
+                    }
+                };
+                let coord = |key: &str| match args.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => v
+                        .as_f64()
+                        .filter(|n| n.is_finite())
+                        .map(Some)
+                        .ok_or_else(|| {
+                            refuse(
+                                "picture_position_invalid",
+                                "insert.picture `x` and `y` must be numbers",
+                            )
+                        }),
+                };
+                let centre = match (coord("x")?, coord("y")?) {
+                    (Some(x), Some(y)) => Some((x, y)),
+                    (None, None) => None,
+                    _ => {
+                        return Err(refuse(
+                            "picture_position_invalid",
+                            "insert.picture takes `x` and `y` together",
+                        ))
+                    }
+                };
+                let bytes = crate::edit::picture::decode_base64(data)
+                    .map_err(|e| EditError::refused(e.code, e.message))?;
+                // Refuse before the edit runs, with the reason's own code, so nothing is recorded.
+                crate::edit::picture::sniff(&bytes)
+                    .map_err(|e| EditError::refused(e.code, e.message))?;
                 let slide = selection.slide_index;
-                let n = session
-                    .host
-                    .slide(slide)
-                    .map(|s| s.elements.len())
-                    .unwrap_or(0);
-                let id = format!("picture-{slide}-{n}");
+                let id = unused_id(session, slide, "picture");
                 session.run(
                     "insert.picture",
                     ChangeKind::Structure,
                     vec![EditScope::Workbook],
                     |host| -> Result<(), EditError> {
-                        host.add_picture(slide, &id, INSERTED_PNG)
+                        host.add_picture(slide, &id, &bytes, centre)
                             .map_err(|e| EditError::Other { message: e })?;
                         Ok(())
                     },
@@ -1164,6 +1312,34 @@ impl PptxCommandSurface {
                 self.run_shape_op(id, &merged, session)
             }
         }
+    }
+
+    /// Registry commands (`patchShapeGeometry` for each shape of a multi-shape drag or nudge) as
+    /// ONE undo step: one Ctrl+Z puts every shape back, one Ctrl+Y moves them all again.
+    pub fn dispatch_batch(
+        &mut self,
+        label: &str,
+        specs: &[(String, Value)],
+        selection: &SelectionState,
+        session: &mut EditSession<PptxHost, EditHistory>,
+    ) -> Result<(), EditError> {
+        if let Some((id, _)) = specs.iter().find(|(id, _)| !self.registry.is_enabled(id)) {
+            return Err(self.registry.unsupported_error(id));
+        }
+        self.last_command = specs.last().map(|(id, _)| id.clone());
+        let merged: Vec<(&str, Value)> = specs
+            .iter()
+            .map(|(id, args)| (id.as_str(), merge_selection_args(id, args, selection)))
+            .collect();
+        let registry = &self.registry;
+        session
+            .batch(label, |host| {
+                for (id, args) in &merged {
+                    registry.run(id, host.as_any(), args)?;
+                }
+                Ok(())
+            })
+            .map(|_| ())
     }
 
     /// Align or Distribute the selection: every move lands in one undo step.
@@ -1423,6 +1599,7 @@ fn kind_for_op(id: &str) -> ChangeKind {
         | "setShapeLine"
         | "setShapeTextStyle"
         | "setShapeParagraphIndent"
+        | "setShapeParagraphLevel"
         | "setShapeLineSpacing"
         | "paintShapeFormat" => ChangeKind::Format,
         "addShape" | "deleteShape" | "duplicateShape" | "bringForward" | "sendBackward"
@@ -1531,6 +1708,13 @@ pub fn pressed_commands(
     if shape_strike_flags(session, slide, id).0 {
         on.push("home.strikethrough");
     }
+    let kinds = crate::edit::text::paragraph_bullet_kinds(&el);
+    if !kinds.is_empty() && kinds.iter().all(|k| *k == "bullet") {
+        on.push("home.bullets");
+    }
+    if !kinds.is_empty() && kinds.iter().all(|k| *k == "numbered") {
+        on.push("home.numbering");
+    }
     on
 }
 
@@ -1603,12 +1787,14 @@ mod tests {
                 ],
                 source_slide_id: None,
                 layout_target: None,
+                hidden: false,
             }],
             new_slide_template: None,
             dirty_parts: Default::default(),
             notes_dirty: Default::default(),
             structure_dirty: false,
             catalog: Default::default(),
+            slide_px: (960.0, 540.0),
         };
         EditSession::new(host, EditHistory::new())
     }
@@ -1741,5 +1927,71 @@ mod tests {
             .expect("text box");
         assert_eq!((tb.x, tb.y, tb.width, tb.height), (5.0, 6.0, 70.0, 20.0));
         assert_eq!(selection.primary_id(), Some("text-box-0-0"));
+    }
+
+    fn three_paragraphs(session: &mut EditSession<PptxHost, EditHistory>) {
+        let seg = |t: &str| crate::edit::shapes::TextSegmentSnap {
+            text: t.into(),
+            ..Default::default()
+        };
+        let sep = crate::edit::shapes::TextSegmentSnap {
+            text: "\n".into(),
+            is_paragraph_break: true,
+            ..Default::default()
+        };
+        let el = &mut session.host.slides[0].elements[0];
+        el.type_ = "shape".into();
+        el.text_segments = vec![seg("a"), sep.clone(), seg("b"), sep, seg("c")];
+    }
+
+    fn levels(session: &EditSession<PptxHost, EditHistory>) -> Vec<u8> {
+        let el = &session.host.slides[0].elements[0];
+        (0..crate::edit::text::paragraph_count(el))
+            .map(|p| crate::edit::text::paragraph_level(el, p))
+            .collect()
+    }
+
+    #[test]
+    fn catches_list_level_changing_the_wrong_paragraphs_or_taking_extra_undo_steps() {
+        // Catches: Tab with the caret in paragraph 3 changing paragraph 1 (the old first-paragraph indent), a
+        // selection touching two paragraphs changing a third, a level running past 0..=8, a no-op that still
+        // records an undo step, and one demotion needing more than one Ctrl+Z.
+        let mut surface = PptxCommandSurface::new(false);
+        let mut session = stub_session();
+        three_paragraphs(&mut session);
+        let mut selection = SelectionState::new(0);
+        selection.select(vec!["el-a".into()]);
+        let mut run = |id: &str, from: u32, to: u32, session: &mut _, selection: &mut _| {
+            let args = json!({ "fromParagraph": from, "toParagraph": to });
+            surface.dispatch(id, &args, selection, session).expect(id);
+        };
+        run("home.indent", 2, 2, &mut session, &mut selection);
+        assert_eq!(levels(&session), [0, 0, 1]);
+        run("home.indent", 0, 1, &mut session, &mut selection);
+        assert_eq!(levels(&session), [1, 1, 1]);
+        for _ in 0..12 {
+            run("home.indent", 2, 2, &mut session, &mut selection);
+        }
+        assert_eq!(levels(&session), [1, 1, 8]);
+        // The refused demotions past level 8 left no step: one Ctrl+Z takes 8 back to 7.
+        session.undo().expect("undo");
+        assert_eq!(levels(&session), [1, 1, 7]);
+        let mut fresh = stub_session();
+        three_paragraphs(&mut fresh);
+        let mut sel = SelectionState::new(0);
+        sel.select(vec!["el-a".into()]);
+        let mut surface = PptxCommandSurface::new(false);
+        let args = json!({ "fromParagraph": 1, "toParagraph": 1 });
+        surface
+            .dispatch("home.outdent", &args, &mut sel, &mut fresh)
+            .expect("outdent at 0");
+        assert!(!fresh.can_undo(), "Shift+Tab at level 0 made an undo step");
+        surface
+            .dispatch("home.indent", &args, &mut sel, &mut fresh)
+            .expect("indent");
+        assert_eq!(levels(&fresh), [0, 1, 0]);
+        fresh.undo().expect("undo");
+        assert_eq!(levels(&fresh), [0, 0, 0]);
+        assert!(!fresh.can_undo());
     }
 }

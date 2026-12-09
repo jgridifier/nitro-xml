@@ -244,8 +244,8 @@ const pptxFont = {
     [
       fontBox("home.font-name", "font", "Font", "Set the font name", "font", "Font name list", FONT_NAMES),
       fontBox("home.font-size", "fontSize", "Size", "Set the font size", "size", "Font size list", FONT_SIZES),
-      it("home.grow-font", "grow", "Increase Font Size", "Increase Font Size"),
-      it("home.shrink-font", "shrink", "Decrease Font Size", "Decrease Font Size"),
+      it("home.grow-font", "grow", "Increase Font Size", "Increase Font Size (Ctrl+Shift+>)"),
+      it("home.shrink-font", "shrink", "Decrease Font Size", "Decrease Font Size (Ctrl+Shift+<)"),
     ],
     [
       it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }),
@@ -267,24 +267,31 @@ const pptxFont = {
     ],
   ],
 };
+/**
+ * PowerPoint's Line Spacing list, in lines. A pick is `home.line-spacing=<lines>`; the engine writes `a:lnSpc/a:spcPct` on the
+ * caret's paragraph, or on every paragraph of a selected shape. The check shows the selection's own value (`data-pspacing`
+ * on the chrome; none when a paragraph inherits its spacing or the paragraphs differ). PowerPoint's last entry, Line Spacing
+ * Options, opens its Paragraph dialog; there is no paragraph dialog here yet, so it is left out.
+ */
+const LINE_SPACINGS = ["1.0", "1.15", "1.5", "2.0", "2.5", "3.0"];
 const pptxParagraph = {
   g: "Paragraph",
   rows: [
     [
-      it("home.bullets", "bullet", "Bullets", "Bulleted list"),
-      it("home.numbering", "numbering", "Numbering", "Numbered list"),
-      it("home.outdent", "outdent", "Decrease List Level"),
-      it("home.indent", "indent", "Increase List Level"),
+      it("home.bullets", "bullet", "Bullets", "Bulleted list", { p: 1 }),
+      it("home.numbering", "numbering", "Numbering", "Numbered list", { p: 1 }),
+      it("home.outdent", "outdent", "Decrease List Level", "Decrease List Level (Shift+Tab)"),
+      it("home.indent", "indent", "Increase List Level", "Increase List Level (Tab)"),
       {
-        ...menu("spacing", "Line Spacing", [it("home.line-spacing", "spacing", "Line spacing", "Cycle line spacing")], "Line Spacing"),
+        ...menu("spacing", "Line Spacing", LINE_SPACINGS.map((v) => it(`home.line-spacing=${v}`, "spacing", v, `Line spacing ${v}`, { chk: "pspacing", v })), "Line Spacing"),
         tid: "spacing",
       },
     ],
     [
-      it("home.align-left", "left", "Align left"),
-      it("home.align-center", "center", "Center"),
-      it("home.align-right", "right", "Align right"),
-      it("home.align-justify", "justify", "Justify"),
+      it("home.align-left", "left", "Align left", "Align left (Ctrl+L)"),
+      it("home.align-center", "center", "Center", "Center (Ctrl+E)"),
+      it("home.align-right", "right", "Align right", "Align right (Ctrl+R)"),
+      it("home.align-justify", "justify", "Justify", "Justify (Ctrl+J)"),
     ],
   ],
 };
@@ -359,17 +366,21 @@ const view = (format, edit) => [
     big: [
       ...(format === "docx" ? [{ i: "navPane", l: "Navigation", t: "Show or hide the Navigation pane (Ctrl+F)", p: 1, nv: 1 }] : []),
       ...(format === "pptx" ? [{ i: "slides", l: "Slide pane", t: "Show or hide the slide pane", s: 1, p: 1 }] : []),
-      { i: "diag", l: "Diagnostics", t: "Show or hide load diagnostics", o: "diagnostics-toggle", p: 1, d: 1 },
     ],
     // Excel's View > Show checkboxes: per-sheet `showGridLines` / `showRowColHeaders` (cb: checkbox,
     // vw: the data-* flag the engine's active tab carries when the box is cleared).
     ...(format === "xlsx" && edit
       ? {
+          // Two rows of two: four stacked rows were taller than any other group and grew the ribbon on this tab.
           rows: [
-            [it("view.gridlines", "accept", "Gridlines", "Show or hide the gridlines on this sheet", { cb: 1, vw: "vg" })],
-            [it("view.headings", "accept", "Headings", "Show or hide the row and column headings on this sheet", { cb: 1, vw: "vh" })],
-            [it("view.formulas", "accept", "Formulas", "Show formulas in cells instead of their values on this sheet", { cb: 1, vw: "vf", on1: 1 })],
-            [menu("gridColor", "Gridline color", GRID_COLORS, "Gridline color of this sheet")],
+            [
+              it("view.gridlines", "accept", "Gridlines", "Show or hide the gridlines on this sheet", { cb: 1, vw: "vg" }),
+              it("view.headings", "accept", "Headings", "Show or hide the row and column headings on this sheet", { cb: 1, vw: "vh" }),
+            ],
+            [
+              it("view.formulas", "accept", "Formulas", "Show formulas in cells instead of their values on this sheet", { cb: 1, vw: "vf", on1: 1 }),
+              menu("gridColor", "Gridline color", GRID_COLORS, "Gridline color of this sheet"),
+            ],
           ],
         }
       : {}),
@@ -530,7 +541,7 @@ const XLSX_HOME = [
     g: "Font",
     rows: [
       [it("home.bold", "bold", "Bold", "Bold (Ctrl+B)", { p: 1 }), it("home.italic", "italic", "Italic", "Italic (Ctrl+I)", { p: 1 }), it("home.underline", "underline", "Underline", "Underline (Ctrl+U)", { p: 1 }), it("home.strikethrough", "strike", "Strikethrough", "Strikethrough (Ctrl+5)", { p: 1 }), ...BORDERS],
-      [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size"), it("home.fill-color", "fillColor", "Fill color", "Fill color"), it("home.font-color", "fontColor", "Font color", "Font color")],
+      [it("home.grow-font", "grow", "Increase font size"), it("home.shrink-font", "shrink", "Decrease font size"), ...colorSplit("home.fill-color", "fillColor", "Fill color", "fill"), ...colorSplit("home.font-color", "fontColor", "Font color", "font")],
     ],
   },
   {
@@ -720,7 +731,6 @@ export function tabsFor(format, unit, edit) {
                   it("table.delete-row", "rowDel", "Delete Row"),
                   it("table.insert-column", "colAdd", "Insert Column"),
                   it("table.delete-column", "colDel", "Delete Column"),
-                  it("table.cell-text", "cellText", "Cell Text", "Set cell text"),
                   it("table.delete", "tableDel", "Delete Table", "Delete the table"),
                 ],
               },

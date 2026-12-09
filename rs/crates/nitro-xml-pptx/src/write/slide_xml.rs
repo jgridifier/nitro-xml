@@ -15,7 +15,7 @@
 //! (`a:buChar` / `a:buAutoNum` / `a:buNone`) are written.
 //! Rich multi-run splits, autofit and notes parts are TODO(#85) / TODO(#86).
 //! An authored table (`table_authored`) is written as `p:graphicFrame` / `a:tbl`.
-//! A picture inserted this session (`image_png`) is a fresh `p:pic` whose
+//! A picture inserted this session (`image`) is a fresh `p:pic` whose
 //! `a:blip/@r:embed` is the id in `pic_rels`.
 
 use std::collections::{HashMap, HashSet};
@@ -90,6 +90,7 @@ fn rewrite_document(
     pic_rels: &HashMap<String, String>,
     clones: &CloneSources,
 ) -> Result<(), String> {
+    apply_slide_show_flag(&mut doc.root, slide.hidden);
     let sp_tree = sp_tree_mut(&mut doc.root).ok_or_else(|| "p:spTree missing".to_string())?;
     let (prefix, mut nodes, suffix) = split_shapes(sp_tree);
     // Group cNvPr stays on the tree so id repair can renumber it.
@@ -210,6 +211,23 @@ fn rewrite_document(
         .extend(units.into_iter().map(Node::Element));
     sp_tree.children.extend(suffix);
     Ok(())
+}
+
+/// `p:sld/@show`: `0` hides the slide from the show. Only a difference from the part's own value is written, so a
+/// slide the user never hid or showed keeps its attribute bytes (`show="1"` stays, an absent one stays absent).
+fn apply_slide_show_flag(root: &mut Element, hidden: bool) {
+    if root.local != "sld" {
+        return;
+    }
+    let in_file = matches!(attr(root, "show"), Some(v) if matches!(v.trim().to_lowercase().as_str(), "0" | "false"));
+    if in_file == hidden {
+        return;
+    }
+    if hidden {
+        set_attr(root, "show", "0");
+    } else {
+        remove_attr(root, "show");
+    }
 }
 
 /// Point a cloned `p:grpSp` at the model's position; its children stay as authored.
@@ -440,14 +458,75 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     if now.align != para_before.align {
         apply_paragraph_align(shape, el);
     }
-    if now.bullet != para_before.bullet {
+    if !apply_paragraph_bullets(shape, el) && now.bullet != para_before.bullet {
         apply_paragraph_bullet(shape, el);
     }
-    if now.indent != para_before.indent || now.spacing != para_before.spacing {
-        apply_paragraph_metrics(shape, el);
+    if now.indent != para_before.indent {
+        apply_paragraph_indent(shape, el);
     }
+    // Spacing is compared with the node as the text write left it, not with the file as opened: an earlier edit of the
+    // same save may have added paragraphs, and every one the model gives a value must carry it.
+    if now.spacing.iter().any(Option::is_some) {
+        apply_paragraph_spacing(shape, &ParaProps::of_node(shape).spacing, &now.spacing)?;
+    }
+    apply_paragraph_levels(shape, el);
     apply_table(shape, el);
     Ok(())
+}
+
+/// Each paragraph's list level (`a:pPr/@lvl`). Only a paragraph whose level differs from the file's is written. As in
+/// PowerPoint, the level then sets the indent (from the shape's or placeholder's list style), so an explicit `marL` /
+/// `indent` on that paragraph, which would fight it, is dropped; level 0 removes the attribute.
+fn apply_paragraph_levels(shape: &mut Element, el: &EditableElement) {
+    let mut wanted: Vec<Option<u8>> = vec![None];
+    let mut at_start = true;
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            wanted.push(None);
+            at_start = true;
+        } else if at_start {
+            if let Some(last) = wanted.last_mut() {
+                *last = seg.level;
+            }
+            at_start = false;
+        }
+    }
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return;
+    };
+    let paras: Vec<&mut Element> = tx
+        .children
+        .iter_mut()
+        .filter_map(|n| match n {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .collect();
+    if paras.len() != wanted.len() {
+        return;
+    }
+    for (p, want) in paras.into_iter().zip(wanted) {
+        let Some(want) = want else { continue };
+        let have = child_ref(p, "pPr", ns::A)
+            .and_then(|pp| attr(pp, "lvl"))
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(0);
+        if want == have {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            if want == 0 {
+                remove_attr(p_pr, "lvl");
+            } else {
+                set_attr(p_pr, "lvl", &want.to_string());
+            }
+            remove_attr(p_pr, "marL");
+            remove_attr(p_pr, "indent");
+        }
+    }
 }
 
 /// Another layout was applied (#1172): point the shape's `p:ph` at the placeholder of the new layout it matched.
@@ -478,6 +557,13 @@ fn apply_xfrm(shape: &mut Element, el: &EditableElement) {
     let Some(sp_pr) = child_mut(shape, "spPr", ns::P) else {
         return;
     };
+    if el.inherit_geometry {
+        // A layout was applied: the placeholder takes the layout's position and size.
+        if let Some(at) = child_index(sp_pr, "xfrm", ns::A) {
+            sp_pr.children.remove(at);
+        }
+        return;
+    }
     if child_index(sp_pr, "xfrm", ns::A).is_none() {
         if !el.geometry_dirty {
             return;
@@ -753,7 +839,8 @@ struct ParaProps {
     align: Option<String>,
     bullet: Option<BulletInfoSnap>,
     indent: Option<i64>,
-    spacing: Option<i32>,
+    /// `a:lnSpc/a:spcPct` of every paragraph, in order.
+    spacing: Vec<Option<i32>>,
 }
 
 impl ParaProps {
@@ -765,7 +852,7 @@ impl ParaProps {
             align: segments.iter().find_map(|s| s.align.clone()),
             bullet: segments.iter().find_map(|s| s.bullet_info.clone()),
             indent: first.and_then(|s| s.indent_left_emu),
-            spacing: first.and_then(|s| s.line_spacing_pct),
+            spacing: crate::edit::text::paragraph_line_spacings(segments),
         }
     }
 
@@ -779,7 +866,20 @@ impl ParaProps {
 
 /// The first paragraph's `a:pPr`, created as its first child when missing.
 fn first_ppr(shape: &mut Element) -> Option<&mut Element> {
-    let p = child_mut(shape, "txBody", ns::P).and_then(|tx| child_mut(tx, "p", ns::A))?;
+    nth_ppr(shape, 0)
+}
+
+/// The `a:pPr` of paragraph `n`, created as its first child when missing.
+fn nth_ppr(shape: &mut Element, n: usize) -> Option<&mut Element> {
+    let tx = child_mut(shape, "txBody", ns::P)?;
+    let p = tx
+        .children
+        .iter_mut()
+        .filter_map(|c| match c {
+            Node::Element(p) if is_a(p, "p") => Some(p),
+            _ => None,
+        })
+        .nth(n)?;
     if child_index(p, "pPr", ns::A).is_none() {
         p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
     }
@@ -809,6 +909,65 @@ fn apply_paragraph_bullet(shape: &mut Element, el: &EditableElement) {
     let Some(p_pr) = first_ppr(shape) else {
         return;
     };
+    set_bullet_in_ppr(p_pr, info);
+}
+
+/// Every paragraph's list marker, from the model's per-paragraph bullet info. Writes only the paragraphs whose marker
+/// differs from the node's (after the text was written), so an untouched paragraph keeps its `a:pPr` as authored.
+/// Returns false, writing nothing, when the model and the node disagree on how many paragraphs there are.
+fn apply_paragraph_bullets(shape: &mut Element, el: &EditableElement) -> bool {
+    let mut groups: Vec<Option<&BulletInfoSnap>> = vec![None];
+    for seg in &el.text_segments {
+        if is_separator(seg) {
+            groups.push(None);
+        } else if let Some(last) = groups.last_mut() {
+            if last.is_none() {
+                *last = seg.bullet_info.as_ref();
+            }
+        }
+    }
+    let Some(tx) = child_mut(shape, "txBody", ns::P) else {
+        return false;
+    };
+    let paragraphs: Vec<usize> = tx
+        .children
+        .iter()
+        .enumerate()
+        .filter_map(|(i, n)| matches!(n, Node::Element(p) if is_a(p, "p")).then_some(i))
+        .collect();
+    if paragraphs.len() != groups.len() {
+        return false;
+    }
+    for (at, want) in paragraphs.into_iter().zip(groups) {
+        let Some(want) = want else { continue };
+        let Node::Element(p) = &mut tx.children[at] else {
+            continue;
+        };
+        let have = crate::edit::text::bullet_from_ppr(child_ref(p, "pPr", ns::A));
+        if have.as_ref().is_some_and(|h| same_bullet(h, want)) {
+            continue;
+        }
+        if child_index(p, "pPr", ns::A).is_none() {
+            p.children.insert(0, Node::Element(elem(ns::A, "pPr")));
+        }
+        if let Some(p_pr) = child_mut(p, "pPr", ns::A) {
+            set_bullet_in_ppr(p_pr, want);
+        }
+    }
+    true
+}
+
+/// Two bullets write the same `a:bu*` element (the ordinal an auto-number was shown with is not written).
+fn same_bullet(a: &BulletInfoSnap, b: &BulletInfoSnap) -> bool {
+    if a.none || b.none {
+        return a.none == b.none;
+    }
+    a.char == b.char
+        && a.auto_num_type == b.auto_num_type
+        && a.auto_num_start_at.unwrap_or(1) == b.auto_num_start_at.unwrap_or(1)
+}
+
+fn set_bullet_in_ppr(p_pr: &mut Element, info: &BulletInfoSnap) {
     // The marker sits after buClr/buSz/buFont and before tabLst/defRPr/extLst.
     let at = p_pr
         .children
@@ -823,28 +982,40 @@ fn apply_paragraph_bullet(shape: &mut Element, el: &EditableElement) {
     p_pr.children.insert(at, Node::Element(bullet_marker(info)));
 }
 
-/// First paragraph `marL` and `a:lnSpc/a:spcPct`. Absent fields leave the file's values alone.
-fn apply_paragraph_metrics(shape: &mut Element, el: &EditableElement) {
+/// First paragraph `marL`. An absent value leaves the file's alone.
+fn apply_paragraph_indent(shape: &mut Element, el: &EditableElement) {
     let first = el
         .text_segments
         .iter()
         .find(|s| !s.is_paragraph_break && !s.is_line_break);
-    let indent = first.and_then(|s| s.indent_left_emu);
-    let spacing = first.and_then(|s| s.line_spacing_pct);
-    if indent.is_none() && spacing.is_none() {
+    let Some(emu) = first.and_then(|s| s.indent_left_emu) else {
         return;
-    }
+    };
     let Some(p_pr) = first_ppr(shape) else {
         return;
     };
-    if let Some(emu) = indent {
-        if emu <= 0 {
-            remove_attr(p_pr, "marL");
-        } else {
-            set_attr(p_pr, "marL", &emu.to_string());
-        }
+    if emu <= 0 {
+        remove_attr(p_pr, "marL");
+    } else {
+        set_attr(p_pr, "marL", &emu.to_string());
     }
-    if let Some(pct) = spacing {
+}
+
+/// `a:lnSpc/a:spcPct` of each paragraph whose value in the model differs from the node's (`in_node`). A paragraph the
+/// model has no value for leaves the file's alone.
+fn apply_paragraph_spacing(
+    shape: &mut Element,
+    in_node: &[Option<i32>],
+    now: &[Option<i32>],
+) -> Result<(), String> {
+    for (n, pct) in now.iter().enumerate() {
+        let Some(pct) = *pct else { continue };
+        if in_node.get(n) == Some(&Some(pct)) {
+            continue;
+        }
+        let Some(p_pr) = nth_ppr(shape, n) else {
+            return Err(format!("paragraph {n} has no a:p to hold its line spacing"));
+        };
         remove_children(p_pr, ns::A, &["lnSpc"]);
         let mut spc_pct = elem(ns::A, "spcPct");
         set_attr(&mut spc_pct, "val", &pct.to_string());
@@ -853,6 +1024,7 @@ fn apply_paragraph_metrics(shape: &mut Element, el: &EditableElement) {
         // `a:lnSpc` is the first child of `a:pPr`.
         p_pr.children.insert(0, Node::Element(ln));
     }
+    Ok(())
 }
 
 fn bullet_marker(info: &BulletInfoSnap) -> Element {
@@ -977,6 +1149,8 @@ fn write_text(shape: &mut Element, el: &EditableElement) -> Result<(), String> {
     for seg in &el.text_segments {
         if is_separator(seg) {
             groups.push(Vec::new());
+        } else if seg.is_list_marker {
+            // The Bullets / Numbering toggle's marker is drawn from `a:buChar` / `a:buAutoNum`, never written as text.
         } else if let Some(last) = groups.last_mut() {
             last.push(seg);
         }
@@ -2324,6 +2498,7 @@ mod tests {
             elements: vec![el],
             source_slide_id: None,
             layout_target: None,
+            hidden: false,
         };
         let mut next_id = 100i64;
         let result = rewrite_slide_with_pics(xml, &slide, &mut next_id, &Default::default())
@@ -2402,5 +2577,35 @@ mod tests {
         assert_eq!(fld.expect("fld kept").1.as_deref(), Some("slidenum"));
         // Deleting the field itself removes it.
         assert_eq!(written("one  two").0, ["one ", " two"]);
+    }
+
+    #[test]
+    fn a_level_change_writes_lvl_on_that_paragraph_only_and_drops_its_indent() {
+        // Catches: Tab with the caret in paragraph 3 rewriting paragraph 1, or a demoted paragraph keeping an
+        // explicit marL / indent that overrides the level's list style.
+        use crate::edit::text::{parse_editor_text, plan_level_change, set_paragraph_level};
+        let xml = r#"<p:sp xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:txBody><a:bodyPr/><a:p><a:pPr marL="342900" indent="-342900"/><a:r><a:t>one</a:t></a:r></a:p><a:p><a:r><a:t>two</a:t></a:r></a:p><a:p><a:pPr marL="342900" indent="-342900"><a:buChar char="x"/></a:pPr><a:r><a:t>three</a:t></a:r></a:p></p:txBody></p:sp>"#;
+        let mut shape = parse_xml_str(xml).expect("xml").root;
+        let mut el = EditableElement::blank("t", "shape");
+        el.text_body = true;
+        el.text_segments =
+            parse_editor_text(child_ref(&shape, "txBody", ns::P).expect("txBody")).segments;
+        for (p, level) in plan_level_change(&el, Some(2), Some(2), 1).expect("plan") {
+            set_paragraph_level(&mut el, p, level).expect("set");
+        }
+        apply_paragraph_levels(&mut shape, &el);
+        let out = write_xml(&shape);
+        assert!(
+            out.contains(r#"<a:p><a:pPr indent="-342900" marL="342900"/><a:r><a:t>one</a:t>"#),
+            "paragraph 1 changed: {out}"
+        );
+        assert!(
+            out.contains(r#"<a:pPr lvl="1"><a:buChar char="x"/></a:pPr><a:r><a:t>three"#),
+            "paragraph 3 not demoted without its marL / indent: {out}"
+        );
+        assert!(
+            out.contains("<a:p><a:r><a:t>two</a:t>"),
+            "paragraph 2 changed: {out}"
+        );
     }
 }

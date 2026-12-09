@@ -41,6 +41,9 @@ export function mountSelStats(el, span, getChrome) {
   let timer = 0;
   let lastKey = '';
   let watched = null;
+  let edits = 0; // bumped by every edit event, so a changed cell under an unchanged selection is read again
+  let reads = 0; // the newest read; an older one that finishes late is dropped
+  for (const ev of ['nitro-edit', 'nitro-change']) el.addEventListener(ev, () => { edits++; schedule(); });
   let stats = null; // the last selection's numbers, or null when the bar shows nothing
   const enabled = loadEnabled();
 
@@ -85,9 +88,13 @@ export function mountSelStats(el, span, getChrome) {
     const tabBtn = ch.querySelector('.t button[aria-current=true]');
     const sheet = tabBtn ? (tabBtn.dataset.g | 0) : 0;
     const n = cellCount(ref);
-    const key = `${sheet}\0${ref}`;
+    // The numbers depend on the cells as well as the address: an edit that leaves the selection where it is (a paste,
+    // an undo, a host edit) bumps `edits`, so the same address is read again.
+    const key = `${sheet}\0${ref}\0${edits}`;
     if (key === lastKey) return;
     lastKey = key;
+    // Only the newest read may draw: a slower read of an older selection must not overwrite it.
+    const mine = ++reads;
 
     if (n < 2 || n > 100000) { stats = null; render(); return; }
 
@@ -110,10 +117,11 @@ export function mountSelStats(el, span, getChrome) {
       }
     } catch (err) {
       console.error(`xlsx-status-sum: cell-text failed for ${sheet}!${ref}`, err);
-      stats = null;
-      render();
+      lastKey = ''; // read again on the next poll instead of staying blank
+      if (mine === reads) { stats = null; render(); }
       return;
     }
+    if (mine !== reads) return;
 
     // Count is Excel's: every non-empty cell. The numeric aggregates need at least one number.
     const cells = tsv.split(/[\t\n]/).filter(s => s);

@@ -128,16 +128,13 @@ const CHECKS = [
 		id: 'xlsx.status-bar-needs-two-non-empty-cells',
 		// Catches: a multi-cell selection holding one non-empty cell showing aggregates (Excel shows nothing until two are filled).
 		fn: async (page) => {
-			await drag(page, 1, 1, 2, 2); // B2:C3
-			await waitSelection(page, 'B2:C3');
-			await page.keyboard.press('Delete');
-			await pollUntil(page, () => !document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-edit'), null, (v) => v, { timeout: TIMEOUT, label: 'cells cleared' });
-			const b2 = at(await geom(page), 1, 1);
-			await page.mouse.click(b2.x, b2.y);
-			await waitSelection(page, 'B2');
-			await page.keyboard.type('7');
-			await page.keyboard.press('Enter');
-			await waitSelection(page, 'B3'); // Enter committed the entry and moved down
+			// Set up B2:C3 as 7 and three empty cells with awaited edits, so nothing here depends on when a keystroke commits.
+			await inEl(page, 'xlsx', async (el) => {
+				for (const [row, col, text] of [[1, 1, '7'], [1, 2, ''], [2, 1, ''], [2, 2, '']]) {
+					await el.document.applyEdit(JSON.stringify({ command: 'setCellInput', sheet: 0, row, col, text }));
+				}
+				el._tick();
+			});
 			await drag(page, 1, 1, 2, 2);
 			await waitSelection(page, 'B2:C3');
 			// Two frames: the status bar's debounce has run by then.
@@ -149,6 +146,22 @@ const CHECKS = [
 			if (one) return `one non-empty cell in B2:C3 still shows "${one}"`;
 			await drag(page, 1, 1, 2, 3); // B2:C4: B2 = 7 plus B4 = 8 and C4 = 12
 			await waitStats(page, (t) => t.includes('Count: 3') && t.includes('Sum: 27'), 'status bar with three non-empty cells');
+			return null;
+		},
+	},
+	{
+		id: 'xlsx.status-bar-follows-an-edit-inside-the-selection',
+		// Catches: the status bar keyed on the selection's address alone, so typing into a selected cell (same address,
+		// new numbers) leaves the old Sum on screen, and a slow read of an older selection overwriting a newer one.
+		fn: async (page) => {
+			const first = await selectNumbers(page); // B2:C4, active cell B2 = 4
+			if (!first.includes('Sum: 45')) return `before the edit: "${first}"`;
+			// An edit that does not move the selection (the way a paste, a host edit or a dialog changes cells).
+			await inEl(page, 'xlsx', async (el) => {
+				await el.document.applyEdit(JSON.stringify({ command: 'setCellInput', sheet: 0, row: 1, col: 1, text: '100' }));
+				el._tick();
+			});
+			await waitStats(page, (t) => t.includes('Sum: 141') && t.includes('Count: 6'), 'Sum after B2 became 100 inside the selected B2:C4');
 			return null;
 		},
 	},

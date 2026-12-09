@@ -460,10 +460,8 @@ fn paste_into_cell(
     to: usize,
     pasted: &PastedText,
 ) -> Result<(), EditError> {
-    if el.type_ != "table" || !el.table_authored {
-        return Err(bad_target(
-            "only a table inserted in this session takes pasted text in a cell",
-        ));
+    if el.type_ != "table" {
+        return Err(bad_target("only a table takes pasted text in a cell"));
     }
     let cell = el
         .table
@@ -471,6 +469,9 @@ fn paste_into_cell(
         .and_then(|t| t.rows.get_mut(row))
         .and_then(|r| r.cells.get_mut(col))
         .ok_or_else(|| bad_range(format!("table has no cell at row {row}, column {col}")))?;
+    if let Some((code, message)) = cell.edit_refusal() {
+        return Err(EditError::refused(code, message));
+    }
     let chars: Vec<char> = cell.text.chars().collect();
     if to > chars.len() {
         return Err(bad_range("end offset is past the end of the cell text"));
@@ -483,6 +484,7 @@ fn paste_into_cell(
         .chain(insert.chars())
         .chain(chars[to..].iter().copied())
         .collect();
+    el.table_authored = true;
     Ok(())
 }
 

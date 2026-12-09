@@ -355,6 +355,8 @@ export type NitroPptxSelection = {
   } | null;
   /** `true` when no text range is selected (shape selected / caret only). */
   collapsed: boolean;
+  /** Set when text is selected inside a table cell (`shapeId` is the table); `textRange` is null for cells. */
+  cell?: { row: number; col: number; text: string };
 };
 export type NitroSelection = NitroDocxSelection | NitroXlsxSelection | NitroPptxSelection;
 

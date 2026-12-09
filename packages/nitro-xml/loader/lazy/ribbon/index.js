@@ -421,6 +421,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       else if (it.v) on = it.v === view;
       else if (it.fit) on = !!pz && pz.isFit();
       b.disabled = dis;
+      // The Number format box names the active cell's format category (Excel's box); it keeps its own name until the engine reports one.
+      if (it.nf) {
+        const face = b.querySelector("span");
+        const shown = ch()?.querySelector(".nx-cs")?.dataset.nf || it.l;
+        if (face && face.textContent !== shown) face.textContent = shown;
+      }
       if (it.p) b.setAttribute("aria-pressed", String(on));
       if (it.cb) b.setAttribute("aria-checked", String(it.on1 ? at >= 0 && tb[at].dataset[it.vw] === "1" : at < 0 || tb[at].dataset[it.vw] !== "0"));
     }
@@ -462,8 +468,14 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
         if (thumbs) for (const b of pane.children) thumbs.mount(b.querySelector(".th"), thumbs.peek(b.dataset.g), false);
         lazyThumbs();
       }
+      // Slides hidden from the show are dimmed, as PowerPoint draws them (`data-phidden` on the chrome lists their indexes).
+      const hid = (ch()?.querySelector("[data-phidden]")?.dataset.phidden || "").split(",");
       // Roving tabindex: the rail is one Tab stop (the current slide); the arrow keys move within it.
       [...pane.children].forEach((b, i) => {
+        const hidden = hid.includes(String(i));
+        b.toggleAttribute("data-hidden", hidden);
+        b.dataset.lb ||= b.getAttribute("aria-label");
+        b.setAttribute("aria-label", hidden ? `${b.dataset.lb} (hidden)` : b.dataset.lb);
         if (i === at) b.setAttribute("aria-current", "true");
         else b.removeAttribute("aria-current");
         b.setAttribute("aria-selected", String(i === at));
@@ -652,6 +664,8 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
       act("sheet", t.dataset.g);
       // Rail buttons take focus on click (pointerdown is cancelled to keep the editor focused), so arrows work next.
       if (view !== "sorter" && t.closest(".pane")) t.focus({ preventScroll: true });
+      // A sheet tab press leaves focus on <body> like any ribbon button: give it back so Ctrl+S, typing and arrows reach the sheet.
+      else if (t.closest(".sheets")) back(e);
       return;
     }
     if (t.dataset.sc) {
@@ -713,6 +727,12 @@ ${o.format === "pptx" ? `<span class="vb" role="group" aria-label="Views"><butto
     // A mode item whose Rust control carries aria-pressed is a radio: the active mode shows a check.
     const rdm = cmdReader(ch());
     const mode = (m) => {
+      // A value item (`chk`, Line Spacing) is checked when it is the value the engine reports for the selection (`data-p…` on the chrome).
+      if (m.chk) {
+        const s = ch() && ch().querySelector(`[data-${m.chk}]`);
+        const have = s ? s.dataset[m.chk] : "";
+        return String(have !== "" && Number(have) === Number(m.v));
+      }
       const c = m.c && rdm(m.c);
       return c && c.pr ? String(c.on) : null;
     };

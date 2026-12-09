@@ -59,6 +59,13 @@ export function attachSheetTabs({ root, o, act, settled, chrome, onChange }) {
     true,
   );
 
+  // Ctrl+S with the keyboard focus on a tab (Tab key or arrows): the tab bar is outside the sheet element, so its shortcuts never see the key.
+  strip.addEventListener("keydown", (e) => {
+    if (!writable() || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "s") return;
+    e.preventDefault();
+    act("cmd", "file.save").catch(fail);
+  });
+
   // ---- inline rename ----
   let editing = null;
   function rename(tab) {

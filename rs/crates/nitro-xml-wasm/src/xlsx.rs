@@ -3,6 +3,7 @@
 
 use crate::events::{Event, MOD_ALT, MOD_CTRL, MOD_META, MOD_SHIFT};
 use crate::transport::StringTable;
+use crate::xlsx_edit::{apply_surface_key, arrow_delta};
 use nitro_xml_xlsx::edit::host::XlsxHost;
 use nitro_xml_xlsx::editor::EditorSession;
 use nitro_xml_xlsx::model::ActiveWorksheet;
@@ -79,6 +80,8 @@ pub struct XlsxState {
     drag: Option<(u32, u32)>,
     /// A point-mode drag is extending the reference being typed into a formula.
     point_drag: bool,
+    /// Pointing changed the text being edited from the grid: the formula bar has to follow.
+    edit_text_moved: bool,
     /// In-flight fill-handle drag (#fill): the source block and the area it will cover.
     fill: Option<FillDrag>,
     /// The inserted chart (by id) drawn as selected; Delete removes it.
@@ -160,6 +163,7 @@ impl XlsxState {
                 zoom_pct: None,
                 drag: None,
                 point_drag: false,
+                edit_text_moved: false,
                 fill: None,
                 selected_chart: None,
                 chart_drag: None,
@@ -541,6 +545,17 @@ impl XlsxState {
         if self.edit.is_none() && !self.grid_in_host {
             self.ensure_sheet_parsed(bytes, index)?;
         }
+        // The edit host's workbook is what a save writes `activeTab` from: it must follow the tab the user is on.
+        if let Some(edit) = self.edit.as_mut() {
+            let host = edit.host_mut();
+            if index >= host.sheets.len() {
+                return Err(format!(
+                    "sheet index {index} out of range for the edit session ({} sheets)",
+                    host.sheets.len()
+                ));
+            }
+            host.workbook.active_sheet = index as u32;
+        }
         self.active = index;
         self.workbook.active_sheet = index as u32;
         // Upstream resets scroll then reveal(topLeft) on sheet change.
@@ -766,6 +781,7 @@ impl XlsxState {
                     .map(str::to_owned)
                     .collect(),
                 suggestion: edit.cell().suggestion_index(),
+                tokens: edit.cell().ref_tokens(),
                 tooltip: edit.cell().arg_tooltip().map(|t| {
                     (
                         t.name,
@@ -875,6 +891,7 @@ impl XlsxState {
                         if pointed {
                             self.drag = None;
                             self.point_drag = true;
+                            self.edit_text_moved = true;
                             return None;
                         }
                     }
@@ -926,6 +943,7 @@ impl XlsxState {
                 if let Some(at) = self.clamped_cell_at(px, py) {
                     if let Some(edit) = self.edit.as_mut() {
                         edit.cell_mut().point_ref(at.row, at.col, true);
+                        self.edit_text_moved = true;
                     }
                 }
                 None
@@ -1221,13 +1239,27 @@ impl XlsxState {
 
     fn on_key(&mut self, key: &str, mods: u8) -> Option<String> {
         if let Some(edit) = self.edit.as_mut().filter(|edit| edit.cell().is_editing()) {
-            // Arrows reach the host as grid key events, not through `editor_key`: the function
-            // list's highlight moves here; with no list showing they do nothing mid-edit.
-            match key {
+            // Arrows typed in the grid reach the host as key events, not through `editor_key`. They
+            // move the function list's highlight; with no list showing, at an operand position (Enter
+            // mode) they point at a cell, otherwise Left and Right move the caret (Edit mode).
+            let listed = match key {
                 "ArrowDown" => edit.cell_mut().move_suggestion(1),
                 "ArrowUp" => edit.cell_mut().move_suggestion(-1),
                 _ => false,
             };
+            let plain = mods & (MOD_CTRL | MOD_META | MOD_ALT) == 0;
+            let shift = mods & MOD_SHIFT != 0;
+            if let (false, true, Some((d_row, d_col))) = (listed, plain, arrow_delta(key)) {
+                if edit.cell_mut().point_arrow(d_row, d_col, shift) {
+                    self.edit_text_moved = true;
+                    if let Some((row, col)) = edit.cell().pointed_cell() {
+                        self.scroll_to_cell(row, col);
+                    }
+                } else if d_row == 0 {
+                    apply_surface_key(edit, key, shift, false, false, false, false);
+                    self.edit_text_moved = true;
+                }
+            }
             return None;
         }
         if mods & MOD_ALT != 0 {
@@ -2014,6 +2046,13 @@ pub fn process_frame(handle: &mut crate::handle::Handle) {
         }
     }
     handle.events.drain();
+    if handle
+        .xlsx
+        .as_mut()
+        .is_some_and(|xlsx| std::mem::take(&mut xlsx.edit_text_moved))
+    {
+        handle.shell.dirty_ui = true;
+    }
     if let Some(ref mut xlsx) = handle.xlsx {
         // Second+ frames: finish deferred SeekTail/SkipRows shell, then paint.
         // First openDocument frame paints without this (pending set during that paint).

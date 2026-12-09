@@ -35,8 +35,10 @@ const STYLE =
   ":host([readonly=false]) [data-pptx-element]{cursor:move}" +
   ":host([readonly=false]) .pptxv-text span{cursor:text}" +
   // The slide stage shows a frame while the text-input proxy holds keyboard focus (never after a click).
-  // Focus ring (2 px, inset from the stage edge) while the text-input proxy holds keyboard focus; the colour is --nx-focus, else the selection colour.
-  ".v[data-nxkb]::after{content:'';position:absolute;inset:3px;z-index:7;pointer-events:none;border:2px solid var(--nx-focus,var(--nx-canvas-select,#0f6cbd));border-radius:3px}";
+  // Focus ring (2 px, inset from the stage edge) while the text-input proxy holds keyboard focus. It is the selection colour,
+  // not --nx-focus: that follows the app accent, which is PowerPoint's red-orange, and a red frame round the whole slide reads as
+  // an error (#1214). The selection colour is at least 3:1 on the slide and the desk in every theme.
+  ".v[data-nxkb]::after{content:'';position:absolute;inset:3px;z-index:7;pointer-events:none;border:2px solid var(--nx-canvas-select,#0f6cbd);border-radius:3px}";
 
 import { keyQueue } from "./pptx-keys.js";
 

@@ -319,6 +319,7 @@ mod tests {
             text_stroke_color: None,
             text_body_layout: None,
             text_paint_paragraphs: None,
+            inherited_level_bullets: Vec::new(),
             presentation_kinsoku: false,
             compat_line_spacing: false,
             auto_fit_mode: None,

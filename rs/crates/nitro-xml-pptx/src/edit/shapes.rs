@@ -156,6 +156,10 @@ pub struct TextSegmentSnap {
     pub is_paragraph_break: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_line_break: bool,
+    /// The segment is the list marker the Bullets / Numbering toggle put in front of a paragraph's text (the
+    /// `bullet_info` it carries is what gets written, as `a:buChar` / `a:buAutoNum`). Its text is never saved as a run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_list_marker: bool,
     /// Where this segment's run formatting lives in the package as first opened: the slide part's
     /// `a:p` index and the index of the content run (`a:r`, `a:fld`, `a:br`) inside it. Paste
     /// sets it so a run split across paragraphs keeps its own `a:rPr`; `None` means "the run at

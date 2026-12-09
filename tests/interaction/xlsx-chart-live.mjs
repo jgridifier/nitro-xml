@@ -78,10 +78,8 @@ const CHECKS = [
 			}
 			if (!/(^|,)900(,|$)/.test(axis(now || ''))) return `typing 900 into B2 did not redraw the chart: ${axis(now || '')}`;
 			await page.keyboard.press('Control+Z');
-			// Undo re-activates the sheet the document opened on (the chart leaves the screen): wait for that, then go back.
-			await pollUntil(page, () => !document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-chart svg'), null, (v) => v, { label: 'undo applied' });
-			await page.locator('.shbar .sheets [role=tab]', { hasText: /^Second$/ }).click();
-			await pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-chart svg'), null, (v) => v, { label: 'chart back on Second' });
+			// Undo stays on the sheet the user is on (it used to jump to the sheet the file opened on, which the edit host still held).
+			await pollUntil(page, () => !!document.querySelector('nitro-xlsx').shadowRoot.querySelector('.xg-chart svg'), null, (v) => v, { label: 'chart stays on Second' });
 			let back = await chartMarkup(page);
 			for (let i = 0; i < 1200 && /(^|,)900(,|$)/.test(axis(back || '')); i++) {
 				await page.evaluate(() => new Promise(requestAnimationFrame));

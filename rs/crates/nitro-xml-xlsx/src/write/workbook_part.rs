@@ -367,9 +367,76 @@ pub fn patch_calc_pr(src: &str, full_calc_on_load: bool) -> Option<String> {
     ))
 }
 
+/// Sets `activeTab` on the first `workbookView` of the original `workbook.xml` text and keeps every other byte (#509),
+/// so a save made after the user switched sheets opens on the sheet that was showing. Tab 0 is the attribute's default,
+/// so an absent attribute stays absent for it. `None`: the source has no `workbookView` to carry a non-zero tab, or is
+/// not a well-formed workbook root, and the model rebuild writes it.
+pub fn patch_active_tab(src: &str, active_tab: u32) -> Option<String> {
+    let (root, kids, root_close) = scan_children(src)?;
+    if local_of(root) != "workbook" {
+        return None;
+    }
+    let views = kids.iter().position(|k| local_of(k.qname) == "bookViews");
+    let view = views.and_then(|at| {
+        let region_end = kids.get(at + 1).map_or(root_close, |next| next.start);
+        let xml = src.as_bytes();
+        let mut i = kids[at].tag_end;
+        while let Some(lt) = find_from(xml, i, b"<") {
+            if lt >= region_end {
+                break;
+            }
+            if xml[lt..].starts_with(b"<!--") {
+                i = find_from(xml, lt + 4, b"-->")? + 3;
+                continue;
+            }
+            let end = tag_end(xml, lt)?;
+            if xml.get(lt + 1) != Some(&b'/') && local_of(tag_qname(src, lt)) == "workbookView" {
+                return Some((lt, end));
+            }
+            i = end;
+        }
+        None
+    });
+    let Some((start, end)) = view else {
+        return (active_tab == 0).then(|| src.to_owned());
+    };
+    let tag = &src[start..end];
+    let patched = match attr_span(tag, "activeTab") {
+        Some((_, _, vs, ve)) => format!("{}{active_tab}{}", &tag[..vs], &tag[ve..]),
+        None if active_tab == 0 => tag.to_owned(),
+        None => {
+            let close = if tag.ends_with("/>") { 2 } else { 1 };
+            let body = tag[..tag.len() - close].trim_end();
+            format!("{body} activeTab=\"{active_tab}\"{}", &tag[body.len()..])
+        }
+    };
+    Some(format!("{}{patched}{}", &src[..start], &src[end..]))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::patch_calc_pr;
+    use super::{patch_active_tab, patch_calc_pr};
+
+    // Catches: a save after switching sheets keeping the opened file's activeTab (the file reopens on the wrong sheet), or the
+    // rest of workbook.xml being rewritten to change it.
+    #[test]
+    fn active_tab_is_set_in_place_and_zero_stays_absent() {
+        let src = "<workbook><bookViews><workbookView xWindow=\"1\" activeTab=\"2\"/></bookViews><sheets/></workbook>";
+        assert_eq!(
+            patch_active_tab(src, 0).expect("zero"),
+            "<workbook><bookViews><workbookView xWindow=\"1\" activeTab=\"0\"/></bookViews><sheets/></workbook>"
+        );
+        let bare =
+            "<workbook><bookViews><workbookView xWindow=\"1\"/></bookViews><sheets/></workbook>";
+        assert_eq!(patch_active_tab(bare, 0).expect("kept"), bare);
+        assert_eq!(
+            patch_active_tab(bare, 1).expect("added"),
+            "<workbook><bookViews><workbookView xWindow=\"1\" activeTab=\"1\"/></bookViews><sheets/></workbook>"
+        );
+        let none = "<workbook><sheets/></workbook>";
+        assert_eq!(patch_active_tab(none, 0).expect("kept"), none);
+        assert_eq!(patch_active_tab(none, 1), None);
+    }
 
     // Catches: a missing calcPr appended after extLst (schema order) or without the root's prefix.
     #[test]

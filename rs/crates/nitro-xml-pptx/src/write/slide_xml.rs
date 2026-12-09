@@ -376,6 +376,9 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     // so an untouched `a:pPr` keeps its children, order and values.
     let para_before = ParaProps::of_node(shape);
     let segments_before = node_segments(shape);
+    if let Some(ph) = el.ph_retype.as_ref() {
+        retarget_placeholder(shape, ph);
+    }
     apply_xfrm(shape, el);
     if let Some(mode) = el.fill_mode.as_deref() {
         apply_fill(shape, mode, el.fill_color.as_deref());
@@ -445,6 +448,28 @@ fn apply_element(shape: &mut Element, el: &EditableElement) -> Result<(), String
     }
     apply_table(shape, el);
     Ok(())
+}
+
+/// Another layout was applied (#1172): point the shape's `p:ph` at the placeholder of the new layout it matched.
+fn retarget_placeholder(shape: &mut Element, ph: &crate::edit::host::PlaceholderSnap) {
+    for node in &mut shape.children {
+        let Node::Element(nv) = node else { continue };
+        if !nv.local.starts_with("nv") {
+            continue;
+        }
+        let Some(nv_pr) = child_mut(nv, "nvPr", ns::P) else {
+            continue;
+        };
+        let Some(ph_el) = child_mut(nv_pr, "ph", ns::P) else {
+            continue;
+        };
+        set_attr(ph_el, "type", &ph.type_);
+        match ph.idx.as_deref() {
+            Some(idx) => set_attr(ph_el, "idx", idx),
+            None => remove_attr(ph_el, "idx"),
+        }
+        return;
+    }
 }
 
 /// Write `a:off` / `a:ext` with [`resolve_xfrm_emu`]. An explicit geometry edit

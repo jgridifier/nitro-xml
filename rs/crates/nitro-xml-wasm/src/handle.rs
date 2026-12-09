@@ -897,6 +897,19 @@ impl Handle {
             })
             .to_string());
         }
+        // The layout galleries' thumbnails (#1172): a deck of one slide per layout, as base64. Built when a gallery
+        // opens, from the package as opened (layouts are not editable), and rendered by the same renderer as the rail.
+        if op == "pptx-layout-deck" {
+            if self.pptx.is_none() {
+                return Err(JsValue::from(OoxmlError::with_code(
+                    "unsupported",
+                    "layout previews are for presentations",
+                )));
+            }
+            let deck = nitro_xml_pptx::edit::layouts::layout_preview_deck_base64(&self.bytes)
+                .map_err(|e| JsValue::from(OoxmlError::with_code("layout_preview_failed", e)))?;
+            return Ok(serde_json::json!({ "deck": deck }).to_string());
+        }
         if op == "host-position" {
             let mut p =
                 serde_json::json!({"scrollTop": 0, "scrollLeft": 0, "zoom": self.shell.zoom_pct});

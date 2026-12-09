@@ -435,6 +435,28 @@ pub struct NewSlidePlaceholder {
     pub height: f64,
 }
 
+/// One layout of the deck as the New Slide and Layout galleries list it (#1172), in the master's
+/// `sldLayoutIdLst` order (masters in package order).
+#[derive(Debug, Clone)]
+pub struct LayoutChoice {
+    /// Part file name, e.g. `slideLayout2.xml`.
+    pub file: String,
+    /// `p:cSld/@name` ("Title Slide"); the file stem when the layout has none.
+    pub name: String,
+    /// `p:sldLayout/@type` (`title`, `obj`, ...).
+    pub type_: Option<String>,
+    /// Every placeholder a slide of this layout shows, in layout order (no date, footer or slide number).
+    pub placeholders: Vec<NewSlidePlaceholder>,
+}
+
+/// The deck's layouts and which one each slide opened with.
+#[derive(Debug, Clone, Default)]
+pub struct LayoutCatalog {
+    pub layouts: Vec<LayoutChoice>,
+    /// Slide part → layout file name, as authored in the opened package.
+    pub authored: BTreeMap<String, String>,
+}
+
 pub struct MasterPlaceholder {
     pub type_: String,
     pub idx: Option<String>,
@@ -892,6 +914,38 @@ impl<'a> Presentation<'a> {
         None
     }
 
+    /// The deck's layouts for the galleries (#1172), and the layout each slide opened with.
+    pub fn layout_catalog(&mut self) -> Result<LayoutCatalog, Error> {
+        self.ensure_all_slides()?;
+        let mut catalog = LayoutCatalog::default();
+        for master in &self.slide_masters {
+            for layout in &master.layouts {
+                let Some(file) = layout.path.rsplit('/').next() else {
+                    continue;
+                };
+                catalog.layouts.push(LayoutChoice {
+                    file: file.to_owned(),
+                    name: layout
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| file.trim_end_matches(".xml").to_owned()),
+                    type_: layout.type_.clone(),
+                    placeholders: self.layout_placeholders_in(layout, master, true),
+                });
+            }
+        }
+        for slide in self.slides.iter().flatten() {
+            if let Some(file) = slide
+                .layout_path
+                .as_deref()
+                .and_then(|p| p.rsplit('/').next())
+            {
+                catalog.authored.insert(slide.path.clone(), file.to_owned());
+            }
+        }
+        Ok(catalog)
+    }
+
     /// Title/body placeholders of `layout` with resolved geometry (#528).
     /// Date/footer/slide-number placeholders are layout decorations, not
     /// slide content, so PowerPoint does not materialize them onto a new slide.
@@ -899,6 +953,16 @@ impl<'a> Presentation<'a> {
         &self,
         layout: &SlideMasterLayout,
         master: &SlideMasterInfo,
+    ) -> Vec<NewSlidePlaceholder> {
+        self.layout_placeholders_in(layout, master, false)
+    }
+
+    /// `all`: every content placeholder (subtitle, picture, chart, ...), not only title and body.
+    fn layout_placeholders_in(
+        &self,
+        layout: &SlideMasterLayout,
+        master: &SlideMasterInfo,
+        all: bool,
     ) -> Vec<NewSlidePlaceholder> {
         let Some(doc) = self.layout_xml.get(&layout.path) else {
             return Vec::new();
@@ -924,13 +988,24 @@ impl<'a> Presentation<'a> {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .unwrap_or_else(|| "body".to_owned());
-            if !matches!(type_.as_str(), "title" | "ctrTitle" | "body") {
+            let wanted = if all {
+                !matches!(type_.as_str(), "dt" | "ftr" | "sldNum" | "hdr")
+            } else {
+                matches!(type_.as_str(), "title" | "ctrTitle" | "body")
+            };
+            if !wanted {
                 continue;
             }
             let idx = attr(ph, "idx").map(str::to_owned);
-            let Some((x, y, width, height)) =
-                layout_placeholder_geom(sp, master, &type_, idx.as_deref())
-            else {
+            // A subtitle or content placeholder with no box of its own sits where the master's body does.
+            let geom = layout_placeholder_geom(sp, master, &type_, idx.as_deref()).or_else(|| {
+                if all {
+                    master_body_box(master)
+                } else {
+                    None
+                }
+            });
+            let Some((x, y, width, height)) = geom else {
                 continue;
             };
             let name = child_path(sp, &[("nvSpPr", ns::P), ("cNvPr", ns::P)])
@@ -1871,6 +1946,18 @@ fn layout_placeholder_geom(
         })
 }
 
+/// The box of the master's body placeholder.
+fn master_body_box(master: &SlideMasterInfo) -> Option<(f64, f64, f64, f64)> {
+    master
+        .placeholders
+        .iter()
+        .find(|m| m.type_ == "body")
+        .and_then(|m| match (m.x, m.y, m.width, m.height) {
+            (Some(x), Some(y), Some(w), Some(h)) if w > 0.0 && h > 0.0 => Some((x, y, w, h)),
+            _ => None,
+        })
+}
+
 fn resolve_slide_layout_order(
     sld_master: &Element,
     relationships: &[Relationship],
@@ -2103,7 +2190,7 @@ fn media_mime(part_name: &str) -> Option<&'static str> {
     }
 }
 
-fn base64_encode(data: &[u8]) -> String {
+pub(crate) fn base64_encode(data: &[u8]) -> String {
     const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     let (chunks, rest) = data.as_chunks::<3>();

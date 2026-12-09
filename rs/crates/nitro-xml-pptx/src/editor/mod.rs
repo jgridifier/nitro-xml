@@ -216,7 +216,7 @@ impl PptxEditor {
             return Ok(());
         }
         if id == "home.layout" {
-            return self.cycle_layout();
+            return self.layout_command(args);
         }
         self.commands
             .dispatch(id, args, &mut self.selection, &mut self.session)
@@ -262,6 +262,31 @@ impl PptxEditor {
         let bytes = save_pptx(&self.session.host, self.original.as_ref())?;
         self.saved = Some(Arc::from(bytes.clone()));
         Ok(bytes)
+    }
+
+    /// `home.layout`: with `{"layout": <index or name>}` apply that layout to the current slide; with no argument (the
+    /// embedded toolbar's button) cycle to the next one. A bad pick is refused and the deck is left as it was.
+    fn layout_command(&mut self, args: &Value) -> Result<(), EditError> {
+        if self.read_only {
+            return Err(EditError::unsupported("home.layout"));
+        }
+        let Some(pick) = crate::edit::layouts::layout_pick("home.layout", args)? else {
+            return self.cycle_layout();
+        };
+        let layout = self.session.host.resolve_layout(&pick)?;
+        self.commands.last_command = Some("home.layout".into());
+        let index = self.selection.slide_index;
+        self.session
+            .run(
+                "home.layout",
+                ChangeKind::Format,
+                vec![EditScope::Workbook],
+                |host| {
+                    host.apply_layout(index, layout)
+                        .map_err(|message| EditError::Other { message })
+                },
+            )
+            .map(|_| ())
     }
 
     /// Cycle the active slide to the next layout part in the open package.
@@ -365,6 +390,7 @@ mod tests {
             dirty_parts: Default::default(),
             notes_dirty: Default::default(),
             structure_dirty: false,
+            catalog: Default::default(),
         };
         PptxEditor::from_host(host)
     }

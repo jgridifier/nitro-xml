@@ -888,6 +888,52 @@ mod tests {
     }
 
     #[test]
+    fn catches_layout_choice_lost_between_the_id_string_and_the_strip() {
+        // Catches: `insert.slide=<name>` / `home.layout=<index>` not reaching the engine as a layout argument (the
+        // argument-less cycle or a Title and Content slide saved instead), a refused value changing the deck, or the
+        // strip not carrying the layout list and the current slide's layout for the gallery.
+        const DECK: &[u8] = include_bytes!("../../../../fixtures/agent-generated/python-pptx.pptx");
+        let mut pptx = open_editable(DECK, "python-pptx.pptx");
+        let strip = pptx.pptx.as_ref().unwrap().ribbon_html();
+        assert!(
+            strip.contains("data-player=\"1\" data-playername=\"Title and Content\""),
+            "{strip}"
+        );
+        assert!(
+            strip.contains(
+                "data-playouts=\"[&quot;Title Slide&quot;,&quot;Title and Content&quot;,"
+            ),
+            "{strip}"
+        );
+        pptx.shell_action("cmd", "home.layout=5").expect("by index");
+        pptx.shell_action("cmd", "insert.slide=Title Only")
+            .expect("by name");
+        let saved = pptx.save_document().expect("save");
+        let mut pkg = nitro_xml::opc::opc::Package::open(&saved).expect("reopen");
+        for slide in [1, 3] {
+            let rels = pkg
+                .text(&format!("ppt/slides/_rels/slide{slide}.xml.rels"))
+                .unwrap()
+                .unwrap();
+            assert!(rels.contains("slideLayouts/slideLayout6.xml"), "{rels}");
+        }
+        for bad in [
+            "home.layout=",
+            "home.layout=99",
+            "home.layout=Nope",
+            "insert.slide=",
+            "insert.slide=-1",
+            "insert.slide=Nope",
+        ] {
+            assert!(
+                pptx.pptx.as_mut().unwrap().dispatch_chrome(bad).is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(pptx.save_document().expect("unchanged"), saved);
+    }
+
+    #[test]
     fn catches_colour_picker_choice_lost_between_the_id_string_and_the_strip() {
         // Catches: `home.shape-fill=scheme:accent1:60000:40000` and the outline forms not reaching the engine as
         // arguments (the fixed stub colours saved instead), a refused value changing the deck, or the strip not

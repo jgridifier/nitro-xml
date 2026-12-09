@@ -118,6 +118,20 @@ fn colour_args(id: &str) -> Option<(&'static str, Value)> {
     Some((base, args))
 }
 
+/// `insert.slide=<v>` and `home.layout=<v>` name a layout: a whole number is its index in the deck's layout list, anything
+/// else (including nothing) is a name. The engine resolves it and refuses what it cannot.
+fn layout_args(id: &str) -> Option<(&'static str, Value)> {
+    let (base, value) = id.split_once('=')?;
+    let base = ["insert.slide", "home.layout"]
+        .into_iter()
+        .find(|b| *b == base)?;
+    let layout = match value.parse::<u64>() {
+        Ok(i) if value.bytes().all(|b| b.is_ascii_digit()) => Value::from(i),
+        _ => Value::from(value),
+    };
+    Some((base, serde_json::json!({ "layout": layout })))
+}
+
 impl PptxState {
     pub fn ensure_edit(&mut self, bytes: &[u8]) -> Result<(), String> {
         if self.edit.is_some() {
@@ -316,6 +330,9 @@ impl PptxState {
         // The colour pickers do the same: `home.font-color=C00000`, `home.shape-fill=scheme:accent1:75000:25000`,
         // `home.shape-fill=none`, `home.shape-outline=weight:1.5`, `home.shape-dash=sysDash`.
         let font_args = font_args.or_else(|| colour_args(id));
+        // So do the layout galleries: `insert.slide=<index or name>` adds a slide with that layout, `home.layout=<...>`
+        // applies it to the current slide. Empty or unknown values go to the engine, which refuses them.
+        let font_args = font_args.or_else(|| layout_args(id));
         let (id, font_args) = match font_args {
             Some((base, args)) => (base, args),
             None => (id, Value::Null),
@@ -1623,11 +1640,19 @@ impl PptxState {
             .picker_theme_colors(self.active)
             .map(|c| c.join(","))
             .unwrap_or_default();
+        // The deck's layouts (names, for the New Slide and Layout galleries) and the current slide's place among them.
+        let host = &edit.session.host;
+        let names: Vec<&str> = host.layouts().iter().map(|l| l.name.as_str()).collect();
+        let layouts = serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_owned());
+        let current = host.layout_index_of(self.active as u32);
         format!(
-            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-ptheme=\"{}\"></span>",
+            "{strip}<span hidden data-pfont=\"{}\" data-psize=\"{}\" data-ptheme=\"{}\" data-player=\"{}\" data-playername=\"{}\" data-playouts=\"{}\"></span>",
             esc(face.as_deref().unwrap_or("")),
             pt.map(|p| p.to_string()).unwrap_or_default(),
-            esc(&theme)
+            esc(&theme),
+            current.map(|i| i.to_string()).unwrap_or_default(),
+            esc(current.map(|i| names[i]).unwrap_or("")),
+            esc(&layouts)
         )
     }
 }

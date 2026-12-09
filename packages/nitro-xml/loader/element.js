@@ -285,7 +285,7 @@ return (await import("./lazy/download.js")).download(this, name);
 async shellAction(op, arg = "") {
 if (!this._d) return null;
 const r = await this._d.shellAction(op, arg);
-r.h!=null&&this._ch&&(await import("./lazy/chrome-patch.js")).applyChromePatch(this._ch,{h:r.h});
+(r.h!=null||r.hf!=null)&&this._ch&&(await import("./lazy/chrome-patch.js")).applyChromePatch(this._ch,r);
 if (r.save || r.c != null || r.p) await (await import("./lazy/shell-result.js")).settle(this, r);
 r.ui&&r.ui.find&&!op.indexOf("find")&&this.dispatchEvent(new CustomEvent("nitro-find",{detail:r.ui.find,bubbles:!0}));
 this._tick();

@@ -1077,6 +1077,26 @@ impl XlsxState {
         if !editing {
             return self.editor_key_idle(key, shift, ctrl, meta, alt, &target);
         }
+        if !ctrl && !meta && !alt {
+            let edit = self
+                .edit
+                .as_mut()
+                .ok_or_else(|| "no edit session".to_string())?;
+            // F2 flips between Edit mode (arrows move the caret) and Enter / Point mode.
+            if key == "F2" {
+                edit.cell_mut().toggle_edit_mode();
+                return Ok(EditorKeyEffect::Handled);
+            }
+            // Point mode: an arrow where a reference is expected moves the pointed cell.
+            if let Some((d_row, d_col)) = arrow_delta(key) {
+                if edit.cell_mut().point_arrow(d_row, d_col, shift) {
+                    if let Some((row, col)) = edit.cell().pointed_cell() {
+                        self.scroll_to_cell(row, col);
+                    }
+                    return Ok(EditorKeyEffect::Handled);
+                }
+            }
+        }
         let effect = {
             let edit = self
                 .edit
@@ -1462,14 +1482,14 @@ fn coords_for_style_range(range: &str) -> Option<Vec<(u32, u32)>> {
     Some(out)
 }
 
-enum Surface {
+pub(crate) enum Surface {
     Commit,
     Cancel,
     Edited,
     Ignored,
 }
 
-fn apply_surface_key(
+pub(crate) fn apply_surface_key(
     edit: &mut EditorSession,
     key: &str,
     shift: bool,
@@ -1528,6 +1548,16 @@ fn apply_surface_key(
             Surface::Edited
         }
     }
+}
+
+pub(crate) fn arrow_delta(key: &str) -> Option<(i32, i32)> {
+    Some(match key {
+        "ArrowUp" => (-1, 0),
+        "ArrowDown" => (1, 0),
+        "ArrowLeft" => (0, -1),
+        "ArrowRight" => (0, 1),
+        _ => return None,
+    })
 }
 
 fn nudge_for(key: &str, shift: bool) -> (i32, i32) {

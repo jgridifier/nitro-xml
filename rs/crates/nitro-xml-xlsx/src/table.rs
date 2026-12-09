@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::address::parse_range;
 use crate::model::{ActiveWorksheet, AutoFilter, CellAddress, CellRange, FilterColumn, SortState};
-use crate::sheet_props::read_auto_filter;
+use crate::sheet_props::{read_auto_filter, read_sort_state};
 use crate::xml_util::{att, bool_attr_or, num_attr, x_children, x_first};
 
 /// One table of a worksheet.
@@ -256,7 +256,11 @@ pub fn parse_table_xml(xml: &str, part_name: &str) -> Result<Table, String> {
             .as_ref()
             .map(|f| f.filter_columns.clone())
             .unwrap_or_default(),
-        sort_state: own_filter.and_then(|f| f.sort_state),
+        // Excel writes a table's sort inside its <autoFilter>; CT_Table also allows a sibling <sortState>
+        // (ECMA-376 18.5.1.2). The sibling is read as the same sort, and a rewrite moves it into the filter.
+        sort_state: own_filter
+            .and_then(|f| f.sort_state)
+            .or_else(|| x_first(root, "sortState").and_then(read_sort_state)),
         part_edited: false,
         part_name: Some(part_name.to_owned()),
         removed: false,

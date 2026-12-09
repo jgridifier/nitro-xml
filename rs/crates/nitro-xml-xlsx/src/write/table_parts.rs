@@ -297,29 +297,56 @@ fn element_end(xml: &str, name: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// `xml` with its first `<name>` element replaced by `with`. A part that has no such element gets `with`
-/// before its `<extLst>` (or before `</table>`) instead, where the schema puts `tableStyleInfo`.
-fn replace_element(xml: &str, name: &str, with: &str) -> Result<String, String> {
+/// The byte span of the first `<name>` element in `xml` at or after `from`.
+fn element_span(xml: &str, name: &str, from: usize) -> Result<Option<(usize, usize)>, String> {
     let open = format!("<{name}");
-    let mut from = 0;
-    while let Some(at) = xml[from..].find(&open) {
-        let start = from + at;
+    let mut at = from;
+    while let Some(found) = xml[at..].find(&open) {
+        let start = at + found;
         let after = xml.as_bytes().get(start + open.len()).copied();
         if matches!(after, Some(b' ' | b'/' | b'>' | b'\t' | b'\r' | b'\n')) {
             let end = element_end(xml, name, start + open.len())
                 .ok_or_else(|| format!("the table part's <{name}> element is not closed"))?;
-            return Ok(format!("{}{with}{}", &xml[..start], &xml[end..]));
+            return Ok(Some((start, end)));
         }
-        from = start + open.len();
+        at = start + open.len();
+    }
+    Ok(None)
+}
+
+/// `xml` with its first `<name>` element replaced by `with`. A part that has no `tableStyleInfo` gets one
+/// directly after `</tableColumns>`, where CT_Table puts it (before its `<extLst>`, never inside a column's).
+fn replace_element(xml: &str, name: &str, with: &str) -> Result<String, String> {
+    if let Some((start, end)) = element_span(xml, name, 0)? {
+        return Ok(format!("{}{with}{}", &xml[..start], &xml[end..]));
     }
     if name == "autoFilter" {
         return Err("the table part has no <autoFilter> element to rewrite".into());
     }
     let at = xml
-        .find("<extLst")
-        .or_else(|| xml.rfind("</table>"))
-        .ok_or("the table part has no </table> end tag (a prefixed table part is not rewritten)")?;
+        .find("</tableColumns>")
+        .map(|i| i + "</tableColumns>".len())
+        .ok_or("the table part has no </tableColumns> end tag (a prefixed table part is not rewritten)")?;
     Ok(format!("{}{with}{}", &xml[..at], &xml[at..]))
+}
+
+/// `xml` without a table-level `<sortState>` (a sibling of `<autoFilter>`, before `<tableColumns>`). The one
+/// inside `<autoFilter>` is not touched.
+fn drop_table_sort_state(xml: &str) -> Result<String, String> {
+    let columns = xml.find("<tableColumns").unwrap_or(xml.len());
+    let mut at = 0;
+    while let Some((start, end)) = element_span(xml, "sortState", at)? {
+        if start >= columns {
+            break;
+        }
+        let inside_filter =
+            element_span(xml, "autoFilter", 0)?.is_some_and(|(fs, fe)| start > fs && end <= fe);
+        if !inside_filter {
+            return Ok(format!("{}{}", &xml[..start], &xml[end..]));
+        }
+        at = end;
+    }
+    Ok(xml.to_owned())
 }
 
 /// The parts of tables read from the file whose filter or style was changed this session, with their new
@@ -340,8 +367,13 @@ pub(super) fn edited_parts(
             .to_owned();
         let mut xml = source;
         if table.auto_filter && table.header_row {
-            xml = replace_element(&xml, "autoFilter", &filter_xml(table))
-                .map_err(|e| format!("{part}: {e}"))?;
+            let filter = filter_xml(table);
+            // The sort now lives inside <autoFilter>; a sibling <sortState> would contradict it.
+            if filter.contains("<sortState") {
+                xml = drop_table_sort_state(&xml).map_err(|e| format!("{part}: {e}"))?;
+            }
+            xml =
+                replace_element(&xml, "autoFilter", &filter).map_err(|e| format!("{part}: {e}"))?;
         }
         xml = replace_element(&xml, "tableStyleInfo", &style_info_xml(table))
             .map_err(|e| format!("{part}: {e}"))?;

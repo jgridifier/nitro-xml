@@ -2,6 +2,7 @@
 //! A table's own filter and sort (header buttons): kept in the table part, limited to the table's rows,
 //! one undo step each, and saved and reopened with the hidden rows.
 use nitro_xml_opc::opc::Package;
+use nitro_xml_opc::write::PackageWriter;
 use nitro_xml_xlsx::editor::{ChromeEffect, EditorSession, SelectionTarget};
 use serde_json::json;
 
@@ -64,6 +65,13 @@ fn text(bytes: &[u8], part: &str) -> Option<String> {
         .text(part)
         .unwrap()
         .map(str::to_owned)
+}
+
+/// `bytes` with the text of `part` replaced, as a file another application wrote it would look.
+fn with_part(bytes: &[u8], part: &str, xml: &str) -> Vec<u8> {
+    let mut writer = PackageWriter::open(bytes).unwrap();
+    writer.replace(part, xml.as_bytes().to_vec());
+    writer.finish_rebuild().unwrap()
 }
 
 fn hidden_rows(s: &EditorSession, sheet: u32) -> Vec<u32> {
@@ -159,6 +167,77 @@ fn a_tables_filter_is_written_in_the_table_part_not_the_sheet_and_survives_reope
     let restyled = text(&again.save(&second).unwrap(), "xl/tables/table1.xml").unwrap();
     assert!(restyled.contains("name=\"TableStyleDark2\""), "{restyled}");
     assert!(!restyled.contains("TableStyleMedium2"), "{restyled}");
+}
+
+#[test]
+fn a_missing_table_style_goes_after_the_columns_not_into_a_column_extension() {
+    // Catches: `tableStyleInfo` inserted before the first `<extLst` of the part, which is the extension list of a
+    // `tableColumn` when the file has x14 column extensions, so Excel rejects the part.
+    let (s, sheet) = table_session();
+    let saved = s.save(FIXTURE).unwrap();
+    let part = text(&saved, "xl/tables/table1.xml").unwrap();
+    let style_at = part.find("<tableStyleInfo").unwrap();
+    let ext = "<extLst><ext uri=\"{X}\" xmlns:x14=\"urn:x14\"><x14:colExt/></ext></extLst>";
+    let source_xml = format!(
+        "{}{}",
+        part[..style_at].replace(
+            "<tableColumn id=\"1\" name=\"Name\"/>",
+            &format!("<tableColumn id=\"1\" name=\"Name\">{ext}</tableColumn>")
+        ),
+        "</table>"
+    );
+    let source = with_part(&saved, "xl/tables/table1.xml", &source_xml);
+    let mut again = EditorSession::open(&source).unwrap();
+    again
+        .apply_raw(
+            "setTableStyle",
+            json!({"sheet": sheet, "row": 1, "col": 1, "style": "TableStyleLight9"}),
+        )
+        .unwrap();
+    let out = text(&again.save(&source).unwrap(), "xl/tables/table1.xml").unwrap();
+    let columns_end = out.find("</tableColumns>").unwrap() + "</tableColumns>".len();
+    assert!(
+        out[columns_end..].starts_with("<tableStyleInfo name=\"TableStyleLight9\""),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "<tableColumn id=\"1\" name=\"Name\">{ext}</tableColumn>"
+        )),
+        "the column's extension list is as it was: {out}"
+    );
+    assert_eq!(out.matches("<tableStyleInfo").count(), 1, "{out}");
+}
+
+#[test]
+fn a_table_level_sort_state_does_not_outlive_a_new_sort() {
+    // Catches: a part whose sort sits beside its `<autoFilter>` (CT_Table allows that) keeping the old sibling
+    // `<sortState>` after the table is sorted again, so the file holds two contradicting sorts.
+    let (s, sheet) = table_session();
+    let saved = s.save(FIXTURE).unwrap();
+    let part = text(&saved, "xl/tables/table1.xml").unwrap();
+    let sibling =
+        "<autoFilter ref=\"A1:C5\"/><sortState ref=\"A2:C5\"><sortCondition ref=\"B2:B5\"/></sortState>";
+    assert!(part.contains("<autoFilter ref=\"A1:C5\"/>"), "{part}");
+    let source = with_part(
+        &saved,
+        "xl/tables/table1.xml",
+        &part.replace("<autoFilter ref=\"A1:C5\"/>", sibling),
+    );
+    let mut again = EditorSession::open(&source).unwrap();
+    again
+        .apply_raw(
+            "sortTable",
+            json!({"sheet": sheet, "table": 1, "colId": 0, "ascending": true}),
+        )
+        .unwrap();
+    let out = text(&again.save(&source).unwrap(), "xl/tables/table1.xml").unwrap();
+    assert_eq!(out.matches("<sortState").count(), 1, "{out}");
+    let filter = &out[out.find("<autoFilter").unwrap()..out.find("</autoFilter>").unwrap()];
+    assert!(
+        filter.contains("<sortState ref=\"A2:C5\"><sortCondition ref=\"A2:A5\"/></sortState>"),
+        "the new sort is inside the autoFilter: {out}"
+    );
 }
 
 #[test]

@@ -91,6 +91,12 @@ const waitBox = (page, sel, want, label) =>
 	step(label, pollUntil(page, (s) => [...document.querySelectorAll(s)].find((n) => n.offsetParent)?.value, sel, (v) => v === want, { timeout: TIMEOUT, label }));
 const errorCount = (page) => page.evaluate(() => window.__errors.length);
 const waitErrors = (page, before, label) => step(label, pollUntil(page, () => window.__errors.length, null, (n) => n > before, { timeout: TIMEOUT, label }));
+/** Wait for a `nitro-error` event past `before` whose code is `code` (the host's coded report). */
+const waitNitroError = (page, before, code, label) =>
+	step(`${label}: nitro-error ${code}`, pollUntil(page, (b) => window.__nitroErrors.slice(b), before, (list) => list.includes(code), { timeout: TIMEOUT, label: `${label} nitro-error` }));
+/** No refusal message box is open (checked after the error has been reported, when a box would already be up). */
+const noRefusalBox = async (page, label) =>
+	check(await page.evaluate(() => !document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid="home-refusal"]')), `${label} opened a message box`);
 /** The refusal box: wait for its text, return it, press OK and wait for it to go. */
 const dismissRefusal = async (page, label) => {
 	const text = await step(`${label}: a message box`, pollUntil(page, () => document.querySelector('nitro-xlsx').shadowRoot.querySelector('[data-testid="home-refusal-message"]')?.textContent ?? '', null, (t) => t.length > 0, { timeout: TIMEOUT, label: `${label} message` }));
@@ -122,6 +128,8 @@ try {
 	}, null, { timeout: 60_000, polling: 'raf' });
 	await page.evaluate(() => {
 		window.__errors = [];
+		window.__nitroErrors = [];
+		document.querySelector('nitro-xlsx').addEventListener('nitro-error', (e) => window.__nitroErrors.push(e.detail && e.detail.code));
 		document.querySelector('nitro-xlsx').addEventListener('error', (e) => window.__errors.push((e.detail && e.detail.code) || (e.detail && e.detail.message)));
 	});
 	check((await visible(page, FONT).getAttribute('role')) === 'combobox', 'the Font box is not a combobox');
@@ -266,20 +274,23 @@ try {
 	// Catches: Fill on a cell with nothing above it passing silently (no error, no message).
 	await selectCell(page, 'A1');
 	const nothing = await errorCount(page);
+	const nitroBefore = await page.evaluate(() => window.__nitroErrors.length);
 	await (await menuItem(page, FILL, 'Down')).click();
 	await waitErrors(page, nothing, 'Fill Down on A1 raises an error');
-	const note = await dismissRefusal(page, 'fill nothing');
-	check(/nothing to fill/i.test(note), `the Fill refusal says "${note}"`);
+	await waitNitroError(page, nitroBefore, 'fill_nothing', 'Fill Down on A1');
 	check(await page.evaluate(() => window.__errors.at(-1) === 'fill_nothing'), 'the Fill refusal did not carry the fill_nothing code');
+	await noRefusalBox(page, 'Fill Down on A1');
 
-	// Catches: Ctrl+D and Ctrl+R with nothing to fill doing nothing (the shortcut path dropped the refusal).
+	// Catches: Ctrl+D and Ctrl+R with nothing to fill doing nothing (the shortcut path dropped the refusal), or opening a
+	// modal for a stray keystroke (Excel shows none: the host gets the coded nitro-error and that is all).
 	for (const key of ['Control+d', 'Control+r']) {
 		await selectCell(page, 'A1');
 		const seen = await errorCount(page);
+		const seenNitro = await page.evaluate(() => window.__nitroErrors.length);
 		await page.keyboard.press(key);
 		await waitErrors(page, seen, `${key} on A1 raises an error`);
-		const said = await dismissRefusal(page, key);
-		check(/nothing to fill/i.test(said), `${key} refusal says "${said}"`);
+		await waitNitroError(page, seenNitro, 'fill_nothing', key);
+		await noRefusalBox(page, key);
 	}
 	await context.close();
 } finally {
